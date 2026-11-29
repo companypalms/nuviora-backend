@@ -16,7 +16,7 @@ class ApplyRules
     /** Las misiones de presupuesto que se pueden aprobar. */
     public const KINDS = ['scale', 'decrease', 'step_down', 'undo_raise'];
 
-    /** El interruptor «Cambiar presupuestos» (Integraciones › Meta Ads › Conexiones). Viene apagado. */
+    /** El interruptor «Cambiar en Meta» (.190 presupuestos; .191 también apagar y quitar el gasto mínimo). Viene apagado. */
     public const ENABLED = 'meta.budget_enabled';
 
     /** Horas que el sistema espera para volver a cambiar la misma campaña (la regla de las 24 horas, .111). */
@@ -40,17 +40,8 @@ class ApplyRules
      */
     public static function refusals(array $c): array
     {
-        if (!$c['on']) {
-            return ['El interruptor «Cambiar presupuestos» está apagado (Integraciones › Meta Ads › Conexiones).'];
-        }
-        if ($c['can_write'] === false) {
-            return ['La conexión de esta cuenta solo lee: le falta el permiso ads_management (GUIA-PERMISO-META.md).'];
-        }
-        if (!$c['today'] || !$c['latest']) {
-            return [$c['today'] ? 'Hay un análisis más nuevo: apruébalo desde ese.' : 'Solo se aprueba con el análisis de hoy.'];
-        }
-        if ($c['marked']) {
-            return ['Esta misión ya está marcada' . ($c['marked'] === 'disagree' ? ' con «No estoy de acuerdo».' : ' como hecha.')];
+        if ($basic = self::basic($c)) {
+            return $basic;
         }
         if (!in_array($c['kind'], self::KINDS, true) || $c['from'] <= 0 || $c['to'] <= 0) {
             return ['Esta misión no cambia un presupuesto.'];
@@ -95,6 +86,28 @@ class ApplyRules
         }
 
         return $out;
+    }
+
+    /**
+     * Lo que vale para cualquier «Aprobar» (presupuesto, `.191` apagar): el interruptor, el permiso, el análisis de hoy y
+     * el más nuevo, y que la misión no esté marcada. @param array{on: bool, can_write: ?bool, today: bool, latest: bool, marked: ?string} $c
+     */
+    public static function basic(array $c): array
+    {
+        if (!$c['on']) {
+            return ['El interruptor «Cambiar en Meta» está apagado (Integraciones › Meta Ads › Conexiones).'];
+        }
+        if ($c['can_write'] === false) {
+            return ['La conexión de esta cuenta solo lee: le falta el permiso ads_management (GUIA-PERMISO-META.md).'];
+        }
+        if (!$c['today'] || !$c['latest']) {
+            return [$c['today'] ? 'Hay un análisis más nuevo: apruébalo desde ese.' : 'Solo se aprueba con el análisis de hoy.'];
+        }
+        if ($c['marked']) {
+            return ['Esta misión ya está marcada' . ($c['marked'] === 'disagree' ? ' con «No estoy de acuerdo».' : ' como hecha.')];
+        }
+
+        return [];
     }
 
     /** Cuánto cambia, en %. */

@@ -62,6 +62,19 @@ function metaPresupuesto190(array $o = []): ChangeGateway
         {
             return $this->o['scopes'] ?? ['ads_read', 'ads_management'];
         }
+
+        public function read(string $objectId, string $fields): array
+        {
+            return [];
+        }
+
+        public function status(string $objectId, string $status): void
+        {
+        }
+
+        public function adsetMin(string $adsetId, int $cents): void
+        {
+        }
     };
 }
 
@@ -231,7 +244,7 @@ describe('.190: Aprobar el presupuesto', function () {
 describe('.190: lo que se revisa justo antes', function () {
     it('el interruptor apagado o una conexión que solo lee', function () {
         MetaApply::setOn(false);
-        expect(noes190(metaPresupuesto190()))->toBe(['El interruptor «Cambiar presupuestos» está apagado (Integraciones › Meta Ads › Conexiones).']);
+        expect(noes190(metaPresupuesto190()))->toBe(['El interruptor «Cambiar en Meta» está apagado (Integraciones › Meta Ads › Conexiones).']);
 
         MetaApply::setOn(true);
         expect(noes190(metaPresupuesto190(['scopes' => ['ads_read']])))->toBe(['La conexión de esta cuenta solo lee: le falta el permiso ads_management (GUIA-PERMISO-META.md).']);

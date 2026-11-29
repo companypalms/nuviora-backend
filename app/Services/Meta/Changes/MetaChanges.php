@@ -337,9 +337,15 @@ class MetaChanges
             return [];
         }
         $out = [];
-        foreach (MetaAction::with('requester:id,names')->where('status', 'done')->whereIn('campaign_meta_id', $campaigns)->get() as $a) {
+        foreach (MetaAction::with('requester:id,names')->whereIn('status', ['done', 'partial'])->whereIn('campaign_meta_id', $campaigns)->get() as $a) {
             $day = $a->finished_at?->copy()->timezone(config('app.timezone'))->toDateString();
-            $kind = (float) ($a->after['budget'] ?? 0) > (float) ($a->before['budget'] ?? 0) ? 'raise' : 'lower';
+            // .191: también lo que apagó (anuncios, la campaña) y el gasto mínimo que quitó
+            $kind = match ($a->kind) {
+                'ads_off' => 'ads_off',
+                'campaign_off' => 'pause',
+                'min_off' => 'min_off',
+                default => (float) ($a->after['budget'] ?? 0) > (float) ($a->before['budget'] ?? 0) ? 'raise' : 'lower',
+            };
             if ($day) {
                 $out["{$a->campaign_meta_id}|{$day}"][$kind] = $a->requester?->names ?? 'el dueño';
             }

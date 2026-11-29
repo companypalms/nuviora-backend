@@ -135,6 +135,9 @@ class MetaApply
 
     public static function present(MetaAction $a): array
     {
+        if (in_array($a->kind, MetaTurnOff::KINDS, true)) {
+            return MetaTurnOff::present($a); // .191: apagar y quitar el gasto mínimo
+        }
         $from = (float) ($a->before['budget'] ?? 0);
         $to = (float) ($a->after['budget'] ?? 0);
         $change = AdRules::money($from) . ' → ' . AdRules::money($to);
@@ -178,18 +181,10 @@ class MetaApply
                 $liveError = $e->getMessage();
             }
         }
-        $today = now(config('app.timezone'))->toDateString();
-        $date = $analysis->date?->toDateString();
         $since = $analysis->created_at ?? now();
         $campaignId = (string) ($campaign?->meta_id ?? '');
 
-        return [
-            'on' => self::on(),
-            'can_write' => UploadRules::canUpload(is_array($scopes) ? $scopes : null),
-            'today' => $date === $today,
-            'latest' => !MetaAnalysis::whereDate('date', $date)->where('version', '>', $analysis->version)->exists()
-                && !MetaAnalysis::whereDate('date', '>', $date)->exists(),
-            'marked' => ($analysis->marks ?? [])[$key]['status'] ?? null,
+        return self::basicContext($analysis, $key, is_array($scopes) ? $scopes : null) + [
             'kind' => (string) $item['kind'], 'from' => $from, 'to' => $to,
             'currency' => $campaign?->account?->currency,
             'live' => $live, 'live_error' => $liveError,
@@ -203,6 +198,50 @@ class MetaApply
         ];
     }
 
+    /**
+     * Lo que vale para cualquier «Aprobar» (ApplyRules::basic): el interruptor, el permiso del token, si es el análisis de
+     * hoy y el más nuevo, y si la misión ya está marcada.
+     */
+    public static function basicContext(MetaAnalysis $analysis, string $key, ?array $scopes): array
+    {
+        $date = $analysis->date?->toDateString();
+
+        return [
+            'on' => self::on(),
+            'can_write' => UploadRules::canUpload($scopes),
+            'today' => $date === now(config('app.timezone'))->toDateString(),
+            'latest' => !MetaAnalysis::whereDate('date', $date)->where('version', '>', $analysis->version)->exists()
+                && !MetaAnalysis::whereDate('date', '>', $date)->exists(),
+            'marked' => ($analysis->marks ?? [])[$key]['status'] ?? null,
+        ];
+    }
+
+    /** La misión queda hecha: "Lo hizo el sistema" (sin pisar otras marcas que se guarden al mismo tiempo). */
+    public static function markDone(MetaAnalysis $analysis, string $key, bool $simulated): void
+    {
+        DB::transaction(function () use ($analysis, $key, $simulated) {
+            $fresh = MetaAnalysis::whereKey($analysis->id)->lockForUpdate()->first();
+            $marks = $fresh->marks ?? [];
+            if (!isset($marks[$key])) {
+                $marks[$key] = ['status' => 'done', 'note' => 'Hecho en Meta por el sistema' . ($simulated ? ' (simulado)' : ''),
+                    'by' => 'El sistema', 'at' => now()->toIso8601String()];
+                $fresh->forceFill(['marks' => $marks])->save();
+            }
+        });
+    }
+
+    /** La campanita, a Admin y Master. */
+    public static function bell(string $message): void
+    {
+        try {
+            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin', 'Master']))->get() as $owner) {
+                $owner->notify(new MetaWorkNotification('meta_ready', $message, '/meta-ads/analisis'));
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
     /** Hecho: la foto para la regla de las 24 horas, el presupuesto nuevo en el sistema y la misión marcada. */
     private function done(MetaAction $action, MetaCampaign $campaign, array $after, MetaAnalysis $analysis, string $key): void
     {
@@ -211,34 +250,18 @@ class MetaApply
         $meta = (array) ($campaign->meta ?? []);
         $meta['daily_budget'] = (string) $after['daily_budget'];
         $campaign->forceFill(['meta' => $meta])->save();
-
-        DB::transaction(function () use ($analysis, $key, $action) {
-            $fresh = MetaAnalysis::whereKey($analysis->id)->lockForUpdate()->first();
-            $marks = $fresh->marks ?? [];
-            if (!isset($marks[$key])) {
-                $marks[$key] = ['status' => 'done', 'note' => 'Cambiado en Meta por el sistema' . ($action->simulated ? ' (simulado)' : ''),
-                    'by' => 'El sistema', 'at' => now()->toIso8601String()];
-                $fresh->forceFill(['marks' => $marks])->save();
-            }
-        });
+        self::markDone($analysis, $key, $action->simulated);
     }
 
     /** La campanita, con cómo terminó. */
     private function notify(MetaAction $action, ?string $name): void
     {
-        try {
-            $change = AdRules::money((float) ($action->before['budget'] ?? 0)) . ' → ' . AdRules::money((float) ($action->after['budget'] ?? 0));
-            $message = match ($action->status) {
-                'done' => "Presupuesto de «{$name}» cambiado en Meta: {$change}" . ($action->simulated ? ' (simulado)' : '') . '.',
-                'failed' => "No se pudo cambiar el presupuesto de «{$name}»: {$action->error}",
-                default => "No se pudo confirmar el presupuesto de «{$name}»: míralo en el Administrador de anuncios.",
-            };
-            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin', 'Master']))->get() as $owner) {
-                $owner->notify(new MetaWorkNotification('meta_ready', $message, '/meta-ads/analisis'));
-            }
-        } catch (\Throwable $e) {
-            report($e);
-        }
+        $change = AdRules::money((float) ($action->before['budget'] ?? 0)) . ' → ' . AdRules::money((float) ($action->after['budget'] ?? 0));
+        self::bell(match ($action->status) {
+            'done' => "Presupuesto de «{$name}» cambiado en Meta: {$change}" . ($action->simulated ? ' (simulado)' : '') . '.',
+            'failed' => "No se pudo cambiar el presupuesto de «{$name}»: {$action->error}",
+            default => "No se pudo confirmar el presupuesto de «{$name}»: míralo en el Administrador de anuncios.",
+        });
     }
 
     private function gateway(MetaConnection $connection): ChangeGateway

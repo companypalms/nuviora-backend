@@ -38,6 +38,21 @@ final class MetaChangeGateway implements ChangeGateway
         $this->writer->campaignBudget($campaignId, $fromCents, $toCents);
     }
 
+    public function read(string $objectId, string $fields): array
+    {
+        return $this->reader->get($objectId, ['fields' => $fields]);
+    }
+
+    public function status(string $objectId, string $status): void
+    {
+        $this->writer->status($objectId, $status);
+    }
+
+    public function adsetMin(string $adsetId, int $cents): void
+    {
+        $this->writer->updateAdset($adsetId, ['daily_min_spend_target' => max(0, $cents)]);
+    }
+
     public function scopes(): ?array
     {
         try {

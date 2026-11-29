@@ -476,7 +476,7 @@ describe('El escritor de Meta', function () {
     it('crea videos, imágenes, creativos, anuncios y la copia de un ad set, y (.190) cambia el presupuesto de una campaña; nunca borra', function () {
         $publicos = collect((new ReflectionClass(MetaWriter::class))->getMethods(ReflectionMethod::IS_PUBLIC))->map->getName()->sort()->values()->all();
 
-        expect($publicos)->toBe(['__construct', 'ad', 'campaignBudget', 'copyAdset', 'creative', 'for', 'image', 'updateAdset', 'videoFromFile', 'videoFromUrl']);
+        expect($publicos)->toBe(['__construct', 'ad', 'campaignBudget', 'copyAdset', 'creative', 'for', 'image', 'status', 'updateAdset', 'videoFromFile', 'videoFromUrl']);
     });
 
     it('.190: un estado solo puede ser ACTIVE o PAUSED, nunca DELETED ni ARCHIVED', function () {

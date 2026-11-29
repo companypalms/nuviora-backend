@@ -101,11 +101,11 @@ describe('.124: qué batches ya se probaron y siguen con gasto mínimo', functio
 
         // .130: el mejor (B0090, $3,75) y el que vende en la C (B0098, $4,29) se quedan con su mínimo
         expect(array_column($mins['off'], 'adset'))->toBe(['B0095 FLEX', 'B0100 FLEX'])
-            ->and($mins['off'][0])->toBe(['adset' => 'B0095 FLEX', 'min' => 5.0, 'why' => $d['adsets']['f2']['label'], 'cpa' => 6.25])
+            ->and($mins['off'][0])->toBe(['id' => 'f2', 'adset' => 'B0095 FLEX', 'min' => 5.0, 'why' => $d['adsets']['f2']['label'], 'cpa' => 6.25])
             ->and($d['adsets']['f1']['key'])->toBe('proven')->and($d['adsets']['f2']['key'])->toBe('intermediate')
             // sin veredicto (gastó menos de 1×C), pero ya lleva 14 días
             ->and($d['adsets']['f4']['key'])->toBe('no_data')
-            ->and($mins['off'][1])->toBe(['adset' => 'B0100 FLEX', 'min' => 5.0, 'why' => 'lleva 14 días prendido', 'cpa' => null])
+            ->and($mins['off'][1])->toBe(['id' => 'f4', 'adset' => 'B0100 FLEX', 'min' => 5.0, 'why' => 'lleva 14 días prendido', 'cpa' => null])
             ->and(array_column($mins['stays'], 'adset'))->toBe(['B0090 FLEX', 'B0098 FLEX'])
             // el de hace 2 días todavía se prueba; el que no tiene mínimo y el que no tiene anuncios prendidos no salen
             ->and($mins['keep'])->toBe([['adset' => 'B0121 FLEX', 'min' => 5.0]])

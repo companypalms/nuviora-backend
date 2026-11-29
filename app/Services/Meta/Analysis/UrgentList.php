@@ -111,9 +111,11 @@ final class UrgentList
             $short = self::short($name);
             $kinds = [];
             $campaigns = [];
+            $ids = []; // .191: las campañas de cada ciudad, para apagar desde la misión con «Aprobar»
             foreach ($p['cities'] as $c) {
                 $kinds[(string) $c['city']] = self::kind($c['action']);
                 $campaigns[(string) $c['city']] ??= $c['campaign'] ?? null;
+                $ids[(string) $c['city']][] = (string) $c['campaign_meta_id'];
             }
 
             // .82: qué creativos apagar. Los perdedores, en todas las ciudades; los que pierden en una ciudad, ahí (salvo
@@ -127,10 +129,10 @@ final class UrgentList
                 }
             }
             if ($stopAll) {
-                $items[] = $base + self::stop($p, null, $stopAll, null);
+                $items[] = $base + self::stop($p, null, $stopAll, null, array_merge(...array_values($ids ?: [[]])));
             }
             foreach ($stopCity as $city => $labels) {
-                $items[] = $base + self::stop($p, $city, $labels, $campaigns[$city] ?? null);
+                $items[] = $base + self::stop($p, $city, $labels, $campaigns[$city] ?? null, $ids[$city] ?? []);
             }
             // .152: 3 días malos, pero su semana deja plata: no se apagan, se vigilan (salvo que la ciudad se pause entera)
             foreach ($p['watch_by_city'] ?? [] as $city => $list) {
@@ -187,6 +189,8 @@ final class UrgentList
                     'upload' => $wait || $kind === 'relaunch' ? [] : self::uploads($mission['batches'], (string) $c['campaign_meta_id'], self::newMin($c['campaign'] ?? null, $n)),
                     // .190: lo que el sistema cambia solo en Meta si el dueño lo aprueba (subir, bajar o devolver la subida)
                     'budget' => self::budget($kind, $a, (string) $c['campaign_meta_id'], $wait),
+                    // .191: lo que «Aprobar y apagar en Meta» apaga solo (la campaña, o los anuncios que se podan)
+                    'turn_off' => self::turnOff($kind, (string) $c['campaign_meta_id'], $n, $wait || isset($stopCity[(string) $c['city']])),
                     'why' => self::why($kind, $a, $n),
                     'detail' => array_values(array_filter([...($wait ? [] : $mission['lines']), ...self::numbers($n), $a['reading'], $a['proposal'], ...$c['notes'], ...$c['budget_notes'],
                         count($prune) > self::NAMES_IN_STEP ? 'Todos los anuncios a apagar: ' . CreativeCalls::join($prune) . '.' : null, self::liveLine($n), self::creativesLine($n)])),
@@ -486,6 +490,23 @@ final class UrgentList
     }
 
     /** `.82`: cuánto presupuesto por día mueve la tarea: lo que se baja o se pausa (cut) y lo que se sube (add). */
+    /**
+     * `.191`: lo que se apaga solo en Meta si el dueño lo aprueba: la campaña entera (pausar la ciudad, no se vende ahí, el
+     * producto en pausa) o los anuncios que se podan al intervenir o mantener y podar (con sus números de Meta). Si no, null.
+     */
+    private static function turnOff(string $kind, string $campaign, ?array $n, bool $skipPrune): ?array
+    {
+        if ($campaign === '') {
+            return null;
+        }
+        if (in_array($kind, ['pause_city', 'not_sold', 'product_off'], true)) {
+            return ['type' => 'campaign', 'campaign' => $campaign];
+        }
+        $ads = array_values(array_filter(array_map(fn ($a) => $a['id'] ?? null, $n['prune_ads'] ?? [])));
+
+        return !$skipPrune && in_array($kind, ['intervene', 'hold_prune'], true) && $ads ? ['type' => 'ads', 'campaign' => $campaign, 'ads' => $ads] : null;
+    }
+
     /** `.190`: la campaña y de cuánto a cuánto, en las misiones de presupuesto que se pueden aprobar; si no, null. */
     private static function budget(string $kind, array $a, string $campaign, bool $wait): ?array
     {
@@ -539,7 +560,7 @@ final class UrgentList
     }
 
     /** `.82`: apagar creativos: los perdedores en todas las ciudades ($city null) o los que pierden en una ciudad. */
-    private static function stop(array $p, ?string $city, array $labels, ?string $campaign): array
+    private static function stop(array $p, ?string $city, array $labels, ?string $campaign, array $campaignIds = []): array
     {
         $count = count($labels);
         $where = $city ? " en {$city}" : ' en todas las ciudades';
@@ -568,6 +589,8 @@ final class UrgentList
 
         return ['key' => "{$p['product_id']}:stop:" . substr(md5(($city ?? '*') . '|' . implode(',', $labels)), 0, 10), 'city' => $city,
             'kind' => 'stop_creatives', 'label' => 'Apagar creativos', 'tone' => 'error',
+            // .191: lo que «Aprobar y apagar en Meta» apaga: los anuncios prendidos de estos creativos en estas campañas
+            'turn_off' => $campaignIds ? ['type' => 'creatives', 'product_id' => (int) $p['product_id'], 'campaigns' => array_values(array_unique($campaignIds)), 'labels' => $labels] : null,
             'text' => 'Apagar' . $where . ': ' . CreativeCalls::join($labels) . ($city ? ' (ahí pierden).' : ' (pierden con tus reglas).'),
             'where' => $short . ' · ' . ($city ?? 'todas las ciudades'),
             'title' => $city ? ($count === 1 ? "Apaga {$labels[0]}: aquí pierde" : "Apaga {$count} creativos que aquí pierden")
@@ -820,7 +843,11 @@ final class UrgentList
         $names = CreativeCalls::join(array_map(fn ($o) => self::q($o['adset']) . ($same ? '' : ' (' . AdRules::money($o['min']) . ')'), $off));
         $budget = ($n['budget'] ?? null) ? ' de ' . AdRules::money($n['budget']) : '';
 
+        $setIds = array_values(array_filter(array_map(fn ($o) => $o['id'] ?? null, $off)));
+
         return ['key' => "{$productId}:{$c['campaign_meta_id']}:min_spend", 'city' => $c['city'], 'kind' => 'min_spend', 'label' => 'Gasto mínimo', 'tone' => 'info',
+            // .191: «Aprobar y quitar en Meta» pone en 0 el mínimo de estos ad sets (así lo quita Meta)
+            'turn_off' => count($setIds) === count($off) && $setIds ? ['type' => 'min_spend', 'campaign' => (string) $c['campaign_meta_id'], 'adsets' => $setIds] : null,
             'text' => 'Quitar el gasto mínimo de ' . CreativeCalls::join(array_column($off, 'adset')) . ': ya se ' . ($count === 1 ? 'probó y no vende en tu C.' : 'probaron y no venden en tu C.'),
             'where' => $short . ($c['city'] ? " · {$c['city']}" : ''),
             'title' => $count === 1 ? "Quita el gasto mínimo de {$off[0]['adset']}: ya se probó y no vende en tu C" : "Quita el gasto mínimo de {$count} batches que ya se probaron y no venden en tu C",

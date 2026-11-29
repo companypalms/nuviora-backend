@@ -14,6 +14,8 @@ use Illuminate\Support\Facades\Http;
  * - Del ad set nuevo solo cambia el nombre, el gasto mínimo y si está prendido.
  * - `.190`: el presupuesto diario de una campaña, como mucho un 20 % de una vez (la regla del dueño queda aquí, no solo
  *   en el análisis), y solo cuando el dueño lo aprobó (Apply\MetaApply).
+ * - `.191`: prender o apagar un anuncio, un ad set o una campaña, y quitar el gasto mínimo de un ad set (en 0), cuando el
+ *   dueño lo aprobó (Apply\MetaTurnOff).
  * - No tiene ningún método para borrar: un estado solo puede ser ACTIVE o PAUSED (nunca DELETED ni ARCHIVED).
  * - El token va en la cabecera, como en MetaClient, y nunca queda en un mensaje de error.
  */
@@ -104,6 +106,18 @@ final class MetaWriter
         $r = $this->post(self::BASE, $campaignId, ['daily_budget' => $toCents]);
         if (($r['success'] ?? null) !== true) {
             throw new MetaApiException(MetaApiException::META, 'Meta no confirmó el presupuesto nuevo.');
+        }
+    }
+
+    /** `.191`: prender o apagar un anuncio, un ad set o una campaña (ACTIVE o PAUSED: nunca borrar ni archivar). */
+    public function status(string $objectId, string $status): void
+    {
+        if (!preg_match('/^\d+$/', $objectId) || !in_array($status, self::STATUSES, true)) {
+            throw new \InvalidArgumentException('Solo se prende o se apaga, y con su número de Meta.');
+        }
+        $r = $this->post(self::BASE, $objectId, ['status' => $status]);
+        if (($r['success'] ?? null) !== true) {
+            throw new MetaApiException(MetaApiException::META, 'Meta no confirmó el cambio.');
         }
     }
 

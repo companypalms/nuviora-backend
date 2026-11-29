@@ -21,4 +21,13 @@ interface ChangeGateway
 
     /** Los permisos del token ahora mismo, o null si Meta no los quiso decir. */
     public function scopes(): ?array;
+
+    /** `.191`: un anuncio, ad set o campaña como está ahora en Meta, con esos campos. */
+    public function read(string $objectId, string $fields): array;
+
+    /** `.191`: prenderlo o apagarlo (ACTIVE o PAUSED). */
+    public function status(string $objectId, string $status): void;
+
+    /** `.191`: el gasto mínimo diario de un ad set, en centavos (0 lo quita). */
+    public function adsetMin(string $adsetId, int $cents): void;
 }

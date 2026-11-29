@@ -4,19 +4,20 @@ namespace App\Http\Controllers;
 
 use App\Models\MetaAnalysis;
 use App\Services\Meta\Apply\MetaApply;
+use App\Services\Meta\Apply\MetaTurnOff;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 /**
  * `.190` "Aprobar" en las misiones de presupuesto (dueño, 2026-11-29: "si apruebo, entonces directamente modifica en
- * meta"). Solo el Administrador.
+ * meta"); `.191` también en las que apagan anuncios o campañas y quitan el gasto mínimo. Solo el Administrador.
  * - Lo que se va a cambiar de una misión, con lo que hay en Meta ahora (plan), y aprobarlo (store).
  * - Cómo terminaron los cambios de un análisis (index).
  * - El interruptor «Cambiar presupuestos» (settings), en Integraciones › Meta Ads › Conexiones.
  */
 class MetaActionController extends Controller
 {
-    public function __construct(private MetaApply $apply)
+    public function __construct(private MetaApply $apply, private MetaTurnOff $turnOff)
     {
     }
 
@@ -31,15 +32,21 @@ class MetaActionController extends Controller
     {
         [$analysis, $key] = $this->mission($request);
 
-        return response()->json($this->apply->plan($analysis, $key));
+        return response()->json($this->service($analysis, $key)->plan($analysis, $key));
     }
 
     public function store(Request $request)
     {
         [$analysis, $key] = $this->mission($request);
-        $action = $this->apply->approve($analysis, $key, Auth::user());
+        $action = $this->service($analysis, $key)->approve($analysis, $key, Auth::user());
 
         return response()->json(['action' => MetaApply::present($action), 'actions' => $this->apply->view($analysis)], 201);
+    }
+
+    /** `.191`: las misiones que apagan algo van por MetaTurnOff; las de presupuesto, por MetaApply. */
+    private function service(MetaAnalysis $analysis, string $key): MetaApply|MetaTurnOff
+    {
+        return MetaTurnOff::handles($analysis, $key) ? $this->turnOff : $this->apply;
     }
 
     public function settings(Request $request)

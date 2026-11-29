@@ -946,7 +946,7 @@ class MetaDecisions
      * se queda (`stays`) en el mejor de los batches vivos de la ciudad (el de CPA más bajo en los últimos 7 días; eligió el CPA)
      * y en los que venden en la C ($target) o debajo en esos 7 días. Se quita (`off`) de los demás: encima de la C o sin compras.
      *
-     * @return array{off: list<array{adset: string, min: float, why: string, cpa: ?float}>, keep: list<array{adset: string, min: float}>,
+     * @return array{off: list<array{id: string, adset: string, min: float, why: string, cpa: ?float}>, keep: list<array{adset: string, min: float}>,
      *     stays: list<array{adset: string, min: float, why: string, cpa: float, best: bool}>, missing: list<string>}
      */
     public static function testedMins(array $f, array $out, string $campaignId, bool $prunes, string $now, int $days, ?float $target = null): array
@@ -989,7 +989,7 @@ class MetaDecisions
                         'why' => ($isBest && $inC ? 'es el mejor y vende en tu C' : ($isBest ? 'es el mejor de la ciudad' : 'vende en tu C'))
                             . ': ' . AdRules::money($cpa[$setId]) . ' por compra en 7 días' . ($inC ? ' (tu C es ' . AdRules::money($target) . ')' : '')];
                 } else {
-                    $res['off'][] = ['adset' => (string) $set['name'], 'min' => $min, 'why' => $why, 'cpa' => $cpa[$setId]];
+                    $res['off'][] = ['id' => (string) $setId, 'adset' => (string) $set['name'], 'min' => $min, 'why' => $why, 'cpa' => $cpa[$setId]]; // .191: con su número
                 }
             } else {
                 $res['keep'][] = ['adset' => (string) $set['name'], 'min' => $min];
@@ -1005,7 +1005,7 @@ class MetaDecisions
      * números de la campaña: su ad set, sus números de 3 días y de toda su vida, por qué se apaga (la regla del anuncio o la de
      * su creativo en esta ciudad) y los ad sets de los otros anuncios prendidos de la campaña que se llaman igual. PHP puro.
      *
-     * @return array{name: string, adset: ?string, spend3: float, purchases3: float, spend: float, purchases: float, rule: string, why: ?array, reading: ?string, twins: list<string>}
+     * @return array{id: string, name: string, adset: ?string, spend3: float, purchases3: float, spend: float, purchases: float, rule: string, why: ?array, reading: ?string, twins: list<string>}
      */
     public static function pruneAd(array $f, array $out, string $adId, string $campaignId): array
     {
@@ -1024,7 +1024,8 @@ class MetaDecisions
         $city = ($v['key'] ?? null) === 'loser' || $ad['creative_id'] === null ? null
             : collect($out['creatives'][$ad['creative_id']]['cities'] ?? [])->first(fn ($x) => (string) $x['campaign_meta_id'] === $campaignId);
 
-        return ['name' => (string) $ad['name'], 'adset' => isset($f['adsets'][$ad['adset_meta_id']]) ? (string) $f['adsets'][$ad['adset_meta_id']]['name'] : null,
+        // .191: y su número en Meta, para apagarlo desde la misión con «Aprobar»
+        return ['id' => $adId, 'name' => (string) $ad['name'], 'adset' => isset($f['adsets'][$ad['adset_meta_id']]) ? (string) $f['adsets'][$ad['adset_meta_id']]['name'] : null,
             'spend3' => round((float) ($t3['spend'] ?? 0), 2), 'purchases3' => (float) ($t3['purchases'] ?? 0),
             'spend' => round((float) ($life['spend'] ?? 0), 2), 'purchases' => (float) ($life['purchases'] ?? 0),
             'rule' => $city !== null ? 'creative' : 'ad', 'why' => $city !== null ? ($city['why'] ?? null) : ($v['why'] ?? null),
