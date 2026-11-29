@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Model;
 class MetaAdAccount extends Model
 {
     protected $fillable = [
-        'meta_connection_id', 'meta_id', 'name', 'currency', 'timezone_name', 'account_status', 'is_active',
+        'meta_connection_id', 'meta_id', 'name', 'currency', 'timezone_name', 'account_status', 'disable_reason', 'is_active',
         'activated_at', 'history_from', 'backfill_from', 'presets_synced_at', 'first_synced_at', 'last_synced_at',
         'last_seen_at', 'last_error_kind', 'last_error', 'last_error_at',
     ];
@@ -19,6 +19,7 @@ class MetaAdAccount extends Model
     protected $casts = [
         'is_active' => 'boolean',
         'account_status' => 'integer',
+        'disable_reason' => 'integer',
         'activated_at' => 'datetime',
         'history_from' => 'date:Y-m-d',
         'backfill_from' => 'date:Y-m-d',

@@ -4,6 +4,7 @@ namespace App\Services\Meta;
 
 use App\Models\MetaAdAccount;
 use App\Models\MetaConnection;
+use App\Services\Meta\Alerts\MetaAlerts;
 
 /**
  * Alta de conexiones y lista de sus cuentas (documento de Fran del 2026-10-08, Módulo 2, §3 a §6).
@@ -15,6 +16,9 @@ class MetaConnectionService
 
     /** `.155`: y el que deja crear anuncios ("Aprobar y subir"), que ya no es de más. */
     public const WRITE_SCOPES = ['ads_management'];
+
+    /** Lo que se pide de cada cuenta publicitaria (§6). */
+    private const ACCOUNT_FIELDS = 'account_id,name,currency,timezone_name,account_status';
 
     /**
      * Prueba un token antes de guardarlo: quién es (GET /me) y qué permisos tiene (GET /me/permissions). Sin ads_read
@@ -61,10 +65,16 @@ class MetaConnectionService
      */
     public function discoverAccounts(MetaConnection $connection, MetaClient $client): array
     {
-        $rows = $client->getAll('me/adaccounts', [
-            'fields' => 'account_id,name,currency,timezone_name,account_status',
-            'limit' => 100,
-        ]);
+        // .189: también por qué Meta desactivó una cuenta (disable_reason). Si Meta no aceptara ese campo, se piden los de
+        // siempre: aquí no hay otro respaldo y un rechazo pararía toda la sincronización.
+        try {
+            $rows = $client->getAll('me/adaccounts', ['fields' => self::ACCOUNT_FIELDS . ',disable_reason', 'limit' => 100]);
+        } catch (MetaApiException $e) {
+            if (!in_array($e->kind, [MetaApiException::FIELD, MetaApiException::PERMISSION, MetaApiException::META], true)) {
+                throw $e;
+            }
+            $rows = $client->getAll('me/adaccounts', ['fields' => self::ACCOUNT_FIELDS, 'limit' => 100]);
+        }
 
         $now = now();
         $seen = [];
@@ -81,6 +91,9 @@ class MetaConnectionService
                 'timezone_name' => $row['timezone_name'] ?? null,
                 'account_status' => isset($row['account_status']) ? (int) $row['account_status'] : null,
             ];
+            if (array_key_exists('disable_reason', $row)) {
+                $data['disable_reason'] = $row['disable_reason'] !== null ? (int) $row['disable_reason'] : null;
+            }
 
             $account = MetaAdAccount::where('meta_id', $metaId)->first();
             if (!$account) {
@@ -116,6 +129,12 @@ class MetaConnectionService
             ], $rows),
             'accounts_checked_at' => $now,
         ])->save();
+        // .189: las cuentas desactivadas, sin pagar o que ya no se ven, y el BM (un error aquí no frena la sincronización)
+        try {
+            (new MetaAlerts())->accounts($connection);
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         return ['total' => count($rows), 'new' => $new];
     }

@@ -6,6 +6,7 @@ use App\Models\MetaAd;
 use App\Models\MetaAdAccount;
 use App\Models\MetaAdset;
 use App\Models\MetaCampaign;
+use App\Services\Meta\Alerts\MetaAlerts;
 use App\Services\Meta\Landings\LandingTestTracker;
 use App\Services\Meta\Landings\LandingTracker;
 use App\Services\Meta\Queue\BatchTracker;
@@ -23,6 +24,7 @@ use Illuminate\Support\Arr;
  * Paso 1b: al final, MetaCreativeLinker lee los nombres, enlaza cada anuncio con su creativo (producto + código) y suma los
  * ángulos nuevos al diccionario.
  * Paso 6a: LandingTracker anota a qué landing lleva cada anuncio y desde cuándo.
+ * `.189`: al final, MetaAlerts abre y cierra los avisos de lo que quedó rechazado o con problemas.
  * Una llamada por nivel y cuenta, con paginación (§52: no una llamada por anuncio).
  */
 class MetaHierarchySync
@@ -179,6 +181,12 @@ class MetaHierarchySync
 
         foreach ($states as $level => $byId) {
             $this->snapshots->record($account, $level, $byId, $now);
+        }
+        // .189: los anuncios, conjuntos y campañas que quedaron rechazados o con problemas (un error aquí no frena la sincronización)
+        try {
+            (new MetaAlerts())->entities($account, $client);
+        } catch (\Throwable $e) {
+            report($e);
         }
 
         return count($campaigns) + count($adsets) + count($ads);

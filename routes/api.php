@@ -604,6 +604,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/connections/{connection}/logs', [\App\Http\Controllers\MetaConnectionController::class, 'logs']);
         Route::post('/connections/{connection}/sync', [\App\Http\Controllers\MetaConnectionController::class, 'sync']);
         Route::put('/ad-accounts/{account}', [\App\Http\Controllers\MetaConnectionController::class, 'updateAccount']);
+        // .189: los avisos de lo que Meta rechazó, restringió o desactivó (solo lee)
+        Route::get('/alerts', [\App\Http\Controllers\MetaAlertController::class, 'index']);
 
         Route::get('/options', [\App\Http\Controllers\MetaAdsSetupController::class, 'options']);
         Route::get('/campaigns', [\App\Http\Controllers\MetaAdsSetupController::class, 'campaigns']);

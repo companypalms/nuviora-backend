@@ -5,6 +5,7 @@ namespace App\Services\Meta;
 use App\Models\MetaAdAccount;
 use App\Models\MetaConnection;
 use App\Models\MetaSyncLog;
+use App\Services\Meta\Alerts\MetaAlerts;
 use Illuminate\Support\Carbon;
 
 /**
@@ -278,6 +279,15 @@ class MetaSyncRunner
             $connection->forceFill(['last_error_kind' => $error->kind, 'last_error' => $error->getMessage(), 'last_error_at' => now()])->save();
         } else {
             $connection->forceFill(['status' => 'ok', 'last_success_at' => now(), 'last_error_kind' => null, 'last_error' => null])->save();
+        }
+
+        // .189: la conexión caída y, en la campanita, lo nuevo de esta vuelta (un error aquí no frena nada)
+        try {
+            $alerts = new MetaAlerts();
+            $alerts->connection($connection);
+            $alerts->notify();
+        } catch (\Throwable $e) {
+            report($e);
         }
     }
 
