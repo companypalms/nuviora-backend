@@ -7,7 +7,8 @@ namespace App\Services\Meta\Decisions\Rules;
  * determinar si un producto es bueno, es regular y vale la pena mantenerlo y seguir renovando creativos, o por el contrario,
  * si un producto es malo"): la etiqueta de cada producto, solo por su efectividad (entregados ÷ pedidos), con sus pedidos
  * maduros y sin los que esperaron stock (OpsFacts::worth). PHP puro. Lo que eligió en su entrevista:
- * - Bueno desde 55 %, Malo debajo de 45 %, Regular en el medio (con sus números reales; Solo Brillo, la excepción, no cuenta);
+ * - Bueno desde 55 %, Malo debajo de 40 % (`.147`; al principio, 45 %), Regular en el medio (con sus números reales; Solo
+ *   Brillo, la excepción, no cuenta);
  * - "en dos tiempos", para saberlo rápido sin equivocarse: con 30 a 49 pedidos solo es Malo si está claramente mal (debajo de
  *   40 %); con 50 o más, las líneas normales. Con menos de 30, todavía sin datos;
  * - "tiene que dejar una ganancia interesante como para marcarse regular": con $500 o más en 4 semanas, un Malo queda Regular;

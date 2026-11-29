@@ -467,7 +467,7 @@ final class UrgentList
                 $t['cities'] ? 'Crea una campaña CBO en cada ciudad, con estos nombres: '
                     . CreativeCalls::join(array_map(fn ($city) => self::q(\App\Services\Meta\Naming::campaign($t['product'], $city, $t['date'] ?? 'today')), $t['cities'])) . '.'
                     : 'Crea una campaña CBO en cada ciudad donde vendes, con el nombre ' . self::q(\App\Services\Meta\Naming::product($t['product']) . ' | CIUDAD | CBO | '
-                        . date('d/m/Y', strtotime($t['date'] ?? 'today'))) . ' (CIUDAD: CCS, CBOBO, MCAY…).',
+                        . date('d/m/Y', strtotime($t['date'] ?? 'today'))) . ' (CIUDAD: CCS, CBOBO, MCAY, RDV…).',
                 'En cada una, ' . $upload,
                 $c ? 'Presupuesto de arranque por campaña: entre ' . AdRules::money($c * $n * $t['min']) . ' y ' . AdRules::money($c * $n * $t['max'])
                     . " por día (tu regla: C × {$n} batches × " . AdRules::num($t['min']) . ' a ' . AdRules::num($t['max']) . ').' : null,

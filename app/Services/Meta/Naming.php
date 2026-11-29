@@ -20,8 +20,12 @@ use Illuminate\Support\Str;
  */
 final class Naming
 {
-    /** Los códigos de las ciudades en los nombres (los que ya se usan; las demás, su nombre en mayúsculas). */
-    public const CITIES = ['distrito capital' => 'CCS', 'caracas' => 'CCS', 'carabobo' => 'CBOBO', 'valencia' => 'CBOBO', 'aragua' => 'MCAY', 'maracay' => 'MCAY'];
+    /**
+     * Los códigos de las ciudades en los nombres (los que ya se usan; las demás, su nombre en mayúsculas). `.194` (dueño,
+     * 2026-11-29: "confirmo… RDV"): la zona Resto de Venezuela (CourierZone) es RDV, como ya la reconoce la clasificación.
+     */
+    public const CITIES = ['distrito capital' => 'CCS', 'caracas' => 'CCS', 'carabobo' => 'CBOBO', 'valencia' => 'CBOBO', 'aragua' => 'MCAY', 'maracay' => 'MCAY',
+        'resto de venezuela' => 'RDV'];
 
     /** "Solo Brillo" → SOLOBRILLO, "FlexiStep® Tobillera de compresión" → FLEXISTEP. */
     public static function product(string $name): string

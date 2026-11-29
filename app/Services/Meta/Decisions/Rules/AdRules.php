@@ -698,7 +698,8 @@ class AdRules
 
     /**
      * `.101` (dueño, 2026-11-04: el CRE002 de Termafit se apagó en Aragua con el CPA 9 % encima del BE y 10 compras): un CPA
-     * en el BE o encima pierde de verdad si pasa el margen (20 %) o si ya tiene compras de sobra (20) para no ser suerte.
+     * en el BE o encima pierde de verdad si pasa el margen o si ya tiene compras de sobra para no ser suerte. `.186`: 10 % y 10
+     * compras (antes, 20 % y 20; los dos se cambian en Reglas).
      */
     private function clearlyAbove(float $cpa, float $be, float $purchases): bool
     {
