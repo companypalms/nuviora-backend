@@ -138,6 +138,9 @@ class MetaApply
         if (in_array($a->kind, MetaTurnOff::KINDS, true)) {
             return MetaTurnOff::present($a); // .191: apagar y quitar el gasto mínimo
         }
+        if (in_array($a->kind, MetaCreate::KINDS, true)) {
+            return MetaCreate::present($a); // .192: revivir y duplicar
+        }
         $from = (float) ($a->before['budget'] ?? 0);
         $to = (float) ($a->after['budget'] ?? 0);
         $change = AdRules::money($from) . ' → ' . AdRules::money($to);

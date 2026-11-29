@@ -60,10 +60,10 @@ final class FakeChangeGateway implements ChangeGateway
         }
         if ($a = MetaAd::where('meta_id', $objectId)->first()) {
             return array_merge(['id' => $a->meta_id, 'name' => $a->name, 'status' => $a->status, 'effective_status' => $a->effective_status,
-                'campaign_id' => $a->campaign_meta_id], self::$changed[$objectId] ?? []);
+                'campaign_id' => $a->campaign_meta_id, 'adset_id' => $a->adset_meta_id, 'creative' => ['id' => $a->meta_creative_id]], self::$changed[$objectId] ?? []);
         }
 
-        return [];
+        return self::$changed[$objectId] ?? []; // .192: lo "creado" por el simulado
     }
 
     public function status(string $objectId, string $status): void
@@ -77,5 +77,34 @@ final class FakeChangeGateway implements ChangeGateway
     public function adsetMin(string $adsetId, int $cents): void
     {
         self::$changed[$adsetId] = array_merge(self::$changed[$adsetId] ?? [], ['daily_min_spend_target' => (string) max(0, $cents)]);
+    }
+
+    /** `.192`: lo "creado" (ad sets copiados y anuncios nuevos), con un número de mentira. */
+    private static int $next = 0;
+
+    public function copyAdset(string $adsetId, string $campaignId): string
+    {
+        $id = 'sim' . ++self::$next;
+        self::$changed[$id] = ['id' => $id, 'name' => ($this->read($adsetId, '')['name'] ?? 'Ad set') . ' - Copia', 'status' => 'PAUSED',
+            'effective_status' => 'PAUSED', 'campaign_id' => $campaignId];
+
+        return $id;
+    }
+
+    public function updateAdset(string $adsetId, array $fields): void
+    {
+        if (array_diff(array_keys($fields), MetaWriter::ADSET_FIELDS) !== [] || (isset($fields['status']) && !in_array($fields['status'], MetaWriter::STATUSES, true))) {
+            throw new \InvalidArgumentException('Al ad set solo se le cambia el nombre, el gasto mínimo o el estado.');
+        }
+        self::$changed[$adsetId] = array_merge(self::$changed[$adsetId] ?? [], $fields, isset($fields['status']) ? ['effective_status' => $fields['status']] : []);
+    }
+
+    public function createAd(string $act, string $adsetId, string $name, string $creativeId): string
+    {
+        $id = 'sim' . ++self::$next;
+        self::$changed[$id] = ['id' => $id, 'name' => $name, 'status' => 'ACTIVE', 'effective_status' => 'ACTIVE', 'adset_id' => $adsetId,
+            'creative' => ['id' => $creativeId]];
+
+        return $id;
     }
 }

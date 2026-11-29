@@ -73,6 +73,19 @@ function metaApagar191(array $o = []): ChangeGateway
             $this->calls[] = ['adsetMin', $adsetId, $cents];
             $this->rows[$adsetId]['daily_min_spend_target'] = (string) $cents;
         }
+        public function copyAdset(string $adsetId, string $campaignId): string
+        {
+            return '';
+        }
+
+        public function updateAdset(string $adsetId, array $fields): void
+        {
+        }
+
+        public function createAd(string $act, string $adsetId, string $name, string $creativeId): string
+        {
+            return '';
+        }
     };
 }
 

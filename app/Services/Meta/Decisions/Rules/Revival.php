@@ -128,7 +128,8 @@ final class Revival
             $setId = (string) $f['ads'][$template]['adset_meta_id'];
             $set = $f['adsets'][$setId] ?? null;
             $busy = (bool) array_filter($f['ads'], fn ($a) => (string) $a['adset_meta_id'] === $setId && ($a['active'] ?? false));
-            $best = ['creative_id' => (int) $cid, 'label' => (string) $cr['label'], 'ad' => (string) $f['ads'][$template]['name'],
+            // .192: con los números de Meta del anuncio y de su ad set, para revivirlo desde la misión con «Aprobar»
+            $best = ['creative_id' => (int) $cid, 'label' => (string) $cr['label'], 'ad' => (string) $f['ads'][$template]['name'], 'ad_id' => (string) $template, 'adset_id' => $setId,
                 'adset' => $set['name'] ?? null, 'adset_active' => (bool) ($set['active'] ?? false),
                 'where' => $busy || !$set || ($set['missing'] ?? false) ? 'new' : 'same',
                 'purchases' => $purchases, 'spend' => round($spend, 2), 'cpa' => round($spend / $purchases, 2), 'limit' => $limit,

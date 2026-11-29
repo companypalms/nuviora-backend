@@ -53,6 +53,21 @@ final class MetaChangeGateway implements ChangeGateway
         $this->writer->updateAdset($adsetId, ['daily_min_spend_target' => max(0, $cents)]);
     }
 
+    public function copyAdset(string $adsetId, string $campaignId): string
+    {
+        return $this->writer->copyAdset($adsetId, $campaignId);
+    }
+
+    public function updateAdset(string $adsetId, array $fields): void
+    {
+        $this->writer->updateAdset($adsetId, $fields);
+    }
+
+    public function createAd(string $act, string $adsetId, string $name, string $creativeId): string
+    {
+        return $this->writer->ad($act, ['name' => $name, 'adset_id' => $adsetId, 'creative' => ['creative_id' => $creativeId], 'status' => 'ACTIVE']);
+    }
+
     public function scopes(): ?array
     {
         try {

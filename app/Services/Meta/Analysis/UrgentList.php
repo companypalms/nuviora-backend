@@ -191,6 +191,8 @@ final class UrgentList
                     'budget' => self::budget($kind, $a, (string) $c['campaign_meta_id'], $wait),
                     // .191: lo que «Aprobar y apagar en Meta» apaga solo (la campaña, o los anuncios que se podan)
                     'turn_off' => self::turnOff($kind, (string) $c['campaign_meta_id'], $n, $wait || isset($stopCity[(string) $c['city']])),
+                    // .192: los batches de otra ciudad que el sistema duplica solo aquí (prender una campaña, no)
+                    'duplicate' => $wait || $kind === 'relaunch' ? [] : self::duplicates($launch, (string) $c['campaign_meta_id'], self::newMin($c['campaign'] ?? null, $n)),
                     'why' => self::why($kind, $a, $n),
                     'detail' => array_values(array_filter([...($wait ? [] : $mission['lines']), ...self::numbers($n), $a['reading'], $a['proposal'], ...$c['notes'], ...$c['budget_notes'],
                         count($prune) > self::NAMES_IN_STEP ? 'Todos los anuncios a apagar: ' . CreativeCalls::join($prune) . '.' : null, self::liveLine($n), self::creativesLine($n)])),
@@ -285,6 +287,9 @@ final class UrgentList
             . ' (la mitad entre tu C de ' . AdRules::money($r['c']) . ' y tu BE de ' . AdRules::money($r['be']) . ')';
 
         return ['key' => "{$productId}:{$c['campaign_meta_id']}:c{$r['creative_id']}:revive", 'city' => $c['city'], 'kind' => 'revive', 'label' => 'Revivir', 'tone' => 'success',
+            // .192: lo que «Aprobar y revivir en Meta» usa: el anuncio que se duplica (con su mismo post) y dónde
+            'revive_ad' => !empty($r['ad_id']) ? ['campaign' => (string) $c['campaign_meta_id'], 'ad' => (string) $r['ad_id'], 'adset' => (string) ($r['adset_id'] ?? ''),
+                'where' => $r['where'], 'label' => $r['label']] : null,
             'text' => "{$title}. {$why}.", 'where' => $short . ($c['city'] ? " · {$c['city']}" : ''), 'title' => $title,
             'steps' => [
                 self::open($c['campaign'] ?? null, $short, $c['city']),
@@ -890,6 +895,23 @@ final class UrgentList
      * @param ?array{0: float, 1: string} $min
      * @return list<array{code: string, campaign: string, min: ?float}>
      */
+    /**
+     * `.192`: los batches que se duplican de otra ciudad que el sistema puede montar solo: el ad set de allá (sus anuncios, con
+     * sus mismos posts) en un ad set nuevo de esta campaña, copiado de uno de aquí para que conserve su ubicación.
+     *
+     * @return list<array{code: string, adset: string, name: string, from: string, campaign: string, min: ?float}>
+     */
+    public static function duplicates(array $launch, ?string $campaignMetaId, ?array $min): array
+    {
+        if ($campaignMetaId === null || $campaignMetaId === '') {
+            return [];
+        }
+
+        return array_values(array_map(fn ($o) => ['code' => (string) $o['code'], 'adset' => (string) $o['adset_id'], 'name' => (string) ($o['adset'] ?? ''),
+            'from' => (string) ($o['from_campaign'] ?? ''), 'campaign' => $campaignMetaId, 'min' => isset($min[0]) ? round((float) $min[0], 2) : null],
+            array_filter($launch, fn ($o) => ($o['how'] ?? 'bank') === 'copy' && !empty($o['adset_id']))));
+    }
+
     public static function uploads(array $codes, ?string $campaignMetaId, ?array $min): array
     {
         if ($campaignMetaId === null || $campaignMetaId === '') {
@@ -927,6 +949,7 @@ final class UrgentList
             'steps' => $launch ? [self::open($c['campaign'] ?? null, $short, $c['city']), ...self::launchSteps($launch, self::newMin($c['campaign'] ?? null, $n))] : [],
             'batches' => self::bankCodes($launch), 'copy' => $launch ? self::urlTags() : null,
             'upload' => self::uploads(self::bankCodes($launch), (string) $c['campaign_meta_id'], self::newMin($c['campaign'] ?? null, $n)), // .155
+            'duplicate' => self::duplicates($launch, (string) $c['campaign_meta_id'], self::newMin($c['campaign'] ?? null, $n)), // .192
             'why' => match (true) {
                 $live === 0 => 'No queda ningún batch vivo: la campaña no tiene anuncios que mostrar',
                 $live < self::MIN_LIVE => "Solo queda 1 batch vivo: {$budget} cae todo en él; con 2, Meta reparte",

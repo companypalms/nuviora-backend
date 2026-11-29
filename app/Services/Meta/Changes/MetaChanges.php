@@ -344,6 +344,7 @@ class MetaChanges
                 'ads_off' => 'ads_off',
                 'campaign_off' => 'pause',
                 'min_off' => 'min_off',
+                'revive', 'duplicate' => 'new_batch', // .192: lo que creó
                 default => (float) ($a->after['budget'] ?? 0) > (float) ($a->before['budget'] ?? 0) ? 'raise' : 'lower',
             };
             if ($day) {

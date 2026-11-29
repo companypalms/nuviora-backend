@@ -75,6 +75,19 @@ function metaPresupuesto190(array $o = []): ChangeGateway
         public function adsetMin(string $adsetId, int $cents): void
         {
         }
+        public function copyAdset(string $adsetId, string $campaignId): string
+        {
+            return '';
+        }
+
+        public function updateAdset(string $adsetId, array $fields): void
+        {
+        }
+
+        public function createAd(string $act, string $adsetId, string $name, string $creativeId): string
+        {
+            return '';
+        }
     };
 }
 

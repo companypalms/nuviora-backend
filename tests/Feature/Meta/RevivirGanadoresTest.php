@@ -117,7 +117,7 @@ describe('.166: qué ganador se revive en una ciudad', function () {
         $r = $d['campaigns'][REVIVIR_CBO]['numbers']['revive'];
 
         expect($d['campaigns'][REVIVIR_CBO]['action']['key'])->toBe('hold')
-            ->and($r)->toBe(['creative_id' => 1, 'label' => 'C0145 VAGO', 'ad' => 'C0145 VAGO', 'adset' => 'B0120 VAGO', 'adset_active' => true,
+            ->and($r)->toBe(['creative_id' => 1, 'label' => 'C0145 VAGO', 'ad' => 'C0145 VAGO', 'ad_id' => 'a1', 'adset_id' => 's1', 'adset' => 'B0120 VAGO', 'adset_active' => true,
                 'where' => 'new', 'purchases' => 25.0, 'spend' => 100.0, 'cpa' => 4.0, 'limit' => 4.85, 'c' => 4.0, 'be' => 5.7, 'gain' => 42.5,
                 'last_spend' => '2026-10-19', 'rest_days' => 22]);
     });

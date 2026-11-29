@@ -30,4 +30,13 @@ interface ChangeGateway
 
     /** `.191`: el gasto mínimo diario de un ad set, en centavos (0 lo quita). */
     public function adsetMin(string $adsetId, int $cents): void;
+
+    /** `.192`: copia un ad set (sin sus anuncios) en esa campaña, apagado. @return string el ad set nuevo */
+    public function copyAdset(string $adsetId, string $campaignId): string;
+
+    /** `.192`: el nombre, el gasto mínimo o el estado de un ad set (MetaWriter::ADSET_FIELDS). */
+    public function updateAdset(string $adsetId, array $fields): void;
+
+    /** `.192`: un anuncio nuevo con un creativo que ya existe (el mismo post). @return string el anuncio nuevo */
+    public function createAd(string $act, string $adsetId, string $name, string $creativeId): string;
 }

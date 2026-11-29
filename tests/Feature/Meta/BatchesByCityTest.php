@@ -97,7 +97,7 @@ describe('.87: los batches por ciudad, con números de Meta de verdad', function
         expect($d['campaigns'][ARAGUA]['numbers']['offers'])->toBe([['code' => 'B0103', 'how' => 'bank']])
             ->and($d['campaigns'][CARABOBO]['numbers']['offers'])->toBe([
                 ['code' => 'B0103', 'how' => 'bank'],
-                ['code' => 'B0102', 'how' => 'copy', 'adset' => 'B0102 FAS', 'campaign' => 'FLEXISTEP | ARAGUA', 'city' => 'Aragua', 'verdict' => 'Sin datos'],
+                ['code' => 'B0102', 'how' => 'copy', 'adset' => 'B0102 FAS', 'adset_id' => '120000000000000011', 'from_campaign' => '120000000000000001', 'campaign' => 'FLEXISTEP | ARAGUA', 'city' => 'Aragua', 'verdict' => 'Sin datos'],
             ]);
     });
 

@@ -1069,7 +1069,9 @@ class MetaDecisions
             usort($from, fn ($a, $b) => $rankOf($a) <=> $rankOf($b));
             $v = $out['adsets'][$from[0]['meta_id']] ?? null;
             $c = $f['campaigns'][(string) $from[0]['campaign_meta_id']] ?? [];
-            $offer = ['code' => $code, 'how' => 'copy', 'adset' => (string) $from[0]['name'], 'campaign' => $c['name'] ?? null, 'city' => $c['city'] ?? null,
+            // .192: con los números de Meta del ad set y de su campaña, para duplicarlo desde la misión con «Aprobar»
+            $offer = ['code' => $code, 'how' => 'copy', 'adset' => (string) $from[0]['name'], 'adset_id' => (string) $from[0]['meta_id'],
+                'from_campaign' => (string) $from[0]['campaign_meta_id'], 'campaign' => $c['name'] ?? null, 'city' => $c['city'] ?? null,
                 'verdict' => $v['label'] ?? null, '_rank' => $rankOf($from[0])];
             if (in_array($v['key'] ?? null, ['proven', 'promising'], true)) {
                 $good[] = $offer;
