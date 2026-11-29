@@ -592,8 +592,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
 
     /**---------------------
      * META ADS (documento de Fran del 2026-10-08, Módulo 2). Credenciales de Meta, gasto y métricas del negocio: solo el
-     * Administrador (§44). Todo es lectura de Meta: nada de esto modifica campañas, presupuestos ni anuncios (§1). La única
-     * excepción es "Aprobar y subir" (.155, /uploads): crea ad sets y anuncios de los batches que aprueba el dueño.
+     * Administrador (§44). Todo es lectura de Meta: nada de esto modifica campañas, presupuestos ni anuncios (§1). Las
+     * excepciones, solo con la aprobación del dueño: "Aprobar y subir" (.155, /uploads) crea ad sets y anuncios de los batches,
+     * y "Aprobar" en las misiones de presupuesto (.190, /actions) cambia el presupuesto de una campaña (como mucho 20 %).
      * ---------------------**/
     Route::middleware('role:Admin')->prefix('meta')->group(function () {
         Route::get('/connections', [\App\Http\Controllers\MetaConnectionController::class, 'index']);
@@ -646,6 +647,11 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/uploads', [\App\Http\Controllers\MetaUploadController::class, 'store'])->middleware('throttle:10,1');
         Route::post('/uploads/{upload}/retry', [\App\Http\Controllers\MetaUploadController::class, 'retry'])->whereNumber('upload')->middleware('throttle:10,1');
         Route::put('/uploads/settings', [\App\Http\Controllers\MetaUploadController::class, 'settings']);
+        // .190: "Aprobar" en las misiones de presupuesto: el sistema cambia el presupuesto de la campaña en Meta (como mucho 20 %)
+        Route::get('/actions', [\App\Http\Controllers\MetaActionController::class, 'index']);
+        Route::post('/actions/plan', [\App\Http\Controllers\MetaActionController::class, 'plan'])->middleware('throttle:20,1');
+        Route::post('/actions', [\App\Http\Controllers\MetaActionController::class, 'store'])->middleware('throttle:10,1');
+        Route::put('/actions/settings', [\App\Http\Controllers\MetaActionController::class, 'settings']);
         // Etapa 5, paso 6a: las landings medidas una por una
         Route::get('/landings', [\App\Http\Controllers\MetaLandingsController::class, 'index']);
         Route::put('/landings/{landing}', [\App\Http\Controllers\MetaLandingsController::class, 'update'])->whereNumber('landing');

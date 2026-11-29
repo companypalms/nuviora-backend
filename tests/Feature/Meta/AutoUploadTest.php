@@ -473,10 +473,19 @@ describe('La subida', function () use ($aprobar) {
 });
 
 describe('El escritor de Meta', function () {
-    it('solo crea: videos, imágenes, creativos, anuncios y la copia de un ad set; nunca borra', function () {
+    it('crea videos, imágenes, creativos, anuncios y la copia de un ad set, y (.190) cambia el presupuesto de una campaña; nunca borra', function () {
         $publicos = collect((new ReflectionClass(MetaWriter::class))->getMethods(ReflectionMethod::IS_PUBLIC))->map->getName()->sort()->values()->all();
 
-        expect($publicos)->toBe(['__construct', 'ad', 'copyAdset', 'creative', 'for', 'image', 'updateAdset', 'videoFromFile', 'videoFromUrl']);
+        expect($publicos)->toBe(['__construct', 'ad', 'campaignBudget', 'copyAdset', 'creative', 'for', 'image', 'updateAdset', 'videoFromFile', 'videoFromUrl']);
+    });
+
+    it('.190: un estado solo puede ser ACTIVE o PAUSED, nunca DELETED ni ARCHIVED', function () {
+        Http::fake();
+        $w = new MetaWriter('EAAtokenFalso155');
+
+        expect(fn () => $w->updateAdset('123', ['status' => 'DELETED']))->toThrow(InvalidArgumentException::class)
+            ->and(fn () => $w->updateAdset('123', ['status' => 'ARCHIVED']))->toThrow(InvalidArgumentException::class);
+        Http::assertNothingSent();
     });
 
     it('al ad set solo le cambia el nombre, el gasto mínimo o el estado', function () {

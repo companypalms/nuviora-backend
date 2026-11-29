@@ -69,7 +69,7 @@ class DecisionSettings
         'scale_big_pct' => [20, 1, 20],
         'scale_mid_pct' => [15, 1, 20],
         'scale_small_pct' => [10, 1, 20],        // menos de un 10 % debajo de C
-        'decrease_pct' => [20, 1, 90],           // −20 % si sigue en el BE o encima…
+        'decrease_pct' => [20, 1, 20],           // −20 % si sigue en el BE o encima… (.190: nunca más de 20 %, la regla del dueño)
         'decrease_after_days' => [2, 1, 30],     // …2 días cerrados después de intervenir
         'pause_after_days' => [5, 1, 60],        // pausar la ciudad a los 5 días cerrados
         // .123 (dueño, 2026-11-09): entre C y BE, un cambio grande a la vez: primero el batch nuevo y, si en 3 días cerrados no

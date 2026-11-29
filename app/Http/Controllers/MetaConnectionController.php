@@ -6,6 +6,7 @@ use App\Jobs\SyncMetaConnection;
 use App\Models\MetaAdAccount;
 use App\Models\MetaConnection;
 use App\Models\MetaSyncLog;
+use App\Services\Meta\Apply\MetaApply;
 use App\Services\Meta\MetaApiException;
 use App\Services\Meta\MetaClient;
 use App\Services\Meta\MetaConnectionService;
@@ -36,6 +37,7 @@ class MetaConnectionController extends Controller
             'graph_version' => config('services.meta.graph_version'),
             'connections' => $connections->map(fn (MetaConnection $c) => $this->present($c, $owners)),
             'upload_on' => MetaUploads::on(), // .155: el interruptor «Subir a Meta»
+            'budget_on' => MetaApply::on(), // .190: el interruptor «Cambiar presupuestos»
         ]);
     }
 

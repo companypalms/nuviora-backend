@@ -10,9 +10,11 @@ use Illuminate\Support\Facades\Http;
 /**
  * `.155`: lo único que el sistema puede escribir en Meta, para "Aprobar y subir" (dueño, 2026-11-17). Va aparte de
  * MetaClient, que sigue siendo de solo lectura.
- * - Solo crea: videos, imágenes, creativos y anuncios, y copia un ad set dentro de su misma campaña.
+ * - Crea videos, imágenes, creativos y anuncios, y copia un ad set dentro de su misma campaña.
  * - Del ad set nuevo solo cambia el nombre, el gasto mínimo y si está prendido.
- * - No tiene ningún método para borrar, ni para tocar el presupuesto de una campaña.
+ * - `.190`: el presupuesto diario de una campaña, como mucho un 20 % de una vez (la regla del dueño queda aquí, no solo
+ *   en el análisis), y solo cuando el dueño lo aprobó (Apply\MetaApply).
+ * - No tiene ningún método para borrar: un estado solo puede ser ACTIVE o PAUSED (nunca DELETED ni ARCHIVED).
  * - El token va en la cabecera, como en MetaClient, y nunca queda en un mensaje de error.
  */
 final class MetaWriter
@@ -22,6 +24,12 @@ final class MetaWriter
 
     /** Lo único que se le cambia a un ad set. */
     public const ADSET_FIELDS = ['name', 'status', 'daily_min_spend_target'];
+
+    /** Los únicos estados que se pueden poner: prender o apagar, nunca borrar ni archivar. */
+    public const STATUSES = ['ACTIVE', 'PAUSED'];
+
+    /** `.190` (dueño, 2026-11-02: "nunca más de 20 % en 24 h"): lo más que cambia un presupuesto de una vez. */
+    public const BUDGET_MAX_PCT = 20;
 
     private string $version;
 
@@ -81,6 +89,24 @@ final class MetaWriter
         $this->post(self::BASE, $adsetId, $fields);
     }
 
+    /**
+     * `.190`: el presupuesto diario de una campaña (CBO), en centavos de la moneda de la cuenta. Solo si sabe de cuánto
+     * parte y el cambio es como mucho un 20 %; si no, ni llama a Meta.
+     */
+    public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void
+    {
+        if (!preg_match('/^\d+$/', $campaignId) || $fromCents <= 0 || $toCents <= 0) {
+            throw new \InvalidArgumentException('Falta la campaña o el presupuesto.');
+        }
+        if (abs($toCents - $fromCents) > (int) ceil($fromCents * self::BUDGET_MAX_PCT / 100)) {
+            throw new \InvalidArgumentException('Un presupuesto no cambia más de ' . self::BUDGET_MAX_PCT . ' % de una vez.');
+        }
+        $r = $this->post(self::BASE, $campaignId, ['daily_budget' => $toCents]);
+        if (($r['success'] ?? null) !== true) {
+            throw new MetaApiException(MetaApiException::META, 'Meta no confirmó el presupuesto nuevo.');
+        }
+    }
+
     /** @return string el id del creativo */
     public function creative(string $act, array $spec): string
     {
@@ -98,6 +124,12 @@ final class MetaWriter
     {
         if (!preg_match('#^(act_\d+/(advideos|adimages|adcreatives|ads)|\d+/copies|\d+)$#', $path)) {
             throw new \InvalidArgumentException("No se escribe en {$path}.");
+        }
+        // .190: nunca borrar ni archivar, por ningún camino
+        foreach (['status', 'status_option'] as $field) {
+            if (array_key_exists($field, $params) && !in_array($params[$field], self::STATUSES, true)) {
+                throw new \InvalidArgumentException('Un estado solo puede ser ' . implode(' o ', self::STATUSES) . '.');
+            }
         }
         $proof = $this->appSecret ? hash_hmac('sha256', $this->token, $this->appSecret) : null;
         if ($proof) {

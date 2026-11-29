@@ -1,0 +1,24 @@
+<?php
+
+namespace App\Services\Meta\Apply;
+
+/**
+ * `.190`: lo que necesita "Aprobar" para cambiar algo en Meta: leer cómo está ahora y cambiarlo. El de verdad
+ * (MetaChangeGateway) y el simulado de esta PC (FakeChangeGateway); va aparte del de "Aprobar y subir" (.155).
+ */
+interface ChangeGateway
+{
+    /**
+     * La campaña como está ahora en Meta.
+     *
+     * @return array{id?: string, name?: string, status?: string, effective_status?: string, daily_budget?: string|int,
+     *               lifetime_budget?: string|int, bid_strategy?: string} los montos en centavos, como los da Meta
+     */
+    public function campaign(string $campaignId): array;
+
+    /** El presupuesto diario de la campaña, en centavos (MetaWriter: como mucho un 20 % de una vez). */
+    public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void;
+
+    /** Los permisos del token ahora mismo, o null si Meta no los quiso decir. */
+    public function scopes(): ?array;
+}

@@ -9,6 +9,7 @@ use App\Models\NewProductMission;
 use App\Models\Setting;
 use App\Models\StoredFile;
 use App\Services\Meta\Analysis\AnalysisSender;
+use App\Services\Meta\Apply\MetaApply;
 use App\Services\Meta\Analysis\DayStreak;
 use App\Services\Meta\Analysis\MetaAnalyzer;
 use App\Services\Meta\Decisions\Readers\OpsFacts;
@@ -50,6 +51,7 @@ class MetaAnalysisController extends Controller
             'queue_pending' => CreativeBatch::where('status', 'proposed')->count(), // paso 4b
             'new_product' => $this->newProduct(), // .118
             'upload_on' => MetaUploads::on(), // .155: «Aprobar y subir»
+            'budget_on' => MetaApply::on(), // .190: «Aprobar» en las misiones de presupuesto
         ]);
     }
 

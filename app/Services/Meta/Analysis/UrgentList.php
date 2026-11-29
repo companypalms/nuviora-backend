@@ -2,6 +2,7 @@
 
 namespace App\Services\Meta\Analysis;
 
+use App\Services\Meta\Apply\ApplyRules;
 use App\Services\Meta\CampaignNameTargets;
 use App\Services\Meta\Decisions\Rules\AdRules;
 use App\Services\Meta\Products\AngleRest;
@@ -184,6 +185,8 @@ final class UrgentList
                     'copy' => $wait ? null : $mission['copy'],
                     // .155: los de la banca que el sistema puede subir solo a esta campaña (prender una campaña, no)
                     'upload' => $wait || $kind === 'relaunch' ? [] : self::uploads($mission['batches'], (string) $c['campaign_meta_id'], self::newMin($c['campaign'] ?? null, $n)),
+                    // .190: lo que el sistema cambia solo en Meta si el dueño lo aprueba (subir, bajar o devolver la subida)
+                    'budget' => self::budget($kind, $a, (string) $c['campaign_meta_id'], $wait),
                     'why' => self::why($kind, $a, $n),
                     'detail' => array_values(array_filter([...($wait ? [] : $mission['lines']), ...self::numbers($n), $a['reading'], $a['proposal'], ...$c['notes'], ...$c['budget_notes'],
                         count($prune) > self::NAMES_IN_STEP ? 'Todos los anuncios a apagar: ' . CreativeCalls::join($prune) . '.' : null, self::liveLine($n), self::creativesLine($n)])),
@@ -483,6 +486,16 @@ final class UrgentList
     }
 
     /** `.82`: cuánto presupuesto por día mueve la tarea: lo que se baja o se pausa (cut) y lo que se sube (add). */
+    /** `.190`: la campaña y de cuánto a cuánto, en las misiones de presupuesto que se pueden aprobar; si no, null. */
+    private static function budget(string $kind, array $a, string $campaign, bool $wait): ?array
+    {
+        $from = (float) ($a['from'] ?? 0);
+        $to = (float) ($a['to'] ?? 0);
+
+        return !$wait && $campaign !== '' && in_array($kind, ApplyRules::KINDS, true) && $from > 0 && $to > 0
+            ? ['campaign' => $campaign, 'from' => round($from, 2), 'to' => round($to, 2)] : null;
+    }
+
     private static function money(string $kind, array $a, ?array $n): ?array
     {
         $from = $a['from'] ?? null;

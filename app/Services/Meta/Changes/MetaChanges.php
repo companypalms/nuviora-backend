@@ -4,6 +4,7 @@ namespace App\Services\Meta\Changes;
 
 use App\Constants\OrderStatus;
 use App\Models\CreativeBatch;
+use App\Models\MetaAction;
 use App\Models\MetaAnalysis;
 use App\Models\MetaChange;
 use App\Models\Status;
@@ -14,6 +15,7 @@ use App\Services\Meta\Queue\EditorWork;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * `.131` "Historial de cambios", con la base de datos (las reglas, en ChangeRules). Solo lee Meta (lo que ya trajo la
@@ -326,6 +328,27 @@ class MetaChanges
     }
 
     /**
+     * `.190`: quién aprobó cada cambio de presupuesto que hizo el sistema ("Aprobar" en la misión), por campaña y día de
+     * Venezuela, como "raise" o "lower" (los tipos del historial). @return array<string, array<string, string>>
+     */
+    private static function bySystem(array $campaigns): array
+    {
+        if ($campaigns === [] || !Schema::hasTable('meta_actions')) {
+            return [];
+        }
+        $out = [];
+        foreach (MetaAction::with('requester:id,names')->where('status', 'done')->whereIn('campaign_meta_id', $campaigns)->get() as $a) {
+            $day = $a->finished_at?->copy()->timezone(config('app.timezone'))->toDateString();
+            $kind = (float) ($a->after['budget'] ?? 0) > (float) ($a->before['budget'] ?? 0) ? 'raise' : 'lower';
+            if ($day) {
+                $out["{$a->campaign_meta_id}|{$day}"][$kind] = $a->requester?->names ?? 'el dueño';
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Lo que ve el dueño: el marcador, los cambios (los últimos 300, con los filtros) y las opciones de los filtros.
      *
      * @param array{product_id?: ?int, city?: ?string, kind?: ?string, result?: ?string} $f
@@ -337,6 +360,7 @@ class MetaChanges
             ->when($f['kind'] ?? null, fn ($w, $v) => $w->where('kind', $v))->when($f['result'] ?? null, fn ($w, $v) => $w->where('result', $v))
             ->orderByDesc('changed_at')->orderByDesc('id')->limit(300)->get();
         $names = DB::table('meta_campaigns')->whereIn('meta_id', $rows->pluck('campaign_meta_id')->unique()->all())->pluck('name', 'meta_id');
+        $bySystem = self::bySystem($rows->pluck('campaign_meta_id')->unique()->values()->all());
 
         $all = $scope(MetaChange::query())->get(['kind', 'result']);
         $count = fn ($rs, string $r) => $rs->where('result', $r)->count();
@@ -360,6 +384,8 @@ class MetaChanges
                 'hypothesis' => $c->hypothesis, 'criterion' => $c->criterion, 'c' => $c->target_c, 'be' => $c->target_be,
                 'before' => $c->before, 'after' => $c->kind === 'new_batch' ? null : $c->after, 'result' => $c->result, 'result_label' => ChangeRules::RESULTS[$c->result] ?? $c->result,
                 'result_text' => $c->result_text, 'note' => $c->note, 'metric' => $c->kind === 'new_batch' ? ($c->after['metric'] ?? null) : null,
+                // .190: si lo hizo el sistema porque lo aprobaste (quién lo aprobó)
+                'by_system' => $bySystem[$c->campaign_meta_id . '|' . $c->date->toDateString()][$c->kind] ?? null,
             ])->values()->all(),
             'products' => MetaChange::query()->join('products as p', 'p.id', '=', 'meta_changes.product_id')->distinct()
                 ->get(['p.id', 'p.title', 'p.showable_name'])->map(fn ($p) => ['id' => (int) $p->id, 'name' => $p->showable_name ?: $p->title])->sortBy('name')->values()->all(),
