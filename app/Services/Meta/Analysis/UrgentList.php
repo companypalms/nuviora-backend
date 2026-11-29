@@ -443,6 +443,7 @@ final class UrgentList
         // .124: el gasto mínimo de cada ad set nuevo y los parámetros de URL de sus anuncios
         $c = $t['target'] ?? null;
         $uploads = [];
+        $create = null;
         if ($t['campaigns'] !== []) {
             // .155: cada batch del testeo en cada campaña del producto, con el gasto mínimo del CPA de su nombre (o tu C)
             foreach ($t['campaigns'] as $camp) {
@@ -472,12 +473,17 @@ final class UrgentList
                     . " por día (tu regla: C × {$n} batches × " . AdRules::num($t['min']) . ' a ' . AdRules::num($t['max']) . ').' : null,
                 ...self::newAdSteps($n, $c ? [(float) $c, 'tu CPA de referencia'] : null),
             ]));
+            // .193: lo que necesita «Aprobar» para montar las campañas solo (MetaNewCampaigns)
+            $create = $t['cities'] ? ['product_id' => $t['product_id'], 'product' => $t['product'], 'cities' => array_values($t['cities']),
+                'date' => $t['date'] ?? null, 'min' => $c !== null ? (float) $c : null, 'mult' => (float) $t['min'],
+                'budget' => $c !== null ? round($c * $n * $t['min'], 2) : null, 'batches' => array_values(array_map('strval', array_column($t['batches'], 'code'))),
+                'linked' => (bool) $t['linked'], 'landing_pending' => (bool) ($t['landing_pending'] ?? false)] : null;
         }
 
         return ['key' => "{$t['product_id']}:test:{$t['round']}", 'product_id' => $t['product_id'], 'product' => $t['product'], 'urgency' => null,
             'city' => null, 'kind' => 'launch_test', 'label' => 'Testeo', 'tone' => 'success', 'text' => "{$why}.", 'where' => $short,
             'title' => $title, 'steps' => $steps, 'batches' => array_values(array_map('strval', array_column($t['batches'], 'code'))), 'copy' => self::urlTags(), 'why' => $why,
-            'upload' => $uploads,
+            'upload' => $uploads, 'new_campaigns' => $create,
             'detail' => [], 'money' => null, 'severity' => self::SEVERITY['launch_test'], 'group' => self::GROUP['launch_test']];
     }
 

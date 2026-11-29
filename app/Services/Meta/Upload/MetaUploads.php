@@ -5,6 +5,7 @@ namespace App\Services\Meta\Upload;
 use App\Jobs\RunMetaUpload;
 use App\Jobs\SyncMetaConnection;
 use App\Models\CreativeBatch;
+use App\Models\MetaAction;
 use App\Models\MetaAnalysis;
 use App\Models\MetaUpload;
 use App\Models\Setting;
@@ -85,19 +86,28 @@ class MetaUploads
         }
         $out = [];
         foreach ($plans as $i => $plan) {
-            // Una que falló antes sigue con lo que ya había creado (no se repite nada)
-            $u = MetaUpload::firstOrNew(['creative_batch_id' => $plan['batch']['id'], 'campaign_meta_id' => (string) $targets[$i]['campaign']]);
-            $u->fill([
-                'meta_ad_account_id' => $plan['account']['id'], 'meta_analysis_id' => $analysis->id, 'mission_key' => $key,
-                'status' => 'queued', 'step' => null, 'paused' => $u->exists ? $u->paused : self::pausedNext(), 'plan' => $plan,
-                'created' => $u->exists ? $u->created : null, 'error' => null, 'attempts' => $u->attempts + 1, 'requested_by' => $by?->id,
-                'started_at' => null, 'waiting_since' => null, 'finished_at' => null,
-            ])->save();
-            RunMetaUpload::dispatch($u->id);
-            $out[] = $u;
+            $out[] = self::queue($plan, (string) $targets[$i]['campaign'], $analysis, $key, $by);
         }
 
         return $out;
+    }
+
+    /**
+     * Una subida a la cola "meta" (la hace MetaUploader). Una que falló antes sigue con lo que ya había creado (no se repite
+     * nada). `.193`: también la usan las campañas nuevas del testeo, siempre en pausa.
+     */
+    public static function queue(array $plan, string $campaignMetaId, MetaAnalysis $analysis, string $key, ?User $by, ?bool $paused = null): MetaUpload
+    {
+        $u = MetaUpload::firstOrNew(['creative_batch_id' => $plan['batch']['id'], 'campaign_meta_id' => $campaignMetaId]);
+        $u->fill([
+            'meta_ad_account_id' => $plan['account']['id'], 'meta_analysis_id' => $analysis->id, 'mission_key' => $key,
+            'status' => 'queued', 'step' => null, 'paused' => $u->exists ? $u->paused : ($paused ?? self::pausedNext()), 'plan' => $plan,
+            'created' => $u->exists ? $u->created : null, 'error' => null, 'attempts' => $u->attempts + 1, 'requested_by' => $by?->id,
+            'started_at' => null, 'waiting_since' => null, 'finished_at' => null,
+        ])->save();
+        RunMetaUpload::dispatch($u->id);
+
+        return $u;
     }
 
     /** "Reintentar": sigue donde se quedó (lo creado se guarda y no se repite). */
@@ -131,12 +141,17 @@ class MetaUploads
         $count = ['files' => count($plan['ads'] ?? []), 'files_done' => count($made['media'] ?? []),
             'ads' => count($plan['ads'] ?? []), 'ads_done' => count($made['ads'] ?? [])];
         $stuck = self::stuck($u);
+        $fresh = ($plan['new_campaign'] ?? false) && $u->status === 'done'; // .193: en una campaña nueva, que sigue apagada
 
         return [
             'id' => $u->id, 'key' => $u->mission_key, 'batch' => $plan['batch']['code'] ?? null, 'campaign' => $plan['campaign']['name'] ?? null,
-            'adset' => $plan['adset_name'] ?? null, 'status' => $u->status, 'paused' => $u->paused,
-            'text' => $stuck ? 'Parece trabada (más de 10 minutos sin avanzar): «Reintentar» sigue donde se quedó.'
-                : UploadRules::progress($u->status, $u->step, $count, $u->paused, (string) ($plan['adset_name'] ?? ''), $u->error),
+            'city' => $plan['batch']['city'] ?? null, 'adset' => $plan['adset_name'] ?? null, 'status' => $u->status, 'paused' => $u->paused,
+            'text' => match (true) {
+                $stuck => 'Parece trabada (más de 10 minutos sin avanzar): «Reintentar» sigue donde se quedó.',
+                $fresh => 'Listo: «' . ($plan['adset_name'] ?? '') . '» con ' . ($count['ads'] === 1 ? 'su anuncio' : "sus {$count['ads']} anuncios")
+                    . ', en la campaña nueva, que sigue APAGADA.',
+                default => UploadRules::progress($u->status, $u->step, $count, $u->paused, (string) ($plan['adset_name'] ?? ''), $u->error),
+            },
             'can_retry' => $u->status === 'failed' || $stuck,
             'finished_at' => $u->finished_at?->toIso8601String(),
         ];
@@ -162,10 +177,15 @@ class MetaUploads
                     SyncMetaConnection::dispatch($u->account->meta_connection_id, 'scheduled', null, ['account' => $u->meta_ad_account_id]);
                 }
             }
-            $message = $u->status === 'done'
-                ? ($u->paused ? "{$code} quedó subido EN PAUSA en {$plan['campaign']['name']}: revísalo y préndelo en el Administrador."
-                    : "{$code} quedó subido y prendido en {$plan['campaign']['name']}.")
-                : "No se pudo subir {$code} a Meta: {$u->error}.";
+            $message = match (true) {
+                (bool) ($plan['new_campaign'] ?? false) => self::newCampaignMessage($u, $code), // .193
+                $u->status === 'done' => $u->paused ? "{$code} quedó subido EN PAUSA en {$plan['campaign']['name']}: revísalo y préndelo en el Administrador."
+                    : "{$code} quedó subido y prendido en {$plan['campaign']['name']}.",
+                default => "No se pudo subir {$code} a Meta: {$u->error}.",
+            };
+            if ($message === null) {
+                return;
+            }
             foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin', 'Master']))->get() as $owner) {
                 $owner->notify(new MetaWorkNotification('meta_ready', $message, '/meta-ads/analisis'));
             }
@@ -174,11 +194,40 @@ class MetaUploads
         }
     }
 
+    /**
+     * `.193`: las subidas de las campañas nuevas avisan una sola vez, cuando terminan todas (y cada una que falla). Las
+     * campañas siguen apagadas: las prende el dueño.
+     */
+    private static function newCampaignMessage(MetaUpload $u, string $code): ?string
+    {
+        if ($u->status !== 'done') {
+            return "No se pudo subir {$code} a la campaña nueva " . ($u->plan['campaign']['name'] ?? '') . ": {$u->error}. En la misión, «Reintentar» sigue donde se quedó.";
+        }
+        // Mientras se crean las campañas todavía faltan subidas por poner en la cola: al terminar avisa MetaNewCampaigns
+        $creating = MetaAction::where('meta_analysis_id', $u->meta_analysis_id)->where('mission_key', $u->mission_key)->value('status') === 'running';
+
+        return $creating ? null : self::newCampaignsDone((int) $u->meta_analysis_id, (string) $u->mission_key);
+    }
+
+    /** `.193`: si ya terminaron todas las subidas de las campañas nuevas de la misión, el aviso; si falta alguna, null. */
+    public static function newCampaignsDone(int $analysisId, string $key): ?string
+    {
+        $all = MetaUpload::where('meta_analysis_id', $analysisId)->where('mission_key', $key)->get();
+        if ($all->isEmpty() || $all->contains(fn (MetaUpload $x) => $x->isOpen())) {
+            return null; // faltan otras: avisa la última
+        }
+        $failed = $all->where('status', 'failed')->count();
+
+        return 'Los batches del testeo de ' . ($all->first()->plan['batch']['product'] ?? 'tu producto nuevo') . ' quedaron subidos en sus campañas nuevas, que siguen APAGADAS: '
+            . 'revísalas y préndelas tú en el Administrador de anuncios.' . ($failed ? " {$failed} no se pudieron subir: míralos en la misión." : '');
+    }
+
     /** Con todas las subidas de la misión listas y prendidas, la misión queda hecha (las en pausa las marca el dueño). */
     private static function markMission(MetaUpload $u): void
     {
         $analysis = $u->meta_analysis_id ? MetaAnalysis::find($u->meta_analysis_id) : null;
-        if (!$analysis || !$u->mission_key) {
+        // .193: la de las campañas nuevas la marca el dueño, cuando las prende
+        if (!$analysis || !$u->mission_key || ($u->plan['new_campaign'] ?? false)) {
             return;
         }
         $all = MetaUpload::where('meta_analysis_id', $analysis->id)->where('mission_key', $u->mission_key)->get();

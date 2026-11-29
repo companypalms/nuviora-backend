@@ -119,7 +119,45 @@ class UploadPlanner
             $problems[] = 'El anuncio de donde se copia no tiene landing.';
         }
 
-        // Un anuncio por pieza, con su archivo (.90: el del almacén; las entregas viejas, el de Drive)
+        ['ads' => $ads, 'problems' => $fileProblems] = $this->files($batch, $checkFiles);
+        array_push($problems, ...$fileProblems);
+        $paused = $upload ? MetaUploads::pausedNext() : null;
+        $warnings[] = match (true) {
+            $paused === true => 'Se crea EN PAUSA (una de tus primeras ' . UploadRules::PAUSED_FIRST . ' subidas): revísalo en el Administrador de anuncios y préndelo tú.',
+            $min !== null => 'Se crea PRENDIDO, con un gasto mínimo de $' . number_format($min, 2) . ' por día: empieza a gastar del presupuesto de la campaña en cuanto Meta aprueba los anuncios.',
+            default => 'Los anuncios se crean ENCENDIDOS: empiezan a gastar del presupuesto de la campaña en cuanto Meta los aprueba.',
+        };
+
+        return [
+            'batch' => ['id' => $batch->id, 'code' => $code, 'product' => $this->productName($batch), 'angle' => $angle,
+                'city' => $batch->learningCity?->name, 'reference' => $batch->reference?->label],
+            'campaign' => $campaign ? ['meta_id' => $campaign->meta_id, 'name' => $campaign->name, 'budget' => $budget] : null,
+            'account' => $account ? ['id' => $account->id, 'meta_id' => $account->meta_id, 'name' => $account->name,
+                'connection' => $account->connection?->name, 'can_upload' => $canUpload] : null,
+            'min_spend' => $min, 'paused' => $paused,
+            'template_adset' => $template ? ['meta_id' => $template->meta_id, 'name' => $template->name, 'optimization_goal' => $template->optimization_goal] : null,
+            'adset_name' => $code ? UploadRules::adsetName($code, $angle) : null,
+            'status' => UploadRules::STATUS,
+            'texts' => $source ? ['from' => $from, 'title' => $source->ad_title, 'body' => $source->ad_body, 'landing_url' => $source->landing_url,
+                'url_tags' => UploadRules::urlTags($source->url_tags), 'creative_id' => $source->meta_creative_id] : null,
+            'ads' => $ads,
+            'problems' => array_values(array_unique($problems)),
+            'warnings' => $warnings,
+            'ready' => $problems === [],
+        ];
+    }
+
+    /**
+     * Un anuncio por pieza del batch, con su archivo (.90: el del almacén; las entregas viejas, el de Drive), y lo que falta.
+     * `.193`: también lo usan las campañas nuevas del testeo.
+     *
+     * @return array{ads: list<array>, problems: list<string>}
+     */
+    public function files(CreativeBatch $batch, bool $checkFiles = true): array
+    {
+        $batch->loadMissing(['pieces']);
+        $angle = $batch->angle_code;
+        $problems = [];
         $ads = [];
         $stored = StoredFile::whereIn('id', $batch->pieces->pluck('file_id')->filter()->all() ?: [0])->get()->keyBy('id');
         foreach ($batch->pieces->sortBy('position') as $piece) {
@@ -153,30 +191,8 @@ class UploadPlanner
         if ($ads === []) {
             $problems[] = 'El batch no tiene piezas.';
         }
-        $paused = $upload ? MetaUploads::pausedNext() : null;
-        $warnings[] = match (true) {
-            $paused === true => 'Se crea EN PAUSA (una de tus primeras ' . UploadRules::PAUSED_FIRST . ' subidas): revísalo en el Administrador de anuncios y préndelo tú.',
-            $min !== null => 'Se crea PRENDIDO, con un gasto mínimo de $' . number_format($min, 2) . ' por día: empieza a gastar del presupuesto de la campaña en cuanto Meta aprueba los anuncios.',
-            default => 'Los anuncios se crean ENCENDIDOS: empiezan a gastar del presupuesto de la campaña en cuanto Meta los aprueba.',
-        };
 
-        return [
-            'batch' => ['id' => $batch->id, 'code' => $code, 'product' => $this->productName($batch), 'angle' => $angle,
-                'city' => $batch->learningCity?->name, 'reference' => $batch->reference?->label],
-            'campaign' => $campaign ? ['meta_id' => $campaign->meta_id, 'name' => $campaign->name, 'budget' => $budget] : null,
-            'account' => $account ? ['id' => $account->id, 'meta_id' => $account->meta_id, 'name' => $account->name,
-                'connection' => $account->connection?->name, 'can_upload' => $canUpload] : null,
-            'min_spend' => $min, 'paused' => $paused,
-            'template_adset' => $template ? ['meta_id' => $template->meta_id, 'name' => $template->name, 'optimization_goal' => $template->optimization_goal] : null,
-            'adset_name' => $code ? UploadRules::adsetName($code, $angle) : null,
-            'status' => UploadRules::STATUS,
-            'texts' => $source ? ['from' => $from, 'title' => $source->ad_title, 'body' => $source->ad_body, 'landing_url' => $source->landing_url,
-                'url_tags' => UploadRules::urlTags($source->url_tags), 'creative_id' => $source->meta_creative_id] : null,
-            'ads' => $ads,
-            'problems' => array_values(array_unique($problems)),
-            'warnings' => $warnings,
-            'ready' => $problems === [],
-        ];
+        return ['ads' => $ads, 'problems' => $problems];
     }
 
     /**

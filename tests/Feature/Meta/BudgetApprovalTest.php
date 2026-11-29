@@ -88,6 +88,11 @@ function metaPresupuesto190(array $o = []): ChangeGateway
         {
             return '';
         }
+
+        public function createCampaign(string $act, array $fields): string
+        {
+            return '';
+        }
     };
 }
 

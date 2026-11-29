@@ -39,4 +39,7 @@ interface ChangeGateway
 
     /** `.192`: un anuncio nuevo con un creativo que ya existe (el mismo post). @return string el anuncio nuevo */
     public function createAd(string $act, string $adsetId, string $name, string $creativeId): string;
+
+    /** `.193`: una campaña nueva, apagada (MetaWriter::CAMPAIGN_FIELDS). @return string la campaña nueva */
+    public function createCampaign(string $act, array $fields): string;
 }

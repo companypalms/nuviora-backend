@@ -68,6 +68,11 @@ final class MetaChangeGateway implements ChangeGateway
         return $this->writer->ad($act, ['name' => $name, 'adset_id' => $adsetId, 'creative' => ['creative_id' => $creativeId], 'status' => 'ACTIVE']);
     }
 
+    public function createCampaign(string $act, array $fields): string
+    {
+        return $this->writer->createCampaign($act, $fields);
+    }
+
     public function scopes(): ?array
     {
         try {

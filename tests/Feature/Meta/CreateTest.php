@@ -82,6 +82,11 @@ function metaCrear192(array $o = []): ChangeGateway
 
             return $id;
         }
+
+        public function createCampaign(string $act, array $fields): string
+        {
+            return '';
+        }
     };
 }
 

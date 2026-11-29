@@ -345,9 +345,10 @@ class MetaChanges
                 'campaign_off' => 'pause',
                 'min_off' => 'min_off',
                 'revive', 'duplicate' => 'new_batch', // .192: lo que creó
+                'campaigns' => null, // .193: una campaña nueva no tiene un antes
                 default => (float) ($a->after['budget'] ?? 0) > (float) ($a->before['budget'] ?? 0) ? 'raise' : 'lower',
             };
-            if ($day) {
+            if ($day && $kind) {
                 $out["{$a->campaign_meta_id}|{$day}"][$kind] = $a->requester?->names ?? 'el dueño';
             }
         }

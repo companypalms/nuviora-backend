@@ -99,6 +99,17 @@ final class FakeChangeGateway implements ChangeGateway
         self::$changed[$adsetId] = array_merge(self::$changed[$adsetId] ?? [], $fields, isset($fields['status']) ? ['effective_status' => $fields['status']] : []);
     }
 
+    public function createCampaign(string $act, array $fields): string
+    {
+        if (array_diff(array_keys($fields), MetaWriter::CAMPAIGN_FIELDS) !== []) {
+            throw new \InvalidArgumentException('Una campaña nueva lleva solo su nombre, objetivo, presupuesto y estrategia.');
+        }
+        $id = 'sim' . ++self::$next;
+        self::$changed[$id] = ['id' => $id, 'status' => 'PAUSED', 'effective_status' => 'PAUSED'] + $fields;
+
+        return $id;
+    }
+
     public function createAd(string $act, string $adsetId, string $name, string $creativeId): string
     {
         $id = 'sim' . ++self::$next;

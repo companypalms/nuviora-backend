@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Http;
  *   en el análisis), y solo cuando el dueño lo aprobó (Apply\MetaApply).
  * - `.191`: prender o apagar un anuncio, un ad set o una campaña, y quitar el gasto mínimo de un ad set (en 0), cuando el
  *   dueño lo aprobó (Apply\MetaTurnOff).
+ * - `.193`: crear la campaña del testeo de un producto nuevo, siempre apagada (Apply\MetaNewCampaigns).
  * - No tiene ningún método para borrar: un estado solo puede ser ACTIVE o PAUSED (nunca DELETED ni ARCHIVED).
  * - El token va en la cabecera, como en MetaClient, y nunca queda en un mensaje de error.
  */
@@ -121,6 +122,24 @@ final class MetaWriter
         }
     }
 
+    /** `.193`: lo único que lleva una campaña nueva. */
+    public const CAMPAIGN_FIELDS = ['name', 'objective', 'status', 'special_ad_categories', 'daily_budget', 'bid_strategy', 'buying_type'];
+
+    /**
+     * `.193`: una campaña nueva (la del testeo de un producto nuevo), siempre APAGADA: el dueño la revisa y la prende.
+     * @return string el id de la campaña
+     */
+    public function createCampaign(string $act, array $fields): string
+    {
+        if (!preg_match('/^act_\d+$/', $act) || array_diff(array_keys($fields), self::CAMPAIGN_FIELDS) !== [] || empty($fields['name'])) {
+            throw new \InvalidArgumentException('Una campaña nueva lleva solo su nombre, objetivo, presupuesto y estrategia.');
+        }
+        $fields['status'] = 'PAUSED';
+        $fields['special_ad_categories'] ??= [];
+
+        return (string) $this->post(self::BASE, "{$act}/campaigns", $fields)['id'];
+    }
+
     /** @return string el id del creativo */
     public function creative(string $act, array $spec): string
     {
@@ -136,7 +155,7 @@ final class MetaWriter
     /** @param ?array{0: string, 1: string, 2: string} $file el campo, el contenido y el nombre del archivo */
     private function post(string $base, string $path, array $params, ?array $file = null): array
     {
-        if (!preg_match('#^(act_\d+/(advideos|adimages|adcreatives|ads)|\d+/copies|\d+)$#', $path)) {
+        if (!preg_match('#^(act_\d+/(advideos|adimages|adcreatives|ads|campaigns)|\d+/copies|\d+)$#', $path)) {
             throw new \InvalidArgumentException("No se escribe en {$path}.");
         }
         // .190: nunca borrar ni archivar, por ningún camino

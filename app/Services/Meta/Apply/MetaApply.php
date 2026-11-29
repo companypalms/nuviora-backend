@@ -141,6 +141,9 @@ class MetaApply
         if (in_array($a->kind, MetaCreate::KINDS, true)) {
             return MetaCreate::present($a); // .192: revivir y duplicar
         }
+        if (in_array($a->kind, MetaNewCampaigns::KINDS, true)) {
+            return MetaNewCampaigns::present($a); // .193: las campañas nuevas del testeo
+        }
         $from = (float) ($a->before['budget'] ?? 0);
         $to = (float) ($a->after['budget'] ?? 0);
         $change = AdRules::money($from) . ' → ' . AdRules::money($to);

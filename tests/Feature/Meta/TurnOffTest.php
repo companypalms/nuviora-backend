@@ -86,6 +86,11 @@ function metaApagar191(array $o = []): ChangeGateway
         {
             return '';
         }
+
+        public function createCampaign(string $act, array $fields): string
+        {
+            return '';
+        }
     };
 }
 

@@ -651,6 +651,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/actions', [\App\Http\Controllers\MetaActionController::class, 'index']);
         Route::post('/actions/plan', [\App\Http\Controllers\MetaActionController::class, 'plan'])->middleware('throttle:20,1');
         Route::post('/actions', [\App\Http\Controllers\MetaActionController::class, 'store'])->middleware('throttle:10,1');
+        Route::post('/actions/ad-text', [\App\Http\Controllers\MetaActionController::class, 'adText'])->middleware('throttle:10,1'); // .193
         Route::put('/actions/settings', [\App\Http\Controllers\MetaActionController::class, 'settings']);
         // Etapa 5, paso 6a: las landings medidas una por una
         Route::get('/landings', [\App\Http\Controllers\MetaLandingsController::class, 'index']);
