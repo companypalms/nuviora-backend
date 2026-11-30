@@ -10,6 +10,7 @@ use App\Models\Status;
 use App\Models\WhatsappMessage;
 use App\Services\WhatsAppService;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
@@ -20,6 +21,11 @@ use Illuminate\Support\Facades\Storage;
  * cerrada se sigue revisando hasta 24 horas después de la entrega (si el cliente escribe, sale en ese momento); si no
  * escribe, no se manda. Una sola vez por cliente y producto, y solo a los pedidos entregados desde que se subió el PDF.
  * Si Meta falla, se reintenta hasta 3 veces con 10 minutos entre intentos. n8n y su mensaje de Entregado no se tocan.
+ *
+ * `.195` (dueño, 2026-11-30, "A todos (plantilla)": la guía de cuidados del Solo Brillo tiene que llegarle a todos): con la
+ * ventana cerrada sale con la plantilla de Meta TEMPLATE (el PDF en el encabezado y un texto fijo), en cuanto Meta la tenga
+ * aprobada; mientras no lo esté, todo sigue como en la `.106`. Con la ventana abierta, igual que antes (gratis y con el
+ * texto del producto).
  */
 class DeliveryPdfSender
 {
@@ -27,6 +33,13 @@ class DeliveryPdfSender
     public const LOOKBACK_HOURS = 24;
     public const MAX_ATTEMPTS = 3;
     public const DEFAULT_CAPTION = '¡Hola {nombre}! 💕 Gracias por tu compra. Aquí tienes la guía de tu {producto} para que le saques el máximo provecho. Si tienes alguna duda, escríbenos por aquí 😊';
+
+    /** `.195`: la plantilla de Meta del PDF con la ventana cerrada (Utilidad, Español, encabezado Documento). */
+    public const TEMPLATE = 'guia_de_tu_producto';
+    public const TEMPLATE_TEXT = "¡Hola {{1}}! Te enviamos la guía de uso y cuidados de tu {{2}}. Léela antes de usarlo por primera vez: ahí están los pasos y las precauciones. Si tienes alguna duda, escríbenos por aquí 😊";
+    public const TEMPLATE_EXAMPLES = ['María', 'Solo Brillo'];
+    /** Cada cuánto se le vuelve a preguntar a Meta si la plantilla está aprobada (el comando corre cada minuto). */
+    public const TEMPLATE_CHECK_MINUTES = 10;
 
     public function __construct(private WhatsAppService $whatsapp)
     {
@@ -84,22 +97,65 @@ class DeliveryPdfSender
     public function run(bool $dryRun = false): array
     {
         $out = ['sent' => 0, 'failed' => 0, 'waiting' => 0, 'items' => []];
+        $template = null; // se le pregunta a Meta solo si hace falta (alguien con la ventana cerrada)
         foreach ($this->due() as $r) {
+            $viaTemplate = false;
             if (!$r->window_open) {
-                $out['waiting']++;
-                $out['items'][] = ['order_id' => $r->order_id, 'product_id' => $r->product_id, 'result' => 'ventana cerrada: espera a que el cliente escriba'];
-                continue;
+                $template ??= $this->templateStatus()['active'];
+                if (!$template) {
+                    $out['waiting']++;
+                    $out['items'][] = ['order_id' => $r->order_id, 'product_id' => $r->product_id, 'result' => 'ventana cerrada y la plantilla no está activa en Meta: espera a que el cliente escriba'];
+                    continue;
+                }
+                $viaTemplate = true;
             }
+            $how = $viaTemplate ? 'con la plantilla' : 'como PDF suelto';
             if ($dryRun) {
-                $out['items'][] = ['order_id' => $r->order_id, 'product_id' => $r->product_id, 'result' => 'se mandaría ahora'];
+                $out['items'][] = ['order_id' => $r->order_id, 'product_id' => $r->product_id, 'result' => "se mandaría ahora {$how}"];
                 continue;
             }
-            $error = $this->send($r);
+            $error = $this->send($r, $viaTemplate);
             $out[$error ? 'failed' : 'sent']++;
-            $out['items'][] = ['order_id' => $r->order_id, 'product_id' => $r->product_id, 'result' => $error ? "falló: {$error}" : 'enviado'];
+            $out['items'][] = ['order_id' => $r->order_id, 'product_id' => $r->product_id, 'result' => $error ? "falló ({$how}): {$error}" : "enviado {$how}"];
         }
 
         return $out;
+    }
+
+    /**
+     * `.195`: si Meta tiene aprobada la plantilla TEMPLATE con un documento en el encabezado. Se guarda unos minutos: el
+     * comando corre cada minuto y la pantalla del producto también la muestra.
+     * @return array{active: bool, status: string}
+     */
+    public function templateStatus(): array
+    {
+        return Cache::remember('delivery_pdf_template_status', now()->addMinutes(self::TEMPLATE_CHECK_MINUTES), function () {
+            $list = $this->whatsapp->getMetaTemplates(self::TEMPLATE);
+            if (!isset($list['data'])) {
+                return ['active' => false, 'status' => 'No se pudo preguntar a Meta si la plantilla está activa.'];
+            }
+            $template = collect($list['data'])->first(fn ($t) => ($t['name'] ?? null) === self::TEMPLATE && str_starts_with((string) ($t['language'] ?? ''), 'es'));
+            if (!$template) {
+                return ['active' => false, 'status' => 'La plantilla todavía no existe en Meta.'];
+            }
+            if (($template['status'] ?? '') !== 'APPROVED') {
+                return ['active' => false, 'status' => 'Meta todavía no la aprueba (' . ($template['status'] ?? 'sin estado') . ').'];
+            }
+            $header = collect($template['components'] ?? [])->firstWhere('type', 'HEADER');
+            if (($header['format'] ?? null) !== 'DOCUMENT') {
+                return ['active' => false, 'status' => 'La plantilla no lleva un documento en el encabezado: créala con encabezado «Documento».'];
+            }
+
+            return ['active' => true, 'status' => 'Activa en Meta.'];
+        });
+    }
+
+    /** `.195`: las variables de la plantilla: el primer nombre y el producto (Meta no manda una variable vacía). */
+    public static function templateParams(Product $product, ?Client $client): array
+    {
+        $name = trim(explode(' ', trim((string) $client?->first_name))[0] ?? '');
+
+        return [$name ?: 'Cliente', $product->showable_name ?: ($product->name ?: ($product->title ?: 'producto'))];
     }
 
     /** El texto que acompaña al PDF, con {nombre} y {producto} ya puestos. */
@@ -115,21 +171,29 @@ class DeliveryPdfSender
         return trim(preg_replace('/ +([!,.])/u', '$1', $text));
     }
 
-    /** Manda uno. Devuelve null si salió, o el motivo del fallo (queda anotado para reintentar). */
-    private function send(object $r): ?string
+    /**
+     * Manda uno: como PDF suelto (ventana abierta) o con la plantilla (`.195`, ventana cerrada). Devuelve null si salió, o el
+     * motivo del fallo (queda anotado para reintentar).
+     */
+    private function send(object $r, bool $viaTemplate = false): ?string
     {
         $product = Product::find($r->product_id);
         $client = Client::find($r->client_id);
-        $caption = self::caption($product, $client);
+        $params = self::templateParams($product, $client);
+        // En el chat queda el texto que le llegó: el del producto o el de la plantilla
+        $body = $viaTemplate
+            ? preg_replace_callback('/\{\{(\d+)\}\}/', fn ($m) => $params[(int) $m[1] - 1] ?? '', self::TEMPLATE_TEXT)
+            : self::caption($product, $client);
         $disk = Storage::disk('public');
 
         $message = WhatsappMessage::create([
             'order_id' => $r->order_id,
             'client_id' => $client->id,
-            'body' => $caption,
+            'body' => $body,
             'media' => ['link' => $disk->url($product->delivery_pdf_path), 'type' => 'document'],
             'is_from_client' => false,
             'message_type' => WhatsappMessage::TYPE_AUTOMATED,
+            'template_name' => $viaTemplate ? self::TEMPLATE : null,
             'status' => 'sending',
             'sent_at' => now(),
         ]);
@@ -143,7 +207,12 @@ class DeliveryPdfSender
             if (!is_array($upload) || empty($upload['id'])) {
                 $error = 'no se pudo subir el PDF a WhatsApp' . ($this->whatsapp->lastError ? ": {$this->whatsapp->lastError}" : '.');
             } else {
-                $result = $this->whatsapp->sendMedia($client->phone, $upload['id'], 'document', $caption, $product->delivery_pdf_name);
+                $result = $viaTemplate
+                    ? $this->whatsapp->sendTemplate($client->phone, self::TEMPLATE, 'es', [
+                        ['type' => 'header', 'parameters' => [['type' => 'document', 'document' => ['id' => $upload['id'], 'filename' => $product->delivery_pdf_name]]]],
+                        ['type' => 'body', 'parameters' => array_map(fn ($p) => ['type' => 'text', 'text' => $p], $params)],
+                    ])
+                    : $this->whatsapp->sendMedia($client->phone, $upload['id'], 'document', $body, $product->delivery_pdf_name);
                 if (empty($result['messages'][0]['id'])) {
                     $error = WhatsAppService::failureFields($result)['error_reason'];
                 }

@@ -398,8 +398,9 @@ class WhatsAppService
     /**
      * Get all message templates from Meta (WhatsApp Business Account).
      * Requires WHATSAPP_WABA_ID in .env
+     * $name (`.195`): solo la plantilla con ese nombre (no depende de que entre en las primeras 100).
      */
-    public function getMetaTemplates()
+    public function getMetaTemplates(?string $name = null)
     {
         if (!$this->wabaId) {
             return ['error' => 'WHATSAPP_WABA_ID no está configurado en el servidor. Agrégalo al .env del VPS.'];
@@ -410,10 +411,11 @@ class WhatsAppService
         try {
             $response = Http::withToken($this->accessToken)
                 ->withoutVerifying()
-                ->get($url, [
+                ->get($url, array_filter([
                     'fields' => 'name,status,language,category,components,id',
                     'limit'  => 100,
-                ]);
+                    'name'   => $name,
+                ]));
 
             if ($response->successful()) {
                 return $response->json();

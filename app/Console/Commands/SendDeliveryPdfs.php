@@ -32,6 +32,9 @@ class SendDeliveryPdfs extends Command
             if ($products->isEmpty()) {
                 $this->line('Ningún producto tiene PDF cargado.');
             }
+            // .195: con la ventana cerrada sale con la plantilla, si Meta la tiene activa
+            $viaTemplate = \App\Models\WhatsappMessage::where('template_name', DeliveryPdfSender::TEMPLATE)->where('status', '!=', 'failed')->count();
+            $this->line('Plantilla ' . DeliveryPdfSender::TEMPLATE . ': ' . $sender->templateStatus()['status'] . " | enviados con la plantilla: {$viaTemplate}");
         }
         foreach ($result['items'] as $i) {
             $this->line("- orden {$i['order_id']} | producto {$i['product_id']} | {$i['result']}");

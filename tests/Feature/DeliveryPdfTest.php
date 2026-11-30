@@ -139,11 +139,27 @@ function entregaPdfMetaResponde(bool $ok): void
 
 function entregaPdfFakeMeta(): void
 {
-    Http::fake(['graph.facebook.com/*' => fn ($request) => !($GLOBALS['entregaPdfMetaOk'] ?? true)
-        ? Http::response(['error' => ['code' => 131000, 'message' => 'Something went wrong']], 400)
-        : (str_ends_with($request->url(), '/media')
-            ? Http::response(['id' => 'media-1'], 200)
-            : Http::response(['messages' => [['id' => 'wamid.PDF']]], 200))]);
+    $GLOBALS['entregaPdfPlantilla'] = null; // .195: la plantilla en Meta (null = no existe)
+    Http::fake(['graph.facebook.com/*' => fn ($request) => str_contains($request->url(), 'message_templates')
+        ? Http::response(['data' => $GLOBALS['entregaPdfPlantilla'] ? [$GLOBALS['entregaPdfPlantilla']] : []], 200)
+        : (!($GLOBALS['entregaPdfMetaOk'] ?? true)
+            ? Http::response(['error' => ['code' => 131000, 'message' => 'Something went wrong']], 400)
+            : (str_ends_with($request->url(), '/media')
+                ? Http::response(['id' => 'media-1'], 200)
+                : Http::response(['messages' => [['id' => 'wamid.PDF']]], 200)))]);
+}
+
+/** `.195`: la plantilla guia_de_tu_producto en Meta, con su estado y su encabezado. */
+function entregaPdfPlantilla(string $status = 'APPROVED', string $header = 'DOCUMENT'): void
+{
+    config(['services.whatsapp.waba_id' => 'waba-prueba']);
+    $GLOBALS['entregaPdfPlantilla'] = ['name' => DeliveryPdfSender::TEMPLATE, 'language' => 'es', 'status' => $status,
+        'components' => [['type' => 'HEADER', 'format' => $header], ['type' => 'BODY', 'text' => DeliveryPdfSender::TEMPLATE_TEXT]]];
+}
+
+function entregaPdfPreguntasAMeta(): int
+{
+    return collect(Http::recorded())->filter(fn ($pair) => str_contains($pair[0]->url(), 'message_templates'))->count();
 }
 
 function entregaPdfRol(string $name): User
@@ -353,6 +369,122 @@ describe('Solo lectura (--dry-run)', function () {
         expect($r['sent'])->toBe(0)->and($r['waiting'])->toBe(1)->and($r['items'])->toHaveCount(2);
         expect(Http::recorded())->toHaveCount(0);
         expect(WhatsappMessage::count())->toBe(0)->and(DeliveryPdfSend::count())->toBe(0);
+    });
+
+    it('con la plantilla activa dice que saldría con la plantilla, sin mandar nada', function () {
+        entregaPdfPlantilla();
+        entregaPdfPedido($this, 11, null);
+
+        $r = app(DeliveryPdfSender::class)->run(true);
+
+        expect($r['items'][0]['result'])->toBe('se mandaría ahora con la plantilla')->and($r['waiting'])->toBe(0);
+        expect(entregaPdfEnvios())->toHaveCount(0)->and(WhatsappMessage::count())->toBe(0);
+    });
+});
+
+describe('Con la ventana cerrada, la plantilla (.195)', function () {
+    it('plantilla activa: sale con la plantilla, el PDF arriba y el nombre y el producto', function () {
+        entregaPdfPlantilla();
+        $orden = entregaPdfPedido($this, 11, null);
+
+        $r = entregaPdfCorrer();
+
+        expect($r['sent'])->toBe(1);
+        $envio = entregaPdfEnvios()->first();
+        expect($envio['type'])->toBe('template')
+            ->and($envio['template']['name'])->toBe('guia_de_tu_producto')
+            ->and($envio['template']['language']['code'])->toBe('es')
+            ->and($envio['template']['components'][0]['parameters'][0]['document'])->toBe(['id' => 'media-1', 'filename' => 'Guia Comprimax.pdf'])
+            ->and(collect($envio['template']['components'][1]['parameters'])->pluck('text')->all())->toBe(['Maria', 'Comprimax - Chaleco termico']);
+        $msg = WhatsappMessage::first();
+        expect($msg->template_name)->toBe('guia_de_tu_producto')
+            ->and($msg->order_id)->toBe($orden)
+            ->and($msg->body)->toStartWith('¡Hola Maria! Te enviamos la guía de uso y cuidados de tu Comprimax - Chaleco termico.')
+            ->and($msg->media['type'])->toBe('document');
+        expect(DeliveryPdfSend::first()->status)->toBe('sent');
+    });
+
+    it('con la ventana abierta sigue saliendo el PDF suelto con el texto del producto', function () {
+        entregaPdfPlantilla();
+        entregaPdfPedido($this, 11, 60);
+
+        entregaPdfCorrer();
+
+        expect(entregaPdfEnvios()->first()['type'])->toBe('document');
+        expect(WhatsappMessage::first()->template_name)->toBeNull();
+        expect(entregaPdfPreguntasAMeta())->toBe(0); // con la ventana abierta ni se le pregunta a Meta
+    });
+
+    it('si Meta todavía no la aprueba, espera la ventana como antes y no gasta intentos', function () {
+        entregaPdfPlantilla('PENDING');
+        entregaPdfPedido($this, 11, null);
+
+        $r = entregaPdfCorrer();
+
+        expect($r['sent'])->toBe(0)->and($r['waiting'])->toBe(1);
+        expect(entregaPdfEnvios())->toHaveCount(0)->and(DeliveryPdfSend::count())->toBe(0);
+    });
+
+    it('si la plantilla no lleva un documento en el encabezado, tampoco sale', function () {
+        entregaPdfPlantilla('APPROVED', 'TEXT');
+        entregaPdfPedido($this, 11, null);
+
+        expect(entregaPdfCorrer()['waiting'])->toBe(1);
+    });
+
+    it('si la plantilla no existe en Meta, espera', function () {
+        config(['services.whatsapp.waba_id' => 'waba-prueba']);
+        entregaPdfPedido($this, 11, null);
+
+        expect(entregaPdfCorrer()['waiting'])->toBe(1);
+        expect(app(DeliveryPdfSender::class)->templateStatus()['status'])->toBe('La plantilla todavía no existe en Meta.');
+    });
+
+    it('a Meta se le pregunta cada 10 minutos, no cada minuto', function () {
+        entregaPdfPlantilla('PENDING');
+        entregaPdfPedido($this, 11, null);
+
+        entregaPdfCorrer();
+        Carbon::setTestNow(now()->addMinutes(5));
+        entregaPdfCorrer();
+        expect(entregaPdfPreguntasAMeta())->toBe(1);
+
+        entregaPdfPlantilla('APPROVED'); // Meta la aprueba
+        Carbon::setTestNow(now()->addMinutes(6));
+        expect(entregaPdfCorrer()['sent'])->toBe(1);
+        expect(entregaPdfPreguntasAMeta())->toBe(2);
+    });
+
+    it('sin nombre del cliente va "Cliente" (Meta no manda una variable vacía)', function () {
+        entregaPdfPlantilla();
+        $orden = entregaPdfPedido($this, 11, null);
+        DB::table('clients')->where('id', DB::table('orders')->where('id', $orden)->value('client_id'))->update(['first_name' => '']);
+
+        entregaPdfCorrer();
+
+        expect(entregaPdfEnvios()->first()['template']['components'][1]['parameters'][0]['text'])->toBe('Cliente');
+    });
+
+    it('si Meta rechaza el envío, queda fallido y se reintenta', function () {
+        entregaPdfPlantilla();
+        entregaPdfPedido($this, 11, null);
+        entregaPdfMetaResponde(false);
+
+        expect(entregaPdfCorrer()['failed'])->toBe(1);
+        expect(DeliveryPdfSend::first()->attempts)->toBe(1);
+        entregaPdfMetaResponde(true);
+        Carbon::setTestNow(now()->addMinutes(10));
+        expect(entregaPdfCorrer()['sent'])->toBe(1);
+    });
+
+    it('la pantalla del producto dice si la plantilla está activa', function () {
+        entregaPdfPlantilla();
+        Sanctum::actingAs(entregaPdfRol('Admin'));
+
+        $this->getJson("/api/products/{$this->producto}/delivery-pdf")->assertOk()
+            ->assertJsonPath('template.name', 'guia_de_tu_producto')
+            ->assertJsonPath('template.active', true)
+            ->assertJsonPath('template.status', 'Activa en Meta.');
     });
 });
 

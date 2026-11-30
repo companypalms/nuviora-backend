@@ -72,6 +72,8 @@ class ProductDeliveryPdfController extends Controller
             'default_caption' => DeliveryPdfSender::DEFAULT_CAPTION,
             'sent_count' => (clone $sent)->count(),
             'last_sent_at' => (clone $sent)->max('sent_at'),
+            // .195: con la ventana cerrada sale con esta plantilla, si Meta la tiene activa
+            'template' => ['name' => DeliveryPdfSender::TEMPLATE, 'text' => DeliveryPdfSender::TEMPLATE_TEXT] + app(DeliveryPdfSender::class)->templateStatus(),
         ];
     }
 }
