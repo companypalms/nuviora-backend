@@ -6,27 +6,24 @@ use App\Constants\OrderStatus;
 use App\Models\BusinessDay;
 use App\Models\Order;
 use App\Models\Status;
-use App\Models\User;
+use App\Services\Agencies\WorkingHours;
 use App\Services\Assignment\AssignOrderService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Fase 4: cuando todas las vendedoras de una tienda están en su máximo, la orden se queda en "Nuevo"
- * sin vendedora (Fran §22). Este comando corre cada minuto y la asigna en cuanto alguna libera cupo.
+ * Cada minuto reparte las órdenes en "Nuevo" sin vendedora de las tiendas abiertas: las que esperaban cupo (todas las
+ * vendedoras en su máximo, Fran §22) y, desde la .196 (dueño, 01/12/2026), cualquiera que se quedó sin vendedora (por
+ * ejemplo, la que volvió de "Sin Stock" o la que entró sin roster). Las que esperan que su ciudad vuelva a trabajar las
+ * reparte WorkingHours::release.
  */
 class AssignWaitingOrders extends Command
 {
     protected $signature = 'orders:assign-waiting';
-    protected $description = 'Asigna las órdenes en "Nuevo" que esperaban cupo de alguna vendedora';
+    protected $description = 'Reparte las órdenes en "Nuevo" sin vendedora de las tiendas abiertas';
 
     public function handle(): int
     {
-        // Sin máximos configurados nadie espera por cupo, y todo sigue como siempre.
-        if (!User::whereNotNull('max_active_orders')->exists()) {
-            return self::SUCCESS;
-        }
-
         $openShopIds = BusinessDay::where('date', now()->toDateString())
             ->whereNotNull('open_at')
             ->whereNull('close_at')
@@ -39,9 +36,10 @@ class AssignWaitingOrders extends Command
         $orders = Order::whereNull('agent_id')
             ->where('status_id', $nuevoId)
             ->whereIn('shop_id', $openShopIds)
+            ->whereNotIn('id', app(WorkingHours::class)->waitingIds())
             ->where('created_at', '<', now()->subMinute()) // no pisar un alta en curso (tarea 2)
             ->orderBy('id')
-            ->limit(50)
+            ->limit(200)
             ->get();
 
         $service = app(AssignOrderService::class);
@@ -57,7 +55,7 @@ class AssignWaitingOrders extends Command
         }
 
         if ($assigned > 0) {
-            Log::info("orders:assign-waiting: {$assigned} órdenes asignadas al liberarse cupo.");
+            Log::info("orders:assign-waiting: {$assigned} órdenes en \"Nuevo\" repartidas.");
         }
 
         return self::SUCCESS;

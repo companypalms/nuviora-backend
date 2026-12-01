@@ -629,6 +629,17 @@ class InventoryService
                     ]);
                 }
 
+                // .196 (dueño, 01/12/2026): la que vuelve a "Nuevo" quedó sin vendedora; se reparte ya, como un pedido que
+                // entra (n8n ya recibió "Nuevo"). Antes esperaba hasta la próxima apertura o las 09:00.
+                if ($restoredStatus->description === 'Nuevo') {
+                    try {
+                        app(\App\Services\Assignment\AssignOrderService::class)->assignOne($order);
+                        $order->refresh();
+                    } catch (\Throwable $e) {
+                        report($e);
+                    }
+                }
+
                 $order->load(['status', 'client', 'agent', 'agency', 'deliverer']);
                 event(new \App\Events\OrderUpdated($order));
                 return true;

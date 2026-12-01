@@ -244,8 +244,10 @@ class WorkingHours
                     if (!$order->agent_id && $order->status?->description === OrderStatus::SIN_STOCK) {
                         $assigner->assignOne($order);
                     }
-                } else {
-                    $assigner->assignWaiting($order);
+                } elseif (!$assigner->assignWaiting($order)) {
+                    // .196 (dueño, 01/12/2026): sin vendedora todavía (por ejemplo, sin roster): sigue anotada y se vuelve
+                    // a intentar al minuto siguiente. Antes salía de la lista igual y quedaba en "Nuevo" hasta las 09:00.
+                    continue;
                 }
             } catch (\Throwable $e) {
                 Log::error("WorkingHours: la orden #{$id} no se pudo repartir al volver a trabajar su ciudad: " . $e->getMessage());
