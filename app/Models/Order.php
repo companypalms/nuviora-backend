@@ -27,6 +27,12 @@ class Order extends Model
         'courier_guide_at'       => 'datetime', // .173: cuándo se subió la foto de la guía de la encomienda
     ];
 
+    /**
+     * .197: lo que una lista de órdenes ya leyó de una vez para esta orden (App\Services\Orders\OrderListData): su stock,
+     * si ya se descontó, los WhatsApp sin leer, las tasas. Sin esto, cada dato se lee como siempre.
+     */
+    public ?array $listData = null;
+
     // Relationship methods follow...
 
     /** Rutas almacén → cliente y su costo esperado (Módulo 3). Solo para administración (§14). */
@@ -143,13 +149,13 @@ class Order extends Model
 
     public function getVesPriceAttribute()
     {
-        $rate = (float) Setting::get('rate_binance_usd', 0);
+        $rate = (float) ($this->listData['rates']['binance'] ?? Setting::get('rate_binance_usd', 0));
         return $this->current_total_price * $rate;
     }
 
     public function getBcvEquivalenceAttribute()
     {
-        $rateBcv = (float) Setting::get('rate_bcv_usd', 0);
+        $rateBcv = (float) ($this->listData['rates']['bcv'] ?? Setting::get('rate_bcv_usd', 0));
         return $this->current_total_price * $rateBcv;
     }
 
@@ -256,6 +262,9 @@ class Order extends Model
         }
 
         // 2. Fallback: Buscar la primera tienda con horario configurado
+        if (isset($this->listData['default_shop_open'])) {
+            return $this->listData['default_shop_open'];
+        }
         $defaultShop = \App\Models\Shop::where('auto_schedule_enabled', true)->first();
         return $defaultShop ? $defaultShop->is_open : true;
     }
@@ -273,6 +282,10 @@ class Order extends Model
 
     public function getWhatsappUnreadCountAttribute()
     {
+        if (isset($this->listData['unread'])) {
+            return $this->listData['unread'];
+        }
+
         return $this->whatsappMessages()
             ->where('is_from_client', true)
             ->where('status', '!=', 'read')
@@ -306,20 +319,30 @@ class Order extends Model
         return $warehouseId;
     }
 
+    /** .197: el stock que la lista ya leyó, si la orden sigue con la misma agencia y el mismo almacén (el reparto puede cambiarla). */
+    private function listedStock(): ?array
+    {
+        $listed = $this->listData['stock'] ?? null;
+
+        return ($listed && $listed['for'] === [$this->agency_id, $this->warehouse_id]) ? $listed : null;
+    }
+
     /**
      * Helper to check stock availability for an order
      */
     public function getStockDetails()
     {
+        $listed = $this->listedStock();
+
         // 1. Determine relevant warehouse (agency → warehouse_id → main)
-        $warehouseId = $this->resolveStockWarehouseId();
+        $warehouseId = $listed ? $listed['warehouse'] : $this->resolveStockWarehouseId();
 
         if (!$warehouseId) {
             return ['has_warning' => false, 'items' => [], 'lines' => []];
         }
 
         // 2. Stock útil (sin reservado, defectuoso ni bloqueado) por producto y por variante (tarea 4)
-        $check = app(\App\Services\Inventory\StockCheck::class)->at($this, $warehouseId);
+        $check = $listed ? $listed['check'] : app(\App\Services\Inventory\StockCheck::class)->at($this, $warehouseId);
 
         return [
             'has_warning' => !$check['ok'],
@@ -342,27 +365,32 @@ class Order extends Model
      */
     public function getStockAvailabilityElsewhere(): array
     {
+        // .197: lo que la lista ya leyó (el almacén de la orden, sus líneas y los almacenes activos)
+        $listed = $this->listedStock();
+
         // Almacén actualmente usado para el chequeo (para excluirlo del resultado).
         // Usamos la MISMA resolución que getStockDetails para mantener coherencia.
-        $currentWarehouseId = $this->resolveStockWarehouseId();
+        $currentWarehouseId = $listed ? $listed['warehouse'] : $this->resolveStockWarehouseId();
 
-        if ($this->products->isEmpty()) {
+        if ($listed ? !$listed['has_products'] : $this->products->isEmpty()) {
             return [];
         }
 
         // Almacenes activos candidatos (distintos del actual)
-        $warehouses = \App\Models\Warehouse::where('is_active', true)
-            ->when($currentWarehouseId, function ($q) use ($currentWarehouseId) {
-                $q->where('id', '!=', $currentWarehouseId);
-            })
-            ->get();
+        $warehouses = isset($this->listData['active_warehouses'])
+            ? $this->listData['active_warehouses']->when($currentWarehouseId, fn ($c) => $c->where('id', '!=', $currentWarehouseId))->values()
+            : \App\Models\Warehouse::where('is_active', true)
+                ->when($currentWarehouseId, function ($q) use ($currentWarehouseId) {
+                    $q->where('id', '!=', $currentWarehouseId);
+                })
+                ->get();
 
         if ($warehouses->isEmpty()) {
             return [];
         }
 
         // La misma revisión que getStockDetails (por producto y por variante), en todos a la vez
-        $checks = app(\App\Services\Inventory\StockCheck::class)->inWarehouses($this, $warehouses->pluck('id')->all());
+        $checks = app(\App\Services\Inventory\StockCheck::class)->inWarehouses($this, $warehouses->pluck('id')->all(), $listed['lines'] ?? null);
 
         $result = [];
 
@@ -410,7 +438,11 @@ class Order extends Model
      */
     public function isStockDeducted()
     {
-        $out = \App\Models\InventoryMovement::where('reference_type', 'Order')
+        if (isset($this->listData['deducted'])) {
+            return $this->listData['deducted'];
+        }
+
+        $out =\App\Models\InventoryMovement::where('reference_type', 'Order')
             ->where('reference_id', $this->id)
             ->where('movement_type', 'out')
             ->sum('quantity');

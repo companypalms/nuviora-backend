@@ -1413,7 +1413,7 @@ class OrderController extends Controller
         $user = Auth::user();
         $perPage = (int) $request->get('per_page', 50);
 
-        $query = Order::with(['client', 'agent', 'deliverer', 'status', 'payments', 'shop', 'agency', 'warehouse'])
+        $query = Order::with(['client', 'agent', 'deliverer', 'status', 'payments', 'shop', 'agency', 'warehouse', 'changeExtra'])
             ->withCount('updates')
             ->orderBy('updated_at', 'desc')
             ->orderBy('id', 'desc');
@@ -1539,6 +1539,9 @@ class OrderController extends Controller
         $binanceRate = \App\Models\Setting::where('key', '=', 'rate_binance_usd')->first()?->value ?? 0;
         $bcvRate = \App\Models\Setting::where('key', '=', 'rate_bcv_usd')->first()?->value ?? 0;
 
+        // .197: el stock, los WhatsApp sin leer y las tasas de toda la página, de una vez
+        app(\App\Services\Orders\OrderListData::class)->load($orders->items());
+
         $mappedData = collect($orders->items())->map(function ($order) use ($binanceRate, $bcvRate) {
             // Check and sync status ONLY if it's not already in terminal status
             $order->syncStockStatus();
@@ -1590,7 +1593,7 @@ class OrderController extends Controller
         $user = Auth::user();
         
         // Base query with same filters as index
-        $baseQuery = Order::with(['client', 'agent', 'deliverer', 'status', 'payments', 'shop', 'agency'])
+        $baseQuery = Order::with(['client', 'agent', 'deliverer', 'status', 'payments', 'shop', 'agency', 'changeExtra'])
             ->withCount('updates');
 
         // 🔒 Reglas por rol (Dinámico: Vendedor/Vendedora detectado por texto)
@@ -1674,6 +1677,8 @@ class OrderController extends Controller
 
         $grouped = [];
         $statusMap = \App\Models\Status::all()->keyBy('id');
+        // .197: lo de cada columna se lee de una vez (los almacenes y las tasas, una vez para todo el tablero)
+        $listData = app(\App\Services\Orders\OrderListData::class);
 
         foreach ($statusMap as $statusId => $status) {
             $statusName = $status->description;
@@ -1702,7 +1707,8 @@ class OrderController extends Controller
                     ->orderBy('id', 'desc')
                     ->take(15)
                     ->get();
-                
+                $listData->load($orders);
+
                 foreach ($orders as $order) {
                     $order->syncStockStatus();
                     $check = $order->getStockDetails();
@@ -3238,16 +3244,20 @@ class OrderController extends Controller
             // 3. Contar por cada status aplicando la lógica específica de cada uno (idéntica a index())
             $statuses = Status::all();
             $countsArray = [];
+            // .197: todos los estados en una sola consulta (antes una por estado: 26 por cada vez que se refrescaba)
+            $byStatus = (clone $query)->selectRaw('orders.status_id, COUNT(*) AS total')
+                ->groupBy('orders.status_id')->pluck('total', 'status_id');
 
             foreach ($statuses as $status) {
-                $statusQuery = (clone $query)->where('orders.status_id', $status->id);
-
                 if ($status->description === 'Programado para otro dia') {
-                    $statusQuery->whereDate('scheduled_for', '>', now()->toDateString())
-                                ->whereDate('updated_at', now()->toDateString());
+                    $countsArray[$status->description] = (clone $query)->where('orders.status_id', $status->id)
+                        ->whereDate('scheduled_for', '>', now()->toDateString())
+                        ->whereDate('updated_at', now()->toDateString())
+                        ->count();
+                    continue;
                 }
 
-                $countsArray[$status->description] = $statusQuery->count();
+                $countsArray[$status->description] = (int) ($byStatus[$status->id] ?? 0);
             }
 
             // 🔥 COUNT EXTRA: Con Comprobante

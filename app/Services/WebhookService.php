@@ -39,12 +39,21 @@ class WebhookService
                     continue;
                 }
 
-                Http::post($webhook->url, [
+                // .197 (dueño, 03/12/2026: "el sistema está lento"): n8n contesta "recibido" al instante y sus esperas
+                // (horas o días) pasan adentro de n8n; aquí solo se espera ese "recibido". Antes, sin límite propio, eran
+                // 30 s: si n8n se trababa, el cambio de estado dejaba colgada a la persona (y a uno de los trabajadores
+                // del servidor). Si tarda más de 2 s queda anotado, para saber si n8n es parte de la lentitud.
+                $startedAt = microtime(true);
+                Http::connectTimeout(5)->timeout(10)->post($webhook->url, [
                     'event' => $eventType,
                     'timestamp' => now()->toIso8601String(),
                     'data' => $data,
                 ]);
-                
+                $seconds = round(microtime(true) - $startedAt, 1);
+                if ($seconds > 2) {
+                    Log::warning('Webhook lento', ['url' => $webhook->url, 'event' => $eventType, 'segundos' => $seconds]);
+                }
+
                 Log::info("Webhook sent successfully", ['url' => $webhook->url, 'event' => $eventType]);
             } catch (\Exception $e) {
                 Log::error("Webhook failed", [

@@ -24,10 +24,10 @@ class StockCheck
         return $this->inWarehouses($order, [$warehouseId])[$warehouseId];
     }
 
-    /** La misma revisión en varios almacenes, con dos consultas. */
-    public function inWarehouses(Order $order, array $warehouseIds): array
+    /** La misma revisión en varios almacenes, con dos consultas (tres si hay que leer las líneas). */
+    public function inWarehouses(Order $order, array $warehouseIds, ?Collection $lines = null): array
     {
-        $lines = $this->lines($order);
+        $lines ??= $this->lines($order);
         $productIds = $lines->pluck('product_id')->unique()->values();
         $variantIds = $lines->pluck('variant_id')->filter()->unique()->values();
 
@@ -51,7 +51,13 @@ class StockCheck
     /** Siempre leídas de la base: una línea recién agregada o cambiada cuenta. */
     public function lines(Order $order): Collection
     {
-        return $order->products()->get(['id', 'product_id', 'variant_id', 'quantity'])->map(fn ($op) => [
+        return self::toLines($order->products()->get(['id', 'product_id', 'variant_id', 'quantity']));
+    }
+
+    /** Las líneas de la orden (order_products) como las usa la revisión. */
+    public static function toLines(Collection $orderProducts): Collection
+    {
+        return $orderProducts->map(fn ($op) => [
             'id' => (int) $op->id,
             'product_id' => (int) $op->product_id,
             'variant_id' => $op->variant_id ? (int) $op->variant_id : null,
@@ -59,7 +65,8 @@ class StockCheck
         ])->filter(fn ($l) => $l['quantity'] > 0)->values();
     }
 
-    private function evaluate(Collection $lines, Collection $stock, Collection $variantStock): array
+    /** La revisión con el stock ya leído: por producto (keyBy product_id) y por variante (keyBy variant_id). */
+    public function evaluate(Collection $lines, Collection $stock, Collection $variantStock): array
     {
         $products = [];
         foreach ($lines->groupBy('product_id') as $productId => $group) {
