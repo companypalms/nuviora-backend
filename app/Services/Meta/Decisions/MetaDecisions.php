@@ -410,6 +410,15 @@ class MetaDecisions
                 if ($revived = $reviving["{$cid}|{$campaignId}"] ?? null) {
                     $states[$cid][$campaignId] = ['revived' => $revived['since'], 'reading' => 'Revivido el ' . date('d/m', strtotime($revived['since']))
                         . ': se juzga como un creativo nuevo. ' . ($out['ads'][$revived['ad']]['reading'] ?? '')] + $out['ads'][$revived['ad']];
+                    // .199 (dueño, 2026-12-04: FlexiStep CRE005 revivido en Caracas, su vida nueva en $7,83 con el BE en $7,87 y sus 3
+                    // días en $9,21, no salía para apagar): como a cualquier creativo nuevo, lo reciente manda (.86) y «Vigila» lo
+                    // protege igual (.187); con menos de 24 horas sigue en test (.111)
+                    $new = $f['ads'][$revived['ad']]['windows'] ?? [];
+                    if (($recent = $rules->recentLoser($new['3d']['totals'] ?? null, $states[$cid][$campaignId], $c['target'] ?? null, $c['break_even'] ?? null,
+                        $new['7d']['totals'] ?? null, $estimated, $camp3)) && !$rules->young($recent, self::ageHours($f, [$revived['ad']], $now))) {
+                        $states[$cid][$campaignId] = ($recent['key'] === 'loser' ? ['revived' => $revived['since'], 'reading' => 'Revivido el '
+                            . date('d/m', strtotime($revived['since'])) . ': ' . $recent['reading']] : []) + $recent + ['causes' => []];
+                    }
                 }
                 if (in_array($states[$cid][$campaignId]['key'], ['proven', 'promising'], true)) {
                     $pick = $this->window($w);

@@ -70,11 +70,17 @@ function revivirMeta(array $ads): array
             'angle_code' => null, 'concept' => null, 'stage' => null, 'min_spend' => 0.0, 'created_time' => '2026-10-08 10:00:00', 'windows' => []];
     }
     $n = 0;
-    foreach ($ads as $adId => [$set, $name, $cid, $on, $created, [$spend, $purchases], $recent]) {
+    foreach ($ads as $adId => $a) {
+        [$set, $name, $cid, $on, $created, [$spend, $purchases], $recent] = $a;
+        $windows = revivirVentanas($spend, $purchases, $recent);
+        // .199: lo reciente distinto de su vida, [ventana => [gasto, compras]]
+        foreach ($a[8] ?? [] as $w => [$s, $p]) {
+            $windows[$w] = revivirVentanas($s, $p)['max'];
+        }
         $n++;
         $out['ads'][$adId] = ['id' => $n, 'meta_id' => $adId, 'name' => $name, 'campaign_meta_id' => REVIVIR_CBO, 'adset_meta_id' => $set, 'creative_id' => $cid,
             'creative_type' => 'video', 'video_length' => null, 'angle_code' => null, 'batch_code' => null, 'active' => $on, 'missing' => false, 'created_time' => $created,
-            'windows' => revivirVentanas($spend, $purchases, $recent)];
+            'windows' => $windows];
         $out['creatives'][$cid] ??= ['id' => $cid, 'label' => preg_replace('/\s*-\s*Copia$/', '', $name), 'type' => 'video', 'status' => null, 'status_source' => null,
             'angle_code' => null, 'batch_code' => null, 'creative_code' => null, 'iteration_of' => null, 'ads' => []];
         $out['creatives'][$cid]['ads'][] = $adId;
@@ -206,6 +212,63 @@ describe('.166: el revivido se juzga como un creativo nuevo', function () {
 
     it('sin revividos juzgados no hay aviso', function () {
         expect(collect(revivirMisiones(revivirDecide()))->firstWhere('kind', 'revive_score'))->toBeNull();
+    });
+});
+
+// .199 (dueño, 2026-12-04, al ver FlexiStep CRE005 revivido en Caracas: su vida nueva en $7,83 con el BE en $7,87 y sus 3 días en
+// $9,21, y el análisis no lo mandaba a apagar; aprobó la ficha "si, apruebo la ficha"): el revivido en test también se apaga si en
+// sus últimos 3 días pierde, como cualquier creativo nuevo. Aquí: C $4, BE $5,70; la campaña está sana (3 días a $3).
+describe('.199: al revivido en test también le manda lo reciente', function () {
+    $revivido = fn (string $created, array $life, array $recent, string $from, int $days) => ['s2', 'C0145 VAGO - Copia', 1, true, $created, $life, true,
+        revivirDias($from, $days, $life[0] / $days, $life[1]), $recent];
+
+    it('su vida nueva debajo del BE, pero 3 días claramente encima y su semana lejos del BE: se apaga en esa ciudad', function () use ($revivido) {
+        $ads = revivirAnuncios();
+        $ads['a5'] = $revivido('2026-11-02 10:00:00', [45.0, 8], ['3d' => [18.0, 2], '7d' => [50.0, 7]], '2026-11-02', 8);
+        $d = revivirDecide($ads);
+        $here = collect($d['creatives'][1]['cities'])->firstWhere('campaign_meta_id', REVIVIR_CBO);
+        $stop = collect(revivirMisiones($d))->firstWhere('kind', 'stop_creatives');
+
+        expect($d['revivals'][0]['result'])->toBe('testing')
+            ->and($d['ads']['a5']['key'])->toBe('intermediate')
+            ->and($here['key'])->toBe('loser')
+            ->and($here['revived'])->toBe('2026-11-02')
+            ->and($here['reading'])->toStartWith('Revivido el 02/11: Perdedor en los últimos 3 días: gastó 4,5×C con el CPA 58 % encima del break-even')
+            ->and($here['why']['rule'])->toBe('recent')
+            ->and($stop['title'])->toContain('C0145 VAGO');
+    });
+
+    it('con la campaña sana y su semana hasta 20 % encima del BE, se vigila (no se apaga)', function () use ($revivido) {
+        $ads = revivirAnuncios();
+        $ads['a5'] = $revivido('2026-11-02 10:00:00', [45.0, 8], ['3d' => [18.0, 2], '7d' => [40.0, 7]], '2026-11-02', 8);
+        $here = collect(revivirDecide($ads)['creatives'][1]['cities'])->firstWhere('campaign_meta_id', REVIVIR_CBO);
+
+        expect($here['key'])->toBe('intermediate')
+            ->and($here['watch'])->toStartWith('Vigila: la campaña va bien')
+            ->and($here['revived'])->toBe('2026-11-02')
+            ->and($here['stop'] ?? null)->toBeNull();
+    });
+
+    it('con menos de 24 horas sigue en test, aunque sus horas vayan mal', function () use ($revivido) {
+        $ads = revivirAnuncios();
+        $ads['a5'] = $revivido('2026-11-09 20:00:00', [18.0, 2], [], '2026-11-09', 1);
+        $d = revivirDecide($ads);
+        $here = collect($d['creatives'][1]['cities'])->firstWhere('campaign_meta_id', REVIVIR_CBO);
+
+        expect($d['revivals'][0]['result'])->toBe('testing')
+            ->and($here['key'])->toBe('evaluation')
+            ->and($here['reading'])->toContain('En test: lleva 13 horas')
+            ->and($here['stop'] ?? null)->toBeNull();
+    });
+
+    it('si en sus 3 días vende bien, sigue en test como hasta ahora', function () use ($revivido) {
+        $ads = revivirAnuncios();
+        $ads['a5'] = $revivido('2026-11-02 10:00:00', [45.0, 8], ['3d' => [9.0, 3], '7d' => [30.0, 7]], '2026-11-02', 8);
+        $here = collect(revivirDecide($ads)['creatives'][1]['cities'])->firstWhere('campaign_meta_id', REVIVIR_CBO);
+
+        expect($here['key'])->toBe('intermediate')
+            ->and($here['reading'])->toStartWith('Revivido el 02/11: se juzga como un creativo nuevo.')
+            ->and($here['watch'] ?? null)->toBeNull();
     });
 });
 
