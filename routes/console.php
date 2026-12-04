@@ -32,6 +32,8 @@ try {
     Schedule::command('orders:assign-agencies')->everyMinute()->withoutOverlapping();
     // Órdenes que esperaban que su ciudad volviera a trabajar: apagada o fuera de horario (Fran, 2026-10-17)
     Schedule::command('agencies:release-waiting')->everyMinute()->withoutOverlapping();
+    // .198 (dueño, 04/12/2026): lo que lleva más de 30 días en "Sin Stock" se cancela solo, de noche (los que pagaron, no)
+    Schedule::command('orders:cancel-old-sin-stock')->dailyAt('03:10')->withoutOverlapping(30);
     // Logística propia (Fran, 21/10): sin operador y órdenes que esperan ventana. Una pasada por minuto hasta que el
     // proceso de supervisor (logistics:tick --loop) corra las rondas de 90 s (paso S4 del plan)
     Schedule::command('logistics:tick')->everyMinute()->withoutOverlapping();

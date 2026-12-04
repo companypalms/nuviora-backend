@@ -32,6 +32,9 @@ class Cancellations
     /** Lo que cancela el cierre de la jornada (no se elige: lo pone el sistema). */
     public const SYSTEM_CATEGORY = 'sistema';
 
+    /** .198: lo que el sistema cancela por llevar más de 30 días en "Sin Stock" (StaleSinStock). No le cuenta a la vendedora. */
+    public const STALE_STOCK_CATEGORY = 'sin_stock_vencido';
+
     /** El motivo de la lista, o null si no es uno de la lista. */
     public static function category(?string $key): ?string
     {
@@ -81,14 +84,14 @@ class Cancellations
      * @param Collection<int, Order> $orders  con el estado que tenían antes de cancelarse
      * @param callable(Order): string $reason
      */
-    public static function recordBySystem(Collection $orders, callable $reason): void
+    public static function recordBySystem(Collection $orders, callable $reason, string $category = self::SYSTEM_CATEGORY): void
     {
         $now = now();
         OrderCancellation::insert($orders->map(fn (Order $o) => [
             'order_id' => $o->id,
             'user_id' => null,
             'reason' => $reason($o),
-            'category' => self::SYSTEM_CATEGORY,
+            'category' => $category,
             'source' => 'system',
             'status' => 'approved',
             'reviewed_at' => $now,

@@ -60,6 +60,7 @@ final class LossRules
     /** Los motivos que no son de la lista. */
     public const EXTRA_REASONS = [
         Cancellations::SYSTEM_CATEGORY => 'Cierre de la jornada (sin resolver dos veces)',
+        Cancellations::STALE_STOCK_CATEGORY => 'Más de 30 días en «Sin Stock» (lo canceló el sistema)',
         'sin_lista' => 'Sin motivo de la lista (antes del 29/10)',
         'sin_registro' => 'Sin registro del motivo',
     ];

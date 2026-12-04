@@ -79,6 +79,14 @@ final class ReminderRules
             'help' => 'El chat de la tienda no supo responderles y dejaron su WhatsApp: esperan que una asesora les escriba en el horario de atención.',
             'link' => '/chat-tienda',
         ],
+        // .198 (dueño, 04/12/2026): lo que lleva más de 30 días en "Sin Stock" se cancela solo, salvo lo que ya pagó (solo
+        // sale si hay alguno)
+        'sin_stock_paid' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Pedidos pagados que esperan stock',
+            'help' => 'Ya pagaron y llevan más de 30 días en «Sin Stock». El sistema cancela solos los demás, estos no: devuélvele el dinero al cliente o espera la mercancía.',
+            'link' => '/ordenes',
+        ],
         'inventory' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Revisar el inventario bajo',
@@ -346,6 +354,23 @@ final class ReminderRules
                         . ($c['at'] ? ' · ' . CarbonImmutable::parse($c['at'])->setTimezone(config('app.timezone'))->format('d/m H:i') : '') . ($c['test'] ? ' (prueba)' : ''),
                 ], $callbacks['pending']);
                 $out['actions'] = [['label' => 'Ir a Por contactar', 'link' => $rule['link']]];
+                break;
+
+            case 'sin_stock_paid':
+                $waiting = $isToday ? ($facts['sin_stock_paid'] ?? []) : [];
+                if ($waiting === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = count($waiting);
+                $out['title'] = $n === 1 ? '1 pedido pagado espera stock hace más de 30 días' : "{$n} pedidos pagados esperan stock hace más de 30 días";
+                $out['details'] = 'Ya pagaron: el sistema no los cancela. Devuélvele el dinero al cliente (y cancela el pedido) o espera la mercancía.';
+                $out['lines'] = array_map(fn (array $o) => [
+                    'label' => '#' . ltrim($o['name'], '#'),
+                    'value' => $o['days'] . ' días',
+                    'note' => $o['product'] !== '' ? $o['product'] : null,
+                ], array_slice($waiting, 0, 20));
+                $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
                 break;
 
             case 'inventory':

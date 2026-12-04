@@ -8,6 +8,7 @@ use App\Services\Metrics\Period;
 use App\Services\Metrics\Readers\TeamReader;
 use App\Services\Metrics\Rules\FunnelRules;
 use App\Services\Metrics\Rules\LossRules;
+use App\Services\Orders\Cancellations;
 
 /**
  * Vendedoras (diccionario de métricas, §3 "Efectividad de cada vendedora" y §4 "Vendedoras"). PHP puro.
@@ -387,7 +388,8 @@ final class SellerKpis extends TeamRole
         if ($hers && !in_array($o['status'], [OrderStatus::ENTREGADO, OrderStatus::CANCELADO, OrderStatus::RECHAZADO], true)) {
             $raw['open']++;
         }
-        if ($hers && $o['status'] === OrderStatus::CANCELADO) {
+        // .198: lo que el sistema canceló por llevar más de 30 días sin stock no le cuenta: no fue cosa de ella
+        if ($hers && $o['status'] === OrderStatus::CANCELADO && ($o['reason_key'] ?? null) !== Cancellations::STALE_STOCK_CATEGORY) {
             $raw['cancelled']++;
             if ($single) {
                 $key = $o['reason_key'] ?? 'sin_registro';

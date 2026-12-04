@@ -185,6 +185,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .198: los pedidos pagados que llevan más de 30 días en "Sin Stock" (si falla, el recordatorio no sale)
+        try {
+            $facts['sin_stock_paid'] = app(\App\Services\Orders\StaleSinStock::class)->paidWaiting();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .67: Meta Ads y los editores (si falla, esos recordatorios se muestran sin el dato)
         try {
             $facts['meta_work'] = $this->meta->now($now);
