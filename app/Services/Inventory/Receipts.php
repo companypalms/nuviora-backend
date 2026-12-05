@@ -111,7 +111,7 @@ class Receipts
             ->whereIn('warehouse_id', $warehouses)->orderBy('id')->get();
         foreach ($purchases as $p) {
             $pairs = array_map(fn ($v) => [(int) $p->product_id, $v ?: null], array_keys($this->expected($p)));
-            $out[] = ['type' => 'purchase', 'id' => (int) $p->id, 'label' => "Compra #{$p->id}", 'from' => 'el proveedor',
+            $out[] = ['type' => 'purchase', 'id' => (int) $p->id, 'label' => "Compra #{$p->id}", 'from' => 'Proveedor',
                 'since' => self::near($p->updated_at), 'since_at' => $p->updated_at?->format('Y-m-d H:i:s'), 'products' => $this->toCount($pairs)];
         }
 
