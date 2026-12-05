@@ -205,6 +205,13 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .208: el conteo sorpresa por aprobar y la radiografía de las agencias (si falla, el recordatorio no sale)
+        try {
+            $facts['surprise_count'] = \App\Services\Inventory\Watch\Learner::pendingProposals();
+            $facts['inventory_radiography'] = \App\Services\Inventory\Watch\Learner::latestRadiographies();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .207: el reporte de la mañana del vigilante del inventario (si falla, el recordatorio no sale)
         try {
             $facts['inventory_watch'] = \App\Services\Inventory\Watch\Watchman::today();

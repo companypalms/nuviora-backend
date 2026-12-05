@@ -396,6 +396,7 @@ class StockCounts
             $accepted = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
             $pending = $pendingCharges[$agencyId] ?? ['total' => 0, 'count' => 0];
             $rows[] = [
+                'risk' => Watch\Learner::agencyLevel((int) $agencyId), // .208
                 // .206: el tablero de la agencia
                 'board' => [
                     'accuracy' => $accepted->isNotEmpty() ? (int) round((float) $accepted->avg()) : null,

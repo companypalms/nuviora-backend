@@ -374,6 +374,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/inventory-watch', [\App\Http\Controllers\InventoryWatchController::class, 'index']);
         Route::post('/inventory-watch/alerts/{id}/decide', [\App\Http\Controllers\InventoryWatchController::class, 'decide']);
         Route::post('/inventory-watch/toggle', [\App\Http\Controllers\InventoryWatchController::class, 'toggle']);
+        // .208: el conteo sorpresa (lo aprueba el dueño)
+        Route::post('/inventory-watch/proposals/{id}/approve', [\App\Http\Controllers\InventoryWatchController::class, 'approve']);
+        Route::post('/inventory-watch/proposals/{id}/dismiss', [\App\Http\Controllers\InventoryWatchController::class, 'dismiss']);
     });
 
     Route::get('/deliverer/stock/today', [DelivererStockController::class, 'mineToday']); // para repartidor

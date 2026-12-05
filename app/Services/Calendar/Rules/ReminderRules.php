@@ -126,6 +126,20 @@ final class ReminderRules
             'help' => 'Cada noche el vigilante revisa todo el inventario: el libro, lo que vuelve de la calle, los conteos, las recepciones y los mensajes de los clientes de los pedidos que volvieron. Te deja aquí lo sospechoso, con su prueba y qué hacer. Nunca mueve stock ni cobra: tú decides.',
             'link' => '/conteos-agencias',
         ],
+        // .208 (dueño, 05/12/2026): el conteo sorpresa de los miércoles, por aprobar (solo sale si hay alguno)
+        'surprise_count' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Conteo sorpresa',
+            'help' => 'Cada miércoles el sistema propone contar en cada agencia los 3 productos con más riesgo (los que más faltan, los de alertas reales, los que nunca se contaron). Solo se cuentan si lo apruebas.',
+            'link' => '/conteos-agencias',
+        ],
+        // .208: la radiografía de cada agencia, los lunes (la escribe la IA; solo sale si hay)
+        'inventory_radiography' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Radiografía de las agencias',
+            'help' => 'Cada lunes, por agencia: qué está pasando con la mercancía, qué se repite, qué conviene hacer y lo que convendría cambiar. Las propuestas no cambian nada solas: tú decides.',
+            'link' => '/conteos-agencias',
+        ],
         // .201 (dueño, 05/12/2026: "los motorizados no deberían tener piezas acaparadas"): lo que sigue con el motorizado
         // después del cierre de su agencia (solo sale si hay algo)
         'inventory_street' => [
@@ -476,6 +490,32 @@ final class ReminderRules
                     ...array_map(fn (array $w) => ['label' => $w['label'], 'value' => $w['warehouse'], 'note' => 'En camino desde ' . $w['since'] . ', sin contar'], $waiting),
                 ], 0, 30);
                 $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
+                break;
+
+            case 'surprise_count':
+                $props = $isToday ? ($facts['surprise_count'] ?? []) : [];
+                if ($props === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $out['title'] = count($props) === 1 ? 'Conteo sorpresa: 1 agencia por aprobar' : 'Conteo sorpresa: ' . count($props) . ' agencias por aprobar';
+                $out['details'] = 'Si lo apruebas, la agencia cuenta y firma esos productos hoy.';
+                $out['lines'] = array_map(fn (array $p) => ['label' => $p['agency'], 'value' => count($p['products']) . ' productos',
+                    'note' => implode(', ', array_column($p['products'], 'product'))], $props);
+                $out['actions'] = [['label' => 'Aprobar en Conteos de las agencias', 'link' => $rule['link']]];
+                break;
+
+            case 'inventory_radiography':
+                $rads = $isToday ? array_filter($facts['inventory_radiography'] ?? [], fn ($r) => $r['this_week']) : [];
+                if ($rads === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $out['title'] = 'Radiografía de las agencias de esta semana';
+                $out['details'] = 'Lo que pasa en cada agencia, lo que se repite y qué hacer.';
+                $out['lines'] = array_values(array_map(fn (array $r) => ['label' => $r['agency'], 'value' => $r['source'] === 'ai' ? 'IA' : '',
+                    'note' => trim(($r['content']['que_pasa'] ?? '') . ' ' . implode(' ', $r['content']['que_hacer'] ?? []))], $rads));
+                $out['actions'] = [['label' => 'Ver en Conteos de las agencias', 'link' => $rule['link']]];
                 break;
 
             case 'inventory_watch':

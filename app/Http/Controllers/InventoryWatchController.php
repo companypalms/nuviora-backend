@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Setting;
+use App\Services\Inventory\Watch\Learner;
 use App\Services\Inventory\Watch\Watchman;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -30,12 +31,16 @@ class InventoryWatchController extends Controller
             'note' => $a->note,
             'when' => \Illuminate\Support\Carbon::parse($a->created_at)->setTimezone(config('app.timezone'))->format('d/m g:i a'),
             'decided_by' => $a->decided_by ? (string) ($names[$a->decided_by] ?? '') : null,
+            'learned' => $a->learned ?? null, // .208: lo que el dueño decidió en las parecidas
         ];
 
         return response()->json(['status' => true, 'data' => [
             'enabled' => Watchman::enabled(),
             'report' => Watchman::today(),
-            'open' => DB::table('custody_alerts')->where('status', 'open')->orderByDesc('score')->orderByDesc('id')->limit(100)->get()->map($present)->values(),
+            // .208: ordenadas por lo grave y por lo que el dueño decidió antes en las parecidas
+            'open' => Learner::rank(DB::table('custody_alerts')->where('status', 'open')->orderByDesc('id')->limit(100)->get())->map($present)->values(),
+            'proposals' => Learner::pendingProposals(),
+            'radiographies' => array_values(Learner::latestRadiographies()),
             'decided' => DB::table('custody_alerts')->where('status', '<>', 'open')->where('decided_at', '>=', now()->subDays(30))->orderByDesc('decided_at')->limit(50)->get()->map($present)->values(),
         ]]);
     }
@@ -48,6 +53,21 @@ class InventoryWatchController extends Controller
             ->update(['status' => $data['status'], 'note' => $data['note'] ?? null, 'decided_by' => Auth::id(), 'decided_at' => now(), 'updated_at' => now()]);
 
         return response()->json(['status' => (bool) $updated, 'message' => $updated ? ($data['status'] === 'real' ? 'Anotado: es real.' : 'Anotado: falsa alarma.') : 'Esa alerta ya estaba decidida.'], $updated ? 200 : 422);
+    }
+
+    /** .208 POST /inventory-watch/proposals/{id}/approve: el conteo sorpresa sale hacia la agencia. */
+    public function approve(int $id, Learner $learner): JsonResponse
+    {
+        $count = $learner->approve($id, (int) Auth::id());
+
+        return response()->json(['status' => (bool) $count, 'message' => $count ? 'Conteo sorpresa pedido: a la agencia le llegó el aviso.' : 'Esa propuesta ya estaba decidida.'], $count ? 200 : 422);
+    }
+
+    public function dismiss(int $id, Learner $learner): JsonResponse
+    {
+        $ok = $learner->dismiss($id, (int) Auth::id());
+
+        return response()->json(['status' => $ok, 'message' => $ok ? 'Esta semana no.' : 'Esa propuesta ya estaba decidida.'], $ok ? 200 : 422);
     }
 
     /** POST /inventory-watch/toggle { enabled } */
