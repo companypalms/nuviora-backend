@@ -199,6 +199,43 @@ class PlanApproval
     }
 
     /**
+     * .213: aprobar la versión del dueño. Si cambió algo, nace el plan hijo con sus cambios (PlanService::revise) y se
+     * aprueba ese, con lo que el cálculo dice ahí y el proveedor, el costo y el almacén que eligió por producto; si no, el
+     * plan tal cual. Todo o nada: si algo no deja aprobar (un origen sin piezas, un costo que falta), el hijo tampoco queda.
+     */
+    public function approveVersion(int $forecastId, array $constraints): array
+    {
+        return DB::transaction(function () use ($forecastId, $constraints) {
+            $changed = (bool) array_filter($constraints, fn ($v) => $v !== null && $v !== [] && $v !== '' && $v !== 0);
+            $id = $changed ? app(PlanService::class)->revise($forecastId, $constraints) : $forecastId;
+            $pick = fn (string $key, $rec, $default) => $constraints[$key][$rec->product_id] ?? $constraints[$key][(string) $rec->product_id] ?? $default;
+            $purchases = DB::table('forecast_purchase_recommendations')->where('forecast_id', $id)->orderBy('id')->get()->map(fn ($r) => [
+                'id' => (int) $r->id, 'qty' => (int) $r->recommended_qty,
+                'supplier_id' => $pick('supplier', $r, $r->supplier_id), 'receiving_warehouse_id' => $pick('receiving', $r, $r->receiving_warehouse_id),
+                'unit_cost_usd' => $pick('cost', $r, $r->unit_cost_usd),
+            ])->all();
+            $transfers = DB::table('forecast_transfer_recommendations')->where('forecast_id', $id)->orderBy('id')->get()
+                ->map(fn ($r) => ['id' => (int) $r->id, 'qty' => (int) $r->quantity])->all();
+
+            return ['forecast_id' => $id] + $this->approve($id, $purchases, $transfers);
+        });
+    }
+
+    /** .213: cuánto tiene libre el origen de cada traslado que no sale de una compra ("de|producto|variante" => piezas) */
+    public function freeMap(array $transfers): array
+    {
+        $out = [];
+        foreach ($transfers as $t) {
+            if (!$t['depends_on_purchase']) {
+                $k = "{$t['from_warehouse_id']}|{$t['product_id']}|" . (int) $t['variant_id'];
+                $out[$k] ??= $this->free((int) $t['from_warehouse_id'], (int) $t['product_id'], $t['variant_id'] ? (int) $t['variant_id'] : null);
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * .209: antes de aprobar, si el plan todavía vale y cuánto tiene libre el origen de cada traslado que no sale de una
      * compra (lo disponible menos lo que ya va en traslados que no salen). id de la recomendación => piezas.
      */

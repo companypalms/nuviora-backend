@@ -55,10 +55,16 @@ namespace App\Services\Replenishment;
  * cercano (la nota da la otra opción con sus días); con tallas libres se reparte para quedar con los mismos días, con tallas
  * fijas se piden los bultos que pide la talla que más necesita. Lo que sobra por redondear se queda donde llega la compra.
  * Si lo de un proveedor no llega a su mínimo (piezas o $), se completa con lo que se acaba primero.
+ *
+ * .213 (dueño, 05/12/2026, «apruebo»): tú corriges, el plan se adapta. $in['constraints'] trae lo que cambió el dueño: la
+ * cantidad de una compra ("p|v" => piezas; se reparte parejo en días entre sus almacenes), topes de dinero (total y por
+ * producto: se recorta parejo en días, primero lo que queda con más días; lo fijado a mano no se toca), traslados fijados
+ * ("de|a|p|v" => piezas, van tal cual) y prohibidos (solo en este plan: "de|a|p|v" el del stock, "c|de|a|p|v" el que reparte
+ * la compra), y dónde llega y cuánto cuesta cada producto.
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-5'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo
+    public const VERSION = 'm5-plan-6'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño
 
     /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
     public const RECENT_STOCK_DAYS = 14;
@@ -68,6 +74,19 @@ class PlanEngine
 
     public function compute(array $in): array
     {
+        // .213: lo que cambió el dueño en cada producto: dónde llega la compra y cuánto cuesta
+        $cons = (array) ($in['constraints'] ?? []);
+        foreach ((array) ($cons['receiving'] ?? []) as $cp => $cw) {
+            if (!empty($in['products'][$cp]['supplier']) && isset($in['warehouses'][(int) $cw])) {
+                $in['products'][$cp]['supplier']['receiving_warehouse_id'] = (int) $cw;
+            }
+        }
+        foreach ((array) ($cons['cost'] ?? []) as $cp => $usd) {
+            if (isset($in['products'][$cp]) && (float) $usd > 0) {
+                $in['products'][$cp]['unit_cost'] = (float) $usd;
+            }
+        }
+        $forbidden = array_flip(array_map('strval', (array) ($cons['forbidden_transfers'] ?? [])));
         $this->in = $in;
         $this->s = $s = $in['settings'];
         $coverage = (float) $in['coverage_days'];
@@ -294,7 +313,21 @@ class PlanEngine
                 $got[$k] = 0;
             }
             $moved = [];
-            $open = array_values(array_filter($keysOfSku, fn ($k) => $lines[$k]['need'] >= 0.5));
+            // .213: los traslados que fijó el dueño van primero, tal cual; esa pareja ya no recibe más
+            $fixedPairs = [];
+            foreach ((array) ($cons['fixed_transfers'] ?? []) as $fk => $fq) {
+                [$fw, $tw, $fp, $fv] = array_pad(explode('|', (string) $fk), 4, '0');
+                $sk = "{$fw}|{$fp}|{$fv}";
+                $dk = "{$tw}|{$fp}|{$fv}";
+                if ("{$fp}|{$fv}" !== $skuKey || !isset($lines[$sk], $lines[$dk]) || (int) $fq <= 0) {
+                    continue;
+                }
+                $surplus[$sk] = max(0, $surplus[$sk] - (int) $fq);
+                $got[$dk] += (int) $fq;
+                $moved["{$sk}>{$dk}"] = (int) $fq;
+                $fixedPairs["{$sk}>{$dk}"] = true;
+            }
+            $open = array_values(array_filter($keysOfSku, fn ($k) => $lines[$k]['need'] - $got[$k] >= 0.5));
             while ($open) {
                 $pick = 0;
                 foreach ($open as $i => $k) {
@@ -305,7 +338,8 @@ class PlanEngine
                 $dk = $open[$pick];
                 $to = $lines[$dk];
                 $sources = array_values(array_filter($keysOfSku, fn ($sk) => $surplus[$sk] > 0 && $sk !== $dk
-                    && $this->connected($lines[$sk]['warehouse_id'], $to['warehouse_id'])));
+                    && $this->connected($lines[$sk]['warehouse_id'], $to['warehouse_id'])
+                    && !isset($forbidden["{$lines[$sk]['warehouse_id']}|{$to['warehouse_id']}|{$skuKey}"]) && !isset($fixedPairs["{$sk}>{$dk}"])));
                 if (!$sources) {
                     array_splice($open, $pick, 1);
                     continue;
@@ -324,7 +358,7 @@ class PlanEngine
                 [$sk, $dk] = explode('>', $pair);
                 $transfers[] = ['from' => $lines[$sk]['warehouse_id'], 'to' => $lines[$dk]['warehouse_id'], 'product_id' => $lines[$dk]['product_id'],
                     'variant_id' => $lines[$dk]['variant_id'], 'quantity' => $q, 'depends_on_purchase' => false, 'kept' => true,
-                    'from_key' => $sk, 'to_key' => $dk,
+                    'from_key' => $sk, 'to_key' => $dk, 'fixed' => isset($fixedPairs[$pair]),
                     'reason' => $lines[$sk]['city_id'] === $lines[$dk]['city_id'] ? 'Exceso en la misma ciudad (§11)' : 'Exceso en otro almacén de la ruta (§50)'];
             }
             foreach ($keysOfSku as $k) {
@@ -482,6 +516,35 @@ class PlanEngine
             }
         }
 
+        // ---- 6d. .213: las cantidades que fijó el dueño y sus topes de dinero (parejo en días: se recorta primero lo que queda
+        // con más días; lo que fijó a mano no se toca) ----
+        foreach ((array) ($cons['purchases'] ?? []) as $sk => $q) {
+            if (isset($purchases[$sk])) {
+                $this->setRec($purchases, (string) $sk, max(0, (int) $q), $lines);
+                $purchases[$sk]['fixed'] = true;
+                $purchases[$sk]['pack_note'] = null;
+            }
+        }
+        $budgetInfo = null;
+        $caps = [];
+        foreach ((array) ($cons['product_budget'] ?? []) as $cp => $usd) {
+            $caps[] = [array_values(array_filter(array_keys($purchases), fn ($sk) => (int) explode('|', $sk)[0] === (int) $cp)), (float) $usd];
+        }
+        if (!empty($cons['budget'])) {
+            $caps[] = [array_keys($purchases), (float) $cons['budget']];
+        }
+        if ($caps) {
+            $budgetInfo = ['total' => !empty($cons['budget']) ? (float) $cons['budget'] : null, 'cut' => 0, 'days_full' => null, 'days_with_cap' => null];
+            foreach ($caps as [$sks, $cap]) {
+                [$n, $before, $after] = $this->cutToBudget($purchases, $sks, $cap, $lines, $rateBy, $stockBy, $products);
+                if ($n > 0) {
+                    $budgetInfo['cut'] += $n;
+                    $budgetInfo['days_full'] = max($budgetInfo['days_full'] ?? 0, (int) round($before));
+                    $budgetInfo['days_with_cap'] = max($budgetInfo['days_with_cap'] ?? 0, (int) round($after));
+                }
+            }
+        }
+
         // ---- 6c. El reparto: lo de cada almacén; si llega a otro, un traslado que depende de la recepción (§58, §59) ----
         foreach ($purchases as $skuKey => $pr) {
             $receiving = $pr['receiving_warehouse_id'];
@@ -492,10 +555,11 @@ class PlanEngine
             foreach ($pr['per_line'] as $k => $pl) {
                 $w = $lines[$k]['warehouse_id'];
                 if ($pl['rec'] > 0 && $receiving !== $w) {
+                    $no = isset($forbidden["c|{$receiving}|{$w}|{$skuKey}"]); // .213: el dueño quitó el de la compra ("c|…"): esa parte no se compra (o se queda donde llega)
                     $transfers[] = ['from' => $receiving, 'to' => $w, 'product_id' => $p, 'variant_id' => $v ?: null, 'quantity' => $pl['rec'],
-                        'depends_on_purchase' => true, 'kept' => $this->connected($receiving, $w), 'from_key' => "{$receiving}|{$p}|{$v}", 'to_key' => $k,
+                        'depends_on_purchase' => true, 'kept' => !$no && $this->connected($receiving, $w), 'from_key' => "{$receiving}|{$p}|{$v}", 'to_key' => $k,
                         'reason' => 'Mercancía recién comprada: retirar solo después de la recepción del proveedor (§58)',
-                        'unreachable' => !$this->connected($receiving, $w)];
+                        'unreachable' => !$no && !$this->connected($receiving, $w), 'forbidden' => $no];
                 }
             }
         }
@@ -512,7 +576,7 @@ class PlanEngine
             }
             $changed = false;
             foreach ($transfers as &$t) {
-                if ($t['kept'] && (($touch[$t['from']] ?? 0) < $min || ($touch[$t['to']] ?? 0) < $min)) {
+                if ($t['kept'] && empty($t['fixed']) && (($touch[$t['from']] ?? 0) < $min || ($touch[$t['to']] ?? 0) < $min)) {
                     $t['kept'] = false;
                     $t['dropped_small'] = true;
                     $changed = true;
@@ -524,7 +588,7 @@ class PlanEngine
         foreach ($transfers as $t) {
             if ($t['depends_on_purchase'] && !$t['kept']) {
                 $skuKey = "{$t['product_id']}|" . (int) $t['variant_id'];
-                if ((int) ($products[$t['product_id']]['supplier']['pack_size'] ?? 0) > 0) {
+                if ((int) ($products[$t['product_id']]['supplier']['pack_size'] ?? 0) > 0 || !empty($purchases[$skuKey]['fixed'])) {
                     $purchases[$skuKey]['extra'] += $t['quantity']; // .212: con bulto no se baja la compra: se queda donde llega
                 } else {
                     $purchases[$skuKey]['recommended'] -= $t['quantity'];
@@ -552,7 +616,7 @@ class PlanEngine
                 return array_sum(array_map(fn ($sk) => $purchases[$sk]['recommended'] * ($usd ? $cost($sk) : 1), $skus));
             };
             $short = fn () => ($minU > 0 && $sum(false) < $minU) || ($minUsd > 0 && $sum(true) < $minUsd - 0.005);
-            $candidates = array_values(array_filter($skus, fn ($sk) => ($rateBy[$sk] ?? 0) > 0 && ($minUsd <= 0 || $cost($sk) > 0)));
+            $candidates = array_values(array_filter($skus, fn ($sk) => ($rateBy[$sk] ?? 0) > 0 && ($minUsd <= 0 || $cost($sk) > 0) && empty($purchases[$sk]['fixed'])));
             $guard = 0;
             while ($candidates && $short() && $guard++ < 5000) {
                 $pick = $candidates[0];
@@ -567,6 +631,10 @@ class PlanEngine
                 $mix = array_filter(array_map('intval', (array) ($packSup['pack_mix'] ?? [])));
                 $add = $mix ? array_combine(array_map(fn ($mv) => "{$p}|{$mv}", array_keys($mix)), array_values($mix))
                     : [$pick => max(1, (int) ($packSup['pack_size'] ?? 0))];
+                if (!$this->fitsBudget($purchases, $add, $cons, $products)) { // .213: el tope del dueño manda
+                    $candidates = array_values(array_diff($candidates, [$pick]));
+                    continue;
+                }
                 foreach ($add as $sk => $q) {
                     if (!isset($purchases[$sk])) {
                         $purchases[$sk] = $this->emptyPurchase($p, (int) explode('|', $sk)[1], $purchases[$pick]);
@@ -745,6 +813,11 @@ class PlanEngine
                 'receiving_warehouse' => $pr['receiving_warehouse_id'] ? $warehouses[$pr['receiving_warehouse_id']]['name'] : null,
                 'lead_time_days' => $pr['supplier']['lead_time_days'] ?? null,
                 'pack_note' => $pr['pack_note'], 'extra' => $pr['extra'], 'min_fill' => $pr['min_fill'], // .212
+                // .213: de a cuánto sube o baja (el bulto), los días que alcanza con esta compra y si la fijó el dueño
+                'pack_step' => ($mixOf = array_filter(array_map('intval', (array) ($prod['supplier']['pack_mix'] ?? []))))
+                    ? (int) ($mixOf[(int) $pr['variant_id']] ?? 1) : max(1, (int) ($prod['supplier']['pack_size'] ?? 1)),
+                'days_after' => ($rateBy[$skuKey] ?? 0) > 0 ? round((($stockBy[$skuKey] ?? 0) + $rec) / $rateBy[$skuKey], 1) : null,
+                'fixed' => !empty($pr['fixed']),
                 'score' => $score, 'priority' => $this->priority($score), 'buy_today' => (bool) array_filter(array_column($prLines, 'buy_today')),
                 'explanation' => $why,
             ];
@@ -761,6 +834,7 @@ class PlanEngine
                 'product_id' => $t['product_id'], 'product' => $products[$t['product_id']]['name'], 'variant_id' => $t['variant_id'],
                 'variant' => $t['variant_id'] ? ($this->in['variants'][$t['variant_id']]['title'] ?? null) : null,
                 'quantity' => $t['quantity'], 'depends_on_purchase' => $t['depends_on_purchase'], 'reason' => $t['reason'],
+                'fixed' => !empty($t['fixed']), // .213
             ];
         }
 
@@ -812,6 +886,7 @@ class PlanEngine
             'operative_days' => $coverage + $safetyGlobal,
             'purchases' => array_values(array_filter($purchaseRows, fn ($r) => $r['ideal'] > 0 || $r['recommended'] > 0)),
             'suppliers' => $supplierRows, // .212: lo de cada proveedor y su mínimo
+            'budget' => $budgetInfo,      // .213: el tope de dinero del dueño y para cuántos días alcanza
             'transfers' => $transferRows,
             'alerts' => $alerts,
             'capital' => [
@@ -1000,6 +1075,91 @@ class PlanEngine
         }
 
         return $got;
+    }
+
+    /** .213: la compra de una talla pasa a $q: parejo en días entre sus almacenes (hasta lo que les falta); lo de más, donde llega */
+    private function setRec(array &$purchases, string $sk, int $q, array $lines): void
+    {
+        $pl = $purchases[$sk]['per_line'];
+        $need = array_map(fn ($x) => (int) $x['need'], $pl);
+        $rate = array_combine(array_keys($pl), array_map(fn ($k) => $lines[$k]['forecast'], array_keys($pl)));
+        $alloc = $this->fill(min($q, array_sum($need)), $need, $rate);
+        foreach ($alloc as $k => $r) {
+            $purchases[$sk]['per_line'][$k]['rec'] = $r;
+        }
+        $purchases[$sk]['extra'] = $q - array_sum($alloc);
+        $purchases[$sk]['recommended'] = $q;
+    }
+
+    /**
+     * .213: recorta $sks hasta que cuesten $cap o menos, parejo en días: siempre al que queda con más días (un bulto o una
+     * pieza a la vez); lo que fijó el dueño no se toca. Devuelve [piezas recortadas, días antes, días después].
+     */
+    private function cutToBudget(array &$purchases, array $sks, float $cap, array $lines, array $rateBy, array $stockBy, array $products): array
+    {
+        $cost = fn ($sk) => (float) ($products[(int) explode('|', $sk)[0]]['unit_cost'] ?? 0);
+        $usd = function () use (&$purchases, $sks, $cost) {
+            return array_sum(array_map(fn ($sk) => max(0, $purchases[$sk]['recommended']) * $cost($sk), $sks));
+        };
+        $days = function ($sk) use (&$purchases, $rateBy, $stockBy) {
+            return (($stockBy[$sk] ?? 0) + $purchases[$sk]['recommended']) / max($rateBy[$sk] ?? 0, 0.01);
+        };
+        $cand = array_values(array_filter($sks, fn ($sk) => empty($purchases[$sk]['fixed']) && $purchases[$sk]['recommended'] > 0 && $cost($sk) > 0));
+        $before = $cand ? max(array_map($days, $cand)) : 0.0;
+        $cut = [];
+        while ($cand && $usd() > $cap + 0.005) {
+            $pick = $cand[0];
+            foreach ($cand as $sk) {
+                if ($days($sk) > $days($pick) + 1e-9) {
+                    $pick = $sk;
+                }
+            }
+            $p = (int) explode('|', $pick)[0];
+            $sup = $products[$p]['supplier'] ?? [];
+            $mix = array_filter(array_map('intval', (array) ($sup['pack_mix'] ?? [])));
+            $drop = [$pick => max(1, (int) ($sup['pack_size'] ?? 0))];
+            if ($mix) { // con tallas fijas, un bulto entero
+                $drop = [];
+                foreach ($mix as $mv => $q) {
+                    if (isset($purchases["{$p}|{$mv}"])) {
+                        $drop["{$p}|{$mv}"] = $q;
+                    }
+                }
+            }
+            foreach ($drop as $sk => $q) {
+                $q = min($q, $purchases[$sk]['recommended']);
+                $this->setRec($purchases, $sk, $purchases[$sk]['recommended'] - $q, $lines);
+                $cut[$sk] = ($cut[$sk] ?? 0) + $q;
+            }
+            $cand = array_values(array_filter($cand, fn ($sk) => $purchases[$sk]['recommended'] > 0));
+        }
+        foreach ($cut as $sk => $n) {
+            $purchases[$sk]['pack_note'] = null;
+            $purchases[$sk]['notes'][] = "Recortada por tu tope de dinero (−{$n})";
+        }
+        $after = $cut ? max(array_map($days, array_keys($cut))) : $before;
+
+        return [array_sum($cut), $before, $after];
+    }
+
+    /** .213: si sumar estas piezas cabe en los topes de dinero del dueño (el total y el de su producto) */
+    private function fitsBudget(array $purchases, array $add, array $cons, array $products): bool
+    {
+        $cost = fn ($sk) => (float) ($products[(int) explode('|', $sk)[0]]['unit_cost'] ?? 0);
+        $spent = fn (callable $mine) => array_sum(array_map(fn ($sk) => max(0, $purchases[$sk]['recommended']) * $cost($sk), array_filter(array_keys($purchases), $mine)));
+        $adding = fn (callable $mine) => array_sum(array_map(fn ($sk) => $add[$sk] * $cost($sk), array_filter(array_keys($add), $mine)));
+        $all = fn ($sk) => true;
+        if (!empty($cons['budget']) && $spent($all) + $adding($all) > (float) $cons['budget'] + 0.005) {
+            return false;
+        }
+        foreach ((array) ($cons['product_budget'] ?? []) as $cp => $cap) {
+            $mine = fn ($sk) => (int) explode('|', $sk)[0] === (int) $cp;
+            if ($adding($mine) > 0 && $spent($mine) + $adding($mine) > (float) $cap + 0.005) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** .212: una talla que no hacía falta y llega con el bulto (o para llegar al mínimo) */

@@ -194,3 +194,54 @@ it('si lo de un proveedor no llega a su mínimo, se completa con lo que se acaba
     $g = (new PlanFixture())->warehouse(1, 1)->product(50)->product(60)->stock(1, 50, 0)->sells(1, 50, 3)->stock(1, 60, 5)->sells(1, 60, 1)->minimum(50);
     expect(peResumen($g)['compras'])->toBe([[50, 1, 33, 41], [60, 1, 6, 9]]); // 39 + 11 = 50: quedan a 13,7 y 14 días
 });
+
+// .213 (dueño, 05/12/2026, «apruebo»): tú corriges, el plan se adapta.
+
+it('si compras 24 en vez de 40, las dos quedan parejas (8 y 8 días) y el traslado a Maracay es de 16', function () {
+    // Valencia (recibe) tiene 8 y Maracay 0; venden 2 por día; el proveedor tarda 4 días: 12 días de venta
+    $f = (new PlanFixture())->warehouse(1, 1, 'Valencia')->warehouse(2, 2, 'Maracay')->product(50, [], 1, 4)
+        ->stock(1, 50, 8)->sells(1, 50, 2)->stock(2, 50, 0)->sells(2, 50, 2);
+    $f->in['routes'] = [['id' => 1, 'name' => 'Centro', 'lead_time_days' => 0, 'stops' => [1, 2]]];
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 40, 40]], 'traslados' => [[1, 2, 50, 24, true]]]);
+    $f->in['constraints'] = ['purchases' => ['50|0' => 24]];
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 40, 24]], 'traslados' => [[1, 2, 50, 16, true]]]);
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['fixed'])->toBeTrue();
+});
+
+it('con un tope de dinero se recorta parejo en días, primero lo que queda con más días', function () {
+    // 33 de uno ($165) y 11 de otro ($55) = $220; con $110 quedan 17 y 5 (5,7 y 5 días)
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50)->product(60)->stock(1, 50, 0)->sells(1, 50, 3)->stock(1, 60, 0)->sells(1, 60, 1);
+    $f->in['constraints'] = ['budget' => 110];
+    $plan = (new PlanEngine())->compute($f->in);
+    expect(array_map(fn ($p) => [$p['product_id'], $p['ideal'], $p['recommended']], $plan['purchases']))->toBe([[50, 33, 17], [60, 11, 5]])
+        ->and($plan['capital']['required_usd'])->toBe(110.0)
+        ->and($plan['budget'])->toMatchArray(['total' => 110.0, 'cut' => 22, 'days_full' => 11, 'days_with_cap' => 6]);
+    // lo que fijó el dueño no se recorta: se recorta lo otro
+    $f->in['constraints'] = ['budget' => 110, 'purchases' => ['60|0' => 11]];
+    expect(peResumen($f)['compras'])->toBe([[50, 1, 33, 11], [60, 1, 11, 11]]);
+});
+
+it('un traslado fijado va tal cual y uno quitado ya no se propone', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->warehouse(3, 1)->product(50)
+        ->stock(1, 50, 0)->sells(1, 50, 2)->stock(2, 50, 2)->sells(2, 50, 2)->stock(3, 50, 21)->sells(3, 50, 1);
+    $f->in['constraints'] = ['fixed_transfers' => ['3|2|50|0' => 8]];
+    expect(peResumen($f)['traslados'])->toBe([[3, 2, 50, 8, false], [3, 1, 50, 2, false], [1, 2, 50, 12, true]]); // los dos quedan con 22 = 11 días
+    $f->in['constraints'] = ['forbidden_transfers' => ['3|1|50|0']];
+    expect(peResumen($f)['traslados'])->toBe([[3, 2, 50, 10, false], [1, 2, 50, 10, true]]);
+});
+
+it('quitar el traslado del stock no quita el de la compra (y al revés): van del mismo almacén, pero son dos cosas', function () {
+    // el que recibe (1) tiene 8 y no vende; el 2 vende 2 por día: se mandan 8 del stock y 16 de la compra
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50, [], 1, 4)->stock(1, 50, 8)->stock(2, 50, 0)->sells(2, 50, 2);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 16, 16]], 'traslados' => [[1, 2, 50, 8, false], [1, 2, 50, 16, true]]]);
+    $f->in['constraints'] = ['forbidden_transfers' => ['1|2|50|0']];
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 24, 24]], 'traslados' => [[1, 2, 50, 24, true]]]);
+    $f->in['constraints'] = ['forbidden_transfers' => ['c|1|2|50|0']];
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 16, 0]], 'traslados' => [[1, 2, 50, 8, false]]]);
+});
+
+it('la primera compra la decides tú: si le pones cantidad, se compra eso', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['first_purchase' => true])->stock(1, 50, 10)->sells(1, 50, 2);
+    $f->in['constraints'] = ['purchases' => ['50|0' => 20]];
+    expect(peResumen($f)['compras'])->toBe([[50, 1, 12, 20]]);
+});

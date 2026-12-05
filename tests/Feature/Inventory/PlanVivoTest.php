@@ -100,6 +100,7 @@ beforeEach(function () {
         $t->unsignedBigInteger('city_id')->nullable(), $t->decimal('expected_unit_cost_usd', 12, 4)->nullable(), $t->unsignedBigInteger('receiving_warehouse_id')->nullable(),
         $t->boolean('is_active')->default(true), $t->boolean('is_preferred')->default(false), $t->string('notes', 500)->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_06_010000_add_packs_and_purchase_batches.php'))->up(); // .212
+    (require database_path('migrations/2026_12_06_020000_add_plan_versions.php'))->up(); // .213
 
     foreach (['Nuevo', 'Sin Stock', 'Entregado'] as $i => $name) {
         DB::table('statuses')->insert(['id' => $i + 1, 'description' => $name]);
@@ -241,4 +242,59 @@ it('el bulto con tallas fijas: las tallas tienen que ser del producto y el bulto
         ->toThrow(ValidationException::class, 'Las tallas suman 12, pero el bulto dice 10.');
     expect(fn () => $config->saveSupplierProduct(['supplier_id' => 1, 'product_id' => 50, 'lead_time_days' => 3, 'pack_mix' => [601 => 4]]))
         ->toThrow(ValidationException::class, 'Esas tallas no son de este producto.');
+});
+
+// .213 (dueño, 05/12/2026, «apruebo»): tú corriges y el plan se adapta.
+
+/** Un plan generado de verdad (con sus datos guardados): 10 disponibles, 2 por día, el proveedor tarda 3 días: se compran 12. */
+function pvGenerado(): array
+{
+    $fixture = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 10)->sells(1, 50, 2);
+    $data = Mockery::mock(PlanData::class);
+    $data->shouldReceive('build')->andReturn($fixture->in);
+    app()->instance(PlanData::class, $data);
+
+    return app(PlanService::class)->generate();
+}
+
+it('recalcular con tus cambios no guarda nada y da lo mismo con los mismos cambios', function () {
+    $plan = pvGenerado();
+    expect($plan['purchases'][0]['recommended'])->toBe(12)->and($plan['editable'])->toBeTrue();
+    $n = DB::table('inventory_forecasts')->count();
+    $same = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/simulate", ['constraints' => []])->assertOk()->json('plan.purchases.0.recommended');
+    $mine = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/simulate", ['constraints' => ['purchases' => ['50|0' => 6]]])->assertOk()->json('plan');
+    expect($same)->toBe(12)
+        ->and($mine['purchases'][0]['recommended'])->toBe(6)
+        ->and($mine['purchases'][0]['fixed'])->toBeTrue()
+        ->and(DB::table('inventory_forecasts')->count())->toBe($n);
+    // un plan de antes no guardó sus datos: no se puede cambiar
+    $old = pvPlan();
+    $this->postJson("/api/finance/replenishment/plans/{$old}/simulate", ['constraints' => []])->assertStatus(422)
+        ->assertJsonPath('errors.plan.0', 'Este plan es de antes de poder cambiarlo: genera uno nuevo.');
+});
+
+it('al aprobar tu versión nace el plan hijo con tus cambios y se aprueba ese; sin cambios, se aprueba el mismo', function () {
+    $plan = pvGenerado();
+    $r = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/approve-version", ['constraints' => ['purchases' => ['50|0' => 6], 'cost' => [50 => 4]]])->assertOk();
+    $child = $r->json('summary.forecast_id');
+    expect($child)->not->toBe($plan['id'])
+        ->and(DB::table('inventory_forecasts')->where('id', $child)->value('parent_id'))->toBe($plan['id'])
+        ->and(json_decode(DB::table('inventory_forecasts')->where('id', $child)->value('constraints'), true))->toBe(['purchases' => ['50|0' => 6], 'cost' => [50 => 4]])
+        ->and(DB::table('inventory_forecasts')->where('id', $plan['id'])->value('status'))->toBe('superseded')
+        ->and($r->json('plan.approved_at'))->not->toBeNull()
+        ->and((int) DB::table('inventory_purchases')->value('quantity'))->toBe(6)
+        ->and((float) DB::table('inventory_purchases')->value('total_usd'))->toBe(24.0);
+
+    $again = pvGenerado();
+    $r2 = $this->postJson("/api/finance/replenishment/plans/{$again['id']}/approve-version", ['constraints' => []])->assertOk();
+    expect($r2->json('summary.forecast_id'))->toBe($again['id']);
+});
+
+it('si algo no deja aprobar tu versión, no queda nada: ni el hijo ni el reemplazo', function () {
+    $plan = pvGenerado();
+    $n = DB::table('inventory_forecasts')->count();
+    $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/approve-version", ['constraints' => ['purchases' => ['50|0' => 6], 'supplier' => [50 => 999]]])
+        ->assertStatus(422);
+    expect(DB::table('inventory_forecasts')->count())->toBe($n)
+        ->and(DB::table('inventory_forecasts')->where('id', $plan['id'])->value('status'))->toBe('generated');
 });

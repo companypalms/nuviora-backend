@@ -4,6 +4,7 @@ namespace App\Services\Replenishment;
 
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Genera y guarda el plan de inventario (Módulo 5 de Fran, entrega 3; §4, §96, §106). "Generar plan" junta los datos
@@ -11,6 +12,8 @@ use Illuminate\Support\Facades\DB;
  * Un plan guardado nunca se sobrescribe: cada vez que se genera es uno nuevo (§96).
  * .209 (dueño, 05/12/2026, «apruebo»): solo vale el último plan. Al generar uno, los anteriores sin aprobar quedan
  * «Reemplazados»; uno con más de 24 horas queda «Vencido». Ninguno de los dos se aprueba (PlanApproval).
+ * .213 (dueño, 05/12/2026, «apruebo»): cada plan guarda los datos con los que se calculó; «simulate» recalcula con los cambios
+ * del dueño sin guardar, y «revise» guarda su versión (un plan hijo) para aprobarla.
  */
 class PlanService
 {
@@ -51,13 +54,77 @@ class PlanService
         $names = DB::table('products')->pluck('title', 'id');
         $plan['overdue_purchases'] = array_map(fn ($o) => $o + ['product' => (string) ($names[$o['product_id']] ?? '')], $input['overdue_purchases'] ?? []);
 
-        $id = DB::transaction(function () use ($plan, $settings, $coverage) {
+        $id = $this->store($plan, $input, $settings, $coverage);
+
+        return ['id' => $id] + $this->show($id);
+    }
+
+    /**
+     * .213: recalcular el plan con los cambios del dueño, sin guardar nada: con los mismos datos con los que se generó, así
+     * da siempre lo mismo. Trae también cuánto tiene libre cada origen de los traslados (para avisar antes de aprobar).
+     */
+    public function simulate(int $id, array $constraints): array
+    {
+        $row = DB::table('inventory_forecasts')->where('id', $id)->first(['id', 'input']);
+        abort_if(!$row, 404);
+        $plan = $this->engine->compute($this->inputOf($row) + ['constraints' => $constraints]);
+        $plan['free'] = app(PlanApproval::class)->freeMap($plan['transfers']);
+
+        return $plan;
+    }
+
+    /**
+     * .213: la versión del dueño: un plan hijo, con los mismos datos y sus cambios, que reemplaza al que estaba vigente
+     * (PlanApproval::approveVersion lo aprueba en el mismo paso). Solo de un plan vigente.
+     */
+    public function revise(int $id, array $constraints): int
+    {
+        $row = DB::table('inventory_forecasts')->where('id', $id)->lockForUpdate()->first();
+        abort_if(!$row, 404);
+        $state = self::state($row);
+        if ($state !== 'live') {
+            throw ValidationException::withMessages(['plan' => 'Este plan ya no vale (' . mb_strtolower(self::STATE_TEXT[$state]) . '): genera uno nuevo.']);
+        }
+        $input = $this->inputOf($row);
+        $plan = $this->engine->compute($input + ['constraints' => $constraints]);
+        $parent = json_decode((string) $row->result, true) ?: [];
+        $plan['pending_settings'] = $parent['pending_settings'] ?? [];
+        $plan['overdue_purchases'] = $parent['overdue_purchases'] ?? [];
+        $settings = json_decode((string) $row->settings, true) ?: [];
+        unset($settings['pending']);
+
+        return $this->store($plan, $input, $settings + ['safety_days' => (float) $row->safety_days], (float) $row->coverage_days, (int) $row->id, $constraints);
+    }
+
+    /** .213: los datos con los que se calculó un plan (los de antes de la .213 no los guardaron) */
+    private function inputOf(object $row): array
+    {
+        $raw = $row->input ? @gzuncompress((string) base64_decode((string) $row->input)) : false;
+        $input = $raw !== false ? json_decode($raw, true) : null;
+        if (!is_array($input)) {
+            throw ValidationException::withMessages(['plan' => 'Este plan es de antes de poder cambiarlo: genera uno nuevo.']);
+        }
+
+        return $input;
+    }
+
+    /**
+     * Guarda un plan (§96) con sus líneas y recomendaciones; .213: también los datos con los que se calculó (comprimidos) y,
+     * si es la versión del dueño, de qué plan nace y qué cambió. .209: solo vale el último: los anteriores sin aprobar
+     * quedan reemplazados.
+     */
+    private function store(array $plan, array $input, array $settings, float $coverage, ?int $parentId = null, ?array $constraints = null): int
+    {
+        return DB::transaction(function () use ($plan, $input, $settings, $coverage, $parentId, $constraints) {
             $id = DB::table('inventory_forecasts')->insertGetId([
                 'user_id' => Auth::id(),
+                'parent_id' => $parentId,
                 'coverage_days' => $coverage,
                 'safety_days' => (float) $settings['safety_days'],
                 'algorithm_version' => PlanEngine::VERSION,
                 'settings' => json_encode($settings + ['pending' => $plan['pending_settings']]),
+                'input' => base64_encode(gzcompress((string) json_encode($input), 6)),
+                'constraints' => $constraints !== null ? json_encode($constraints) : null,
                 'result' => json_encode($plan),
                 'capital_required_usd' => $plan['capital']['required_usd'],
                 'status' => 'generated',
@@ -98,15 +165,14 @@ class PlanService
 
             return $id;
         });
-
-        return ['id' => $id] + $this->show($id);
     }
 
     /** Un plan guardado, tal como se generó. */
     public function show(int $id): array
     {
         $row = DB::table('inventory_forecasts as f')->leftJoin('users as u', 'u.id', '=', 'f.user_id')->leftJoin('users as a', 'a.id', '=', 'f.approved_by')
-            ->where('f.id', $id)->first(['f.id', 'f.result', 'f.created_at', 'f.algorithm_version', 'f.approved_at', 'f.evaluated_at', 'f.evaluation', 'f.status', 'u.names', 'a.names as approver']);
+            ->where('f.id', $id)->first(['f.id', 'f.result', 'f.created_at', 'f.algorithm_version', 'f.approved_at', 'f.evaluated_at', 'f.evaluation', 'f.status', 'u.names', 'a.names as approver',
+                'f.parent_id', 'f.constraints', DB::raw('f.input IS NOT NULL AS editable')]); // .213
         abort_if(!$row, 404);
         $plan = json_decode($row->result, true);
 
@@ -132,17 +198,20 @@ class PlanService
             'evaluated_at' => $row->evaluated_at ? substr((string) $row->evaluated_at, 0, 16) : null,
             'evaluation' => $row->evaluation ? json_decode($row->evaluation, true) : null,
             // .209: si todavía se puede aprobar
-            'state' => self::state($row), 'state_text' => self::STATE_TEXT[self::state($row)]] + $plan;
+            'state' => self::state($row), 'state_text' => self::STATE_TEXT[self::state($row)],
+            // .213: la versión del dueño (de qué plan nace y qué cambió) y si se puede cambiar (los de antes no guardaron sus datos)
+            'parent_id' => $row->parent_id ? (int) $row->parent_id : null, 'constraints' => $row->constraints ? json_decode($row->constraints, true) : null,
+            'editable' => (bool) $row->editable] + $plan;
     }
 
     /** La lista de planes generados, el más nuevo primero. */
     public function history(int $limit = 50): array
     {
         return DB::table('inventory_forecasts as f')->leftJoin('users as u', 'u.id', '=', 'f.user_id')->orderByDesc('f.id')->limit($limit)
-            ->get(['f.id', 'f.created_at', 'f.coverage_days', 'f.safety_days', 'f.capital_required_usd', 'f.algorithm_version', 'f.status', 'f.approved_at', 'u.names'])
+            ->get(['f.id', 'f.parent_id', 'f.created_at', 'f.coverage_days', 'f.safety_days', 'f.capital_required_usd', 'f.algorithm_version', 'f.status', 'f.approved_at', 'u.names'])
             ->map(fn ($r) => ['id' => (int) $r->id, 'generated_at' => substr((string) $r->created_at, 0, 16), 'generated_by' => $r->names,
                 'coverage_days' => (float) $r->coverage_days, 'safety_days' => (float) $r->safety_days,
-                'capital_required_usd' => (float) $r->capital_required_usd, 'version' => $r->algorithm_version,
+                'capital_required_usd' => (float) $r->capital_required_usd, 'version' => $r->algorithm_version, 'parent_id' => $r->parent_id ? (int) $r->parent_id : null,
                 'state' => self::state($r), 'state_text' => self::STATE_TEXT[self::state($r)]])
             ->all();
     }

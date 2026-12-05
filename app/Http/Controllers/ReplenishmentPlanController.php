@@ -71,11 +71,64 @@ class ReplenishmentPlanController extends Controller
         ]);
         $summary = $approval->approve($forecast, $data['purchases'], $data['transfers']);
 
-        // .212: cuántos pedidos a proveedores nacieron
-        $n = count($summary['batches'] ?? []);
-        $message = 'Plan aprobado.' . ($n ? ' ' . ($n === 1 ? 'Nació 1 pedido a un proveedor: mándalo' : "Nacieron {$n} pedidos a proveedores: mándalos") . ' desde «Pedidos».' : '');
+        return response()->json(['message' => $this->approvedMessage($summary), 'summary' => $summary, 'plan' => $this->plans->show($forecast)]);
+    }
 
-        return response()->json(['message' => $message, 'summary' => $summary, 'plan' => $this->plans->show($forecast)]);
+    /** .213: recalcular con los cambios del dueño, sin guardar nada */
+    public function simulate(Request $request, int $forecast): JsonResponse
+    {
+        return response()->json(['plan' => $this->plans->simulate($forecast, $this->constraints($request))]);
+    }
+
+    /** .213: aprobar la versión del dueño (o el plan tal cual, si no cambió nada) */
+    public function approveVersion(Request $request, int $forecast, PlanApproval $approval): JsonResponse
+    {
+        $summary = $approval->approveVersion($forecast, $this->constraints($request));
+
+        return response()->json(['message' => $this->approvedMessage($summary), 'summary' => $summary, 'plan' => $this->plans->show($summary['forecast_id'])]);
+    }
+
+    /** .212: cuántos pedidos a proveedores nacieron */
+    private function approvedMessage(array $summary): string
+    {
+        $n = count($summary['batches'] ?? []);
+
+        return 'Plan aprobado.' . ($n ? ' ' . ($n === 1 ? 'Nació 1 pedido a un proveedor: mándalo' : "Nacieron {$n} pedidos a proveedores: mándalos") . ' desde «Pedidos».' : '');
+    }
+
+    /** .213: lo que cambió el dueño, limpio */
+    private function constraints(Request $request): array
+    {
+        $data = $request->validate([
+            'constraints' => 'nullable|array',
+            'constraints.purchases' => 'nullable|array',
+            'constraints.purchases.*' => 'integer|min:0|max:1000000',
+            'constraints.budget' => 'nullable|numeric|min:1|max:100000000',
+            'constraints.product_budget' => 'nullable|array',
+            'constraints.product_budget.*' => 'numeric|min:1|max:100000000',
+            'constraints.fixed_transfers' => 'nullable|array',
+            'constraints.fixed_transfers.*' => 'integer|min:1|max:1000000',
+            'constraints.forbidden_transfers' => 'nullable|array',
+            'constraints.forbidden_transfers.*' => 'string|max:60',
+            'constraints.receiving' => 'nullable|array',
+            'constraints.receiving.*' => 'integer',
+            'constraints.cost' => 'nullable|array',
+            'constraints.cost.*' => 'numeric|min:0.01|max:1000000',
+            'constraints.supplier' => 'nullable|array',
+            'constraints.supplier.*' => 'integer',
+        ], ['constraints.budget.min' => 'El tope de dinero tiene que ser de al menos $1.']);
+        $c = (array) ($data['constraints'] ?? []);
+
+        return array_filter([
+            'purchases' => array_map('intval', (array) ($c['purchases'] ?? [])),
+            'budget' => isset($c['budget']) ? (float) $c['budget'] : null,
+            'product_budget' => array_map('floatval', (array) ($c['product_budget'] ?? [])),
+            'fixed_transfers' => array_map('intval', (array) ($c['fixed_transfers'] ?? [])),
+            'forbidden_transfers' => array_values(array_map('strval', (array) ($c['forbidden_transfers'] ?? []))),
+            'receiving' => array_map('intval', (array) ($c['receiving'] ?? [])),
+            'cost' => array_map('floatval', (array) ($c['cost'] ?? [])),
+            'supplier' => array_map('intval', (array) ($c['supplier'] ?? [])),
+        ], fn ($v) => $v !== null && $v !== []);
     }
 
     /** §112: el PDF de ruta del chofer, solo de un plan aprobado */
