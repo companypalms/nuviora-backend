@@ -502,7 +502,8 @@ class CustodyCases
                 'to_decide' => $owner->count(),
             ],
             'street' => $street,
-            'open' => $open->map(fn ($c) => $this->present($c))->values()->all(),
+            // Lo que ya le toca al dueño sale arriba, no también aquí
+            'open' => $open->whereNotIn('id', $owner->pluck('id')->all())->map(fn ($c) => $this->present($c))->values()->all(),
             'to_decide' => $owner->map(fn ($c) => $this->present($c))->values()->all(),
             'history' => $history->map(fn ($c) => $this->present($c))->values()->all(),
             'agencies' => User::whereHas('role', fn ($q) => $q->where('description', 'Agencia'))->orderBy('names')->get(['id', 'names'])
@@ -550,8 +551,8 @@ class CustodyCases
             'status' => $c->status,
             'why' => (string) $c->why,
             'left_at' => $c->left_at?->format('Y-m-d H:i:s'),
-            'left' => $c->left_at ? $this->when($c->left_at) : null,
-            'deadline' => $deadline ? $this->when($deadline) : null,
+            'left' => $c->left_at ? $this->near($c->left_at) : null,
+            'deadline' => $deadline ? $this->near($deadline) : null,
             'deadline_at' => $deadline?->format('Y-m-d H:i:s'),
             'overdue' => $c->status === 'late' || ($deadline !== null && $deadline->lt(now())),
             'no_reason' => $c->no_reason,
@@ -655,6 +656,20 @@ class CustodyCases
         } catch (\Throwable $e) {
             return null;
         }
+    }
+
+    /** "hoy 3:20 p. m.", "ayer…", "mañana…" o "05/12 3:20 p. m." (hora de Venezuela): lo que se lee de un vistazo. */
+    private function near(Carbon $at): string
+    {
+        $at = $at->copy()->setTimezone(config('app.timezone'));
+        $time = $at->format('g:i') . ($at->format('A') === 'AM' ? ' a. m.' : ' p. m.');
+
+        return match (true) {
+            $at->isToday() => "hoy {$time}",
+            $at->isYesterday() => "ayer {$time}",
+            $at->isTomorrow() => "mañana {$time}",
+            default => $at->format('d/m') . " {$time}",
+        };
     }
 
     /** "05/12 3:20 p. m." (hora de Venezuela). */

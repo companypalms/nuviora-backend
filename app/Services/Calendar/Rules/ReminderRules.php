@@ -424,7 +424,7 @@ final class ReminderRules
                     'label' => $c['order'] . ' · ' . $c['product'] . ($c['size'] ? " ({$c['size']})" : ''),
                     'value' => $c['agency'],
                     'note' => ($c['no_reason_label'] ? 'La agencia dijo: ' . mb_strtolower($c['no_reason_label']) . ($c['no_note'] ? " ({$c['no_note']})" : '') : 'Vencida sin respuesta')
-                        . ' · salió el ' . $c['left'],
+                        . ' · salió ' . $c['left'],
                 ], array_slice($missing, 0, 30));
                 $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
                 break;
