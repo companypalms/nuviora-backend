@@ -1,0 +1,99 @@
+<?php
+
+namespace App\Services\Replenishment;
+
+use App\Models\InventoryPurchase;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * .212 (dueño, 05/12/2026, «apruebo»): los pedidos a proveedores. Al aprobar un plan nace uno por proveedor (PlanApproval)
+ * con una compra por recibir por producto y todas sus tallas. El dueño se lo manda con «Mandar por WhatsApp»: se abre su
+ * WhatsApp con el pedido escrito y él toca enviar. El sistema nunca le manda nada al proveedor (§18).
+ */
+class PurchaseBatches
+{
+    public const STATE_TEXT = ['pending' => 'Por recibir', 'partial' => 'Recibido en parte', 'received' => 'Recibido', 'cancelled' => 'Cancelado'];
+
+    /** Los últimos pedidos, del más nuevo al más viejo, con lo que lleva cada uno. */
+    public function list(int $limit = 60): array
+    {
+        $batches = DB::table('purchase_batches as b')->join('suppliers as s', 's.id', '=', 'b.supplier_id')->orderByDesc('b.id')->limit($limit)
+            ->get(['b.*', 's.name as supplier', 's.contact_name', 's.phone']);
+        $purchases = DB::table('inventory_purchases as p')->join('products as pr', 'pr.id', '=', 'p.product_id')
+            ->leftJoin('warehouses as w', 'w.id', '=', 'p.warehouse_id')->whereIn('p.purchase_batch_id', $batches->pluck('id'))->orderBy('p.id')
+            ->get(['p.id', 'p.purchase_batch_id', 'p.product_id', 'p.quantity', 'p.expected_variants', 'p.status', 'p.total_usd',
+                'pr.title', 'pr.showable_name', 'w.name as warehouse'])->groupBy('purchase_batch_id');
+        $sizes = DB::table('product_variants')->whereIn('product_id', $purchases->flatten()->pluck('product_id')->unique())->pluck('title', 'id');
+
+        return $batches->map(function ($b) use ($purchases, $sizes) {
+            $items = ($purchases->get($b->id) ?? collect())->map(fn ($p) => [
+                'purchase_id' => (int) $p->id, 'product' => $p->showable_name ?: $p->title, 'quantity' => (int) $p->quantity,
+                'sizes' => $this->sizes((array) json_decode((string) $p->expected_variants, true), $sizes),
+                'warehouse' => $p->warehouse, 'status' => $p->status, 'usd' => (float) $p->total_usd,
+            ])->values()->all();
+            $state = $this->state(array_column($items, 'status'));
+            $text = $this->text($b, $items);
+
+            return [
+                'id' => (int) $b->id, 'supplier_id' => (int) $b->supplier_id, 'supplier' => $b->supplier, 'forecast_id' => $b->forecast_id ? (int) $b->forecast_id : null,
+                'created_at' => substr((string) $b->created_at, 0, 16), 'expected_at' => $b->expected_at, 'total_units' => (int) $b->total_units,
+                'total_usd' => (float) $b->total_usd, 'sent_at' => $b->sent_at ? substr((string) $b->sent_at, 0, 16) : null,
+                'state' => $state, 'state_text' => self::STATE_TEXT[$state], 'items' => $items, 'text' => $text,
+                'whatsapp_url' => ($phone = self::waPhone($b->phone)) ? 'https://wa.me/' . $phone . '?text=' . rawurlencode($text) : null,
+            ];
+        })->all();
+    }
+
+    /** El dueño tocó «Mandar por WhatsApp»: queda anotado cuándo (la primera vez). */
+    public function markSent(int $id): void
+    {
+        DB::table('purchase_batches')->where('id', $id)->whereNull('sent_at')->update(['sent_at' => now(), 'sent_by' => Auth::id(), 'updated_at' => now()]);
+    }
+
+    /**
+     * El texto del pedido para el proveedor: cada producto con sus tallas y el total (sin nombres de almacenes ni nada
+     * interno). "Hola Pedro, te hago este pedido: …"
+     */
+    public function text(object $batch, array $items): string
+    {
+        $lines = array_map(fn ($it) => '• ' . $it['product'] . ': ' . ($it['sizes'] !== '' ? "{$it['sizes']} ({$it['quantity']})" : $it['quantity']), $items);
+        $name = trim((string) ($batch->contact_name ?: $batch->supplier));
+
+        return "Hola {$name}, te hago este pedido:\n" . implode("\n", $lines) . "\nTotal: {$batch->total_units} " . ((int) $batch->total_units === 1 ? 'pieza' : 'piezas')
+            . ' · $' . number_format((float) $batch->total_usd, 2, ',', '.') . "\nPedido #{$batch->id}. ¡Gracias!";
+    }
+
+    /** El número para wa.me: solo dígitos y con el código del país (un 0414… de Venezuela pasa a 58414…). */
+    public static function waPhone(?string $phone): ?string
+    {
+        $d = preg_replace('/\D+/', '', (string) $phone);
+        if (str_starts_with($d, '00')) {
+            $d = substr($d, 2);
+        }
+        if (strlen($d) === 11 && str_starts_with($d, '0')) {
+            $d = '58' . substr($d, 1);
+        } elseif (strlen($d) === 10 && str_starts_with($d, '4')) {
+            $d = '58' . $d;
+        }
+
+        return strlen($d) >= 10 ? $d : null;
+    }
+
+    private function sizes(array $variants, $titles): string
+    {
+        return implode(', ', array_map(fn ($v, $q) => ($titles[$v] ?? '?') . " {$q}", array_keys($variants), $variants));
+    }
+
+    private function state(array $statuses): string
+    {
+        $live = array_filter($statuses, fn ($s) => $s !== InventoryPurchase::CANCELLED);
+
+        return match (true) {
+            !$live => 'cancelled',
+            !array_diff($live, [InventoryPurchase::RECEIVED]) => 'received',
+            in_array(InventoryPurchase::RECEIVED, $live, true) => 'partial',
+            default => 'pending',
+        };
+    }
+}

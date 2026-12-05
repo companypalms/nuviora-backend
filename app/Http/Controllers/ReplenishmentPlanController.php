@@ -6,6 +6,7 @@ use App\Services\Replenishment\PlanApproval;
 use App\Services\Replenishment\PlanEvaluator;
 use App\Services\Replenishment\PlanRoutePdf;
 use App\Services\Replenishment\PlanService;
+use App\Services\Replenishment\PurchaseBatches;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -70,7 +71,11 @@ class ReplenishmentPlanController extends Controller
         ]);
         $summary = $approval->approve($forecast, $data['purchases'], $data['transfers']);
 
-        return response()->json(['message' => 'Plan aprobado.', 'summary' => $summary, 'plan' => $this->plans->show($forecast)]);
+        // .212: cuántos pedidos a proveedores nacieron
+        $n = count($summary['batches'] ?? []);
+        $message = 'Plan aprobado.' . ($n ? ' ' . ($n === 1 ? 'Nació 1 pedido a un proveedor: mándalo' : "Nacieron {$n} pedidos a proveedores: mándalos") . ' desde «Pedidos».' : '');
+
+        return response()->json(['message' => $message, 'summary' => $summary, 'plan' => $this->plans->show($forecast)]);
     }
 
     /** §112: el PDF de ruta del chofer, solo de un plan aprobado */
@@ -88,5 +93,19 @@ class ReplenishmentPlanController extends Controller
     public function evaluations(PlanEvaluator $evaluator): JsonResponse
     {
         return response()->json(['evaluations' => $evaluator->history(), 'pending' => count($evaluator->due())]);
+    }
+
+    /** .212: los pedidos a proveedores (uno por proveedor en cada plan aprobado), con el texto para WhatsApp */
+    public function batches(PurchaseBatches $batches): JsonResponse
+    {
+        return response()->json(['batches' => $batches->list()]);
+    }
+
+    /** .212: el dueño tocó «Mandar por WhatsApp» */
+    public function batchSent(int $batch, PurchaseBatches $batches): JsonResponse
+    {
+        $batches->markSent($batch);
+
+        return response()->json(['message' => 'Anotado: pedido mandado.']);
     }
 }

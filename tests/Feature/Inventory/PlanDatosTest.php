@@ -108,6 +108,7 @@ beforeEach(function () {
     Schema::create('inventory_transfer_trips', fn ($t) => [$t->id(), $t->date('trip_date')->nullable(), $t->decimal('unit_cost_usd', 12, 4)->nullable(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
     Schema::create('inventory_lots', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('cost_source')->nullable(), $t->decimal('unit_cost_usd', 14, 4)->nullable(), $t->timestamp('received_at')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_05_220000_create_stock_daily_snapshots_table.php'))->up(); // .203
+    (require database_path('migrations/2026_12_06_010000_add_packs_and_purchase_batches.php'))->up(); // .212
 
     foreach (['Nuevo', 'Sin Stock', 'Entregado'] as $i => $name) {
         DB::table('statuses')->insert(['id' => $i + 1, 'description' => $name]);

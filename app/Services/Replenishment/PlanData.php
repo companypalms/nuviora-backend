@@ -203,7 +203,8 @@ class PlanData
         $suppliers = DB::table('supplier_products as sp')->join('suppliers as s', 's.id', '=', 'sp.supplier_id')
             ->where('sp.is_active', true)->where('s.is_active', true)
             ->orderByDesc('sp.is_preferred')->orderBy('sp.lead_time_days')->orderBy('sp.id')
-            ->get(['sp.product_id', 'sp.supplier_id', 's.name', 'sp.lead_time_days', 'sp.receiving_warehouse_id', 'sp.city_id', 'sp.expected_unit_cost_usd'])
+            ->get(['sp.product_id', 'sp.supplier_id', 's.name', 'sp.lead_time_days', 'sp.receiving_warehouse_id', 'sp.city_id', 'sp.expected_unit_cost_usd',
+                'sp.pack_size', 'sp.pack_mix', 's.min_order_units', 's.min_order_usd']) // .212: el bulto y el mínimo
             ->groupBy('product_id');
         $lastPurchase = PurchaseCost::for();
         // .210: el estado de Meta Ads cuenta si es más estricto; la primera compra (en testeo o nunca comprado) la decide el dueño
@@ -237,7 +238,12 @@ class PlanData
                 'effectiveness' => $e && $e->created >= 10 ? (float) $e->delivered / (int) $e->created : null,
                 'unit_cost' => $cost !== null && (float) $cost > 0 ? round((float) $cost, 4) : null,
                 'supplier' => $sup ? ['id' => (int) $sup->supplier_id, 'name' => $sup->name, 'lead_time_days' => (float) $sup->lead_time_days,
-                    'receiving_warehouse_id' => $receiving] : null,
+                    'receiving_warehouse_id' => $receiving,
+                    // .212: el bulto (con sus tallas, si son fijas) y el mínimo del proveedor
+                    'pack_size' => $sup->pack_size ? (int) $sup->pack_size : null,
+                    'pack_mix' => array_map('intval', (array) json_decode((string) $sup->pack_mix, true)),
+                    'min_units' => $sup->min_order_units ? (int) $sup->min_order_units : null,
+                    'min_usd' => $sup->min_order_usd ? (float) $sup->min_order_usd : null] : null,
             ];
         }
 

@@ -146,3 +146,51 @@ it('la compra se calcula una vez por ciudad y se reparte entre sus almacenes', f
     $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 1)->sells(1, 50, 0.15)->stock(2, 50, 1)->sells(2, 50, 0.15);
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 1, 1]], 'traslados' => []]);
 });
+
+// .212 (dueño, 05/12/2026, «apruebo»): bultos y el mínimo del proveedor.
+
+it('con bulto de 12 y 33 que hacen falta se compran 3 bultos (36): lo de más se queda donde llega', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 0)->sells(1, 50, 3)->pack(50, 12);
+    expect(peResumen($f)['compras'])->toBe([[50, 1, 33, 36]]);
+    $p = (new PlanEngine())->compute($f->in)['purchases'][0];
+    expect($p['pack_note'])->toBe('Bulto de 12: 3 bultos = 36; te sobran 3 (1 día más). Con 2 bultos (24), te faltan 9 (unos 3 días).')
+        ->and($p['extra'])->toBe(3);
+});
+
+it('con bulto de 100 y 230 que hacen falta se compran 2 (200), y la nota da la otra opción con sus días', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50, [], 1, 15)->stock(1, 50, 0)->sells(1, 50, 10)->pack(50, 100);
+    expect(peResumen($f)['compras'])->toBe([[50, 1, 230, 200]]);
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['pack_note'])
+        ->toBe('Bulto de 100: 2 bultos = 200; te faltan 30 (unos 3 días). Con 3 bultos (300), te sobran 70 (unos 7 días más).');
+});
+
+it('con tallas fijas se piden los bultos que pide la talla que más necesita, y la nota dice lo que sobra de cada una', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(60)->size(1, 60, 1, 'S', 6, 1)->size(1, 60, 2, 'M', 5, 1)->size(1, 60, 3, 'L', 2, 1)
+        ->size(1, 60, 4, 'XL', 9, 1)->pack(60, 12, [1 => 2, 2 => 4, 3 => 4, 4 => 2]);
+    $plan = (new PlanEngine())->compute($f->in);
+    $by = [];
+    foreach ($plan['purchases'] as $p) {
+        $by[$p['variant']] = [$p['ideal'], $p['recommended']];
+    }
+    ksort($by);
+    expect($by)->toBe(['L' => [9, 12], 'M' => [6, 12], 'S' => [5, 6], 'XL' => [2, 6]])
+        ->and($plan['purchases'][0]['pack_note'])->toBe('Bulto de 12 (2 S, 4 M, 4 L, 2 XL): 3 bultos = 36; te sobran 1 S, 6 M, 3 L, 4 XL. Con 2 bultos (24), te sobran 2 M, 2 XL; te faltan 1 S, 1 L (1 día).');
+});
+
+it('si el bulto baja la compra, las agencias bajan parejo; si la sube, lo de más se queda donde llega', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 0)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 2)->pack(50, 10);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 33, 30]], 'traslados' => [[1, 2, 50, 20, true]]]); // las dos quedan a 1 día
+    $f->pack(50, 12);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 33, 36]], 'traslados' => [[1, 2, 50, 22, true]]]);
+});
+
+it('si lo de un proveedor no llega a su mínimo, se completa con lo que se acaba primero', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 0)->sells(1, 50, 3)->minimum(null, 300); // 33 × $5 = $165
+    $plan = (new PlanEngine())->compute($f->in);
+    expect([$plan['purchases'][0]['ideal'], $plan['purchases'][0]['recommended']])->toBe([33, 60])
+        ->and($plan['purchases'][0]['reason'])->toBe('+27 para llegar al mínimo del proveedor')
+        ->and($plan['suppliers'][0])->toMatchArray(['units' => 60, 'usd' => 300.0, 'reached' => true, 'filled' => 27]);
+    // en piezas, entre dos productos: va al que se acaba primero
+    $g = (new PlanFixture())->warehouse(1, 1)->product(50)->product(60)->stock(1, 50, 0)->sells(1, 50, 3)->stock(1, 60, 5)->sells(1, 60, 1)->minimum(50);
+    expect(peResumen($g)['compras'])->toBe([[50, 1, 33, 41], [60, 1, 6, 9]]); // 39 + 11 = 50: quedan a 13,7 y 14 días
+});

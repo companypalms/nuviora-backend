@@ -50,7 +50,8 @@ beforeEach(function () {
     Schema::create('inventory_transfer_lines', fn ($t) => [$t->id(), $t->unsignedBigInteger('transfer_id'), $t->unsignedBigInteger('product_id'),
         $t->unsignedBigInteger('variant_id')->nullable(), $t->integer('quantity'), $t->unsignedBigInteger('dispatch_movement_id')->nullable(),
         $t->unsignedBigInteger('receive_movement_id')->nullable(), $t->timestamps()]);
-    Schema::create('suppliers', fn ($t) => [$t->id(), $t->string('name'), $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('suppliers', fn ($t) => [$t->id(), $t->string('name'), $t->string('contact_name')->nullable(), $t->string('phone')->nullable(),
+        $t->boolean('is_active')->default(true), $t->timestamps()]);
     Schema::create('inventory_purchases', fn ($t) => [$t->id(), $t->unsignedBigInteger('supplier_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('warehouse_id'),
         $t->integer('quantity'), $t->decimal('total_amount', 14, 2), $t->string('currency', 5), $t->decimal('rate', 14, 4)->default(1), $t->decimal('total_usd', 14, 2),
         $t->decimal('unit_cost_usd', 14, 4), $t->string('payment_type', 10)->nullable(), $t->timestamp('purchased_at')->nullable(), $t->date('due_date')->nullable(),
@@ -95,7 +96,10 @@ beforeEach(function () {
         $t->integer('approved_qty')->nullable(), $t->unsignedBigInteger('approved_from_warehouse_id')->nullable(), $t->unsignedBigInteger('approved_to_warehouse_id')->nullable(),
         $t->unsignedBigInteger('inventory_transfer_id')->nullable(), $t->boolean('depends_on_purchase')->default(false), $t->string('reason', 300)->nullable(), $t->timestamps()]);
     Schema::create('product_city_availability', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('city_id'), $t->boolean('is_available')->default(true), $t->timestamps()]);
-    Schema::create('supplier_products', fn ($t) => [$t->id(), $t->unsignedBigInteger('supplier_id'), $t->unsignedBigInteger('product_id'), $t->decimal('lead_time_days', 4, 1)->default(1), $t->timestamps()]);
+    Schema::create('supplier_products', fn ($t) => [$t->id(), $t->unsignedBigInteger('supplier_id'), $t->unsignedBigInteger('product_id'), $t->decimal('lead_time_days', 4, 1)->default(1),
+        $t->unsignedBigInteger('city_id')->nullable(), $t->decimal('expected_unit_cost_usd', 12, 4)->nullable(), $t->unsignedBigInteger('receiving_warehouse_id')->nullable(),
+        $t->boolean('is_active')->default(true), $t->boolean('is_preferred')->default(false), $t->string('notes', 500)->nullable(), $t->timestamps()]);
+    (require database_path('migrations/2026_12_06_010000_add_packs_and_purchase_batches.php'))->up(); // .212
 
     foreach (['Nuevo', 'Sin Stock', 'Entregado'] as $i => $name) {
         DB::table('statuses')->insert(['id' => $i + 1, 'description' => $name]);
@@ -195,4 +199,46 @@ it('si se baja una compra, los traslados que la reparten bajan en la misma propo
 it('por HTTP: «check» dice si el plan vale y cuánto tiene cada origen', function () {
     $plan = pvPlan([], [['from_warehouse_id' => 1, 'to_warehouse_id' => 2, 'product_id' => 50, 'quantity' => 5]]);
     $this->getJson("/api/finance/replenishment/plans/{$plan}/check")->assertOk()->assertJsonPath('state', 'live')->assertJsonPath('state_text', 'Vigente');
+});
+
+// .212 (dueño, 05/12/2026, «apruebo»): un pedido por proveedor, con una compra por producto y todas sus tallas.
+
+it('al aprobar nace un pedido por proveedor: una compra por producto con sus tallas, y el texto para WhatsApp', function () {
+    $plan = pvPlan([['product_id' => 60, 'variant_id' => 601, 'recommended_qty' => 10], ['product_id' => 60, 'variant_id' => 602, 'recommended_qty' => 6],
+        ['product_id' => 50, 'recommended_qty' => 12]]);
+    [$s, $m, $sb] = pvRecs($plan, 'forecast_purchase_recommendations');
+    $out = app(PlanApproval::class)->approve($plan, [['id' => $s, 'qty' => 10], ['id' => $m, 'qty' => 6], ['id' => $sb, 'qty' => 12]], []);
+
+    expect($out['batches'])->toHaveCount(1)
+        ->and(DB::table('inventory_purchases')->count())->toBe(2)
+        ->and(DB::table('inventory_purchases')->where('purchase_batch_id', $out['batches'][0])->count())->toBe(2)
+        ->and(json_decode(DB::table('inventory_purchases')->where('product_id', 60)->value('expected_variants'), true))->toBe(['601' => 10, '602' => 6])
+        ->and(DB::table('forecast_purchase_recommendations')->whereIn('id', [$s, $m])->distinct()->pluck('inventory_purchase_id'))->toHaveCount(1);
+    $batch = DB::table('purchase_batches')->first();
+    expect([(int) $batch->total_units, (float) $batch->total_usd])->toBe([28, 140.0]);
+
+    $list = $this->getJson('/api/finance/replenishment/batches')->assertOk()->json('batches');
+    expect($list[0]['text'])->toBe("Hola Importadora Lara, te hago este pedido:
+• Comprimax: S 10, M 6 (16)
+• Solo Brillo: 12
+Total: 28 piezas · \$140,00
+Pedido #{$batch->id}. ¡Gracias!")
+        ->and($list[0]['whatsapp_url'])->toBeNull()
+        ->and($list[0]['state_text'])->toBe('Por recibir');
+    DB::table('suppliers')->where('id', 1)->update(['phone' => '0414-123.45.67']);
+    expect($this->getJson('/api/finance/replenishment/batches')->json('batches.0.whatsapp_url'))->toStartWith('https://wa.me/584141234567?text=Hola%20Importadora');
+    $this->postJson("/api/finance/replenishment/batches/{$batch->id}/sent")->assertOk();
+    expect(DB::table('purchase_batches')->value('sent_at'))->not->toBeNull();
+});
+
+it('el bulto con tallas fijas: las tallas tienen que ser del producto y el bulto es lo que suman', function () {
+    $config = app(\App\Services\Replenishment\ReplenishmentConfig::class);
+    $row = $config->saveSupplierProduct(['supplier_id' => 1, 'product_id' => 60, 'lead_time_days' => 3, 'pack_mix' => [601 => 4, 602 => 8], 'min_order_usd' => 300]);
+    expect($row->pack_size)->toBe(12)
+        ->and($row->pack_mix)->toBe([601 => 4, 602 => 8])
+        ->and((float) DB::table('suppliers')->where('id', 1)->value('min_order_usd'))->toBe(300.0);
+    expect(fn () => $config->saveSupplierProduct(['supplier_id' => 1, 'product_id' => 60, 'lead_time_days' => 3, 'pack_size' => 10, 'pack_mix' => [601 => 4, 602 => 8]], $row))
+        ->toThrow(ValidationException::class, 'Las tallas suman 12, pero el bulto dice 10.');
+    expect(fn () => $config->saveSupplierProduct(['supplier_id' => 1, 'product_id' => 50, 'lead_time_days' => 3, 'pack_mix' => [601 => 4]]))
+        ->toThrow(ValidationException::class, 'Esas tallas no son de este producto.');
 });

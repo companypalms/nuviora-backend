@@ -174,8 +174,20 @@ class ReplenishmentConfig
         if (!empty($data['receiving_warehouse_id']) && (int) $data['receiving_warehouse_id'] === Warehouse::transitId()) {
             throw ValidationException::withMessages(['receiving_warehouse_id' => '"En tránsito" no es un almacén de recepción.']);
         }
+        // .212: con tallas fijas, las tallas tienen que ser del producto y el bulto es lo que suman
+        $mix = array_filter(array_map('intval', (array) ($data['pack_mix'] ?? [])));
+        if ($mix) {
+            $own = DB::table('product_variants')->where('product_id', $data['product_id'])->pluck('id')->all();
+            if (array_diff(array_keys($mix), $own)) {
+                throw ValidationException::withMessages(['pack_mix' => 'Esas tallas no son de este producto.']);
+            }
+            if (!empty($data['pack_size']) && (int) $data['pack_size'] !== array_sum($mix)) {
+                throw ValidationException::withMessages(['pack_mix' => 'Las tallas suman ' . array_sum($mix) . ", pero el bulto dice {$data['pack_size']}."]);
+            }
+            $data['pack_size'] = array_sum($mix);
+        }
 
-        return DB::transaction(function () use ($data, $row) {
+        return DB::transaction(function () use ($data, $row, $mix) {
             $row ??= new SupplierProduct();
             $before = $row->exists ? $row->fresh(['supplier', 'product', 'city', 'receivingWarehouse'])->toPayload() : null;
             $row->fill([
@@ -188,7 +200,14 @@ class ReplenishmentConfig
                 'is_active' => (bool) ($data['is_active'] ?? true),
                 'is_preferred' => (bool) ($data['is_preferred'] ?? false),
                 'notes' => $data['notes'] ?? null,
+                'pack_size' => $data['pack_size'] ?? null,
+                'pack_mix' => $mix ?: null,
             ])->save();
+            // .212: el mínimo es del proveedor (del pedido entero)
+            if (array_key_exists('min_order_units', $data) || array_key_exists('min_order_usd', $data)) {
+                DB::table('suppliers')->where('id', $row->supplier_id)->update(['min_order_units' => $data['min_order_units'] ?? null,
+                    'min_order_usd' => $data['min_order_usd'] ?? null, 'updated_at' => now()]);
+            }
             // Un solo preferido por producto (§18: "proveedor preferido opcional")
             if ($row->is_preferred) {
                 SupplierProduct::where('product_id', $row->product_id)->where('id', '<>', $row->id)->update(['is_preferred' => false]);

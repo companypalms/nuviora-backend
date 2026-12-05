@@ -14,11 +14,14 @@ class SupplierProduct extends Model
 {
     protected $fillable = [
         'supplier_id', 'product_id', 'city_id', 'expected_unit_cost_usd', 'lead_time_days', 'receiving_warehouse_id', 'is_active', 'is_preferred', 'notes',
+        'pack_size', 'pack_mix', // .212: el bulto (y sus tallas, si son fijas)
     ];
 
     protected $casts = [
         'expected_unit_cost_usd' => 'float',
         'lead_time_days' => 'float',
+        'pack_size' => 'integer',
+        'pack_mix' => 'array',
         'is_active' => 'boolean',
         'is_preferred' => 'boolean',
     ];
@@ -60,6 +63,11 @@ class SupplierProduct extends Model
             'is_active' => $this->is_active,
             'is_preferred' => $this->is_preferred,
             'notes' => $this->notes,
+            // .212: el bulto y el mínimo del proveedor (del pedido entero)
+            'pack_size' => $this->pack_size,
+            'pack_mix' => $this->pack_mix ?: null,
+            'min_order_units' => $this->supplier?->min_order_units !== null ? (int) $this->supplier->min_order_units : null,
+            'min_order_usd' => $this->supplier?->min_order_usd !== null ? (float) $this->supplier->min_order_usd : null,
         ];
     }
 }

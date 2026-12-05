@@ -1001,6 +1001,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/replenishment/plans/{forecast}/check', [\App\Http\Controllers\ReplenishmentPlanController::class, 'check'])->whereNumber('forecast'); // .209
         Route::get('/replenishment/plans/{forecast}/route-pdf', [\App\Http\Controllers\ReplenishmentPlanController::class, 'routePdf'])->whereNumber('forecast');
         Route::get('/replenishment/evaluations', [\App\Http\Controllers\ReplenishmentPlanController::class, 'evaluations']);
+        Route::get('/replenishment/batches', [\App\Http\Controllers\ReplenishmentPlanController::class, 'batches']); // .212
+        Route::post('/replenishment/batches/{batch}/sent', [\App\Http\Controllers\ReplenishmentPlanController::class, 'batchSent'])->whereNumber('batch');
         // Compras por recibir (Módulo 5, entrega 1; §16, §90, §91, R3)
         Route::get('/purchases', [\App\Http\Controllers\FinancePurchaseController::class, 'index']);
         Route::post('/purchases', [\App\Http\Controllers\FinancePurchaseController::class, 'store']);

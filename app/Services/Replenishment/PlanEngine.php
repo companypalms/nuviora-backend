@@ -50,10 +50,15 @@ namespace App\Services\Replenishment;
  * - la compra se calcula una vez por ciudad y se reparte entre sus almacenes; si no alcanza (traslados o compra), cada pieza
  *   va al que le faltan más días, así todos quedan parejos;
  * - la tendencia también usa solo los días con stock: un producto agotado no parece que "se muere".
+ *
+ * .212 (dueño, 05/12/2026, «apruebo»): proveedores y bultos. Si el producto tiene bulto, la compra se redondea al bulto más
+ * cercano (la nota da la otra opción con sus días); con tallas libres se reparte para quedar con los mismos días, con tallas
+ * fijas se piden los bultos que pide la talla que más necesita. Lo que sobra por redondear se queda donde llega la compra.
+ * Si lo de un proveedor no llega a su mínimo (piezas o $), se completa con lo que se acaba primero.
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-4'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo
+    public const VERSION = 'm5-plan-5'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo
 
     /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
     public const RECENT_STOCK_DAYS = 14;
@@ -393,22 +398,106 @@ class PlanEngine
             if ($receiving !== null && !isset($warehouses[$receiving])) {
                 $receiving = null;
             }
-            // El reparto: lo de cada almacén; si llega a otro, un traslado que depende de la recepción (§58, §59)
-            $receivingKey = $receiving !== null ? "{$receiving}|{$p}|{$v}" : null;
-            foreach ($perLine as $k => $pl) {
-                if ($pl['rec'] <= 0) {
-                    continue;
+            $purchases[$skuKey] = ['product_id' => $p, 'variant_id' => $v ?: null, 'ideal' => $ideal, 'recommended' => $recommended,
+                'per_line' => $perLine, 'notes' => array_values($notes), 'supplier' => $supplier, 'receiving_warehouse_id' => $receiving,
+                'extra' => 0, 'min_fill' => 0, 'pack_note' => null]; // .212: lo que sobra por el bulto o el mínimo se queda donde llega
+        }
+
+        // ---- 6b. Bultos (.212): al bulto más cercano; con tallas libres, parejo en días; con tallas fijas, lo que pide la talla
+        // que más necesita. Si baja, bajan las líneas (parejo); si sube, lo de más se queda donde llega la compra ----
+        $rateBy = [];
+        $stockBy = [];
+        foreach ($lines as $l) {
+            if ($l['allowed']) {
+                $sk = "{$l['product_id']}|" . (int) $l['variant_id'];
+                $rateBy[$sk] = ($rateBy[$sk] ?? 0.0) + $l['forecast'];
+                $stockBy[$sk] = ($stockBy[$sk] ?? 0.0) + $l['projected'] - $l['waiting'];
+            }
+        }
+        $byProduct = [];
+        foreach ($purchases as $sk => $pr) {
+            $byProduct[$pr['product_id']][] = $sk;
+        }
+        foreach ($byProduct as $p => $skus) {
+            $sup = $products[$p]['supplier'] ?? null;
+            $pack = (int) ($sup['pack_size'] ?? 0);
+            $want = [];
+            foreach ($skus as $sk) {
+                $want[$sk] = max(0, $purchases[$sk]['recommended']);
+            }
+            $total = array_sum($want);
+            if ($pack <= 0 || $total <= 0) {
+                continue;
+            }
+            $prodRate = array_sum(array_filter($rateBy, fn ($k) => str_starts_with($k, "{$p}|"), ARRAY_FILTER_USE_KEY));
+            $mix = array_filter(array_map('intval', (array) ($sup['pack_mix'] ?? [])));
+            if ($mix) {
+                $ratio = 0.0;
+                foreach ($mix as $mv => $q) {
+                    $ratio = max($ratio, ($want["{$p}|{$mv}"] ?? 0) / $q);
                 }
+                $packs = (int) round($ratio);
+                $alt = $ratio > $packs ? $packs + 1 : $packs - 1;
+                $got = [];
+                foreach ($mix as $mv => $q) {
+                    $sk = "{$p}|{$mv}";
+                    if (!isset($purchases[$sk])) { // una talla que no hacía falta: llega con el bulto
+                        $purchases[$sk] = $this->emptyPurchase($p, (int) $mv, $purchases[$skus[0]]);
+                        $want[$sk] = 0;
+                    }
+                    $got[$sk] = $packs * $q;
+                }
+                foreach ($want as $sk => $w) {
+                    $got[$sk] ??= $w; // una talla que no viene en el bulto: pieza por pieza
+                }
+                $altGot = null;
+                if ($alt >= 0) {
+                    $altGot = [];
+                    foreach ($got as $sk => $q) {
+                        $mv = (int) explode('|', $sk)[1];
+                        $altGot[$sk] = isset($mix[$mv]) ? $alt * $mix[$mv] : $q;
+                    }
+                }
+            } else {
+                $packs = (int) round($total / $pack);
+                $alt = $packs * $pack < $total ? $packs + 1 : $packs - 1;
+                $got = $this->fill($packs * $pack, $want, array_map(fn ($sk) => $rateBy[$sk] ?? 0.0, array_combine(array_keys($want), array_keys($want))));
+                $altGot = $alt >= 0 ? $this->fill($alt * $pack, $want, array_map(fn ($sk) => $rateBy[$sk] ?? 0.0, array_combine(array_keys($want), array_keys($want)))) : null;
+            }
+            foreach ($got as $sk => $q) {
+                if ($q < $want[$sk]) {
+                    $pl = $purchases[$sk]['per_line'];
+                    $cut = $this->fill($q, array_map(fn ($x) => $x['rec'], $pl), array_combine(array_keys($pl), array_map(fn ($k) => $lines[$k]['forecast'], array_keys($pl))));
+                    foreach ($cut as $k => $r) {
+                        $purchases[$sk]['per_line'][$k]['rec'] = $r;
+                    }
+                } else {
+                    $purchases[$sk]['extra'] += $q - $want[$sk];
+                }
+                $purchases[$sk]['recommended'] = $q;
+            }
+            $note = $this->packNote($pack, $mix, $packs, $alt, $altGot, $want, $got, $prodRate);
+            foreach (array_keys($got) as $sk) {
+                $purchases[$sk]['pack_note'] = $note;
+            }
+        }
+
+        // ---- 6c. El reparto: lo de cada almacén; si llega a otro, un traslado que depende de la recepción (§58, §59) ----
+        foreach ($purchases as $skuKey => $pr) {
+            $receiving = $pr['receiving_warehouse_id'];
+            if ($receiving === null) {
+                continue;
+            }
+            [$p, $v] = array_map('intval', explode('|', $skuKey));
+            foreach ($pr['per_line'] as $k => $pl) {
                 $w = $lines[$k]['warehouse_id'];
-                if ($receiving !== null && $receiving !== $w) {
+                if ($pl['rec'] > 0 && $receiving !== $w) {
                     $transfers[] = ['from' => $receiving, 'to' => $w, 'product_id' => $p, 'variant_id' => $v ?: null, 'quantity' => $pl['rec'],
-                        'depends_on_purchase' => true, 'kept' => $this->connected($receiving, $w), 'from_key' => $receivingKey, 'to_key' => $k,
+                        'depends_on_purchase' => true, 'kept' => $this->connected($receiving, $w), 'from_key' => "{$receiving}|{$p}|{$v}", 'to_key' => $k,
                         'reason' => 'Mercancía recién comprada: retirar solo después de la recepción del proveedor (§58)',
                         'unreachable' => !$this->connected($receiving, $w)];
                 }
             }
-            $purchases[$skuKey] = ['product_id' => $p, 'variant_id' => $v ?: null, 'ideal' => $ideal, 'recommended' => $recommended,
-                'per_line' => $perLine, 'notes' => array_values($notes), 'supplier' => $supplier, 'receiving_warehouse_id' => $receiving];
         }
 
         // ---- 7. Mínimo de traslado y paradas de la ruta (§68–§71) ----
@@ -435,10 +524,65 @@ class PlanEngine
         foreach ($transfers as $t) {
             if ($t['depends_on_purchase'] && !$t['kept']) {
                 $skuKey = "{$t['product_id']}|" . (int) $t['variant_id'];
-                $purchases[$skuKey]['recommended'] -= $t['quantity'];
+                if ((int) ($products[$t['product_id']]['supplier']['pack_size'] ?? 0) > 0) {
+                    $purchases[$skuKey]['extra'] += $t['quantity']; // .212: con bulto no se baja la compra: se queda donde llega
+                } else {
+                    $purchases[$skuKey]['recommended'] -= $t['quantity'];
+                }
                 $purchases[$skuKey]['per_line'][$t['to_key']]['rec'] -= $t['quantity'];
                 $purchases[$skuKey]['per_line'][$t['to_key']]['dropped'] = $t['quantity'];
             }
+        }
+
+        // ---- 7b. El mínimo del proveedor (.212): si lo suyo no llega, se completa con lo que se acaba primero (de lo que ya
+        // se compra y se vende), un bulto (o una pieza) a la vez; se queda donde llega la compra ----
+        $supplierRows = [];
+        $bySupplier = [];
+        foreach ($purchases as $sk => $pr) {
+            if (!empty($pr['supplier']) && $pr['recommended'] > 0) {
+                $bySupplier[$pr['supplier']['id']][] = $sk;
+            }
+        }
+        foreach ($bySupplier as $sid => $skus) {
+            $sup = $purchases[$skus[0]]['supplier'];
+            $minU = (int) ($sup['min_units'] ?? 0);
+            $minUsd = (float) ($sup['min_usd'] ?? 0);
+            $cost = fn ($sk) => (float) ($products[(int) explode('|', $sk)[0]]['unit_cost'] ?? 0);
+            $sum = function (bool $usd) use (&$purchases, &$skus, $cost) {
+                return array_sum(array_map(fn ($sk) => $purchases[$sk]['recommended'] * ($usd ? $cost($sk) : 1), $skus));
+            };
+            $short = fn () => ($minU > 0 && $sum(false) < $minU) || ($minUsd > 0 && $sum(true) < $minUsd - 0.005);
+            $candidates = array_values(array_filter($skus, fn ($sk) => ($rateBy[$sk] ?? 0) > 0 && ($minUsd <= 0 || $cost($sk) > 0)));
+            $guard = 0;
+            while ($candidates && $short() && $guard++ < 5000) {
+                $pick = $candidates[0];
+                foreach ($candidates as $sk) {
+                    $days = fn ($x) => (($stockBy[$x] ?? 0) + $purchases[$x]['recommended']) / $rateBy[$x];
+                    if ($days($sk) < $days($pick) - 1e-9) {
+                        $pick = $sk;
+                    }
+                }
+                $p = (int) explode('|', $pick)[0];
+                $packSup = $products[$p]['supplier'] ?? [];
+                $mix = array_filter(array_map('intval', (array) ($packSup['pack_mix'] ?? [])));
+                $add = $mix ? array_combine(array_map(fn ($mv) => "{$p}|{$mv}", array_keys($mix)), array_values($mix))
+                    : [$pick => max(1, (int) ($packSup['pack_size'] ?? 0))];
+                foreach ($add as $sk => $q) {
+                    if (!isset($purchases[$sk])) {
+                        $purchases[$sk] = $this->emptyPurchase($p, (int) explode('|', $sk)[1], $purchases[$pick]);
+                        $skus[] = $sk;
+                    }
+                    $purchases[$sk]['recommended'] += $q;
+                    $purchases[$sk]['extra'] += $q;
+                    $purchases[$sk]['min_fill'] += $q;
+                }
+            }
+            $units = (int) $sum(false);
+            $usd = round($sum(true), 2);
+            $supplierRows[] = ['supplier_id' => (int) $sid, 'supplier' => $sup['name'], 'units' => $units, 'usd' => $usd,
+                'min_units' => $minU ?: null, 'min_usd' => $minUsd ?: null, 'reached' => !$short(),
+                'missing_units' => $minU > 0 ? max(0, $minU - $units) : 0, 'missing_usd' => $minUsd > 0 ? round(max(0, $minUsd - $usd), 2) : 0.0,
+                'filled' => array_sum(array_map(fn ($sk) => $purchases[$sk]['min_fill'], $skus))];
         }
 
         // ---- 8. Lead time, semáforo, score y balance final por línea (§48, §49, §73, §74, §78–§83, §121) ----
@@ -470,6 +614,7 @@ class PlanEngine
                 if ($pr['receiving_warehouse_id'] === $l['warehouse_id']) {
                     $ownPurchase += array_sum(array_map(fn ($t) => $t['kept'] && $t['depends_on_purchase'] && $t['from'] === $l['warehouse_id']
                         && $t['product_id'] === $p && (int) $t['variant_id'] === (int) $l['variant_id'] ? $t['quantity'] : 0, $transfers));
+                    $ownPurchase += $pr['extra']; // .212: lo que sobra por el bulto o el mínimo se queda aquí
                 }
             }
             // .211: lo que queda después de darle su pieza a cada cliente que espera
@@ -549,6 +694,8 @@ class PlanEngine
             $p = $pr['product_id'];
             $prod = $products[$p];
             $prLines = array_map(fn ($k) => $lines[$k], array_keys($pr['per_line']));
+            // .212: una talla que no hacía falta y llega con el bulto (o por el mínimo): sus líneas, si las hay
+            $prLines = $prLines ?: array_values(array_filter($lines, fn ($l) => $l['product_id'] === $p && (int) $l['variant_id'] === (int) $pr['variant_id']));
             $score = max(array_merge([0], array_column($prLines, 'score')));
             $cost = $prod['unit_cost'] ?? null;
             $rec = max(0, $pr['recommended']);
@@ -556,7 +703,8 @@ class PlanEngine
                 $missingCost += $rec;
             }
             $capital += $rec * (float) $cost;
-            $first = $prLines[0];
+            $first = $prLines[0] ?? ['target_days' => (float) ($prod['coverage_days'] ?? $coverage) + (float) ($prod['safety_days'] ?? $safetyGlobal),
+                'lead_days' => $this->leadFor(['product_id' => $p, 'warehouse_id' => $pr['receiving_warehouse_id'] ?? 0]), 'trend' => null];
             $agg = ['available' => 0, 'projected' => 0, 'forecast' => 0.0];
             foreach ($prLines as $pl) {
                 $agg['available'] += $pl['stock']['available'];
@@ -581,6 +729,9 @@ class PlanEngine
             }
             $why[] = "Se requieren {$pr['ideal']} unidades para llegar al objetivo en los almacenes que les falta.";
             $reasonText = $pr['notes'] ? implode(' · ', $pr['notes']) : null;
+            if ($pr['min_fill'] > 0) {
+                $reasonText = trim(($reasonText ? $reasonText . ' · ' : '') . "+{$pr['min_fill']} para llegar al mínimo del proveedor");
+            }
             if (array_filter(array_column($pr['per_line'], 'dropped'))) {
                 $reasonText = trim(($reasonText ? $reasonText . ' · ' : '') . 'Una parte no se compra todavía: su traslado sería muy pequeño y aislado (§71)');
             }
@@ -593,6 +744,7 @@ class PlanEngine
                 'receiving_warehouse_id' => $pr['receiving_warehouse_id'],
                 'receiving_warehouse' => $pr['receiving_warehouse_id'] ? $warehouses[$pr['receiving_warehouse_id']]['name'] : null,
                 'lead_time_days' => $pr['supplier']['lead_time_days'] ?? null,
+                'pack_note' => $pr['pack_note'], 'extra' => $pr['extra'], 'min_fill' => $pr['min_fill'], // .212
                 'score' => $score, 'priority' => $this->priority($score), 'buy_today' => (bool) array_filter(array_column($prLines, 'buy_today')),
                 'explanation' => $why,
             ];
@@ -658,7 +810,8 @@ class PlanEngine
             'coverage_days' => $coverage,
             'safety_days' => $safetyGlobal,
             'operative_days' => $coverage + $safetyGlobal,
-            'purchases' => array_values(array_filter($purchaseRows, fn ($r) => $r['ideal'] > 0)),
+            'purchases' => array_values(array_filter($purchaseRows, fn ($r) => $r['ideal'] > 0 || $r['recommended'] > 0)),
+            'suppliers' => $supplierRows, // .212: lo de cada proveedor y su mínimo
             'transfers' => $transferRows,
             'alerts' => $alerts,
             'capital' => [
@@ -824,11 +977,22 @@ class PlanEngine
     /** .211: reparte $total piezas para que las líneas queden con los mismos días: cada pieza va a la que le faltan más */
     private function spread(int $total, array $keys, array $lines): array
     {
+        return $this->fill($total, array_combine($keys, array_map(fn ($k) => $lines[$k]['need_left'], $keys)),
+            array_combine($keys, array_map(fn ($k) => $lines[$k]['forecast'], $keys)));
+    }
+
+    /**
+     * .212: reparte $total piezas entre claves para que queden con los mismos días: cada pieza va a la que le faltan más días
+     * ($need piezas que le faltan, $rate lo que vende por día; con lo que sobra, igual: a la que menos días le sobran).
+     */
+    private function fill(int $total, array $need, array $rate): array
+    {
+        $keys = array_keys($need);
         $got = array_fill_keys($keys, 0);
-        for ($i = 0; $i < $total; $i++) {
+        for ($i = 0; $keys && $i < $total; $i++) {
             $best = $keys[0];
             foreach ($keys as $k) {
-                if ($this->daysShort($lines[$k], $got[$k], 'need_left') > $this->daysShort($lines[$best], $got[$best], 'need_left') + 1e-9) {
+                if (($need[$k] - $got[$k]) / max($rate[$k] ?? 0, 0.01) > ($need[$best] - $got[$best]) / max($rate[$best] ?? 0, 0.01) + 1e-9) {
                     $best = $k;
                 }
             }
@@ -836,6 +1000,59 @@ class PlanEngine
         }
 
         return $got;
+    }
+
+    /** .212: una talla que no hacía falta y llega con el bulto (o para llegar al mínimo) */
+    private function emptyPurchase(int $p, int $v, array $like): array
+    {
+        return ['product_id' => $p, 'variant_id' => $v ?: null, 'ideal' => 0, 'recommended' => 0, 'per_line' => [], 'notes' => [],
+            'supplier' => $like['supplier'], 'receiving_warehouse_id' => $like['receiving_warehouse_id'], 'extra' => 0, 'min_fill' => 0, 'pack_note' => null];
+    }
+
+    /**
+     * .212: la nota del bulto: cuántos bultos, lo que sobra o lo que falta (con sus días) y la otra opción.
+     * "Bulto de 100: 2 bultos = 200; te faltan 30, unos 3 días. Con 3 bultos (300) te sobran 70, unos 8 días más."
+     */
+    private function packNote(int $pack, array $mix, int $packs, int $alt, ?array $altGot, array $want, array $got, float $rate): string
+    {
+        $bultos = fn (int $n) => $n === 1 ? '1 bulto' : "{$n} bultos";
+        $days = function (int $n, string $more = '') use ($rate) {
+            $d = $rate > 0 ? max(1, (int) round($n / $rate)) : 0;
+
+            return $d === 0 ? '' : ($d === 1 ? " (1 día{$more})" : " (unos {$d} días{$more})");
+        };
+        $size = fn (string $sk) => $this->in['variants'][(int) explode('|', $sk)[1]]['title'] ?? '';
+        // lo que sobra y lo que falta: con tallas fijas, talla por talla; con tallas libres, el total
+        $describe = function (array $g) use ($mix, $want, $days, $size) {
+            $over = $under = [];
+            $short = 0;
+            foreach ($g as $sk => $q) {
+                $w = $want[$sk] ?? 0;
+                if ($q > $w) {
+                    $over[] = ($q - $w) . ($mix ? ' ' . $size($sk) : '');
+                } elseif ($q < $w) {
+                    $under[] = ($w - $q) . ($mix ? ' ' . $size($sk) : '');
+                    $short += $w - $q;
+                }
+            }
+            $total = array_sum($want);
+            $bought = array_sum($g);
+            if (!$mix) {
+                return $bought > $total ? 'te sobran ' . ($bought - $total) . $days($bought - $total, ' más')
+                    : ($bought < $total ? 'te faltan ' . ($total - $bought) . $days($total - $bought) : 'quedan justos');
+            }
+
+            return trim(($over ? 'te sobran ' . implode(', ', $over) : '') . ($over && $under ? '; ' : '')
+                . ($under ? 'te faltan ' . implode(', ', $under) . $days($short) : '')) ?: 'quedan justos';
+        };
+        $text = "Bulto de {$pack}" . ($mix ? ' (' . implode(', ', array_map(fn ($mv, $q) => "{$q} " . ($this->in['variants'][$mv]['title'] ?? ''), array_keys($mix), $mix)) . ')' : '')
+            . ': ' . $bultos($packs) . ' = ' . array_sum($got) . '; ' . $describe($got) . '.';
+        if ($altGot === null || array_sum($got) === array_sum($want) && !$mix) {
+            return $text;
+        }
+        $other = array_sum($altGot) === 0 ? 'Sin comprar, ' . $describe($altGot) : 'Con ' . $bultos($alt) . ' (' . array_sum($altGot) . '), ' . $describe($altGot);
+
+        return "{$text} {$other}.";
     }
 
     /** .211: el producto tuvo stock en esa ciudad hace 14 días o menos (hoy, o empezó con stock alguno de esos días) */

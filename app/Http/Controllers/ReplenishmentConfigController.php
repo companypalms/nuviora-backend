@@ -13,6 +13,7 @@ use App\Models\Warehouse;
 use App\Services\Replenishment\ReplenishmentConfig;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /**
@@ -39,7 +40,10 @@ class ReplenishmentConfigController extends Controller
             'cities' => City::operational()->orderBy('name')->get(['id', 'name']), // .174: sin la zona
             'warehouses' => Warehouse::where('id', '<>', $transit)->where('is_active', true)->orderBy('name')->get(['id', 'name', 'city_id']),
             'suppliers' => Supplier::orderBy('name')->get(['id', 'name', 'is_active']),
-            'supplier_products' => SupplierProduct::with(['supplier:id,name', 'product:id,title,showable_name', 'city:id,name', 'receivingWarehouse:id,name'])
+            // .212: las tallas de cada producto que tiene (para el bulto con tallas fijas)
+            'variants' => DB::table('product_variants')->orderBy('id')->get(['id', 'product_id', 'title'])->groupBy('product_id')
+                ->map(fn ($g) => $g->map(fn ($v) => ['id' => (int) $v->id, 'title' => $v->title])->values()),
+            'supplier_products' => SupplierProduct::with(['supplier:id,name,min_order_units,min_order_usd', 'product:id,title,showable_name', 'city:id,name', 'receivingWarehouse:id,name'])
                 ->orderBy('product_id')->get()->map->toPayload()->values(),
             'routes' => ReplenishmentRoute::with(['stops.warehouse:id,name,city_id', 'startCity:id,name'])->orderBy('name')->get()->map->toPayload()->values(),
         ]);
@@ -158,7 +162,14 @@ class ReplenishmentConfigController extends Controller
             'is_active' => 'sometimes|boolean',
             'is_preferred' => 'sometimes|boolean',
             'notes' => 'nullable|string|max:500',
-        ], ['lead_time_days.required' => 'Escribe cuántos días tarda en despachar (0 si es el mismo día).']);
+            // .212: el bulto y el mínimo del proveedor
+            'pack_size' => 'nullable|integer|min:2|max:100000',
+            'pack_mix' => 'nullable|array',
+            'pack_mix.*' => 'integer|min:0|max:100000',
+            'min_order_units' => 'nullable|integer|min:1|max:1000000',
+            'min_order_usd' => 'nullable|numeric|min:1|max:10000000',
+        ], ['lead_time_days.required' => 'Escribe cuántos días tarda en despachar (0 si es el mismo día).',
+            'pack_size.min' => 'Un bulto trae al menos 2 piezas (si no, déjalo vacío: pieza por pieza).']);
     }
 
     private function routeData(Request $request): array

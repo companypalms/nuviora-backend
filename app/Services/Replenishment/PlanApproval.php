@@ -60,15 +60,15 @@ class PlanApproval
             $note = "Plan de inventario #{$forecastId}";
             $summary = ['purchases' => [], 'transfers' => []];
 
-            // ---- Compras (§90): una compra por recibir por producto + variante aprobado ----
+            // ---- Compras (§90). .212: una compra por recibir por producto, con todas sus tallas, y un pedido por proveedor ----
             $createdBySku = []; // "producto|variante" => [purchase_id, receiving]
+            $wanted = [];       // "proveedor|producto|almacén|fecha" => lo aprobado de cada talla
             foreach ($recPurchases as $rec) {
                 $in = $purchaseIn->get($rec->id);
                 $qty = max(0, (int) ($in['qty'] ?? 0));
                 $supplierId = (int) ($in['supplier_id'] ?? $rec->supplier_id ?? 0) ?: null;
                 $receiving = (int) ($in['receiving_warehouse_id'] ?? $rec->receiving_warehouse_id ?? 0) ?: null;
                 $cost = isset($in['unit_cost_usd']) && $in['unit_cost_usd'] !== null && $in['unit_cost_usd'] !== '' ? (float) $in['unit_cost_usd'] : ($rec->unit_cost_usd !== null ? (float) $rec->unit_cost_usd : null);
-                $purchaseId = null;
                 $expected = null;
                 if ($qty > 0) {
                     $label = DB::table('products')->where('id', $rec->product_id)->value('title');
@@ -83,21 +83,45 @@ class PlanApproval
                     }
                     $lead = (float) (DB::table('supplier_products')->where('supplier_id', $supplierId)->where('product_id', $rec->product_id)->value('lead_time_days') ?? 1);
                     $expected = $in['expected_at'] ?? date('Y-m-d', strtotime('+' . max(0, (int) ceil($lead)) . ' days'));
-                    $purchase = $this->purchases->createPending([
-                        'supplier_id' => $supplierId, 'product_id' => (int) $rec->product_id, 'warehouse_id' => $receiving, 'quantity' => $qty,
-                        'variants' => $rec->variant_id ? [(int) $rec->variant_id => $qty] : null,
-                        'total_amount' => round($qty * $cost, 2), 'currency' => 'USD', 'expected_at' => $expected, 'notes' => $note,
-                    ]);
-                    $purchaseId = $purchase->id;
-                    $createdBySku["{$rec->product_id}|" . (int) $rec->variant_id] = ['id' => $purchaseId, 'receiving' => $receiving, 'qty' => $qty,
-                        'recommended' => (int) $rec->recommended_qty];
+                    $wanted["{$supplierId}|{$rec->product_id}|{$receiving}|{$expected}"][] = ['rec' => $rec, 'qty' => $qty, 'cost' => $cost];
                 }
                 DB::table('forecast_purchase_recommendations')->where('id', $rec->id)->update([
                     'approved_qty' => $qty, 'approved_supplier_id' => $supplierId, 'approved_receiving_warehouse_id' => $receiving,
-                    'approved_unit_cost_usd' => $cost, 'approved_expected_at' => $expected, 'inventory_purchase_id' => $purchaseId, 'updated_at' => now(),
+                    'approved_unit_cost_usd' => $cost, 'approved_expected_at' => $expected, 'inventory_purchase_id' => null, 'updated_at' => now(),
                 ]);
                 $summary['purchases'][] = ['product_id' => $rec->product_id, 'variant_id' => $rec->variant_id, 'recommended' => $rec->recommended_qty, 'approved' => $qty];
             }
+            $batches = []; // proveedor => el pedido
+            foreach ($wanted as $gk => $items) {
+                [$supplierId, $productId, $receiving, $expected] = explode('|', $gk);
+                $batches[$supplierId] ??= ['id' => DB::table('purchase_batches')->insertGetId(['supplier_id' => (int) $supplierId, 'forecast_id' => $forecastId,
+                    'created_by' => Auth::id(), 'created_at' => now(), 'updated_at' => now()]), 'units' => 0, 'usd' => 0.0, 'expected' => $expected];
+                $qty = array_sum(array_column($items, 'qty'));
+                $total = array_sum(array_map(fn ($it) => $it['qty'] * $it['cost'], $items));
+                $variants = [];
+                foreach ($items as $it) {
+                    if ($it['rec']->variant_id) {
+                        $variants[(int) $it['rec']->variant_id] = ($variants[(int) $it['rec']->variant_id] ?? 0) + $it['qty'];
+                    }
+                }
+                $purchase = $this->purchases->createPending([
+                    'supplier_id' => (int) $supplierId, 'product_id' => (int) $productId, 'warehouse_id' => (int) $receiving, 'quantity' => $qty,
+                    'variants' => $variants ?: null, 'total_amount' => round($total, 2), 'currency' => 'USD', 'expected_at' => $expected, 'notes' => $note,
+                ]);
+                DB::table('inventory_purchases')->where('id', $purchase->id)->update(['purchase_batch_id' => $batches[$supplierId]['id']]);
+                DB::table('forecast_purchase_recommendations')->whereIn('id', array_map(fn ($it) => $it['rec']->id, $items))->update(['inventory_purchase_id' => $purchase->id]);
+                foreach ($items as $it) {
+                    $createdBySku["{$productId}|" . (int) $it['rec']->variant_id] = ['id' => $purchase->id, 'receiving' => (int) $receiving, 'qty' => $it['qty'],
+                        'recommended' => (int) $it['rec']->recommended_qty];
+                }
+                $batches[$supplierId]['units'] += $qty;
+                $batches[$supplierId]['usd'] += $total;
+                $batches[$supplierId]['expected'] = max($batches[$supplierId]['expected'], $expected);
+            }
+            foreach ($batches as $b) {
+                DB::table('purchase_batches')->where('id', $b['id'])->update(['total_units' => $b['units'], 'total_usd' => round($b['usd'], 2), 'expected_at' => $b['expected']]);
+            }
+            $summary['batches'] = array_values(array_column($batches, 'id'));
 
             // ---- Traslados (§92): agrupados por origen, destino y compra de la que dependen ----
             $groups = [];

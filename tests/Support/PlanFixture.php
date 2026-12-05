@@ -99,6 +99,41 @@ class PlanFixture
         return $this;
     }
 
+    /** .212: el bulto del producto con su proveedor (y sus tallas, si son fijas: [variante => piezas]). */
+    public function pack(int $p, int $size, array $mix = []): self
+    {
+        $this->in['products'][$p]['supplier']['pack_size'] = $size;
+        $this->in['products'][$p]['supplier']['pack_mix'] = $mix;
+
+        return $this;
+    }
+
+    /** .212: el mínimo del proveedor (el de PlanFixture es uno solo para todos los productos). */
+    public function minimum(?int $units, ?float $usd = null): self
+    {
+        foreach ($this->in['products'] as $p => $prod) {
+            if ($prod['supplier']) {
+                $this->in['products'][$p]['supplier']['min_units'] = $units;
+                $this->in['products'][$p]['supplier']['min_usd'] = $usd;
+            }
+        }
+
+        return $this;
+    }
+
+    /** .212: una talla del producto en un almacén: cuántas tiene y cuántas entregó cada día de los últimos 30. */
+    public function size(int $w, int $p, int $v, string $title, int $available, float $perDay): self
+    {
+        $this->in['products'][$p]['has_variants'] = true;
+        $this->in['variants'][$v] = ['id' => $v, 'product_id' => $p, 'title' => $title];
+        $this->in['stock']["{$w}|{$p}|{$v}"] = ['available' => $available, 'reserved' => 0, 'physical' => $available, 'review' => 0, 'in_transit' => 0, 'incoming' => []];
+        for ($i = 1; $i <= 30; $i++) {
+            $this->in['delivered']["{$w}|{$p}|{$v}"][$i] = $perDay;
+        }
+
+        return $this;
+    }
+
     /** Entregó $perDay piezas cada día de los últimos $days días. */
     public function sells(int $w, int $p, float $perDay, int $days = 30): self
     {
