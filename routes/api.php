@@ -345,11 +345,15 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/custody/arrive', [\App\Http\Controllers\CustodyController::class, 'arrive']);
         Route::post('/custody/undo', [\App\Http\Controllers\CustodyController::class, 'undo']);
         Route::post('/custody/answer', [\App\Http\Controllers\CustodyController::class, 'answer']);
+        // .204: lo que llega a la agencia se cuenta y se firma
+        Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);
+        Route::post('/custody/receipts/count', [\App\Http\Controllers\CustodyController::class, 'count']);
     });
     Route::middleware('role:Admin')->group(function () {
         Route::get('/custody/overview', [\App\Http\Controllers\CustodyController::class, 'overview']);
         Route::get('/custody/cases/{case}', [\App\Http\Controllers\CustodyController::class, 'show']);
         Route::post('/custody/cases/{case}/decide', [\App\Http\Controllers\CustodyController::class, 'decide']);
+        Route::post('/custody/cases/{case}/swap', [\App\Http\Controllers\CustodyController::class, 'swap']);
     });
 
     Route::get('/deliverer/stock/today', [DelivererStockController::class, 'mineToday']); // para repartidor

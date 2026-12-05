@@ -16,6 +16,7 @@ class CustodyCase extends Model
         'quantity_damaged', 'status', 'why', 'left_at', 'due_at', 'overdue_notified_at', 'no_reason', 'no_note', 'answered_at',
         'answered_by', 'extended_until', 'late_at', 'last_reminder_at', 'reminders', 'confirmed_at', 'confirmed_by', 'decision',
         'decided_at', 'decided_by', 'decision_note', 'wait_until', 'unit_cost_usd', 'events',
+        'transfer_id', 'purchase_id', // .204: lo que no cuadró al recibir
     ];
 
     protected $casts = [

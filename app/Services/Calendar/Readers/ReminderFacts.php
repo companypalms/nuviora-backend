@@ -199,6 +199,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .204: lo que no cuadró al recibir y lo que lleva más de 24 horas sin contar (si falla, el recordatorio no sale)
+        try {
+            $facts['receipt_check'] = app(\App\Services\Inventory\Receipts::class)->facts();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .201: los pedidos que siguen con el motorizado después del cierre de su agencia (si falla, el recordatorio no sale)
         try {
             $facts['inventory_street'] = app(\App\Services\Inventory\HoldRelease::class)->streetOverdue();

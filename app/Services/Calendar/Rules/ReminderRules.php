@@ -102,6 +102,14 @@ final class ReminderRules
             'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar».',
             'link' => '/piezas-en-la-calle',
         ],
+        // .204 (dueño, 05/12/2026): lo que no cuadró al recibir un traslado o una compra en una agencia, y lo que lleva más
+        // de 24 horas en camino sin que la agencia lo cuente (solo sale si hay algo)
+        'receipt_check' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Recepciones por aclarar',
+            'help' => 'Lo que llega a una agencia entra solo cuando la agencia lo cuenta y lo firma. Aquí está lo que no cuadró (decide cada caso en «Piezas en la calle») y lo que lleva más de 24 horas en camino sin contar: mientras no lo cuente, esas piezas no se venden (puedes «Recibir por la agencia» en Inventario › En camino, con un motivo).',
+            'link' => '/piezas-en-la-calle',
+        ],
         // .201 (dueño, 05/12/2026: "los motorizados no deberían tener piezas acaparadas"): lo que sigue con el motorizado
         // después del cierre de su agencia (solo sale si hay algo)
         'inventory_street' => [
@@ -426,6 +434,31 @@ final class ReminderRules
                     'note' => ($c['no_reason_label'] ? 'La agencia dijo: ' . mb_strtolower($c['no_reason_label']) . ($c['no_note'] ? " ({$c['no_note']})" : '') : 'Vencida sin respuesta')
                         . ' · salió ' . $c['left'],
                 ], array_slice($missing, 0, 30));
+                $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
+                break;
+
+            case 'receipt_check':
+                $receipts = $isToday ? ($facts['receipt_check'] ?? []) : [];
+                $diffs = $receipts['differences'] ?? [];
+                $waiting = $receipts['waiting'] ?? [];
+                if ($diffs === [] && $waiting === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $parts = [];
+                if ($diffs) {
+                    $parts[] = count($diffs) === 1 ? '1 diferencia por decidir' : count($diffs) . ' diferencias por decidir';
+                }
+                if ($waiting) {
+                    $parts[] = count($waiting) === 1 ? '1 recepción sin contar' : count($waiting) . ' recepciones sin contar';
+                }
+                $out['title'] = 'Recepciones: ' . implode(' · ', $parts);
+                $out['details'] = 'Lo que no cuadró lo decides en «Piezas en la calle»; lo que sigue sin contar no se vende hasta que la agencia lo firme.';
+                $out['lines'] = array_slice([
+                    ...array_map(fn (array $c) => ['label' => $c['order'] . ' · ' . $c['product'] . ($c['size'] ? " ({$c['size']})" : ''),
+                        'value' => $c['agency'], 'note' => $c['why']], $diffs),
+                    ...array_map(fn (array $w) => ['label' => $w['label'], 'value' => $w['warehouse'], 'note' => 'En camino desde ' . $w['since'] . ', sin contar'], $waiting),
+                ], 0, 30);
                 $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
                 break;
 

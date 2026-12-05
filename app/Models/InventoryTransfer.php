@@ -36,12 +36,17 @@ class InventoryTransfer extends Model
     protected $fillable = [
         'from_warehouse_id', 'to_warehouse_id', 'status', 'purchase_id', 'notes',
         'dispatched_at', 'dispatched_by', 'received_at', 'received_by', 'cancelled_at', 'cancelled_by', 'cancel_reason', 'created_by',
+        // .204: la agencia lo cuenta y lo firma
+        'count_required', 'counted_at', 'counted_by', 'count_ip', 'count_extra', 'received_on_behalf_reason',
     ];
 
     protected $casts = [
         'dispatched_at' => 'datetime',
         'received_at' => 'datetime',
         'cancelled_at' => 'datetime',
+        'count_required' => 'boolean',
+        'counted_at' => 'datetime',
+        'count_extra' => 'array',
     ];
 
     public function lines(): HasMany
@@ -124,6 +129,10 @@ class InventoryTransfer extends Model
             'received_at' => $this->received_at?->format('Y-m-d H:i'),
             'cancelled_at' => $this->cancelled_at?->format('Y-m-d H:i'),
             'cancel_reason' => $this->cancel_reason,
+            // .204: espera que la agencia lo cuente (hasta entonces, sigue en camino)
+            'awaiting_count' => $this->count_required && $this->counted_at === null && $this->status === self::IN_TRANSIT,
+            'counted_at' => $this->counted_at?->format('Y-m-d H:i'),
+            'received_on_behalf_reason' => $this->received_on_behalf_reason,
         ];
     }
 }

@@ -20,6 +20,8 @@ use Illuminate\Validation\ValidationException;
  * - Pendiente y Preparando (§92) son para los traslados que vengan del plan aprobado (entrega 4); el de la pantalla de
  *   traslados sale en el momento (R2: "al registrarlo, la mercancía queda En tránsito").
  * - Si depende de una compra (§58, §92), no puede salir hasta que esa compra se reciba.
+ * - .204 (dueño, 05/12/2026): hacia una agencia, lo recibe la agencia contando y firmando (receiveCounted, desde
+ *   Inventory\Receipts); el Admin solo lo recibe por ella con un motivo. Al almacén principal y al centro, como siempre.
  */
 class InventoryTransfers
 {
@@ -101,24 +103,68 @@ class InventoryTransfers
                     ['reference_type' => InventoryTransfer::REFERENCE, 'reference_id' => $transfer->id]);
                 $line->update(['dispatch_movement_id' => $movement->id]);
             }
-            $transfer->update(['status' => InventoryTransfer::IN_TRANSIT, 'dispatched_at' => now(), 'dispatched_by' => auth()->id()]);
+            $count = Receipts::needsCount((int) $transfer->to_warehouse_id);
+            $transfer->update(['status' => InventoryTransfer::IN_TRANSIT, 'dispatched_at' => now(), 'dispatched_by' => auth()->id(),
+                'count_required' => $count]);
             InventoryAuditLog::record('transfer_dispatched', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot());
+            if ($count) {
+                Receipts::announce((int) $transfer->to_warehouse_id, "Traslado #{$transfer->id}");
+            }
 
             return $this->fresh($transfer);
         });
     }
 
-    /** Llegó: cada línea entra al destino con las capas de su salida (§126). Lo marca el Admin (R2). */
-    public function receive(InventoryTransfer $transfer): InventoryTransfer
+    /**
+     * Llegó: cada línea entra al destino con las capas de su salida (§126). Lo marca el Admin (R2). .204: si va a una
+     * agencia, solo con un motivo («Recibir por la agencia»); si no, lo recibe la agencia contando.
+     */
+    public function receive(InventoryTransfer $transfer, ?string $onBehalfReason = null): InventoryTransfer
     {
-        return DB::transaction(function () use ($transfer) {
+        return DB::transaction(function () use ($transfer, $onBehalfReason) {
             $transfer = $this->locked($transfer, [InventoryTransfer::IN_TRANSIT], 'Solo se recibe un traslado que está en tránsito.');
+            $reason = trim((string) $onBehalfReason);
+            if ($transfer->count_required && $reason === '') {
+                throw ValidationException::withMessages(['reason' => 'Este traslado lo recibe la agencia contando. Para recibirlo por ella, escribe el motivo.']);
+            }
             $before = $transfer->snapshot();
             $this->fromTransit($transfer, (int) $transfer->to_warehouse_id, 'Recibido en', 'receive_movement_id');
-            $transfer->update(['status' => InventoryTransfer::RECEIVED, 'received_at' => now(), 'received_by' => auth()->id()]);
-            InventoryAuditLog::record('transfer_received', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot());
+            $transfer->update(['status' => InventoryTransfer::RECEIVED, 'received_at' => now(), 'received_by' => auth()->id(),
+                'received_on_behalf_reason' => $transfer->count_required ? mb_substr($reason, 0, 500) : null]);
+            InventoryAuditLog::record('transfer_received', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot(),
+                $transfer->count_required ? "Recibido por la agencia: {$reason}" : null);
 
             return $this->fresh($transfer);
+        });
+    }
+
+    /**
+     * .204: la agencia contó y firmó. Entra todo lo que salió (con sus capas) y se anota lo contado de cada línea; lo que
+     * faltó o sobró lo resuelve Inventory\Receipts. $counted: "producto|talla" (0 sin talla) => piezas.
+     *
+     * @return array{transfer: InventoryTransfer, extra: array<string, int>}
+     */
+    public function receiveCounted(InventoryTransfer $transfer, array $counted, int $by, ?string $ip): array
+    {
+        return DB::transaction(function () use ($transfer, $counted, $by, $ip) {
+            $transfer = $this->locked($transfer, [InventoryTransfer::IN_TRANSIT], 'Este traslado ya se recibió o se canceló.');
+            if (!$transfer->count_required || $transfer->counted_at !== null) {
+                throw ValidationException::withMessages(['transfer' => 'Este traslado no espera el conteo de la agencia.']);
+            }
+            $before = $transfer->snapshot();
+            foreach ($transfer->lines as $line) {
+                $key = "{$line->product_id}|" . ((int) $line->variant_id);
+                $line->update(['counted_quantity' => (int) ($counted[$key] ?? 0)]);
+                unset($counted[$key]);
+            }
+            $extra = array_filter($counted, fn ($n) => (int) $n > 0);
+            $this->fromTransit($transfer, (int) $transfer->to_warehouse_id, 'Recibido (contado por la agencia) en', 'receive_movement_id');
+            $transfer->update(['status' => InventoryTransfer::RECEIVED, 'received_at' => now(), 'received_by' => $by,
+                'counted_at' => now(), 'counted_by' => $by, 'count_ip' => $ip, 'count_extra' => $extra ?: null]);
+            InventoryAuditLog::record('transfer_counted', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot(),
+                'Contado y firmado por la agencia');
+
+            return ['transfer' => $this->fresh($transfer), 'extra' => $extra];
         });
     }
 

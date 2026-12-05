@@ -10,6 +10,7 @@ use App\Models\InventoryLot;
 use App\Models\InventoryPurchase;
 use App\Models\Product;
 use App\Models\Supplier;
+use App\Services\Inventory\Receipts;
 use App\Services\InventoryService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -38,6 +39,8 @@ class InventoryPurchases
         'payment_type' => 'required|in:cash,credit',
         'due_date' => 'nullable|required_if:payment_type,credit|date|after_or_equal:today',
         'terms' => 'nullable|string|max:500',
+        // .204: a una agencia, el dueño la recibe por ella solo con un motivo (si no, la recibe la agencia contando)
+        'on_behalf_reason' => 'nullable|string|min:3|max:500',
         'financial_account_id' => 'nullable|integer|exists:financial_accounts,id',
     ];
 
@@ -63,6 +66,10 @@ class InventoryPurchases
      */
     public function create(array $data): InventoryPurchase
     {
+        // .204: a una agencia entra cuando la agencia la cuenta (o el dueño la recibe por ella, con un motivo)
+        if ($this->waitsForCount((int) $data['warehouse_id'], $data)) {
+            return $this->awaitCount($data);
+        }
         $supplier = $this->activeSupplier((int) $data['supplier_id']);
         $quantity = (int) $data['quantity'];
         $total = round((float) $data['total_amount'], 2);
@@ -89,6 +96,7 @@ class InventoryPurchases
                 'created_by' => auth()->id(),
                 'status' => InventoryPurchase::RECEIVED,
                 'received_at' => now(),
+                'received_on_behalf_reason' => trim((string) ($data['on_behalf_reason'] ?? '')) !== '' ? mb_substr((string) $data['on_behalf_reason'], 0, 500) : null,
             ]);
 
             $this->stockAndDebt($purchase, $supplier, $product, $data, $total, $usd, $credit);
@@ -152,6 +160,34 @@ class InventoryPurchases
      */
     public function receive(InventoryPurchase $purchase, array $data): InventoryPurchase
     {
+        // .204: a una agencia, se guarda la factura y entra cuando la agencia la cuenta
+        $warehouseId = (int) ($data['warehouse_id'] ?? 0) ?: (int) $purchase->warehouse_id;
+        if ($this->waitsForCount($warehouseId, $data)) {
+            return DB::transaction(function () use ($purchase, $data, $warehouseId) {
+                $purchase = InventoryPurchase::lockForUpdate()->findOrFail($purchase->id);
+                if (!$purchase->isPending()) {
+                    throw ValidationException::withMessages(['purchase' => 'Esta compra ya no está por recibir.']);
+                }
+                $this->inventory->variantSplit((int) $purchase->product_id, $data['variants'] ?? null, (int) $data['quantity']); // que las tallas sean válidas
+                $before = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
+                $purchase->update(['warehouse_id' => $warehouseId, 'count_required' => true, 'count_status' => 'awaiting',
+                    'receive_payload' => $this->payload($data + ['warehouse_id' => $warehouseId])]);
+                InventoryAuditLog::record('purchase_awaiting_count', 'inventory_purchase', $purchase->id, $before, $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot());
+                Receipts::announce($warehouseId, "Compra #{$purchase->id}");
+
+                return $purchase->fresh(['supplier', 'product', 'warehouse']);
+            });
+        }
+
+        return $this->receiveCounted($purchase, $data);
+    }
+
+    /**
+     * Recibir de verdad (lo de siempre): con la cantidad y el costo, entra al stock con su lote y nace la deuda o el pago.
+     * .204: lo llama receive() fuera de las agencias, y Inventory\Receipts cuando la agencia contó (o el dueño decidió).
+     */
+    public function receiveCounted(InventoryPurchase $purchase, array $data): InventoryPurchase
+    {
         return DB::transaction(function () use ($purchase, $data) {
             $purchase = InventoryPurchase::lockForUpdate()->findOrFail($purchase->id);
             if (!$purchase->isPending()) {
@@ -180,6 +216,7 @@ class InventoryPurchases
                 'notes' => $data['notes'] ?? $purchase->notes,
                 'status' => InventoryPurchase::RECEIVED,
                 'received_at' => now(),
+                'received_on_behalf_reason' => isset($data['on_behalf_reason']) ? mb_substr((string) $data['on_behalf_reason'], 0, 500) : $purchase->received_on_behalf_reason,
             ]);
 
             $this->stockAndDebt($purchase, $supplier, $product, $data + ['warehouse_id' => $warehouseId], $total, $usd, $credit);
@@ -189,6 +226,74 @@ class InventoryPurchases
 
             return $purchase->fresh(['supplier', 'product', 'warehouse']);
         });
+    }
+
+    /** .204: el texto de lo que pasó al registrar o recibir una compra (la que espera a la agencia lo dice). */
+    public static function receivedMessage(InventoryPurchase $purchase, string $verb = 'recibida'): string
+    {
+        if ($purchase->count_status === 'awaiting') {
+            return "Compra de {$purchase->product?->title} hacia {$purchase->warehouse?->name}: entra cuando la agencia la cuente y la firme"
+                . ' (si cuadra con la factura, entra sola con su costo y su deuda). Hasta entonces queda por recibir.';
+        }
+
+        return "Compra {$verb}: {$purchase->quantity} unidades a $" . number_format((float) $purchase->unit_cost_usd, 2, ',', '.') . ' cada una'
+            . ($purchase->payment_type === 'credit' ? '. La deuda queda en Finanzas › Proveedores.' : ', pagada al contado.');
+    }
+
+    /** .204: ¿va a una agencia y nadie la recibe por ella? */
+    private function waitsForCount(int $warehouseId, array $data): bool
+    {
+        return trim((string) ($data['on_behalf_reason'] ?? '')) === '' && Receipts::needsCount($warehouseId);
+    }
+
+    /** .204: una compra que llega a una agencia: queda por recibir con su factura, hasta que la agencia la cuente. */
+    private function awaitCount(array $data): InventoryPurchase
+    {
+        $supplier = $this->activeSupplier((int) $data['supplier_id']);
+        $quantity = (int) $data['quantity'];
+        $total = round((float) $data['total_amount'], 2);
+        $usd = Expense::toUsd($total, $data['currency'], isset($data['rate']) ? (float) $data['rate'] : null);
+        $variants = $this->inventory->variantSplit((int) $data['product_id'], $data['variants'] ?? null, $quantity);
+
+        return DB::transaction(function () use ($data, $supplier, $quantity, $total, $usd, $variants) {
+            $product = Product::findOrFail($data['product_id']);
+            $purchase = InventoryPurchase::create([
+                'supplier_id' => $supplier->id,
+                'product_id' => $product->id,
+                'warehouse_id' => $data['warehouse_id'],
+                'quantity' => $quantity,
+                'total_amount' => $total,
+                'currency' => $data['currency'],
+                'rate' => $usd['rate'],
+                'total_usd' => $usd['amount_usd'],
+                'unit_cost_usd' => round($usd['amount_usd'] / $quantity, 4),
+                'payment_type' => $data['payment_type'] ?? null,
+                'purchased_at' => now(),
+                'notes' => $data['notes'] ?? null,
+                'created_by' => auth()->id(),
+                'status' => InventoryPurchase::PENDING,
+                'expected_at' => now()->toDateString(),
+                'expected_quantity' => $quantity,
+                'expected_total_amount' => $total,
+                'expected_variants' => $variants ?: null,
+                'count_required' => true,
+                'count_status' => 'awaiting',
+                'receive_payload' => $this->payload($data),
+            ]);
+            $after = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
+            FinancialAuditLog::record('inventory_purchase_ordered', 'inventory_purchase', $purchase->id, null, $after);
+            InventoryAuditLog::record('purchase_awaiting_count', 'inventory_purchase', $purchase->id, null, $after);
+            Receipts::announce((int) $data['warehouse_id'], "Compra #{$purchase->id}");
+
+            return $purchase->fresh(['supplier', 'product', 'warehouse']);
+        });
+    }
+
+    /** .204: lo que se guarda de la factura para recibirla cuando la agencia cuente. */
+    private function payload(array $data): array
+    {
+        return array_intersect_key($data, array_flip(['quantity', 'variants', 'total_amount', 'currency', 'rate', 'payment_type', 'due_date',
+            'terms', 'financial_account_id', 'warehouse_id', 'notes']));
     }
 
     /** Cancelar una compra que todavía no llegó (no hay nada que deshacer: no movió stock ni dinero). */

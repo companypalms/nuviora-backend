@@ -91,9 +91,12 @@ class InventoryTransferController extends Controller
         return $this->step(fn () => $this->transfers->dispatch($transfer), 'El traslado salió: va en tránsito.');
     }
 
-    public function receive(InventoryTransfer $transfer): JsonResponse
+    /** .204: hacia una agencia, solo «Recibir por la agencia», con su motivo (si no, la agencia lo recibe contando). */
+    public function receive(Request $request, InventoryTransfer $transfer): JsonResponse
     {
-        return $this->step(fn () => $this->transfers->receive($transfer), 'Traslado recibido: las unidades ya están en el destino.');
+        $data = $request->validate(['reason' => 'nullable|string|max:500']);
+
+        return $this->step(fn () => $this->transfers->receive($transfer, $data['reason'] ?? null), 'Traslado recibido: las unidades ya están en el destino.');
     }
 
     public function cancel(Request $request, InventoryTransfer $transfer): JsonResponse

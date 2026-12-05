@@ -40,6 +40,12 @@ class CustodyCases
     /** Lo que todavía no se resolvió. */
     public const OPEN = ['pending', 'extended', 'late', 'missing'];
 
+    /** .204: los casos cuyas piezas esperan en revisión en la agencia (un sobrante o una compra sin decidir no están en el stock). */
+    public const IN_REVIEW_KINDS = ['return', 'exchange', 'transfer_short', 'purchase_short'];
+
+    /** Lo por devolver de verdad (lo que salió con el motorizado); lo demás es de una recepción (.204). */
+    public const RETURN_KINDS = ['return', 'exchange'];
+
     /** Lo que la agencia ve en su columna (lo perdido en la calle ya lo decide el dueño). */
     public const IN_COLUMN = ['pending', 'extended', 'late'];
 
@@ -159,6 +165,40 @@ class CustodyCases
         return $case;
     }
 
+    /**
+     * .204: lo que no cuadró al recibir un traslado o una compra. Lo decide el dueño desde el primer momento (missing). Lo
+     * llama Inventory\Receipts, con las piezas ya en revisión si faltaron.
+     */
+    public function openReceipt(string $kind, int $warehouseId, ?int $agencyId, int $productId, ?int $variantId, int $qty, string $why, ?Carbon $leftAt,
+        ?int $transferId = null, ?int $purchaseId = null): CustodyCase
+    {
+        $case = new CustodyCase([
+            'kind' => $kind,
+            'order_id' => null,
+            'transfer_id' => $transferId,
+            'purchase_id' => $purchaseId,
+            'warehouse_id' => $warehouseId,
+            'agency_id' => $agencyId,
+            'product_id' => $productId,
+            'variant_id' => $variantId,
+            'quantity' => $qty,
+            'status' => 'missing',
+            'why' => mb_substr($why, 0, 160),
+            'left_at' => $leftAt ?? now(),
+            'unit_cost_usd' => $this->unitCost($productId),
+        ]);
+        $this->event($case, 'opened', "{$why}. " . $this->pieceLabel($productId, $variantId) . ': lo decide el dueño.');
+        $case->save();
+
+        return $case;
+    }
+
+    /** .204: anotar en el historial de una pieza (desde Inventory\Receipts). */
+    public function addEvent(CustodyCase $case, string $kind, string $text, ?int $by = null): void
+    {
+        $this->event($case, $kind, $text, $by);
+    }
+
     /** El pedido vuelve a salir: usa su misma pieza por devolver (vuelve a la venta y enseguida sale). Devuelve cuántas. */
     public function reclaim(Order $order, int $warehouseId, int $productId, ?int $variantId, int $qty): int
     {
@@ -206,10 +246,9 @@ class CustodyCases
         if ($qty <= 0) {
             return ['ok' => false, 'message' => 'Esa pieza ya llegó.'];
         }
-        $order = Order::find($case->order_id);
-        if ($case->kind === 'return' && !$damaged) {
+        if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short'], true) && !$damaged) {
             $result = $this->review->resolve($case->warehouse_id, $case->product_id, $case->variant_id ? ProductVariant::find($case->variant_id) : null,
-                $qty, 'restock', 'Llegó a la agencia (pedido ' . ($order?->number_label ?? "#{$case->order_id}") . ').');
+                $qty, 'restock', 'Llegó a la agencia (' . $this->sourceLabel($case) . ').');
             if (!$result['ok']) {
                 return ['ok' => false, 'message' => $result['message']];
             }
@@ -307,10 +346,13 @@ class CustodyCases
         if (!in_array($case->status, self::OPEN, true)) {
             return ['ok' => false, 'message' => 'Esa pieza ya estaba resuelta.'];
         }
-        if (!isset(self::DECISIONS[$decision])) {
+        if (!in_array($decision, Receipts::DECISIONS[$case->kind] ?? array_keys(self::DECISIONS), true)) {
             return ['ok' => false, 'message' => 'Elige qué hacer con esa pieza.'];
         }
         $note = trim((string) $note) ?: null;
+        if (isset(Receipts::LABELS[$decision])) {
+            return app(Receipts::class)->decide($case, $decision, $by, $note);
+        }
         if ($decision === 'found') {
             $result = $this->arrive($case, $case->remaining(), false, $by, $note ?? 'apareció', 'found');
             if (!$result['ok']) {
@@ -321,10 +363,9 @@ class CustodyCases
             $case->wait_until = now()->addDays(self::WAIT_DAYS);
         } else {
             $n = $case->remaining();
-            $order = Order::find($case->order_id);
             $result = $this->review->resolve($case->warehouse_id, $case->product_id, $case->variant_id ? ProductVariant::find($case->variant_id) : null,
-                $n, 'discard', ($decision === 'charge' ? 'Se descuenta a la agencia' : 'Pérdida') . ': no volvió (pedido '
-                . ($order?->number_label ?? "#{$case->order_id}") . ').');
+                $n, 'discard', ($decision === 'charge' ? 'Se descuenta a la agencia' : 'Pérdida') . ': '
+                . ($case->order_id ? 'no volvió' : 'faltó al recibir') . ' (' . $this->sourceLabel($case) . ').');
             if (!$result['ok']) {
                 return ['ok' => false, 'message' => $result['message']];
             }
@@ -440,14 +481,15 @@ class CustodyCases
     /** Para «Tu día»: cada pieza que le toca al dueño. */
     public function ownerFacts(): array
     {
-        return $this->needsOwner()->map(fn (CustodyCase $c) => $this->present($c))->values()->all();
+        return $this->needsOwner()->whereIn('kind', self::RETURN_KINDS)->map(fn (CustodyCase $c) => $this->present($c))->values()->all();
     }
 
     /** Para «Pagar a las agencias»: por agencia, lo que no volvió (sin decidir, o descontado en los últimos 7 días). */
     public function unreturnedByAgency(): array
     {
         $cases = CustodyCase::where(fn ($q) => $q->whereIn('status', ['late', 'missing'])
-            ->orWhere(fn ($w) => $w->where('status', 'charged')->where('decided_at', '>=', now()->subDays(7))))->get();
+            ->orWhere(fn ($w) => $w->where('status', 'charged')->where('decided_at', '>=', now()->subDays(7))))
+            ->whereIn('kind', self::IN_REVIEW_KINDS)->get();
         $names = User::whereIn('id', $cases->pluck('agency_id')->unique()->all())->pluck('names', 'id');
         $out = [];
         foreach ($cases->groupBy('agency_id') as $agencyId => $group) {
@@ -467,7 +509,7 @@ class CustodyCases
     /** Lo por devolver de cada almacén y producto ("almacén|producto" => piezas), para la tarjeta del producto. */
     public static function openByStock(): array
     {
-        return CustodyCase::whereIn('status', self::OPEN)->groupBy('warehouse_id', 'product_id')
+        return CustodyCase::whereIn('status', self::OPEN)->whereIn('kind', self::IN_REVIEW_KINDS)->groupBy('warehouse_id', 'product_id')
             ->selectRaw('warehouse_id, product_id, SUM(quantity - quantity_back) AS n')->get()
             ->mapWithKeys(fn ($r) => ["{$r->warehouse_id}|{$r->product_id}" => (int) $r->n])->all();
     }
@@ -476,7 +518,7 @@ class CustodyCases
     public static function openFor(int $warehouseId, int $productId, ?int $variantId): int
     {
         return (int) CustodyCase::whereIn('status', self::OPEN)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
-            ->where('kind', 'return')
+            ->whereIn('kind', ['return', 'transfer_short', 'purchase_short'])
             ->when($variantId, fn ($q) => $q->where('variant_id', $variantId))
             ->sum(DB::raw('quantity - quantity_back'));
     }
@@ -496,7 +538,7 @@ class CustodyCases
         return [
             'scoreboard' => [
                 'street' => array_sum(array_column($street, 'pieces')),
-                'to_return' => $open->sum(fn ($c) => $c->remaining()),
+                'to_return' => $open->whereIn('kind', self::RETURN_KINDS)->sum(fn ($c) => $c->remaining()),
                 'overdue' => $overdue->count(),
                 'to_decide_value' => round($owner->sum(fn ($c) => $c->remaining() * (float) $c->unit_cost_usd), 2),
                 'to_decide' => $owner->count(),
@@ -517,7 +559,7 @@ class CustodyCases
         $statuses = DB::table('statuses')->pluck('description', 'id');
         $users = DB::table('users')->pluck('names', 'id');
         $from = ($case->left_at ?? $case->created_at)->copy()->subDays(2);
-        $items = DB::table('order_tracking_comprehensive_logs')->where('order_id', $case->order_id)->where('created_at', '>=', $from)
+        $items = !$case->order_id ? [] : DB::table('order_tracking_comprehensive_logs')->where('order_id', $case->order_id)->where('created_at', '>=', $from)
             ->orderBy('created_at')->get(['to_status_id', 'user_id', 'created_at'])
             ->map(fn ($l) => ['at' => Carbon::parse($l->created_at)->format('Y-m-d H:i:s'),
                 'text' => 'El pedido pasó a «' . ($statuses[$l->to_status_id] ?? '') . '»' . ($l->user_id ? ' (' . ($users[$l->user_id] ?? 'alguien') . ')' : ' (el sistema)') . '.'])
@@ -533,14 +575,22 @@ class CustodyCases
     /** Una pieza, como la leen las pantallas. */
     public function present(CustodyCase $c): array
     {
-        $order = Order::with('client:id,first_name')->find($c->order_id, ['id', 'name', 'client_id']);
+        $order = $c->order_id ? Order::with('client:id,first_name')->find($c->order_id, ['id', 'name', 'client_id']) : null;
         $deadline = $c->status === 'extended' ? $c->extended_until : $c->due_at;
+        $partner = Receipts::swapPartner($c);
 
         return [
             'id' => (int) $c->id,
             'kind' => $c->kind,
             'order_id' => (int) $c->order_id,
-            'order' => $order ? $order->number_label : "#{$c->order_id}",
+            'order' => $order ? $order->number_label : $this->sourceLabel($c),
+            // .204: lo que el dueño puede decidir de esta pieza, y la talla cambiada con la que se puede corregir
+            'decisions' => array_map(fn ($d) => ['key' => $d, 'label' => self::DECISIONS[$d] ?? Receipts::LABELS[$d]],
+                Receipts::DECISIONS[$c->kind] ?? array_keys(self::DECISIONS)),
+            'transfer_id' => $c->transfer_id ? (int) $c->transfer_id : null,
+            'purchase_id' => $c->purchase_id ? (int) $c->purchase_id : null,
+            'swap_with' => $partner ? ['id' => (int) $partner->id, 'size' => $partner->variant_id ? (string) ProductVariant::whereKey($partner->variant_id)->value('title') : 'sin talla',
+                'quantity' => $partner->remaining()] : null,
             'client' => (string) ($order?->client?->first_name ?? ''),
             'agency_id' => (int) $c->agency_id,
             'agency' => (string) (User::whereKey($c->agency_id)->value('names') ?? ''),
@@ -638,6 +688,16 @@ class CustodyCases
         $events = $case->events ?? [];
         $events[] = ['at' => now()->format('Y-m-d H:i:s'), 'by' => $by, 'kind' => $kind, 'text' => $text] + $extra;
         $case->events = $events;
+    }
+
+    /** De dónde viene la pieza: "pedido #1234", "Traslado #45" o "Compra #12". */
+    private function sourceLabel(CustodyCase $case): string
+    {
+        return match (true) {
+            (bool) $case->transfer_id => "Traslado #{$case->transfer_id}",
+            (bool) $case->purchase_id => "Compra #{$case->purchase_id}",
+            default => 'pedido ' . (Order::find($case->order_id)?->number_label ?? "#{$case->order_id}"),
+        };
     }
 
     private function pieceLabel(int $productId, ?int $variantId): string

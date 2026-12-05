@@ -121,8 +121,7 @@ class PurchaseTool extends ChangeTool
         $purchase = self::guard(fn () => $this->purchases->create($payload['data']));
 
         return new Outcome(
-            "Compra registrada: {$purchase->quantity} unidades a $" . number_format((float) $purchase->unit_cost_usd, 2, ',', '.') . ' cada una'
-                . ($purchase->payment_type === 'credit' ? '. La deuda queda en Finanzas › Proveedores.' : ', pagada al contado.'),
+            InventoryPurchases::receivedMessage($purchase, 'registrada'),
             ['label' => 'Ver el inventario', 'to' => '/inventory'],
         );
     }

@@ -125,8 +125,7 @@ class ReceivePurchaseTool extends ChangeTool
         $received = PurchaseTool::guard(fn () => $this->purchases->receive($purchase, $payload['data']));
 
         return new Outcome(
-            "Compra recibida: {$received->quantity} unidades a $" . number_format((float) $received->unit_cost_usd, 2, ',', '.') . ' cada una'
-                . ($received->payment_type === 'credit' ? '. La deuda queda en Finanzas › Proveedores.' : ', pagada al contado.'),
+            InventoryPurchases::receivedMessage($received),
             ['label' => 'Ver el inventario', 'to' => '/inventory'],
         );
     }

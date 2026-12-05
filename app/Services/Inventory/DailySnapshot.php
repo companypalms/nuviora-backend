@@ -61,7 +61,7 @@ class DailySnapshot
             $rows[$row((int) $h->warehouse_id, (int) $h->product_id, (int) $h->variant_id)][$h->street ? 'held_street' : 'held_shelf'] += (int) $h->held;
         }
 
-        $open = DB::table('custody_cases')->whereIn('status', CustodyCases::OPEN)
+        $open = DB::table('custody_cases')->whereIn('status', CustodyCases::OPEN)->whereIn('kind', CustodyCases::RETURN_KINDS)
             ->groupBy('warehouse_id', 'product_id', 'variant_id')
             ->selectRaw('warehouse_id, product_id, variant_id, SUM(quantity - quantity_back) AS n')->get();
         foreach ($open as $c) {

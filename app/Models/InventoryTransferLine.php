@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /** Una línea de un traslado (Módulo 5, §92): producto, variante (si la tiene) y cantidad, con los movimientos de cada paso. */
 class InventoryTransferLine extends Model
 {
-    protected $fillable = ['transfer_id', 'product_id', 'variant_id', 'quantity', 'dispatch_movement_id', 'receive_movement_id'];
+    protected $fillable = ['transfer_id', 'product_id', 'variant_id', 'quantity', 'dispatch_movement_id', 'receive_movement_id', 'counted_quantity'];
 
     protected $casts = [
         'quantity' => 'integer',

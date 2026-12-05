@@ -432,12 +432,9 @@ class InventoryMovementController extends Controller
             // Lo que rechaza el inventario (por ejemplo, tallas que suman más que la cantidad): no queda nada registrado
             return response()->json(['success' => false, 'message' => $e->getMessage()], 400);
         }
-        $unit = number_format($created->unit_cost_usd, 2, ',', '.');
-
         return response()->json([
             'success' => true,
-            'message' => "Compra registrada: {$created->quantity} unidades a \${$unit} cada una"
-                . ($created->payment_type === 'credit' ? '. La deuda queda en Finanzas › Proveedores.' : ', pagada al contado.'),
+            'message' => \App\Services\Finance\InventoryPurchases::receivedMessage($created, 'registrada'),
             'purchase' => $created->toPayload(),
         ], 201);
     }

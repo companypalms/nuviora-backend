@@ -3,7 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\CustodyCase;
+use App\Models\InventoryPurchase;
+use App\Models\InventoryTransfer;
 use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\Receipts;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -132,6 +135,49 @@ class CustodyController extends Controller
     {
         $data = $request->validate(['decision' => 'required|string', 'note' => 'nullable|string|max:300']);
         $result = DB::transaction(fn () => $this->custody->decide($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null));
+
+        return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
+    }
+
+    /** .204 GET /custody/receipts: lo que viene hacia la agencia y espera su conteo (sin cantidades). */
+    public function receipts(Receipts $receipts): JsonResponse
+    {
+        return response()->json(['status' => true, 'data' => $this->isAdmin() ? [] : $receipts->forAgency((int) Auth::id())]);
+    }
+
+    /**
+     * .204 POST /custody/receipts/count { type: transfer|purchase, id, counts: [{ product_id, variant_id, quantity }], signed }:
+     * la agencia cuenta y firma lo que le llegó. Solo la agencia dueña del almacén (el dueño recibe por ella con un motivo).
+     */
+    public function count(Request $request, Receipts $receipts): JsonResponse
+    {
+        $data = $request->validate([
+            'type' => 'required|in:transfer,purchase',
+            'id' => 'required|integer',
+            'counts' => 'present|array',
+            'counts.*.product_id' => 'required|integer',
+            'counts.*.variant_id' => 'nullable|integer',
+            'counts.*.quantity' => 'required|integer|min:0|max:100000',
+            'signed' => 'accepted',
+        ], ['signed.accepted' => 'Marca «Conté yo estas piezas» para firmar.']);
+        $item = $data['type'] === 'transfer' ? InventoryTransfer::find($data['id']) : InventoryPurchase::find($data['id']);
+        $warehouseId = (int) ($item?->to_warehouse_id ?? $item?->warehouse_id ?? 0);
+        if (!$item || $this->isAdmin() || CustodyCases::agencyOf($warehouseId) !== (int) Auth::id()) {
+            return response()->json(['status' => false, 'message' => 'Eso no es de tu bodega.'], 403);
+        }
+        $result = $data['type'] === 'transfer'
+            ? $receipts->countTransfer($item, $data['counts'], (int) Auth::id(), $request->ip())
+            : $receipts->countPurchase($item, $data['counts'], (int) Auth::id(), $request->ip());
+
+        return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
+    }
+
+    /** .204 POST /custody/cases/{case}/swap { with }: «Corregir tallas» (lo que faltó y lo que sobró del mismo traslado). */
+    public function swap(Request $request, CustodyCase $case, Receipts $receipts): JsonResponse
+    {
+        $data = $request->validate(['with' => 'required|integer']);
+        $other = CustodyCase::find($data['with']);
+        $result = $other ? $receipts->swap($case, $other, (int) Auth::id()) : ['ok' => false, 'message' => 'No se encontró la otra talla.'];
 
         return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
     }

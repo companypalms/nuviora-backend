@@ -30,6 +30,9 @@ class InventoryPurchase extends Model
         'payment_type', 'purchased_at', 'due_date', 'terms', 'receipt_path', 'notes', 'created_by',
         'status', 'expected_at', 'received_at', 'expected_quantity', 'expected_total_amount', 'expected_variants',
         'cancelled_at', 'cancelled_by', 'cancel_reason',
+        // .204: la agencia la cuenta y la firma
+        'count_required', 'count_status', 'receive_payload', 'counted_variants', 'counted_quantity', 'counted_at', 'counted_by', 'count_ip',
+        'received_on_behalf_reason',
     ];
 
     protected $casts = [
@@ -46,6 +49,10 @@ class InventoryPurchase extends Model
         'expected_total_amount' => 'float',
         'expected_variants' => 'array',
         'cancelled_at' => 'datetime',
+        'count_required' => 'boolean',
+        'receive_payload' => 'array',
+        'counted_variants' => 'array',
+        'counted_at' => 'datetime',
     ];
 
     public function isPending(): bool
@@ -139,6 +146,9 @@ class InventoryPurchase extends Model
             'expected_total_amount' => $this->expected_total_amount,
             'expected_variants' => $this->expected_variants,
             'cancel_reason' => $this->cancel_reason,
+            // .204: espera que la agencia la cuente (awaiting) o que el dueño decida lo que no cuadró (differs)
+            'count_status' => $this->count_status,
+            'received_on_behalf_reason' => $this->received_on_behalf_reason,
         ];
     }
 }

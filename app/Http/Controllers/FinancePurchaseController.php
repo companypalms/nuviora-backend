@@ -57,11 +57,9 @@ class FinancePurchaseController extends Controller
         if ($received instanceof JsonResponse) {
             return $received;
         }
-        $unit = number_format($received->unit_cost_usd, 2, ',', '.');
 
         return response()->json([
-            'message' => "Compra recibida: {$received->quantity} unidades a \${$unit} cada una"
-                . ($received->payment_type === 'credit' ? '. La deuda queda en Finanzas › Proveedores.' : ', pagada al contado.'),
+            'message' => InventoryPurchases::receivedMessage($received),
             'purchase' => $received->toPayload(),
         ]);
     }
