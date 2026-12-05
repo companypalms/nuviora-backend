@@ -5,6 +5,8 @@ use Tests\Support\PlanFixture;
 
 // .209 (dueño, 05/12/2026, «apruebo»): lo que hace hoy el motor del plan, fijado con números exactos. Si una versión de
 // después lo cambia, estas pruebas lo dicen (y se actualizan a propósito, con la ficha de esa versión).
+// .211: el proveedor de PlanFixture tarda 3 días, así que la compra cubre 3 + 7 + 1 = 11 días de venta (antes, 8). Cada
+// prueba que cambió dice su número de antes.
 
 /** [producto, almacén que recibe, ideal, recomendada] de cada compra y [origen, destino, producto, piezas, depende de compra] de cada traslado. */
 function peResumen(PlanFixture $f): array
@@ -17,14 +19,16 @@ function peResumen(PlanFixture $f): array
     ];
 }
 
-it('un almacén: con 10 disponibles y 2 por día, 7 días de cobertura y 1 de seguridad, se compran 6', function () {
-    $f = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 10)->sells(1, 50, 2);
-    expect(peResumen($f))->toBe(['compras' => [[50, 1, 6, 6]], 'traslados' => []]);
+it('un almacén: con 10 disponibles, 2 por día, 4 días de espera, 7 de cobertura y 1 de seguridad, se compran 14 (antes 6)', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50, [], 1, 4)->stock(1, 50, 10)->sells(1, 50, 2);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 14, 14]], 'traslados' => []]);
+    $plan = (new PlanEngine())->compute($f->in);
+    expect($plan['lines'][0]['reasons'])->toContain('Llega en 4 días; ese día te quedan 2');
 });
 
-it('primero traslados: lo que sobra en un almacén de la misma ciudad se manda antes de comprar', function () {
+it('primero traslados: lo que sobra en un almacén de la misma ciudad se manda antes de comprar (antes 16)', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 40)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 2);
-    expect(peResumen($f))->toBe(['compras' => [], 'traslados' => [[1, 2, 50, 16, false]]]);
+    expect(peResumen($f))->toBe(['compras' => [], 'traslados' => [[1, 2, 50, 22, false]]]);
 });
 
 it('nunca manda a una ciudad donde el producto no se vende', function () {
@@ -32,14 +36,14 @@ it('nunca manda a una ciudad donde el producto no se vende', function () {
     expect(peResumen($f))->toBe(['compras' => [], 'traslados' => []]);
 });
 
-it('en liquidación no se compra (la ideal se calcula igual)', function () {
+it('en liquidación no se compra (la ideal se calcula igual; antes 14)', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['status' => 'liquidation'])->stock(1, 50, 2)->sells(1, 50, 2);
-    expect(peResumen($f))->toBe(['compras' => [[50, 1, 14, 0]], 'traslados' => []]);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 20, 0]], 'traslados' => []]);
 });
 
-it('la compra llega al almacén que recibe y de ahí se reparte con traslados que esperan la compra', function () {
+it('la compra llega al almacén que recibe y de ahí se reparte con traslados que esperan la compra (antes 32 y 24)', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 0)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 3);
-    expect(peResumen($f))->toBe(['compras' => [[50, 1, 32, 32]], 'traslados' => [[1, 2, 50, 24, true]]]);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 44, 44]], 'traslados' => [[1, 2, 50, 33, true]]]);
 });
 
 it('la misma entrada da siempre la misma salida', function () {
@@ -57,8 +61,8 @@ it('un producto agotado 3 de 7 días: lo entregado se divide entre los 4 días c
     $sin = peResumen($f);
     $f->stockout(1, 50, [5, 6, 7]);
     $con = peResumen($f);
-    expect($sin['compras'])->toBe([[50, 1, 9, 9]])           // 8 en 7 días = 1,14 por día × 8 días
-        ->and($con['compras'])->toBe([[50, 1, 16, 16]]);    // 8 en 4 días = 2 por día × 8 días
+    expect($sin['compras'])->toBe([[50, 1, 13, 13]])         // 8 en 7 días = 1,14 por día × 11 días (.210: × 8 = 9)
+        ->and($con['compras'])->toBe([[50, 1, 22, 22]]);    // 8 en 4 días = 2 por día × 11 días (.210: × 8 = 16)
     $plan = (new PlanEngine())->compute($f->in);
     expect(implode(' ', $plan['lines'][0]['reasons']))->toContain('3 días sin stock en 30: no cuentan como «no se vendió»');
 });
@@ -66,8 +70,8 @@ it('un producto agotado 3 de 7 días: lo entregado se divide entre los 4 días c
 it('la primera compra (en testeo o nunca comprado) sale en 0 con su ideal: la decide el dueño', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['first_purchase' => true])->stock(1, 50, 10)->sells(1, 50, 2);
     $plan = (new PlanEngine())->compute($f->in);
-    expect([$plan['purchases'][0]['ideal'], $plan['purchases'][0]['recommended']])->toBe([6, 0])
-        ->and($plan['purchases'][0]['reason'])->toBe('Primera compra: la decides tú (lo ideal serían 6)');
+    expect([$plan['purchases'][0]['ideal'], $plan['purchases'][0]['recommended']])->toBe([12, 0])  // .210: 6
+        ->and($plan['purchases'][0]['reason'])->toBe('Primera compra: la decides tú (lo ideal serían 12)');
 });
 
 it('el estado más estricto entre Reabastecimiento y Meta Ads', function () {
@@ -76,4 +80,69 @@ it('el estado más estricto entre Reabastecimiento y Meta Ads', function () {
         ->and(\App\Services\Replenishment\PlanData::strictest('active', 'paused'))->toBe('paused')
         ->and(\App\Services\Replenishment\PlanData::strictest('liquidation', 'paused'))->toBe('liquidation')
         ->and(\App\Services\Replenishment\PlanData::strictest('active', 'normal'))->toBe('active');
+});
+
+// .211 (dueño, 05/12/2026, «apruebo»): las cuentas con el tiempo.
+
+it('si se acaba antes de que llegue la compra, los clientes de esos días esperan y se compran también; la línea lo dice', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50, [], 1, 4)->stock(1, 50, 4)->sells(1, 50, 2);
+    expect(peResumen($f)['compras'])->toBe([[50, 1, 20, 20]]);   // 16 para los 8 días + 4 de los 2 días sin stock
+    $reasons = (new PlanEngine())->compute($f->in)['lines'][0]['reasons'];
+    expect($reasons)->toContain('Llega en 4 días; ese día no te queda nada')
+        ->and($reasons)->toContain('Incluye 4 de clientes que esperan')
+        ->and($reasons)->toContain('Aunque compres hoy, te quedas 2 días sin stock antes de que llegue: busca un traslado');
+});
+
+it('los pedidos en «Sin Stock» de un producto que se quedó sin stock hace 14 días o menos cuentan completos', function () {
+    // se acabó hace 5 días; vendía 2 por día con stock; 12 clientes esperan; el proveedor tarda 4 días
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50, [], 1, 4)->stock(1, 50, 0)->stockout(1, 50, [1, 2, 3, 4, 5])
+        ->waiting(1, 50, 12)->lastStock(1, 50, 5);
+    for ($ago = 6; $ago <= 30; $ago++) {
+        $f->in['delivered']['1|50|0'][$ago] = 2;
+    }
+    expect(peResumen($f)['compras'])->toBe([[50, 1, 36, 36]]);   // 12 que esperan + 8 mientras llega + 16 para los 8 días
+    $plan = (new PlanEngine())->compute($f->in);
+    expect($plan['lines'][0]['reasons'])->toContain('Incluye 20 de clientes que esperan')
+        ->and(implode(' ', $plan['lines'][0]['reasons']))->not->toContain('Demanda bajando')  // la tendencia, con los días con stock
+        ->and($plan['purchases'][0]['explanation'])->toContain('Incluye 20 de clientes que esperan.');
+});
+
+it('con más de 14 días sin stock, los pedidos en «Sin Stock» cuentan por lo que de verdad se entrega', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['sin_stock_pct' => 50])->stock(1, 50, 0)->waiting(1, 50, 10);
+    $f->lastStock(1, 50, 20);
+    expect(peResumen($f)['compras'])->toBe([[50, 1, 5, 5]]);
+    expect((new PlanEngine())->compute($f->in)['lines'][0]['reasons'])->toContain('Lleva más de 14 días sin stock: lo de «Sin Stock» cuenta al 50 %');
+    $f->lastStock(1, 50, 10);
+    expect(peResumen($f)['compras'])->toBe([[50, 1, 10, 10]]);
+});
+
+it('lo que ya viene cuenta el día que llega: si llega después del plazo no cuenta, y si llega tarde no tapa el hueco', function () {
+    $tarde = (new PlanFixture())->warehouse(1, 1)->product(50, [], 1, 4)->stock(1, 50, 10)->sells(1, 50, 2)->incoming(1, 50, 20, 15);
+    expect(peResumen($tarde)['compras'])->toBe([[50, 1, 14, 14]]);
+    expect((new PlanEngine())->compute($tarde->in)['lines'][0]['reasons'])->toContain('20 por llegar después del plazo: no cuentan para esta compra');
+    // llegan 20 el día 6, pero las 10 se acaban el día 5: se compran 4 para no quedarse sin nada (antes, 0)
+    $dia6 = (new PlanFixture())->warehouse(1, 1)->product(50, [], 1, 4)->stock(1, 50, 10)->sells(1, 50, 2)->incoming(1, 50, 20, 6);
+    expect(peResumen($dia6)['compras'])->toBe([[50, 1, 4, 4]]);
+});
+
+it('un almacén solo presta lo que le sobra hoy, no lo que le va a llegar', function () {
+    // Valencia tiene 30, vende 2 por día y le llegan 40 en 5 días: presta 18 (antes, 30)
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 30)->sells(1, 50, 2)->incoming(1, 50, 40, 5)
+        ->stock(2, 50, 0)->sells(2, 50, 2);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 4, 4]], 'traslados' => [[1, 2, 50, 18, false], [1, 2, 50, 4, true]]]);
+});
+
+it('si no alcanza, se reparte para que todos queden con los mismos días', function () {
+    // hay 10 de sobra en el almacén 3; al 1 (0 piezas) y al 2 (2 piezas) les falta, y venden 2 por día cada uno:
+    // quedan con 6 y 6 piezas = 3 días cada uno (antes: 10 al 1 y nada al 2 = 5 días y 1 día)
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->warehouse(3, 1)->product(50)
+        ->stock(1, 50, 0)->sells(1, 50, 2)->stock(2, 50, 2)->sells(2, 50, 2)->stock(3, 50, 21)->sells(3, 50, 1);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 32, 32]], 'traslados' => [[3, 1, 50, 6, false], [3, 2, 50, 4, false], [1, 2, 50, 16, true]]]);
+});
+
+it('la compra se calcula una vez por ciudad y se reparte entre sus almacenes', function () {
+    // dos agencias de la misma ciudad a las que les faltan 0,65 a cada una (0,15 por día × 11 − 1): entre las dos, 1 pieza
+    // (agencia por agencia, redondeando cada una, serían 2)
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 1)->sells(1, 50, 0.15)->stock(2, 50, 1)->sells(2, 50, 0.15);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 1, 1]], 'traslados' => []]);
 });

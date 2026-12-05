@@ -34,6 +34,7 @@ class PlanFixture
             'cash_available' => null,
             'transfer_unit_cost' => null,
             'stockout_days' => [], // .210
+            'last_stock' => [],    // .211
         ];
     }
 
@@ -70,6 +71,30 @@ class PlanFixture
         foreach ($agos as $ago) {
             $this->in['stockout_days']["{$w}|{$p}"][$ago] = true;
         }
+
+        return $this;
+    }
+
+    /** .211: pedidos en «Sin Stock» de esa ciudad (creados hace $ago días). */
+    public function waiting(int $city, int $p, int $units, int $ago = 1): self
+    {
+        $this->in['sin_stock']["{$city}|{$p}|0"][$ago] = ($this->in['sin_stock']["{$city}|{$p}|0"][$ago] ?? 0) + $units;
+
+        return $this;
+    }
+
+    /** .211: hace cuántos días empezó el día con stock libre por última vez. */
+    public function lastStock(int $w, int $p, int $ago): self
+    {
+        $this->in['last_stock']["{$w}|{$p}"] = $ago;
+
+        return $this;
+    }
+
+    /** .211: una compra por recibir que llega en $inDays días. */
+    public function incoming(int $w, int $p, int $qty, int $inDays): self
+    {
+        $this->in['stock']["{$w}|{$p}|0"]['incoming'][] = ['qty' => $qty, 'expected_at' => date('Y-m-d', strtotime($this->in['today'] . " +{$inDays} days"))];
 
         return $this;
     }

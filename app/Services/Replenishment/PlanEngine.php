@@ -35,12 +35,28 @@ namespace App\Services\Replenishment;
  * la recepción (§57–§59).
  *
  * .210 (dueño, 05/12/2026, «apruebo»): los días sin stock (de la foto diaria) no cuentan como "no se vendió": lo entregado
- * se divide solo entre los días con mercancía (lo de "Sin Stock" sigue sobre todos los días, porque es demanda que no se
- * atendió). La primera compra de un producto (en testeo o nunca comprado) la decide el dueño: sale en 0 con su ideal.
+ * se divide solo entre los días con mercancía. La primera compra de un producto (en testeo o nunca comprado) la decide el
+ * dueño: sale en 0 con su ideal.
+ *
+ * .211 (dueño, 05/12/2026, «apruebo»), las cuentas con el tiempo:
+ * - la compra dura los días que elige el dueño (la cobertura) contados desde que llega: lo que se vende mientras viene en
+ *   camino (el proveedor + el traslado desde donde recibe) también se compra, con la seguridad; lo que ya viene cuenta el
+ *   día que llega, y lo que llega después de ese plazo no cuenta;
+ * - lo de "Sin Stock" son clientes que esperan: piezas que se deben, no ritmo de venta (el ritmo ya sale de los días con
+ *   stock; solo en una ventana sin ningún día con stock sirven de ritmo). Cuentan completos si el producto tuvo stock en esa
+ *   ciudad hace 14 días o menos (el interés del cliente sigue intacto); si no, por su %. Los que pidan en los días sin stock
+ *   antes de que llegue la compra también esperan;
+ * - un almacén solo presta lo que le sobra hoy: lo que tiene menos lo que vende hasta que le llega lo suyo, con la seguridad;
+ * - la compra se calcula una vez por ciudad y se reparte entre sus almacenes; si no alcanza (traslados o compra), cada pieza
+ *   va al que le faltan más días, así todos quedan parejos;
+ * - la tendencia también usa solo los días con stock: un producto agotado no parece que "se muere".
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-3'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra
+    public const VERSION = 'm5-plan-4'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo
+
+    /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
+    public const RECENT_STOCK_DAYS = 14;
 
     private array $in;
     private array $s;
@@ -54,7 +70,6 @@ class PlanEngine
         $pausedFactor = (float) $s['paused_demand_pct'] / 100;
         $excessMult = (float) $s['excess_multiplier'];
         $lag = max(1, (int) ($in['maturity_lag_days'] ?? 4));
-        $horizon = date('Y-m-d', strtotime($in['today'] . ' +' . (int) ceil($coverage) . ' days'));
         $warehouses = $in['warehouses'];
         $products = $in['products'];
 
@@ -90,6 +105,7 @@ class PlanEngine
                 'allowed' => $city === null || ($prod['cities'][$city] ?? true),
                 'stock' => ($in['stock'][$k] ?? []) + ['available' => 0, 'reserved' => 0, 'physical' => 0, 'review' => 0, 'in_transit' => 0, 'incoming' => []],
                 'days' => $in['delivered'][$k] ?? [],
+                'waiting' => 0.0, 'waiting_orders' => 0.0, 'waiting_recent' => null, // .211: los clientes en "Sin Stock"
             ];
         }
 
@@ -111,10 +127,13 @@ class PlanEngine
             $l['stockout30'] = count($in['stockout_days']["{$l['warehouse_id']}|{$l['product_id']}"] ?? []);
         }
         unset($l);
-        // Sin Stock: por ciudad, repartido entre sus almacenes según lo que entrega cada uno (o en partes iguales)
+        // Sin Stock: por ciudad, repartido entre sus almacenes según lo que entrega cada uno (o en partes iguales).
+        // .211: son clientes que esperan (piezas que se deben); completos si el producto tuvo stock en la ciudad hace 14 días
+        // o menos, si no por su %. Solo en una ventana sin ningún día con stock sirven de ritmo de venta.
         foreach ($in['sin_stock'] as $ck => $days) {
             [$c, $p, $v] = array_map('intval', explode('|', $ck));
-            $pct = (float) ($products[$p]['sin_stock_pct'] ?? $s['sin_stock_pct']) / 100;
+            $recentStock = $this->recentStock($c, $p, $lines);
+            $pct = $recentStock ? 1.0 : (float) ($products[$p]['sin_stock_pct'] ?? $s['sin_stock_pct']) / 100;
             $targets = array_filter($lines, fn ($l) => $l['city_id'] === $c && $l['product_id'] === $p && (int) $l['variant_id'] === $v && $l['allowed']);
             if (!$targets || $pct <= 0) {
                 continue;
@@ -122,6 +141,9 @@ class PlanEngine
             $total = array_sum(array_column($targets, 'delivered30'));
             foreach ($targets as $tk => $t) {
                 $share = $total > 0 ? $t['delivered30'] / $total : 1 / count($targets);
+                $lines[$tk]['waiting'] += array_sum($days) * $pct * $share;
+                $lines[$tk]['waiting_orders'] += array_sum($days) * $share;
+                $lines[$tk]['waiting_recent'] = $recentStock;
                 foreach ($lines[$tk]['windows'] as $win => $w) {
                     $lines[$tk]['windows'][$win]['sin_stock'] += $this->sumDays($days, $w['span']) * $pct * $share;
                 }
@@ -131,7 +153,7 @@ class PlanEngine
             $sumW = 0.0;
             $base = 0.0;
             foreach ($l['windows'] as $win => $w) {
-                $rate = ($w['in_stock'] > 0 ? $w['delivered'] / $w['in_stock'] : 0.0) + $w['sin_stock'] / $w['span'];
+                $rate = $w['in_stock'] > 0 ? $w['delivered'] / $w['in_stock'] : $w['sin_stock'] / $w['span']; // .211
                 $l['rates'][$win] = round($rate, 4);
                 $base += $rate * $windowWeight[$win];
                 $sumW += $windowWeight[$win];
@@ -146,8 +168,10 @@ class PlanEngine
             $gk = "{$l['product_id']}|{$l['city_id']}";
             $groups[$gk] ??= ['d7' => 0.0, 'ref' => 0.0, 'refWindow' => 7, 'base' => 0.0, 'lines' => 0];
             $longest = max(array_keys($l['windows']));
-            $groups[$gk]['d7'] += ($l['windows'][7]['delivered']) / $l['windows'][7]['span'];
-            $groups[$gk]['ref'] += $l['windows'][$longest]['delivered'] / $l['windows'][$longest]['span'];
+            // .211: también con los días con stock (sin ningún día con stock en la semana no hay señal: cuenta neutra)
+            $ref = $this->stockRate($l['windows'][$longest]);
+            $groups[$gk]['d7'] += $l['windows'][7]['in_stock'] > 0 ? $this->stockRate($l['windows'][7]) : $ref;
+            $groups[$gk]['ref'] += $ref;
             $groups[$gk]['refWindow'] = max($groups[$gk]['refWindow'], $longest);
             $groups[$gk]['base'] += $l['base'];
             $groups[$gk]['lines']++;
@@ -209,15 +233,30 @@ class PlanEngine
                 $f *= $pausedFactor;
                 $reasons[] = ($paused ? 'Producto pausado' : 'Todas las campañas pausadas') . ': demanda al ' . round($pausedFactor * 100) . ' %';
             }
-            $target = (float) ($prod['coverage_days'] ?? $coverage) + (float) ($prod['safety_days'] ?? $safetyGlobal);
+            if ($l['waiting_recent'] === false && $l['waiting_orders'] > 0) {
+                $reasons[] = 'Lleva más de ' . self::RECENT_STOCK_DAYS . ' días sin stock: lo de «Sin Stock» cuenta al '
+                    . round((float) ($prod['sin_stock_pct'] ?? $s['sin_stock_pct'])) . ' %';
+            }
+            $cover = (float) ($prod['coverage_days'] ?? $coverage);
+            $safety = (float) ($prod['safety_days'] ?? $safetyGlobal);
+            $target = $cover + $safety;
+            // .211: lo que tarda en llegar la compra a este almacén; lo que ya viene cuenta el día que llega, hasta que se acaba
+            // lo que tiene que cubrir esta compra (llega + cobertura)
+            $lead = $this->leadFor($l);
+            $arrivals = [];
             $incomingUseful = 0;
             $incomingLater = 0;
             foreach ($l['stock']['incoming'] as $inc) {
-                if ($inc['expected_at'] === null || $inc['expected_at'] <= $horizon) {
+                $day = $inc['expected_at'] === null ? 0 : max(0, (int) round((strtotime($inc['expected_at']) - strtotime($in['today'])) / 86400));
+                if ($day <= ($lead ?? 1.0) + $cover) {
+                    $arrivals[] = [$day, (int) $inc['qty']];
                     $incomingUseful += (int) $inc['qty'];
                 } else {
                     $incomingLater += (int) $inc['qty'];
                 }
+            }
+            if ($incomingLater > 0) {
+                $reasons[] = "{$incomingLater} por llegar después del plazo: no cuentan para esta compra";
             }
             $available = (int) $l['stock']['available'];
             $proj = $available + (int) $l['stock']['in_transit'] + $incomingUseful;
@@ -225,11 +264,18 @@ class PlanEngine
                 'forecast' => $f, 'alpha' => $alpha, 'reasons' => $reasons, 'limited' => $limited, 'target_days' => $target,
                 'goal' => $f * $target, 'incoming_useful' => $incomingUseful, 'incoming_later' => $incomingLater, 'projected' => $proj,
                 'coverage' => $f > 0 ? $proj / $f : null, 'days_left' => $f > 0 ? $available / $f : null,
+                'lead_days' => $lead, 'cover' => $cover, 'safety' => $safety, 'arrivals' => $arrivals,
             ];
+            // .211: lo que le falta (la compra llega el día L y dura hasta L + cobertura, con la seguridad) y lo que puede
+            // prestar hoy (sin quedarse corto antes de que le llegue lo suyo; nunca lo que le va a llegar)
+            $l['need'] = $l['allowed'] ? max(0.0, $this->gap($l, $f, $safety, $lead ?? 1.0)) : 0.0;
+            $l['spare'] = (int) max(0, min($available, floor(-$this->gap($l, $f, $safety, 0.0))));
         }
         unset($l);
 
         // ---- 5. Traslados con el stock que ya hay (§50–§54, §11, §122, §123) ----
+        // .211: cada origen presta solo lo que le sobra hoy; si no alcanza, cada pieza va al destino al que le faltan más días
+        // (quedan parejos), primero desde un almacén de la misma ciudad y luego desde el que tiene más.
         $transfers = [];
         $bySku = [];
         foreach ($lines as $k => $l) {
@@ -237,44 +283,56 @@ class PlanEngine
         }
         foreach ($bySku as $skuKey => $keysOfSku) {
             $surplus = [];
-            $deficit = [];
+            $got = [];
             foreach ($keysOfSku as $k) {
-                $l = $lines[$k];
-                $goal = $l['allowed'] ? $l['goal'] : 0.0;
-                $surplus[$k] = max(0, (int) floor(min($l['stock']['available'], $l['projected'] - $goal)));
-                $deficit[$k] = $l['allowed'] ? max(0, (int) round($goal - $l['projected'])) : 0;
+                $surplus[$k] = $lines[$k]['spare'];
+                $got[$k] = 0;
             }
-            $order = array_keys(array_filter($deficit));
-            usort($order, fn ($a, $b) => ($lines[$a]['coverage'] ?? 0) <=> ($lines[$b]['coverage'] ?? 0));
-            foreach ($order as $dk) {
-                $to = $lines[$dk];
-                $sources = array_keys(array_filter($surplus, fn ($q, $sk) => $q > 0 && $sk !== $dk && $this->connected($lines[$sk]['warehouse_id'], $to['warehouse_id']),
-                    ARRAY_FILTER_USE_BOTH));
-                usort($sources, function ($a, $b) use ($lines, $surplus, $to) {
-                    $sameA = $lines[$a]['city_id'] === $to['city_id'] ? 0 : 1;
-                    $sameB = $lines[$b]['city_id'] === $to['city_id'] ? 0 : 1;
-                    return [$sameA, -$surplus[$a]] <=> [$sameB, -$surplus[$b]];
-                });
-                foreach ($sources as $sk) {
-                    if ($deficit[$dk] <= 0) {
-                        break;
+            $moved = [];
+            $open = array_values(array_filter($keysOfSku, fn ($k) => $lines[$k]['need'] >= 0.5));
+            while ($open) {
+                $pick = 0;
+                foreach ($open as $i => $k) {
+                    if ($this->daysShort($lines[$k], $got[$k], 'need') > $this->daysShort($lines[$open[$pick]], $got[$open[$pick]], 'need') + 1e-9) {
+                        $pick = $i;
                     }
-                    $q = min($deficit[$dk], $surplus[$sk]);
-                    $transfers[] = ['from' => $lines[$sk]['warehouse_id'], 'to' => $to['warehouse_id'], 'product_id' => $to['product_id'],
-                        'variant_id' => $to['variant_id'], 'quantity' => $q, 'depends_on_purchase' => false, 'kept' => true,
-                        'from_key' => $sk, 'to_key' => $dk,
-                        'reason' => $lines[$sk]['city_id'] === $to['city_id'] ? 'Exceso en la misma ciudad (§11)' : 'Exceso en otro almacén de la ruta (§50)'];
-                    $surplus[$sk] -= $q;
-                    $deficit[$dk] -= $q;
                 }
+                $dk = $open[$pick];
+                $to = $lines[$dk];
+                $sources = array_values(array_filter($keysOfSku, fn ($sk) => $surplus[$sk] > 0 && $sk !== $dk
+                    && $this->connected($lines[$sk]['warehouse_id'], $to['warehouse_id'])));
+                if (!$sources) {
+                    array_splice($open, $pick, 1);
+                    continue;
+                }
+                usort($sources, fn ($a, $b) => [$lines[$a]['city_id'] === $to['city_id'] ? 0 : 1, -$lines[$a]['spare']]
+                    <=> [$lines[$b]['city_id'] === $to['city_id'] ? 0 : 1, -$lines[$b]['spare']]);
+                $sk = $sources[0];
+                $surplus[$sk]--;
+                $got[$dk]++;
+                $moved["{$sk}>{$dk}"] = ($moved["{$sk}>{$dk}"] ?? 0) + 1;
+                if ($lines[$dk]['need'] - $got[$dk] < 0.5) {
+                    array_splice($open, $pick, 1);
+                }
+            }
+            foreach ($moved as $pair => $q) {
+                [$sk, $dk] = explode('>', $pair);
+                $transfers[] = ['from' => $lines[$sk]['warehouse_id'], 'to' => $lines[$dk]['warehouse_id'], 'product_id' => $lines[$dk]['product_id'],
+                    'variant_id' => $lines[$dk]['variant_id'], 'quantity' => $q, 'depends_on_purchase' => false, 'kept' => true,
+                    'from_key' => $sk, 'to_key' => $dk,
+                    'reason' => $lines[$sk]['city_id'] === $lines[$dk]['city_id'] ? 'Exceso en la misma ciudad (§11)' : 'Exceso en otro almacén de la ruta (§50)'];
             }
             foreach ($keysOfSku as $k) {
                 $lines[$k]['surplus_left'] = $surplus[$k];
-                $lines[$k]['deficit_after_transfers'] = $deficit[$k];
+                $lines[$k]['got'] = $got[$k];
+                $lines[$k]['need_left'] = max(0.0, $lines[$k]['need'] - $got[$k]);
+                $lines[$k]['deficit_after_transfers'] = (int) round($lines[$k]['need_left']);
             }
         }
 
-        // ---- 6. Compra: ideal y recomendada por línea, y a dónde llega (§45, §46, §56–§59, §75, §85–§88) ----
+        // ---- 6. Compra: ideal y recomendada por ciudad, y a dónde llega (§45, §46, §56–§59, §75, §85–§88) ----
+        // .211: lo que le falta a cada ciudad, redondeado una sola vez, y repartido entre sus almacenes para que queden con
+        // los mismos días (también cuando la recomendada es menos que la ideal)
         $purchases = [];
         foreach ($bySku as $skuKey => $keysOfSku) {
             [$p, $v] = array_map('intval', explode('|', $skuKey));
@@ -283,35 +341,46 @@ class PlanEngine
             $recommended = 0;
             $perLine = [];
             $notes = [];
+            $byCity = [];
             foreach ($keysOfSku as $k) {
-                $l = $lines[$k];
-                $need = $l['deficit_after_transfers'];
-                if ($need <= 0) {
+                if ($lines[$k]['need_left'] > 0) {
+                    $byCity[$lines[$k]['city_id'] ?? 'w' . $lines[$k]['warehouse_id']][] = $k;
+                }
+            }
+            foreach ($byCity as $cityKeys) {
+                $g = $groups["{$p}|{$lines[$cityKeys[0]]['city_id']}"];
+                $cityIdeal = (int) round(array_sum(array_map(fn ($k) => $lines[$k]['need_left'], $cityKeys)));
+                if ($cityIdeal <= 0) {
                     continue;
                 }
-                $g = $groups["{$p}|{$l['city_id']}"];
-                $rec = $need;
+                $cityRec = $cityIdeal;
+                // lo que faltaría con otro ritmo o sin la seguridad, menos lo que ya le llega en traslados
+                $without = fn (bool $prudent) => (int) round(array_sum(array_map(fn ($k) => max(0.0, $this->gap($lines[$k],
+                    $prudent ? min($lines[$k]['forecast'], $lines[$k]['base']) : $lines[$k]['forecast'], 0.0, $lines[$k]['lead_days'] ?? 1.0)
+                    - $lines[$k]['got']), $cityKeys)));
                 if (in_array($prod['status'], ['liquidation', 'discontinued'], true)) {
-                    $rec = 0;
+                    $cityRec = 0;
                     $notes['status'] = $prod['status'] === 'liquidation' ? 'Producto en liquidación: no se compra (§13)' : 'Producto descontinuado: no se compra (§13)';
                 } elseif (!empty($prod['first_purchase'])) {
-                    $rec = 0; // .210: la primera compra la decide el dueño
+                    $cityRec = 0; // .210: la primera compra la decide el dueño
                     $notes['first'] = 'first';
                 } elseif ($g['dying']) {
-                    $rec = 0;
+                    $cityRec = 0;
                     $notes['dying'] = 'Demanda cayendo con campañas pausadas o CPA negativo: no reponer, evaluar liquidación (§75)';
                 } elseif ($g['cpa']['health'] === 'negative') {
-                    $conservative = min($l['forecast'], $l['base']) * (float) ($prod['coverage_days'] ?? $coverage);
-                    $rec = max(0, min($need, (int) round($conservative - $l['projected'])));
+                    $cityRec = max(0, min($cityIdeal, $without(true)));
                     $notes['negative'] = 'CPA sobre el Break-even: compra prudente, sin días de seguridad ni tendencia al alza (§43)';
                 } elseif ($g['cpa']['health'] === 'warning') {
-                    $noSafety = $l['forecast'] * (float) ($prod['coverage_days'] ?? $coverage);
-                    $rec = max(0, min($need, (int) round($noSafety - $l['projected'])));
+                    $cityRec = max(0, min($cityIdeal, $without(false)));
                     $notes['warning'] = 'CPA cerca del Break-even: compra sin días de seguridad (§42)';
                 }
-                $ideal += $need;
-                $recommended += $rec;
-                $perLine[$k] = ['need' => $need, 'rec' => $rec];
+                $needShare = $this->spread($cityIdeal, $cityKeys, $lines);
+                $recShare = $this->spread($cityRec, $cityKeys, $lines);
+                foreach ($cityKeys as $k) {
+                    $perLine[$k] = ['need' => $needShare[$k], 'rec' => $recShare[$k]];
+                }
+                $ideal += $cityIdeal;
+                $recommended += $cityRec;
             }
             if ($ideal <= 0) {
                 continue;
@@ -379,10 +448,7 @@ class PlanEngine
             $p = $l['product_id'];
             $prod = $products[$p];
             $g = $groups["{$p}|{$l['city_id']}"];
-            $supplier = $prod['supplier'] ?? null;
-            $receiving = $supplier['receiving_warehouse_id'] ?? null;
-            $lead = $supplier !== null ? (float) $supplier['lead_time_days'] + ($receiving !== null && $receiving !== $l['warehouse_id']
-                ? $this->routeLead($receiving, $l['warehouse_id']) : 0.0) : null;
+            $lead = $l['lead_days']; // .211: del paso 4
             $inQty = 0;
             $outQty = 0;
             foreach ($transfers as $t) {
@@ -406,15 +472,34 @@ class PlanEngine
                         && $t['product_id'] === $p && (int) $t['variant_id'] === (int) $l['variant_id'] ? $t['quantity'] : 0, $transfers));
                 }
             }
-            $after = $l['projected'] + $inQty - $outQty + $ownPurchase;
+            // .211: lo que queda después de darle su pieza a cada cliente que espera
+            $after = $l['projected'] + $inQty - $outQty + $ownPurchase - (int) round($l['waiting']);
             $l['transfers_in'] = $inQty;
             $l['transfers_out'] = $outQty;
             $l['purchase_here'] = $ownPurchase;
             $l['after'] = $after;
             $l['coverage_after'] = $l['forecast'] > 0 ? $after / $l['forecast'] : null;
-            $l['lead_days'] = $lead;
             $l['stockout_date'] = $l['days_left'] !== null ? date('Y-m-d', strtotime($this->in['today'] . ' +' . (int) floor($l['days_left']) . ' days')) : null;
             $leadEff = $lead ?? 1.0;
+            // .211: el porqué con el tiempo: el día que llega la compra, cuánto queda, los que esperan y los días sin stock
+            $l['waiting_at_arrival'] = 0;
+            if ($l['allowed'] && $l['need'] >= 0.5) {
+                $now = $l['stock']['available'] + $l['stock']['in_transit'] + $inQty - $outQty;
+                $have = fn (float $t) => $now + array_sum(array_map(fn ($a) => $a[0] <= $t ? $a[1] : 0, $l['arrivals'])) - $l['waiting'] - $l['forecast'] * $t;
+                $left = $have($leadEff);
+                $l['reasons'][] = 'Llega en ' . $this->whole($leadEff) . ' días; ese día ' . ($left >= 0.5 ? 'te quedan ' . (int) floor($left) : 'no te queda nada');
+                $l['waiting_at_arrival'] = (int) round(max(0.0, -$left));
+                if ($l['waiting_at_arrival'] > 0) {
+                    $l['reasons'][] = "Incluye {$l['waiting_at_arrival']} de clientes que esperan";
+                }
+                $short = 0;
+                for ($d = 1; $d <= (int) ceil($leadEff); $d++) {
+                    $short += $have($d) < 0 ? 1 : 0;
+                }
+                if ($short > 0) {
+                    $l['reasons'][] = "Aunque compres hoy, te quedas {$short} " . ($short === 1 ? 'día' : 'días') . ' sin stock antes de que llegue: busca un traslado';
+                }
+            }
             // Demanda despreciable: en todo el horizonte no llega a media unidad (decisión nuestra: no es urgente ni se compra)
             $relevant = $l['allowed'] && $l['forecast'] * $l['target_days'] >= 0.5;
             $l['buy_today'] = $relevant && $l['days_left'] !== null && $l['days_left'] <= $leadEff + (float) ($prod['safety_days'] ?? $safetyGlobal);
@@ -433,7 +518,7 @@ class PlanEngine
                 $l['light'] = $l['stock']['physical'] > 0 ? 'black' : 'green';
             } elseif ($l['stock']['available'] <= 0 || $l['days_left'] <= $leadEff) {
                 $l['light'] = 'red';
-            } elseif ($l['coverage'] < $l['target_days']) {
+            } elseif ($l['need'] >= 0.5 || $l['coverage'] < $l['target_days']) {
                 $l['light'] = 'orange';
             } elseif ($l['coverage'] > $requested * $excessMult) {
                 $l['light'] = 'blue';
@@ -482,8 +567,15 @@ class PlanEngine
                 "Stock proyectado disponible: {$agg['projected']}.",
                 'Demanda prevista: ' . $this->num($agg['forecast']) . ' unidades/día.',
                 'Cobertura actual: ' . ($agg['forecast'] > 0 ? $this->num($agg['projected'] / $agg['forecast']) : '—') . ' días.',
-                'Cobertura objetivo + seguridad: ' . $this->num($first['target_days']) . ' días.',
+                'Días que elegiste + seguridad: ' . $this->whole($first['target_days']) . ', contados desde que llega.',
             ];
+            if ($first['lead_days'] !== null) {
+                $why[] = 'Tarda en llegar: ' . $this->whole($first['lead_days']) . ' días.';
+            }
+            $waitingAll = array_sum(array_column($prLines, 'waiting_at_arrival'));
+            if ($waitingAll > 0) {
+                $why[] = "Incluye {$waitingAll} de clientes que esperan.";
+            }
             if ($first['trend'] !== null) {
                 $why[] = 'Tendencia: ' . $this->pct($first['trend']) . '.';
             }
@@ -591,7 +683,7 @@ class PlanEngine
         foreach ($lines as $l) {
             if ($l['light'] === 'red') {
                 $out[] = ['level' => 'red', 'title' => $label($l), 'text' => ($l['stock']['available'] <= 0 ? 'Sin stock disponible.' : $this->num($l['days_left']) . ' días de cobertura: alcanza hasta el ' . $l['stockout_date'] . '.')
-                    . ($l['lead_days'] !== null ? ' Reponer tarda ' . $this->num($l['lead_days']) . ' días.' : ' Falta configurar el proveedor.') . ($l['buy_today'] ? ' Comprar hoy.' : '')];
+                    . ($l['lead_days'] !== null ? ' Reponer tarda ' . $this->whole($l['lead_days']) . ' días.' : ' Falta configurar el proveedor.') . ($l['buy_today'] ? ' Comprar hoy.' : '')];
             } elseif ($l['light'] === 'blue') {
                 $out[] = ['level' => 'blue', 'title' => $label($l), 'text' => "Exceso estimado: {$l['excess_units']} unidades (" . $this->num($l['coverage']) . ' días de cobertura).'];
             } elseif ($l['light'] === 'black' && $l['stock']['physical'] > 0) {
@@ -688,6 +780,88 @@ class PlanEngine
         return $best ?? 1.0;
     }
 
+    /** .211: lo que tarda en llegar una compra a este almacén: el proveedor + el traslado desde donde recibe (sin proveedor, null) */
+    private function leadFor(array $l): ?float
+    {
+        $supplier = $this->in['products'][$l['product_id']]['supplier'] ?? null;
+        if ($supplier === null) {
+            return null;
+        }
+        $receiving = $supplier['receiving_warehouse_id'] ?? null;
+        $far = $receiving !== null && isset($this->in['warehouses'][$receiving]) && $receiving !== $l['warehouse_id'];
+
+        return (float) $supplier['lead_time_days'] + ($far ? $this->routeLead($receiving, $l['warehouse_id']) : 0.0);
+    }
+
+    /**
+     * .211: lo que le falta a una línea para no quedarse corta entre el día $from y el final de lo que cubre esta compra (llega
+     * + cobertura): lo máximo de lo que se pide (los que esperan + lo de cada día + la seguridad) menos lo que hay (lo de hoy,
+     * lo que viene en un traslado y cada compra desde el día que llega). Se mira al empezar, justo antes de cada llegada y al
+     * final. Negativo = le sobra.
+     */
+    private function gap(array $l, float $f, float $safety, float $from): float
+    {
+        $to = ($l['lead_days'] ?? 1.0) + $l['cover'];
+        $now = $l['stock']['available'] + $l['stock']['in_transit'];
+        $have = fn (float $t, bool $sameDay) => $now + array_sum(array_map(fn ($a) => ($sameDay ? $a[0] <= $t : $a[0] < $t) ? $a[1] : 0, $l['arrivals']));
+        $want = fn (float $t) => $l['waiting'] + $f * ($t + $safety);
+        $worst = $want($from) - $have($from, true);
+        foreach ($l['arrivals'] as [$day]) {
+            if ($day > $from && $day <= $to) {
+                $worst = max($worst, $want($day) - $have($day, false));
+            }
+        }
+
+        return max($worst, $want($to) - $have($to, true));
+    }
+
+    /** .211: cuántos días le faltan todavía a una línea después de darle $given piezas (los que esperan sin ritmo, primero) */
+    private function daysShort(array $l, int $given, string $field): float
+    {
+        return ($l[$field] - $given) / max($l['forecast'], 0.01);
+    }
+
+    /** .211: reparte $total piezas para que las líneas queden con los mismos días: cada pieza va a la que le faltan más */
+    private function spread(int $total, array $keys, array $lines): array
+    {
+        $got = array_fill_keys($keys, 0);
+        for ($i = 0; $i < $total; $i++) {
+            $best = $keys[0];
+            foreach ($keys as $k) {
+                if ($this->daysShort($lines[$k], $got[$k], 'need_left') > $this->daysShort($lines[$best], $got[$best], 'need_left') + 1e-9) {
+                    $best = $k;
+                }
+            }
+            $got[$best]++;
+        }
+
+        return $got;
+    }
+
+    /** .211: el producto tuvo stock en esa ciudad hace 14 días o menos (hoy, o empezó con stock alguno de esos días) */
+    private function recentStock(int $city, int $p, array $lines): bool
+    {
+        foreach ($this->cityWarehouses($city) as $w) {
+            $ago = $this->in['last_stock']["{$w}|{$p}"] ?? null;
+            if ($ago !== null && $ago <= self::RECENT_STOCK_DAYS) {
+                return true;
+            }
+        }
+        foreach ($lines as $l) {
+            if ($l['city_id'] === $city && $l['product_id'] === $p && $l['stock']['available'] > 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** .211: lo entregado por día con stock en una ventana */
+    private function stockRate(array $w): float
+    {
+        return $w['in_stock'] > 0 ? $w['delivered'] / $w['in_stock'] : 0.0;
+    }
+
     private function cityWarehouses(int $cityId): array
     {
         return array_keys(array_filter($this->in['warehouses'], fn ($w) => $w['city_id'] === $cityId));
@@ -730,6 +904,12 @@ class PlanEngine
     private function pct(float $v): string
     {
         return ($v >= 0 ? '+' : '−') . number_format(abs($v) * 100, 0, ',', '.') . ' %';
+    }
+
+    /** .211: los días enteros sin decimales ("4 días", no "4,0 días") */
+    private function whole(float $v): string
+    {
+        return floor($v) == $v ? (string) (int) $v : $this->num($v);
     }
 
     private function num(float $v): string

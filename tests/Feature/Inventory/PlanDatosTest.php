@@ -207,3 +207,16 @@ it('lo que ya viene: un traslado aprobado que no sale; y una compra atrasada má
         ->and(array_column($in['stock']['1|60|0']['incoming'], 'qty'))->toBe([7])
         ->and(array_column($in['overdue_purchases'], 'quantity'))->toBe([10]);
 });
+
+// .211 (dueño, 05/12/2026, «apruebo»)
+it('hace cuántos días tuvo stock por última vez, y los pedidos de hoy en «Sin Stock» también esperan', function () {
+    DB::table('stock_daily_snapshots')->insert([
+        ['snapshot_date' => '2026-12-03', 'warehouse_id' => 2, 'product_id' => 50, 'variant_id' => 0, 'stock' => 5, 'available' => 5, 'source' => 'night'],
+        ['snapshot_date' => '2026-12-05', 'warehouse_id' => 2, 'product_id' => 50, 'variant_id' => 0, 'stock' => 0, 'available' => 0, 'source' => 'night'],
+    ]);
+    DB::table('orders')->insert(['id' => 70, 'name' => '#70', 'status_id' => 2, 'agency_id' => null, 'city_id' => 1, 'created_at' => '2026-12-10 09:00:00']);
+    DB::table('order_products')->insert(['order_id' => 70, 'product_id' => 50, 'quantity' => 1]);
+    $in = app(PlanData::class)->build(7);
+    expect($in['last_stock']['2|50'] ?? null)->toBe(6)          // la noche del 3 tenía: el 4 empezó con stock = hace 6 días
+        ->and($in['sin_stock']['1|50|0'] ?? null)->toBe([0 => 1.0]);
+});

@@ -131,7 +131,8 @@ class PlanData
         $delivered = $this->spreadUnsized($delivered, $variantsByProduct);
 
         // .210: los días sin stock (de la foto diaria): empezó el día sin nada libre (la foto del día anterior) y no entregó
-        $stockoutDays = $this->stockoutDays($today, $delivered);
+        // .211: y hace cuántos días empezó con stock libre por última vez (para "se quedó sin stock recientemente")
+        [$stockoutDays, $lastStock] = $this->stockoutDays($today, $delivered);
 
         // Días desde la última entrega (stock muerto, §74)
         $lastDelivery = [];
@@ -155,13 +156,14 @@ class PlanData
             }
         }
 
-        // ---- Sin Stock (§24): pedidos que hoy están en "Sin Stock", por ciudad y día de creación ----
+        // ---- Sin Stock (§24): pedidos que hoy están en "Sin Stock", por ciudad y día de creación (.211: también los de hoy,
+        // porque son clientes que esperan) ----
         $sinStockId = DB::table('statuses')->where('description', OrderStatus::SIN_STOCK)->value('id');
         $sinStock = [];
         if ($sinStockId) {
             $rows = DB::table('orders as o')->join('order_products as op', 'op.order_id', '=', 'o.id')
                 ->where('o.status_id', $sinStockId)->whereNotNull('o.city_id')
-                ->whereBetween('o.created_at', [$from30 . ' 00:00:00', $yesterday . ' 23:59:59'])
+                ->whereBetween('o.created_at', [$from30 . ' 00:00:00', $today . ' 23:59:59'])
                 ->groupBy('o.city_id', 'op.product_id', 'op.variant_id', DB::raw('DATE(o.created_at)'))
                 ->selectRaw('o.city_id, op.product_id, op.variant_id, DATE(o.created_at) AS day, SUM(op.quantity) AS units')->get();
             foreach ($rows as $r) {
@@ -303,6 +305,7 @@ class PlanData
             'cash_available' => $cash,
             'transfer_unit_cost' => $avgTrip !== null ? round((float) $avgTrip, 4) : null,
             'stockout_days' => $stockoutDays,  // .210
+            'last_stock' => $lastStock,        // .211
             'overdue_purchases' => $overdue,   // .210
         ];
     }
@@ -389,15 +392,17 @@ class PlanData
      * .210: los días sin stock de los últimos 30, por "almacén|producto" (días atrás => true): el día empezó sin nada libre
      * (la foto del día anterior en 0 o menos) y no se entregó nada. Sin foto, el día no cuenta como sin stock.
      */
+    /** @return array{0: array<string, array<int, true>>, 1: array<string, int>} los días sin stock y hace cuántos días tuvo stock */
     private function stockoutDays(string $today, array $delivered): array
     {
         $out = [];
+        $last = [];
         try {
             $rows = DB::table('stock_daily_snapshots')->where('snapshot_date', '>=', date('Y-m-d', strtotime("{$today} -31 days")))
                 ->where('snapshot_date', '<', $today)->groupBy('snapshot_date', 'warehouse_id', 'product_id')
                 ->selectRaw('snapshot_date, warehouse_id, product_id, SUM(COALESCE(available, stock)) AS free')->get();
         } catch (\Throwable $e) {
-            return [];
+            return [[], []];
         }
         $soldByDay = [];
         foreach ($delivered as $k => $days) {
@@ -407,18 +412,19 @@ class PlanData
             }
         }
         foreach ($rows as $r) {
-            if ((float) $r->free > 0) {
-                continue;
-            }
             // La foto de la noche del día D es como empezó el día D+1
             $ago = (int) round((strtotime($today) - strtotime(substr((string) $r->snapshot_date, 0, 10))) / 86400) - 1;
             $k = "{$r->warehouse_id}|{$r->product_id}";
+            if ((float) $r->free > 0) {
+                $last[$k] = min($last[$k] ?? $ago, $ago);
+                continue;
+            }
             if ($ago >= 1 && $ago <= 30 && empty($soldByDay[$k][$ago])) {
                 $out[$k][$ago] = true;
             }
         }
 
-        return $out;
+        return [$out, $last];
     }
 
     /**
