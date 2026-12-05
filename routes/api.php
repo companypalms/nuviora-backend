@@ -998,6 +998,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/replenishment/plans/{forecast}', [\App\Http\Controllers\ReplenishmentPlanController::class, 'show'])->whereNumber('forecast');
         // Entrega 4: aprobar (§89–§92), PDF del chofer (§112–§120) y precisión (§97–§105)
         Route::post('/replenishment/plans/{forecast}/approve', [\App\Http\Controllers\ReplenishmentPlanController::class, 'approve'])->whereNumber('forecast');
+        Route::get('/replenishment/plans/{forecast}/check', [\App\Http\Controllers\ReplenishmentPlanController::class, 'check'])->whereNumber('forecast'); // .209
         Route::get('/replenishment/plans/{forecast}/route-pdf', [\App\Http\Controllers\ReplenishmentPlanController::class, 'routePdf'])->whereNumber('forecast');
         Route::get('/replenishment/evaluations', [\App\Http\Controllers\ReplenishmentPlanController::class, 'evaluations']);
         // Compras por recibir (Módulo 5, entrega 1; §16, §90, §91, R3)

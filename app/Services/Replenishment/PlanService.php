@@ -9,9 +9,32 @@ use Illuminate\Support\Facades\DB;
  * Genera y guarda el plan de inventario (Módulo 5 de Fran, entrega 3; §4, §96, §106). "Generar plan" junta los datos
  * (PlanData), calcula (PlanEngine) y guarda el resultado completo con la configuración usada y la versión del algoritmo.
  * Un plan guardado nunca se sobrescribe: cada vez que se genera es uno nuevo (§96).
+ * .209 (dueño, 05/12/2026, «apruebo»): solo vale el último plan. Al generar uno, los anteriores sin aprobar quedan
+ * «Reemplazados»; uno con más de 24 horas queda «Vencido». Ninguno de los dos se aprueba (PlanApproval).
  */
 class PlanService
 {
+    /** .209: un plan vale estas horas desde que se genera. */
+    public const VALID_HOURS = 24;
+
+    public const STATE_TEXT = [
+        'live' => 'Vigente',
+        'approved' => 'Aprobado',
+        'superseded' => 'Reemplazado: hay uno más nuevo',
+        'expired' => 'Vencido: tiene más de 24 horas',
+    ];
+
+    /** .209: vigente, aprobado, reemplazado o vencido. */
+    public static function state(object $forecast): string
+    {
+        return match (true) {
+            $forecast->approved_at !== null => 'approved',
+            ($forecast->status ?? null) === 'superseded' => 'superseded',
+            \Illuminate\Support\Carbon::parse($forecast->created_at)->lt(now()->subHours(self::VALID_HOURS)) => 'expired',
+            default => 'live',
+        };
+    }
+
     public function __construct(private PlanData $data, private PlanEngine $engine, private ReplenishmentConfig $config)
     {
     }
@@ -66,6 +89,10 @@ class PlanService
                 ]);
             }
 
+            // .209: solo vale el último: los anteriores sin aprobar quedan reemplazados
+            DB::table('inventory_forecasts')->where('id', '<>', $id)->whereNull('approved_at')->where('status', 'generated')
+                ->update(['status' => 'superseded', 'updated_at' => now()]);
+
             return $id;
         });
 
@@ -76,7 +103,7 @@ class PlanService
     public function show(int $id): array
     {
         $row = DB::table('inventory_forecasts as f')->leftJoin('users as u', 'u.id', '=', 'f.user_id')->leftJoin('users as a', 'a.id', '=', 'f.approved_by')
-            ->where('f.id', $id)->first(['f.id', 'f.result', 'f.created_at', 'f.algorithm_version', 'f.approved_at', 'f.evaluated_at', 'f.evaluation', 'u.names', 'a.names as approver']);
+            ->where('f.id', $id)->first(['f.id', 'f.result', 'f.created_at', 'f.algorithm_version', 'f.approved_at', 'f.evaluated_at', 'f.evaluation', 'f.status', 'u.names', 'a.names as approver']);
         abort_if(!$row, 404);
         $plan = json_decode($row->result, true);
 
@@ -100,17 +127,20 @@ class PlanService
         return ['id' => (int) $row->id, 'generated_at' => substr((string) $row->created_at, 0, 16), 'generated_by' => $row->names,
             'approved_at' => $row->approved_at ? substr((string) $row->approved_at, 0, 16) : null, 'approved_by' => $row->approver,
             'evaluated_at' => $row->evaluated_at ? substr((string) $row->evaluated_at, 0, 16) : null,
-            'evaluation' => $row->evaluation ? json_decode($row->evaluation, true) : null] + $plan;
+            'evaluation' => $row->evaluation ? json_decode($row->evaluation, true) : null,
+            // .209: si todavía se puede aprobar
+            'state' => self::state($row), 'state_text' => self::STATE_TEXT[self::state($row)]] + $plan;
     }
 
     /** La lista de planes generados, el más nuevo primero. */
     public function history(int $limit = 50): array
     {
         return DB::table('inventory_forecasts as f')->leftJoin('users as u', 'u.id', '=', 'f.user_id')->orderByDesc('f.id')->limit($limit)
-            ->get(['f.id', 'f.created_at', 'f.coverage_days', 'f.safety_days', 'f.capital_required_usd', 'f.algorithm_version', 'u.names'])
+            ->get(['f.id', 'f.created_at', 'f.coverage_days', 'f.safety_days', 'f.capital_required_usd', 'f.algorithm_version', 'f.status', 'f.approved_at', 'u.names'])
             ->map(fn ($r) => ['id' => (int) $r->id, 'generated_at' => substr((string) $r->created_at, 0, 16), 'generated_by' => $r->names,
                 'coverage_days' => (float) $r->coverage_days, 'safety_days' => (float) $r->safety_days,
-                'capital_required_usd' => (float) $r->capital_required_usd, 'version' => $r->algorithm_version])
+                'capital_required_usd' => (float) $r->capital_required_usd, 'version' => $r->algorithm_version,
+                'state' => self::state($r), 'state_text' => self::STATE_TEXT[self::state($r)]])
             ->all();
     }
 }

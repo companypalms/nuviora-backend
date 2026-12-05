@@ -1,0 +1,198 @@
+<?php
+
+use App\Http\Middleware\EnforceAgencyChatGate;
+use App\Models\User;
+use App\Models\Warehouse;
+use App\Services\Inventory\InventoryTransfers;
+use App\Services\Replenishment\PlanApproval;
+use App\Services\Replenishment\PlanData;
+use App\Services\Replenishment\PlanService;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Sanctum;
+use Tests\Support\PlanFixture;
+
+// .209 (dueño, 05/12/2026, «apruebo»): solo vale el último plan, y un día; al aprobar se revisa que el origen tenga las
+// piezas; si se baja una compra, los traslados que la reparten bajan en la misma proporción.
+
+beforeEach(function () {
+    Carbon::setTestNow('2026-12-07 15:00:00');
+    Schema::create('statuses', fn ($t) => [$t->id(), $t->string('description'), $t->timestamps()]);
+    Schema::create('roles', fn ($t) => [$t->id(), $t->string('description'), $t->timestamps()]);
+    Schema::create('users', fn ($t) => [$t->id(), $t->string('names'), $t->string('email')->nullable(), $t->string('password')->default('x'),
+        $t->unsignedBigInteger('role_id')->nullable(), $t->timestamp('deactivated_at')->nullable(),
+        $t->time('agency_works_from')->nullable(), $t->time('agency_works_until')->nullable(), $t->json('agency_schedule')->nullable(), $t->timestamps()]);
+    Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
+    Schema::create('products', fn ($t) => [$t->id(), $t->string('title')->nullable(), $t->string('name')->nullable(), $t->string('showable_name')->nullable(), $t->timestamps()]);
+    Schema::create('product_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('title'), $t->string('key'),
+        $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('warehouse_types', fn ($t) => [$t->id(), $t->string('code'), $t->timestamps()]);
+    Schema::create('warehouses', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_type_id')->default(1), $t->unsignedBigInteger('user_id')->nullable(),
+        $t->unsignedBigInteger('city_id')->nullable(), $t->string('code')->unique(), $t->string('name'), $t->boolean('is_active')->default(true), $t->boolean('is_main')->default(false), $t->timestamps()]);
+    Schema::create('inventories', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->integer('quantity')->default(0),
+        $t->integer('defective_stock')->default(0), $t->timestamps()]);
+    Schema::create('inventory_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id'),
+        $t->integer('quantity')->default(0), $t->integer('defective_stock')->default(0), $t->timestamps()]);
+    Schema::create('inventory_movements', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id')->nullable(),
+        $t->unsignedBigInteger('from_warehouse_id')->nullable(), $t->unsignedBigInteger('to_warehouse_id')->nullable(), $t->integer('quantity'), $t->string('size')->nullable(),
+        $t->string('movement_type'), $t->string('status')->default('completed'), $t->string('reference_type')->nullable(), $t->unsignedBigInteger('reference_id')->nullable(),
+        $t->unsignedBigInteger('user_id')->nullable(), $t->text('notes')->nullable(), $t->json('details')->nullable(), $t->string('reason')->nullable(),
+        $t->unsignedBigInteger('trip_id')->nullable(), $t->timestamps()]);
+    Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action'), $t->string('entity_type'),
+        $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(), $t->timestamp('created_at')->nullable()]);
+    Schema::create('inventory_transfers', fn ($t) => [$t->id(), $t->unsignedBigInteger('from_warehouse_id'), $t->unsignedBigInteger('to_warehouse_id'),
+        $t->string('status')->default('pending'), $t->unsignedBigInteger('purchase_id')->nullable(), $t->string('notes', 500)->nullable(),
+        $t->timestamp('dispatched_at')->nullable(), $t->unsignedBigInteger('dispatched_by')->nullable(), $t->timestamp('received_at')->nullable(),
+        $t->unsignedBigInteger('received_by')->nullable(), $t->timestamp('cancelled_at')->nullable(), $t->unsignedBigInteger('cancelled_by')->nullable(),
+        $t->string('cancel_reason', 500)->nullable(), $t->unsignedBigInteger('created_by')->nullable(), $t->timestamps()]);
+    Schema::create('inventory_transfer_lines', fn ($t) => [$t->id(), $t->unsignedBigInteger('transfer_id'), $t->unsignedBigInteger('product_id'),
+        $t->unsignedBigInteger('variant_id')->nullable(), $t->integer('quantity'), $t->unsignedBigInteger('dispatch_movement_id')->nullable(),
+        $t->unsignedBigInteger('receive_movement_id')->nullable(), $t->timestamps()]);
+    Schema::create('suppliers', fn ($t) => [$t->id(), $t->string('name'), $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('inventory_purchases', fn ($t) => [$t->id(), $t->unsignedBigInteger('supplier_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('warehouse_id'),
+        $t->integer('quantity'), $t->decimal('total_amount', 14, 2), $t->string('currency', 5), $t->decimal('rate', 14, 4)->default(1), $t->decimal('total_usd', 14, 2),
+        $t->decimal('unit_cost_usd', 14, 4), $t->string('payment_type', 10)->nullable(), $t->timestamp('purchased_at')->nullable(), $t->date('due_date')->nullable(),
+        $t->string('terms', 500)->nullable(), $t->string('receipt_path')->nullable(), $t->text('notes')->nullable(), $t->unsignedBigInteger('created_by')->nullable(),
+        $t->string('status', 20)->default('received'), $t->date('expected_at')->nullable(), $t->timestamp('received_at')->nullable(), $t->integer('expected_quantity')->nullable(),
+        $t->decimal('expected_total_amount', 14, 2)->nullable(), $t->json('expected_variants')->nullable(), $t->timestamp('cancelled_at')->nullable(),
+        $t->unsignedBigInteger('cancelled_by')->nullable(), $t->string('cancel_reason', 500)->nullable(), $t->timestamps()]);
+    Schema::create('accounts_payable', fn ($t) => [$t->id(), $t->string('payee_type', 20), $t->unsignedBigInteger('supplier_id')->nullable(), $t->unsignedBigInteger('agency_id')->nullable(),
+        $t->string('payee_name')->nullable(), $t->string('source_type', 30)->nullable(), $t->unsignedBigInteger('source_id')->nullable(), $t->string('description'),
+        $t->string('currency', 5), $t->decimal('amount', 14, 2), $t->decimal('rate', 14, 4)->default(1), $t->decimal('amount_usd', 14, 2), $t->decimal('paid_amount', 14, 2)->default(0),
+        $t->decimal('paid_usd', 14, 2)->default(0), $t->date('issued_at'), $t->date('due_date')->nullable(), $t->string('terms', 500)->nullable(),
+        $t->unsignedBigInteger('created_by')->nullable(), $t->timestamps()]);
+    Schema::create('financial_audit_logs', fn ($t) => [$t->id(), $t->string('action', 40), $t->string('subject_type', 40), $t->unsignedBigInteger('subject_id')->nullable(),
+        $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(), $t->unsignedBigInteger('user_id')->nullable(), $t->timestamp('created_at')->nullable()]);
+    Schema::create('orders', fn ($t) => [$t->id(), $t->string('name')->nullable(), $t->unsignedBigInteger('status_id')->nullable(), $t->unsignedBigInteger('agency_id')->nullable(),
+        $t->unsignedBigInteger('warehouse_id')->nullable(), $t->timestamps()]);
+    Schema::create('order_products', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id')->nullable(),
+        $t->integer('quantity')->default(1), $t->timestamps()]);
+    Schema::create('notifications', fn ($t) => [$t->uuid('id')->primary(), $t->string('type'), $t->morphs('notifiable'), $t->text('data'), $t->timestamp('read_at')->nullable(), $t->timestamps()]);
+    (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up(); // .202
+    (require database_path('migrations/2026_12_05_230000_add_signed_receipts.php'))->up();
+    (require database_path('migrations/2026_12_05_235000_create_stock_counts.php'))->up(); // .205
+    Schema::create('cities', fn ($t) => [$t->id(), $t->string('name'), $t->timestamps()]);
+    Schema::create('inventory_forecasts', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->decimal('coverage_days', 5, 1)->default(7),
+        $t->decimal('safety_days', 5, 1)->default(1), $t->string('algorithm_version', 20)->default('x'), $t->json('settings')->nullable(), $t->longText('result')->nullable(),
+        $t->decimal('capital_required_usd', 14, 2)->default(0), $t->string('status', 15)->default('generated'), $t->dateTime('approved_at')->nullable(),
+        $t->unsignedBigInteger('approved_by')->nullable(), $t->dateTime('evaluated_at')->nullable(), $t->longText('evaluation')->nullable(), $t->timestamps()]);
+    Schema::create('inventory_forecast_lines', fn ($t) => [$t->id(), $t->unsignedBigInteger('forecast_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id')->nullable(),
+        $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('city_id')->nullable(), $t->integer('physical')->default(0), $t->integer('reserved')->default(0),
+        $t->integer('available')->default(0), $t->integer('in_transit')->default(0), $t->integer('incoming')->default(0), $t->decimal('base_daily', 10, 4)->default(0),
+        $t->decimal('forecast_daily', 10, 4)->default(0), $t->decimal('trend_pct', 8, 2)->nullable(), $t->decimal('target_days', 6, 2)->default(0),
+        $t->decimal('coverage_days', 8, 2)->nullable(), $t->integer('need_units')->default(0), $t->string('light')->nullable(), $t->integer('score')->default(0),
+        $t->string('confidence')->nullable(), $t->json('detail')->nullable(), $t->timestamps()]);
+    Schema::create('forecast_purchase_recommendations', fn ($t) => [$t->id(), $t->unsignedBigInteger('forecast_id'), $t->unsignedBigInteger('product_id'),
+        $t->unsignedBigInteger('variant_id')->nullable(), $t->integer('ideal_qty'), $t->integer('recommended_qty'), $t->integer('approved_qty')->nullable(),
+        $t->unsignedBigInteger('approved_supplier_id')->nullable(), $t->unsignedBigInteger('approved_receiving_warehouse_id')->nullable(),
+        $t->decimal('approved_unit_cost_usd', 12, 4)->nullable(), $t->date('approved_expected_at')->nullable(), $t->unsignedBigInteger('inventory_purchase_id')->nullable(),
+        $t->decimal('unit_cost_usd', 12, 4)->nullable(), $t->unsignedBigInteger('supplier_id')->nullable(), $t->unsignedBigInteger('receiving_warehouse_id')->nullable(),
+        $t->unsignedTinyInteger('score')->default(0), $t->string('reason', 500)->nullable(), $t->json('detail')->nullable(), $t->timestamps()]);
+    Schema::create('forecast_transfer_recommendations', fn ($t) => [$t->id(), $t->unsignedBigInteger('forecast_id'), $t->unsignedBigInteger('from_warehouse_id'),
+        $t->unsignedBigInteger('to_warehouse_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id')->nullable(), $t->integer('quantity'),
+        $t->integer('approved_qty')->nullable(), $t->unsignedBigInteger('approved_from_warehouse_id')->nullable(), $t->unsignedBigInteger('approved_to_warehouse_id')->nullable(),
+        $t->unsignedBigInteger('inventory_transfer_id')->nullable(), $t->boolean('depends_on_purchase')->default(false), $t->string('reason', 300)->nullable(), $t->timestamps()]);
+    Schema::create('product_city_availability', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('city_id'), $t->boolean('is_available')->default(true), $t->timestamps()]);
+    Schema::create('supplier_products', fn ($t) => [$t->id(), $t->unsignedBigInteger('supplier_id'), $t->unsignedBigInteger('product_id'), $t->decimal('lead_time_days', 4, 1)->default(1), $t->timestamps()]);
+
+    foreach (['Nuevo', 'Sin Stock', 'Entregado'] as $i => $name) {
+        DB::table('statuses')->insert(['id' => $i + 1, 'description' => $name]);
+    }
+    DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 4, 'description' => 'Agencia']]);
+    DB::table('users')->insert([['id' => 1, 'names' => 'Dueño', 'email' => 'a@x', 'role_id' => 1], ['id' => 4, 'names' => 'PYP', 'email' => 'p@x', 'role_id' => 4],
+        ['id' => 5, 'names' => 'Dalgo', 'email' => 'd@x', 'role_id' => 4]]);
+    DB::table('warehouse_types')->insert([['id' => 1, 'code' => 'MAIN'], ['id' => 2, 'code' => 'AGENCY'], ['id' => 3, 'code' => 'TRANSIT']]);
+    DB::table('warehouses')->insert([
+        ['id' => 1, 'warehouse_type_id' => 1, 'code' => 'MAIN-001', 'name' => 'Almacén Principal', 'is_main' => true, 'user_id' => null, 'city_id' => null],
+        ['id' => 2, 'warehouse_type_id' => 2, 'code' => 'AG-PYP', 'name' => 'Bodega Agencia: PYP', 'is_main' => false, 'user_id' => 4, 'city_id' => 1],
+        ['id' => 3, 'warehouse_type_id' => 2, 'code' => 'AG-DALGO', 'name' => 'Bodega Agencia: Dalgo', 'is_main' => false, 'user_id' => 5, 'city_id' => 2],
+        ['id' => 9, 'warehouse_type_id' => 3, 'code' => Warehouse::TRANSIT_CODE, 'name' => 'En tránsito', 'is_main' => false, 'user_id' => null, 'city_id' => null],
+    ]);
+    (new ReflectionProperty(Warehouse::class, 'transitId'))->setValue(null, null);
+    DB::table('products')->insert([['id' => 50, 'title' => 'Solo Brillo'], ['id' => 60, 'title' => 'Comprimax']]);
+    DB::table('product_variants')->insert([['id' => 601, 'product_id' => 60, 'title' => 'S', 'key' => 's'], ['id' => 602, 'product_id' => 60, 'title' => 'M', 'key' => 'm']]);
+    DB::table('suppliers')->insert(['id' => 1, 'name' => 'Importadora Lara']);
+    // El almacén principal: 30 Solo Brillo y 20 Comprimax (10 S y 10 M), con su entrada (así el libro cuadra)
+    DB::table('inventories')->insert([['warehouse_id' => 1, 'product_id' => 50, 'quantity' => 30], ['warehouse_id' => 1, 'product_id' => 60, 'quantity' => 20]]);
+    DB::table('inventory_variants')->insert([['warehouse_id' => 1, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 10], ['warehouse_id' => 1, 'product_id' => 60, 'variant_id' => 602, 'quantity' => 10]]);
+    DB::table('inventory_movements')->insert([
+        ['product_id' => 50, 'to_warehouse_id' => 1, 'quantity' => 30, 'movement_type' => 'in', 'reference_type' => 'Manual', 'created_at' => now()->subDays(60)],
+        ['product_id' => 60, 'to_warehouse_id' => 1, 'quantity' => 20, 'movement_type' => 'in', 'reference_type' => 'Manual', 'created_at' => now()->subDays(60)],
+    ]);
+    $this->withoutMiddleware(EnforceAgencyChatGate::class);
+    Sanctum::actingAs(User::find(1));
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+/** Un plan guardado (generado hace $hours horas) con sus recomendaciones. */
+function pvPlan(array $purchases = [], array $transfers = [], int $hours = 1, string $status = 'generated'): int
+{
+    $id = DB::table('inventory_forecasts')->insertGetId(['settings' => '{}', 'result' => json_encode(['purchases' => [], 'transfers' => []]), 'status' => $status,
+        'created_at' => now()->subHours($hours), 'updated_at' => now()]);
+    foreach ($purchases as $p) {
+        DB::table('forecast_purchase_recommendations')->insert($p + ['forecast_id' => $id, 'variant_id' => null, 'ideal_qty' => $p['recommended_qty'], 'unit_cost_usd' => 5,
+            'supplier_id' => 1, 'receiving_warehouse_id' => 1, 'detail' => '{}']);
+    }
+    foreach ($transfers as $t) {
+        DB::table('forecast_transfer_recommendations')->insert($t + ['forecast_id' => $id, 'variant_id' => null, 'depends_on_purchase' => false]);
+    }
+
+    return $id;
+}
+
+function pvRecs(int $plan, string $table): array
+{
+    return DB::table($table)->where('forecast_id', $plan)->orderBy('id')->pluck('id')->all();
+}
+
+it('al generar un plan, el anterior queda reemplazado y ya no se aprueba', function () {
+    $old = pvPlan();
+    $fixture = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 10)->sells(1, 50, 2);
+    $data = Mockery::mock(PlanData::class);
+    $data->shouldReceive('build')->andReturn($fixture->in);
+    app()->instance(PlanData::class, $data);
+    $new = app(PlanService::class)->generate();
+
+    expect(DB::table('inventory_forecasts')->where('id', $old)->value('status'))->toBe('superseded')
+        ->and($new['state'])->toBe('live')
+        ->and(app(PlanService::class)->show($old)['state_text'])->toBe('Reemplazado: hay uno más nuevo');
+    expect(fn () => app(PlanApproval::class)->approve($old, [], []))->toThrow(ValidationException::class, 'Este plan ya no vale (reemplazado: hay uno más nuevo): genera uno nuevo.');
+});
+
+it('un plan con más de 24 horas está vencido y no se aprueba', function () {
+    $plan = pvPlan(hours: 25);
+    expect(app(PlanApproval::class)->check($plan)['state'])->toBe('expired');
+    expect(fn () => app(PlanApproval::class)->approve($plan, [], []))->toThrow(ValidationException::class, 'Este plan ya no vale (vencido: tiene más de 24 horas): genera uno nuevo.');
+});
+
+it('al aprobar revisa que el origen tenga las piezas (sin lo que ya va en otros traslados)', function () {
+    app(InventoryTransfers::class)->create(1, 3, [['product_id' => 50, 'quantity' => 10]], null, 'pending'); // ya comprometidas: 10 de 30
+    $plan = pvPlan([], [['from_warehouse_id' => 1, 'to_warehouse_id' => 2, 'product_id' => 50, 'quantity' => 25]]);
+    [$rec] = pvRecs($plan, 'forecast_transfer_recommendations');
+    expect(app(PlanApproval::class)->check($plan)['free'])->toBe([$rec => 20]);
+
+    expect(fn () => app(PlanApproval::class)->approve($plan, [], [['id' => $rec, 'qty' => 25]]))
+        ->toThrow(ValidationException::class, 'Almacén Principal solo tiene 20 de Solo Brillo para mandar (pediste 25).');
+    $out = app(PlanApproval::class)->approve($plan, [], [['id' => $rec, 'qty' => 20]]);
+    expect($out['transfers'][0]['approved'])->toBe(20);
+});
+
+it('si se baja una compra, los traslados que la reparten bajan en la misma proporción', function () {
+    $plan = pvPlan([['product_id' => 50, 'recommended_qty' => 32]],
+        [['from_warehouse_id' => 1, 'to_warehouse_id' => 2, 'product_id' => 50, 'quantity' => 24, 'depends_on_purchase' => true]]);
+    [$p] = pvRecs($plan, 'forecast_purchase_recommendations');
+    [$t] = pvRecs($plan, 'forecast_transfer_recommendations');
+    $out = app(PlanApproval::class)->approve($plan, [['id' => $p, 'qty' => 16]], [['id' => $t, 'qty' => 24]]);
+
+    expect($out['adjusted'])->toBe([['transfer_rec' => $t, 'from' => 24, 'to' => 12]])
+        ->and((int) DB::table('forecast_transfer_recommendations')->where('id', $t)->value('approved_qty'))->toBe(12)
+        ->and((int) DB::table('inventory_transfer_lines')->sum('quantity'))->toBe(12);
+});
+
+it('por HTTP: «check» dice si el plan vale y cuánto tiene cada origen', function () {
+    $plan = pvPlan([], [['from_warehouse_id' => 1, 'to_warehouse_id' => 2, 'product_id' => 50, 'quantity' => 5]]);
+    $this->getJson("/api/finance/replenishment/plans/{$plan}/check")->assertOk()->assertJsonPath('state', 'live')->assertJsonPath('state_text', 'Vigente');
+});

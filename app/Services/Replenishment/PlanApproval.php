@@ -9,6 +9,7 @@ use App\Models\Supplier;
 use App\Models\Warehouse;
 use App\Services\Finance\InventoryPurchases;
 use App\Services\Inventory\InventoryTransfers;
+use App\Services\Inventory\StockStatus;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -22,6 +23,10 @@ use Illuminate\Validation\ValidationException;
  * - Cada traslado aprobado se vuelve un traslado "Pendiente" (§92), agrupado por origen y destino. Los que reparten lo
  *   comprado quedan atados a su compra y no pueden salir hasta que se reciba (§58, §59).
  * - Un plan se aprueba una sola vez.
+ * - .209 (dueño, 05/12/2026, «apruebo»): solo el último plan y solo dentro de las 24 horas (PlanService::state). Al aprobar
+ *   se revisa que cada origen tenga las piezas (lo disponible menos lo que ya está en traslados que no salen). Si el dueño
+ *   baja una compra, los traslados que la reparten bajan en la misma proporción (cada destino, también el que recibe,
+ *   pierde su parte).
  */
 class PlanApproval
 {
@@ -40,6 +45,11 @@ class PlanApproval
             abort_if(!$forecast, 404);
             if ($forecast->approved_at) {
                 throw ValidationException::withMessages(['plan' => 'Este plan ya está aprobado. Genera uno nuevo si quieres otro.']);
+            }
+            // .209: solo vale el último plan, y solo un día
+            $state = PlanService::state($forecast);
+            if ($state !== 'live') {
+                throw ValidationException::withMessages(['plan' => 'Este plan ya no vale (' . mb_strtolower(PlanService::STATE_TEXT[$state]) . '): genera uno nuevo.']);
             }
             $purchaseIn = collect($purchaseInput)->keyBy('id');
             $transferIn = collect($transferInput)->keyBy('id');
@@ -65,7 +75,7 @@ class PlanApproval
                     if (!$supplierId || !Supplier::whereKey($supplierId)->exists()) {
                         throw ValidationException::withMessages(["purchases.{$rec->id}" => "Elige el proveedor de {$label}."]);
                     }
-                    if (!$receiving || !isset($active[$receiving])) {
+                    if (!$receiving || !$active->has($receiving)) { // .209: has, no isset (un almacén sin ciudad también vale)
                         throw ValidationException::withMessages(["purchases.{$rec->id}" => "Elige en qué almacén se recibe {$label}."]);
                     }
                     if ($cost === null || $cost <= 0) {
@@ -79,7 +89,8 @@ class PlanApproval
                         'total_amount' => round($qty * $cost, 2), 'currency' => 'USD', 'expected_at' => $expected, 'notes' => $note,
                     ]);
                     $purchaseId = $purchase->id;
-                    $createdBySku["{$rec->product_id}|" . (int) $rec->variant_id] = ['id' => $purchaseId, 'receiving' => $receiving, 'qty' => $qty];
+                    $createdBySku["{$rec->product_id}|" . (int) $rec->variant_id] = ['id' => $purchaseId, 'receiving' => $receiving, 'qty' => $qty,
+                        'recommended' => (int) $rec->recommended_qty];
                 }
                 DB::table('forecast_purchase_recommendations')->where('id', $rec->id)->update([
                     'approved_qty' => $qty, 'approved_supplier_id' => $supplierId, 'approved_receiving_warehouse_id' => $receiving,
@@ -90,14 +101,30 @@ class PlanApproval
 
             // ---- Traslados (§92): agrupados por origen, destino y compra de la que dependen ----
             $groups = [];
+            $problems = [];
+            $used = [];
+            $summary['adjusted'] = [];
             foreach ($recTransfers as $rec) {
                 $in = $transferIn->get($rec->id);
                 $qty = max(0, (int) ($in['qty'] ?? 0));
+                // .209: si se bajó la compra que reparte, el traslado baja en la misma proporción
+                if ($rec->depends_on_purchase && $qty > 0) {
+                    $sku = "{$rec->product_id}|" . (int) $rec->variant_id;
+                    $bought = $createdBySku[$sku]['qty'] ?? 0;
+                    $recommended = (int) ($createdBySku[$sku]['recommended'] ?? $recPurchases->first(fn ($p) => "{$p->product_id}|" . (int) $p->variant_id === $sku)?->recommended_qty ?? 0);
+                    if ($recommended > 0 && $bought < $recommended) {
+                        $scaled = min($qty, (int) floor((int) $rec->quantity * $bought / $recommended));
+                        if ($scaled !== $qty) {
+                            $summary['adjusted'][] = ['transfer_rec' => (int) $rec->id, 'from' => $qty, 'to' => $scaled];
+                            $qty = $scaled;
+                        }
+                    }
+                }
                 $from = (int) ($in['from_warehouse_id'] ?? $rec->from_warehouse_id);
                 $to = (int) ($in['to_warehouse_id'] ?? $rec->to_warehouse_id);
                 $purchaseId = null;
                 if ($qty > 0) {
-                    if ($from === $to || !isset($active[$from]) || !isset($active[$to])) {
+                    if ($from === $to || !$active->has($from) || !$active->has($to)) {
                         throw ValidationException::withMessages(["transfers.{$rec->id}" => 'El origen y el destino tienen que ser dos almacenes distintos y activos.']);
                     }
                     $cityTo = $active[$to];
@@ -112,6 +139,16 @@ class PlanApproval
                         // Si sale del almacén donde llega la compra, espera la recepción (§58); si el Admin cambió el origen, sale cuando quiera
                         $purchaseId = $created['receiving'] === $from ? $created['id'] : null;
                     }
+                    // .209: lo que no sale de una compra tiene que estar en el origen (sin lo que ya va en otros traslados)
+                    if (!$rec->depends_on_purchase || $purchaseId === null) {
+                        $key = "{$from}|{$rec->product_id}|" . (int) $rec->variant_id;
+                        $free = $this->free($from, (int) $rec->product_id, $rec->variant_id ? (int) $rec->variant_id : null) - ($used[$key] ?? 0);
+                        if ($qty > $free) {
+                            $problems["transfers.{$rec->id}"] = Warehouse::whereKey($from)->value('name') . ' solo tiene ' . max(0, $free) . ' de '
+                                . $this->label((int) $rec->product_id, $rec->variant_id ? (int) $rec->variant_id : null) . " para mandar (pediste {$qty}).";
+                        }
+                        $used[$key] = ($used[$key] ?? 0) + $qty;
+                    }
                     $groups["{$from}|{$to}|" . ($purchaseId ?? 0)][] = ['rec' => $rec->id, 'product_id' => (int) $rec->product_id, 'variant_id' => $rec->variant_id ? (int) $rec->variant_id : null, 'quantity' => $qty];
                 }
                 DB::table('forecast_transfer_recommendations')->where('id', $rec->id)->update([
@@ -119,6 +156,9 @@ class PlanApproval
                 ]);
                 $summary['transfers'][] = ['product_id' => $rec->product_id, 'variant_id' => $rec->variant_id, 'from' => $from, 'to' => $to,
                     'recommended' => $rec->quantity, 'approved' => $qty];
+            }
+            if ($problems) {
+                throw ValidationException::withMessages($problems);
             }
             foreach ($groups as $gk => $lines) {
                 [$from, $to, $purchaseId] = array_map('intval', explode('|', $gk));
@@ -132,5 +172,44 @@ class PlanApproval
 
             return $summary;
         });
+    }
+
+    /**
+     * .209: antes de aprobar, si el plan todavía vale y cuánto tiene libre el origen de cada traslado que no sale de una
+     * compra (lo disponible menos lo que ya va en traslados que no salen). id de la recomendación => piezas.
+     */
+    public function check(int $forecastId): array
+    {
+        $forecast = DB::table('inventory_forecasts')->where('id', $forecastId)->first();
+        abort_if(!$forecast, 404);
+        $free = [];
+        foreach (DB::table('forecast_transfer_recommendations')->where('forecast_id', $forecastId)->where('depends_on_purchase', false)->get() as $rec) {
+            $free[(int) $rec->id] = $this->free((int) $rec->from_warehouse_id, (int) $rec->product_id, $rec->variant_id ? (int) $rec->variant_id : null);
+        }
+        $state = PlanService::state($forecast);
+
+        return ['state' => $state, 'state_text' => PlanService::STATE_TEXT[$state], 'free' => $free];
+    }
+
+    /** Lo que un almacén puede mandar de un producto y talla: lo disponible menos lo que ya está en traslados que no salen. */
+    private function free(int $warehouseId, int $productId, ?int $variantId): int
+    {
+        $this->stockRows[$warehouseId . '|' . $productId] ??= app(StockStatus::class)->rows($warehouseId, $productId);
+        $row = $this->stockRows[$warehouseId . '|' . $productId]->first(fn ($r) => (int) $r['variant_id'] === (int) $variantId);
+        $pending = (int) DB::table('inventory_transfer_lines as l')->join('inventory_transfers as t', 't.id', '=', 'l.transfer_id')
+            ->where('t.from_warehouse_id', $warehouseId)->whereIn('t.status', InventoryTransfer::NOT_DISPATCHED)->where('l.product_id', $productId)
+            ->where(fn ($q) => $variantId ? $q->where('l.variant_id', $variantId) : $q->whereNull('l.variant_id'))->sum('l.quantity');
+
+        return max(0, (int) ($row['available'] ?? 0) - $pending);
+    }
+
+    private array $stockRows = [];
+
+    private function label(int $productId, ?int $variantId): string
+    {
+        $name = (string) DB::table('products')->where('id', $productId)->value('title');
+        $size = $variantId ? DB::table('product_variants')->where('id', $variantId)->value('title') : null;
+
+        return $name . ($size ? " (talla {$size})" : '');
     }
 }

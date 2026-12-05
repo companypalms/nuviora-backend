@@ -43,6 +43,12 @@ class ReplenishmentPlanController extends Controller
     }
 
     /** §89: aprobar todo o en parte, con las cantidades, el proveedor, el costo y el origen/destino que el Admin decida */
+    /** .209 GET /replenishment/plans/{forecast}/check: si el plan todavía vale y cuánto tiene libre cada origen. */
+    public function check(int $forecast, PlanApproval $approval): JsonResponse
+    {
+        return response()->json($approval->check($forecast));
+    }
+
     public function approve(Request $request, int $forecast, PlanApproval $approval): JsonResponse
     {
         $data = $request->validate([
