@@ -46,6 +46,7 @@ final class DayPlan
         'store_chat_callbacks' => ['priority' => 'alta', 'minutes' => 10],
         'sin_stock_paid' => ['priority' => 'alta', 'minutes' => 10],
         'inventory_ledger' => ['priority' => 'alta', 'minutes' => 10],
+        'inventory_street' => ['priority' => 'alta', 'minutes' => 10],
         'inventory' => ['priority' => 'normal', 'minutes' => 10],
         'meta_analysis' => ['priority' => 'alta', 'minutes' => 15],
         'meta_queue' => ['priority' => 'normal', 'minutes' => 10],

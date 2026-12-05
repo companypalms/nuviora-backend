@@ -51,7 +51,9 @@ class OrderStock
         $status = Status::whereKey($order->status_id)->value('description');
         $held = $this->held($order);
 
-        if ($order->is_return || in_array($status, OrderStatus::RETURN_STATUSES, true)) {
+        // .201: desde el punto cero, "Programado para otro día" tampoco guarda la pieza (HoldRelease::NO_HOLD)
+        if ($order->is_return || in_array($status, OrderStatus::RETURN_STATUSES, true)
+            || (in_array($status, HoldRelease::NO_HOLD, true) && PuntoCero::done())) {
             $target = collect();
         } elseif (in_array($status, OrderStatus::DEDUCTION_STATUSES, true) || $held->isNotEmpty()) {
             $target = $this->target($order, $status, $held);
@@ -195,7 +197,103 @@ class OrderStock
         return $held;
     }
 
-    private function withRider(Order $order): bool
+    /**
+     * .201 (dueño, 05/12/2026: "las piezas deberían ser liberadas lo más rápido posible para así poderse utilizar para
+     * otros clientes"): la pieza que una orden tiene apartada vuelve al almacén de donde salió, aunque la orden siga en su
+     * estado. Cuando la orden vuelva a salir, toma una pieza nueva (como cualquier otra). Solo lo que aparta de verdad: lo
+     * que devolvió de más no se toca.
+     *
+     * @return array<int, array{warehouse_id:int, product_id:int, variant_id:?int, quantity:int}>
+     */
+    public function release(Order $order, string $why): array
+    {
+        if ($this->withRider($order)) {
+            return [];
+        }
+        $held = $this->held($order)->filter(fn ($h) => $h['quantity'] > 0)->values()->all();
+        if (!$held) {
+            return [];
+        }
+        $status = Status::whereKey($order->status_id)->value('description');
+        DB::transaction(function () use ($order, $held, $status) {
+            foreach ($held as $h) {
+                $this->move($order, ['type' => 'in'] + $h, $status);
+            }
+        });
+        $total = array_sum(array_column($held, 'quantity'));
+        $this->activity($order, "Stock: se soltaron {$total} pieza(s) ({$why}); vuelven a la venta en su almacén. Cuando el pedido vuelva a salir, toma otra.",
+            ['stock_moves' => array_map(fn ($h) => ['type' => 'in'] + $h, $held)]);
+
+        return $held;
+    }
+
+    /**
+     * .201 (punto cero): cierra lo que la orden tiene fuera SIN tocar el stock. Es para lo que una orden "aparta" pero no
+     * está en el estante (un pedido cerrado de hace meses, una pieza que la agencia no tiene): queda el reingreso de la
+     * orden (o su salida, si devolvió de más) y un ajuste que deja el total y la talla como estaban. Así el libro cuadra,
+     * la orden queda sin nada apartado y los lotes no ven merma (un ajuste es una corrección).
+     *
+     * @return array<int, array{warehouse_id:int, product_id:int, variant_id:?int, quantity:int}>
+     */
+    public function closeWithoutAdding(Order $order, string $why): array
+    {
+        $held = $this->held($order)->values()->all();
+        if (!$held) {
+            return [];
+        }
+        DB::transaction(function () use ($order, $held, $why) {
+            foreach ($held as $h) {
+                $q = (int) $h['quantity'];
+                $wh = (int) $h['warehouse_id'];
+                $inv = $this->lockedInventory($wh, (int) $h['product_id']);
+                $size = $h['variant_id'] ? ProductVariant::whereKey($h['variant_id'])->value('title') : null;
+                $type = $q > 0 ? 'in' : 'out';
+                InventoryMovement::create([
+                    'product_id' => $h['product_id'],
+                    'variant_id' => $h['variant_id'],
+                    'size' => $size,
+                    'from_warehouse_id' => $type === 'out' ? $wh : null,
+                    'to_warehouse_id' => $type === 'in' ? $wh : null,
+                    'quantity' => abs($q),
+                    'movement_type' => $type,
+                    'status' => 'completed',
+                    'reference_type' => self::REFERENCE,
+                    'reference_id' => $order->id,
+                    'user_id' => Auth::id(),
+                    'notes' => "Punto cero: se cierra lo que la orden {$order->number_label} " . ($q > 0 ? 'seguía apartando' : 'devolvió de más') . " ({$why}), sin cambiar el stock",
+                ]);
+                $old = (int) $inv->quantity + $q;
+                $variants = [];
+                if ($h['variant_id']) {
+                    $vq = (int) DB::table('inventory_variants')->where('warehouse_id', $wh)->where('product_id', $h['product_id'])
+                        ->where('variant_id', $h['variant_id'])->lockForUpdate()->value('quantity');
+                    $variants[(int) $h['variant_id']] = [$vq + $q, $vq];
+                }
+                InventoryMovement::create([
+                    'product_id' => $h['product_id'],
+                    'variant_id' => $h['variant_id'],
+                    'size' => $size,
+                    'from_warehouse_id' => null,
+                    'to_warehouse_id' => $wh,
+                    'quantity' => abs($q),
+                    'movement_type' => 'adjustment',
+                    'status' => 'completed',
+                    'reference_type' => PuntoCero::REFERENCE,
+                    'reference_id' => $order->id,
+                    'user_id' => Auth::id(),
+                    'details' => ['old' => $old, 'new' => (int) $inv->quantity, 'variants' => $variants],
+                    // El total no cambia: "(Old/New)" deja el libro en lo que ya había (como lo lee inventory:audit)
+                    'notes' => "Punto cero: la orden {$order->number_label} ya no aparta; el stock queda como estaba. (Old: {$old}, New: {$inv->quantity})",
+                ]);
+            }
+        });
+        $this->activity($order, "Stock (punto cero): se cerró lo que el sistema creía apartado para este pedido ({$why}), sin sumarle nada al almacén.",
+            ['stock_moves' => $held]);
+
+        return $held;
+    }
+
+    public function withRider(Order $order): bool
     {
         return LogisticsOrder::where('order_id', $order->id)
             ->where(fn ($q) => $q->where(fn ($w) => $w->whereNotNull('departed_at')->whereNotNull('rider_id')->whereIn('status', LogisticsStatus::WITH_RIDER))

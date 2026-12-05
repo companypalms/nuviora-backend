@@ -35,6 +35,12 @@ class Cancellations
     /** .198: lo que el sistema cancela por llevar más de 30 días en "Sin Stock" (StaleSinStock). No le cuenta a la vendedora. */
     public const STALE_STOCK_CATEGORY = 'sin_stock_vencido';
 
+    /** .201: lo que el sistema cancela en el punto cero porque nadie lo tocó en 7 días (PuntoCero). No le cuenta a la vendedora. */
+    public const FORGOTTEN_CATEGORY = 'olvidado';
+
+    /** Lo que cancela el sistema por su cuenta y no le cuenta a la vendedora en sus cancelaciones. */
+    public const NOT_THE_SELLERS = [self::STALE_STOCK_CATEGORY, self::FORGOTTEN_CATEGORY];
+
     /** El motivo de la lista, o null si no es uno de la lista. */
     public static function category(?string $key): ?string
     {

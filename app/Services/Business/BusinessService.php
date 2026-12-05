@@ -248,6 +248,8 @@ class BusinessService
                         'scheduled_for' => now()->addDay()->startOfDay()->addHours(9), // Fallback a las 9 AM
                     ]);
                     $this->logClose($moved, fn ($o) => "Pasó a mañana al cierre de la jornada: estaba en 'Reprogramado para hoy'" . $this->withSeller($o) . '. Mañana se reparte de nuevo.', 'closing_rescheduled', $programmadoOtroDiaId);
+                    // .201: desde el punto cero, "Programado para otro día" no guarda la pieza (OrderStock::sync la suelta)
+                    $this->syncStock($moved);
                 }
                 Log::info("Shop $shopId: Movidas órdenes 'Reprogramado para hoy' a mañana.");
             }

@@ -191,6 +191,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .201: los pedidos que siguen con el motorizado después del cierre de su agencia (si falla, el recordatorio no sale)
+        try {
+            $facts['inventory_street'] = app(\App\Services\Inventory\HoldRelease::class)->streetOverdue();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .198: los pedidos pagados que llevan más de 30 días en "Sin Stock" (si falla, el recordatorio no sale)
         try {
             $facts['sin_stock_paid'] = app(\App\Services\Orders\StaleSinStock::class)->paidWaiting();

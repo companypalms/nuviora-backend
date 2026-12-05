@@ -94,6 +94,14 @@ final class ReminderRules
             'help' => 'Cada noche el sistema revisa que cada producto cuadre con su historial de movimientos, que las tallas sumen el total, que lo que está en revisión no pase del total y que no haya negativos. Esto es lo nuevo de anoche: cada línea dice el almacén, el producto y qué no cuadra.',
             'link' => '/inventory',
         ],
+        // .201 (dueño, 05/12/2026: "los motorizados no deberían tener piezas acaparadas"): lo que sigue con el motorizado
+        // después del cierre de su agencia (solo sale si hay algo)
+        'inventory_street' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Pedidos que siguen en la calle',
+            'help' => 'El motorizado solo sale con lo que entrega ese día: lo que no entregó vuelve a la bodega antes del cierre de su agencia. Mientras la pieza esté con él, nadie más la puede vender. Estos pedidos siguen «Asignado a repartidor» o «En ruta» después del cierre.',
+            'link' => '/ordenes',
+        ],
         'inventory' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Revisar el inventario bajo',
@@ -373,9 +381,26 @@ final class ReminderRules
                 $out['title'] = $n === 1 ? 'El libro del inventario: 1 cosa nueva no cuadra' : "El libro del inventario: {$n} cosas nuevas no cuadran";
                 $out['details'] = 'Lo encontró la revisión de anoche. Lo que ya se avisó y sigue igual no se repite; si empeora, vuelve a salir.';
                 $kinds = ['ledger' => 'el libro', 'review' => 'en revisión', 'negative' => 'negativo', 'sizes' => 'tallas',
-                    'size_negative' => 'tallas', 'size_review' => 'tallas', 'city' => 'ciudad'];
+                    'size_negative' => 'tallas', 'size_review' => 'tallas', 'city' => 'ciudad', 'hold_closed' => 'apartado', 'hold_negative' => 'devolvió de más'];
                 $out['lines'] = array_map(fn (array $f) => ['label' => $f['where'], 'value' => $kinds[strtok($f['key'], '|')] ?? '', 'note' => $f['text']], array_slice($found, 0, 20));
                 $out['actions'] = [['label' => 'Ir a Inventario', 'link' => $rule['link']]];
+                break;
+
+            case 'inventory_street':
+                $street = $isToday ? ($facts['inventory_street'] ?? []) : [];
+                if ($street === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = count($street);
+                $out['title'] = $n === 1 ? '1 pedido sigue en la calle después del cierre' : "{$n} pedidos siguen en la calle después del cierre";
+                $out['details'] = 'Aclara cada uno con su agencia: si se entregó, que lo marque «Entregado»; si no, que el motorizado devuelva la pieza y el pedido pase a su estado.';
+                $out['lines'] = array_map(fn (array $o) => [
+                    'label' => '#' . ltrim($o['name'], '#'),
+                    'value' => $o['agency'],
+                    'note' => $o['status'] . ' desde el ' . $o['since'] . ($o['product'] !== '' ? ' · ' . $o['product'] : ''),
+                ], array_slice($street, 0, 30));
+                $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
                 break;
 
             case 'sin_stock_paid':

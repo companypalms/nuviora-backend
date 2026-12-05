@@ -2,6 +2,8 @@
 
 namespace App\Services\Inventory;
 
+use App\Constants\OrderStatus;
+use App\Models\Order;
 use App\Models\Setting;
 use App\Models\Warehouse;
 use Illuminate\Support\Facades\DB;
@@ -16,7 +18,8 @@ use Illuminate\Support\Facades\DB;
  *  - las tallas: lo repartido por talla no puede sumar más que el total;
  *  - lo que está en revisión no puede ser más que lo que hay (ni en el total ni en una talla);
  *  - el stock en negativo (puede pasar a propósito cuando el Admin se salta la revisión de stock de un pedido);
- *  - cada almacén de agencia activo tiene su ciudad (la usan el reparto, el formulario y Reabastecimiento).
+ *  - cada almacén de agencia activo tiene su ciudad (la usan el reparto, el formulario y Reabastecimiento);
+ *  - .201: que ningún pedido cerrado siga apartando y que ninguno haya devuelto más de lo que sacó.
  */
 class LedgerCheck
 {
@@ -128,12 +131,64 @@ class LedgerCheck
             }
         }
 
+        foreach ($this->holdFindings($names) as $finding) {
+            $out[] = $finding;
+        }
+
         $noCity = DB::table('warehouses as w')->join('users as u', 'u.id', '=', 'w.user_id')->join('roles as r', 'r.id', '=', 'u.role_id')
             ->where('r.description', 'Agencia')->where('w.is_active', true)->whereNull('w.city_id')->where('w.id', '<>', Warehouse::transitId())
             ->get(['w.id', 'w.name']);
         foreach ($noCity as $w) {
             $out[] = ['key' => "city|{$w->id}", 'size' => 1, 'where' => $w->name,
                 'text' => 'Este almacén de agencia no tiene ciudad: ponla en Tarifas de delivery › Almacenes.'];
+        }
+
+        return $out;
+    }
+
+    /**
+     * .201: los pedidos cerrados que siguen apartando y los que devolvieron más de lo que sacaron, uno por almacén. Después
+     * del punto cero deberían ser cero: si aparece uno, algo no devolvió (o devolvió dos veces) su stock. La logística
+     * propia no cuenta mientras el paquete está con el rider (vuelve cuando lo recibe el centro).
+     *
+     * @return list<array{key: string, size: int, where: string, text: string}>
+     */
+    private function holdFindings($names): array
+    {
+        if (!DB::table('inventory_movements')->where('reference_type', OrderStock::REFERENCE)->exists()) {
+            return [];
+        }
+        $returns = DB::table('statuses')->whereIn('description', OrderStatus::RETURN_STATUSES)->pluck('id')->map(fn ($id) => (int) $id)->all() ?: [0];
+        $net = "SUM(CASE WHEN m.movement_type = 'out' THEN m.quantity ELSE -m.quantity END)";
+        $rows = DB::table('inventory_movements as m')->join('orders as o', 'o.id', '=', 'm.reference_id')
+            ->where('m.reference_type', OrderStock::REFERENCE)->whereIn('m.movement_type', ['out', 'in'])
+            ->groupByRaw('m.reference_id, COALESCE(m.from_warehouse_id, m.to_warehouse_id), o.status_id, o.is_return, o.name')
+            ->havingRaw("({$net} > 0 AND (o.is_return = 1 OR o.status_id IN (" . implode(',', $returns) . "))) OR {$net} < 0")
+            ->selectRaw("m.reference_id AS order_id, COALESCE(m.from_warehouse_id, m.to_warehouse_id) AS wh, o.name, {$net} AS q")
+            ->get();
+        if ($rows->isEmpty()) {
+            return [];
+        }
+        $stock = app(OrderStock::class);
+        $withRider = Order::whereIn('id', $rows->pluck('order_id')->unique()->all())->get()
+            ->filter(fn (Order $o) => $stock->withRider($o))->pluck('id')->flip();
+        $rows = $rows->reject(fn ($r) => isset($withRider[$r->order_id]));
+
+        $out = [];
+        $label = fn ($r) => '#' . ltrim((string) ($r->name ?? $r->order_id), '#');
+        $some = fn ($c) => $c->take(5)->map($label)->implode(', ') . ($c->count() > 5 ? ' y ' . ($c->count() - 5) . ' más' : '');
+        foreach ($rows->groupBy('wh') as $w => $group) {
+            $where = $names[$w] ?? "almacén {$w}";
+            $closed = $group->where('q', '>', 0)->values();
+            if ($closed->isNotEmpty()) {
+                $out[] = ['key' => "hold_closed|{$w}", 'size' => $closed->count(), 'where' => $where,
+                    'text' => "{$closed->count()} pedido(s) cerrado(s) siguen apartando " . $closed->sum('q') . " pieza(s) aquí ({$some($closed)}): su stock no volvió."];
+            }
+            $extra = $group->where('q', '<', 0)->values();
+            if ($extra->isNotEmpty()) {
+                $out[] = ['key' => "hold_negative|{$w}", 'size' => $extra->count(), 'where' => $where,
+                    'text' => "{$extra->count()} pedido(s) devolvieron más piezas de las que sacaron ({$some($extra)}): sobran " . abs((int) $extra->sum('q')) . ' en el sistema.'];
+            }
         }
 
         return $out;
