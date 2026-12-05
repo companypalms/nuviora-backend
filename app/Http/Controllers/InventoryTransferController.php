@@ -116,17 +116,13 @@ class InventoryTransferController extends Controller
         return response()->json(['success' => true, 'message' => $message, 'transfer' => $transfer->toPayload()]);
     }
 
-    /** Como en el traslado de siempre: un supervisor desde cualquier almacén, la agencia solo desde el suyo. */
+    /** .200 (dueño, 05/12/2026: "solo yo"): solo el Admin crea traslados. Antes también el Gerente, el Master y la agencia desde el suyo. */
     private function ownsWarehouse(int $warehouseId): bool|string
     {
-        $role = Auth::user()?->role?->description;
-        if (in_array($role, ['Admin', 'Gerente', 'Master'], true)) {
-            return true;
-        }
-        if ($role === 'Agencia' && Warehouse::whereKey($warehouseId)->where('user_id', Auth::id())->exists()) {
+        if (Auth::user()?->role?->description === 'Admin') {
             return true;
         }
 
-        return '⛔ ACCESO DENEGADO: No tienes permiso para mover stock de este almacén.';
+        return '⛔ Solo el dueño (Admin) mueve stock a mano.';
     }
 }

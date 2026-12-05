@@ -91,7 +91,13 @@ class WarehouseController extends Controller
             ], 422);
         }
 
-        $warehouse = Warehouse::create($validator->validated());
+        $warehouse = \Illuminate\Support\Facades\DB::transaction(function () use ($validator) {
+            $warehouse = Warehouse::create($validator->validated());
+            $this->onlyOneMain($warehouse);
+
+            return $warehouse;
+        });
+        $this->audit('warehouse_created', $warehouse, null);
 
         return response()->json([
             'success' => true,
@@ -124,13 +130,9 @@ class WarehouseController extends Controller
      */
     public function update(Request $request, $id)
     {
+        // .200: solo el Admin (la ruta ya lo exige). Antes la agencia podía cambiarle el dueño, apagarlo o volverlo principal
         $warehouse = Warehouse::findOrFail($id);
-
-        // 🔒 CHECK ACCESS
-        $user = Auth::user();
-        if ($user->role?->description === 'Agencia' && $warehouse->user_id !== $user->id) {
-            return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
-        }
+        $before = $warehouse->only(self::AUDITED);
 
         $validator = Validator::make($request->all(), [
             'warehouse_type_id' => 'sometimes|exists:warehouse_types,id',
@@ -150,7 +152,11 @@ class WarehouseController extends Controller
             ], 422);
         }
 
-        $warehouse->update($validator->validated());
+        \Illuminate\Support\Facades\DB::transaction(function () use ($warehouse, $validator) {
+            $warehouse->update($validator->validated());
+            $this->onlyOneMain($warehouse);
+        });
+        $this->audit('warehouse_updated', $warehouse, $before);
 
         return response()->json([
             'success' => true,
@@ -189,12 +195,34 @@ class WarehouseController extends Controller
             ], 403);
         }
 
+        $before = $warehouse->only(self::AUDITED);
         $warehouse->delete();
+        \App\Models\InventoryAuditLog::record('warehouse_deleted', 'warehouse', (int) $id, $before, null);
 
         return response()->json([
             'success' => true,
             'message' => 'Warehouse deleted successfully',
         ]);
+    }
+
+    /** .200: lo que queda en la Auditoría de cada cambio de un almacén (Reabastecimiento › Auditoría). */
+    private const AUDITED = ['name', 'code', 'warehouse_type_id', 'user_id', 'is_main', 'is_active', 'location', 'description'];
+
+    /** .200: un solo almacén principal. Al marcar uno, los demás dejan de serlo (antes podían quedar varios). */
+    private function onlyOneMain(Warehouse $warehouse): void
+    {
+        if ($warehouse->is_main) {
+            Warehouse::whereKeyNot($warehouse->id)->where('is_main', true)->update(['is_main' => false]);
+        }
+    }
+
+    private function audit(string $action, Warehouse $warehouse, ?array $before): void
+    {
+        $after = $warehouse->fresh()?->only(self::AUDITED);
+        if ($before !== null && $before == $after) {
+            return;
+        }
+        \App\Models\InventoryAuditLog::record($action, 'warehouse', $warehouse->id, $before, $after);
     }
 
     /**

@@ -115,7 +115,7 @@ class ProductController extends Controller
             'price' => 'required|numeric',
             'cost_usd' => 'nullable|numeric', // ya no se usa: el costo sale de las compras registradas (2026-10-31)
             'image' => 'nullable|string',
-            'stock' => 'nullable|integer',
+            // .200: 'stock' ya no se acepta (era el stock viejo del producto; el de verdad está por almacén)
             'description' => 'nullable|string',
         ]);
 
@@ -134,7 +134,7 @@ class ProductController extends Controller
             'price' => 'sometimes|required|numeric',
             'cost_usd' => 'sometimes|nullable|numeric', // ya no se usa (2026-10-31)
             'image' => 'nullable|string',
-            'stock' => 'nullable|integer',
+            // .200: 'stock' ya no se acepta (era el stock viejo del producto; el de verdad está por almacén)
             'description' => 'nullable|string',
             // .153: el grupo de editores (su líder); vacío = ningún grupo. Solo lo cambia el dueño
             'editor_leader_id' => ['sometimes', 'nullable', 'integer', function ($attr, $value, $fail) {

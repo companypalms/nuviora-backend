@@ -79,6 +79,7 @@ class InventoryService
         if (!$fromInventory || $fromInventory->quantity < $quantity) {
             throw new Exception('Stock insuficiente en el almacén de origen');
         }
+        $this->onlySellable($fromInventory, $quantity);
         $this->takeFromVariants($fromInventory, $split, $quantity);
         foreach ($split as $variantId => $qty) {
             $this->variants->add($toWarehouseId, $productId, $variantId, $qty);
@@ -107,66 +108,6 @@ class InventoryService
         }
 
         return $movement;
-    }
-
-    /**
-     * Confirm a pending transfer and increase stock in destination
-     */
-    public function confirmTransfer(int $movementId, ?int $userId = null)
-    {
-        return DB::transaction(function () use ($movementId, $userId) {
-            $movement = InventoryMovement::where('status', 'pending')
-                ->where('movement_type', 'transfer')
-                ->findOrFail($movementId);
-
-            // Increase in destination (create if doesn't exist)
-            $toInventory = $this->lockedInventory($movement->to_warehouse_id, $movement->product_id);
-            DB::table('inventories')->where('id', $toInventory->id)->update(['quantity' => $toInventory->quantity + $movement->quantity, 'updated_at' => now()]);
-            if ($movement->variant_id) {
-                $this->variants->add($movement->to_warehouse_id, $movement->product_id, $movement->variant_id, $movement->quantity);
-            }
-
-            // Mark as completed
-            $movement->status = 'completed';
-            if ($userId) $movement->notes .= " (Confirmado por ID: {$userId})";
-            $movement->save();
-
-            // 📦 Check for orders that now have stock recovered at destination
-            $this->checkAndHandleStockRecovery($movement->product_id, $movement->to_warehouse_id);
-
-            return $movement;
-        });
-    }
-
-    /**
-     * Reject a pending transfer and return stock to source
-     */
-    public function rejectTransfer(int $movementId, ?int $userId = null)
-    {
-        return DB::transaction(function () use ($movementId, $userId) {
-            $movement = InventoryMovement::where('status', 'pending')
-                ->where('movement_type', 'transfer')
-                ->findOrFail($movementId);
-
-            // Return stock to source
-            $fromInventory = $this->lockedInventory($movement->from_warehouse_id, $movement->product_id, false);
-            if ($fromInventory) {
-                DB::table('inventories')->where('id', $fromInventory->id)->update(['quantity' => $fromInventory->quantity + $movement->quantity, 'updated_at' => now()]);
-                if ($movement->variant_id) {
-                    $this->variants->add($movement->from_warehouse_id, $movement->product_id, $movement->variant_id, $movement->quantity);
-                }
-            }
-
-            // Mark as cancelled
-            $movement->status = 'cancelled';
-            if ($userId) $movement->notes .= " (Rechazado por ID: {$userId})";
-            $movement->save();
-
-            // 📦 Check for orders that now have stock recovered at source
-            $this->checkAndHandleStockRecovery($movement->product_id, $movement->from_warehouse_id);
-
-            return $movement;
-        });
     }
 
     /**
@@ -235,6 +176,7 @@ class InventoryService
             if (!$inventory || $inventory->quantity < $quantity) {
                 throw new Exception('Stock insuficiente en el almacén');
             }
+            $this->onlySellable($inventory, $quantity);
             $this->takeFromVariants($inventory, $split, $quantity);
             DB::table('inventories')->where('id', $inventory->id)->update(['quantity' => $inventory->quantity - $quantity, 'updated_at' => now()]);
 
@@ -277,6 +219,19 @@ class InventoryService
             $inventory = $this->lockedInventory($warehouseId, $productId);
             $oldQuantity = (int) $inventory->quantity;
             $difference = $newQuantity - $oldQuantity;
+            // .200: lo que está en revisión sigue en el almacén. Ajustar por debajo dejaba lo vendible en negativo
+            // (Cervimax en Dalgo: total 0 con 6 en revisión = "−6" en pantalla)
+            if ($newQuantity < (int) $inventory->defective_stock) {
+                throw new Exception("Hay {$inventory->defective_stock} en revisión: el total no puede quedar en menos. Revísalas primero (vuelven a la venta o se dan de baja).");
+            }
+            $reviewRows = $this->variants->rows($warehouseId, $productId);
+            foreach ($split as $variantId => $qty) {
+                $review = (int) ($reviewRows[$variantId]->defective_stock ?? 0);
+                if ($qty < $review) {
+                    $title = ProductVariant::whereKey($variantId)->value('title');
+                    throw new Exception("De {$title} hay {$review} en revisión: no puede quedar en menos. Revísalas primero.");
+                }
+            }
 
             $changes = [];
             foreach ($split as $variantId => $qty) {
@@ -351,18 +306,34 @@ class InventoryService
         $rows = $this->variants->rows($inventory->warehouse_id, $inventory->product_id);
         $rest = $quantity - array_sum($split);
         if ($rest > 0) {
-            $unassigned = (int) $inventory->quantity - (int) $rows->sum('quantity');
+            // .200: lo "sin variante" que está en revisión tampoco sale
+            $unassigned = ((int) $inventory->quantity - (int) $rows->sum('quantity'))
+                - max(0, (int) $inventory->defective_stock - (int) $rows->sum('defective_stock'));
             if ($unassigned < $rest) {
-                throw new Exception('Indica de qué variante sale: sin variante hay ' . max(0, $unassigned) . '.');
+                throw new Exception('Indica de qué variante sale: sin variante hay ' . max(0, $unassigned) . ' para sacar.');
             }
         }
         foreach ($split as $variantId => $qty) {
             $row = $this->variants->locked($inventory->warehouse_id, $inventory->product_id, $variantId);
-            if ($row->quantity < $qty) {
+            $sellable = (int) $row->quantity - (int) $row->defective_stock; // .200: lo que está en revisión no sale
+            if ($sellable < $qty) {
                 $title = ProductVariant::whereKey($variantId)->value('title');
-                throw new Exception("Stock insuficiente de {$title}: hay {$row->quantity}.");
+                throw new Exception("Stock insuficiente de {$title}: hay {$sellable} para sacar" . ($row->defective_stock ? " ({$row->defective_stock} en revisión)" : '') . '.');
             }
             $this->variants->add($inventory->warehouse_id, $inventory->product_id, $variantId, -$qty);
+        }
+    }
+
+    /**
+     * .200: de un almacén solo sale lo vendible. Lo que está en revisión (dañado, de un cambio, un retorno) sigue ahí hasta
+     * revisarlo: antes podía salir en una salida o en un traslado y llegaba al destino como vendible.
+     */
+    private function onlySellable(Inventory $inventory, int $quantity): void
+    {
+        $review = (int) $inventory->defective_stock;
+        if ($review > 0 && (int) $inventory->quantity - $review < $quantity) {
+            $sellable = max(0, (int) $inventory->quantity - $review);
+            throw new Exception("Hay {$review} en revisión: no pueden salir. Para sacar hay {$sellable}.");
         }
     }
 

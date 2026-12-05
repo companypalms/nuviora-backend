@@ -52,6 +52,26 @@ class InventoryMovement extends Model
         'details' => 'array',
     ];
 
+    /** Lo único que se puede cambiar de un movimiento ya guardado: el viaje de traslado al que pertenece (su costo). */
+    private const EDITABLE = ['trip_id', 'updated_at'];
+
+    /**
+     * .200 (dueño, 05/12/2026: "no quiero que nunca haya diferencias"): el historial de movimientos no se cambia ni se
+     * borra. Lo que estuvo mal se corrige con un movimiento nuevo, así queda el rastro. (Los viajes de traslado cambian
+     * `trip_id` en bloque, sin pasar por aquí; `products:unir` reescribe el producto también en bloque, a propósito.)
+     */
+    protected static function booted(): void
+    {
+        static::updating(function (self $movement) {
+            if (array_diff(array_keys($movement->getDirty()), self::EDITABLE)) {
+                throw new \LogicException('El historial de movimientos no se cambia: corrige con un movimiento nuevo.');
+            }
+        });
+        static::deleting(function () {
+            throw new \LogicException('El historial de movimientos no se borra.');
+        });
+    }
+
     /**
      * Get the product
      */

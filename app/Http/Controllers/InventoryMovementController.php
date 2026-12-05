@@ -18,32 +18,22 @@ class InventoryMovementController extends Controller
     }
 
     /**
-     * Helper to validate warehouse ownership
-     * @param int $warehouseId
-     * @return bool|string True if allowed, error message string if denied
+     * Quién puede mover stock a mano. .200 (dueño, 05/12/2026: "solo yo"): solo el Admin. Antes también el Gerente, el
+     * Master y la agencia en su almacén (la pantalla no se lo mostraba, pero el servidor lo dejaba). La agencia corrige su
+     * stock con el conteo; el centro de la logística propia, con «Solicitar ajuste».
+     *
+     * @return bool|string true si puede; si no, el mensaje
      */
     private function validateOwnership($warehouseId)
     {
         $user = \Illuminate\Support\Facades\Auth::user();
         if (!$user) return 'Usuario no autenticado';
 
-        // Superusers can access anything
-        if (in_array($user->role?->description, ['Admin', 'Gerente', 'Master'])) {
+        if ($user->role?->description === 'Admin') {
             return true;
         }
 
-        // Agencies can only access their own warehouses
-        if ($user->role?->description === 'Agencia') {
-            $warehouse = \App\Models\Warehouse::find($warehouseId);
-            if (!$warehouse) return 'Almacén no encontrado';
-            
-            if ($warehouse->user_id !== $user->id) {
-                return '⛔ ACCESO DENEGADO: No tienes permiso para modificar este almacén.';
-            }
-            return true;
-        }
-
-        return '⛔ Rol no autorizado para gestión de inventario.';
+        return '⛔ Solo el dueño (Admin) mueve stock a mano.';
     }
 
     /**
@@ -197,8 +187,6 @@ class InventoryMovementController extends Controller
             'product_id' => 'required|exists:products,id',
             'to_warehouse_id' => 'required|exists:warehouses,id',
             'quantity' => 'required|integer|min:1',
-            'reference_type' => 'nullable|string',
-            'reference_id' => 'nullable|integer',
             'notes' => 'nullable|string',
             'sizes' => 'nullable|array',
         ]);
@@ -226,10 +214,11 @@ class InventoryMovementController extends Controller
                 $request->quantity,
                 auth()->id(),
                 $request->notes,
-                $request->reference_type,
-                $request->reference_id,
+                null, // .200: la referencia la pone el servidor, nunca la pantalla (una falsa cambiaba lo apartado de un pedido o los lotes)
+                null,
                 $this->variantsFrom($request)
             );
+            $this->audit('stock_in', $movement, $request);
 
             return response()->json([
                 'success' => true,
@@ -253,8 +242,6 @@ class InventoryMovementController extends Controller
             'product_id' => 'required|exists:products,id',
             'from_warehouse_id' => 'required|exists:warehouses,id',
             'quantity' => 'required|integer|min:1',
-            'reference_type' => 'nullable|string',
-            'reference_id' => 'nullable|integer',
             'notes' => 'nullable|string',
             'sizes' => 'nullable|array',
         ]);
@@ -277,10 +264,11 @@ class InventoryMovementController extends Controller
                 $request->quantity,
                 auth()->id(),
                 $request->notes,
-                $request->reference_type,
-                $request->reference_id,
+                null, // .200: la referencia la pone el servidor, nunca la pantalla
+                null,
                 $this->variantsFrom($request)
             );
+            $this->audit('stock_out', $movement, $request);
 
             return response()->json([
                 'success' => true,
@@ -455,46 +443,17 @@ class InventoryMovementController extends Controller
     }
 
     /**
-     * Confirm a pending transfer (Admin Only)
+     * .200: la entrada y la salida a mano quedan también en la Auditoría del inventario (Reabastecimiento › Auditoría), con
+     * el almacén, el producto, la cantidad y las tallas, como ya quedaban el ajuste y la muestra. (El traslado viejo de
+     * «confirmar o rechazar» ya no se usa: RetiredController.)
      */
-    public function confirm($id)
+    private function audit(string $action, InventoryMovement $movement, Request $request): void
     {
-        $user = \Illuminate\Support\Facades\Auth::user();
-        if (!in_array($user->role?->description, ['Admin', 'Gerente', 'Master'])) {
-            return response()->json(['success' => false, 'message' => 'Solo administradores pueden confirmar transferencias.'], 403);
-        }
-
-        try {
-            $movement = $this->inventoryService->confirmTransfer($id, auth()->id());
-            return response()->json([
-                'success' => true,
-                'message' => 'Transfer confirmed and stock added to destination.',
-                'data' => $movement->load(['product', 'fromWarehouse', 'toWarehouse']),
-            ]);
-        } catch (Exception $e) {
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 400);
-        }
-    }
-
-    /**
-     * Reject a pending transfer (Admin Only)
-     */
-    public function reject($id)
-    {
-        $user = \Illuminate\Support\Facades\Auth::user();
-        if (!in_array($user->role?->description, ['Admin', 'Gerente', 'Master'])) {
-            return response()->json(['success' => false, 'message' => 'Solo administradores pueden rechazar transferencias.'], 403);
-        }
-
-        try {
-            $movement = $this->inventoryService->rejectTransfer($id, auth()->id());
-            return response()->json([
-                'success' => true,
-                'message' => 'Transfer rejected and stock returned to source.',
-                'data' => $movement->load(['product', 'fromWarehouse', 'toWarehouse']),
-            ]);
-        } catch (Exception $e) {
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 400);
-        }
+        \App\Models\InventoryAuditLog::record($action, 'inventory_movement', $movement->id, null, [
+            'product_id' => (int) $request->product_id,
+            'warehouse_id' => (int) ($request->to_warehouse_id ?? $request->from_warehouse_id),
+            'quantity' => (int) $request->quantity,
+            'sizes' => $request->input('sizes'),
+        ], $request->notes);
     }
 }

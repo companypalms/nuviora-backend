@@ -41,7 +41,7 @@ class DefectiveStockController extends Controller
      */
     public function intake(Request $request, InventoryService $inventory): JsonResponse
     {
-        if (!in_array(Auth::user()->role?->description, ['Admin', 'Master'], true)) {
+        if (Auth::user()->role?->description !== 'Admin') { // .200: solo el Admin (antes también el Master)
             return response()->json(['status' => false, 'message' => 'Solo el administrador pasa piezas a revisión.'], 403);
         }
         $data = $request->validate([
@@ -107,6 +107,8 @@ class DefectiveStockController extends Controller
 
         // Lo vendible bajó: las órdenes de esa agencia que ya no alcanzan pasan a "Sin Stock", como con una salida
         if ($response->getStatusCode() === 200) {
+            \App\Models\InventoryAuditLog::record('review_intake', 'inventory', null, null, // .200: queda en la Auditoría
+                ['warehouse_id' => (int) $data['warehouse_id'], 'product_id' => (int) $data['product_id'], 'variant_id' => $variant?->id, 'quantity' => $qty], $data['reason']);
             $inventory->recheckStock((int) $data['product_id'], (int) $data['warehouse_id'], true);
         }
 
@@ -116,7 +118,7 @@ class DefectiveStockController extends Controller
     /** POST { warehouse_id, product_id, variant_id?, quantity, action: restock|discard, notes? } */
     public function resolve(Request $request, InventoryService $inventory, DefectiveReview $review): JsonResponse
     {
-        if (!in_array(Auth::user()->role?->description, ['Admin', 'Master'], true)) {
+        if (Auth::user()->role?->description !== 'Admin') { // .200: solo el Admin (antes también el Master)
             return response()->json(['status' => false, 'message' => 'Solo el administrador revisa las piezas defectuosas.'], 403);
         }
         $data = $request->validate([
@@ -136,6 +138,10 @@ class DefectiveStockController extends Controller
         }
 
         $out = $review->resolve((int) $data['warehouse_id'], (int) $data['product_id'], $variant, $qty, $data['action'], trim((string) ($data['notes'] ?? '')));
+        if ($out['ok']) { // .200: la decisión queda en la Auditoría
+            \App\Models\InventoryAuditLog::record($data['action'] === 'restock' ? 'review_restocked' : 'review_discarded', 'inventory', null, null,
+                ['warehouse_id' => (int) $data['warehouse_id'], 'product_id' => (int) $data['product_id'], 'variant_id' => $variant?->id, 'quantity' => $qty], $data['notes'] ?? null);
+        }
 
         // Lo vendible subió: las órdenes de esa agencia que estaban en "Sin Stock" por este producto pueden seguir
         if ($out['ok'] && $data['action'] === 'restock') {

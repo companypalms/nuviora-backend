@@ -185,6 +185,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .200: lo nuevo que no cuadra en la revisión de la noche del inventario (si falla, el recordatorio no sale)
+        try {
+            $facts['inventory_ledger'] = app(\App\Services\Inventory\LedgerCheck::class)->latest();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .198: los pedidos pagados que llevan más de 30 días en "Sin Stock" (si falla, el recordatorio no sale)
         try {
             $facts['sin_stock_paid'] = app(\App\Services\Orders\StaleSinStock::class)->paidWaiting();

@@ -264,7 +264,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('/products', [ProductController::class, 'index']);
 
     // Stock
-    Route::put('/products/{product}/stock', [ProductController::class, 'updateStock'])->middleware('role:Admin,Gerente,Master');
+    Route::put('/products/{product}/stock', \App\Http\Controllers\RetiredController::class); // .200: ya no se usa (el stock viejo del producto)
     Route::get('/products/{product}/movements', [StockMovementController::class, 'index']);
 
     Route::post('facebook/events', [FacebookEventController::class, 'sendEvent']);
@@ -282,9 +282,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     // ── Módulo 5, entrega 1: stock real y traslados con tránsito (§14, §15, §92, R1, R2) ──
     // Crear y ver traslados: como el traslado de siempre (la agencia, desde su almacén y viendo los suyos)
     Route::get('/inventory-transfers', [\App\Http\Controllers\InventoryTransferController::class, 'index']);
-    Route::post('/inventory-transfers', [\App\Http\Controllers\InventoryTransferController::class, 'store']);
-    Route::middleware('role:Admin,Gerente,Master')->group(function () {
-        Route::get('/inventory/stock-status', [\App\Http\Controllers\InventoryStockController::class, 'index']);
+    Route::get('/inventory/stock-status', [\App\Http\Controllers\InventoryStockController::class, 'index'])->middleware('role:Admin,Gerente,Master');
+    // .200: solo el Admin crea, saca, recibe o cancela un traslado (el dueño, 05/12/2026: "solo yo")
+    Route::middleware('role:Admin')->group(function () {
+        Route::post('/inventory-transfers', [\App\Http\Controllers\InventoryTransferController::class, 'store']);
         Route::post('/inventory-transfers/{transfer}/send', [\App\Http\Controllers\InventoryTransferController::class, 'send']);
         Route::post('/inventory-transfers/{transfer}/receive', [\App\Http\Controllers\InventoryTransferController::class, 'receive']);
         Route::post('/inventory-transfers/{transfer}/cancel', [\App\Http\Controllers\InventoryTransferController::class, 'cancel']);
@@ -334,13 +335,13 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::post('/business/close',  [BusinessController::class, 'close']);  // cerrar jornada (ahora)
     Route::get('/inventory', [InventoryController::class, 'index']);
     Route::get('/inventory/by-city', [\App\Http\Controllers\CityStockController::class, 'index']); // por ciudad, sin agencias (Fran 30-sep)
-    Route::put('/inventory/{product}/adjust', [InventoryController::class, 'adjust']); // IN/OUT
-    Route::post('/inventory/defective/resolve', [\App\Http\Controllers\DefectiveStockController::class, 'resolve']); // piezas defectuosas: vuelven a la venta o se dan de baja (Fran 2-oct)
-    Route::post('/inventory/defective/intake', [\App\Http\Controllers\DefectiveStockController::class, 'intake']); // dañada o perdida: pasa a revisión (Módulo 4, R8)
+    Route::put('/inventory/{product}/adjust', \App\Http\Controllers\RetiredController::class); // .200: ya no se usa
+    Route::post('/inventory/defective/resolve', [\App\Http\Controllers\DefectiveStockController::class, 'resolve'])->middleware('role:Admin'); // piezas defectuosas: vuelven a la venta o se dan de baja (Fran 2-oct); .200: solo el Admin
+    Route::post('/inventory/defective/intake', [\App\Http\Controllers\DefectiveStockController::class, 'intake'])->middleware('role:Admin'); // dañada o perdida: pasa a revisión (Módulo 4, R8); .200: solo el Admin
 
     Route::get('/deliverer/stock/today', [DelivererStockController::class, 'mineToday']); // para repartidor
-    Route::post('/deliverer/stock/assign', [DelivererStockController::class, 'assign']);
-    Route::post('/deliverer/stock/return', [DelivererStockController::class, 'return']);
+    Route::post('/deliverer/stock/assign', \App\Http\Controllers\RetiredController::class); // .200: «Stock repartidores» ya no se usa
+    Route::post('/deliverer/stock/return', \App\Http\Controllers\RetiredController::class);
 
     // Productos
     Route::get('/inventory/products', [ProductController::class, 'index']);
@@ -354,43 +355,44 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
 
     // Movimientos de stock
     Route::get('/stock/movements', [StockMovementController::class, 'index']); // opcional: filtro por fechas/sku
-    Route::post('/stock/adjust', [StockMovementController::class, 'adjust']);  // IN/OUT
-    Route::post('/stock/movements', [StockMovementController::class, 'store']);
+    Route::post('/stock/adjust', \App\Http\Controllers\RetiredController::class); // .200: el sistema viejo de movimientos ya no se usa
+    Route::post('/stock/movements', \App\Http\Controllers\RetiredController::class);
     Route::get('/inventory', [InventoryController::class, 'index']);      // Admin / Gerente
     Route::get('/inventory/my', [InventoryController::class, 'myStock']); // Repartidor
 
     // ─── SCM: Supply Chain Management ─────────────────────────────────────────
     Route::prefix('scm')->group(function () {
         Route::get('/dashboard', [SupplyChainController::class, 'dashboard']);
-        Route::put('/inventory/{id}', [SupplyChainController::class, 'updateInventoryScm']);
+        Route::put('/inventory/{id}', \App\Http\Controllers\RetiredController::class); // .200: cambiaba lo reservado, en revisión o bloqueado sin historial
         Route::put('/products/{id}', [SupplyChainController::class, 'updateProductScm']);
     });
     Route::get('/deliverer/stock/today', [DelivererStockController::class, 'mineToday']);
-    Route::post('/deliverer/stock/open', [DelivererStockController::class, 'open']); // abre jornada y asigna items
+    Route::post('/deliverer/stock/open', \App\Http\Controllers\RetiredController::class); // .200: ya no se usa
 
     // ─── FASE 5: Proveedores y Órdenes de Compra ──────────────────────────────
     Route::apiResource('suppliers', \App\Http\Controllers\SupplierController::class);
 
     Route::prefix('purchase-orders')->group(function () {
         Route::get('/',              [\App\Http\Controllers\PurchaseOrderController::class, 'index']);
-        Route::post('/',             [\App\Http\Controllers\PurchaseOrderController::class, 'store']);
+        // .200: las órdenes de compra viejas ya no se crean ni se reciben (sumaban stock sin compra, sin costo y sin deuda)
+        Route::post('/',             \App\Http\Controllers\RetiredController::class);
         Route::get('/{id}',          [\App\Http\Controllers\PurchaseOrderController::class, 'show']);
-        Route::put('/{id}',          [\App\Http\Controllers\PurchaseOrderController::class, 'update']);
-        Route::post('/{id}/status',  [\App\Http\Controllers\PurchaseOrderController::class, 'updateStatus']);
-        Route::post('/{id}/receive', [\App\Http\Controllers\PurchaseOrderController::class, 'receive']);
-        Route::post('/{id}/cancel',  [\App\Http\Controllers\PurchaseOrderController::class, 'cancel']);
+        Route::put('/{id}',          \App\Http\Controllers\RetiredController::class);
+        Route::post('/{id}/status',  \App\Http\Controllers\RetiredController::class);
+        Route::post('/{id}/receive', \App\Http\Controllers\RetiredController::class);
+        Route::post('/{id}/cancel',  \App\Http\Controllers\RetiredController::class);
     });
 
-    Route::post('/deliverer/stock/add-items', [DelivererStockController::class, 'addItems']); // agrega más durante el día
-    Route::post('/deliverer/stock/deliver', [DelivererStockController::class, 'registerDeliver']); // marcar entregado por producto
-    Route::post('/deliverer/stock/close', [DelivererStockController::class, 'close']); // devolver sobrante y cerrar
+    Route::post('/deliverer/stock/add-items', \App\Http\Controllers\RetiredController::class); // .200: «Stock repartidores» ya no se usa
+    Route::post('/deliverer/stock/deliver', \App\Http\Controllers\RetiredController::class);
+    Route::post('/deliverer/stock/close', \App\Http\Controllers\RetiredController::class);
 
     // Gerente/Admin (ver por repartidor / fecha)
     Route::get('/deliverer/stock', [DelivererStockController::class, 'index']); // ?date=YYYY-MM-DD&deliverer_id=...
 
     Route::get('/deliverer/stock/own', [DelivererStockController::class, 'myStock']);            // resumen por producto
-    Route::post('/deliverer/stock/assign', [DelivererStockController::class, 'assign']);     // “tomar” de bodega
-    Route::post('/deliverer/stock/return', [DelivererStockController::class, 'return']);     // devolver a bodega
+    Route::post('/deliverer/stock/assign', \App\Http\Controllers\RetiredController::class); // .200: ya no se usa
+    Route::post('/deliverer/stock/return', \App\Http\Controllers\RetiredController::class);
     Route::get('/deliverer/stock/movements', [DelivererStockController::class, 'myMovements']);
 
     Route::get('/earnings/summary', [EarningsController::class, 'summary']);
@@ -399,11 +401,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     // Ver stock de un repartidor (admin/gerente o el repartidor mismo)
     Route::get('/deliverers/{id}/stock', [DelivererStockController::class, 'show']);
 
-    // Asignar stock (solo Admin/Gerente)
-    Route::post('/deliverers/{id}/stock/assign', [DelivererStockController::class, 'assign']);
-
-    // Registrar devolución
-    Route::post('/deliverers/{id}/stock/return', [DelivererStockController::class, 'return']);
+    // .200: pasar stock a un repartidor y de vuelta, al momento y sin «En tránsito», ya no se usa
+    Route::post('/deliverers/{id}/stock/assign', \App\Http\Controllers\RetiredController::class);
+    Route::post('/deliverers/{id}/stock/return', \App\Http\Controllers\RetiredController::class);
 
     Route::put('/orders/{order}/payment', [OrderController::class, 'updatePayment'])->middleware('order.access');
     Route::put('/orders/{order}/payment-account', [OrderController::class, 'updatePaymentAccount'])->middleware('role:Admin');
@@ -520,8 +520,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('warehouse-types', [WarehouseController::class, 'getTypes']);
     // Ver, cualquiera; crear y borrar, administración; editar, administración o la agencia el suyo (lo cuida el controlador)
     Route::apiResource('warehouses', WarehouseController::class)->only(['index', 'show']);
-    Route::apiResource('warehouses', WarehouseController::class)->only(['store', 'destroy'])->middleware('role:Admin,Gerente,Master');
-    Route::apiResource('warehouses', WarehouseController::class)->only(['update'])->middleware('role:Admin,Gerente,Master,Agencia');
+    // .200: crear, editar y borrar almacenes, solo el Admin (la agencia podía cambiarle el dueño o apagar el suyo)
+    Route::apiResource('warehouses', WarehouseController::class)->only(['store', 'update', 'destroy'])->middleware('role:Admin');
     Route::get('warehouses/{warehouse}/inventory', [WarehouseController::class, 'inventory']);
 
     /**---------------------
@@ -536,8 +536,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/out', [InventoryMovementController::class, 'stockOut']);
         Route::post('/adjust', [InventoryMovementController::class, 'adjust']);
         Route::post('/write-off', [InventoryMovementController::class, 'writeOff']); // Módulo 5, §94: muestra, regalo, uso interno
-        Route::post('/{id}/confirm', [InventoryMovementController::class, 'confirm']);
-        Route::post('/{id}/reject', [InventoryMovementController::class, 'reject']);
+        // .200: el traslado viejo de confirmar o rechazar cambiaba movimientos ya guardados
+        Route::post('/{id}/confirm', \App\Http\Controllers\RetiredController::class);
+        Route::post('/{id}/reject', \App\Http\Controllers\RetiredController::class);
     });
 
     /**---------------------

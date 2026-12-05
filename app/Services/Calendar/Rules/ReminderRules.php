@@ -87,6 +87,13 @@ final class ReminderRules
             'help' => 'Ya pagaron y llevan más de 30 días en «Sin Stock». El sistema cancela solos los demás, estos no: devuélvele el dinero al cliente o espera la mercancía.',
             'link' => '/ordenes',
         ],
+        // .200 (dueño, 05/12/2026): la revisión de la noche encontró algo nuevo que no cuadra (solo sale si hay algo)
+        'inventory_ledger' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'El libro del inventario no cuadra',
+            'help' => 'Cada noche el sistema revisa que cada producto cuadre con su historial de movimientos, que las tallas sumen el total, que lo que está en revisión no pase del total y que no haya negativos. Esto es lo nuevo de anoche: cada línea dice el almacén, el producto y qué no cuadra.',
+            'link' => '/inventory',
+        ],
         'inventory' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Revisar el inventario bajo',
@@ -354,6 +361,21 @@ final class ReminderRules
                         . ($c['at'] ? ' · ' . CarbonImmutable::parse($c['at'])->setTimezone(config('app.timezone'))->format('d/m H:i') : '') . ($c['test'] ? ' (prueba)' : ''),
                 ], $callbacks['pending']);
                 $out['actions'] = [['label' => 'Ir a Por contactar', 'link' => $rule['link']]];
+                break;
+
+            case 'inventory_ledger':
+                $found = $isToday ? ($facts['inventory_ledger'] ?? []) : [];
+                if ($found === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = count($found);
+                $out['title'] = $n === 1 ? 'El libro del inventario: 1 cosa nueva no cuadra' : "El libro del inventario: {$n} cosas nuevas no cuadran";
+                $out['details'] = 'Lo encontró la revisión de anoche. Lo que ya se avisó y sigue igual no se repite; si empeora, vuelve a salir.';
+                $kinds = ['ledger' => 'el libro', 'review' => 'en revisión', 'negative' => 'negativo', 'sizes' => 'tallas',
+                    'size_negative' => 'tallas', 'size_review' => 'tallas', 'city' => 'ciudad'];
+                $out['lines'] = array_map(fn (array $f) => ['label' => $f['where'], 'value' => $kinds[strtok($f['key'], '|')] ?? '', 'note' => $f['text']], array_slice($found, 0, 20));
+                $out['actions'] = [['label' => 'Ir a Inventario', 'link' => $rule['link']]];
                 break;
 
             case 'sin_stock_paid':
