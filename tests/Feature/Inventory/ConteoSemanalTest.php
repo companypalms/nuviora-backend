@@ -189,9 +189,14 @@ describe('cuándo se abre', function () {
             ->and(DB::table('notifications')->where('notifiable_id', 4)->count())->toBe(1);
     });
 
-    it('antes del punto cero no se abre nada', function () {
+    it('antes del punto cero no se abre nada; el sábado del punto cero tampoco (ya contaron por fuera)', function () {
         Setting::set(PuntoCero::SETTING, null);
         expect(app(StockCounts::class)->tick()['opened'])->toBe(0);
+        Setting::set(PuntoCero::SETTING, '2026-12-12 21:00:00');
+        Carbon::setTestNow('2026-12-12 22:00:00');
+        expect(app(StockCounts::class)->tick()['opened'])->toBe(0);
+        Carbon::setTestNow('2026-12-19 19:30:00');
+        expect(app(StockCounts::class)->tick()['opened'])->toBe(2);
     });
 
     it('la agencia ve todos sus productos con todas sus tallas, sin lo que debería haber; lo de la calle no se cuenta', function () {

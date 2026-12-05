@@ -302,7 +302,9 @@ class StockCounts
             return $out;
         }
         $now = now();
-        if ($now->dayOfWeekIso === self::WEEKDAY) {
+        // El sábado del punto cero ya contaron por fuera: el primer conteo dentro del sistema es el sábado siguiente
+        $zero = Carbon::parse((string) \App\Models\Setting::get(PuntoCero::SETTING));
+        if ($now->dayOfWeekIso === self::WEEKDAY && !$zero->isSameDay($now)) {
             foreach (self::agencyWarehouses() as $w => $agencyId) {
                 [$opens, $due] = self::weeklyWindow(User::find($agencyId), $now);
                 if ($now->lt($opens) || StockCount::where('warehouse_id', $w)->where('kind', 'weekly')->where('opens_at', $opens)->exists()) {
@@ -381,6 +383,9 @@ class StockCounts
             $open = StockCount::where('warehouse_id', $w)->whereIn('status', ['open', 'recount'])->orderByDesc('id')->first();
             $last = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->first();
             [$opens] = self::weeklyWindow(User::find($agencyId), self::nextWeekday());
+            if ($opens->isToday() && ($opens->lt(now()) || Carbon::parse((string) \App\Models\Setting::get(PuntoCero::SETTING))->isToday())) {
+                [$opens] = self::weeklyWindow(User::find($agencyId), self::nextWeekday()->addWeek());
+            }
             $rows[] = [
                 'agency_id' => (int) $agencyId,
                 'warehouse_id' => (int) $w,
