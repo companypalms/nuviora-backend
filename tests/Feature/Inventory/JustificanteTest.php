@@ -103,6 +103,7 @@ beforeEach(function () {
     Schema::create('delivery_audit_logs', fn ($t) => [$t->id(), $t->string('action'), $t->string('subject_type'), $t->unsignedBigInteger('subject_id')->nullable(),
         $t->json('before')->nullable(), $t->json('after')->nullable(), $t->unsignedBigInteger('user_id')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_05_235500_create_agency_charges.php'))->up();
+    (require database_path('migrations/2026_12_05_235900_create_custody_learning.php'))->up(); // .208
 
     foreach (['Nuevo', 'Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Entregado', 'Cancelado'] as $i => $name) {
         DB::table('statuses')->insert(['id' => $i + 1, 'description' => $name]);

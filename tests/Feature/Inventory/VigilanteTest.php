@@ -96,6 +96,7 @@ beforeEach(function () {
         $t->json('before')->nullable(), $t->json('after')->nullable(), $t->unsignedBigInteger('user_id')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_05_235500_create_agency_charges.php'))->up();
     (require database_path('migrations/2026_12_05_235800_create_custody_watch.php'))->up();
+    (require database_path('migrations/2026_12_05_235900_create_custody_learning.php'))->up(); // .208
     Schema::create('whatsapp_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('client_id')->nullable(), $t->unsignedBigInteger('order_id')->nullable(),
         $t->text('body')->nullable(), $t->boolean('is_from_client')->default(true), $t->string('message_type')->nullable(), $t->timestamps()]);
 
