@@ -80,6 +80,9 @@ try {
     // .202 (dueño, 05/12/2026): lo por devolver. Al cierre de cada agencia, el aviso de lo que falta; lo vencido, un
     // recordatorio cada hora mientras la agencia trabaja
     Schedule::command('custody:tick')->everyFifteenMinutes()->withoutOverlapping(10);
+    // .203 (dueño, 05/12/2026): la foto diaria del stock (por almacén, producto y talla) para Reabastecimiento; la primera
+    // noche rellena los 60 días anteriores
+    Schedule::command('inventory:foto-diaria')->dailyAt('23:55')->withoutOverlapping(30);
     // Caja (entrega 3): los movimientos automáticos se cuadran solos con su origen; cada noche se revisan todos
     Schedule::command('finance:cash --resync')->dailyAt('03:45')->withoutOverlapping(60);
     // .85 (dueño, 2026-11-03, desde Portugal: "necesito que el reporte se haga todos los días a la 12:30 AM para que cuando
