@@ -101,6 +101,7 @@ beforeEach(function () {
         $t->boolean('is_active')->default(true), $t->boolean('is_preferred')->default(false), $t->string('notes', 500)->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_06_010000_add_packs_and_purchase_batches.php'))->up(); // .212
     (require database_path('migrations/2026_12_06_020000_add_plan_versions.php'))->up(); // .213
+    (require database_path('migrations/2026_12_06_030000_create_forecast_accuracy_and_coverage.php'))->up(); // .214
 
     foreach (['Nuevo', 'Sin Stock', 'Entregado'] as $i => $name) {
         DB::table('statuses')->insert(['id' => $i + 1, 'description' => $name]);
@@ -297,4 +298,71 @@ it('si algo no deja aprobar tu versión, no queda nada: ni el hijo ni el reempla
         ->assertStatus(422);
     expect(DB::table('inventory_forecasts')->count())->toBe($n)
         ->and(DB::table('inventory_forecasts')->where('id', $plan['id'])->value('status'))->toBe('generated');
+});
+
+// .214 (dueño, 05/12/2026, «apruebo»): certeza que se puede medir, revisión con IA y un solo número de días de stock.
+
+it('cada noche se mide cuánto acierta el pronóstico: dijo 14 en 7 días y se vendieron 10, acierta el 60 %', function () {
+    $fixture = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 10)->sells(1, 50, 2);
+    $data = Mockery::mock(PlanData::class);
+    $data->shouldReceive('build')->andReturn($fixture->in);
+    $data->shouldReceive('deliveredBetween')->andReturn(['1|50|0' => 10.0]);
+    app()->instance(PlanData::class, $data);
+    $measure = app(\App\Services\Replenishment\PlanMeasure::class);
+
+    expect($measure->measure('2026-12-10'))->toBe(2); // una fila por horizonte (7 y 14 días)
+    $row = DB::table('forecast_accuracy')->where('horizon', 7)->first();
+    expect([(float) $row->forecast_units, (float) $row->actual_units])->toBe([14.0, 10.0])
+        ->and($measure->accuracy('line', '2026-12-10'))->toBe(['1|50|0' => ['pct' => 60, 'days' => 1]])
+        ->and($measure->byProduct('2026-12-10')[0])->toMatchArray(['product_id' => 50, 'pct' => 60, 'days' => 1]);
+    // con casi nada vendido no hay nada que medir: dijo 0,1 y se vendió 0
+    DB::table('forecast_accuracy')->insert(['measured_on' => '2026-12-10', 'horizon' => 7, 'warehouse_id' => 1, 'product_id' => 60, 'variant_id' => 0,
+        'forecast_units' => 0.1, 'actual_units' => 0]);
+    expect($measure->accuracy('sku', '2026-12-10')['60|0'])->toBe(['pct' => null, 'days' => 1]);
+});
+
+it('el plan trae el rango probable de ventas y si el stock es cierto o provisional', function () {
+    $plan = pvGenerado();
+    expect($plan['lines'][0]['range7'])->toBe([14, 14])            // vende 2 todos los días: no varía
+        ->and($plan['purchases'][0]['range7'])->toBe([14, 14])
+        ->and($plan['purchases'][0]['stock_note'])->toBe('Stock sin conteo en Almacén 1')
+        ->and($plan['lines'][0]['stock_confirmed'])->toBeNull();
+    DB::table('inventories')->where('warehouse_id', 1)->where('product_id', 50)->update(['verified_at' => '2026-12-06 18:00:00']);
+    expect(pvGenerado()['purchases'][0]['stock_note'])->toBe('Stock contado');
+});
+
+it('un solo número de días de stock: el Dashboard, el asistente y el calendario dicen lo mismo que el plan', function () {
+    pvGenerado(); // vende 2 por día en el almacén 1; el proveedor tarda 3 días y la cobertura es 7 + 1
+    $dash = $this->getJson('/api/scm/dashboard')->assertOk()->json();
+    expect($dash['data'][0])->toMatchArray(['warehouse_id' => 1, 'product_id' => 50, 'available' => 30, 'days' => 15.0, 'light' => 'green'])
+        ->and($dash['meta'])->toMatchArray(['red_count' => 0, 'orange_count' => 0, 'green_count' => 1]);
+    DB::table('inventories')->where('warehouse_id', 1)->where('product_id', 50)->update(['quantity' => 4]); // 2 días: se acaba antes de que llegue una compra
+    $low = app(\App\Services\Assistant\Tools\LowStockTool::class)->run([]);
+    expect($low->data['productos'][0])->toMatchArray(['almacen' => 'Almacén Principal', 'alcanza_para_dias' => 2.0, 'disponible' => 4])
+        ->and($low->data['cuantos'])->toBe(['rojo' => 1])
+        ->and($this->getJson('/api/scm/dashboard')->json('meta.red_count'))->toBe(1)
+        ->and(\App\Services\Replenishment\Coverage::counts(app(\App\Services\Replenishment\Coverage::class)->rows()))->toBe(['red' => 1, 'orange' => 0, 'green' => 0]);
+});
+
+it('la revisión antes de aprobar: los avisos con números siempre, y la IA (o su ejemplo sin clave)', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->warehouse(3, 1)->product(50)
+        ->stock(1, 50, 0)->sells(1, 50, 2)->stock(2, 50, 0)->sells(2, 50, 0.05)->stock(3, 50, 12)->sells(3, 50, 0.5);
+    $f->in['cpa']['50|1'] = ['meta_cpa' => 20.0, 'target' => 8.0, 'break_even' => 12.0];
+    $f->in['constraints'] = ['purchases' => ['50|0' => 80], 'fixed_transfers' => ['3|2|50|0' => 10]];
+    $plan = (new \App\Services\Replenishment\PlanEngine())->compute($f->in);
+    $reviewer = app(\App\Services\Replenishment\PlanReviewer::class);
+    $texts = array_column($reviewer->checks($plan), 'text');
+    expect($texts[0])->toStartWith('Compras 80 de Producto 50 con el CPA encima del BE ($20,00 contra $12,00)')
+        ->and(implode(' | ', $texts))->toContain('Mandas 10 de Producto 50 a Almacén 2, que en 30 días vendió 2')
+        ->and(implode(' | ', $texts))->toContain('Pusiste 80 de Producto 50; el sistema recomendaba');
+
+    config(['services.openai.key' => '']);
+    expect($reviewer->review($plan)['source'])->toBe('example');
+
+    config(['services.openai.key' => 'clave-de-prueba']);
+    \Illuminate\Support\Facades\Http::fake(['api.openai.com/*' => \Illuminate\Support\Facades\Http::response(['output' => [['type' => 'message', 'content' => [['type' => 'output_text',
+        'text' => json_encode(['resumen' => 'El plan compra de más.', 'avisos' => [['producto' => 'Producto 50', 'texto' => 'Revisa la cantidad.', 'nivel' => 'alto']], 'porque' => []])]]]]])]);
+    $r = $reviewer->review($plan);
+    expect($r['source'])->toBe('ai')->and($r['ai']['resumen'])->toBe('El plan compra de más.');
+    \Illuminate\Support\Facades\Http::assertSent(fn ($req) => str_contains($req->body(), 'avisos_con_numeros') && !str_contains($req->body(), 'telefono'));
 });

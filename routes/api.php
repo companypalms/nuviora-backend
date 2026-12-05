@@ -29,7 +29,6 @@ use App\Http\Controllers\StockMovementController;
 use App\Http\Controllers\WarehouseController;
 use App\Http\Controllers\OrderTrackingComprehensiveController;
 use App\Http\Controllers\WhatsAppWebhookController;
-use App\Http\Controllers\SupplyChainController;
 use Illuminate\Support\Facades\Route;
 
 
@@ -402,9 +401,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
 
     // ─── SCM: Supply Chain Management ─────────────────────────────────────────
     Route::prefix('scm')->group(function () {
-        Route::get('/dashboard', [SupplyChainController::class, 'dashboard']);
+        Route::get('/dashboard', [\App\Http\Controllers\StockCoverageController::class, 'dashboard']); // .214: el número único de días de stock
         Route::put('/inventory/{id}', \App\Http\Controllers\RetiredController::class); // .200: cambiaba lo reservado, en revisión o bloqueado sin historial
-        Route::put('/products/{id}', [SupplyChainController::class, 'updateProductScm']);
+        Route::put('/products/{id}', \App\Http\Controllers\RetiredController::class); // .214: el motor viejo (SupplyChainEngine) se quitó
     });
     Route::get('/deliverer/stock/today', [DelivererStockController::class, 'mineToday']);
     Route::post('/deliverer/stock/open', \App\Http\Controllers\RetiredController::class); // .200: ya no se usa
@@ -1001,6 +1000,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/replenishment/plans/{forecast}/check', [\App\Http\Controllers\ReplenishmentPlanController::class, 'check'])->whereNumber('forecast'); // .209
         Route::post('/replenishment/plans/{forecast}/simulate', [\App\Http\Controllers\ReplenishmentPlanController::class, 'simulate'])->whereNumber('forecast'); // .213
         Route::post('/replenishment/plans/{forecast}/approve-version', [\App\Http\Controllers\ReplenishmentPlanController::class, 'approveVersion'])->whereNumber('forecast'); // .213
+        Route::post('/replenishment/plans/{forecast}/review', [\App\Http\Controllers\ReplenishmentPlanController::class, 'review'])->whereNumber('forecast'); // .214
+        Route::get('/replenishment/accuracy', [\App\Http\Controllers\ReplenishmentPlanController::class, 'accuracy']); // .214
         Route::get('/replenishment/plans/{forecast}/route-pdf', [\App\Http\Controllers\ReplenishmentPlanController::class, 'routePdf'])->whereNumber('forecast');
         Route::get('/replenishment/evaluations', [\App\Http\Controllers\ReplenishmentPlanController::class, 'evaluations']);
         Route::get('/replenishment/batches', [\App\Http\Controllers\ReplenishmentPlanController::class, 'batches']); // .212

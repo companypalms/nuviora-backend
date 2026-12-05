@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Services\Replenishment\PlanApproval;
 use App\Services\Replenishment\PlanEvaluator;
+use App\Services\Replenishment\PlanMeasure;
+use App\Services\Replenishment\PlanReviewer;
 use App\Services\Replenishment\PlanRoutePdf;
 use App\Services\Replenishment\PlanService;
 use App\Services\Replenishment\PurchaseBatches;
@@ -86,6 +88,18 @@ class ReplenishmentPlanController extends Controller
         $summary = $approval->approveVersion($forecast, $this->constraints($request));
 
         return response()->json(['message' => $this->approvedMessage($summary), 'summary' => $summary, 'plan' => $this->plans->show($summary['forecast_id'])]);
+    }
+
+    /** .214: antes de aprobar, la revisión de tu versión del plan: los avisos con números y la IA (solo avisa) */
+    public function review(Request $request, int $forecast, PlanReviewer $reviewer): JsonResponse
+    {
+        return response()->json($reviewer->review($this->plans->simulate($forecast, $this->constraints($request))));
+    }
+
+    /** .214: cuánto acierta el pronóstico de cada producto (lo que se mide cada noche) */
+    public function accuracy(PlanMeasure $measure): JsonResponse
+    {
+        return response()->json(['products' => $measure->byProduct(), 'weeks' => PlanMeasure::WEEKS, 'min_days' => PlanMeasure::MIN_DAYS]);
     }
 
     /** .212: cuántos pedidos a proveedores nacieron */

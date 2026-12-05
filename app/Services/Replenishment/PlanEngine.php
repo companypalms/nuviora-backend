@@ -61,10 +61,14 @@ namespace App\Services\Replenishment;
  * producto: se recorta parejo en días, primero lo que queda con más días; lo fijado a mano no se toca), traslados fijados
  * ("de|a|p|v" => piezas, van tal cual) y prohibidos (solo en este plan: "de|a|p|v" el del stock, "c|de|a|p|v" el que reparte
  * la compra), y dónde llega y cuánto cuesta cada producto.
+ *
+ * .214 (dueño, 05/12/2026, «apruebo»): cada línea trae el rango probable de lo que se venderá en 7 días (range7, P10–P90):
+ * el pronóstico ± lo que varía la venta de un día a otro en los días con stock. Lo que acierta cada línea (lo mide cada
+ * noche PlanMeasure) y si su stock es cierto los agrega PlanService.
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-6'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño
+    public const VERSION = 'm5-plan-7'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango
 
     /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
     public const RECENT_STOCK_DAYS = 14;
@@ -874,6 +878,7 @@ class PlanEngine
                 'transfers_in' => $l['transfers_in'], 'transfers_out' => $l['transfers_out'], 'purchase_here' => $l['purchase_here'], 'after' => $l['after'],
                 'cpa' => $l['cpa'], 'meta' => $l['meta'], 'light' => $l['light'], 'score' => $l['score'], 'score_parts' => $l['score_parts'],
                 'priority' => $this->priority($l['score']), 'confidence' => $l['confidence'], 'dead' => $l['dead'], 'reasons' => $l['reasons'],
+                'range7' => $this->range7($l), // .214
             ];
         }
         usort($lineRows, fn ($a, $b) => [$b['score'], $a['product'], $a['warehouse']] <=> [$a['score'], $b['product'], $b['warehouse']]);
@@ -1160,6 +1165,33 @@ class PlanEngine
         }
 
         return true;
+    }
+
+    /**
+     * .214: lo que probablemente se venda en 7 días (P10–P90): el pronóstico × 7 ± 1,28 × lo que varía la venta de un día a
+     * otro × √7, con los días con stock de los últimos 30 (desde que existe el producto). Con menos de 7 días, no se sabe.
+     */
+    private function range7(array $l): ?array
+    {
+        if (!$l['allowed'] || $l['forecast'] <= 0) {
+            return null;
+        }
+        $out = $this->in['stockout_days']["{$l['warehouse_id']}|{$l['product_id']}"] ?? [];
+        $span = min(30, max(7, (int) ($this->in['products'][$l['product_id']]['history_days'] ?? 30)));
+        $vals = [];
+        for ($ago = 1; $ago <= $span; $ago++) {
+            if (!isset($out[$ago])) {
+                $vals[] = (float) ($l['days'][$ago] ?? 0);
+            }
+        }
+        if (count($vals) < 7) {
+            return null;
+        }
+        $mean = array_sum($vals) / count($vals);
+        $spread = 1.2816 * sqrt(array_sum(array_map(fn ($x) => ($x - $mean) ** 2, $vals)) / (count($vals) - 1) * 7);
+        $center = $l['forecast'] * 7;
+
+        return [(int) max(0, floor($center - $spread + 1e-9)), (int) ceil($center + $spread - 1e-9)];
     }
 
     /** .212: una talla que no hacía falta y llega con el bulto (o para llegar al mínimo) */

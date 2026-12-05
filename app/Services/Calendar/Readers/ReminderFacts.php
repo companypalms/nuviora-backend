@@ -17,7 +17,7 @@ use App\Services\Metrics\GoalSettings;
 use App\Services\Metrics\PersonName;
 use App\Services\Payments\ApprovalQueues;
 use App\Services\Reconciliation\DayBuilder;
-use App\Services\SCM\SupplyChainEngine;
+use App\Services\Replenishment\Coverage;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 
@@ -33,7 +33,7 @@ class ReminderFacts
 
     public function __construct(
         private ApprovalQueues $approvals,
-        private SupplyChainEngine $scm,
+        private Coverage $coverage, // .214: el número único de días de stock
         private GoalSettings $goals,
         private DayBuilder $reconciliation,
         private OtherPayments $payments,
@@ -378,12 +378,9 @@ class ReminderFacts
     {
         try {
             return Cache::remember('calendar.inventory', self::INVENTORY_CACHE_SECONDS, function () {
-                $rows = $this->scm->analyze();
+                $n = Coverage::counts($this->coverage->rows());
 
-                return [
-                    'red' => count(array_filter($rows, fn ($r) => $r['priority'] === 'red')),
-                    'orange' => count(array_filter($rows, fn ($r) => $r['priority'] === 'orange')),
-                ];
+                return ['red' => $n['red'], 'orange' => $n['orange']];
             });
         } catch (\Throwable $e) {
             report($e);

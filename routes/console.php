@@ -122,6 +122,7 @@ try {
     // Schedule::command('finance:reports --refresh')->dailyAt('04:15')->withoutOverlapping(90);
     // Módulo 5 (entrega 4): autoevaluación de los planes que terminaron su horizonte (§98) y, si el Admin lo enciende, el
     // plan automático la noche antes de un día de ruta (§66, §107; viene apagado)
+    Schedule::command('replenishment:medir')->dailyAt('04:00')->withoutOverlapping(60); // .214: el plan se mide solo y los días de stock de todo el sistema
     Schedule::command('replenishment:evaluate')->dailyAt('05:00')->withoutOverlapping(60);
     Schedule::command('replenishment:auto-plan')->dailyAt('21:00')->withoutOverlapping(30);
 

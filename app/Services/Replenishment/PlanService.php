@@ -53,6 +53,8 @@ class PlanService
         // .210: las compras con más de 7 días de atraso no se cuentan: salen aparte, con su aviso
         $names = DB::table('products')->pluck('title', 'id');
         $plan['overdue_purchases'] = array_map(fn ($o) => $o + ['product' => (string) ($names[$o['product_id']] ?? '')], $input['overdue_purchases'] ?? []);
+        $plan = $this->decorate($plan);
+        app(Coverage::class)->store($plan); // .214: el número único de días de stock, al día
 
         $id = $this->store($plan, $input, $settings, $coverage);
 
@@ -67,7 +69,7 @@ class PlanService
     {
         $row = DB::table('inventory_forecasts')->where('id', $id)->first(['id', 'input']);
         abort_if(!$row, 404);
-        $plan = $this->engine->compute($this->inputOf($row) + ['constraints' => $constraints]);
+        $plan = $this->decorate($this->engine->compute($this->inputOf($row) + ['constraints' => $constraints]));
         $plan['free'] = app(PlanApproval::class)->freeMap($plan['transfers']);
 
         return $plan;
@@ -86,7 +88,7 @@ class PlanService
             throw ValidationException::withMessages(['plan' => 'Este plan ya no vale (' . mb_strtolower(self::STATE_TEXT[$state]) . '): genera uno nuevo.']);
         }
         $input = $this->inputOf($row);
-        $plan = $this->engine->compute($input + ['constraints' => $constraints]);
+        $plan = $this->decorate($this->engine->compute($input + ['constraints' => $constraints]));
         $parent = json_decode((string) $row->result, true) ?: [];
         $plan['pending_settings'] = $parent['pending_settings'] ?? [];
         $plan['overdue_purchases'] = $parent['overdue_purchases'] ?? [];
@@ -94,6 +96,42 @@ class PlanService
         unset($settings['pending']);
 
         return $this->store($plan, $input, $settings + ['safety_days' => (float) $row->safety_days], (float) $row->coverage_days, (int) $row->id, $constraints);
+    }
+
+    /**
+     * .214: cuánto acierta cada línea y cada compra (las últimas 4 semanas, PlanMeasure), su rango probable de ventas en 7
+     * días y si el stock de cada almacén es cierto (el último conteo aceptado, .205) o provisional.
+     */
+    public function decorate(array $plan): array
+    {
+        $measure = app(PlanMeasure::class);
+        $byLine = $measure->accuracy('line');
+        $bySku = $measure->accuracy('sku');
+        $verified = [];
+        foreach (DB::table('inventories')->whereNotNull('verified_at')->get(['warehouse_id', 'product_id', 'verified_at']) as $r) {
+            $verified["{$r->warehouse_id}|{$r->product_id}"] = substr((string) $r->verified_at, 0, 10);
+        }
+        $linesBySku = [];
+        foreach ($plan['lines'] as &$l) {
+            $k = "{$l['warehouse_id']}|{$l['product_id']}|" . (int) $l['variant_id'];
+            $l['accuracy'] = $byLine[$k]['pct'] ?? null;
+            $l['accuracy_days'] = $byLine[$k]['days'] ?? 0;
+            $l['stock_confirmed'] = $verified["{$l['warehouse_id']}|{$l['product_id']}"] ?? null;
+            $linesBySku["{$l['product_id']}|" . (int) $l['variant_id']][] = $l;
+        }
+        unset($l);
+        foreach ($plan['purchases'] as &$p) {
+            $ls = array_filter($linesBySku["{$p['product_id']}|" . (int) $p['variant_id']] ?? [], fn ($l) => $l['allowed']);
+            $p['accuracy'] = $bySku["{$p['product_id']}|" . (int) $p['variant_id']]['pct'] ?? null;
+            $p['accuracy_days'] = $bySku["{$p['product_id']}|" . (int) $p['variant_id']]['days'] ?? 0;
+            $ranges = array_filter(array_column($ls, 'range7'));
+            $p['range7'] = $ranges ? [array_sum(array_column($ranges, 0)), array_sum(array_column($ranges, 1))] : null;
+            $open = array_values(array_unique(array_column(array_filter($ls, fn ($l) => $l['stock_confirmed'] === null), 'warehouse')));
+            $p['stock_note'] = $ls ? ($open ? 'Stock sin conteo en ' . implode(', ', $open) : 'Stock contado') : null;
+        }
+        unset($p);
+
+        return $plan;
     }
 
     /** .213: los datos con los que se calculó un plan (los de antes de la .213 no los guardaron) */

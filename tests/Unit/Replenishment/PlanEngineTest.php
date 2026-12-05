@@ -245,3 +245,17 @@ it('la primera compra la decides tú: si le pones cantidad, se compra eso', func
     $f->in['constraints'] = ['purchases' => ['50|0' => 20]];
     expect(peResumen($f)['compras'])->toBe([[50, 1, 12, 20]]);
 });
+
+// .214 (dueño, 05/12/2026, «apruebo»): el rango probable de ventas en 7 días.
+
+it('el rango de 7 días: si vende parejo es el pronóstico; si varía se abre; con menos de 7 días con stock no se sabe', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 0)->sells(1, 50, 2);
+    expect((new PlanEngine())->compute($f->in)['lines'][0]['range7'])->toBe([14, 14]);
+    for ($ago = 1; $ago <= 30; $ago++) {             // un día 4 y otro 0: el mismo promedio, pero varía
+        $f->in['delivered']['1|50|0'][$ago] = $ago % 2 ? 4 : 0;
+    }
+    [$lo, $hi] = (new PlanEngine())->compute($f->in)['lines'][0]['range7'];
+    expect($lo)->toBeLessThan(10)->and($hi)->toBeGreaterThan(18);
+    $f->stockout(1, 50, range(1, 24));                  // solo 6 días con stock
+    expect((new PlanEngine())->compute($f->in)['lines'][0]['range7'])->toBeNull();
+});
