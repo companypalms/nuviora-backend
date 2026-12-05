@@ -416,26 +416,26 @@ class Watchman
                 'que_hacer' => 'Mira «El libro del inventario» en Tu día y avísale a Claude.'];
         }
         if ($f['negativos_en_agencias'] > 0) {
-            $out[] = ['gravedad' => 'media', 'titulo' => "{$f['negativos_en_agencias']} productos en negativo en las agencias", 'prueba' => 'Salió más de lo que había.',
+            $out[] = ['gravedad' => 'media', 'titulo' => self::pl($f['negativos_en_agencias'], 'producto en negativo', 'productos en negativo') . ' en las agencias', 'prueba' => 'Salió más de lo que había.',
                 'que_hacer' => 'Pide un conteo de esos productos en «Conteos de las agencias».'];
         }
         if ($f['faltantes_por_decidir']['casos'] > 0) {
-            $out[] = ['gravedad' => 'media', 'titulo' => "{$f['faltantes_por_decidir']['piezas']} piezas faltantes sin decidir", 'prueba' => "{$f['faltantes_por_decidir']['casos']} casos en «Piezas en la calle».",
+            $out[] = ['gravedad' => 'media', 'titulo' => self::pl($f['faltantes_por_decidir']['piezas'], 'pieza faltante', 'piezas faltantes') . ' sin decidir', 'prueba' => "{$f['faltantes_por_decidir']['casos']} casos en «Piezas en la calle».",
                 'que_hacer' => 'Decide cada una: Apareció, Pérdida o Descontar a la agencia.'];
         }
         if ($f['por_devolver_vencidas'] > 0) {
-            $out[] = ['gravedad' => 'media', 'titulo' => "{$f['por_devolver_vencidas']} piezas por devolver vencidas", 'prueba' => 'No volvieron a la agencia ni con el plazo extra.',
+            $out[] = ['gravedad' => 'media', 'titulo' => self::pl($f['por_devolver_vencidas'], 'pieza por devolver vencida', 'piezas por devolver vencidas'), 'prueba' => 'No volvieron a la agencia ni con el plazo extra.',
                 'que_hacer' => 'Revísalas en «Piezas en la calle».'];
         }
         if ($f['recepciones']['sin_contar_mas_de_24h'] > 0) {
-            $out[] = ['gravedad' => 'baja', 'titulo' => "{$f['recepciones']['sin_contar_mas_de_24h']} recepciones sin contar hace más de 24 horas", 'prueba' => 'Esa mercancía no se vende hasta que la agencia la firme.',
+            $out[] = ['gravedad' => 'baja', 'titulo' => self::pl($f['recepciones']['sin_contar_mas_de_24h'], 'recepción', 'recepciones') . ' sin contar hace más de 24 horas', 'prueba' => 'Esa mercancía no se vende hasta que la agencia la firme.',
                 'que_hacer' => 'Pídele a la agencia que la cuente, o recíbela por ella con un motivo.'];
         }
         if ($f['conteos']['vencidos'] > 0) {
-            $out[] = ['gravedad' => 'media', 'titulo' => "{$f['conteos']['vencidos']} conteos vencidos sin firmar", 'prueba' => 'Las agencias no contaron a tiempo.', 'que_hacer' => 'Llámalas para que cuenten hoy.'];
+            $out[] = ['gravedad' => 'media', 'titulo' => self::pl($f['conteos']['vencidos'], 'conteo vencido', 'conteos vencidos') . ' sin firmar', 'prueba' => 'Las agencias no contaron a tiempo.', 'que_hacer' => 'Llámalas para que cuenten hoy.'];
         }
         if ($f['en_la_calle_despues_del_cierre'] > 0) {
-            $out[] = ['gravedad' => 'baja', 'titulo' => "{$f['en_la_calle_despues_del_cierre']} pedidos siguen en la calle después del cierre", 'prueba' => '«Asignado a repartidor» o «En ruta» de un día anterior.',
+            $out[] = ['gravedad' => 'baja', 'titulo' => self::pl($f['en_la_calle_despues_del_cierre'], 'pedido sigue', 'pedidos siguen') . ' en la calle después del cierre', 'prueba' => '«Asignado a repartidor» o «En ruta» de un día anterior.',
                 'que_hacer' => 'Aclara cada uno con su agencia.'];
         }
 
@@ -458,6 +458,11 @@ class Watchman
         ]);
 
         return 1;
+    }
+
+    private static function pl(int $n, string $one, string $many): string
+    {
+        return "{$n} " . ($n === 1 ? $one : $many);
     }
 
     private function piece(int $productId, ?int $variantId): string
