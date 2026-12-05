@@ -43,6 +43,16 @@ class StockCountController extends Controller
         return response()->json(['status' => true, 'message' => $message, 'data' => ['status' => $count->status]]);
     }
 
+    /** .207 POST /stock-counts/{count}/start: la agencia abrió la lista para contar (el vigilante mira cuánto tardó). */
+    public function start(StockCount $count): JsonResponse
+    {
+        if (!$this->isAdmin() && (int) $count->agency_id === (int) Auth::id() && in_array($count->status, ['open', 'recount'], true)) {
+            $count->update(['started_at' => now()]);
+        }
+
+        return response()->json(['status' => true]);
+    }
+
     /** GET /stock-counts/overview: la pantalla del dueño. */
     public function overview(): JsonResponse
     {

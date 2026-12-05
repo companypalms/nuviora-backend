@@ -85,6 +85,9 @@ try {
     Schedule::command('inventory:foto-diaria')->dailyAt('23:55')->withoutOverlapping(30);
     // .205 (dueño, 05/12/2026: "que cuenten todos los sábados al finalizar la jornada"): el conteo de cada agencia
     Schedule::command('inventory:conteos')->everyFifteenMinutes()->withoutOverlapping(10);
+    // .207 (dueño, 05/12/2026: "que el agente de ia vea cualquier cosa sospechosa y me haga un reporte en mi calendario"): el
+    // vigilante del inventario, después de la revisión del libro (03:40)
+    Schedule::command('inventory:vigilar')->dailyAt('04:30')->withoutOverlapping(60);
     // Caja (entrega 3): los movimientos automáticos se cuadran solos con su origen; cada noche se revisan todos
     Schedule::command('finance:cash --resync')->dailyAt('03:45')->withoutOverlapping(60);
     // .85 (dueño, 2026-11-03, desde Portugal: "necesito que el reporte se haga todos los días a la 12:30 AM para que cuando

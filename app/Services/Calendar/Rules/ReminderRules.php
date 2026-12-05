@@ -118,6 +118,14 @@ final class ReminderRules
             'help' => 'Cada sábado, al cierre, cada agencia cuenta todo lo de su bodega y lo firma. Aquí está lo que tienes que revisar (los conteos con diferencias), los conteos que vencieron sin firmar y lo que faltó en un conteo de un producto que ya era cierto.',
             'link' => '/conteos-agencias',
         ],
+        // .207 (dueño, 05/12/2026: "necesito que el agente de ia vea cualquier cosa sospechosa y me haga un reporte en mi
+        // calendario"): el reporte de la mañana del vigilante del inventario (sale cada día que hay reporte)
+        'inventory_watch' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Vigilante del inventario',
+            'help' => 'Cada noche el vigilante revisa todo el inventario: el libro, lo que vuelve de la calle, los conteos, las recepciones y los mensajes de los clientes de los pedidos que volvieron. Te deja aquí lo sospechoso, con su prueba y qué hacer. Nunca mueve stock ni cobra: tú decides.',
+            'link' => '/conteos-agencias',
+        ],
         // .201 (dueño, 05/12/2026: "los motorizados no deberían tener piezas acaparadas"): lo que sigue con el motorizado
         // después del cierre de su agencia (solo sale si hay algo)
         'inventory_street' => [
@@ -468,6 +476,24 @@ final class ReminderRules
                     ...array_map(fn (array $w) => ['label' => $w['label'], 'value' => $w['warehouse'], 'note' => 'En camino desde ' . $w['since'] . ', sin contar'], $waiting),
                 ], 0, 30);
                 $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
+                break;
+
+            case 'inventory_watch':
+                $report = $isToday ? ($facts['inventory_watch'] ?? null) : null;
+                if (!$report) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = count($report['findings']);
+                $out['title'] = match ($report['verdict']) {
+                    'grave' => 'Vigilante del inventario: ' . ($n === 1 ? '1 cosa grave' : "{$n} cosas para revisar, algunas graves"),
+                    'atencion' => 'Vigilante del inventario: ' . ($n === 1 ? '1 cosa para revisar' : "{$n} cosas para revisar"),
+                    default => 'Vigilante del inventario: todo en orden',
+                };
+                $out['details'] = $report['summary'];
+                $out['lines'] = array_map(fn (array $f) => ['label' => $f['titulo'], 'value' => ['alta' => 'Grave', 'media' => 'Revisar', 'baja' => 'Detalle'][$f['gravedad']] ?? '',
+                    'note' => trim($f['prueba'] . ' → ' . $f['que_hacer'], ' →')], array_slice($report['findings'], 0, 20));
+                $out['actions'] = [['label' => 'Ir al vigilante', 'link' => $rule['link']]];
                 break;
 
             case 'stock_counts':

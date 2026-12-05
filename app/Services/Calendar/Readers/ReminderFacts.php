@@ -205,6 +205,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .207: el reporte de la mañana del vigilante del inventario (si falla, el recordatorio no sale)
+        try {
+            $facts['inventory_watch'] = \App\Services\Inventory\Watch\Watchman::today();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .205: los conteos por revisar, los vencidos y lo que faltó en un conteo (si falla, el recordatorio no sale)
         try {
             $facts['stock_counts'] = app(\App\Services\Inventory\StockCounts::class)->facts();

@@ -1,0 +1,471 @@
+<?php
+
+namespace App\Services\Inventory\Watch;
+
+use App\Constants\OrderStatus;
+use App\Models\CustodyCase;
+use App\Models\Order;
+use App\Models\Setting;
+use App\Models\StockCount;
+use App\Models\User;
+use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\CustodyStatement;
+use App\Services\Inventory\HoldRelease;
+use App\Services\Inventory\LedgerCheck;
+use App\Services\Inventory\Receipts;
+use App\Services\Inventory\StockCounts;
+use App\Services\Metrics\Insights\CancellationInsights;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * .207 El vigilante del inventario (dueño, 05/12/2026: "necesito que el agente de ia vea cualquier cosa sospechosa y me haga
+ * un reporte en mi calendario. la idea es que el inventario funcione perfecto y él se asegure de eso"). Cada noche:
+ *
+ * - Las señales con números (sin IA), de cada agencia contra lo normal suyo de 8 semanas y contra las demás: muchos rechazos
+ *   o cancelaciones después de salir con el motorizado, devoluciones tarde o perdidas, el mismo producto que falta en dos
+ *   conteos, recepciones cortas del mismo origen o proveedor, entregas que después se cambian y conteos firmados en un tiempo
+ *   imposible. Cada una es una alerta con su prueba; la misma no se repite.
+ * - La IA lee los mensajes del cliente de cada pedido rechazado o cancelado después de salir (con teléfonos y correos
+ *   tapados; al cliente no se le dice nada): si dice que lo recibió o mandó el pago, «Posible entrega no reportada», con su
+ *   frase. Cada pedido una vez, con un tope por día.
+ * - La IA explica cada faltante de conteo en palabras simples (sin IA, con los números).
+ * - El reporte de la mañana: todo lo que se ve del inventario (el libro, las alertas, lo por devolver, las recepciones, los
+ *   conteos, lo que sigue en la calle) en un veredicto (bien, atención, grave) con cada hallazgo, su prueba y qué hacer. Sale
+ *   en «Tu día». Sin IA, se arma con los números.
+ * - Nunca mueve stock, nunca cobra y nunca cambia una regla: el dueño marca cada alerta «Es real» o «Falsa alarma».
+ */
+class Watchman
+{
+    public const SETTING_ENABLED = 'inventory.watch_enabled';
+    public const SETTING_AI_DAILY = 'inventory.watch_ai_daily';
+    public const AI_DAILY = 40;
+
+    public const KINDS = [
+        'post_street_returns' => 'Muchos rechazos o cancelaciones después de salir',
+        'late_returns' => 'Devoluciones tarde o perdidas',
+        'repeat_shortage' => 'El mismo producto falta otra vez',
+        'short_receipts' => 'Recepciones que llegan cortas',
+        'delivered_changed' => 'Una entrega que se cambió',
+        'fast_count' => 'Un conteo firmado demasiado rápido',
+        'delivered_unreported' => 'Posible entrega no reportada',
+    ];
+
+    public function __construct(private WatchAi $ai)
+    {
+    }
+
+    public static function enabled(): bool
+    {
+        $v = Setting::get(self::SETTING_ENABLED);
+
+        return $v === null || !in_array($v, [false, 0, '0', 'false', 'off'], true);
+    }
+
+    /** @return array{alerts: int, checked: int, explained: int, verdict: ?string} */
+    public function run(): array
+    {
+        if (!self::enabled() || !StockCounts::enabled()) {
+            return ['alerts' => 0, 'checked' => 0, 'explained' => 0, 'verdict' => null];
+        }
+        $alerts = $this->signals();
+        $checked = $this->conversations();
+        $alerts += $checked['alerts'];
+        $explained = $this->explainOpen();
+        $report = $this->report();
+
+        return ['alerts' => $alerts, 'checked' => $checked['checked'], 'explained' => $explained, 'verdict' => $report['verdict']];
+    }
+
+    // ── Las señales con números ────────────────────────────────────────────────────────────────────────────────────
+
+    public function signals(): int
+    {
+        $n = 0;
+        $agencies = User::whereHas('role', fn ($q) => $q->where('description', 'Agencia'))->pluck('names', 'id');
+        $street = DB::table('statuses')->whereIn('description', HoldRelease::STREET)->pluck('id')->all();
+        $week = now()->format('o-W');
+        $from = now()->subDays(7);
+        $base = now()->subDays(63);
+
+        // 1. Rechazos o cancelaciones después de salir con el motorizado
+        $departures = fn (int $agency, Carbon $a, Carbon $b) => DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
+            ->where('o.agency_id', $agency)->whereIn('l.to_status_id', $street ?: [0])->whereBetween('l.created_at', [$a, $b])->distinct()->count('l.order_id');
+        $returns = fn (int $agency, Carbon $a, Carbon $b) => CustodyCase::where('agency_id', $agency)->where('kind', 'return')->whereBetween('created_at', [$a, $b])
+            ->distinct()->count('order_id');
+        $all = ['out' => 0, 'back' => 0];
+        $perAgency = [];
+        foreach ($agencies as $id => $name) {
+            $perAgency[$id] = ['out' => $departures($id, $from, now()), 'back' => $returns($id, $from, now()),
+                'base_out' => $departures($id, $base, $from), 'base_back' => $returns($id, $base, $from)];
+            $all['out'] += $perAgency[$id]['out'];
+            $all['back'] += $perAgency[$id]['back'];
+        }
+        foreach ($perAgency as $id => $r) {
+            if ($r['out'] < 5) {
+                continue;
+            }
+            $rate = $r['back'] / $r['out'];
+            $baseRate = $r['base_out'] ? $r['base_back'] / $r['base_out'] : 0.0;
+            $othersOut = $all['out'] - $r['out'];
+            $others = $othersOut > 0 ? ($all['back'] - $r['back']) / $othersOut : null;
+            if ($rate >= 0.10 && $rate >= max(2 * $baseRate, $baseRate + 0.05)) {
+                $orders = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('created_at', '>=', $from)->orderByDesc('id')->limit(10)
+                    ->get(['order_id', 'why'])->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . " · {$c->why}")->unique()->values()->all();
+                $n += $this->alert('post_street_returns', "post_street_returns|{$id}|{$week}", $id,
+                    "{$agencies[$id]}: " . round($rate * 100) . ' % de lo que salió con el motorizado volvió esta semana (lo normal suyo es ' . round($baseRate * 100) . ' %)',
+                    ['lines' => array_merge([
+                        "Esta semana salieron {$r['out']} pedidos con el motorizado y {$r['back']} volvieron (rechazados o cancelados).",
+                        'En las 8 semanas anteriores volvía el ' . round($baseRate * 100) . ' %.',
+                        $others !== null ? 'En las otras agencias, esta semana, el ' . round($others * 100) . ' %.' : null,
+                    ], $orders)], min(95, 50 + (int) round(($rate - $baseRate) * 200)));
+            }
+        }
+
+        // 2. Devoluciones tarde o perdidas
+        foreach ($agencies as $id => $name) {
+            $late = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('updated_at', '>=', $from)
+                ->where(fn ($q) => $q->where('status', 'late')->orWhereIn('no_reason', ['lost_street', 'client_has'])->orWhereIn('decision', ['lost', 'charge']))->get();
+            if ($late->count() >= 2) {
+                $n += $this->alert('late_returns', "late_returns|{$id}|{$week}", $id,
+                    "{$name}: {$late->count()} piezas que no volvieron a tiempo o se perdieron esta semana",
+                    ['lines' => $late->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . ' · '
+                        . ($c->no_reason ? CustodyCases::REASONS[$c->no_reason] : ($c->decision ? 'decidida: ' . $c->decision : 'vencida')))->all()], 60 + min(30, $late->count() * 5));
+            }
+        }
+
+        // 3. El mismo producto y talla falta en dos conteos o más
+        $repeat = CustodyCase::where('kind', 'count_short')->where('created_at', '>=', now()->subDays(60))
+            ->get(['agency_id', 'product_id', 'variant_id', 'count_id', 'quantity'])->groupBy(fn ($c) => "{$c->agency_id}|{$c->product_id}|" . (int) $c->variant_id);
+        foreach ($repeat as $key => $group) {
+            if ($group->pluck('count_id')->unique()->count() < 2) {
+                continue;
+            }
+            $first = $group->first();
+            $n += $this->alert('repeat_shortage', "repeat_shortage|{$key}|" . $group->max('count_id'), (int) $first->agency_id,
+                ($agencies[$first->agency_id] ?? 'Una agencia') . ': ' . $this->piece((int) $first->product_id, $first->variant_id) . ' faltó en '
+                . $group->pluck('count_id')->unique()->count() . ' conteos (' . $group->sum('quantity') . ' piezas)',
+                ['lines' => $group->map(fn ($c) => "Conteo #{$c->count_id}: faltaron {$c->quantity}")->all()], 80, (int) $first->product_id);
+        }
+
+        // 4. Recepciones que llegan cortas del mismo origen o del mismo proveedor
+        $month = now()->format('Y-m');
+        $shortTransfers = CustodyCase::where('kind', 'transfer_short')->where('created_at', '>=', now()->subDays(30))->get(['transfer_id', 'quantity', 'agency_id']);
+        foreach ($shortTransfers->groupBy(fn ($c) => (int) DB::table('inventory_transfers')->where('id', $c->transfer_id)->value('from_warehouse_id')) as $origin => $group) {
+            if ($group->pluck('transfer_id')->unique()->count() >= 2) {
+                $name = (string) DB::table('warehouses')->where('id', $origin)->value('name');
+                $n += $this->alert('short_receipts', "short_receipts|w{$origin}|{$month}|" . $group->pluck('transfer_id')->unique()->count(), null,
+                    "Los traslados desde {$name} llegan cortos: " . $group->pluck('transfer_id')->unique()->count() . ' traslados en 30 días (' . $group->sum('quantity') . ' piezas)',
+                    ['lines' => $group->map(fn ($c) => "Traslado #{$c->transfer_id}: faltaron {$c->quantity}")->all()], 65);
+            }
+        }
+        $shortPurchases = CustodyCase::whereIn('kind', ['purchase_short', 'purchase_diff'])->where('created_at', '>=', now()->subDays(30))->get(['purchase_id', 'quantity']);
+        foreach ($shortPurchases->groupBy(fn ($c) => (int) DB::table('inventory_purchases')->where('id', $c->purchase_id)->value('supplier_id')) as $supplier => $group) {
+            if ($group->pluck('purchase_id')->unique()->count() >= 2) {
+                $name = (string) DB::table('suppliers')->where('id', $supplier)->value('name');
+                $n += $this->alert('short_receipts', "short_receipts|s{$supplier}|{$month}|" . $group->pluck('purchase_id')->unique()->count(), null,
+                    "Las compras a {$name} no cuadran con la factura: " . $group->pluck('purchase_id')->unique()->count() . ' compras en 30 días',
+                    ['lines' => $group->map(fn ($c) => "Compra #{$c->purchase_id}: {$c->quantity} piezas de diferencia")->all()], 60);
+            }
+        }
+
+        // 5. Entregas que después se cambiaron
+        $delivered = (int) DB::table('statuses')->where('description', OrderStatus::ENTREGADO)->value('id');
+        $statuses = DB::table('statuses')->pluck('description', 'id');
+        $changed = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
+            ->where('l.from_status_id', $delivered)->where('l.to_status_id', '<>', $delivered)->where('l.created_at', '>=', $from)->whereNotNull('o.agency_id')
+            ->get(['l.order_id', 'l.to_status_id', 'l.user_id', 'l.created_at', 'o.agency_id']);
+        $users = User::pluck('names', 'id');
+        foreach ($changed as $c) {
+            $label = Order::find($c->order_id)?->number_label ?? "#{$c->order_id}";
+            $n += $this->alert('delivered_changed', "delivered_changed|{$c->order_id}|{$c->created_at}", (int) $c->agency_id,
+                ($agencies[$c->agency_id] ?? 'Una agencia') . ": el pedido {$label} estaba «Entregado» y pasó a «" . ($statuses[$c->to_status_id] ?? '') . '»',
+                ['lines' => ['Lo cambió ' . ($users[$c->user_id] ?? 'alguien') . ' el ' . Carbon::parse($c->created_at)->format('d/m g:i a') . '.']], 60, null, (int) $c->order_id);
+        }
+
+        // 6. Conteos firmados en un tiempo imposible (menos de 3 segundos por casilla, con 10 casillas o más)
+        foreach (StockCount::whereNotNull('started_at')->whereNotNull('submitted_at')->where('submitted_at', '>=', $from)->where('kind', '<>', 'owner')->get() as $count) {
+            $lines = $count->lines()->count();
+            $seconds = $count->started_at->diffInSeconds($count->submitted_at);
+            if ($lines >= 10 && $seconds < $lines * 3) {
+                $n += $this->alert('fast_count', "fast_count|{$count->id}", (int) $count->agency_id,
+                    ($agencies[$count->agency_id] ?? 'Una agencia') . ": firmó un conteo de {$lines} casillas en " . max(1, (int) round($seconds)) . ' segundos',
+                    ['lines' => ["Conteo #{$count->id}: abrió la lista el " . $count->started_at->format('d/m g:i:s a') . ' y firmó el ' . $count->submitted_at->format('d/m g:i:s a') . '.',
+                        'Contar de verdad lleva al menos unos segundos por talla: puede que solo haya escrito los números.']], 70);
+            }
+        }
+
+        return $n;
+    }
+
+    // ── La IA lee las conversaciones ───────────────────────────────────────────────────────────────────────────────
+
+    /** @return array{checked: int, alerts: int} */
+    public function conversations(): array
+    {
+        $out = ['checked' => 0, 'alerts' => 0];
+        if (!WatchAi::available()) {
+            return $out;
+        }
+        $limit = (int) (Setting::get(self::SETTING_AI_DAILY) ?? self::AI_DAILY);
+        $done = DB::table('custody_ai_checks')->where('created_at', '>=', now()->startOfDay())->count();
+        $checked = DB::table('custody_ai_checks')->pluck('order_id')->all();
+        $cases = CustodyCase::where('kind', 'return')->whereNotNull('order_id')->where('created_at', '>=', now()->subDays(3))
+            ->whereNotIn('order_id', $checked ?: [0])->orderBy('id')->get()->unique('order_id');
+        foreach ($cases as $case) {
+            if ($done >= $limit) {
+                break;
+            }
+            $order = Order::find($case->order_id);
+            if (!$order) {
+                continue;
+            }
+            $since = ($case->left_at ?? $case->created_at)->copy()->subHour();
+            $messages = DB::table('whatsapp_messages')->where('is_from_client', true)->where('created_at', '>=', $since)
+                ->where(fn ($q) => $q->where('order_id', $order->id)->orWhere(fn ($w) => $order->client_id ? $w->where('client_id', $order->client_id) : $w->whereRaw('1 = 0')))
+                ->orderBy('created_at')->limit(30)->get(['body', 'message_type', 'created_at']);
+            $done++;
+            if ($messages->isEmpty()) {
+                DB::table('custody_ai_checks')->insert(['order_id' => $order->id, 'verdict' => 'sin_mensajes', 'created_at' => now(), 'updated_at' => now()]);
+                continue;
+            }
+            $input = "Pedido {$order->number_label}: la agencia lo marcó «" . (string) DB::table('statuses')->where('id', $order->status_id)->value('description')
+                . '». Mensajes del cliente desde que salió con el motorizado:' . "\n"
+                . $messages->map(fn ($m) => '[' . Carbon::parse($m->created_at)->format('d/m H:i') . '] '
+                    . ($m->body ? CancellationInsights::mask((string) $m->body) : '[' . ($m->message_type ?: 'adjunto') . ']'))->implode("\n");
+            $answer = $this->ai->ask('revision_entrega', self::CONVERSATION_INSTRUCTIONS, self::CONVERSATION_SCHEMA, $input);
+            $out['checked']++;
+            if ($answer === null) {
+                $done--; // no cuenta: se vuelve a intentar mañana
+                continue;
+            }
+            DB::table('custody_ai_checks')->insert(['order_id' => $order->id, 'verdict' => $answer['veredicto'], 'phrase' => mb_substr((string) $answer['frase'], 0, 500),
+                'confidence' => (float) $answer['confianza'], 'created_at' => now(), 'updated_at' => now()]);
+            if ($answer['veredicto'] === 'entregado_probable' && (float) $answer['confianza'] >= 0.6) {
+                $agency = (string) (User::whereKey($case->agency_id)->value('names') ?? 'la agencia');
+                $out['alerts'] += $this->alert('delivered_unreported', "delivered_unreported|{$order->id}", (int) $case->agency_id,
+                    "{$agency}: el pedido {$order->number_label} se marcó «" . DB::table('statuses')->where('id', $order->status_id)->value('description') . '» pero el cliente escribió que lo recibió',
+                    ['quote' => (string) $answer['frase'], 'lines' => ['Lo dice la IA con ' . round((float) $answer['confianza'] * 100) . ' % de seguridad. Mira la conversación del pedido antes de decidir.']],
+                    90, null, (int) $order->id);
+            }
+        }
+
+        return $out;
+    }
+
+    public const CONVERSATION_INSTRUCTIONS = 'Eres el vigilante del inventario de una tienda que entrega a domicilio con motorizados de agencias. '
+        . 'Te paso los mensajes que escribió el cliente después de que su pedido salió con el motorizado; la agencia dice que no se entregó '
+        . '(rechazado o cancelado). Decide si el cliente dice o deja claro que SÍ recibió el producto o que ya pagó al recibirlo '
+        . '("ya me llegó", "gracias, lo recibí", un comprobante de pago al motorizado): entregado_probable. Si dice claramente que no lo recibió '
+        . 'o que no lo quiso: no_entregado. Si no hay nada que lo indique: sin_evidencia. En frase, copia la frase exacta del cliente que lo prueba '
+        . '(vacía si no hay). En confianza, de 0 a 1. No inventes nada: solo lo que dicen los mensajes.';
+
+    public const CONVERSATION_SCHEMA = [
+        'type' => 'object',
+        'additionalProperties' => false,
+        'required' => ['veredicto', 'frase', 'confianza'],
+        'properties' => [
+            'veredicto' => ['type' => 'string', 'enum' => ['entregado_probable', 'no_entregado', 'sin_evidencia']],
+            'frase' => ['type' => 'string'],
+            'confianza' => ['type' => 'number'],
+        ],
+    ];
+
+    // ── La explicación de cada faltante ────────────────────────────────────────────────────────────────────────────
+
+    public function explainOpen(int $max = 10): int
+    {
+        $n = 0;
+        foreach (CustodyCase::where('kind', 'count_short')->whereIn('status', CustodyCases::OPEN)->whereNull('explanation')->orderBy('id')->limit($max)->get() as $case) {
+            $case->explanation = $this->explain($case);
+            $case->save();
+            $n++;
+        }
+
+        return $n;
+    }
+
+    /** El faltante en palabras simples: con la IA si hay; si no, con los números del justificante. */
+    public function explain(CustodyCase $case): string
+    {
+        $s = app(CustodyStatement::class)->forCase($case);
+        $fallback = self::plainExplanation($s);
+        $alerts = DB::table('custody_alerts')->where('agency_id', $case->agency_id)->where('status', '<>', 'false_alarm')
+            ->where('created_at', '>=', now()->subDays(30))->pluck('title')->take(8)->implode("\n");
+        $input = "Faltante: {$s['piece']} en {$s['agency']}. {$s['why']}.\n"
+            . ($s['kind'] === 'count' ? "Saldo firmado: {$s['balance']['qty']} ({$s['balance']['text']}).\n"
+                . collect($s['lines'])->map(fn ($l) => "{$l['at']} | " . ($l['qty'] > 0 ? '+' : '') . "{$l['qty']} | {$l['text']}")->implode("\n")
+                . "\nDebería haber: {$s['expected']}. Contó: {$s['counted']}. Faltan: {$s['missing']}." : '')
+            . ($alerts ? "\nAlertas de esta agencia en 30 días:\n{$alerts}" : '');
+        $answer = $this->ai->ask('explicacion_faltante', 'Explica al dueño de la tienda, en español simple y en 2 o 3 frases, por qué falta esta mercancía en la '
+            . 'agencia y qué tiene en común con otras cosas que pasaron. Usa solo los datos que te paso; no inventes ni acuses sin prueba.',
+            ['type' => 'object', 'additionalProperties' => false, 'required' => ['texto'], 'properties' => ['texto' => ['type' => 'string']]], $input);
+
+        return trim((string) ($answer['texto'] ?? '')) ?: $fallback;
+    }
+
+    public static function plainExplanation(array $s): string
+    {
+        if (($s['kind'] ?? null) !== 'count') {
+            return "Falta {$s['missing']} de {$s['piece']} en {$s['agency']}: {$s['why']}.";
+        }
+        $in = collect($s['lines'])->where('qty', '>', 0)->sum('qty');
+        $out = -collect($s['lines'])->where('qty', '<', 0)->sum('qty');
+
+        return "Faltan {$s['missing']} de {$s['piece']} en {$s['agency']}. Desde el saldo firmado ({$s['balance']['qty']}) entraron {$in} y salieron {$out}: "
+            . "tenía que haber {$s['expected']} y la agencia contó {$s['counted']}.";
+    }
+
+    // ── El reporte de la mañana ────────────────────────────────────────────────────────────────────────────────────
+
+    /** @return array{verdict: string, summary: string, findings: array, source: string} */
+    public function report(): array
+    {
+        $facts = $this->facts();
+        $findings = $this->plainFindings($facts);
+        $source = 'numbers';
+        $summary = null;
+        $answer = $this->ai->ask('reporte_inventario', self::REPORT_INSTRUCTIONS, self::REPORT_SCHEMA, json_encode($facts, JSON_UNESCAPED_UNICODE));
+        if ($answer !== null) {
+            $findings = array_map(fn ($f) => ['gravedad' => $f['gravedad'], 'titulo' => $f['titulo'], 'prueba' => $f['prueba'], 'que_hacer' => $f['que_hacer']], $answer['hallazgos']);
+            $summary = (string) $answer['resumen'];
+            $source = 'ai';
+        }
+        $verdict = collect($findings)->contains('gravedad', 'alta') ? 'grave' : (collect($findings)->contains('gravedad', 'media') ? 'atencion' : 'bien');
+        $summary ??= $verdict === 'bien' ? 'El inventario está en orden: el libro cuadra y no hay nada sospechoso.'
+            : count($findings) . ($verdict === 'grave' ? ' cosas para revisar hoy, algunas graves.' : ' cosas para revisar hoy.');
+        DB::table('custody_reports')->updateOrInsert(['report_date' => now()->toDateString()],
+            ['verdict' => $verdict, 'summary' => $summary, 'findings' => json_encode($findings, JSON_UNESCAPED_UNICODE), 'source' => $source,
+                'created_at' => now(), 'updated_at' => now()]);
+
+        return ['verdict' => $verdict, 'summary' => $summary, 'findings' => $findings, 'source' => $source];
+    }
+
+    /** El reporte de hoy, si ya salió. */
+    public static function today(): ?array
+    {
+        $r = DB::table('custody_reports')->where('report_date', now()->toDateString())->first();
+
+        return $r ? ['date' => (string) $r->report_date, 'verdict' => $r->verdict, 'summary' => $r->summary, 'findings' => json_decode((string) $r->findings, true) ?: [],
+            'source' => $r->source] : null;
+    }
+
+    public const REPORT_INSTRUCTIONS = 'Eres el vigilante del inventario de una tienda que vende por Meta y entrega con agencias de motorizados en '
+        . 'Venezuela. Cada mañana le escribes al dueño (que no es programador) un reporte corto en español simple: si el inventario está bien, '
+        . 'qué es sospechoso (una posible pérdida o robo, un descuadre, algo que se está atrasando) y qué tiene que hacer él. Te paso los datos del '
+        . 'sistema en JSON. Cada hallazgo: gravedad (alta: posible robo o pérdida de dinero; media: algo que hay que revisar; baja: un detalle), '
+        . 'un título corto, la prueba con números del JSON y qué hacer (un paso concreto en el sistema). Si no hay nada, la lista va vacía y el '
+        . 'resumen lo dice. No inventes datos ni acuses a nadie sin prueba. El resumen, en 1 o 2 frases.';
+
+    public const REPORT_SCHEMA = [
+        'type' => 'object',
+        'additionalProperties' => false,
+        'required' => ['resumen', 'hallazgos'],
+        'properties' => [
+            'resumen' => ['type' => 'string'],
+            'hallazgos' => ['type' => 'array', 'items' => [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'required' => ['gravedad', 'titulo', 'prueba', 'que_hacer'],
+                'properties' => [
+                    'gravedad' => ['type' => 'string', 'enum' => ['alta', 'media', 'baja']],
+                    'titulo' => ['type' => 'string'],
+                    'prueba' => ['type' => 'string'],
+                    'que_hacer' => ['type' => 'string'],
+                ],
+            ]],
+        ],
+    ];
+
+    /** Todo lo que se ve hoy del inventario, para el reporte. */
+    public function facts(): array
+    {
+        $custody = app(CustodyCases::class);
+        $owner = $custody->needsOwner();
+        $receipts = app(Receipts::class)->facts();
+        $counts = app(StockCounts::class)->facts();
+        $agencies = collect(app(StockCounts::class)->overview()['agencies'])->map(fn ($a) => ['agencia' => $a['agency'], 'productos_ciertos' => "{$a['verified']} de {$a['products']}",
+            'cuadra_en_conteos' => $a['board']['accuracy'], 'devoluciones_a_tiempo' => $a['board']['returns_on_time'], 'faltantes_del_mes' => $a['board']['short_pieces'],
+            'por_descontar' => $a['board']['to_charge']])->values()->all();
+
+        return [
+            'fecha' => now()->format('d/m/Y'),
+            'libro_del_inventario' => array_map(fn ($f) => "{$f['where']}: {$f['text']}", app(LedgerCheck::class)->latest()),
+            'negativos_en_agencias' => DB::table('inventories as i')->join('warehouses as w', 'w.id', '=', 'i.warehouse_id')->whereNotNull('w.user_id')
+                ->where('i.quantity', '<', 0)->count(),
+            'alertas_abiertas' => DB::table('custody_alerts')->where('status', 'open')->orderByDesc('score')->limit(20)->get(['kind', 'title', 'score'])
+                ->map(fn ($a) => ['tipo' => self::KINDS[$a->kind] ?? $a->kind, 'que' => $a->title, 'gravedad' => (int) $a->score])->all(),
+            'por_devolver_vencidas' => CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->where('status', 'late')->count(),
+            'faltantes_por_decidir' => ['piezas' => (int) $owner->sum(fn ($c) => $c->remaining()), 'casos' => $owner->count()],
+            'recepciones' => ['diferencias_por_decidir' => count($receipts['differences']), 'sin_contar_mas_de_24h' => count($receipts['waiting'])],
+            'conteos' => ['por_revisar' => count($counts['review']), 'vencidos' => count($counts['overdue']), 'faltantes_por_decidir' => count($counts['short'])],
+            'en_la_calle_despues_del_cierre' => count(app(HoldRelease::class)->streetOverdue()),
+            'agencias' => $agencies,
+        ];
+    }
+
+    /** El reporte armado solo con los números (sin IA, o si la IA falla). */
+    public function plainFindings(array $f): array
+    {
+        $out = [];
+        foreach ($f['alertas_abiertas'] as $a) {
+            $out[] = ['gravedad' => $a['gravedad'] >= 80 ? 'alta' : 'media', 'titulo' => $a['que'], 'prueba' => $a['tipo'], 'que_hacer' => 'Revísala en «Conteos de las agencias» › Vigilante y márcala «Es real» o «Falsa alarma».'];
+        }
+        if ($f['libro_del_inventario']) {
+            $out[] = ['gravedad' => 'alta', 'titulo' => 'El libro del inventario no cuadra', 'prueba' => implode(' · ', array_slice($f['libro_del_inventario'], 0, 5)),
+                'que_hacer' => 'Mira «El libro del inventario» en Tu día y avísale a Claude.'];
+        }
+        if ($f['negativos_en_agencias'] > 0) {
+            $out[] = ['gravedad' => 'media', 'titulo' => "{$f['negativos_en_agencias']} productos en negativo en las agencias", 'prueba' => 'Salió más de lo que había.',
+                'que_hacer' => 'Pide un conteo de esos productos en «Conteos de las agencias».'];
+        }
+        if ($f['faltantes_por_decidir']['casos'] > 0) {
+            $out[] = ['gravedad' => 'media', 'titulo' => "{$f['faltantes_por_decidir']['piezas']} piezas faltantes sin decidir", 'prueba' => "{$f['faltantes_por_decidir']['casos']} casos en «Piezas en la calle».",
+                'que_hacer' => 'Decide cada una: Apareció, Pérdida o Descontar a la agencia.'];
+        }
+        if ($f['por_devolver_vencidas'] > 0) {
+            $out[] = ['gravedad' => 'media', 'titulo' => "{$f['por_devolver_vencidas']} piezas por devolver vencidas", 'prueba' => 'No volvieron a la agencia ni con el plazo extra.',
+                'que_hacer' => 'Revísalas en «Piezas en la calle».'];
+        }
+        if ($f['recepciones']['sin_contar_mas_de_24h'] > 0) {
+            $out[] = ['gravedad' => 'baja', 'titulo' => "{$f['recepciones']['sin_contar_mas_de_24h']} recepciones sin contar hace más de 24 horas", 'prueba' => 'Esa mercancía no se vende hasta que la agencia la firme.',
+                'que_hacer' => 'Pídele a la agencia que la cuente, o recíbela por ella con un motivo.'];
+        }
+        if ($f['conteos']['vencidos'] > 0) {
+            $out[] = ['gravedad' => 'media', 'titulo' => "{$f['conteos']['vencidos']} conteos vencidos sin firmar", 'prueba' => 'Las agencias no contaron a tiempo.', 'que_hacer' => 'Llámalas para que cuenten hoy.'];
+        }
+        if ($f['en_la_calle_despues_del_cierre'] > 0) {
+            $out[] = ['gravedad' => 'baja', 'titulo' => "{$f['en_la_calle_despues_del_cierre']} pedidos siguen en la calle después del cierre", 'prueba' => '«Asignado a repartidor» o «En ruta» de un día anterior.',
+                'que_hacer' => 'Aclara cada uno con su agencia.'];
+        }
+
+        return $out;
+    }
+
+    // ── Piezas sueltas ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Una alerta nueva (la misma no se repite). Devuelve 1 si es nueva. */
+    private function alert(string $kind, string $fingerprint, ?int $agencyId, string $title, array $evidence, int $score, ?int $productId = null, ?int $orderId = null): int
+    {
+        if (DB::table('custody_alerts')->where('fingerprint', mb_substr($fingerprint, 0, 120))->exists()) {
+            return 0;
+        }
+        $evidence['lines'] = array_values(array_filter($evidence['lines'] ?? [], fn ($l) => $l !== null && $l !== ''));
+        DB::table('custody_alerts')->insert([
+            'kind' => $kind, 'fingerprint' => mb_substr($fingerprint, 0, 120), 'agency_id' => $agencyId, 'product_id' => $productId, 'order_id' => $orderId,
+            'title' => mb_substr($title, 0, 250), 'evidence' => json_encode(array_merge(['lines' => []], $evidence), JSON_UNESCAPED_UNICODE),
+            'score' => max(1, min(100, $score)), 'status' => 'open', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return 1;
+    }
+
+    private function piece(int $productId, ?int $variantId): string
+    {
+        $p = DB::table('products')->where('id', $productId)->first(['title', 'showable_name']);
+        $name = trim(preg_replace('/\p{Cf}/u', '', (string) ($p ? ($p->title ?: $p->showable_name) : "producto {$productId}")));
+        $size = $variantId ? DB::table('product_variants')->where('id', $variantId)->value('title') : null;
+
+        return $name . ($size ? " (talla {$size})" : '');
+    }
+}

@@ -354,6 +354,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // .205: el conteo firmado de la agencia
         Route::get('/stock-counts/agency', [\App\Http\Controllers\StockCountController::class, 'agency']);
         Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
+        Route::post('/stock-counts/{count}/start', [\App\Http\Controllers\StockCountController::class, 'start']); // .207
     });
     Route::middleware('role:Admin')->group(function () {
         Route::get('/custody/overview', [\App\Http\Controllers\CustodyController::class, 'overview']);
@@ -369,6 +370,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/stock-counts/verify', [\App\Http\Controllers\StockCountController::class, 'verify']);
         Route::post('/stock-counts/{count}/accept', [\App\Http\Controllers\StockCountController::class, 'accept']);
         Route::post('/stock-counts/{count}/reopen', [\App\Http\Controllers\StockCountController::class, 'reopen']);
+        // .207: el vigilante del inventario
+        Route::get('/inventory-watch', [\App\Http\Controllers\InventoryWatchController::class, 'index']);
+        Route::post('/inventory-watch/alerts/{id}/decide', [\App\Http\Controllers\InventoryWatchController::class, 'decide']);
+        Route::post('/inventory-watch/toggle', [\App\Http\Controllers\InventoryWatchController::class, 'toggle']);
     });
 
     Route::get('/deliverer/stock/today', [DelivererStockController::class, 'mineToday']); // para repartidor

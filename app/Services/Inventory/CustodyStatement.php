@@ -46,7 +46,10 @@ class CustodyStatement
             'decision' => $case->decision,
         ];
         if ($case->kind === 'count_short' && $case->count_id) {
-            return $base + ['kind' => 'count'] + $this->forCount($case);
+            $s = $base + ['kind' => 'count'] + $this->forCount($case);
+
+            // .207: el faltante en palabras simples (la IA lo escribe de noche; mientras tanto, con los números)
+            return $s + ['explanation' => $case->explanation ?: Watch\Watchman::plainExplanation($s)];
         }
 
         return $base + ['kind' => 'history', 'history' => app(CustodyCases::class)->history($case)];

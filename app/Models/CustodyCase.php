@@ -18,6 +18,7 @@ class CustodyCase extends Model
         'decided_at', 'decided_by', 'decision_note', 'wait_until', 'unit_cost_usd', 'events',
         'transfer_id', 'purchase_id', // .204: lo que no cuadró al recibir
         'count_id', // .205: lo que faltó en un conteo
+        'explanation', // .207: el faltante en palabras simples
     ];
 
     protected $casts = [
