@@ -46,3 +46,34 @@ it('la misma entrada da siempre la misma salida', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 3)->sells(1, 50, 1.5)->stock(2, 50, 1)->sells(2, 50, 2.5);
     expect(peResumen($f))->toBe(peResumen($f));
 });
+
+// .210 (dueño, 05/12/2026, «apruebo»): los días sin stock no cuentan como "no se vendió"; la primera compra la decide el dueño.
+
+it('un producto agotado 3 de 7 días: lo entregado se divide entre los 4 días con stock, no entre 7', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['history_days' => 7])->stock(1, 50, 0);
+    foreach ([1, 2, 3, 4] as $ago) {
+        $f->in['delivered']['1|50|0'][$ago] = 2;
+    }
+    $sin = peResumen($f);
+    $f->stockout(1, 50, [5, 6, 7]);
+    $con = peResumen($f);
+    expect($sin['compras'])->toBe([[50, 1, 9, 9]])           // 8 en 7 días = 1,14 por día × 8 días
+        ->and($con['compras'])->toBe([[50, 1, 16, 16]]);    // 8 en 4 días = 2 por día × 8 días
+    $plan = (new PlanEngine())->compute($f->in);
+    expect(implode(' ', $plan['lines'][0]['reasons']))->toContain('3 días sin stock en 30: no cuentan como «no se vendió»');
+});
+
+it('la primera compra (en testeo o nunca comprado) sale en 0 con su ideal: la decide el dueño', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['first_purchase' => true])->stock(1, 50, 10)->sells(1, 50, 2);
+    $plan = (new PlanEngine())->compute($f->in);
+    expect([$plan['purchases'][0]['ideal'], $plan['purchases'][0]['recommended']])->toBe([6, 0])
+        ->and($plan['purchases'][0]['reason'])->toBe('Primera compra: la decides tú (lo ideal serían 6)');
+});
+
+it('el estado más estricto entre Reabastecimiento y Meta Ads', function () {
+    expect(\App\Services\Replenishment\PlanData::strictest('active', 'liquidation'))->toBe('liquidation')
+        ->and(\App\Services\Replenishment\PlanData::strictest('active', 'abandoned'))->toBe('discontinued')
+        ->and(\App\Services\Replenishment\PlanData::strictest('active', 'paused'))->toBe('paused')
+        ->and(\App\Services\Replenishment\PlanData::strictest('liquidation', 'paused'))->toBe('liquidation')
+        ->and(\App\Services\Replenishment\PlanData::strictest('active', 'normal'))->toBe('active');
+});

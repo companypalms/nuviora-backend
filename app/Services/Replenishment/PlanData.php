@@ -4,6 +4,7 @@ namespace App\Services\Replenishment;
 
 use App\Constants\OrderStatus;
 use App\Models\InventoryPurchase;
+use App\Models\InventoryTransfer;
 use App\Models\Setting;
 use App\Models\Warehouse;
 use App\Services\Finance\CashDashboard;
@@ -77,7 +78,15 @@ class PlanData
                 'in_transit' => $r['in_transit'], 'incoming' => [],
             ];
         }
-        foreach (InventoryPurchase::where('status', InventoryPurchase::PENDING)->get(['warehouse_id', 'product_id', 'quantity', 'expected_variants', 'expected_at']) as $pp) {
+        // .210: una compra con más de 7 días de atraso ya no se cuenta como si fuera a llegar (sale aparte, con aviso)
+        $overdue = [];
+        $lateLimit = date('Y-m-d', strtotime("{$today} -" . self::OVERDUE_DAYS . ' days'));
+        foreach (InventoryPurchase::where('status', InventoryPurchase::PENDING)->get(['id', 'warehouse_id', 'product_id', 'quantity', 'expected_variants', 'expected_at']) as $pp) {
+            if ($pp->expected_at !== null && $pp->expected_at->format('Y-m-d') < $lateLimit) {
+                $overdue[] = ['purchase_id' => (int) $pp->id, 'product_id' => (int) $pp->product_id, 'warehouse_id' => (int) $pp->warehouse_id,
+                    'quantity' => (int) $pp->quantity, 'expected_at' => $pp->expected_at->format('Y-m-d')];
+                continue;
+            }
             $split = array_map('intval', (array) ($pp->expected_variants ?? []));
             $rest = (int) $pp->quantity - array_sum($split);
             if ($rest > 0) {
@@ -90,26 +99,39 @@ class PlanData
             }
         }
 
-        // ---- Entregas por día (§22, §27): order_financials.delivered_date, en el almacén de la agencia de la orden ----
+        // .210: los traslados aprobados que todavía no salen: ya no están libres en el origen y ya vienen al destino
+        foreach (DB::table('inventory_transfer_lines as l')->join('inventory_transfers as t', 't.id', '=', 'l.transfer_id')
+            ->whereIn('t.status', InventoryTransfer::NOT_DISPATCHED)
+            ->get(['t.from_warehouse_id', 't.to_warehouse_id', 'l.product_id', 'l.variant_id', 'l.quantity']) as $pt) {
+            $v = (int) $pt->variant_id;
+            foreach ([[(int) $pt->from_warehouse_id, -1], [(int) $pt->to_warehouse_id, 1]] as [$w, $sign]) {
+                if (!isset($warehouses[$w])) {
+                    continue;
+                }
+                $k = "{$w}|{$pt->product_id}|{$v}";
+                $stock[$k] ??= ['available' => 0, 'reserved' => 0, 'physical' => 0, 'review' => 0, 'in_transit' => 0, 'incoming' => []];
+                if ($sign < 0) {
+                    $stock[$k]['available'] -= (int) $pt->quantity;
+                } else {
+                    $stock[$k]['in_transit'] += (int) $pt->quantity;
+                }
+            }
+        }
+
+        // ---- Entregas por día (§22, §27): order_financials.delivered_date; .210: en el almacén de donde salió la pieza ----
         $delivered = [];
-        $rows = DB::table('order_financials as f')
-            ->join('orders as o', 'o.id', '=', 'f.order_id')
-            ->join('order_products as op', 'op.order_id', '=', 'o.id')
-            ->where('f.outcome', 'delivered')->where('f.kind', '<>', 'return')
-            ->whereBetween('f.delivered_date', [$from30, $yesterday])
-            ->groupBy('o.agency_id', 'o.warehouse_id', 'op.product_id', 'op.variant_id', 'f.delivered_date')
-            ->selectRaw('o.agency_id, o.warehouse_id, op.product_id, op.variant_id, f.delivered_date AS day, SUM(op.quantity) AS units')
-            ->get();
-        foreach ($rows as $r) {
-            $w = $r->agency_id !== null ? ($agencyWarehouse[$r->agency_id] ?? null) : ($r->warehouse_id !== null ? (int) $r->warehouse_id : null);
-            if ($w === null || !isset($warehouses[(int) $w])) {
+        foreach ($this->deliveredRows($from30, $yesterday, $agencyWarehouse) as [$w, $p, $v, $day, $units]) {
+            if (!isset($warehouses[$w])) {
                 continue;
             }
-            $k = "{$w}|{$r->product_id}|" . (int) $r->variant_id;
-            $ago = $daysAgo($r->day);
-            $delivered[$k][$ago] = ($delivered[$k][$ago] ?? 0) + (float) $r->units;
+            $k = "{$w}|{$p}|{$v}";
+            $ago = $daysAgo($day);
+            $delivered[$k][$ago] = ($delivered[$k][$ago] ?? 0) + $units;
         }
         $delivered = $this->spreadUnsized($delivered, $variantsByProduct);
+
+        // .210: los días sin stock (de la foto diaria): empezó el día sin nada libre (la foto del día anterior) y no entregó
+        $stockoutDays = $this->stockoutDays($today, $delivered);
 
         // Días desde la última entrega (stock muerto, §74)
         $lastDelivery = [];
@@ -182,6 +204,10 @@ class PlanData
             ->get(['sp.product_id', 'sp.supplier_id', 's.name', 'sp.lead_time_days', 'sp.receiving_warehouse_id', 'sp.city_id', 'sp.expected_unit_cost_usd'])
             ->groupBy('product_id');
         $lastPurchase = PurchaseCost::for();
+        // .210: el estado de Meta Ads cuenta si es más estricto; la primera compra (en testeo o nunca comprado) la decide el dueño
+        $metaMode = DB::table('product_ad_settings')->pluck('mode', 'product_id');
+        $testing = DB::table('product_profiles')->where('phase', 'testing')->pluck('product_id')->flip();
+        $bought = DB::table('inventory_purchases')->where('status', InventoryPurchase::RECEIVED)->distinct()->pluck('product_id')->flip();
         $products = [];
         foreach (DB::table('products')->get(['id', 'title', 'showable_name']) as $p) {
             $set = $settings->get($p->id);
@@ -196,10 +222,13 @@ class PlanData
             $e = $eff->get($p->id);
             $products[(int) $p->id] = [
                 'name' => $p->showable_name ?: $p->title,
-                'status' => $set->commercial_status ?? 'active',
+                'status' => self::strictest($set->commercial_status ?? 'active', $metaMode[$p->id] ?? null),
+                'first_purchase' => isset($testing[$p->id]) || !isset($bought[$p->id]),
                 'coverage_days' => $set?->coverage_days !== null && $set !== null ? (float) $set->coverage_days : null,
                 'safety_days' => $set?->safety_days !== null && $set !== null ? (float) $set->safety_days : null,
-                'sin_stock_pct' => $set?->sin_stock_pct !== null && $set !== null ? (int) $set->sin_stock_pct : null,
+                // .210: lo que está en "Sin Stock" vale lo que de verdad se entrega de ese producto (o de todos)
+                'sin_stock_pct' => $set?->sin_stock_pct !== null && $set !== null ? (int) $set->sin_stock_pct
+                    : (int) round(100 * ($e && $e->created >= 10 ? (float) $e->delivered / (int) $e->created : $globalEff)),
                 'cities' => ($availability->get($p->id) ?? collect())->mapWithKeys(fn ($a) => [(int) $a->city_id => (bool) $a->is_available])->all(),
                 'has_variants' => !empty($variantsByProduct[(int) $p->id]),
                 'history_days' => $first ? max(0, $daysAgo($first)) : 0,
@@ -273,6 +302,8 @@ class PlanData
             'cpa' => $cpa,
             'cash_available' => $cash,
             'transfer_unit_cost' => $avgTrip !== null ? round((float) $avgTrip, 4) : null,
+            'stockout_days' => $stockoutDays,  // .210
+            'overdue_purchases' => $overdue,   // .210
         ];
     }
 
@@ -292,20 +323,102 @@ class PlanData
             $variantsByProduct[(int) $v->product_id][] = (int) $v->id;
         }
         $series = [];
-        $rows = DB::table('order_financials as f')->join('orders as o', 'o.id', '=', 'f.order_id')->join('order_products as op', 'op.order_id', '=', 'o.id')
-            ->where('f.outcome', 'delivered')->where('f.kind', '<>', 'return')->whereBetween('f.delivered_date', [$from, $to])
-            ->groupBy('o.agency_id', 'o.warehouse_id', 'op.product_id', 'op.variant_id')
-            ->selectRaw('o.agency_id, o.warehouse_id, op.product_id, op.variant_id, SUM(op.quantity) AS units')->get();
-        foreach ($rows as $r) {
-            $w = $r->agency_id !== null ? ($agencyWarehouse[$r->agency_id] ?? null) : ($r->warehouse_id !== null ? (int) $r->warehouse_id : null);
-            if ($w === null || (int) $w === $transit) {
+        foreach ($this->deliveredRows($from, $to, $agencyWarehouse) as [$w, $p, $v, , $units]) {
+            if ($w === $transit) {
                 continue;
             }
-            $k = "{$w}|{$r->product_id}|" . (int) $r->variant_id;
-            $series[$k][0] = ($series[$k][0] ?? 0) + (float) $r->units;
+            $series["{$w}|{$p}|{$v}"][0] = ($series["{$w}|{$p}|{$v}"][0] ?? 0) + $units;
         }
 
         return array_map(fn ($days) => array_sum($days), $this->spreadUnsized($series, $variantsByProduct));
+    }
+
+    /** .210: una compra con más de estos días de atraso no se cuenta como si fuera a llegar. */
+    public const OVERDUE_DAYS = 7;
+
+    /** .210: el estado más estricto entre el de Reabastecimiento y el de Meta Ads (liquidación o abandonado: no se compra). */
+    public static function strictest(string $inventory, ?string $meta): string
+    {
+        $order = ['active' => 0, 'paused' => 1, 'liquidation' => 2, 'discontinued' => 3];
+        $fromMeta = match ($meta) { 'paused' => 'paused', 'liquidation' => 'liquidation', 'abandoned' => 'discontinued', default => 'active' };
+
+        return ($order[$fromMeta] ?? 0) > ($order[$inventory] ?? 0) ? $fromMeta : $inventory;
+    }
+
+    /**
+     * .210: lo entregado entre dos fechas, en el almacén de donde salió la pieza (lo que apartó y no devolvió la orden); la
+     * orden sin movimientos (de antes de que el stock fuera por orden), en el almacén de su agencia.
+     *
+     * @return list<array{0:int, 1:int, 2:int, 3:string, 4:float}> [almacén, producto, talla (0 sin talla), día, unidades]
+     */
+    private function deliveredRows(string $from, string $to, $agencyWarehouse): array
+    {
+        $orders = DB::table('order_financials as f')->join('orders as o', 'o.id', '=', 'f.order_id')
+            ->where('f.outcome', 'delivered')->where('f.kind', '<>', 'return')->whereBetween('f.delivered_date', [$from, $to])
+            ->get(['o.id', 'o.agency_id', 'o.warehouse_id', 'f.delivered_date'])->keyBy('id');
+        $out = [];
+        $withMoves = [];
+        $warehouse = "CASE WHEN movement_type = 'out' THEN from_warehouse_id ELSE to_warehouse_id END";
+        foreach (array_chunk($orders->keys()->all(), 1000) as $chunk) {
+            $moves = DB::table('inventory_movements')->where('reference_type', \App\Services\Inventory\OrderStock::REFERENCE)->whereIn('reference_id', $chunk)
+                ->where('status', 'completed')->whereIn('movement_type', ['out', 'in'])
+                ->groupByRaw("reference_id, {$warehouse}, product_id, variant_id")
+                ->selectRaw("reference_id, {$warehouse} AS w, product_id, variant_id, SUM(CASE WHEN movement_type = 'out' THEN quantity ELSE -quantity END) AS net")->get();
+            foreach ($moves as $m) {
+                $withMoves[(int) $m->reference_id] = true;
+                if ((float) $m->net > 0 && $m->w !== null) {
+                    $out[] = [(int) $m->w, (int) $m->product_id, (int) $m->variant_id, (string) $orders[$m->reference_id]->delivered_date, (float) $m->net];
+                }
+            }
+        }
+        $rest = $orders->keys()->reject(fn ($id) => isset($withMoves[$id]))->all();
+        foreach (array_chunk($rest, 1000) as $chunk) {
+            foreach (DB::table('order_products')->whereIn('order_id', $chunk)->get(['order_id', 'product_id', 'variant_id', 'quantity']) as $op) {
+                $o = $orders[$op->order_id];
+                $w = $o->agency_id !== null ? ($agencyWarehouse[$o->agency_id] ?? null) : ($o->warehouse_id !== null ? (int) $o->warehouse_id : null);
+                if ($w !== null) {
+                    $out[] = [(int) $w, (int) $op->product_id, (int) $op->variant_id, (string) $o->delivered_date, (float) $op->quantity];
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * .210: los días sin stock de los últimos 30, por "almacén|producto" (días atrás => true): el día empezó sin nada libre
+     * (la foto del día anterior en 0 o menos) y no se entregó nada. Sin foto, el día no cuenta como sin stock.
+     */
+    private function stockoutDays(string $today, array $delivered): array
+    {
+        $out = [];
+        try {
+            $rows = DB::table('stock_daily_snapshots')->where('snapshot_date', '>=', date('Y-m-d', strtotime("{$today} -31 days")))
+                ->where('snapshot_date', '<', $today)->groupBy('snapshot_date', 'warehouse_id', 'product_id')
+                ->selectRaw('snapshot_date, warehouse_id, product_id, SUM(COALESCE(available, stock)) AS free')->get();
+        } catch (\Throwable $e) {
+            return [];
+        }
+        $soldByDay = [];
+        foreach ($delivered as $k => $days) {
+            [$w, $p] = explode('|', $k);
+            foreach ($days as $ago => $units) {
+                $soldByDay["{$w}|{$p}"][$ago] = ($soldByDay["{$w}|{$p}"][$ago] ?? 0) + $units;
+            }
+        }
+        foreach ($rows as $r) {
+            if ((float) $r->free > 0) {
+                continue;
+            }
+            // La foto de la noche del día D es como empezó el día D+1
+            $ago = (int) round((strtotime($today) - strtotime(substr((string) $r->snapshot_date, 0, 10))) / 86400) - 1;
+            $k = "{$r->warehouse_id}|{$r->product_id}";
+            if ($ago >= 1 && $ago <= 30 && empty($soldByDay[$k][$ago])) {
+                $out[$k][$ago] = true;
+            }
+        }
+
+        return $out;
     }
 
     /**

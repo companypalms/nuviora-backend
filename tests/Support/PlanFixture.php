@@ -33,6 +33,7 @@ class PlanFixture
             'cpa' => [],
             'cash_available' => null,
             'transfer_unit_cost' => null,
+            'stockout_days' => [], // .210
         ];
     }
 
@@ -59,6 +60,16 @@ class PlanFixture
     {
         $this->in['stock']["{$w}|{$p}|0"] = ['available' => $available, 'reserved' => $reserved, 'physical' => $available + $reserved, 'review' => 0,
             'in_transit' => 0, 'incoming' => []];
+
+        return $this;
+    }
+
+    /** .210: el almacén no tuvo stock de ese producto esos días (días atrás). */
+    public function stockout(int $w, int $p, array $agos): self
+    {
+        foreach ($agos as $ago) {
+            $this->in['stockout_days']["{$w}|{$p}"][$ago] = true;
+        }
 
         return $this;
     }

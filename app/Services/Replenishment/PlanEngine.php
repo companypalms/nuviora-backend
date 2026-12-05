@@ -33,10 +33,14 @@ namespace App\Services\Replenishment;
  * se visita si entre lo que entra y lo que sale suma el mínimo; un traslado se mantiene solo si su origen y su destino se
  * visitan. La compra llega al almacén de recepción del proveedor (§20) y de ahí se reparte con traslados que dependen de
  * la recepción (§57–§59).
+ *
+ * .210 (dueño, 05/12/2026, «apruebo»): los días sin stock (de la foto diaria) no cuentan como "no se vendió": lo entregado
+ * se divide solo entre los días con mercancía (lo de "Sin Stock" sigue sobre todos los días, porque es demanda que no se
+ * atendió). La primera compra de un producto (en testeo o nunca comprado) la decide el dueño: sale en 0 con su ideal.
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-2'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado)
+    public const VERSION = 'm5-plan-3'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra
 
     private array $in;
     private array $s;
@@ -98,10 +102,13 @@ class PlanEngine
             foreach ([7, 14, 30] as $win) {
                 if ($win === 7 || $hist >= $win) {
                     $span = $win === 7 ? max(1, min(7, $hist ?: 7)) : $win;
-                    $l['windows'][$win] = ['span' => $span, 'delivered' => $this->sumDays($l['days'], $span), 'sin_stock' => 0.0];
+                    // .210: los días sin stock no cuentan para lo entregado
+                    $out = count(array_filter(array_keys($in['stockout_days']["{$l['warehouse_id']}|{$l['product_id']}"] ?? []), fn ($ago) => $ago >= 1 && $ago <= $span));
+                    $l['windows'][$win] = ['span' => $span, 'in_stock' => max(0, $span - $out), 'delivered' => $this->sumDays($l['days'], $span), 'sin_stock' => 0.0];
                 }
             }
             $l['delivered30'] = $this->sumDays($l['days'], 30);
+            $l['stockout30'] = count($in['stockout_days']["{$l['warehouse_id']}|{$l['product_id']}"] ?? []);
         }
         unset($l);
         // Sin Stock: por ciudad, repartido entre sus almacenes según lo que entrega cada uno (o en partes iguales)
@@ -124,7 +131,7 @@ class PlanEngine
             $sumW = 0.0;
             $base = 0.0;
             foreach ($l['windows'] as $win => $w) {
-                $rate = ($w['delivered'] + $w['sin_stock']) / $w['span'];
+                $rate = ($w['in_stock'] > 0 ? $w['delivered'] / $w['in_stock'] : 0.0) + $w['sin_stock'] / $w['span'];
                 $l['rates'][$win] = round($rate, 4);
                 $base += $rate * $windowWeight[$win];
                 $sumW += $windowWeight[$win];
@@ -193,6 +200,9 @@ class PlanEngine
                     $reasons[] = 'Forecast con histórico limitado: sale de los pedidos de prueba y de Meta';
                 }
                 $limited = true;
+            }
+            if ($l['stockout30'] > 0) {
+                $reasons[] = "{$l['stockout30']} días sin stock en 30: no cuentan como «no se vendió»";
             }
             $paused = $prod['status'] === 'paused';
             if ($l['allowed'] && ($paused || $g['all_paused'])) {
@@ -284,6 +294,9 @@ class PlanEngine
                 if (in_array($prod['status'], ['liquidation', 'discontinued'], true)) {
                     $rec = 0;
                     $notes['status'] = $prod['status'] === 'liquidation' ? 'Producto en liquidación: no se compra (§13)' : 'Producto descontinuado: no se compra (§13)';
+                } elseif (!empty($prod['first_purchase'])) {
+                    $rec = 0; // .210: la primera compra la decide el dueño
+                    $notes['first'] = 'first';
                 } elseif ($g['dying']) {
                     $rec = 0;
                     $notes['dying'] = 'Demanda cayendo con campañas pausadas o CPA negativo: no reponer, evaluar liquidación (§75)';
@@ -302,6 +315,9 @@ class PlanEngine
             }
             if ($ideal <= 0) {
                 continue;
+            }
+            if (isset($notes['first'])) {
+                $notes['first'] = "Primera compra: la decides tú (lo ideal serían {$ideal})";
             }
             $supplier = $prod['supplier'] ?? null;
             $receiving = $supplier['receiving_warehouse_id'] ?? null;

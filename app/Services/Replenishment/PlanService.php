@@ -47,6 +47,9 @@ class PlanService
         $input = $this->data->build($coverage);
         $plan = $this->engine->compute($input);
         $plan['pending_settings'] = $this->config->pending();
+        // .210: las compras con más de 7 días de atraso no se cuentan: salen aparte, con su aviso
+        $names = DB::table('products')->pluck('title', 'id');
+        $plan['overdue_purchases'] = array_map(fn ($o) => $o + ['product' => (string) ($names[$o['product_id']] ?? '')], $input['overdue_purchases'] ?? []);
 
         $id = DB::transaction(function () use ($plan, $settings, $coverage) {
             $id = DB::table('inventory_forecasts')->insertGetId([

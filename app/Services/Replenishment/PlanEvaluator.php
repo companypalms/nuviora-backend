@@ -260,6 +260,17 @@ class PlanEvaluator
         foreach ($rows as $r) {
             $out["{$r->city_id}|{$r->product_id}|" . (int) $r->variant_id] = true;
         }
+        // .210: y los días que la foto diaria dice que un almacén de la ciudad se quedó sin nada libre
+        try {
+            $zero = DB::table('stock_daily_snapshots as s')->join('warehouses as w', 'w.id', '=', 's.warehouse_id')->whereNotNull('w.city_id')
+                ->whereBetween('s.snapshot_date', [$from, $to])->groupBy('s.snapshot_date', 'w.city_id', 's.product_id', 's.variant_id')
+                ->havingRaw('SUM(COALESCE(s.available, s.stock)) <= 0')->get(['w.city_id', 's.product_id', 's.variant_id']);
+            foreach ($zero as $r) {
+                $out["{$r->city_id}|{$r->product_id}|" . (int) $r->variant_id] = true;
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         return $out;
     }
