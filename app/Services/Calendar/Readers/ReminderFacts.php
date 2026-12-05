@@ -205,6 +205,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .205: los conteos por revisar, los vencidos y lo que faltó en un conteo (si falla, el recordatorio no sale)
+        try {
+            $facts['stock_counts'] = app(\App\Services\Inventory\StockCounts::class)->facts();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .201: los pedidos que siguen con el motorizado después del cierre de su agencia (si falla, el recordatorio no sale)
         try {
             $facts['inventory_street'] = app(\App\Services\Inventory\HoldRelease::class)->streetOverdue();

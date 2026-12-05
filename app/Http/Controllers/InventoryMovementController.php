@@ -288,6 +288,10 @@ class InventoryMovementController extends Controller
      */
     public function adjust(Request $request)
     {
+        // .205 (dueño, 05/12/2026): en el almacén de una agencia el stock se corrige con un conteo, no a mano
+        if (\App\Services\Inventory\StockCounts::enabled() && \App\Services\Inventory\CustodyCases::agencyOf((int) $request->input('warehouse_id'))) {
+            return response()->json(['success' => false, 'message' => 'En una agencia el stock se corrige con un conteo: en Inventario › «Conteos de las agencias» pide uno o anota el que te pasó la agencia.'], 422);
+        }
         $validator = Validator::make($request->all(), [
             'product_id' => 'required|exists:products,id',
             'warehouse_id' => 'required|exists:warehouses,id',

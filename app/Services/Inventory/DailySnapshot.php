@@ -26,51 +26,12 @@ class DailySnapshot
     public function take(?Carbon $day = null): int
     {
         $date = ($day ?? now())->toDateString();
-        $transit = Warehouse::transitId();
-        $rows = [];
-        $row = function (int $w, int $p, int $v) use (&$rows) {
-            $key = "{$w}|{$p}|{$v}";
-            $rows[$key] ??= ['warehouse_id' => $w, 'product_id' => $p, 'variant_id' => $v, 'stock' => 0, 'review' => 0,
-                'to_return' => 0, 'held_shelf' => 0, 'held_street' => 0];
-
-            return $key;
-        };
-
-        // Lo del almacén por talla, y lo que sobra del total sin talla (como Inventory\StockStatus)
-        $variants = DB::table('inventory_variants')->where('warehouse_id', '<>', $transit)
-            ->get(['warehouse_id', 'product_id', 'variant_id', 'quantity', 'defective_stock'])
-            ->groupBy(fn ($r) => "{$r->warehouse_id}|{$r->product_id}");
-        foreach (DB::table('inventories')->where('warehouse_id', '<>', $transit)->get(['warehouse_id', 'product_id', 'quantity', 'defective_stock']) as $inv) {
-            $w = (int) $inv->warehouse_id;
-            $p = (int) $inv->product_id;
-            $byVariant = $variants["{$w}|{$p}"] ?? collect();
-            foreach ($byVariant as $iv) {
-                $key = $row($w, $p, (int) $iv->variant_id);
-                $rows[$key]['stock'] += (int) $iv->quantity;
-                $rows[$key]['review'] += (int) $iv->defective_stock;
-            }
-            $key = $row($w, $p, 0);
-            $rows[$key]['stock'] += (int) $inv->quantity - (int) $byVariant->sum('quantity');
-            $rows[$key]['review'] += (int) $inv->defective_stock - (int) $byVariant->sum('defective_stock');
-        }
-
-        foreach ($this->held() as $h) {
-            if ((int) $h->warehouse_id === $transit) {
-                continue;
-            }
-            $rows[$row((int) $h->warehouse_id, (int) $h->product_id, (int) $h->variant_id)][$h->street ? 'held_street' : 'held_shelf'] += (int) $h->held;
-        }
-
-        $open = DB::table('custody_cases')->whereIn('status', CustodyCases::OPEN)->whereIn('kind', CustodyCases::RETURN_KINDS)
-            ->groupBy('warehouse_id', 'product_id', 'variant_id')
-            ->selectRaw('warehouse_id, product_id, variant_id, SUM(quantity - quantity_back) AS n')->get();
-        foreach ($open as $c) {
-            $rows[$row((int) $c->warehouse_id, (int) $c->product_id, (int) $c->variant_id)]['to_return'] += (int) $c->n;
-        }
+        $rows = $this->current();
 
         $stamp = now();
         $insert = [];
         foreach ($rows as $r) {
+            unset($r['absent']);
             $empty = !$r['stock'] && !$r['review'] && !$r['to_return'] && !$r['held_shelf'] && !$r['held_street'];
             if ($empty && $r['variant_id'] !== 0) {
                 continue; // una talla en 0 no hace falta: el producto ya deja su fila
@@ -86,6 +47,68 @@ class DailySnapshot
         });
 
         return count($insert);
+    }
+
+    /**
+     * Lo que hay ahora, por "almacén|producto|talla" (0 = sin talla): el stock (sin lo apartado, con lo en revisión), lo en
+     * revisión, lo por devolver (to_return), lo apartado en la bodega y en la calle, y (.205) lo que está en revisión pero no
+     * en el estante (absent: lo por devolver y los faltantes de una recepción o de un conteo). Lo usa también el conteo.
+     *
+     * @return array<string, array{warehouse_id:int, product_id:int, variant_id:int, stock:int, review:int, to_return:int, held_shelf:int, held_street:int, absent:int}>
+     */
+    public function current(?int $warehouseId = null): array
+    {
+        $transit = Warehouse::transitId();
+        $rows = [];
+        $row = function (int $w, int $p, int $v) use (&$rows) {
+            $key = "{$w}|{$p}|{$v}";
+            $rows[$key] ??= ['warehouse_id' => $w, 'product_id' => $p, 'variant_id' => $v, 'stock' => 0, 'review' => 0,
+                'to_return' => 0, 'held_shelf' => 0, 'held_street' => 0, 'absent' => 0];
+
+            return $key;
+        };
+
+        // Lo del almacén por talla, y lo que sobra del total sin talla (como Inventory\StockStatus)
+        $variants = DB::table('inventory_variants')->where('warehouse_id', '<>', $transit)
+            ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
+            ->get(['warehouse_id', 'product_id', 'variant_id', 'quantity', 'defective_stock'])
+            ->groupBy(fn ($r) => "{$r->warehouse_id}|{$r->product_id}");
+        $inventories = DB::table('inventories')->where('warehouse_id', '<>', $transit)->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
+            ->get(['warehouse_id', 'product_id', 'quantity', 'defective_stock']);
+        foreach ($inventories as $inv) {
+            $w = (int) $inv->warehouse_id;
+            $p = (int) $inv->product_id;
+            $byVariant = $variants["{$w}|{$p}"] ?? collect();
+            foreach ($byVariant as $iv) {
+                $key = $row($w, $p, (int) $iv->variant_id);
+                $rows[$key]['stock'] += (int) $iv->quantity;
+                $rows[$key]['review'] += (int) $iv->defective_stock;
+            }
+            $key = $row($w, $p, 0);
+            $rows[$key]['stock'] += (int) $inv->quantity - (int) $byVariant->sum('quantity');
+            $rows[$key]['review'] += (int) $inv->defective_stock - (int) $byVariant->sum('defective_stock');
+        }
+
+        foreach ($this->held() as $h) {
+            if ((int) $h->warehouse_id === $transit || ($warehouseId && (int) $h->warehouse_id !== $warehouseId)) {
+                continue;
+            }
+            $rows[$row((int) $h->warehouse_id, (int) $h->product_id, (int) $h->variant_id)][$h->street ? 'held_street' : 'held_shelf'] += (int) $h->held;
+        }
+
+        $open = DB::table('custody_cases')->whereIn('status', CustodyCases::OPEN)->whereIn('kind', CustodyCases::IN_REVIEW_KINDS)
+            ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
+            ->groupBy('warehouse_id', 'product_id', 'variant_id', 'kind')
+            ->selectRaw('warehouse_id, product_id, variant_id, kind, SUM(quantity - quantity_back) AS n')->get();
+        foreach ($open as $c) {
+            $key = $row((int) $c->warehouse_id, (int) $c->product_id, (int) $c->variant_id);
+            $rows[$key]['absent'] += (int) $c->n;
+            if (in_array($c->kind, CustodyCases::RETURN_KINDS, true)) {
+                $rows[$key]['to_return'] += (int) $c->n;
+            }
+        }
+
+        return $rows;
     }
 
     /**
@@ -195,7 +218,7 @@ class DailySnapshot
             ->where('m.status', 'completed')
             ->whereIn('m.movement_type', ['out', 'in'])
             ->where(fn ($q) => $q->whereNull('o.status_id')->orWhere('o.status_id', '<>', $delivered))
-            ->groupByRaw("{$warehouse}, m.product_id, m.variant_id, {$isStreet}")
+            ->groupByRaw("{$warehouse}, m.product_id, m.variant_id" . ($street ? ", {$isStreet}" : ''))
             ->selectRaw("{$warehouse} AS warehouse_id, m.product_id, COALESCE(m.variant_id, 0) AS variant_id, {$isStreet} AS street,
                 SUM(CASE WHEN m.movement_type = 'out' THEN m.quantity ELSE -m.quantity END) AS held")
             ->havingRaw("SUM(CASE WHEN m.movement_type = 'out' THEN m.quantity ELSE -m.quantity END) <> 0")

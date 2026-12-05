@@ -45,6 +45,7 @@ class Receipts
         'purchase_short' => ['found', 'lost', 'charge', 'wait'],
         'transfer_over' => ['add', 'ignore'],
         'purchase_diff' => ['counted', 'invoice'],
+        'count_short' => ['found', 'lost', 'charge', 'wait'], // .205: lo que faltó en un conteo
     ];
 
     public const LABELS = [
@@ -126,6 +127,10 @@ class Receipts
     public function countTransfer(InventoryTransfer $transfer, array $counts, int $by, ?string $ip): array
     {
         $counted = $this->countedMap($counts);
+        // .205: lo que estaba en 0 en la agencia ya es cierto (desde ahí todo lo que entra se cuenta y se firma)
+        foreach ($transfer->lines()->pluck('product_id')->unique() as $productId) {
+            app(StockCounts::class)->verifyEmpty((int) $transfer->to_warehouse_id, (int) $productId);
+        }
 
         return DB::transaction(function () use ($transfer, $counted, $by, $ip) {
             ['transfer' => $t, 'extra' => $extra] = $this->transfers->receiveCounted($transfer, $counted, $by, $ip);
@@ -171,6 +176,8 @@ class Receipts
      */
     public function countPurchase(InventoryPurchase $purchase, array $counts, int $by, ?string $ip): array
     {
+        app(StockCounts::class)->verifyEmpty((int) $purchase->warehouse_id, (int) $purchase->product_id); // .205
+
         return DB::transaction(function () use ($purchase, $counts, $by, $ip) {
             $p = InventoryPurchase::lockForUpdate()->findOrFail($purchase->id);
             if ($p->status !== InventoryPurchase::PENDING || $p->count_status !== 'awaiting') {

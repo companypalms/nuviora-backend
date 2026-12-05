@@ -110,6 +110,14 @@ final class ReminderRules
             'help' => 'Lo que llega a una agencia entra solo cuando la agencia lo cuenta y lo firma. Aquí está lo que no cuadró (decide cada caso en «Piezas en la calle») y lo que lleva más de 24 horas en camino sin contar: mientras no lo cuente, esas piezas no se venden (puedes «Recibir por la agencia» en Inventario › En camino, con un motivo).',
             'link' => '/piezas-en-la-calle',
         ],
+        // .205 (dueño, 05/12/2026: "que cuenten todos los sábados al finalizar la jornada"): los conteos por revisar, los
+        // vencidos y lo que faltó en un conteo (solo sale si hay algo)
+        'stock_counts' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Conteos de las agencias',
+            'help' => 'Cada sábado, al cierre, cada agencia cuenta todo lo de su bodega y lo firma. Aquí está lo que tienes que revisar (los conteos con diferencias), los conteos que vencieron sin firmar y lo que faltó en un conteo de un producto que ya era cierto.',
+            'link' => '/conteos-agencias',
+        ],
         // .201 (dueño, 05/12/2026: "los motorizados no deberían tener piezas acaparadas"): lo que sigue con el motorizado
         // después del cierre de su agencia (solo sale si hay algo)
         'inventory_street' => [
@@ -460,6 +468,30 @@ final class ReminderRules
                     ...array_map(fn (array $w) => ['label' => $w['label'], 'value' => $w['warehouse'], 'note' => 'En camino desde ' . $w['since'] . ', sin contar'], $waiting),
                 ], 0, 30);
                 $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
+                break;
+
+            case 'stock_counts':
+                $counts = $isToday ? ($facts['stock_counts'] ?? []) : [];
+                $review = $counts['review'] ?? [];
+                $overdue = $counts['overdue'] ?? [];
+                $short = $counts['short'] ?? [];
+                if ($review === [] && $overdue === [] && $short === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $parts = array_filter([
+                    $review ? (count($review) === 1 ? '1 por revisar' : count($review) . ' por revisar') : null,
+                    $overdue ? (count($overdue) === 1 ? '1 vencido' : count($overdue) . ' vencidos') : null,
+                    $short ? (count($short) === 1 ? '1 faltante por decidir' : count($short) . ' faltantes por decidir') : null,
+                ]);
+                $out['title'] = 'Conteos: ' . implode(' · ', $parts);
+                $out['details'] = 'Los conteos se revisan en «Conteos de las agencias»; los faltantes se deciden en «Piezas en la calle».';
+                $out['lines'] = array_slice([
+                    ...array_map(fn (array $c) => ['label' => $c['agency'], 'value' => 'Por revisar', 'note' => "Firmado el {$c['when']} · " . ($c['diffs'] === 1 ? '1 diferencia' : "{$c['diffs']} diferencias")], $review),
+                    ...array_map(fn (array $c) => ['label' => $c['agency'], 'value' => 'Vencido', 'note' => "Tenía que firmarlo antes del {$c['due']}"], $overdue),
+                    ...array_map(fn (array $c) => ['label' => $c['order'] . ' · ' . $c['product'] . ($c['size'] ? " ({$c['size']})" : ''), 'value' => $c['agency'], 'note' => $c['why']], $short),
+                ], 0, 30);
+                $out['actions'] = [['label' => 'Ir a Conteos de las agencias', 'link' => $rule['link']]];
                 break;
 
             case 'inventory_street':

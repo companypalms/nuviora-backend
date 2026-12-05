@@ -41,7 +41,7 @@ class CustodyCases
     public const OPEN = ['pending', 'extended', 'late', 'missing'];
 
     /** .204: los casos cuyas piezas esperan en revisión en la agencia (un sobrante o una compra sin decidir no están en el stock). */
-    public const IN_REVIEW_KINDS = ['return', 'exchange', 'transfer_short', 'purchase_short'];
+    public const IN_REVIEW_KINDS = ['return', 'exchange', 'transfer_short', 'purchase_short', 'count_short'];
 
     /** Lo por devolver de verdad (lo que salió con el motorizado); lo demás es de una recepción (.204). */
     public const RETURN_KINDS = ['return', 'exchange'];
@@ -246,7 +246,7 @@ class CustodyCases
         if ($qty <= 0) {
             return ['ok' => false, 'message' => 'Esa pieza ya llegó.'];
         }
-        if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short'], true) && !$damaged) {
+        if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short', 'count_short'], true) && !$damaged) {
             $result = $this->review->resolve($case->warehouse_id, $case->product_id, $case->variant_id ? ProductVariant::find($case->variant_id) : null,
                 $qty, 'restock', 'Llegó a la agencia (' . $this->sourceLabel($case) . ').');
             if (!$result['ok']) {
@@ -365,7 +365,7 @@ class CustodyCases
             $n = $case->remaining();
             $result = $this->review->resolve($case->warehouse_id, $case->product_id, $case->variant_id ? ProductVariant::find($case->variant_id) : null,
                 $n, 'discard', ($decision === 'charge' ? 'Se descuenta a la agencia' : 'Pérdida') . ': '
-                . ($case->order_id ? 'no volvió' : 'faltó al recibir') . ' (' . $this->sourceLabel($case) . ').');
+                . ($case->order_id ? 'no volvió' : ($case->count_id ? 'faltó en el conteo' : 'faltó al recibir')) . ' (' . $this->sourceLabel($case) . ').');
             if (!$result['ok']) {
                 return ['ok' => false, 'message' => $result['message']];
             }
@@ -518,7 +518,7 @@ class CustodyCases
     public static function openFor(int $warehouseId, int $productId, ?int $variantId): int
     {
         return (int) CustodyCase::whereIn('status', self::OPEN)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
-            ->whereIn('kind', ['return', 'transfer_short', 'purchase_short'])
+            ->whereIn('kind', ['return', 'transfer_short', 'purchase_short', 'count_short'])
             ->when($variantId, fn ($q) => $q->where('variant_id', $variantId))
             ->sum(DB::raw('quantity - quantity_back'));
     }
@@ -696,6 +696,7 @@ class CustodyCases
         return match (true) {
             (bool) $case->transfer_id => "Traslado #{$case->transfer_id}",
             (bool) $case->purchase_id => "Compra #{$case->purchase_id}",
+            (bool) $case->count_id => "Conteo #{$case->count_id}",
             default => 'pedido ' . (Order::find($case->order_id)?->number_label ?? "#{$case->order_id}"),
         };
     }

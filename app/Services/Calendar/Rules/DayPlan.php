@@ -49,6 +49,7 @@ final class DayPlan
         'inventory_street' => ['priority' => 'alta', 'minutes' => 10],
         'custody_missing' => ['priority' => 'alta', 'minutes' => 10],
         'receipt_check' => ['priority' => 'alta', 'minutes' => 10],
+        'stock_counts' => ['priority' => 'alta', 'minutes' => 15],
         'inventory' => ['priority' => 'normal', 'minutes' => 10],
         'meta_analysis' => ['priority' => 'alta', 'minutes' => 15],
         'meta_queue' => ['priority' => 'normal', 'minutes' => 10],

@@ -348,12 +348,23 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // .204: lo que llega a la agencia se cuenta y se firma
         Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);
         Route::post('/custody/receipts/count', [\App\Http\Controllers\CustodyController::class, 'count']);
+        // .205: el conteo firmado de la agencia
+        Route::get('/stock-counts/agency', [\App\Http\Controllers\StockCountController::class, 'agency']);
+        Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
     });
     Route::middleware('role:Admin')->group(function () {
         Route::get('/custody/overview', [\App\Http\Controllers\CustodyController::class, 'overview']);
         Route::get('/custody/cases/{case}', [\App\Http\Controllers\CustodyController::class, 'show']);
         Route::post('/custody/cases/{case}/decide', [\App\Http\Controllers\CustodyController::class, 'decide']);
         Route::post('/custody/cases/{case}/swap', [\App\Http\Controllers\CustodyController::class, 'swap']);
+        // .205: «Conteos de las agencias»
+        Route::get('/stock-counts/overview', [\App\Http\Controllers\StockCountController::class, 'overview']);
+        Route::get('/stock-counts/products', [\App\Http\Controllers\StockCountController::class, 'products']);
+        Route::post('/stock-counts/spot', [\App\Http\Controllers\StockCountController::class, 'spot']);
+        Route::post('/stock-counts/owner-entry', [\App\Http\Controllers\StockCountController::class, 'ownerEntry']);
+        Route::post('/stock-counts/verify', [\App\Http\Controllers\StockCountController::class, 'verify']);
+        Route::post('/stock-counts/{count}/accept', [\App\Http\Controllers\StockCountController::class, 'accept']);
+        Route::post('/stock-counts/{count}/reopen', [\App\Http\Controllers\StockCountController::class, 'reopen']);
     });
 
     Route::get('/deliverer/stock/today', [DelivererStockController::class, 'mineToday']); // para repartidor

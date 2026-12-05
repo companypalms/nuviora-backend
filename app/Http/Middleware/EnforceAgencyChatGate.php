@@ -21,6 +21,8 @@ class EnforceAgencyChatGate
         'api/internal-chat/*',
         // .202: confirmar lo que llegó a la agencia nunca se bloquea (si no, la pieza no se puede vender)
         'api/custody/*',
+        // .205: el conteo de la semana tampoco
+        'api/stock-counts/*',
         'api/user/data',
         'api/logout',
     ];
