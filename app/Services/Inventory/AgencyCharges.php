@@ -1,0 +1,163 @@
+<?php
+
+namespace App\Services\Inventory;
+
+use App\Models\AgencyCharge;
+use App\Models\AgencyWeeklyClosure;
+use App\Models\CustodyCase;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * .206 El descuento a la agencia (dueño, 05/12/2026: "precio de venta. apruebo"): cuando el dueño decide «Descontar a la
+ * agencia» en un faltante, el monto (al precio de venta; lo puede cambiar) queda por descontar. Se reserva en el cierre
+ * semanal de esa agencia que está listo para pago (la deuda con la agencia baja), en orden, mientras alcance; lo que no
+ * alcanza pasa a la semana siguiente. Al pagar el cierre queda descontado. Mientras no se pague, se puede deshacer.
+ */
+class AgencyCharges
+{
+    /** El precio de venta de las piezas de un caso: el del pedido si lo hay; si no, el de la talla o el del producto. */
+    public static function salePrice(CustodyCase $case): float
+    {
+        if ($case->order_id) {
+            $line = DB::table('order_products')->where('order_id', $case->order_id)->where('product_id', $case->product_id)
+                ->when($case->variant_id, fn ($q) => $q->where('variant_id', $case->variant_id))->first();
+            if ($line && isset($line->price) && (float) $line->price > 0) {
+                return (float) $line->price;
+            }
+        }
+        $variant = $case->variant_id ? (float) DB::table('product_variants')->where('id', $case->variant_id)->value('price') : 0.0;
+
+        return $variant > 0 ? $variant : (float) DB::table('products')->where('id', $case->product_id)->value('price');
+    }
+
+    /** El dueño decidió «Descontar a la agencia»: queda por descontar (y se reserva en su cierre listo, si lo hay). */
+    public function create(CustodyCase $case, int $qty, ?float $amount, ?int $by, string $source): AgencyCharge
+    {
+        $amount = round($amount ?? $qty * self::salePrice($case), 2);
+        if ($amount < 0) {
+            throw ValidationException::withMessages(['amount' => 'El monto no puede ser negativo.']);
+        }
+        $charge = AgencyCharge::create([
+            'agency_id' => $case->agency_id,
+            'custody_case_id' => $case->id,
+            'product_id' => $case->product_id,
+            'variant_id' => $case->variant_id,
+            'quantity' => $qty,
+            'amount_usd' => $amount,
+            'description' => mb_substr("{$qty} × " . self::pieceName($case) . " · {$source}", 0, 300),
+            'status' => 'pending',
+            'created_by' => $by,
+        ]);
+        $this->resync((int) $case->agency_id);
+
+        return $charge;
+    }
+
+    /** Deshacer un descuento que todavía no se pagó. */
+    public function cancel(AgencyCharge $charge, int $by, ?string $reason = null): void
+    {
+        if ($charge->status !== 'pending') {
+            throw ValidationException::withMessages(['charge' => $charge->status === 'applied' ? 'Ese descuento ya se hizo: el cierre está pagado.' : 'Ese descuento ya estaba deshecho.']);
+        }
+        $charge->update(['status' => 'cancelled', 'closure_id' => null, 'cancelled_at' => now(), 'cancelled_by' => $by, 'cancel_reason' => $reason ? mb_substr($reason, 0, 300) : null]);
+        $this->resync((int) $charge->agency_id);
+    }
+
+    /**
+     * Reserva en este cierre (listo para pago, sin pagar) los descuentos de su agencia, del más viejo al más nuevo, mientras
+     * quepan en su monto final. Devuelve el total reservado. Un cierre que no está listo suelta lo suyo.
+     */
+    public function assign(AgencyWeeklyClosure $closure): float
+    {
+        if ($closure->status === AgencyWeeklyClosure::PAID) {
+            return (float) AgencyCharge::where('closure_id', $closure->id)->where('status', 'applied')->sum('amount_usd');
+        }
+        $ready = $closure->status === AgencyWeeklyClosure::READY && $closure->final_approved_total !== null;
+        AgencyCharge::where('closure_id', $closure->id)->where('status', 'pending')->update(['closure_id' => null]);
+        if (!$ready) {
+            return 0.0;
+        }
+        // Lo reservado en otro cierre listo de la misma agencia se queda allá
+        $room = (float) $closure->final_approved_total;
+        $total = 0.0;
+        foreach (AgencyCharge::where('agency_id', $closure->agency_id)->where('status', 'pending')->whereNull('closure_id')->orderBy('id')->get() as $charge) {
+            if ($total + $charge->amount_usd > $room + 0.004) {
+                break;
+            }
+            $charge->update(['closure_id' => $closure->id]);
+            $total += $charge->amount_usd;
+        }
+
+        return round($total, 2);
+    }
+
+    /** Al pagar el cierre: lo reservado queda descontado. Devuelve el total. */
+    public function applyOnPay(AgencyWeeklyClosure $closure): float
+    {
+        $charges = AgencyCharge::where('closure_id', $closure->id)->where('status', 'pending')->get();
+        foreach ($charges as $charge) {
+            $charge->update(['status' => 'applied', 'applied_at' => now()]);
+        }
+        $total = round((float) AgencyCharge::where('closure_id', $closure->id)->where('status', 'applied')->sum('amount_usd'), 2);
+        $closure->update(['charges_total' => $total ?: null]);
+
+        return $total;
+    }
+
+    /** Lo que se descuenta (o se descontó) de un cierre, como lo leen las pantallas. */
+    public function forClosure(AgencyWeeklyClosure $closure): array
+    {
+        return AgencyCharge::where('closure_id', $closure->id)->whereIn('status', ['pending', 'applied'])->orderBy('id')->get()
+            ->map(fn (AgencyCharge $c) => $this->present($c))->values()->all();
+    }
+
+    /** Los descuentos de una agencia (los de los últimos 60 días y todo lo pendiente). */
+    public function forAgency(int $agencyId): array
+    {
+        return AgencyCharge::where('agency_id', $agencyId)
+            ->where(fn ($q) => $q->where('status', 'pending')->orWhere('updated_at', '>=', now()->subDays(60)))
+            ->orderByDesc('id')->get()->map(fn (AgencyCharge $c) => $this->present($c))->values()->all();
+    }
+
+    /** Por agencia: lo que falta por descontar. */
+    public static function pendingByAgency(): array
+    {
+        return AgencyCharge::where('status', 'pending')->groupBy('agency_id')->selectRaw('agency_id, SUM(amount_usd) AS total, COUNT(*) AS n')->get()
+            ->mapWithKeys(fn ($r) => [(int) $r->agency_id => ['total' => round((float) $r->total, 2), 'count' => (int) $r->n]])->all();
+    }
+
+    public function present(AgencyCharge $c): array
+    {
+        return [
+            'id' => (int) $c->id,
+            'case_id' => $c->custody_case_id ? (int) $c->custody_case_id : null,
+            'description' => $c->description,
+            'quantity' => (int) $c->quantity,
+            'amount' => (float) $c->amount_usd,
+            'status' => $c->status,
+            'status_label' => match ($c->status) { 'pending' => $c->closure_id ? 'Se descuenta al pagar este cierre' : 'Por descontar', 'applied' => 'Descontado', default => 'Deshecho' },
+            'closure_id' => $c->closure_id ? (int) $c->closure_id : null,
+            'created' => $c->created_at?->copy()->setTimezone(config('app.timezone'))->format('d/m/Y'),
+        ];
+    }
+
+    /** Vuelve a calcular la deuda del cierre listo de esa agencia (con lo que hay que descontar ahora). */
+    private function resync(int $agencyId): void
+    {
+        $closure = AgencyWeeklyClosure::where('agency_id', $agencyId)->where('status', AgencyWeeklyClosure::READY)->orderBy('period_start')->first();
+        if ($closure) {
+            app(\App\Services\Finance\AgencyCash::class)->syncClosure($closure);
+        }
+    }
+
+    private static function pieceName(CustodyCase $case): string
+    {
+        $p = DB::table('products')->where('id', $case->product_id)->first(['title', 'showable_name']);
+        $name = trim(preg_replace('/\p{Cf}/u', '', (string) ($p ? ($p->title ?: $p->showable_name) : "producto {$case->product_id}")));
+        $size = $case->variant_id ? DB::table('product_variants')->where('id', $case->variant_id)->value('title') : null;
+
+        return $name . ($size ? " (talla {$size})" : '');
+    }
+}

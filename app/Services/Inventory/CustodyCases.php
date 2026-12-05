@@ -194,9 +194,9 @@ class CustodyCases
     }
 
     /** .204: anotar en el historial de una pieza (desde Inventory\Receipts). */
-    public function addEvent(CustodyCase $case, string $kind, string $text, ?int $by = null): void
+    public function addEvent(CustodyCase $case, string $kind, string $text, ?int $by = null, array $extra = []): void
     {
-        $this->event($case, $kind, $text, $by);
+        $this->event($case, $kind, $text, $by, $extra);
     }
 
     /** El pedido vuelve a salir: usa su misma pieza por devolver (vuelve a la venta y enseguida sale). Devuelve cuántas. */
@@ -219,7 +219,7 @@ class CustodyCases
                 break;
             }
             $case->quantity_back += $n;
-            $this->event($case, 'reclaimed', "El pedido volvió a salir con su misma pieza ({$n}).");
+            $this->event($case, 'reclaimed', "El pedido volvió a salir con su misma pieza ({$n}).", null, ['qty' => $n]);
             if ($case->remaining() === 0) {
                 $case->status = 'reclaimed';
                 $case->confirmed_at = now();
@@ -300,7 +300,7 @@ class CustodyCases
         $case->status = $last['prev_status'] ?? 'pending';
         $case->confirmed_at = null;
         $case->confirmed_by = null;
-        $this->event($case, 'undone', "Se deshizo: {$qty} pieza(s) vuelven a «Por devolver».", $by);
+        $this->event($case, 'undone', "Se deshizo: {$qty} pieza(s) vuelven a «Por devolver».", $by, ['qty' => $qty]);
         $case->save();
 
         return ['ok' => true, 'message' => 'Deshecho: vuelve a «Por devolver».'];
@@ -341,7 +341,7 @@ class CustodyCases
     }
 
     /** La decisión del dueño sobre una pieza que no vuelve. */
-    public function decide(CustodyCase $case, string $decision, int $by, ?string $note = null): array
+    public function decide(CustodyCase $case, string $decision, int $by, ?string $note = null, ?float $amount = null): array
     {
         if (!in_array($case->status, self::OPEN, true)) {
             return ['ok' => false, 'message' => 'Esa pieza ya estaba resuelta.'];
@@ -370,6 +370,11 @@ class CustodyCases
                 return ['ok' => false, 'message' => $result['message']];
             }
             $case->status = $decision === 'charge' ? 'charged' : 'lost';
+            if ($decision === 'charge') {
+                // .206: se le descuenta del cierre semanal, al precio de venta (o el monto que puso el dueño)
+                $charge = app(AgencyCharges::class)->create($case, $n, $amount, $by, $this->sourceLabel($case));
+                $this->event($case, 'charged', 'Por descontar a la agencia: ' . $this->money((float) $charge->amount_usd) . ' (precio de venta).', $by, ['charge_id' => $charge->id]);
+            }
         }
         $case->decision = $decision;
         $case->decided_at = now();
@@ -378,7 +383,7 @@ class CustodyCases
         $text = match ($decision) {
             'found' => 'El dueño: apareció, vuelve a la venta.',
             'lost' => 'El dueño: pérdida (sale del stock como merma).',
-            'charge' => 'El dueño: se le descuenta a la agencia (' . $this->money($case->remaining() * (float) $case->unit_cost_usd) . ').',
+            'charge' => 'El dueño: se le descuenta a la agencia en su cierre.',
             'wait' => 'El dueño: esperar. Vuelve a preguntarle el ' . $this->when($case->wait_until) . '.',
         };
         $this->event($case, 'decided', $text . ($note && $decision !== 'found' ? " {$note}" : ''), $by);

@@ -348,6 +348,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // .204: lo que llega a la agencia se cuenta y se firma
         Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);
         Route::post('/custody/receipts/count', [\App\Http\Controllers\CustodyController::class, 'count']);
+        // .206: el justificante y los descuentos (la agencia ve los suyos)
+        Route::get('/custody/cases/{case}/statement', [\App\Http\Controllers\CustodyController::class, 'statement']);
+        Route::get('/custody/charges', [\App\Http\Controllers\CustodyController::class, 'charges']);
         // .205: el conteo firmado de la agencia
         Route::get('/stock-counts/agency', [\App\Http\Controllers\StockCountController::class, 'agency']);
         Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
@@ -357,6 +360,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/custody/cases/{case}', [\App\Http\Controllers\CustodyController::class, 'show']);
         Route::post('/custody/cases/{case}/decide', [\App\Http\Controllers\CustodyController::class, 'decide']);
         Route::post('/custody/cases/{case}/swap', [\App\Http\Controllers\CustodyController::class, 'swap']);
+        Route::post('/custody/charges/{charge}/cancel', [\App\Http\Controllers\CustodyController::class, 'cancelCharge']);
         // .205: «Conteos de las agencias»
         Route::get('/stock-counts/overview', [\App\Http\Controllers\StockCountController::class, 'overview']);
         Route::get('/stock-counts/products', [\App\Http\Controllers\StockCountController::class, 'products']);

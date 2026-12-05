@@ -225,7 +225,7 @@ class StockCounts
                     $line->outcome = 'short';
                     $line->case_id = $case->id;
                 } else {
-                    $this->correct($w, (int) $line->product_id, $v, (int) $line->diff, "{$label}" . ($line->was_verified ? ': sobraban' : ': corrección de arranque (el stock era provisional)'));
+                    $this->correct($w, (int) $line->product_id, $v, (int) $line->diff, "{$label}" . ($line->was_verified ? ': sobraban' : ': corrección de arranque (el stock era provisional)'), (int) $count->id);
                     $line->outcome = $line->was_verified ? 'over' : 'corrected';
                 }
                 $line->save();
@@ -373,6 +373,7 @@ class StockCounts
         $names = User::whereIn('id', array_values($agencies))->pluck('names', 'id');
         $review = StockCount::where('status', 'review')->orderBy('submitted_at')->get();
         $rows = [];
+        $pendingCharges = AgencyCharges::pendingByAgency();
         $verifiedTotal = 0;
         $productsTotal = 0;
         foreach ($agencies as $w => $agencyId) {
@@ -386,7 +387,25 @@ class StockCounts
             if ($opens->isToday() && ($opens->lt(now()) || Carbon::parse((string) \App\Models\Setting::get(PuntoCero::SETTING))->isToday())) {
                 [$opens] = self::weeklyWindow(User::find($agencyId), self::nextWeekday()->addWeek());
             }
+            $month = now()->startOfMonth();
+            $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RETURN_KINDS)->where('created_at', '>=', $month)
+                ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at']);
+            $onTime = $returns->filter(fn ($c) => in_array($c->status, ['returned', 'reclaimed'], true) && (!$c->due_at || ($c->confirmed_at && $c->confirmed_at->lte($c->due_at))))->count();
+            $shorts = CustodyCase::where('agency_id', $agencyId)->where('created_at', '>=', $month)
+                ->where(fn ($q) => $q->whereIn('kind', ['count_short', 'transfer_short', 'purchase_short'])->orWhereIn('status', ['lost', 'charged']))->get();
+            $accepted = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
+            $pending = $pendingCharges[$agencyId] ?? ['total' => 0, 'count' => 0];
             $rows[] = [
+                // .206: el tablero de la agencia
+                'board' => [
+                    'accuracy' => $accepted->isNotEmpty() ? (int) round((float) $accepted->avg()) : null,
+                    'returns_on_time' => $returns->count() ? (int) round(100 * $onTime / $returns->count()) : null,
+                    'returns' => $returns->count(),
+                    'receipt_issues' => CustodyCase::where('agency_id', $agencyId)->where('created_at', '>=', $month)->whereIn('kind', Receipts::KINDS)->count(),
+                    'short_value' => round($shorts->sum(fn ($c) => (int) $c->quantity * AgencyCharges::salePrice($c)), 2),
+                    'short_pieces' => (int) $shorts->sum('quantity'),
+                    'to_charge' => $pending['total'],
+                ],
                 'agency_id' => (int) $agencyId,
                 'warehouse_id' => (int) $w,
                 'agency' => (string) ($names[$agencyId] ?? ''),
@@ -490,7 +509,7 @@ class StockCounts
     }
 
     /** Corrige el stock de un producto y talla como corrección de conteo (con "Old/New", como cualquier ajuste). */
-    private function correct(int $warehouseId, int $productId, ?int $variantId, int $delta, string $notes): void
+    private function correct(int $warehouseId, int $productId, ?int $variantId, int $delta, string $notes, ?int $countId = null): void
     {
         $inv = Inventory::where('warehouse_id', $warehouseId)->where('product_id', $productId)->lockForUpdate()->first();
         if (!$inv) {
@@ -515,6 +534,7 @@ class StockCounts
             'movement_type' => 'adjustment',
             'status' => 'completed',
             'reference_type' => 'StockCount',
+            'reference_id' => $countId,
             'user_id' => Auth::id(),
             'reason' => 'count_error',
             'notes' => "{$notes} (Old: {$old}, New: {$new})",

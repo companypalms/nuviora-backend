@@ -320,6 +320,9 @@ class ClosureReview
                 : 'El cierre todavía no está listo para pago: quedan casos por resolver.');
         }
         $before = $closure->only(['status', 'paid_at', 'payment_amount']);
+        // .206: lo reservado por faltantes queda descontado
+        $charges = app(\App\Services\Inventory\AgencyCharges::class)->applyOnPay($closure);
+        $data['amount'] = $data['amount'] ?? round((float) $closure->final_approved_total - $charges, 2);
         $closure->update([
             'status' => AgencyWeeklyClosure::PAID,
             'paid_at' => now(),

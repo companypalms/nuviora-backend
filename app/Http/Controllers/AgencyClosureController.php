@@ -281,7 +281,7 @@ class AgencyClosureController extends Controller
                     $review->pay($closure, $data, Auth::id()); // da el mensaje de por qué no se puede
                 }
                 $agencyCash->payClosure($closure, $data, $data['receipt_path'] ?? null, Auth::id());
-                $review->pay($closure->fresh(), ['amount' => $closure->final_approved_total] + $data, Auth::id());
+                $review->pay($closure->fresh(), $data, Auth::id()); // .206: el monto es el final menos lo que se descuenta por faltantes
             });
         } catch (ValidationException $e) {
             if (isset($data['receipt_path'])) {

@@ -133,10 +133,42 @@ class CustodyController extends Controller
     /** POST /custody/cases/{case}/decide { decision: found|lost|charge|wait, note } (el dueño). */
     public function decide(Request $request, CustodyCase $case): JsonResponse
     {
-        $data = $request->validate(['decision' => 'required|string', 'note' => 'nullable|string|max:300']);
-        $result = DB::transaction(fn () => $this->custody->decide($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null));
+        $data = $request->validate(['decision' => 'required|string', 'note' => 'nullable|string|max:300', 'amount' => 'nullable|numeric|min:0|max:100000']);
+        $result = DB::transaction(fn () => $this->custody->decide($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null,
+            isset($data['amount']) ? (float) $data['amount'] : null));
 
         return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
+    }
+
+    /** .206 GET /custody/cases/{case}/statement: el justificante (el dueño, o la agencia si es suyo). ?pdf=1, en PDF. */
+    public function statement(Request $request, CustodyCase $case, \App\Services\Inventory\CustodyStatement $statement)
+    {
+        if (!$this->isAdmin() && (int) $case->agency_id !== (int) Auth::id()) {
+            return response()->json(['status' => false, 'message' => 'Ese justificante no es tuyo.'], 403);
+        }
+        if ($request->boolean('pdf')) {
+            return response($statement->pdf($case), 200, ['Content-Type' => 'application/pdf',
+                'Content-Disposition' => 'attachment; filename="justificante-' . $case->id . '.pdf"']);
+        }
+
+        return response()->json(['status' => true, 'data' => $statement->forCase($case)]);
+    }
+
+    /** .206 GET /custody/charges: los descuentos de la agencia (la agencia: los suyos; el dueño: ?agency_id=). */
+    public function charges(Request $request, \App\Services\Inventory\AgencyCharges $charges): JsonResponse
+    {
+        $agencyId = $this->isAdmin() ? (int) $request->query('agency_id') : (int) Auth::id();
+
+        return response()->json(['status' => true, 'data' => $agencyId ? $charges->forAgency($agencyId) : []]);
+    }
+
+    /** .206 POST /custody/charges/{charge}/cancel { reason }: deshacer un descuento que todavía no se pagó. */
+    public function cancelCharge(Request $request, \App\Models\AgencyCharge $charge, \App\Services\Inventory\AgencyCharges $charges): JsonResponse
+    {
+        $data = $request->validate(['reason' => 'nullable|string|max:300']);
+        $charges->cancel($charge, (int) Auth::id(), $data['reason'] ?? null);
+
+        return response()->json(['status' => true, 'message' => 'Descuento deshecho.']);
     }
 
     /** .204 GET /custody/receipts: lo que viene hacia la agencia y espera su conteo (sin cantidades). */

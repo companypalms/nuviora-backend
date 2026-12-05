@@ -53,6 +53,10 @@ class ClosureList
             'gap_verdict' => ClosureGap::verdict($c->expected_total, $c->reported_total, $setting),
             'provisional' => $c->expected_total === null && $c->reported_total === null ? $c->provisionalTotal() : null,
             'final_approved_total' => $c->final_approved_total,
+            // .206: lo que se le descuenta a la agencia por faltantes y lo que queda por pagar
+            'charges' => $charges = app(\App\Services\Inventory\AgencyCharges::class)->forClosure($c),
+            'charges_total' => $chargesTotal = round(array_sum(array_column($charges, 'amount')), 2),
+            'to_pay' => $c->final_approved_total !== null ? round((float) $c->final_approved_total - $chargesTotal, 2) : null,
             'manual_total' => $c->manual_total,
             'manual_reason' => $c->manual_reason,
             'summary' => $c->summary,

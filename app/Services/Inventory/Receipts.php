@@ -248,7 +248,7 @@ class Receipts
                 $case->decided_at = now();
                 $case->decided_by = $by;
                 $case->decision_note = $note;
-                $this->custody->addEvent($case, 'decided', $text . ($note ? " {$note}" : ''), $by);
+                $this->custody->addEvent($case, 'decided', $text . ($note ? " {$note}" : ''), $by, ['decision' => $decision, 'qty' => $n]);
                 $case->save();
 
                 return ['ok' => true, 'message' => self::LABELS[$decision] . ': listo.'];
@@ -288,7 +288,8 @@ class Receipts
                         $case->decided_at = now();
                         $case->decided_by = $by;
                     }
-                    $this->custody->addEvent($case, 'decided', "El dueño: tallas cambiadas ({$n}). Llegó {$label($over)} en vez de {$label($short)}: se corrigieron el origen y la agencia.", $by);
+                    $this->custody->addEvent($case, 'decided', "El dueño: tallas cambiadas ({$n}). Llegó {$label($over)} en vez de {$label($short)}: se corrigieron el origen y la agencia.", $by,
+                        ['decision' => $case->kind === 'transfer_short' ? 'origin' : 'add', 'qty' => $n]);
                     $case->save();
                 }
             });
