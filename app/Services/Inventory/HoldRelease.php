@@ -106,7 +106,7 @@ class HoldRelease
      * Los pedidos que siguen con el motorizado después del cierre de su agencia: los que salieron un día anterior, y los de
      * hoy si su agencia ya cerró. Para "Tu día" (el más viejo primero).
      *
-     * @return list<array{id: int, name: string, status: string, agency: string, since: string, product: string}>
+     * @return list<array{id: int, name: string, status: string, agency: string, since: string, product: string, since_at: int}>
      */
     public function streetOverdue(): array
     {
@@ -147,11 +147,11 @@ class HoldRelease
                 'agency' => $agency ? (string) $agency->names : 'sin agencia',
                 'since' => $since->format('d/m H:i'),
                 'product' => (string) ($products[$order->id] ?? ''),
-                'at' => $since->timestamp,
+                'since_at' => $since->timestamp,
             ];
         }
-        usort($out, fn ($a, $b) => $a['at'] <=> $b['at']);
+        usort($out, fn ($a, $b) => $a['since_at'] <=> $b['since_at']);
 
-        return array_map(fn ($o) => array_diff_key($o, ['at' => 0]), $out);
+        return $out;
     }
 }

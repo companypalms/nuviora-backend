@@ -137,6 +137,14 @@ class DefectiveStockController extends Controller
             return response()->json(['status' => false, 'message' => 'Esa talla no es de este producto.'], 422);
         }
 
+        // .202: lo que está «Por devolver» lo confirma la agencia (o el dueño en «Piezas en la calle»), no «Revisar»
+        $toReturn = \App\Services\Inventory\CustodyCases::openFor((int) $data['warehouse_id'], (int) $data['product_id'], $variant?->id);
+        $free = (int) ($variant
+            ? \App\Models\InventoryVariant::where('warehouse_id', $data['warehouse_id'])->where('variant_id', $variant->id)->value('defective_stock')
+            : \App\Models\Inventory::where('warehouse_id', $data['warehouse_id'])->where('product_id', $data['product_id'])->value('defective_stock')) - $toReturn;
+        if ($toReturn > 0 && $qty > $free) {
+            return response()->json(['status' => false, 'message' => "{$toReturn} de esas piezas están «Por devolver»: las confirma la agencia en su Kanban, o tú en «Piezas en la calle». Para revisar hay {$free}."], 422);
+        }
         $out = $review->resolve((int) $data['warehouse_id'], (int) $data['product_id'], $variant, $qty, $data['action'], trim((string) ($data['notes'] ?? '')));
         if ($out['ok']) { // .200: la decisión queda en la Auditoría
             \App\Models\InventoryAuditLog::record($data['action'] === 'restock' ? 'review_restocked' : 'review_discarded', 'inventory', null, null,

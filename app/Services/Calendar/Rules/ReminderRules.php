@@ -94,6 +94,14 @@ final class ReminderRules
             'help' => 'Cada noche el sistema revisa que cada producto cuadre con su historial de movimientos, que las tallas sumen el total, que lo que está en revisión no pase del total y que no haya negativos. Esto es lo nuevo de anoche: cada línea dice el almacén, el producto y qué no cuadra.',
             'link' => '/inventory',
         ],
+        // .202 (dueño, 05/12/2026: "luego de cierto tiempo me aparezca a mí en mi calendario para hacer algo"): las piezas que
+        // no volvieron a la agencia (solo sale si hay alguna)
+        'custody_missing' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Piezas que no han vuelto a las agencias',
+            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar».',
+            'link' => '/piezas-en-la-calle',
+        ],
         // .201 (dueño, 05/12/2026: "los motorizados no deberían tener piezas acaparadas"): lo que sigue con el motorizado
         // después del cierre de su agencia (solo sale si hay algo)
         'inventory_street' => [
@@ -287,7 +295,23 @@ final class ReminderRules
                     $out['auto_done'] = true;
                     $out['auto_note'] = $rows === [] ? 'No hubo cierres de agencias esa semana.' : 'Todas las agencias de esa semana están pagadas.';
                 }
+                // .202 (dueño: "que en los días del pago me recuerde todos los productos que no llegaron"): lo que no volvió
+                $custody = $facts['custody_by_agency'] ?? [];
+                foreach ($custody as $agency => $c) {
+                    if ($c['open'] + $c['charged'] === 0) {
+                        continue;
+                    }
+                    $out['lines'][] = [
+                        'label' => "{$agency}: piezas que no volvieron",
+                        'value' => self::money($c['open_value'] + $c['charged_value']),
+                        'note' => trim(($c['open'] ? "{$c['open']} sin decidir" : '') . ($c['open'] && $c['charged'] ? ' · ' : '')
+                            . ($c['charged'] ? "{$c['charged']} para descontar (" . self::money($c['charged_value']) . ')' : '')),
+                    ];
+                }
                 $out['actions'] = [['label' => 'Ir a cierres', 'link' => $rule['link']]];
+                if (array_filter($custody, fn ($c) => $c['open'] + $c['charged'] > 0)) {
+                    $out['actions'][] = ['label' => 'Ver piezas que no volvieron', 'link' => '/piezas-en-la-calle'];
+                }
                 break;
 
             case 'editor_leader_pay':
@@ -384,6 +408,25 @@ final class ReminderRules
                     'size_negative' => 'tallas', 'size_review' => 'tallas', 'city' => 'ciudad', 'hold_closed' => 'apartado', 'hold_negative' => 'devolvió de más'];
                 $out['lines'] = array_map(fn (array $f) => ['label' => $f['where'], 'value' => $kinds[strtok($f['key'], '|')] ?? '', 'note' => $f['text']], array_slice($found, 0, 20));
                 $out['actions'] = [['label' => 'Ir a Inventario', 'link' => $rule['link']]];
+                break;
+
+            case 'custody_missing':
+                $missing = $isToday ? ($facts['custody_missing'] ?? []) : [];
+                if ($missing === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = count($missing);
+                $value = array_sum(array_column($missing, 'value'));
+                $out['title'] = ($n === 1 ? '1 pieza no ha vuelto a su agencia' : "{$n} piezas no han vuelto a sus agencias") . ' · ' . self::money($value);
+                $out['details'] = 'La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle».';
+                $out['lines'] = array_map(fn (array $c) => [
+                    'label' => $c['order'] . ' · ' . $c['product'] . ($c['size'] ? " ({$c['size']})" : ''),
+                    'value' => $c['agency'],
+                    'note' => ($c['no_reason_label'] ? 'La agencia dijo: ' . mb_strtolower($c['no_reason_label']) . ($c['no_note'] ? " ({$c['no_note']})" : '') : 'Vencida sin respuesta')
+                        . ' · salió el ' . $c['left'],
+                ], array_slice($missing, 0, 30));
+                $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
                 break;
 
             case 'inventory_street':

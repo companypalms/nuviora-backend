@@ -191,6 +191,14 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .202: las piezas que no volvieron a las agencias, y lo que no volvió por agencia para el día de pago (si falla, no sale)
+        try {
+            $custody = app(\App\Services\Inventory\CustodyCases::class);
+            $facts['custody_missing'] = $custody->ownerFacts();
+            $facts['custody_by_agency'] = $custody->unreturnedByAgency();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .201: los pedidos que siguen con el motorizado después del cierre de su agencia (si falla, el recordatorio no sale)
         try {
             $facts['inventory_street'] = app(\App\Services\Inventory\HoldRelease::class)->streetOverdue();

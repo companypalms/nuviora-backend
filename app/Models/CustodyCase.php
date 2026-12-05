@@ -1,0 +1,66 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+/**
+ * .202: una pieza (o varias del mismo producto y talla) de un pedido que salió con el motorizado y tiene que volver a la
+ * agencia. Las reglas, en App\Services\Inventory\CustodyCases.
+ */
+class CustodyCase extends Model
+{
+    protected $fillable = [
+        'kind', 'order_id', 'warehouse_id', 'agency_id', 'product_id', 'variant_id', 'quantity', 'quantity_back',
+        'quantity_damaged', 'status', 'why', 'left_at', 'due_at', 'overdue_notified_at', 'no_reason', 'no_note', 'answered_at',
+        'answered_by', 'extended_until', 'late_at', 'last_reminder_at', 'reminders', 'confirmed_at', 'confirmed_by', 'decision',
+        'decided_at', 'decided_by', 'decision_note', 'wait_until', 'unit_cost_usd', 'events',
+    ];
+
+    protected $casts = [
+        'left_at' => 'datetime',
+        'due_at' => 'datetime',
+        'overdue_notified_at' => 'datetime',
+        'answered_at' => 'datetime',
+        'extended_until' => 'datetime',
+        'late_at' => 'datetime',
+        'last_reminder_at' => 'datetime',
+        'confirmed_at' => 'datetime',
+        'decided_at' => 'datetime',
+        'wait_until' => 'datetime',
+        'events' => 'array',
+        'unit_cost_usd' => 'float',
+    ];
+
+    public function order(): BelongsTo
+    {
+        return $this->belongsTo(Order::class);
+    }
+
+    public function product(): BelongsTo
+    {
+        return $this->belongsTo(Product::class);
+    }
+
+    public function variant(): BelongsTo
+    {
+        return $this->belongsTo(ProductVariant::class);
+    }
+
+    public function warehouse(): BelongsTo
+    {
+        return $this->belongsTo(Warehouse::class);
+    }
+
+    public function agency(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'agency_id');
+    }
+
+    /** Las que todavía faltan por llegar. */
+    public function remaining(): int
+    {
+        return max(0, (int) $this->quantity - (int) $this->quantity_back);
+    }
+}

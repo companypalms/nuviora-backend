@@ -19,6 +19,8 @@ class EnforceAgencyChatGate
     /** Rutas que la agencia SIEMPRE puede usar (para poder desbloquearse). */
     private const EXEMPT = [
         'api/internal-chat/*',
+        // .202: confirmar lo que llegó a la agencia nunca se bloquea (si no, la pieza no se puede vender)
+        'api/custody/*',
         'api/user/data',
         'api/logout',
     ];

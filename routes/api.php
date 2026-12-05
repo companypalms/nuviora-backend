@@ -338,6 +338,19 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::put('/inventory/{product}/adjust', \App\Http\Controllers\RetiredController::class); // .200: ya no se usa
     Route::post('/inventory/defective/resolve', [\App\Http\Controllers\DefectiveStockController::class, 'resolve'])->middleware('role:Admin'); // piezas defectuosas: vuelven a la venta o se dan de baja (Fran 2-oct); .200: solo el Admin
     Route::post('/inventory/defective/intake', [\App\Http\Controllers\DefectiveStockController::class, 'intake'])->middleware('role:Admin'); // dañada o perdida: pasa a revisión (Módulo 4, R8); .200: solo el Admin
+    // .202 Por devolver: la columna del Kanban y la ventana del día siguiente de la agencia; «Piezas en la calle» del dueño
+    Route::middleware('role:Admin,Agencia')->group(function () {
+        Route::get('/custody/agency', [\App\Http\Controllers\CustodyController::class, 'agency']);
+        Route::get('/custody/morning', [\App\Http\Controllers\CustodyController::class, 'morning']);
+        Route::post('/custody/arrive', [\App\Http\Controllers\CustodyController::class, 'arrive']);
+        Route::post('/custody/undo', [\App\Http\Controllers\CustodyController::class, 'undo']);
+        Route::post('/custody/answer', [\App\Http\Controllers\CustodyController::class, 'answer']);
+    });
+    Route::middleware('role:Admin')->group(function () {
+        Route::get('/custody/overview', [\App\Http\Controllers\CustodyController::class, 'overview']);
+        Route::get('/custody/cases/{case}', [\App\Http\Controllers\CustodyController::class, 'show']);
+        Route::post('/custody/cases/{case}/decide', [\App\Http\Controllers\CustodyController::class, 'decide']);
+    });
 
     Route::get('/deliverer/stock/today', [DelivererStockController::class, 'mineToday']); // para repartidor
     Route::post('/deliverer/stock/assign', \App\Http\Controllers\RetiredController::class); // .200: «Stock repartidores» ya no se usa

@@ -47,6 +47,8 @@ class InventoryController extends Controller
 
             $flattened = [];
             $processedProductIds = [];
+            // .202: lo «Por devolver» de cada almacén (está en revisión hasta que la agencia confirme que llegó)
+            $toReturn = \App\Services\Inventory\CustodyCases::openByStock();
 
             // 1. Process existing inventories
             foreach ($rawInventory as $inv) {
@@ -59,6 +61,7 @@ class InventoryController extends Controller
                     'warehouse'    => $inv->warehouse ? $inv->warehouse->toArray() : null,
                     'quantity'     => (int) $inv->quantity,
                     'defective_stock' => (int) $inv->defective_stock,
+                    'to_return'    => (int) ($toReturn["{$inv->warehouse_id}|{$inv->product_id}"] ?? 0),
                 ] + $variantStock->present((int) $inv->quantity, $inv->product->variants, $breakdown->get("{$inv->warehouse_id}|{$inv->product_id}"));
                 $processedProductIds[] = $inv->product_id;
             }

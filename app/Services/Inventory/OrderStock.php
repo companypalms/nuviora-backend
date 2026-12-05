@@ -81,9 +81,21 @@ class OrderStock
 
         // Primero lo que vuelve y después lo que sale: si cambió la agencia, se lee como un traslado
         usort($ops, fn ($a, $b) => ($a['type'] === 'out') <=> ($b['type'] === 'out'));
-        DB::transaction(function () use ($order, $ops, $status) {
+        // .202: lo que salió con el motorizado no vuelve a la venta solo: queda «Por devolver» en su agencia hasta que ella
+        // confirme que llegó. Y si el pedido vuelve a salir, usa su misma pieza
+        $custody = CustodyCases::enabled() ? app(CustodyCases::class) : null;
+        $left = $custody && in_array('in', array_column($ops, 'type'), true) && $custody->leftWithRider($order) !== null;
+        $why = $left ? $this->custodyWhy($order, $status) : '';
+        DB::transaction(function () use ($order, $ops, $status, $custody, $left, $why) {
             foreach ($ops as $op) {
+                if ($custody && $op['type'] === 'out') {
+                    $custody->reclaim($order, $op['warehouse_id'], $op['product_id'], $op['variant_id'], $op['quantity']);
+                }
                 $this->move($order, $op, $status);
+                if ($left && $op['type'] === 'in' && CustodyCases::agencyOf($op['warehouse_id'])) {
+                    $this->intoReview($op['warehouse_id'], $op['product_id'], $op['variant_id'], $op['quantity'], "Por devolver: {$why} (pedido {$order->number_label}).");
+                    $custody->open($order, $op['warehouse_id'], $op['product_id'], $op['variant_id'], $op['quantity'], $why);
+                }
             }
         });
         $this->log($order, $ops, $status);
@@ -140,6 +152,11 @@ class OrderStock
                     'user_id' => Auth::id(),
                     'notes' => "Pieza retirada en el cambio {$order->number_label}: defectuosa, pendiente de revisión",
                 ]);
+                // .202: la pieza que retira el motorizado también tiene que llegar a la agencia: queda «Por devolver»
+                if (CustodyCases::enabled() && CustodyCases::agencyOf((int) $warehouseId)) {
+                    app(CustodyCases::class)->open($order, (int) $warehouseId, (int) $line->product_id, $line->variant_id ? (int) $line->variant_id : null,
+                        $qty, 'Pieza defectuosa que se retiró en el cambio', 'exchange');
+                }
                 $count += $qty;
             }
         });
@@ -168,27 +185,8 @@ class OrderStock
         DB::transaction(function () use ($order, $held, $why) {
             foreach ($held as $h) {
                 $this->move($order, ['type' => 'in'] + $h, $why);
-                $inv = $this->lockedInventory($h['warehouse_id'], $h['product_id']);
-                DB::table('inventories')->where('id', $inv->id)->update(['defective_stock' => $inv->defective_stock + $h['quantity'], 'updated_at' => now()]);
-                if ($h['variant_id']) {
-                    $this->variants->add($h['warehouse_id'], $h['product_id'], $h['variant_id'], 0, $h['quantity']);
-                }
-                $size = $h['variant_id'] ? ProductVariant::whereKey($h['variant_id'])->value('title') : null;
-                InventoryMovement::create([
-                    'product_id' => $h['product_id'],
-                    'variant_id' => $h['variant_id'],
-                    'size' => $size,
-                    'from_warehouse_id' => null,
-                    'to_warehouse_id' => $h['warehouse_id'],
-                    'quantity' => $h['quantity'],
-                    'movement_type' => 'adjustment',
-                    'status' => 'completed',
-                    'reference_type' => DefectiveStockController::INTAKE_REFERENCE,
-                    'user_id' => Auth::id(),
-                    // El total no cambia: "(Old/New)" con la misma cantidad, como lo lee inventory:audit
-                    'notes' => "Pasa a revisión: {$h['quantity']} pieza(s). Motivo: retorno del rider por la orden {$order->number_label} ({$why})."
-                        . " (Old: {$inv->quantity}, New: {$inv->quantity})",
-                ]);
+                $this->intoReview($h['warehouse_id'], $h['product_id'], $h['variant_id'], $h['quantity'],
+                    "Pasa a revisión: {$h['quantity']} pieza(s). Motivo: retorno del rider por la orden {$order->number_label} ({$why}).");
             }
         });
         $total = array_sum(array_column($held, 'quantity'));
@@ -215,13 +213,26 @@ class OrderStock
             return [];
         }
         $status = Status::whereKey($order->status_id)->value('description');
-        DB::transaction(function () use ($order, $held, $status) {
+        // .202: si la pieza salió con el motorizado, queda «Por devolver» en su agencia (no vuelve a la venta sola)
+        $custody = CustodyCases::enabled() ? app(CustodyCases::class) : null;
+        $left = $custody && $custody->leftWithRider($order) !== null;
+        $custodyWhy = in_array($status, [...OrderStatus::RETURN_STATUSES, ...HoldRelease::NO_HOLD], true)
+            ? $this->custodyWhy($order, $status) : 'Pasaron ' . HoldRelease::HOURS . ' horas sin entregarse';
+        $toCustody = 0;
+        DB::transaction(function () use ($order, $held, $status, $custody, $left, $custodyWhy, &$toCustody) {
             foreach ($held as $h) {
                 $this->move($order, ['type' => 'in'] + $h, $status);
+                if ($left && CustodyCases::agencyOf($h['warehouse_id'])) {
+                    $this->intoReview($h['warehouse_id'], $h['product_id'], $h['variant_id'], $h['quantity'], "Por devolver: {$custodyWhy} (pedido {$order->number_label}).");
+                    $custody->open($order, $h['warehouse_id'], $h['product_id'], $h['variant_id'], $h['quantity'], $custodyWhy);
+                    $toCustody += $h['quantity'];
+                }
             }
         });
         $total = array_sum(array_column($held, 'quantity'));
-        $this->activity($order, "Stock: se soltaron {$total} pieza(s) porque {$why}. Vuelven a la venta en su almacén; cuando el pedido vuelva a salir, toma otra.",
+        $this->activity($order, $toCustody > 0
+            ? "Stock: {$toCustody} pieza(s) quedan «Por devolver» porque {$why}: el motorizado tiene que traerlas a la agencia. Cuando el pedido vuelva a salir, usa la misma."
+            : "Stock: se soltaron {$total} pieza(s) porque {$why}. Vuelven a la venta en su almacén; cuando el pedido vuelva a salir, toma otra.",
             ['stock_moves' => array_map(fn ($h) => ['type' => 'in'] + $h, $held)]);
 
         return $held;
@@ -291,6 +302,47 @@ class OrderStock
             ['stock_moves' => $held]);
 
         return $held;
+    }
+
+    /**
+     * Pasa a revisión piezas que ya están en el almacén: siguen ahí, pero no se venden ni salen. El total no cambia: el ajuste
+     * lleva "(Old/New)" con la misma cantidad, como lo lee inventory:audit, y el libro de lotes las pasa a "en revisión".
+     */
+    public function intoReview(int $warehouseId, int $productId, ?int $variantId, int $qty, string $notes): void
+    {
+        DB::transaction(function () use ($warehouseId, $productId, $variantId, $qty, $notes) {
+            $inv = $this->lockedInventory($warehouseId, $productId);
+            DB::table('inventories')->where('id', $inv->id)->update(['defective_stock' => $inv->defective_stock + $qty, 'updated_at' => now()]);
+            if ($variantId) {
+                $this->variants->add($warehouseId, $productId, $variantId, 0, $qty);
+            }
+            InventoryMovement::create([
+                'product_id' => $productId,
+                'variant_id' => $variantId,
+                'size' => $variantId ? ProductVariant::whereKey($variantId)->value('title') : null,
+                'from_warehouse_id' => null,
+                'to_warehouse_id' => $warehouseId,
+                'quantity' => $qty,
+                'movement_type' => 'adjustment',
+                'status' => 'completed',
+                'reference_type' => DefectiveStockController::INTAKE_REFERENCE,
+                'user_id' => Auth::id(),
+                'notes' => "{$notes} (Old: {$inv->quantity}, New: {$inv->quantity})",
+            ]);
+        });
+    }
+
+    /** .202: qué pasó con el pedido, en palabras, para la tarjeta «Por devolver». */
+    private function custodyWhy(Order $order, ?string $status): string
+    {
+        return match (true) {
+            $status === OrderStatus::CANCELADO => 'El pedido se canceló',
+            $status === OrderStatus::RECHAZADO => 'Rechazado en la puerta',
+            $status === OrderStatus::POR_APROBAR_RECHAZO => 'Rechazo por aprobar',
+            $status === OrderStatus::PROGRAMADO_OTRO_DIA => 'Se reprogramó para ' . ($order->scheduled_for ? 'el ' . $order->scheduled_for->format('d/m') : 'otro día'),
+            $status !== null && in_array($status, OrderStatus::RETURN_STATUSES, true) => "El pedido volvió a «{$status}»",
+            default => 'Cambió la agencia, la talla o el producto del pedido',
+        };
     }
 
     public function withRider(Order $order): bool

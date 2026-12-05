@@ -77,6 +77,9 @@ try {
     // .201 (dueño, 05/12/2026: "las piezas deberían ser liberadas lo más rápido posible"): cada hora vuelven a la venta las
     // piezas de "Programado para otro día" y las que llevan más de 48 horas apartadas en la bodega (desde el punto cero)
     Schedule::command('orders:soltar-apartados')->hourly()->withoutOverlapping(30);
+    // .202 (dueño, 05/12/2026): lo por devolver. Al cierre de cada agencia, el aviso de lo que falta; lo vencido, un
+    // recordatorio cada hora mientras la agencia trabaja
+    Schedule::command('custody:tick')->everyFifteenMinutes()->withoutOverlapping(10);
     // Caja (entrega 3): los movimientos automáticos se cuadran solos con su origen; cada noche se revisan todos
     Schedule::command('finance:cash --resync')->dailyAt('03:45')->withoutOverlapping(60);
     // .85 (dueño, 2026-11-03, desde Portugal: "necesito que el reporte se haga todos los días a la 12:30 AM para que cuando
