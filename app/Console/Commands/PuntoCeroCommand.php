@@ -71,10 +71,7 @@ class PuntoCeroCommand extends Command
 
         $this->line('4) AL ENCENDER LAS REGLAS SE SUELTAN (vuelven a la venta; el pedido sigue en su estado): ' . (count($plan['release']) ? count($plan['release']) . '.' : 'nada.'));
         foreach ($plan['release'] as $d) {
-            $held = app(\App\Services\Inventory\OrderStock::class)->held($d['order'])->where('quantity', '>', 0)->values();
-            if ($held->isNotEmpty()) {
-                $this->line($line($d['order'], $held, ' · ' . $d['why']));
-            }
+            $this->line($line($d['order'], $d['held'], ' · ' . $d['why']));
         }
 
         $this->line('5) SIGUEN EN LA CALLE DESPUÉS DEL CIERRE (no se tocan; salen en «Tu día»): ' . (count($plan['street']) ?: 'ninguno.'));

@@ -70,7 +70,7 @@ class HoldRelease
                     $due[] = ['order' => $order, 'why' => 'un pedido programado para otro día no guarda la pieza'];
                 } elseif ($lastOut[$order->id] && Carbon::parse($lastOut[$order->id])->lte($limit)) {
                     $hours = (int) floor(Carbon::parse($lastOut[$order->id])->diffInHours(now()));
-                    $due[] = ['order' => $order, 'why' => "llevaba {$hours} horas apartada sin salir (más de " . self::HOURS . ')'];
+                    $due[] = ['order' => $order, 'why' => "llevaba {$hours} horas apartada sin salir (el máximo es " . self::HOURS . ')'];
                 }
             }
         }

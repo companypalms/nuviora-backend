@@ -221,7 +221,7 @@ class OrderStock
             }
         });
         $total = array_sum(array_column($held, 'quantity'));
-        $this->activity($order, "Stock: se soltaron {$total} pieza(s) ({$why}); vuelven a la venta en su almacén. Cuando el pedido vuelva a salir, toma otra.",
+        $this->activity($order, "Stock: se soltaron {$total} pieza(s) porque {$why}. Vuelven a la venta en su almacén; cuando el pedido vuelva a salir, toma otra.",
             ['stock_moves' => array_map(fn ($h) => ['type' => 'in'] + $h, $held)]);
 
         return $held;

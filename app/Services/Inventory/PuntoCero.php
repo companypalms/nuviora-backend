@@ -56,7 +56,7 @@ class PuntoCero
      * Lo que haría, sin cambiar nada.
      *
      * @param list<string> $sinSumar números de pedido que dijo la agencia
-     * @return array{sin_sumar: Collection, missing: list<string>, ghosts: Collection, forgotten: Collection, kept: Collection, release: list<array>, street: list<array>, done_at: ?string}
+     * @return array{sin_sumar: Collection, missing: list<string>, ghosts: Collection, forgotten: Collection, kept: Collection, release: list<array{order: Order, why: string, held: Collection}>, street: list<array>, done_at: ?string}
      */
     public function plan(array $sinSumar = []): array
     {
@@ -130,7 +130,8 @@ class PuntoCero
 
         // 4. Lo que se suelta al encender las reglas (sin lo que ya se cerró o se cancela arriba)
         $handled = array_merge($sinSumarIds, $ghosts->map(fn ($h) => $h['order']->id)->all(), $forgotten->map(fn ($h) => $h['order']->id)->all());
-        $release = array_values(array_filter($this->release->due(), fn ($d) => !in_array($d['order']->id, $handled, true)));
+        $release = array_values(array_map(fn ($d) => $d + ['held' => $this->stock->held($d['order'])->where('quantity', '>', 0)->values()],
+            array_filter($this->release->due(), fn ($d) => !in_array($d['order']->id, $handled, true))));
 
         return [
             'sin_sumar' => $agencyClosed,
@@ -250,7 +251,7 @@ class PuntoCero
     private function backup(array $plan): string
     {
         $rows = collect([$plan['sin_sumar'], $plan['ghosts'], $plan['forgotten']])->flatten(1)
-            ->merge(array_map(fn ($d) => ['order' => $d['order'], 'held' => $this->stock->held($d['order'])->values()], $plan['release']));
+            ->merge(array_map(fn ($d) => ['order' => $d['order'], 'held' => $d['held']], $plan['release']));
         $pairs = $rows->flatMap(fn ($h) => collect($h['held'])->map(fn ($r) => [$r['warehouse_id'], $r['product_id']]))->unique(fn ($p) => implode('|', $p))->values();
         $data = [
             'at' => now()->format('Y-m-d H:i:s'),
