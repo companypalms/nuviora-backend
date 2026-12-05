@@ -17,7 +17,7 @@ use Illuminate\Validation\ValidationException;
  */
 class AgencyCharges
 {
-    /** El precio de venta de las piezas de un caso: el del pedido si lo hay; si no, el de la talla o el del producto. */
+    /** El precio de venta de las piezas de un caso: el del pedido si lo hay; si no, el del producto. */
     public static function salePrice(CustodyCase $case): float
     {
         if ($case->order_id) {
@@ -27,9 +27,7 @@ class AgencyCharges
                 return (float) $line->price;
             }
         }
-        $variant = $case->variant_id ? (float) DB::table('product_variants')->where('id', $case->variant_id)->value('price') : 0.0;
-
-        return $variant > 0 ? $variant : (float) DB::table('products')->where('id', $case->product_id)->value('price');
+        return (float) DB::table('products')->where('id', $case->product_id)->value('price');
     }
 
     /** El dueño decidió «Descontar a la agencia»: queda por descontar (y se reserva en su cierre listo, si lo hay). */

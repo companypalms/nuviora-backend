@@ -616,6 +616,8 @@ class CustodyCases
             'reminders' => (int) $c->reminders,
             'decision' => $c->decision,
             'value' => round($c->remaining() * (float) $c->unit_cost_usd, 2),
+            // .206: lo que se le descuenta a la agencia (al precio de venta), por defecto
+            'sale_value' => round(max(1, $c->remaining()) * AgencyCharges::salePrice($c), 2),
             'unit_cost' => $c->unit_cost_usd,
             'confirmed' => $c->confirmed_at ? $this->when($c->confirmed_at) : null,
             'can_undo' => $c->confirmed_at !== null && $c->confirmed_at->gte(now()->subSeconds(self::UNDO_SECONDS)),
