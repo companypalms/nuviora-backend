@@ -201,6 +201,30 @@ describe('las 48 horas', function () {
             ->and($o['lines'][0]['label'])->toBe('#1')->and($o['lines'][0]['value'])->toBe('PYP');
         expect(ReminderRules::occurrence('inventory_street', $hoy, $hoy, ['inventory_street' => []])['hidden'] ?? false)->toBeTrue();
     });
+
+    // .215 (dueño, 06/12/2026: la agencia cerró el sábado y el domingo no trabaja)
+    it('el día libre de la agencia no sale en Tu día y vuelve su siguiente día de trabajo', function () {
+        $semana = array_fill_keys(range(1, 7), ['09:00', '19:00']);
+        $semana[7] = null;                                            // los domingos no trabaja
+        DB::table('users')->where('id', 4)->update(['agency_schedule' => json_encode($semana)]);
+        pedidoPyp(1, ['Asignar a agencia', 'En ruta']);              // salió el sábado
+        DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => 1, 'to_status_id' => 4, 'created_at' => now()->subDay()]);
+
+        // Domingo: sigue en la calle, pero «Tu día» no lo avisa
+        $street = app(HoldRelease::class)->streetOverdue();
+        expect(array_column($street, 'id'))->toBe([1])->and($street[0]['rest_today'])->toBeTrue()
+            ->and(app(HoldRelease::class)->streetToRemind())->toBe([]);
+
+        // Lunes temprano, antes de que abra la agencia: ya avisa
+        Carbon::setTestNow('2026-12-07 07:00:00');
+        expect(array_column(app(HoldRelease::class)->streetToRemind(), 'id'))->toBe([1]);
+
+        // Una agencia sin horario por día («de 09:00 a 19:00» todos los días) avisa también el domingo
+        Carbon::setTestNow('2026-12-06 20:00:00');
+        DB::table('users')->where('id', 4)->update(['agency_schedule' => null, 'agency_works_from' => '09:00', 'agency_works_until' => '19:00']);
+        $street = app(HoldRelease::class)->streetToRemind();
+        expect(array_column($street, 'id'))->toBe([1])->and($street[0]['rest_today'])->toBeFalse();
+    });
 });
 
 describe('la limpieza del punto cero', function () {

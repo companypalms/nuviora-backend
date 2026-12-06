@@ -224,9 +224,10 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // .201: los pedidos que siguen con el motorizado después del cierre de su agencia (si falla, el recordatorio no sale)
+        // .201: los pedidos que siguen con el motorizado después del cierre de su agencia (si falla, el recordatorio no sale);
+        // .215: menos los de una agencia que hoy descansa (vuelven su siguiente día de trabajo)
         try {
-            $facts['inventory_street'] = app(\App\Services\Inventory\HoldRelease::class)->streetOverdue();
+            $facts['inventory_street'] = app(\App\Services\Inventory\HoldRelease::class)->streetToRemind();
         } catch (\Throwable $e) {
             report($e);
         }

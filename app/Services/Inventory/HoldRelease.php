@@ -103,10 +103,20 @@ class HoldRelease
     }
 
     /**
+     * .215 (dueño, 06/12/2026: la agencia cerró el sábado y el domingo no trabaja): lo que avisa "Tu día", sin los pedidos de
+     * una agencia que hoy descansa. Vuelven solos su siguiente día de trabajo.
+     */
+    public function streetToRemind(): array
+    {
+        return array_values(array_filter($this->streetOverdue(), fn (array $o) => !$o['rest_today']));
+    }
+
+    /**
      * Los pedidos que siguen con el motorizado después del cierre de su agencia: los que salieron un día anterior, y los de
-     * hoy si su agencia ya cerró. Para "Tu día" (el más viejo primero).
+     * hoy si su agencia ya cerró. Para "Tu día" (el más viejo primero). rest_today: hoy es día libre de su agencia según su
+     * horario por día (.215: ese día "Tu día" no lo avisa; una agencia apagada sí, porque puede quedar así muchos días).
      *
-     * @return list<array{id: int, name: string, status: string, agency: string, since: string, product: string, since_at: int}>
+     * @return list<array{id: int, name: string, status: string, agency: string, since: string, product: string, since_at: int, rest_today: bool}>
      */
     public function streetOverdue(): array
     {
@@ -135,7 +145,8 @@ class HoldRelease
             }
             $since = Carbon::parse($entered[$order->id] ?? $order->updated_at ?? now());
             $agency = $agencies[$order->agency_id] ?? null;
-            $close = $agency ? (WorkingHours::weekSchedule($agency)[now()->dayOfWeekIso][1] ?? null) : null;
+            $week = $agency ? WorkingHours::weekSchedule($agency) : null;
+            $close = $week[now()->dayOfWeekIso][1] ?? null;
             $closed = $close !== null && now()->format('H:i') >= $close;
             if ($since->gte($today) && !$closed) {
                 continue;
@@ -148,6 +159,7 @@ class HoldRelease
                 'since' => $since->format('d/m H:i'),
                 'product' => (string) ($products[$order->id] ?? ''),
                 'since_at' => $since->timestamp,
+                'rest_today' => is_array($week) && $week[now()->dayOfWeekIso] === null,
             ];
         }
         usort($out, fn ($a, $b) => $a['since_at'] <=> $b['since_at']);
