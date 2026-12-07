@@ -45,6 +45,30 @@ class PurchaseBatches
         })->all();
     }
 
+    /**
+     * .217 (dueño, 07/12/2026): «Por conseguir», lo que el último plan aprobado quería comprar y no tenía proveedor, por
+     * producto y con sus tallas. Un producto sale de aquí cuando el dueño registra una compra suya después de aprobar el plan.
+     */
+    public function toGet(): array
+    {
+        $plan = DB::table('inventory_forecasts')->whereNotNull('approved_at')->orderByDesc('approved_at')->orderByDesc('id')->first(['id', 'approved_at']);
+        if (!$plan) {
+            return [];
+        }
+        $rows = DB::table('forecast_purchase_recommendations as r')->join('products as pr', 'pr.id', '=', 'r.product_id')
+            ->where('r.forecast_id', $plan->id)->where('r.approved_qty', '>', 0)->whereNull('r.approved_supplier_id')->whereNull('r.inventory_purchase_id')
+            ->orderBy('r.id')->get(['r.product_id', 'r.variant_id', 'r.approved_qty', 'pr.title', 'pr.showable_name']);
+        $bought = DB::table('inventory_purchases')->whereIn('product_id', $rows->pluck('product_id')->unique())
+            ->where('status', '<>', InventoryPurchase::CANCELLED)->where('created_at', '>=', $plan->approved_at)->pluck('product_id')->flip();
+        $sizes = DB::table('product_variants')->whereIn('product_id', $rows->pluck('product_id')->unique())->pluck('title', 'id');
+
+        return $rows->reject(fn ($r) => isset($bought[$r->product_id]))->groupBy('product_id')->map(fn ($g) => [
+            'product_id' => (int) $g->first()->product_id, 'product' => $g->first()->showable_name ?: $g->first()->title,
+            'quantity' => (int) $g->sum('approved_qty'), 'forecast_id' => (int) $plan->id, 'approved_at' => substr((string) $plan->approved_at, 0, 16),
+            'sizes' => $this->sizes($g->filter(fn ($r) => $r->variant_id)->mapWithKeys(fn ($r) => [(int) $r->variant_id => (int) $r->approved_qty])->all(), $sizes),
+        ])->values()->all();
+    }
+
     /** El dueño tocó «Mandar por WhatsApp»: queda anotado cuándo (la primera vez). */
     public function markSent(int $id): void
     {

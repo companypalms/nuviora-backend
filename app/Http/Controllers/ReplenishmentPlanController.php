@@ -106,8 +106,10 @@ class ReplenishmentPlanController extends Controller
     private function approvedMessage(array $summary): string
     {
         $n = count($summary['batches'] ?? []);
+        $get = count(array_unique(array_column($summary['to_get'] ?? [], 'product_id'))); // .217
 
-        return 'Plan aprobado.' . ($n ? ' ' . ($n === 1 ? 'Nació 1 pedido a un proveedor: mándalo' : "Nacieron {$n} pedidos a proveedores: mándalos") . ' desde «Pedidos».' : '');
+        return 'Plan aprobado.' . ($n ? ' ' . ($n === 1 ? 'Nació 1 pedido a un proveedor: mándalo' : "Nacieron {$n} pedidos a proveedores: mándalos") . ' desde «Pedidos».' : '')
+            . ($get ? ' ' . ($get === 1 ? '1 producto sin proveedor quedó' : "{$get} productos sin proveedor quedaron") . ' en «Pedidos» › «Por conseguir».' : '');
     }
 
     /** .213: lo que cambió el dueño, limpio */
@@ -165,7 +167,7 @@ class ReplenishmentPlanController extends Controller
     /** .212: los pedidos a proveedores (uno por proveedor en cada plan aprobado), con el texto para WhatsApp */
     public function batches(PurchaseBatches $batches): JsonResponse
     {
-        return response()->json(['batches' => $batches->list()]);
+        return response()->json(['batches' => $batches->list(), 'to_get' => $batches->toGet()]); // .217: «Por conseguir»
     }
 
     /** .212: el dueño tocó «Mandar por WhatsApp» */

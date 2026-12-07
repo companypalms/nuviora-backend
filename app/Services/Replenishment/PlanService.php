@@ -186,7 +186,8 @@ class PlanService
                     'forecast_id' => $id, 'product_id' => $p['product_id'], 'variant_id' => $p['variant_id'], 'ideal_qty' => $p['ideal'],
                     'recommended_qty' => $p['recommended'], 'unit_cost_usd' => $p['unit_cost_usd'], 'supplier_id' => $p['supplier_id'],
                     'receiving_warehouse_id' => $p['receiving_warehouse_id'], 'score' => $p['score'], 'reason' => $p['reason'] !== null ? mb_substr($p['reason'], 0, 500) : null,
-                    'detail' => json_encode(['explanation' => $p['explanation']]), 'created_at' => $now, 'updated_at' => $now,
+                    // .217: lo que tarda el proveedor según el plan (el configurado o lo que tardó la última compra), para la fecha del pedido
+                    'detail' => json_encode(['explanation' => $p['explanation'], 'lead_time_days' => $p['lead_time_days'] ?? null]), 'created_at' => $now, 'updated_at' => $now,
                 ]);
             }
             foreach ($plan['transfers'] as $t) {

@@ -221,3 +221,27 @@ it('hace cuántos días tuvo stock por última vez, y los pedidos de hoy en «Si
     expect($in['last_stock']['2|50'] ?? null)->toBe(6)          // la noche del 3 tenía: el 4 empezó con stock = hace 6 días
         ->and($in['sin_stock']['1|50|0'] ?? null)->toBe([0 => 1.0]);
 });
+
+// .217 (dueño, 07/12/2026: "el proveedor del producto… es el último que le compré"; «el de la última compra manda»)
+it('el proveedor es el de la última compra, con su almacén y lo que tardó; sin compras, el configurado', function () {
+    DB::table('suppliers')->insert([['id' => 2, 'name' => 'Cristóbal'], ['id' => 3, 'name' => 'Configurado']]);
+    DB::table('supplier_products')->insert(['supplier_id' => 3, 'product_id' => 50, 'lead_time_days' => 5, 'receiving_warehouse_id' => 1, 'is_active' => true, 'is_preferred' => true]);
+    $compra = fn (int $sup, int $wh, string $bought, ?string $got, string $status = 'received') => DB::table('inventory_purchases')->insert(['supplier_id' => $sup,
+        'product_id' => 50, 'warehouse_id' => $wh, 'quantity' => 10, 'total_amount' => 80, 'currency' => 'USD', 'total_usd' => 80, 'unit_cost_usd' => 8,
+        'status' => $status, 'purchased_at' => $bought, 'received_at' => $got]);
+    $proveedor = function () {
+        $s = app(PlanData::class)->build(7)['products'][50]['supplier'];
+
+        return [$s['id'], $s['name'], $s['receiving_warehouse_id'], $s['lead_time_days']];
+    };
+
+    expect($proveedor())->toBe([3, 'Configurado', 1, 5.0]);                   // nunca se compró: el configurado
+    $compra(1, 1, '2026-11-01 10:00:00', '2026-11-03 09:00:00');                // Importadora Lara, antes
+    $compra(2, 2, '2026-11-20 10:00:00', '2026-11-23 12:00:00');                // Cristóbal, la última: llegó a PYP en 3 días y 2 horas
+    expect($proveedor())->toBe([2, 'Cristóbal', 2, 4.0]);
+    $compra(1, 1, '2026-12-01 10:00:00', null, 'cancelled');                     // una cancelada no cuenta
+    expect($proveedor()[0])->toBe(2);
+    // Cristóbal configurado en «Proveedores»: manda lo que puso el dueño ahí
+    DB::table('supplier_products')->insert(['supplier_id' => 2, 'product_id' => 50, 'lead_time_days' => 2, 'receiving_warehouse_id' => 1, 'is_active' => true]);
+    expect($proveedor())->toBe([2, 'Cristóbal', 1, 2.0]);
+});

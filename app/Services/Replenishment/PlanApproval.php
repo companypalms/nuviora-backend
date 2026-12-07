@@ -70,9 +70,13 @@ class PlanApproval
                 $receiving = (int) ($in['receiving_warehouse_id'] ?? $rec->receiving_warehouse_id ?? 0) ?: null;
                 $cost = isset($in['unit_cost_usd']) && $in['unit_cost_usd'] !== null && $in['unit_cost_usd'] !== '' ? (float) $in['unit_cost_usd'] : ($rec->unit_cost_usd !== null ? (float) $rec->unit_cost_usd : null);
                 $expected = null;
-                if ($qty > 0) {
+                if ($qty > 0 && !$supplierId) {
+                    // .217 (dueño, 07/12/2026): sin proveedor no se frena el plan: queda «Por conseguir» (en «Pedidos») hasta que el
+                    // dueño registre la compra; los traslados que la reparten bajan a 0 (abajo) y los calcula el próximo plan
+                    $summary['to_get'][] = ['product_id' => (int) $rec->product_id, 'variant_id' => $rec->variant_id ? (int) $rec->variant_id : null, 'qty' => $qty];
+                } elseif ($qty > 0) {
                     $label = DB::table('products')->where('id', $rec->product_id)->value('title');
-                    if (!$supplierId || !Supplier::whereKey($supplierId)->exists()) {
+                    if (!Supplier::whereKey($supplierId)->exists()) {
                         throw ValidationException::withMessages(["purchases.{$rec->id}" => "Elige el proveedor de {$label}."]);
                     }
                     if (!$receiving || !$active->has($receiving)) { // .209: has, no isset (un almacén sin ciudad también vale)
@@ -81,7 +85,9 @@ class PlanApproval
                     if ($cost === null || $cost <= 0) {
                         throw ValidationException::withMessages(["purchases.{$rec->id}" => "Escribe el costo por unidad de {$label} (§86)."]);
                     }
-                    $lead = (float) (DB::table('supplier_products')->where('supplier_id', $supplierId)->where('product_id', $rec->product_id)->value('lead_time_days') ?? 1);
+                    // .217: con el proveedor del plan, lo que tarda según el plan (también lo que tardó la última compra); con otro, el configurado
+                    $planLead = (int) $supplierId === (int) $rec->supplier_id ? (json_decode((string) $rec->detail, true)['lead_time_days'] ?? null) : null;
+                    $lead = (float) ($planLead ?? DB::table('supplier_products')->where('supplier_id', $supplierId)->where('product_id', $rec->product_id)->value('lead_time_days') ?? 1);
                     $expected = $in['expected_at'] ?? date('Y-m-d', strtotime('+' . max(0, (int) ceil($lead)) . ' days'));
                     $wanted["{$supplierId}|{$rec->product_id}|{$receiving}|{$expected}"][] = ['rec' => $rec, 'qty' => $qty, 'cost' => $cost];
                 }

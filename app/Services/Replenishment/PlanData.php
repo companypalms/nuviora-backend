@@ -207,6 +207,16 @@ class PlanData
                 'sp.pack_size', 'sp.pack_mix', 's.min_order_units', 's.min_order_usd']) // .212: el bulto y el mínimo
             ->groupBy('product_id');
         $lastPurchase = PurchaseCost::for();
+        // .217 (dueño, 07/12/2026: "el proveedor del producto… es el último que le compré"; «el de la última compra manda»): el
+        // proveedor es el de la última compra no cancelada (de un proveedor activo), con su configuración en «Proveedores» si la
+        // tiene; si no, llega donde llegó esa compra y tarda lo que tardó la última que llegó. Sin compras, el configurado.
+        $lastBuy = DB::table('inventory_purchases as ip')->join('suppliers as s', 's.id', '=', 'ip.supplier_id')
+            ->where('ip.status', '<>', InventoryPurchase::CANCELLED)->where('s.is_active', true)->orderBy('ip.purchased_at')->orderBy('ip.id')
+            ->get(['ip.product_id', 'ip.supplier_id', 'ip.warehouse_id', 's.name', 's.min_order_units', 's.min_order_usd'])->keyBy('product_id');
+        $tookDays = DB::table('inventory_purchases')->where('status', InventoryPurchase::RECEIVED)->whereNotNull('received_at')
+            ->orderBy('received_at')->orderBy('id')->get(['product_id', 'supplier_id', 'purchased_at', 'received_at'])
+            ->keyBy(fn ($r) => "{$r->product_id}|{$r->supplier_id}")
+            ->map(fn ($r) => max(1, (int) ceil((strtotime((string) $r->received_at) - strtotime((string) $r->purchased_at)) / 86400)));
         // .210: el estado de Meta Ads cuenta si es más estricto; la primera compra (en testeo o nunca comprado) la decide el dueño
         $metaMode = DB::table('product_ad_settings')->pluck('mode', 'product_id');
         $testing = DB::table('product_profiles')->where('phase', 'testing')->pluck('product_id')->flip();
@@ -214,8 +224,17 @@ class PlanData
         $products = [];
         foreach (DB::table('products')->get(['id', 'title', 'showable_name']) as $p) {
             $set = $settings->get($p->id);
-            $sup = ($suppliers->get($p->id) ?? collect())->first();
+            $configured = $suppliers->get($p->id) ?? collect();
+            $last = $lastBuy->get($p->id);
+            $sup = $last ? ($configured->firstWhere('supplier_id', $last->supplier_id) ?? (object) [
+                'supplier_id' => $last->supplier_id, 'name' => $last->name, 'lead_time_days' => $tookDays["{$p->id}|{$last->supplier_id}"] ?? 1,
+                'receiving_warehouse_id' => null, 'city_id' => null, 'expected_unit_cost_usd' => null, 'pack_size' => null, 'pack_mix' => null,
+                'min_order_units' => $last->min_order_units, 'min_order_usd' => $last->min_order_usd,
+            ]) : $configured->first();
             $receiving = $sup?->receiving_warehouse_id ? (int) $sup->receiving_warehouse_id : null;
+            if ($sup && !$receiving && $last && isset($warehouses[(int) $last->warehouse_id])) {
+                $receiving = (int) $last->warehouse_id; // .217: donde llegó la última compra
+            }
             if ($sup && !$receiving && $sup->city_id) {
                 // §20: sin almacén habitual, llega a un almacén de la ciudad del proveedor
                 $receiving = collect($warehouses)->firstWhere('city_id', (int) $sup->city_id)['id'] ?? null;

@@ -366,3 +366,27 @@ it('la revisión antes de aprobar: los avisos con números siempre, y la IA (o s
     expect($r['source'])->toBe('ai')->and($r['ai']['resumen'])->toBe('El plan compra de más.');
     \Illuminate\Support\Facades\Http::assertSent(fn ($req) => str_contains($req->body(), 'avisos_con_numeros') && !str_contains($req->body(), 'telefono'));
 });
+
+// .217 (dueño, 07/12/2026: "si el producto está en testeo y no le he comprado a nadie, no me debería frenar el plan")
+it('sin proveedor el plan se aprueba igual: queda «Por conseguir» y sus traslados no se crean hasta que se compre', function () {
+    $plan = pvPlan([['product_id' => 50, 'recommended_qty' => 12], ['product_id' => 60, 'variant_id' => 601, 'recommended_qty' => 8, 'supplier_id' => null],
+        ['product_id' => 60, 'variant_id' => 602, 'recommended_qty' => 4, 'supplier_id' => null]],
+        [['from_warehouse_id' => 1, 'to_warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 5, 'depends_on_purchase' => true]]);
+    // lo que tarda según el plan (aquí, lo que tardó la última compra): 3 días
+    DB::table('forecast_purchase_recommendations')->where('forecast_id', $plan)->where('product_id', 50)->update(['detail' => json_encode(['lead_time_days' => 3])]);
+    $out = $this->postJson("/api/finance/replenishment/plans/{$plan}/approve-version", ['constraints' => []])->assertOk();
+
+    expect($out->json('message'))->toContain('1 producto sin proveedor quedó en «Pedidos» › «Por conseguir»')
+        ->and(DB::table('inventory_purchases')->pluck('product_id')->all())->toBe([50])        // solo la que tiene proveedor
+        ->and(DB::table('inventory_purchases')->value('expected_at'))->toBe(now()->addDays(3)->toDateString())
+        ->and(DB::table('inventory_transfers')->count())->toBe(0);                           // el traslado de lo que no se compró espera
+    $toGet = $this->getJson('/api/finance/replenishment/batches')->assertOk()->json('to_get');
+    expect($toGet)->toHaveCount(1)
+        ->and([$toGet[0]['product'], $toGet[0]['quantity'], $toGet[0]['sizes']])->toBe(['Comprimax', 12, 'S 8, M 4']);
+
+    // El dueño la consigue y la registra en Compras: sale de «Por conseguir»
+    Carbon::setTestNow(now()->addHour());
+    DB::table('inventory_purchases')->insert(['supplier_id' => 1, 'product_id' => 60, 'warehouse_id' => 1, 'quantity' => 12, 'total_amount' => 60, 'currency' => 'USD',
+        'total_usd' => 60, 'unit_cost_usd' => 5, 'status' => 'pending', 'purchased_at' => now(), 'created_at' => now()]);
+    expect($this->getJson('/api/finance/replenishment/batches')->json('to_get'))->toBe([]);
+});
