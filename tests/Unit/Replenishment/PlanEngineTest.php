@@ -38,7 +38,9 @@ it('nunca manda a una ciudad donde el producto no se vende', function () {
 
 it('en liquidación no se compra (la ideal se calcula igual; antes 14)', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['status' => 'liquidation'])->stock(1, 50, 2)->sells(1, 50, 2);
-    expect(peResumen($f))->toBe(['compras' => [[50, 1, 20, 0]], 'traslados' => []]);
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 20, 0]], 'traslados' => []])
+        // .216: con el ideal en la nota, por si consigue más unidades
+        ->and((new PlanEngine())->compute($f->in)['purchases'][0]['reason'])->toBe('Producto en liquidación: no se compra (§13); lo ideal serían 20, por si consigues más');
 });
 
 it('la compra llega al almacén que recibe y de ahí se reparte con traslados que esperan la compra (antes 32 y 24)', function () {
@@ -67,11 +69,11 @@ it('un producto agotado 3 de 7 días: lo entregado se divide entre los 4 días c
     expect(implode(' ', $plan['lines'][0]['reasons']))->toContain('3 días sin stock en 30: no cuentan como «no se vendió»');
 });
 
-it('la primera compra (en testeo o nunca comprado) sale en 0 con su ideal: la decide el dueño', function () {
+it('la primera compra (en testeo o nunca comprado) ya viene con su ideal y una nota para revisarla (.216; antes en 0)', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['first_purchase' => true])->stock(1, 50, 10)->sells(1, 50, 2);
     $plan = (new PlanEngine())->compute($f->in);
-    expect([$plan['purchases'][0]['ideal'], $plan['purchases'][0]['recommended']])->toBe([12, 0])  // .210: 6
-        ->and($plan['purchases'][0]['reason'])->toBe('Primera compra: la decides tú (lo ideal serían 12)');
+    expect([$plan['purchases'][0]['ideal'], $plan['purchases'][0]['recommended']])->toBe([12, 12])  // .210: 6
+        ->and($plan['purchases'][0]['reason'])->toBe('Primera compra: revisa la cantidad antes de aprobar');
 });
 
 it('el estado más estricto entre Reabastecimiento y Meta Ads', function () {
@@ -244,6 +246,12 @@ it('la primera compra la decides tú: si le pones cantidad, se compra eso', func
     $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['first_purchase' => true])->stock(1, 50, 10)->sells(1, 50, 2);
     $f->in['constraints'] = ['purchases' => ['50|0' => 20]];
     expect(peResumen($f)['compras'])->toBe([[50, 1, 12, 20]]);
+});
+
+it('lo que escribe el dueño queda exacto aunque no sea un bulto entero (.216)', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 0)->sells(1, 50, 2)->pack(50, 12);
+    $f->in['constraints'] = ['purchases' => ['50|0' => 17]];
+    expect(peResumen($f)['compras'][0][3])->toBe(17);
 });
 
 // .214 (dueño, 05/12/2026, «apruebo»): el rango probable de ventas en 7 días.

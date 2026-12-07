@@ -36,7 +36,8 @@ namespace App\Services\Replenishment;
  *
  * .210 (dueño, 05/12/2026, «apruebo»): los días sin stock (de la foto diaria) no cuentan como "no se vendió": lo entregado
  * se divide solo entre los días con mercancía. La primera compra de un producto (en testeo o nunca comprado) la decide el
- * dueño: sale en 0 con su ideal.
+ * dueño: desde la .216 (07/12/2026) ya viene con su ideal y una nota para que la revise; en liquidación sigue en 0, con el
+ * ideal en la nota.
  *
  * .211 (dueño, 05/12/2026, «apruebo»), las cuentas con el tiempo:
  * - la compra dura los días que elige el dueño (la cobertura) contados desde que llega: lo que se vende mientras viene en
@@ -68,7 +69,7 @@ namespace App\Services\Replenishment;
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-7'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango
+    public const VERSION = 'm5-plan-8'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal
 
     /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
     public const RECENT_STOCK_DAYS = 14;
@@ -403,10 +404,10 @@ class PlanEngine
                     - $lines[$k]['got']), $cityKeys)));
                 if (in_array($prod['status'], ['liquidation', 'discontinued'], true)) {
                     $cityRec = 0;
-                    $notes['status'] = $prod['status'] === 'liquidation' ? 'Producto en liquidación: no se compra (§13)' : 'Producto descontinuado: no se compra (§13)';
+                    $notes['status'] = $prod['status'] === 'liquidation' ? 'liquidation' : 'Producto descontinuado: no se compra (§13)';
                 } elseif (!empty($prod['first_purchase'])) {
-                    $cityRec = 0; // .210: la primera compra la decide el dueño
-                    $notes['first'] = 'first';
+                    // .216 (dueño, 07/12/2026): la primera compra (también en testeo) ya viene con el ideal; el dueño la cambia
+                    $notes['first'] = 'Primera compra: revisa la cantidad antes de aprobar';
                 } elseif ($g['dying']) {
                     $cityRec = 0;
                     $notes['dying'] = 'Demanda cayendo con campañas pausadas o CPA negativo: no reponer, evaluar liquidación (§75)';
@@ -428,8 +429,9 @@ class PlanEngine
             if ($ideal <= 0) {
                 continue;
             }
-            if (isset($notes['first'])) {
-                $notes['first'] = "Primera compra: la decides tú (lo ideal serían {$ideal})";
+            if (($notes['status'] ?? null) === 'liquidation') {
+                // .216: queda en 0, pero con el ideal a la vista por si consigue más unidades
+                $notes['status'] = "Producto en liquidación: no se compra (§13); lo ideal serían {$ideal}, por si consigues más";
             }
             $supplier = $prod['supplier'] ?? null;
             $receiving = $supplier['receiving_warehouse_id'] ?? null;
