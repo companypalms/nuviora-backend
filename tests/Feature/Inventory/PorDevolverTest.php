@@ -13,6 +13,8 @@ use App\Services\Inventory\HoldRelease;
 use App\Services\Inventory\LedgerCheck;
 use App\Services\Inventory\OrderStock;
 use App\Services\Inventory\PuntoCero;
+use App\Services\Inventory\Receipts;
+use App\Services\Inventory\StockCounts;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
@@ -314,5 +316,57 @@ describe('la ventana del día siguiente, los recordatorios y el dueño', functio
 
         // En el día de pago, lo descontado sale en «Pagar a las agencias»
         expect(app(CustodyCases::class)->unreturnedByAgency()['PYP']['charged'])->toBe(1);
+    });
+});
+
+// .218 (dueño, 09/12/2026: «No vamos a tener limpieza ni punto cero»; «con interruptor… solo por devolver… apruebo»)
+describe('el interruptor de «Por devolver» sin el punto cero', function () {
+    beforeEach(function () {
+        Setting::set(PuntoCero::SETTING, '');
+        Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action'), $t->string('entity_type'),
+            $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(), $t->timestamp('created_at')->nullable()]);
+    });
+
+    it('apagado vuelve todo solo, como antes; encendido, lo que salió con el motorizado queda «Por devolver»', function () {
+        pdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        expect(CustodyCase::where('order_id', 1)->exists())->toBeFalse()->and(pdStock())->toBe([20, 0]);
+
+        Sanctum::actingAs(User::find(4));                       // la agencia no lo puede encender
+        $this->postJson('/api/custody/switch', ['on' => true])->assertForbidden();
+        Sanctum::actingAs(User::find(1));
+        $this->getJson('/api/custody/overview')->assertOk()->assertJsonPath('data.switch.on', false);
+        $this->postJson('/api/custody/switch', ['on' => true])->assertOk()->assertJsonPath('data.on', true)->assertJsonPath('data.by_punto_cero', false);
+        expect(DB::table('inventory_audit_logs')->where('action', 'custody_returns_on')->count())->toBe(1);
+
+        pdPedido(2, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        expect(pdCaso(2)->status)->toBe('pending')->and(pdStock())->toBe([20, 1]);
+        pdPedido(3, ['Asignar a agencia', 'Cancelado']);       // nunca salió de la bodega: directo
+        expect(CustodyCase::where('order_id', 3)->exists())->toBeFalse();
+
+        // Lo demás sigue esperando el punto cero: lo que llega no se cuenta, nada se suelta a las 48 horas, «Programado» guarda su pieza
+        expect(Receipts::needsCount(2))->toBeFalse()->and(StockCounts::enabled())->toBeFalse();
+        pdPedido(4, ['Asignar a agencia', 'Programado para otro dia']);
+        DB::table('inventory_movements')->where('reference_id', 4)->update(['created_at' => now()->subHours(49)]);
+        expect(app(HoldRelease::class)->run())->toBe(0)->and((int) app(OrderStock::class)->held(Order::find(4))->sum('quantity'))->toBe(1);
+
+        // Apagado otra vez: lo que ya estaba por devolver sigue; lo nuevo vuelve solo
+        $this->postJson('/api/custody/switch', ['on' => false])->assertOk()->assertJsonPath('data.on', false);
+        expect(pdCaso(2)->status)->toBe('pending');
+        pdPedido(5, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        expect(CustodyCase::where('order_id', 5)->exists())->toBeFalse();
+    });
+
+    it('la revisión de la noche ya no avisa los apartados viejos de pedidos cerrados; los nuevos sí', function () {
+        $cerrar = fn (int $id) => DB::table('orders')->where('id', $id)->update(['status_id' => DB::table('statuses')->where('description', 'Cancelado')->value('id')]);
+        $aviso = fn () => collect(app(LedgerCheck::class)->findings())->firstWhere('key', 'hold_closed|2')['size'] ?? 0;
+        pdPedido(6, ['Asignar a agencia']);
+        $cerrar(6);                                              // el error viejo: cancelado sin devolver su pieza
+        expect($aviso())->toBe(0);
+        Carbon::setTestNow('2026-12-11 10:00:00');
+        pdPedido(7, ['Asignar a agencia']);
+        $cerrar(7);                                              // uno nuevo: sí se avisa
+        expect($aviso())->toBe(1);
+        Setting::set(PuntoCero::SETTING, now()->format('Y-m-d H:i:s'));
+        expect($aviso())->toBe(2);                               // con el punto cero se avisan todos, como antes
     });
 });

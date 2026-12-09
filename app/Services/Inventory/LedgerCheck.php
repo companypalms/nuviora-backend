@@ -26,6 +26,13 @@ class LedgerCheck
     public const SETTING = 'inventory.ledger_check';
 
     /**
+     * .218 (dueño, 09/12/2026: «No vamos a tener limpieza ni punto cero»; aprobó dejar de avisar los apartados viejos): sin
+     * el punto cero, los pedidos cerrados que siguen apartando desde antes de esta fecha ya no se avisan cada noche (no hay
+     * nada que hacer con ellos). Los que aparezcan después, sí.
+     */
+    public const OLD_HOLDS_UNTIL = '2026-12-10 00:00:00';
+
+    /**
      * Lo que el sistema debería tener según sus movimientos, por "almacén|producto":
      *  - entrada (in): suma en el destino; salida (out): resta en el origen;
      *  - traslado: resta en el origen; suma en el destino si no está pendiente; uno cancelado no cuenta;
@@ -164,8 +171,9 @@ class LedgerCheck
             ->where('m.reference_type', OrderStock::REFERENCE)->whereIn('m.movement_type', ['out', 'in'])
             ->groupByRaw('m.reference_id, COALESCE(m.from_warehouse_id, m.to_warehouse_id), o.status_id, o.is_return, o.name')
             ->havingRaw("({$net} > 0 AND (o.is_return = 1 OR o.status_id IN (" . implode(',', $returns) . "))) OR {$net} < 0")
-            ->selectRaw("m.reference_id AS order_id, COALESCE(m.from_warehouse_id, m.to_warehouse_id) AS wh, o.name, {$net} AS q")
-            ->get();
+            ->selectRaw("m.reference_id AS order_id, COALESCE(m.from_warehouse_id, m.to_warehouse_id) AS wh, o.name, {$net} AS q, MAX(m.created_at) AS last_at")
+            ->get()
+            ->filter(fn ($r) => PuntoCero::done() || (string) $r->last_at >= self::OLD_HOLDS_UNTIL); // .218
         if ($rows->isEmpty()) {
             return [];
         }

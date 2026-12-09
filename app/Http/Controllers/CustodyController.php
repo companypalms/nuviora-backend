@@ -121,7 +121,19 @@ class CustodyController extends Controller
     {
         $agencyId = (int) $request->query('agency_id') ?: null;
 
-        return response()->json(['status' => true, 'data' => $this->custody->overview($agencyId, trim((string) $request->query('q')) ?: null)]);
+        return response()->json(['status' => true, 'data' => $this->custody->overview($agencyId, trim((string) $request->query('q')) ?: null)
+            + ['switch' => CustodyCases::switchState()]]); // .218: el interruptor de «Por devolver»
+    }
+
+    /** POST /custody/switch (el dueño, .218): enciende o apaga «Por devolver» sin el punto cero. */
+    public function toggle(Request $request): JsonResponse
+    {
+        $on = (bool) $request->validate(['on' => 'required|boolean'])['on'];
+        $state = $this->custody->setSwitch($on);
+
+        return response()->json(['status' => true, 'data' => $state,
+            'message' => $state['on'] ? '«Por devolver» encendido: lo que no se entregue espera a que la agencia confirme que llegó.'
+                : '«Por devolver» apagado: lo que no se entregue vuelve solo a la bodega, como antes. Lo que ya estaba por devolver sigue.']);
     }
 
     /** GET /custody/cases/{case} (el dueño): el historial de una pieza. */

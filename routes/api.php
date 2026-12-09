@@ -357,6 +357,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     });
     Route::middleware('role:Admin')->group(function () {
         Route::get('/custody/overview', [\App\Http\Controllers\CustodyController::class, 'overview']);
+        Route::post('/custody/switch', [\App\Http\Controllers\CustodyController::class, 'toggle']); // .218: el interruptor de «Por devolver»
         Route::get('/custody/cases/{case}', [\App\Http\Controllers\CustodyController::class, 'show']);
         Route::post('/custody/cases/{case}/decide', [\App\Http\Controllers\CustodyController::class, 'decide']);
         Route::post('/custody/cases/{case}/swap', [\App\Http\Controllers\CustodyController::class, 'swap']);

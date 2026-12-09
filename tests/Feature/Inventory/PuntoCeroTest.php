@@ -332,6 +332,9 @@ describe('la limpieza del punto cero', function () {
     });
 
     it('la revisión de la noche avisa de los pedidos cerrados que apartan y de los que devolvieron de más; después de limpiar, nada', function () {
+        // .218: sin el punto cero, los apartados viejos (de antes del 10/12/2026) ya no se avisan; estos son nuevos
+        Carbon::setTestNow('2026-12-11 20:00:00');
+        DB::table('inventory_movements')->where('reference_type', 'Order')->where('created_at', '<', '2026-12-10')->update(['created_at' => now()]);
         $keys = collect(app(LedgerCheck::class)->findings())->keyBy('key');
         expect($keys->keys()->all())->toBe(['hold_closed|2', 'hold_negative|2'])
             ->and($keys['hold_closed|2']['size'])->toBe(2)

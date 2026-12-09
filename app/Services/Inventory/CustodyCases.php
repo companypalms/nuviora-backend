@@ -4,8 +4,10 @@ namespace App\Services\Inventory;
 
 use App\Constants\OrderStatus;
 use App\Models\CustodyCase;
+use App\Models\InventoryAuditLog;
 use App\Models\Order;
 use App\Models\ProductVariant;
+use App\Models\Setting;
 use App\Models\User;
 use App\Notifications\CustodyReminderNotification;
 use App\Services\Agencies\WorkingHours;
@@ -70,9 +72,42 @@ class CustodyCases
     {
     }
 
+    /**
+     * .218 (dueño, 09/12/2026: «No vamos a tener limpieza ni punto cero»; «con interruptor… solo por devolver»): el
+     * interruptor de «Por devolver». Guarda cuándo lo encendió el dueño; vacío = apagado. Lo demás de la custodia (lo que
+     * llega, el conteo del sábado, los apartados cortos, el vigilante) sigue esperando el punto cero.
+     */
+    public const SETTING_SWITCH = 'custody.returns_on_at';
+
+    /** «Por devolver» funciona con el punto cero hecho o con su interruptor encendido (.218). */
     public static function enabled(): bool
     {
-        return PuntoCero::done();
+        return PuntoCero::done() || self::switchOn();
+    }
+
+    public static function switchOn(): bool
+    {
+        return (string) (Setting::get(self::SETTING_SWITCH) ?? '') !== '';
+    }
+
+    /** .218: cómo está el interruptor, para «Piezas en la calle». */
+    public static function switchState(): array
+    {
+        $since = (string) (Setting::get(self::SETTING_SWITCH) ?? '');
+
+        return ['on' => self::enabled(), 'switch' => $since !== '', 'since' => $since !== '' ? $since : null, 'by_punto_cero' => PuntoCero::done()];
+    }
+
+    /** .218: el dueño enciende o apaga «Por devolver». Al apagarlo, lo que ya está por devolver sigue hasta que lo decida. */
+    public function setSwitch(bool $on): array
+    {
+        $before = self::switchState();
+        if ($on !== $before['switch']) {
+            Setting::set(self::SETTING_SWITCH, $on ? now()->format('Y-m-d H:i:s') : '');
+            InventoryAuditLog::record($on ? 'custody_returns_on' : 'custody_returns_off', 'setting', null, $before, self::switchState());
+        }
+
+        return self::switchState();
     }
 
     /** La agencia dueña del almacén, o null si no es el almacén de una agencia. */

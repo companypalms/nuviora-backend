@@ -88,7 +88,7 @@ class PlanApproval
                     // .217: con el proveedor del plan, lo que tarda según el plan (también lo que tardó la última compra); con otro, el configurado
                     $planLead = (int) $supplierId === (int) $rec->supplier_id ? (json_decode((string) $rec->detail, true)['lead_time_days'] ?? null) : null;
                     $lead = (float) ($planLead ?? DB::table('supplier_products')->where('supplier_id', $supplierId)->where('product_id', $rec->product_id)->value('lead_time_days') ?? 1);
-                    $expected = $in['expected_at'] ?? date('Y-m-d', strtotime('+' . max(0, (int) ceil($lead)) . ' days'));
+                    $expected = $in['expected_at'] ?? now()->addDays(max(0, (int) ceil($lead)))->toDateString();
                     $wanted["{$supplierId}|{$rec->product_id}|{$receiving}|{$expected}"][] = ['rec' => $rec, 'qty' => $qty, 'cost' => $cost];
                 }
                 DB::table('forecast_purchase_recommendations')->where('id', $rec->id)->update([

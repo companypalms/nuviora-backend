@@ -69,10 +69,10 @@ class Receipts
     ) {
     }
 
-    /** ¿Lo que llega a este almacén lo cuenta una agencia? */
+    /** ¿Lo que llega a este almacén lo cuenta una agencia? (.218: solo con el punto cero; el interruptor de «Por devolver» no lo enciende) */
     public static function needsCount(int $warehouseId): bool
     {
-        return CustodyCases::enabled() && CustodyCases::agencyOf($warehouseId) !== null;
+        return PuntoCero::done() && CustodyCases::agencyOf($warehouseId) !== null;
     }
 
     /** El aviso a la agencia: viene mercancía hacia su bodega. */
