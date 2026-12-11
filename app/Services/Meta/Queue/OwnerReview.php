@@ -263,16 +263,19 @@ final class OwnerReview
         if ($review->note !== null && $review->note_for === 'both') {
             $lines[] = $review->note;
         }
+        // Termina en punto: en la campanita sigue "Asígnalo para corregirlo."
+        $text = implode("\n", $lines);
 
-        return implode("\n", $lines);
+        return preg_match('/[.!?]$/u', $text) ? $text : "{$text}.";
     }
 
-    /** 3.4 → "0:03"; con hasta → "0:03–0:07". */
+    /** 3.4 → "0:03"; con hasta → "0:03–0:07" (dentro del mismo segundo, "0:03"). */
     public static function markLabel(array $m): string
     {
         $c = fn (float $s) => intdiv((int) floor($s), 60) . ':' . str_pad((string) ((int) floor($s) % 60), 2, '0', STR_PAD_LEFT);
+        $to = $m['to'] !== null && floor((float) $m['to']) > floor((float) $m['from']) ? $c((float) $m['to']) : null;
 
-        return $c((float) $m['from']) . ($m['to'] !== null ? '–' . $c((float) $m['to']) : '');
+        return $c((float) $m['from']) . ($to !== null ? "–{$to}" : '');
     }
 
     /**

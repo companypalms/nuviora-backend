@@ -222,7 +222,7 @@ describe('.219: aprobar o devolver al líder', function () use ($llega, $opina, 
         expect($b->status)->toBe('approved')->and($b->owner_review)->toBe('returned')->and($b->editor_id)->toBeNull()
             ->and($b->sent_back_pieces)->toBe(['C0199', 'C0201'])
             // La nota de la campanita: los motivos, los segundos y lo que es para los dos; lo que es solo para uno, en el encargo
-            ->and($b->sent_back_note)->toBe("C0199: Hook flojo · 0:03–0:07, 0:12. El texto tapa la cara.\nC0201: mira la nota del dueño en el encargo");
+            ->and($b->sent_back_note)->toBe("C0199: Hook flojo · 0:03–0:07, 0:12. El texto tapa la cara.\nC0201: mira la nota del dueño en el encargo.");
         Notification::assertSentTo(User::find(20), MetaWorkNotification::class);
         $saved = CreativeOwnerReview::first();
         expect($saved->verdict)->toBe('returned')->and($saved->pieces[0]['marks'])->toEqual([['from' => 3.4, 'to' => 7.2], ['from' => 12, 'to' => null]])
@@ -265,7 +265,7 @@ describe('.219: aprobar o devolver al líder', function () use ($llega, $opina, 
 
         // Solo con la nota de voz basta
         $b = $opina(false, ['pieces' => [['piece_id' => 21, 'verdict' => 'change', 'voice_file_id' => 502, 'voice_for' => 'both']]]);
-        expect($b->status)->toBe('approved')->and($b->sent_back_note)->toBe('C0199: mira la nota del dueño en el encargo');
+        expect($b->status)->toBe('approved')->and($b->sent_back_note)->toBe('C0199: mira la nota del dueño en el encargo.');
 
         DB::table('creative_batches')->where('id', 1)->update(['status' => 'testing', 'owner_review' => 'pending']);
         expect(fn () => $opina(true))->toThrow(ValidationException::class);
@@ -275,6 +275,15 @@ describe('.219: aprobar o devolver al líder', function () use ($llega, $opina, 
         $routes = collect(Route::getRoutes()->getRoutes())->filter(fn ($r) => str_starts_with($r->uri(), 'api/meta/owner-review'));
 
         expect($routes)->toHaveCount(4)->and($routes->every(fn ($r) => in_array('role:Admin', $r->gatherMiddleware(), true)))->toBeTrue();
+    });
+});
+
+describe('.219: los segundos marcados', function () {
+    it('se leen como "0:03" o "0:03–0:07"; un tramo dentro del mismo segundo es ese segundo', function () {
+        expect(OwnerReview::markLabel(['from' => 3.4, 'to' => 7.2]))->toBe('0:03–0:07')
+            ->and(OwnerReview::markLabel(['from' => 12, 'to' => null]))->toBe('0:12')
+            ->and(OwnerReview::markLabel(['from' => 0.3, 'to' => 0.8]))->toBe('0:00')
+            ->and(OwnerReview::markLabel(['from' => 65, 'to' => 71.5]))->toBe('1:05–1:11');
     });
 });
 
