@@ -171,7 +171,7 @@ describe('.123: entre C y BE, un cambio grande a la vez', function () {
 
     it('en liquidación y en el BE o encima no cambia nada', function () use ($zen, $undo, $batch) {
         expect($zen(['batch' => $batch(3), 'lowered' => null, 'undo' => $undo], ['mode' => 'liquidation'])['key'])->toBe('hold')
-            ->and($zen(['batch' => $batch(3), 'lowered' => null, 'undo' => $undo], ['spend3' => 150, 'purchases3' => 18])['key'])->toBe('intervene');
+            ->and($zen(['batch' => $batch(3), 'lowered' => null, 'undo' => $undo], ['spend3' => 150, 'purchases3' => 18, 'bank_ready' => ['B0130']])['key'])->toBe('intervene');
     });
 
     it('en Reglas se cambian los 3 días y los 14 días', function () use ($zen, $undo, $batch) {
@@ -182,92 +182,112 @@ describe('.123: entre C y BE, un cambio grande a la vez', function () {
     });
 });
 
-describe('.187: la campaña sin dejar dinero, con 2 días para el batch nuevo', function () {
-    // La revisión del 2026-11-28: al día siguiente de "primero un batch nuevo" ya pausaba la ciudad. Dueño: "se le debe dar máximo a
-    // ese batch 2 días" y "se pausa si está cualquier porcentaje por encima del BE en 5 días". FlexiStep Aragua: C $5,01, BE $7,49
-    $flexi = fn (array $in) => campana()->action(array_merge(['c' => 5.01, 'be' => 7.49, 'mode' => 'normal', 'budget' => 25.0, 'spend3' => 95.3, 'purchases3' => 6,
+describe('.220: la escalera de una campaña que no deja dinero en 3 días', function () {
+    // Dueño, 11/12/2026: "si no está dando dinero en 3 días, deberíamos lanzar un batch nuevo. Si en los próximos 2 días no se
+    // recupera, pues deberíamos bajar el presupuesto a $25 por día y darle 48 horas cerradas. Si todavía sigue sin ser rentable,
+    // pues entonces ahí sí pausamos la campaña". FlexiStep Caracas del 08 al 10/12: $299,11 y 39 compras ($7,67; BE $6,00).
+    $flexi = fn (array $in = []) => campana()->action(array_merge(['c' => 3.10, 'be' => 6.00, 'mode' => 'normal', 'budget' => 106.80, 'spend3' => 299.11,
+        'purchases3' => 39, 'cpa7' => 6.77, 'freq3' => 1.5, 'streak_days' => 3, 'running' => 8], $in));
+    $span = ['days' => 5, 'spend' => 541.75, 'purchases' => 80.0];
+    $sinRecuperar = ['spend' => 190.27, 'purchases' => 24.0];   // $7,93
+    $recupera = ['spend' => 150.0, 'purchases' => 30.0];        // $5,00
+    $batch = fn (int $closed) => ['date' => '2026-12-07', 'closed' => $closed, 'name' => 'B0187 FASP'];
+    $low = fn (int $closed, float $to = 30.0) => ['date' => '2026-12-11', 'closed' => $closed, 'from' => 106.80, 'to' => $to];
+    $l = fn (array $x, ?array $recent = null) => ['ladder' => $x + ['span' => $span, 'recent' => $recent ?? $sinRecuperar]];
+
+    it('1. sin batch nuevo desde que empezó a perder: primero el batch de la banca, sin tocar el presupuesto', function () use ($flexi, $l) {
+        $a = $flexi($l(['batch' => null, 'lowered' => null]) + ['bank_ready' => ['B0187', 'B0175']]);
+        expect($a['key'])->toBe('intervene')
+            ->and($a['reading'])->toBe('En 3 días gastó $299,11 y vendió a $7,67 por compra, en tu BE ($6,00) o encima. En estos días no entró ningún batch nuevo.')
+            ->and($a['proposal'])->toBe('Primero un batch nuevo: lanzar B0187 de la banca. Se le dan 2 días cerrados: si no se recupera, se baja el presupuesto a $25,00 por día. No tocar el presupuesto hoy.');
+    });
+
+    it('al batch se le dan 2 días cerrados; si en esos días se recuperó, no se toca', function () use ($flexi, $l, $batch, $span, $recupera) {
+        $a = $flexi($l(['batch' => $batch(1), 'lowered' => null]) + ['prune' => ['C0410 FASP']]);
+        expect($a['key'])->toBe('hold_prune')->and($a['chronic'])->toBe($span)
+            ->and($a['ladder'])->toMatchArray(['hold' => true, 'since' => '2026-12-07', 'until' => '2026-12-10', 'days' => 2, 'next' => 'bajar el presupuesto a $25,00 por día'])
+            ->and($a['reading'])->toBe('En 3 días gastó $299,11 y vendió a $7,67 por compra, en tu BE ($6,00) o encima. El 07/12 entró el batch «B0187 FASP».')
+            ->and($a['proposal'])->toBe('Esperar: se le dan 2 días cerrados al batch nuevo. Si el 10/12 sigue sin dejar dinero, toca bajar el presupuesto a $25,00 por día. No tocar el presupuesto. Apagar: C0410 FASP.');
+        $b = $flexi($l(['batch' => $batch(2), 'lowered' => null], $recupera));
+        expect($b['key'])->toBe('hold')
+            ->and($b['reading'])->toEndWith('Pero el 07/12 entró el batch «B0187 FASP» y en los últimos días cerrados vende a $5,00 por compra, debajo de tu BE: se está recuperando.');
+    });
+
+    it('2. si no se recuperó: bajar a $25 por día de una vez (la única bajada de más de un 20 %)', function () use ($flexi, $l, $batch) {
+        $a = $flexi($l(['batch' => $batch(2), 'lowered' => null]));
+        expect($a['key'])->toBe('decrease')->and($a['from'])->toBe(106.8)->and($a['to'])->toBe(25.0)->and($a['floor'])->toBeTrue()
+            ->and($a['label'])->toBe('Bajar $106,80 → $25,00')
+            ->and($a['reading'])->toEndWith('Pasaron 2 días cerrados desde que entró el batch «B0187 FASP» (07/12) y no se recuperó.')
+            ->and($a['proposal'])->toBe('Bajar el presupuesto a $25,00 por día ($106,80 → $25,00). Es la única bajada de más de un 20 % de una vez. Se le dan 2 días cerrados: si sigue sin dejar dinero, se pausa la ciudad.');
+        // sin batch en la banca: directo al mínimo (DemandRules le pide el batch al líder)
+        $b = $flexi($l(['batch' => null, 'lowered' => null]));
+        expect($b['key'])->toBe('decrease')->and($b['reading'])->toEndWith('No hay batch en la banca para lanzar: se le pide urgente al líder.');
+        // ya en el mínimo: se salta la bajada
+        expect($flexi($l(['batch' => $batch(2), 'lowered' => null]) + ['budget' => 25.0])['key'])->toBe('pause_city');
+    });
+
+    it('3. la bajada (también a mano, a $30) tiene sus 2 días; si no se recuperó, se pausa', function () use ($flexi, $l, $batch, $low, $span, $recupera) {
+        $a = $flexi($l(['batch' => $batch(4), 'lowered' => $low(1)]) + ['budget' => 30.0]);
+        expect($a['key'])->toBe('hold_prune')->and($a['ladder']['next'])->toBe('pausar la ciudad')
+            ->and($a['reading'])->toEndWith('El 11/12 bajaste el presupuesto de $106,80 a $30,00.')
+            ->and($a['proposal'])->toStartWith('Esperar: se le dan 2 días cerrados con ese presupuesto. Si el 14/12 sigue sin dejar dinero, toca pausar la ciudad.');
+        $b = $flexi($l(['batch' => $batch(6), 'lowered' => $low(2)]) + ['budget' => 30.0]);
+        expect($b['key'])->toBe('pause_city')->and($b['chronic'])->toBe($span)
+            ->and($b['proposal'])->toBe('Pausar la ciudad. Se vuelve a prender cuando haya 3 batches que nunca se publicaron ahí.')
+            ->and($b['reading'])->toEndWith('El 11/12 bajaste el presupuesto de $106,80 a $30,00 y en 2 días cerrados no volvió a dejar dinero (antes entró el batch «B0187 FASP», el 07/12).');
+        // si con el presupuesto más bajo se recuperó, no se toca
+        expect($flexi($l(['batch' => $batch(6), 'lowered' => $low(2)], $recupera) + ['budget' => 30.0])['key'])->toBe('hold');
+    });
+
+    it('con 2 anuncios o menos corriendo no se pausa mientras haya batches: se lanzan 2 (Comprimax Caracas)', function () {
+        // Comprimax Caracas el 10/12: 1 anuncio corriendo, 4 rechazados por Meta y 25 apagados; B0164, B0173 y B0177 en la banca
+        $comprimax = fn (array $in) => campana()->action(array_merge(['c' => 4.72, 'be' => 6.40, 'mode' => 'normal', 'budget' => 43.20, 'spend3' => 108.88,
+            'purchases3' => 13, 'running' => 1, 'bank_ready' => ['B0164', 'B0173', 'B0177']], $in));
+        $nada = ['batch' => null, 'lowered' => null, 'span' => null, 'recent' => null];
+        $a = $comprimax(['ladder' => $nada]);
+        expect($a['key'])->toBe('intervene')->and($a['launch'])->toBe(2)
+            ->and($a['reading'])->toEndWith('Solo queda 1 anuncio corriendo (los demás están apagados o Meta los rechazó): no se juzga la campaña por tan pocos.')
+            ->and($a['proposal'])->toBe('Lanzar B0164 y B0173 de la banca. No tocar el presupuesto hoy.');
+        // aunque ya se haya bajado y pasaron sus días, mientras haya batches no se pausa
+        $bajada = ['date' => '2026-12-06', 'closed' => 3, 'from' => 54.0, 'to' => 43.2];
+        expect($comprimax(['ladder' => ['lowered' => $bajada] + $nada])['key'])->toBe('intervene');
+        // sin batches: el mínimo mientras llegan; y si con el mínimo tampoco se recupera, se pausa
+        expect($comprimax(['bank_ready' => [], 'ladder' => $nada])['key'])->toBe('decrease')
+            ->and($comprimax(['bank_ready' => [], 'budget' => 25.0, 'ladder' => ['lowered' => ['to' => 25.0, 'closed' => 2] + $bajada] + $nada])['key'])->toBe('pause_city');
+        // con 3 corriendo, la escalera de siempre: un batch
+        expect($comprimax(['running' => 3, 'ladder' => $nada])['proposal'])->toStartWith('Primero un batch nuevo: lanzar B0164 de la banca.');
+    });
+
+    it('con poco gasto en los 3 días todavía no se juzga; y bajar también espera las 24 horas de otro cambio', function () use ($flexi, $l, $batch) {
+        expect($flexi(['spend3' => 8.0, 'purchases3' => 1])['key'])->toBe('wait');   // $8 < 3×C ($9,30)
+        $cool = ['what' => 'entró el batch «B0187 FASP»', 'at' => '2026-12-10 14:00:00', 'until' => '2026-12-11 14:00:00', 'hours' => 24.0];
+        $a = $flexi($l(['batch' => $batch(2), 'lowered' => null]) + ['recent_change' => $cool]);
+        expect($a['key'])->toBe('wait')->and($a['cooldown']['held'])->toBe('bajar el presupuesto');
+    });
+
+    it('en Reglas: los $25, los 2 días, el 3×C y los 2 anuncios', function () {
+        $d = DecisionSettings::defaults();
+        expect([$d['floor_budget'], $d['floor_days'], $d['chronic_batch_days'], $d['ladder_min_cpa'], $d['few_running_ads'], $d['few_launch']])
+            ->toBe([25.0, 2.0, 2.0, 3.0, 2.0, 2.0])
+            ->and($d)->not->toHaveKey('pause_after_days')->and($d)->not->toHaveKey('decrease_after_days');
+    });
+
+    // De la .125, lo que sigue valiendo
+    $flexiA = fn (array $in) => campana()->action(array_merge(['c' => 5.01, 'be' => 7.49, 'mode' => 'normal', 'budget' => 25.0, 'spend3' => 95.3, 'purchases3' => 6,
         'cpa7' => 11.68, 'freq3' => 1.68, 'streak_days' => 3], $in));
-    $cinco = ['days' => 5, 'spend' => 95.3, 'purchases' => 6.0, 'batches' => 1, 'lowered' => 0];
 
-    it('en el BE o encima, por poco que sea, es "sin dejar dinero"', function () use ($flexi, $cinco) {
-        expect($flexi(['chronic' => ['spend' => 95.3, 'purchases' => 12.0] + $cinco])['key'])->toBe('pause_city')   // $7,94: 6 % encima del BE
-            ->and($flexi(['chronic' => ['spend' => 95.3, 'purchases' => 13.0] + $cinco])['key'])->toBe('intervene'); // $7,33: debajo del BE
-    });
-
-    it('al batch nuevo se le dan 2 días cerrados; después, si sigue igual, se pausa', function () use ($flexi, $cinco) {
-        $a = $flexi(['chronic' => $cinco + ['last_batch' => ['date' => '2026-11-07', 'closed' => 1, 'name' => 'B0126 FLEX']], 'prune' => ['C0410 FLEX']]);
-        expect($a['key'])->toBe('hold_prune')
-            ->and($a['reading'])->toBe('5 días sin dejar dinero: gastó $95,30 y vendió a $15,88 por compra, en tu BE ($7,49) o encima. El 07/11 entró el batch «B0126 FLEX».')
-            ->and($a['proposal'])->toBe('Esperar: se le dan 2 días cerrados al batch nuevo. Si el 10/11 sigue sin dejar dinero, se pausa la ciudad. No tocar el presupuesto. Apagar: C0410 FLEX.')
-            ->and($a['ladder'])->toMatchArray(['hold' => true, 'since' => '2026-11-07', 'until' => '2026-11-10', 'days' => 2, 'next' => 'pausar la ciudad', 'check' => 'vuelve a dejar dinero']);
-        // también con un cambio grande en las últimas 24 horas: la espera ya está dicha
-        $cool = ['what' => 'entró el batch «B0126 FLEX»', 'at' => '2026-11-07 10:00:00', 'until' => '2026-11-08 10:00:00', 'hours' => 24.0];
-        expect($flexi(['chronic' => $cinco + ['last_batch' => ['date' => '2026-11-07', 'closed' => 0, 'name' => null]], 'recent_change' => $cool])['proposal'])
-            ->toStartWith('Esperar: se le dan 2 días cerrados al batch nuevo.');
-
-        expect($flexi(['chronic' => $cinco + ['last_batch' => ['date' => '2026-11-07', 'closed' => 2, 'name' => 'B0126 FLEX']]])['key'])->toBe('pause_city')
-            ->and(DecisionSettings::defaults()['chronic_batch_days'])->toBe(2.0);
-        // "primero un batch nuevo" ya dice cuántos días tiene
-        expect($flexi(['chronic' => ['batches' => 0] + $cinco, 'bank_ready' => ['B0130']])['proposal'])
-            ->toStartWith('Primero un batch nuevo: lanzar B0130 de la banca. Se le dan 2 días cerrados: si con él sigue sin dejar dinero, se pausa la ciudad.');
-    });
-});
-
-describe('.125: campañas que no dejan dinero', function () {
-    // Dueño, 2026-11-09: "sí debemos establecer un límite… dependiendo de su CPA y si hicimos cambios y no mejoró"; "puede ser que
-    // la campaña se esté comenzando a recuperar e igual me la mande a apagar". FlexiStep Aragua: C $5,01, BE $7,49, $25 por día.
-    $flexi = fn (array $in) => campana()->action(array_merge(['c' => 5.01, 'be' => 7.49, 'mode' => 'normal', 'budget' => 25.0, 'spend3' => 95.3, 'purchases3' => 6,
-        'cpa7' => 11.68, 'freq3' => 1.68, 'streak_days' => 3], $in));
-    $catorce = ['days' => 14, 'spend' => 290.1, 'purchases' => 34.0, 'batches' => 4, 'lowered' => 0];
-
-    it('14 días en el BE o encima con 10×C gastado, y los últimos 3 también: pausar la ciudad', function () use ($flexi, $catorce) {
-        $a = $flexi(['chronic' => $catorce]);
-        expect($a['key'])->toBe('pause_city')->and($a['chronic'])->toBe($catorce)
-            ->and($a['reading'])->toBe('14 días sin dejar dinero: gastó $290,10 y vendió a $8,53 por compra, en tu BE ($7,49) o encima; y en los últimos 3 días '
-                . 'tampoco dejó dinero. En ese tiempo entraron anuncios nuevos 4 veces, y no mejoró.');
-        // lo que se intentó: también las bajadas de presupuesto; y si no se hizo nada, lo dice
-        expect($flexi(['chronic' => ['batches' => 1, 'lowered' => 2] + $catorce])['reading'])->toEndWith('En ese tiempo entraron anuncios nuevos 1 vez y bajaste el presupuesto 2 veces, y no mejoró.')
-            ->and($flexi(['chronic' => ['batches' => 0] + $catorce, 'no_batch' => true])['reading'])->toEndWith('En ese tiempo no se le hizo ningún cambio.');
-        // .186: sin un batch nuevo en esos días (y con uno para lanzar), primero el batch
-        expect($flexi(['chronic' => ['batches' => 0] + $catorce, 'bank_ready' => ['B0130']]))->toMatchArray(['key' => 'intervene'])
-            ->and($flexi(['chronic' => ['batches' => 0] + $catorce, 'bank_ready' => ['B0130']])['proposal'])->toStartWith('Primero un batch nuevo: lanzar B0130 de la banca.');
-    });
-
-    it('tu protección: si en los últimos 3 días vende debajo del BE, no se pausa', function () use ($flexi, $catorce) {
+    it('tu protección: si en los últimos 3 días vende debajo del BE, no se toca', function () use ($flexiA) {
         // 27/10: $78,90 y 11 compras en 3 días = $7,17 (BE $7,49): entre C y BE
-        expect($flexi(['spend3' => 78.9, 'purchases3' => 11, 'chronic' => $catorce])['key'])->toBe('hold_prune');
+        expect($flexiA(['spend3' => 78.9, 'purchases3' => 11])['key'])->toBe('hold_prune');
     });
 
-    it('no aplica con poco gasto en los 14 días, si esos 14 días dejaron dinero, o sin 14 días de historia', function () use ($flexi, $catorce) {
-        expect($flexi(['chronic' => ['spend' => 20.0, 'purchases' => 2.0] + $catorce])['key'])->toBe('intervene')
-            ->and($flexi(['chronic' => ['purchases' => 45.0] + $catorce])['key'])->toBe('intervene')
-            ->and($flexi(['chronic' => null])['key'])->toBe('intervene');
-        // en Reglas se cambia el 10×C
-        expect(campana(['chronic_min_cpa' => 60.0])->action(['c' => 5.01, 'be' => 7.49, 'mode' => 'normal', 'budget' => 25.0, 'spend3' => 95.3, 'purchases3' => 6, 'chronic' => $catorce])['key'])->toBe('intervene')
-            ->and(DecisionSettings::defaults()['chronic_days'])->toBe(5.0)->and(DecisionSettings::defaults()['chronic_min_cpa'])->toBe(5.0); // .186
-    });
-
-    it('sin batch para lanzar, la cuenta corre: 2 días cerrados, bajar 20 %; 5, pausar ("sí, que corra")', function () use ($flexi) {
-        $sin = fn (int $days, array $in = []) => $flexi(['intervention' => '2026-11-06', 'closed_since_intervention' => $days, 'no_batch' => true] + $in);
-        expect($sin(1)['key'])->toBe('intervene')
-            ->and($sin(1)['proposal'])->toBe('Intervenir: podar y lanzar un batch nuevo. No tocar el presupuesto hoy. Si no llega un batch y sigue igual 2 días cerrados, toca bajar 20 %.')
-            ->and($sin(2)['key'])->toBe('decrease')->and($sin(2)['to'])->toBe(20.0)
-            ->and($sin(2)['reading'])->toBe('Sigue en el break-even o encima 2 días cerrados y sin batch para lanzar.')
-            ->and($sin(3, ['decreased_since_intervention' => true])['key'])->toBe('wait')
-            ->and($sin(3, ['decreased_since_intervention' => true])['reading'])->toBe('En el break-even o encima hace 3 días cerrados, sin batch para lanzar.')
-            ->and($sin(5, ['decreased_since_intervention' => true])['key'])->toBe('pause_city')
-            ->and($sin(5)['reading'])->toBe('5 días cerrados en el break-even o encima, sin batch para lanzar.');
-        // con un batch para lanzar, como siempre: la cuenta empieza con la intervención
-        expect($flexi(['intervention' => null])['key'])->toBe('intervene')->and($flexi(['intervention' => null])['proposal'])->not->toContain('Si no llega un batch');
-    });
-
-    it('los dos textos que confundían', function () use ($flexi) {
+    it('los dos textos que confundían', function () use ($flexiA) {
         // "Rentable" con 0 compras
-        $a = $flexi(['spend3' => 8.0, 'purchases3' => 0]);
+        $a = $flexiA(['spend3' => 8.0, 'purchases3' => 0]);
         expect($a['key'])->toBe('hold_prune')->and($a['reading'])->toBe('Sin compras en 3 días: gastó $8,00, menos de 2×C. Todavía no se puede juzgar.');
         // "Por ahora, nada" mientras otra misión mandaba a apagar un creativo ahí
         $cool = ['what' => 'subiste el presupuesto de $20,00 a $25,00', 'at' => '2026-11-08 20:00:00', 'until' => '2026-11-09 20:00:00', 'hours' => 24.0];
-        expect($flexi(['spend3' => 78.9, 'purchases3' => 11, 'recent_change' => $cool])['proposal'])->toStartWith('Por ahora, ningún cambio grande aquí. Los creativos nuevos, desde el 09/11 a las 20:00');
+        expect($flexiA(['spend3' => 78.9, 'purchases3' => 11, 'recent_change' => $cool])['proposal'])->toStartWith('Por ahora, ningún cambio grande aquí. Los creativos nuevos, desde el 09/11 a las 20:00');
     });
 });
 
@@ -277,22 +297,9 @@ describe('Entre C y BE, y en el break-even o encima', function () {
         expect($a['key'])->toBe('hold_prune')->and($a['proposal'])->toContain('Apagar: C003 FASP');
     });
 
-    it('en el BE o encima, sin intervención: intervenir, sin tocar el presupuesto', function () {
-        $a = accion(['spend3' => 36, 'purchases3' => 6, 'streak_days' => 2, 'history_since' => '2026-10-30']);
+    it('en el BE o encima, sin batch nuevo: lanzar uno, sin tocar el presupuesto (.220: la escalera, arriba)', function () {
+        $a = accion(['spend3' => 36, 'purchases3' => 6, 'streak_days' => 2, 'history_since' => '2026-10-30', 'bank_ready' => ['B0130']]);
         expect($a['key'])->toBe('intervene')->and($a['proposal'])->toContain('No tocar el presupuesto hoy');
-        expect(accion(['spend3' => 36, 'purchases3' => 6, 'budget_changed_today' => true])['key'])->toBe('wait');
-    });
-
-    it('2 días cerrados después de intervenir: −20 % ($40 → $32, el ejemplo del manual)', function () {
-        $a = accion(['spend3' => 36, 'purchases3' => 6, 'intervention' => '2026-10-27', 'closed_since_intervention' => 2]);
-        expect($a['key'])->toBe('decrease')->and($a['to'])->toBe(32.0);
-        expect(accion(['spend3' => 36, 'purchases3' => 6, 'intervention' => '2026-10-28', 'closed_since_intervention' => 1])['key'])->toBe('wait');
-        expect(accion(['spend3' => 36, 'purchases3' => 6, 'intervention' => '2026-10-26', 'closed_since_intervention' => 3, 'decreased_since_intervention' => true])['key'])->toBe('wait');
-    });
-
-    it('5 días cerrados: pausar la ciudad; se prende otra vez con 3 batches nunca publicados ahí (.117)', function () {
-        $a = accion(['spend3' => 36, 'purchases3' => 6, 'intervention' => '2026-10-24', 'closed_since_intervention' => 5, 'decreased_since_intervention' => true]);
-        expect($a['key'])->toBe('pause_city')->and($a['proposal'])->toBe('Pausar la ciudad. Se vuelve a prender cuando haya 3 batches que nunca se publicaron ahí.');
     });
 
     it('producto en pausa, sin objetivo o sin gasto suficiente', function () {
@@ -375,7 +382,7 @@ describe('Presupuesto, urgencia y trabajo siguiente', function () {
 
 describe('Comprimax en Aragua (2026-11-02)', function () {
     it('$7,51 por compra con el límite de su producto (BE $7,31): intervenir, no "va bien"', function () {
-        $a = accion(['c' => 4.66, 'be' => 7.31, 'budget' => 30.0, 'spend3' => 90.08, 'purchases3' => 12, 'cpa7' => 8.0, 'freq3' => 2.2, 'streak_days' => 1]);
+        $a = accion(['c' => 4.66, 'be' => 7.31, 'budget' => 30.0, 'spend3' => 90.08, 'purchases3' => 12, 'cpa7' => 8.0, 'freq3' => 2.2, 'streak_days' => 1, 'bank_ready' => ['B0130']]);
         expect($a['key'])->toBe('intervene');
     });
 

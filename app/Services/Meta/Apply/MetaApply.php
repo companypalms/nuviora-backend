@@ -98,7 +98,7 @@ class MetaApply
 
             $error = null;
             try {
-                $gateway->campaignBudget($campaignId, $fromCents, $toCents);
+                $gateway->campaignBudget($campaignId, $fromCents, $toCents, !empty($item['budget']['floor']));
             } catch (MetaApiException|\InvalidArgumentException $e) {
                 $error = $e->getMessage();
             }
@@ -192,6 +192,8 @@ class MetaApply
 
         return self::basicContext($analysis, $key, is_array($scopes) ? $scopes : null) + [
             'kind' => (string) $item['kind'], 'from' => $from, 'to' => $to,
+            // .220: bajar al mínimo antes de pausar (puede ser más de un 20 %)
+            'floor' => !empty($item['budget']['floor']),
             'currency' => $campaign?->account?->currency,
             'live' => $live, 'live_error' => $liveError,
             // Un cambio grande a la vez: los anuncios que entraron desde el análisis (los vistos por la lectura y los que subió el sistema)

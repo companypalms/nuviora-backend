@@ -641,10 +641,14 @@ class MetaDecisions
             }
             $prune = [];
             $pruneAds = [];
+            // .220: los anuncios que siguen corriendo después de apagar los que pierden hoy
+            $running = 0;
             foreach ($f['ads'] as $adId => $ad) {
                 if ($ad['campaign_meta_id'] === $id && $ad['active'] && (($out['ads'][$adId]['key'] ?? null) === 'loser' || self::stopsHere($ad, $out, $id))) {
                     $prune[] = $ad['name'];
                     $pruneAds[] = self::pruneAd($f, $out, (string) $adId, $id);
+                } elseif ($ad['campaign_meta_id'] === $id && $ad['active']) {
+                    $running++;
                 }
             }
             $newBatches = 0;
@@ -663,6 +667,8 @@ class MetaDecisions
             }
             // .125: lo que gastó y vendió en los últimos 14 días cerrados, y lo que se intentó
             $chronic = self::chronic($h, $yesterday, (int) $s['chronic_days'], $f, $id);
+            // .220: lo que se hizo desde que empezó a perder, para la escalera (batch → mínimo → pausar)
+            $ladder = self::ladder($h, $f, $id, $streak['start'], $yesterday, max((int) $s['chronic_batch_days'], (int) $s['floor_days']));
             // .146 (dueño, 2026-11-16: ResistBarPro era Malo por Carabobo y la IA mandaba a pausar Aragua, la que mejor
             // entrega): la ciudad con sus propios pedidos suficientes que, sola, no es Mala sigue las reglas de siempre
             $delivers = $worth['stop'] ? self::cityDelivers($worth, $c['city_id'], $s) : null;
@@ -694,6 +700,7 @@ class MetaDecisions
                 // techo encima del presupuesto de hoy
                 'ceiling' => CampaignRules::ceiling($h['budget_events'], $h['new_ads'] ?? [], $budget !== null ? (float) $budget : null),
                 'chronic' => $chronic, 'no_batch' => $noBatch,
+                'ladder' => $ladder, 'running' => $running,
                 // .145: el producto es Malo (y no dijiste "No estoy de acuerdo"): sus campañas frenan el gasto
                 'worth_bad' => $worth['stop'] && !$delivers ? ['effectiveness' => $worth['effectiveness'], 'orders' => $worth['orders']] : null,
             ]);
@@ -718,6 +725,8 @@ class MetaDecisions
                 'prune_ads' => $pruneAds, 'dates3' => $f['dates']['3d'] ?? null,
                 // .87: los batches vivos (contando lo que se apaga hoy) y lo que puede lanzar, en orden
                 'live' => self::live($f, $out, $id, in_array($action['key'], ['hold_prune', 'intervene'], true)), 'offers' => $offers,
+                // .220: con pocos anuncios corriendo, la escalera lanza más de un batch
+                'launch_min' => (int) ($action['launch'] ?? 0),
                 'mins' => ['off' => $mins['off'], 'keep' => $mins['keep'], 'stays' => $mins['stays']],
                 // .166: el ganador que descansa y se revive hoy: no en un producto que no está normal, sin stock, Malo ni con un
                 // cambio grande en 24 horas (y la lista lo da solo si la ciudad no tiene otro cambio grande hoy)
@@ -1478,6 +1487,43 @@ class MetaDecisions
             'lowered' => count(array_filter($h['budget_events'] ?? [], fn ($e) => $e['to'] < $e['from'] && $e['date'] >= $from && $e['date'] <= $yesterday)),
             'last_batch' => $last ? ['date' => $last, 'closed' => max(0, (int) round((strtotime($yesterday) - strtotime($last)) / 86400)),
                 'name' => $f ? self::batchName($f, $campaignId, $last) : null] : null];
+    }
+
+    /**
+     * `.220`: lo que se hizo en una campaña desde que empezó a perder (desde los 3 días de la primera lectura en el BE o encima,
+     * $streakStart − 2): el último batch que entró y la última bajada de presupuesto, con sus días cerrados; lo que vendió en los
+     * últimos $recentDays días cerrados (para saber si se recupera) y lo gastado y vendido en todo ese tiempo. PHP puro.
+     *
+     * @return array{since: string, batch: ?array{date: string, closed: int, name: ?string}, lowered: ?array{date: string, closed: int, from: float, to: float},
+     *               recent: array{spend: float, purchases: float}, span: array{days: int, spend: float, purchases: float}}|null
+     */
+    public static function ladder(array $h, array $f, string $campaignId, ?string $streakStart, string $yesterday, int $recentDays): ?array
+    {
+        if ($streakStart === null) {
+            return null;
+        }
+        $since = date('Y-m-d', strtotime("{$streakStart} -2 days"));
+        $closed = fn (string $d) => max(0, (int) round((strtotime($yesterday) - strtotime($d)) / 86400));
+        $sum = function (string $from, string $to) use ($h) {
+            $rows = array_filter($h['daily'] ?? [], fn ($d) => $d >= $from && $d <= $to, ARRAY_FILTER_USE_KEY);
+
+            return ['spend' => round((float) array_sum(array_column($rows, 'spend')), 2), 'purchases' => (float) array_sum(array_column($rows, 'purchases'))];
+        };
+        $batch = null;
+        if ($dates = array_filter($h['new_ads'] ?? [], fn ($d) => $d >= $since)) {
+            $date = max($dates);
+            $batch = ['date' => $date, 'closed' => $closed($date), 'name' => self::batchName($f, $campaignId, $date)];
+        }
+        $lows = array_values(array_filter($h['budget_events'] ?? [], fn ($e) => $e['to'] < $e['from'] && $e['date'] >= $since));
+        usort($lows, fn ($a, $b) => strtotime($a['at'] ?? $a['date']) <=> strtotime($b['at'] ?? $b['date']));
+        $low = $lows ? end($lows) : null;
+
+        return [
+            'since' => $since, 'batch' => $batch,
+            'lowered' => $low ? ['date' => $low['date'], 'closed' => $closed($low['date']), 'from' => (float) $low['from'], 'to' => (float) $low['to']] : null,
+            'recent' => $sum(date('Y-m-d', strtotime("{$yesterday} -" . (max(1, $recentDays) - 1) . ' days')), $yesterday),
+            'span' => ['days' => $closed($since) + 1] + $sum($since, $yesterday),
+        ];
     }
 
     /**

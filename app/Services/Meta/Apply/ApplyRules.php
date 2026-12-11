@@ -27,14 +27,14 @@ class ApplyRules
         'Que el presupuesto en Meta siga siendo el mismo que vio el análisis.',
         'Que no entraron anuncios nuevos en la campaña desde el análisis (un cambio grande a la vez).',
         'Que el sistema no la cambió en las últimas 24 horas.',
-        'Que el cambio no pase del 20 %.',
+        'Que el cambio no pase del 20 % (salvo bajar al mínimo antes de pausar, .220).',
     ];
 
     /**
      * Los "no", en palabras. [] = se puede.
      *
      * @param array{on: bool, can_write: ?bool, today: bool, latest: bool, marked: ?string, kind: string, from: float, to: float,
-     *              currency: ?string, live: ?array, live_error: ?string, new_ads: int, recent: bool, min_spend: float} $c
+     *              currency: ?string, live: ?array, live_error: ?string, new_ads: int, recent: bool, min_spend: float, floor?: bool} $c
      *        live: la campaña en Meta ahora (status, daily_budget y lifetime_budget en centavos)
      * @return list<string>
      */
@@ -50,7 +50,9 @@ class ApplyRules
         if ($up !== ($c['kind'] === 'scale')) {
             return ['La misión y el cambio no van en la misma dirección.'];
         }
-        if (self::pct($c['from'], $c['to']) > MetaWriter::BUDGET_MAX_PCT + 0.5) {
+        // .220: bajar al mínimo antes de pausar es la única bajada de más de un 20 % de una vez
+        $floor = !empty($c['floor']) && $c['kind'] === 'decrease' && $c['to'] < $c['from'];
+        if (!$floor && self::pct($c['from'], $c['to']) > MetaWriter::BUDGET_MAX_PCT + 0.5) {
             return ['El cambio es de más de ' . MetaWriter::BUDGET_MAX_PCT . ' %: tu regla es nunca más de ' . MetaWriter::BUDGET_MAX_PCT . ' % de una vez.'];
         }
         $live = $c['live'];

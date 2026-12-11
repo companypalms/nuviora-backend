@@ -51,7 +51,7 @@ describe('.145: un producto Malo frena su gasto', function () use ($malo, $zen) 
     });
 
     it('sin la etiqueta de Malo (Bueno, Regular, o "No estoy de acuerdo"), las reglas de siempre', function () use ($zen) {
-        expect($zen(['spend3' => 108.2, 'purchases3' => 26])['key'])->toBe('intervene');
+        expect($zen(['spend3' => 108.2, 'purchases3' => 26, 'bank_ready' => ['B0130']])['key'])->toBe('intervene');
     });
 });
 

@@ -47,7 +47,7 @@ function metaCampanas193(array $o = []): ChangeGateway
             return [];
         }
 
-        public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void
+        public function campaignBudget(string $campaignId, int $fromCents, int $toCents, bool $floor = false): void
         {
         }
 

@@ -34,7 +34,7 @@ function metaCrear192(array $o = []): ChangeGateway
             return $this->read($campaignId, '');
         }
 
-        public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void
+        public function campaignBudget(string $campaignId, int $fromCents, int $toCents, bool $floor = false): void
         {
         }
 

@@ -16,8 +16,11 @@ interface ChangeGateway
      */
     public function campaign(string $campaignId): array;
 
-    /** El presupuesto diario de la campaña, en centavos (MetaWriter: como mucho un 20 % de una vez). */
-    public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void;
+    /**
+     * El presupuesto diario de la campaña, en centavos (MetaWriter: como mucho un 20 % de una vez; `.220` "floor": bajar al
+     * mínimo antes de pausar, la única bajada de más).
+     */
+    public function campaignBudget(string $campaignId, int $fromCents, int $toCents, bool $floor = false): void;
 
     /** Los permisos del token ahora mismo, o null si Meta no los quiso decir. */
     public function scopes(): ?array;

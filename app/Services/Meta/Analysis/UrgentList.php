@@ -525,7 +525,8 @@ final class UrgentList
         $to = (float) ($a['to'] ?? 0);
 
         return !$wait && $campaign !== '' && in_array($kind, ApplyRules::KINDS, true) && $from > 0 && $to > 0
-            ? ['campaign' => $campaign, 'from' => round($from, 2), 'to' => round($to, 2)] : null;
+            // .220: bajar al mínimo antes de pausar (la única bajada de más de un 20 % de una vez)
+            ? ['campaign' => $campaign, 'from' => round($from, 2), 'to' => round($to, 2)] + (!empty($a['floor']) && $to < $from ? ['floor' => true] : []) : null;
     }
 
     private static function money(string $kind, array $a, ?array $n): ?array
@@ -735,7 +736,8 @@ final class UrgentList
         $live = $n['live'] ?? null;
         // .111: en las 24 horas después de un cambio grande, un batch solo si quedan menos de 2 vivos
         if (in_array($kind, self::FEEDS, true) && !$cooling) {
-            return max(1, self::MIN_LIVE - (int) ($live ?? self::MIN_LIVE));
+            // .220: con pocos anuncios corriendo, la escalera pide más de uno
+            return max(1, (int) ($n['launch_min'] ?? 0), self::MIN_LIVE - (int) ($live ?? self::MIN_LIVE));
         }
         // .188: también si a la ciudad le quedan menos creativos prendidos que tu mínimo (variedad para Meta), cuando se mantiene sin
         // otro cambio grande: no mientras se espera a ver cómo resultó uno, ni con una subida que todavía se mide, sin stock o si

@@ -94,14 +94,15 @@ final class MetaWriter
 
     /**
      * `.190`: el presupuesto diario de una campaña (CBO), en centavos de la moneda de la cuenta. Solo si sabe de cuánto
-     * parte y el cambio es como mucho un 20 %; si no, ni llama a Meta.
+     * parte y el cambio es como mucho un 20 %; si no, ni llama a Meta. `.220` "floor": bajar al mínimo antes de pausar puede ser
+     * más (solo una bajada).
      */
-    public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void
+    public function campaignBudget(string $campaignId, int $fromCents, int $toCents, bool $floor = false): void
     {
         if (!preg_match('/^\d+$/', $campaignId) || $fromCents <= 0 || $toCents <= 0) {
             throw new \InvalidArgumentException('Falta la campaña o el presupuesto.');
         }
-        if (abs($toCents - $fromCents) > (int) ceil($fromCents * self::BUDGET_MAX_PCT / 100)) {
+        if (!($floor && $toCents < $fromCents) && abs($toCents - $fromCents) > (int) ceil($fromCents * self::BUDGET_MAX_PCT / 100)) {
             throw new \InvalidArgumentException('Un presupuesto no cambia más de ' . self::BUDGET_MAX_PCT . ' % de una vez.');
         }
         $r = $this->post(self::BASE, $campaignId, ['daily_budget' => $toCents]);

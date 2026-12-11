@@ -15,10 +15,10 @@ namespace App\Services\Meta\Decisions\Rules;
  *   cambio y 3 días cerrados para ver si vuelve a C; primero el batch, después devolver la última subida, y así;
  * - `.123` (dueño: "la subida de presupuesto siempre va primero"; la frecuencia, "solo aviso"): la frecuencia alta ya no
  *   frena la subida;
- * - en el BE o encima: intervenir (podar y lanzar); 2 días cerrados después, −20 %; 5 días, pausar la ciudad. `.125` (dueño,
- *   2026-11-09): sin batch para lanzar, la cuenta corre igual desde el primer día en el BE ("sí, que corra"); y una campaña
- *   que en 14 días no dejó dinero (CPA de 14 días en el BE o encima, con 10×C gastado) y en los últimos 3 tampoco, se pausa.
- *   Si en los últimos 3 días vende debajo del BE no se pausa: "puede ser que la campaña se esté comenzando a recuperar";
+ * - en el BE o encima (`.220`, dueño, 11/12/2026, reemplaza «intervenir → −20 % → pausar» de la .125 y los «5 días sin dejar
+ *   dinero» de la .186): una escalera, un cambio a la vez: batch nuevo (2 días cerrados) → bajar a $25 por día de una vez (2 días
+ *   cerrados) → pausar la ciudad. Lo hecho a mano cuenta; sin batch en la banca, directo al mínimo; con 2 anuncios o menos
+ *   corriendo no se pausa mientras haya batches (se lanzan 2). Si en los últimos días cerrados vende debajo del BE, no se toca;
  * - `.117` (dueño, 2026-11-09): una campaña apagada espera a tener 3 batches que nunca se publicaron en esa ciudad y se
  *   prende con esos 3 (reemplaza el "último test"); si vuelve a perder y se apaga, se recomienda dejar el producto ahí;
  * - nunca presupuesto y creativos el mismo día; la IA solo recomienda: el sistema no toca Meta.
@@ -177,85 +177,9 @@ class CampaignRules
                 return $this->out('hold_prune', $data, 'En liquidación y en el break-even o encima.', 'Dejar solo los anuncios cerca o debajo del BE; sin creativos nuevos.' . $pruneText);
             }
             $relaunch = 'Pausar la ciudad. Se vuelve a prender cuando haya ' . (int) $this->s['relaunch_batches'] . ' batches que nunca se publicaron ahí.';
-            // .125: 14 días sin dejar dinero, y los últimos 3 tampoco (aquí el CPA de 3 días ya está en el BE o encima)
-            $ch = $in['chronic'] ?? null;
-            // .187 (dueño, 2026-11-28: "no quiero que esté nada por encima del BE, se pausa si está cualquier porcentaje por encima del BE
-            // en 5 días… la idea es no perder dinero de manera innecesaria"): en el BE o encima, sin margen
-            $chronicLoss = $ch && $ch['spend'] >= $c * $this->s['chronic_min_cpa'] && ($ch['purchases'] <= 0 || $ch['spend'] / $ch['purchases'] >= $be);
-            $over = 'en tu BE (' . AdRules::money($be) . ') o encima';
-            // .187 (dueño, 2026-11-28: "se le debe dar máximo a ese batch 2 días. 3 es demasiado tiempo, si no funciona perderíamos
-            // dinero en vano"): los días cerrados del batch nuevo antes de pausar (`chronic_batch_days`)
-            $wait = (int) $this->s['chronic_batch_days'];
-            $span = $wait === 1 ? '1 día cerrado' : "{$wait} días cerrados";
-            // .186 (dueño, 2026-11-28: "no puede ser 14 días, deben ser menos, máximo 5 días. Claro, primero tenemos que tratar de
-            // recuperarla con un batch nuevo, pero si no funciona se apaga"): sin un batch nuevo en esos días, primero el batch. Si no
-            // hay ninguno para lanzar, la cuenta corre igual (.125: "sí, que corra") y se pausa
-            if ($chronicLoss && ($ch['batches'] ?? 0) === 0 && !($in['no_batch'] ?? false) && $mode !== 'liquidation') {
-                return $this->out('intervene', $data, "{$ch['days']} días sin dejar dinero: gastó " . AdRules::money($ch['spend'])
-                    . ($ch['purchases'] > 0 ? ' y vendió a ' . AdRules::money($ch['spend'] / $ch['purchases']) . ' por compra' : ' sin compras') . ", {$over}, y en esos días no entró ningún batch nuevo.",
-                    'Primero un batch nuevo: lanzar ' . (($in['bank_ready'] ?? []) ? $in['bank_ready'][0] . ' de la banca' : 'un batch nuevo') . ". Se le dan {$span}: si con él sigue sin dejar dinero, se pausa la ciudad. No tocar el presupuesto hoy."
-                    . $pruneText) + ['chronic' => $ch];
-            }
-            // .187 (la revisión del 2026-11-28: al día siguiente de "primero un batch nuevo" ya pausaba la ciudad): al batch nuevo se
-            // le dan sus días cerrados; mientras tanto, solo se apagan los que pierden
-            $last = $ch['last_batch'] ?? null;
-            if ($chronicLoss && $last && $last['closed'] < $wait) {
-                $what = ($last['name'] ?? null) ? 'entró el batch «' . $last['name'] . '»' : 'entraron anuncios nuevos';
-                $until = date('Y-m-d', strtotime($last['date'] . ' +' . ($wait + 1) . ' days'));
 
-                return $this->out('hold_prune', $data, "{$ch['days']} días sin dejar dinero: gastó " . AdRules::money($ch['spend'])
-                    . ($ch['purchases'] > 0 ? ' y vendió a ' . AdRules::money($ch['spend'] / $ch['purchases']) . ' por compra' : ' sin compras') . ", {$over}. El "
-                    . date('d/m', strtotime($last['date'])) . " {$what}.",
-                    "Esperar: se le dan {$span} al batch nuevo. Si el " . date('d/m', strtotime($until)) . ' sigue sin dejar dinero, se pausa la ciudad. No tocar el presupuesto.' . $pruneText)
-                    + ['ladder' => ['hold' => true, 'what' => $what, 'since' => $last['date'], 'until' => $until, 'days' => $wait, 'next' => 'pausar la ciudad',
-                        'check' => 'vuelve a dejar dinero'], 'chronic' => $ch];
-            }
-            if ($chronicLoss) {
-                $tried = array_filter([
-                    ($ch['batches'] ?? 0) > 0 ? 'entraron anuncios nuevos ' . ($ch['batches'] === 1 ? '1 vez' : "{$ch['batches']} veces") : null,
-                    ($ch['lowered'] ?? 0) > 0 ? 'bajaste el presupuesto ' . ($ch['lowered'] === 1 ? '1 vez' : "{$ch['lowered']} veces") : null,
-                ]);
-
-                return $this->out('pause_city', $data, "{$ch['days']} días sin dejar dinero: gastó " . AdRules::money($ch['spend'])
-                    . ($ch['purchases'] > 0 ? ' y vendió a ' . AdRules::money($ch['spend'] / $ch['purchases']) . ' por compra' : ' sin compras') . ", {$over}; y en los últimos 3 días tampoco dejó dinero. "
-                    . ($tried ? 'En ese tiempo ' . implode(' y ', $tried) . ', y no mejoró.' : 'En ese tiempo no se le hizo ningún cambio.'),
-                    $relaunch, $budget, null) + ['chronic' => $ch];
-            }
-            $since = $in['intervention'] ?? null;
-            $days = (int) ($in['closed_since_intervention'] ?? 0);
-            $streak = (int) ($in['streak_days'] ?? 0);
-            // .125 (dueño, 2026-11-09: "sí, que corra"): sin batch para lanzar, la cuenta corre desde el primer día en el BE o encima
-            $stuck = (bool) ($in['no_batch'] ?? false);
-            $after = $stuck ? 'y sin batch para lanzar' : 'después de intervenir';
-            if ($since === null || $stuck && $days < $this->s['decrease_after_days']) {
-                $history = ($in['history_since'] ?? null) === null ? ' (todavía sin historial de presupuestos y estados)' : '';
-                if (($in['budget_changed_today'] ?? false) && !($in['recent_change'] ?? null)) {
-                    return $this->out('wait', $data, 'En el break-even o encima, pero hoy ya se tocó el presupuesto.', 'Los creativos, mañana: nunca presupuesto y creativos el mismo día.');
-                }
-
-                return $this->out('intervene', $data, 'En el break-even o encima' . ($streak ? " hace {$streak} " . ($streak === 1 ? 'día' : 'días') : '') . $history . '.',
-                    'Intervenir: podar y lanzar ' . (($in['bank_ready'] ?? []) ? $in['bank_ready'][0] . ' de la banca' : 'un batch nuevo') . '. No tocar el presupuesto hoy.'
-                    . ($stuck ? ' Si no llega un batch y sigue igual ' . (int) $this->s['decrease_after_days'] . ' días cerrados, toca bajar ' . AdRules::num($this->s['decrease_pct']) . ' %.' : '') . $pruneText);
-            }
-            if ($days >= $this->s['pause_after_days']) {
-                return $this->out('pause_city', $data, $stuck ? "{$days} días cerrados en el break-even o encima, sin batch para lanzar."
-                    : "{$days} días cerrados en el break-even o encima desde la primera intervención.", $relaunch, $budget, null);
-            }
-            if ($days >= $this->s['decrease_after_days'] && !($in['decreased_since_intervention'] ?? false)) {
-                if (($in['new_ads_today'] ?? false) && !($in['recent_change'] ?? null)) {
-                    return $this->out('wait', $data, "Sigue en el break-even o encima {$days} días después de intervenir, pero hoy entraron creativos nuevos.",
-                        'Bajar el presupuesto mañana: nunca presupuesto y creativos el mismo día.');
-                }
-                $to = $budget ? round($budget * (1 - $this->s['decrease_pct'] / 100), 2) : null;
-
-                return $this->out('decrease', $data, "Sigue en el break-even o encima {$days} días cerrados {$after}.",
-                    'Bajar ' . AdRules::num($this->s['decrease_pct']) . ' %' . ($to ? ': ' . AdRules::money($budget) . ' → ' . AdRules::money($to) : '') . '.', $budget, $to);
-            }
-
-            return $this->out('wait', $data, $stuck ? "En el break-even o encima hace {$days} " . ($days === 1 ? 'día cerrado' : 'días cerrados') . ', sin batch para lanzar.'
-                : "Intervenida hace {$days} " . ($days === 1 ? 'día cerrado' : 'días cerrados') . '.',
-                ($in['decreased_since_intervention'] ?? false) ? 'Ya se bajó el presupuesto: esperar. A los ' . (int) $this->s['pause_after_days'] . ' días, pausar la ciudad.'
-                    : 'Esperar: si sigue igual ' . (int) $this->s['decrease_after_days'] . ' días cerrados, bajar ' . AdRules::num($this->s['decrease_pct']) . ' %.');
+            // .220: una sola escalera (reemplaza «intervenir → −20 % → pausar» y «5 días sin dejar dinero»)
+            return $this->ladder($in, $data, $pruneText, (float) $c, (float) $be, $spend, $purchases, $budget !== null ? (float) $budget : null, $relaunch);
         }
 
         // Entre C y BE
@@ -307,6 +231,122 @@ class CampaignRules
         return $this->out('scale', $data, 'CPA ' . AdRules::num(round(($c - $cpa) / $c * 100)) . ' % debajo de C con ' . AdRules::num($purchases) . ' compras en 3 días.',
             'Subir ' . AdRules::num($pct) . ' %' . ($to ? ': ' . AdRules::money($budget) . ' → ' . AdRules::money($to) : '') . '. '
                 . ($high ? 'La frecuencia está alta (' . AdRules::num($in['freq3']) . '): es solo un aviso. Vigilar el CPA.' : 'Vigilar CPA y frecuencia.'), $budget, $to);
+    }
+
+    /**
+     * `.220` (dueño, 11/12/2026: "si no está dando dinero en 3 días, deberíamos lanzar un batch nuevo. Si en los próximos 2 días
+     * no se recupera, pues deberíamos bajar el presupuesto a $25 por día y darle 48 horas cerradas. Si todavía sigue sin ser
+     * rentable, pues entonces ahí sí pausamos la campaña"): en el BE o encima (los 3 días cerrados sin dejar dinero), una
+     * escalera de un cambio grande a la vez:
+     *  1. un batch nuevo de la banca, con `chronic_batch_days` días cerrados;
+     *  2. si no se recuperó, bajar el presupuesto a `floor_budget` por día, con `floor_days` días cerrados. Es la única bajada de
+     *     más de un 20 % de una vez. Sin batch para lanzar se pasa directo aquí (DemandRules lo pide urgente); si ya está en el
+     *     mínimo, se salta;
+     *  3. si tampoco se recuperó, pausar la ciudad.
+     * Lo que ya se hizo en esos días cuenta: un batch que entró o una bajada (también a mano). "Se recuperó": en los últimos días
+     * cerrados de la espera vendió debajo del BE. Dueño (11/12/2026: "el único que está activo pues está soportando todo el peso
+     * del presupuesto… lo correcto sería meter por lo menos 2 batch nuevos"): con `few_running_ads` anuncios corriendo o menos
+     * (apagados o rechazados por Meta), no se baja ni se pausa mientras haya batches para lanzar: se lanzan `few_launch`.
+     *
+     * @param array $in ladder (MetaDecisions::ladder), running (anuncios corriendo, sin los que se apagan hoy), bank_ready
+     */
+    private function ladder(array $in, string $data, string $pruneText, float $c, float $be, float $spend, float $purchases, ?float $budget, string $relaunch): array
+    {
+        $sold = 'en 3 días gastó ' . AdRules::money($spend) . ($purchases > 0 ? ' y vendió a ' . AdRules::money($spend / $purchases) . ' por compra' : ' sin compras');
+        // Con poco gasto todavía no se juzga (sin compras alcanza con lo de un perdedor)
+        if ($spend < $c * $this->s['ladder_min_cpa'] && !($purchases <= 0 && $spend >= $c * $this->s['loser_spend_cpa'])) {
+            return $this->out('wait', $data, 'En el break-even o encima, pero ' . $sold . ': menos de ' . AdRules::num($this->s['ladder_min_cpa']) . '×C. Todavía no alcanza para decidir.',
+                'Esperar.' . $pruneText);
+        }
+        $l = $in['ladder'] ?? [];
+        $batch = $l['batch'] ?? null;
+        $low = $l['lowered'] ?? null;
+        $span = $l['span'] ?? null;
+        $offers = $in['bank_ready'] ?? [];
+        $running = $in['running'] ?? null;
+        $few = $running !== null && (int) $running <= (int) $this->s['few_running_ads'];
+        $min = (float) $this->s['floor_budget'];
+        $batchWait = (int) $this->s['chronic_batch_days'];
+        $floorWait = (int) $this->s['floor_days'];
+        $day = fn (string $d) => date('d/m', strtotime($d));
+        $check = fn (string $d, int $wait) => date('Y-m-d', strtotime($d . ' +' . ($wait + 1) . ' days'));
+        $closed = fn (int $n) => $n === 1 ? '1 día cerrado' : "{$n} días cerrados";
+        $base = ucfirst($sold) . ', en tu BE (' . AdRules::money($be) . ') o encima.';
+        // Lo que se perdió desde que empezó (para el título y el porqué de pausar y de esperar)
+        $lost = $span ? ['chronic' => ['days' => (int) $span['days'], 'spend' => (float) $span['spend'], 'purchases' => (float) $span['purchases']]] : [];
+        $recent = $l['recent'] ?? null;
+        $recovered = $recent && $recent['purchases'] > 0 && $recent['spend'] / $recent['purchases'] < $be;
+        $batchName = $batch ? (($batch['name'] ?? null) ? 'el batch «' . $batch['name'] . '»' : 'un batch nuevo') : null;
+        $hold = fn (string $what, string $since, int $wait, string $next, string $text) => $this->out('hold_prune', $data, "{$base} El " . $day($since) . " {$what}.",
+            "Esperar: {$text} Si el " . $day($check($since, $wait)) . " sigue sin dejar dinero, toca {$next}. No tocar el presupuesto." . $pruneText)
+            + ['ladder' => ['hold' => true, 'what' => $what, 'since' => $since, 'until' => $check($since, $wait), 'days' => $wait, 'next' => $next,
+                'check' => 'vuelve a dejar dinero']] + $lost;
+        $recovering = fn (string $what, string $since) => $this->out('hold', $data, "{$base} Pero el " . $day($since) . " {$what} y en los últimos días cerrados vende a "
+            . AdRules::money($recent['spend'] / $recent['purchases']) . ' por compra, debajo de tu BE: se está recuperando.', 'Mantener: no se toca. Se vuelve a mirar cada día.' . $pruneText);
+        // Pocos anuncios corriendo: no se juzga la campaña por uno o dos; primero, creativos nuevos
+        $launchFew = function () use ($data, $base, $running, $offers, $pruneText) {
+            $n = min((int) $this->s['few_launch'], count($offers));
+            $codes = array_slice($offers, 0, $n);
+            $list = count($codes) > 1 ? implode(', ', array_slice($codes, 0, -1)) . ' y ' . end($codes) : $codes[0];
+
+            return $this->out('intervene', $data, "{$base} Solo " . ((int) $running === 1 ? 'queda 1 anuncio corriendo' : 'quedan ' . (int) $running . ' anuncios corriendo')
+                . ' (los demás están apagados o Meta los rechazó): no se juzga la campaña por tan pocos.',
+                "Lanzar {$list} de la banca. No tocar el presupuesto hoy." . $pruneText) + ['launch' => $n];
+        };
+        $pause = function (string $why) use ($data, $base, $relaunch, $budget, $lost) {
+            return $this->out('pause_city', $data, "{$base} {$why}", $relaunch, $budget, null) + $lost;
+        };
+
+        // 3. Ya se bajó (también a mano): sus días; si no se recuperó, pausar
+        if ($low && (!$batch || $low['date'] >= $batch['date'])) {
+            $what = 'bajaste el presupuesto de ' . AdRules::money($low['from']) . ' a ' . AdRules::money($low['to']);
+            if ($low['closed'] < $floorWait) {
+                return $hold($what, $low['date'], $floorWait, 'pausar la ciudad', 'se le dan ' . $closed($floorWait) . ' con ese presupuesto.');
+            }
+            if ($recovered) {
+                return $recovering($what, $low['date']);
+            }
+            if ($few && $offers) {
+                return $launchFew();
+            }
+
+            return $pause('El ' . $day($low['date']) . " {$what} y en " . $closed($low['closed']) . ' no volvió a dejar dinero'
+                . ($batch ? " (antes entró {$batchName}, el " . $day($batch['date']) . ')' : '') . '.');
+        }
+        // 1. Sin batch nuevo desde que empezó a perder: primero el batch (con pocos anuncios corriendo, dos)
+        if (!$batch && $offers) {
+            if ($few) {
+                return $launchFew();
+            }
+
+            $after = $budget !== null && $budget <= $min + 0.005 ? 'se pausa la ciudad' : 'se baja el presupuesto a ' . AdRules::money($min) . ' por día';
+
+            return $this->out('intervene', $data, $base . ' En estos días no entró ningún batch nuevo.',
+                'Primero un batch nuevo: lanzar ' . $offers[0] . ' de la banca. Se le dan ' . $closed($batchWait) . ": si no se recupera, {$after}. No tocar el presupuesto hoy." . $pruneText) + $lost;
+        }
+        // El batch tiene sus días (lo que sigue: bajar al mínimo, o pausar si ya está ahí)
+        $atMin = $budget !== null && $budget <= $min + 0.005;
+        if ($batch && $batch['closed'] < $batchWait) {
+            return $hold("entró {$batchName}", $batch['date'], $batchWait, $atMin ? 'pausar la ciudad' : 'bajar el presupuesto a ' . AdRules::money($min) . ' por día',
+                'se le dan ' . $closed($batchWait) . ' al batch nuevo.');
+        }
+        if ($batch && $recovered) {
+            return $recovering("entró {$batchName}", $batch['date']);
+        }
+        if ($few && $offers) {
+            return $launchFew();
+        }
+        // 2. Bajar al mínimo (sin batch para lanzar, directo; el batch se le pide urgente al líder)
+        $why = $batch ? 'Pasaron ' . $closed($batch['closed']) . " desde que entró {$batchName} (" . $day($batch['date']) . ') y no se recuperó.'
+            : 'No hay batch en la banca para lanzar: se le pide urgente al líder.';
+        if ($atMin) {
+            return $pause("{$why} Ya está en el mínimo (" . AdRules::money($min) . ' por día).');
+        }
+
+        return $this->out('decrease', $data, "{$base} {$why}",
+            'Bajar el presupuesto a ' . AdRules::money($min) . ' por día' . ($budget ? ' (' . AdRules::money($budget) . ' → ' . AdRules::money($min) . ')' : '')
+            . '. Es la única bajada de más de un 20 % de una vez. Se le dan ' . $closed($floorWait) . ': si sigue sin dejar dinero, se pausa la ciudad.' . $pruneText,
+            $budget, $min) + ['floor' => true] + $lost;
     }
 
     /**

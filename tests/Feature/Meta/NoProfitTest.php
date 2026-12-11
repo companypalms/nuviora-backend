@@ -133,37 +133,45 @@ describe('.125: los últimos 14 días de una campaña (PHP puro)', function () {
 });
 
 describe('.125: 14 días sin dejar dinero, y los últimos 3 tampoco', function () {
-    it('FlexiStep Aragua el 9/11: pausar la ciudad, diciendo lo que se intentó (el último batch, del 6/11, ya tuvo sus 2 días cerrados)', function () {
+    it('.220: FlexiStep Aragua el 9/11: el batch del 6/11 ya tuvo sus 2 días y no se recuperó; ya está en $25: pausar la ciudad', function () {
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
-        $d = singanarDecide([95.3, 6], ['bank' => ['B0130']]);
+        $d = singanarDecide([95.3, 6], ['bank' => ['B0130'], 'extra' => true]);
         $a = $d['campaigns'][SINGANAR_ARAGUA]['action'];
 
         expect($a['key'])->toBe('pause_city')
-            ->and($a['reading'])->toBe('14 días sin dejar dinero: gastó $290,10 y vendió a $8,53 por compra, en tu BE ($7,49) o encima; y en los últimos 3 días tampoco dejó dinero. '
-                . 'En ese tiempo entraron anuncios nuevos 4 veces, y no mejoró.')
+            ->and($a['reading'])->toBe('En 3 días gastó $95,30 y vendió a $15,88 por compra, en tu BE ($7,49) o encima. Pasaron 2 días cerrados desde que entró el batch '
+                . '«B0126 FLEX» (06/11) y no se recuperó. Ya está en el mínimo ($25,00 por día).')
             ->and($a['proposal'])->toBe('Pausar la ciudad. Se vuelve a prender cuando haya 3 batches que nunca se publicaron ahí.');
 
         $m = collect(singanarMisiones($d))->firstWhere('kind', 'pause_city');
-        expect($m)->toMatchArray(['group' => 'frenar', 'where' => 'FlexiStep · Aragua', 'title' => 'Pausa la campaña: 14 días sin dejar dinero',
-            'why' => 'En 14 días gastó $290,10 a $8,53 por compra; tu límite es $7,49', 'money' => ['cut' => 25.0, 'add' => null]])
+        expect($m)->toMatchArray(['group' => 'frenar', 'where' => 'FlexiStep · Aragua', 'title' => 'Pausa la campaña: 5 días sin dejar dinero',
+            'why' => 'En 5 días gastó $95,30 a $15,88 por compra; tu límite es $7,49', 'money' => ['cut' => 25.0, 'add' => null]])
             ->and($m['detail'])->toContain($a['reading']);
     });
 
-    it('.187: con un batch del 7/11 (1 día cerrado), primero se le da su segundo día: la misión es esperar', function () {
+    it('.220: con un batch del 7/11 (1 día cerrado), primero se le da su segundo día: la misión es esperar', function () {
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
         $h = singanarHistorial('2026-11-09');
         $h['new_ads'][] = '2026-11-07';
-        $d = singanarDecide([95.3, 6], ['bank' => ['B0130'], 'history' => $h]);
+        $d = singanarDecide([95.3, 6], ['bank' => ['B0130'], 'history' => $h, 'extra' => true]);
         $a = $d['campaigns'][SINGANAR_ARAGUA]['action'];
 
         expect($a['key'])->toBe('hold_prune')
-            ->and($a['proposal'])->toBe('Esperar: se le dan 2 días cerrados al batch nuevo. Si el 10/11 sigue sin dejar dinero, se pausa la ciudad. No tocar el presupuesto.');
+            ->and($a['proposal'])->toBe('Esperar: se le dan 2 días cerrados al batch nuevo. Si el 10/11 sigue sin dejar dinero, toca pausar la ciudad. No tocar el presupuesto.');
 
         $m = collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune');
-        expect($m)->toMatchArray(['group' => 'aviso', 'where' => 'FlexiStep · Aragua',
-            'title' => 'Espera hasta el 10/11: el 07/11 entraron anuncios nuevos y se le dan 2 días cerrados para ver si vuelve a dejar dinero. Si no, toca pausar la ciudad',
-            'why' => 'En 14 días gastó $290,10 a $8,53 por compra; tu límite es $7,49'])
+        expect($m['title'])->toStartWith('Espera hasta el 10/11: el 07/11 entró un batch nuevo')->toEndWith('Si no, toca pausar la ciudad')
+            ->and($m['why'])->toBe('En 5 días gastó $95,30 a $15,88 por compra; tu límite es $7,49')
             ->and(collect(singanarMisiones($d))->firstWhere('kind', 'pause_city'))->toBeNull();
+    });
+
+    it('.220: tu bajada a mano (el 7/11, $40 → $25) tiene sus 2 días antes de pausar', function () {
+        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
+        $d = singanarDecide([95.3, 6], ['bank' => ['B0130'], 'extra' => true, 'budget' => [['at' => '2026-11-07 09:00:00', 'date' => '2026-11-07', 'from' => 40.0, 'to' => 25.0]]]);
+        $a = $d['campaigns'][SINGANAR_ARAGUA]['action'];
+
+        expect($a['key'])->toBe('hold_prune')->and($a['reading'])->toEndWith('El 07/11 bajaste el presupuesto de $40,00 a $25,00.')
+            ->and($a['proposal'])->toBe('Esperar: se le dan 2 días cerrados con ese presupuesto. Si el 10/11 sigue sin dejar dinero, toca pausar la ciudad. No tocar el presupuesto.');
     });
 
     it('el 28/10 en los últimos 3 días vendía debajo del BE ($7,17): no se pausa, y dice que se está recuperando', function () {
@@ -185,8 +193,8 @@ describe('.125: 14 días sin dejar dinero, y los últimos 3 tampoco', function (
     });
 });
 
-describe('.125: en el BE o encima y sin batch para lanzar, la cuenta corre igual', function () {
-    // Una campaña joven (10 días) que lleva 3 días en el BE o encima, sin nada en la banca ni en otra ciudad
+describe('.220: sin batch en la banca', function () {
+    // Una campaña joven (10 días) que lleva 3 días en el BE o encima, a $25 por día
     $joven = function (int $bad) {
         $daily = [];
         for ($i = 10; $i >= 1; $i--) {
@@ -196,31 +204,20 @@ describe('.125: en el BE o encima y sin batch para lanzar, la cuenta corre igual
         return ['daily' => $daily, 'budget_events' => [], 'status_events' => [], 'ad_pauses' => [], 'new_ads' => [], 'mins' => 0.0];
     };
 
-    it('los primeros días: intervenir, y avisa que si no llega un batch toca bajar', function () use ($joven) {
+    it('a los 3 días sin dejar dinero, con un batch en la banca: primero el batch', function () use ($joven) {
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
-        // 3 días malos: la ventana de 3 días entra al BE recién ayer (1 día de racha)
-        $a = singanarDecide([90.0, 9], ['history' => $joven(3)])['campaigns'][SINGANAR_ARAGUA]['action'];
+        $a = singanarDecide([90.0, 9], ['history' => $joven(3), 'bank' => ['B0130'], 'extra' => true])['campaigns'][SINGANAR_ARAGUA]['action'];
 
         expect($a['key'])->toBe('intervene')
-            ->and($a['proposal'])->toBe('Intervenir: podar y lanzar un batch nuevo. No tocar el presupuesto hoy. Si no llega un batch y sigue igual 2 días cerrados, toca bajar 20 %.');
+            ->and($a['proposal'])->toBe('Primero un batch nuevo: lanzar B0130 de la banca. Se le dan 2 días cerrados: si no se recupera, se pausa la ciudad. No tocar el presupuesto hoy.');
     });
 
-    it('a los 2 días cerrados sin batch: bajar 20 %; con un batch en la banca, sigue en intervenir (lanzarlo)', function () use ($joven) {
+    it('sin nada para lanzar y ya en $25: no hay batch que esperar ni bajada que hacer, se pausa (el batch se le pide urgente al líder)', function () use ($joven) {
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
-        $sin = singanarDecide([90.0, 9], ['history' => $joven(5)])['campaigns'][SINGANAR_ARAGUA]['action'];
-        $con = singanarDecide([90.0, 9], ['history' => $joven(5), 'bank' => ['B0130']])['campaigns'][SINGANAR_ARAGUA]['action'];
+        $a = singanarDecide([90.0, 9], ['history' => $joven(3), 'extra' => true])['campaigns'][SINGANAR_ARAGUA]['action'];
 
-        expect($sin['key'])->toBe('decrease')->and($sin['to'])->toBe(20.0)
-            ->and($sin['reading'])->toBe('Sigue en el break-even o encima 2 días cerrados y sin batch para lanzar.')
-            ->and($con['key'])->toBe('intervene')->and($con['proposal'])->toStartWith('Intervenir: podar y lanzar B0130 de la banca. No tocar el presupuesto hoy.')
-            ->not->toContain('Si no llega un batch');
-    });
-
-    it('a los 5 días cerrados sin batch: pausar la ciudad', function () use ($joven) {
-        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
-        $a = singanarDecide([90.0, 9], ['history' => $joven(8)])['campaigns'][SINGANAR_ARAGUA]['action'];
-
-        expect($a['key'])->toBe('pause_city')->and($a['reading'])->toBe('5 días cerrados en el break-even o encima, sin batch para lanzar.');
+        expect($a['key'])->toBe('pause_city')
+            ->and($a['reading'])->toEndWith('No hay batch en la banca para lanzar: se le pide urgente al líder. Ya está en el mínimo ($25,00 por día).');
     });
 });
 
@@ -273,25 +270,28 @@ describe('.186: 5 días sin dejar dinero (primero un batch nuevo) y el producto 
     // FlexiStep Aragua del 4 al 8/11: $95,30 y 6 compras ($15,88; BE $7,49), con anuncios nuevos el 4 y el 6/11.
     $nuevas = fn (array $o = []) => singanarDecide([95.3, 6], ['settings' => []] + $o);
 
-    it('con batches nuevos en esos 5 días (el último, del 6/11, con sus 2 días cerrados) y sin dejar dinero: pausar la ciudad', function () use ($nuevas) {
-        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
-        $a = $nuevas(['bank' => ['B0130']])['campaigns'][SINGANAR_ARAGUA]['action'];
-
-        expect(DecisionSettings::defaults())->toMatchArray(['chronic_days' => 5.0, 'chronic_min_cpa' => 5.0, 'drop_days' => 7.0, 'drop_min_batches' => 1.0])
-            ->and($a['key'])->toBe('pause_city')
-            ->and($a['reading'])->toStartWith('5 días sin dejar dinero: gastó $95,30 y vendió a $15,88 por compra, en tu BE ($7,49) o encima');
+    it('los números de la .186 siguen para la liquidación y para soltar un producto', function () {
+        expect(DecisionSettings::defaults())->toMatchArray(['chronic_days' => 5.0, 'chronic_min_cpa' => 5.0, 'drop_days' => 7.0, 'drop_min_batches' => 1.0]);
     });
 
-    it('sin ningún batch nuevo en esos 5 días: primero lanzar uno; si no hay ninguno para lanzar, se pausa igual', function () use ($nuevas) {
+    it('.220: sin ningún batch nuevo desde que empezó a perder: primero lanzar uno', function () use ($nuevas) {
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
         $sinNuevos = singanarHistorial('2026-11-09');
         $sinNuevos['new_ads'] = ['2026-10-26'];
-        $a = $nuevas(['history' => $sinNuevos, 'bank' => ['B0130']])['campaigns'][SINGANAR_ARAGUA]['action'];
+        $a = $nuevas(['history' => $sinNuevos, 'bank' => ['B0130'], 'extra' => true])['campaigns'][SINGANAR_ARAGUA]['action'];
         expect($a['key'])->toBe('intervene')
-            ->and($a['reading'])->toEndWith('y en esos días no entró ningún batch nuevo.')
-            ->and($a['proposal'])->toStartWith('Primero un batch nuevo: lanzar B0130 de la banca. Se le dan 2 días cerrados: si con él sigue sin dejar dinero, se pausa la ciudad.');
+            ->and($a['reading'])->toEndWith('En estos días no entró ningún batch nuevo.')
+            ->and($a['proposal'])->toStartWith('Primero un batch nuevo: lanzar B0130 de la banca. Se le dan 2 días cerrados');
+    });
 
-        expect($nuevas(['history' => $sinNuevos])['campaigns'][SINGANAR_ARAGUA]['action']['key'])->toBe('pause_city');
+    it('.220: con 2 anuncios o menos corriendo (aquí, 2), no se pausa: se lanzan los batches de la banca', function () use ($nuevas) {
+        $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
+        $d = $nuevas(['bank' => ['B0130', 'B0131']]);
+        $a = $d['campaigns'][SINGANAR_ARAGUA]['action'];
+        expect($a['key'])->toBe('intervene')->and($a['launch'])->toBe(2)
+            ->and($a['proposal'])->toBe('Lanzar B0130 y B0131 de la banca. No tocar el presupuesto hoy.')
+            ->and($d['campaigns'][SINGANAR_ARAGUA]['numbers']['launch_min'])->toBe(2)
+            ->and(collect(singanarMisiones($d))->firstWhere('kind', 'intervene')['title'])->toBe('Lanza B0130 y B0131');
     });
 
     it('el producto entero: 7 días sin dejar dinero con 1 batch nuevo ya es "decide si lo sueltas"', function () use ($nuevas) {
@@ -314,7 +314,7 @@ describe('.188: en liquidación, cada ciudad según sus unidades', function () {
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
         $h = singanarHistorial('2026-11-09');
         $h['new_ads'] = ['2026-10-26'];
-        $d = singanarDecide([95.3, 6], ['mode' => 'liquidation', 'settings' => [], 'history' => $h, 'bank' => ['B0130']]);
+        $d = singanarDecide([95.3, 6], ['mode' => 'liquidation', 'settings' => [], 'history' => $h, 'bank' => ['B0130'], 'extra' => true]);
         $c = $d['campaigns'][SINGANAR_ARAGUA];
 
         // 5 días sin dejar dinero y ningún batch nuevo: primero un batch, como en un producto activo

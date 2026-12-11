@@ -1,0 +1,117 @@
+<?php
+
+use App\Analysis\UrgentListProbe;
+use App\Models\User;
+use App\Notifications\MetaWorkNotification;
+use App\Services\Meta\Apply\ApplyRules;
+use App\Services\Meta\Apply\FakeChangeGateway;
+use App\Services\Meta\CampaignCityCheck;
+use App\Services\Meta\Decisions\MetaDecisions;
+use App\Services\Meta\Upload\MetaWriter;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Schema;
+
+// .220 (dueño, 11/12/2026: "si no está dando dinero en 3 días, deberíamos lanzar un batch nuevo. Si en los próximos 2 días no se
+// recupera, pues deberíamos bajar el presupuesto a $25 por día y darle 48 horas cerradas. Si todavía sigue sin ser rentable, pues
+// entonces ahí sí pausamos la campaña"; y "arregla ese error de box beat… y asegúrate que no vuelva a pasar con ningún producto").
+
+describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function () {
+    // FlexiStep Caracas: pierde desde la ventana del 06 al 08/12 (racha desde el 08/12); entró B0187 el 07/12 y el 11/12 la bajaste a $30
+    $h = ['daily' => ['2026-12-04' => ['spend' => 100.14, 'purchases' => 17], '2026-12-05' => ['spend' => 100.86, 'purchases' => 17],
+        '2026-12-06' => ['spend' => 136.56, 'purchases' => 19], '2026-12-07' => ['spend' => 106.36, 'purchases' => 23], '2026-12-08' => ['spend' => 108.84, 'purchases' => 15],
+        '2026-12-09' => ['spend' => 90.09, 'purchases' => 11], '2026-12-10' => ['spend' => 100.18, 'purchases' => 13]],
+        'new_ads' => ['2026-12-04', '2026-12-07'], 'budget_events' => [['at' => '2026-12-11 08:00:00', 'date' => '2026-12-11', 'from' => 106.8, 'to' => 30.0]]];
+
+    it('el último batch, la última bajada, los últimos 2 días cerrados y todo el tiempo perdido', function () use ($h) {
+        $l = MetaDecisions::ladder($h, ['adsets' => []], '1', '2026-12-08', '2026-12-10', 2);
+
+        expect($l['since'])->toBe('2026-12-06')
+            ->and($l['batch'])->toBe(['date' => '2026-12-07', 'closed' => 3, 'name' => null])
+            ->and($l['lowered'])->toBe(['date' => '2026-12-11', 'closed' => 0, 'from' => 106.8, 'to' => 30.0])
+            ->and($l['recent'])->toBe(['spend' => 190.27, 'purchases' => 24.0])
+            ->and($l['span'])->toBe(['days' => 5, 'spend' => 542.03, 'purchases' => 81.0]);
+        // sin racha, no hay escalera
+        expect(MetaDecisions::ladder($h, ['adsets' => []], '1', null, '2026-12-10', 2))->toBeNull();
+    });
+});
+
+describe('.220: bajar al mínimo es la única bajada de más de un 20 % de una vez', function () {
+    $ctx = fn (array $c) => ApplyRules::refusals($c + ['on' => true, 'can_write' => true, 'today' => true, 'latest' => true, 'marked' => null, 'kind' => 'decrease',
+        'from' => 106.8, 'to' => 25.0, 'currency' => 'USD', 'live' => ['status' => 'ACTIVE', 'daily_budget' => '10680'], 'live_error' => null, 'new_ads' => 0,
+        'recent' => false, 'min_spend' => 0.0]);
+
+    it('con la marca de la escalera se puede; sin ella, no; y nunca para subir', function () use ($ctx) {
+        expect($ctx(['floor' => true]))->toBe([])
+            ->and($ctx([])[0])->toBe('El cambio es de más de 20 %: tu regla es nunca más de 20 % de una vez.')
+            ->and($ctx(['floor' => true, 'kind' => 'scale', 'from' => 25.0, 'to' => 106.8])[0])->toStartWith('El cambio es de más de 20 %');
+
+        $fake = new FakeChangeGateway();
+        $fake->campaignBudget('120300000000001', 10680, 2500, true);
+        expect(fn () => $fake->campaignBudget('120300000000001', 10680, 2500))->toThrow(InvalidArgumentException::class)
+            ->and(fn () => $fake->campaignBudget('120300000000001', 2500, 10680, true))->toThrow(InvalidArgumentException::class)
+            ->and(fn () => (new MetaWriter('token'))->campaignBudget('120300000000001', 2500, 10680, true))->toThrow(InvalidArgumentException::class);
+    });
+
+    it('la misión de bajar al mínimo lleva la marca hasta «Aprobar y cambiar en Meta»', function () {
+        $budget = (new ReflectionClass(\App\Services\Meta\Analysis\UrgentList::class))->getMethod('budget');
+        expect($budget->invoke(null, 'decrease', ['from' => 106.8, 'to' => 25.0, 'floor' => true], '120300000000001', false))
+            ->toBe(['campaign' => '120300000000001', 'from' => 106.8, 'to' => 25.0, 'floor' => true])
+            ->and($budget->invoke(null, 'decrease', ['from' => 40.0, 'to' => 32.0], '120300000000001', false))->not->toHaveKey('floor');
+    });
+});
+
+describe('.220: la campaña que tiene otra ciudad que la de su nombre se corrige sola', function () {
+    beforeEach(function () {
+        Schema::create('roles', fn ($t) => [$t->id(), $t->string('description')]);
+        Schema::create('users', function ($t) {
+            $t->id();
+            $t->string('names');
+            $t->string('surnames')->nullable();
+            $t->unsignedBigInteger('role_id')->nullable();
+            $t->timestamp('deactivated_at')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('cities', fn ($t) => [$t->id(), $t->string('name')]);
+        Schema::create('meta_campaigns', function ($t) {
+            $t->id();
+            $t->unsignedBigInteger('meta_ad_account_id');
+            $t->string('meta_id');
+            $t->string('name')->nullable();
+            $t->unsignedBigInteger('city_id')->nullable();
+            $t->timestamp('missing_since')->nullable();
+            $t->timestamps();
+        });
+        DB::table('roles')->insert([['id' => 1, 'description' => 'Admin']]);
+        DB::table('users')->insert([['id' => 1, 'names' => 'Jose', 'role_id' => 1]]);
+        DB::table('cities')->insert([['id' => 1, 'name' => 'Distrito Capital'], ['id' => 2, 'name' => 'Aragua'], ['id' => 3, 'name' => 'Carabobo'], ['id' => 4, 'name' => 'Valencia']]);
+        DB::table('meta_campaigns')->insert([
+            ['id' => 1, 'meta_ad_account_id' => 7, 'meta_id' => '101', 'name' => 'BOXBEAT | CBOBO | CBO | 26/11/2026 CPA 15,8 BE 22,8', 'city_id' => 1],
+            ['id' => 2, 'meta_ad_account_id' => 7, 'meta_id' => '102', 'name' => 'BOXBEAT | CCS | CBO | 26/11/2026 CPA 15,8 BE 22,8', 'city_id' => 1],
+            // sin la regla de nombres: no se toca
+            ['id' => 3, 'meta_ad_account_id' => 7, 'meta_id' => '103', 'name' => 'Escala FlexiStep CBO Caracas 28/08/2026 CPA 3,10', 'city_id' => 2],
+            // un código que no es de ninguna ciudad: no se toca
+            ['id' => 4, 'meta_ad_account_id' => 7, 'meta_id' => '104', 'name' => 'TERMAFIT | ZULIA | CBO | 03/11/2026', 'city_id' => 1],
+            ['id' => 5, 'meta_ad_account_id' => 7, 'meta_id' => '105', 'name' => 'COMPRIMAX | MCAY | CBO | HV', 'city_id' => 2],
+        ]);
+        Notification::fake();
+    });
+
+    it('BoxBeat «CBOBO» en Distrito Capital pasa a Carabobo (no a Valencia), y te avisa; lo demás queda igual', function () {
+        $fixed = CampaignCityCheck::run();
+
+        expect($fixed)->toBe([['campaign' => 'BOXBEAT | CBOBO | CBO | 26/11/2026 CPA 15,8 BE 22,8', 'from' => 'Distrito Capital', 'to' => 'Carabobo']])
+            ->and(DB::table('meta_campaigns')->orderBy('id')->pluck('city_id')->all())->toBe([3, 1, 2, 1, 2]);
+        Notification::assertSentTo(User::find(1), MetaWorkNotification::class, fn ($n) => $n->toDatabase(User::find(1))['message']
+            === 'Corregí la ciudad de «BOXBEAT | CBOBO | CBO | 26/11/2026 CPA 15,8 BE 22,8»: el nombre dice Carabobo y estaba en Distrito Capital. Desde ahora el análisis la juzga con los números de Carabobo.');
+
+        // la segunda vez ya no hay nada que corregir
+        expect(CampaignCityCheck::run())->toBe([]);
+    });
+
+    it('corre en cada sincronización con Meta, después de clasificar', function () {
+        $sync = file_get_contents(app_path('Services/Meta/MetaHierarchySync.php'));
+
+        expect(strpos($sync, 'CampaignCityCheck::run($account->id)'))->toBeGreaterThan(strpos($sync, 'CampaignAutoClassifier::run($account->id)'));
+    });
+});

@@ -168,6 +168,12 @@ class MetaHierarchySync
         } catch (\Throwable $e) {
             report($e);
         }
+        // .220: la que tiene una ciudad distinta de la que dice su nombre se corrige sola (y se le avisa al dueño)
+        try {
+            CampaignCityCheck::run($account->id);
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // Paso 4a: los encargos de la cola que ya aparecen en Meta pasan a "En test" (un error aquí no frena la sincronización)
         try {
             // .89: si se lanzó un batch de la banca, al terminar se recalcula lo que necesita cada producto

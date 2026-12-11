@@ -70,8 +70,7 @@ class DecisionSettings
         'scale_mid_pct' => [15, 1, 20],
         'scale_small_pct' => [10, 1, 20],        // menos de un 10 % debajo de C
         'decrease_pct' => [20, 1, 20],           // −20 % si sigue en el BE o encima… (.190: nunca más de 20 %, la regla del dueño)
-        'decrease_after_days' => [2, 1, 30],     // …2 días cerrados después de intervenir
-        'pause_after_days' => [5, 1, 60],        // pausar la ciudad a los 5 días cerrados
+        // .220: «bajar 2 días después de intervenir» y «pausar a los 5» se reemplazaron por la escalera (floor_budget, floor_days)
         // .123 (dueño, 2026-11-09): entre C y BE, un cambio grande a la vez: primero el batch nuevo y, si en 3 días cerrados no
         // volvió a C, devolver la última subida (una de los últimos 14 días); después de cada cambio, otros 3 días cerrados
         'band_wait_days' => [3, 1, 30],
@@ -95,6 +94,14 @@ class DecisionSettings
         // .187 (dueño, 2026-11-28: "se le debe dar máximo a ese batch 2 días. 3 es demasiado tiempo, si no funciona perderíamos
         // dinero en vano"): los días cerrados que se le dan al batch nuevo antes de pausar la ciudad
         'chronic_batch_days' => [2, 1, 14],
+        // .220 (dueño, 11/12/2026): la escalera de una campaña que no deja dinero en 3 días: batch (sus días, chronic_batch_days) →
+        // bajar al mínimo (floor_budget, con floor_days días cerrados) → pausar. Se juzga con ladder_min_cpa×C gastado en esos 3
+        // días; con few_running_ads anuncios corriendo o menos no se pausa mientras haya batches: se lanzan few_launch
+        'ladder_min_cpa' => [3, 1, 50],
+        'floor_budget' => [25, 5, 1000],
+        'floor_days' => [2, 1, 14],
+        'few_running_ads' => [2, 0, 20],
+        'few_launch' => [2, 1, 5],
         'chronic_min_cpa' => [5, 1, 500],         // .186: 10 → 5×C
         'drop_min_batches' => [1, 0, 20],         // .186: 2 → 1 batch nuevo
         'drop_days' => [7, 3, 60],                // .186: el producto entero, 7 días (antes los 14 de la campaña)

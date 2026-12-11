@@ -87,8 +87,9 @@ describe('La banca', function () {
         $rules = new CampaignRules(DecisionSettings::defaults());
         $in = ['c' => 4.0, 'be' => 5.70, 'mode' => 'normal', 'budget' => 40.0, 'spend3' => 36, 'purchases3' => 6, 'cpa7' => 6.0, 'freq3' => 1.3,
             'stock_ok' => true, 'streak_days' => 2, 'history_since' => '2026-10-30'];
-        expect($rules->action($in + ['bank_ready' => ['B0123', 'B0124']])['proposal'])->toContain('podar y lanzar B0123 de la banca')
-            ->and($rules->action($in)['proposal'])->toContain('podar y lanzar un batch nuevo');
+        // .220: la escalera lanza el primero de la banca; sin batch en la banca, va directo al mínimo (el batch se pide urgente)
+        expect($rules->action($in + ['bank_ready' => ['B0123', 'B0124']])['proposal'])->toContain('lanzar B0123 de la banca')
+            ->and($rules->action($in)['key'])->toBe('decrease');
     });
 });
 

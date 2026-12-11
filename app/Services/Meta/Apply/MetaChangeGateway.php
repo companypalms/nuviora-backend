@@ -33,9 +33,9 @@ final class MetaChangeGateway implements ChangeGateway
         return $this->reader->get($campaignId, ['fields' => self::CAMPAIGN_FIELDS]);
     }
 
-    public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void
+    public function campaignBudget(string $campaignId, int $fromCents, int $toCents, bool $floor = false): void
     {
-        $this->writer->campaignBudget($campaignId, $fromCents, $toCents);
+        $this->writer->campaignBudget($campaignId, $fromCents, $toCents, $floor);
     }
 
     public function read(string $objectId, string $fields): array

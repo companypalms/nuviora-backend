@@ -32,10 +32,10 @@ final class FakeChangeGateway implements ChangeGateway
             'bid_strategy' => $meta['bid_strategy'] ?? null], self::$changed[$campaignId] ?? []);
     }
 
-    public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void
+    public function campaignBudget(string $campaignId, int $fromCents, int $toCents, bool $floor = false): void
     {
         // Las mismas reglas que el de verdad (MetaWriter), sin llamar a Meta
-        if ($fromCents <= 0 || $toCents <= 0 || abs($toCents - $fromCents) > (int) ceil($fromCents * MetaWriter::BUDGET_MAX_PCT / 100)) {
+        if ($fromCents <= 0 || $toCents <= 0 || !($floor && $toCents < $fromCents) && abs($toCents - $fromCents) > (int) ceil($fromCents * MetaWriter::BUDGET_MAX_PCT / 100)) {
             throw new \InvalidArgumentException('Un presupuesto no cambia más de ' . MetaWriter::BUDGET_MAX_PCT . ' % de una vez.');
         }
         self::$budgets[$campaignId] = $toCents;

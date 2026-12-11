@@ -47,7 +47,7 @@ function metaPresupuesto190(array $o = []): ChangeGateway
                 'daily_budget' => (string) $this->budget, 'lifetime_budget' => $this->o['lifetime'] ?? null];
         }
 
-        public function campaignBudget(string $campaignId, int $fromCents, int $toCents): void
+        public function campaignBudget(string $campaignId, int $fromCents, int $toCents, bool $floor = false): void
         {
             $this->calls[] = ['campaignBudget', $campaignId, $fromCents, $toCents];
             if ($this->o['write_fails'] ?? false) {

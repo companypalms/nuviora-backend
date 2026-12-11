@@ -59,8 +59,9 @@ function releevDecision(?float $be = null, string $source = 'name'): array
     $ops->allows('worth')->andReturn([]);
     $ops->allows('campaigns')->andReturn(['history_since' => null, 'today' => now()->toDateString(), 'yesterday' => now()->subDay()->toDateString(),
         'campaigns' => array_fill_keys(array_column(releevCities(), 0), $empty)]);
+    // .220: un batch en la banca (sin él, Aragua, ya debajo del mínimo de $25, se pausaría: no hay batch que esperar ni bajada que hacer)
     $ops->allows('products')->andReturn([1151 => ['price' => 25.0, 'price_change' => null, 'cities' => [1 => $city, 3 => $city, 7 => $city], 'version' => null,
-        'bank' => ['codes' => [], 'ready' => [], 'launched' => []]]]);
+        'bank' => ['codes' => ['B0145'], 'ready' => ['B0145'], 'launched' => []]]]);
 
     return (new MetaDecisions($facts, $settings, $ops))->compute([1151])[1151];
 }
