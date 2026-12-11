@@ -30,6 +30,7 @@ class CreativeBatch extends Model
         'delivered_at' => 'datetime',
         'sent_back_at' => 'datetime',
         'sent_back_pieces' => 'array',
+        'owner_review_at' => 'datetime', // .219
     ];
 
     public function pieces()

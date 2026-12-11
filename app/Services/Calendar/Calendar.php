@@ -123,7 +123,8 @@ class Calendar
         $items = $this->withStatus($this->occurrences($today, $today, $now), $today->toDateString());
         [$overdue, $resolved] = $this->pastOpen($now);
         $open = self::pendingOf($items);
-        $pending = count($open);
+        // .219: lo que no frena nada sale en el plan, pero no cuenta como pendiente (ni en la campanita, ni para la racha)
+        $pending = count(array_filter($open, fn ($i) => !($i['optional'] ?? false)));
         $done = count(array_filter($items, fn ($i) => $i['status'] === 'done'));
         // .108: el reloj de cada tarea; la que se dejó "Más tarde" va al final de su etapa
         $timers = $this->timersOf(array_merge($items, $overdue, $resolved));
@@ -789,6 +790,8 @@ class Calendar
                     'base_text' => Schedule::TYPES[$rule['type']] . ': ' . $o['title'] . '. ' . $o['details'],
                     'accumulates' => $rule['accumulates'],
                     'auto' => $rule['auto'],
+                    // .219: lo que no frena nada (no cuenta para la racha ni para «Día completo»)
+                    'optional' => $rule['optional'] ?? false,
                     'auto_done' => $o['auto_done'],
                     'auto_note' => $o['auto_note'],
                     'link' => $o['link'],

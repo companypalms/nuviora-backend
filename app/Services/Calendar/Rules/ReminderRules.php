@@ -181,6 +181,15 @@ final class ReminderRules
             'help' => 'Lo que solo tú puedes revisar: las entregas del editor líder (no puede aprobarse a sí mismo), las de los editores si no hay otro líder y las de landings; y las landings aprobadas que falta publicar. Mientras esperan, no llegan a la banca ni a Meta. Se tilda solo cuando no queda ninguna.',
             'link' => '/meta-ads/cola',
         ],
+        // .219 (dueño, 11/12/2026: "en mi calendario se debe colocar una tarea… para revisar todos esos creativos… si yo por
+        // casualidad no lo reviso, pues no pasa absolutamente nada"; eligió una sola tarea con todos): lo nuevo de la banca que
+        // el dueño no miró. Se abre ahí mismo (la acción "review"), no frena nada y no cuenta para la racha ("optional")
+        'meta_owner_review' => [
+            'type' => 'review', 'group' => 'meta', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true, 'optional' => true,
+            'title' => 'Revisa los batches nuevos',
+            'help' => 'Cada batch que llega a la banca (aprobado por el líder, hecho por él, cargado o corregido) queda aquí para que lo mires antes de publicarlo: pieza por pieza, con lo que se pidió, el ángulo y su referencia al lado. Si no lo revisas no pasa nada: se lanza igual y, al salir de la banca, deja de esperar. Si algo hay que cambiar, vuelve al líder con tus motivos, tus segundos marcados, tus notas y tus notas de voz (cada una dice para quién es). No cuenta para tu racha.',
+            'link' => null,
+        ],
         'meta_flow' => [
             'type' => 'review', 'group' => 'meta', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Que los editores vayan al día',
@@ -290,7 +299,7 @@ final class ReminderRules
      *
      * Los pagos de la semana leen $facts['sellers'] y $facts['closures'] por el lunes de la semana que pagan.
      *
-     * @return array{title: string, details: string, link: ?string, actions: list<array{label: string, link?: string, mark?: string, angle?: int}>,
+     * @return array{title: string, details: string, link: ?string, actions: list<array{label: string, link?: string, mark?: string, angle?: int, review?: bool}>,
      *               lines: list<array{label: string, value: string, note: ?string}>, auto_done: bool, auto_note: ?string, hidden?: bool}
      */
     public static function occurrence(string $key, string $due, string $today, array $facts): array
@@ -619,6 +628,7 @@ final class ReminderRules
             case 'meta_queue':
             case 'meta_angles':
             case 'meta_deliveries':
+            case 'meta_owner_review':
             case 'meta_flow':
             case 'meta_bank':
             case 'editors_week':

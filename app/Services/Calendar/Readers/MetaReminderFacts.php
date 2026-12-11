@@ -44,6 +44,8 @@ class MetaReminderFacts
             'angle_proposals' => AngleProposal::where('status', AngleProposal::PENDING)->orderBy('id')->get(['id', 'product_id', 'name', 'about', 'why'])
                 ->map(fn (AngleProposal $p) => ['id' => (int) $p->id, 'product' => $names[$p->product_id] ?? "Producto {$p->product_id}", 'name' => $p->name, 'about' => $p->about, 'why' => $p->why])->all(),
             'no_profile' => $this->noProfile($names),
+            // .219: lo nuevo de la banca que el dueño no revisó
+            'owner_review' => \App\Services\Meta\Queue\OwnerReview::waiting($names),
             'no_reference' => $this->noReference($names),
             'open' => array_merge($this->openBatches($names), $this->openLandings($names)),
             'leaders' => $leaders,

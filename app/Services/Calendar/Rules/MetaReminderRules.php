@@ -50,6 +50,7 @@ final class MetaReminderRules
             'meta_queue' => self::queue($out, $work),
             'meta_angles' => self::angles($out, $work),
             'meta_deliveries' => self::deliveries($out, $work),
+            'meta_owner_review' => self::ownerReview($out, $work),
             'meta_flow' => self::flow($out, $work),
             'meta_bank' => self::bank($out, $work, $today),
             'editors_week' => self::editorsWeek($out, $due, $today, $facts),
@@ -144,6 +145,28 @@ final class MetaReminderRules
     public static function count(int $n, string $one, string $many): string
     {
         return $n === 1 ? "1 {$one}" : "{$n} {$many}";
+    }
+
+    /**
+     * `.219`: lo nuevo de la banca que el dueño no revisó, en una sola tarea (eligió esa, no una por batch). «Revisar» abre la
+     * fila ahí mismo. Solo sale hoy y si hay algo; no frena nada.
+     */
+    private static function ownerReview(array &$out, ?array $work): void
+    {
+        $list = $work['owner_review'] ?? [];
+        if ($list === []) {
+            $out['hidden'] = true;
+
+            return;
+        }
+        $n = count($list);
+        $pieces = array_sum(array_column($list, 'pieces'));
+        $out['title'] = "Revisa los batches nuevos ({$n})";
+        $out['details'] = ($n === 1 ? 'Llegó 1 batch' : "Llegaron {$n} batches") . ' a la banca (' . ($pieces === 1 ? '1 pieza' : "{$pieces} piezas") . '). '
+            . 'Míralos antes de publicarlos; si no los revisas, no pasa nada: se lanzan igual.';
+        $out['lines'] = array_map(fn ($b) => ['label' => trim($b['code'] . ' · ' . ($b['product'] ?? '')), 'value' => $b['pieces'] === 1 ? '1 pieza' : "{$b['pieces']} piezas",
+            'note' => $b['kind']], $list);
+        $out['actions'] = [['label' => $n === 1 ? 'Revisar' : "Revisar los {$n}", 'review' => true]];
     }
 
     /** `.116`: lo que propone la IA para los productos sin ángulos disponibles. Solo sale hoy y si hay algo por decidir. */

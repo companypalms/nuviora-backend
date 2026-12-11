@@ -577,6 +577,8 @@ class EditorWork
             'can' => array_combine(EditorRules::ACTIONS, array_map(fn ($a) => EditorRules::can($a, $who, $state), EditorRules::ACTIONS)),
             // La entrega del líder espera al dueño: se lo dice en vez de esconder el botón sin explicar
             'review_by_owner' => $b->status === 'review' && $pending !== null && $who['role'] === EditorRules::LEADER && (int) $pending->editor_id === $who['id'],
+            // .219: lo que dijo el dueño al devolverlo (sus segundos, sus notas y sus notas de voz), lo que le toca a quien mira
+            'owner_notes' => OwnerReview::notesFor($b, $who),
         ];
     }
 
@@ -589,7 +591,8 @@ class EditorWork
      */
     public static function hypothesisFor(array $who, ?string $hypothesis): array
     {
-        return $who['role'] === EditorRules::LEADER ? ['hypothesis' => QueueRules::withoutPrices($hypothesis)] : [];
+        // .219: y el dueño, que revisa lo que llega a la banca
+        return in_array($who['role'], [EditorRules::LEADER, 'Admin'], true) ? ['hypothesis' => QueueRules::withoutPrices($hypothesis)] : [];
     }
 
     /**
@@ -604,7 +607,9 @@ class EditorWork
      */
     public static function iteration(CreativeBatch $b): ?array
     {
-        if (!$b->reference_creative_id || !in_array($b->status, ['approved', 'production', 'review'], true)) {
+        // .219: y mientras espera la revisión del dueño en la banca
+        $reviewing = in_array($b->status, ['approved', 'production', 'review'], true) || ($b->status === 'bank' && $b->owner_review === 'pending');
+        if (!$b->reference_creative_id || !$reviewing) {
             return null;
         }
         $creative = MetaCreative::find($b->reference_creative_id, ['id', 'label', 'creative_code', 'tracking_id', 'angle_code']);

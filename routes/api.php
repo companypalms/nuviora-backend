@@ -680,6 +680,13 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/queue/{batch}/review', [\App\Http\Controllers\MetaQueueController::class, 'review'])->whereNumber('batch');
         // .148: devolver al líder un batch de la banca, con nota y piezas (desde la misión de lanzarlo)
         Route::post('/queue/{batch}/send-back', [\App\Http\Controllers\MetaQueueController::class, 'sendBack'])->whereNumber('batch');
+        // .219 «Revisa los batches nuevos»: lo que llegó a la banca, revisado por el dueño (aprobar o devolver, con notas de voz)
+        Route::middleware('role:Admin')->group(function () {
+            Route::get('/owner-review', [\App\Http\Controllers\OwnerReviewController::class, 'index']);
+            Route::post('/owner-review/{batch}', [\App\Http\Controllers\OwnerReviewController::class, 'decide'])->whereNumber('batch');
+            Route::post('/owner-review/{batch}/voice', [\App\Http\Controllers\OwnerReviewController::class, 'voice'])->whereNumber('batch')->middleware('throttle:60,1');
+            Route::post('/owner-review/files/{file}/confirm', [\App\Http\Controllers\OwnerReviewController::class, 'confirm'])->whereNumber('file');
+        });
         // .57: lo que "Subir a Meta" va a crear (el simulacro: no escribe nada en Meta)
         Route::post('/queue/{batch}/upload-plan', [\App\Http\Controllers\MetaQueueController::class, 'uploadPlan'])->whereNumber('batch')->middleware('throttle:20,1');
         // .155: "Aprobar y subir" desde la misión (lo único que escribe en Meta: crea ad sets y anuncios, nunca borra)

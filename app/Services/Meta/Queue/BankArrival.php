@@ -97,6 +97,12 @@ class BankArrival
     /** Lo mismo, sin que un error frene la aprobación. */
     public static function safely(CreativeBatch $batch): void
     {
+        // .219: queda por revisar para el dueño (nada espera por eso)
+        try {
+            OwnerReview::arrived($batch);
+        } catch (\Throwable $e) {
+            report($e);
+        }
         try {
             self::handle($batch);
             // .154: un batch del testeo en la banca puede dejar salir el siguiente producto de la cola

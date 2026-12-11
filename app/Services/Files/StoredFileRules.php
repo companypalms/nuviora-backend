@@ -10,11 +10,12 @@ use Illuminate\Support\Str;
  *   30 MB), con el nombre exacto de su anuncio ("C0457 POSP.mp4");
  * - una foto del producto: una imagen;
  * - el documento de estrategia del producto: pdf, Word o texto (hasta 50 MB). Solo lo ve el dueño;
- * - `.92` una referencia de la biblioteca: un video o una imagen, como una pieza.
+ * - `.92` una referencia de la biblioteca: un video o una imagen, como una pieza;
+ * - `.219` una nota de voz del dueño al revisar un batch: audio (webm, ogg, m4a o mp3, hasta 25 MB).
  */
 final class StoredFileRules
 {
-    public const KINDS = ['piece' => 'Pieza', 'photo' => 'Foto del producto', 'strategy' => 'Documento de estrategia', 'reference' => 'Referencia'];
+    public const KINDS = ['piece' => 'Pieza', 'photo' => 'Foto del producto', 'strategy' => 'Documento de estrategia', 'reference' => 'Referencia', 'voice' => 'Nota de voz'];
 
     public const VIDEOS = ['video/mp4' => 'mp4', 'video/quicktime' => 'mov', 'video/webm' => 'webm'];
 
@@ -23,24 +24,30 @@ final class StoredFileRules
     public const DOCUMENTS = ['application/pdf' => 'pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => 'docx',
         'application/msword' => 'doc', 'text/plain' => 'txt', 'text/markdown' => 'md'];
 
+    /** `.219`: lo que graba el navegador (Chrome: webm, Firefox: ogg, Safari: mp4). */
+    public const AUDIOS = ['audio/webm' => 'webm', 'audio/ogg' => 'ogg', 'audio/mp4' => 'm4a', 'audio/x-m4a' => 'm4a', 'audio/mpeg' => 'mp3', 'audio/aac' => 'aac'];
+
     public const VIDEO_MAX = 1024 * 1024 * 1024;
 
     public const IMAGE_MAX = 30 * 1024 * 1024;
 
     public const DOCUMENT_MAX = 50 * 1024 * 1024;
 
-    /** Lo que acepta cada clase de archivo. */
-    private const ACCEPTS = ['piece' => ['video', 'image'], 'photo' => ['image'], 'strategy' => ['document'], 'reference' => ['video', 'image']];
+    public const AUDIO_MAX = 25 * 1024 * 1024;
 
-    /** video, image, document u other. */
+    /** Lo que acepta cada clase de archivo. */
+    private const ACCEPTS = ['piece' => ['video', 'image'], 'photo' => ['image'], 'strategy' => ['document'], 'reference' => ['video', 'image'], 'voice' => ['audio']];
+
+    /** video, image, document, audio u other. */
     public static function type(string $mime): string
     {
-        $mime = strtolower($mime);
+        $mime = strtolower(trim(explode(';', $mime)[0]));
 
         return match (true) {
             isset(self::VIDEOS[$mime]) => 'video',
             isset(self::IMAGES[$mime]) => 'image',
             isset(self::DOCUMENTS[$mime]) => 'document',
+            isset(self::AUDIOS[$mime]) => 'audio',
             default => 'other',
         };
     }
@@ -48,11 +55,12 @@ final class StoredFileRules
     /** El tipo por la extensión, cuando el navegador no lo dice (pasa con .mov y .md en Windows). */
     public static function mime(string $mime, string $name): string
     {
-        $mime = strtolower(trim($mime));
+        // .219: "audio/webm;codecs=opus" es "audio/webm"
+        $mime = strtolower(trim(explode(';', $mime)[0]));
         if (self::type($mime) !== 'other') {
             return $mime;
         }
-        $byExtension = array_flip(self::VIDEOS + self::IMAGES + self::DOCUMENTS) + ['jpeg' => 'image/jpeg', 'm4v' => 'video/mp4'];
+        $byExtension = array_flip(self::VIDEOS + self::IMAGES + self::DOCUMENTS) + ['jpeg' => 'image/jpeg', 'm4v' => 'video/mp4', 'ogg' => 'audio/ogg', 'm4a' => 'audio/mp4', 'mp3' => 'audio/mpeg'];
 
         return $byExtension[strtolower(pathinfo($name, PATHINFO_EXTENSION))] ?? $mime;
     }
@@ -67,15 +75,16 @@ final class StoredFileRules
                 'piece' => 'Sube el video (mp4, mov o webm) o la imagen (jpg, png o webp) de la pieza.',
                 'reference' => 'Sube el video (mp4, mov o webm) o la imagen (jpg, png o webp) de la referencia.',
                 'photo' => 'Las fotos van en jpg, png o webp.',
+                'voice' => 'La nota de voz va en audio (webm, ogg, m4a o mp3).',
                 default => 'El documento de estrategia va en pdf, Word o texto.',
             };
         }
         if ($size <= 0) {
             return 'El archivo está vacío.';
         }
-        $max = ['video' => self::VIDEO_MAX, 'image' => self::IMAGE_MAX, 'document' => self::DOCUMENT_MAX][$type];
+        $max = ['video' => self::VIDEO_MAX, 'image' => self::IMAGE_MAX, 'document' => self::DOCUMENT_MAX, 'audio' => self::AUDIO_MAX][$type];
         if ($size > $max) {
-            return 'Es muy grande: hasta ' . self::mb($max) . ' (' . ['video' => 'un video', 'image' => 'una imagen', 'document' => 'un documento'][$type] . ').';
+            return 'Es muy grande: hasta ' . self::mb($max) . ' (' . ['video' => 'un video', 'image' => 'una imagen', 'document' => 'un documento', 'audio' => 'una nota de voz'][$type] . ').';
         }
 
         return null;
@@ -83,7 +92,7 @@ final class StoredFileRules
 
     public static function extension(string $mime, string $name): string
     {
-        return (self::VIDEOS + self::IMAGES + self::DOCUMENTS)[strtolower($mime)] ?? (strtolower(pathinfo($name, PATHINFO_EXTENSION)) ?: 'bin');
+        return (self::VIDEOS + self::IMAGES + self::DOCUMENTS + self::AUDIOS)[strtolower($mime)] ?? (strtolower(pathinfo($name, PATHINFO_EXTENSION)) ?: 'bin');
     }
 
     /**
@@ -100,6 +109,7 @@ final class StoredFileRules
                 . ($version ? "-v{$version}" : '') . '-' . Str::lower(Str::random(8)) . ".{$ext}",
             'photo' => "productos/{$p}/fotos/" . Str::lower(Str::random(12)) . ".{$ext}",
             'reference' => 'referencias/' . Str::lower(Str::random(16)) . ".{$ext}", // .92
+            'voice' => "creativos/{$p}/" . ($slug($batch) ?: 'B') . '/notas-de-voz/' . Str::lower(Str::random(12)) . ".{$ext}", // .219
             default => "productos/{$p}/estrategia/" . (($slug(pathinfo($name, PATHINFO_FILENAME)) ?: 'estrategia') . '-' . Str::lower(Str::random(8))) . ".{$ext}",
         };
     }
