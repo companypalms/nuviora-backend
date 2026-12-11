@@ -87,6 +87,9 @@
 - A veces lo devuelve el dueño, después de que ya estaba en la banca (por ejemplo, si un video es de otro producto). El
   líder te lo asigna y lo ves igual, como "Te lo devolvieron", con la nota del dueño y las piezas a corregir. Corrige
   solo esas piezas y entrégalo de nuevo; las demás siguen con su archivo.
+- Cuando lo devuelve el dueño, ves "Lo que dijo el dueño" pieza por pieza: los motivos, los segundos que marcó ("0:03–0:07"
+  es de un segundo a otro), su nota y, a veces, una nota de voz para escuchar (▶). Algunas notas son solo para el líder:
+  esas no las ves, y el líder te dice lo que haga falta.
 
 ## Las fechas y los atrasados
 - Cada encargo tiene su fecha de entrega. Lo urgente es para hoy; lo demás, como máximo en 2 días.

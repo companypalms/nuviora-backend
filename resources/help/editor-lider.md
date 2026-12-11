@@ -77,6 +77,11 @@
   primero en "Sin asignar", con su nota a la vista y 2 días de plazo. Asígnalo al mismo editor (el sistema te sugiere el que
   lo hizo), a otro, o corrígelo tú. El editor ve "Te lo devolvieron" con la nota del dueño y corrige esas piezas; tú lo
   revisas como siempre (la nota del dueño sigue a la vista para comprobar que se corrigió) y, aprobado, vuelve a la banca.
+- El dueño revisa cada batch que llega a la banca (lo que apruebas tú, lo que haces tú y lo que cargas). Si no lo revisa,
+  no pasa nada: se lanza igual. Si te lo devuelve, ves "Lo que dijo el dueño" pieza por pieza: los motivos, los segundos
+  que marcó ("0:03–0:07" es de un segundo a otro), su nota y su nota de voz (con el botón ▶ para escucharla). El dueño
+  elige para quién es cada nota: algunas son solo para ti ("Solo el líder"), otras solo para el editor (esas no las ves)
+  y otras para los dos. Si una nota de voz es solo para ti, cuéntale al editor lo que haga falta.
 - "En curso": lo que están haciendo; en rojo, lo atrasado. "Ver el encargo" muestra todo lo que se pidió. "Cambiar
   editor" lo pasa a otro.
 - Abajo, una línea: "En banca: N batches listos para lanzar" y "Ver la banca y cargar batches" (lleva a la pantalla
@@ -91,7 +96,9 @@
 2. Arriba está "Lo que se busca": qué había que hacer, la hipótesis y el ángulo. "Ver todo el encargo" muestra el resto.
 3. Las piezas: gris = sin mirar, verde = está bien, amarillo = con cambios. Toca una para ir a ella.
 4. En cada pieza: a la izquierda la referencia de la que salió (o el ganador, si es una variación; si fue idea propia, lo
-   dice) y a la derecha lo que entregó. Si el dueño escribió algo para esa pieza, también sale.
+   dice) y a la derecha lo que entregó. Si el dueño escribió algo para esa pieza, también sale: arriba del video, "Lo que
+   pidió el dueño en C0150", con sus motivos, su nota, su nota de voz y sus segundos. Toca un segundo (▶ 0:03) y el video
+   va ahí, para comprobar que se corrigió.
 5. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido) para comparar segundo a segundo.
 6. "Marcar este segundo": pausa donde está el problema y tócalo; la nota queda con "seg. 0:03:".
 7. "Está bien" pasa sola a la pieza siguiente. "Cambiar algo" abre los motivos rápidos (No es lo que se pidió, No cumple
