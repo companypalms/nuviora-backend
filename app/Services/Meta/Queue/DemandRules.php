@@ -56,6 +56,8 @@ final class DemandRules
             $offers = $n['offers'] ?? [];
             // .123: entre C y BE, mientras se espera a ver si el último cambio la devolvió a C, no hace falta un batch hoy
             $holds = !empty($a['ladder']['hold']);
+            // .221: en el mínimo y sin nada que lanzar, la escalera espera un batch: se pide urgente para hoy
+            $await = !empty($a['ladder']['await']);
             // .188: en liquidación, cada ciudad con sus reglas (con unidades de sobra, las de siempre)
             $cmode = ($n['mode'] ?? null) ?: $mode;
             $need = UrgentList::need($key, $n, $cmode, $holds);
@@ -70,6 +72,7 @@ final class DemandRules
             $few = UrgentList::fewCreatives($n);
             $why = match (true) {
                 $cmode !== 'normal' || $offers !== [] => null,
+                $await => self::reason('intervene', $live),
                 in_array($key, self::AT_BE, true) || $key === 'hold_prune' && !$holds || $need > 0 && ($live !== null && $live < UrgentList::MIN_LIVE || $few)
                     => self::reason($holds ? 'hold' : $key, $live, $few ? (int) $n['live_creatives'] : null),
                 default => null,

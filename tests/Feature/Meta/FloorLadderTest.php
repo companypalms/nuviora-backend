@@ -30,7 +30,9 @@ describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function 
             ->and($l['batch'])->toBe(['date' => '2026-12-07', 'closed' => 3, 'name' => null])
             ->and($l['lowered'])->toBe(['date' => '2026-12-11', 'closed' => 0, 'from' => 106.8, 'to' => 30.0])
             ->and($l['recent'])->toBe(['spend' => 190.27, 'purchases' => 24.0])
-            ->and($l['span'])->toBe(['days' => 5, 'spend' => 542.03, 'purchases' => 81.0]);
+            ->and($l['span'])->toBe(['days' => 5, 'spend' => 542.03, 'purchases' => 81.0])
+            // .221: el primer día de la escalera (cuando se pide el batch urgente) y sus días cerrados
+            ->and($l['asked'])->toBe(['date' => '2026-12-09', 'closed' => 1]);
         // sin racha, no hay escalera
         expect(MetaDecisions::ladder($h, ['adsets' => []], '1', null, '2026-12-10', 2))->toBeNull();
     });

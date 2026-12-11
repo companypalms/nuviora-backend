@@ -251,9 +251,12 @@ describe('.220: la escalera de una campaña que no deja dinero en 3 días', func
         // aunque ya se haya bajado y pasaron sus días, mientras haya batches no se pausa
         $bajada = ['date' => '2026-12-06', 'closed' => 3, 'from' => 54.0, 'to' => 43.2];
         expect($comprimax(['ladder' => ['lowered' => $bajada] + $nada])['key'])->toBe('intervene');
-        // sin batches: el mínimo mientras llegan; y si con el mínimo tampoco se recupera, se pausa
+        // sin batches: el mínimo mientras llegan; .221: en el mínimo se espera el batch urgente sus 3 días cerrados, y si no llega, se pausa
+        $minimo = fn (int $asked) => ['bank_ready' => [], 'budget' => 25.0,
+            'ladder' => ['lowered' => ['to' => 25.0, 'closed' => $asked] + $bajada, 'asked' => ['date' => '2026-12-06', 'closed' => $asked]] + $nada];
         expect($comprimax(['bank_ready' => [], 'ladder' => $nada])['key'])->toBe('decrease')
-            ->and($comprimax(['bank_ready' => [], 'budget' => 25.0, 'ladder' => ['lowered' => ['to' => 25.0, 'closed' => 2] + $bajada] + $nada])['key'])->toBe('pause_city');
+            ->and($comprimax($minimo(2))['key'])->toBe('hold_prune')
+            ->and($comprimax($minimo(3))['key'])->toBe('pause_city');
         // con 3 corriendo, la escalera de siempre: un batch
         expect($comprimax(['running' => 3, 'ladder' => $nada])['proposal'])->toStartWith('Primero un batch nuevo: lanzar B0164 de la banca.');
     });
@@ -288,6 +291,77 @@ describe('.220: la escalera de una campaña que no deja dinero en 3 días', func
         // "Por ahora, nada" mientras otra misión mandaba a apagar un creativo ahí
         $cool = ['what' => 'subiste el presupuesto de $20,00 a $25,00', 'at' => '2026-11-08 20:00:00', 'until' => '2026-11-09 20:00:00', 'hours' => 24.0];
         expect($flexiA(['spend3' => 78.9, 'purchases3' => 11, 'recent_change' => $cool])['proposal'])->toStartWith('Por ahora, ningún cambio grande aquí. Los creativos nuevos, desde el 09/11 a las 20:00');
+    });
+});
+
+describe('.221: nunca se pausa sin haberle dado su batch', function () {
+    // Dueño, 11/12/2026, «Pausa la campaña: 3 días sin dejar dinero» en DrainBlast Carabobo: "quiero que al editor se le pida urgente
+    // batchs para el drainblast. para que se recupere. y luego después de que esos batchs se muestren por 2 días se analiza qué se
+    // hace" (eligió 1 batch y 3 días cerrados de espera). Del 08 al 10/12: $66,13 y 6 compras ($11,02; C $5,65, BE $8,83), en $25
+    // por día desde el principio y sin nada en la banca
+    $drain = fn (array $in = []) => campana()->action(array_merge(['c' => 5.65, 'be' => 8.83, 'mode' => 'normal', 'budget' => 25.0, 'spend3' => 66.13,
+        'purchases3' => 6, 'cpa7' => 11.02, 'freq3' => 1.4, 'streak_days' => 1, 'running' => 4, 'bank_ready' => []], $in));
+    $span = ['days' => 3, 'spend' => 66.13, 'purchases' => 6.0];
+    $sigue = ['spend' => 44.5, 'purchases' => 4.0];      // $11,13
+    $recupera = ['spend' => 40.0, 'purchases' => 6.0];   // $6,67
+    $l = fn (array $x, int $asked = 0, ?array $recent = null) => ['ladder' => $x + ['batch' => null, 'lowered' => null, 'span' => $span, 'recent' => $recent ?? $sigue,
+        'asked' => ['date' => '2026-12-11', 'closed' => $asked]]];
+
+    it('en el mínimo y sin nada en la banca: no se pausa, se espera el batch que se le pide urgente al líder', function () use ($drain, $l, $span) {
+        $a = $drain($l([]));
+        expect($a['key'])->toBe('hold_prune')->and($a['chronic'])->toBe($span)
+            ->and($a['ladder'])->toBe(['hold' => true, 'await' => true, 'what' => 'se le pidió un batch urgente al líder', 'since' => '2026-12-11', 'until' => '2026-12-15',
+                'days' => 3, 'next' => 'pausar la ciudad', 'check' => 'llega'])
+            ->and($a['reading'])->toBe('En 3 días gastó $66,13 y vendió a $11,02 por compra, en tu BE ($8,83) o encima. No hay batch en la banca para lanzar: el 11/12 se le pidió uno urgente al líder.')
+            ->and($a['proposal'])->toBe('Esperar el batch: cuando llegue a la banca, se lanza y se le dan 2 días cerrados. Si el 15/12 todavía no llegó, toca pausar la ciudad. No tocar el presupuesto.');
+        // sus 3 días cerrados: el 12, el 13 y el 14
+        expect($drain($l([], 2))['key'])->toBe('hold_prune');
+    });
+
+    it('cuando llega a la banca: se lanza; se le dan 2 días cerrados y, si no se recuperó, recién ahí se pausa', function () use ($drain, $l, $recupera) {
+        $a = $drain($l([]) + ['bank_ready' => ['B0201']]);
+        expect($a['key'])->toBe('intervene')
+            ->and($a['proposal'])->toBe('Primero un batch nuevo: lanzar B0201 de la banca. Se le dan 2 días cerrados: si no se recupera, se pausa la ciudad. No tocar el presupuesto hoy.');
+
+        $lanzado = fn (int $closed) => ['batch' => ['date' => '2026-12-13', 'closed' => $closed, 'name' => 'B0201 DOL']];
+        $b = $drain($l($lanzado(1), 3));
+        expect($b['key'])->toBe('hold_prune')->and($b['ladder']['next'])->toBe('pausar la ciudad')->and($b['ladder'])->not->toHaveKey('await')
+            ->and($b['proposal'])->toStartWith('Esperar: se le dan 2 días cerrados al batch nuevo. Si el 16/12 sigue sin dejar dinero, toca pausar la ciudad.');
+        $c = $drain($l($lanzado(2), 4));
+        expect($c['key'])->toBe('pause_city')
+            ->and($c['reading'])->toEndWith('Pasaron 2 días cerrados desde que entró el batch «B0201 DOL» (13/12) y no se recuperó. Ya está en el mínimo ($25,00 por día).');
+        expect($drain($l($lanzado(2), 4, $recupera))['key'])->toBe('hold');
+    });
+
+    it('si el batch no llega en 3 días cerrados, se pausa (salvo que se esté recuperando)', function () use ($drain, $l, $recupera) {
+        $a = $drain($l([], 3));
+        expect($a['key'])->toBe('pause_city')
+            ->and($a['reading'])->toEndWith('El 11/12 se le pidió un batch urgente al líder y en 3 días cerrados no llegó. Ya está en el mínimo ($25,00 por día).')
+            ->and($a['proposal'])->toBe('Pausar la ciudad. Se vuelve a prender cuando haya 3 batches que nunca se publicaron ahí.');
+        $b = $drain($l([], 3, $recupera));
+        expect($b['key'])->toBe('hold')
+            ->and($b['reading'])->toEndWith('Pero en los últimos días cerrados vende a $6,67 por compra, debajo de tu BE: se está recuperando.');
+    });
+
+    it('una bajada sin batch (también a mano, a $30) ya es el paso del mínimo: no se vuelve a bajar, se espera el batch', function () use ($drain, $l) {
+        $low = fn (int $closed) => ['lowered' => ['date' => '2026-12-11', 'closed' => $closed, 'from' => 60.0, 'to' => 30.0]];
+        expect($drain($l($low(0)) + ['budget' => 30.0])['ladder'])->toMatchArray(['await' => true, 'until' => '2026-12-15']);
+        // una bajada de después tiene igual sus 2 días (y el batch se sigue pidiendo)
+        $late = ['lowered' => ['date' => '2026-12-13', 'closed' => 1, 'from' => 30.0, 'to' => 25.0]];
+        $a = $drain($l($late, 3));
+        expect($a['key'])->toBe('hold_prune')->and($a['ladder'])->toMatchArray(['await' => true, 'since' => '2026-12-13', 'until' => '2026-12-16']);
+        $b = $drain($l(['lowered' => ['closed' => 2] + $late['lowered']], 4));
+        expect($b['key'])->toBe('pause_city')
+            ->and($b['reading'])->toEndWith('El 11/12 se le pidió un batch urgente al líder y en 4 días cerrados no llegó. El 13/12 bajaste el presupuesto de $30,00 a $25,00 y no volvió a dejar dinero.');
+    });
+
+    it('sin el día en que se pidió (sin historial), espera igual el batch', function () use ($drain) {
+        $a = $drain(['ladder' => ['batch' => null, 'lowered' => null, 'span' => null, 'recent' => null]]);
+        expect($a['key'])->toBe('hold_prune')->and($a['ladder'])->toBe(['await' => true]);
+    });
+
+    it('en Reglas: 3 días cerrados de espera', function () {
+        expect(DecisionSettings::defaults()['batch_wait_days'])->toBe(3.0);
     });
 });
 

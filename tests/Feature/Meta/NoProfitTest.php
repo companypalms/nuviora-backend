@@ -212,12 +212,20 @@ describe('.220: sin batch en la banca', function () {
             ->and($a['proposal'])->toBe('Primero un batch nuevo: lanzar B0130 de la banca. Se le dan 2 días cerrados: si no se recupera, se pausa la ciudad. No tocar el presupuesto hoy.');
     });
 
-    it('sin nada para lanzar y ya en $25: no hay batch que esperar ni bajada que hacer, se pausa (el batch se le pide urgente al líder)', function () use ($joven) {
+    it('.221: sin nada para lanzar y ya en $25: no se pausa, se le pide un batch urgente al líder y se espera 3 días cerrados', function () use ($joven) {
         $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-09 00:30:00'));
-        $a = singanarDecide([90.0, 9], ['history' => $joven(3), 'extra' => true])['campaigns'][SINGANAR_ARAGUA]['action'];
+        $d = singanarDecide([90.0, 9], ['history' => $joven(3), 'extra' => true]);
+        $a = $d['campaigns'][SINGANAR_ARAGUA]['action'];
 
-        expect($a['key'])->toBe('pause_city')
-            ->and($a['reading'])->toEndWith('No hay batch en la banca para lanzar: se le pide urgente al líder. Ya está en el mínimo ($25,00 por día).');
+        expect($a['key'])->toBe('hold_prune')
+            ->and($a['ladder'])->toMatchArray(['await' => true, 'since' => '2026-11-09', 'until' => '2026-11-13'])
+            ->and($a['reading'])->toEndWith('No hay batch en la banca para lanzar: el 09/11 se le pidió uno urgente al líder.');
+        // el batch se pide de verdad, para hoy (antes decía "se le pide urgente" y no se pedía)
+        expect(DemandRules::today($d))->toMatchArray(['today' => 1])
+            ->and(array_values(DemandRules::today($d)['cities']))->toBe(['está en su límite o encima']);
+        $m = collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune');
+        expect($m['title'])->toBe('Espera hasta el 13/11: el 09/11 se le pidió un batch urgente al líder y se le dan 3 días cerrados para ver si llega. Si no, toca pausar la ciudad')
+            ->and(collect(singanarMisiones($d))->firstWhere('kind', 'pause_city'))->toBeNull();
     });
 });
 

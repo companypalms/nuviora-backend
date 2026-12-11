@@ -1493,9 +1493,11 @@ class MetaDecisions
      * `.220`: lo que se hizo en una campaña desde que empezó a perder (desde los 3 días de la primera lectura en el BE o encima,
      * $streakStart − 2): el último batch que entró y la última bajada de presupuesto, con sus días cerrados; lo que vendió en los
      * últimos $recentDays días cerrados (para saber si se recupera) y lo gastado y vendido en todo ese tiempo. PHP puro.
+     * `.221`: asked, el primer día de la escalera ($streakStart + 1, cuando se pide el batch urgente) con sus días cerrados.
      *
      * @return array{since: string, batch: ?array{date: string, closed: int, name: ?string}, lowered: ?array{date: string, closed: int, from: float, to: float},
-     *               recent: array{spend: float, purchases: float}, span: array{days: int, spend: float, purchases: float}}|null
+     *               recent: array{spend: float, purchases: float}, span: array{days: int, spend: float, purchases: float},
+     *               asked: array{date: string, closed: int}}|null
      */
     public static function ladder(array $h, array $f, string $campaignId, ?string $streakStart, string $yesterday, int $recentDays): ?array
     {
@@ -1517,12 +1519,14 @@ class MetaDecisions
         $lows = array_values(array_filter($h['budget_events'] ?? [], fn ($e) => $e['to'] < $e['from'] && $e['date'] >= $since));
         usort($lows, fn ($a, $b) => strtotime($a['at'] ?? $a['date']) <=> strtotime($b['at'] ?? $b['date']));
         $low = $lows ? end($lows) : null;
+        $asked = date('Y-m-d', strtotime("{$streakStart} +1 day"));
 
         return [
             'since' => $since, 'batch' => $batch,
             'lowered' => $low ? ['date' => $low['date'], 'closed' => $closed($low['date']), 'from' => (float) $low['from'], 'to' => (float) $low['to']] : null,
             'recent' => $sum(date('Y-m-d', strtotime("{$yesterday} -" . (max(1, $recentDays) - 1) . ' days')), $yesterday),
             'span' => ['days' => $closed($since) + 1] + $sum($since, $yesterday),
+            'asked' => ['date' => $asked, 'closed' => $closed($asked)],
         ];
     }
 

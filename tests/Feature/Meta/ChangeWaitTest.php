@@ -83,8 +83,10 @@ describe('.111: qué hace cada campaña en las 24 horas', function () {
         $bajar = esperaCampana(['spend3' => 36, 'purchases3' => 6, 'streak_days' => 4,
             'ladder' => ['batch' => ['date' => '2026-11-02', 'closed' => 3, 'name' => null], 'lowered' => null, 'span' => null, 'recent' => $recent],
             'recent_change' => ['what' => 'apagaste anuncios', 'at' => '2026-11-05 21:00:00', 'until' => '2026-11-06 21:00:00', 'hours' => 24.0]]);
+        // .221: pausar, solo con un batch ya probado (aquí, antes de la bajada)
         $pausar = esperaCampana(['spend3' => 36, 'purchases3' => 6, 'streak_days' => 7,
-            'ladder' => ['batch' => null, 'lowered' => ['date' => '2026-11-02', 'closed' => 3, 'from' => 50.0, 'to' => 40.0], 'span' => null, 'recent' => $recent],
+            'ladder' => ['batch' => ['date' => '2026-10-30', 'closed' => 6, 'name' => null], 'lowered' => ['date' => '2026-11-02', 'closed' => 3, 'from' => 50.0, 'to' => 40.0],
+                'span' => null, 'recent' => $recent],
             'recent_change' => esperaBatch()]);
         expect($bajar['key'])->toBe('wait')->and($bajar['cooldown']['held'])->toBe('bajar el presupuesto')
             ->and($pausar['key'])->toBe('wait')->and($pausar['cooldown']['held'])->toBe('pausar la campaña');

@@ -242,7 +242,8 @@ class CampaignRules
      *  2. si no se recuperó, bajar el presupuesto a `floor_budget` por día, con `floor_days` días cerrados. Es la única bajada de
      *     más de un 20 % de una vez. Sin batch para lanzar se pasa directo aquí (DemandRules lo pide urgente); si ya está en el
      *     mínimo, se salta;
-     *  3. si tampoco se recuperó, pausar la ciudad.
+     *  3. si tampoco se recuperó, pausar la ciudad. `.221`: nunca sin haberle dado su batch: en el mínimo y sin nada que lanzar,
+     *     se espera el batch urgente `batch_wait_days` días cerrados; si no llega, se pausa.
      * Lo que ya se hizo en esos días cuenta: un batch que entró o una bajada (también a mano). "Se recuperó": en los últimos días
      * cerrados de la espera vendió debajo del BE. Dueño (11/12/2026: "el único que está activo pues está soportando todo el peso
      * del presupuesto… lo correcto sería meter por lo menos 2 batch nuevos"): con `few_running_ads` anuncios corriendo o menos
@@ -297,35 +298,77 @@ class CampaignRules
             return $this->out('pause_city', $data, "{$base} {$why}", $relaunch, $budget, null) + $lost;
         };
 
-        // 3. Ya se bajó (también a mano): sus días; si no se recuperó, pausar
-        if ($low && (!$batch || $low['date'] >= $batch['date'])) {
-            $what = 'bajaste el presupuesto de ' . AdRules::money($low['from']) . ' a ' . AdRules::money($low['to']);
+        $atMin = $budget !== null && $budget <= $min + 0.005;
+        $lowWhat = $low ? 'bajaste el presupuesto de ' . AdRules::money($low['from']) . ' a ' . AdRules::money($low['to']) : null;
+
+        // 3. Ya se bajó después del batch (también a mano): sus días; si no se recuperó, pausar
+        if ($low && $batch && $low['date'] >= $batch['date']) {
             if ($low['closed'] < $floorWait) {
-                return $hold($what, $low['date'], $floorWait, 'pausar la ciudad', 'se le dan ' . $closed($floorWait) . ' con ese presupuesto.');
+                return $hold($lowWhat, $low['date'], $floorWait, 'pausar la ciudad', 'se le dan ' . $closed($floorWait) . ' con ese presupuesto.');
             }
             if ($recovered) {
-                return $recovering($what, $low['date']);
+                return $recovering($lowWhat, $low['date']);
             }
             if ($few && $offers) {
                 return $launchFew();
             }
 
-            return $pause('El ' . $day($low['date']) . " {$what} y en " . $closed($low['closed']) . ' no volvió a dejar dinero'
-                . ($batch ? " (antes entró {$batchName}, el " . $day($batch['date']) . ')' : '') . '.');
+            return $pause('El ' . $day($low['date']) . " {$lowWhat} y en " . $closed($low['closed']) . " no volvió a dejar dinero (antes entró {$batchName}, el " . $day($batch['date']) . ').');
         }
-        // 1. Sin batch nuevo desde que empezó a perder: primero el batch (con pocos anuncios corriendo, dos)
-        if (!$batch && $offers) {
-            if ($few) {
-                return $launchFew();
+        // 1. Sin batch nuevo desde que empezó a perder: primero el batch (con pocos anuncios corriendo, dos). `.221`: también si ya
+        // se bajó, o si ya está en el mínimo: nunca se pausa sin haberle dado su batch
+        if (!$batch) {
+            // Una bajada (también a mano) ya es el paso del mínimo
+            $floorDone = $atMin || $low !== null;
+            if ($offers) {
+                if ($few) {
+                    return $launchFew();
+                }
+                $after = $floorDone ? 'se pausa la ciudad' : 'se baja el presupuesto a ' . AdRules::money($min) . ' por día';
+
+                return $this->out('intervene', $data, $base . ' En estos días no entró ningún batch nuevo.',
+                    'Primero un batch nuevo: lanzar ' . $offers[0] . ' de la banca. Se le dan ' . $closed($batchWait) . ": si no se recupera, {$after}. No tocar el presupuesto hoy." . $pruneText) + $lost;
             }
+            // .221 (dueño, 11/12/2026, DrainBlast Carabobo, en $25 desde el principio y sin nada en la banca: "quiero que al editor se
+            // le pida urgente batchs… para que se recupere. y luego después de que esos batchs se muestren por 2 días se analiza qué se
+            // hace"; eligió 1 batch y 3 días cerrados de espera): en el mínimo y sin nada que lanzar no se pausa. Se le pide un batch
+            // urgente al líder (DemandRules, por la marca `await`) desde el primer día de la escalera y se esperan `batch_wait_days`
+            // días cerrados a que llegue; cuando llega, «Lanza» (arriba) y sus días. Si no llega, se pausa
+            if ($floorDone) {
+                $asked = $l['asked'] ?? null;
+                $waitDays = (int) $this->s['batch_wait_days'];
+                if (!$asked) {
+                    return $this->out('hold_prune', $data, "{$base} No hay batch en la banca para lanzar: se le pide uno urgente al líder.",
+                        'Esperar el batch: cuando llegue a la banca, se lanza y se le dan ' . $closed($batchWait) . '. No tocar el presupuesto.' . $pruneText)
+                        + ['ladder' => ['await' => true]] + $lost;
+                }
+                if ($asked['closed'] < $waitDays) {
+                    $until = $check($asked['date'], $waitDays);
 
-            $after = $budget !== null && $budget <= $min + 0.005 ? 'se pausa la ciudad' : 'se baja el presupuesto a ' . AdRules::money($min) . ' por día';
+                    return $this->out('hold_prune', $data, "{$base} No hay batch en la banca para lanzar: el " . $day($asked['date']) . ' se le pidió uno urgente al líder.',
+                        'Esperar el batch: cuando llegue a la banca, se lanza y se le dan ' . $closed($batchWait) . '. Si el ' . $day($until)
+                        . ' todavía no llegó, toca pausar la ciudad. No tocar el presupuesto.' . $pruneText)
+                        + ['ladder' => ['hold' => true, 'await' => true, 'what' => 'se le pidió un batch urgente al líder', 'since' => $asked['date'], 'until' => $until,
+                            'days' => $waitDays, 'next' => 'pausar la ciudad', 'check' => 'llega']] + $lost;
+                }
+                // Una bajada que se hizo después tiene igual sus días (el batch se sigue pidiendo)
+                if ($low && $low['closed'] < $floorWait) {
+                    $out = $hold($lowWhat, $low['date'], $floorWait, 'pausar la ciudad', 'se le dan ' . $closed($floorWait) . ' con ese presupuesto.');
+                    $out['ladder']['await'] = true;
 
-            return $this->out('intervene', $data, $base . ' En estos días no entró ningún batch nuevo.',
-                'Primero un batch nuevo: lanzar ' . $offers[0] . ' de la banca. Se le dan ' . $closed($batchWait) . ": si no se recupera, {$after}. No tocar el presupuesto hoy." . $pruneText) + $lost;
+                    return $out;
+                }
+                if ($recovered) {
+                    return $low ? $recovering($lowWhat, $low['date'])
+                        : $this->out('hold', $data, "{$base} Pero en los últimos días cerrados vende a " . AdRules::money($recent['spend'] / $recent['purchases'])
+                            . ' por compra, debajo de tu BE: se está recuperando.', 'Mantener: no se toca. Se vuelve a mirar cada día.' . $pruneText);
+                }
+
+                return $pause('El ' . $day($asked['date']) . ' se le pidió un batch urgente al líder y en ' . $closed($asked['closed']) . ' no llegó.'
+                    . ($low ? ' El ' . $day($low['date']) . " {$lowWhat} y no volvió a dejar dinero." : ' Ya está en el mínimo (' . AdRules::money($min) . ' por día).'));
+            }
         }
         // El batch tiene sus días (lo que sigue: bajar al mínimo, o pausar si ya está ahí)
-        $atMin = $budget !== null && $budget <= $min + 0.005;
         if ($batch && $batch['closed'] < $batchWait) {
             return $hold("entró {$batchName}", $batch['date'], $batchWait, $atMin ? 'pausar la ciudad' : 'bajar el presupuesto a ' . AdRules::money($min) . ' por día',
                 'se le dan ' . $closed($batchWait) . ' al batch nuevo.');
@@ -336,7 +379,8 @@ class CampaignRules
         if ($few && $offers) {
             return $launchFew();
         }
-        // 2. Bajar al mínimo (sin batch para lanzar, directo; el batch se le pide urgente al líder)
+        // 2. Bajar al mínimo (sin batch para lanzar, directo; el batch se le pide urgente al líder: DemandRules, por `decrease`).
+        // Pausar aquí, solo si ya hubo batch
         $why = $batch ? 'Pasaron ' . $closed($batch['closed']) . " desde que entró {$batchName} (" . $day($batch['date']) . ') y no se recuperó.'
             : 'No hay batch en la banca para lanzar: se le pide urgente al líder.';
         if ($atMin) {

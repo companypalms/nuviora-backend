@@ -102,6 +102,9 @@ class DecisionSettings
         'floor_days' => [2, 1, 14],
         'few_running_ads' => [2, 0, 20],
         'few_launch' => [2, 1, 5],
+        // .221 (dueño, 11/12/2026, DrainBlast): en el mínimo y sin nada en la banca no se pausa: se le pide un batch urgente al líder
+        // y se esperan estos días cerrados a que llegue
+        'batch_wait_days' => [3, 1, 14],
         'chronic_min_cpa' => [5, 1, 500],         // .186: 10 → 5×C
         'drop_min_batches' => [1, 0, 20],         // .186: 2 → 1 batch nuevo
         'drop_days' => [7, 3, 60],                // .186: el producto entero, 7 días (antes los 14 de la campaña)
