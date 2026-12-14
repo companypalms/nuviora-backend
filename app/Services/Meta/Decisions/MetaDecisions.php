@@ -641,16 +641,15 @@ class MetaDecisions
             }
             $prune = [];
             $pruneAds = [];
-            // .220: los anuncios que siguen corriendo después de apagar los que pierden hoy
-            $running = 0;
             foreach ($f['ads'] as $adId => $ad) {
                 if ($ad['campaign_meta_id'] === $id && $ad['active'] && (($out['ads'][$adId]['key'] ?? null) === 'loser' || self::stopsHere($ad, $out, $id))) {
                     $prune[] = $ad['name'];
                     $pruneAds[] = self::pruneAd($f, $out, (string) $adId, $id);
-                } elseif ($ad['campaign_meta_id'] === $id && $ad['active']) {
-                    $running++;
                 }
             }
+            // .220: los anuncios que siguen corriendo después de apagar los que pierden hoy. .224: también sin los de un creativo
+            // que hoy sale en «Apaga … aquí pierde» en esta ciudad
+            $running = self::running($f, $out, $id);
             $newBatches = 0;
             foreach ($f['adsets'] as $setId => $set) {
                 if ($set['campaign_meta_id'] === $id && $set['active'] && $c['target'] && in_array($out['adsets'][$setId]['key'] ?? null, ['no_data'], true)) {
@@ -1048,6 +1047,31 @@ class MetaDecisions
             'spend' => round((float) ($life['spend'] ?? 0), 2), 'purchases' => (float) ($life['purchases'] ?? 0),
             'rule' => $city !== null ? 'creative' : 'ad', 'why' => $city !== null ? ($city['why'] ?? null) : ($v['why'] ?? null),
             'reading' => $city !== null ? ($city['reading'] ?? null) : ($v['reading'] ?? null), 'twins' => array_values(array_filter($twins))];
+    }
+
+    /**
+     * `.220`: los anuncios de una campaña que siguen corriendo después de apagar lo de hoy (la regla 25, «pocos anuncios
+     * corriendo»). `.224` (meta-ads-2; dueño, 14/12/2026: "el conteo de anuncios corriendo descuenta los que hoy se mandan a
+     * apagar en esa ciudad"): sin el anuncio perdedor, sin el ganador que para aquí (stopsHere) y sin los de un creativo que en
+     * esta ciudad perdió o para (lo mismo que CreativeCalls::stopIn manda a apagar ese día). No se mira el veredicto general del
+     * creativo: desde la `.183`, uno que perdió solo en otra ciudad aquí no se apaga (CreativeCalls::lostEverywhere). PHP puro.
+     */
+    public static function running(array $f, array $out, string $campaignId): int
+    {
+        $n = 0;
+        foreach ($f['ads'] ?? [] as $adId => $ad) {
+            if ((string) $ad['campaign_meta_id'] !== $campaignId || !$ad['active'] || ($out['ads'][$adId]['key'] ?? null) === 'loser' || self::stopsHere($ad, $out, $campaignId)) {
+                continue;
+            }
+            $cr = $ad['creative_id'] !== null ? ($out['creatives'][$ad['creative_id']] ?? null) : null;
+            $here = collect($cr['cities'] ?? [])->first(fn ($x) => (string) $x['campaign_meta_id'] === $campaignId);
+            if (($here['key'] ?? $here['verdict'] ?? null) === 'loser') {
+                continue;
+            }
+            $n++;
+        }
+
+        return $n;
     }
 
     /** `.119`: si el creativo de este anuncio es un ganador que pierde dinero en esta ciudad. */

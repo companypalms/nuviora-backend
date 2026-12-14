@@ -249,7 +249,8 @@ class CampaignRules
      * del presupuesto… lo correcto sería meter por lo menos 2 batch nuevos"): con `few_running_ads` anuncios corriendo o menos
      * (apagados o rechazados por Meta), no se baja ni se pausa mientras haya batches para lanzar: se lanzan `few_launch`.
      *
-     * @param array $in ladder (MetaDecisions::ladder), running (anuncios corriendo, sin los que se apagan hoy), bank_ready
+     * @param array $in ladder (MetaDecisions::ladder), running (anuncios corriendo, sin los que se apagan hoy: `.224`, también los
+     *                  de un creativo que hoy sale en «Apaga … aquí pierde» en esta ciudad, MetaDecisions::running), bank_ready
      */
     private function ladder(array $in, string $data, string $pruneText, float $c, float $be, float $spend, float $purchases, ?float $budget, string $relaunch): array
     {
@@ -291,7 +292,7 @@ class CampaignRules
             $list = count($codes) > 1 ? implode(', ', array_slice($codes, 0, -1)) . ' y ' . end($codes) : $codes[0];
 
             return $this->out('intervene', $data, "{$base} Solo " . ((int) $running === 1 ? 'queda 1 anuncio corriendo' : 'quedan ' . (int) $running . ' anuncios corriendo')
-                . ' (los demás están apagados o Meta los rechazó): no se juzga la campaña por tan pocos.',
+                . ' (los demás están apagados, Meta los rechazó o se apagan hoy): no se juzga la campaña por tan pocos.',
                 "Lanzar {$list} de la banca. No tocar el presupuesto hoy." . $pruneText) + ['launch' => $n];
         };
         $pause = function (string $why) use ($data, $base, $relaunch, $budget, $lost) {

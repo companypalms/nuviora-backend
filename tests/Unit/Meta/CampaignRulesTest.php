@@ -246,7 +246,7 @@ describe('.220: la escalera de una campaña que no deja dinero en 3 días', func
         $nada = ['batch' => null, 'lowered' => null, 'span' => null, 'recent' => null];
         $a = $comprimax(['ladder' => $nada]);
         expect($a['key'])->toBe('intervene')->and($a['launch'])->toBe(2)
-            ->and($a['reading'])->toEndWith('Solo queda 1 anuncio corriendo (los demás están apagados o Meta los rechazó): no se juzga la campaña por tan pocos.')
+            ->and($a['reading'])->toEndWith('Solo queda 1 anuncio corriendo (los demás están apagados, Meta los rechazó o se apagan hoy): no se juzga la campaña por tan pocos.')
             ->and($a['proposal'])->toBe('Lanzar B0164 y B0173 de la banca. No tocar el presupuesto hoy.');
         // aunque ya se haya bajado y pasaron sus días, mientras haya batches no se pausa
         $bajada = ['date' => '2026-12-06', 'closed' => 3, 'from' => 54.0, 'to' => 43.2];
