@@ -232,8 +232,10 @@ class QueueProposer
                 $drafts = collect($text['encargos'] ?? [])->keyBy('clave');
                 $queue = new BatchQueue($this->settings);
                 foreach ($plan as $p) {
-                    // .88: directo al líder, aprobado y con su fecha
-                    $batch = $this->create($p, $drafts[$p['key']] ?? QueueWriter::example([$p], [])['encargos'][0], $today, $userId);
+                    // .88: directo al líder, aprobado y con su fecha. Revisión de la .224: la variación urgente sin ficha, siempre con la
+                    // plantilla, aunque la IA conteste una clave que no se le mandó
+                    $draft = ($p['iterate_only'] ?? false) ? null : ($drafts[$p['key']] ?? null);
+                    $batch = $this->create($p, $draft ?? QueueWriter::example([$p], [])['encargos'][0], $today, $userId);
                     $batch->forceFill(['due_date' => $p['due']])->save();
                     $batch = $queue->approve($batch, null);
                     $reasons[$batch->id] = isset($p['testing']) ? self::START : self::reason($demand[$p['product_id']], $p['due'], $today)

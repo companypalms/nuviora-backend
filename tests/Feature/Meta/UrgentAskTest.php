@@ -378,6 +378,29 @@ describe('.224: el pedido se anota de verdad (QueueProposer y BatchAsks)', funct
         expect($ia->inputs)->toBe([])->and(DB::table('creative_batches')->where('product_id', 7)->count())->toBe(1);
     });
 
+    it('revisión de la .224: aunque la IA devuelva la clave del urgente sin ficha, ese encargo sale con la plantilla', function () {
+        $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
+        config(['services.openai.key' => 'sk-prueba']);
+        DB::table('product_profiles')->insert(['product_id' => 9, 'what_it_is' => 'a', 'benefits' => 'b', 'mechanism' => 'c']);
+        DB::table('product_personas')->insert(['product_id' => 9, 'name' => 'Ana', 'who' => 'x', 'pain' => 'y']);
+        DB::table('ad_angles')->insert(['product_id' => 9, 'code' => 'POSP', 'name' => 'Posparto', 'position' => 1]);
+        $termafit = urgDecision(9, 'Termafit', ['stock' => 10, 'action' => ['key' => 'hold', 'label' => 'Mantener'], 'level' => 4]);
+        $termafit['campaigns'] = [URG_CCS => $termafit['campaigns'][URG_CAR]];
+        $drain = urgDecision(7, 'DrainBlast', ['creatives' => [410 => urgCreativo(410, 'C0410')], 'winner' => urgGanador(410, 'C0410')]);
+        // una IA que contesta también claves que no se le mandaron (E1 es el urgente de DrainBlast)
+        $ia = new class extends QueueWriter {
+            public function ask(string $input): array
+            {
+                return ['text' => ['encargos' => array_map(fn ($k) => ['clave' => $k, 'hipotesis' => "Escrito por la IA ({$k}).", 'probando' => 'Una idea.', 'buyer' => null,
+                    'concepto' => 'x', 'estilo' => 'ugc', 'entregables' => '3 videos'], ['E1', 'E2']), 'aprendizajes' => []], 'model' => 'falsa', 'tokens_in' => 1, 'tokens_out' => 1];
+            }
+        };
+        $run = urgProponer([7 => $drain, 9 => $termafit], $ia);
+
+        expect(DB::table('creative_batches')->where('product_id', 7)->value('hypothesis'))->toBe('Iteración de C0410: el hook (los primeros segundos).')
+            ->and(DB::table('creative_batches')->where('product_id', 9)->value('hypothesis'))->toBe('Escrito por la IA (E2).');
+    });
+
     it('si de verdad no se puede pedir, queda anotado por qué (y se pone al día cada corrida)', function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
         // producto Malo, con la ciudad que entrega bien
