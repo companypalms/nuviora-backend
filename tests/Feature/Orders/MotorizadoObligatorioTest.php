@@ -166,6 +166,16 @@ describe('la lista de motorizados de la agencia', function () {
         $this->getJson("/api/custody/riders?order_id={$ajeno->id}")->assertJsonPath('data.current', null)->assertJsonPath('data.agency_id', 10);
     });
 
+    it('revisión de la .224: el motorizado viene puesto solo si el pedido está hoy en «Asignado a repartidor» (no el de una salida vieja)', function () {
+        Sanctum::actingAs($this->agencia);
+        // Pedro lo llevó ayer, el pedido volvió y hoy está otra vez en «Asignar a agencia» (o en «Novedad Solucionada»)
+        $vuelto = pedido224('Asignar a agencia', ['rider_name' => 'Pedro', 'rider_at' => now()->subDay()]);
+        $solucionada = pedido224('Novedad Solucionada', ['rider_name' => 'Pedro', 'rider_at' => now()->subDay(), 'novedad_type' => 'Cambio de ubicacion']);
+        $this->getJson("/api/custody/riders?order_id={$vuelto->id}")->assertOk()->assertJsonPath('data.current', null)
+            ->assertJsonPath('data.names', ['José', 'Pedro', 'María']);
+        $this->getJson("/api/custody/riders?order_id={$solucionada->id}")->assertOk()->assertJsonPath('data.current', null);
+    });
+
     it('el Gerente la ve por agencia; la vendedora no', function () {
         Sanctum::actingAs(PedidosBase::rol('Gerente'));
         $this->getJson('/api/custody/riders?agency_id=11')->assertOk()->assertJsonPath('data.names', ['Otro', 'Intruso']);

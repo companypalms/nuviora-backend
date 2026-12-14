@@ -50,6 +50,9 @@ class CustodyController extends Controller
      * motorizado lo lleva?». La agencia ve solo los suyos (no importa el ?agency_id= que mande); Admin, Gerente y Master, los
      * de ?agency_id= o los de la agencia del pedido ?order_id=. Con ?order_id=, «current» es el motorizado que el pedido ya
      * tiene (el panel lo trae puesto al pasar de «Asignado a repartidor» a «En ruta»).
+     * Revisión de la .224: «current» solo si el pedido está hoy en «Asignado a repartidor». El nombre del pedido es el de su
+     * última salida: un pedido que volvió y sale otra vez (desde «Asignar a agencia» o «Novedad Solucionada») no lo trae
+     * puesto, para que con un toque no quede a nombre de Pedro lo que lleva María.
      */
     public function riders(Request $request, AgencyRiders $riders): JsonResponse
     {
@@ -64,7 +67,9 @@ class CustodyController extends Controller
         return response()->json(['status' => true, 'data' => [
             'agency_id' => $agencyId ?: null,
             'names' => $agencyId ? $riders->names($agencyId) : [],
-            'current' => $order?->getAttribute('rider_name'),
+            'current' => $order && $order->status_id
+                && DB::table('statuses')->where('id', $order->status_id)->value('description') === \App\Constants\OrderStatus::ASIGNADO_A_REPARTIDOR
+                ? $order->getAttribute('rider_name') : null,
         ]]);
     }
 
