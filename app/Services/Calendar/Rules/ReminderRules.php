@@ -25,6 +25,7 @@ use Carbon\CarbonImmutable;
  * - `.116`: el ángulo que propone la IA, solo cuando hay uno por decidir (hidden: los demás días no sale).
  * - `.153`: el 15 y el último, la comisión del líder de editores de esa quincena (Editors\Commissions); antes del 14/11 o
  *   sin líder, no sale.
+ * - `.224`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
  */
 final class ReminderRules
 {
@@ -181,6 +182,15 @@ final class ReminderRules
             'title' => 'Revisar el análisis de campañas',
             'help' => 'Tu rutina de cada mañana (el análisis sale a las 12:30 a. m., hora de Venezuela): 1) lo urgente de tus campañas (qué subir, bajar o pausar en cada ciudad, con el monto); 2) qué hacer con cada creativo (ESCALAR, MANTENER, PARAR o ITERAR), que haces tú en el Administrador de anuncios; 3) lo que hay que iterar ya le llegó solo al editor líder, que lo reparte en "Encargos del equipo". Se tilda solo al abrirlo.',
             'link' => '/meta-ads/analisis',
+        ],
+        // .224 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si
+        // no corrió"): solo sale el día que la relectura de Meta no terminó bien (lo del domingo, el lunes; lo lee
+        // Meta\RecheckWatch). Lo marca el dueño (auto false: no tiene «se tilda solo»).
+        'meta_recheck' => [
+            'type' => 'task', 'group' => 'meta', 'repeat' => 'daily', 'accumulates' => false, 'auto' => false,
+            'title' => 'La relectura de Meta no corrió',
+            'help' => 'Cada madrugada, a las 4:10 (hora de Venezuela), el sistema vuelve a leer los últimos 7 días de Meta, y los domingos a las 4:40 los últimos 30, porque Meta suma compras tarde a días que ya pasaron. Sin esa relectura, el costo por compra de 3 y 7 días puede verse peor de lo que es. Solo sale el día que no corre (lo del domingo, el lunes); lo marcas tú.',
+            'link' => null,
         ],
         // .67 (dueño, 2026-11-01): "que en el calendario se vea todo lo que tengo que revisar en sus respectivos tiempos,
         // por ejemplo, revisar lo que tenga que ver con el flujo correcto de trabajo del editor de contenido"
@@ -768,6 +778,7 @@ final class ReminderRules
                 $out['actions'] = [['label' => 'Abrir el análisis', 'link' => $rule['link']]];
                 break;
 
+            case 'meta_recheck': // .224
             case 'meta_queue':
             case 'meta_angles':
             case 'meta_deliveries':

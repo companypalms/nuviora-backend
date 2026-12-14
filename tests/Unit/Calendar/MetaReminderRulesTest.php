@@ -220,3 +220,60 @@ describe('Cada semana', function () use ($occ) {
         expect($none['auto_done'])->toBeTrue();
     });
 });
+
+// .224 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
+// corrió"). Diciembre de 2026: lunes 14, martes 15, domingo 20. Lo que falta lo lee Meta\RecheckWatch.
+describe('La relectura de Meta que no corrió', function () use ($on, $dates) {
+    $miss = fn (array $over = []) => $over + ['connection' => 'BM 1', 'date' => '2026-12-15', 'days' => 7, 'state' => 'missing', 'error' => null];
+    $recheck = fn (array $list, string $due = '2026-12-15') => ReminderRules::occurrence('meta_recheck', $due, '2026-12-15', ['meta_recheck' => $list]);
+
+    it('con una falta, dice el día, la línea y adónde ir', function () use ($miss, $recheck) {
+        $o = $recheck([$miss()]);
+        expect($o['title'])->toBe('La relectura de Meta del 15/12 no corrió')
+            ->and($o['details'])->toBe('Meta suma compras tarde a días que ya pasaron, y esta relectura las trae. Sin ella, el costo por compra de 3 y 7 días puede verse peor de lo que es: antes de aprobar que se apague o se baje algo que iba bien, míralo con cuidado. Esta noche se vuelve a intentar sola.')
+            ->and($o['lines'])->toBe([['label' => 'Relectura de 7 días · 15/12', 'value' => 'No corrió', 'note' => 'No quedó ningún registro de que haya corrido.']])
+            ->and($o['actions'])->toBe([['label' => 'Ver las sincronizaciones', 'link' => '/admin/meta-ads']])
+            ->and($o['auto_done'])->toBeFalse()
+            ->and($o['hidden'] ?? false)->toBeFalse();
+    });
+
+    it('si falló o quedó a medias lo dice, con su error', function () use ($miss, $recheck) {
+        $error = $recheck([$miss(['state' => 'error', 'error' => 'Se interrumpió.'])]);
+        expect($error['title'])->toBe('La relectura de Meta del 15/12 falló')
+            ->and($error['lines'][0])->toBe(['label' => 'Relectura de 7 días · 15/12', 'value' => 'Falló', 'note' => 'Se interrumpió.']);
+        $partial = $recheck([$miss(['state' => 'partial', 'error' => 'Se frenó al 80 % del límite de Meta; sigue en la próxima vuelta.'])]);
+        expect($partial['title'])->toBe('La relectura de Meta del 15/12 quedó a medias')
+            ->and($partial['lines'][0]['value'])->toBe('A medias');
+    });
+
+    it('con varias, las cuenta; con dos conexiones, dice de cuál es cada una', function () use ($miss, $recheck) {
+        $o = $recheck([$miss(['date' => '2026-12-13', 'days' => 30]), $miss(['date' => '2026-12-13'])]);
+        expect($o['title'])->toBe('La relectura de Meta no corrió bien (2)')
+            ->and(array_column($o['lines'], 'label'))->toBe(['Relectura de 30 días · 13/12', 'Relectura de 7 días · 13/12'])
+            // la de 30 días no corre esta noche: el domingo
+            ->and($o['details'])->toEndWith('Esta noche se vuelve a intentar sola la de 7 días, y la de 30 días el domingo.');
+        $two = $recheck([$miss(), $miss(['connection' => 'BM 2'])]);
+        expect(array_column($two['lines'], 'label'))->toBe(['Relectura de 7 días · 15/12 · BM 1', 'Relectura de 7 días · 15/12 · BM 2']);
+        expect($recheck([$miss(['date' => '2026-12-13', 'days' => 30])])['details'])->toEndWith('La de 30 días se vuelve a intentar sola el domingo.');
+    });
+
+    it('sin faltas no sale; otro día tampoco (solo sale hoy)', function () use ($miss, $recheck) {
+        expect($recheck([])['hidden'])->toBeTrue()
+            ->and(ReminderRules::occurrence('meta_recheck', '2026-12-15', '2026-12-15', [])['hidden'])->toBeTrue()
+            ->and($recheck([$miss()], '2026-12-14')['hidden'])->toBeTrue();
+    });
+
+    it('va en el bloque de Meta, después del análisis; no se acumula y lo marca el dueño (de lunes a sábado)', function () use ($on, $dates) {
+        $rule = ReminderRules::RULES['meta_recheck'];
+        expect($rule['group'])->toBe('meta')
+            ->and($rule['type'])->toBe('task')
+            ->and($rule['accumulates'])->toBeFalse()
+            ->and($rule['auto'])->toBeFalse()
+            ->and($rule['link'])->toBeNull()
+            ->and(array_slice(array_keys(array_filter(ReminderRules::RULES, fn ($r) => $r['group'] === 'meta')), 0, 2))->toBe(['meta_analysis', 'meta_recheck'])
+            ->and($on['meta_recheck'])->toBe(['on' => true]);
+        expect($dates('meta_recheck', $on, '2026-12-14', '2026-12-20'))
+            ->toBe(['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19']);
+        expect(\App\Services\Calendar\Rules\DayPlan::RULE_DEFAULTS['meta_recheck'])->toBe(['priority' => 'alta', 'minutes' => 5]);
+    });
+});

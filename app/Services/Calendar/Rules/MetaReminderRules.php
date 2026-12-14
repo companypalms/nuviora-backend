@@ -47,6 +47,8 @@ final class MetaReminderRules
         self::$zones = isset($facts['zone'], $facts['business_zone']) ? [$facts['business_zone'], $facts['zone']] : null;
         $work = $due === $today ? ($facts['meta_work'] ?? null) : null;
         match ($key) {
+            // .224: lo de la relectura de Meta solo sirve para hoy (Meta\RecheckWatch, leído en ReminderFacts::now)
+            'meta_recheck' => self::recheck($out, $due === $today ? ($facts['meta_recheck'] ?? []) : []),
             'meta_queue' => self::queue($out, $work),
             'meta_angles' => self::angles($out, $work),
             'meta_deliveries' => self::deliveries($out, $work),
@@ -167,6 +169,51 @@ final class MetaReminderRules
         $out['lines'] = array_map(fn ($b) => ['label' => trim($b['code'] . ' · ' . ($b['product'] ?? '')), 'value' => $b['pieces'] === 1 ? '1 pieza' : "{$b['pieces']} piezas",
             'note' => $b['kind']], $list);
         $out['actions'] = [['label' => $n === 1 ? 'Revisar' : "Revisar los {$n}", 'review' => true]];
+    }
+
+    /** .224: cómo se dice cada estado de una relectura en el título y en su línea. */
+    private const RECHECK_STATES = [
+        'missing' => ['no corrió', 'No corrió'],
+        'error' => ['falló', 'Falló'],
+        'partial' => ['quedó a medias', 'A medias'],
+    ];
+
+    /**
+     * `.224` (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si
+     * no corrió"): las relecturas de Meta que tocaban y no terminaron bien (Meta\RecheckWatch::missing). Solo sale hoy y si
+     * hay alguna; lo marca el dueño. Con más de una conexión, cada línea dice de cuál es.
+     *
+     * @param list<array{connection: string, date: string, days: int, state: string, error: ?string}> $list
+     */
+    private static function recheck(array &$out, array $list): void
+    {
+        if ($list === []) {
+            $out['hidden'] = true;
+
+            return;
+        }
+        $day = fn (string $date) => CarbonImmutable::parse($date)->format('d/m');
+        $n = count($list);
+        $out['title'] = $n === 1
+            ? 'La relectura de Meta del ' . $day($list[0]['date']) . ' ' . self::RECHECK_STATES[$list[0]['state']][0]
+            : "La relectura de Meta no corrió bien ({$n})";
+        // La de 7 días vuelve a correr esta madrugada; la de 30, recién el domingo
+        $thirty = array_filter($list, fn ($r) => $r['days'] === 30) !== [];
+        $seven = array_filter($list, fn ($r) => $r['days'] !== 30) !== [];
+        $again = match (true) {
+            $thirty && $seven => 'Esta noche se vuelve a intentar sola la de 7 días, y la de 30 días el domingo.',
+            $thirty => 'La de 30 días se vuelve a intentar sola el domingo.',
+            default => 'Esta noche se vuelve a intentar sola.',
+        };
+        $out['details'] = 'Meta suma compras tarde a días que ya pasaron, y esta relectura las trae. Sin ella, el costo por compra de 3 y 7 '
+            . 'días puede verse peor de lo que es: antes de aprobar que se apague o se baje algo que iba bien, míralo con cuidado. ' . $again;
+        $many = count(array_unique(array_column($list, 'connection'))) > 1;
+        $out['lines'] = array_map(fn ($r) => [
+            'label' => "Relectura de {$r['days']} días · " . $day($r['date']) . ($many ? " · {$r['connection']}" : ''),
+            'value' => self::RECHECK_STATES[$r['state']][1],
+            'note' => $r['error'] ?? ($r['state'] === 'missing' ? 'No quedó ningún registro de que haya corrido.' : null),
+        ], $list);
+        $out['actions'] = [['label' => 'Ver las sincronizaciones', 'link' => '/admin/meta-ads']];
     }
 
     /** `.116`: lo que propone la IA para los productos sin ángulos disponibles. Solo sale hoy y si hay algo por decidir. */

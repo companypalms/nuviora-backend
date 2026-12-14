@@ -57,6 +57,7 @@ final class DayPlan
         'inventory_radiography' => ['priority' => 'media', 'minutes' => 5],
         'inventory' => ['priority' => 'normal', 'minutes' => 10],
         'meta_analysis' => ['priority' => 'alta', 'minutes' => 15],
+        'meta_recheck' => ['priority' => 'alta', 'minutes' => 5], // .224: solo sale si la relectura de Meta no corrió
         'meta_queue' => ['priority' => 'normal', 'minutes' => 10],
         'meta_deliveries' => ['priority' => 'normal', 'minutes' => 15],
         'meta_flow' => ['priority' => 'normal', 'minutes' => 5],
