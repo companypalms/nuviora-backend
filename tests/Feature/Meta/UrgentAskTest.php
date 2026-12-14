@@ -256,6 +256,24 @@ describe('.224: qué se pide (ProposalRules)', function () {
         expect($plan(['skip' => [410, 388], 'prev' => [377 => ['hook', 'format']]])['needs_reference'])->toBeTrue()
             ->and($plan([], ['creatives' => [], 'winner' => null])['needs_reference'])->toBeTrue();
     });
+
+    it('revisión de la .224: la hipótesis dice lo mismo que prueban las piezas', function () use ($angles) {
+        // el ganador pide arreglar el medio del video (como lo arma MetaDecisions con video.iterate = 'middle')
+        $w = ['iterate_key' => 'middle', 'iterate' => 'el medio del video (el ritmo y la duración)'] + urgGanador(410, 'C0410');
+        $creativos = [410 => urgCreativo(410, 'C0410'), 377 => urgCreativo(377, 'C0377', 'intermediate', 'image', 2)];
+        $d = [7 => urgDecision(7, 'DrainBlast', ['creatives' => $creativos, 'winner' => $w]) + $angles];
+        $plan = fn (array $iterations) => ProposalRules::plan($d, [7 => ['2026-12-14']], [], [], $iterations, false, [7 => ['iterate_only' => true]])[0];
+
+        // el medio, en la hipótesis y en las piezas (antes la hipótesis decía «el hook»)
+        expect($plan([]))->toMatchArray(['reference_id' => 410, 'piece_test' => 'middle', 'iterate' => 'el medio del video (el ritmo y la duración)']);
+        // ya se le varió el medio: ahora el formato, y la hipótesis lo dice
+        expect($plan(['prev' => [410 => ['middle']]]))->toMatchArray(['reference_id' => 410, 'piece_test' => 'format', 'iterate' => 'el formato: el mismo mensaje en otro formato']);
+        // una imagen: el formato (pasa a video)
+        expect($plan(['skip' => [410]]))->toMatchArray(['reference_id' => 377, 'piece_test' => 'format', 'iterate' => 'el formato: la imagen ganadora pasa a video']);
+        // a esa imagen ya se le probó el formato: hooks nuevos, y la hipótesis dice el hook (antes decía el formato)
+        expect($plan(['skip' => [410], 'prev' => [377 => ['format']]]))->toMatchArray(['reference_id' => 377, 'piece_test' => 'winner_hook',
+            'iterate' => 'el hook (los primeros segundos)']);
+    });
 });
 
 describe('.224: el pedido se anota de verdad (QueueProposer y BatchAsks)', function () {

@@ -201,10 +201,12 @@ final class ProposalRules
             }
         }
         $u = $d['plan']['urgency'];
+        // Revisión de la .224: la hipótesis dice lo mismo que prueban las piezas ($test, no el tipo de la referencia): el ganador,
+        // lo que pide arreglar su video (como one()); después, el formato o hooks nuevos
         $iterate = match (true) {
             $ref === null => null,
-            ($ref['type'] ?? null) === 'image' => 'el formato: la imagen ganadora pasa a video',
-            $test === 'format' => 'el formato: el mismo mensaje en otro formato',
+            $test === 'format' => ($ref['type'] ?? null) === 'image' ? 'el formato: la imagen ganadora pasa a video' : 'el formato: el mismo mensaje en otro formato',
+            $w !== null && (int) $ref['id'] === (int) $w['id'] && $test === $natural && ($w['iterate'] ?? null) !== null => (string) $w['iterate'],
             default => 'el hook (los primeros segundos)',
         };
 
