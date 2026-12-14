@@ -315,6 +315,43 @@ describe('.224: el pedido se anota de verdad (QueueProposer y BatchAsks)', funct
             ->and(MetaBatchAsk::count())->toBe(1);
     });
 
+    it('revisión de la .224: el líder sigue leyendo que es una variación en las corridas siguientes y en la iteración del análisis', function () {
+        $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
+        config(['services.openai.key' => null]);
+        $d = [7 => urgDecision(7, 'DrainBlast', ['creatives' => [410 => urgCreativo(410, 'C0410')], 'winner' => urgGanador(410, 'C0410')])];
+        urgProponer($d);
+        $id = (int) DB::table('creative_batches')->value('id');
+        expect(QueueProposer::demandToday()['batches'][$id])->toEndWith(QueueProposer::NO_PROFILE);
+
+        // «Volver a analizar» el mismo día y la corrida del día siguiente: el encargo ya está pedido (cubierto) y el porqué lo sigue diciendo
+        urgProponer($d);
+        expect(QueueProposer::demandToday()['batches'][$id])->toEndWith(QueueProposer::NO_PROFILE);
+        $this->travelTo(CarbonImmutable::parse('2026-12-15 00:35:00', 'America/Caracas'));
+        $d[7]['campaigns'][URG_CAR]['action']['ladder'] += ['hold' => true];
+        urgProponer($d);
+        expect(DB::table('creative_batches')->count())->toBe(1)
+            ->and(QueueProposer::demandToday()['batches'][$id])->toStartWith('Carabobo está en su límite o encima')->toEndWith(QueueProposer::NO_PROFILE);
+
+        // la iteración que manda el análisis (AnalysisSender) a un producto sin ficha también lo dice
+        DB::table('creative_batches')->delete();
+        MetaBatchAsk::query()->delete();
+        DB::table('meta_analyses')->insert(['date' => '2026-12-15', 'version' => 1]);
+        $sender = new class extends \App\Services\Meta\Analysis\AnalysisSender {
+            public function fill(\App\Models\MetaAnalysis $analysis, array $quotas): array
+            {
+                $id = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 230, 'status' => 'approved', 'kind' => 'iteration', 'reference_creative_id' => 410]);
+
+                return ['sent' => ['B0230'], 'used' => [7 => [$id => $quotas[7][0]]], 'skipped' => []];
+            }
+        };
+        $md = Mockery::mock(MetaDecisions::class);
+        $md->allows('forProducts')->andReturn($d);
+        (new QueueProposer($md, null, new DecisionSettings(), $sender))->run();
+        $iter = (int) DB::table('creative_batches')->where('number', 230)->value('id');
+        expect(DB::table('creative_batches')->count())->toBe(1)
+            ->and(QueueProposer::demandToday()['batches'][$iter])->toEndWith(QueueProposer::NO_PROFILE);
+    });
+
     it('con la IA: el urgente sin ficha no se le manda (va con la plantilla); si era lo único, no se la llama', function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
         config(['services.openai.key' => 'sk-prueba']);

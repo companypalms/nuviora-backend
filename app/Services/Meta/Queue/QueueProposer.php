@@ -114,12 +114,15 @@ class QueueProposer
         // .88: lo que necesita cada producto y para cuándo; lo que ya viene en camino cuenta (se adelanta su fecha)
         $demand = DemandPlanner::plan($decisions, $testingIds, $s, $today);
         $reasons = [];
-        foreach ($demand as $dm) {
+        // Revisión de la .224: el porqué se rearma en cada corrida; el de la variación de un producto sin ficha lo sigue diciendo
+        $variations = CreativeBatch::whereIn('id', array_merge([0], ...array_map(fn ($pid) => array_keys($demand[$pid]['slots']['covered'] ?? []), $iterOnly)))
+            ->where('kind', 'iteration')->pluck('id')->map(fn ($v) => (int) $v)->all();
+        foreach ($demand as $pid => $dm) {
             foreach ($dm['slots']['advance'] as $id => $date) {
                 CreativeBatch::whereKey($id)->update(['due_date' => $date]);
             }
             foreach ($dm['slots']['covered'] as $id => $date) {
-                $reasons[$id] = self::reason($dm, $date, $today);
+                $reasons[$id] = self::reason($dm, $date, $today) . (in_array((int) $id, $variations, true) ? self::NO_PROFILE : '');
             }
         }
         $quotas = array_filter(array_map(fn ($dm) => $dm['slots']['new'], $demand));
@@ -133,7 +136,8 @@ class QueueProposer
             $quotas[$pid] = array_slice($quotas[$pid], count($used));
             $done[$pid] = count($used);
             foreach ($used as $id => $date) {
-                $reasons[$id] = self::reason($demand[$pid], $date, $today);
+                // .224: la iteración del análisis de un producto sin ficha también es una variación del creativo de referencia
+                $reasons[$id] = self::reason($demand[$pid], $date, $today) . (in_array((int) $pid, $iterOnly, true) ? self::NO_PROFILE : '');
             }
         }
         // 2. Lo demás lo piden las reglas y lo redacta la IA (.64: solo con la ficha completa); el testeo, para la fecha de la reserva
