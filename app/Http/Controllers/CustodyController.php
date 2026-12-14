@@ -31,7 +31,7 @@ class CustodyController extends Controller
     {
         $agencyId = $this->isAdmin() ? (int) $request->query('agency_id') : (int) Auth::id();
 
-        return response()->json(['status' => true, 'data' => $agencyId ? $this->byOrder($this->custody->forAgency($agencyId)) : []]);
+        return response()->json(['status' => true, 'data' => $agencyId ? $this->byOrder($this->noMoney($this->custody->forAgency($agencyId))) : []]);
     }
 
     /**
@@ -76,7 +76,13 @@ class CustodyController extends Controller
     /** GET /custody/morning: la ventana del día siguiente (solo la agencia). */
     public function morning(): JsonResponse
     {
-        return response()->json(['status' => true, 'data' => $this->isAdmin() ? ['pieces' => [], 'street' => []] : $this->custody->morning((int) Auth::id())]);
+        if ($this->isAdmin()) {
+            return response()->json(['status' => true, 'data' => ['pieces' => [], 'street' => []]]);
+        }
+        $data = $this->custody->morning((int) Auth::id());
+        $data['pieces'] = $this->noMoney($data['pieces']);
+
+        return response()->json(['status' => true, 'data' => $data]);
     }
 
     /** POST /custody/arrive { lines: [{ case_id, qty, damaged }], note }: «Llegó». El dueño, por la agencia, con motivo. */
@@ -271,6 +277,15 @@ class CustodyController extends Controller
     private function isAdmin(): bool
     {
         return Auth::user()?->role?->description === 'Admin';
+    }
+
+    /**
+     * Revisión de la .224 («Ningún monto para la agencia»): la columna «Por recibir» y la ventana del día siguiente no le
+     * mandan a la agencia lo que vale cada pieza (no lo mostraban, pero viajaba). El dueño sigue recibiéndolo.
+     */
+    private function noMoney(array $pieces): array
+    {
+        return $this->isAdmin() ? $pieces : array_map(fn (array $p) => array_diff_key($p, array_flip(['value', 'sale_value', 'unit_cost'])), $pieces);
     }
 
     /** La pieza, si es de la agencia que pregunta (el dueño, cualquiera). */

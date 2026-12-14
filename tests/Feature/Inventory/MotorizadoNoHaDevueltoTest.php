@@ -310,6 +310,22 @@ describe('revisión de la .224', function () {
         // La agencia siempre tiene que decirlo
         expect($riders->departure($salio, User::find(4), null, 'Novedad Solucionada', 'En ruta'))->toMatchArray(['ok' => false]);
     });
+
+    it('la columna «Por recibir» y la ventana del día siguiente no le mandan montos a la agencia (el dueño sí los ve)', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        $montos = ['value', 'sale_value', 'unit_cost'];
+
+        Sanctum::actingAs(User::find(4));
+        $pieza = $this->getJson('/api/custody/agency')->assertOk()->json('data.0.pieces.0');
+        expect($pieza['rider'])->toBe('Pedro')->and($pieza)->not->toHaveKeys($montos);
+
+        Carbon::setTestNow('2026-12-08 09:10:00'); // al día siguiente
+        $manana = $this->getJson('/api/custody/morning')->assertOk()->json('data.pieces.0');
+        expect($manana['rider'])->toBe('Pedro')->and($manana)->not->toHaveKeys($montos);
+
+        Sanctum::actingAs(User::find(1));
+        expect($this->getJson('/api/custody/agency?agency_id=4')->assertOk()->json('data.0.pieces.0'))->toHaveKeys($montos);
+    });
 });
 
 describe('el dueño', function () {
