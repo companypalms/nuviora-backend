@@ -612,6 +612,24 @@ describe('.224: el urgente de un producto en testeo', function () {
         DB::table('products')->insert(['id' => 6, 'title' => 'COMPRIMAX']);
         expect($conditions->invoke(new NewProductMissions(), $decisions, $today, null)['need_today'])->toBe(['DrainBlast en Carabobo', 'Comprimax en Carabobo']);
     });
+
+    it('revisión de la .224: una ciudad cuyo batch urgente no se pudo pedir no frena la salida del siguiente producto (nadie puede hacer ese batch)', function () {
+        $today = now(config('app.timezone'))->toDateString();
+        DB::table('products')->insert(['id' => 20, 'title' => 'GLOWMAX']);
+        DB::table('product_profiles')->insert(['product_id' => 20, 'what_it_is' => 'a', 'benefits' => 'b', 'mechanism' => 'c', 'phase' => 'queued', 'queue_position' => 1]);
+        DB::table('product_personas')->insert(['product_id' => 20, 'name' => 'Ana', 'who' => 'x', 'pain' => 'y']);
+        DB::table('ad_angles')->insert(['product_id' => 20, 'code' => 'POSP', 'name' => 'Posparto', 'position' => 1]);
+        urgEnTesteo(7);
+        $bloqueada = fn (string $reason, string $key = 'hold_prune') => ['action' => ['key' => $key, 'label' => 'x', 'ladder' => ['await' => true, 'days' => 3, 'blocked' => $reason]]];
+        // DrainBlast en testeo, sin ficha ni creativo libre; Comprimax (vende) Malo, con su ciudad que entrega bien; Termafit en «Pausa» por el tope
+        $decisions = [7 => urgDecision(7, 'DrainBlast', $bloqueada(BatchAsks::PROFILE)), 6 => urgDecision(6, 'Comprimax', $bloqueada(BatchAsks::MALO) + ['malo' => true]),
+            9 => urgDecision(9, 'Termafit', $bloqueada(BatchAsks::MALO, 'pause_city'))];
+        DB::table('products')->insert(['id' => 6, 'title' => 'COMPRIMAX']);
+
+        $conditions = (new ReflectionClass(NewProductMissions::class))->getMethod('conditions');
+        expect($conditions->invoke(new NewProductMissions(), $decisions, $today, null)['need_today'])->toBe([]);
+        expect((new ProductQueue())->release($decisions, $today, 1))->toBe(20);
+    });
 });
 
 describe('.224: «Tu día en Meta Ads» con el pedido real', function () {

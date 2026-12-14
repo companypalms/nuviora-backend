@@ -59,6 +59,18 @@ final class BatchAsks
     }
 
     /**
+     * Revisión de la .224: el producto sin las campañas cuyo batch urgente no se pudo pedir (la marca `ladder.blocked`, también
+     * la «Pausa» del tope). Para «Hoy necesitan un batch» de la cola de productos por montar (creativos › regla 6): nadie puede
+     * hacer ese batch, así que no frena la salida del siguiente producto. PHP puro.
+     */
+    public static function unblocked(array $d): array
+    {
+        $d['campaigns'] = array_filter($d['campaigns'] ?? [], fn ($c) => ($c['action']['ladder']['blocked'] ?? null) === null);
+
+        return $d;
+    }
+
+    /**
      * Las filas abiertas de esas campañas (si hubiera dos, la más nueva).
      *
      * @param list<string> $campaignIds

@@ -169,6 +169,8 @@ class NewProductMissions
     private function conditions(array $decisions, string $today, ?string $forecast): array
     {
         $testing = ProductProfile::where('phase', 'testing')->pluck('product_id')->map(fn ($v) => (int) $v)->all();
+        // Revisión de la .224: una ciudad cuyo batch urgente no se pudo pedir no cuenta en «Hoy necesitan un batch» (nadie puede hacerlo)
+        $decisions = array_map([BatchAsks::class, 'unblocked'], $decisions);
         $active = array_filter($decisions, fn ($d, $pid) => ($d['product']['mode'] ?? 'normal') === 'normal' && ($d['plan']['urgency']['level'] ?? 5) < 5 && !in_array((int) $pid, $testing, true), ARRAY_FILTER_USE_BOTH);
         $ready = CreativeBatch::whereIn('product_id', array_keys($active) ?: [0])->where('status', 'bank')->whereNull('testing_round')->distinct()->pluck('product_id')->map(fn ($v) => (int) $v)->all();
         $noReady = $needToday = [];

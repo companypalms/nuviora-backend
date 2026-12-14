@@ -126,6 +126,8 @@ class ProductQueue
             if (($d['product']['mode'] ?? 'normal') !== 'normal') {
                 continue;
             }
+            // Revisión de la .224: una ciudad cuyo batch urgente no se pudo pedir no cuenta (nadie puede hacerlo)
+            $d = BatchAsks::unblocked($d);
             if (in_array((int) $pid, $testing, true)) {
                 // .224 (meta-ads-3): el batch urgente de la escalera de un producto en testeo también cuenta, para que siga valiendo
                 // creativos › regla 6 ("ninguna ciudad de un producto activo necesita un batch hoy")
