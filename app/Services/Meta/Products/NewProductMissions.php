@@ -8,6 +8,7 @@ use App\Models\NewProductMission;
 use App\Models\Product;
 use App\Models\ProductProfile;
 use App\Models\Setting;
+use App\Services\Meta\Queue\BatchAsks;
 use App\Services\Meta\Queue\DemandRules;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -178,6 +179,15 @@ class NewProductMissions
             $t = DemandRules::today($d);
             foreach (array_keys($t['today'] > 0 ? $t['cities'] : []) as $city) {
                 $needToday[] = "{$d['product']['name']} en {$city}";
+            }
+        }
+        // .224 (meta-ads-3): el batch urgente de la escalera de un producto que quedó afuera (en testeo o sin trabajo, U5) también
+        // cuenta, para que siga valiendo creativos › regla 6 ("ninguna ciudad de un producto activo necesita un batch hoy")
+        foreach (array_diff_key($decisions, $active) as $pid => $d) {
+            if (($d['product']['mode'] ?? 'normal') === 'normal') {
+                foreach (BatchAsks::awaiting([$pid => $d])[$pid] ?? [] as $c) {
+                    $needToday[] = "{$d['product']['name']} en " . ($c['city'] ?? 'una ciudad');
+                }
             }
         }
         $lastMission = NewProductMission::max('opened_on');

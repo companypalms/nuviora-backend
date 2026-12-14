@@ -219,6 +219,9 @@ computadora.
 
 ## Preguntas rápidas del líder
 - ¿De dónde salen los encargos? Los pide el sistema solo. No hay que pedirlos a nadie.
+- ¿Por qué me llega un encargo urgente de un producto en testeo o sin ficha? Porque una ciudad suya necesita un batch nuevo
+  hoy para no pausarse. Si el producto está en testeo, ese batch no es de la ronda: es para esa ciudad. Si no tiene ficha, es
+  una variación de un creativo que funciona: el mismo mensaje, otro comienzo u otro formato.
 - ¿Por qué no aparece "Revisar" en algo que entregué yo? Porque lo tuyo no necesita revisión: va directo a la banca.
 - Un editor entregó algo que no es lo que se pidió: "Cambiar algo" → "No es lo que se pidió" y una nota corta.
 - El sistema pide un encargo que no tiene sentido: avísale al dueño; él lo puede descartar.

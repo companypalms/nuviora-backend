@@ -16,6 +16,7 @@ use App\Services\Meta\Decisions\Readers\OpsFacts;
 use App\Services\Meta\Products\NewProductMissions;
 use App\Services\Meta\Products\NewProductRules;
 use App\Services\Meta\Products\ProductWorthBoard;
+use App\Services\Meta\Queue\BatchAsks;
 use App\Services\Meta\Queue\QueueRules;
 use App\Services\Meta\Upload\MetaUploads;
 use Illuminate\Http\Request;
@@ -183,7 +184,8 @@ class MetaAnalysisController extends Controller
             'id' => $a->id, 'date' => $a->date->toDateString(), 'version' => $a->version, 'status' => $a->status,
             'created_at' => $a->created_at?->toIso8601String(), 'requested_by' => $a->requester?->names,
             'model' => $a->model, 'error' => $a->error, 'warnings' => $a->warnings ?? [],
-            'urgent' => $a->urgent ?? [], 'marks' => (object) ($a->marks ?? []),
+            // .224 (meta-ads-3): el aviso de hoy del batch urgente de la escalera, con el pedido real (anotado después del análisis)
+            'urgent' => BatchAsks::live($a->urgent ?? [], $a->date->toDateString()), 'marks' => (object) ($a->marks ?? []),
             'facts' => $a->facts ?? [], 'text' => $a->text,
             // .82: la racha: cuántos días seguidos, hasta el día anterior a este análisis, se resolvieron todas las misiones
             'streak' => ['before' => DayStreak::before($a->date->toDateString())],

@@ -189,9 +189,13 @@ class TestingPhase
      * ángulo; en el primer testeo, uno de otro ángulo (o sin ángulo) ocupa el último lugar libre (en una ronda de ángulos
      * nuevos, no: esa ronda es para probar esos). Uno de un ángulo que ya tiene sus lugares, no.
      *
+     * `.224` (meta-ads-3): no entran los de $keep, los que cubren el batch urgente de la escalera (BatchAsks): son para la ciudad
+     * que los espera, y desde la ronda OpsFacts ya no se los ofrecería.
+     *
+     * @param list<int> $keep
      * @return int cuántos entraron
      */
-    public static function adopt(int $productId): int
+    public static function adopt(int $productId, array $keep = []): int
     {
         $st = self::round($productId);
         $free = array_column(array_filter($st['slots'], fn ($x) => $x['batch_id'] === null), 'angle');
@@ -200,7 +204,7 @@ class TestingPhase
         }
         $all = array_column($st['slots'], 'angle');
         $open = CreativeBatch::where('product_id', $productId)->whereNull('testing_round')->whereIn('status', ['approved', 'production', 'review', 'bank'])
-            ->orderByRaw("status = 'bank' desc")->orderBy('id')->get(['id', 'angle_code']);
+            ->whereNotIn('id', $keep ?: [0])->orderByRaw("status = 'bank' desc")->orderBy('id')->get(['id', 'angle_code']);
         $take = [];
         foreach ($open as $b) {
             if (($i = array_search($b->angle_code, $free, true)) !== false) {
@@ -249,9 +253,10 @@ class TestingPhase
      *
      * @param list<int> $productIds los productos en testeo con la ficha completa
      * @param array<int, array> $decisions MetaDecisions (para la ciudad de aprendizaje, si ya tiene campañas)
+     * @param list<int> $keep `.224`: los batches que cubren un batch urgente de la escalera (no entran a la ronda, adopt)
      * @return list<list<array>> por producto, el más viejo en testeo primero
      */
-    public static function candidates(array $productIds, array $decisions): array
+    public static function candidates(array $productIds, array $decisions, array $keep = []): array
     {
         if ($productIds === []) {
             return [];
@@ -261,7 +266,7 @@ class TestingPhase
         $out = [];
         foreach ($profiles as $p) {
             $pid = (int) $p->product_id;
-            self::adopt($pid); // .100: lo que ya está en la banca cuenta
+            self::adopt($pid, $keep); // .100: lo que ya está en la banca cuenta (.224: menos el urgente de la escalera)
             $st = self::round($pid);
             if ($st['outcome'] !== null || $st['closed'] !== null) {
                 continue;

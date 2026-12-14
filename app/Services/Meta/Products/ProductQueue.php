@@ -10,6 +10,7 @@ use App\Models\Setting;
 use App\Models\StoredFile;
 use App\Models\User;
 use App\Notifications\MetaWorkNotification;
+use App\Services\Meta\Queue\BatchAsks;
 use App\Services\Meta\Queue\DemandRules;
 use App\Services\Meta\Queue\LateBatches;
 use App\Services\Meta\Queue\QueueProposer;
@@ -122,7 +123,15 @@ class ProductQueue
         $testing = ProductProfile::where('phase', 'testing')->pluck('product_id')->map(fn ($v) => (int) $v)->all();
         $needToday = [];
         foreach ($decisions as $pid => $d) {
-            if (($d['product']['mode'] ?? 'normal') !== 'normal' || in_array((int) $pid, $testing, true)) {
+            if (($d['product']['mode'] ?? 'normal') !== 'normal') {
+                continue;
+            }
+            if (in_array((int) $pid, $testing, true)) {
+                // .224 (meta-ads-3): el batch urgente de la escalera de un producto en testeo también cuenta, para que siga valiendo
+                // creativos › regla 6 ("ninguna ciudad de un producto activo necesita un batch hoy")
+                foreach (BatchAsks::awaiting([$pid => $d])[$pid] ?? [] as $c) {
+                    $needToday[] = "{$d['product']['name']} en " . ($c['city'] ?? 'una ciudad');
+                }
                 continue;
             }
             $t = DemandRules::today($d);

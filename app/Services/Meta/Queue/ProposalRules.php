@@ -43,28 +43,34 @@ final class ProposalRules
      *        (su variación anterior no tiene resultado o ya se le probó todo) y los tipos de la última variación de cada uno
      * @param bool $anyStock `.175`: "Adelantar" del líder no mira el stock (el dueño: "nosotros testeamos sin stock, y dependiendo
      *        de los resultados de las campañas decidimos si compramos stock o no")
+     * @param array<int, array{iterate_only: bool}> $urgent `.224` (meta-ads-3): los productos con una ciudad que espera el batch
+     *        urgente de la escalera: se piden sin mirar el stock; sin ficha (iterate_only), como variación de un creativo que
+     *        funciona y está libre (IterationRules), o needs_reference si no queda ninguno
      * @return list<array{product_id: int, product: string, kind: string, angle_code: ?string, reference_id: ?int, reference: ?string,
      *     reference_type: ?string, city_id: ?int, city: ?string, format: string, iterate: ?string, urgency: ?int, reason: string, due: string}>
      */
-    public static function plan(array $decisions, array $quotas, array $testing = [], array $done = [], array $iterations = [], bool $anyStock = false): array
+    public static function plan(array $decisions, array $quotas, array $testing = [], array $done = [], array $iterations = [], bool $anyStock = false,
+        array $urgent = []): array
     {
         $products = [];
         foreach ($decisions as $pid => $d) {
             $dates = array_values($quotas[$pid] ?? []);
-            $city = self::city($d['campaigns'] ?? [], $anyStock);
+            // .224: el urgente de la escalera se pide aunque la ciudad no tenga stock (se testea sin stock, como «Adelantar»)
+            $u = $urgent[$pid] ?? null;
+            $city = self::city($d['campaigns'] ?? [], $anyStock || $u !== null);
             // .188: en liquidación, lo que pide DemandPlanner (solo con alguna ciudad con unidades de sobra)
             if ($dates === [] || $city === null || \App\Services\Meta\Products\ProductModes::stopped($d['product']['mode'] ?? 'normal')) {
                 continue;
             }
             $products[] = ['d' => $d, 'level' => (int) ($d['plan']['urgency']['level'] ?? 9), 'risk' => (float) ($d['plan']['money_at_risk'] ?? 0),
-                'dates' => $dates, 'done' => (int) ($done[$pid] ?? 0), 'city' => $city];
+                'dates' => $dates, 'done' => (int) ($done[$pid] ?? 0), 'city' => $city, 'iterate_only' => (bool) ($u['iterate_only'] ?? false)];
         }
         usort($products, fn ($a, $b) => [$a['level'], -$a['risk'], $a['d']['product']['name']] <=> [$b['level'], -$b['risk'], $b['d']['product']['name']]);
 
         $out = [];
         $add = function (array $p) use (&$out, $iterations) {
             foreach ($p['dates'] as $n => $date) {
-                $out[] = self::one($p['d'], $p['done'] + $n, $p['city'], $iterations) + ['due' => $date];
+                $out[] = ($p['iterate_only'] ? self::variation($p['d'], $p['city'], $iterations) : self::one($p['d'], $p['done'] + $n, $p['city'], $iterations)) + ['due' => $date];
             }
         };
         array_map($add, array_filter($products, fn ($p) => $p['level'] <= 2));
@@ -160,21 +166,75 @@ final class ProposalRules
         ];
     }
 
+    /**
+     * `.224` (meta-ads-3; dueño, 14/12/2026, sin ficha: "una variación de un creativo que funciona, con la plantilla y sin la
+     * IA"): el batch urgente de la escalera de un producto sin ficha. Una variación (sin ideas nuevas) del ganador o, si está
+     * ocupado, del primero libre de references(), con la regla de una variación a la vez y sin repetir el tipo (`.133`,
+     * IterationRules: los de $iterations['skip'] tienen una variación sin resultado). Si no queda ninguno libre, needs_reference:
+     * no se pide y la misión dice por qué. Lo redacta la plantilla (QueueWriter::example), nunca la IA.
+     */
+    private static function variation(array $d, array $city, array $iterations = []): array
+    {
+        $work = $d['plan']['work'] ?? [];
+        $w = $work['winner'] ?? null;
+        $pool = $w ? [['id' => $w['id'], 'label' => $w['label'], 'type' => $w['type'] ?? null, 'angle' => $w['angle'] ?? null, 'iterate_key' => $w['iterate_key'] ?? null]] : [];
+        foreach (self::references($d['creatives'] ?? [], null) as $r) {
+            if (!$w || (int) $r['id'] !== (int) $w['id']) {
+                $pool[] = $r + ['iterate_key' => null];
+            }
+        }
+        $ref = null;
+        $test = null;
+        foreach ($pool as $r) {
+            if (in_array((int) $r['id'], $iterations['skip'] ?? [], true)) {
+                continue;
+            }
+            $natural = ($r['type'] ?? null) === 'image' ? 'format' : ($r['iterate_key'] === null ? 'winner_hook' : (self::PIECE_TEST[$r['iterate_key']] ?? 'iteration'));
+            if (($test = IterationRules::nextTest($natural, $iterations['prev'][(int) $r['id']] ?? [])) !== null) {
+                $ref = $r;
+                break;
+            }
+        }
+        $u = $d['plan']['urgency'];
+        $iterate = match (true) {
+            $ref === null => null,
+            ($ref['type'] ?? null) === 'image' => 'el formato: la imagen ganadora pasa a video',
+            $test === 'format' => 'el formato: el mismo mensaje en otro formato',
+            default => 'el hook (los primeros segundos)',
+        };
+
+        return [
+            'product_id' => (int) $d['product']['id'], 'product' => $d['product']['name'], 'kind' => 'iteration', 'angle_code' => $ref['angle'] ?? null,
+            'needs_angle' => false, 'needs_reference' => $ref === null, 'iterate_only' => true,
+            'reference_id' => $ref['id'] ?? null, 'reference' => $ref['label'] ?? null, 'reference_type' => $ref['type'] ?? null,
+            'city_id' => $city['city_id'], 'city' => $city['city'], 'format' => 'video', 'iterate' => $iterate, 'urgency' => (int) $u['level'],
+            'piece_test' => $ref === null ? null : $test,
+            'reason' => $u['label'] . ($u['reasons'] ? ': ' . implode('; ', $u['reasons']) : '') . '.',
+        ];
+    }
+
     /** La mejor referencia de un ángulo (o de todo el producto): consistencia entre ciudades > volumen > distancia a C. */
     private static function reference(array $creatives, ?string $angle): ?array
+    {
+        return self::references($creatives, $angle)[0] ?? null;
+    }
+
+    /**
+     * `.224`: las referencias posibles en orden (la de reference() es la primera): los creativos activos que funcionan o casi
+     * (proven, promising, intermediate, failing), de ese ángulo si los hay; consistencia entre ciudades > volumen > CPA.
+     *
+     * @return list<array{id: int, label: string, type: ?string, angle: ?string}>
+     */
+    private static function references(array $creatives, ?string $angle): array
     {
         $pool = array_filter($creatives, fn ($c) => ($c['active'] ?? false) && in_array($c['verdict']['key'] ?? null, ['proven', 'promising', 'intermediate', 'failing'], true));
         if ($angle !== null && array_filter($pool, fn ($c) => ($c['angle_code'] ?? null) === $angle)) {
             $pool = array_filter($pool, fn ($c) => ($c['angle_code'] ?? null) === $angle);
         }
-        if (!$pool) {
-            return null;
-        }
         usort($pool, fn ($a, $b) => [self::CROSS_ORDER[$a['cross']['key'] ?? ''] ?? 2, -($a['week']['purchases'] ?? 0), $a['week']['cpa'] ?? INF]
             <=> [self::CROSS_ORDER[$b['cross']['key'] ?? ''] ?? 2, -($b['week']['purchases'] ?? 0), $b['week']['cpa'] ?? INF]);
-        $c = $pool[0];
 
-        return ['id' => $c['id'], 'label' => $c['label'], 'type' => $c['type'] ?? null, 'angle' => $c['angle_code'] ?? null];
+        return array_map(fn ($c) => ['id' => $c['id'], 'label' => $c['label'], 'type' => $c['type'] ?? null, 'angle' => $c['angle_code'] ?? null], $pool);
     }
 
     /**
