@@ -39,6 +39,13 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
     public int $timeout = 85;   // menos que retry_after (90) de la cola
     public int $uniqueFor = 900;
 
+    /**
+     * .224: cuántas veces volvió a la cola esperando su turno (no va en $options, que se guarda en el registro). Es una
+     * propiedad con su valor de fábrica, no del constructor: un trabajo que ya estaba en la cola al publicar (guardado sin
+     * «turns») se abre con 0 en vez de cortarse con un error (revisión de la .224).
+     */
+    public int $turns = 0;
+
     public function __construct(
         public int $connectionId,
         public string $kind = 'scheduled',
@@ -46,9 +53,9 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
         public array $options = [],
         public ?int $logId = null,
         public ?array $steps = null,
-        // .224: cuántas veces volvió a la cola esperando su turno (no va en $options, que se guarda en el registro)
-        public int $turns = 0,
+        int $turns = 0,
     ) {
+        $this->turns = $turns;
         $this->onQueue(self::QUEUE);
     }
 

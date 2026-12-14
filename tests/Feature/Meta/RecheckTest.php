@@ -198,3 +198,20 @@ describe('Con el candado de la parte que corre tomado (sin filas corriendo)', fu
             && $j->turns === 3 && $j->delay->equalTo(now()->addSeconds(20)));
     });
 });
+
+describe('Revisión de la .224: los trabajos que ya estaban en la cola al publicar', function () {
+    it('un trabajo guardado por el código de antes (sin «turns») se abre y corre con 0 vueltas', function () {
+        Queue::fake();
+        // Lo que guardó la cola antes de publicar la .224: la misma clase, sin la propiedad «turns»
+        $viejo = preg_replace('/s:5:"turns";i:0;/', '', serialize(new SyncMetaConnection(1, 'recheck', null, ['days' => 7])), 1, $quitadas);
+        $viejo = preg_replace_callback('/^O:(\d+):"([^"]+)":(\d+):/', fn ($m) => "O:{$m[1]}:\"{$m[2]}\":" . ((int) $m[3] - 1) . ':', $viejo);
+        expect($quitadas)->toBe(1);
+
+        $job = unserialize($viejo);
+        expect($job->turns)->toBe(0);
+        // con otra sincronización corriendo, vuelve a la cola con su primera vuelta (no se corta con un error)
+        DB::table('meta_sync_logs')->insert(['meta_connection_id' => 1, 'kind' => 'scheduled', 'status' => 'running', 'started_at' => now()->subMinutes(2)]);
+        recheckHandle($job);
+        Queue::assertPushed(SyncMetaConnection::class, fn (SyncMetaConnection $j) => $j->kind === 'recheck' && $j->turns === 1);
+    });
+});
