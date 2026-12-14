@@ -1527,14 +1527,16 @@ class MetaDecisions
      * últimos $recentDays días cerrados (para saber si se recupera) y lo gastado y vendido en todo ese tiempo. PHP puro.
      * `.224` (meta-ads-3; dueño, 14/12/2026: "los días desde que el pedido existe en la cola del líder"): asked ya no se calcula
      * (la `.221` tomaba $streakStart + 1): es el día en que el pedido urgente quedó de verdad en la cola del líder ($ask, de
-     * meta_batch_asks), con sus días cerrados, si es de esta racha; blocked, por qué no se pudo pedir (visto en esta racha).
+     * meta_batch_asks), con sus días cerrados, si es de esta racha; blocked, por qué no se pudo pedir (visto en esta racha), y
+     * blocked_for, para el tope de «Reglas»: desde cuándo sigue bloqueado (blocked_since, nunca antes de la racha), sus días
+     * cerrados y lo gastado y vendido en esos días.
      * `.224` (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o
      * menos"): lowered es la última bajada que dejó el presupuesto en $floorMax o menos; las demás (un −10 % a mano, «Devolver
      * la subida») no son el paso del mínimo.
      *
      * @return array{since: string, batch: ?array{date: string, closed: int, name: ?string}, lowered: ?array{date: string, closed: int, from: float, to: float},
      *               recent: array{spend: float, purchases: float}, span: array{days: int, spend: float, purchases: float},
-     *               asked: ?array{date: string, closed: int}, blocked: ?string}|null
+     *               asked: ?array{date: string, closed: int}, blocked: ?string, blocked_for: ?array{since: string, closed: int, spend: float, purchases: float}}|null
      */
     public static function ladder(array $h, array $f, string $campaignId, ?string $streakStart, string $yesterday, int $recentDays, float $floorMax = INF,
         ?array $ask = null): ?array
@@ -1559,6 +1561,8 @@ class MetaDecisions
         $low = $lows ? end($lows) : null;
         $askedOn = ($ask['status'] ?? null) === 'asked' ? ($ask['asked_on'] ?? null) : null;
         $blockedOn = ($ask['status'] ?? null) === 'blocked' ? ($ask['blocked_on'] ?? null) : null;
+        $blocked = $blockedOn !== null && $blockedOn >= $since;
+        $blockedSince = $blocked ? max((string) (($ask['blocked_since'] ?? null) ?: $blockedOn), $since) : null;
 
         return [
             'since' => $since, 'batch' => $batch,
@@ -1566,7 +1570,10 @@ class MetaDecisions
             'recent' => $sum(date('Y-m-d', strtotime("{$yesterday} -" . (max(1, $recentDays) - 1) . ' days')), $yesterday),
             'span' => ['days' => $closed($since) + 1] + $sum($since, $yesterday),
             'asked' => $askedOn !== null && $askedOn >= $since ? ['date' => $askedOn, 'closed' => $closed($askedOn)] : null,
-            'blocked' => $blockedOn !== null && $blockedOn >= $since ? (string) ($ask['blocked_reason'] ?? '') : null,
+            'blocked' => $blocked ? (string) ($ask['blocked_reason'] ?? '') : null,
+            // .224, el tope: sus días cerrados son los de después del día en que empezó a estar bloqueado
+            'blocked_for' => $blocked ? ['since' => $blockedSince, 'closed' => $closed($blockedSince)]
+                + $sum(date('Y-m-d', strtotime("{$blockedSince} +1 day")), $yesterday) : null,
         ];
     }
 

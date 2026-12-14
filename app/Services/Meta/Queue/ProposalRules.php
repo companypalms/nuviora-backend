@@ -58,6 +58,11 @@ final class ProposalRules
             // .224: el urgente de la escalera se pide aunque la ciudad no tenga stock (se testea sin stock, como «Adelantar»)
             $u = $urgent[$pid] ?? null;
             $city = self::city($d['campaigns'] ?? [], $anyStock || $u !== null);
+            // .224: si la única que espera ya salió en «Pausa» por el tope de «Reglas» (y se destrabó), el pedido es para ella
+            if ($city === null && $u !== null) {
+                $waits = array_filter($d['campaigns'] ?? [], fn ($c) => ($c['active'] ?? false) && !empty($c['action']['ladder']['await']));
+                $city = $waits ? ['city_id' => reset($waits)['city_id'] ?? null, 'city' => reset($waits)['city'] ?? null] : null;
+            }
             // .188: en liquidación, lo que pide DemandPlanner (solo con alguna ciudad con unidades de sobra)
             if ($dates === [] || $city === null || \App\Services\Meta\Products\ProductModes::stopped($d['product']['mode'] ?? 'normal')) {
                 continue;

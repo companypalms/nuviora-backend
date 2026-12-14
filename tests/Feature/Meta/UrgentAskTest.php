@@ -233,6 +233,9 @@ describe('.224: qué se pide (ProposalRules)', function () {
 
         expect($plan)->toHaveCount(1)->and($plan[0])->toMatchArray(['city' => 'Carabobo', 'due' => '2026-12-14'])
             ->and(ProposalRules::plan($d, [5 => ['2026-12-14']]))->toBe([]);
+        // la única ciudad, en «Pausa» por el tope de «Reglas» (con la marca: si se destrabó, se pide para ella)
+        $d[5]['campaigns'][URG_CAR]['action'] = ['key' => 'pause_city', 'label' => 'Pausar la ciudad', 'ladder' => ['await' => true, 'days' => 3, 'blocked' => 'x']];
+        expect(ProposalRules::plan($d, [5 => ['2026-12-14']], [], [], [], false, [5 => ['iterate_only' => false]])[0]['city'] ?? null)->toBe('Carabobo');
     });
 
     it('sin ficha: una variación de un creativo que funciona y que no tenga ya otra variación esperando; si no queda ninguno, no se pide', function () use ($angles) {
@@ -502,6 +505,40 @@ describe('.224: «Tu día en Meta Ads» con el pedido real', function () {
 
     it('la pantalla lo usa', function () {
         expect(file_get_contents(app_path('Http/Controllers/MetaAnalysisController.php')))->toContain("'urgent' => BatchAsks::live(\$a->urgent ?? [], \$a->date->toDateString())");
+    });
+});
+
+describe('.224, el tope de «Reglas»: desde cuándo sigue bloqueado', function () {
+    it('se conserva mientras siga bloqueado sin interrupción; si se pudo pedir, la cuenta del tope vuelve a empezar', function () {
+        $id = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 201, 'status' => 'approved']);
+        $d = [7 => urgDecision(7, 'DrainBlast')];
+        $cubre = fn (string $day) => [7 => ['slots' => ['advance' => [], 'covered' => [$id => $day], 'new' => []]]];
+        // producto Malo (DemandPlanner no lo toma), dos días seguidos
+        BatchAsks::record($d, [], [], [], [], '2026-12-14');
+        BatchAsks::record($d, [], [], [], [], '2026-12-15');
+        expect(urgFila())->toMatchArray(['status' => 'blocked', 'blocked_on' => '2026-12-15', 'blocked_since' => '2026-12-14']);
+        // un día sin la marca (la «Pausa» frenada por las 24 horas) no lo cambia
+        BatchAsks::record([7 => urgDecision(7, 'DrainBlast', ['action' => ['key' => 'wait', 'label' => 'Esperar']])], [], [], [], [], '2026-12-16');
+        expect(urgFila())->toMatchArray(['blocked_on' => '2026-12-15', 'blocked_since' => '2026-12-14']);
+        // se destrabó y se pidió: la cuenta del tope se borra
+        BatchAsks::record($d, $cubre('2026-12-17'), [], [], [], '2026-12-17');
+        expect(urgFila())->toMatchArray(['status' => 'asked', 'asked_on' => '2026-12-17', 'blocked_since' => null]);
+        // si vuelve a bloquearse, cuenta desde ese día
+        DB::table('creative_batches')->where('id', $id)->update(['status' => 'discarded']);
+        BatchAsks::record($d, $cubre('2026-12-18'), [], [], [], '2026-12-18');
+        expect(urgFila())->toMatchArray(['status' => 'blocked', 'blocked_since' => '2026-12-18'])->and(MetaBatchAsk::count())->toBe(1);
+    });
+
+    it('«Tu día en Meta Ads» dice cuándo toca pausar (con 0 en «Reglas», que no se pausa)', function () {
+        $this->travelTo(CarbonImmutable::parse('2026-12-14 09:00:00', 'America/Caracas'));
+        MetaBatchAsk::create(['product_id' => 7, 'campaign_meta_id' => URG_CAR, 'status' => 'blocked', 'blocked_reason' => BatchAsks::ANGLE, 'blocked_on' => '2026-12-14',
+            'blocked_since' => '2026-12-13']);
+        $aviso = ['key' => '7:' . URG_CAR . ':hold_prune', 'group' => 'aviso', 'title' => 'x', 'detail' => [], 'ask' => URG_CAR, 'ask_days' => 3];
+
+        expect(BatchAsks::live([$aviso], '2026-12-14')[0]['title'])
+            ->toBe('No se pudo pedir el batch urgente al líder: ' . BatchAsks::ANGLE . '. Si el 21/12 sigue así y sin dejar dinero, toca pausar la ciudad');
+        (new DecisionSettings())->save(['batch_blocked_max_days' => 0]);
+        expect(BatchAsks::live([$aviso], '2026-12-14')[0]['title'])->toEndWith('. Mientras tanto, la ciudad no se pausa');
     });
 });
 

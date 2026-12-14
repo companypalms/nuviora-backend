@@ -672,6 +672,8 @@ final class UrgentList
                     'No lances batches hoy: un cambio grande a la vez.']],
             // .125: si es por los 14 días sin dejar dinero, lo dice
             'pause_city' => [match (true) {
+                // .224, el tope de «Reglas»: el batch urgente no se pudo pedir en esos días y no dejó dinero
+                ($a['blocked_cap'] ?? null) !== null => "Pausa la campaña: {$a['blocked_cap']['days']} días sin poder pedir su batch y sin dejar dinero",
                 ($a['chronic'] ?? null) !== null => "Pausa la campaña: {$a['chronic']['days']} días sin dejar dinero",
                 // .145: el producto es Malo y aquí pierde
                 ($a['worth'] ?? null) !== null => 'Pausa la campaña: el producto es Malo y aquí pierde',
@@ -1162,7 +1164,9 @@ final class UrgentList
     {
         $live = $n['live'] ?? null;
         if (!empty($ladder['await']) && empty($ladder['hold']) && ($ladder['blocked'] ?? null) !== null) {
-            return 'No se pudo pedir el batch urgente al líder: ' . $ladder['blocked'] . '. Mientras tanto, la ciudad no se pausa';
+            // .224, el tope de «Reglas»: cuándo toca pausar si sigue así (con 0, nunca)
+            return 'No se pudo pedir el batch urgente al líder: ' . $ladder['blocked'] . '. ' . (($ladder['blocked_until'] ?? null) !== null
+                ? 'Si el ' . date('d/m', strtotime($ladder['blocked_until'])) . ' sigue así y sin dejar dinero, toca pausar la ciudad' : 'Mientras tanto, la ciudad no se pausa');
         }
         if (!empty($ladder['await']) && empty($ladder['hold']) && ($ladder['asked'] ?? null) === null) {
             return 'Hoy se le pide un batch urgente al líder: ' . CampaignRules::waitCount((int) ($ladder['days'] ?? 0)) . ' desde que esté en su cola. No toques el presupuesto';

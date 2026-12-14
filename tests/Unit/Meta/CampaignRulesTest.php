@@ -398,6 +398,42 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
     it('en Reglas: 3 días cerrados de espera', function () {
         expect(DecisionSettings::defaults()['batch_wait_days'])->toBe(3.0);
     });
+
+    // .224, el tope de «Reglas» (batch_blocked_max_days): una ciudad con el pedido urgente bloqueado no pierde dinero sin fin
+    it('.224, el tope: bloqueada 7 días cerrados y sin dejar dinero, se pausa; si dejó dinero o se está recuperando, no; con 0, nunca', function () use ($drain, $span, $sigue, $recupera) {
+        $malo = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
+        // del 15 al 21/12: $25 por día y 2 compras ($12,50; BE $8,83)
+        $bloq = fn (int $closed, float $spend = 175.0, float $purchases = 14.0, ?array $recent = null) => ['ladder' => ['batch' => null, 'lowered' => null, 'span' => $span,
+            'recent' => $recent ?? $sigue, 'blocked' => $malo, 'blocked_for' => ['since' => '2026-12-14', 'closed' => $closed, 'spend' => $spend, 'purchases' => $purchases]]];
+
+        // 6 días cerrados: sigue esperando, y dice cuándo toca pausar
+        $a = $drain($bloq(6));
+        expect($a['key'])->toBe('hold_prune')
+            ->and($a['ladder'])->toBe(['await' => true, 'days' => 3, 'blocked' => $malo, 'blocked_until' => '2026-12-22'])
+            ->and($a['proposal'])->toBe('Mientras no se pueda pedir, los días de espera del batch no cuentan. En cuanto se arregle, el pedido sale solo con el siguiente '
+                . 'análisis. Si el 22/12 sigue sin poder pedirse y sin dejar dinero, toca pausar la ciudad (tu tope: 7 días cerrados). No tocar el presupuesto.');
+        // 7 días cerrados y en esos días no dejó dinero: «Pausa la campaña»
+        $b = $drain($bloq(7));
+        expect($b['key'])->toBe('pause_city')
+            ->and($b['reading'])->toEndWith("Lleva 7 días cerrados con el batch urgente bloqueado: no se pudo pedir al líder porque {$malo}. En esos días gastó \$175,00 y "
+                . 'vendió a $12,50 por compra: no dejó dinero (perdió unos $51,38). Tu tope: 7 días cerrados.')
+            ->and($b['proposal'])->toBe('Pausar la ciudad. Se vuelve a prender cuando haya 3 batches que nunca se publicaron ahí.')
+            ->and($b['blocked_cap'])->toBe(['days' => 7])
+            // el pedido se sigue mirando: si se destraba, sale y la ciudad vuelve a esperar su batch
+            ->and($b['ladder'])->toBe(['await' => true, 'days' => 3, 'blocked' => $malo]);
+        // si en esos días dejó dinero ($100 y 14 compras: +$23,62), no se pausa
+        expect($drain($bloq(10, 100.0, 14.0))['key'])->toBe('hold_prune');
+        // si en los últimos días cerrados vende debajo del BE, tampoco
+        expect($drain($bloq(10, recent: $recupera))['key'])->not->toBe('pause_city');
+        // con 0 en «Reglas», nunca se pausa por esto (lo de antes)
+        $c = campana(['batch_blocked_max_days' => 0.0])->action(['c' => 5.65, 'be' => 8.83, 'mode' => 'normal', 'budget' => 25.0, 'spend3' => 66.13, 'purchases3' => 6,
+            'running' => 4, 'bank_ready' => []] + $bloq(30));
+        expect($c['key'])->toBe('hold_prune')->and($c['ladder'])->not->toHaveKey('blocked_until')
+            ->and($c['proposal'])->toStartWith('Mientras no se pueda pedir, los días de espera no cuentan y la ciudad no se pausa por eso.');
+        expect(DecisionSettings::defaults()['batch_blocked_max_days'])->toBe(7.0)
+            ->and(DecisionSettings::normalize(['batch_blocked_max_days' => 0])['batch_blocked_max_days'])->toBe(0.0)
+            ->and(DecisionSettings::normalize(['batch_blocked_max_days' => 61])['batch_blocked_max_days'])->toBe(7.0);
+    });
 });
 
 describe('Entre C y BE, y en el break-even o encima', function () {

@@ -5,6 +5,7 @@ namespace App\Services\Meta\Queue;
 use App\Models\CreativeBatch;
 use App\Models\MetaBatchAsk;
 use App\Services\Meta\Analysis\UrgentList;
+use App\Services\Meta\Decisions\DecisionSettings;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -219,6 +220,8 @@ final class BatchAsks
             return $urgent;
         }
         $batches = CreativeBatch::whereIn('id', array_values(array_filter(array_column($rows, 'creative_batch_id'))) ?: [0])->get(['id', 'number', 'status'])->keyBy('id');
+        // .224, el tope de «Reglas»: cuándo toca pausar una ciudad que sigue bloqueada (0 = nunca)
+        $cap = (int) (new DecisionSettings())->get()['batch_blocked_max_days'];
         foreach ($urgent as &$u) {
             $row = $rows[(string) ($u['ask'] ?? '')] ?? null;
             if ($row === null) {
@@ -243,7 +246,9 @@ final class BatchAsks
                 continue;
             }
             if ($notice) {
-                $u['title'] = UrgentList::waiting('hold_prune', null, null, ['await' => true, 'blocked' => $reason]);
+                $since = $row['status'] === 'blocked' ? ($row['blocked_since'] ?? null) : null;
+                $u['title'] = UrgentList::waiting('hold_prune', null, null, ['await' => true, 'blocked' => $reason]
+                    + ($cap > 0 && $since !== null ? ['blocked_until' => date('Y-m-d', strtotime("{$since} +" . ($cap + 1) . ' days'))] : []));
             } else {
                 array_unshift($u['detail'], "No se pudo pedir el batch urgente al líder: {$reason}.");
             }

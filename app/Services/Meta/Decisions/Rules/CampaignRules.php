@@ -345,10 +345,7 @@ class CampaignRules
                 $asked = $l['asked'] ?? null;
                 $blocked = $asked ? null : ($l['blocked'] ?? null);
                 if ($blocked !== null) {
-                    return $this->out('hold_prune', $data, "{$base} No hay batch en la banca y no se pudo pedir uno urgente al líder: {$blocked}.",
-                        'Mientras no se pueda pedir, los días de espera no cuentan y la ciudad no se pausa por eso. En cuanto se arregle, el pedido sale solo con el '
-                        . 'siguiente análisis. No tocar el presupuesto.' . $pruneText)
-                        + ['ladder' => ['await' => true, 'days' => $waitDays, 'blocked' => $blocked]] + $lost;
+                    return $this->blocked($l, $blocked, $data, $base, $pruneText, $be, $waitDays, $recovered, $relaunch, $budget, $lost);
                 }
                 if (!$asked) {
                     return $this->out('hold_prune', $data, "{$base} No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.",
@@ -414,6 +411,44 @@ class CampaignRules
             // .224: sin batch, la bajada también pide el batch urgente (DemandRules) y BatchAsks lo anota
             + ($batch ? [] : ['ladder' => ['await' => true, 'days' => $waitDays] + ($askedOn !== null ? ['asked' => $askedOn] : []) + ($blocked !== null ? ['blocked' => $blocked] : [])])
             + $lost;
+    }
+
+    /**
+     * `.224` (meta-ads-3): en el mínimo, sin batch en la banca y sin poder pedir uno urgente al líder ($blocked: por qué). Los días
+     * de espera del batch no cuentan y la ciudad no se pausa por eso. El tope de «Reglas» (`batch_blocked_max_days`, 0 = nunca):
+     * si lleva esos días cerrados bloqueada y en esos días no dejó dinero (compras × BE − gasto ≤ 0, MetaDecisions::gain, la
+     * cuenta de la `.126`), y no se está recuperando, «Pausa la campaña». La marca `await` sigue: si se destraba, el pedido sale
+     * y la ciudad vuelve a esperar su batch (y la cuenta del tope vuelve a empezar, BatchAsks).
+     */
+    private function blocked(array $l, string $blocked, string $data, string $base, string $pruneText, float $be, int $waitDays, bool $recovered, string $relaunch,
+        ?float $budget, array $lost): array
+    {
+        $cap = (int) $this->s['batch_blocked_max_days'];
+        $for = $l['blocked_for'] ?? null;
+        $days = fn (int $n) => $n === 1 ? '1 día cerrado' : "{$n} días cerrados";
+        $ladder = ['await' => true, 'days' => $waitDays, 'blocked' => $blocked];
+        if ($cap > 0 && $for !== null) {
+            $gain = \App\Services\Meta\Decisions\MetaDecisions::gain((float) $for['spend'], (float) $for['purchases'], $be);
+            if ((int) $for['closed'] >= $cap && !$recovered && $gain !== null && $gain <= 0) {
+                $sold = 'gastó ' . AdRules::money((float) $for['spend']) . ((float) $for['purchases'] > 0
+                    ? ' y vendió a ' . AdRules::money($for['spend'] / $for['purchases']) . ' por compra' : ' sin compras');
+
+                return $this->out('pause_city', $data, "{$base} Lleva " . $days((int) $for['closed']) . " con el batch urgente bloqueado: no se pudo pedir al líder porque {$blocked}. "
+                    . "En esos días {$sold}: no dejó dinero" . ($gain < 0 ? ' (perdió unos ' . AdRules::money(abs($gain)) . ')' : '') . '. Tu tope: ' . $days($cap) . '.',
+                    $relaunch, $budget, null) + ['blocked_cap' => ['days' => $cap], 'ladder' => $ladder] + $lost;
+            }
+            $until = date('Y-m-d', strtotime($for['since'] . ' +' . ($cap + 1) . ' days'));
+
+            return $this->out('hold_prune', $data, "{$base} No hay batch en la banca y no se pudo pedir uno urgente al líder: {$blocked}.",
+                'Mientras no se pueda pedir, los días de espera del batch no cuentan. En cuanto se arregle, el pedido sale solo con el siguiente análisis. Si el '
+                . date('d/m', strtotime($until)) . ' sigue sin poder pedirse y sin dejar dinero, toca pausar la ciudad (tu tope: ' . $days($cap) . '). No tocar el presupuesto.' . $pruneText)
+                + ['ladder' => $ladder + ['blocked_until' => $until]] + $lost;
+        }
+
+        return $this->out('hold_prune', $data, "{$base} No hay batch en la banca y no se pudo pedir uno urgente al líder: {$blocked}.",
+            'Mientras no se pueda pedir, los días de espera no cuentan y la ciudad no se pausa por eso. En cuanto se arregle, el pedido sale solo con el '
+            . 'siguiente análisis. No tocar el presupuesto.' . $pruneText)
+            + ['ladder' => $ladder] + $lost;
     }
 
     /** `.224`: «los 3 días cerrados empiezan a contar» (o «el día cerrado de espera empieza a contar», con 1). */
