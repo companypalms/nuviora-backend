@@ -311,6 +311,36 @@ describe('revisión de la .224', function () {
         expect($riders->departure($salio, User::find(4), null, 'Novedad Solucionada', 'En ruta'))->toMatchArray(['ok' => false]);
     });
 
+    it('la barra hace las mismas consultas con 2 que con 8 piezas y pedidos en la calle (se pide cada minuto por agencia)', function () {
+        $consultas = function () {
+            $n = 0;
+            DB::listen(function () use (&$n) { $n++; });
+            $bar = mdBarra($this);
+            $total = $n;
+            $n = -1_000_000; // lo que viene después no cuenta
+
+            return [$total, $bar];
+        };
+        $armar = function (int $desde, int $cuantos) {
+            Carbon::setTestNow('2026-12-05 11:00:00');
+            foreach (range($desde, $desde + $cuantos - 1) as $id) {
+                mdPedido($id, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro', [[50, null], [60, 602]]);
+                mdPedido($id + 100, ['Asignar a agencia', 'En ruta', 'Novedades'], 'María', [[60, 601], [50, null]]);
+                mdPedido($id + 200, ['Asignar a agencia', 'Asignado a repartidor'], 'Kike', [[60, 602]]);
+            }
+            Carbon::setTestNow('2026-12-07 15:00:00');
+        };
+
+        $armar(1, 2);
+        [$pocas, $bar] = $consultas();
+        expect($bar['owed']['pieces'])->toBe(4)->and($bar['street']['count'])->toBe(4)
+            ->and($bar['street']['orders'][0]['products'])->toBe('Comprimax (talla S), Solo Brillo');
+
+        $armar(11, 6);
+        [$muchas, $bar] = $consultas();
+        expect($bar['owed']['pieces'])->toBe(16)->and($bar['street']['count'])->toBe(16)->and($muchas)->toBe($pocas);
+    });
+
     it('la columna «Por recibir» y la ventana del día siguiente no le mandan montos a la agencia (el dueño sí los ve)', function () {
         mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
         $montos = ['value', 'sale_value', 'unit_cost'];

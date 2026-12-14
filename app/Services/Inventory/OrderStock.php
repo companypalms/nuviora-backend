@@ -347,11 +347,28 @@ class OrderStock
 
     public function withRider(Order $order): bool
     {
-        return LogisticsOrder::where('order_id', $order->id)
+        return $this->withRiderQuery([(int) $order->id])->exists();
+    }
+
+    /**
+     * Lo mismo para varios pedidos de una vez (revisión de la .224: la barra de la agencia): los ids de los que están con un
+     * rider de la logística propia.
+     *
+     * @param  list<int>  $orderIds
+     * @return list<int>
+     */
+    public function withRiderMany(array $orderIds): array
+    {
+        return $orderIds ? $this->withRiderQuery($orderIds)->distinct()->pluck('order_id')->map(fn ($id) => (int) $id)->values()->all() : [];
+    }
+
+    /** La regla de withRider (una sola, para uno o varios pedidos). */
+    private function withRiderQuery(array $orderIds)
+    {
+        return LogisticsOrder::whereIn('order_id', $orderIds)
             ->where(fn ($q) => $q->where(fn ($w) => $w->whereNotNull('departed_at')->whereNotNull('rider_id')->whereIn('status', LogisticsStatus::WITH_RIDER))
                 // §14: mientras se busca reemplazo, el paquete sigue con el rider que tuvo la incidencia
-                ->orWhere(fn ($w) => $w->whereNotNull('pickup_rider_id')->whereNotIn('status', LogisticsStatus::FINISHED)))
-            ->exists();
+                ->orWhere(fn ($w) => $w->whereNotNull('pickup_rider_id')->whereNotIn('status', LogisticsStatus::FINISHED)));
     }
 
     /**

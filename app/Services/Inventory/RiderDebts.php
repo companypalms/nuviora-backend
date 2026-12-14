@@ -31,6 +31,14 @@ use Illuminate\Support\Facades\DB;
  */
 class RiderDebts
 {
+    /**
+     * Revisión de la .224: los nombres de productos y tallas que ya se leyeron en esta consulta (la barra se pide cada minuto
+     * por cada agencia abierta: se leen de una vez, no uno por pieza).
+     *
+     * @var array{products: array<int, string>, variants: array<int, string>}
+     */
+    private array $names = ['products' => [], 'variants' => []];
+
     public function __construct(private CustodyCases $custody, private OrderStock $stock)
     {
     }
@@ -59,6 +67,7 @@ class RiderDebts
         $cases = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RETURN_KINDS)->whereIn('status', CustodyCases::OPEN)
             ->orderBy('created_at')->orderBy('id')->get()->filter(fn (CustodyCase $c) => $c->remaining() > 0);
         $orders = Order::whereIn('id', $cases->pluck('order_id')->filter()->unique()->all())->pluck('name', 'id');
+        $this->loadNames($cases->pluck('product_id')->all(), $cases->pluck('variant_id')->filter()->all());
 
         $groups = [];
         foreach ($cases as $case) {
@@ -103,6 +112,11 @@ class RiderDebts
         // Las «Novedades» cuentan solo si salieron con el motorizado (de una vez para todas)
         $novedades = $orders->filter(fn ($o) => $st[$o->status_id] === OrderStatus::NOVEDADES)->pluck('id')->all();
         $leftAt = $this->custody->leftWithRiderMany($novedades);
+        // Revisión de la .224: la logística propia y lo que lleva cada pedido, de una vez para todos
+        $ownRider = array_flip($this->stock->withRiderMany($orders->pluck('id')->all()));
+        $lines = DB::table('order_products')->whereIn('order_id', $orders->pluck('id')->all())->whereNotNull('product_id')->orderBy('id')
+            ->get(['order_id', 'product_id', 'variant_id', 'quantity'])->groupBy('order_id');
+        $this->loadNames($lines->flatten(1)->pluck('product_id')->all(), $lines->flatten(1)->pluck('variant_id')->filter()->all());
 
         $out = [];
         foreach ($orders as $order) {
@@ -115,7 +129,7 @@ class RiderDebts
             if (!HoldRelease::afterClose($since, $agency)) {
                 continue;
             }
-            if ($this->stock->withRider($order)) {
+            if (isset($ownRider[(int) $order->id])) {
                 continue; // la logística propia tiene sus propios plazos de retorno (Logistics\Returns)
             }
             $rider = $order->getAttribute('rider_name');
@@ -129,7 +143,7 @@ class RiderDebts
                 'since' => $this->custody->near($since),
                 'label' => $status . ' desde ' . $this->sinceWords($since),
                 'left_at' => $left?->toIso8601String(),
-                'products' => $this->products((int) $order->id),
+                'products' => $this->products($lines[$order->id] ?? collect()),
             ];
         }
         usort($out, fn ($a, $b) => [Carbon::parse($a['since_at'])->timestamp, $a['order_id']] <=> [Carbon::parse($b['since_at'])->timestamp, $b['order_id']]);
@@ -149,8 +163,8 @@ class RiderDebts
             'kind' => $c->kind,
             'order_id' => (int) $c->order_id,
             'order' => '#' . ltrim((string) ($orderName ?? $c->order_id), '#'),
-            'product' => $this->custody->pieceLabel((int) $c->product_id, null),
-            'size' => $c->variant_id ? (string) DB::table('product_variants')->where('id', $c->variant_id)->value('title') : null,
+            'product' => $this->label((int) $c->product_id, null),
+            'size' => $c->variant_id ? (string) ($this->names['variants'][(int) $c->variant_id] ?? '') : null,
             'quantity' => $c->remaining(),
             'why' => (string) $c->why,
             'status' => $c->status,
@@ -242,12 +256,39 @@ class RiderDebts
         };
     }
 
-    /** "Comprimax (talla M) ×2, Solo Brillo": lo que lleva el pedido. */
-    private function products(int $orderId): string
+    /** "Comprimax (talla M) ×2, Solo Brillo": lo que lleva el pedido (sus líneas, ya leídas). */
+    private function products(\Illuminate\Support\Collection $lines): string
     {
-        return DB::table('order_products')->where('order_id', $orderId)->orderBy('id')->get(['product_id', 'variant_id', 'quantity'])
-            ->filter(fn ($l) => $l->product_id)
-            ->map(fn ($l) => $this->custody->pieceLabel((int) $l->product_id, $l->variant_id ? (int) $l->variant_id : null) . ((int) $l->quantity > 1 ? " ×{$l->quantity}" : ''))
+        return $lines->map(fn ($l) => $this->label((int) $l->product_id, $l->variant_id ? (int) $l->variant_id : null) . ((int) $l->quantity > 1 ? " ×{$l->quantity}" : ''))
             ->implode(', ');
+    }
+
+    /**
+     * Revisión de la .224: lee de una vez los nombres de estos productos y tallas (los que faltan). Lo mismo que
+     * CustodyCases::pieceLabel, sin una consulta por pieza.
+     */
+    private function loadNames(array $productIds, array $variantIds): void
+    {
+        $productIds = array_values(array_diff(array_unique(array_map('intval', $productIds)), array_keys($this->names['products'])));
+        $variantIds = array_values(array_diff(array_unique(array_map('intval', $variantIds)), array_keys($this->names['variants'])));
+        if ($productIds) {
+            $rows = DB::table('products')->whereIn('id', $productIds)->get(['id', 'title', 'showable_name'])->keyBy('id');
+            foreach ($productIds as $id) {
+                $p = $rows[$id] ?? null;
+                $this->names['products'][$id] = trim((string) preg_replace('/\p{Cf}/u', '', (string) ($p ? ($p->title ?: $p->showable_name) : "producto {$id}")));
+            }
+        }
+        if ($variantIds) {
+            $this->names['variants'] += DB::table('product_variants')->whereIn('id', $variantIds)->pluck('title', 'id')
+                ->mapWithKeys(fn ($t, $id) => [(int) $id => (string) $t])->all();
+        }
+    }
+
+    /** "Comprimax (talla M)", con los nombres ya leídos (loadNames). */
+    private function label(int $productId, ?int $variantId): string
+    {
+        $size = $variantId ? ($this->names['variants'][$variantId] ?? null) : null;
+
+        return ($this->names['products'][$productId] ?? "producto {$productId}") . ($size ? " (talla {$size})" : '');
     }
 }
