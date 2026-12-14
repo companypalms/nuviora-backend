@@ -21,6 +21,9 @@
     <h1>Justificante · {{ $s['agency'] }}</h1>
     <div>{{ $s['piece'] }}</div>
     <div class="muted">{{ $s['why'] }}</div>
+    @if (!empty($s['rider']))
+        <div class="muted">Lo tenía el motorizado: {{ $s['rider'] }}</div>
+    @endif
 
     @if ($s['kind'] === 'count')
         <table>

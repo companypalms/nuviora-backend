@@ -1,0 +1,190 @@
+<?php
+
+use App\Http\Middleware\EnforceAgencyChatGate;
+use App\Models\CustodyCase;
+use App\Models\Order;
+use App\Models\Setting;
+use App\Models\User;
+use App\Models\Warehouse;
+use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\OrderStock;
+use App\Services\Inventory\PuntoCero;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Laravel\Sanctum\Sanctum;
+
+// .224 «Lo que el motorizado no ha devuelto» (dueño, 14/12/2026: «Deben ser algo que se vea en el Kanban de las agencias para
+// que las agencias estén fastidiando y repitiéndole al motorizado que tiene que devolver el producto y que nunca pase por alto
+// eso»; «no le deja de aparecer el aviso a la agencia hasta que el motorizado regrese el producto»): la barra fija de la
+// agencia (GET /api/custody/rider-bar) junta por motorizado lo que debe cada uno, y debajo lo que sigue con el motorizado
+// después del cierre. El caso «Por devolver» guarda quién tenía la pieza al abrirse. En la base en memoria.
+
+beforeEach(function () {
+    Carbon::setTestNow('2026-12-07 15:00:00'); // lunes; PYP trabaja de lunes a sábado de 09:00 a 19:00
+    Schema::create('statuses', fn ($t) => [$t->id(), $t->string('description'), $t->timestamps()]);
+    Schema::create('roles', fn ($t) => [$t->id(), $t->string('description'), $t->timestamps()]);
+    Schema::create('users', fn ($t) => [$t->id(), $t->string('names'), $t->string('email')->nullable(), $t->string('password')->default('x'),
+        $t->unsignedBigInteger('role_id')->nullable(), $t->timestamp('deactivated_at')->nullable(),
+        $t->time('agency_works_from')->nullable(), $t->time('agency_works_until')->nullable(), $t->json('agency_schedule')->nullable(), $t->timestamps()]);
+    Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
+    Schema::create('products', fn ($t) => [$t->id(), $t->string('title')->nullable(), $t->string('name')->nullable(), $t->string('showable_name')->nullable(),
+        $t->decimal('price', 10, 2)->default(0), $t->timestamps()]);
+    Schema::create('product_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('title'), $t->string('key'), $t->timestamps()]);
+    Schema::create('warehouse_types', fn ($t) => [$t->id(), $t->string('code'), $t->timestamps()]);
+    Schema::create('warehouses', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_type_id')->default(1), $t->unsignedBigInteger('user_id')->nullable(),
+        $t->unsignedBigInteger('city_id')->nullable(), $t->string('code')->unique(), $t->string('name'), $t->boolean('is_active')->default(true), $t->boolean('is_main')->default(false), $t->timestamps()]);
+    Schema::create('inventories', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->integer('quantity')->default(0),
+        $t->integer('defective_stock')->default(0), $t->timestamps()]);
+    Schema::create('inventory_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id'),
+        $t->integer('quantity')->default(0), $t->integer('defective_stock')->default(0), $t->timestamps()]);
+    Schema::create('inventory_movements', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id')->nullable(),
+        $t->unsignedBigInteger('from_warehouse_id')->nullable(), $t->unsignedBigInteger('to_warehouse_id')->nullable(), $t->integer('quantity'), $t->string('size')->nullable(),
+        $t->string('movement_type'), $t->string('status')->default('completed'), $t->string('reference_type')->nullable(), $t->unsignedBigInteger('reference_id')->nullable(),
+        $t->unsignedBigInteger('user_id')->nullable(), $t->text('notes')->nullable(), $t->json('details')->nullable(), $t->string('reason')->nullable(),
+        $t->unsignedBigInteger('trip_id')->nullable(), $t->timestamps()]);
+    Schema::create('clients', fn ($t) => [$t->id(), $t->string('first_name')->nullable(), $t->timestamps()]);
+    Schema::create('orders', fn ($t) => [$t->id(), $t->string('name')->nullable(), $t->unsignedBigInteger('status_id'), $t->unsignedBigInteger('client_id')->nullable(),
+        $t->unsignedBigInteger('agent_id')->nullable(), $t->unsignedBigInteger('agency_id')->nullable(), $t->unsignedBigInteger('deliverer_id')->nullable(),
+        $t->unsignedBigInteger('warehouse_id')->nullable(), $t->timestamp('prepaid_at')->nullable(), $t->boolean('is_return')->default(false),
+        $t->boolean('is_exchange')->default(false), $t->timestamp('cancelled_at')->nullable(), $t->dateTime('scheduled_for')->nullable(), $t->timestamps()]);
+    Schema::create('order_products', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id')->nullable(),
+        $t->string('size')->nullable(), $t->integer('quantity')->default(1), $t->decimal('price', 10, 2)->default(0), $t->timestamps()]);
+    Schema::create('order_tracking_comprehensive_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('from_status_id')->nullable(),
+        $t->unsignedBigInteger('to_status_id'), $t->unsignedBigInteger('seller_id')->nullable(), $t->unsignedBigInteger('user_id')->nullable(),
+        $t->boolean('was_unassigned')->default(false), $t->boolean('was_reassigned')->default(false), $t->unsignedBigInteger('previous_seller_id')->nullable(),
+        $t->text('description')->nullable(), $t->timestamps()]);
+    Schema::create('order_activity_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id')->nullable(),
+        $t->string('actor_role')->nullable(), $t->string('action'), $t->text('description')->nullable(), $t->text('properties')->nullable(), $t->timestamps()]);
+    Schema::create('logistics_orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('rider_id')->nullable(),
+        $t->unsignedBigInteger('pickup_rider_id')->nullable(), $t->timestamp('departed_at')->nullable(), $t->string('status')->nullable(), $t->timestamps()]);
+    Schema::create('notifications', fn ($t) => [$t->uuid('id')->primary(), $t->string('type'), $t->morphs('notifiable'), $t->text('data'), $t->timestamp('read_at')->nullable(), $t->timestamps()]);
+    (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up();
+    Schema::create('agency_weekly_closures', fn ($t) => [$t->id(), $t->unsignedBigInteger('agency_id'), $t->date('period_start'), $t->date('period_end'),
+        $t->string('status', 24)->default('pendiente_archivo'), $t->decimal('final_approved_total', 12, 2)->nullable(), $t->timestamps()]);
+    (require database_path('migrations/2026_12_05_235500_create_agency_charges.php'))->up();
+    // .224: el motorizado de cada salida (pedido) y de cada pieza (caso)
+    (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
+
+    foreach (['Nuevo', 'Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Entregado', 'Cancelado', 'Rechazado', 'Programado para otro dia',
+        'Reprogramado para hoy', 'Novedad Solucionada', 'Novedades'] as $i => $name) {
+        DB::table('statuses')->insert(['id' => $i + 1, 'description' => $name]);
+    }
+    DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 4, 'description' => 'Agencia']]);
+    $week = json_encode(array_fill_keys(range(1, 6), ['09:00', '19:00']) + [7 => null]);
+    DB::table('users')->insert([
+        ['id' => 1, 'names' => 'Dueño', 'email' => 'a@x', 'role_id' => 1, 'agency_schedule' => null],
+        ['id' => 4, 'names' => 'PYP', 'email' => 'p@x', 'role_id' => 4, 'agency_schedule' => $week],
+        ['id' => 5, 'names' => 'Dalgo', 'email' => 'd@x', 'role_id' => 4, 'agency_schedule' => $week],
+    ]);
+    DB::table('warehouse_types')->insert([['id' => 1, 'code' => 'MAIN'], ['id' => 2, 'code' => 'AGENCY'], ['id' => 3, 'code' => 'TRANSIT']]);
+    DB::table('warehouses')->insert([
+        ['id' => 1, 'warehouse_type_id' => 1, 'code' => 'MAIN-001', 'name' => 'Almacén Principal', 'is_main' => true, 'user_id' => null, 'city_id' => null],
+        ['id' => 2, 'warehouse_type_id' => 2, 'code' => 'AG-PYP', 'name' => 'Bodega Agencia: PYP', 'is_main' => false, 'user_id' => 4, 'city_id' => 1],
+        ['id' => 3, 'warehouse_type_id' => 2, 'code' => 'AG-DALGO', 'name' => 'Bodega Agencia: Dalgo', 'is_main' => false, 'user_id' => 5, 'city_id' => 2],
+        ['id' => 9, 'warehouse_type_id' => 3, 'code' => Warehouse::TRANSIT_CODE, 'name' => 'En tránsito', 'is_main' => false, 'user_id' => null, 'city_id' => null],
+    ]);
+    (new ReflectionProperty(Warehouse::class, 'transitId'))->setValue(null, null);
+    DB::table('products')->insert([['id' => 50, 'title' => 'Solo Brillo', 'price' => 20], ['id' => 60, 'title' => 'Comprimax', 'price' => 30]]);
+    DB::table('product_variants')->insert([['id' => 601, 'product_id' => 60, 'title' => 'S', 'key' => 's'], ['id' => 602, 'product_id' => 60, 'title' => 'M', 'key' => 'm']]);
+    DB::table('clients')->insert(['id' => 9, 'first_name' => 'Ana']);
+    DB::table('inventories')->insert([['warehouse_id' => 2, 'product_id' => 50, 'quantity' => 20], ['warehouse_id' => 2, 'product_id' => 60, 'quantity' => 10],
+        ['warehouse_id' => 3, 'product_id' => 50, 'quantity' => 20]]);
+    DB::table('inventory_variants')->insert([['warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 5], ['warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 602, 'quantity' => 5]]);
+    DB::table('inventory_movements')->insert([
+        ['product_id' => 50, 'to_warehouse_id' => 2, 'quantity' => 20, 'movement_type' => 'in', 'reference_type' => 'Manual', 'created_at' => now()->subDays(60)],
+        ['product_id' => 60, 'to_warehouse_id' => 2, 'quantity' => 10, 'movement_type' => 'in', 'reference_type' => 'Manual', 'created_at' => now()->subDays(60)],
+        ['product_id' => 50, 'to_warehouse_id' => 3, 'quantity' => 20, 'movement_type' => 'in', 'reference_type' => 'Manual', 'created_at' => now()->subDays(60)],
+    ]);
+    // «Por devolver» encendido con su interruptor (.218), sin el punto cero
+    Setting::set(PuntoCero::SETTING, '');
+    Setting::set(CustodyCases::SETTING_SWITCH, now()->subDay()->format('Y-m-d H:i:s'));
+    $this->withoutMiddleware(EnforceAgencyChatGate::class);
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+/**
+ * Un pedido de la agencia ($agencia) con sus líneas [[producto, talla]] que pasa por estos estados, como en el sistema (el
+ * registro y el stock). Con $rider, ese es el motorizado anotado al salir.
+ */
+function mdPedido(int $id, array $estados, ?string $rider = null, array $lineas = [[50, null]], int $agencia = 4): Order
+{
+    $st = DB::table('statuses')->pluck('id', 'description');
+    DB::table('orders')->insert(['id' => $id, 'name' => "#{$id}", 'status_id' => $st['Nuevo'], 'agency_id' => $agencia, 'client_id' => 9,
+        'rider_name' => $rider, 'rider_at' => $rider ? now() : null, 'created_at' => now()->subDays(2), 'updated_at' => now()->subDays(2)]);
+    foreach ($lineas as [$product, $variant]) {
+        DB::table('order_products')->insert(['order_id' => $id, 'product_id' => $product, 'variant_id' => $variant, 'quantity' => 1]);
+    }
+    foreach ($estados as $estado) {
+        mdPasa($id, $estado);
+    }
+
+    return Order::find($id);
+}
+
+function mdPasa(int $id, string $estado): void
+{
+    $st = DB::table('statuses')->pluck('id', 'description');
+    DB::table('orders')->where('id', $id)->update(['status_id' => $st[$estado], 'updated_at' => now()]);
+    DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => $id, 'to_status_id' => $st[$estado], 'user_id' => 1, 'created_at' => now(), 'updated_at' => now()]);
+    app(OrderStock::class)->sync(Order::find($id));
+}
+
+function mdCaso(int $order, int $product = 50): CustodyCase
+{
+    return CustodyCase::where('order_id', $order)->where('product_id', $product)->firstOrFail();
+}
+
+describe('la pieza guarda quién la tenía', function () {
+    it('al abrirse el caso copia el motorizado del pedido; si después lo despacha otro, la pieza sigue siendo del primero', function () {
+        mdPedido(1, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Rechazado'], 'Pedro');
+        DB::table('orders')->where('id', 1)->update(['rider_name' => 'Luis']);
+
+        expect(mdCaso(1)->rider_name)->toBe('Pedro')
+            ->and(collect(mdCaso(1)->events)->first()['text'])->toContain('Lo tiene: Pedro');
+
+        // La columna «Por recibir» y la ventana del día siguiente lo muestran en cada pieza
+        Sanctum::actingAs(User::find(4));
+        expect($this->getJson('/api/custody/agency')->json('data.0.pieces.0.rider'))->toBe('Pedro');
+
+        // Sin motorizado anotado, la pieza queda sin nombre
+        mdPedido(2, ['Asignar a agencia', 'En ruta', 'Cancelado']);
+        expect(mdCaso(2)->rider_name)->toBeNull();
+    });
+
+    it('si el pedido pasa a otra agencia, el pedido olvida el nombre pero la pieza que vuelve a la primera lo guarda', function () {
+        $order = mdPedido(1, ['Asignar a agencia', 'En ruta'], 'Pedro');
+
+        $order->agency_id = 5; // el pedido se cambia de agencia (como lo hace el sistema: el stock lo mueve OrderStock)
+        $order->save();
+        app(OrderStock::class)->sync($order);
+
+        expect($order->fresh()->rider_name)->toBeNull()
+            ->and(CustodyCase::where('order_id', 1)->sole())->toMatchArray(['agency_id' => 4, 'rider_name' => 'Pedro']);
+    });
+
+    it('la pieza que se retira en un cambio también', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Entregado'], 'María');
+        DB::table('orders')->where('id', 1)->update(['is_exchange' => true]);
+        app(OrderStock::class)->intakeDefective(Order::find(1));
+
+        expect(CustodyCase::where('order_id', 1)->where('kind', 'exchange')->sole()->rider_name)->toBe('María');
+    });
+});
+
+describe('el dueño', function () {
+    it('ve el motorizado de cada pieza en «Piezas en la calle», en su línea de tiempo y en el justificante', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        mdPedido(2, ['Asignar a agencia', 'En ruta'], 'María');
+        Sanctum::actingAs(User::find(1));
+
+        $data = $this->getJson('/api/custody/overview')->assertOk()->json('data');
+        expect($data['open'][0]['rider'])->toBe('Pedro')
+            ->and(collect($data['street'])->firstWhere('order_id', 2)['rider'])->toBe('María');
+
+        $id = mdCaso(1)->id;
+        expect(collect($this->getJson("/api/custody/cases/{$id}")->json('data.history'))->pluck('text')->implode(' '))->toContain('Lo tiene: Pedro');
+        $this->getJson("/api/custody/cases/{$id}/statement")->assertOk()->assertJsonPath('data.rider', 'Pedro');
+    });
+});

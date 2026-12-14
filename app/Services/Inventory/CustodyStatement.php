@@ -39,6 +39,7 @@ class CustodyStatement
             'agency' => $agency,
             'piece' => $piece,
             'why' => (string) $case->why,
+            'rider' => $case->rider_name, // .224: quién tenía la pieza (null: sin motorizado anotado)
             'missing' => $missing,
             'price' => round($price, 2),
             'value' => round($missing * $price, 2),

@@ -179,6 +179,9 @@ class CustodyCases
 
         $agency = User::find($agencyId);
         $due = self::dueAt($agency, now());
+        // .224: quién tenía la pieza al abrirse (una copia: si después lo despacha otro, la pieza sigue siendo del primero). Si
+        // el caso se abre porque el pedido pasó a otra agencia, el nombre ya se borró del pedido: vale el de antes.
+        $rider = $order->getAttribute('rider_name') ?? $order->getOriginal('rider_name');
         $case = new CustodyCase([
             'kind' => $kind,
             'order_id' => $order->id,
@@ -193,8 +196,11 @@ class CustodyCases
             'due_at' => $due,
             'unit_cost_usd' => $this->unitCost($productId),
         ]);
+        if ($rider !== null) {
+            $case->rider_name = $rider;
+        }
         $this->event($case, 'opened', "{$why}. {$qty} pieza(s) de {$what} quedan «Por devolver» en " . ($agency?->names ?? 'la agencia')
-            . ': hay que traerlas antes del ' . $this->when($due) . '.');
+            . ': hay que traerlas antes del ' . $this->when($due) . '.' . ($rider !== null ? " Lo tiene: {$rider}." : ''));
         $case->save();
 
         return $case;
@@ -501,7 +507,10 @@ class CustodyCases
             ->orderBy('due_at')->get();
         $street = collect(app(HoldRelease::class)->streetOverdue())
             ->filter(fn ($o) => (int) Order::whereKey($o['id'])->value('agency_id') === $agencyId && $o['since_at'] < now()->startOfDay()->timestamp)
-            ->values()->all();
+            ->values();
+        // .224: con el motorizado anotado de cada pedido
+        $riders = $street->isEmpty() ? collect() : Order::whereIn('id', $street->pluck('id')->all())->get()->pluck('rider_name', 'id');
+        $street = $street->map(fn ($o) => $o + ['rider' => $riders[$o['id']] ?? null])->all();
 
         return ['pieces' => $cases->map(fn (CustodyCase $c) => $this->present($c))->values()->all(), 'street' => $street];
     }
@@ -634,6 +643,7 @@ class CustodyCases
             'client' => (string) ($order?->client?->first_name ?? ''),
             'agency_id' => (int) $c->agency_id,
             'agency' => (string) (User::whereKey($c->agency_id)->value('names') ?? ''),
+            'rider' => $c->rider_name, // .224: quién tenía la pieza al abrirse (null: «Sin motorizado anotado»)
             'product' => $this->pieceLabel($c->product_id, null),
             'size' => $c->variant_id ? (string) ProductVariant::whereKey($c->variant_id)->value('title') : null,
             'remaining' => $c->remaining(),
@@ -666,7 +676,7 @@ class CustodyCases
     {
         $st = DB::table('statuses')->whereIn('description', HoldRelease::STREET)->pluck('description', 'id');
         $orders = Order::whereIn('status_id', $st->keys()->all())->whereNotNull('agency_id')
-            ->when($agencyId, fn ($q) => $q->where('agency_id', $agencyId))->get(['id', 'name', 'status_id', 'agency_id', 'updated_at']);
+            ->when($agencyId, fn ($q) => $q->where('agency_id', $agencyId))->get(); // .224: también el motorizado anotado
         if ($orders->isEmpty()) {
             return [];
         }
@@ -683,6 +693,7 @@ class CustodyCases
                 'order_id' => (int) $order->id,
                 'order' => $order->number_label,
                 'agency' => (string) ($names[$order->agency_id] ?? ''),
+                'rider' => $order->getAttribute('rider_name'), // .224
                 'status' => (string) $st[$order->status_id],
                 'pieces' => (int) $held->sum('quantity'),
                 'products' => $held->map(fn ($h) => $this->pieceLabel($h['product_id'], $h['variant_id']) . ($h['quantity'] > 1 ? " ×{$h['quantity']}" : ''))->implode(', '),
@@ -743,7 +754,8 @@ class CustodyCases
         };
     }
 
-    private function pieceLabel(int $productId, ?int $variantId): string
+    /** "Comprimax (talla M)". Pública desde la .224 (la barra de la agencia, Inventory\RiderDebts). */
+    public function pieceLabel(int $productId, ?int $variantId): string
     {
         $p = DB::table('products')->where('id', $productId)->first(['title', 'showable_name']);
         $name = trim(preg_replace('/\p{Cf}/u', '', (string) ($p ? ($p->title ?: $p->showable_name) : "producto {$productId}")));
@@ -761,8 +773,8 @@ class CustodyCases
         }
     }
 
-    /** "hoy 3:20 p. m.", "ayer…", "mañana…" o "05/12 3:20 p. m." (hora de Venezuela): lo que se lee de un vistazo. */
-    private function near(Carbon $at): string
+    /** "hoy 3:20 p. m.", "ayer…", "mañana…" o "05/12 3:20 p. m." (hora de Venezuela): lo que se lee de un vistazo. Pública desde la .224. */
+    public function near(Carbon $at): string
     {
         $at = $at->copy()->setTimezone(config('app.timezone'));
         $time = $at->format('g:i') . ($at->format('A') === 'AM' ? ' a. m.' : ' p. m.');

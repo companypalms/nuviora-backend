@@ -19,6 +19,7 @@ class CustodyCase extends Model
         'transfer_id', 'purchase_id', // .204: lo que no cuadró al recibir
         'count_id', // .205: lo que faltó en un conteo
         'explanation', // .207: el faltante en palabras simples
+        'rider_name', // .224: quién tenía la pieza al abrirse (Agencies\AgencyRiders)
     ];
 
     protected $casts = [
