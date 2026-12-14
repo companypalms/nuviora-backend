@@ -274,6 +274,19 @@ describe('.224: qué se pide (ProposalRules)', function () {
         expect($plan(['skip' => [410], 'prev' => [377 => ['format']]]))->toMatchArray(['reference_id' => 377, 'piece_test' => 'winner_hook',
             'iterate' => 'el hook (los primeros segundos)']);
     });
+
+    it('revisión de la .224: no se varía un creativo que descansa (.116: «No pidas más versiones»)', function () use ($angles) {
+        $creativos = [410 => urgCreativo(410, 'C0410'),
+            388 => urgCreativo(388, 'C0388', 'promising', 'video', 5) + ['rest' => 'No pidas más versiones de este creativo hasta el 20/12: perdieron sus últimas 3 iteraciones.'],
+            377 => urgCreativo(377, 'C0377', 'intermediate', 'image', 2)];
+        $d = [7 => urgDecision(7, 'DrainBlast', ['creatives' => $creativos, 'winner' => urgGanador(410, 'C0410')]) + $angles];
+        $plan = fn (array $iterations) => ProposalRules::plan($d, [7 => ['2026-12-14']], [], [], $iterations, false, [7 => ['iterate_only' => true]])[0];
+
+        // el ganador ocupado: C0388 descansa, así que la imagen C0377
+        expect($plan(['skip' => [410]]))->toMatchArray(['reference_id' => 377, 'piece_test' => 'format']);
+        // si solo queda el que descansa, no se pide
+        expect($plan(['skip' => [410, 377]])['needs_reference'])->toBeTrue();
+    });
 });
 
 describe('.224: el pedido se anota de verdad (QueueProposer y BatchAsks)', function () {

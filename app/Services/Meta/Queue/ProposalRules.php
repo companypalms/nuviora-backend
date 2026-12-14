@@ -175,7 +175,7 @@ final class ProposalRules
      * `.224` (meta-ads-3; dueño, 14/12/2026, sin ficha: "una variación de un creativo que funciona, con la plantilla y sin la
      * IA"): el batch urgente de la escalera de un producto sin ficha. Una variación (sin ideas nuevas) del ganador o, si está
      * ocupado, del primero libre de references(), con la regla de una variación a la vez y sin repetir el tipo (`.133`,
-     * IterationRules: los de $iterations['skip'] tienen una variación sin resultado). Si no queda ninguno libre, needs_reference:
+     * IterationRules: los de $iterations['skip'] tienen una variación sin resultado), y nunca de uno que descansa (`.116`). Si no queda ninguno libre, needs_reference:
      * no se pide y la misión dice por qué. Lo redacta la plantilla (QueueWriter::example), nunca la IA.
      */
     private static function variation(array $d, array $city, array $iterations = []): array
@@ -190,8 +190,11 @@ final class ProposalRules
         }
         $ref = null;
         $test = null;
+        // Revisión de la .224: tampoco uno que descansa (`.116`, «No pidas más versiones»: su ángulo descansa o perdieron sus
+        // últimas iteraciones). El ganador ya viene sin esos (MetaDecisions)
+        $rested = array_map('intval', array_column(array_filter($d['creatives'] ?? [], fn ($c) => !empty($c['rest'])), 'id'));
         foreach ($pool as $r) {
-            if (in_array((int) $r['id'], $iterations['skip'] ?? [], true)) {
+            if (in_array((int) $r['id'], $iterations['skip'] ?? [], true) || in_array((int) $r['id'], $rested, true)) {
                 continue;
             }
             $natural = ($r['type'] ?? null) === 'image' ? 'format' : ($r['iterate_key'] === null ? 'winner_hook' : (self::PIECE_TEST[$r['iterate_key']] ?? 'iteration'));
