@@ -3182,11 +3182,15 @@ class OrderController extends Controller
             return response()->json(['status' => false, 'message' => collect($errors)->flatten()->first(), 'full' => isset($errors['full'])], 422);
         }
 
-        $orderArray = $order->fresh(['status', 'agency', 'warehouse', 'deliverer', 'city', 'agent', 'client'])->toArray();
+        $fresh = $order->fresh(['status', 'agency', 'warehouse', 'deliverer', 'city', 'agent', 'client']);
+        $orderArray = $fresh->toArray();
         $orderArray['stock_elsewhere'] = ($orderArray['status']['description'] ?? null) === OrderStatus::SIN_STOCK
             ? $order->getStockAvailabilityElsewhere() : [];
 
-        return response()->json(['status' => true, 'message' => $message, 'order' => $orderArray]);
+        // .222 (pedidos-6): saliendo de "Sin Stock" se puede repartir a otra vendedora (o quedar sin ninguna); can_view dice
+        // si quien lo movió todavía lo puede abrir (la líder, si quedó en su grupo), para que el panel lo saque de su tablero
+        return response()->json(['status' => true, 'message' => $message, 'order' => $orderArray,
+            'can_view' => $this->userCanAccessOrder($fresh, Auth::user())]);
     }
     public function autoAssignAllLogistics(Request $request)
     {

@@ -171,6 +171,35 @@ describe('«Cambiar ciudad o agencia» desde «Sin Stock»', function () {
             ->and($message)->toContain('se reparte sola');
     });
 
+    it('le dice a la líder si todavía puede abrir el pedido: solo si quedó con ella o con una de su grupo', function () {
+        // Gigi lidera a Ana; Lola es de otro grupo
+        PedidosBase::grupo($this->gigi, [$this->ana]);
+        $lola = PedidosBase::rol('Vendedor', 'Lola', 12);
+        $repartos = [null, $lola, $this->ana];
+        $this->assigner->shouldReceive('assignOne')->times(3)->andReturnUsing(function (Order $o) use (&$repartos) {
+            $seller = array_shift($repartos);
+            if ($seller) {
+                $o->update(['agent_id' => $seller->id]);
+            }
+
+            return $seller;
+        });
+        Sanctum::actingAs($this->gigi);
+
+        $puede = function () {
+            $order = PedidosBase::pedidoEn('Sin Stock', ['agent_id' => 11, 'previous_status_id' => PedidosBase::estado('Nuevo'), 'agency_id' => 20,
+                'warehouse_id' => $this->dalgo, 'city_id' => 1]);
+            PedidosBase::linea($order, 50);
+
+            return $this->putJson("/api/orders/{$order->id}/logistics", ['city_id' => 2, 'agency_id' => 22])->assertOk()->json('can_view');
+        };
+
+        // Sin vendedora o con una de fuera del grupo, el panel lo saca de su tablero (antes le salía «No tienes permiso»)
+        expect($puede())->toBeFalse()
+            ->and($puede())->toBeFalse()
+            ->and($puede())->toBeTrue();
+    });
+
     it('si antes estaba en un estado de la vendedora, vuelve a él con ella y no se reparte', function () {
         $this->assigner->shouldNotReceive('assignOne');
         $order = PedidosBase::pedidoEn('Sin Stock', ['agent_id' => 11, 'previous_status_id' => PedidosBase::estado('Llamado 1'), 'agency_id' => 20,
