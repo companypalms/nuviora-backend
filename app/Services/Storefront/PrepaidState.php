@@ -59,8 +59,9 @@ final class PrepaidState
         if (!$front || !StorefrontRules::rateOff($front->rate, $front->system_rate)) {
             return null;
         }
+        // sin tasa (el sistema no tenía y la landing no mandó la suya), el pago también quedó sin tasa
         $still = OrderPayment::where('order_id', $orderId)->whereIn('method', ['PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES'])->pluck('rate')
-            ->contains(fn ($r) => $r !== null && abs((float) $r - (float) $front->rate) < 0.0001);
+            ->contains(fn ($r) => $front->rate === null ? $r === null : ($r !== null && abs((float) $r - (float) $front->rate) < 0.0001));
 
         return $still ? $front : null;
     }

@@ -471,18 +471,19 @@ final class StorefrontRules
     /**
      * `.223`: si el pago por adelantado queda en «Revisar»: se aleja más de 5,0 % (para arriba o para abajo) o el sistema no
      * tenía tasa. Compara el % ya redondeado a un decimal, el mismo que se ve en pantalla (sin redondear, 380 contra 400 da
-     * 5,000000000000004 %). Un pedido de antes de la `.223` (sin la del sistema guardada) no se compara.
+     * 5,000000000000004 %). Un pedido de antes de la `.223` (sin la del sistema guardada) no se compara. Sin la del sistema es
+     * «Revisar» también si la landing no mandó la suya (el pedido queda sin tasa: no se sabe cuántos Bs eran).
      */
     public static function rateOff(?float $page, ?float $system): bool
     {
-        if ($page === null || $system === null) {
+        if ($system === null) {
             return false;
         }
         if ($system <= 0) {
             return true;
         }
 
-        return abs(self::rateGap($page, $system)) > self::RATE_GAP_MAX_PCT;
+        return $page !== null && abs(self::rateGap($page, $system)) > self::RATE_GAP_MAX_PCT;
     }
 
     /** `.223`: el aviso del pago con la tasa que se alejó: las dos tasas y cuántos Bs serían con la del sistema (null si no se aleja). */
@@ -490,6 +491,9 @@ final class StorefrontRules
     {
         if (!self::rateOff($page, $system)) {
             return null;
+        }
+        if ($page === null) {
+            return 'Revisar pago: el sistema no tenía la tasa Binance del día y la tienda no mandó la suya, así que no se pudo comparar ni saber cuántos Bs tenía que pagar. Revisa el pago antes de confirmarlo.';
         }
         $shop = 'Bs ' . number_format($page, 2, ',', '.');
         if ($system <= 0) {
@@ -505,7 +509,8 @@ final class StorefrontRules
 
     /**
      * `.223`: «La tasa de hoy» en «Formulario de la tienda»: la última tasa que mandó la landing ({rate, at}, o null) al lado
-     * de la Binance del sistema. Si la landing manda 0, el formulario usa la del sistema: no se compara.
+     * de la Binance del sistema. Si la landing manda 0, el formulario usa la del sistema: no se compara. Sin la del sistema,
+     * off siempre (cada pago por adelantado queda en «Revisar», mande lo que mande la landing).
      *
      * @param ?array{rate: float, at: string} $page
      * @return array{page: ?float, page_at: ?string, system: float, gap_pct: ?float, off: bool, max_pct: int}
@@ -516,7 +521,8 @@ final class StorefrontRules
         $compared = $rate !== null && $rate > 0;
 
         return ['page' => $rate, 'page_at' => $rate !== null ? ($page['at'] ?? null) : null, 'system' => $system,
-            'gap_pct' => $compared ? self::rateGap($rate, $system) : null, 'off' => $compared && self::rateOff($rate, $system), 'max_pct' => self::RATE_GAP_MAX_PCT];
+            'gap_pct' => $compared ? self::rateGap($rate, $system) : null, 'off' => $system <= 0 || ($compared && self::rateOff($rate, $system)),
+            'max_pct' => self::RATE_GAP_MAX_PCT];
     }
 
     /**

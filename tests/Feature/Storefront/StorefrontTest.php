@@ -1268,6 +1268,25 @@ describe('.223: la tasa que se aleja', function () {
             ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('seller');
     });
 
+    it('sin la tasa del sistema y sin la de la landing, también «Revisar» (no se confirma solo un pago que no se pudo comparar)', function () {
+        App\Models\Setting::set('rate_binance_usd', 0);
+        ($this->pagar)('0');
+        $order = Order::first();
+        $check = ($this->leido)(15450);
+
+        expect(StorefrontOrder::first()->rate)->toBeNull()
+            ->and(StorefrontOrder::first()->system_rate)->toBe(0.0)
+            ->and(collect($check->issues)->firstWhere('code', 'store_rate')['text'] ?? null)->toContain('la tienda no mandó la suya')
+            ->and($check->status)->toBe('warning')
+            ->and(App\Services\Storefront\PrepaidMessages::state($order->id))->toBe('review')
+            ->and(App\Services\Storefront\PrepaidState::of($order)['state'])->toBe('rate');
+        Sanctum::actingAs(User::find(1));
+        $r = $this->getJson('/api/store-form')->assertOk();
+        expect($r->json('rate_check.off'))->toBeTrue()
+            ->and($r->json('orders.0.rate'))->toBeNull()
+            ->and($r->json('orders.0.rate_review'))->toBe('pending');
+    });
+
     it('el ilegible también lleva el aviso', function () {
         ($this->pagar)('300');
         $check = ($this->leido)(0, 'ilegible');

@@ -349,6 +349,18 @@ describe('.223: la tasa del pago por adelantado', function () {
                 . 'la tienda (Bs 300,00 por dólar). Revisa el pago antes de confirmarlo.');
     });
 
+    it('sin la tasa del sistema ni la de la landing, también «Revisar» (no se sabe cuántos Bs eran)', function () {
+        expect(StorefrontRules::rateOff(null, 0))->toBeTrue()
+            ->and(StorefrontRules::rateGap(null, 0))->toBeNull()
+            ->and(StorefrontRules::rateIssue(null, 0, 51.5))->toBe('Revisar pago: el sistema no tenía la tasa Binance del día y la tienda no mandó la suya, así '
+                . 'que no se pudo comparar ni saber cuántos Bs tenía que pagar. Revisa el pago antes de confirmarlo.')
+            // un pedido de antes de la .223 sigue sin compararse
+            ->and(StorefrontRules::rateOff(null, null))->toBeFalse()
+            // en el panel, sin la del sistema siempre en rojo, mande lo que mande la landing (o si nadie la abrió todavía)
+            ->and(StorefrontRules::rateCheck(['rate' => 0.0, 'at' => '2026-12-14 10:42:00'], 0)['off'])->toBeTrue()
+            ->and(StorefrontRules::rateCheck(null, 0)['off'])->toBeTrue();
+    });
+
     it('lo que ve el panel', function () {
         expect(StorefrontRules::rateCheck(['rate' => 380.0, 'at' => '2026-12-14 10:42:00'], 400))
             ->toBe(['page' => 380.0, 'page_at' => '2026-12-14 10:42:00', 'system' => 400.0, 'gap_pct' => -5.0, 'off' => false, 'max_pct' => 5])
