@@ -1534,15 +1534,43 @@ class OrderController extends Controller
 
         $this->applyKanbanWindow($query, $request, $user);
 
-        $orders = $query->paginate($perPage);
+        // .222 (diseno-1): al bajar por una columna, el tablero sigue desde la última tarjeta que mandó el servidor
+        // («after» = su updated_at|id, con el mismo orden de arriba) y no por páginas: así no se salta pedidos aunque
+        // mientras tanto se muevan otros de la columna. Sin «after», por páginas como siempre (la vista sencilla).
+        $orders = null;
+        if ($request->filled('after')) {
+            $after = $request->input('after');
+            if (!is_string($after) || !preg_match('/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)$/', $after, $cursor)) {
+                return response()->json(['status' => false, 'message' => 'El cursor «after» no es válido: va como «AAAA-MM-DD HH:MM:SS|id».'], 422);
+            }
+            // El total es el de toda la columna, no el de lo que queda
+            $total = $query->clone()->toBase()->getCountForPagination();
+            $query->where(function ($q) use ($cursor) {
+                $q->where('orders.updated_at', '<', $cursor[1])
+                  ->orWhere(function ($q2) use ($cursor) {
+                      $q2->where('orders.updated_at', '=', $cursor[1])->where('orders.id', '<', (int) $cursor[2]);
+                  });
+            });
+            $rows = $query->take($perPage + 1)->get();
+            $hasMore = $rows->count() > $perPage;
+            $items = $rows->take($perPage)->all();
+        } else {
+            $orders = $query->paginate($perPage);
+            $items = $orders->items();
+            $hasMore = $orders->currentPage() < $orders->lastPage();
+        }
+
+        // El cursor de la última que se manda, ANTES de syncStockStatus (que puede guardarla y cambiarle updated_at)
+        $last = $items ? $items[array_key_last($items)] : null;
+        $nextCursor = $last ? $last->getRawOriginal('updated_at') . '|' . $last->id : null;
 
         $binanceRate = \App\Models\Setting::where('key', '=', 'rate_binance_usd')->first()?->value ?? 0;
         $bcvRate = \App\Models\Setting::where('key', '=', 'rate_bcv_usd')->first()?->value ?? 0;
 
         // .197: el stock, los WhatsApp sin leer y las tasas de toda la página, de una vez
-        app(\App\Services\Orders\OrderListData::class)->load($orders->items());
+        app(\App\Services\Orders\OrderListData::class)->load($items);
 
-        $mappedData = collect($orders->items())->map(function ($order) use ($binanceRate, $bcvRate) {
+        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate) {
             // Check and sync status ONLY if it's not already in terminal status
             $order->syncStockStatus();
             
@@ -1573,6 +1601,19 @@ class OrderController extends Controller
             return $orderArray;
         });
 
+        if ($orders === null) {
+            return response()->json([
+                'status' => true,
+                'data'   => $mappedData,
+                'meta'   => [
+                    'per_page'    => $perPage,
+                    'total'       => $total,
+                    'next_cursor' => $nextCursor,
+                    'has_more'    => $hasMore,
+                ],
+            ]);
+        }
+
         return response()->json([
             'status' => true,
             'data'   => $mappedData,
@@ -1581,6 +1622,8 @@ class OrderController extends Controller
                 'per_page'     => $orders->perPage(),
                 'total'        => $orders->total(),
                 'last_page'    => $orders->lastPage(),
+                'next_cursor'  => $nextCursor,
+                'has_more'     => $hasMore,
             ],
         ]);
     }
@@ -1698,7 +1741,8 @@ class OrderController extends Controller
 
             $grouped[$statusName] = [
                 'items' => [],
-                'total' => $total
+                'total' => $total,
+                'next_cursor' => null,
             ];
 
             if ($total > 0) {
@@ -1708,6 +1752,11 @@ class OrderController extends Controller
                     ->take(15)
                     ->get();
                 $listData->load($orders);
+
+                // .222 (diseno-1): desde dónde sigue la columna al bajar (GET /orders con after), tomado ANTES de
+                // syncStockStatus, que puede guardar la orden y cambiarle updated_at
+                $last = $orders->last();
+                $grouped[$statusName]['next_cursor'] = $last ? $last->getRawOriginal('updated_at') . '|' . $last->id : null;
 
                 foreach ($orders as $order) {
                     $order->syncStockStatus();
