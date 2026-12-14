@@ -2,8 +2,10 @@
 
 namespace App\Services\Agencies;
 
+use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\User;
+use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\HoldRelease;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -21,7 +23,8 @@ use Illuminate\Support\Facades\DB;
  * - La lista de la agencia: los que usó en los últimos 90 días (en sus pedidos y en sus carreras), el más reciente primero.
  *   Cada agencia ve solo los suyos. Si un pedido pasa a otra agencia, su motorizado se borra (App\Models\Order::booted).
  * - El rol Agencia no puede dejarlo vacío (422 «Elige el motorizado que lleva el pedido.»). Admin, Gerente y los demás sí:
- *   de «Asignado a repartidor» a «En ruta» sigue el mismo; una salida nueva sin nombre queda «Sin motorizado anotado».
+ *   de «Asignado a repartidor» a «En ruta» sigue el mismo (revisión de la .224: también de «Novedades» o «Novedad
+ *   Solucionada» si la pieza salió con él); una salida nueva sin nombre queda «Sin motorizado anotado».
  */
 final class AgencyRiders
 {
@@ -123,8 +126,15 @@ final class AgencyRiders
                 return ['ok' => false, 'message' => self::REQUIRED];
             }
 
-            // Admin o Gerente sin nombre: de «Asignado a repartidor» a «En ruta» sigue el mismo; una salida nueva queda sin nombre
-            return ['ok' => true, 'set' => !in_array($from, HoldRelease::STREET, true), 'name' => null];
+            // Admin o Gerente sin nombre: de «Asignado a repartidor» a «En ruta» sigue el mismo; una salida nueva queda sin nombre.
+            // Revisión de la .224: de «Novedades» o «Novedad Solucionada» también sigue el mismo si la pieza salió con él
+            // (CustodyCases::leftWithRider): casi siempre es el mismo motorizado que vuelve a salir. Si el pedido nunca salió
+            // desde que volvió, el nombre es de una salida vieja y se borra.
+            $keep = in_array($from, HoldRelease::STREET, true)
+                || (in_array($from, [OrderStatus::NOVEDADES, OrderStatus::NOVEDAD_SOLUCIONADA], true)
+                    && $order->getAttribute('rider_name') !== null && app(CustodyCases::class)->leftWithRider($order) !== null);
+
+            return ['ok' => true, 'set' => !$keep, 'name' => null];
         }
 
         return ['ok' => true, 'set' => true, 'name' => $this->resolve($order->agency_id ? (int) $order->agency_id : null, $name)];

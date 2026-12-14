@@ -289,6 +289,29 @@ describe('la barra: lo que sigue con el motorizado después del cierre', functio
     });
 });
 
+describe('revisión de la .224', function () {
+    it('Admin o Gerente sin nombre, de «Novedades» o «Novedad Solucionada» a «En ruta»: sigue el mismo si la pieza salió con él', function () {
+        $admin = User::find(1);
+        $riders = app(\App\Services\Agencies\AgencyRiders::class);
+
+        // Salió con Pedro, novedad, solucionada: vuelve a salir sin nombre → sigue Pedro (no se borra)
+        $salio = mdPedido(1, ['Asignar a agencia', 'En ruta', 'Novedades', 'Novedad Solucionada'], 'Pedro');
+        expect($riders->departure($salio, $admin, null, 'Novedad Solucionada', 'En ruta'))->toMatchArray(['ok' => true, 'set' => false])
+            ->and($riders->departure($salio, $admin, '  ', 'Novedades', 'En ruta'))->toMatchArray(['ok' => true, 'set' => false]);
+
+        // El nombre es de una salida vieja: volvió (la pieza regresó), se mandó otra vez y la novedad se reportó sin salir
+        $viejo = mdPedido(2, ['Asignar a agencia', 'En ruta', 'Cancelado'], 'Pedro');
+        Carbon::setTestNow('2026-12-07 17:00:00');
+        foreach (['Asignar a agencia', 'Novedades', 'Novedad Solucionada'] as $estado) {
+            mdPasa(2, $estado);
+        }
+        expect($riders->departure($viejo->fresh(), $admin, null, 'Novedad Solucionada', 'En ruta'))->toMatchArray(['ok' => true, 'set' => true, 'name' => null]);
+
+        // La agencia siempre tiene que decirlo
+        expect($riders->departure($salio, User::find(4), null, 'Novedad Solucionada', 'En ruta'))->toMatchArray(['ok' => false]);
+    });
+});
+
 describe('el dueño', function () {
     it('ve el motorizado de cada pieza en «Piezas en la calle», en su línea de tiempo y en el justificante', function () {
         mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
