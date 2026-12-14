@@ -244,7 +244,8 @@ class CampaignRules
      *     mínimo, se salta;
      *  3. si tampoco se recuperó, pausar la ciudad. `.221`: nunca sin haberle dado su batch: en el mínimo y sin nada que lanzar,
      *     se espera el batch urgente `batch_wait_days` días cerrados; si no llega, se pausa.
-     * Lo que ya se hizo en esos días cuenta: un batch que entró o una bajada (también a mano). "Se recuperó": en los últimos días
+     * Lo que ya se hizo en esos días cuenta: un batch que entró o una bajada (también a mano). `.224` (meta-ads-7): solo una bajada
+     * que dejó el presupuesto en `floor_tested_max` o menos (MetaDecisions::ladder); con otra, toca igual bajar al mínimo. "Se recuperó": en los últimos días
      * cerrados de la espera vendió debajo del BE. Dueño (11/12/2026: "el único que está activo pues está soportando todo el peso
      * del presupuesto… lo correcto sería meter por lo menos 2 batch nuevos"): con `few_running_ads` anuncios corriendo o menos
      * (apagados o rechazados por Meta), no se baja ni se pausa mientras haya batches para lanzar: se lanzan `few_launch`.

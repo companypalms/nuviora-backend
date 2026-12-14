@@ -268,6 +268,15 @@ describe('.220: la escalera de una campaña que no deja dinero en 3 días', func
         expect($a['key'])->toBe('wait')->and($a['cooldown']['held'])->toBe('bajar el presupuesto');
     });
 
+    it('.224: una bajada que no dejó el presupuesto en $30 o menos no es el paso del mínimo: después del batch, se baja a $25', function () use ($flexi, $l, $batch) {
+        // FlexiStep, de $106,80 a $96,12 a mano: MetaDecisions::ladder ya no la trae como «lowered»
+        $a = $flexi($l(['batch' => $batch(2), 'lowered' => null]) + ['budget' => 96.12]);
+        expect($a['key'])->toBe('decrease')->and($a['to'])->toBe(25.0)->and($a['floor'])->toBeTrue();
+        expect(DecisionSettings::defaults()['floor_tested_max'])->toBe(30.0)
+            ->and(DecisionSettings::normalize(['floor_tested_max' => 3])['floor_tested_max'])->toBe(30.0)
+            ->and(DecisionSettings::normalize(['floor_tested_max' => 28])['floor_tested_max'])->toBe(28.0);
+    });
+
     it('en Reglas: los $25, los 2 días, el 3×C y los 2 anuncios', function () {
         $d = DecisionSettings::defaults();
         expect([$d['floor_budget'], $d['floor_days'], $d['chronic_batch_days'], $d['ladder_min_cpa'], $d['few_running_ads'], $d['few_launch']])

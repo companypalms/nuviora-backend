@@ -36,6 +36,21 @@ describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function 
         // sin racha, no hay escalera
         expect(MetaDecisions::ladder($h, ['adsets' => []], '1', null, '2026-12-10', 2))->toBeNull();
     });
+
+    // .224 (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o menos")
+    it('.224: solo una bajada a $30 o menos es el paso del mínimo; un −10 % a mano o «Devolver la subida», no', function () use ($h) {
+        $con = fn (array $events, float $max = 30.0) => MetaDecisions::ladder(['budget_events' => $events] + $h, ['adsets' => []], '1', '2026-12-08', '2026-12-10', 2, $max)['lowered'];
+        $ev = fn (string $date, float $from, float $to) => ['at' => "{$date} 08:00:00", 'date' => $date, 'from' => $from, 'to' => $to];
+
+        expect($con([$ev('2026-12-09', 106.8, 96.12)]))->toBeNull()
+            ->and($con([$ev('2026-12-11', 106.8, 30.0)]))->toBe(['date' => '2026-12-11', 'closed' => 0, 'from' => 106.8, 'to' => 30.0])
+            // a $30, otra vez a $36 y un −10 % a $32,40: cuenta la de $30
+            ->and($con([$ev('2026-12-09', 106.8, 30.0), $ev('2026-12-10', 30.0, 36.0), $ev('2026-12-11', 36.0, 32.4)]))
+            ->toBe(['date' => '2026-12-09', 'closed' => 1, 'from' => 106.8, 'to' => 30.0])
+            // con el mínimo en $35, una bajada a $35 cuenta (plan() le pasa el mayor de los dos)
+            ->and($con([$ev('2026-12-09', 106.8, 35.0)], max(30.0, 35.0)))->toBe(['date' => '2026-12-09', 'closed' => 1, 'from' => 106.8, 'to' => 35.0])
+            ->and($con([$ev('2026-12-09', 106.8, 35.0)]))->toBeNull();
+    });
 });
 
 describe('.220: bajar al mínimo es la única bajada de más de un 20 % de una vez', function () {
