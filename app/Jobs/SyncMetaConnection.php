@@ -61,7 +61,12 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
 
     public const QUEUE = 'meta';
 
-    /** .224: cuántas veces vuelve a la cola esperando su turno (40 vueltas de 30 s = 20 minutos). */
+    /**
+     * .224: cuántas veces vuelve a la cola esperando su turno: 40 vueltas de al menos 30 s. Revisión de la .224: con el
+     * trabajador de la cola «meta» ocupado son unos 20 minutos; si está parado (corre con --stop-when-empty y arranca cada
+     * minuto), cada vuelta espera a que arranque otra vez y pueden ser hasta unos 40. Solo se gastan vueltas mientras haya
+     * otra sincronización 'running' de menos de 20 minutos.
+     */
     public const WAIT_TURNS = 40;
 
     /** .224: cuánto espera cada vuelta (en segundos). */
@@ -137,7 +142,7 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
     }
 
     /**
-     * .224: vuelve a la cola en 30 s, sin crear registro. Después de WAIT_TURNS vueltas (20 minutos) se rinde: la relectura
+     * .224: vuelve a la cola en 30 s, sin crear registro. Después de WAIT_TURNS vueltas (entre 20 y unos 40 minutos) se rinde: la relectura
      * que no corrió la avisa «Tu día» (Meta\RecheckWatch) y la lectura normal la hace su vuelta siguiente (cada 30 minutos).
      */
     private function wait(): void
