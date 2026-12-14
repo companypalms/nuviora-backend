@@ -363,12 +363,13 @@ class CampaignRules
                         'Esperar el batch: cuando llegue a la banca, se lanza y se le dan ' . $closed($batchWait) . '. Si el ' . $day($until)
                         . ' todavía no llegó, toca pausar la ciudad. No tocar el presupuesto.' . $pruneText)
                         + ['ladder' => ['hold' => true, 'await' => true, 'what' => 'se le pidió un batch urgente al líder', 'since' => $asked['date'], 'until' => $until,
-                            'days' => $waitDays, 'next' => 'pausar la ciudad', 'check' => 'llega']] + $lost;
+                            'days' => $waitDays, 'next' => 'pausar la ciudad', 'check' => 'llega', 'asked' => $asked['date']]] + $lost;
                 }
                 // Una bajada que se hizo después tiene igual sus días (el batch se sigue pidiendo)
                 if ($low && $low['closed'] < $floorWait) {
                     $out = $hold($lowWhat, $low['date'], $floorWait, 'pausar la ciudad', 'se le dan ' . $closed($floorWait) . ' con ese presupuesto.');
                     $out['ladder']['await'] = true;
+                    $out['ladder']['asked'] = $asked['date']; // revisión de la .224: el día del pedido (BatchAsks::live, ask_was)
 
                     return $out;
                 }

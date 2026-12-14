@@ -326,7 +326,7 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
         $a = $drain($l([]));
         expect($a['key'])->toBe('hold_prune')->and($a['chronic'])->toBe($span)
             ->and($a['ladder'])->toBe(['hold' => true, 'await' => true, 'what' => 'se le pidió un batch urgente al líder', 'since' => '2026-12-11', 'until' => '2026-12-15',
-                'days' => 3, 'next' => 'pausar la ciudad', 'check' => 'llega'])
+                'days' => 3, 'next' => 'pausar la ciudad', 'check' => 'llega', 'asked' => '2026-12-11'])
             ->and($a['reading'])->toBe('En 3 días gastó $66,13 y vendió a $11,02 por compra, en tu BE ($8,83) o encima. No hay batch en la banca para lanzar: el 11/12 se le pidió uno urgente al líder.')
             ->and($a['proposal'])->toBe('Esperar el batch: cuando llegue a la banca, se lanza y se le dan 2 días cerrados. Si el 15/12 todavía no llegó, toca pausar la ciudad. No tocar el presupuesto.');
         // sus 3 días cerrados: el 12, el 13 y el 14

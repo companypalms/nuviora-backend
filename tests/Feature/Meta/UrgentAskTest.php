@@ -434,10 +434,10 @@ describe('.224: el pedido se anota de verdad (QueueProposer y BatchAsks)', funct
         DB::table('creative_batches')->where('id', $id)->update(['status' => 'discarded', 'status_at' => now(), 'status_by' => 1]);
         // al abrir «Tu día en Meta Ads», antes de otra corrida, ya lo dice
         $aviso = ['key' => '7:' . URG_CAR . ':hold_prune', 'group' => 'aviso', 'title' => 'Hoy se le pide…', 'detail' => [], 'ask' => URG_CAR, 'ask_days' => 3];
-        expect(BatchAsks::live([$aviso], '2026-12-14')[0]['title'])->toBe('No se pudo pedir el batch urgente al líder: ' . BatchAsks::DISCARDED . '. Mientras tanto, la ciudad no se pausa');
+        expect(BatchAsks::live([$aviso], '2026-12-14')[0]['title'])->toBe('No se pudo pedir el batch urgente al líder: ' . BatchAsks::discarded('2026-12-14') . '. Mientras tanto, la ciudad no se pausa');
 
         urgProponer($d);
-        expect(urgFila())->toMatchArray(['status' => 'blocked', 'blocked_reason' => BatchAsks::DISCARDED])
+        expect(urgFila())->toMatchArray(['status' => 'blocked', 'blocked_reason' => 'lo descartaste el 14/12 en «Cola y banca»; al día siguiente se vuelve a pedir'])
             ->and(DB::table('creative_batches')->count())->toBe(1);
         $this->travelTo(CarbonImmutable::parse('2026-12-15 00:35:00', 'America/Caracas'));
         urgProponer($d);
@@ -495,6 +495,28 @@ describe('.224: un día suelto no reinicia la cuenta', function () {
         $e = $escalera('2026-12-19');
         expect($e['action']['key'])->toBe('pause_city')
             ->and($e['action']['reading'])->toContain('El 14/12 se le pidió un batch urgente al líder y en 4 días cerrados no llegó.');
+    });
+
+    it('revisión de la .224: si descartas el batch urgente mientras espera, al día siguiente no sale «Pausa»: se vuelve a pedir', function () use ($escalera, $anotar) {
+        $id = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 201, 'status' => 'approved']);
+        $e = $escalera('2026-12-14');
+        $anotar('2026-12-14', $e['action'], $e['facts'], $id);
+        $e = $escalera('2026-12-17');
+        $anotar('2026-12-17', $e['action'], $e['facts'], $id);
+        // el 17/12 (su último día de espera) lo descartas en «Cola y banca»
+        DB::table('creative_batches')->where('id', $id)->update(['status' => 'discarded', 'status_at' => CarbonImmutable::parse('2026-12-17 15:00:00', 'America/Caracas'),
+            'status_by' => 1]);
+
+        // 18/12: no es «Pausa» (no se le dio su batch): dice que lo descartaste y que se vuelve a pedir
+        $e = $escalera('2026-12-18');
+        expect($e['action']['key'])->toBe('hold_prune')
+            ->and($e['action']['ladder'])->toMatchArray(['await' => true, 'blocked' => BatchAsks::discarded('2026-12-17')])
+            ->and($e['action']['reading'])->toEndWith('no se pudo pedir uno urgente al líder: lo descartaste el 17/12 en «Cola y banca»; al día siguiente se vuelve a pedir.');
+        // las propuestas de ese día lo vuelven a pedir y la espera cuenta desde ahí
+        $nuevo = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 202, 'status' => 'approved']);
+        $anotar('2026-12-18', $e['action'], $e['facts'], $nuevo);
+        expect(urgFila())->toMatchArray(['status' => 'asked', 'creative_batch_id' => $nuevo, 'asked_on' => '2026-12-18'])
+            ->and($escalera('2026-12-19')['action']['ladder'])->toMatchArray(['hold' => true, 'since' => '2026-12-18']);
     });
 
     it('se cierra cuando entra el batch, cuando se pausa la campaña o cuando la racha termina; con el mismo batch y la misma racha, se reabre', function () use ($escalera, $anotar) {
@@ -661,6 +683,24 @@ describe('.224: «Tu día en Meta Ads» con el pedido real', function () {
 
         expect($a['title'])->toStartWith('No se pudo pedir el batch urgente al líder: tienes que elegir el ángulo nuevo del producto')
             ->and($b['detail'][0])->toBe('No se pudo pedir el batch urgente al líder: ' . BatchAsks::ANGLE . '.');
+    });
+
+    it('revisión de la .224: el aviso se pone al día también si el análisis ya decía otra cosa (bloqueado, o pedido y después descartado)', function () {
+        $id = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 202, 'status' => 'approved']);
+        MetaBatchAsk::create(['product_id' => 7, 'campaign_meta_id' => URG_CAR, 'status' => 'asked', 'creative_batch_id' => $id, 'asked_on' => '2026-12-14']);
+        // el análisis de las 00:30 leyó «lo descartaste ayer»; a las 00:35 se volvió a pedir
+        $bloq = ['title' => 'No se pudo pedir el batch urgente al líder: lo descartaste el 13/12…', 'ask_was' => 'blocked:' . BatchAsks::discarded('2026-12-13')] + $this->aviso;
+        expect(BatchAsks::live([$bloq], '2026-12-14')[0]['title'])
+            ->toBe('Espera hasta el 18/12: hoy se le pidió un batch urgente al líder (B0202) y se le dan 3 días cerrados para ver si llega. Si no, toca pausar la ciudad');
+        // si sigue igual que lo que leyó el análisis, queda como estaba
+        $igual = ['title' => 'Espera hasta el 18/12: …', 'ask_was' => 'asked:2026-12-14'] + $this->aviso;
+        expect(BatchAsks::live([$igual], '2026-12-14')[0]['title'])->toBe('Espera hasta el 18/12: …');
+        // el análisis decía «se le pidió…» y hoy lo descartaste: lo dice, en el aviso y en la bajada
+        DB::table('creative_batches')->where('id', $id)->update(['status' => 'discarded', 'status_at' => now(), 'status_by' => 1]);
+        [$a, $b] = BatchAsks::live([$igual, ['ask_was' => 'asked:2026-12-14'] + $this->bajada], '2026-12-14');
+        expect($a['title'])->toBe('No se pudo pedir el batch urgente al líder: lo descartaste el 14/12 en «Cola y banca»; al día siguiente se vuelve a pedir. '
+            . 'Mientras tanto, la ciudad no se pausa')
+            ->and($b['detail'][0])->toBe('No se pudo pedir el batch urgente al líder: lo descartaste el 14/12 en «Cola y banca»; al día siguiente se vuelve a pedir.');
     });
 
     it('la pantalla lo usa', function () {

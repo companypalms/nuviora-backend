@@ -179,10 +179,16 @@ final class UrgentList
                     continue; // en liquidación no entran creativos: si no hay qué podar, es mantener
                 }
                 $prune = $n['prune'] ?? [];
-                // .224 (meta-ads-3): la ciudad que hoy pide su batch urgente (sin el pedido anotado todavía ni un motivo para no
-                // pedirlo): «Tu día en Meta Ads» le pone al día el aviso con el pedido real (BatchAsks::live)
+                // .224 (meta-ads-3): la ciudad que espera su batch urgente: «Tu día en Meta Ads» le pone al día el aviso con el pedido
+                // real (BatchAsks::live). Revisión de la .224: todas las que esperan (no solo el pedido de hoy), con lo que leyó el
+                // análisis (ask_was), para que también se vea si se volvió a pedir o si lo descartaste. La «Pausa» del tope, no
                 $ld = $a['ladder'] ?? [];
-                $ask = !empty($ld['await']) && empty($ld['hold']) && ($ld['blocked'] ?? null) === null && ($ld['asked'] ?? null) === null;
+                $ask = !empty($ld['await']) && $kind !== 'pause_city';
+                $was = match (true) {
+                    ($ld['blocked'] ?? null) !== null => 'blocked:' . $ld['blocked'],
+                    ($ld['asked'] ?? null) !== null => 'asked:' . $ld['asked'],
+                    default => 'new',
+                };
                 // .126: las de subir, primero la que más deja
                 $items[] = ['_gain' => $kind === 'scale' ? (float) ($n['gain3'] ?? 0) : 0.0] + $base + ['key' => "{$p['product_id']}:{$c['campaign_meta_id']}:{$kind}", 'city' => $c['city'], 'kind' => $kind,
                     'label' => $a['label'], 'text' => trim($a['reading'] . ' ' . ($a['proposal'] ?? '')), 'tone' => $a['tone'],
@@ -201,7 +207,7 @@ final class UrgentList
                     'detail' => array_values(array_filter([...($wait ? [] : $mission['lines']), ...self::numbers($n), $a['reading'], $a['proposal'], ...$c['notes'], ...$c['budget_notes'],
                         count($prune) > self::NAMES_IN_STEP ? 'Todos los anuncios a apagar: ' . CreativeCalls::join($prune) . '.' : null, self::liveLine($n), self::creativesLine($n)])),
                     'money' => self::money($kind, $a, $n)] + ($wait ? ['group' => 'aviso'] : [])
-                    + ($ask ? ['ask' => (string) $c['campaign_meta_id'], 'ask_days' => (int) ($ld['days'] ?? 0)] : []);
+                    + ($ask ? ['ask' => (string) $c['campaign_meta_id'], 'ask_days' => (int) ($ld['days'] ?? 0), 'ask_was' => $was] : []);
             }
             foreach ($p['alarms'] as $t) {
                 if (str_contains($t, 'sigue activa')) {

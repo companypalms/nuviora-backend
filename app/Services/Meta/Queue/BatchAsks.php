@@ -30,7 +30,14 @@ final class BatchAsks
     /** Por qué no se pudo pedir, como lo lee el dueño («No se pudo pedir el batch urgente al líder: …»). */
     public const MALO = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
 
-    public const DISCARDED = 'lo descartaste hoy en «Cola y banca»; mañana se vuelve a pedir';
+    /**
+     * Revisión de la .224: el motivo del batch urgente descartado, con el día del descarte (antes decía «hoy… mañana», y el día
+     * siguiente quedaba mal). Al día siguiente del descarte se vuelve a pedir (DemandRules no lo pide el mismo día).
+     */
+    public static function discarded(string $date): string
+    {
+        return 'lo descartaste el ' . date('d/m', strtotime($date)) . ' en «Cola y banca»; al día siguiente se vuelve a pedir';
+    }
 
     public const ANGLE = 'tienes que elegir el ángulo nuevo del producto (te sale en «Tu día»)';
 
@@ -82,11 +89,23 @@ final class BatchAsks
         if ($campaignIds === [] || !self::ready()) {
             return [];
         }
+        $rows = MetaBatchAsk::whereIn('campaign_meta_id', $campaignIds)->whereNull('closed_on')->orderBy('id')->get();
+        // Revisión de la .224: un pedido cuyo batch descartaste en «Cola y banca» ya no está en la cola del líder: se lee como
+        // bloqueado («lo descartaste el dd/mm…»), así la escalera no pausa por un batch que nunca llegó, conserva la marca de
+        // espera y la corrida siguiente lo vuelve a pedir
+        $gone = CreativeBatch::whereIn('id', $rows->where('status', 'asked')->pluck('creative_batch_id')->filter()->values()->all() ?: [0])->where('status', 'discarded')
+            ->get(['id', 'status_at', 'updated_at'])->keyBy('id');
+        $tz = config('app.timezone');
         $out = [];
-        foreach (MetaBatchAsk::whereIn('campaign_meta_id', $campaignIds)->whereNull('closed_on')->orderBy('id')->get() as $r) {
-            $out[(string) $r->campaign_meta_id] = ['status' => (string) $r->status, 'creative_batch_id' => $r->creative_batch_id !== null ? (int) $r->creative_batch_id : null,
+        foreach ($rows as $r) {
+            $row = ['status' => (string) $r->status, 'creative_batch_id' => $r->creative_batch_id !== null ? (int) $r->creative_batch_id : null,
                 'asked_on' => $r->asked_on?->toDateString(), 'blocked_reason' => $r->blocked_reason, 'blocked_on' => $r->blocked_on?->toDateString(),
                 'blocked_since' => $r->blocked_since?->toDateString()];
+            if ($r->status === 'asked' && ($b = $gone[(int) $r->creative_batch_id] ?? null) !== null) {
+                $on = ($b->status_at ?? $b->updated_at)?->copy()->setTimezone($tz)->toDateString() ?? now($tz)->toDateString();
+                $row = ['status' => 'blocked', 'asked_on' => null, 'blocked_reason' => self::discarded($on), 'blocked_on' => $on, 'blocked_since' => null] + $row;
+            }
+            $out[(string) $r->campaign_meta_id] = $row;
         }
 
         return $out;
@@ -170,7 +189,8 @@ final class BatchAsks
                 $status = $batchId !== null ? ($statuses[$batchId] ?? null) : null;
                 [$state, $reason] = match (true) {
                     in_array($status, DemandRules::OPEN, true) => ['asked', null],
-                    $status === 'discarded' => ['blocked', self::DISCARDED],
+                    // lo descartaste hoy (DemandRules lo cuenta como cubierto: no se vuelve a pedir el mismo día)
+                    $status === 'discarded' => ['blocked', self::discarded($today)],
                     isset($missing[$pid]) => ['blocked', $missing[$pid]],
                     // DemandPlanner no lo tomó: el producto está Malo (con la ciudad que entrega bien, que sigue la escalera)
                     !isset($demand[$pid]) => ['blocked', self::MALO],
@@ -219,7 +239,8 @@ final class BatchAsks
     /**
      * «Tu día en Meta Ads»: el aviso de hoy que dice «Hoy se le pide un batch urgente al líder» se pone al día con el pedido
      * real, al abrirlo (las misiones con `ask`). Un análisis de otro día queda como estaba. La clave no cambia (las marcas
-     * se conservan).
+     * se conservan). Revisión de la .224: todas las misiones que esperan el batch urgente llevan `ask` y `ask_was` (lo que leyó
+     * el análisis): se ponen al día cuando el pedido cambió después (se pidió, se volvió a pedir, lo descartaste o se bloqueó).
      */
     public static function live(array $urgent, string $date): array
     {
@@ -241,7 +262,13 @@ final class BatchAsks
             }
             $batch = $row['creative_batch_id'] !== null ? ($batches[$row['creative_batch_id']] ?? null) : null;
             $notice = ($u['group'] ?? null) === 'aviso';
+            // Revisión de la .224: lo que leyó el análisis (ask_was: 'new', 'asked:Y-m-d' o 'blocked:motivo'); si sigue igual, su texto
+            // ya está bien. Los análisis de antes, sin ask_was, eran del pedido de hoy
+            $was = (string) ($u['ask_was'] ?? 'new');
             if ($row['status'] === 'asked' && $batch !== null && $batch->status !== 'discarded') {
+                if ($was === 'asked:' . $row['asked_on']) {
+                    continue;
+                }
                 $days = (int) ($u['ask_days'] ?? 0);
                 $code = $batch->code();
                 if ($notice) {
@@ -253,8 +280,8 @@ final class BatchAsks
                 }
                 continue;
             }
-            $reason = $row['status'] === 'blocked' ? (string) $row['blocked_reason'] : ($batch?->status === 'discarded' ? self::DISCARDED : null);
-            if ($reason === null) {
+            $reason = $row['status'] === 'blocked' ? (string) $row['blocked_reason'] : null;
+            if ($reason === null || $was === "blocked:{$reason}") {
                 continue;
             }
             if ($notice) {

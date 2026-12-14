@@ -226,7 +226,7 @@ describe('.220: sin batch en la banca', function () {
             ->and(array_values(DemandRules::today($d)['cities']))->toBe(['está en su límite o encima']);
         $m = collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune');
         expect($m['title'])->toBe('Hoy se le pide un batch urgente al líder: los 3 días cerrados empiezan a contar desde que esté en su cola. No toques el presupuesto')
-            ->and($m['ask'])->toBe(SINGANAR_ARAGUA)
+            ->and($m['ask'])->toBe(SINGANAR_ARAGUA)->and($m['ask_was'])->toBe('new')
             ->and(collect(singanarMisiones($d))->firstWhere('kind', 'pause_city'))->toBeNull();
 
         // con el pedido anotado el 09/11 (meta_batch_asks), como en la .221: espera sus 3 días cerrados desde ahí
@@ -236,7 +236,8 @@ describe('.220: sin batch en la banca', function () {
             ->and(DemandRules::today($d))->toMatchArray(['today' => 1]);
         $m = collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune');
         expect($m['title'])->toBe('Espera hasta el 13/11: el 09/11 se le pidió un batch urgente al líder y se le dan 3 días cerrados para ver si llega. Si no, toca pausar la ciudad')
-            ->and($m)->not->toHaveKey('ask');
+            // revisión de la .224: también lleva la marca, con lo que leyó el análisis (si hoy lo descartas, «Tu día en Meta Ads» lo dice)
+            ->and($m['ask'])->toBe(SINGANAR_ARAGUA)->and($m['ask_was'])->toBe('asked:2026-11-09');
     });
 
     it('.224, el tope: el pedido bloqueado desde el 01/11 (producto Malo) y 7 días cerrados sin dejar dinero: «Pausa la campaña»; con 0, nunca', function () use ($joven) {
@@ -251,7 +252,8 @@ describe('.220: sin batch en la banca', function () {
             ->and($a['reading'])->toContain("Lleva 7 días cerrados con el batch urgente bloqueado: no se pudo pedir al líder porque {$malo}. En esos días gastó \$210,00")
             ->and($a['reading'])->toContain('no dejó dinero (perdió unos $52,71)');
         $m = collect(singanarMisiones($d))->firstWhere('kind', 'pause_city');
-        expect($m)->toMatchArray(['group' => 'frenar', 'title' => 'Pausa la campaña: 7 días sin poder pedir su batch y sin dejar dinero', 'money' => ['cut' => 25.0, 'add' => null]]);
+        expect($m)->toMatchArray(['group' => 'frenar', 'title' => 'Pausa la campaña: 7 días sin poder pedir su batch y sin dejar dinero', 'money' => ['cut' => 25.0, 'add' => null]])
+            ->and($m)->not->toHaveKey('ask');
         // revisión de la .224: si no la aplicaste y lleva 9 días cerrados, el título dice 9 (no el tope)
         $d9 = $d;
         $d9['campaigns'][SINGANAR_ARAGUA]['action']['blocked_cap']['closed'] = 9;
@@ -260,7 +262,8 @@ describe('.220: sin batch en la banca', function () {
         // con 0 en «Reglas», sigue esperando y lo dice
         $d = singanarDecide([90.0, 9], ['history' => $h, 'extra' => true, 'settings' => ['batch_blocked_max_days' => 0.0] + SINGANAR_ANTES]);
         expect($d['campaigns'][SINGANAR_ARAGUA]['action']['key'])->toBe('hold_prune')
-            ->and(collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune')['title'])->toBe("No se pudo pedir el batch urgente al líder: {$malo}. Mientras tanto, la ciudad no se pausa");
+            ->and(collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune')['title'])->toBe("No se pudo pedir el batch urgente al líder: {$malo}. Mientras tanto, la ciudad no se pausa")
+            ->and(collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune')['ask_was'])->toBe("blocked:{$malo}");
         // con 7 y 6 días cerrados, dice cuándo toca
         $h['ask']['blocked_since'] = '2026-11-02';
         $d = singanarDecide([90.0, 9], ['history' => $h, 'extra' => true]);
