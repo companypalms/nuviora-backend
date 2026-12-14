@@ -56,7 +56,7 @@ class OpsFacts
         $out['history_since'] = $first ? Carbon::parse($first)->setTimezone($tz)->toDateString() : null;
         $from = now($tz)->subDays(40)->toDateString();
 
-        // .224 (meta-ads-3): el pedido urgente de la escalera que quedó anotado de verdad (o por qué no se pudo pedir)
+        // .225 (meta-ads-3): el pedido urgente de la escalera que quedó anotado de verdad (o por qué no se pudo pedir)
         $asks = BatchAsks::open($campaignIds);
         foreach ($campaignIds as $id) {
             $out['campaigns'][$id] = ['daily' => [], 'budget_events' => [], 'status_events' => [], 'ad_pauses' => [], 'new_ads' => [], 'mins' => 0.0,

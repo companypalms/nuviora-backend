@@ -221,7 +221,7 @@ describe('Cada semana', function () use ($occ) {
     });
 });
 
-// .224 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
+// .225 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
 // corrió"). Diciembre de 2026: lunes 14, martes 15, domingo 20. Lo que falta lo lee Meta\RecheckWatch.
 describe('La relectura de Meta que no corrió', function () use ($on, $dates) {
     $miss = fn (array $over = []) => $over + ['connection' => 'BM 1', 'date' => '2026-12-15', 'days' => 7, 'state' => 'missing', 'error' => null];

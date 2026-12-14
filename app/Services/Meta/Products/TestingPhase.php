@@ -189,7 +189,7 @@ class TestingPhase
      * ángulo; en el primer testeo, uno de otro ángulo (o sin ángulo) ocupa el último lugar libre (en una ronda de ángulos
      * nuevos, no: esa ronda es para probar esos). Uno de un ángulo que ya tiene sus lugares, no.
      *
-     * `.224` (meta-ads-3): no entran los de $keep, los que cubren el batch urgente de la escalera (BatchAsks): son para la ciudad
+     * `.225` (meta-ads-3): no entran los de $keep, los que cubren el batch urgente de la escalera (BatchAsks): son para la ciudad
      * que los espera, y desde la ronda OpsFacts ya no se los ofrecería.
      *
      * @param list<int> $keep
@@ -253,7 +253,7 @@ class TestingPhase
      *
      * @param list<int> $productIds los productos en testeo con la ficha completa
      * @param array<int, array> $decisions MetaDecisions (para la ciudad de aprendizaje, si ya tiene campañas)
-     * @param list<int> $keep `.224`: los batches que cubren un batch urgente de la escalera (no entran a la ronda, adopt)
+     * @param list<int> $keep `.225`: los batches que cubren un batch urgente de la escalera (no entran a la ronda, adopt)
      * @return list<list<array>> por producto, el más viejo en testeo primero
      */
     public static function candidates(array $productIds, array $decisions, array $keep = []): array
@@ -266,7 +266,7 @@ class TestingPhase
         $out = [];
         foreach ($profiles as $p) {
             $pid = (int) $p->product_id;
-            self::adopt($pid, $keep); // .100: lo que ya está en la banca cuenta (.224: menos el urgente de la escalera)
+            self::adopt($pid, $keep); // .100: lo que ya está en la banca cuenta (.225: menos el urgente de la escalera)
             $st = self::round($pid);
             if ($st['outcome'] !== null || $st['closed'] !== null) {
                 continue;

@@ -267,7 +267,7 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // .224: las relecturas de Meta que no terminaron bien (si falla, el recordatorio no sale)
+        // .225: las relecturas de Meta que no terminaron bien (si falla, el recordatorio no sale)
         try {
             $facts['meta_recheck'] = app(\App\Services\Meta\RecheckWatch::class)->missing($now);
         } catch (\Throwable $e) {

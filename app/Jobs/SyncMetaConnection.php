@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\Cache;
  * (retry_after). Una sola sincronización por conexión a la vez (§56): no se encola otra mientras haya una esperando, y
  * un candado impide que dos partes corran juntas.
  *
- * `.224` (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
+ * `.225` (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
  * corrió"): la relectura (la de 7 días y la de 30) tiene su propio «único», para no perderse detrás de una parte de la
  * lectura normal que espera en la cola. Para que igual nunca corran dos a la vez, un trabajo nuevo mira la fila
  * 'running' de meta_sync_logs (como «Sincronizar ahora»): la relectura espera su turno mientras corra otra, y una lectura
@@ -40,9 +40,9 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
     public int $uniqueFor = 900;
 
     /**
-     * .224: cuántas veces volvió a la cola esperando su turno (no va en $options, que se guarda en el registro). Es una
+     * .225: cuántas veces volvió a la cola esperando su turno (no va en $options, que se guarda en el registro). Es una
      * propiedad con su valor de fábrica, no del constructor: un trabajo que ya estaba en la cola al publicar (guardado sin
-     * «turns») se abre con 0 en vez de cortarse con un error (revisión de la .224).
+     * «turns») se abre con 0 en vez de cortarse con un error (revisión de la .225).
      */
     public int $turns = 0;
 
@@ -62,20 +62,20 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
     public const QUEUE = 'meta';
 
     /**
-     * .224: cuántas veces vuelve a la cola esperando su turno: 40 vueltas de al menos 30 s. Revisión de la .224: con el
+     * .225: cuántas veces vuelve a la cola esperando su turno: 40 vueltas de al menos 30 s. Revisión de la .225: con el
      * trabajador de la cola «meta» ocupado son unos 20 minutos; si está parado (corre con --stop-when-empty y arranca cada
      * minuto), cada vuelta espera a que arranque otra vez y pueden ser hasta unos 40. Solo se gastan vueltas mientras haya
      * otra sincronización 'running' de menos de 20 minutos.
      */
     public const WAIT_TURNS = 40;
 
-    /** .224: cuánto espera cada vuelta (en segundos). */
+    /** .225: cuánto espera cada vuelta (en segundos). */
     public const WAIT_SECONDS = 30;
 
     /** Una sincronización «corriendo» desde hace más de esto se cortó (SyncMetaAds la marca así; «Sincronizar ahora» igual). */
     public const RUNNING_MINUTES = 20;
 
-    /** .224: la relectura de 7 días y la de 30 tienen su propio «único» ("recheck7:1"); las demás, el de la conexión. */
+    /** .225: la relectura de 7 días y la de 30 tienen su propio «único» ("recheck7:1"); las demás, el de la conexión. */
     public function uniqueId(): string
     {
         return $this->kind === 'recheck'
@@ -84,7 +84,7 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
     }
 
     /**
-     * .224: el tipo de la sincronización de esa conexión que está corriendo (la última fila 'running' empezada hace menos
+     * .225: el tipo de la sincronización de esa conexión que está corriendo (la última fila 'running' empezada hace menos
      * de 20 minutos, la misma consulta de MetaConnectionController::running), o null.
      */
     public static function busy(int $connectionId): ?string
@@ -101,7 +101,7 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
             return;
         }
 
-        // .224: un trabajo nuevo espera su turno si choca con una relectura (o, si es la relectura, con cualquier otra).
+        // .225: un trabajo nuevo espera su turno si choca con una relectura (o, si es la relectura, con cualquier otra).
         // Las partes siguientes no miran la fila 'running': es la suya.
         if ($this->logId === null) {
             $busy = self::busy($this->connectionId);
@@ -118,7 +118,7 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
                 // La parte anterior todavía no soltó el candado: esta sigue en un momento.
                 self::dispatch($this->connectionId, $this->kind, $this->userId, $this->options, $this->logId, $this->steps, $this->turns)->delay(now()->addSeconds(20));
             } elseif ($this->kind === 'recheck') {
-                $this->wait(); // .224: la relectura no se pierde: espera su turno
+                $this->wait(); // .225: la relectura no se pierde: espera su turno
             }
             return; // una sincronización nueva mientras otra corre: la que corre ya trae los datos
         }
@@ -142,7 +142,7 @@ class SyncMetaConnection implements ShouldQueue, ShouldBeUniqueUntilProcessing
     }
 
     /**
-     * .224: vuelve a la cola en 30 s, sin crear registro. Después de WAIT_TURNS vueltas (entre 20 y unos 40 minutos) se rinde: la relectura
+     * .225: vuelve a la cola en 30 s, sin crear registro. Después de WAIT_TURNS vueltas (entre 20 y unos 40 minutos) se rinde: la relectura
      * que no corrió la avisa «Tu día» (Meta\RecheckWatch) y la lectura normal la hace su vuelta siguiente (cada 30 minutos).
      */
     private function wait(): void

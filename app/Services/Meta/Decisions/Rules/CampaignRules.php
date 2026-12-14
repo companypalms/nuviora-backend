@@ -27,7 +27,7 @@ namespace App\Services\Meta\Decisions\Rules;
  */
 class CampaignRules
 {
-    /** Cuántos días hacia atrás mira la racha (streak). Revisión de la .224: MetaDecisions::ladder lo usa para saber si la racha sigue más atrás. */
+    /** Cuántos días hacia atrás mira la racha (streak). Revisión de la .225: MetaDecisions::ladder lo usa para saber si la racha sigue más atrás. */
     public const STREAK_MAX = 30;
 
     public const ACTIONS = [
@@ -247,13 +247,13 @@ class CampaignRules
      *     mínimo, se salta;
      *  3. si tampoco se recuperó, pausar la ciudad. `.221`: nunca sin haberle dado su batch: en el mínimo y sin nada que lanzar,
      *     se espera el batch urgente `batch_wait_days` días cerrados; si no llega, se pausa.
-     * Lo que ya se hizo en esos días cuenta: un batch que entró o una bajada (también a mano). `.224` (meta-ads-7): solo una bajada
+     * Lo que ya se hizo en esos días cuenta: un batch que entró o una bajada (también a mano). `.225` (meta-ads-7): solo una bajada
      * que dejó el presupuesto en `floor_tested_max` o menos (MetaDecisions::ladder); con otra, toca igual bajar al mínimo. "Se recuperó": en los últimos días
      * cerrados de la espera vendió debajo del BE. Dueño (11/12/2026: "el único que está activo pues está soportando todo el peso
      * del presupuesto… lo correcto sería meter por lo menos 2 batch nuevos"): con `few_running_ads` anuncios corriendo o menos
      * (apagados o rechazados por Meta), no se baja ni se pausa mientras haya batches para lanzar: se lanzan `few_launch`.
      *
-     * @param array $in ladder (MetaDecisions::ladder), running (anuncios corriendo, sin los que se apagan hoy: `.224`, también los
+     * @param array $in ladder (MetaDecisions::ladder), running (anuncios corriendo, sin los que se apagan hoy: `.225`, también los
      *                  de un creativo que hoy sale en «Apaga … aquí pierde» en esta ciudad, MetaDecisions::running), bank_ready
      */
     private function ladder(array $in, string $data, string $pruneText, float $c, float $be, float $spend, float $purchases, ?float $budget, string $relaunch): array
@@ -274,7 +274,7 @@ class CampaignRules
         $min = (float) $this->s['floor_budget'];
         $batchWait = (int) $this->s['chronic_batch_days'];
         $floorWait = (int) $this->s['floor_days'];
-        // .224 (meta-ads-3): los días de espera del batch urgente, siempre los de «Reglas» (antes quedaban fijos en 3 en dos ramas)
+        // .225 (meta-ads-3): los días de espera del batch urgente, siempre los de «Reglas» (antes quedaban fijos en 3 en dos ramas)
         $waitDays = (int) $this->s['batch_wait_days'];
         $day = fn (string $d) => date('d/m', strtotime($d));
         $check = fn (string $d, int $wait) => date('Y-m-d', strtotime($d . ' +' . ($wait + 1) . ' days'));
@@ -340,7 +340,7 @@ class CampaignRules
             // le pida urgente batchs… para que se recupere. y luego después de que esos batchs se muestren por 2 días se analiza qué se
             // hace"; eligió 1 batch y 3 días cerrados de espera): en el mínimo y sin nada que lanzar no se pausa. Se le pide un batch
             // urgente al líder (DemandRules, por la marca `await`) y se esperan `batch_wait_days` días cerrados a que llegue; cuando
-            // llega, «Lanza» (arriba) y sus días. Si no llega, se pausa. `.224` (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente
+            // llega, «Lanza» (arriba) y sus días. Si no llega, se pausa. `.225` (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente
             // también en testeo/sin stock/sin ficha; si no se puede, la misión dice por qué y no cuenta los 3 días; los días desde que
             // el pedido existe en la cola del líder"): los días cuentan desde el pedido anotado de verdad (asked, de meta_batch_asks);
             // el primer día, «hoy se le pide»; si de verdad no se pudo pedir (blocked), lo dice y no se pausa por eso
@@ -369,7 +369,7 @@ class CampaignRules
                 if ($low && $low['closed'] < $floorWait) {
                     $out = $hold($lowWhat, $low['date'], $floorWait, 'pausar la ciudad', 'se le dan ' . $closed($floorWait) . ' con ese presupuesto.');
                     $out['ladder']['await'] = true;
-                    $out['ladder']['asked'] = $asked['date']; // revisión de la .224: el día del pedido (BatchAsks::live, ask_was)
+                    $out['ladder']['asked'] = $asked['date']; // revisión de la .225: el día del pedido (BatchAsks::live, ask_was)
 
                     return $out;
                 }
@@ -395,7 +395,7 @@ class CampaignRules
             return $launchFew();
         }
         // 2. Bajar al mínimo (sin batch para lanzar, directo; el batch se le pide urgente al líder: DemandRules, por `await`).
-        // Pausar aquí, solo si ya hubo batch. `.224` (meta-ads-3): lo que de verdad pasó con el pedido
+        // Pausar aquí, solo si ya hubo batch. `.225` (meta-ads-3): lo que de verdad pasó con el pedido
         $askedOn = $batch ? null : ($l['asked']['date'] ?? null);
         $blocked = $batch || $askedOn !== null ? null : ($l['blocked'] ?? null);
         $why = match (true) {
@@ -412,13 +412,13 @@ class CampaignRules
             'Bajar el presupuesto a ' . AdRules::money($min) . ' por día' . ($budget ? ' (' . AdRules::money($budget) . ' → ' . AdRules::money($min) . ')' : '')
             . '. Es la única bajada de más de un 20 % de una vez. Se le dan ' . $closed($floorWait) . ': si sigue sin dejar dinero, se pausa la ciudad.' . $pruneText,
             $budget, $min) + ['floor' => true]
-            // .224: sin batch, la bajada también pide el batch urgente (DemandRules) y BatchAsks lo anota
+            // .225: sin batch, la bajada también pide el batch urgente (DemandRules) y BatchAsks lo anota
             + ($batch ? [] : ['ladder' => ['await' => true, 'days' => $waitDays] + ($askedOn !== null ? ['asked' => $askedOn] : []) + ($blocked !== null ? ['blocked' => $blocked] : [])])
             + $lost;
     }
 
     /**
-     * `.224` (meta-ads-3): en el mínimo, sin batch en la banca y sin poder pedir uno urgente al líder ($blocked: por qué). Los días
+     * `.225` (meta-ads-3): en el mínimo, sin batch en la banca y sin poder pedir uno urgente al líder ($blocked: por qué). Los días
      * de espera del batch no cuentan y la ciudad no se pausa por eso. El tope de «Reglas» (`batch_blocked_max_days`, 0 = nunca):
      * si lleva esos días cerrados bloqueada y en esos días no dejó dinero (compras × BE − gasto ≤ 0, MetaDecisions::gain, la
      * cuenta de la `.126`), y no se está recuperando, «Pausa la campaña». La marca `await` sigue: si se destraba, el pedido sale
@@ -441,7 +441,7 @@ class CampaignRules
                     . "En esos días {$sold}: no dejó dinero" . ($gain < 0 ? ' (perdió unos ' . AdRules::money(abs($gain)) . ')' : '') . '. Tu tope: ' . $days($cap) . '.',
                     $relaunch, $budget, null) + ['blocked_cap' => ['days' => $cap, 'closed' => (int) $for['closed']], 'ladder' => $ladder] + $lost;
             }
-            // Revisión de la .224: ya pasado el tope, si no se pausa se dice por qué (no una fecha que ya pasó)
+            // Revisión de la .225: ya pasado el tope, si no se pausa se dice por qué (no una fecha que ya pasó)
             if ((int) $for['closed'] >= $cap) {
                 $over = $gain !== null && $gain > 0 ? 'en esos días dejó dinero' : 'en los últimos días cerrados vende debajo de tu BE (se está recuperando)';
 
@@ -464,7 +464,7 @@ class CampaignRules
             + ['ladder' => $ladder] + $lost;
     }
 
-    /** `.224`: «los 3 días cerrados empiezan a contar» (o «el día cerrado de espera empieza a contar», con 1). */
+    /** `.225`: «los 3 días cerrados empiezan a contar» (o «el día cerrado de espera empieza a contar», con 1). */
     public static function waitCount(int $days): string
     {
         return $days === 1 ? 'el día cerrado de espera empieza a contar' : "los {$days} días cerrados empiezan a contar";

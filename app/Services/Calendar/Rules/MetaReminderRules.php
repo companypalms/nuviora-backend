@@ -47,7 +47,7 @@ final class MetaReminderRules
         self::$zones = isset($facts['zone'], $facts['business_zone']) ? [$facts['business_zone'], $facts['zone']] : null;
         $work = $due === $today ? ($facts['meta_work'] ?? null) : null;
         match ($key) {
-            // .224: lo de la relectura de Meta solo sirve para hoy (Meta\RecheckWatch, leído en ReminderFacts::now)
+            // .225: lo de la relectura de Meta solo sirve para hoy (Meta\RecheckWatch, leído en ReminderFacts::now)
             'meta_recheck' => self::recheck($out, $due === $today ? ($facts['meta_recheck'] ?? []) : []),
             'meta_queue' => self::queue($out, $work),
             'meta_angles' => self::angles($out, $work),
@@ -171,7 +171,7 @@ final class MetaReminderRules
         $out['actions'] = [['label' => $n === 1 ? 'Revisar' : "Revisar los {$n}", 'review' => true]];
     }
 
-    /** .224: cómo se dice cada estado de una relectura en el título y en su línea. */
+    /** .225: cómo se dice cada estado de una relectura en el título y en su línea. */
     private const RECHECK_STATES = [
         'missing' => ['no corrió', 'No corrió'],
         'error' => ['falló', 'Falló'],
@@ -179,7 +179,7 @@ final class MetaReminderRules
     ];
 
     /**
-     * `.224` (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si
+     * `.225` (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si
      * no corrió"): las relecturas de Meta que tocaban y no terminaron bien (Meta\RecheckWatch::missing). Solo sale hoy y si
      * hay alguna; lo marca el dueño. Con más de una conexión, cada línea dice de cuál es.
      *

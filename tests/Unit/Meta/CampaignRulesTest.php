@@ -222,9 +222,9 @@ describe('.220: la escalera de una campaña que no deja dinero en 3 días', func
         // sin batch en la banca: directo al mínimo (DemandRules le pide el batch al líder)
         $b = $flexi($l(['batch' => null, 'lowered' => null]));
         expect($b['key'])->toBe('decrease')->and($b['reading'])->toEndWith('No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.')
-            // .224 (meta-ads-3): la marca para pedirlo de verdad, con los días de espera de «Reglas»
+            // .225 (meta-ads-3): la marca para pedirlo de verdad, con los días de espera de «Reglas»
             ->and($b['ladder'])->toBe(['await' => true, 'days' => 3]);
-        // .224: con el pedido ya anotado (el 13/12), lo dice
+        // .225: con el pedido ya anotado (el 13/12), lo dice
         $c = $flexi($l(['batch' => null, 'lowered' => null, 'asked' => ['date' => '2026-12-13', 'closed' => 0]]));
         expect($c['key'])->toBe('decrease')->and($c['reading'])->toEndWith('No hay batch en la banca: el 13/12 se le pidió uno urgente al líder.')
             ->and($c['ladder'])->toBe(['await' => true, 'days' => 3, 'asked' => '2026-12-13']);
@@ -274,7 +274,7 @@ describe('.220: la escalera de una campaña que no deja dinero en 3 días', func
         expect($a['key'])->toBe('wait')->and($a['cooldown']['held'])->toBe('bajar el presupuesto');
     });
 
-    it('.224: una bajada que no dejó el presupuesto en $30 o menos no es el paso del mínimo: después del batch, se baja a $25', function () use ($flexi, $l, $batch) {
+    it('.225: una bajada que no dejó el presupuesto en $30 o menos no es el paso del mínimo: después del batch, se baja a $25', function () use ($flexi, $l, $batch) {
         // FlexiStep, de $106,80 a $96,12 a mano: MetaDecisions::ladder ya no la trae como «lowered»
         $a = $flexi($l(['batch' => $batch(2), 'lowered' => null]) + ['budget' => 96.12]);
         expect($a['key'])->toBe('decrease')->and($a['to'])->toBe(25.0)->and($a['floor'])->toBeTrue();
@@ -372,7 +372,7 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
 
     it('sin el día en que se pidió (sin historial), espera igual el batch', function () use ($drain) {
         $a = $drain(['ladder' => ['batch' => null, 'lowered' => null, 'span' => null, 'recent' => null]]);
-        // .224 (meta-ads-3): hoy se pide de verdad; los días empiezan a contar desde que esté en la cola del líder
+        // .225 (meta-ads-3): hoy se pide de verdad; los días empiezan a contar desde que esté en la cola del líder
         expect($a['key'])->toBe('hold_prune')->and($a['ladder'])->toBe(['await' => true, 'days' => 3])
             ->and($a['reading'])->toEndWith('No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.')
             ->and($a['proposal'])->toStartWith('Esperar el batch: los 3 días cerrados empiezan a contar desde que el pedido esté en la cola del líder.');
@@ -382,7 +382,7 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
         expect($b['ladder'])->toBe(['await' => true, 'days' => 4])->and($b['proposal'])->toStartWith('Esperar el batch: los 4 días cerrados empiezan a contar');
     });
 
-    it('.224: si de verdad no se pudo pedir (producto Malo, sin ángulo, sin ficha), lo dice y la ciudad no se pausa por eso', function () use ($drain, $span, $sigue) {
+    it('.225: si de verdad no se pudo pedir (producto Malo, sin ángulo, sin ficha), lo dice y la ciudad no se pausa por eso', function () use ($drain, $span, $sigue) {
         $malo = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
         $bajada = ['date' => '2026-12-01', 'closed' => 10, 'from' => 60.0, 'to' => 25.0];
         $a = $drain(['ladder' => ['batch' => null, 'lowered' => $bajada, 'span' => $span, 'recent' => $sigue, 'asked' => null, 'blocked' => $malo]]);
@@ -399,8 +399,8 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
         expect(DecisionSettings::defaults()['batch_wait_days'])->toBe(3.0);
     });
 
-    // .224, el tope de «Reglas» (batch_blocked_max_days): una ciudad con el pedido urgente bloqueado no pierde dinero sin fin
-    it('.224, el tope: bloqueada 7 días cerrados y sin dejar dinero, se pausa; si dejó dinero o se está recuperando, no; con 0, nunca', function () use ($drain, $span, $sigue, $recupera) {
+    // .225, el tope de «Reglas» (batch_blocked_max_days): una ciudad con el pedido urgente bloqueado no pierde dinero sin fin
+    it('.225, el tope: bloqueada 7 días cerrados y sin dejar dinero, se pausa; si dejó dinero o se está recuperando, no; con 0, nunca', function () use ($drain, $span, $sigue, $recupera) {
         $malo = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
         // del 15 al 21/12: $25 por día y 2 compras ($12,50; BE $8,83)
         $bloq = fn (int $closed, float $spend = 175.0, float $purchases = 14.0, ?array $recent = null) => ['ladder' => ['batch' => null, 'lowered' => null, 'span' => $span,
@@ -435,7 +435,7 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
             ->and(DecisionSettings::normalize(['batch_blocked_max_days' => 61])['batch_blocked_max_days'])->toBe(7.0);
     });
 
-    it('revisión de la .224, el tope: la pausa lleva los días cerrados de verdad (para el título de la misión), no solo el tope', function () use ($drain, $span, $sigue) {
+    it('revisión de la .225, el tope: la pausa lleva los días cerrados de verdad (para el título de la misión), no solo el tope', function () use ($drain, $span, $sigue) {
         $malo = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
         // del 13 al 21/12, sin aplicar la pausa de los 7 días: 9 días cerrados
         $a = $drain(['ladder' => ['batch' => null, 'lowered' => null, 'span' => $span, 'recent' => $sigue, 'blocked' => $malo,
@@ -444,7 +444,7 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
             ->and($a['reading'])->toContain('Lleva 9 días cerrados con el batch urgente bloqueado');
     });
 
-    it('revisión de la .224, el tope: ya pasado el tope, si no se pausa dice por qué (no una fecha que ya pasó)', function () use ($drain, $span, $sigue, $recupera) {
+    it('revisión de la .225, el tope: ya pasado el tope, si no se pausa dice por qué (no una fecha que ya pasó)', function () use ($drain, $span, $sigue, $recupera) {
         $malo = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
         $bloq = fn (float $spend, float $purchases, array $recent) => ['ladder' => ['batch' => null, 'lowered' => null, 'span' => $span, 'recent' => $recent, 'blocked' => $malo,
             'blocked_for' => ['since' => '2026-12-14', 'closed' => 10, 'spend' => $spend, 'purchases' => $purchases]]];

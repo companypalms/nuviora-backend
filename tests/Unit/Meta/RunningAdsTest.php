@@ -4,7 +4,7 @@ use App\Services\Meta\Decisions\DecisionSettings;
 use App\Services\Meta\Decisions\MetaDecisions;
 use App\Services\Meta\Decisions\Rules\CampaignRules;
 
-// .224 (meta-ads-2; dueño, 14/12/2026: "se arregla: el conteo de anuncios corriendo descuenta los que hoy se mandan a apagar en
+// .225 (meta-ads-2; dueño, 14/12/2026: "se arregla: el conteo de anuncios corriendo descuenta los que hoy se mandan a apagar en
 // esa ciudad"): con 2 anuncios o menos corriendo, sin contar lo que se apaga hoy, no se baja ni se pausa mientras haya batches.
 
 /** Un anuncio de la campaña $campaign con su creativo. */
@@ -20,7 +20,7 @@ function corriendoCreativo(string $general, array $here = []): array
         ['campaign_meta_id' => 'C2', 'city' => 'Aragua', 'active' => true, 'key' => 'loser']]];
 }
 
-describe('.224: los anuncios que siguen corriendo después de apagar lo de hoy (PHP puro)', function () {
+describe('.225: los anuncios que siguen corriendo después de apagar lo de hoy (PHP puro)', function () {
     it('descuenta el anuncio perdedor, el ganador que para aquí y el creativo que aquí pierde; no el que perdió en otra ciudad', function () {
         $f = ['ads' => [
             'A1' => corriendoAd('C1', 10),

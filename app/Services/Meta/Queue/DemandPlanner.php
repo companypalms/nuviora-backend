@@ -12,7 +12,7 @@ class DemandPlanner
 {
     /**
      * @param array<int, array> $decisions MetaDecisions::compute
-     * @param list<int> $skip los productos en testeo (piden sus batches de inicio aparte; `.224`: salvo el batch urgente de la escalera)
+     * @param list<int> $skip los productos en testeo (piden sus batches de inicio aparte; `.225`: salvo el batch urgente de la escalera)
      * @return array<int, array{product: string, today: int, cities: array<string, string>, consumed: list<string>, why: ?string,
      *     slots: array{advance: array<int, string>, covered: array<int, string>, new: list<string>}}>
      */
@@ -24,7 +24,7 @@ class DemandPlanner
             // producto Malo por su efectividad tampoco, mientras el dueño decide (con "No estoy de acuerdo", sí). .188: en liquidación,
             // sí mientras alguna ciudad tenga unidades de sobra (ahí va con las reglas de siempre)
             $mode = $d['product']['mode'] ?? 'normal';
-            // .224 (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo/sin stock/sin ficha"): una ciudad que
+            // .225 (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo/sin stock/sin ficha"): una ciudad que
             // espera el batch urgente de la escalera lo recibe también si el producto está en testeo o sin trabajo (U5: sin stock)
             $await = BatchAsks::awaiting([$pid => $d]) !== [];
             if (($mode === 'normal' || $mode === 'liquidation' && !empty($d['product']['liquidation_open'])) && !($d['product']['worth']['stop'] ?? false)
@@ -39,7 +39,7 @@ class DemandPlanner
             ->where(fn ($q) => $q->whereIn('status', DemandRules::OPEN)->orWhere(fn ($q) => $q->where('status', 'discarded')->whereNotNull('number')
                 ->whereNotNull('status_by')->where('status_at', '>=', now(config('app.timezone'))->startOfDay())))
             ->orderBy('id')->get(['id', 'product_id', 'status', 'due_date', 'number', 'testing_round'])
-            // .224: los batches de la ronda de testeo no cubren el urgente de un producto en testeo (son de la ronda)
+            // .225: los batches de la ronda de testeo no cubren el urgente de un producto en testeo (son de la ronda)
             ->reject(fn (CreativeBatch $b) => $b->testing_round !== null && in_array((int) $b->product_id, $skip, true))->groupBy('product_id');
 
         $out = [];

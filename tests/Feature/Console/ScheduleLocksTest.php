@@ -4,7 +4,7 @@ use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Artisan;
 
-// .224 (automatico-2; dueño, 14/12/2026: "candados de 5–10 min en tareas de cada minuto y 30–60 en las de cada hora/noche"):
+// .225 (automatico-2; dueño, 14/12/2026: "candados de 5–10 min en tareas de cada minuto y 30–60 en las de cada hora/noche"):
 // si el servidor se reinicia justo cuando corre una tarea, su candado ya no la deja parada 24 horas.
 
 /** Las tareas de routes/console.php, por su comando ("meta:sync --recheck=7"). */

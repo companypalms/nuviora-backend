@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 
-// .224 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
+// .225 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
 // corrió"). Antes, la relectura caía en el mismo minuto que la lectura de cada 30 minutos y, como compartían el «único» de
 // la cola, casi nunca llegaba a encolarse.
 
@@ -199,10 +199,10 @@ describe('Con el candado de la parte que corre tomado (sin filas corriendo)', fu
     });
 });
 
-describe('Revisión de la .224: los trabajos que ya estaban en la cola al publicar', function () {
+describe('Revisión de la .225: los trabajos que ya estaban en la cola al publicar', function () {
     it('un trabajo guardado por el código de antes (sin «turns») se abre y corre con 0 vueltas', function () {
         Queue::fake();
-        // Lo que guardó la cola antes de publicar la .224: la misma clase, sin la propiedad «turns»
+        // Lo que guardó la cola antes de publicar la .225: la misma clase, sin la propiedad «turns»
         $viejo = preg_replace('/s:5:"turns";i:0;/', '', serialize(new SyncMetaConnection(1, 'recheck', null, ['days' => 7])), 1, $quitadas);
         $viejo = preg_replace_callback('/^O:(\d+):"([^"]+)":(\d+):/', fn ($m) => "O:{$m[1]}:\"{$m[2]}\":" . ((int) $m[3] - 1) . ':', $viejo);
         expect($quitadas)->toBe(1);

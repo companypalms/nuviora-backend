@@ -42,7 +42,7 @@ final class AnalysisFacts
                         + (isset($a['raise']) ? ['raise' => $a['raise']] : [])
                         // .145: el producto es Malo (su efectividad y sus pedidos)
                         + (isset($a['worth']) ? ['worth' => $a['worth']] : [])
-                        // .224, el tope de «Reglas»: la ciudad se pausa porque el batch urgente no se pudo pedir y no dejó dinero
+                        // .225, el tope de «Reglas»: la ciudad se pausa porque el batch urgente no se pudo pedir y no dejó dinero
                         + (isset($a['blocked_cap']) ? ['blocked_cap' => $a['blocked_cap']] : []),
                     'notes' => array_map(fn ($n) => $n['label'] . ': ' . $n['text'], $c['notes'] ?? []),
                     'budget_notes' => $c['budget_notes'] ?? [],

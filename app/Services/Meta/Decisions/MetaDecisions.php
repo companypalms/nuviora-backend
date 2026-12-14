@@ -55,7 +55,7 @@ class MetaDecisions
         $s = $this->settings->get();
         $synced = DB::table('meta_insights_daily')->max('updated_at');
         $bank = DB::table('creative_batches')->max('updated_at'); // paso 4a: la banca cambia lo que se pide
-        // .224 (meta-ads-3): un pedido urgente anotado cambia la escalera (no mostrar uno viejo)
+        // .225 (meta-ads-3): un pedido urgente anotado cambia la escalera (no mostrar uno viejo)
         $asks = BatchAsks::stamp();
         $key = 'meta-decisions:' . md5(json_encode([$productIds, $s, $synced, $bank, $asks, now()->toDateString()]));
 
@@ -650,7 +650,7 @@ class MetaDecisions
                     $pruneAds[] = self::pruneAd($f, $out, (string) $adId, $id);
                 }
             }
-            // .220: los anuncios que siguen corriendo después de apagar los que pierden hoy. .224: también sin los de un creativo
+            // .220: los anuncios que siguen corriendo después de apagar los que pierden hoy. .225: también sin los de un creativo
             // que hoy sale en «Apaga … aquí pierde» en esta ciudad
             $running = self::running($f, $out, $id);
             $newBatches = 0;
@@ -670,11 +670,11 @@ class MetaDecisions
             // .125: lo que gastó y vendió en los últimos 14 días cerrados, y lo que se intentó
             $chronic = self::chronic($h, $yesterday, (int) $s['chronic_days'], $f, $id);
             // .220: lo que se hizo desde que empezó a perder, para la escalera (batch → mínimo → pausar)
-            // .224 (meta-ads-7): solo una bajada a floor_tested_max o menos cuenta como el paso del mínimo (nunca menos que el mínimo)
-            // .224 (meta-ads-3): con el pedido urgente que quedó anotado de verdad (OpsFacts, meta_batch_asks)
+            // .225 (meta-ads-7): solo una bajada a floor_tested_max o menos cuenta como el paso del mínimo (nunca menos que el mínimo)
+            // .225 (meta-ads-3): con el pedido urgente que quedó anotado de verdad (OpsFacts, meta_batch_asks)
             $ladder = self::ladder($h, $f, $id, $streak['start'], $yesterday, max((int) $s['chronic_batch_days'], (int) $s['floor_days']),
                 max((float) $s['floor_tested_max'], (float) $s['floor_budget']), $h['ask'] ?? null);
-            // .224: lo que mira BatchAsks::record para cerrar el pedido (la racha terminó o es otra, o entró un batch)
+            // .225: lo que mira BatchAsks::record para cerrar el pedido (la racha terminó o es otra, o entró un batch)
             $out['campaigns'][$id]['ladder_facts'] = $ladder ? ['since' => $ladder['since'], 'batch' => $ladder['batch']['date'] ?? null] : null;
             // .146 (dueño, 2026-11-16: ResistBarPro era Malo por Carabobo y la IA mandaba a pausar Aragua, la que mejor
             // entrega): la ciudad con sus propios pedidos suficientes que, sola, no es Mala sigue las reglas de siempre
@@ -1059,7 +1059,7 @@ class MetaDecisions
 
     /**
      * `.220`: los anuncios de una campaña que siguen corriendo después de apagar lo de hoy (la regla 25, «pocos anuncios
-     * corriendo»). `.224` (meta-ads-2; dueño, 14/12/2026: "el conteo de anuncios corriendo descuenta los que hoy se mandan a
+     * corriendo»). `.225` (meta-ads-2; dueño, 14/12/2026: "el conteo de anuncios corriendo descuenta los que hoy se mandan a
      * apagar en esa ciudad"): sin el anuncio perdedor, sin el ganador que para aquí (stopsHere) y sin los de un creativo que en
      * esta ciudad perdió o para (lo mismo que CreativeCalls::stopIn manda a apagar ese día). No se mira el veredicto general del
      * creativo: desde la `.183`, uno que perdió solo en otra ciudad aquí no se apaga (CreativeCalls::lostEverywhere). PHP puro.
@@ -1525,12 +1525,12 @@ class MetaDecisions
      * `.220`: lo que se hizo en una campaña desde que empezó a perder (desde los 3 días de la primera lectura en el BE o encima,
      * $streakStart − 2): el último batch que entró y la última bajada de presupuesto, con sus días cerrados; lo que vendió en los
      * últimos $recentDays días cerrados (para saber si se recupera) y lo gastado y vendido en todo ese tiempo. PHP puro.
-     * `.224` (meta-ads-3; dueño, 14/12/2026: "los días desde que el pedido existe en la cola del líder"): asked ya no se calcula
+     * `.225` (meta-ads-3; dueño, 14/12/2026: "los días desde que el pedido existe en la cola del líder"): asked ya no se calcula
      * (la `.221` tomaba $streakStart + 1): es el día en que el pedido urgente quedó de verdad en la cola del líder ($ask, de
      * meta_batch_asks), con sus días cerrados, si es de esta racha; blocked, por qué no se pudo pedir (visto en esta racha), y
      * blocked_for, para el tope de «Reglas»: desde cuándo sigue bloqueado (blocked_since, nunca antes de la racha), sus días
      * cerrados y lo gastado y vendido en esos días.
-     * `.224` (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o
+     * `.225` (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o
      * menos"): lowered es la última bajada que dejó el presupuesto en $floorMax o menos; las demás (un −10 % a mano, «Devolver
      * la subida») no son el paso del mínimo.
      *
@@ -1562,7 +1562,7 @@ class MetaDecisions
         $askedOn = ($ask['status'] ?? null) === 'asked' ? ($ask['asked_on'] ?? null) : null;
         $blockedOn = ($ask['status'] ?? null) === 'blocked' ? ($ask['blocked_on'] ?? null) : null;
         $blocked = $blockedOn !== null && $blockedOn >= $since;
-        // Nunca antes de la racha. Revisión de la .224: salvo si la racha llega a lo más que mira (STREAK_MAX días) y sigue más atrás;
+        // Nunca antes de la racha. Revisión de la .225: salvo si la racha llega a lo más que mira (STREAK_MAX días) y sigue más atrás;
         // si no, con un tope de 32 días o más la ciudad nunca se pausaba (los días bloqueados no pasaban de 31)
         $full = $streakStart <= date('Y-m-d', strtotime("{$yesterday} -" . (CampaignRules::STREAK_MAX - 1) . ' days'));
         $blockedSince = $blocked ? (string) (($ask['blocked_since'] ?? null) ?: $blockedOn) : null;
@@ -1575,7 +1575,7 @@ class MetaDecisions
             'span' => ['days' => $closed($since) + 1] + $sum($since, $yesterday),
             'asked' => $askedOn !== null && $askedOn >= $since ? ['date' => $askedOn, 'closed' => $closed($askedOn)] : null,
             'blocked' => $blocked ? (string) ($ask['blocked_reason'] ?? '') : null,
-            // .224, el tope: sus días cerrados son los de después del día en que empezó a estar bloqueado
+            // .225, el tope: sus días cerrados son los de después del día en que empezó a estar bloqueado
             'blocked_for' => $blocked ? ['since' => $blockedSince, 'closed' => $closed($blockedSince)]
                 + $sum(date('Y-m-d', strtotime("{$blockedSince} +1 day")), $yesterday) : null,
         ];
