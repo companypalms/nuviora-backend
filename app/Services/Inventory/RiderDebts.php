@@ -237,6 +237,8 @@ class RiderDebts
             'left_at' => $c->left_at?->toIso8601String(),
             'in_column' => false,
             'note' => match (true) {
+                // Segunda revisión de la .224: la pieza sin motorizado anotado que volvió a salir (no se sabe quién la tenía)
+                !$missing && $c->owed_note !== null => "{$c->owed_note}: si es el mismo motorizado, o ya te la trajo, toca «Sí, ya la trajo».",
                 !$missing => 'El pedido volvió a salir con esta pieza antes de que confirmaras que llegó.',
                 $c->no_reason === 'lost_street' => 'Dijiste que se perdió en la calle y el pedido la volvió a usar: lo decide el dueño.',
                 $c->owed_rider !== null => "Salió con {$c->owed_rider} con otra pieza del estante: {$who} todavía tiene la suya. Lo sabe el dueño.",

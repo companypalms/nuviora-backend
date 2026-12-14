@@ -241,6 +241,38 @@ it('revisión de la .224: si el pedido cuya pieza tiene Pedro vuelve a salir con
         ->and($pedro['items'][0]['question'])->toContain('la tiene Pedro: ¿ya te la trajo?');
 });
 
+it('revisión de la .224: si la agencia lo asigna a Pedro y lo saca «En ruta» con María, Pedro sigue debiendo la suya (con el flujo de verdad)', function () {
+    PedidosBase::fingir(true);
+    Schema::create('earnings', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('user_id'), $t->string('role_type'),
+        $t->decimal('amount_usd', 10, 2), $t->string('currency')->nullable(), $t->decimal('rate', 14, 4)->nullable(), $t->date('earning_date'), $t->timestamps()]);
+    (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up();
+    (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
+    (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();
+    Setting::set(CustodyCases::SETTING_SWITCH, now()->subDay()->format('Y-m-d H:i:s'));
+
+    Sanctum::actingAs($this->agencia);
+    $order = pedido224('Asignar a agencia');
+    sale224($this, $order, 'Asignado a repartidor', 'Pedro')->assertOk();
+    sale224($this, $order, 'En ruta', 'Pedro')->assertOk();
+    $this->travel(2)->hours();
+    $order->refresh()->update(['status_id' => PedidosBase::estado('Llamado 1')]);
+    $this->travel(1)->days();
+    $order->refresh()->update(['status_id' => PedidosBase::estado('Asignar a agencia')]);
+    $case = CustodyCase::where('order_id', $order->id)->sole();
+    expect($case->owed_state)->toBe('open');
+
+    // La asigna a Pedro (es la misma pieza: se quita) y cinco minutos después la saca «En ruta» con María
+    $this->travel(10)->minutes();
+    sale224($this, $order->fresh(), 'Asignado a repartidor', 'Pedro')->assertOk();
+    expect($case->fresh()->owed_state)->toBe('closed');
+    $this->travel(5)->minutes();
+    sale224($this, $order->fresh(), 'En ruta', 'María')->assertOk();
+    expect($case->fresh())->owed_state->toBe('missing')->owed_rider->toBe('María');
+
+    $pedro = collect($this->getJson('/api/custody/rider-bar')->assertOk()->json('data.owed.riders'))->firstWhere('rider', 'Pedro');
+    expect($pedro['items'][0])->toMatchArray(['owed' => true, 'status' => 'owed_missing', 'signal_label' => 'Falta']);
+});
+
 describe('la lista de motorizados de la agencia', function () {
     beforeEach(function () {
         PedidosBase::rol('Agencia', 'Veloz', 11);

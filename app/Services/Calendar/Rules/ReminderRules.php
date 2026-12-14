@@ -108,7 +108,7 @@ final class ReminderRules
         'custody_missing' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Piezas que no han vuelto a las agencias',
-            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar».',
+            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía solo tienen «Ya la trajo» (la agencia también la puede cerrar desde su barra).',
             'link' => '/piezas-en-la-calle',
         ],
         // .204 (dueño, 05/12/2026): lo que no cuadró al recibir un traslado o una compra en una agencia, y lo que lleva más
@@ -475,7 +475,14 @@ final class ReminderRules
                 $n = count($missing);
                 $value = array_sum(array_column($missing, 'value'));
                 $out['title'] = ($n === 1 ? '1 pieza no ha vuelto a su agencia' : "{$n} piezas no han vuelto a sus agencias") . ' · ' . self::money($value);
-                $out['details'] = 'La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle».';
+                // Segunda revisión de la .224: la que falta porque un pedido volvió a salir sin la pieza del motorizado solo tiene
+                // «Ya la trajo», y la agencia también la puede cerrar desde su barra
+                $owedN = count(array_filter($missing, fn (array $c) => ($c['status'] ?? '') === 'owed_missing'));
+                $out['details'] = match (true) {
+                    $owedN === 0 => 'La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle».',
+                    $owedN === $n => 'Un pedido volvió a salir sin la pieza que el motorizado debía: se cierra con «Ya la trajo» cuando la traiga (la agencia también puede, desde su barra). Míralo en «Piezas en la calle».',
+                    default => 'La agencia no puede cerrarlas, salvo las de un pedido que volvió a salir sin la pieza que el motorizado debía: esas se cierran con «Ya la trajo» cuando la traiga (también la agencia, desde su barra). Lo decides tú en «Piezas en la calle».',
+                };
                 $out['lines'] = array_map(fn (array $c) => [
                     'label' => $c['order'] . ' · ' . $c['product'] . ($c['size'] ? " ({$c['size']})" : ''),
                     'value' => $c['agency'],

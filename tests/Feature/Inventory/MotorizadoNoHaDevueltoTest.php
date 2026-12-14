@@ -568,3 +568,170 @@ describe('revisión de la .224: el pedido vuelve a salir con la pieza que la age
         $this->getJson('/api/custody/morning')->assertOk()->assertJsonPath('data.pieces.0.rider', 'Pedro');
     });
 });
+
+// ── Revisión de la .224, los huecos que encontraron los revisores ───────────────────────────────────────────────────────────
+// Dueño (14/12/2026): «no le deja de aparecer el aviso a la agencia hasta que el motorizado regrese el producto»; «que nunca
+// pase por alto eso». Lo que el motorizado todavía debe se decide con el último motorizado anotado en esa misma salida, solo
+// se quita solo si el pedido lleva esa misma pieza, y lo que ya falta de antes nunca se quita solo.
+
+describe('revisión de la .224: los huecos de «se quita sola»', function () {
+    it('Pedro en «Asignado a repartidor» y María en «En ruta» (la misma salida): falta una pieza, aunque primero se quitó', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        Carbon::setTestNow('2026-12-07 16:00:00');
+        mdPasa(1, 'Asignar a agencia');
+        Carbon::setTestNow('2026-12-07 16:10:00');
+        mdSale(1, 'Asignado a repartidor', 'Pedro');
+        expect(mdCaso(1)->owed_state)->toBe('closed')->and(mdBarra($this)['owed']['pieces'])->toBe(0);
+
+        Carbon::setTestNow('2026-12-07 16:15:00');
+        mdSale(1, 'En ruta', 'María'); // la agencia cambió el motorizado: María lleva otra pieza del estante
+        $case = mdCaso(1);
+        expect($case->owed_state)->toBe('missing')->and($case->owed_rider)->toBe('María')->and($case->owed_note)->toBe('Volvió a salir con María')
+            ->and($case->owed_closed_at)->toBeNull()->and($case->owed_closed_how)->toBeNull()
+            ->and(collect($case->events)->pluck('text')->implode(' '))->toContain('En la misma salida se cambió el motorizado de Pedro a María')
+            ->and(mdEnBarra($this, 1))->toMatchArray(['status' => 'owed_missing', 'signal_label' => 'Falta'])
+            ->and(mdStock())->toBe([19, 0]);
+
+        mdPasa(1, 'Entregado');
+        expect(mdCaso(1)->owed_state)->toBe('missing');
+    });
+
+    it('María en «Asignado a repartidor» y Pedro en «En ruta» (la agencia corrigió el nombre en la misma salida): es la misma pieza', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        Carbon::setTestNow('2026-12-07 16:00:00');
+        mdPasa(1, 'Asignar a agencia');
+        Carbon::setTestNow('2026-12-07 16:10:00');
+        mdSale(1, 'Asignado a repartidor', 'María');
+        expect(mdCaso(1)->owed_state)->toBe('missing');
+
+        Carbon::setTestNow('2026-12-07 16:15:00');
+        mdSale(1, 'En ruta', 'Pedro');
+        $case = mdCaso(1);
+        expect($case->owed_state)->toBe('closed')->and($case->owed_closed_how)->toBe('same_rider')
+            ->and(collect($case->events)->last()['text'])->toContain('Se corrigió el motorizado en la misma salida: salió con Pedro');
+
+        // Lo que faltaba desde una salida anterior no se corrige así: salió con María, novedad, y vuelve a salir con Pedro
+        mdPedido(2, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        Carbon::setTestNow('2026-12-07 16:20:00');
+        mdPasa(2, 'Asignar a agencia');
+        mdSale(2, 'Asignado a repartidor', 'María');
+        mdPasa(2, 'Novedades');
+        Carbon::setTestNow('2026-12-07 16:40:00');
+        mdPasa(2, 'Novedad Solucionada');
+        mdSale(2, 'En ruta', 'Pedro');
+        expect(mdCaso(2)->owed_state)->toBe('missing');
+    });
+
+    it('Admin o Gerente sin nombre: el motorizado anotado al empezar esta salida vale aunque el pedido use la pieza después', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Cancelado'], 'Pedro');
+        Carbon::setTestNow('2026-12-07 16:00:00');
+        mdSale(1, 'Asignado a repartidor', 'Pedro'); // desde «Cancelado»: el pedido todavía no tiene la pieza
+        expect(mdCaso(1)->owed_state)->toBeNull();
+
+        Carbon::setTestNow('2026-12-07 16:05:00');
+        mdPasa(1, 'En ruta'); // sin escribir nombre: sigue Pedro (anotado a las 4:00); aquí el pedido vuelve a usar la pieza
+        expect(mdCaso(1)->owed_state)->toBe('closed')->and(mdCaso(1)->owed_closed_how)->toBe('same_rider');
+    });
+
+    it('si le cambian la talla antes de salir, la pieza que tiene Pedro falta y no se quita aunque salga con Pedro', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Cancelado'], 'Pedro', [[60, 601]]);
+        Carbon::setTestNow('2026-12-07 16:00:00');
+        mdPasa(1, 'Asignar a agencia');
+        expect(mdCaso(1, 60)->owed_state)->toBe('open');
+
+        Carbon::setTestNow('2026-12-07 16:10:00');
+        DB::table('order_products')->where('order_id', 1)->update(['variant_id' => 602]); // de S a M
+        app(OrderStock::class)->sync(Order::find(1));
+        expect(mdCaso(1, 60)->owed_state)->toBe('missing');
+
+        Carbon::setTestNow('2026-12-07 16:20:00');
+        mdSale(1, 'Asignado a repartidor', 'Pedro');
+        mdSale(1, 'En ruta', 'Pedro');
+        mdPasa(1, 'Entregado');
+        expect(mdCaso(1, 60)->owed_state)->toBe('missing')->and(CustodyCase::where('order_id', 1)->count())->toBe(1);
+    });
+
+    it('si el pedido pasa a otra agencia, la pieza falta en la primera aunque en la otra salga con un motorizado del mismo nombre', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Cancelado'], 'Pedro');
+        Carbon::setTestNow('2026-12-07 16:00:00');
+        mdPasa(1, 'Asignar a agencia');
+        Carbon::setTestNow('2026-12-07 16:10:00');
+        DB::table('orders')->where('id', 1)->update(['agency_id' => 5, 'rider_name' => null, 'rider_at' => null]); // pasa a Dalgo
+        app(OrderStock::class)->sync(Order::find(1));
+        expect(mdCaso(1)->owed_state)->toBe('missing');
+
+        Carbon::setTestNow('2026-12-07 16:20:00');
+        mdSale(1, 'Asignado a repartidor', 'Pedro'); // el Pedro de Dalgo
+        mdSale(1, 'En ruta', 'Pedro');
+        expect(mdCaso(1)->owed_state)->toBe('missing')->and(mdEnBarra($this, 1, 4))->toMatchArray(['status' => 'owed_missing']);
+    });
+
+    it('si le bajan la cantidad, lo que el pedido soltó falta (y no se quita al salir con Pedro)', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Cancelado'], 'Pedro', [[50, null], [50, null]]);
+        expect((int) mdCaso(1)->quantity)->toBe(2);
+        Carbon::setTestNow('2026-12-07 16:00:00');
+        mdPasa(1, 'Asignar a agencia');
+        expect((int) mdCaso(1)->owed_qty)->toBe(2)->and(mdCaso(1)->owed_state)->toBe('open');
+
+        Carbon::setTestNow('2026-12-07 16:10:00');
+        DB::table('order_products')->where('id', DB::table('order_products')->where('order_id', 1)->value('id'))->delete(); // de 2 a 1
+        app(OrderStock::class)->sync(Order::find(1));
+        $case = mdCaso(1);
+        expect($case->owed_state)->toBe('missing')->and($case->owed_note)->toBe('El pedido soltó 1 de las 2 piezas sin volver a salir')
+            ->and((int) $case->owed_qty)->toBe(2);
+
+        Carbon::setTestNow('2026-12-07 16:20:00');
+        mdSale(1, 'Asignado a repartidor', 'Pedro');
+        mdSale(1, 'En ruta', 'Pedro');
+        expect(mdCaso(1)->owed_state)->toBe('missing');
+    });
+
+    it('la pieza sin motorizado anotado (de antes de la .224) sigue preguntando, sin decir que falta, y no se cuenta dos veces', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Cancelado']); // sin motorizado anotado
+        Carbon::setTestNow('2026-12-07 16:00:00');
+        mdPasa(1, 'Asignar a agencia');
+        Carbon::setTestNow('2026-12-07 16:10:00');
+        mdSale(1, 'Asignado a repartidor', 'Pedro');
+        $case = mdCaso(1);
+        expect($case->owed_state)->toBe('open')->and($case->owed_note)->toBe('Salió con Pedro y no se sabe quién tenía la pieza')
+            ->and(mdEnBarra($this, 1))->toMatchArray(['status' => 'owed', 'question' => 'La pieza de #1 la tiene el motorizado: ¿ya te la trajo?',
+                'note' => 'Salió con Pedro y no se sabe quién tenía la pieza: si es el mismo motorizado, o ya te la trajo, toca «Sí, ya la trajo».']);
+        $events = count($case->events);
+
+        Sanctum::actingAs(User::find(1));
+        $data = $this->getJson('/api/custody/overview')->assertOk()->json('data');
+        expect(collect($data['open'])->firstWhere('id', $case->id)['owed']['text'])->toContain('Salió con Pedro y no se sabe quién tenía la pieza')
+            ->and($data['to_decide'])->toBe([]);
+
+        Carbon::setTestNow('2026-12-07 16:15:00');
+        mdSale(1, 'En ruta', 'Pedro');
+        expect(count(mdCaso(1)->events))->toBe($events); // no se repite
+
+        // Se cancela otra vez: la pieza del pedido queda «Por devolver» a nombre de Pedro; la de antes sigue preguntando (no «Falta»)
+        Carbon::setTestNow('2026-12-07 16:30:00');
+        mdPasa(1, 'Cancelado');
+        expect(CustodyCase::where('order_id', 1)->count())->toBe(2)->and(mdCaso(1)->owed_state)->toBe('open')
+            ->and(mdBarra($this)['owed']['pieces'])->toBe(2);
+    });
+
+    it('si la agencia confirma una pieza que estaba en «Falta», el historial lo dice; «Tu día» no dice que la agencia no puede cerrarla', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        Carbon::setTestNow('2026-12-07 16:00:00');
+        mdPasa(1, 'Asignar a agencia');
+        Carbon::setTestNow('2026-12-07 16:10:00');
+        mdSale(1, 'Asignado a repartidor', 'María');
+        mdSale(1, 'En ruta', 'María');
+
+        $hoy = now()->toDateString();
+        $o = \App\Services\Calendar\Rules\ReminderRules::occurrence('custody_missing', $hoy, $hoy, ['custody_missing' => app(CustodyCases::class)->ownerFacts()]);
+        expect($o['details'])->not->toContain('La agencia no puede cerrarlas')->and($o['details'])->toContain('«Ya la trajo»');
+
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/owed', ['case_ids' => [mdCaso(1)->id]])->assertOk();
+
+        Sanctum::actingAs(User::find(1));
+        $row = collect($this->getJson('/api/custody/overview')->assertOk()->json('data.history'))->firstWhere('id', mdCaso(1)->id);
+        expect($row['owed']['text'])->toContain('La agencia confirmó que Pedro la trajo')
+            ->and($row['owed']['text'])->toContain('estaba en «Falta»: Volvió a salir con María');
+    });
+});

@@ -320,10 +320,14 @@ class CustodyCases
     // misma pieza (reclaim): en el stock, el pedido la tiene apartada otra vez. Pero la tiene Pedro, y nadie confirmó que la
     // trajo. Antes el caso se cerraba y la barra se apagaba; ahora queda la marca (owed_*), sin mover el stock:
     // - open: la barra de la agencia sigue: «La pieza de #1240 la tiene Pedro: ¿ya te la trajo?», con «Sí, ya la trajo»;
-    // - si el pedido vuelve a salir (o se entrega) con Pedro, anotado en esa salida, es la misma pieza: se quita sola;
+    // - si el pedido vuelve a salir (o se entrega) con Pedro, anotado en esa salida, y lleva esa misma pieza, es la misma
+    //   pieza: se quita sola (vale el último motorizado anotado en esa salida: settleOwed);
     // - si sale con otro motorizado (María llevó otra del estante), o sin el motorizado anotado, o el pedido la suelta sin
-    //   volver a salir, el sistema la cuenta en el estante pero la tiene Pedro: falta una pieza (missing). La barra sigue a
-    //   nombre de Pedro y el dueño la ve en «Piezas en la calle» › «Te toca decidir» y en «Tu día».
+    //   volver a salir (o ya no la lleva: cambió la talla, el producto, la cantidad o la agencia), el sistema la cuenta en el
+    //   estante pero la tiene Pedro: falta una pieza (missing). La barra sigue a nombre de Pedro y el dueño la ve en «Piezas
+    //   en la calle» › «Te toca decidir» y en «Tu día». Lo que falta nunca se quita solo (salvo que la agencia corrija el
+    //   nombre en esa misma salida): solo con «Sí, ya la trajo», que deja anotado quién;
+    // - la pieza sin motorizado anotado (de antes de la .224) no se da por faltante al salir: sigue preguntando.
     // El stock no se toca en nada de esto: cuadrarlo con la pieza que falta es una pregunta abierta al dueño.
 
     /** Revisión de la .224: el pedido volvió a usar $n piezas de este caso sin que la agencia las confirmara. */
@@ -353,50 +357,153 @@ class CustodyCases
     /**
      * Revisión de la .224: qué pasa con lo que el motorizado todavía debe de este pedido cada vez que cambia (lo llama
      * OrderStock::sync al moverse el stock o al salir a la calle o entregarse, y OrderStock::release). No mueve el stock.
+     *
+     * Segunda revisión (los huecos; dueño: «que nunca pase por alto eso»):
+     * - Se quita sola solo si el pedido sale con el mismo motorizado Y lleva esa misma pieza (la misma bodega, producto y
+     *   talla, y cuantas debía). Si le cambiaron la talla, el producto, la cantidad o la agencia, la de Pedro falta.
+     * - Lo que ya faltaba antes de esta salida (el pedido la soltó, la agencia dijo que se perdió en la calle, o salió con otro
+     *   en una salida anterior) nunca se quita solo: solo con «Sí, ya la trajo», que deja anotado quién.
+     * - Cuenta el último motorizado anotado en esta misma salida (desde que el pedido dejó un estado que no es la calle ni
+     *   «Entregado»): si la agencia lo asigna a Pedro y lo saca «En ruta» con María, falta; si corrige María por Pedro, es la
+     *   misma pieza. Y el nombre anotado al empezar la salida vale aunque el pedido use la pieza después (Admin sin nombre).
+     * - La pieza sin motorizado anotado (de antes de la .224) no se da por faltante al salir: no se sabe quién la tenía. La
+     *   barra sigue preguntando «¿ya te la trajo?» (owed_note dice con quién salió) y no se cuenta dos veces si vuelve.
      */
     public function settleOwed(Order $order, ?string $status): void
     {
-        $cases = CustodyCase::where('order_id', $order->id)->whereIn('owed_state', self::OWED_OPEN)->orderBy('id')->get();
+        $out = in_array($status, [...HoldRelease::STREET, OrderStatus::ENTREGADO], true);
+        $cases = CustodyCase::where('order_id', $order->id)
+            ->where(fn ($q) => $q->whereIn('owed_state', self::OWED_OPEN)
+                ->when($out, fn ($w) => $w->orWhere(fn ($c) => $c->where('owed_state', 'closed')->where('owed_closed_how', 'same_rider'))))
+            ->orderBy('id')->get();
         if ($cases->isEmpty()) {
             return;
         }
-        $out = in_array($status, [...HoldRelease::STREET, OrderStatus::ENTREGADO], true);
+        $stint = $out ? $this->stintStart($order) : null;
+        $covered = $this->owedCovered($order, $cases, $stint);
+        if (!$out) {
+            $this->settleBack($cases, $covered);
+
+            return;
+        }
+
         $delivered = $status === OrderStatus::ENTREGADO;
         $rider = AgencyRiders::clean($order->getAttribute('rider_name'));
         $riderAt = $order->getAttribute('rider_at') ? Carbon::parse($order->getAttribute('rider_at')) : null;
-        $held = $out ? collect() : app(OrderStock::class)->held($order);
+        $went = ($delivered ? 'Se entregó con ' : 'Volvió a salir con ') . $rider;
+        $inStint = fn (?Carbon $at) => $at !== null && $stint !== null && $at->gte($stint);
 
         foreach ($cases as $case) {
-            if ($out) {
-                // El motorizado se anota en cada salida (Agencies\AgencyRiders): uno anotado antes de que el pedido volviera
-                // a usar la pieza es de una salida vieja y no dice quién lo lleva ahora
-                $fresh = $rider !== null && $riderAt !== null && $case->owed_at !== null && $riderAt->gte($case->owed_at->copy()->subMinute());
-                $same = $fresh && $case->rider_name !== null && AgencyRiders::key($rider) === AgencyRiders::key((string) $case->rider_name);
-                if ($same && $case->no_reason !== 'lost_street') {
-                    $this->closeOwed($case, 'same_rider', null, ($delivered ? "Se entregó con {$rider}" : "Volvió a salir con {$rider}")
-                        . ': es la misma pieza que debía. Se quita sola.');
-                } elseif ($case->owed_state === 'open') {
+            // El motorizado se anota en cada salida (Agencies\AgencyRiders). Vale el anotado en esta salida o después de que
+            // el pedido volviera a usar la pieza; uno de antes es de una salida vieja y no dice quién lo lleva ahora
+            $since = $case->owed_at?->copy()->subMinute();
+            if ($stint !== null && ($since === null || $stint->lt($since))) {
+                $since = $stint;
+            }
+            $fresh = $rider !== null && $riderAt !== null && $since !== null && $riderAt->gte($since);
+            $same = $fresh && $case->rider_name !== null && $case->no_reason !== 'lost_street'
+                && AgencyRiders::key($rider) === AgencyRiders::key((string) $case->rider_name);
+            $holds = ($covered[$case->id] ?? 0) >= (int) $case->owed_qty;
+
+            if ($case->owed_state === 'open') {
+                if ($case->owed_note !== null) {
+                    continue; // ya salió sin saberse quién tenía la pieza: la barra sigue preguntando
+                }
+                if (!$holds) {
+                    $this->markOwedMissing($case, 'El pedido ya no lleva esa pieza (le cambiaron la talla, el producto, la cantidad o la agencia)');
+                } elseif ($same) {
+                    $this->closeOwed($case, 'same_rider', null, "{$went}: es la misma pieza que debía. Se quita sola.");
+                } elseif ($case->rider_name === null) {
+                    $case->owed_note = mb_substr(($fresh ? "Salió con {$rider}" : ($delivered ? 'Se entregó sin el motorizado anotado' : 'Volvió a salir sin el motorizado anotado'))
+                        . ' y no se sabe quién tenía la pieza', 0, 160);
+                    $case->owed_rider = $fresh ? mb_substr((string) $rider, 0, 80) : null;
+                    $this->event($case, 'owed_unknown', "{$case->owed_note}: la barra le sigue preguntando a la agencia «¿ya te la trajo?». No se da por faltante.");
+                } else {
                     $this->markOwedMissing($case, match (true) {
-                        $fresh => ($delivered ? 'Se entregó con ' : 'Volvió a salir con ') . $rider,
+                        $fresh => $went,
                         $delivered => 'Se entregó sin el motorizado anotado en esta salida',
                         default => 'Volvió a salir sin el motorizado anotado',
                     }, $fresh ? $rider : null);
-                } else {
-                    continue;
                 }
-                $case->save();
-
+            } elseif ($case->owed_state === 'closed' && $inStint($case->owed_closed_at) && $fresh && !$same) {
+                // Se quitó al asignarlo a Pedro, pero en esta misma salida lo sacan con otro: ya no es la misma pieza
+                $this->event($case, 'owed_rider_changed', "En la misma salida se cambió el motorizado de {$case->rider_name} a {$rider}: ya no es la misma pieza.");
+                $this->markOwedMissing($case, $went, $rider);
+            } elseif ($case->owed_state === 'missing' && $case->owed_rider !== null && $inStint($case->owed_missing_at) && $same && $holds) {
+                // La agencia corrigió el nombre en esta misma salida (María por Pedro) y el pedido lleva esa misma pieza
+                $this->closeOwed($case, 'same_rider', null, "Se corrigió el motorizado en la misma salida: salió con {$rider}. Es la misma pieza que debía. Se quita sola.");
+            } elseif ($case->owed_state === 'missing' && $case->owed_rider !== null && $inStint($case->owed_missing_at) && $fresh && !$same
+                && AgencyRiders::key($rider) !== AgencyRiders::key((string) $case->owed_rider)) {
+                $case->owed_rider = mb_substr((string) $rider, 0, 80); // de María a Luis en la misma salida: sigue faltando, con quién salió
+                $case->owed_note = mb_substr($went, 0, 160);
+                $this->event($case, 'owed_rider_changed', "En la misma salida se cambió el motorizado a {$rider}: la pieza de {$case->rider_name} sigue faltando.");
+            } else {
                 continue;
             }
-            // El pedido ya no la tiene apartada (se canceló otra vez, cambió de agencia, de talla o de producto): el sistema la
-            // devolvió al estante, pero la tiene el motorizado
-            $still = $held->contains(fn ($h) => $h['warehouse_id'] === (int) $case->warehouse_id && $h['product_id'] === (int) $case->product_id
-                && $h['variant_id'] === ($case->variant_id ? (int) $case->variant_id : null) && $h['quantity'] > 0);
-            if ($case->owed_state === 'open' && !$still) {
-                $this->markOwedMissing($case, 'El pedido la soltó sin volver a salir');
-                $case->save();
-            }
+            $case->save();
         }
+    }
+
+    /**
+     * Revisión de la .224: el pedido no salió y ya no tiene apartada (o no toda) la pieza que el motorizado debía (se canceló
+     * otra vez, cambió de agencia, de talla, de producto o de cantidad): el sistema la devolvió al estante, pero la tiene el
+     * motorizado. Lo que ya volvió a salir sin saberse quién la tenía (owed_note) sigue preguntando: la pieza del pedido abrió
+     * su propio «Por devolver».
+     *
+     * @param  array<int, int>  $covered
+     */
+    private function settleBack(Collection $cases, array $covered): void
+    {
+        foreach ($cases as $case) {
+            $need = (int) $case->owed_qty;
+            $have = $covered[$case->id] ?? 0;
+            if ($case->owed_state !== 'open' || $case->owed_note !== null || $have >= $need) {
+                continue;
+            }
+            $this->markOwedMissing($case, $have > 0 ? 'El pedido soltó ' . ($need - $have) . " de las {$need} piezas sin volver a salir" : 'El pedido la soltó sin volver a salir');
+            $case->save();
+        }
+    }
+
+    /**
+     * Revisión de la .224: cuántas de las piezas que se deben tiene apartadas el pedido ahora (misma bodega, producto y talla),
+     * repartidas en orden entre los casos que dependen de que el pedido lleve esa pieza: los abiertos que no han salido y los
+     * que faltan desde esta misma salida (por si la agencia corrige el nombre).
+     *
+     * @return array<int, int> id del caso => piezas
+     */
+    private function owedCovered(Order $order, Collection $cases, ?Carbon $stint): array
+    {
+        $left = [];
+        foreach (app(OrderStock::class)->held($order) as $h) {
+            $key = "{$h['warehouse_id']}|{$h['product_id']}|" . ($h['variant_id'] ?? 0);
+            $left[$key] = ($left[$key] ?? 0) + max(0, (int) $h['quantity']);
+        }
+        $out = [];
+        foreach ($cases as $case) {
+            $needs = ($case->owed_state === 'open' && $case->owed_note === null)
+                || ($case->owed_state === 'missing' && $case->owed_rider !== null && $stint !== null && $case->owed_missing_at?->gte($stint));
+            if (!$needs) {
+                continue;
+            }
+            $key = "{$case->warehouse_id}|{$case->product_id}|" . ($case->variant_id ? (int) $case->variant_id : 0);
+            $out[$case->id] = min($left[$key] ?? 0, (int) $case->owed_qty);
+            $left[$key] = ($left[$key] ?? 0) - $out[$case->id];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Revisión de la .224: cuándo empezó esta salida a la calle: la última vez que el pedido pasó a un estado que no es
+     * «Asignado a repartidor», «En ruta» ni «Entregado» (null si nunca). Lo anotado desde ahí es de esta salida.
+     */
+    private function stintStart(Order $order): ?Carbon
+    {
+        $out = DB::table('statuses')->whereIn('description', [...HoldRelease::STREET, OrderStatus::ENTREGADO])->pluck('id')->all();
+        $at = DB::table('order_tracking_comprehensive_logs')->where('order_id', $order->id)->whereNotIn('to_status_id', $out)->max('created_at');
+
+        return $at ? Carbon::parse($at) : null;
     }
 
     /**
@@ -411,8 +518,10 @@ class CustodyCases
             return ['ok' => false, 'message' => 'Esa pieza ya estaba confirmada.'];
         }
         $who = $case->rider_name ?? 'el motorizado';
+        // Segunda revisión de la .224: si estaba en «Falta», la línea de tiempo dice que salió de «Te toca decidir» y por qué faltaba
+        $wasMissing = $case->owed_state === 'missing' && $case->owed_note ? " (estaba en «Falta»: {$case->owed_note})" : '';
         $this->closeOwed($case, $byOwner ? 'owner' : 'brought', $by, ($byOwner ? 'El dueño confirmó' : 'La agencia confirmó') . " que {$who} ya trajo la pieza"
-            . ($note ? ". Motivo: {$note}" : '') . '. El stock no cambia.');
+            . $wasMissing . ($note ? ". Motivo: {$note}" : '') . '. El stock no cambia.');
         $case->save();
 
         return ['ok' => true, 'message' => 'Listo: ya no sale en la barra.'];
@@ -442,6 +551,10 @@ class CustodyCases
         $case->owed_note = mb_substr($why, 0, 160);
         $case->owed_rider = $otherRider !== null ? mb_substr($otherRider, 0, 80) : null;
         $case->owed_missing_at = now();
+        // Segunda revisión de la .224: también la que se había quitado al asignarla y se reabre (cambió el motorizado)
+        $case->owed_closed_at = null;
+        $case->owed_closed_by = null;
+        $case->owed_closed_how = null;
         $who = $case->rider_name ?? 'el motorizado';
         $this->event($case, 'owed_missing', $lost
             ? "{$why} y el pedido la volvió a usar: el sistema la cuenta, pero no está. Falta una pieza: la decide el dueño."
@@ -921,13 +1034,18 @@ class CustodyCases
             return null;
         }
         $who = $c->rider_name ?? 'el motorizado';
+        $qty = (int) $c->owed_qty;
+        // Segunda revisión de la .224: si se cerró una pieza que estaba en «Falta», el historial lo dice (y por qué faltaba)
+        $wasMissing = $c->owed_missing_at !== null && $c->owed_note ? " (estaba en «Falta»: {$c->owed_note})" : '';
         $text = match ($c->owed_state) {
-            'open' => "El pedido volvió a usar esta pieza el {$this->when($c->owed_at)} sin que la agencia confirmara que {$who} la trajo.",
-            'missing' => "{$c->owed_note}: {$who} todavía tiene la suya y el sistema la cuenta en la bodega. Falta una pieza.",
+            'open' => "El pedido volvió a usar esta pieza el {$this->when($c->owed_at)} sin que la agencia confirmara que {$who} la trajo."
+                . ($c->owed_note ? " {$c->owed_note}." : ''),
+            'missing' => "{$c->owed_note}: {$who} todavía tiene la suya y el sistema la cuenta en la bodega. "
+                . ($qty > 1 ? "Faltan {$qty} piezas." : 'Falta una pieza.'),
             default => match ($c->owed_closed_how) {
-                'brought' => "La agencia confirmó que {$who} la trajo ({$this->when($c->owed_closed_at)}).",
+                'brought' => "La agencia confirmó que {$who} la trajo ({$this->when($c->owed_closed_at)}){$wasMissing}.",
                 'same_rider' => "Volvió a salir con {$who}: era la misma pieza ({$this->when($c->owed_closed_at)}).",
-                'owner' => "El dueño confirmó que {$who} la trajo ({$this->when($c->owed_closed_at)}).",
+                'owner' => "El dueño confirmó que {$who} la trajo ({$this->when($c->owed_closed_at)}){$wasMissing}.",
                 default => null,
             },
         };
