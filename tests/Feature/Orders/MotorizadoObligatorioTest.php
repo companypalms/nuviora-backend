@@ -2,6 +2,7 @@
 
 use App\Models\Order;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\PedidosBase;
@@ -156,6 +157,22 @@ it('cada salida guarda su motorizado en la carrera de la agencia', function () {
 
     $trip = DB::table('agency_trips')->where('order_id', $order->id)->sole();
     expect($trip->rider_name)->toBe('Pedro')->and((int) $trip->agency_id)->toBe(10);
+});
+
+it('revisión de la .224: el nombre del motorizado no viaja a n8n, pero el panel sí lo recibe', function () {
+    PedidosBase::fingir(true); // con los observers: n8n (de mentira) recibe el cambio de estado
+    Schema::create('earnings', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('user_id'), $t->string('role_type'),
+        $t->decimal('amount_usd', 10, 2), $t->string('currency')->nullable(), $t->decimal('rate', 14, 4)->nullable(), $t->date('earning_date'), $t->timestamps()]);
+    Sanctum::actingAs($this->agencia);
+    $order = pedido224('Asignar a agencia');
+
+    sale224($this, $order, 'Asignado a repartidor', 'Pedro')->assertOk()->assertJsonPath('order.rider_name', 'Pedro');
+
+    // Lo que de verdad sale hacia n8n (el pedido convertido a JSON)
+    $sent = fn ($req) => json_decode(json_encode($req->data()), true)['data'] ?? [];
+    Http::assertSent(fn ($req) => $req->url() === PedidosBase::N8N && (int) ($sent($req)['id'] ?? 0) === $order->id
+        && !array_key_exists('rider_name', $sent($req)) && !array_key_exists('rider_at', $sent($req)));
+    Http::assertNotSent(fn ($req) => str_contains(json_encode($req->data()), 'Pedro'));
 });
 
 it('si el pedido pasa a otra agencia, su motorizado se borra (cada agencia ve solo sus nombres)', function () {

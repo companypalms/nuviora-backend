@@ -32,6 +32,10 @@ class WebhookService
             ->where('is_active', true)
             ->get();
 
+        // Revisión de la .224: el motorizado de la agencia (rider_name, rider_at) es solo para el panel; no viaja a n8n. En una
+        // copia: si se escondiera en el mismo pedido, la respuesta al panel perdería el nombre («Lo lleva: Pedro»).
+        $payload = $data instanceof Order ? (clone $data)->makeHidden(['rider_name', 'rider_at']) : $data;
+
         foreach ($webhooks as $webhook) {
             try {
                 // If it's an order and the webhook has a specific status filter
@@ -47,7 +51,7 @@ class WebhookService
                 Http::connectTimeout(5)->timeout(10)->post($webhook->url, [
                     'event' => $eventType,
                     'timestamp' => now()->toIso8601String(),
-                    'data' => $data,
+                    'data' => $payload,
                 ]);
                 $seconds = round(microtime(true) - $startedAt, 1);
                 if ($seconds > 2) {
