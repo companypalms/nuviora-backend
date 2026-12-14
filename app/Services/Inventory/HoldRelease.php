@@ -137,7 +137,6 @@ class HoldRelease
             ->get(['op.order_id', DB::raw('COALESCE(p.showable_name, p.title, p.name) AS product')])
             ->unique('order_id')->pluck('product', 'order_id');
 
-        $today = now()->startOfDay();
         $out = [];
         foreach ($orders as $order) {
             if ($this->stock->withRider($order)) {
@@ -145,10 +144,7 @@ class HoldRelease
             }
             $since = Carbon::parse($entered[$order->id] ?? $order->updated_at ?? now());
             $agency = $agencies[$order->agency_id] ?? null;
-            $week = $agency ? WorkingHours::weekSchedule($agency) : null;
-            $close = $week[now()->dayOfWeekIso][1] ?? null;
-            $closed = $close !== null && now()->format('H:i') >= $close;
-            if ($since->gte($today) && !$closed) {
+            if (!self::afterClose($since, $agency)) {
                 continue;
             }
             $out[] = [
@@ -159,11 +155,33 @@ class HoldRelease
                 'since' => $since->format('d/m H:i'),
                 'product' => (string) ($products[$order->id] ?? ''),
                 'since_at' => $since->timestamp,
-                'rest_today' => is_array($week) && $week[now()->dayOfWeekIso] === null,
+                'rest_today' => self::restToday($agency),
             ];
         }
         usort($out, fn ($a, $b) => $a['since_at'] <=> $b['since_at']);
 
         return $out;
+    }
+
+    /**
+     * La regla 60, «después del cierre»: lo que salió un día anterior, siempre; lo de hoy, si su agencia ya cerró hoy según
+     * su horario (sin horario, solo lo de días anteriores). La usan «Tu día» (arriba) y la barra de la agencia (.224,
+     * Inventory\RiderDebts).
+     */
+    public static function afterClose(Carbon $since, ?User $agency): bool
+    {
+        $week = $agency ? WorkingHours::weekSchedule($agency) : null;
+        $close = $week[now()->dayOfWeekIso][1] ?? null;
+        $closed = $close !== null && now()->format('H:i') >= $close;
+
+        return $since->lt(now()->startOfDay()) || $closed;
+    }
+
+    /** .215: hoy es el día libre de la agencia según su horario por día (una agencia sin horario por día no descansa). */
+    public static function restToday(?User $agency): bool
+    {
+        $week = $agency ? WorkingHours::weekSchedule($agency) : null;
+
+        return is_array($week) && $week[now()->dayOfWeekIso] === null;
     }
 }

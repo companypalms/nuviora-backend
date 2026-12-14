@@ -136,6 +136,14 @@ function mdCaso(int $order, int $product = 50): CustodyCase
     return CustodyCase::where('order_id', $order)->where('product_id', $product)->firstOrFail();
 }
 
+/** La barra de la agencia, como la lee el panel. */
+function mdBarra($test, int $agencia = 4): array
+{
+    Sanctum::actingAs(User::find($agencia));
+
+    return $test->getJson('/api/custody/rider-bar')->assertOk()->json('data');
+}
+
 describe('la pieza guarda quién la tenía', function () {
     it('al abrirse el caso copia el motorizado del pedido; si después lo despacha otro, la pieza sigue siendo del primero', function () {
         mdPedido(1, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Rechazado'], 'Pedro');
@@ -170,6 +178,114 @@ describe('la pieza guarda quién la tenía', function () {
         app(OrderStock::class)->intakeDefective(Order::find(1));
 
         expect(CustodyCase::where('order_id', 1)->where('kind', 'exchange')->sole()->rider_name)->toBe('María');
+    });
+});
+
+describe('la barra: lo que debe cada motorizado', function () {
+    it('junta por motorizado (y lo que no tiene nombre), con qué pasó, el pedido y cuánto lleva sin devolverse', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        mdPedido(2, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro', [[60, 602]]);
+        mdPedido(3, ['Asignar a agencia', 'En ruta', 'Cancelado'], 'María');
+        mdPedido(4, ['Asignar a agencia', 'En ruta', 'Cancelado']);
+        mdPedido(5, ['Asignar a agencia', 'Cancelado'], 'Pedro'); // nunca salió de la bodega: no debe nada
+
+        Carbon::setTestNow('2026-12-07 18:20:00');
+        $bar = mdBarra($this);
+        $owed = $bar['owed'];
+        expect($owed['pieces'])->toBe(4)->and($owed['overdue_pieces'])->toBe(0)
+            ->and($owed['summary'])->toBe('Pedro no ha devuelto 2 piezas · María 1 · sin motorizado anotado 1')
+            ->and(array_column($owed['riders'], 'rider'))->toBe(['Pedro', 'María', null])
+            ->and(array_column($owed['riders'], 'label'))->toBe(['Pedro', 'María', 'Sin motorizado anotado'])
+            ->and(array_column($owed['riders'], 'pieces'))->toBe([2, 1, 1]);
+
+        $chaleco = collect($owed['riders'][0]['items'])->firstWhere('order_id', 2);
+        expect($chaleco)->toMatchArray([
+            'order' => '#2', 'product' => 'Comprimax', 'size' => 'M', 'quantity' => 1, 'why' => 'Rechazado en la puerta',
+            'status' => 'pending', 'overdue' => false, 'signal' => 'amber', 'signal_label' => 'Vence hoy 7:00 p. m.',
+            'elapsed' => 'hace 3 h 20 min', 'in_column' => true,
+        ])->and($chaleco['since_at'])->toBe('2026-12-07T15:00:00-04:00')
+            ->and($chaleco)->not->toHaveKeys(['value', 'sale_value', 'unit_cost']); // la agencia no ve montos
+
+        // Pasó el cierre: roja, «Vencida»
+        Carbon::setTestNow('2026-12-07 19:05:00');
+        $owed = mdBarra($this)['owed'];
+        expect($owed['overdue_pieces'])->toBe(4)->and($owed['riders'][0]['overdue'])->toBeTrue()
+            ->and($owed['riders'][0]['items'][0])->toMatchArray(['overdue' => true, 'signal' => 'red', 'signal_label' => 'Vencida']);
+    });
+
+    it('solo se va cuando la agencia la confirma o el dueño decide; «Esperar» y el plazo extra no la quitan', function () {
+        foreach (range(1, 8) as $id) {
+            mdPedido($id, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        }
+        $custody = app(CustodyCases::class);
+
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => mdCaso(1)->id, 'qty' => 1]]])->assertOk();
+        $custody->decide(mdCaso(2), 'found', 1);
+        $custody->decide(mdCaso(3), 'lost', 1, 'no apareció');
+        $custody->decide(mdCaso(4), 'charge', 1);
+        $custody->decide(mdCaso(5), 'wait', 1);
+
+        Carbon::setTestNow('2026-12-08 09:10:00'); // al día siguiente, la ventana
+        $custody->answer(mdCaso(6), false, false, 'rider_has', null, 4);
+        $custody->answer(mdCaso(7), false, false, 'lost_street', null, 4);
+        $custody->answer(mdCaso(8), false, false, 'client_has', null, 4);
+
+        $items = collect(mdBarra($this)['owed']['riders'][0]['items'])->keyBy('order_id');
+        expect($items->keys()->sort()->values()->all())->toBe([5, 6, 7, 8])
+            ->and($items[6])->toMatchArray(['status' => 'extended', 'signal' => 'amber', 'signal_label' => 'Plazo extra hasta hoy 7:00 p. m.',
+                'note' => 'Respondiste: el motorizado todavía la tiene.', 'in_column' => true])
+            ->and($items[7])->toMatchArray(['status' => 'missing', 'in_column' => false, 'note' => 'Dijiste que se perdió o se dañó en la calle: lo decide el dueño.'])
+            ->and($items[5]['note'])->toBe('El dueño decidió esperar: sigue por devolver.');
+
+        // Lo que la agencia confirma, sale de la barra
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => mdCaso(6)->id, 'qty' => 1]]])->assertOk();
+        expect(collect(mdBarra($this)['owed']['riders'][0]['items'])->pluck('order_id')->sort()->values()->all())->toBe([5, 7, 8]);
+    });
+
+    it('cada agencia ve solo lo suyo; el dueño la ve con ?agency_id=', function () {
+        mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
+        mdPedido(2, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Kike', [[50, null]], 5);
+
+        expect(array_column(mdBarra($this, 5)['owed']['riders'], 'rider'))->toBe(['Kike'])
+            ->and(array_column(mdBarra($this, 4)['owed']['riders'], 'rider'))->toBe(['Pedro']);
+
+        Sanctum::actingAs(User::find(1));
+        $this->getJson('/api/custody/rider-bar?agency_id=4')->assertOk()->assertJsonPath('data.owed.riders.0.rider', 'Pedro');
+        $this->getJson('/api/custody/rider-bar')->assertOk()->assertJsonPath('data.owed.pieces', 0);
+    });
+});
+
+describe('la barra: lo que sigue con el motorizado después del cierre', function () {
+    it('cuenta «Asignado a repartidor», «En ruta» y las «Novedades» que salieron con el motorizado, aunque «Por devolver» esté apagado', function () {
+        Setting::set(CustodyCases::SETTING_SWITCH, ''); // «Por devolver» apagado
+        Carbon::setTestNow('2026-12-05 11:00:00');      // el sábado
+        mdPedido(12, ['Asignar a agencia', 'Asignado a repartidor'], 'María');
+        mdPedido(13, ['Asignar a agencia', 'En ruta', 'Novedades'], 'Pedro');
+        mdPedido(14, ['Asignar a agencia', 'Novedades'], 'Pedro');          // nunca salió de la bodega
+        mdPedido(15, ['Asignar a agencia', 'En ruta'], 'Kike', [[50, null]], 5); // de otra agencia
+        Carbon::setTestNow('2026-12-07 09:10:00');      // el lunes
+        mdPedido(11, ['Asignar a agencia', 'En ruta'], 'Pedro');
+
+        Carbon::setTestNow('2026-12-07 15:00:00');      // todavía no cierra: solo lo de días anteriores
+        $street = mdBarra($this)['street'];
+        expect($street['count'])->toBe(2)->and(array_column($street['orders'], 'order_id'))->toBe([12, 13])
+            ->and($street['orders'][0])->toMatchArray(['order' => '#12', 'rider' => 'María', 'rider_label' => 'María', 'status' => 'Asignado a repartidor',
+                'label' => 'Asignado a repartidor desde el 05/12 11:00 a. m.', 'products' => 'Solo Brillo'])
+            ->and($street['orders'][1])->toMatchArray(['rider' => 'Pedro', 'status' => 'Novedades'])
+            ->and(mdBarra($this)['owed']['pieces'])->toBe(0);
+
+        Carbon::setTestNow('2026-12-07 19:05:00');      // ya cerró PYP: también lo de hoy
+        $street = mdBarra($this)['street'];
+        expect(array_column($street['orders'], 'order_id'))->toBe([12, 13, 11])
+            ->and($street['orders'][2])->toMatchArray(['rider' => 'Pedro', 'status' => 'En ruta', 'label' => 'En ruta desde las 9:10 a. m.']);
+
+        // Sin motorizado anotado, lo dice
+        DB::table('orders')->where('id', 11)->update(['rider_name' => null]);
+        expect(mdBarra($this)['street']['orders'][2])->toMatchArray(['rider' => null, 'rider_label' => 'Sin motorizado anotado']);
+
+        // La otra agencia solo ve lo suyo
+        expect(array_column(mdBarra($this, 5)['street']['orders'], 'order_id'))->toBe([15]);
     });
 });
 

@@ -341,6 +341,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::middleware('role:Admin,Agencia')->group(function () {
         Route::get('/custody/agency', [\App\Http\Controllers\CustodyController::class, 'agency']);
         Route::get('/custody/morning', [\App\Http\Controllers\CustodyController::class, 'morning']);
+        // .224: la barra fija de la agencia («Pedro no ha devuelto 2 piezas…» y lo que sigue con el motorizado después del cierre)
+        Route::get('/custody/rider-bar', [\App\Http\Controllers\CustodyController::class, 'riderBar']);
         Route::post('/custody/arrive', [\App\Http\Controllers\CustodyController::class, 'arrive']);
         Route::post('/custody/undo', [\App\Http\Controllers\CustodyController::class, 'undo']);
         Route::post('/custody/answer', [\App\Http\Controllers\CustodyController::class, 'answer']);

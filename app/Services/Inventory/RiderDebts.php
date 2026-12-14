@@ -1,0 +1,253 @@
+<?php
+
+namespace App\Services\Inventory;
+
+use App\Constants\OrderStatus;
+use App\Models\CustodyCase;
+use App\Models\Order;
+use App\Models\User;
+use App\Services\Agencies\AgencyRiders;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * .224 «Lo que el motorizado no ha devuelto» (dueño, 14/12/2026: «debe ser algo muy utilizable, muy fácil de entender, muy
+ * visible, que el motorizado no ha devuelto. Deben ser algo que se vea en el Kanban de las agencias para que las agencias
+ * estén fastidiando y repitiéndole al motorizado que tiene que devolver el producto y que nunca pase por alto eso»; «no le
+ * deja de aparecer el aviso a la agencia hasta que el motorizado regrese el producto»): lo que lee la barra fija de la
+ * agencia (GET /custody/rider-bar). Sin montos: la agencia no ve precios.
+ *
+ * 1. Lo que debe cada motorizado: las piezas «Por devolver» de la agencia (las devoluciones y la pieza de un cambio,
+ *    CustodyCases::RETURN_KINDS) que siguen abiertas (CustodyCases::OPEN), agrupadas por el motorizado que la tenía al
+ *    abrirse el caso. Abiertas son: pending (en plazo, o vencida sin responder todavía), extended (plazo extra: «El
+ *    motorizado todavía la tiene», «La tiene el cliente» u «Otro»), late (vencida) y missing («Se perdió o se dañó en la
+ *    calle»: la decide el dueño, pero todavía no decidió). «Esperar» del dueño la deja abierta. Solo sale cuando la
+ *    agencia la confirma (returned), el pedido vuelve a salir con ella (reclaimed) o el dueño decide «Apareció» (found),
+ *    «Pérdida» (lost) o «Descontar a la agencia» (charged). Esas piezas solo nacen con «Por devolver» encendido.
+ * 2. Lo que sigue con el motorizado después del cierre: los pedidos de la agencia en «Asignado a repartidor» o «En ruta», y
+ *    en «Novedades» si salieron con el motorizado (CustodyCases::leftWithRider), con la regla 60 (HoldRelease::afterClose:
+ *    de un día anterior, o de hoy si la agencia ya cerró; el día libre de la agencia no sale, como en «Tu día» y en su
+ *    tarjeta). Funciona aunque «Por devolver» esté apagado.
+ */
+class RiderDebts
+{
+    public function __construct(private CustodyCases $custody, private OrderStock $stock)
+    {
+    }
+
+    public function forAgency(int $agencyId): array
+    {
+        return [
+            'agency_id' => $agencyId,
+            'switch_on' => CustodyCases::enabled(),
+            'owed' => $this->owed($agencyId),
+            'street' => $this->street($agencyId),
+            'checked_at' => now()->toIso8601String(),
+        ];
+    }
+
+    /** Sin agencia (el dueño sin ?agency_id=): la barra vacía, con la misma forma. */
+    public function empty(): array
+    {
+        return ['agency_id' => null, 'switch_on' => CustodyCases::enabled(), 'owed' => ['pieces' => 0, 'overdue_pieces' => 0, 'summary' => '', 'riders' => []],
+            'street' => ['count' => 0, 'orders' => []], 'checked_at' => now()->toIso8601String()];
+    }
+
+    /** 1. Lo que debe cada motorizado, agrupado (el que tiene vencidas y más piezas, primero). */
+    public function owed(int $agencyId): array
+    {
+        $cases = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RETURN_KINDS)->whereIn('status', CustodyCases::OPEN)
+            ->orderBy('created_at')->orderBy('id')->get()->filter(fn (CustodyCase $c) => $c->remaining() > 0);
+        $orders = Order::whereIn('id', $cases->pluck('order_id')->filter()->unique()->all())->pluck('name', 'id');
+
+        $groups = [];
+        foreach ($cases as $case) {
+            $rider = $case->rider_name !== null ? AgencyRiders::clean($case->rider_name) : null;
+            $key = $rider !== null ? AgencyRiders::key($rider) : '';
+            $groups[$key] ??= ['rider' => $rider, 'label' => $rider ?? AgencyRiders::NONE, 'pieces' => 0, 'overdue_pieces' => 0, 'overdue' => false, 'items' => []];
+            $item = $this->item($case, $orders[$case->order_id] ?? null);
+            $groups[$key]['items'][] = $item;
+            $groups[$key]['pieces'] += $item['quantity'];
+            $groups[$key]['overdue_pieces'] += $item['overdue'] ? $item['quantity'] : 0;
+            $groups[$key]['overdue'] = $groups[$key]['overdue'] || $item['overdue'];
+        }
+        foreach ($groups as &$g) {
+            usort($g['items'], fn ($a, $b) => [$b['overdue'], $a['since_at'], $a['case_id']] <=> [$a['overdue'], $b['since_at'], $b['case_id']]);
+        }
+        unset($g);
+        $groups = array_values($groups);
+        usort($groups, fn ($a, $b) => [$b['overdue'], $b['pieces'], $a['rider'] === null, $a['label']] <=> [$a['overdue'], $a['pieces'], $b['rider'] === null, $b['label']]);
+
+        return [
+            'pieces' => array_sum(array_column($groups, 'pieces')),
+            'overdue_pieces' => array_sum(array_column($groups, 'overdue_pieces')),
+            'summary' => $this->summary($groups),
+            'riders' => $groups,
+        ];
+    }
+
+    /** 2. Lo que sigue con el motorizado después del cierre (el más viejo primero). */
+    public function street(int $agencyId): array
+    {
+        $st = DB::table('statuses')->whereIn('description', [...HoldRelease::STREET, OrderStatus::NOVEDADES])->pluck('description', 'id');
+        $orders = $st->isEmpty() ? collect() : Order::where('agency_id', $agencyId)->whereIn('status_id', $st->keys()->all())->orderBy('id')->get();
+        $agency = User::find($agencyId);
+        if ($orders->isEmpty() || HoldRelease::restToday($agency)) {
+            return ['count' => 0, 'orders' => []];
+        }
+        // Desde cuándo está en su estado de ahora (como la regla 60)
+        $entered = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
+            ->whereIn('l.order_id', $orders->pluck('id')->all())->whereColumn('l.to_status_id', 'o.status_id')
+            ->groupBy('l.order_id')->selectRaw('l.order_id, MAX(l.created_at) AS entered_at')->pluck('entered_at', 'l.order_id');
+
+        // Las «Novedades» cuentan solo si salieron con el motorizado (de una vez para todas)
+        $novedades = $orders->filter(fn ($o) => $st[$o->status_id] === OrderStatus::NOVEDADES)->pluck('id')->all();
+        $leftAt = $this->custody->leftWithRiderMany($novedades);
+
+        $out = [];
+        foreach ($orders as $order) {
+            $status = (string) $st[$order->status_id];
+            $left = $leftAt[(int) $order->id] ?? null;
+            if ($status === OrderStatus::NOVEDADES && $left === null) {
+                continue; // la novedad que nunca salió de la bodega no está con el motorizado
+            }
+            $since = Carbon::parse($entered[$order->id] ?? $order->updated_at ?? now());
+            if (!HoldRelease::afterClose($since, $agency)) {
+                continue;
+            }
+            if ($this->stock->withRider($order)) {
+                continue; // la logística propia tiene sus propios plazos de retorno (Logistics\Returns)
+            }
+            $rider = $order->getAttribute('rider_name');
+            $out[] = [
+                'order_id' => (int) $order->id,
+                'order' => $order->number_label,
+                'rider' => $rider,
+                'rider_label' => $rider ?? AgencyRiders::NONE,
+                'status' => $status,
+                'since_at' => $since->toIso8601String(),
+                'since' => $this->custody->near($since),
+                'label' => $status . ' desde ' . $this->sinceWords($since),
+                'left_at' => $left?->toIso8601String(),
+                'products' => $this->products((int) $order->id),
+            ];
+        }
+        usort($out, fn ($a, $b) => [Carbon::parse($a['since_at'])->timestamp, $a['order_id']] <=> [Carbon::parse($b['since_at'])->timestamp, $b['order_id']]);
+
+        return ['count' => count($out), 'orders' => $out];
+    }
+
+    /** Una pieza, como la lee la barra (sin montos). */
+    private function item(CustodyCase $c, ?string $orderName): array
+    {
+        $deadline = $c->status === 'extended' ? $c->extended_until : $c->due_at;
+        $overdue = $c->status === 'late' || ($deadline !== null && $deadline->lt(now()));
+        $since = $c->created_at ?? $c->left_at ?? now();
+
+        return [
+            'case_id' => (int) $c->id,
+            'kind' => $c->kind,
+            'order_id' => (int) $c->order_id,
+            'order' => '#' . ltrim((string) ($orderName ?? $c->order_id), '#'),
+            'product' => $this->custody->pieceLabel((int) $c->product_id, null),
+            'size' => $c->variant_id ? (string) DB::table('product_variants')->where('id', $c->variant_id)->value('title') : null,
+            'quantity' => $c->remaining(),
+            'why' => (string) $c->why,
+            'status' => $c->status,
+            'overdue' => $overdue,
+            'signal' => $overdue ? 'red' : 'amber',
+            'signal_label' => match (true) {
+                $overdue => 'Vencida',
+                $deadline !== null && $c->status === 'extended' => 'Plazo extra hasta ' . $this->custody->near($deadline),
+                $deadline !== null => 'Vence ' . $this->custody->near($deadline),
+                default => 'Por devolver',
+            },
+            'deadline' => $deadline ? $this->custody->near($deadline) : null,
+            'deadline_at' => $deadline?->toIso8601String(),
+            'since_at' => $since->toIso8601String(),
+            'elapsed' => self::elapsed($since),
+            'left_at' => $c->left_at?->toIso8601String(),
+            // La agencia la confirma en «Por recibir»; lo que dijo que se perdió en la calle ya no está ahí (lo decide el dueño)
+            'in_column' => in_array($c->status, CustodyCases::IN_COLUMN, true),
+            'note' => $this->note($c),
+        ];
+    }
+
+    /** Lo que ya respondió la agencia o decidió el dueño (sin montos). */
+    private function note(CustodyCase $c): ?string
+    {
+        if ($c->status === 'missing' && $c->no_reason === 'lost_street') {
+            return 'Dijiste que se perdió o se dañó en la calle: lo decide el dueño.';
+        }
+        if ($c->decision === 'wait') {
+            return 'El dueño decidió esperar: sigue por devolver.';
+        }
+
+        return match ($c->no_reason) {
+            'rider_has' => 'Respondiste: el motorizado todavía la tiene.',
+            'client_has' => 'Respondiste: la tiene el cliente.',
+            'other' => 'Respondiste: ' . ($c->no_note ?: 'otro') . '.',
+            default => null,
+        };
+    }
+
+    /** «Pedro no ha devuelto 2 piezas · María 1 · sin motorizado anotado 1». */
+    private function summary(array $groups): string
+    {
+        $parts = [];
+        foreach ($groups as $i => $g) {
+            $n = $g['pieces'];
+            $parts[] = match (true) {
+                $i === 0 && $g['rider'] !== null => "{$g['rider']} no ha devuelto {$n} " . ($n === 1 ? 'pieza' : 'piezas'),
+                $i === 0 => "{$n} " . ($n === 1 ? 'pieza' : 'piezas') . ' sin motorizado anotado',
+                $g['rider'] !== null => "{$g['rider']} {$n}",
+                default => "sin motorizado anotado {$n}",
+            };
+        }
+
+        return implode(' · ', $parts);
+    }
+
+    /** "hace menos de 1 min", "hace 25 min", "hace 3 h 20 min", "hace 2 días 3 h". */
+    public static function elapsed(Carbon $since): string
+    {
+        $min = max(0, (int) floor($since->diffInSeconds(now(), false) / 60));
+        if ($min < 1) {
+            return 'hace menos de 1 min';
+        }
+        if ($min < 60) {
+            return "hace {$min} min";
+        }
+        $h = intdiv($min, 60);
+        $m = $min % 60;
+        if ($h < 24) {
+            return "hace {$h} h" . ($m ? " {$m} min" : '');
+        }
+        $d = intdiv($h, 24);
+        $h %= 24;
+
+        return 'hace ' . $d . ($d === 1 ? ' día' : ' días') . ($h ? " {$h} h" : '');
+    }
+
+    /** "las 9:10 a. m." (hoy), "ayer a las 9:10 a. m." o "el 05/12 9:10 a. m." (hora de Venezuela). */
+    private function sinceWords(Carbon $at): string
+    {
+        $local = $at->copy()->setTimezone(config('app.timezone'));
+        $time = $local->format('g:i') . ($local->format('A') === 'AM' ? ' a. m.' : ' p. m.');
+
+        return match (true) {
+            $local->isToday() => "las {$time}",
+            $local->isYesterday() => "ayer a las {$time}",
+            default => 'el ' . $local->format('d/m') . " {$time}",
+        };
+    }
+
+    /** "Comprimax (talla M) ×2, Solo Brillo": lo que lleva el pedido. */
+    private function products(int $orderId): string
+    {
+        return DB::table('order_products')->where('order_id', $orderId)->orderBy('id')->get(['product_id', 'variant_id', 'quantity'])
+            ->filter(fn ($l) => $l->product_id)
+            ->map(fn ($l) => $this->custody->pieceLabel((int) $l->product_id, $l->variant_id ? (int) $l->variant_id : null) . ((int) $l->quantity > 1 ? " ×{$l->quantity}" : ''))
+            ->implode(', ');
+    }
+}

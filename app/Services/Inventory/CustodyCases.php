@@ -122,16 +122,41 @@ class CustodyCases
     /** Cuándo salió la pieza con el motorizado desde que se apartó por última vez, o null si nunca salió de la bodega. */
     public function leftWithRider(Order $order): ?Carbon
     {
-        $lastOut = DB::table('inventory_movements')->where('reference_type', OrderStock::REFERENCE)->where('reference_id', $order->id)
-            ->where('movement_type', 'out')->max('created_at');
-        if (!$lastOut) {
-            return null;
+        return $this->leftWithRiderMany([(int) $order->id])[(int) $order->id];
+    }
+
+    /**
+     * Lo mismo para varios pedidos de una vez (.224: la barra de la agencia mira todas sus «Novedades»): la última vez que su
+     * pieza salió de la bodega (el último movimiento de salida del pedido) y, desde un minuto antes, la primera vez que pasó a
+     * «Asignado a repartidor» o «En ruta». Sin eso, null: nunca salió con el motorizado.
+     *
+     * @param  list<int>  $orderIds
+     * @return array<int, ?Carbon>
+     */
+    public function leftWithRiderMany(array $orderIds): array
+    {
+        $out = array_fill_keys(array_map('intval', $orderIds), null);
+        if (!$out) {
+            return [];
+        }
+        $lastOut = DB::table('inventory_movements')->where('reference_type', OrderStock::REFERENCE)->whereIn('reference_id', array_keys($out))
+            ->where('movement_type', 'out')->groupBy('reference_id')->selectRaw('reference_id, MAX(created_at) AS at')->pluck('at', 'reference_id')
+            ->filter()->mapWithKeys(fn ($at, $id) => [(int) $id => Carbon::parse($at)->subMinute()]);
+        if ($lastOut->isEmpty()) {
+            return $out;
         }
         $street = DB::table('statuses')->whereIn('description', HoldRelease::STREET)->pluck('id')->all();
-        $at = DB::table('order_tracking_comprehensive_logs')->where('order_id', $order->id)->whereIn('to_status_id', $street)
-            ->where('created_at', '>=', Carbon::parse($lastOut)->subMinute())->min('created_at');
+        $logs = DB::table('order_tracking_comprehensive_logs')->whereIn('order_id', $lastOut->keys()->all())->whereIn('to_status_id', $street)
+            ->where('created_at', '>=', $lastOut->min())->orderBy('created_at')->get(['order_id', 'created_at']);
+        foreach ($logs as $log) {
+            $id = (int) $log->order_id;
+            $at = Carbon::parse($log->created_at);
+            if ($out[$id] === null && $at->gte($lastOut[$id])) {
+                $out[$id] = $at; // el primero desde la última salida (van en orden)
+            }
+        }
 
-        return $at ? Carbon::parse($at) : null;
+        return $out;
     }
 
     /** El plazo: el cierre de la agencia ese día; si ya cerró (o no trabaja), el cierre del siguiente día que trabaja. */

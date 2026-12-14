@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\Receipts;
+use App\Services\Inventory\RiderDebts;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -31,6 +32,17 @@ class CustodyController extends Controller
         $agencyId = $this->isAdmin() ? (int) $request->query('agency_id') : (int) Auth::id();
 
         return response()->json(['status' => true, 'data' => $agencyId ? $this->byOrder($this->custody->forAgency($agencyId)) : []]);
+    }
+
+    /**
+     * .224 GET /custody/rider-bar: la barra fija de la agencia, arriba de todas sus pantallas: lo que debe cada motorizado y
+     * lo que sigue con el motorizado después del cierre (la agencia: lo suyo; el dueño: ?agency_id=). Sin montos.
+     */
+    public function riderBar(Request $request, RiderDebts $debts): JsonResponse
+    {
+        $agencyId = $this->isAdmin() ? (int) $request->query('agency_id') : (int) Auth::id();
+
+        return response()->json(['status' => true, 'data' => $agencyId ? $debts->forAgency($agencyId) : $debts->empty()]);
     }
 
     /**
