@@ -190,7 +190,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
 
     Route::get('/products', [ProductController::class, 'index']);
 
-    Route::put('/orders/{order}/assign-deliverer', [OrderDelivererController::class, 'assign'])->middleware('order.access');
+    // Revisión de la .224 (hallazgo cadenas-7): solo el Admin, el Gerente y el Master (los únicos que ven «Asignar Repartidor»).
+    // La agencia o la vendedora llamándola directo se saltaban el flujo y, desde la .224, cambiaban el motorizado anotado.
+    Route::put('/orders/{order}/assign-deliverer', [OrderDelivererController::class, 'assign'])->middleware(['order.access', 'role:Admin,Gerente,Master']);
 
     /**---------------------
      * ORDERS

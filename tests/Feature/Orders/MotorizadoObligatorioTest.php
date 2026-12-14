@@ -125,12 +125,24 @@ describe('Admin y Gerente', function () {
 
 it('al asignar un repartidor de la lista, su nombre queda como el motorizado', function () {
     $repartidor = PedidosBase::rol('Repartidor', 'Carlos Ruiz');
-    Sanctum::actingAs($this->agencia);
+    Sanctum::actingAs(PedidosBase::rol('Gerente')); // «Asignar Repartidor» es del Admin, el Gerente y el Master
     $order = pedido224('Asignar a agencia');
 
     $this->putJson("/api/orders/{$order->id}/assign-deliverer", ['deliverer_id' => $repartidor->id])->assertOk();
 
     expect($order->fresh()->rider_name)->toBe('Carlos Ruiz')->and($order->fresh()->status_id)->toBe(PedidosBase::estado('Asignado a repartidor'));
+});
+
+it('revisión de la .224: la agencia (y la vendedora) no pueden usar «Asignar Repartidor» para saltarse el flujo ni cambiar el motorizado', function () {
+    $repartidor = PedidosBase::rol('Repartidor', 'Juan');
+    $order = pedido224('En ruta', ['rider_name' => 'Pedro', 'rider_at' => now()->subHour()]);
+
+    Sanctum::actingAs($this->agencia);
+    $this->putJson("/api/orders/{$order->id}/assign-deliverer", ['deliverer_id' => $repartidor->id, 'rider_name' => 'Juan'])->assertForbidden();
+    Sanctum::actingAs(PedidosBase::rol('Vendedor', 'Gigi'));
+    $this->putJson("/api/orders/{$order->id}/assign-deliverer", ['deliverer_id' => $repartidor->id])->assertForbidden();
+
+    expect($order->fresh()->status_id)->toBe(PedidosBase::estado('En ruta'))->and($order->fresh()->rider_name)->toBe('Pedro');
 });
 
 it('cada salida guarda su motorizado en la carrera de la agencia', function () {
