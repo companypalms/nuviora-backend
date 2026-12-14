@@ -10,14 +10,15 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * vio el cliente (oferta, Bs y tasa), de dónde vino y lo que necesita la API de conversiones de Meta (el mismo event_id del
  * píxel, para que no se cuente doble). Nunca guarda la clave de Meta.
  *
- * `.223`: también la Binance del sistema del momento del pedido (system_rate), para compararla con la tasa de la landing.
+ * `.223`: también la Binance del sistema del momento del pedido (system_rate), para compararla con la tasa de la landing; y
+ * por qué Meta no recibió el "pedido hecho" (placed_capi_error).
  */
 class StorefrontOrder extends Model
 {
     protected $fillable = ['order_id', 'product_id', 'offer_id', 'variant_id', 'units', 'phone_last10', 'city_id', 'total_usd', 'total_bs',
         'rate', 'express_fee', 'event_id', 'visitor_id', 'landing_url', 'referrer', 'page_url', 'fbp', 'fbc', 'ip', 'user_agent',
         'capi_status', 'capi_error', 'whatsapp_opened_at', 'payment', 'purchase_mode', 'placed_capi_status', 'purchase_sent_at', 'after_hours',
-        'ack_sent_at', 'confirm_due_at', 'confirm_sent_at', 'confirm_status', 'system_rate'];
+        'ack_sent_at', 'confirm_due_at', 'confirm_sent_at', 'confirm_status', 'system_rate', 'placed_capi_error'];
 
     protected $casts = ['total_usd' => 'float', 'total_bs' => 'integer', 'rate' => 'float', 'express_fee' => 'float', 'units' => 'integer',
         'whatsapp_opened_at' => 'datetime', 'purchase_sent_at' => 'datetime', 'after_hours' => 'boolean', 'ack_sent_at' => 'datetime',

@@ -1378,3 +1378,124 @@ describe('.223: la tasa que se aleja', function () {
         expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('done');
     });
 });
+
+// ───────────────────────────── .223 (tienda-3) ─────────────────────────────
+// Dueño (14/12): "los avisos a Meta por la cola normal que reintenta, siempre con el mismo event_id (Meta cuenta uno;
+// comprobarlo en las pruebas); el que no llegó se ve en «Pedidos del formulario»".
+
+describe('.223: los avisos a Meta del formulario van por la cola y se reintentan', function () {
+    beforeEach(function () {
+        StorefrontCatalog::saveSettings(['pixel_id' => '1802353243804', 'capi_token' => 'EAAprueba']);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        Illuminate\Support\Facades\Bus::fake();
+        Http::preventStrayRequests();
+        // el intento N del trabajador de la cola (él cuenta los intentos)
+        $this->intento = function (int $n, string $event, ?int $time = null) {
+            $j = (new App\Jobs\SendStorefrontEvent(1, $event, $time))->withFakeQueueInteractions();
+            $j->job->attempts = $n;
+            $j->handle(app(MetaCapi::class));
+
+            return $j;
+        };
+    });
+
+    it('al pedir, el «pedido hecho» y el Purchase van a la cola (no después de responder, que era un solo intento)', function () {
+        enviar164($this)->assertOk();
+
+        Illuminate\Support\Facades\Bus::assertDispatched(App\Jobs\SendStorefrontEvent::class,
+            fn ($j) => $j->event === 'AddPaymentInfo' && $j->storefrontOrderId === 1 && $j->time === null);
+        Illuminate\Support\Facades\Bus::assertDispatched(App\Jobs\SendStorefrontEvent::class,
+            fn ($j) => $j->event === 'Purchase' && $j->storefrontOrderId === 1 && $j->time === null);
+        Illuminate\Support\Facades\Bus::assertNotDispatchedAfterResponse(App\Jobs\SendStorefrontEvent::class);
+        // el mismo pedido reenviado en 30 minutos no manda nada más
+        enviar164($this)->assertOk();
+        Illuminate\Support\Facades\Bus::assertDispatchedTimes(App\Jobs\SendStorefrontEvent::class, 2);
+    });
+
+    it('cada reintento lleva el mismo event_id y la misma hora: Meta cuenta uno solo', function () {
+        enviar164($this)->assertOk();
+        $front = StorefrontOrder::first();
+        $falla = ['error' => ['message' => 'Service temporarily unavailable']];
+        Http::fake(['graph.facebook.com/*' => Http::sequence()
+            ->push($falla, 503)->push($falla, 503)->push(['events_received' => 1])      // el "pedido hecho"
+            ->push($falla, 503)->push($falla, 503)->push(['events_received' => 1])      // el Purchase al pedir
+            ->push($falla, 503)->push($falla, 503)->push(['events_received' => 1])]);   // el Purchase al entregar
+        $eventos = fn () => Http::recorded()->map(fn ($x) => $x[0]['data'][0])->values();
+
+        // el "pedido hecho": falla, a los 30 segundos falla otra vez, a los 2 minutos llega
+        ($this->intento)(1, MetaCapi::PLACED)->assertReleased(30);
+        expect($front->fresh()->placed_capi_status)->toBe('failed')
+            ->and($front->fresh()->placed_capi_error)->toBe('Service temporarily unavailable');
+        $this->travel(30)->seconds();
+        ($this->intento)(2, MetaCapi::PLACED)->assertReleased(120);
+        $this->travel(2)->minutes();
+        ($this->intento)(3, MetaCapi::PLACED)->assertNotReleased();
+        expect($front->fresh()->placed_capi_status)->toBe('sent')
+            ->and($front->fresh()->placed_capi_error)->toBeNull();
+        // ya llegó: otra vuelta no manda nada
+        ($this->intento)(3, MetaCapi::PLACED)->assertNotReleased();
+        Http::assertSentCount(3);
+        $placed = $eventos();
+        expect($placed->pluck('event_name')->all())->toBe(array_fill(0, 3, 'AddPaymentInfo'))
+            ->and($placed->pluck('event_id')->all())->toBe(array_fill(0, 3, 'nuv-pedido-1'))
+            ->and($placed->pluck('event_time')->all())->toBe(array_fill(0, 3, $front->created_at->timestamp))
+            ->and($placed->pluck('custom_data.order_id')->all())->toBe(array_fill(0, 3, 'WEB-1'));
+
+        // el Purchase al pedir: lo mismo, siempre 'nuv-web-1'
+        foreach ([1, 2, 3] as $n) {
+            ($this->intento)($n, MetaCapi::PURCHASE);
+        }
+        $purchase = $eventos()->slice(3, 3)->values();
+        expect($purchase->pluck('event_name')->all())->toBe(array_fill(0, 3, 'Purchase'))
+            ->and($purchase->pluck('event_id')->all())->toBe(array_fill(0, 3, 'nuv-web-1'))
+            ->and($purchase->pluck('event_time')->all())->toBe(array_fill(0, 3, $front->created_at->timestamp))
+            ->and($purchase->pluck('custom_data.order_id')->all())->toBe(array_fill(0, 3, 'WEB-1'))
+            ->and($front->fresh()->capi_status)->toBe('sent')
+            ->and($front->fresh()->capi_error)->toBeNull();
+
+        // el Purchase al entregar (como en una campaña «al entregar»): los 3 con la hora que le dio la entrega
+        $front->fresh()->forceFill(['capi_status' => null])->save();
+        foreach ([1, 2, 3] as $n) {
+            ($this->intento)($n, MetaCapi::PURCHASE, 1_800_000_000);
+        }
+        $delivered = $eventos()->slice(6, 3)->values();
+        expect($delivered->pluck('event_id')->all())->toBe(array_fill(0, 3, 'nuv-web-1'))
+            ->and($delivered->pluck('event_time')->all())->toBe(array_fill(0, 3, 1_800_000_000))
+            ->and($front->fresh()->capi_status)->toBe('sent');
+        Http::assertSentCount(9);
+    });
+
+    it('si Meta no contesta (se corta), también se reintenta', function () {
+        enviar164($this)->assertOk();
+        Http::fake(['graph.facebook.com/*' => Http::failedConnection('timeout')]);
+
+        ($this->intento)(1, MetaCapi::PLACED)->assertReleased(30);
+        expect(StorefrontOrder::first()->placed_capi_status)->toBe('failed')
+            ->and(StorefrontOrder::first()->placed_capi_error)->toContain('timeout');
+    });
+
+    it('el «pedido hecho» que no llegó se ve en «Pedidos del formulario» y en «Técnico»', function () {
+        enviar164($this)->assertOk();
+        Http::fake(['graph.facebook.com/*' => Http::response(['error' => ['message' => 'Invalid OAuth access token.']], 400)]);
+        foreach ([1, 2, 3] as $n) {
+            ($this->intento)($n, MetaCapi::PLACED);
+        }
+        Http::assertSentCount(3);
+
+        Sanctum::actingAs(User::find(1));
+        $r = $this->getJson('/api/store-form')->assertOk();
+        $technical = collect($r->json('kpis.kpis'))->firstWhere('key', 'technical');
+        expect($r->json('orders.0.placed'))->toBe('failed')
+            ->and($r->json('orders.0.placed_error'))->toBe('Invalid OAuth access token.')
+            ->and((new StorefrontKpis())->web([7])['placed_failed'])->toBe(1)
+            ->and($technical['value'])->toEqual(1.0)
+            ->and($technical['state'])->toBe('bad')
+            ->and($technical['note'])->toContain('«Pedido hecho» que no llegó a la API de Meta: 1');
+
+        // recién hecho todavía se está mandando; a los 10 minutos, el panel lo dice en rojo
+        expect($r->json('orders.0.recent'))->toBeTrue();
+        $this->travel(11)->minutes();
+        expect($this->getJson('/api/store-form')->json('orders.0.recent'))->toBeFalse();
+    });
+});

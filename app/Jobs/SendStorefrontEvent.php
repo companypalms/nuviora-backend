@@ -12,6 +12,9 @@ use Illuminate\Queue\InteractsWithQueue;
 /**
  * `.164`: manda a Meta la compra de un pedido del formulario de la tienda (API de conversiones), después de responderle al
  * cliente. `.168`: también el "pedido hecho" (AddPaymentInfo), y el Purchase al entregar con su hora ($time).
+ *
+ * `.223`: también al pedir va por la cola (antes, afterResponse corría en sync: un solo intento). Cada intento vuelve a armar
+ * el mismo evento (el mismo event_id, la misma hora y el mismo pedido), así que aunque le llegue dos veces, Meta cuenta uno.
  */
 class SendStorefrontEvent implements ShouldQueue
 {

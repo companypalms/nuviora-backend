@@ -31,7 +31,8 @@ use Illuminate\Support\Str;
  * `.168`: el pago anticipado, la asesora y las encomiendas (de qué ciudad salen, dónde se deja el paquete y la lista de
  * oficinas de MRW y Zoom), los mensajes al cliente, y las campañas de cada producto que mandan el Purchase al entregar.
  *
- * `.223`: «La tasa de hoy» (la de la landing al lado de la Binance del sistema) y las dos tasas de cada pago por adelantado.
+ * `.223`: «La tasa de hoy» (la de la landing al lado de la Binance del sistema) y las dos tasas de cada pago por adelantado;
+ * y en cada pedido, si el "pedido hecho" no llegó a Meta (y por qué) o si todavía se está mandando.
  */
 class StoreFormController extends Controller
 {
@@ -305,6 +306,9 @@ class StoreFormController extends Controller
                 'capi' => $f->capi_status, 'whatsapp' => $f->whatsapp_opened_at !== null,
                 // .168
                 'payment' => $f->payment, 'purchase_mode' => $f->purchase_mode, 'placed' => $f->placed_capi_status, 'purchase_sent_at' => $f->purchase_sent_at?->toDateTimeString(),
+                // .223 (tienda-3): por qué no llegó el "pedido hecho", y si es de los últimos 10 minutos (todavía se está
+                // mandando por la cola); lo dice el servidor, no la hora del navegador (el dueño puede estar en Portugal)
+                'placed_error' => $f->placed_capi_error, 'recent' => (bool) $f->created_at?->gt(now()->subMinutes(10)),
                 'courier' => $f->order?->courier_company, 'confirm' => $f->confirm_status, 'after_hours' => (bool) $f->after_hours,
                 // .223: las dos tasas y, si se alejaron más de 5 %, si falta revisar el pago (pending) o ya se revisó (done)
                 'rate' => $f->rate, 'system_rate' => $f->system_rate, 'rate_gap_pct' => StorefrontRules::rateGap($f->rate, $f->system_rate),

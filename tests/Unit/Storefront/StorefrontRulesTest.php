@@ -133,6 +133,14 @@ describe('.164: los KPIs', function () {
             ->and(StorefrontKpis::evaluate($web(['orders' => 0]), $base)['verdict']['key'])->toBe('empty')
             ->and(array_column(StorefrontKpis::evaluate($web(['fallback' => 1]), $base)['kpis'], 'state', 'key')['technical'])->toBe('bad');
     });
+
+    it('.223: «Técnico» cuenta también los «pedido hecho» que no llegaron a la API de Meta', function () use ($web, $base) {
+        $technical = array_column(StorefrontKpis::evaluate($web(['placed_failed' => 2]), $base)['kpis'], null, 'key')['technical'];
+
+        expect($technical['value'])->toBe(2.0)
+            ->and($technical['state'])->toBe('bad')
+            ->and($technical['note'])->toContain('«Pedido hecho» que no llegó a la API de Meta: 2');
+    });
 });
 
 // .168 (dueño, 2026-11-21): el pago anticipado, las encomiendas, el horario para el cliente y el Purchase al entregar.

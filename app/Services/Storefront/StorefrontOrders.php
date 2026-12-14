@@ -40,7 +40,8 @@ use RuntimeException;
  * revisa como siempre); una encomienda sale de la ciudad que eligió el dueño, con la empresa y la oficina donde retira; y
  * a Meta le llega el "pedido hecho" siempre y el Purchase al pedir, salvo en las campañas marcadas "al entregar".
  *
- * `.223`: guarda también la Binance del sistema, para compararla con la tasa de la landing con que pagó por adelantado.
+ * `.223`: guarda también la Binance del sistema, para compararla con la tasa de la landing con que pagó por adelantado; y
+ * los avisos a Meta del pedido van por la cola (hasta 3 intentos, siempre con el mismo event_id: Meta cuenta uno solo).
  */
 class StorefrontOrders
 {
@@ -255,10 +256,11 @@ class StorefrontOrders
             report($e);
         }
         if (StorefrontCatalog::capiToken() !== null) {
-            // .168: el "pedido hecho" siempre; el Purchase ahora, salvo en una campaña "al entregar" sin pago adelantado
-            SendStorefrontEvent::dispatch($front->id, MetaCapi::PLACED)->afterResponse();
+            // .168: el "pedido hecho" siempre; el Purchase ahora, salvo en una campaña "al entregar" sin pago adelantado.
+            // .223: por la cola, como el Purchase al entregar: hasta 3 intentos, siempre con el mismo event_id
+            SendStorefrontEvent::dispatch($front->id, MetaCapi::PLACED);
             if (StorefrontRules::purchaseNow($front->purchase_mode, $front->payment)) {
-                SendStorefrontEvent::dispatch($front->id)->afterResponse();
+                SendStorefrontEvent::dispatch($front->id);
             }
         }
     }

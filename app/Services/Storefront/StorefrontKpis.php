@@ -19,6 +19,8 @@ use Illuminate\Support\Facades\DB;
  * `.171` (dueño, 2026-11-21: "sin duplicar campañas"): el experimento es el producto con "Purchase según cómo paga"
  * prendido contra el mismo producto antes (sus últimos 14 días con anuncios), o contra el arranque de los demás productos si
  * antes no vendió.
+ *
+ * `.223` (tienda-3): «Técnico» cuenta también los "pedido hecho" que no llegaron a la API de Meta.
  */
 class StorefrontKpis
 {
@@ -34,7 +36,7 @@ class StorefrontKpis
     /**
      * Los KPIs con su meta y cómo van (PHP puro).
      *
-     * @param array{orders: int, visits: float, meta_purchases: float, capi_sent: int, capi_failed: int, attributed: int, delivered: int, closed: int,
+     * @param array{orders: int, visits: float, meta_purchases: float, capi_sent: int, capi_failed: int, placed_failed?: int, attributed: int, delivered: int, closed: int,
      *     duplicates: int, express: int, fallback: int, days: int, funnel: array<string, int>, fields: array<string, int>} $w el formulario
      * @param array{orders: int, visits: float, attributed: int, delivered: int, closed: int, duplicates: int, express: int, products: int} $b Releasit
      * @return array{kpis: list<array{key: string, label: string, value: ?float, base: ?float, goal: string, state: string, unit: string, note: ?string}>, verdict: array{key: string, text: string}, window: array{days: int, orders: int}}
@@ -75,9 +77,11 @@ class StorefrontKpis
                     . ' · pasaron a WhatsApp ' . ($w['funnel']['whatsapp'] ?? 0) . '.'],
             ['key' => 'express', 'label' => 'Delivery Express', 'value' => $exp, 'base' => $expBase, 'unit' => '% de los pedidos', 'goal' => 'Hoy, 1 de cada 4', 'state' => 'info',
                 'note' => 'Pedidos que agregaron el Delivery Express.'],
-            ['key' => 'technical', 'label' => 'Técnico', 'value' => (float) ($w['fallback'] + $w['capi_failed']), 'base' => null, 'unit' => 'fallas',
-                'goal' => '0 pedidos perdidos', 'state' => $w['fallback'] + $w['capi_failed'] === 0 ? 'ok' : 'bad',
-                'note' => "Veces que se mostró Releasit de respaldo: {$w['fallback']}. Compras que no llegaron a la API de Meta: {$w['capi_failed']}."],
+            // .223: también los "pedido hecho" que no llegaron a la API de Meta (después de sus 3 intentos)
+            ['key' => 'technical', 'label' => 'Técnico', 'value' => (float) ($w['fallback'] + $w['capi_failed'] + ($w['placed_failed'] ?? 0)), 'base' => null, 'unit' => 'fallas',
+                'goal' => '0 pedidos perdidos', 'state' => $w['fallback'] + $w['capi_failed'] + ($w['placed_failed'] ?? 0) === 0 ? 'ok' : 'bad',
+                'note' => "Veces que se mostró Releasit de respaldo: {$w['fallback']}. Compras que no llegaron a la API de Meta: {$w['capi_failed']}. "
+                    . '«Pedido hecho» que no llegó a la API de Meta: ' . ($w['placed_failed'] ?? 0) . '.'],
         ];
         $by = array_column($kpis, 'state', 'key');
         $core = [$by['conversion'], $by['meta'], $by['attribution'], $by['effectiveness']];
@@ -114,6 +118,7 @@ class StorefrontKpis
         return ['orders' => count($ids), 'visits' => (float) ($insights->v ?? 0), 'meta_purchases' => (float) ($insights->p ?? 0),
             'capi_sent' => (clone $front)->where('capi_status', 'sent')->count(), 'capi_failed' => (clone $front)->where('capi_status', 'failed')->count(),
             'placed_sent' => (clone $front)->where('placed_capi_status', 'sent')->count(),
+            'placed_failed' => (clone $front)->where('placed_capi_status', 'failed')->count(), // .223
             'express' => (clone $front)->whereNotNull('express_fee')->count(),
             'attributed' => DB::table('order_sources')->whereIn('order_id', $ids ?: [0])->whereNotNull('ad_meta_id')->count(),
             ...$this->closed($ids),

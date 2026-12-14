@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\Http;
  *
  * `.223` (tienda-2): el código de prueba de eventos solo lo lleva test() ("Probar el Purchase al entregar"); lo que manda
  * send() por los pedidos de verdad nunca lo lleva.
+ *
+ * `.223` (tienda-3): si el "pedido hecho" no llega, queda anotado por qué (placed_capi_error), como el de la compra.
  */
 class MetaCapi
 {
@@ -74,14 +76,14 @@ class MetaCapi
             return null;
         }
         $late = $event === self::PURCHASE && $time !== null;
-        $error = $event === self::PLACED ? null : 'capi_error';
+        $error = $event === self::PLACED ? 'placed_capi_error' : 'capi_error'; // .223: también por qué no llegó el "pedido hecho"
         try {
             $r = Http::timeout(15)->asJson()->post($request['url'], $request['payload']);
             $ok = $r->successful();
-            $front->forceFill([$column => $ok ? 'sent' : 'failed'] + ($error ? [$error => $ok ? null : mb_substr((string) ($r->json('error.message') ?? "HTTP {$r->status()}"), 0, 255)] : [])
+            $front->forceFill([$column => $ok ? 'sent' : 'failed', $error => $ok ? null : mb_substr((string) ($r->json('error.message') ?? "HTTP {$r->status()}"), 0, 255)]
                 + ($late && $ok ? ['purchase_sent_at' => now()] : []))->save();
         } catch (\Throwable $e) {
-            $front->forceFill([$column => 'failed'] + ($error ? [$error => mb_substr($e->getMessage(), 0, 255)] : []))->save();
+            $front->forceFill([$column => 'failed', $error => mb_substr($e->getMessage(), 0, 255)])->save();
         }
 
         return $front->{$column};
