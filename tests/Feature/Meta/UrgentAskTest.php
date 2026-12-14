@@ -703,6 +703,21 @@ describe('.224: «Tu día en Meta Ads» con el pedido real', function () {
             ->and($b['detail'][0])->toBe('No se pudo pedir el batch urgente al líder: lo descartaste el 14/12 en «Cola y banca»; al día siguiente se vuelve a pedir.');
     });
 
+    it('revisión de la .224: el asistente también lee lo que pasó después con el pedido (no solo el texto del análisis)', function () {
+        Schema::table('meta_analyses', fn ($t) => [$t->string('status')->nullable(), $t->json('text')->nullable(), $t->json('warnings')->nullable(),
+            $t->unsignedBigInteger('requested_by')->nullable()]);
+        Schema::create('users', fn ($t) => [$t->id(), $t->string('names')->nullable(), $t->timestamps()]);
+        $id = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 201, 'status' => 'approved']);
+        MetaBatchAsk::create(['product_id' => 7, 'campaign_meta_id' => URG_CAR, 'status' => 'asked', 'creative_batch_id' => $id, 'asked_on' => '2026-12-14']);
+        \App\Models\MetaAnalysis::create(['date' => '2026-12-14', 'version' => 1, 'status' => 'ok', 'marks' => [],
+            'urgent' => [['product' => 'DrainBlast', 'city' => 'Carabobo', 'label' => 'Mantener y podar', 'text' => 'No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.',
+                'urgency' => 2, 'kind' => 'hold_prune', 'ask_was' => 'new'] + $this->aviso]]);
+
+        $res = app(\App\Services\Assistant\Tools\MetaAnalysisTool::class)->run([]);
+        expect($res->data['lista_urgente'][0]['despues_del_analisis'])
+            ->toBe('Espera hasta el 18/12: hoy se le pidió un batch urgente al líder (B0201) y se le dan 3 días cerrados para ver si llega. Si no, toca pausar la ciudad');
+    });
+
     it('la pantalla lo usa', function () {
         expect(file_get_contents(app_path('Http/Controllers/MetaAnalysisController.php')))->toContain("'urgent' => BatchAsks::live(\$a->urgent ?? [], \$a->date->toDateString())");
     });

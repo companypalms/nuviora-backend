@@ -244,6 +244,7 @@ final class BatchAsks
      * real, al abrirlo (las misiones con `ask`). Un análisis de otro día queda como estaba. La clave no cambia (las marcas
      * se conservan). Revisión de la .224: todas las misiones que esperan el batch urgente llevan `ask` y `ask_was` (lo que leyó
      * el análisis): se ponen al día cuando el pedido cambió después (se pidió, se volvió a pedir, lo descartaste o se bloqueó).
+     * Lo que se puso al día queda también en `live` (el asistente lo lee junto al texto del análisis).
      */
     public static function live(array $urgent, string $date): array
     {
@@ -278,8 +279,9 @@ final class BatchAsks
                     $u['title'] = UrgentList::waiting('hold_prune', null, null, ['hold' => true, 'since' => $row['asked_on'],
                         'when' => $row['asked_on'] === $date ? 'hoy' : null, 'what' => 'se le pidió un batch urgente al líder' . ($code ? " ({$code})" : ''),
                         'until' => date('Y-m-d', strtotime("{$row['asked_on']} +" . ($days + 1) . ' days')), 'days' => $days, 'check' => 'llega', 'next' => 'pausar la ciudad']);
+                    $u['live'] = $u['title'];
                 } else {
-                    array_unshift($u['detail'], 'El batch urgente ya está en la cola del líder' . ($code ? " ({$code})" : '') . '.');
+                    array_unshift($u['detail'], $u['live'] = 'El batch urgente ya está en la cola del líder' . ($code ? " ({$code})" : '') . '.');
                 }
                 continue;
             }
@@ -291,8 +293,9 @@ final class BatchAsks
                 $since = $row['status'] === 'blocked' ? ($row['blocked_since'] ?? null) : null;
                 $u['title'] = UrgentList::waiting('hold_prune', null, null, ['await' => true, 'blocked' => $reason]
                     + ($cap > 0 && $since !== null ? ['blocked_until' => date('Y-m-d', strtotime("{$since} +" . ($cap + 1) . ' days'))] : []));
+                $u['live'] = $u['title'];
             } else {
-                array_unshift($u['detail'], "No se pudo pedir el batch urgente al líder: {$reason}.");
+                array_unshift($u['detail'], $u['live'] = "No se pudo pedir el batch urgente al líder: {$reason}.");
             }
         }
         unset($u);

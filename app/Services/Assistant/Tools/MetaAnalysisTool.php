@@ -4,6 +4,7 @@ namespace App\Services\Assistant\Tools;
 
 use App\Models\MetaAnalysis;
 use App\Services\Assistant\Present;
+use App\Services\Meta\Queue\BatchAsks;
 
 /**
  * El análisis de campañas de la mañana (Etapa 5, paso 3a), como en Meta Ads › Análisis del día: la lista urgente que
@@ -63,14 +64,17 @@ class MetaAnalysisTool extends MetaTool
         $marks = $a->marks ?? [];
         $items = [];
         $list = [];
-        foreach (array_slice($a->urgent ?? [], 0, self::MAX_ITEMS) as $u) {
+        // .224 (revisión): el batch urgente de la escalera, con el pedido real (anotado después del análisis), como en «Tu día en Meta Ads»
+        foreach (array_slice(BatchAsks::live($a->urgent ?? [], $a->date->toDateString()), 0, self::MAX_ITEMS) as $u) {
             $mark = $marks[$u['key']] ?? null;
             $marked = $mark ? ($mark['status'] === 'done' ? 'hecho' : 'no está de acuerdo') . ($mark['note'] ? ': ' . Present::mask($mark['note']) : '') : null;
             $items[] = array_filter([
                 'producto' => $u['product'], 'ciudad' => $u['city'], 'que_hacer' => $u['label'], 'detalle' => $u['text'],
+                'despues_del_analisis' => $u['live'] ?? null,
                 'urgencia_del_producto' => $u['urgency'], 'el_dueno_marco' => $marked,
             ], fn ($v) => $v !== null);
-            $list[] = ['text' => ($marked ? '✓ ' : '') . $u['product'] . ($u['city'] ? " · {$u['city']}" : '') . ": {$u['label']}. {$u['text']}",
+            $list[] = ['text' => ($marked ? '✓ ' : '') . $u['product'] . ($u['city'] ? " · {$u['city']}" : '') . ": {$u['label']}. {$u['text']}"
+                . (($u['live'] ?? null) !== null ? " Ahora: {$u['live']}" : ''),
                 'level' => $mark ? 'pending' : self::level($u['kind'])];
         }
         $text = $a->text ?? [];
