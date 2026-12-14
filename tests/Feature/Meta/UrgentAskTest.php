@@ -549,6 +549,33 @@ describe('.224: el urgente de un producto en testeo', function () {
         expect($a['key'])->toBe('intervene')->and($a['proposal'])->toStartWith('Primero un batch nuevo: lanzar B0201 de la banca.');
     });
 
+    it('revisión de la .224: la iteración que el análisis manda en la misma corrida tampoco entra a la ronda', function () {
+        $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
+        config(['services.openai.key' => null]);
+        urgEnTesteo(5, true, 1);
+        foreach (['RODI', 'ESPA', 'CAMI'] as $i => $code) {
+            DB::table('ad_angles')->insert(['product_id' => 5, 'code' => $code, 'name' => $code, 'position' => $i + 1]);
+        }
+        DB::table('meta_analyses')->insert(['date' => '2026-12-14', 'version' => 1]);
+        // AnalysisSender cubre el urgente de hoy con la iteración de un creativo (aprobada, sin ronda)
+        $sender = new class extends \App\Services\Meta\Analysis\AnalysisSender {
+            public function fill(\App\Models\MetaAnalysis $analysis, array $quotas): array
+            {
+                $id = DB::table('creative_batches')->insertGetId(['product_id' => 5, 'number' => 231, 'status' => 'approved', 'kind' => 'iteration', 'angle_code' => 'RODI',
+                    'reference_creative_id' => 410, 'due_date' => $quotas[5][0]]);
+
+                return ['sent' => ['B0231'], 'used' => [5 => [$id => $quotas[5][0]]], 'skipped' => []];
+            }
+        };
+        $md = Mockery::mock(MetaDecisions::class);
+        $md->allows('forProducts')->andReturn([5 => urgDecision(5, 'FlexiStep')]);
+        (new QueueProposer($md, null, new DecisionSettings(), $sender))->run();
+
+        $id = (int) DB::table('creative_batches')->where('number', 231)->value('id');
+        expect(DB::table('creative_batches')->where('id', $id)->value('testing_round'))->toBeNull()
+            ->and(urgFila())->toMatchArray(['status' => 'asked', 'creative_batch_id' => $id, 'asked_on' => '2026-12-14']);
+    });
+
     it('frena la salida del siguiente producto por montar: «Hoy necesitan un batch»', function () {
         $today = now(config('app.timezone'))->toDateString();
         DB::table('products')->insert(['id' => 20, 'title' => 'GLOWMAX']);

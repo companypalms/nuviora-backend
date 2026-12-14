@@ -152,6 +152,12 @@ class QueueProposer
                     }
                 }
             }
+            // Revisión de la .224: también la iteración que el análisis (AnalysisSender) acaba de mandar para hoy en esta corrida
+            foreach ($sent['used'][$pid] ?? [] as $id => $date) {
+                if ($date <= $today) {
+                    $keep[] = (int) $id;
+                }
+            }
         }
         $testing = array_map(fn ($items) => array_map(fn ($i) => $i + ['due' => $later], $items),
             TestingPhase::candidates(array_values(array_diff(array_intersect($testingIds, $complete), $stopped)), $decisions, array_values(array_unique($keep))));
