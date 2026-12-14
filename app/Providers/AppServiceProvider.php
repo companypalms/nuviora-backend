@@ -25,6 +25,8 @@ class AppServiceProvider extends ServiceProvider
         \App\Models\Order::observe(\App\Observers\OrderDeliveryObserver::class);
         // Logística propia (Fran, 21/10): la orden entra al centro de su ciudad y su estado logístico la acompaña
         \App\Models\Order::observe(\App\Observers\LogisticsOrderObserver::class);
+        // .222: las reglas del estado en cada guardado (la marca «Día anterior» se borra al confirmarse)
+        \App\Models\Order::observe(\App\Observers\OrderStateObserver::class);
         // Módulo 4 de Fran: la fecha de entrega y la economía de cada orden (order_financials) al día
         \App\Services\Finance\FinanceTriggers::register();
         // Paso 6: una cuenta desactivada no entra con ninguna sesión vieja (además, al desactivarla se borran sus sesiones)

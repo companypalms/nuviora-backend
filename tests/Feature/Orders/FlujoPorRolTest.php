@@ -173,3 +173,26 @@ describe('los demás roles', function () {
             ->and($entregada->fresh()->status_id)->toBe(PedidosBase::estado('Entregado'));
     });
 });
+
+describe('la marca «Día anterior» (pedidos-1, regla 24)', function () {
+    it('se borra cuando la vendedora confirma el pedido: pasa a «Asignar a agencia» con la fecha de confirmación', function () {
+        PedidosBase::fingir(true); // el observer que borra la marca y el historial
+        Sanctum::actingAs(PedidosBase::rol('Vendedor', 'Gigi', 7));
+        PedidosBase::rol('Agencia', 'Rapidito', 10);
+        PedidosBase::stock(10, 50, 5);
+
+        $order = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7, 'reset_count' => 1, 'agency_id' => 10,
+            'location' => 'https://maps.app.goo.gl/prueba222']);
+        PedidosBase::linea($order, 50);
+        DB::table('order_payments')->insert(['order_id' => $order->id, 'method' => 'PAGOMOVIL', 'amount' => 50]);
+
+        mover222($this, $order, 'Asignar a agencia')->assertOk();
+
+        $o = $order->fresh();
+        expect($o->status_id)->toBe(PedidosBase::estado('Asignar a agencia'))
+            ->and($o->reset_count)->toBe(0)
+            ->and($o->received_at)->not->toBeNull()
+            ->and(DB::table('order_activity_logs')->where('order_id', $order->id)->pluck('description')->implode(' | '))
+            ->toContain('Se borró la marca «Día anterior»');
+    });
+});

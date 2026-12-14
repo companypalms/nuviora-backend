@@ -14,7 +14,10 @@ use Illuminate\Support\Facades\Log;
 
 class BusinessService
 {
-    /** Al cierre vuelven a "Nuevo" sin vendedora (o se cancelan si ya habían llegado así a otro cierre). */
+    /**
+     * Al cierre vuelven a "Nuevo" sin vendedora (o se cancelan si ya habían llegado así a otro cierre y nunca se
+     * confirmaron: OrderStateRules::closingCancels, .222).
+     */
     public const RESET_AT_CLOSE = [
         'Asignado a vendedor',
         'Llamado 1',
@@ -197,10 +200,14 @@ class BusinessService
                 // Obtenemos órdenes para separar las que se cancelan de las que se resetean
                 $ordersToProcess = Order::where('shop_id', $shopId)
                     ->whereIn('status_id', $resetStatusIds)
-                    ->get(['id', 'reset_count', 'status_id', 'agent_id']);
+                    ->get(['id', 'reset_count', 'received_at', 'status_id', 'agent_id']);
 
-                $toCancel = $ordersToProcess->where('reset_count', '>', 0);
-                $toReset  = $ordersToProcess->where('reset_count', 0);
+                // .222 (pedidos-1): solo se cancela lo que nunca se confirmó. Lo que ya fue a la agencia y volvió sin
+                // resolverse vuelve a "Nuevo" sin la marca, cada vez que pase.
+                $cancels          = fn ($o) => \App\Services\Orders\OrderStateRules::closingCancels($o);
+                $toCancel         = $ordersToProcess->filter($cancels);
+                $toReset          = $ordersToProcess->reject($cancels)->filter(fn ($o) => empty($o->received_at));
+                $toResetConfirmed = $ordersToProcess->reject($cancels)->filter(fn ($o) => !empty($o->received_at));
 
                 // La cancelada conserva su vendedora: es suya y así cuenta en sus estadísticas
                 // (antes quedaba "Sin Asignar" y sin rastro en el historial).
@@ -210,7 +217,7 @@ class BusinessService
                         'cancelled_at' => now(),
                         'reset_count'  => 0,
                     ]);
-                    $why = fn ($o) => "Cancelada automáticamente al cierre de la jornada: era la segunda vez que llegaba al cierre sin resolverse (estaba en '{$this->statusName($o->status_id)}'" . $this->withSeller($o) . ').';
+                    $why = fn ($o) => "Cancelada automáticamente al cierre de la jornada: era la segunda vez que llegaba al cierre sin resolverse y nunca se confirmó (estaba en '{$this->statusName($o->status_id)}'" . $this->withSeller($o) . ').';
                     $this->logClose($toCancel, $why, 'closing_cancelled', $canceladoId);
                     // El motivo también queda con los de las demás cancelaciones (dueño, 2026-10-29). Si falla, el cierre sigue.
                     try {
@@ -231,6 +238,17 @@ class BusinessService
                     $this->logClose($toReset, fn ($o) => "Volvió a 'Nuevo' sin vendedora al cierre de la jornada: no se resolvió hoy (estaba en '{$this->statusName($o->status_id)}'" . $this->withSeller($o) . '). Mañana se reparte de nuevo; si vuelve a llegar al cierre sin resolverse, se cancela.', 'closing_reset', $nuevoId);
                     $this->syncStock($toReset);
                     Log::info("Shop $shopId: Reseteadas {$toReset->count()} órdenes a 'Nuevo' (primera vez).");
+                }
+
+                if ($toResetConfirmed->isNotEmpty()) {
+                    Order::whereIn('id', $toResetConfirmed->pluck('id'))->update([
+                        'agent_id'    => null,
+                        'status_id'   => $nuevoId,
+                        'reset_count' => 0,
+                    ]);
+                    $this->logClose($toResetConfirmed, fn ($o) => "Volvió a 'Nuevo' sin vendedora al cierre de la jornada: no se resolvió hoy (estaba en '{$this->statusName($o->status_id)}'" . $this->withSeller($o) . '). Mañana se reparte de nuevo. Ya se había confirmado una vez: el cierre no lo cancela.', 'closing_reset', $nuevoId);
+                    $this->syncStock($toResetConfirmed);
+                    Log::info("Shop $shopId: Reseteadas {$toResetConfirmed->count()} órdenes a 'Nuevo' (ya confirmadas: no se cancelan).");
                 }
             }
 

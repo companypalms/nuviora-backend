@@ -1868,11 +1868,6 @@ class OrderController extends Controller
             ]);
         }
 
-        // ⏱️ TIMER: Iniciar cronómetro si no existe
-        if (!$order->received_at) {
-            $order->received_at = now();
-        }
-
         $sinStockStatus = Status::where('description', OrderStatus::SIN_STOCK)->first();
         $wasSinStock    = $sinStockStatus && $order->status_id === $sinStockStatus->id;
         $message        = 'Orden asignada a la agencia correctamente';
@@ -1891,6 +1886,11 @@ class OrderController extends Controller
             $statusId = Status::where('description', '=', 'Asignar a agencia')->first()?->id;
             if ($statusId) {
                 $order->status_id = $statusId;
+            }
+            // ⏱️ TIMER: Iniciar cronómetro si no existe. Solo aquí (.222): saliendo de "Sin Stock" el pedido vuelve a
+            // su Llamado sin confirmarse, y received_at es también "se confirmó" para el cierre (OrderStateRules)
+            if (!$order->received_at) {
+                $order->received_at = now();
             }
             $order->save();
 

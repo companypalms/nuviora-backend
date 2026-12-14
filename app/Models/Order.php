@@ -169,7 +169,7 @@ class Order extends Model
         'client_id',
         'status_id',
         'previous_status_id', // 👈 Guarda el status anterior a "Sin Stock" para poder restaurarlo
-        'reset_count',         // 👈 Cuántas veces fue reseteada a Nuevo al cerrar tienda; si > 0 se cancela
+        'reset_count',         // 👈 La marca «Día anterior»: llegó al cierre sin resolverse y sin haberse confirmado. Si > 0 y sigue sin received_at, el próximo cierre la cancela; se borra al confirmarse (OrderStateRules, .222)
         'cancelled_at',
         'scheduled_for',
         'agent_id',
