@@ -88,6 +88,23 @@ describe('la agencia no lo saca sin el motorizado', function () {
     });
 });
 
+it('revisión de la .224: un nombre de relleno no vale («x», «.», «123», «-», «Sin motorizado anotado»)', function () {
+    Sanctum::actingAs($this->agencia);
+    $order = pedido224('Asignar a agencia');
+
+    foreach (['x', '.', '123', '-', ' ñ ', '1 2 3 4'] as $relleno) {
+        sale224($this, $order, 'Asignado a repartidor', $relleno)->assertStatus(422)
+            ->assertJson(['message' => 'Escribe el nombre del motorizado (al menos 2 letras).', 'rider_name_required' => true]);
+    }
+    sale224($this, $order, 'Asignado a repartidor', 'sin MOTORIZADO  anotado')->assertStatus(422)
+        ->assertJson(['message' => 'Escribe el nombre del motorizado que lo lleva (no «Sin motorizado anotado»).', 'rider_name_required' => true]);
+    expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Asignar a agencia'))->and($order->fresh()->rider_name)->toBeNull();
+
+    // Dos letras ya es un nombre (un apodo corto): «Jo», «Ñu 2»
+    sale224($this, $order, 'Asignado a repartidor', 'Jo')->assertOk();
+    expect($order->fresh()->rider_name)->toBe('Jo');
+});
+
 describe('Admin y Gerente', function () {
     it('pueden dejarlo vacío; si lo escriben, se guarda; de «Asignado» a «En ruta» sin nombre sigue el mismo', function () {
         Sanctum::actingAs(PedidosBase::rol('Admin'));

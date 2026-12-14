@@ -41,6 +41,25 @@ final class AgencyRiders
     /** Cómo se lee una pieza o un pedido sin motorizado. */
     public const NONE = 'Sin motorizado anotado';
 
+    /** Revisión de la .224: «x», «.», «123» o «-» no dicen quién lo lleva (con apuro se usaban para salir del cuadro). */
+    public const NOT_A_NAME = 'Escribe el nombre del motorizado (al menos 2 letras).';
+
+    public const NOT_NONE = 'Escribe el nombre del motorizado que lo lleva (no «Sin motorizado anotado»).';
+
+    /**
+     * Revisión de la .224: lo que tiene de malo un nombre ya limpio (muy largo, menos de 2 letras, o «Sin motorizado
+     * anotado», que en la barra se confundiría con las piezas sin nombre), o null si sirve.
+     */
+    public static function problem(string $name): ?string
+    {
+        return match (true) {
+            mb_strlen($name) > self::MAX => self::TOO_LONG,
+            preg_match_all('/\p{L}/u', $name) < 2 => self::NOT_A_NAME,
+            self::key($name) === mb_strtolower(self::NONE) => self::NOT_NONE,
+            default => null,
+        };
+    }
+
     /** El nombre limpio (sin espacios de más ni invisibles; todo en minúsculas, con mayúscula inicial), o null si no hay. */
     public static function clean(mixed $raw): ?string
     {
@@ -118,8 +137,8 @@ final class AgencyRiders
             return ['ok' => true, 'set' => false, 'name' => null];
         }
         $name = self::clean($raw);
-        if ($name !== null && mb_strlen($name) > self::MAX) {
-            return ['ok' => false, 'message' => self::TOO_LONG];
+        if ($name !== null && ($problem = self::problem($name)) !== null) {
+            return ['ok' => false, 'message' => $problem];
         }
         if ($name === null) {
             if ($by?->role?->description === 'Agencia') {

@@ -50,8 +50,8 @@ class OrderDelivererController extends Controller
         // .224: el motorizado de esa salida es el nombre que mandó el panel o, si no, el repartidor elegido (limpio y como ya
         // existe en la agencia). Con un repartidor de la lista nunca queda vacío.
         $rider = AgencyRiders::clean($request->input('rider_name'));
-        if ($rider !== null && mb_strlen($rider) > AgencyRiders::MAX) {
-            return response()->json(['status' => false, 'message' => AgencyRiders::TOO_LONG, 'rider_name_required' => true], 422);
+        if ($rider !== null && ($problem = AgencyRiders::problem($rider)) !== null) { // revisión de la .224: tampoco «x» o «.»
+            return response()->json(['status' => false, 'message' => $problem, 'rider_name_required' => true], 422);
         }
         $rider ??= AgencyRiders::clean(mb_substr((string) $deliverer->names, 0, AgencyRiders::MAX));
 
