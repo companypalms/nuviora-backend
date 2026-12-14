@@ -437,6 +437,15 @@ class CampaignRules
                     . "En esos días {$sold}: no dejó dinero" . ($gain < 0 ? ' (perdió unos ' . AdRules::money(abs($gain)) . ')' : '') . '. Tu tope: ' . $days($cap) . '.',
                     $relaunch, $budget, null) + ['blocked_cap' => ['days' => $cap, 'closed' => (int) $for['closed']], 'ladder' => $ladder] + $lost;
             }
+            // Revisión de la .224: ya pasado el tope, si no se pausa se dice por qué (no una fecha que ya pasó)
+            if ((int) $for['closed'] >= $cap) {
+                $over = $gain !== null && $gain > 0 ? 'en esos días dejó dinero' : 'en los últimos días cerrados vende debajo de tu BE (se está recuperando)';
+
+                return $this->out('hold_prune', $data, "{$base} No hay batch en la banca y no se pudo pedir uno urgente al líder: {$blocked}.",
+                    'Mientras no se pueda pedir, los días de espera del batch no cuentan. En cuanto se arregle, el pedido sale solo con el siguiente análisis. Ya pasó tu tope ('
+                    . $days($cap) . "), pero {$over}: no se pausa por eso. Se vuelve a mirar cada día. No tocar el presupuesto." . $pruneText)
+                    + ['ladder' => $ladder + ['blocked_over' => $over]] + $lost;
+            }
             $until = date('Y-m-d', strtotime($for['since'] . ' +' . ($cap + 1) . ' days'));
 
             return $this->out('hold_prune', $data, "{$base} No hay batch en la banca y no se pudo pedir uno urgente al líder: {$blocked}.",

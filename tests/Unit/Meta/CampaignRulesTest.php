@@ -443,6 +443,25 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
         expect($a['key'])->toBe('pause_city')->and($a['blocked_cap'])->toBe(['days' => 7, 'closed' => 9])
             ->and($a['reading'])->toContain('Lleva 9 días cerrados con el batch urgente bloqueado');
     });
+
+    it('revisión de la .224, el tope: ya pasado el tope, si no se pausa dice por qué (no una fecha que ya pasó)', function () use ($drain, $span, $sigue, $recupera) {
+        $malo = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
+        $bloq = fn (float $spend, float $purchases, array $recent) => ['ladder' => ['batch' => null, 'lowered' => null, 'span' => $span, 'recent' => $recent, 'blocked' => $malo,
+            'blocked_for' => ['since' => '2026-12-14', 'closed' => 10, 'spend' => $spend, 'purchases' => $purchases]]];
+
+        // 10 días cerrados (el tope, el 22/12, ya pasó) y en esos días dejó dinero ($100 y 14 compras: +$23,62)
+        $a = $drain($bloq(100.0, 14.0, $sigue));
+        expect($a['key'])->toBe('hold_prune')
+            ->and($a['ladder'])->toBe(['await' => true, 'days' => 3, 'blocked' => $malo, 'blocked_over' => 'en esos días dejó dinero'])
+            ->and($a['proposal'])->toBe('Mientras no se pueda pedir, los días de espera del batch no cuentan. En cuanto se arregle, el pedido sale solo con el siguiente '
+                . 'análisis. Ya pasó tu tope (7 días cerrados), pero en esos días dejó dinero: no se pausa por eso. Se vuelve a mirar cada día. No tocar el presupuesto.')
+            ->and(\App\Services\Meta\Analysis\UrgentList::waiting('hold_prune', null, null, $a['ladder']))
+            ->toBe("No se pudo pedir el batch urgente al líder: {$malo}. Ya pasó tu tope, pero en esos días dejó dinero: por ahora no se pausa");
+        // sin dejar dinero, pero en los últimos días cerrados vende debajo del BE
+        $b = $drain($bloq(250.0, 20.0, $recupera));
+        expect($b['key'])->toBe('hold_prune')->and($b['ladder']['blocked_over'])->toBe('en los últimos días cerrados vende debajo de tu BE (se está recuperando)')
+            ->and($b['proposal'])->not->toContain('22/12');
+    });
 });
 
 describe('Entre C y BE, y en el break-even o encima', function () {
