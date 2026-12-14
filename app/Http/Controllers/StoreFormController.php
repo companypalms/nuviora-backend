@@ -11,6 +11,8 @@ use App\Models\Shop;
 use App\Models\StorefrontDesign;
 use App\Models\StorefrontOrder;
 use App\Services\Storefront\MetaCapi;
+use App\Services\Storefront\PrepaidMessages;
+use App\Services\Storefront\PrepaidState;
 use App\Services\Storefront\StorefrontCatalog;
 use App\Services\Storefront\PurchaseModes;
 use App\Services\Storefront\StorefrontKpis;
@@ -28,6 +30,8 @@ use Illuminate\Support\Str;
  *
  * `.168`: el pago anticipado, la asesora y las encomiendas (de qué ciudad salen, dónde se deja el paquete y la lista de
  * oficinas de MRW y Zoom), los mensajes al cliente, y las campañas de cada producto que mandan el Purchase al entregar.
+ *
+ * `.223`: «La tasa de hoy» (la de la landing al lado de la Binance del sistema) y las dos tasas de cada pago por adelantado.
  */
 class StoreFormController extends Controller
 {
@@ -50,6 +54,8 @@ class StoreFormController extends Controller
             'colors' => StorefrontRules::COLORS,
             'formats' => StorefrontRules::CONTENT_FORMATS,
             'rate' => (float) \App\Models\Setting::get('rate_binance_usd', 0),
+            // .223: «La tasa de hoy»: la última tasa que mandó tu landing al lado de la Binance del sistema
+            'rate_check' => StorefrontRules::rateCheck(Cache::get(StorefrontCatalog::PAGE_RATE_KEY), (float) \App\Models\Setting::get('rate_binance_usd', 0)),
             // .168
             'cod_cities' => City::whereIn('id', collect($ids)->flatMap(fn ($id) => array_column(StorefrontCatalog::codCities((int) $id), 'id'))->unique()->values())
                 ->orderBy('name')->get(['id', 'name']),
@@ -299,6 +305,10 @@ class StoreFormController extends Controller
                 'capi' => $f->capi_status, 'whatsapp' => $f->whatsapp_opened_at !== null,
                 // .168
                 'payment' => $f->payment, 'purchase_mode' => $f->purchase_mode, 'placed' => $f->placed_capi_status, 'purchase_sent_at' => $f->purchase_sent_at?->toDateTimeString(),
-                'courier' => $f->order?->courier_company, 'confirm' => $f->confirm_status, 'after_hours' => (bool) $f->after_hours])->all();
+                'courier' => $f->order?->courier_company, 'confirm' => $f->confirm_status, 'after_hours' => (bool) $f->after_hours,
+                // .223: las dos tasas y, si se alejaron más de 5 %, si falta revisar el pago (pending) o ya se revisó (done)
+                'rate' => $f->rate, 'system_rate' => $f->system_rate, 'rate_gap_pct' => StorefrontRules::rateGap($f->rate, $f->system_rate),
+                'rate_review' => $f->payment === StorefrontOrder::PREPAID && StorefrontRules::rateOff($f->rate, $f->system_rate)
+                    ? ((PrepaidState::rateHold((int) $f->order_id) && PrepaidMessages::state((int) $f->order_id) !== 'ok') ? 'pending' : 'done') : null])->all();
     }
 }

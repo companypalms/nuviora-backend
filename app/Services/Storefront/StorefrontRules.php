@@ -451,6 +451,74 @@ final class StorefrontRules
         return $system > 0 ? $system : null;
     }
 
+    /** `.223`: si la tasa de la landing se aleja más de este % de la Binance del sistema, el pago por adelantado queda en «Revisar». */
+    public const RATE_GAP_MAX_PCT = 5;
+
+    /**
+     * `.223` (dueño, 14/12: "con 5 %: si la tasa de la tienda se aleja >5 % de Binance → «Revisar pago», sin confirmación
+     * automática"): cuánto se aleja la tasa de la landing de la del sistema, en % con un decimal (−5,0 = 5 % debajo); null si
+     * no se puede comparar.
+     */
+    public static function rateGap(?float $page, ?float $system): ?float
+    {
+        if ($page === null || $system === null || $system <= 0) {
+            return null;
+        }
+
+        return round(($page / $system - 1) * 100, 1);
+    }
+
+    /**
+     * `.223`: si el pago por adelantado queda en «Revisar»: se aleja más de 5,0 % (para arriba o para abajo) o el sistema no
+     * tenía tasa. Compara el % ya redondeado a un decimal, el mismo que se ve en pantalla (sin redondear, 380 contra 400 da
+     * 5,000000000000004 %). Un pedido de antes de la `.223` (sin la del sistema guardada) no se compara.
+     */
+    public static function rateOff(?float $page, ?float $system): bool
+    {
+        if ($page === null || $system === null) {
+            return false;
+        }
+        if ($system <= 0) {
+            return true;
+        }
+
+        return abs(self::rateGap($page, $system)) > self::RATE_GAP_MAX_PCT;
+    }
+
+    /** `.223`: el aviso del pago con la tasa que se alejó: las dos tasas y cuántos Bs serían con la del sistema (null si no se aleja). */
+    public static function rateIssue(?float $page, ?float $system, float $usd): ?string
+    {
+        if (!self::rateOff($page, $system)) {
+            return null;
+        }
+        $shop = 'Bs ' . number_format($page, 2, ',', '.');
+        if ($system <= 0) {
+            return "Revisar pago: el sistema no tenía la tasa Binance del día, así que no se pudo comparar la tasa de la tienda ({$shop} por dólar). Revisa el pago antes de confirmarlo.";
+        }
+        $gap = self::rateGap($page, $system);
+        $pct = str_replace(',0', '', number_format(abs($gap), 1, ',', '.'));
+
+        return "Revisar pago: el cliente pagó con la tasa de la tienda ({$shop} por dólar), un {$pct} % " . ($gap > 0 ? 'encima' : 'debajo')
+            . ' de la Binance del sistema (Bs ' . number_format($system, 2, ',', '.') . '). Con la del sistema serían ' . self::bsText(self::bs($usd, $system))
+            . ', no ' . self::bsText(self::bs($usd, $page)) . '. Revisa el pago antes de confirmarlo.';
+    }
+
+    /**
+     * `.223`: «La tasa de hoy» en «Formulario de la tienda»: la última tasa que mandó la landing ({rate, at}, o null) al lado
+     * de la Binance del sistema. Si la landing manda 0, el formulario usa la del sistema: no se compara.
+     *
+     * @param ?array{rate: float, at: string} $page
+     * @return array{page: ?float, page_at: ?string, system: float, gap_pct: ?float, off: bool, max_pct: int}
+     */
+    public static function rateCheck(?array $page, float $system): array
+    {
+        $rate = is_numeric($page['rate'] ?? null) ? (float) $page['rate'] : null;
+        $compared = $rate !== null && $rate > 0;
+
+        return ['page' => $rate, 'page_at' => $rate !== null ? ($page['at'] ?? null) : null, 'system' => $system,
+            'gap_pct' => $compared ? self::rateGap($rate, $system) : null, 'off' => $compared && self::rateOff($rate, $system), 'max_pct' => self::RATE_GAP_MAX_PCT];
+    }
+
     /**
      * Las ofertas de un producto, listas para el formulario: las activas en su orden, con su total en dólares y en Bs, lo que
      * ahorra y una sola marcada (la que el dueño marcó o, si no, la de 1 unidad). Sin ofertas, una: 1 unidad al precio.

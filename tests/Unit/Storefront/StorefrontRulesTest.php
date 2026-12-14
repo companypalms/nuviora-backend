@@ -309,3 +309,47 @@ describe('.172: solo donde hay stock', function () {
             ->and(json_encode(StorefrontRules::stockShown(['all' => 40, 'sizes' => [70 => 1, 71 => 9]], 3)))->toBe('{"all":3,"sizes":{"70":1,"71":3}}');
     });
 });
+
+// .223 (dueño, 14/12: "con 5 %: si la tasa de la tienda se aleja >5 % de Binance → «Revisar pago», sin confirmación
+// automática; ver ambas tasas en Formulario de la tienda").
+describe('.223: la tasa del pago por adelantado', function () {
+    it('hasta 5,0 % igual, más de 5,0 % «Revisar» (redondeado a un decimal)', function () {
+        expect(StorefrontRules::rateGap(380, 400))->toBe(-5.0)
+            ->and(StorefrontRules::rateOff(380, 400))->toBeFalse()
+            ->and(StorefrontRules::rateOff(420, 400))->toBeFalse() // +5,0 % (sin redondear, PHP da 5.000000000000004)
+            ->and(StorefrontRules::rateOff(381, 400))->toBeFalse()
+            ->and(StorefrontRules::rateOff(379, 400))->toBeTrue()  // −5,3 %
+            ->and(StorefrontRules::rateOff(421, 400))->toBeTrue()  // +5,3 %
+            ->and(StorefrontRules::rateOff(252, 240))->toBeFalse() // +5,0 %
+            // los datos de siempre de StorefrontTest: 254,37 contra 240 se alejan 6 %
+            ->and(StorefrontRules::rateGap(254.37, 240))->toBe(6.0)
+            ->and(StorefrontRules::rateOff(254.37, 240))->toBeTrue()
+            // sin la tasa del sistema no se puede comparar: «Revisar»
+            ->and(StorefrontRules::rateOff(300, 0))->toBeTrue()
+            ->and(StorefrontRules::rateGap(300, 0))->toBeNull()
+            // un pedido de antes de la .223 (sin la tasa del sistema guardada) no se compara
+            ->and(StorefrontRules::rateOff(300, null))->toBeFalse()
+            ->and(StorefrontRules::rateOff(null, 400))->toBeFalse();
+    });
+
+    it('el aviso dice las dos tasas y los Bs con la del sistema', function () {
+        expect(StorefrontRules::rateIssue(300, 400, 51.5))->toBe('Revisar pago: el cliente pagó con la tasa de la tienda (Bs 300,00 por dólar), un 25 % debajo de la '
+            . 'Binance del sistema (Bs 400,00). Con la del sistema serían Bs 20.600, no Bs 15.450. Revisa el pago antes de confirmarlo.')
+            ->and(StorefrontRules::rateIssue(421, 400, 51.5))->toContain('un 5,3 % encima')->toContain('Bs 421,00')
+            ->and(StorefrontRules::rateIssue(380, 400, 51.5))->toBeNull()
+            ->and(StorefrontRules::rateIssue(300, 0, 51.5))->toBe('Revisar pago: el sistema no tenía la tasa Binance del día, así que no se pudo comparar la tasa de '
+                . 'la tienda (Bs 300,00 por dólar). Revisa el pago antes de confirmarlo.');
+    });
+
+    it('lo que ve el panel', function () {
+        expect(StorefrontRules::rateCheck(['rate' => 380.0, 'at' => '2026-12-14 10:42:00'], 400))
+            ->toBe(['page' => 380.0, 'page_at' => '2026-12-14 10:42:00', 'system' => 400.0, 'gap_pct' => -5.0, 'off' => false, 'max_pct' => 5])
+            ->and(StorefrontRules::rateCheck(['rate' => 420.0, 'at' => '2026-12-14 10:42:00'], 400)['off'])->toBeFalse()
+            ->and(StorefrontRules::rateCheck(['rate' => 300.0, 'at' => '2026-12-14 10:42:00'], 400)['gap_pct'])->toBe(-25.0)
+            ->and(StorefrontRules::rateCheck(null, 400)['page'])->toBeNull()
+            ->and(StorefrontRules::rateCheck(null, 400)['off'])->toBeFalse()
+            ->and(StorefrontRules::rateCheck(['rate' => 300.0, 'at' => '2026-12-14 10:42:00'], 0)['off'])->toBeTrue()
+            // la landing manda 0: el formulario usa la del sistema
+            ->and(StorefrontRules::rateCheck(['rate' => 0.0, 'at' => '2026-12-14 10:42:00'], 400)['off'])->toBeFalse();
+    });
+});

@@ -137,6 +137,8 @@ beforeEach(function () {
     });
     (require database_path('migrations/2026_11_21_100000_storefront_prepaid_and_courier.php'))->up();
     (require database_path('migrations/2026_11_22_100000_purchase_mode_by_product.php'))->up();
+    // .223: la tasa del sistema en cada pedido (y por qué Meta no recibió el "pedido hecho")
+    (require database_path('migrations/2026_12_14_100000_storefront_rate_check_and_placed_error.php'))->up();
 
     Event::fake(); // también los observers del pedido (agencia, almacén, logística): aquí solo importa lo que guarda el formulario
     DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Vendedor'], ['id' => 3, 'description' => 'Agencia']]);
@@ -1000,7 +1002,9 @@ describe('.168: lo que le escribe el sistema al que pagó por adelantado', funct
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish');
         Illuminate\Support\Facades\Bus::fake();
-        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        // .223: con la tasa de la landing cerca de la del sistema (250 contra 240, +4,2 %); con la de siempre (254,37, +6,0 %) el
+        // pago queda en «Revisar» (ver «.223: la tasa que se aleja»)
+        enviar164($this, ['payment' => 'pago_movil', 'rate' => '250', 'receipt' => RECIBO168])->assertOk();
         $this->front = StorefrontOrder::first();
         $this->sent = [];
         $this->falla = false;
@@ -1135,5 +1139,242 @@ describe('.168: lo que le escribe el sistema al que pagó por adelantado', funct
         ($this->abrir)();
         ($this->correr)();
         expect($this->front->fresh()->confirm_due_at)->not->toBeNull();
+    });
+});
+
+// ───────────────────────────── .223 ─────────────────────────────
+// Dueño (14/12): "con 5 %: si la tasa de la tienda se aleja >5 % de Binance → «Revisar pago», sin confirmación automática;
+// ver ambas tasas en Formulario de la tienda". El pedido sigue «Ya pagó» y la entrega no se frena (lo decide el arreglo (c)).
+
+describe('.223: la tasa que se aleja', function () {
+    beforeEach(function () {
+        tablas168();
+        // lo que lee y guarda la revisión de comprobantes (ReceiptChecker), y el resumen y el vuelto de la orden
+        Schema::table('receipt_checks', function ($t) {
+            foreach (['kind', 'reference', 'currency', 'duplicate_reason', 'review_note'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->json('extracted')->nullable();
+            $t->json('issues')->nullable();
+            $t->decimal('amount', 14, 2)->nullable();
+            foreach (['company_account_id', 'duplicate_of_check_id', 'reviewed_by'] as $c) {
+                $t->unsignedBigInteger($c)->nullable();
+            }
+        });
+        Schema::table('orders', function ($t) {
+            $t->json('receipts_summary')->nullable();
+            foreach (['change_covered_by', 'change_method_agency', 'change_method_company'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->decimal('change_amount_agency', 10, 2)->nullable();
+            $t->decimal('change_amount_company', 10, 2)->nullable();
+        });
+        Schema::create('order_change_extras', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->json('change_payment_details')->nullable(),
+            $t->string('change_receipt')->nullable(), $t->timestamps()]);
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake(); // con la cola 'sync' de las pruebas, AnalyzePaymentReceipt llamaría a OpenAI
+        Http::preventStrayRequests();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        config(['services.receipt_checks.mode' => 'observe', 'services.openai.key' => 'sk-prueba']);
+        App\Models\Setting::set('rate_binance_usd', 400);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        // la tienda abierta y el WhatsApp simulado (siempre con su plantilla de Meta)
+        DB::table('business_days')->insert(['shop_id' => 4, 'date' => today()->toDateString(), 'open_at' => now()]);
+        $this->sent = [];
+        $this->mock(App\Services\WhatsAppService::class, function ($m) {
+            $m->shouldReceive('sendTemplate')->andReturnUsing(function ($to, $name) {
+                $this->sent[] = $name;
+
+                return ['messages' => [['id' => 'wamid.' . count($this->sent)]]];
+            });
+            $m->shouldNotReceive('sendMessage');
+        });
+        $this->correr = fn () => app(App\Services\Storefront\PrepaidMessages::class)->run();
+        // pagó por adelantado $51,50 con la tasa de su landing
+        $this->pagar = fn (string $rate) => enviar164($this, ['payment' => 'pago_movil', 'rate' => $rate, 'receipt' => RECIBO168])->assertOk();
+        // la IA leyó el comprobante: un pago móvil de esos Bs a la cuenta 6 (Banesco), de hoy y con confianza alta (o ilegible)
+        $this->leido = function (float $bs, string $tipo = 'pago_movil') {
+            $d = $tipo === 'ilegible' ? ['tipo' => 'ilegible', 'motivo_ilegible' => 'borrosa']
+                : ['tipo' => 'pago_movil', 'monto' => $bs, 'moneda' => 'VES', 'referencia' => '00123456789', 'fecha' => today()->toDateString(),
+                    'receptor_telefono' => '04140000000', 'receptor_identificacion' => 'V11111111', 'banco_destino' => 'Banesco', 'confianza' => 'alta'];
+            DB::table('receipt_checks')->update(['kind' => $tipo, 'extracted' => json_encode($d), 'amount' => $d['monto'] ?? null, 'currency' => $d['moneda'] ?? null,
+                'reference' => $d['referencia'] ?? null]);
+            app(App\Services\Payments\ReceiptChecker::class)->evaluateOrder(Order::first());
+
+            return App\Models\ReceiptCheck::first();
+        };
+        $this->codigos = fn ($check) => array_column($check->issues ?? [], 'code');
+    });
+
+    it('el pedido guarda la tasa del sistema al lado de la de la landing; el total no cambia', function () {
+        App\Models\Setting::set('rate_binance_usd', 240);
+        enviar164($this)->assertOk();
+        $front = StorefrontOrder::first();
+
+        expect($front->rate)->toBe(254.37)
+            ->and($front->system_rate)->toBe(240.0)
+            ->and($front->total_usd)->toBe(51.5)
+            ->and((float) Order::first()->current_total_price)->toBe(51.5);
+    });
+
+    it('más de 5 %: «Revisar», en «Por aprobar» y sin «ya confirmamos» hasta aprobar', function () {
+        ($this->pagar)('300');
+        $order = Order::first();
+        $check = ($this->leido)(15450);
+        $issue = collect($check->issues)->firstWhere('code', 'store_rate');
+
+        expect($check->status)->toBe('warning')
+            ->and($issue['level'])->toBe('warning')
+            ->and($issue['text'])->toContain('Bs 300,00')->toContain('Bs 400,00')->toContain('Con la del sistema serían Bs 20.600, no Bs 15.450')
+            ->and(app(App\Services\Payments\ApprovalQueues::class)->receipts()->count())->toBe(1)
+            ->and(App\Services\Storefront\PrepaidMessages::state($order->id))->toBe('review')
+            ->and(App\Services\Storefront\PrepaidState::of($order)['state'])->toBe('rate');
+
+        ($this->correr)();
+        $this->travel(16)->minutes();
+        ($this->correr)();
+        expect($this->sent)->toBe([])
+            ->and(StorefrontOrder::first()->confirm_status)->toBeNull();
+
+        // no frena la entrega: el pedido sigue «Ya pagó» (lo decide el arreglo (c))
+        config(['services.receipt_checks.mode' => 'enforce']);
+        expect(app(App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage(Order::first()))->toBeNull();
+        config(['services.receipt_checks.mode' => 'observe']);
+
+        // administración lo aprueba: ahora sí le llega solo el «ya confirmamos»
+        DB::table('receipt_checks')->update(['reviewed_at' => now()]);
+        expect(App\Services\Storefront\PrepaidMessages::state($order->id))->toBe('ok')
+            ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('validated');
+        ($this->correr)();
+        $this->travel(16)->minutes();
+        ($this->correr)();
+        expect($this->sent)->toBe(['pago_confirmado_domicilio']);
+    });
+
+    it('el ilegible también lleva el aviso', function () {
+        ($this->pagar)('300');
+        $check = ($this->leido)(0, 'ilegible');
+
+        expect($check->status)->toBe('unreadable')
+            ->and(($this->codigos)($check))->toContain('store_rate');
+    });
+
+    it('aunque el trabajador viejo lo deje «Verificado», no se confirma solo', function () {
+        ($this->pagar)('300');
+        $order = Order::first();
+        ($this->leido)(15450);
+        // como lo dejaría el código de la .221: «Verificado» y sin avisos
+        DB::table('receipt_checks')->update(['status' => 'ok', 'issues' => json_encode([])]);
+
+        expect(App\Services\Storefront\PrepaidMessages::state($order->id))->toBe('review');
+        ($this->correr)();
+        $this->travel(16)->minutes();
+        ($this->correr)();
+        expect($this->sent)->toBe([]);
+
+        // volver a guardar los pagos (con la misma tasa) le pone el aviso, y entra en «Por aprobar»
+        Sanctum::actingAs(User::find(1));
+        $this->putJson("/api/orders/{$order->id}/payment", ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 51.5, 'rate' => 300]]])->assertOk();
+        expect(($this->codigos)(App\Models\ReceiptCheck::first()))->toContain('store_rate')
+            ->and(App\Models\ReceiptCheck::first()->status)->toBe('warning')
+            ->and(app(App\Services\Payments\ApprovalQueues::class)->receipts()->count())->toBe(1);
+
+        // al aprobarlo, decide la regla de siempre
+        DB::table('receipt_checks')->update(['reviewed_at' => now()]);
+        expect(App\Services\Storefront\PrepaidMessages::state($order->id))->toBe('ok');
+    });
+
+    it('con 5 % o menos nada cambia', function () {
+        ($this->pagar)('380');
+        $check = ($this->leido)(19570);
+
+        expect($check->status)->toBe('ok')
+            ->and(($this->codigos)($check))->not->toContain('store_rate')
+            ->and(App\Services\Storefront\PrepaidState::rateHold(Order::first()->id))->toBeNull()
+            ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('validated');
+    });
+
+    it('si la vendedora lo anota con la tasa del sistema, manda el monto', function () {
+        ($this->pagar)('300');
+        DB::table('order_payments')->update(['rate' => 400]);
+        $check = ($this->leido)(15450);
+
+        expect(($this->codigos)($check))->not->toContain('store_rate')
+            ->and(collect($check->issues)->firstWhere('code', 'amount')['text'])->toContain('Monto insuficiente')
+            ->and($check->status)->toBe('fail')
+            ->and(App\Services\Storefront\PrepaidState::rateHold(Order::first()->id))->toBeNull();
+    });
+
+    it('un pedido de antes no se compara', function () {
+        ($this->pagar)('300');
+        StorefrontOrder::query()->update(['system_rate' => null]);
+        $check = ($this->leido)(15450);
+
+        expect(($this->codigos)($check))->not->toContain('store_rate')
+            ->and($check->status)->toBe('ok')
+            ->and(App\Services\Storefront\PrepaidState::rateHold(Order::first()->id))->toBeNull();
+    });
+
+    it('con la revisión apagada, la vendedora ve «Revisar pago»', function () {
+        config(['services.receipt_checks.mode' => 'off']);
+        ($this->pagar)('300');
+
+        expect(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('rate_manual');
+        ($this->correr)();
+        expect(DB::table('order_activity_logs')->where('action', 'storefront_confirm_seller')->value('description'))
+            ->toContain('La revisión automática de comprobantes está apagada')
+            ->toContain('Revisar pago: el cliente pagó con la tasa de la tienda (Bs 300,00 por dólar), un 25 % debajo')
+            ->and(StorefrontOrder::first()->confirm_status)->toBe('seller')
+            // confirm_status 'seller' no lo tapa
+            ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('rate_manual')
+            ->and($this->sent)->toBe([]);
+    });
+
+    it('el panel muestra la tasa de la landing al lado de la del sistema', function () {
+        $tienda = ['Origin' => 'https://solobrillo.com'];
+        $pagina = fn () => Illuminate\Support\Facades\Cache::get('storefront:page_rate');
+        $this->get('/tienda/productos/7558816?tasa=380&precio=33', $tienda)->assertOk();
+        $at = $pagina()['at'];
+        expect($pagina()['rate'])->toBe(380.0);
+
+        // la vista previa del panel manda la tasa del sistema: no cuenta
+        $this->get('/tienda/productos/7558816?tasa=240&prueba=1', ['Origin' => 'http://localhost:5173'])->assertOk();
+        expect($pagina()['rate'])->toBe(380.0);
+
+        // se anota como mucho cada 10 minutos, o enseguida si cambia
+        $this->travel(5)->minutes();
+        $this->get('/tienda/productos/7558816?tasa=380', $tienda)->assertOk();
+        expect($pagina()['at'])->toBe($at);
+        $this->travel(6)->minutes();
+        $this->get('/tienda/productos/7558816?tasa=380', $tienda)->assertOk();
+        expect($pagina()['at'])->not->toBe($at);
+        $this->get('/tienda/productos/7558816?tasa=381', $tienda)->assertOk();
+        expect($pagina()['rate'])->toBe(381.0);
+
+        Sanctum::actingAs(User::find(1));
+        $this->get('/tienda/productos/7558816?tasa=380', $tienda)->assertOk();
+        $check = $this->getJson('/api/store-form')->assertOk()->json('rate_check');
+        expect($check['page'])->toEqual(380.0)
+            ->and($check['page_at'])->toBe($pagina()['at'])
+            ->and($check['system'])->toEqual(400.0)
+            ->and($check['gap_pct'])->toEqual(-5.0)
+            ->and($check['off'])->toBeFalse()
+            ->and($check['max_pct'])->toBe(5);
+        $this->get('/tienda/productos/7558816?tasa=300', $tienda)->assertOk();
+        $check = $this->getJson('/api/store-form')->assertOk()->json('rate_check');
+        expect($check['off'])->toBeTrue()
+            ->and($check['gap_pct'])->toEqual(-25.0);
+
+        // el pedido pagado a 300: sus dos tasas, y si falta revisarlo
+        ($this->pagar)('300');
+        ($this->leido)(15450);
+        $o = $this->getJson('/api/store-form')->assertOk()->json('orders.0');
+        expect($o['rate'])->toEqual(300.0)
+            ->and($o['system_rate'])->toEqual(400.0)
+            ->and($o['rate_gap_pct'])->toEqual(-25.0)
+            ->and($o['rate_review'])->toBe('pending');
+        DB::table('receipt_checks')->update(['reviewed_at' => now()]);
+        expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('done');
     });
 });

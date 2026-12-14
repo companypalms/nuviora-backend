@@ -39,6 +39,8 @@ use RuntimeException;
  * `.168`: si pagó por adelantado, el pedido entra con su pago móvil, la cuenta que vio y la foto del comprobante (que se
  * revisa como siempre); una encomienda sale de la ciudad que eligió el dueño, con la empresa y la oficina donde retira; y
  * a Meta le llega el "pedido hecho" siempre y el Purchase al pedir, salvo en las campañas marcadas "al entregar".
+ *
+ * `.223`: guarda también la Binance del sistema, para compararla con la tasa de la landing con que pagó por adelantado.
  */
 class StorefrontOrders
 {
@@ -122,7 +124,9 @@ class StorefrontOrders
         $city = City::findOrFail($courier ? $s['courier_origin_city_id'] : $in['city']);
         $offer = $in['offer'] ? ProductOffer::where('product_id', $product->id)->where('is_active', true)->findOrFail($in['offer']) : null;
         $variant = $in['variant'] ? ProductVariant::where('product_id', $product->id)->where('is_active', true)->findOrFail($in['variant']) : null;
-        $rate = StorefrontRules::rate($in['rate'], (float) Setting::get('rate_binance_usd', 0));
+        // .223: la Binance del sistema de este momento queda en el pedido, para compararla con la de la landing (PrepaidState::rateHold)
+        $system = (float) Setting::get('rate_binance_usd', 0);
+        $rate = StorefrontRules::rate($in['rate'], $system);
         $units = $offer?->units ?? 1;
         $productUsd = StorefrontRules::offerUsd((float) $product->price, $units, (float) ($offer?->discount_pct ?? 0));
         $express = !$courier && $in['express'] && $s['express_usd'] > 0 ? (float) $s['express_usd'] : null;
@@ -133,7 +137,7 @@ class StorefrontOrders
             'product_id' => $product->id, 'offer_id' => $offer?->id, 'variant_id' => $variant?->id, 'units' => $units, 'phone_last10' => $last10,
             'city_id' => $city->id, 'total_usd' => $totalUsd,
             'total_bs' => $rate !== null ? StorefrontRules::bs($productUsd, $rate) + ($express !== null ? StorefrontRules::bs($express, $rate) : 0) : null,
-            'rate' => $rate, 'express_fee' => $express, 'event_id' => 'tmp-' . bin2hex(random_bytes(8)),
+            'rate' => $rate, 'system_rate' => $system, 'express_fee' => $express, 'event_id' => 'tmp-' . bin2hex(random_bytes(8)),
             'visitor_id' => self::cut($in['visitor'] ?? null, 40), 'landing_url' => self::cut($in['landing'] ?? null, 500),
             'referrer' => self::cut($in['referrer'] ?? null, 500), 'page_url' => self::cut($in['page'] ?? null, 500),
             'fbp' => self::cut($in['fbp'] ?? null, 120), 'fbc' => self::cut($in['fbc'] ?? null, 255),

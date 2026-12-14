@@ -29,6 +29,9 @@ class StorefrontCatalog
 {
     private const CACHE_SECONDS = 30;
 
+    /** `.223`: la última tasa que mandó la landing ({rate, at}), para «La tasa de hoy» en «Formulario de la tienda» (2 días). */
+    public const PAGE_RATE_KEY = 'storefront:page_rate';
+
     public static function settings(): array
     {
         return StorefrontRules::settings(Setting::get(StorefrontRules::SETTING));
@@ -85,8 +88,9 @@ class StorefrontCatalog
      *
      * @param mixed $pageRate la tasa de la landing (su metafield binance_rate)
      * @param mixed $pagePrice el precio en dólares que muestra la landing (para avisarle al dueño si no cuadra)
+     * @param bool $note `.223`: anotar la tasa de la landing para «La tasa de hoy» (la vista previa del panel no cuenta)
      */
-    public function config(Product $product, mixed $pageRate, mixed $pagePrice = null): array
+    public function config(Product $product, mixed $pageRate, mixed $pagePrice = null, bool $note = true): array
     {
         $s = self::settings();
         $base = $this->base($product);
@@ -94,6 +98,15 @@ class StorefrontCatalog
         $price = (float) $product->price;
         if (is_numeric($pagePrice) && (float) $pagePrice > 0) {
             Cache::put("storefront:page_price:{$product->id}", round((float) $pagePrice, 2), now()->addDay());
+        }
+        // .223: la última tasa que mandó la landing. En producción la caché vive en la base de datos y esta es la ruta pública
+        // más usada: una lectura por visita y, como mucho, una escritura cada 10 minutos (o cuando cambia la tasa)
+        if ($note && is_numeric($pageRate)) {
+            $r = round(max(0, (float) $pageRate), 4);
+            $prev = Cache::get(self::PAGE_RATE_KEY);
+            if (!is_array($prev) || (float) ($prev['rate'] ?? -1) !== $r || ($prev['at'] ?? '') < now()->subMinutes(10)->toDateTimeString()) {
+                Cache::put(self::PAGE_RATE_KEY, ['rate' => $r, 'at' => now()->toDateTimeString()], now()->addDays(2));
+            }
         }
         $name = $base['name'];
         // .172: solo donde hay stock: cada ciudad con delivery, y la de las encomiendas (dueño: "no debería ofrecer si no hay stock")

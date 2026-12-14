@@ -25,6 +25,9 @@ use App\Services\WhatsAppService;
  * `.181`: todo sale con su plantilla de Meta (StorefrontRules::TEMPLATES), aunque el cliente no nos haya escrito ("muchas
  * personas no envían ese mensaje"). Si una no sale (por ejemplo, Meta todavía no la aprobó), no se reintenta: la vendedora
  * ve "Confírmale el pago" con el motivo. Corre cada minuto (`tienda:confirmar-pagos`).
+ * `.223` (dueño, 14/12: "si la tasa de la tienda se aleja >5 % de Binance → «Revisar pago», sin confirmación automática"):
+ * con esa tasa, el "ya confirmamos tu pago" no sale solo hasta que administración apruebe un comprobante del pedido; con la
+ * revisión automática apagada, la vendedora recibe también el aviso de las dos tasas.
  */
 class PrepaidMessages
 {
@@ -74,7 +77,10 @@ class PrepaidMessages
             $state = self::state($order->id);
             if ($state !== 'ok') {
                 if ($state === 'manual' && !$dryRun) {
-                    $this->toSeller($f, 'La revisión automática de comprobantes está apagada: revisa el pago y confírmale al cliente por WhatsApp.');
+                    // .223: si pagó con una tasa que se aleja más de 5 % de la del sistema, también el aviso con las dos tasas y los Bs
+                    $hold = PrepaidState::rateHold((int) $f->order_id);
+                    $this->toSeller($f, 'La revisión automática de comprobantes está apagada: revisa el pago y confírmale al cliente por WhatsApp.'
+                        . ($hold ? ' ' . StorefrontRules::rateIssue($hold->rate, $hold->system_rate, (float) $hold->total_usd) : ''));
                 }
                 $out[$state === 'manual' ? 'seller' : 'waiting']++;
                 continue;
@@ -199,7 +205,8 @@ class PrepaidMessages
 
     /**
      * Cómo va el comprobante de un pedido: ok (todos bien o aprobados por administración), wait (leyéndose), manual (la
-     * revisión automática está apagada) o review (tiene un problema: lo atiende la vendedora).
+     * revisión automática está apagada) o review (tiene un problema: lo atiende la vendedora). `.223`: también review si
+     * pagó con una tasa que se aleja más de 5 % de la del sistema, hasta que se apruebe algún comprobante del pedido.
      */
     public static function state(int $orderId): string
     {
@@ -209,6 +216,11 @@ class PrepaidMessages
         $checks = ReceiptCheck::where('order_id', $orderId)->get(['status', 'reviewed_at']);
         if ($checks->isEmpty() || $checks->contains(fn ($c) => $c->status === ReceiptCheck::PENDING)) {
             return 'wait';
+        }
+        // .223: se frena aquí, en el mismo proceso que manda el "ya confirmamos", aunque el trabajador de la cola con el código
+        // viejo haya dejado el comprobante "Verificado" sin el aviso, o esté en ERROR
+        if (PrepaidState::rateHold($orderId) !== null && !$checks->contains(fn ($c) => $c->isApproved())) {
+            return 'review';
         }
 
         return $checks->every(fn ($c) => $c->status === ReceiptCheck::OK || $c->isApproved()) ? 'ok' : 'review';

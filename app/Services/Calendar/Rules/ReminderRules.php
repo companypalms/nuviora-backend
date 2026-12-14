@@ -57,7 +57,8 @@ final class ReminderRules
         'rate' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Revisar la tasa del día',
-            'help' => 'Los montos en bolívares salen de esta tasa. Si quedó vieja, se cobra de menos (o de más) en cada pedido.',
+            // .223: también la de Shopify, si cobras por adelantado en el formulario de la tienda
+            'help' => 'Los montos en bolívares salen de esta tasa. Si quedó vieja, se cobra de menos (o de más) en cada pedido. Si cobras por adelantado en el formulario, pon la misma Binance en Shopify: «Formulario de la tienda» › «La tasa de hoy» te dice si se alejan (más de 5 %: cada pago por adelantado va a «Por aprobar»).',
             'link' => '/admin/tasa-y-pagos',
         ],
         'reconciliation' => [

@@ -5,6 +5,8 @@ namespace App\Services\Payments;
 use App\Models\CompanyAccount;
 use App\Models\Order;
 use App\Models\ReceiptCheck;
+use App\Services\Storefront\PrepaidState;
+use App\Services\Storefront\StorefrontRules;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -28,6 +30,9 @@ use Illuminate\Support\Facades\DB;
  * lectura que cuadre: leyó "3.705" donde decía 33.705. Si las dos dicen lo mismo, el pago no cuadra de verdad.
  * En modo "enforce" no se entrega la orden si algo de esto falla, si el monto queda en duda, si la imagen no se ve bien
  * o si el pago puede estar en otra orden (deliveryBlockMessage).
+ * `.223`: el pago por adelantado del formulario de la tienda con una tasa que se aleja más de 5 % de la Binance del sistema
+ * (PrepaidState::rateHold) lleva el aviso 'store_rate' en todos sus comprobantes leídos: queda en "Revisar" (y en "Por
+ * aprobar") y el "ya confirmamos tu pago" espera a que se apruebe. No frena la entrega ni hace releer a la IA.
  */
 class ReceiptChecker
 {
@@ -213,6 +218,10 @@ class ReceiptChecker
         }
         $others = []; // órdenes con el mismo comprobante: también se marcan
         $payments = $order->payments()->get(['method', 'amount', 'rate']);
+        // .223: pagó por adelantado en el formulario con una tasa que se aleja más de 5 % de la Binance del sistema: el aviso va
+        // en todos los comprobantes leídos del pedido (no frena la entrega ni vuelve a llamar a la IA)
+        $hold = $order->prepaid_at ? PrepaidState::rateHold($order->id) : null;
+        $rateIssue = $hold ? $this->warn(StorefrontRules::rateIssue($hold->rate, $hold->system_rate, (float) $this->familyPayments($payments, 'pago_movil')->sum('amount')), 'store_rate') : null;
         $accounts = $this->accounts();
         $methodsText = $payments->isEmpty() ? 'nada (no hay pagos registrados)'
             : $payments->pluck('method')->unique()->map(fn ($m) => self::METHOD_LABEL[$m] ?? $m)->implode(' y ');
@@ -311,6 +320,10 @@ class ReceiptChecker
             if (!in_array($check->kind, ['ilegible', 'otro'], true) && ($check->extracted['confianza'] ?? 'alta') !== 'alta'
                 && !in_array('review', array_column($list, 'code'), true)) {
                 $list[] = $this->warn('La imagen no se ve del todo bien. Pide al cliente una foto o un capture más claro.', 'blurry');
+            }
+            // .223: la tasa del formulario que se alejó, en cualquier comprobante leído (también el ilegible o el que no lo es)
+            if ($rateIssue) {
+                $list[] = $rateIssue;
             }
             // .60: fue a otra cuenta de la empresa, no a la de la orden: es dinero de la empresa y vale igual. Solo se
             // anota (nivel "info": no cambia el resultado ni la deja en "Revisar"), al final de la lista
@@ -1079,7 +1092,8 @@ class ReceiptChecker
     /**
      * $code: kind, destination, account, bank, amount, overpaid, currency, duplicate, state, date, cash, unreadable
      * (para decidir qué se suaviza y qué se relee: destination, amount y overpaid). overpaid es el "Validado con
-     * advertencia" del documento de Fran (§8): la ficha lo muestra con ese nombre.
+     * advertencia" del documento de Fran (§8): la ficha lo muestra con ese nombre. `.223`: store_rate, la tasa del
+     * formulario que se alejó (no frena la entrega ni se relee).
      */
     private function fail(string $text, string $code = 'other'): array
     {

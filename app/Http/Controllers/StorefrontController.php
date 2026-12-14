@@ -58,7 +58,8 @@ class StorefrontController extends Controller
             return $this->json($request, ['enabled' => false], 200);
         }
 
-        return $this->json($request, ['enabled' => true] + $this->catalog->config($product, $request->query('tasa'), $preview ? null : $request->query('precio')));
+        // .223: la vista previa manda la tasa del sistema: no se anota como la de la landing
+        return $this->json($request, ['enabled' => true] + $this->catalog->config($product, $request->query('tasa'), $preview ? null : $request->query('precio'), !$preview));
     }
 
     public function order(Request $request, StorefrontOrders $orders): Response
