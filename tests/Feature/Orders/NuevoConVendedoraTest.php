@@ -211,4 +211,21 @@ describe('el recordatorio de «Tu día»', function () {
         expect(OrderStateRules::hiddenNew())->toHaveCount(1)
             ->and($uno['title'])->toBe('1 pedido en «Nuevo» con vendedora: nadie lo ve');
     });
+
+    it('el título dice todos los que hay, aunque la lista llegue hasta 50 y se muestren 20', function () {
+        $hoy = '2026-12-14';
+        foreach (range(1, 55) as $i) {
+            PedidosBase::pedidoEn('Nuevo', ['agent_id' => 7]);
+        }
+
+        // Lo que lee ReminderFacts::now
+        $facts = ['nuevo_con_vendedora' => OrderStateRules::hiddenNew(), 'nuevo_con_vendedora_total' => OrderStateRules::hiddenNewCount()];
+        $o = ReminderRules::occurrence('nuevo_con_vendedora', $hoy, $hoy, $facts);
+
+        // Antes decía 50: contaba la lista ya cortada
+        expect($facts['nuevo_con_vendedora'])->toHaveCount(50)
+            ->and($facts['nuevo_con_vendedora_total'])->toBe(55)
+            ->and($o['title'])->toBe('55 pedidos en «Nuevo» con vendedora: nadie los ve')
+            ->and($o['lines'])->toHaveCount(20);
+    });
 });

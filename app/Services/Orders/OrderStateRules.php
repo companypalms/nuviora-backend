@@ -74,6 +74,14 @@ final class OrderStateRules
             ])->values()->all();
     }
 
+    /** Para "Tu día": cuántos pedidos hay en "Nuevo" con vendedora, todos (la lista de hiddenNew llega hasta 50). */
+    public static function hiddenNewCount(): int
+    {
+        $nuevo = self::newAndAssigned()['nuevo'];
+
+        return $nuevo ? Order::where('status_id', $nuevo)->whereNotNull('agent_id')->count() : 0;
+    }
+
     /**
      * Los ids de "Nuevo" y "Asignado a vendedor", una vez (once: las pruebas lo vacían entre caso y caso, y cada archivo
      * de prueba siembra los estados con sus propios ids).

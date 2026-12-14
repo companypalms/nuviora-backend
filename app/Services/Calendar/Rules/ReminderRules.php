@@ -617,7 +617,8 @@ final class ReminderRules
                     $out['hidden'] = true;
                     break;
                 }
-                $n = count($hidden);
+                // Todos los que hay (la lista llega hasta 50)
+                $n = max(count($hidden), (int) ($facts['nuevo_con_vendedora_total'] ?? 0));
                 $out['title'] = $n === 1 ? '1 pedido en «Nuevo» con vendedora: nadie lo ve' : "{$n} pedidos en «Nuevo» con vendedora: nadie los ve";
                 $out['details'] = 'Toca el círculo de la tarjeta y elige la vendedora (la misma u otra): pasa a «Asignado a vendedor», donde ella lo ve.';
                 $out['lines'] = array_map(fn (array $o) => [

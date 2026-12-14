@@ -237,9 +237,11 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // .222 (pedidos-6): los pedidos en "Nuevo" con vendedora, que nadie ve (si falla, el recordatorio no sale)
+        // .222 (pedidos-6): los pedidos en "Nuevo" con vendedora, que nadie ve: hasta 50 y cuántos son en total (si falla, el
+        // recordatorio no sale)
         try {
             $facts['nuevo_con_vendedora'] = \App\Services\Orders\OrderStateRules::hiddenNew();
+            $facts['nuevo_con_vendedora_total'] = \App\Services\Orders\OrderStateRules::hiddenNewCount();
         } catch (\Throwable $e) {
             report($e);
         }
