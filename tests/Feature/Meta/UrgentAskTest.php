@@ -742,6 +742,18 @@ describe('.224, el tope de «Reglas»: desde cuándo sigue bloqueado', function 
     });
 });
 
+describe('Revisión de la .224: sin consultas de más', function () {
+    it('saber si la tabla existe se pregunta una sola vez (no en cada llamada)', function () {
+        DB::enableQueryLog();
+        BatchAsks::stamp();
+        BatchAsks::open([URG_CAR]);
+        BatchAsks::reserved();
+        $schema = collect(DB::getQueryLog())->filter(fn ($q) => str_contains($q['query'], 'sqlite_master') || str_contains($q['query'], 'information_schema'));
+
+        expect($schema)->toHaveCount(1);
+    });
+});
+
 describe('.224: el caché de las decisiones ve un pedido nuevo', function () {
     it('cambiar una fila de meta_batch_asks cambia la llave del caché', function () {
         $facts = Mockery::mock(AdFacts::class);

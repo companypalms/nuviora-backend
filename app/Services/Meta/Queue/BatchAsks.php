@@ -27,6 +27,9 @@ final class BatchAsks
 {
     public const TABLE = 'meta_batch_asks';
 
+    /** Revisión de la .224: la marca en el contenedor de que la tabla existe (ready). */
+    private const READY = 'meta.batch_asks.ready';
+
     /** Por qué no se pudo pedir, como lo lee el dueño («No se pudo pedir el batch urgente al líder: …»). */
     public const MALO = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
 
@@ -331,8 +334,21 @@ final class BatchAsks
         };
     }
 
+    /**
+     * Revisión de la .224: si la tabla existe se pregunta una vez por proceso (cada pedido web, cada trabajo de la cola); antes
+     * era una consulta en cada llamada (y forProducts se llama dentro de bucles). Se guarda en el contenedor de la app, no en una
+     * variable estática, para que cada prueba (con su base nueva) vuelva a preguntar. Solo se recuerda el «sí».
+     */
     private static function ready(): bool
     {
-        return Schema::hasTable(self::TABLE);
+        if (app()->bound(self::READY)) {
+            return true;
+        }
+        if (!Schema::hasTable(self::TABLE)) {
+            return false;
+        }
+        app()->instance(self::READY, true);
+
+        return true;
     }
 }
