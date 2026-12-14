@@ -355,6 +355,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
         Route::post('/stock-counts/{count}/start', [\App\Http\Controllers\StockCountController::class, 'start']); // .207
     });
+    // .224: los motorizados que la agencia ya usó, para el cuadro «¿Qué motorizado lo lleva?» (la agencia, solo los suyos)
+    Route::get('/custody/riders', [\App\Http\Controllers\CustodyController::class, 'riders'])->middleware('role:Admin,Gerente,Master,Agencia');
     Route::middleware('role:Admin')->group(function () {
         Route::get('/custody/overview', [\App\Http\Controllers\CustodyController::class, 'overview']);
         Route::post('/custody/switch', [\App\Http\Controllers\CustodyController::class, 'toggle']); // .218: el interruptor de «Por devolver»

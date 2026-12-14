@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Order;
 use App\Models\User;
 use App\Models\Status;
+use App\Services\Agencies\AgencyRiders;
 use Illuminate\Http\Request;
 
 class OrderDelivererController extends Controller
@@ -46,10 +47,19 @@ class OrderDelivererController extends Controller
         // Cambiamos status a "Asignado a repartidor"
         $statusId = Status::where('description', 'Asignado a repartidor')->value('id');
 
-        $order->update([
-            'deliverer_id' => $deliverer->id,
-            'status_id'    => $statusId
-        ]);
+        // .224: el motorizado de esa salida es el nombre que mandó el panel o, si no, el repartidor elegido (limpio y como ya
+        // existe en la agencia). Con un repartidor de la lista nunca queda vacío.
+        $rider = AgencyRiders::clean($request->input('rider_name'));
+        if ($rider !== null && mb_strlen($rider) > AgencyRiders::MAX) {
+            return response()->json(['status' => false, 'message' => AgencyRiders::TOO_LONG, 'rider_name_required' => true], 422);
+        }
+        $rider ??= AgencyRiders::clean(mb_substr((string) $deliverer->names, 0, AgencyRiders::MAX));
+
+        $order->deliverer_id = $deliverer->id;
+        $order->status_id = $statusId;
+        AgencyRiders::apply($order, ['set' => true, 'name' => $rider !== null
+            ? app(AgencyRiders::class)->resolve($order->agency_id ? (int) $order->agency_id : null, $rider) : null]);
+        $order->save();
 
         return response()->json([
             'status' => true,

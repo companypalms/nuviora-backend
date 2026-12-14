@@ -25,6 +25,7 @@ class Order extends Model
         'express_fee'            => 'float', // .164: Delivery Express (lo que pagó por él; null = no)
         'prepaid_at'             => 'datetime', // .168: pagó por adelantado (pago móvil del formulario): no se le cobra
         'courier_guide_at'       => 'datetime', // .173: cuándo se subió la foto de la guía de la encomienda
+        'rider_at'               => 'datetime', // .224: cuándo se anotó el motorizado de la agencia (rider_name)
     ];
 
     /**
@@ -32,6 +33,22 @@ class Order extends Model
      * si ya se descontó, los WhatsApp sin leer, las tasas. Sin esto, cada dato se lee como siempre.
      */
     public ?array $listData = null;
+
+    /**
+     * .224: el motorizado anotado (rider_name, Agencies\AgencyRiders) es de su agencia: si el pedido pasa a otra, se borra
+     * (cada agencia ve solo sus nombres). El caso «Por devolver» que se abre por ese mismo cambio guarda el de antes
+     * (Inventory\CustodyCases::open lee el valor original).
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (Order $order) {
+            if ($order->exists && $order->isDirty('agency_id') && $order->getOriginal('agency_id') !== null
+                && !$order->isDirty('rider_name') && $order->getAttribute('rider_name') !== null) {
+                $order->rider_name = null;
+                $order->rider_at = null;
+            }
+        });
+    }
 
     // Relationship methods follow...
 

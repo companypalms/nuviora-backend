@@ -1,0 +1,150 @@
+<?php
+
+namespace App\Services\Agencies;
+
+use App\Models\Order;
+use App\Models\User;
+use App\Services\Inventory\HoldRelease;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * .224 El motorizado de cada salida (dueño, 14/12/2026, aprobado con el motorizado OBLIGATORIO para la agencia: «debe ser
+ * algo muy utilizable, muy fácil de entender, muy visible, que el motorizado no ha devuelto»). Los motorizados de las
+ * agencias no son usuarios del sistema (deliverer_id queda vacío, hallazgo inventario-17): la agencia elige o escribe su
+ * nombre al pasar un pedido a «Asignado a repartidor» o a «En ruta».
+ *
+ * - Se guarda en el pedido (el motorizado actual, rider_name y rider_at), en la carrera (AgencyTrips) y, al abrirse, una
+ *   copia en el caso «Por devolver» (Inventory\CustodyCases::open): el que debe la pieza no cambia si después lo despacha otro.
+ * - Los nombres se guardan limpios: sin espacios de más ni caracteres invisibles, y todo en minúsculas pasa a mayúscula
+ *   inicial («pedro  pérez» → «Pedro Pérez»). «pedro» y «Pedro» son el mismo: se usa el que ya existe en esa agencia.
+ * - La lista de la agencia: los que usó en los últimos 90 días (en sus pedidos y en sus carreras), el más reciente primero.
+ *   Cada agencia ve solo los suyos. Si un pedido pasa a otra agencia, su motorizado se borra (App\Models\Order::booted).
+ * - El rol Agencia no puede dejarlo vacío (422 «Elige el motorizado que lleva el pedido.»). Admin, Gerente y los demás sí:
+ *   de «Asignado a repartidor» a «En ruta» sigue el mismo; una salida nueva sin nombre queda «Sin motorizado anotado».
+ */
+final class AgencyRiders
+{
+    /** La lista de la agencia: los motorizados de estos últimos días. */
+    public const DAYS = 90;
+
+    /** El nombre más largo que se acepta (la columna guarda hasta 80). */
+    public const MAX = 60;
+
+    public const REQUIRED = 'Elige el motorizado que lleva el pedido.';
+
+    public const TOO_LONG = 'El nombre del motorizado es muy largo (máximo 60 letras).';
+
+    /** Cómo se lee una pieza o un pedido sin motorizado. */
+    public const NONE = 'Sin motorizado anotado';
+
+    /** El nombre limpio (sin espacios de más ni invisibles; todo en minúsculas, con mayúscula inicial), o null si no hay. */
+    public static function clean(mixed $raw): ?string
+    {
+        if (!is_scalar($raw)) {
+            return null;
+        }
+        $s = (string) preg_replace('/\p{Cf}+/u', '', (string) $raw);
+        $s = trim((string) preg_replace('/[\s\p{Cc}]+/u', ' ', $s));
+        if ($s === '') {
+            return null;
+        }
+
+        return $s === mb_strtolower($s) ? mb_convert_case($s, MB_CASE_TITLE, 'UTF-8') : $s;
+    }
+
+    /** El mismo motorizado se compara sin mayúsculas ni espacios de más. */
+    public static function key(string $name): string
+    {
+        return mb_strtolower((string) self::clean($name));
+    }
+
+    /**
+     * Los motorizados que la agencia usó en los últimos 90 días (sus pedidos y sus carreras), el más reciente primero y sin
+     * repetir (con la forma en que se escribió la última vez).
+     *
+     * @return list<string>
+     */
+    public function names(int $agencyId): array
+    {
+        $since = now()->subDays(self::DAYS);
+        $rows = DB::table('agency_trips')->where('agency_id', $agencyId)->whereNotNull('rider_name')->where('trip_date', '>=', $since->toDateString())
+            ->groupBy('rider_name')->selectRaw('rider_name, MAX(created_at) AS at')->get()
+            ->concat(DB::table('orders')->where('agency_id', $agencyId)->whereNotNull('rider_name')->where('rider_at', '>=', $since)
+                ->groupBy('rider_name')->selectRaw('rider_name, MAX(rider_at) AS at')->get());
+
+        $best = [];
+        foreach ($rows as $row) {
+            $name = self::clean($row->rider_name);
+            if ($name === null) {
+                continue;
+            }
+            $at = $row->at ? Carbon::parse($row->at)->timestamp : 0;
+            $k = self::key($name);
+            if (!isset($best[$k]) || $at > $best[$k]['at']) {
+                $best[$k] = ['name' => $name, 'at' => $at];
+            }
+        }
+        uasort($best, fn ($a, $b) => [$b['at'], $a['name']] <=> [$a['at'], $b['name']]);
+
+        return array_values(array_column($best, 'name'));
+    }
+
+    /** El nombre tal como ya existe en la agencia («pedro» → «Pedro»), o el limpio si es nuevo. */
+    public function resolve(?int $agencyId, string $name): string
+    {
+        $name = (string) self::clean($name);
+        if ($agencyId) {
+            foreach ($this->names($agencyId) as $known) {
+                if (self::key($known) === self::key($name)) {
+                    return $known;
+                }
+            }
+        }
+
+        return $name;
+    }
+
+    /**
+     * Lo que se anota en una salida (el pedido pasa de $from a $to). ['ok' => false, 'message'] si falta el nombre (la
+     * agencia) o es muy largo; si no, ['ok' => true, 'set' => bool, 'name' => ?string]: set = false deja el que ya tenía.
+     */
+    public function departure(Order $order, ?User $by, mixed $raw, ?string $from, ?string $to): array
+    {
+        if (!in_array($to, HoldRelease::STREET, true) || $from === $to) {
+            return ['ok' => true, 'set' => false, 'name' => null];
+        }
+        $name = self::clean($raw);
+        if ($name !== null && mb_strlen($name) > self::MAX) {
+            return ['ok' => false, 'message' => self::TOO_LONG];
+        }
+        if ($name === null) {
+            if ($by?->role?->description === 'Agencia') {
+                return ['ok' => false, 'message' => self::REQUIRED];
+            }
+
+            // Admin o Gerente sin nombre: de «Asignado a repartidor» a «En ruta» sigue el mismo; una salida nueva queda sin nombre
+            return ['ok' => true, 'set' => !in_array($from, HoldRelease::STREET, true), 'name' => null];
+        }
+
+        return ['ok' => true, 'set' => true, 'name' => $this->resolve($order->agency_id ? (int) $order->agency_id : null, $name)];
+    }
+
+    /** Anota en el pedido lo que decidió departure() (antes de guardarlo). */
+    public static function apply(Order $order, array $departure): void
+    {
+        if (empty($departure['set'])) {
+            return;
+        }
+        if ($departure['name'] === null) {
+            if ($order->getAttribute('rider_name') !== null) {
+                $order->rider_name = null;
+                $order->rider_at = null;
+            }
+
+            return;
+        }
+        $order->rider_name = $departure['name'];
+        $order->rider_at = now();
+    }
+}

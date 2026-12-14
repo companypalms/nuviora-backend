@@ -247,7 +247,10 @@ class OrderController extends Controller
                 // La ficha los necesita para mostrar el chat interno (Fran, 2026-10-02: no se veía en la orden)
                 'agent_id'             => $order->agent_id,
                 'agency_id'            => $order->agency_id,
-                'agent'                => (\Illuminate\Support\Facades\Auth::user()->role?->description === 'Agencia') ? null : $order->agent,
+                // .224: el motorizado de la agencia que lo lleva (o lo llevó): el panel lo trae puesto al pasar a «En ruta»
+                'rider_name'           => $order->getAttribute('rider_name'),
+                'rider_at'             => $order->getAttribute('rider_at'),
+                'agent'                =>(\Illuminate\Support\Facades\Auth::user()->role?->description === 'Agencia') ? null : $order->agent,
                 'status'               => $order->status,
                 'products'             => $items,
                 'updates'              => $order->updates,
@@ -800,6 +803,16 @@ class OrderController extends Controller
 
             // La carrera de la agencia (y su pago) se registra en OrderLogisticsObserver → AgencyTrips
         }
+
+        // .224 (dueño, 14/12/2026: «que nunca pase por alto eso»): la agencia dice qué motorizado lleva el pedido al pasarlo a
+        // «Asignado a repartidor» o a «En ruta»; sin nombre no sale (Admin y Gerente pueden dejarlo vacío). Va después de los
+        // demás frenos: el nombre se anota solo si el pedido de verdad sale. La carrera y el caso «Por devolver» lo copian.
+        $departure = app(\App\Services\Agencies\AgencyRiders::class)->departure($order, Auth::user(), $request->input('rider_name'),
+            Status::whereKey($oldStatusId)->value('description'), $newStatusRaw);
+        if (!$departure['ok']) {
+            return response()->json(['status' => false, 'message' => $departure['message'], 'rider_name_required' => true], 422);
+        }
+        \App\Services\Agencies\AgencyRiders::apply($order, $departure);
 
         $order->save();
 

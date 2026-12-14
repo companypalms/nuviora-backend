@@ -122,7 +122,7 @@ describe('los demás roles', function () {
         Sanctum::actingAs(PedidosBase::rol('Agencia', 'Rapidito', 10));
 
         $order = PedidosBase::pedidoEn('Asignar a agencia', ['agency_id' => 10]);
-        mover222($this, $order, 'Asignado a repartidor')->assertOk();
+        mover222($this, $order, 'Asignado a repartidor', ['rider_name' => 'Pedro'])->assertOk(); // .224: con el motorizado que lo lleva
         mover222($this, $order, 'Cancelado')->assertStatus(422)
             ->assertJson(['message' => noPermitido222('Agencia', 'Asignado a repartidor', 'Cancelado')]);
         $novedad = PedidosBase::pedidoEn('Novedades', ['agency_id' => 10]);
@@ -143,7 +143,7 @@ describe('los demás roles', function () {
 
         $ubicacion = PedidosBase::pedidoEn('Novedad Solucionada', ['agency_id' => 10, 'novedad_type' => 'Cambio de ubicacion']);
         PedidosBase::linea($ubicacion, 50);
-        mover222($this, $ubicacion, 'En ruta')->assertOk();
+        mover222($this, $ubicacion, 'En ruta', ['rider_name' => 'Pedro'])->assertOk(); // .224: con el motorizado que lo lleva
 
         expect($noAtendio->fresh()->status_id)->toBe(PedidosBase::estado('Novedad Solucionada'))
             ->and($ubicacion->fresh()->status_id)->toBe(PedidosBase::estado('En ruta'));

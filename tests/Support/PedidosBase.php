@@ -157,8 +157,13 @@ final class PedidosBase
         Schema::create('order_assignment_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('agent_id'),
             $t->string('strategy')->default('round_robin'), $t->unsignedBigInteger('assigned_by')->nullable(), $t->json('meta')->nullable(), $t->timestamps()]);
         Schema::create('order_financials', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->unique(), $t->timestamp('stale_at')->nullable(), $t->timestamps()]);
-        Schema::create('agency_trips', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->timestamp('closed_at')->nullable(),
-            $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
+        // las carreras de la agencia, con sus columnas (.224: la lista de motorizados de la agencia las lee)
+        Schema::create('agency_trips', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('agency_id')->nullable(),
+            $t->unsignedBigInteger('delivery_route_id')->nullable(), $t->unsignedBigInteger('deliverer_id')->nullable(), $t->string('type')->nullable(),
+            $t->string('result')->nullable(), $t->unsignedBigInteger('result_status_id')->nullable(), $t->decimal('price_usd', 10, 2)->default(0),
+            $t->date('trip_date')->nullable(), $t->timestamp('started_at')->nullable(), $t->timestamp('closed_at')->nullable(),
+            $t->unsignedBigInteger('earning_id')->nullable(), $t->timestamp('voided_at')->nullable(), $t->unsignedBigInteger('voided_by')->nullable(),
+            $t->string('void_reason')->nullable(), $t->timestamps()]);
         Schema::create('whatsapp_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('client_id')->nullable(),
             $t->string('message_id')->nullable(), $t->text('body'), $t->boolean('is_from_client'), $t->string('message_type')->default('outgoing_agent_message'),
             $t->string('template_name', 120)->nullable(), $t->string('status')->default('sent'), $t->json('media')->nullable(), $t->timestamp('sent_at')->nullable(),
@@ -209,6 +214,9 @@ final class PedidosBase
         Schema::create('logistics_orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('center_id')->nullable(),
             $t->string('status')->default('en_ruta'), $t->timestamps()]);
         Schema::create('logistics_center_operators', fn ($t) => [$t->id(), $t->unsignedBigInteger('center_id'), $t->unsignedBigInteger('user_id'), $t->timestamps()]);
+
+        // .224: el motorizado de cada salida (en el pedido y en la carrera)
+        (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
 
         foreach (self::ESTADOS as $id => $description) {
             DB::table('statuses')->insert(['id' => $id, 'description' => $description]);

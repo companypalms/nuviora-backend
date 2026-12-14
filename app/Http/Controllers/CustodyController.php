@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\CustodyCase;
 use App\Models\InventoryPurchase;
 use App\Models\InventoryTransfer;
+use App\Models\Order;
+use App\Services\Agencies\AgencyRiders;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\Receipts;
 use Illuminate\Http\JsonResponse;
@@ -29,6 +31,29 @@ class CustodyController extends Controller
         $agencyId = $this->isAdmin() ? (int) $request->query('agency_id') : (int) Auth::id();
 
         return response()->json(['status' => true, 'data' => $agencyId ? $this->byOrder($this->custody->forAgency($agencyId)) : []]);
+    }
+
+    /**
+     * .224 GET /custody/riders: los motorizados que la agencia ya usó (90 días, el más reciente primero), para el cuadro «¿Qué
+     * motorizado lo lleva?». La agencia ve solo los suyos (no importa el ?agency_id= que mande); Admin, Gerente y Master, los
+     * de ?agency_id= o los de la agencia del pedido ?order_id=. Con ?order_id=, «current» es el motorizado que el pedido ya
+     * tiene (el panel lo trae puesto al pasar de «Asignado a repartidor» a «En ruta»).
+     */
+    public function riders(Request $request, AgencyRiders $riders): JsonResponse
+    {
+        $order = $request->filled('order_id') ? Order::find((int) $request->query('order_id')) : null;
+        if (Auth::user()?->role?->description === 'Agencia') {
+            $agencyId = (int) Auth::id();
+            $order = $order && (int) $order->agency_id === $agencyId ? $order : null;
+        } else {
+            $agencyId = (int) ($request->query('agency_id') ?: $order?->agency_id);
+        }
+
+        return response()->json(['status' => true, 'data' => [
+            'agency_id' => $agencyId ?: null,
+            'names' => $agencyId ? $riders->names($agencyId) : [],
+            'current' => $order?->getAttribute('rider_name'),
+        ]]);
     }
 
     /** GET /custody/morning: la ventana del día siguiente (solo la agencia). */
