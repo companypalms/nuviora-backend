@@ -31,8 +31,8 @@ use App\Services\WhatsAppService;
  */
 class PrepaidMessages
 {
-    /** Hasta cuándo se ocupa de un pedido. */
-    private const DAYS = 3;
+    /** Hasta cuándo se ocupa de un pedido (`.223`: también lo mira PrepaidState). */
+    public const DAYS = 3;
 
     public function __construct(private WhatsAppService $whatsapp, private AssignOrderService $business)
     {

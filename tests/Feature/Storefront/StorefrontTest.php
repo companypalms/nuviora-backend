@@ -1252,6 +1252,22 @@ describe('.223: la tasa que se aleja', function () {
         expect($this->sent)->toBe(['pago_confirmado_domicilio']);
     });
 
+    it('aprobado después de los 3 días: ya no le llega solo, y la vendedora ve que se lo tiene que confirmar ella', function () {
+        ($this->pagar)('300');
+        ($this->leido)(15450);
+        $this->travel(4)->days();
+        DB::table('receipt_checks')->update(['reviewed_at' => now()]);
+        ($this->correr)();
+        $this->travel(16)->minutes();
+        ($this->correr)();
+
+        expect(App\Services\Storefront\PrepaidMessages::state(Order::first()->id))->toBe('ok')
+            ->and($this->sent)->toBe([])
+            ->and(StorefrontOrder::first()->confirm_status)->toBeNull()
+            // no «Pago validado. En unos minutos le llega…»: eso ya no pasa
+            ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('seller');
+    });
+
     it('el ilegible también lleva el aviso', function () {
         ($this->pagar)('300');
         $check = ($this->leido)(0, 'ilegible');
