@@ -387,7 +387,7 @@ describe('.164: la compra por la API de conversiones de Meta', function () {
         Http::assertNothingSent();
     });
 
-    it('con la clave: el mismo número del píxel, los datos cifrados y cómo salió', function () {
+    it('con la clave: el mismo número del píxel, los datos cifrados y cómo salió; .223: nunca con el código de prueba', function () {
         StorefrontCatalog::saveSettings(['pixel_id' => '1802353243804', 'capi_token' => 'EAAprueba', 'capi_test_code' => 'TEST123']);
         Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
 
@@ -399,10 +399,15 @@ describe('.164: la compra por la API de conversiones de Meta', function () {
                 && $e['user_data']['ph'] === [hash('sha256', '584141234567')] && $e['user_data']['fn'] === [hash('sha256', 'maría')]
                 && $e['user_data']['ct'] === [hash('sha256', 'distritocapital')] && $e['user_data']['fbc'] === 'fb.1.1.abc'
                 && $e['custom_data'] === ['value' => 51.5, 'currency' => 'USD', 'content_ids' => ['shopify_VE_7558816_4521'], 'content_type' => 'product', 'num_items' => 2, 'order_id' => 'WEB-1']
-                && $r['test_event_code'] === 'TEST123' && !str_contains(json_encode($r->data()), 'María');
+                && !array_key_exists('test_event_code', $r->data()) && !str_contains(json_encode($r->data()), 'María');
         });
         // una vez mandada no se repite
         expect((new MetaCapi())->send($this->front->fresh()))->toBeNull();
+        // .223 (tienda-2): el "pedido hecho" de un pedido de verdad tampoco lleva el código de prueba guardado
+        expect((new MetaCapi())->send($this->front->fresh(), MetaCapi::PLACED))->toBe('sent');
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($r) => $r['data'][0]['event_name'] === 'AddPaymentInfo' && $r['data'][0]['event_id'] === 'nuv-pedido-1'
+            && !array_key_exists('test_event_code', $r->data()));
     });
 
     it('si Meta la rechaza, queda anotado el porqué (y cuenta en el KPI técnico)', function () {
@@ -766,20 +771,29 @@ describe('.170: probar el Purchase al entregar sin entregar el pedido', function
 
         StorefrontCatalog::saveSettings(['capi_test_code' => 'TEST123']);
         $r = $this->postJson("/api/store-form/orders/{$front->id}/test-purchase")->assertOk();
-        Http::assertSent(fn ($x) => $x['data'][0]['event_name'] === 'Purchase' && $x['data'][0]['event_id'] === 'nuv-web-1'
+        // .223 (tienda-2): con su propio número de evento, así nunca choca con el Purchase de verdad al entregar
+        Http::assertSent(fn ($x) => $x['data'][0]['event_name'] === 'Purchase' && $x['data'][0]['event_id'] === 'nuv-web-1-prueba'
             && $x['data'][0]['event_time'] === $front->created_at->timestamp && $x['data'][0]['custom_data']['value'] === 47.5
             && $x['test_event_code'] === 'TEST123');
-        expect($r->json('orders.0.capi'))->toBe('sent')
-            ->and($r->json('orders.0.purchase_sent_at'))->not->toBeNull()
+        // .223: la prueba no escribe en el pedido
+        expect($r->json('orders.0.capi'))->toBeNull()
+            ->and($r->json('orders.0.purchase_sent_at'))->toBeNull()
+            ->and(StorefrontOrder::first()->capi_status)->toBeNull()
             ->and(Order::first()->status_id)->toBe($status)
             ->and(DB::table('order_activity_logs')->where('action', 'storefront_test_purchase')->count())->toBe(1);
 
-        // ya salió: no se repite (tampoco al entregarlo de verdad)
-        $this->postJson("/api/store-form/orders/{$front->id}/test-purchase")->assertStatus(422)
-            ->assertJsonPath('message', 'Meta ya recibió el Purchase de este pedido.');
+        // .223: se puede repetir, y al entregarlo de verdad sale su Purchase real (su número y sin el código de prueba)
+        $this->postJson("/api/store-form/orders/{$front->id}/test-purchase")->assertOk();
+        Http::assertSentCount(2);
         App\Services\Storefront\StorefrontDelivered::handle(Order::first());
-        Http::assertSentCount(1);
-        Illuminate\Support\Facades\Bus::assertNotDispatched(App\Jobs\SendStorefrontEvent::class, fn ($j) => $j->event === 'Purchase');
+        Illuminate\Support\Facades\Bus::assertDispatched(App\Jobs\SendStorefrontEvent::class, fn ($j) => $j->event === 'Purchase');
+        Illuminate\Support\Facades\Bus::dispatched(App\Jobs\SendStorefrontEvent::class, fn ($j) => $j->event === 'Purchase')->first()->handle(app(MetaCapi::class));
+        Http::assertSentCount(3);
+        $real = Http::recorded()->last()[0];
+        expect($real['data'][0]['event_name'])->toBe('Purchase')
+            ->and($real['data'][0]['event_id'])->toBe('nuv-web-1')
+            ->and(array_key_exists('test_event_code', $real->data()))->toBeFalse()
+            ->and(StorefrontOrder::first()->capi_status)->toBe('sent');
     });
 
     it('no vale en un pedido que no espera la entrega ni para otro que no sea el Admin; si Meta lo rechaza, dice por qué', function () {
@@ -798,6 +812,9 @@ describe('.170: probar el Purchase al entregar sin entregar el pedido', function
         Sanctum::actingAs(User::find(1));
         $this->postJson("/api/store-form/orders/{$marked->id}/test-purchase")->assertStatus(422)
             ->assertJsonPath('message', 'Meta no recibió el Purchase: Invalid OAuth access token.');
+        // .223: tampoco cuando falla la prueba se escribe en el pedido
+        expect($marked->fresh()->capi_error)->toBeNull()
+            ->and($marked->fresh()->capi_status)->toBeNull();
     });
 
 });

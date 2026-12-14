@@ -186,6 +186,9 @@ class StoreFormController extends Controller
      * `.170` (dueño, 2026-11-21: "quiero probar que podamos enviar bien los eventos de meta de purchase… antes de prender
      * campañas"): el Purchase de un pedido de prueba de una campaña "al entregar", como si ya se hubiera entregado (con su
      * hora y su total, por el mismo camino), sin cambiarle nada al pedido. Solo con el código de prueba de eventos puesto.
+     *
+     * `.223` (tienda-2): va por MetaCapi::test(), con su propio número de evento, y no escribe en el pedido: se puede repetir y,
+     * al entregarlo de verdad, sale su Purchase real (sin el código de prueba).
      */
     public function testPurchase(StorefrontOrder $front)
     {
@@ -201,14 +204,14 @@ class StoreFormController extends Controller
         if ($why) {
             return response()->json(['message' => $why], 422);
         }
-        $status = app(MetaCapi::class)->send($front, MetaCapi::PURCHASE, StorefrontRules::deliveredTime($front->created_at?->timestamp ?? time(), time()));
-        if ($status !== 'sent') {
-            return response()->json(['message' => 'Meta no recibió el Purchase: ' . rtrim((string) ($front->fresh()->capi_error ?: 'no respondió'), '. ') . '.'], 422);
+        $r = app(MetaCapi::class)->test($front, StorefrontRules::deliveredTime($front->created_at?->timestamp ?? time(), time()), $s['capi_test_code']);
+        if (!$r['ok']) {
+            return response()->json(['message' => 'Meta no recibió el Purchase: ' . rtrim($r['error'] ?: 'no respondió', '. ') . '.'], 422);
         }
         OrderActivityLog::create(['order_id' => $front->order_id, 'action' => 'storefront_test_purchase',
-            'description' => 'Purchase de prueba mandado a Meta como si el pedido se hubiera entregado (con el código de prueba de eventos). El pedido no cambió.']);
+            'description' => 'Purchase de prueba mandado a Meta con el código de prueba (no cuenta para las campañas), como si el pedido se hubiera entregado. El pedido no cambió: al entregarlo de verdad sale su Purchase.']);
 
-        return response()->json(['message' => 'Meta recibió el Purchase de prueba: míralo en «Probar eventos».', 'orders' => $this->orders($s['product_ids'])]);
+        return response()->json(['message' => 'Meta recibió el Purchase de prueba: míralo en «Probar eventos». Al entregarlo de verdad sale su Purchase normal.', 'orders' => $this->orders($s['product_ids'])]);
     }
 
     /** `.168`: las oficinas de encomienda de una empresa (para buscarlas, apagarlas o agregar una). */

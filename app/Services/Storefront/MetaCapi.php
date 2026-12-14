@@ -13,6 +13,9 @@ use Illuminate\Support\Facades\Http;
  *
  * `.168`: también el "pedido hecho" (AddPaymentInfo) de cada pedido, y el Purchase al entregar en las campañas marcadas, con
  * la hora del pedido si fue hace 6 días o menos (Meta acepta hasta 7) y el total del pedido entregado.
+ *
+ * `.223` (tienda-2): el código de prueba de eventos solo lo lleva test() ("Probar el Purchase al entregar"); lo que manda
+ * send() por los pedidos de verdad nunca lo lleva.
  */
 class MetaCapi
 {
@@ -65,10 +68,59 @@ class MetaCapi
      */
     public function send(StorefrontOrder $front, string $event = self::PURCHASE, ?int $time = null): ?string
     {
+        $column = $event === self::PLACED ? 'placed_capi_status' : 'capi_status';
+        // .223: sin el código de prueba (aunque esté guardado)
+        if ($front->{$column} === 'sent' || ($request = $this->build($front, $event, $time, null)) === null) {
+            return null;
+        }
+        $late = $event === self::PURCHASE && $time !== null;
+        $error = $event === self::PLACED ? null : 'capi_error';
+        try {
+            $r = Http::timeout(15)->asJson()->post($request['url'], $request['payload']);
+            $ok = $r->successful();
+            $front->forceFill([$column => $ok ? 'sent' : 'failed'] + ($error ? [$error => $ok ? null : mb_substr((string) ($r->json('error.message') ?? "HTTP {$r->status()}"), 0, 255)] : [])
+                + ($late && $ok ? ['purchase_sent_at' => now()] : []))->save();
+        } catch (\Throwable $e) {
+            $front->forceFill([$column => 'failed'] + ($error ? [$error => mb_substr($e->getMessage(), 0, 255)] : []))->save();
+        }
+
+        return $front->{$column};
+    }
+
+    /**
+     * `.223` (tienda-2): "Probar el Purchase al entregar". El Purchase del pedido como si se hubiera entregado ($time), con el
+     * código de prueba y su propio número de evento ('nuv-web-N-prueba': nunca choca con el de verdad). Nunca escribe en el
+     * pedido: se puede repetir y, al entregarlo de verdad, sale su Purchase.
+     *
+     * @return array{ok: bool, error: ?string}
+     */
+    public function test(StorefrontOrder $front, int $time, string $testCode): array
+    {
+        $request = $this->build($front, self::PURCHASE, $time, $testCode, $front->event_id . '-prueba');
+        if ($request === null) {
+            return ['ok' => false, 'error' => null];
+        }
+        try {
+            $r = Http::timeout(15)->asJson()->post($request['url'], $request['payload']);
+
+            return $r->successful() ? ['ok' => true, 'error' => null]
+                : ['ok' => false, 'error' => mb_substr((string) ($r->json('error.message') ?? "HTTP {$r->status()}"), 0, 255)];
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'error' => mb_substr($e->getMessage(), 0, 255)];
+        }
+    }
+
+    /**
+     * `.223`: el evento listo para mandar (la dirección con la clave y lo que va); sin la clave o sin el píxel, null.
+     *
+     * @param ?string $eventId null = el de siempre ('nuv-pedido-N' el "pedido hecho", 'nuv-web-N' el Purchase)
+     * @return ?array{url: string, payload: array}
+     */
+    private function build(StorefrontOrder $front, string $event, ?int $time, ?string $testCode, ?string $eventId = null): ?array
+    {
         $s = StorefrontCatalog::settings();
         $token = StorefrontCatalog::capiToken();
-        $column = $event === self::PLACED ? 'placed_capi_status' : 'capi_status';
-        if ($token === null || $s['pixel_id'] === '' || $front->{$column} === 'sent') {
+        if ($token === null || $s['pixel_id'] === '') {
             return null;
         }
         $front->loadMissing(['order.client', 'product']);
@@ -79,21 +131,12 @@ class MetaCapi
             $variantShopify ? (string) $variantShopify : ($front->product?->variant_id ? (string) $front->product->variant_id : null));
         $late = $event === self::PURCHASE && $time !== null;
         $payload = self::payload($front, ['first_name' => $client?->first_name, 'last_name' => $client?->last_name, 'phone' => $client?->phone,
-            'city' => $client?->province], $contentId, $time ?? $front->created_at?->timestamp ?? time(), $s['capi_test_code'], $event,
-            $event === self::PLACED ? StorefrontRules::placedEventId((int) $front->id) : $front->event_id,
+            'city' => $client?->province], $contentId, $time ?? $front->created_at?->timestamp ?? time(), $testCode, $event,
+            $eventId ?? ($event === self::PLACED ? StorefrontRules::placedEventId((int) $front->id) : $front->event_id),
             // al entregar, lo que de verdad pagó (la vendedora pudo cambiar el pedido)
             $late && $front->order ? (float) $front->order->current_total_price : null);
         $version = config('services.meta.graph_version', 'v21.0');
-        $error = $event === self::PLACED ? null : 'capi_error';
-        try {
-            $r = Http::timeout(15)->asJson()->post("https://graph.facebook.com/{$version}/{$s['pixel_id']}/events?access_token=" . urlencode($token), $payload);
-            $ok = $r->successful();
-            $front->forceFill([$column => $ok ? 'sent' : 'failed'] + ($error ? [$error => $ok ? null : mb_substr((string) ($r->json('error.message') ?? "HTTP {$r->status()}"), 0, 255)] : [])
-                + ($late && $ok ? ['purchase_sent_at' => now()] : []))->save();
-        } catch (\Throwable $e) {
-            $front->forceFill([$column => 'failed'] + ($error ? [$error => mb_substr($e->getMessage(), 0, 255)] : []))->save();
-        }
 
-        return $front->{$column};
+        return ['url' => "https://graph.facebook.com/{$version}/{$s['pixel_id']}/events?access_token=" . urlencode($token), 'payload' => $payload];
     }
 }
