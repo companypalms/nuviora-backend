@@ -160,6 +160,15 @@ class OrderObserver
                 $oldVal = \App\Models\City::find($oldValue)?->name ?? 'Ninguna';
                 $newVal = \App\Models\City::find($newValue)?->name ?? 'Ninguna';
                 $descriptions[] = "Cambió la ciudad de '{$oldVal}' a '{$newVal}'";
+            } elseif ($key === 'rider_at') {
+                continue; // revisión de la .224: la hora en que se anotó el motorizado va con su nombre (abajo), no aparte
+            } elseif ($key === 'rider_name') {
+                // revisión de la .224: el motorizado de la agencia en cada salida (Agencies\AgencyRiders), en palabras
+                $descriptions[] = match (true) {
+                    $oldValue === null || $oldValue === '' => "Anotó el motorizado: '{$newValue}'",
+                    $newValue === null || $newValue === '' => "Borró el motorizado '{$oldValue}'",
+                    default => "Cambió el motorizado de '{$oldValue}' a '{$newValue}'",
+                };
             } elseif ($key === 'reset_count' && (int) $newValue === 0) {
                 // .222: la borra OrderStateObserver cuando el pedido se confirma (pedidos-1)
                 $descriptions[] = 'Se borró la marca «Día anterior»: el pedido ya se confirmó y el cierre de la jornada no lo cancela.';

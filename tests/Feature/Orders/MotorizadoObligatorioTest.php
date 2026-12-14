@@ -175,6 +175,21 @@ it('revisión de la .224: el nombre del motorizado no viaja a n8n, pero el panel
     Http::assertNotSent(fn ($req) => str_contains(json_encode($req->data()), 'Pedro'));
 });
 
+it('revisión de la .224: el historial del pedido dice el motorizado en palabras (no «rider_name» ni «rider_at»)', function () {
+    PedidosBase::fingir(true);
+    Schema::create('earnings', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('user_id'), $t->string('role_type'),
+        $t->decimal('amount_usd', 10, 2), $t->string('currency')->nullable(), $t->decimal('rate', 14, 4)->nullable(), $t->date('earning_date'), $t->timestamps()]);
+    Sanctum::actingAs($this->agencia);
+    $order = pedido224('Asignar a agencia');
+
+    sale224($this, $order, 'Asignado a repartidor', 'Pedro')->assertOk();
+    sale224($this, $order, 'En ruta', 'Juan')->assertOk();
+
+    $log = DB::table('order_activity_logs')->where('order_id', $order->id)->orderBy('id')->pluck('description')->implode(' | ');
+    expect($log)->toContain("Anotó el motorizado: 'Pedro'")->toContain("Cambió el motorizado de 'Pedro' a 'Juan'")
+        ->not->toContain('rider_name')->not->toContain('rider_at');
+});
+
 it('si el pedido pasa a otra agencia, su motorizado se borra (cada agencia ve solo sus nombres)', function () {
     PedidosBase::fingir(true);
     PedidosBase::rol('Agencia', 'Veloz', 11);
