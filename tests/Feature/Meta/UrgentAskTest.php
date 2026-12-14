@@ -398,7 +398,14 @@ describe('.224: el pedido se anota de verdad (QueueProposer y BatchAsks)', funct
         $run = urgProponer([7 => $drain, 9 => $termafit], $ia);
 
         expect(DB::table('creative_batches')->where('product_id', 7)->value('hypothesis'))->toBe('Iteración de C0410: el hook (los primeros segundos).')
-            ->and(DB::table('creative_batches')->where('product_id', 9)->value('hypothesis'))->toBe('Escrito por la IA (E2).');
+            ->and(DB::table('creative_batches')->where('product_id', 9)->value('hypothesis'))->toBe('Escrito por la IA (E2).')
+            // «Cola y banca»: los encargos los redactó la IA, salvo el urgente de DrainBlast, que salió con la plantilla
+            ->and($run)->toMatchArray(['status' => 'ok', 'created' => 2, 'template_urgent' => ['DrainBlast']]);
+
+        // solo el urgente sin ficha: la plantilla, y también se dice de cuál
+        DB::table('creative_batches')->delete();
+        MetaBatchAsk::query()->delete();
+        expect(urgProponer([7 => $drain], $ia))->toMatchArray(['status' => 'template', 'created' => 1, 'template_urgent' => ['DrainBlast']]);
     });
 
     it('si de verdad no se puede pedir, queda anotado por qué (y se pone al día cada corrida)', function () {

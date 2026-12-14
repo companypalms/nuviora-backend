@@ -69,7 +69,7 @@ class QueueProposer
     ) {
     }
 
-    /** @return array{at: string, created: int, replaced: int, learnings: int, status: string, model: ?string, error: ?string, missing_profile: list<string>, sent: list<string>, unfilled: int} */
+    /** @return array{at: string, created: int, replaced: int, learnings: int, status: string, model: ?string, error: ?string, missing_profile: list<string>, sent: list<string>, unfilled: int, template_urgent: list<string>} */
     public function run(?int $userId = null, ?MetaAnalysis $analysis = null): array
     {
         $now = now(config('app.timezone'));
@@ -216,8 +216,9 @@ class QueueProposer
             'test_idea' => $b->test_idea, 'persona' => $b->persona?->name, 'style' => $b->style, 'concept' => $b->concept,
         ])->values()->all();
 
+        // Revisión de la .224: template_urgent, los productos sin ficha cuyo batch urgente salió con la plantilla («Cola y banca» lo dice)
         $run = ['at' => now()->toIso8601String(), 'created' => 0, 'replaced' => $replaced, 'learnings' => 0, 'status' => 'nothing', 'model' => null, 'error' => null,
-            'missing_profile' => $missingProfile, 'sent' => $sent['sent'], 'unfilled' => count($unfilled)];
+            'missing_profile' => $missingProfile, 'sent' => $sent['sent'], 'unfilled' => count($unfilled), 'template_urgent' => []];
         $created = [];
         if ($plan !== [] || $testedRows !== []) {
             // .224: a la IA, solo lo que tiene ficha; la variación urgente sin ficha sale con la plantilla (si no queda nada, no se la llama)
@@ -242,6 +243,9 @@ class QueueProposer
                         . (($p['iterate_only'] ?? false) ? self::NO_PROFILE : '');
                     $created[$p['product_id']][] = ['id' => (int) $batch->id, 'due' => (string) $p['due']];
                     $run['created']++;
+                    if (($p['iterate_only'] ?? false) && !in_array($p['product'], $run['template_urgent'], true)) {
+                        $run['template_urgent'][] = (string) $p['product'];
+                    }
                 }
                 $keys = array_column($testedRows, 'key');
                 foreach ($text['aprendizajes'] ?? [] as $l) {
