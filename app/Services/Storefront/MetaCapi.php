@@ -80,10 +80,10 @@ class MetaCapi
         try {
             $r = Http::timeout(15)->asJson()->post($request['url'], $request['payload']);
             $ok = $r->successful();
-            $front->forceFill([$column => $ok ? 'sent' : 'failed', $error => $ok ? null : mb_substr((string) ($r->json('error.message') ?? "HTTP {$r->status()}"), 0, 255)]
+            $front->forceFill([$column => $ok ? 'sent' : 'failed', $error => $ok ? null : self::reason((string) ($r->json('error.message') ?? "HTTP {$r->status()}"))]
                 + ($late && $ok ? ['purchase_sent_at' => now()] : []))->save();
         } catch (\Throwable $e) {
-            $front->forceFill([$column => 'failed', $error => mb_substr($e->getMessage(), 0, 255)])->save();
+            $front->forceFill([$column => 'failed', $error => self::reason($e->getMessage())])->save();
         }
 
         return $front->{$column};
@@ -106,10 +106,19 @@ class MetaCapi
             $r = Http::timeout(15)->asJson()->post($request['url'], $request['payload']);
 
             return $r->successful() ? ['ok' => true, 'error' => null]
-                : ['ok' => false, 'error' => mb_substr((string) ($r->json('error.message') ?? "HTTP {$r->status()}"), 0, 255)];
+                : ['ok' => false, 'error' => self::reason((string) ($r->json('error.message') ?? "HTTP {$r->status()}"))];
         } catch (\Throwable $e) {
-            return ['ok' => false, 'error' => mb_substr($e->getMessage(), 0, 255)];
+            return ['ok' => false, 'error' => self::reason($e->getMessage())];
         }
+    }
+
+    /**
+     * `.223`: el motivo de una falla, como se guarda y se ve en «Pedidos del formulario» (cortado en 255). Sin la clave: el
+     * error de conexión trae la dirección completa ("… for https://graph.facebook.com/…/events?access_token=EAA…").
+     */
+    private static function reason(string $text): string
+    {
+        return mb_substr(preg_replace('/access_token=[^&\s]*/', 'access_token=***', $text), 0, 255);
     }
 
     /**

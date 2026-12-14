@@ -1475,6 +1475,22 @@ describe('.223: los avisos a Meta del formulario van por la cola y se reintentan
             ->and(StorefrontOrder::first()->placed_capi_error)->toContain('timeout');
     });
 
+    it('el motivo de una conexión cortada no guarda ni muestra la clave de Meta (que va en la dirección)', function () {
+        enviar164($this)->assertOk();
+        // como el de verdad: "cURL error 6: Could not resolve host: … for https://graph.facebook.com/…/events?access_token=EAAprueba."
+        Http::fake(['graph.facebook.com/*' => Http::failedConnection()]);
+
+        ($this->intento)(1, MetaCapi::PLACED)->assertReleased(30);
+        ($this->intento)(1, MetaCapi::PURCHASE)->assertReleased(30);
+        $front = StorefrontOrder::first();
+        $test = app(MetaCapi::class)->test($front, $front->created_at->timestamp, 'TEST123');
+        expect($front->placed_capi_error)->toContain('Could not resolve host')->toContain('access_token=***')->not->toContain('EAAprueba')
+            ->and($front->capi_error)->toContain('Could not resolve host')->not->toContain('EAAprueba')
+            // tampoco el aviso de «Probar el Purchase al entregar»
+            ->and($test['ok'])->toBeFalse()
+            ->and($test['error'])->toContain('Could not resolve host')->not->toContain('EAAprueba');
+    });
+
     it('el «pedido hecho» que no llegó se ve en «Pedidos del formulario» y en «Técnico»', function () {
         enviar164($this)->assertOk();
         Http::fake(['graph.facebook.com/*' => Http::response(['error' => ['message' => 'Invalid OAuth access token.']], 400)]);
