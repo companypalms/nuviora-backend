@@ -57,8 +57,12 @@ try {
     // otra vez porque Meta corrige las compras atribuidas (§25)
     // .224: candado de 15 min, debajo de los 30 de su vuelta (un candado pegado nunca le quita una), como su worker
     Schedule::command('meta:sync')->everyThirtyMinutes()->withoutOverlapping(15);
-    Schedule::command('meta:sync --recheck=7')->dailyAt('04:00');
-    Schedule::command('meta:sync --recheck=30')->weeklyOn(0, '04:30');
+    // .224 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
+    // corrió"): a las 04:00 y 04:30 caía en el mismo minuto que la lectura de cada 30 minutos y casi nunca corría. Ahora
+    // tiene su propio «único» en la cola y, si hay otra lectura de la conexión corriendo, espera su turno
+    // (SyncMetaConnection::WAIT_TURNS). Si un día no corre, lo avisa «Tu día» (Meta\RecheckWatch).
+    Schedule::command('meta:sync --recheck=7')->dailyAt('04:10');
+    Schedule::command('meta:sync --recheck=30')->weeklyOn(0, '04:40');
     // Los trabajos de Meta van por su propia cola: los procesa este worker de corta vida, uno a la vez, y no los
     // workers de siempre (que leen los comprobantes de pago). Termina cuando la cola queda vacía.
     Schedule::command('queue:work --queue=meta --stop-when-empty --tries=1 --timeout=85 --max-time=540')
