@@ -1268,6 +1268,34 @@ describe('.223: la tasa que se aleja', function () {
             ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('seller');
     });
 
+    // dueño (14/12, al revisar la .223): si la agencia ya lo entregó, no le sale el «ya confirmamos… estamos preparando tu
+    // envío… mándanos tu ubicación»: "ya tiene su producto"
+    it('aprobado con el pedido ya entregado: no le sale el «ya confirmamos»; sin entregar, sí', function (bool $entregado) {
+        ($this->pagar)('300');
+        ($this->leido)(15450);
+        // la tasa no frena la entrega: la agencia lo entrega antes de que administración apruebe el pago
+        $entregado && Order::first()->update(['status_id' => 2]);
+        ($this->correr)();
+        DB::table('receipt_checks')->update(['reviewed_at' => now()]);
+        ($this->correr)();
+        $this->travel(16)->minutes();
+        ($this->correr)();
+        ($this->correr)();
+
+        expect(App\Services\Storefront\PrepaidMessages::state(Order::first()->id))->toBe('ok');
+        if ($entregado) {
+            expect($this->sent)->toBe([])
+                ->and(DB::table('whatsapp_messages')->count())->toBe(0)
+                ->and(StorefrontOrder::first()->confirm_status)->toBeNull()
+                // no «Pago validado. En unos minutos le llega…»: no le va a llegar
+                ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('seller');
+        } else {
+            expect($this->sent)->toBe(['pago_confirmado_domicilio'])
+                ->and(StorefrontOrder::first()->confirm_status)->toBe('sent')
+                ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('confirmed');
+        }
+    })->with(['ya entregado' => [true], 'sin entregar' => [false]]);
+
     it('sin la tasa del sistema y sin la de la landing, también «Revisar» (no se confirma solo un pago que no se pudo comparar)', function () {
         App\Models\Setting::set('rate_binance_usd', 0);
         ($this->pagar)('0');

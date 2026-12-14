@@ -2,6 +2,7 @@
 
 namespace App\Services\Storefront;
 
+use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\OrderPayment;
 use App\Models\StorefrontOrder;
@@ -14,6 +15,7 @@ use App\Models\StorefrontOrder;
  * `.223`: si pagó con una tasa que se aleja más de 5 % de la Binance del sistema, "Revisar pago" (rate, o rate_manual con la
  * revisión automática apagada), también antes de "escríbele que ya confirmamos". Y si se valida cuando ya pasaron los 3 días
  * en que el sistema le escribe (por ejemplo, aprobado tarde), "escríbele que ya confirmamos" en vez de "en unos minutos le llega".
+ * Lo mismo si se valida con el pedido ya entregado (dueño, 14/12): el sistema ya no le manda el "ya confirmamos".
  */
 final class PrepaidState
 {
@@ -37,8 +39,10 @@ final class PrepaidState
             $hold && $receipt !== 'ok' => 'rate',               // .223: la tasa se alejó: lo revisa administración en «Por aprobar»
             $front?->confirm_status === 'seller', $receipt === 'manual' => 'seller', // validado sin poder avisarle, o sin revisión automática
             $receipt === 'review' => 'review',                  // el comprobante tiene un problema
-            // .223: validado (p. ej., aprobado tarde) cuando ya pasaron los días en que el sistema le escribe: se lo confirma ella
-            $receipt === 'ok' && $front?->created_at?->lt(now()->subDays(PrepaidMessages::DAYS)) => 'seller',
+            // .223: validado (p. ej., aprobado tarde) cuando ya pasaron los días en que el sistema le escribe, o con el pedido ya
+            // entregado (dueño, 14/12: ahí el sistema no le escribe, "ya tiene su producto"): se lo confirma ella
+            $receipt === 'ok' && ($front?->created_at?->lt(now()->subDays(PrepaidMessages::DAYS))
+                || $order->status?->description === OrderStatus::ENTREGADO) => 'seller',
             $receipt === 'ok' => 'validated',                   // validado: el aviso sale en unos minutos
             default => 'validating',
         };

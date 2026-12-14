@@ -27,7 +27,8 @@ use App\Services\WhatsAppService;
  * ve "Confírmale el pago" con el motivo. Corre cada minuto (`tienda:confirmar-pagos`).
  * `.223` (dueño, 14/12: "si la tasa de la tienda se aleja >5 % de Binance → «Revisar pago», sin confirmación automática"):
  * con esa tasa, el "ya confirmamos tu pago" no sale solo hasta que administración apruebe un comprobante del pedido; con la
- * revisión automática apagada, la vendedora recibe también el aviso de las dos tasas.
+ * revisión automática apagada, la vendedora recibe también el aviso de las dos tasas. Y si se valida cuando la agencia ya lo
+ * entregó (dueño, 14/12: "ya tiene su producto"), el "ya confirmamos tu pago" no sale.
  */
 class PrepaidMessages
 {
@@ -83,6 +84,11 @@ class PrepaidMessages
                         . ($hold ? ' ' . StorefrontRules::rateIssue($hold->rate, $hold->system_rate, (float) $hold->total_usd) : ''));
                 }
                 $out[$state === 'manual' ? 'seller' : 'waiting']++;
+                continue;
+            }
+            // .223 (dueño, 14/12): validado cuando la agencia ya lo entregó (por ejemplo, aprobado después): no le sale el "ya
+            // confirmamos… estamos preparando tu envío" (ni el de la encomienda), porque ya tiene su producto
+            if ($order->status?->description === OrderStatus::ENTREGADO) {
                 continue;
             }
             if (!$open) {
