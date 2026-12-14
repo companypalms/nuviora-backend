@@ -1809,10 +1809,16 @@ class OrderController extends Controller
 
         // [CAMBIO POR SOLICITUD DEL CLIENTE - 2026-03-11]
         // Al reasignar manualmente un vendedor, el status de la orden debe
-        // permanecer igual al que tenía antes de la reasignación.
+        // permanecer igual al que tenía antes de la reasignación, salvo en Nuevo (.222, dueño 14/12/2026).
         // Anteriormente, siempre se forzaba el status a "Asignado a vendedor",
         // lo que hacía perder el rastro del estado real (ej: "Reprogramada").
+        // pedidos-6: en "Nuevo" ella no lo ve; pasa a "Asignado a vendedor" también si se elige la misma vendedora
+        // (con otra, también lo hace OrderStateObserver)
+        $wasNew = $order->status?->description === OrderStatus::NUEVO;
         $order->agent_id = $agent->id;
+        if ($wasNew && ($assigned = Status::where('description', OrderStatus::ASIGNADO_VENDEDOR)->value('id'))) {
+            $order->status_id = $assigned;
+        }
         $order->save();
 
         // Regenerar la comisión si la orden ya estaba entregada. Solo al entregar: Fran, Módulo 4, R9 (2026-10-12):
@@ -1843,6 +1849,7 @@ class OrderController extends Controller
 
         return response()->json([
             'status' => true,
+            'message' => $wasNew ? "Listo: {$agent->names} la tiene en «Asignado a vendedor»." : "Listo: la orden es de {$agent->names}.",
             'order' => $order->load('agent', 'status', 'client'),
         ]);
     }

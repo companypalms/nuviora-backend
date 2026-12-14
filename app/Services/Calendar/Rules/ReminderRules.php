@@ -87,6 +87,14 @@ final class ReminderRules
             'help' => 'Ya pagaron y llevan más de 30 días en «Sin Stock». El sistema cancela solos los demás, estos no: devuélvele el dinero al cliente o espera la mercancía.',
             'link' => '/ordenes',
         ],
+        // .222 (pedidos-6, dueño 14/12/2026): los pedidos en «Nuevo» con vendedora que quedan (los de antes del arreglo y los
+        // que se pasan a «Nuevo» desde el menú; solo sale si hay alguno)
+        'nuevo_con_vendedora' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Pedidos en «Nuevo» con vendedora',
+            'help' => 'Un pedido en «Nuevo» con una vendedora puesta no lo ve nadie: ella no tiene esa columna y el reparto lo salta porque ya tiene vendedora.',
+            'link' => '/ordenes',
+        ],
         // .200 (dueño, 05/12/2026): la revisión de la noche encontró algo nuevo que no cuadra (solo sale si hay algo)
         'inventory_ledger' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
@@ -600,6 +608,23 @@ final class ReminderRules
                     'value' => $o['days'] . ' días',
                     'note' => $o['product'] !== '' ? $o['product'] : null,
                 ], array_slice($waiting, 0, 20));
+                $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
+                break;
+
+            case 'nuevo_con_vendedora':
+                $hidden = $isToday ? ($facts['nuevo_con_vendedora'] ?? []) : [];
+                if ($hidden === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = count($hidden);
+                $out['title'] = $n === 1 ? '1 pedido en «Nuevo» con vendedora: nadie lo ve' : "{$n} pedidos en «Nuevo» con vendedora: nadie los ve";
+                $out['details'] = 'Toca el círculo de la tarjeta y elige la vendedora (la misma u otra): pasa a «Asignado a vendedor», donde ella lo ve.';
+                $out['lines'] = array_map(fn (array $o) => [
+                    'label' => '#' . ltrim($o['name'], '#'),
+                    'value' => $o['seller'],
+                    'note' => $o['since'] !== '' ? "en «Nuevo» desde el {$o['since']}" : null,
+                ], array_slice($hidden, 0, 20));
                 $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
                 break;
 

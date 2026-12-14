@@ -237,6 +237,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // .222 (pedidos-6): los pedidos en "Nuevo" con vendedora, que nadie ve (si falla, el recordatorio no sale)
+        try {
+            $facts['nuevo_con_vendedora'] = \App\Services\Orders\OrderStateRules::hiddenNew();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .67: Meta Ads y los editores (si falla, esos recordatorios se muestran sin el dato)
         try {
             $facts['meta_work'] = $this->meta->now($now);

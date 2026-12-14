@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Notifications\OrderAssignedNotification;
 use App\Services\Agencies\AgencyRouter;
 use App\Services\Agencies\WorkingHours;
+use App\Services\Assignment\AssignOrderService;
 use App\Services\Inventory\StockCheck;
 use App\Services\Logistics\Centers;
 use App\Services\Logistics\LogisticsOrders;
@@ -284,9 +285,13 @@ final class OrderRelocation
     }
 
     /**
-     * Sin Stock: si el almacén nuevo tiene stock, el pedido vuelve a su estado de antes (o a "Asignado a vendedor") con la
-     * misma vendedora. El mismo chequeo que corre el Kanban (hasStock), para que no rebote. Devuelve qué pasó, o null si
-     * tampoco hay stock ahí. (Antes estaba solo en OrderController::assignAgency.)
+     * Sin Stock: si el almacén nuevo tiene stock, sale como cuando llega la mercancía (InventoryService::recoverFromSinStock).
+     * Si su estado de antes era de la vendedora, vuelve a él con la misma vendedora. Si era "Nuevo", si no tenía estado de
+     * antes (nació en "Sin Stock") o si ese estado ya no se puede retomar, suelta la vendedora y se reparte en ese momento
+     * (.222, pedidos-6: antes volvía a "Nuevo" con ella, donde nadie lo ve, o pasaba a "Asignado a vendedor" con ella o sin
+     * ninguna). Sale aunque la tienda esté cerrada: entonces espera en "Nuevo" sin vendedora y se reparte sola
+     * (orders:assign-waiting). El mismo chequeo que corre el Kanban (hasStock), para que no rebote. Devuelve qué pasó, o
+     * null si tampoco hay stock ahí. (Antes estaba solo en OrderController::assignAgency.)
      */
     public function releaseSinStock(Order $order, string $destination): ?string
     {
@@ -296,35 +301,53 @@ final class OrderRelocation
         }
         $terminal = ['Entregado', 'Cancelado', 'Rechazado', 'En ruta', 'Asignar a agencia', 'Novedades', 'Novedad Solucionada'];
         $restored = $order->previous_status_id ? Status::find($order->previous_status_id) : null;
-        $target = $restored && !in_array($restored->description, $terminal, true)
-            ? $restored : Status::where('description', OrderStatus::ASIGNADO_VENDEDOR)->first();
+        $keeps = $restored && !in_array($restored->description, $terminal, true) && $restored->description !== OrderStatus::NUEVO;
+        $target = $keeps ? $restored : Status::where('description', OrderStatus::NUEVO)->first();
         if (!$target) {
             return null;
         }
 
         $order->status_id = $target->id;
         $order->previous_status_id = null;
-        $order->save(); // la vendedora no cambia
+        if (!$keeps) {
+            $order->agent_id = null; // se reparte, como cuando llega la mercancía
+        }
+        $order->save(); // si vuelve a un estado de la vendedora, la vendedora no cambia
 
+        $released = $keeps ? '' : ' Se soltó la vendedora para repartirlo, como cuando llega la mercancía.';
         OrderActivityLog::create([
             'order_id' => $order->id,
             'user_id' => auth()->id() ?? 1,
             'action' => 'status_changed',
-            'description' => "Agencia reasignada a '{$destination}'. Stock disponible en el nuevo almacén: orden movida a '{$target->description}'.",
+            'description' => "Agencia reasignada a '{$destination}'. Stock disponible en el nuevo almacén: orden movida a '{$target->description}'.{$released}",
             'properties' => [
                 'old_status' => $sinStock->id,
                 'new_status' => $target->id,
                 'agency_id' => $order->agency_id,
                 'warehouse_id' => $order->warehouse_id,
-                'restored' => $restored && $target->id === $restored->id,
+                'restored' => $keeps,
             ],
         ]);
         OrderUpdate::create([
             'order_id' => $order->id,
             'user_id' => auth()->id() ?? 1,
-            'message' => "✅ Agencia reasignada. Había stock en el nuevo almacén: la orden pasó a '{$target->description}'.",
+            'message' => "✅ Agencia reasignada. Había stock en el nuevo almacén: la orden pasó a '{$target->description}'.{$released}",
         ]);
 
-        return "Orden reasignada a {$destination}. Pasó a '{$target->description}'.";
+        if ($keeps) {
+            return "Orden reasignada a {$destination}. Pasó a '{$target->description}'.";
+        }
+
+        // Se reparte ya, como un pedido que entra (assignOne pone "Asignado a vendedor" y le avisa a la vendedora)
+        try {
+            app(AssignOrderService::class)->assignOne($order);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        $order->refresh();
+
+        return $order->agent_id
+            ? "Orden reasignada a {$destination}. Volvió a «Nuevo» y se repartió a {$order->agent?->names}: está en «{$order->status?->description}»."
+            : "Orden reasignada a {$destination}. Volvió a «Nuevo» sin vendedora: se reparte sola cuando haya una vendedora de turno (con la tienda abierta y su ciudad trabajando).";
     }
 }

@@ -45,6 +45,7 @@ final class DayPlan
         'approvals' => ['priority' => 'alta', 'minutes' => 10],
         'store_chat_callbacks' => ['priority' => 'alta', 'minutes' => 10],
         'sin_stock_paid' => ['priority' => 'alta', 'minutes' => 10],
+        'nuevo_con_vendedora' => ['priority' => 'alta', 'minutes' => 5], // .222
         'inventory_ledger' => ['priority' => 'alta', 'minutes' => 10],
         'inventory_street' => ['priority' => 'alta', 'minutes' => 10],
         'custody_missing' => ['priority' => 'alta', 'minutes' => 10],

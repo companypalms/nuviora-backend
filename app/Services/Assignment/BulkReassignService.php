@@ -14,9 +14,9 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Reasignación en bloque (tarea 8 y Fran, segunda ronda §6): pasa las órdenes de una vendedora a
- * otra, o las reparte entre varias con los mismos % del reparto automático. El estado de cada orden
- * no cambia; solo la vendedora. Cada movimiento queda en el historial de la orden y en
- * order_assignment_logs.
+ * otra, o las reparte entre varias con los mismos % del reparto automático. Cambia solo la vendedora:
+ * el estado de cada orden no cambia, salvo un «Nuevo», que pasa a «Asignado a vendedor»
+ * (OrderStateObserver, .222). Cada movimiento queda en el historial de la orden y en order_assignment_logs.
  * Cada orden va solo a vendedoras de su tienda (Fran, 2026-10-03: a Gigi le llegaron órdenes de Solo Brillo,
  * donde no está). Si ninguna de las elegidas está en esa tienda, la orden se queda con la de origen.
  */
@@ -187,8 +187,8 @@ class BulkReassignService
     }
 
     /**
-     * Pasa una sola orden de $fromId a $toId sin cambiarle el estado. Devuelve null si mientras tanto
-     * alguien ya la movió.
+     * Pasa una sola orden de $fromId a $toId sin cambiarle el estado, salvo un «Nuevo», que pasa a «Asignado a
+     * vendedor» (OrderStateObserver, .222). Devuelve null si mientras tanto alguien ya la movió.
      */
     public function moveOne(int $orderId, int $fromId, int $toId, ?int $byUserId): ?Order
     {
