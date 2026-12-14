@@ -418,7 +418,7 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
             ->and($b['reading'])->toEndWith("Lleva 7 días cerrados con el batch urgente bloqueado: no se pudo pedir al líder porque {$malo}. En esos días gastó \$175,00 y "
                 . 'vendió a $12,50 por compra: no dejó dinero (perdió unos $51,38). Tu tope: 7 días cerrados.')
             ->and($b['proposal'])->toBe('Pausar la ciudad. Se vuelve a prender cuando haya 3 batches que nunca se publicaron ahí.')
-            ->and($b['blocked_cap'])->toBe(['days' => 7])
+            ->and($b['blocked_cap'])->toBe(['days' => 7, 'closed' => 7])
             // el pedido se sigue mirando: si se destraba, sale y la ciudad vuelve a esperar su batch
             ->and($b['ladder'])->toBe(['await' => true, 'days' => 3, 'blocked' => $malo]);
         // si en esos días dejó dinero ($100 y 14 compras: +$23,62), no se pausa
@@ -433,6 +433,15 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
         expect(DecisionSettings::defaults()['batch_blocked_max_days'])->toBe(7.0)
             ->and(DecisionSettings::normalize(['batch_blocked_max_days' => 0])['batch_blocked_max_days'])->toBe(0.0)
             ->and(DecisionSettings::normalize(['batch_blocked_max_days' => 61])['batch_blocked_max_days'])->toBe(7.0);
+    });
+
+    it('revisión de la .224, el tope: la pausa lleva los días cerrados de verdad (para el título de la misión), no solo el tope', function () use ($drain, $span, $sigue) {
+        $malo = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
+        // del 13 al 21/12, sin aplicar la pausa de los 7 días: 9 días cerrados
+        $a = $drain(['ladder' => ['batch' => null, 'lowered' => null, 'span' => $span, 'recent' => $sigue, 'blocked' => $malo,
+            'blocked_for' => ['since' => '2026-12-12', 'closed' => 9, 'spend' => 225.0, 'purchases' => 18.0]]]);
+        expect($a['key'])->toBe('pause_city')->and($a['blocked_cap'])->toBe(['days' => 7, 'closed' => 9])
+            ->and($a['reading'])->toContain('Lleva 9 días cerrados con el batch urgente bloqueado');
     });
 });
 

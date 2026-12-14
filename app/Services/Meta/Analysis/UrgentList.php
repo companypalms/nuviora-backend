@@ -672,8 +672,9 @@ final class UrgentList
                     'No lances batches hoy: un cambio grande a la vez.']],
             // .125: si es por los 14 días sin dejar dinero, lo dice
             'pause_city' => [match (true) {
-                // .224, el tope de «Reglas»: el batch urgente no se pudo pedir en esos días y no dejó dinero
-                ($a['blocked_cap'] ?? null) !== null => "Pausa la campaña: {$a['blocked_cap']['days']} días sin poder pedir su batch y sin dejar dinero",
+                // .224, el tope de «Reglas»: el batch urgente no se pudo pedir en esos días y no dejó dinero (revisión de la .224: los
+                // días cerrados de verdad, que pasan del tope si la pausa no se aplicó)
+                ($a['blocked_cap'] ?? null) !== null => 'Pausa la campaña: ' . (int) ($a['blocked_cap']['closed'] ?? $a['blocked_cap']['days']) . ' días sin poder pedir su batch y sin dejar dinero',
                 ($a['chronic'] ?? null) !== null => "Pausa la campaña: {$a['chronic']['days']} días sin dejar dinero",
                 // .145: el producto es Malo y aquí pierde
                 ($a['worth'] ?? null) !== null => 'Pausa la campaña: el producto es Malo y aquí pierde',

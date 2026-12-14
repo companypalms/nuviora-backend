@@ -435,7 +435,7 @@ class CampaignRules
 
                 return $this->out('pause_city', $data, "{$base} Lleva " . $days((int) $for['closed']) . " con el batch urgente bloqueado: no se pudo pedir al líder porque {$blocked}. "
                     . "En esos días {$sold}: no dejó dinero" . ($gain < 0 ? ' (perdió unos ' . AdRules::money(abs($gain)) . ')' : '') . '. Tu tope: ' . $days($cap) . '.',
-                    $relaunch, $budget, null) + ['blocked_cap' => ['days' => $cap], 'ladder' => $ladder] + $lost;
+                    $relaunch, $budget, null) + ['blocked_cap' => ['days' => $cap, 'closed' => (int) $for['closed']], 'ladder' => $ladder] + $lost;
             }
             $until = date('Y-m-d', strtotime($for['since'] . ' +' . ($cap + 1) . ' days'));
 

@@ -252,6 +252,10 @@ describe('.220: sin batch en la banca', function () {
             ->and($a['reading'])->toContain('no dejó dinero (perdió unos $52,71)');
         $m = collect(singanarMisiones($d))->firstWhere('kind', 'pause_city');
         expect($m)->toMatchArray(['group' => 'frenar', 'title' => 'Pausa la campaña: 7 días sin poder pedir su batch y sin dejar dinero', 'money' => ['cut' => 25.0, 'add' => null]]);
+        // revisión de la .224: si no la aplicaste y lleva 9 días cerrados, el título dice 9 (no el tope)
+        $d9 = $d;
+        $d9['campaigns'][SINGANAR_ARAGUA]['action']['blocked_cap']['closed'] = 9;
+        expect(collect(singanarMisiones($d9))->firstWhere('kind', 'pause_city')['title'])->toBe('Pausa la campaña: 9 días sin poder pedir su batch y sin dejar dinero');
 
         // con 0 en «Reglas», sigue esperando y lo dice
         $d = singanarDecide([90.0, 9], ['history' => $h, 'extra' => true, 'settings' => ['batch_blocked_max_days' => 0.0] + SINGANAR_ANTES]);
