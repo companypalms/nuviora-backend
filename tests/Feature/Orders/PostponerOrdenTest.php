@@ -70,8 +70,8 @@ it('a las 20:30 de Venezuela, la fecha de Venezuela sigue siendo de hoy y la del
     $hoy = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7]);
     $manana = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7]);
 
-    postponer222($this, $hoy, ['scheduled_for' => '2026-12-14T21:00'])->assertOk();
-    postponer222($this, $manana, ['scheduled_for' => '2026-12-15T21:00'])->assertOk(); // lo que manda la ventana con la fecha UTC
+    postponer222($this, $hoy, ['scheduled_for' => '2026-12-14T21:00'])->assertOk(); // lo que manda la ventana desde diseno-7 (día de Venezuela)
+    postponer222($this, $manana, ['scheduled_for' => '2026-12-15T21:00'])->assertOk(); // lo que mandaba antes, con la fecha UTC
 
     expect($hoy->fresh()->status_id)->toBe(PedidosBase::estado('Programado para mas tarde'))
         ->and($manana->fresh()->status_id)->toBe(PedidosBase::estado('Programado para otro dia'));
