@@ -221,7 +221,13 @@ describe('.220: la escalera de una campaña que no deja dinero en 3 días', func
             ->and($a['proposal'])->toBe('Bajar el presupuesto a $25,00 por día ($106,80 → $25,00). Es la única bajada de más de un 20 % de una vez. Se le dan 2 días cerrados: si sigue sin dejar dinero, se pausa la ciudad.');
         // sin batch en la banca: directo al mínimo (DemandRules le pide el batch al líder)
         $b = $flexi($l(['batch' => null, 'lowered' => null]));
-        expect($b['key'])->toBe('decrease')->and($b['reading'])->toEndWith('No hay batch en la banca para lanzar: se le pide urgente al líder.');
+        expect($b['key'])->toBe('decrease')->and($b['reading'])->toEndWith('No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.')
+            // .224 (meta-ads-3): la marca para pedirlo de verdad, con los días de espera de «Reglas»
+            ->and($b['ladder'])->toBe(['await' => true, 'days' => 3]);
+        // .224: con el pedido ya anotado (el 13/12), lo dice
+        $c = $flexi($l(['batch' => null, 'lowered' => null, 'asked' => ['date' => '2026-12-13', 'closed' => 0]]));
+        expect($c['key'])->toBe('decrease')->and($c['reading'])->toEndWith('No hay batch en la banca: el 13/12 se le pidió uno urgente al líder.')
+            ->and($c['ladder'])->toBe(['await' => true, 'days' => 3, 'asked' => '2026-12-13']);
         // ya en el mínimo: se salta la bajada
         expect($flexi($l(['batch' => $batch(2), 'lowered' => null]) + ['budget' => 25.0])['key'])->toBe('pause_city');
     });
@@ -366,7 +372,27 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
 
     it('sin el día en que se pidió (sin historial), espera igual el batch', function () use ($drain) {
         $a = $drain(['ladder' => ['batch' => null, 'lowered' => null, 'span' => null, 'recent' => null]]);
-        expect($a['key'])->toBe('hold_prune')->and($a['ladder'])->toBe(['await' => true]);
+        // .224 (meta-ads-3): hoy se pide de verdad; los días empiezan a contar desde que esté en la cola del líder
+        expect($a['key'])->toBe('hold_prune')->and($a['ladder'])->toBe(['await' => true, 'days' => 3])
+            ->and($a['reading'])->toEndWith('No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.')
+            ->and($a['proposal'])->toStartWith('Esperar el batch: los 3 días cerrados empiezan a contar desde que el pedido esté en la cola del líder.');
+        // los días son los de «Reglas» (antes quedaban fijos en 3)
+        $b = campana(['batch_wait_days' => 4.0])->action(['c' => 5.65, 'be' => 8.83, 'mode' => 'normal', 'budget' => 25.0, 'spend3' => 66.13, 'purchases3' => 6,
+            'running' => 4, 'bank_ready' => [], 'ladder' => ['batch' => null, 'lowered' => null, 'span' => null, 'recent' => null]]);
+        expect($b['ladder'])->toBe(['await' => true, 'days' => 4])->and($b['proposal'])->toStartWith('Esperar el batch: los 4 días cerrados empiezan a contar');
+    });
+
+    it('.224: si de verdad no se pudo pedir (producto Malo, sin ángulo, sin ficha), lo dice y la ciudad no se pausa por eso', function () use ($drain, $span, $sigue) {
+        $malo = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
+        $bajada = ['date' => '2026-12-01', 'closed' => 10, 'from' => 60.0, 'to' => 25.0];
+        $a = $drain(['ladder' => ['batch' => null, 'lowered' => $bajada, 'span' => $span, 'recent' => $sigue, 'asked' => null, 'blocked' => $malo]]);
+        expect($a['key'])->toBe('hold_prune')
+            ->and($a['ladder'])->toBe(['await' => true, 'days' => 3, 'blocked' => $malo])
+            ->and($a['reading'])->toEndWith("No hay batch en la banca y no se pudo pedir uno urgente al líder: {$malo}.")
+            ->and($a['proposal'])->toBe('Mientras no se pueda pedir, los días de espera no cuentan y la ciudad no se pausa por eso. En cuanto se arregle, el pedido sale solo '
+                . 'con el siguiente análisis. No tocar el presupuesto.');
+        // sin la bajada, en $25 desde el principio: igual
+        expect($drain(['ladder' => ['batch' => null, 'lowered' => null, 'span' => $span, 'recent' => $sigue, 'blocked' => $malo]])['key'])->toBe('hold_prune');
     });
 
     it('en Reglas: 3 días cerrados de espera', function () {

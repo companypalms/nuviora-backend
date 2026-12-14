@@ -217,15 +217,26 @@ describe('.220: sin batch en la banca', function () {
         $d = singanarDecide([90.0, 9], ['history' => $joven(3), 'extra' => true]);
         $a = $d['campaigns'][SINGANAR_ARAGUA]['action'];
 
+        // .224 (meta-ads-3): sin el pedido anotado, hoy se pide; los 3 días cuentan desde que esté en la cola del líder
         expect($a['key'])->toBe('hold_prune')
-            ->and($a['ladder'])->toMatchArray(['await' => true, 'since' => '2026-11-09', 'until' => '2026-11-13'])
-            ->and($a['reading'])->toEndWith('No hay batch en la banca para lanzar: el 09/11 se le pidió uno urgente al líder.');
+            ->and($a['ladder'])->toBe(['await' => true, 'days' => 3])
+            ->and($a['reading'])->toEndWith('No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.');
         // el batch se pide de verdad, para hoy (antes decía "se le pide urgente" y no se pedía)
         expect(DemandRules::today($d))->toMatchArray(['today' => 1])
             ->and(array_values(DemandRules::today($d)['cities']))->toBe(['está en su límite o encima']);
         $m = collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune');
-        expect($m['title'])->toBe('Espera hasta el 13/11: el 09/11 se le pidió un batch urgente al líder y se le dan 3 días cerrados para ver si llega. Si no, toca pausar la ciudad')
+        expect($m['title'])->toBe('Hoy se le pide un batch urgente al líder: los 3 días cerrados empiezan a contar desde que esté en su cola. No toques el presupuesto')
+            ->and($m['ask'])->toBe(SINGANAR_ARAGUA)
             ->and(collect(singanarMisiones($d))->firstWhere('kind', 'pause_city'))->toBeNull();
+
+        // con el pedido anotado el 09/11 (meta_batch_asks), como en la .221: espera sus 3 días cerrados desde ahí
+        $h = $joven(3) + ['ask' => ['status' => 'asked', 'asked_on' => '2026-11-09', 'creative_batch_id' => 201]];
+        $d = singanarDecide([90.0, 9], ['history' => $h, 'extra' => true]);
+        expect($d['campaigns'][SINGANAR_ARAGUA]['action']['ladder'])->toMatchArray(['await' => true, 'since' => '2026-11-09', 'until' => '2026-11-13'])
+            ->and(DemandRules::today($d))->toMatchArray(['today' => 1]);
+        $m = collect(singanarMisiones($d))->firstWhere('kind', 'hold_prune');
+        expect($m['title'])->toBe('Espera hasta el 13/11: el 09/11 se le pidió un batch urgente al líder y se le dan 3 días cerrados para ver si llega. Si no, toca pausar la ciudad')
+            ->and($m)->not->toHaveKey('ask');
     });
 });
 

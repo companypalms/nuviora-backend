@@ -14,6 +14,7 @@ use App\Services\Meta\Decisions\Rules\ProductWorth;
 use App\Services\Meta\Decisions\Rules\Revival;
 use App\Services\Meta\MetaMetrics;
 use App\Services\Meta\Products\AngleRest;
+use App\Services\Meta\Queue\BatchAsks;
 use App\Services\Meta\Queue\QueueRules;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -54,7 +55,9 @@ class MetaDecisions
         $s = $this->settings->get();
         $synced = DB::table('meta_insights_daily')->max('updated_at');
         $bank = DB::table('creative_batches')->max('updated_at'); // paso 4a: la banca cambia lo que se pide
-        $key = 'meta-decisions:' . md5(json_encode([$productIds, $s, $synced, $bank, now()->toDateString()]));
+        // .224 (meta-ads-3): un pedido urgente anotado cambia la escalera (no mostrar uno viejo)
+        $asks = BatchAsks::stamp();
+        $key = 'meta-decisions:' . md5(json_encode([$productIds, $s, $synced, $bank, $asks, now()->toDateString()]));
 
         return Cache::remember($key, 600, fn () => $this->compute($productIds, $s));
     }
@@ -668,8 +671,11 @@ class MetaDecisions
             $chronic = self::chronic($h, $yesterday, (int) $s['chronic_days'], $f, $id);
             // .220: lo que se hizo desde que empezó a perder, para la escalera (batch → mínimo → pausar)
             // .224 (meta-ads-7): solo una bajada a floor_tested_max o menos cuenta como el paso del mínimo (nunca menos que el mínimo)
+            // .224 (meta-ads-3): con el pedido urgente que quedó anotado de verdad (OpsFacts, meta_batch_asks)
             $ladder = self::ladder($h, $f, $id, $streak['start'], $yesterday, max((int) $s['chronic_batch_days'], (int) $s['floor_days']),
-                max((float) $s['floor_tested_max'], (float) $s['floor_budget']));
+                max((float) $s['floor_tested_max'], (float) $s['floor_budget']), $h['ask'] ?? null);
+            // .224: lo que mira BatchAsks::record para cerrar el pedido (la racha terminó o es otra, o entró un batch)
+            $out['campaigns'][$id]['ladder_facts'] = $ladder ? ['since' => $ladder['since'], 'batch' => $ladder['batch']['date'] ?? null] : null;
             // .146 (dueño, 2026-11-16: ResistBarPro era Malo por Carabobo y la IA mandaba a pausar Aragua, la que mejor
             // entrega): la ciudad con sus propios pedidos suficientes que, sola, no es Mala sigue las reglas de siempre
             $delivers = $worth['stop'] ? self::cityDelivers($worth, $c['city_id'], $s) : null;
@@ -1519,16 +1525,19 @@ class MetaDecisions
      * `.220`: lo que se hizo en una campaña desde que empezó a perder (desde los 3 días de la primera lectura en el BE o encima,
      * $streakStart − 2): el último batch que entró y la última bajada de presupuesto, con sus días cerrados; lo que vendió en los
      * últimos $recentDays días cerrados (para saber si se recupera) y lo gastado y vendido en todo ese tiempo. PHP puro.
-     * `.221`: asked, el primer día de la escalera ($streakStart + 1, cuando se pide el batch urgente) con sus días cerrados.
+     * `.224` (meta-ads-3; dueño, 14/12/2026: "los días desde que el pedido existe en la cola del líder"): asked ya no se calcula
+     * (la `.221` tomaba $streakStart + 1): es el día en que el pedido urgente quedó de verdad en la cola del líder ($ask, de
+     * meta_batch_asks), con sus días cerrados, si es de esta racha; blocked, por qué no se pudo pedir (visto en esta racha).
      * `.224` (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o
      * menos"): lowered es la última bajada que dejó el presupuesto en $floorMax o menos; las demás (un −10 % a mano, «Devolver
      * la subida») no son el paso del mínimo.
      *
      * @return array{since: string, batch: ?array{date: string, closed: int, name: ?string}, lowered: ?array{date: string, closed: int, from: float, to: float},
      *               recent: array{spend: float, purchases: float}, span: array{days: int, spend: float, purchases: float},
-     *               asked: array{date: string, closed: int}}|null
+     *               asked: ?array{date: string, closed: int}, blocked: ?string}|null
      */
-    public static function ladder(array $h, array $f, string $campaignId, ?string $streakStart, string $yesterday, int $recentDays, float $floorMax = INF): ?array
+    public static function ladder(array $h, array $f, string $campaignId, ?string $streakStart, string $yesterday, int $recentDays, float $floorMax = INF,
+        ?array $ask = null): ?array
     {
         if ($streakStart === null) {
             return null;
@@ -1548,14 +1557,16 @@ class MetaDecisions
         $lows = array_values(array_filter($h['budget_events'] ?? [], fn ($e) => $e['to'] < $e['from'] && $e['date'] >= $since && (float) $e['to'] <= $floorMax + 0.005));
         usort($lows, fn ($a, $b) => strtotime($a['at'] ?? $a['date']) <=> strtotime($b['at'] ?? $b['date']));
         $low = $lows ? end($lows) : null;
-        $asked = date('Y-m-d', strtotime("{$streakStart} +1 day"));
+        $askedOn = ($ask['status'] ?? null) === 'asked' ? ($ask['asked_on'] ?? null) : null;
+        $blockedOn = ($ask['status'] ?? null) === 'blocked' ? ($ask['blocked_on'] ?? null) : null;
 
         return [
             'since' => $since, 'batch' => $batch,
             'lowered' => $low ? ['date' => $low['date'], 'closed' => $closed($low['date']), 'from' => (float) $low['from'], 'to' => (float) $low['to']] : null,
             'recent' => $sum(date('Y-m-d', strtotime("{$yesterday} -" . (max(1, $recentDays) - 1) . ' days')), $yesterday),
             'span' => ['days' => $closed($since) + 1] + $sum($since, $yesterday),
-            'asked' => ['date' => $asked, 'closed' => $closed($asked)],
+            'asked' => $askedOn !== null && $askedOn >= $since ? ['date' => $askedOn, 'closed' => $closed($askedOn)] : null,
+            'blocked' => $blockedOn !== null && $blockedOn >= $since ? (string) ($ask['blocked_reason'] ?? '') : null,
         ];
     }
 

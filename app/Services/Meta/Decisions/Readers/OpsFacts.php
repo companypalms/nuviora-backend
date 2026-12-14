@@ -11,6 +11,7 @@ use App\Models\Status;
 use App\Services\Finance\FinancialCpa;
 use App\Services\Inventory\CityStock;
 use App\Services\Meta\Products\TestingPhase;
+use App\Services\Meta\Queue\BatchAsks;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Meta\Queue\QueueRules;
 use Illuminate\Support\Carbon;
@@ -55,8 +56,11 @@ class OpsFacts
         $out['history_since'] = $first ? Carbon::parse($first)->setTimezone($tz)->toDateString() : null;
         $from = now($tz)->subDays(40)->toDateString();
 
+        // .224 (meta-ads-3): el pedido urgente de la escalera que quedó anotado de verdad (o por qué no se pudo pedir)
+        $asks = BatchAsks::open($campaignIds);
         foreach ($campaignIds as $id) {
-            $out['campaigns'][$id] = ['daily' => [], 'budget_events' => [], 'status_events' => [], 'ad_pauses' => [], 'new_ads' => [], 'mins' => 0.0];
+            $out['campaigns'][$id] = ['daily' => [], 'budget_events' => [], 'status_events' => [], 'ad_pauses' => [], 'new_ads' => [], 'mins' => 0.0,
+                'ask' => $asks[$id] ?? null];
         }
         $daily = DB::table('meta_insights_daily')->where('level', 'campaign')->whereIn('meta_id', $campaignIds)->where('date', '>=', $from)
             ->get(['meta_id', 'date', 'spend', 'purchases']);

@@ -31,10 +31,21 @@ describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function 
             ->and($l['lowered'])->toBe(['date' => '2026-12-11', 'closed' => 0, 'from' => 106.8, 'to' => 30.0])
             ->and($l['recent'])->toBe(['spend' => 190.27, 'purchases' => 24.0])
             ->and($l['span'])->toBe(['days' => 5, 'spend' => 542.03, 'purchases' => 81.0])
-            // .221: el primer día de la escalera (cuando se pide el batch urgente) y sus días cerrados
-            ->and($l['asked'])->toBe(['date' => '2026-12-09', 'closed' => 1]);
+            // .224 (meta-ads-3): sin el pedido anotado de verdad, no hay día del pedido (la .221 lo calculaba: el 09/12)
+            ->and($l['asked'])->toBeNull()->and($l['blocked'])->toBeNull();
         // sin racha, no hay escalera
         expect(MetaDecisions::ladder($h, ['adsets' => []], '1', null, '2026-12-10', 2))->toBeNull();
+    });
+
+    it('.224: el día del pedido urgente es el que quedó anotado (meta_batch_asks), si es de esta racha; o por qué no se pudo pedir', function () use ($h) {
+        $con = fn (?array $ask) => MetaDecisions::ladder($h, ['adsets' => []], '1', '2026-12-08', '2026-12-10', 2, INF, $ask);
+
+        expect($con(['status' => 'asked', 'asked_on' => '2026-12-09'])['asked'])->toBe(['date' => '2026-12-09', 'closed' => 1])
+            // de antes de esta racha (desde el 06/12): no cuenta
+            ->and($con(['status' => 'asked', 'asked_on' => '2026-12-01'])['asked'])->toBeNull()
+            ->and($con(['status' => 'blocked', 'blocked_reason' => 'X', 'blocked_on' => '2026-12-10'])['blocked'])->toBe('X')
+            ->and($con(['status' => 'blocked', 'blocked_reason' => 'X', 'blocked_on' => '2026-12-10'])['asked'])->toBeNull()
+            ->and($con(['status' => 'blocked', 'blocked_reason' => 'X', 'blocked_on' => '2026-12-02'])['blocked'])->toBeNull();
     });
 
     // .224 (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o menos")

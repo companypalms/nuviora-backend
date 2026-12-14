@@ -179,6 +179,10 @@ final class UrgentList
                     continue; // en liquidación no entran creativos: si no hay qué podar, es mantener
                 }
                 $prune = $n['prune'] ?? [];
+                // .224 (meta-ads-3): la ciudad que hoy pide su batch urgente (sin el pedido anotado todavía ni un motivo para no
+                // pedirlo): «Tu día en Meta Ads» le pone al día el aviso con el pedido real (BatchAsks::live)
+                $ld = $a['ladder'] ?? [];
+                $ask = !empty($ld['await']) && empty($ld['hold']) && ($ld['blocked'] ?? null) === null && ($ld['asked'] ?? null) === null;
                 // .126: las de subir, primero la que más deja
                 $items[] = ['_gain' => $kind === 'scale' ? (float) ($n['gain3'] ?? 0) : 0.0] + $base + ['key' => "{$p['product_id']}:{$c['campaign_meta_id']}:{$kind}", 'city' => $c['city'], 'kind' => $kind,
                     'label' => $a['label'], 'text' => trim($a['reading'] . ' ' . ($a['proposal'] ?? '')), 'tone' => $a['tone'],
@@ -196,7 +200,8 @@ final class UrgentList
                     'why' => self::why($kind, $a, $n),
                     'detail' => array_values(array_filter([...($wait ? [] : $mission['lines']), ...self::numbers($n), $a['reading'], $a['proposal'], ...$c['notes'], ...$c['budget_notes'],
                         count($prune) > self::NAMES_IN_STEP ? 'Todos los anuncios a apagar: ' . CreativeCalls::join($prune) . '.' : null, self::liveLine($n), self::creativesLine($n)])),
-                    'money' => self::money($kind, $a, $n)] + ($wait ? ['group' => 'aviso'] : []);
+                    'money' => self::money($kind, $a, $n)] + ($wait ? ['group' => 'aviso'] : [])
+                    + ($ask ? ['ask' => (string) $c['campaign_meta_id'], 'ask_days' => (int) ($ld['days'] ?? 0)] : []);
             }
             foreach ($p['alarms'] as $t) {
                 if (str_contains($t, 'sigue activa')) {
@@ -1148,13 +1153,24 @@ final class UrgentList
             'money' => null];
     }
 
-    /** `.87`: el aviso de una ciudad que pide creativos y hoy no tiene qué podar ni qué lanzar. */
-    private static function waiting(string $kind, ?array $n, ?array $cool = null, ?array $ladder = null): string
+    /**
+     * `.87`: el aviso de una ciudad que pide creativos y hoy no tiene qué podar ni qué lanzar. `.224` (meta-ads-3): el del batch
+     * urgente de la escalera, primero: si de verdad no se pudo pedir, por qué; si hoy se pide, desde cuándo cuentan los días
+     * (BatchAsks::live lo pone al día con el pedido real, y le pasa `when` = «hoy»).
+     */
+    public static function waiting(string $kind, ?array $n, ?array $cool = null, ?array $ladder = null): string
     {
         $live = $n['live'] ?? null;
+        if (!empty($ladder['await']) && empty($ladder['hold']) && ($ladder['blocked'] ?? null) !== null) {
+            return 'No se pudo pedir el batch urgente al líder: ' . $ladder['blocked'] . '. Mientras tanto, la ciudad no se pausa';
+        }
+        if (!empty($ladder['await']) && empty($ladder['hold']) && ($ladder['asked'] ?? null) === null) {
+            return 'Hoy se le pide un batch urgente al líder: ' . CampaignRules::waitCount((int) ($ladder['days'] ?? 0)) . ' desde que esté en su cola. No toques el presupuesto';
+        }
         // .123: entre C y BE, un cambio a la vez: "Espera hasta el 13/11: el 09/11 entró el batch «B0118»…"
         if (($ladder['hold'] ?? false) && ($live === null || $live >= self::MIN_LIVE)) {
-            return 'Espera hasta el ' . date('d/m', strtotime($ladder['until'])) . ': el ' . date('d/m', strtotime($ladder['since'])) . " {$ladder['what']} y se le dan "
+            return 'Espera hasta el ' . date('d/m', strtotime($ladder['until'])) . ': ' . (($ladder['when'] ?? null) ?: 'el ' . date('d/m', strtotime($ladder['since'])))
+                . " {$ladder['what']} y se le dan "
                 . ((int) $ladder['days'] === 1 ? '1 día cerrado' : (int) $ladder['days'] . ' días cerrados') . ' para ver si ' . ($ladder['check'] ?? 'vuelve a tu objetivo')
                 . ". Si no, toca {$ladder['next']}";
         }

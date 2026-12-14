@@ -271,6 +271,8 @@ class CampaignRules
         $min = (float) $this->s['floor_budget'];
         $batchWait = (int) $this->s['chronic_batch_days'];
         $floorWait = (int) $this->s['floor_days'];
+        // .224 (meta-ads-3): los días de espera del batch urgente, siempre los de «Reglas» (antes quedaban fijos en 3 en dos ramas)
+        $waitDays = (int) $this->s['batch_wait_days'];
         $day = fn (string $d) => date('d/m', strtotime($d));
         $check = fn (string $d, int $wait) => date('Y-m-d', strtotime($d . ' +' . ($wait + 1) . ' days'));
         $closed = fn (int $n) => $n === 1 ? '1 día cerrado' : "{$n} días cerrados";
@@ -334,15 +336,25 @@ class CampaignRules
             // .221 (dueño, 11/12/2026, DrainBlast Carabobo, en $25 desde el principio y sin nada en la banca: "quiero que al editor se
             // le pida urgente batchs… para que se recupere. y luego después de que esos batchs se muestren por 2 días se analiza qué se
             // hace"; eligió 1 batch y 3 días cerrados de espera): en el mínimo y sin nada que lanzar no se pausa. Se le pide un batch
-            // urgente al líder (DemandRules, por la marca `await`) desde el primer día de la escalera y se esperan `batch_wait_days`
-            // días cerrados a que llegue; cuando llega, «Lanza» (arriba) y sus días. Si no llega, se pausa
+            // urgente al líder (DemandRules, por la marca `await`) y se esperan `batch_wait_days` días cerrados a que llegue; cuando
+            // llega, «Lanza» (arriba) y sus días. Si no llega, se pausa. `.224` (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente
+            // también en testeo/sin stock/sin ficha; si no se puede, la misión dice por qué y no cuenta los 3 días; los días desde que
+            // el pedido existe en la cola del líder"): los días cuentan desde el pedido anotado de verdad (asked, de meta_batch_asks);
+            // el primer día, «hoy se le pide»; si de verdad no se pudo pedir (blocked), lo dice y no se pausa por eso
             if ($floorDone) {
                 $asked = $l['asked'] ?? null;
-                $waitDays = (int) $this->s['batch_wait_days'];
+                $blocked = $asked ? null : ($l['blocked'] ?? null);
+                if ($blocked !== null) {
+                    return $this->out('hold_prune', $data, "{$base} No hay batch en la banca y no se pudo pedir uno urgente al líder: {$blocked}.",
+                        'Mientras no se pueda pedir, los días de espera no cuentan y la ciudad no se pausa por eso. En cuanto se arregle, el pedido sale solo con el '
+                        . 'siguiente análisis. No tocar el presupuesto.' . $pruneText)
+                        + ['ladder' => ['await' => true, 'days' => $waitDays, 'blocked' => $blocked]] + $lost;
+                }
                 if (!$asked) {
-                    return $this->out('hold_prune', $data, "{$base} No hay batch en la banca para lanzar: se le pide uno urgente al líder.",
-                        'Esperar el batch: cuando llegue a la banca, se lanza y se le dan ' . $closed($batchWait) . '. No tocar el presupuesto.' . $pruneText)
-                        + ['ladder' => ['await' => true]] + $lost;
+                    return $this->out('hold_prune', $data, "{$base} No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.",
+                        'Esperar el batch: ' . self::waitCount($waitDays) . ' desde que el pedido esté en la cola del líder. Cuando llegue a la banca, se lanza y se le dan '
+                        . $closed($batchWait) . '. No tocar el presupuesto.' . $pruneText)
+                        + ['ladder' => ['await' => true, 'days' => $waitDays]] + $lost;
                 }
                 if ($asked['closed'] < $waitDays) {
                     $until = $check($asked['date'], $waitDays);
@@ -381,10 +393,16 @@ class CampaignRules
         if ($few && $offers) {
             return $launchFew();
         }
-        // 2. Bajar al mínimo (sin batch para lanzar, directo; el batch se le pide urgente al líder: DemandRules, por `decrease`).
-        // Pausar aquí, solo si ya hubo batch
-        $why = $batch ? 'Pasaron ' . $closed($batch['closed']) . " desde que entró {$batchName} (" . $day($batch['date']) . ') y no se recuperó.'
-            : 'No hay batch en la banca para lanzar: se le pide urgente al líder.';
+        // 2. Bajar al mínimo (sin batch para lanzar, directo; el batch se le pide urgente al líder: DemandRules, por `await`).
+        // Pausar aquí, solo si ya hubo batch. `.224` (meta-ads-3): lo que de verdad pasó con el pedido
+        $askedOn = $batch ? null : ($l['asked']['date'] ?? null);
+        $blocked = $batch || $askedOn !== null ? null : ($l['blocked'] ?? null);
+        $why = match (true) {
+            (bool) $batch => 'Pasaron ' . $closed($batch['closed']) . " desde que entró {$batchName} (" . $day($batch['date']) . ') y no se recuperó.',
+            $askedOn !== null => 'No hay batch en la banca: el ' . $day($askedOn) . ' se le pidió uno urgente al líder.',
+            $blocked !== null => "No hay batch en la banca y no se pudo pedir uno urgente al líder: {$blocked}.",
+            default => 'No hay batch en la banca para lanzar: hoy se le pide uno urgente al líder.',
+        };
         if ($atMin) {
             return $pause("{$why} Ya está en el mínimo (" . AdRules::money($min) . ' por día).');
         }
@@ -392,7 +410,16 @@ class CampaignRules
         return $this->out('decrease', $data, "{$base} {$why}",
             'Bajar el presupuesto a ' . AdRules::money($min) . ' por día' . ($budget ? ' (' . AdRules::money($budget) . ' → ' . AdRules::money($min) . ')' : '')
             . '. Es la única bajada de más de un 20 % de una vez. Se le dan ' . $closed($floorWait) . ': si sigue sin dejar dinero, se pausa la ciudad.' . $pruneText,
-            $budget, $min) + ['floor' => true] + $lost;
+            $budget, $min) + ['floor' => true]
+            // .224: sin batch, la bajada también pide el batch urgente (DemandRules) y BatchAsks lo anota
+            + ($batch ? [] : ['ladder' => ['await' => true, 'days' => $waitDays] + ($askedOn !== null ? ['asked' => $askedOn] : []) + ($blocked !== null ? ['blocked' => $blocked] : [])])
+            + $lost;
+    }
+
+    /** `.224`: «los 3 días cerrados empiezan a contar» (o «el día cerrado de espera empieza a contar», con 1). */
+    public static function waitCount(int $days): string
+    {
+        return $days === 1 ? 'el día cerrado de espera empieza a contar' : "los {$days} días cerrados empiezan a contar";
     }
 
     /**
