@@ -1,0 +1,117 @@
+<?php
+
+use App\Models\Order;
+use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\Sanctum;
+use Tests\Support\PedidosBase;
+
+// .222 (pedidos-23): el menú de estados de la tarjeta (secciones/pedidos-y-reparto › regla 76), por
+// GET /api/orders/{id}/available-statuses. Dueño, 14/12/2026: «Entregado» y «En ruta» se siguen ofreciendo aunque falte
+// stock (se corrige la guía, no el código); el que frena es el servidor al elegirlos. En una base en memoria.
+
+beforeEach(function () {
+    PedidosBase::esquema();
+    PedidosBase::fingir();
+});
+
+const MAPS222 = 'https://maps.app.goo.gl/prueba222';
+
+function menu222($test, Order $order): array
+{
+    $r = $test->getJson("/api/orders/{$order->id}/available-statuses")->assertOk()->json();
+
+    return [array_column($r['statuses'], 'description'), $r['validations']];
+}
+
+function pago222(Order $order, float $amount): void
+{
+    DB::table('order_payments')->insert(['order_id' => $order->id, 'method' => 'PAGOMOVIL', 'amount' => $amount]);
+}
+
+describe('la vendedora', function () {
+    beforeEach(function () {
+        Sanctum::actingAs(PedidosBase::rol('Vendedor', 'Gigi', 7));
+    });
+
+    it('en «Asignado a vendedor», sin pagos: su flujo sin «Asignar a agencia»', function () {
+        $order = PedidosBase::pedidoEn('Asignado a vendedor', ['agent_id' => 7, 'location' => MAPS222]);
+        [$statuses, $validations] = menu222($this, $order);
+
+        expect($statuses)->toEqualCanonicalizing(['Asignado a vendedor', 'Llamado 1', 'Esperando Ubicacion', 'Programado para mas tarde',
+            'Programado para otro dia', 'Cancelado'])
+            ->and($validations['has_payments'])->toBeFalse();
+    });
+
+    it('«Asignar a agencia» sale con el pago completo y el link de Maps', function () {
+        $order = PedidosBase::pedidoEn('Asignado a vendedor', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(['Asignado a vendedor', 'Llamado 1', 'Esperando Ubicacion', 'Programado para mas tarde',
+            'Programado para otro dia', 'Asignar a agencia', 'Cancelado']);
+    });
+
+    it('no sale con el pago incompleto, ni con vuelto sin quién lo cubre', function () {
+        $poco = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($poco, 30);
+        $deMas = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($deMas, 60);
+        $conVuelto = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222, 'change_covered_by' => 'company']);
+        pago222($conVuelto, 60);
+
+        expect(menu222($this, $poco)[0])->not->toContain('Asignar a agencia')
+            ->and(menu222($this, $deMas)[0])->not->toContain('Asignar a agencia')
+            ->and(menu222($this, $conVuelto)[0])->toContain('Asignar a agencia');
+    });
+
+    it('no sale sin la ubicación ni sin la talla; una orden de cambio no pide pagos', function () {
+        $sinUbicacion = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7]);
+        pago222($sinUbicacion, 50);
+        [$statuses, $validations] = menu222($this, $sinUbicacion);
+        expect($statuses)->not->toContain('Asignar a agencia')
+            ->and($validations['location_problem'])->not->toBeNull();
+
+        $sinTalla = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($sinTalla, 50);
+        PedidosBase::linea($sinTalla, 60);
+        DB::table('product_variants')->insert(['product_id' => 60, 'title' => 'M', 'is_active' => true]);
+        expect(menu222($this, $sinTalla)[0])->not->toContain('Asignar a agencia');
+
+        $cambio = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'is_exchange' => true]);
+        expect(menu222($this, $cambio)[0])->toContain('Asignar a agencia');
+    });
+});
+
+describe('la agencia y el Admin', function () {
+    it('la agencia, en «Novedad Solucionada», solo ofrece «En ruta» si la novedad fue de ubicación', function () {
+        Sanctum::actingAs(PedidosBase::rol('Agencia', 'Rapidito', 10));
+        $noAtendio = PedidosBase::pedidoEn('Novedad Solucionada', ['agency_id' => 10, 'novedad_type' => 'Cliente no atendio']);
+        $ubicacion = PedidosBase::pedidoEn('Novedad Solucionada', ['agency_id' => 10, 'novedad_type' => 'Cambio de ubicacion']);
+
+        expect(menu222($this, $noAtendio)[0])->toEqualCanonicalizing(['Novedad Solucionada', 'Novedades', 'Entregado'])
+            ->and(menu222($this, $ubicacion)[0])->toEqualCanonicalizing(['Novedad Solucionada', 'Novedades', 'Entregado', 'En ruta']);
+    });
+
+    it('el Admin, en «Llamado 1» con pago y link, tiene «Asignar a agencia», «Entregado» y «Cancelado»', function () {
+        Sanctum::actingAs(PedidosBase::rol('Admin'));
+        $order = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+
+        expect(menu222($this, $order)[0])->toContain('Asignar a agencia', 'Entregado', 'Cancelado');
+    });
+
+    it('sin stock, el menú ofrece «En ruta» igual y el servidor lo frena; al Admin no', function () {
+        PedidosBase::stock(10, 50, 0);
+        $order = PedidosBase::pedidoEn('Asignado a repartidor', ['agency_id' => 10]);
+        PedidosBase::linea($order, 50);
+
+        Sanctum::actingAs(PedidosBase::rol('Agencia', 'Rapidito', 10));
+        expect(menu222($this, $order)[0])->toContain('En ruta');
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'En ruta'])->assertStatus(422)
+            ->assertJson(['message' => 'No hay suficiente stock en el almacén para procesar esta orden.']);
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Asignado a repartidor'));
+
+        Sanctum::actingAs(PedidosBase::rol('Admin'));
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'En ruta'])->assertOk();
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('En ruta'));
+    });
+});
