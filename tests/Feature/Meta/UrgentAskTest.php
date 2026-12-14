@@ -576,6 +576,23 @@ describe('.224: el urgente de un producto en testeo', function () {
             ->and(urgFila())->toMatchArray(['status' => 'asked', 'creative_batch_id' => $id, 'asked_on' => '2026-12-14']);
     });
 
+    it('revisión de la .224: con la reserva en 0 días, el pedido urgente queda anotado con su batch, no con uno de la ronda', function () {
+        $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
+        config(['services.openai.key' => null]);
+        (new DecisionSettings())->save(['reserve_due_days' => 0]);
+        urgEnTesteo(5, true, 1);
+        foreach (['RODI', 'ESPA', 'CAMI'] as $i => $code) {
+            DB::table('ad_angles')->insert(['product_id' => 5, 'code' => $code, 'name' => $code, 'position' => $i + 1]);
+        }
+        // U5 (sin stock): los encargos de la ronda (para hoy, por la reserva en 0) salen antes que el urgente
+        urgProponer([5 => urgDecision(5, 'FlexiStep', ['level' => 5])]);
+
+        $round = DB::table('creative_batches')->whereNotNull('testing_round')->count();
+        $urgent = DB::table('creative_batches')->whereNull('testing_round')->get();
+        expect($round)->toBeGreaterThan(0)->and($urgent)->toHaveCount(1)
+            ->and(urgFila())->toMatchArray(['status' => 'asked', 'creative_batch_id' => $urgent[0]->id]);
+    });
+
     it('frena la salida del siguiente producto por montar: «Hoy necesitan un batch»', function () {
         $today = now(config('app.timezone'))->toDateString();
         DB::table('products')->insert(['id' => 20, 'title' => 'GLOWMAX']);

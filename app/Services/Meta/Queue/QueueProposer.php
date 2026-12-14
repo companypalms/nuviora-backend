@@ -247,7 +247,11 @@ class QueueProposer
                     $batch = $queue->approve($batch, null);
                     $reasons[$batch->id] = isset($p['testing']) ? self::START : self::reason($demand[$p['product_id']], $p['due'], $today)
                         . (($p['iterate_only'] ?? false) ? self::NO_PROFILE : '');
-                    $created[$p['product_id']][] = ['id' => (int) $batch->id, 'due' => (string) $p['due']];
+                    // .224: lo que puede cubrir el pedido urgente (BatchAsks::record). Revisión de la .224: los de la ronda de testeo, no
+                    // (con la reserva en 0 días vencen hoy y salen antes que el urgente)
+                    if (!isset($p['testing'])) {
+                        $created[$p['product_id']][] = ['id' => (int) $batch->id, 'due' => (string) $p['due']];
+                    }
                     $run['created']++;
                     if (($p['iterate_only'] ?? false) && !in_array($p['product'], $run['template_urgent'], true)) {
                         $run['template_urgent'][] = (string) $p['product'];
