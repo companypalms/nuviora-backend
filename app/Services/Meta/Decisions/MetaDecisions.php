@@ -1562,7 +1562,11 @@ class MetaDecisions
         $askedOn = ($ask['status'] ?? null) === 'asked' ? ($ask['asked_on'] ?? null) : null;
         $blockedOn = ($ask['status'] ?? null) === 'blocked' ? ($ask['blocked_on'] ?? null) : null;
         $blocked = $blockedOn !== null && $blockedOn >= $since;
-        $blockedSince = $blocked ? max((string) (($ask['blocked_since'] ?? null) ?: $blockedOn), $since) : null;
+        // Nunca antes de la racha. Revisión de la .224: salvo si la racha llega a lo más que mira (STREAK_MAX días) y sigue más atrás;
+        // si no, con un tope de 32 días o más la ciudad nunca se pausaba (los días bloqueados no pasaban de 31)
+        $full = $streakStart <= date('Y-m-d', strtotime("{$yesterday} -" . (CampaignRules::STREAK_MAX - 1) . ' days'));
+        $blockedSince = $blocked ? (string) (($ask['blocked_since'] ?? null) ?: $blockedOn) : null;
+        $blockedSince = $blocked && !$full ? max($blockedSince, $since) : $blockedSince;
 
         return [
             'since' => $since, 'batch' => $batch,

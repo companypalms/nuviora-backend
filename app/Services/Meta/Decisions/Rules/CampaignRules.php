@@ -27,6 +27,9 @@ namespace App\Services\Meta\Decisions\Rules;
  */
 class CampaignRules
 {
+    /** Cuántos días hacia atrás mira la racha (streak). Revisión de la .224: MetaDecisions::ladder lo usa para saber si la racha sigue más atrás. */
+    public const STREAK_MAX = 30;
+
     public const ACTIONS = [
         'no_target' => ['label' => 'Sin objetivo', 'tone' => 'default'],
         'wait' => ['label' => 'Esperar', 'tone' => 'default'],
@@ -791,7 +794,7 @@ class CampaignRules
      * @param array<string, array{spend: float, purchases: float}> $daily fecha => gasto y compras de la campaña
      * @return array{days: int, start: ?string}
      */
-    public static function streak(array $daily, float $be, string $yesterday, int $max = 30): array
+    public static function streak(array $daily, float $be, string $yesterday, int $max = self::STREAK_MAX): array
     {
         $days = 0;
         $start = null;

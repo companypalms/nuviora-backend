@@ -7,6 +7,7 @@ use App\Services\Meta\Apply\ApplyRules;
 use App\Services\Meta\Apply\FakeChangeGateway;
 use App\Services\Meta\CampaignCityCheck;
 use App\Services\Meta\Decisions\MetaDecisions;
+use App\Services\Meta\Decisions\Rules\CampaignRules;
 use App\Services\Meta\Upload\MetaWriter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
@@ -59,6 +60,26 @@ describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function 
             // sin el día en que empezó: desde el último en que se vio bloqueado
             ->and($con([]))->toBe(['since' => '2026-12-10', 'closed' => 0, 'spend' => 0.0, 'purchases' => 0.0])
             ->and(MetaDecisions::ladder($h, ['adsets' => []], '1', '2026-12-08', '2026-12-10', 2)['blocked_for'])->toBeNull();
+    });
+
+    it('revisión de la .224, el tope: una racha de más de 30 días (CampaignRules::streak mira 30) no corre el día en que empezó el bloqueo', function () {
+        // pierde todos los días desde el 10/11; ayer, 31/12: la racha llega a su máximo (desde el 02/12) y sigue más atrás
+        $daily = [];
+        for ($d = '2026-11-10'; $d <= '2026-12-31'; $d = date('Y-m-d', strtotime("{$d} +1 day"))) {
+            $daily[$d] = ['spend' => 25.0, 'purchases' => 2.0];
+        }
+        $start = CampaignRules::streak($daily, 8.83, '2026-12-31')['start'];
+        $ask = ['status' => 'blocked', 'blocked_reason' => 'X', 'blocked_on' => '2026-12-31', 'blocked_since' => '2026-11-25'];
+        $l = MetaDecisions::ladder(['daily' => $daily], ['adsets' => []], '1', $start, '2026-12-31', 2, INF, $ask);
+
+        expect($start)->toBe('2026-12-02')
+            // bloqueado desde el 25/11: 36 días cerrados (antes se cortaba en el inicio de la ventana y nunca pasaba de 31)
+            ->and($l['blocked_for'])->toBe(['since' => '2026-11-25', 'closed' => 36, 'spend' => 900.0, 'purchases' => 72.0]);
+        // un tope de 40: al día siguiente la fecha para pausar no se corre (antes se corría un día cada día)
+        $daily['2027-01-01'] = ['spend' => 25.0, 'purchases' => 2.0];
+        $l2 = MetaDecisions::ladder(['daily' => $daily], ['adsets' => []], '1', CampaignRules::streak($daily, 8.83, '2027-01-01')['start'], '2027-01-01', 2, INF,
+            ['blocked_on' => '2027-01-01'] + $ask);
+        expect($l2['blocked_for']['since'])->toBe('2026-11-25')->and($l2['blocked_for']['closed'])->toBe(37);
     });
 
     // .224 (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o menos")
