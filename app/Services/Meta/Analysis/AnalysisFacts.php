@@ -36,6 +36,11 @@ final class AnalysisFacts
                         + (isset($a['cooldown']) ? ['cooldown' => $a['cooldown']] : [])
                         // .123: entre C y BE, qué se espera y hasta cuándo
                         + (isset($a['ladder']) ? ['ladder' => $a['ladder']] : [])
+                        // .225 (revisión): la marca de bajar al mínimo antes de pausar (CampaignRules::ladder). La regla del dueño
+                        // (.220): "bajar el presupuesto a $25 por día y darle 48 horas cerradas"; es la única bajada de más de un 20 %
+                        // de una vez. Sin ella, UrgentList::budget no la pasaba a la misión y «Aprobar y cambiar en Meta» la
+                        // rechazaba con «El cambio es de más de 20 %» (a mano en Meta sí se podía)
+                        + (!empty($a['floor']) ? ['floor' => true] : [])
                         // .125: los 14 días sin dejar dinero (lo gastado, lo vendido y lo que se intentó)
                         + (isset($a['chronic']) ? ['chronic' => $a['chronic']] : [])
                         // .144: la subida que no aguantó (cuánto dejaba antes y cuánto ahora)
