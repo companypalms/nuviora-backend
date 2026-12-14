@@ -1377,6 +1377,20 @@ describe('.223: la tasa que se aleja', function () {
         DB::table('receipt_checks')->update(['reviewed_at' => now()]);
         expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('done');
     });
+
+    it('«ya se revisó» solo cuando se aprueba, aunque la ventana de la orden vuelva a guardar el pago con la Binance de hoy', function () {
+        ($this->pagar)('300');
+        ($this->leido)(15450);
+        // la pantalla vuelve a guardar los pagos siempre con la tasa de hoy (400): se va el aviso de la tasa y manda el monto
+        Sanctum::actingAs(User::find(1));
+        $this->putJson('/api/orders/' . Order::first()->id . '/payment', ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 51.5, 'rate' => 400]]])->assertOk();
+        expect(App\Models\ReceiptCheck::first()->status)->toBe('fail')
+            ->and(App\Services\Storefront\PrepaidState::rateHold(Order::first()->id))->toBeNull()
+            ->and($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('pending');
+
+        DB::table('receipt_checks')->update(['reviewed_at' => now()]);
+        expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('done');
+    });
 });
 
 // ───────────────────────────── .223 (tienda-3) ─────────────────────────────

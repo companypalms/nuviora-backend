@@ -12,7 +12,6 @@ use App\Models\StorefrontDesign;
 use App\Models\StorefrontOrder;
 use App\Services\Storefront\MetaCapi;
 use App\Services\Storefront\PrepaidMessages;
-use App\Services\Storefront\PrepaidState;
 use App\Services\Storefront\StorefrontCatalog;
 use App\Services\Storefront\PurchaseModes;
 use App\Services\Storefront\StorefrontKpis;
@@ -310,9 +309,11 @@ class StoreFormController extends Controller
                 // mandando por la cola); lo dice el servidor, no la hora del navegador (el dueño puede estar en Portugal)
                 'placed_error' => $f->placed_capi_error, 'recent' => (bool) $f->created_at?->gt(now()->subMinutes(10)),
                 'courier' => $f->order?->courier_company, 'confirm' => $f->confirm_status, 'after_hours' => (bool) $f->after_hours,
-                // .223: las dos tasas y, si se alejaron más de 5 %, si falta revisar el pago (pending) o ya se revisó (done)
+                // .223: las dos tasas y, si se alejaron más de 5 %, si falta revisar el pago (pending) o ya se revisó (done). "Ya se
+                // revisó" solo cuando el pago quedó bien o aprobado: si volvieron a guardar el pago con la tasa de hoy, el aviso de la
+                // tasa se va pero manda el monto ("Monto insuficiente"), y eso también falta revisarlo
                 'rate' => $f->rate, 'system_rate' => $f->system_rate, 'rate_gap_pct' => StorefrontRules::rateGap($f->rate, $f->system_rate),
                 'rate_review' => $f->payment === StorefrontOrder::PREPAID && StorefrontRules::rateOff($f->rate, $f->system_rate)
-                    ? ((PrepaidState::rateHold((int) $f->order_id) && PrepaidMessages::state((int) $f->order_id) !== 'ok') ? 'pending' : 'done') : null])->all();
+                    ? (PrepaidMessages::state((int) $f->order_id) === 'ok' ? 'done' : 'pending') : null])->all();
     }
 }
