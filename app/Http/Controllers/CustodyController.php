@@ -117,6 +117,41 @@ class CustodyController extends Controller
         return response()->json(['status' => $done > 0, 'message' => $done > 0 ? 'Listo: lo que llegó vuelve a la venta.' : implode(' ', $messages)], $done > 0 ? 200 : 422);
     }
 
+    /**
+     * Revisión de la .224 POST /custody/owed { case_ids, note }: «Sí, ya la trajo». La pieza que el pedido volvió a usar sin que
+     * la agencia confirmara que llegó (la barra: «La pieza de #1240 la tiene Pedro: ¿ya te la trajo?»). La agencia, las suyas;
+     * el dueño, cualquiera: por la agencia escribe por qué (la que ya falta la decide él, sin motivo obligatorio). Queda quién
+     * y cuándo. No mueve el stock. Se deshace dentro del minuto con /custody/undo.
+     */
+    public function owed(Request $request): JsonResponse
+    {
+        $data = $request->validate(['case_ids' => 'required|array|min:1', 'case_ids.*' => 'integer', 'note' => 'nullable|string|max:300']);
+        $note = trim((string) ($data['note'] ?? '')) ?: null;
+        $cases = [];
+        foreach ($data['case_ids'] as $id) {
+            $case = $this->mine((int) $id);
+            if (!$case) {
+                return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
+            }
+            if ($this->isAdmin() && $note === null && $case->owed_state === 'open') {
+                return response()->json(['status' => false, 'message' => 'Escribe por qué lo confirmas tú por la agencia.'], 422);
+            }
+            $cases[] = $case;
+        }
+        $done = 0;
+        $messages = [];
+        foreach ($cases as $case) {
+            $result = DB::transaction(fn () => $this->custody->owedBrought($case, (int) Auth::id(), $this->isAdmin() ? $note : null, $this->isAdmin()));
+            $done += $result['ok'] ? 1 : 0;
+            if (!$result['ok']) {
+                $messages[] = $result['message'];
+            }
+        }
+
+        return response()->json(['status' => $done > 0, 'message' => $done > 0 ? 'Listo: ya no sale en la barra.' : implode(' ', array_unique($messages))],
+            $done > 0 ? 200 : 422);
+    }
+
     /** POST /custody/undo { case_ids }: deshacer el último «Llegó» propio, dentro del minuto. */
     public function undo(Request $request): JsonResponse
     {

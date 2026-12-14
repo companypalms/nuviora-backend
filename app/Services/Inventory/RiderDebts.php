@@ -22,8 +22,11 @@ use Illuminate\Support\Facades\DB;
  *    abrirse el caso. Abiertas son: pending (en plazo, o vencida sin responder todavía), extended (plazo extra: «El
  *    motorizado todavía la tiene», «La tiene el cliente» u «Otro»), late (vencida) y missing («Se perdió o se dañó en la
  *    calle»: la decide el dueño, pero todavía no decidió). «Esperar» del dueño la deja abierta. Solo sale cuando la
- *    agencia la confirma (returned), el pedido vuelve a salir con ella (reclaimed) o el dueño decide «Apareció» (found),
- *    «Pérdida» (lost) o «Descontar a la agencia» (charged). Esas piezas solo nacen con «Por devolver» encendido.
+ *    agencia la confirma (returned) o el dueño decide «Apareció» (found), «Pérdida» (lost) o «Descontar a la agencia»
+ *    (charged). Esas piezas solo nacen con «Por devolver» encendido.
+ *    Revisión de la .224: si el pedido vuelve a salir con ella (reclaimed) sin que la agencia la confirmara, NO sale: sigue
+ *    como «La pieza de #1240 la tiene Pedro: ¿ya te la trajo?» (owedItem) hasta que la agencia toque «Sí, ya la trajo», el
+ *    dueño la cierre o el pedido vuelva a salir (o se entregue) con ese mismo motorizado (CustodyCases::settleOwed).
  * 2. Lo que sigue con el motorizado después del cierre: los pedidos de la agencia en «Asignado a repartidor» o «En ruta», y
  *    en «Novedades» si salieron con el motorizado (CustodyCases::leftWithRider), con la regla 60 (HoldRelease::afterClose:
  *    de un día anterior, o de hoy si la agencia ya cerró; el día libre de la agencia no sale, como en «Tu día» y en su
@@ -66,15 +69,20 @@ class RiderDebts
     {
         $cases = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RETURN_KINDS)->whereIn('status', CustodyCases::OPEN)
             ->orderBy('created_at')->orderBy('id')->get()->filter(fn (CustodyCase $c) => $c->remaining() > 0);
-        $orders = Order::whereIn('id', $cases->pluck('order_id')->filter()->unique()->all())->pluck('name', 'id');
-        $this->loadNames($cases->pluck('product_id')->all(), $cases->pluck('variant_id')->filter()->all());
+        // Revisión de la .224: también la pieza que el pedido volvió a usar sin que la agencia confirmara que llegó (sigue
+        // hasta que la confirme, o se quita sola si el pedido vuelve a salir con el mismo motorizado: CustodyCases::settleOwed)
+        $owed = CustodyCase::where('agency_id', $agencyId)->whereIn('owed_state', CustodyCases::OWED_OPEN)->where('owed_qty', '>', 0)
+            ->orderBy('owed_at')->orderBy('id')->get();
+        $all = $cases->concat($owed);
+        $orders = Order::whereIn('id', $all->pluck('order_id')->filter()->unique()->all())->pluck('name', 'id');
+        $this->loadNames($all->pluck('product_id')->all(), $all->pluck('variant_id')->filter()->all());
 
         $groups = [];
-        foreach ($cases as $case) {
+        foreach ($cases->map(fn ($c) => [$c, false])->concat($owed->map(fn ($c) => [$c, true])) as [$case, $isOwed]) {
             $rider = $case->rider_name !== null ? AgencyRiders::clean($case->rider_name) : null;
             $key = $rider !== null ? AgencyRiders::key($rider) : '';
             $groups[$key] ??= ['rider' => $rider, 'label' => $rider ?? AgencyRiders::NONE, 'pieces' => 0, 'overdue_pieces' => 0, 'overdue' => false, 'items' => []];
-            $item = $this->item($case, $orders[$case->order_id] ?? null);
+            $item = $isOwed ? $this->owedItem($case, $orders[$case->order_id] ?? null, $rider) : $this->item($case, $orders[$case->order_id] ?? null);
             $groups[$key]['items'][] = $item;
             $groups[$key]['pieces'] += $item['quantity'];
             $groups[$key]['overdue_pieces'] += $item['overdue'] ? $item['quantity'] : 0;
@@ -184,6 +192,58 @@ class RiderDebts
             // La agencia la confirma en «Por recibir»; lo que dijo que se perdió en la calle ya no está ahí (lo decide el dueño)
             'in_column' => in_array($c->status, CustodyCases::IN_COLUMN, true),
             'note' => $this->note($c),
+            'owed' => false,
+            'question' => null,
+        ];
+    }
+
+    /**
+     * Revisión de la .224 (dueño: «no le deja de aparecer el aviso a la agencia hasta que el motorizado regrese el producto»):
+     * la pieza que el pedido volvió a usar sin que la agencia confirmara que llegó. No está en «Por recibir»: se confirma aquí
+     * mismo, en la barra («Sí, ya la trajo», POST /custody/owed). Si además falta (el pedido salió con otro motorizado o la
+     * soltó), va en rojo, «Falta», y lo sabe el dueño. Sin montos.
+     */
+    private function owedItem(CustodyCase $c, ?string $orderName, ?string $rider): array
+    {
+        $missing = $c->owed_state === 'missing';
+        $deadline = $this->custody->owedDeadline($c);
+        $overdue = $missing || ($deadline !== null && $deadline->lt(now()));
+        $since = $c->created_at ?? $c->owed_at ?? now();
+        $order = '#' . ltrim((string) ($orderName ?? $c->order_id), '#');
+        $who = $rider ?? 'el motorizado';
+
+        return [
+            'case_id' => (int) $c->id,
+            'kind' => $c->kind,
+            'order_id' => (int) $c->order_id,
+            'order' => $order,
+            'product' => $this->label((int) $c->product_id, null),
+            'size' => $c->variant_id ? (string) ($this->names['variants'][(int) $c->variant_id] ?? '') : null,
+            'quantity' => (int) $c->owed_qty,
+            'why' => (string) $c->why,
+            'status' => $missing ? 'owed_missing' : 'owed',
+            'overdue' => $overdue,
+            'signal' => $overdue ? 'red' : 'amber',
+            'signal_label' => match (true) {
+                $missing => 'Falta',
+                $overdue => 'Vencida',
+                $deadline !== null => 'Vence ' . $this->custody->near($deadline),
+                default => 'Por devolver',
+            },
+            'deadline' => $deadline ? $this->custody->near($deadline) : null,
+            'deadline_at' => $deadline?->toIso8601String(),
+            'since_at' => $since->toIso8601String(),
+            'elapsed' => self::elapsed($since),
+            'left_at' => $c->left_at?->toIso8601String(),
+            'in_column' => false,
+            'note' => match (true) {
+                !$missing => 'El pedido volvió a salir con esta pieza antes de que confirmaras que llegó.',
+                $c->no_reason === 'lost_street' => 'Dijiste que se perdió en la calle y el pedido la volvió a usar: lo decide el dueño.',
+                $c->owed_rider !== null => "Salió con {$c->owed_rider} con otra pieza del estante: {$who} todavía tiene la suya. Lo sabe el dueño.",
+                default => "{$c->owed_note}: {$who} todavía tiene la suya. Lo sabe el dueño.",
+            },
+            'owed' => true,
+            'question' => "La pieza de {$order} la tiene {$who}: ¿ya te la trajo?",
         ];
     }
 

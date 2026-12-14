@@ -64,6 +64,7 @@ beforeEach(function () {
     Schema::create('order_postponements', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id'), $t->dateTime('scheduled_for'), $t->timestamps()]);
     Schema::create('whatsapp_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->text('body'), $t->boolean('is_from_client'), $t->timestamps()]);
     (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up(); // .202
+    (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up(); // revisión de la .224: lo que el motorizado todavía debe
     Schema::create('logistics_orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('rider_id')->nullable(),
         $t->unsignedBigInteger('pickup_rider_id')->nullable(), $t->timestamp('departed_at')->nullable(), $t->string('status')->nullable(), $t->timestamps()]);
 

@@ -76,6 +76,13 @@ class OrderStock
             }
         }
         if (!$ops) {
+            // Revisión de la .224 («que nunca pase por alto eso»): sale a la calle o se entrega con su pieza ya apartada. Si es
+            // una pieza que el motorizado todavía debía (el pedido la volvió a usar sin que la agencia la confirmara), se mira
+            // si sale con el mismo motorizado (se quita sola) o con otro (falta una pieza). No mueve el stock.
+            if (in_array($status, [...HoldRelease::STREET, OrderStatus::ENTREGADO], true) && CustodyCases::enabled()) {
+                app(CustodyCases::class)->settleOwed($order, $status);
+            }
+
             return [];
         }
 
@@ -99,6 +106,8 @@ class OrderStock
             }
         });
         $this->log($order, $ops, $status);
+        // Revisión de la .224: lo que el motorizado todavía debe de este pedido (la marca de reclaim): sigue, se quita o falta
+        $custody?->settleOwed($order, $status);
 
         return $ops;
     }
@@ -229,6 +238,8 @@ class OrderStock
                 }
             }
         });
+        // Revisión de la .224: si el pedido tenía una pieza que el motorizado todavía debía y la suelta sin volver a salir, falta
+        $custody?->settleOwed($order, $status);
         $total = array_sum(array_column($held, 'quantity'));
         $this->activity($order, $toCustody > 0
             ? "Stock: {$toCustody} pieza(s) quedan «Por devolver» porque {$why}: el motorizado tiene que traerlas a la agencia. Cuando el pedido vuelva a salir, usa la misma."

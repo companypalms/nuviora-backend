@@ -20,6 +20,9 @@ class CustodyCase extends Model
         'count_id', // .205: lo que faltó en un conteo
         'explanation', // .207: el faltante en palabras simples
         'rider_name', // .224: quién tenía la pieza al abrirse (Agencies\AgencyRiders)
+        // Revisión de la .224: lo que el motorizado todavía debe de un pedido que volvió a salir con su pieza sin que la agencia
+        // la confirmara (Inventory\CustodyCases::reclaim y settleOwed)
+        'owed_qty', 'owed_at', 'owed_state', 'owed_note', 'owed_rider', 'owed_missing_at', 'owed_closed_at', 'owed_closed_by', 'owed_closed_how',
     ];
 
     protected $casts = [
@@ -35,6 +38,10 @@ class CustodyCase extends Model
         'wait_until' => 'datetime',
         'events' => 'array',
         'unit_cost_usd' => 'float',
+        'owed_qty' => 'integer',
+        'owed_at' => 'datetime',
+        'owed_missing_at' => 'datetime',
+        'owed_closed_at' => 'datetime',
     ];
 
     public function order(): BelongsTo

@@ -24,6 +24,7 @@ beforeEach(function () {
         $t->text('notes')->nullable(), $t->timestamps()]);
     Schema::create('orders', fn ($t) => [$t->id(), $t->string('name')->nullable(), $t->unsignedBigInteger('status_id'), $t->timestamps()]);
     (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up(); // .202
+    (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up(); // revisión de la .224: lo que el motorizado todavía debe
     (require database_path('migrations/2026_12_05_220000_create_stock_daily_snapshots_table.php'))->up();
 
     foreach (['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Entregado'] as $i => $name) {

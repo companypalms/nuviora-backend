@@ -347,6 +347,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/custody/rider-bar', [\App\Http\Controllers\CustodyController::class, 'riderBar']);
         Route::post('/custody/arrive', [\App\Http\Controllers\CustodyController::class, 'arrive']);
         Route::post('/custody/undo', [\App\Http\Controllers\CustodyController::class, 'undo']);
+        // Revisión de la .224: «Sí, ya la trajo» (la pieza que el pedido volvió a usar sin que la agencia la confirmara)
+        Route::post('/custody/owed', [\App\Http\Controllers\CustodyController::class, 'owed']);
         Route::post('/custody/answer', [\App\Http\Controllers\CustodyController::class, 'answer']);
         // .204: lo que llega a la agencia se cuenta y se firma
         Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);

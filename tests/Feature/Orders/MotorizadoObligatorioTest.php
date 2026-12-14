@@ -1,6 +1,9 @@
 <?php
 
+use App\Models\CustodyCase;
 use App\Models\Order;
+use App\Models\Setting;
+use App\Services\Inventory\CustodyCases;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -198,6 +201,44 @@ it('si el pedido pasa a otra agencia, su motorizado se borra (cada agencia ve so
     $order->update(['agency_id' => 11]);
 
     expect($order->fresh()->rider_name)->toBeNull()->and($order->fresh()->rider_at)->toBeNull();
+});
+
+it('revisión de la .224: si el pedido cuya pieza tiene Pedro vuelve a salir con María, Pedro la sigue debiendo y falta una pieza (con el flujo de verdad)', function () {
+    PedidosBase::fingir(true); // con los observers: el stock, el caso «Por devolver» y la marca de lo que se debe
+    Schema::create('earnings', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('user_id'), $t->string('role_type'),
+        $t->decimal('amount_usd', 10, 2), $t->string('currency')->nullable(), $t->decimal('rate', 14, 4)->nullable(), $t->date('earning_date'), $t->timestamps()]);
+    // «Por devolver» encendido (.218), con su tabla y sus columnas de la .224
+    (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up();
+    (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
+    (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();
+    Setting::set(CustodyCases::SETTING_SWITCH, now()->subDay()->format('Y-m-d H:i:s'));
+    $stock = fn () => (int) DB::table('inventories')->where('product_id', 50)->value('quantity');
+
+    Sanctum::actingAs($this->agencia);
+    $order = pedido224('Asignar a agencia');
+    sale224($this, $order, 'Asignado a repartidor', 'Pedro')->assertOk();
+    sale224($this, $order, 'En ruta', 'Pedro')->assertOk();
+    expect($stock())->toBe(19);
+
+    // El cliente no atiende y la vendedora lo pasa a «Llamado 1»: la pieza queda «Por devolver» a nombre de Pedro
+    $this->travel(2)->hours();
+    $order->refresh()->update(['status_id' => PedidosBase::estado('Llamado 1')]);
+    $case = CustodyCase::where('order_id', $order->id)->sole();
+    expect($case->rider_name)->toBe('Pedro')->and($case->status)->toBe('pending');
+
+    // Al día siguiente se vuelve a mandar sin que la agencia confirmara la pieza: el pedido la usa otra vez (el stock, como antes)
+    $this->travel(1)->days();
+    $order->refresh()->update(['status_id' => PedidosBase::estado('Asignar a agencia')]);
+    expect($case->fresh()->owed_state)->toBe('open')->and($stock())->toBe(19);
+
+    // La agencia lo saca con María: María lleva otra pieza del estante y Pedro todavía tiene la suya
+    sale224($this, $order->fresh(), 'Asignado a repartidor', 'María')->assertOk();
+    expect($case->fresh())->owed_state->toBe('missing')->owed_rider->toBe('María')
+        ->and($stock())->toBe(19); // el stock no cambia (en el estante hay una menos de las que cuenta el sistema)
+
+    $pedro = collect($this->getJson('/api/custody/rider-bar')->assertOk()->json('data.owed.riders'))->firstWhere('rider', 'Pedro');
+    expect($pedro['items'][0])->toMatchArray(['owed' => true, 'status' => 'owed_missing', 'signal_label' => 'Falta'])
+        ->and($pedro['items'][0]['question'])->toContain('la tiene Pedro: ¿ya te la trajo?');
 });
 
 describe('la lista de motorizados de la agencia', function () {
