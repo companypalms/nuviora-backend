@@ -94,8 +94,10 @@ class PlanEngine
     {
         // .213: lo que cambió el dueño en cada producto: dónde llega la compra y cuánto cuesta.
         // Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del
-        // nuevo; respeta «Llega a» sin proveedor»): primero el proveedor que eligió (con su costo de «Proveedores», si lo
-        // tiene), después el costo que escribió (manda) y por último «Llega a», que vale también sin proveedor.
+        // nuevo; respeta «Llega a» sin proveedor»): primero el proveedor que eligió (con su costo), después el costo que
+        // escribió (manda) y por último «Llega a», que vale también sin proveedor. Revisión del 15/12/2026: si no se sabe lo
+        // que cobra el proveedor elegido, la compra queda sin costo (lo escribe el dueño en «Costo por unidad»), en vez de
+        // quedarse con el del proveedor de antes, que no es lo que cobra este.
         $cons = (array) ($in['constraints'] ?? []);
         foreach ((array) ($cons['supplier'] ?? []) as $cp => $sid) {
             $opt = isset($in['products'][$cp]) ? $this->supplierFor($in, (int) $cp, (int) $sid) : null;
@@ -103,9 +105,7 @@ class PlanEngine
                 $cost = $opt['expected_unit_cost_usd'];
                 unset($opt['expected_unit_cost_usd']);
                 $in['products'][$cp]['supplier'] = $opt;
-                if ($cost !== null && $cost > 0) {
-                    $in['products'][$cp]['unit_cost'] = $cost;
-                }
+                $in['products'][$cp]['unit_cost'] = $cost !== null && $cost > 0 ? $cost : null;
             }
         }
         foreach ((array) ($cons['cost'] ?? []) as $cp => $usd) {
@@ -1242,7 +1242,9 @@ class PlanEngine
      * 'expected_unit_cost_usd', que compute() pasa al costo). null = no cambia nada: el proveedor no está en el catálogo
      * (inactivo, o un plan de antes de ese plan, que no guardó las opciones: entonces se usa solo al aprobar) o es el mismo.
      * - lo de «Reabastecimiento» › «Proveedores» para ese producto: lo que tarda, el bulto y su costo;
-     * - si ahí no está: sin bulto, lo que tardó su última compra recibida de ese producto (o 1 día) y sin costo propio;
+     * - si ahí no está: sin bulto y lo que tardó su última compra recibida de ese producto (o 1 día);
+     * - el costo, el de «Proveedores»; si no lo tiene, lo que costó su última compra de ese producto ('last_cost'); si nunca
+     *   se le compró, null: compute() deja la compra sin costo (revisión del 15/12/2026: nunca el del proveedor de antes);
      * - el mínimo, el de su ficha (Finanzas);
      * - dónde llega, en el mismo orden que PlanData para el proveedor del plan (secciones/inventario › regla 41): el almacén
      *   de «Proveedores», el de su última compra de ese producto, uno de la ciudad de «Proveedores» y, si no, el del plan.
@@ -1269,7 +1271,8 @@ class PlanEngine
             'pack_size' => !empty($opt['pack_size']) ? (int) $opt['pack_size'] : null,
             'pack_mix' => array_map('intval', (array) ($opt['pack_mix'] ?? [])),
             'min_units' => $catalog['min_units'] ?? null, 'min_usd' => $catalog['min_usd'] ?? null,
-            'expected_unit_cost_usd' => isset($opt['expected_unit_cost_usd']) ? (float) $opt['expected_unit_cost_usd'] : null,
+            'expected_unit_cost_usd' => isset($opt['expected_unit_cost_usd']) ? (float) $opt['expected_unit_cost_usd']
+                : (isset($in['last_cost']["{$p}|{$sid}"]) ? (float) $in['last_cost']["{$p}|{$sid}"] : null),
         ];
     }
 

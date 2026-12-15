@@ -302,10 +302,14 @@ it('cambiar el proveedor rehace las cuentas con su bulto, su plazo, dónde llega
     expect(peResumen($f))->toBe(['compras' => [[50, 2, 26, 24]], 'traslados' => [[2, 1, 50, 24, true]]]);
     $plan = (new PlanEngine())->compute($f->in);
     expect([$plan['purchases'][0]['supplier_id'], $plan['purchases'][0]['supplier'], $plan['purchases'][0]['lead_time_days']])->toBe([2, 'Cristóbal', 10.0])
-        ->and($plan['purchases'][0]['unit_cost_usd'])->toBe(5.0)
         ->and($plan['suppliers'][0]['supplier'])->toBe('Cristóbal')
         ->and($plan['purchases'][0]['explanation'])->toContain('Tarda en llegar: 10 días.');
-    // con su costo en «Proveedores», toma ese; el que escribe el dueño manda
+    // revisión del 15/12/2026: nunca se le compró y no tiene costo en «Proveedores»: sin costo (lo escribe el dueño), no los
+    // $5,00 del proveedor de antes
+    expect([$plan['purchases'][0]['unit_cost_usd'], $plan['purchases'][0]['cost_usd'], $plan['capital']['units_without_cost']])->toBe([null, null, 24]);
+    // con una compra suya de ese producto, lo que costó; con su costo en «Proveedores», ese; el que escribe el dueño manda
+    $f->in['last_cost']['50|2'] = 6.5;
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['unit_cost_usd'])->toBe(6.5);
     $f->in['supplier_options'][50][2]['expected_unit_cost_usd'] = 7.5;
     expect((new PlanEngine())->compute($f->in)['purchases'][0]['unit_cost_usd'])->toBe(7.5);
     $f->in['constraints']['cost'] = [50 => 6];
@@ -316,6 +320,23 @@ it('cambiar el proveedor rehace las cuentas con su bulto, su plazo, dónde llega
     // volver al de antes deja el plan como estaba
     $f->in['constraints'] = ['supplier' => [50 => 1]];
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);
+});
+
+it('el costo del proveedor de antes no pasa al nuevo, aunque fuera su cotización (plan «.227», revisión del 15/12/2026)', function () {
+    $f = peCristobal();
+    $f->in['products'][50]['unit_cost'] = 8.0;                // la cotización del proveedor 1 en «Proveedores», como lo arma PlanData
+    $f->in['supplier_catalog'][2] = ['name' => 'Cristóbal', 'min_units' => null, 'min_usd' => 100.0];
+    $f->in['constraints'] = ['supplier' => [50 => 2]];
+    $plan = (new PlanEngine())->compute($f->in);
+    // 2 × (1 + 7 + 1) − 10 = 8 (nunca se le compró: 1 día). Con los $8,00 de antes, el mínimo de $100 subía la compra a 13 ($104)
+    expect([$plan['purchases'][0]['unit_cost_usd'], $plan['purchases'][0]['recommended'], $plan['suppliers'][0]['usd']])->toBe([null, 8, 0.0]);
+    // sin costo no se completa el mínimo en $ (no se sabe cuánto vale cada pieza): queda «sin costo» para que lo escriba el dueño
+    expect($plan['suppliers'][0]['reached'])->toBeFalse();
+    $f->in['constraints']['cost'] = [50 => 8];
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['recommended'])->toBe(13);
+    // volver al de antes deja su costo
+    $f->in['constraints'] = ['supplier' => [50 => 1]];
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['unit_cost_usd'])->toBe(8.0);
 });
 
 it('el mínimo del proveedor nuevo se completa (plan «.227»)', function () {

@@ -239,7 +239,7 @@ class PlanData
         // tiene; si no, llega donde llegó esa compra y tarda lo que tardó la última que llegó. Sin compras, el configurado.
         $buys = DB::table('inventory_purchases as ip')->join('suppliers as s', 's.id', '=', 'ip.supplier_id')
             ->where('ip.status', '<>', InventoryPurchase::CANCELLED)->where('s.is_active', true)->orderBy('ip.purchased_at')->orderBy('ip.id')
-            ->get(['ip.product_id', 'ip.supplier_id', 'ip.warehouse_id', 's.name', 's.min_order_units', 's.min_order_usd']);
+            ->get(['ip.product_id', 'ip.supplier_id', 'ip.warehouse_id', 'ip.unit_cost_usd', 's.name', 's.min_order_units', 's.min_order_usd']);
         $lastBuy = $buys->keyBy('product_id');
         $tookDays = DB::table('inventory_purchases')->where('status', InventoryPurchase::RECEIVED)->whereNotNull('received_at')
             ->orderBy('received_at')->orderBy('id')->get(['product_id', 'supplier_id', 'purchased_at', 'received_at'])
@@ -315,6 +315,10 @@ class PlanData
             }
         }
         $lastWarehouse = $buys->keyBy(fn ($r) => "{$r->product_id}|{$r->supplier_id}")->map(fn ($r) => (int) $r->warehouse_id)->all();
+        // Plan «.227» (revisión del 15/12/2026): y lo que costó por unidad la última compra (no cancelada) de ese producto a ese
+        // proveedor. Sin su costo en «Proveedores», el proveedor elegido toma este, nunca el del proveedor de antes.
+        $lastCost = $buys->keyBy(fn ($r) => "{$r->product_id}|{$r->supplier_id}")->filter(fn ($r) => (float) $r->unit_cost_usd > 0)
+            ->map(fn ($r) => round((float) $r->unit_cost_usd, 4))->all();
 
         // ---- Meta (Módulo 2) por producto + ciudad (§36–§39) ----
         $meta = [];
@@ -388,6 +392,7 @@ class PlanData
             'supplier_options' => $supplierOptions,
             'took_days' => $tookDays->all(),
             'last_warehouse' => $lastWarehouse,
+            'last_cost' => $lastCost,
         ];
     }
 

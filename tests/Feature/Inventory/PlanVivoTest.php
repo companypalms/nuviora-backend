@@ -418,10 +418,14 @@ it('sin proveedor el plan se aprueba igual: queda «Por conseguir» y sus trasla
 it('aprobar con otro proveedor usa su plazo: el pedido dice cuándo llega con lo que tarda él (plan «.227»)', function () {
     DB::table('suppliers')->insert(['id' => 2, 'name' => 'Cristóbal']);
     $plan = pvGenerado(fn (PlanFixture $f) => $f->supplierOption(50, 2, 'Cristóbal', 10, 1));
-    $r = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/approve-version", ['constraints' => ['supplier' => [50 => 2]]])->assertOk();
+    // a Cristóbal nunca se le compró y no tiene costo en «Proveedores»: no toma los $5,00 del de antes, hay que escribirlo
+    $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/approve-version", ['constraints' => ['supplier' => [50 => 2]]])
+        ->assertStatus(422)->assertJsonPath('message', 'Escribe el costo por unidad de Solo Brillo (§86).');
+    expect(DB::table('inventory_purchases')->count())->toBe(0);
+    $r = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/approve-version", ['constraints' => ['supplier' => [50 => 2], 'cost' => [50 => 6]]])->assertOk();
     $child = $r->json('summary.forecast_id');
     $buy = DB::table('inventory_purchases')->first();
-    expect([(int) $buy->supplier_id, (int) $buy->warehouse_id, (int) $buy->quantity])->toBe([2, 1, 26])   // 2 × (10 + 7 + 1) − 10
+    expect([(int) $buy->supplier_id, (int) $buy->warehouse_id, (int) $buy->quantity, (float) $buy->unit_cost_usd])->toBe([2, 1, 26, 6.0])   // 2 × (10 + 7 + 1) − 10
         ->and(substr((string) $buy->expected_at, 0, 10))->toBe(now()->addDays(10)->toDateString());
     $rec = DB::table('forecast_purchase_recommendations')->where('forecast_id', $child)->first();
     expect((int) $rec->supplier_id)->toBe(2)
