@@ -67,7 +67,7 @@ namespace App\Services\Replenishment;
  * el pronóstico ± lo que varía la venta de un día a otro en los días con stock. Lo que acierta cada línea (lo mide cada
  * noche PlanMeasure) y si su stock es cierto los agrega PlanService.
  *
- * Plan «.227», «Plan de compras más exacto» (dueño, 14/12/2026, decisiones de los hallazgos; 15/12/2026, respuestas):
+ * .235, «Plan de compras más exacto» (plan-227.md; dueño, 14/12/2026, decisiones de los hallazgos; 15/12/2026, respuestas):
  * - inventario-1: los días sin stock van talla por talla ('stockout_by_size', stockoutOf): si se agotó la 3XL y quedan otras
  *   tallas, para la 3XL esos días no cuentan como «no se vendió».
  * - inventario-10: el traslado que reparte una compra que todavía no llegó viene en 'incoming' (PlanData): en el origen, en
@@ -82,7 +82,7 @@ namespace App\Services\Replenishment;
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-9'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal; 9: plan «.227» los días sin stock por talla, lo que viene de un traslado que espera una compra y el proveedor elegido
+    public const VERSION = 'm5-plan-9'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal; 9: .235 los días sin stock por talla, lo que viene de un traslado que espera una compra y el proveedor elegido
 
     /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
     public const RECENT_STOCK_DAYS = 14;
@@ -93,7 +93,7 @@ class PlanEngine
     public function compute(array $in): array
     {
         // .213: lo que cambió el dueño en cada producto: dónde llega la compra y cuánto cuesta.
-        // Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del
+        // .235 (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del
         // nuevo; respeta «Llega a» sin proveedor»): primero el proveedor que eligió (con su costo), después el costo que
         // escribió (manda) y por último «Llega a», que vale también sin proveedor. Revisión del 15/12/2026: si no se sabe lo
         // que cobra el proveedor elegido, la compra queda sin costo (lo escribe el dueño en «Costo por unidad»), en vez de
@@ -120,7 +120,7 @@ class PlanEngine
             if (!empty($in['products'][$cp]['supplier'])) {
                 $in['products'][$cp]['supplier']['receiving_warehouse_id'] = (int) $cw;
             } else {
-                $in['products'][$cp]['receiving_override'] = (int) $cw; // plan «.227»: sin proveedor, la compra llega ahí y de ahí se reparte
+                $in['products'][$cp]['receiving_override'] = (int) $cw; // .235: sin proveedor, la compra llega ahí y de ahí se reparte
             }
         }
         $forbidden = array_flip(array_map('strval', (array) ($cons['forbidden_transfers'] ?? [])));
@@ -179,7 +179,7 @@ class PlanEngine
             foreach ([7, 14, 30] as $win) {
                 if ($win === 7 || $hist >= $win) {
                     $span = $win === 7 ? max(1, min(7, $hist ?: 7)) : $win;
-                    // .210: los días sin stock no cuentan para lo entregado (plan «.227»: los de su talla)
+                    // .210: los días sin stock no cuentan para lo entregado (.235: los de su talla)
                     $out = count(array_filter(array_keys($this->stockoutOf($l)), fn ($ago) => $ago >= 1 && $ago <= $span));
                     $l['windows'][$win] = ['span' => $span, 'in_stock' => max(0, $span - $out), 'delivered' => $this->sumDays($l['days'], $span), 'sin_stock' => 0.0];
                 }
@@ -309,7 +309,7 @@ class PlanEngine
             $incomingLater = 0;
             foreach ($l['stock']['incoming'] as $inc) {
                 $day = $inc['expected_at'] === null ? 0 : max(0, (int) round((strtotime($inc['expected_at']) - strtotime($in['today'])) / 86400));
-                // plan «.227» (inventario-10): lo que llega por un traslado que reparte una compra sale del origen el día que
+                // .235 (inventario-10): lo que llega por un traslado que reparte una compra sale del origen el día que
                 // llega la compra y tarda además lo de la ruta
                 if (!empty($inc['from_warehouse_id']) && (int) $inc['from_warehouse_id'] !== $l['warehouse_id']) {
                     $day += (int) ceil($this->routeLead((int) $inc['from_warehouse_id'], $l['warehouse_id']));
@@ -471,7 +471,7 @@ class PlanEngine
                 $notes['status'] = "Producto en liquidación: no se compra (§13); lo ideal serían {$ideal}, por si consigues más";
             }
             $supplier = $prod['supplier'] ?? null;
-            // plan «.227»: sin proveedor, «Llega a» del dueño (receiving_override)
+            // .235: sin proveedor, «Llega a» del dueño (receiving_override)
             $receiving = $supplier['receiving_warehouse_id'] ?? ($prod['receiving_override'] ?? null);
             if ($receiving !== null && !isset($warehouses[$receiving])) {
                 $receiving = null;
@@ -942,7 +942,7 @@ class PlanEngine
             ],
             'balance' => $balance,
             'lines' => $lineRows,
-            // plan «.227» (revisión del 15/12/2026): si elegir otro proveedor rehace las cuentas. Los planes generados antes de
+            // .235 (revisión del 15/12/2026): si elegir otro proveedor rehace las cuentas. Los planes generados antes de
             // ese plan no guardaron las opciones de cada proveedor: ahí el proveedor elegido solo se usa al aprobar.
             'supplier_recalc' => array_key_exists('supplier_catalog', $in),
         ];
@@ -987,7 +987,7 @@ class PlanEngine
         }
         foreach ($purchases as $pr) {
             if ($pr['recommended'] > 0 && empty($pr['supplier'])) {
-                $override = $this->in['products'][$pr['product_id']]['receiving_override'] ?? null; // plan «.227»: «Llega a» sin proveedor
+                $override = $this->in['products'][$pr['product_id']]['receiving_override'] ?? null; // .235: «Llega a» sin proveedor
                 $out[] = ['level' => 'orange', 'title' => $this->in['products'][$pr['product_id']]['name'],
                     'text' => $override !== null && isset($wh[$override])
                         ? 'Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a ' . $wh[$override]['name'] . ' y el plan la reparte desde ahí cuando llegue.'
@@ -1222,7 +1222,7 @@ class PlanEngine
         if (!$l['allowed'] || $l['forecast'] <= 0) {
             return null;
         }
-        $out = $this->stockoutOf($l); // plan «.227»: los de su talla
+        $out = $this->stockoutOf($l); // .235: los de su talla
         $span = min(30, max(7, (int) ($this->in['products'][$l['product_id']]['history_days'] ?? 30)));
         $vals = [];
         for ($ago = 1; $ago <= $span; $ago++) {
@@ -1241,7 +1241,7 @@ class PlanEngine
     }
 
     /**
-     * Plan «.227» (inventario-11): el proveedor $sid que eligió el dueño para el producto $p, como lo usa el plan (con
+     * .235 (inventario-11): el proveedor $sid que eligió el dueño para el producto $p, como lo usa el plan (con
      * 'expected_unit_cost_usd', que compute() pasa al costo). null = no cambia nada: el proveedor no está en el catálogo
      * (inactivo, o un plan de antes de ese plan, que no guardó las opciones: entonces se usa solo al aprobar) o es el mismo.
      * - lo de «Reabastecimiento» › «Proveedores» para ese producto: lo que tarda, el bulto y su costo;
@@ -1280,7 +1280,7 @@ class PlanEngine
     }
 
     /**
-     * Plan «.227» (inventario-1): los días sin stock de una línea (días atrás => true). Una talla usa los suyos
+     * .235 (inventario-1): los días sin stock de una línea (días atrás => true). Una talla usa los suyos
      * ('stockout_by_size', "almacén|producto|talla"), sin caer en los del producto: una talla sin días sin stock no hereda los
      * del producto. Los productos sin tallas, la línea sin talla y los planes de antes de ese plan (sin esa clave) usan los
      * del producto entero ('stockout_days', "almacén|producto"), como antes.

@@ -76,7 +76,7 @@ class PlanFixture
     }
 
     /**
-     * Plan «.227» (inventario-1): una talla de ese almacén no tuvo stock esos días (días atrás), aunque el producto sí. Con
+     * .235 (inventario-1): una talla de ese almacén no tuvo stock esos días (días atrás), aunque el producto sí. Con
      * esto el input trae 'stockout_by_size', como los planes de PlanData desde ese plan (sin esto, es un input de antes).
      */
     public function sizeStockout(int $w, int $p, int $v, array $agos): self
@@ -106,7 +106,7 @@ class PlanFixture
     }
 
     /**
-     * .211: una compra por recibir que llega en $inDays días. Plan «.227» (inventario-10): con $from, es lo que le llega por un
+     * .211: una compra por recibir que llega en $inDays días. .235 (inventario-10): con $from, es lo que le llega por un
      * traslado que reparte esa compra (sale de $from el día que llega la compra); en el origen, ese traslado va en negativo.
      */
     public function incoming(int $w, int $p, int $qty, int $inDays, ?int $from = null): self
@@ -140,7 +140,7 @@ class PlanFixture
     }
 
     /**
-     * Plan «.227» (inventario-11): un proveedor que el dueño puede elegir en el plan, como lo arma PlanData: en el catálogo
+     * .235 (inventario-11): un proveedor que el dueño puede elegir en el plan, como lo arma PlanData: en el catálogo
      * (nombre y mínimo) y, para ese producto, lo de «Reabastecimiento» › «Proveedores» (lo que tarda, dónde llega, el bulto).
      */
     public function supplierOption(int $p, int $sid, string $name, float $lead, ?int $receiving, ?int $pack = null, ?int $minUnits = null): self

@@ -81,7 +81,7 @@ class PlanData
         }
         // .210: una compra con más de 7 días de atraso ya no se cuenta como si fuera a llegar (sale aparte, con aviso)
         $overdue = [];
-        $pendingAt = []; // plan «.227»: las compras que sí se cuentan => el día que llegan (null = hoy)
+        $pendingAt = []; // .235: las compras que sí se cuentan => el día que llegan (null = hoy)
         $lateLimit = date('Y-m-d', strtotime("{$today} -" . self::OVERDUE_DAYS . ' days'));
         foreach (InventoryPurchase::where('status', InventoryPurchase::PENDING)->get(['id', 'warehouse_id', 'product_id', 'quantity', 'expected_variants', 'expected_at']) as $pp) {
             if ($pp->expected_at !== null && $pp->expected_at->format('Y-m-d') < $lateLimit) {
@@ -103,7 +103,7 @@ class PlanData
         }
 
         // .210: los traslados aprobados que todavía no salen: ya no están libres en el origen y ya vienen al destino.
-        // Plan «.227» (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la
+        // .235 (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la
         // compra llega»): el que reparte una compra que todavía no llegó no cuenta hoy ni en el origen ni en el destino. Cuenta
         // el día que llega la compra (sin fecha, hoy, como la compra): sale de lo que le llega al origen (va en negativo) y llega
         // al destino ese día (PlanEngine le suma lo que tarda la ruta). Si no, el plan volvería a comprar para el destino lo que
@@ -158,7 +158,7 @@ class PlanData
 
         // .210: los días sin stock (de la foto diaria): empezó el día sin nada libre (la foto del día anterior) y no entregó
         // .211: y hace cuántos días empezó con stock libre por última vez (para "se quedó sin stock recientemente")
-        // Plan «.227» (inventario-1): también talla por talla, en 'stockout_by_size'
+        // .235 (inventario-1): también talla por talla, en 'stockout_by_size'
         [$stockoutDays, $lastStock, $stockoutBySize] = $this->stockoutDays($today, $delivered, $variantsByProduct);
 
         // Días desde la última entrega (stock muerto, §74)
@@ -294,7 +294,7 @@ class PlanData
             ];
         }
 
-        // Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del
+        // .235 (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del
         // nuevo»): el motor es puro y el plan guardado se recalcula con sus datos, así que van todas las opciones: cada
         // proveedor activo (nombre y mínimo), lo de «Proveedores» de cada producto con cada proveedor, lo que tardó la última
         // compra recibida de ese producto a ese proveedor y dónde llegó la última (no cancelada). PlanEngine::supplierFor las usa.
@@ -315,7 +315,7 @@ class PlanData
             }
         }
         $lastWarehouse = $buys->keyBy(fn ($r) => "{$r->product_id}|{$r->supplier_id}")->map(fn ($r) => (int) $r->warehouse_id)->all();
-        // Plan «.227» (revisión del 15/12/2026): y lo que costó por unidad la última compra (no cancelada) de ese producto a ese
+        // .235 (revisión del 15/12/2026): y lo que costó por unidad la última compra (no cancelada) de ese producto a ese
         // proveedor. Sin su costo en «Proveedores», el proveedor elegido toma este, nunca el del proveedor de antes.
         $lastCost = $buys->keyBy(fn ($r) => "{$r->product_id}|{$r->supplier_id}")->filter(fn ($r) => (float) $r->unit_cost_usd > 0)
             ->map(fn ($r) => round((float) $r->unit_cost_usd, 4))->all();
@@ -384,10 +384,10 @@ class PlanData
             'cash_available' => $cash,
             'transfer_unit_cost' => $avgTrip !== null ? round((float) $avgTrip, 4) : null,
             'stockout_days' => $stockoutDays,  // .210
-            'stockout_by_size' => $stockoutBySize, // plan «.227» (inventario-1)
+            'stockout_by_size' => $stockoutBySize, // .235 (inventario-1)
             'last_stock' => $lastStock,        // .211
             'overdue_purchases' => $overdue,   // .210
-            // plan «.227» (inventario-11): para rehacer las cuentas con el proveedor que elija el dueño
+            // .235 (inventario-11): para rehacer las cuentas con el proveedor que elija el dueño
             'supplier_catalog' => $supplierCatalog,
             'supplier_options' => $supplierOptions,
             'took_days' => $tookDays->all(),
@@ -478,7 +478,7 @@ class PlanData
      * .210: los días sin stock de los últimos 30, por "almacén|producto" (días atrás => true): el día empezó sin nada libre
      * (la foto del día anterior en 0 o menos) y no se entregó nada. Sin foto, el día no cuenta como sin stock.
      *
-     * Plan «.227» (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»): además, para los
+     * .235 (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»): además, para los
      * productos con tallas, por "almacén|producto|talla" (sus tallas activas): un día es sin stock para una talla si la foto de
      * la noche anterior la tenía en 0 (o sin fila: desde ese plan la foto guarda las tallas en 0) y ese día no se entregó nada
      * de ella. Dos casos se miran por el producto entero (suma en 0 y nada entregado del producto): los días que solo tienen el
@@ -538,7 +538,7 @@ class PlanData
             if ($ago < 1 || $ago > 30) {
                 continue;
             }
-            // Plan «.227»: talla por talla (con el relleno o con piezas sin talla libres, el producto entero)
+            // .235: talla por talla (con el relleno o con piezas sin talla libres, el producto entero)
             $whole = !$n['night'] || $n['unsized'] > 0;
             foreach ($variantsByProduct[$n['p']] ?? [] as $v) {
                 $sizeOut = $whole ? $productOut : ($n['sizes'][$v] ?? 0) <= 0 && empty($delivered["{$k}|{$v}"][$ago]);

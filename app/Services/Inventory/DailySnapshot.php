@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
  * calle con los motorizados. Cada producto que el almacén tiene (aunque esté en 0) deja al menos su fila: así un día sin
  * stock queda escrito.
  *
- * Plan «.227» (inventario-1; dueño, 14/12/2026: «la foto nocturna guarda también las tallas en 0 y el plan cuenta los días
+ * .235 (inventario-1; dueño, 14/12/2026: «la foto nocturna guarda también las tallas en 0 y el plan cuenta los días
  * sin stock talla por talla»): una talla en 0 deja su fila si tuvo stock en ese almacén en los 30 días anteriores (y el
  * almacén todavía tiene el producto). Una fila en 0 no alarga sola la ventana: solo cuenta la que tuvo stock. Así el plan ve
  * el día en que se agotó la 3XL aunque queden otras tallas.
@@ -32,7 +32,7 @@ class DailySnapshot
     {
         $date = ($day ?? now())->toDateString();
         $rows = $this->current();
-        // Plan «.227» (inventario-1): las tallas que tuvieron stock en cada almacén en los 30 días anteriores dejan su fila
+        // .235 (inventario-1): las tallas que tuvieron stock en cada almacén en los 30 días anteriores dejan su fila
         // aunque hoy estén en 0 (o ya no tengan fila en el almacén), si el almacén todavía tiene el producto
         $recent = $this->recentSizes($date);
         foreach ($recent as $key => [$w, $p, $v]) {
@@ -193,7 +193,7 @@ class DailySnapshot
     }
 
     /**
-     * Plan «.227» (inventario-1): las tallas que tuvieron stock (más de 0) en cada almacén en los 30 días anteriores a $date,
+     * .235 (inventario-1): las tallas que tuvieron stock (más de 0) en cada almacén en los 30 días anteriores a $date,
      * por "almacén|producto|talla". Solo las filas con stock cuentan: una talla que ya estaba en 0 no se arrastra para siempre.
      *
      * @return array<string, array{0:int, 1:int, 2:int}>

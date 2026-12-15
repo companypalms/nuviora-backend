@@ -48,7 +48,7 @@ class PurchaseBatches
     /**
      * .217 (dueño, 07/12/2026): «Por conseguir», lo que el último plan aprobado quería comprar y no tenía proveedor, por
      * producto y con sus tallas. Un producto sale de aquí cuando el dueño registra una compra suya después de aprobar el plan.
-     * Plan «.227» (inventario-11; dueño, 14/12/2026: «respeta «Llega a» sin proveedor»): también dónde llega ('warehouse',
+     * .235 (inventario-11; dueño, 14/12/2026: «respeta «Llega a» sin proveedor»): también dónde llega ('warehouse',
      * el almacén que quedó al aprobar), para que el «Llega a» que eligió no se pierda.
      */
     public function toGet(): array
@@ -69,7 +69,7 @@ class PurchaseBatches
             'product_id' => (int) $g->first()->product_id, 'product' => $g->first()->showable_name ?: $g->first()->title,
             'quantity' => (int) $g->sum('approved_qty'), 'forecast_id' => (int) $plan->id, 'approved_at' => substr((string) $plan->approved_at, 0, 16),
             'sizes' => $this->sizes($g->filter(fn ($r) => $r->variant_id)->mapWithKeys(fn ($r) => [(int) $r->variant_id => (int) $r->approved_qty])->all(), $sizes),
-            'warehouse' => ($wid = $g->pluck('approved_receiving_warehouse_id')->filter()->first()) ? ($warehouses[$wid] ?? null) : null, // plan «.227»
+            'warehouse' => ($wid = $g->pluck('approved_receiving_warehouse_id')->filter()->first()) ? ($warehouses[$wid] ?? null) : null, // .235
         ])->values()->all();
     }
 

@@ -69,8 +69,8 @@ it('un producto agotado 3 de 7 días: lo entregado se divide entre los 4 días c
     expect(implode(' ', $plan['lines'][0]['reasons']))->toContain('3 días sin stock en 30: no cuentan como «no se vendió»');
 });
 
-// Plan «.227» (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»)
-it('una talla agotada 3 de 7 días cuenta sus días sin stock aunque las otras tallas tengan (plan «.227»)', function () {
+// .235 (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»)
+it('una talla agotada 3 de 7 días cuenta sus días sin stock aunque las otras tallas tengan (.235)', function () {
     // la S tiene 50 y no vende; la 3XL está en 0 y entregó 2 por día los días 1 a 4
     $f = (new PlanFixture())->warehouse(1, 1)->product(60, ['history_days' => 7])->size(1, 60, 601, 'S', 50, 0)->size(1, 60, 603, '3XL', 0, 0);
     foreach ([1, 2, 3, 4] as $ago) {
@@ -143,8 +143,8 @@ it('lo que ya viene cuenta el día que llega: si llega después del plazo no cue
     expect(peResumen($dia6)['compras'])->toBe([[50, 1, 4, 4]]);
 });
 
-// Plan «.227» (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra llega»)
-it('lo que viene de una compra por un traslado se cuenta donde va a quedar (plan «.227»)', function () {
+// .235 (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra llega»)
+it('lo que viene de una compra por un traslado se cuenta donde va a quedar (.235)', function () {
     // llegan 20 al 1 en 2 días y de ahí salen 8 al 2 (la misma ciudad)
     $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 0)->stock(2, 50, 0)
         ->incoming(1, 50, 20, 2)->incoming(1, 50, -8, 2)->incoming(2, 50, 8, 2, 1);
@@ -152,7 +152,7 @@ it('lo que viene de una compra por un traslado se cuenta donde va a quedar (plan
     expect([$lines[1]['incoming'], $lines[2]['incoming']])->toBe([12, 8]);
 });
 
-it('lo que llega al destino de un traslado que espera una compra suma lo que tarda la ruta (plan «.227»)', function () {
+it('lo que llega al destino de un traslado que espera una compra suma lo que tarda la ruta (.235)', function () {
     // el 1 y el 2 en dos ciudades, con una ruta de 2 días; el proveedor tarda 3 y llega al 1
     $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 2)->product(50)->stock(1, 50, 0)->stock(2, 50, 0)
         ->incoming(1, 50, 20, 11)->incoming(1, 50, -8, 11)->incoming(2, 50, 8, 11, 1);
@@ -283,7 +283,7 @@ it('quitar el traslado del stock no quita el de la compra (y al revés): van del
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 16, 0]], 'traslados' => [[1, 2, 50, 8, false]]]);
 });
 
-// Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo;
+// .235 (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo;
 // respeta «Llega a» sin proveedor»)
 
 /** 10 en el almacén 1, vende 2 por día; el proveedor de siempre (1) tarda 3 y llega al 1; el 2 está en la misma ciudad. */
@@ -292,7 +292,7 @@ function peCristobal(): PlanFixture
     return (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 10)->sells(1, 50, 2);
 }
 
-it('cambiar el proveedor rehace las cuentas con su bulto, su plazo, dónde llega y su costo (plan «.227»)', function () {
+it('cambiar el proveedor rehace las cuentas con su bulto, su plazo, dónde llega y su costo (.235)', function () {
     $f = peCristobal();
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);
     $f->supplierOption(50, 2, 'Cristóbal', 10, 2, 12);       // tarda 10, llega al 2, bulto de 12
@@ -323,7 +323,7 @@ it('cambiar el proveedor rehace las cuentas con su bulto, su plazo, dónde llega
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);
 });
 
-it('el costo del proveedor de antes no pasa al nuevo, aunque fuera su cotización (plan «.227», revisión del 15/12/2026)', function () {
+it('el costo del proveedor de antes no pasa al nuevo, aunque fuera su cotización (.235, revisión del 15/12/2026)', function () {
     $f = peCristobal();
     $f->in['products'][50]['unit_cost'] = 8.0;                // la cotización del proveedor 1 en «Proveedores», como lo arma PlanData
     $f->in['supplier_catalog'][2] = ['name' => 'Cristóbal', 'min_units' => null, 'min_usd' => 100.0];
@@ -340,14 +340,14 @@ it('el costo del proveedor de antes no pasa al nuevo, aunque fuera su cotizació
     expect((new PlanEngine())->compute($f->in)['purchases'][0]['unit_cost_usd'])->toBe(8.0);
 });
 
-it('el mínimo del proveedor nuevo se completa (plan «.227»)', function () {
+it('el mínimo del proveedor nuevo se completa (.235)', function () {
     $f = peCristobal()->supplierOption(50, 2, 'Cristóbal', 10, 2, 12, 50);
     $f->in['constraints'] = ['supplier' => [50 => 2]];
     $p = (new PlanEngine())->compute($f->in)['purchases'][0];
     expect([$p['recommended'], $p['min_fill']])->toBe([60, 36]);   // de a bultos de 12 hasta pasar las 50
 });
 
-it('un proveedor que no está en «Proveedores» llega donde llegó su última compra y tarda lo que tardó (plan «.227»)', function () {
+it('un proveedor que no está en «Proveedores» llega donde llegó su última compra y tarda lo que tardó (.235)', function () {
     $f = peCristobal();
     $f->in['supplier_catalog'][2] = ['name' => 'Cristóbal', 'min_units' => null, 'min_usd' => null];
     $f->in['took_days']['50|2'] = 4;
@@ -361,7 +361,7 @@ it('un proveedor que no está en «Proveedores» llega donde llegó su última c
     expect((new PlanEngine())->compute($f->in)['purchases'][0]['lead_time_days'])->toBe(1.0);
 });
 
-it('«Llega a» vale sin proveedor: la compra llega ahí y de ahí se reparte (plan «.227»)', function () {
+it('«Llega a» vale sin proveedor: la compra llega ahí y de ahí se reparte (.235)', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50, [], null)->stock(1, 50, 0)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 3);
     expect(peResumen($f))->toBe(['compras' => [[50, null, 36, 36]], 'traslados' => []]);
     $f->in['constraints'] = ['receiving' => [50 => 1]];
@@ -370,7 +370,7 @@ it('«Llega a» vale sin proveedor: la compra llega ahí y de ahí se reparte (p
     expect($alerts)->toContain('Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a Almacén 1 y el plan la reparte desde ahí cuando llegue.');
 });
 
-it('sin proveedor, el traslado a otro almacén lo arma el plan cuando llega la compra; mientras esté por recibir, lo vuelve a pedir (plan «.227», revisión del 15/12/2026)', function () {
+it('sin proveedor, el traslado a otro almacén lo arma el plan cuando llega la compra; mientras esté por recibir, lo vuelve a pedir (.235, revisión del 15/12/2026)', function () {
     // lo que dicen la pantalla («Lo arma el plan cuando llegue la compra») y «Por conseguir»: un almacén solo presta lo que
     // tiene hoy (.211). El día 1 se aprueba con «Llega a» 1 (36, de las que 27 son del 2) y el dueño la registra en el 1.
     $dia2 = fn () => (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 3);
@@ -380,7 +380,7 @@ it('sin proveedor, el traslado a otro almacén lo arma el plan cuando llega la c
     expect(peResumen($dia2()->stock(1, 50, 36)))->toBe(['compras' => [[50, 1, 8, 8]], 'traslados' => [[1, 2, 50, 25, false], [1, 2, 50, 8, true]]]);
 });
 
-it('un plan de antes (sin las opciones de proveedor) no cambia al elegir otro proveedor: se usa al aprobar (plan «.227»)', function () {
+it('un plan de antes (sin las opciones de proveedor) no cambia al elegir otro proveedor: se usa al aprobar (.235)', function () {
     $f = peCristobal();
     $f->in['constraints'] = ['supplier' => [50 => 2]];
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);

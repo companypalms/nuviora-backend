@@ -25,7 +25,7 @@ use Illuminate\Validation\ValidationException;
  */
 class InventoryTransfers
 {
-    /** Plan «.227» (inventario-10): un traslado que no salió y no espera nada (o su compra ya llegó o ya no existe) */
+    /** .235 (inventario-10): un traslado que no salió y no espera nada (o su compra ya llegó o ya no existe) */
     public const WAITS_NOTHING = 'normal';
     /** …que espera una compra por recibir (que todavía cuenta como que va a llegar) */
     public const WAITS_PURCHASE = 'waiting';
@@ -37,7 +37,7 @@ class InventoryTransfers
     }
 
     /**
-     * Plan «.227» (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra
+     * .235 (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra
      * llega»): de un traslado que todavía no salió, si espera una compra. Solo lee. Es lo mismo que mira dispatch() para
      * dejarlo salir (la compra existe y no está recibida), más el atraso de PlanData (una compra con más de 7 días de atraso
      * ya no cuenta como que va a llegar). WAITS_NOTHING: sin compra, con la compra recibida o borrada. WAITS_PURCHASE: la
@@ -58,7 +58,7 @@ class InventoryTransfers
         return self::WAITS_PURCHASE;
     }
 
-    /** Plan «.227»: purchaseWait de un traslado, con su compra leída de la base en este momento. */
+    /** .235: purchaseWait de un traslado, con su compra leída de la base en este momento. */
     public static function waitOf(InventoryTransfer $transfer, ?string $today = null): string
     {
         $purchase = $transfer->purchase_id ? DB::table('inventory_purchases')->where('id', $transfer->purchase_id)->first(['status', 'expected_at']) : null;

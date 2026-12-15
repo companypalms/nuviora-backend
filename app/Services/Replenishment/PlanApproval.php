@@ -24,8 +24,8 @@ use Illuminate\Validation\ValidationException;
  *   comprado quedan atados a su compra y no pueden salir hasta que se reciba (§58, §59).
  * - Un plan se aprueba una sola vez.
  * - .209 (dueño, 05/12/2026, «apruebo»): solo el último plan y solo dentro de las 24 horas (PlanService::state). Al aprobar
- *   se revisa que cada origen tenga las piezas (lo disponible menos lo que ya está en traslados que no salen; desde el plan
- *   «.227», sin los que esperan una compra que todavía no llegó: esas piezas salen de la compra). Si el dueño baja una
+ *   se revisa que cada origen tenga las piezas (lo disponible menos lo que ya está en traslados que no salen; desde la
+ *   .235, sin los que esperan una compra que todavía no llegó: esas piezas salen de la compra). Si el dueño baja una
  *   compra, los traslados que la reparten bajan en la misma proporción (cada destino, también el que recibe, pierde su
  *   parte).
  */
@@ -245,7 +245,7 @@ class PlanApproval
     /**
      * .209: antes de aprobar, si el plan todavía vale y cuánto tiene libre el origen de cada traslado que no sale de una
      * compra (lo disponible menos lo que ya va en traslados que no salen, sin los que esperan una compra que todavía no
-     * llegó: plan «.227»). id de la recomendación => piezas.
+     * llegó: .235). id de la recomendación => piezas.
      */
     public function check(int $forecastId): array
     {
@@ -262,7 +262,7 @@ class PlanApproval
 
     /**
      * Lo que un almacén puede mandar de un producto y talla: lo disponible menos lo que ya está en traslados que no salen.
-     * Plan «.227» (inventario-10; dueño, 14/12/2026): sin los que esperan una compra que todavía no llegó (ni los de una
+     * .235 (inventario-10; dueño, 14/12/2026): sin los que esperan una compra que todavía no llegó (ni los de una
      * compra cancelada o atrasada, que tampoco pueden salir): esas piezas salen de la compra, no de lo que hay hoy. Es el
      * mismo número que «En X hay N libres» (check y freeMap) y que la revisión al aprobar.
      */

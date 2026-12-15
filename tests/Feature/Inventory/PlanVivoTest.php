@@ -251,7 +251,7 @@ it('el bulto con tallas fijas: las tallas tienen que ser del producto y el bulto
 
 /**
  * Un plan generado de verdad (con sus datos guardados): 10 disponibles, 2 por día, el proveedor tarda 3 días: se compran 12.
- * Plan «.227»: $tweak cambia los datos antes de generarlo (PlanData está simulado: los proveedores van en los datos).
+ * .235: $tweak cambia los datos antes de generarlo (PlanData está simulado: los proveedores van en los datos).
  */
 function pvGenerado(?callable $tweak = null): array
 {
@@ -269,7 +269,7 @@ function pvGenerado(?callable $tweak = null): array
 it('recalcular con tus cambios no guarda nada y da lo mismo con los mismos cambios', function () {
     $plan = pvGenerado();
     expect($plan['purchases'][0]['recommended'])->toBe(12)->and($plan['editable'])->toBeTrue()
-        ->and($plan['supplier_recalc'])->toBeFalse();   // plan «.227»: datos sin las opciones de proveedor (como un plan de antes)
+        ->and($plan['supplier_recalc'])->toBeFalse();   // .235: datos sin las opciones de proveedor (como un plan de antes)
     $n = DB::table('inventory_forecasts')->count();
     $same = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/simulate", ['constraints' => []])->assertOk()->json('plan.purchases.0.recommended');
     $mine = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/simulate", ['constraints' => ['purchases' => ['50|0' => 6]]])->assertOk()->json('plan');
@@ -369,7 +369,7 @@ it('la revisión antes de aprobar: los avisos con números siempre, y la IA (o s
     $sin = $reviewer->review($plan);
     expect([$sin['source'], $sin['unknown_numbers']])->toBe(['example', []]);
 
-    // Plan «.227» (ia-6; dueño, 14/12/2026: «el texto de la IA del plan pasa por el control de números»; 15/12/2026, pregunta 2
+    // .235 (ia-6; dueño, 14/12/2026: «el texto de la IA del plan pasa por el control de números»; 15/12/2026, pregunta 2
     // (A): solo $ y %): $400,00 (80 × $5,00) y $20,00 están en los datos; $999,00 y el 45 % no
     config(['services.openai.key' => 'clave-de-prueba']);
     $ai = ['resumen' => 'El plan compra por $400,00.', 'porque' => [],
@@ -406,7 +406,7 @@ it('sin proveedor el plan se aprueba igual: queda «Por conseguir» y sus trasla
     $toGet = $this->getJson('/api/finance/replenishment/batches')->assertOk()->json('to_get');
     expect($toGet)->toHaveCount(1)
         ->and([$toGet[0]['product'], $toGet[0]['quantity'], $toGet[0]['sizes']])->toBe(['Comprimax', 12, 'S 8, M 4'])
-        ->and($toGet[0]['warehouse'])->toBeNull();          // plan «.227»: sin «Llega a», no dice dónde llega (con «Llega a»: la prueba de abajo)
+        ->and($toGet[0]['warehouse'])->toBeNull();          // .235: sin «Llega a», no dice dónde llega (con «Llega a»: la prueba de abajo)
 
     // El dueño la consigue y la registra en Compras: sale de «Por conseguir»
     Carbon::setTestNow(now()->addHour());
@@ -415,9 +415,9 @@ it('sin proveedor el plan se aprueba igual: queda «Por conseguir» y sus trasla
     expect($this->getJson('/api/finance/replenishment/batches')->json('to_get'))->toBe([]);
 });
 
-// Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo;
+// .235 (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo;
 // respeta «Llega a» sin proveedor»)
-it('aprobar con otro proveedor usa su plazo: el pedido dice cuándo llega con lo que tarda él (plan «.227»)', function () {
+it('aprobar con otro proveedor usa su plazo: el pedido dice cuándo llega con lo que tarda él (.235)', function () {
     DB::table('suppliers')->insert(['id' => 2, 'name' => 'Cristóbal']);
     $plan = pvGenerado(fn (PlanFixture $f) => $f->supplierOption(50, 2, 'Cristóbal', 10, 1));
     // revisión del 15/12/2026: el plan dice si elegir otro proveedor rehace las cuentas (uno de antes no guardó las opciones)
@@ -437,7 +437,7 @@ it('aprobar con otro proveedor usa su plazo: el pedido dice cuándo llega con lo
         ->and((float) json_decode((string) $rec->detail, true)['lead_time_days'])->toBe(10.0);
 });
 
-it('«Llega a» sin proveedor: el plan reparte desde ahí, pero al aprobar queda «Por conseguir», dice dónde llega y sus traslados esperan (plan «.227»)', function () {
+it('«Llega a» sin proveedor: el plan reparte desde ahí, pero al aprobar queda «Por conseguir», dice dónde llega y sus traslados esperan (.235)', function () {
     // sin proveedor; el 1 vende 1 por día y el 2 (la misma ciudad) 3
     $plan = pvGenerado(fn (PlanFixture $f) => $f->warehouse(2, 1)->product(50, [], null)->stock(1, 50, 0)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 3));
     $sim = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/simulate", ['constraints' => ['receiving' => [50 => 1]]])->assertOk()->json('plan');

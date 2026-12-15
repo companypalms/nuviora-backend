@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Cache;
  * veces (caché). Sin clave (esta PC) sale un ejemplo; si la IA falla, quedan los avisos con números. Va sin datos de
  * clientes: solo productos, almacenes y números.
  *
- * Plan «.227» (ia-6; dueño, 14/12/2026: «el texto de la IA del plan pasa por el control de números; sus avisos marcados como
+ * .235 (ia-6; dueño, 14/12/2026: «el texto de la IA del plan pasa por el control de números; sus avisos marcados como
  * «de la IA»»; 15/12/2026, pregunta 2 (A): solo $ y %): lo que escribe la IA pasa por el mismo control de los reportes
  * (Metrics\Reports\TextCheck: montos en $ y porcentajes que no están en lo que leyó). Lo que no está sale en 'unknown_numbers'
  * y la pantalla lo avisa en rojo. Por eso el resumen que lee lleva los montos escritos como en la pantalla ("$1.234,50") y los
@@ -40,10 +40,10 @@ class PlanReviewer
         $ai = Cache::remember('plan-review:' . md5((string) $input), now()->addHours(12), fn () => $this->ai->ask('revision_plan', self::INSTRUCTIONS, self::SCHEMA, (string) $input) ?? false);
 
         return ['checks' => $checks, 'ai' => $ai ?: null, 'source' => $ai ? 'ai' : 'error',
-            'unknown_numbers' => $ai ? TextCheck::unknown($this->written($ai), (string) $input) : []]; // plan «.227»
+            'unknown_numbers' => $ai ? TextCheck::unknown($this->written($ai), (string) $input) : []]; // .235
     }
 
-    /** Plan «.227» (ia-6): todo lo que escribió la IA (el resumen, sus avisos y el porqué), para el control de números. */
+    /** .235 (ia-6): todo lo que escribió la IA (el resumen, sus avisos y el porqué), para el control de números. */
     private function written(array $ai): string
     {
         return implode("\n", array_merge([(string) ($ai['resumen'] ?? '')], array_map(fn ($x) => (string) ($x['texto'] ?? ''), (array) ($ai['avisos'] ?? [])),
@@ -123,7 +123,7 @@ class PlanReviewer
         $transfers = $plan['transfers'];
         usort($transfers, fn ($a, $b) => $b['quantity'] <=> $a['quantity']);
 
-        // Plan «.227» (ia-6): los montos y los porcentajes escritos como en la pantalla, para que el control de números los encuentre
+        // .235 (ia-6): los montos y los porcentajes escritos como en la pantalla, para que el control de números los encuentre
         $budget = $plan['budget'] ?? null;
         if (is_array($budget) && isset($budget['total'])) {
             $budget['total'] = self::money((float) $budget['total']);

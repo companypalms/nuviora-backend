@@ -93,9 +93,9 @@ describe('la foto de la noche', function () {
             ->and(DB::table('stock_daily_snapshots')->where('warehouse_id', 9)->count())->toBe(0);
     });
 
-    // Plan «.227» (inventario-1; dueño, 14/12/2026: «la foto nocturna guarda también las tallas en 0 y el plan cuenta los días
+    // .235 (inventario-1; dueño, 14/12/2026: «la foto nocturna guarda también las tallas en 0 y el plan cuenta los días
     // sin stock talla por talla»)
-    it('una talla en 0 deja su fila si tuvo stock en ese almacén en los 30 días anteriores (plan «.227»)', function () {
+    it('una talla en 0 deja su fila si tuvo stock en ese almacén en los 30 días anteriores (.235)', function () {
         DB::table('stock_daily_snapshots')->insert(['snapshot_date' => '2026-11-06', 'warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 602,
             'stock' => 3, 'available' => 3, 'source' => 'night']);   // hace 30 días: la M tenía 3
         app(DailySnapshot::class)->take();
@@ -109,7 +109,7 @@ describe('la foto de la noche', function () {
         expect(fdFila('2026-12-06', 2, 60, 602))->toBeNull();
     });
 
-    it('la talla que ya no está en el almacén también deja su fila; un 0 no alarga la ventana; sin el producto, no (plan «.227»)', function () {
+    it('la talla que ya no está en el almacén también deja su fila; un 0 no alarga la ventana; sin el producto, no (.235)', function () {
         DB::table('stock_daily_snapshots')->insert([
             ['snapshot_date' => '2026-12-01', 'warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 603, 'stock' => 2, 'available' => 2, 'source' => 'night'],
             ['snapshot_date' => '2026-12-05', 'warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 604, 'stock' => 0, 'available' => 0, 'source' => 'night'],

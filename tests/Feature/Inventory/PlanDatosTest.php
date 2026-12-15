@@ -182,9 +182,9 @@ it('los días sin stock salen de la foto diaria: empezó el día sin nada libre 
     expect($in['stockout_days']['2|50'] ?? null)->toBe([3 => true]);
 });
 
-// Plan «.227» (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»; 15/12/2026, pregunta 3 (A):
+// .235 (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»; 15/12/2026, pregunta 3 (A):
 // las piezas sin talla se quedan así, y esas noches se mira el producto entero)
-it('los días sin stock van talla por talla; con piezas sin talla o con el relleno, se mira el producto entero (plan «.227»)', function () {
+it('los días sin stock van talla por talla; con piezas sin talla o con el relleno, se mira el producto entero (.235)', function () {
     $foto = fn (string $d, int $p, int $v, int $free, string $source = 'night') => DB::table('stock_daily_snapshots')->insert(['snapshot_date' => $d,
         'warehouse_id' => 2, 'product_id' => $p, 'variant_id' => $v, 'stock' => $free, 'available' => $source === 'night' ? $free : null, 'source' => $source]);
     $foto('2026-12-05', 60, 0, 0, 'backfill');          // el relleno: solo el producto, en 0 (empezó así el 6: hace 4 días)
@@ -236,7 +236,7 @@ it('lo que ya viene: un traslado aprobado que no sale; y una compra atrasada má
         ->and(array_column($in['overdue_purchases'], 'quantity'))->toBe([10]);
 });
 
-// Plan «.227» (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra llega»)
+// .235 (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra llega»)
 
 /** Una compra por recibir (o en otro estado) de 20 Solo Brillo al almacén principal, y su traslado de 8 a PYP que la espera. */
 function pdCompraConTraslado(string $status = 'pending', ?string $expected = '2026-12-13'): array
@@ -248,7 +248,7 @@ function pdCompraConTraslado(string $status = 'pending', ?string $expected = '20
     return [$id, $transfer];
 }
 
-it('un traslado que espera una compra que no llegó cuenta el día que llega la compra (plan «.227»)', function () {
+it('un traslado que espera una compra que no llegó cuenta el día que llega la compra (.235)', function () {
     [$id] = pdCompraConTraslado();
     $in = app(PlanData::class)->build(7);
     expect($in['stock']['1|50|0']['available'])->toBe(30)                       // no 22: esas 8 salen de la compra
@@ -279,7 +279,7 @@ it('un traslado que espera una compra que no llegó cuenta el día que llega la 
     }
 });
 
-it('«En X hay N libres» no resta lo que espera una compra que no llegó (plan «.227»)', function () {
+it('«En X hay N libres» no resta lo que espera una compra que no llegó (.235)', function () {
     [$id] = pdCompraConTraslado();
     $libre = fn () => app(PlanApproval::class)->freeMap([['depends_on_purchase' => false, 'from_warehouse_id' => 1, 'product_id' => 50, 'variant_id' => null]]);
     expect($libre())->toBe(['1|50|0' => 30]);
@@ -287,7 +287,7 @@ it('«En X hay N libres» no resta lo que espera una compra que no llegó (plan 
     expect($libre())->toBe(['1|50|0' => 22]);
 });
 
-it('un traslado pendiente: normal, espera una compra, o su compra ya no cuenta (plan «.227»)', function () {
+it('un traslado pendiente: normal, espera una compra, o su compra ya no cuenta (.235)', function () {
     [$id, $transfer] = pdCompraConTraslado();
     $estado = fn () => InventoryTransfers::waitOf($transfer->fresh(), '2026-12-10');
     expect($estado())->toBe(InventoryTransfers::WAITS_PURCHASE);
@@ -341,8 +341,8 @@ it('el proveedor es el de la última compra, con su almacén y lo que tardó; si
     expect($proveedor())->toBe([2, 'Cristóbal', 1, 2.0]);
 });
 
-// Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo»)
-it('el plan lleva las opciones de cada proveedor, para rehacer las cuentas si el dueño elige otro (plan «.227»)', function () {
+// .235 (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo»)
+it('el plan lleva las opciones de cada proveedor, para rehacer las cuentas si el dueño elige otro (.235)', function () {
     DB::table('suppliers')->insert([['id' => 2, 'name' => 'Cristóbal', 'min_order_units' => 40], ['id' => 3, 'name' => 'Configurado', 'min_order_units' => null]]);
     DB::table('suppliers')->insert(['id' => 4, 'name' => 'Inactivo', 'is_active' => false]);
     DB::table('supplier_products')->insert([
