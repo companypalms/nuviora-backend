@@ -724,6 +724,9 @@ class MetaDecisions
             // .124: los batches vivos que ya se probaron y siguen con gasto mínimo, los que todavía se prueban y los que se prueban sin mínimo
             // .130: no se quita el del mejor (el de CPA más bajo en 7 días) ni el de los que venden en la C o debajo
             $mins = self::testedMins($f, $out, $id, in_array($action['key'], ['hold_prune', 'intervene'], true), now()->toDateTimeString(), (int) $s['min_spend_days'], $c['target']);
+            // meta-ads-5 (la versión del botón Aprobar): al bajar al mínimo de la escalera, los gastos mínimos que no caben en $25
+            $floorMins = $action['key'] === 'decrease' && !empty($action['floor']) && ($action['to'] ?? null)
+                ? self::floorMins($f, $out, $id, $mins, (float) $action['to']) : null;
             // .82: los números de la ciudad, para la frase de cada tarea del análisis ("$10,29 por compra; tu límite es $7,22")
             $out['campaigns'][$id]['numbers'] = ['spend3' => (float) ($w3['totals']['spend'] ?? 0), 'purchases3' => (float) ($w3['totals']['purchases'] ?? 0),
                 'c' => $c['target'], 'be' => $c['break_even'], 'source' => $c['target_source'] ?? null, 'budget' => $budget,
@@ -735,6 +738,7 @@ class MetaDecisions
                 // .220: con pocos anuncios corriendo, la escalera lanza más de un batch
                 'launch_min' => (int) ($action['launch'] ?? 0),
                 'mins' => ['off' => $mins['off'], 'keep' => $mins['keep'], 'stays' => $mins['stays']],
+                'floor_mins' => $floorMins,
                 // .166: el ganador que descansa y se revive hoy: no en un producto que no está normal, sin stock, Malo ni con un
                 // cambio grande en 24 horas (y la lista lo da solo si la ciudad no tiene otro cambio grande hoy)
                 'revive' => $cityMode === 'normal' && !$noStock && !($worth['stop'] && !$delivers) && $recent === null ? ($out['campaigns'][$id]['revive'] ?? null) : null,
@@ -1022,6 +1026,76 @@ class MetaDecisions
         }
 
         return $res;
+    }
+
+    /**
+     * meta-ads-5 (la versión del botón Aprobar): al bajar al mínimo de la escalera («Baja el presupuesto a $25,00 por día»,
+     * regla 24), Meta no deja que los gastos mínimos de los conjuntos prendidos sumen más que el presupuesto de la campaña.
+     * Si no caben en $to, cuáles se quitan antes, en este orden (la opción A del dueño, que cuida la regla 29 «A quién no»):
+     * siempre (a) los de los conjuntos que ya no muestran anuncios y (b) los que la regla 29 ya manda quitar ($mins['off']);
+     * si con eso no cabe, (c) los de los batches que todavía se prueban ($mins['keep']), del más viejo al más nuevo; y solo
+     * si aún no cabe, (d) los que venden en tu C ($mins['stays']), del CPA de 7 días más alto al más bajo: el mejor, el último.
+     * En (c) y (d), uno por uno hasta que lo que queda sea $to o menos. Si caben, null. PHP puro.
+     *
+     * "Prendido" es lo mismo que cuenta «Aprobar» (MetaApply::context): el estado configurado (status_on, AdFacts), también
+     * si Meta todavía no lo muestra (en revisión); los hechos de antes solo traen 'active'. keep y stays no traen el id del
+     * ad set (testedMins): se cruzan por su nombre dentro de la campaña.
+     *
+     * @param array{off: list<array{id: string, adset: string, min: float, why: string}>, keep: list<array{adset: string, min: float}>, stays: list<array{adset: string, min: float, cpa: ?float, best: bool}>} $mins testedMins
+     * @return array{total: float, to: float, off: list<array{id: string, adset: string, min: float, why: string}>, left: float, stay: list<array{adset: string, min: float}>}|null
+     */
+    public static function floorMins(array $f, array $out, string $campaignId, array $mins, float $to): ?array
+    {
+        $sets = array_filter($f['adsets'] ?? [], fn ($set) => (string) ($set['campaign_meta_id'] ?? '') === $campaignId
+            && ($set['status_on'] ?? $set['active'] ?? false) && (float) ($set['min_spend'] ?? 0) > 0);
+        $total = round(array_sum(array_map(fn ($set) => (float) $set['min_spend'], $sets)), 2);
+        if ($total <= $to + 0.005) {
+            return null;
+        }
+        $money = AdRules::money($to);
+        $off = [];
+        $left = $total;
+        $take = function (string $id, string $why) use (&$off, &$left, $sets): void {
+            if (isset($sets[$id]) && !isset($off[$id])) {
+                $off[$id] = ['id' => $id, 'adset' => (string) $sets[$id]['name'], 'min' => (float) $sets[$id]['min_spend'], 'why' => $why];
+                $left = round($left - (float) $sets[$id]['min_spend'], 2);
+            }
+        };
+        $byName = fn (string $name) => (string) (array_search($name, array_map(fn ($set) => (string) $set['name'], $sets), true) ?: '');
+        // (a) siempre: los que ya no muestran anuncios
+        $live = self::liveSets($f, $out, $campaignId, false);
+        foreach ($sets as $id => $set) {
+            if (!isset($live[(string) $id])) {
+                $take((string) $id, ($set['active'] ?? false) ? 'no le quedan anuncios corriendo' : 'Meta no lo está mostrando');
+            }
+        }
+        // (b) siempre: los que la regla 29 ya manda quitar
+        foreach ($mins['off'] ?? [] as $o) {
+            $take((string) $o['id'], 'ya se probó (' . $o['why'] . ')');
+        }
+        // (c) si no cabe: los que todavía se prueban, del más viejo al más nuevo
+        $keep = array_values(array_filter(array_map(fn ($k) => $byName((string) $k['adset']), $mins['keep'] ?? [])));
+        usort($keep, fn ($a, $b) => strcmp((string) ($sets[$a]['created_time'] ?? ''), (string) ($sets[$b]['created_time'] ?? '')));
+        foreach ($keep as $id) {
+            if ($left <= $to + 0.005) {
+                break;
+            }
+            $take($id, "todavía se prueba, pero con {$money} no cabe");
+        }
+        // (d) si aún no cabe: los que venden en tu C, del CPA más alto al más bajo (el mejor, el último)
+        $stays = $mins['stays'] ?? [];
+        usort($stays, fn ($a, $b) => ((bool) ($a['best'] ?? false) <=> (bool) ($b['best'] ?? false)) ?: ((float) ($b['cpa'] ?? 0) <=> (float) ($a['cpa'] ?? 0)));
+        foreach ($stays as $st) {
+            if ($left <= $to + 0.005) {
+                break;
+            }
+            if ($id = $byName((string) $st['adset'])) {
+                $take($id, ($st['best'] ?? false) ? "es el mejor, pero con {$money} no cabe" : "vende en tu C, pero con {$money} no cabe");
+            }
+        }
+
+        return ['total' => $total, 'to' => $to, 'off' => array_values($off), 'left' => max(0.0, $left),
+            'stay' => array_values(array_map(fn ($set) => ['adset' => (string) $set['name'], 'min' => (float) $set['min_spend']], array_diff_key($sets, $off)))];
     }
 
     /**

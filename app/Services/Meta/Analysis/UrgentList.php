@@ -161,8 +161,11 @@ final class UrgentList
                         'where' => $short . ($c['city'] ? " · {$c['city']}" : ''), 'title' => self::cooling($cool), 'steps' => [], 'batches' => [],
                         'why' => self::cooledBy($cool), 'detail' => array_values(array_filter([...self::numbers($n), $a['reading'], $a['proposal']]))];
                 }
-                // .124: los batches que ya se probaron y siguen con gasto mínimo (no donde la campaña se pausa ni en un producto en pausa)
-                if (($n['mins']['off'] ?? []) && !in_array($kind, ['pause_city', 'not_sold', 'product_off'], true) && !in_array($mode, ['paused', 'abandoned'], true)) {
+                // .124: los batches que ya se probaron y siguen con gasto mínimo (no donde la campaña se pausa ni en un producto en pausa).
+                // meta-ads-5 (la versión del botón Aprobar): tampoco el día que se baja al mínimo con mínimos que no caben: van dentro
+                // de esa misión («Primero quita el gasto mínimo de…»)
+                if (($n['mins']['off'] ?? []) && !in_array($kind, ['pause_city', 'not_sold', 'product_off'], true) && !in_array($mode, ['paused', 'abandoned'], true)
+                    && empty($n['floor_mins']['off'])) {
                     $items[] = $base + self::minSpend((int) $p['product_id'], $c, $n, $short);
                 }
                 // .166: revivir un ganador que descansa, solo si la ciudad no tiene otro cambio grande hoy (mantener o podar, sin lanzar)
@@ -198,7 +201,7 @@ final class UrgentList
                     // .155: los de la banca que el sistema puede subir solo a esta campaña (prender una campaña, no)
                     'upload' => $wait || $kind === 'relaunch' ? [] : self::uploads($mission['batches'], (string) $c['campaign_meta_id'], self::newMin($c['campaign'] ?? null, $n)),
                     // .190: lo que el sistema cambia solo en Meta si el dueño lo aprueba (subir, bajar o devolver la subida)
-                    'budget' => self::budget($kind, $a, (string) $c['campaign_meta_id'], $wait),
+                    'budget' => self::budget($kind, $a, (string) $c['campaign_meta_id'], $wait, $n),
                     // .191: lo que «Aprobar y apagar en Meta» apaga solo (la campaña, o los anuncios que se podan)
                     'turn_off' => self::turnOff($kind, (string) $c['campaign_meta_id'], $n, $wait || isset($stopCity[(string) $c['city']])),
                     // .192: los batches de otra ciudad que el sistema duplica solo aquí (prender una campaña, no)
@@ -529,15 +532,22 @@ final class UrgentList
         return !$skipPrune && in_array($kind, ['intervene', 'hold_prune'], true) && $ads ? ['type' => 'ads', 'campaign' => $campaign, 'ads' => $ads] : null;
     }
 
-    /** `.190`: la campaña y de cuánto a cuánto, en las misiones de presupuesto que se pueden aprobar; si no, null. */
-    private static function budget(string $kind, array $a, string $campaign, bool $wait): ?array
+    /**
+     * `.190`: la campaña y de cuánto a cuánto, en las misiones de presupuesto que se pueden aprobar; si no, null. meta-ads-5 (la
+     * versión del botón Aprobar): al bajar al mínimo, los gastos mínimos que «Aprobar» quita antes (MetaDecisions::floorMins).
+     */
+    private static function budget(string $kind, array $a, string $campaign, bool $wait, ?array $n = null): ?array
     {
         $from = (float) ($a['from'] ?? 0);
         $to = (float) ($a['to'] ?? 0);
+        if ($wait || $campaign === '' || !in_array($kind, ApplyRules::KINDS, true) || $from <= 0 || $to <= 0) {
+            return null;
+        }
+        // .220: bajar al mínimo antes de pausar (la única bajada de más de un 20 % de una vez)
+        $floor = !empty($a['floor']) && $to < $from;
+        $mins = $floor ? array_map(fn ($o) => ['id' => (string) $o['id'], 'adset' => (string) $o['adset'], 'min' => (float) $o['min']], $n['floor_mins']['off'] ?? []) : [];
 
-        return !$wait && $campaign !== '' && in_array($kind, ApplyRules::KINDS, true) && $from > 0 && $to > 0
-            // .220: bajar al mínimo antes de pausar (la única bajada de más de un 20 % de una vez)
-            ? ['campaign' => $campaign, 'from' => round($from, 2), 'to' => round($to, 2)] + (!empty($a['floor']) && $to < $from ? ['floor' => true] : []) : null;
+        return ['campaign' => $campaign, 'from' => round($from, 2), 'to' => round($to, 2)] + ($floor ? ['floor' => true] : []) + ($mins ? ['mins' => $mins] : []);
     }
 
     private static function money(string $kind, array $a, ?array $n): ?array
@@ -710,6 +720,12 @@ final class UrgentList
             default => [(string) $a['label'], array_values(array_filter([$open, $a['proposal'] ?? null]))],
         };
 
+        // meta-ads-5 (la versión del botón Aprobar): al bajar al mínimo con gastos mínimos que no caben en $25, primero se quitan
+        if ($kind === 'decrease' && !empty($a['floor']) && ($fm = $n['floor_mins'] ?? null) && ($fm['off'] ?? [])) {
+            array_splice($steps, 1, 0, [self::floorStep($fm)]);
+            $lines = [...self::floorLines($fm), ...$lines];
+        }
+
         // .102: los de la banca que lanza (podar e intervenir; en liquidación no entran creativos)
         $batches = (in_array($kind, self::FEEDS, true) || $kind === 'relaunch') && $mode !== 'liquidation' ? self::bankCodes($launch) : [];
 
@@ -843,6 +859,36 @@ final class UrgentList
         }
 
         return ($n['c'] ?? null) ? [(float) $n['c'], 'tu C aquí'] : null;
+    }
+
+    /**
+     * meta-ads-5 (la versión del botón Aprobar): el paso de quitar los gastos mínimos que no caben al bajar al mínimo, con
+     * sus nombres y montos (MetaDecisions::floorMins). @param array{to: float, off: list<array{adset: string, min: float}>} $fm
+     */
+    private static function floorStep(array $fm): string
+    {
+        $off = $fm['off'];
+        $same = count(array_unique(array_map(fn ($o) => (string) $o['min'], $off))) === 1;
+        $names = CreativeCalls::join(array_map(fn ($o) => self::q($o['adset']) . ($same && count($off) > 1 ? '' : ' (' . AdRules::money($o['min']) . ')'), $off));
+
+        return "Primero quita el gasto mínimo de {$names}" . ($same && count($off) > 1 ? ' (' . AdRules::money($off[0]['min']) . ' cada uno)' : '')
+            . ': en ' . (count($off) === 1 ? 'ese conjunto' : 'cada conjunto') . ', «Presupuesto y calendario» › «Límites de gasto del conjunto de anuncios», borra '
+            . 'el mínimo diario y publica. Sin eso, Meta no deja bajar a ' . AdRules::money($fm['to']) . '.';
+    }
+
+    /** meta-ads-5: por qué se quitan esos gastos mínimos, cada uno con su porqué, y cuáles se quedan (para «¿Por qué?»). */
+    private static function floorLines(array $fm): array
+    {
+        $gone = round(array_sum(array_column($fm['off'], 'min')), 2);
+        $stay = $fm['stay'] ?? [];
+
+        return array_values(array_filter([
+            'Los gastos mínimos de sus conjuntos prendidos suman ' . AdRules::money($fm['total']) . ' por día: con ' . AdRules::money($fm['to']) . ' no caben. Se quitan '
+                . AdRules::money($gone) . ' y quedan ' . AdRules::money($fm['left']) . '.',
+            ...array_map(fn ($o) => self::q($o['adset']) . ': mínimo ' . AdRules::money($o['min']) . " · {$o['why']}.", $fm['off']),
+            $stay ? (count($stay) === 1 ? 'Se queda con su mínimo: ' : 'Se quedan con su mínimo: ') . CreativeCalls::join(array_map(fn ($o) => self::q($o['adset']), $stay)) . '.' : null,
+            'Quitar un gasto mínimo no es un cambio grande: no frena la bajada.',
+        ]));
     }
 
     /** `.124`: los parámetros de URL de un anuncio nuevo (los de la `.53`: dicen de qué anuncio viene cada pedido). */

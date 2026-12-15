@@ -27,6 +27,9 @@ use Illuminate\Validation\ValidationException;
  * - "Quita el gasto mínimo": lo pone en 0, que es como Meta lo quita.
  * Antes de aprobar se ve la lista exacta, leída en Meta en ese momento; lo que ya está apagado se salta. Solo apaga: nunca
  * borra. Después lo vuelve a leer para confirmarlo, guarda la foto y, si la misión solo apagaba, la marca hecha.
+ *
+ * meta-ads-5 (la versión del botón Aprobar): «Baja el presupuesto a $25,00 por día» quita antes los gastos mínimos que no
+ * caben (liveMins y removeMins, que usa MetaApply); su fila va con la clave de la misión + MIN_SUFFIX.
  */
 class MetaTurnOff
 {
@@ -38,6 +41,9 @@ class MetaTurnOff
 
     /** Las misiones que solo apagan: hecho todo, se marcan solas (las de podar también lanzan un batch: esas las marcas tú). */
     public const SELF_MARK = ['stop_creatives', 'pause_city', 'not_sold', 'product_off', 'min_spend'];
+
+    /** meta-ads-5: la fila de los gastos mínimos que quita la bajada al mínimo, con la clave de su misión + esto. */
+    public const MIN_SUFFIX = '#min';
 
     /** Lo que se lee de cada cosa antes y después. */
     private const FIELDS = [
@@ -127,6 +133,55 @@ class MetaTurnOff
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * meta-ads-5: los gastos mínimos que la bajada al mínimo quita antes, leídos en Meta ahora, en el orden de la misión: si
+     * todavía hay que quitarlos (todo), su mínimo y lo que lo impide (error, note).
+     *
+     * @return list<array{id: string, name: ?string, level: string, campaign: string, account: ?int, min: ?float, todo: bool, note: ?string, error: ?string}>
+     */
+    public function liveMins(MetaAnalysis $analysis, string $campaignId, array $adsetIds): array
+    {
+        $order = array_flip(array_map('strval', $adsetIds));
+        $targets = $this->targets($analysis, ['type' => 'min_spend', 'campaign' => $campaignId, 'adsets' => array_keys($order)]);
+        usort($targets, fn ($a, $b) => ($order[$a['id']] ?? 0) <=> ($order[$b['id']] ?? 0));
+
+        return $this->live($targets, 'min_spend');
+    }
+
+    /**
+     * meta-ads-5: quita esos gastos mínimos (liveMins, los que todavía hay que quitar), uno por uno, y los vuelve a leer. Anota
+     * todo en la fila de la clave + MIN_SUFFIX. Al volver a intentar, junta lo de antes con lo nuevo (lo que ya quedó quitado
+     * cuenta), para que el texto diga el total. No marca la misión ni avisa: eso lo hace MetaApply después de bajar.
+     */
+    public function removeMins(MetaAnalysis $analysis, string $key, array $todo, ?User $by): MetaAction
+    {
+        $action = MetaAction::firstOrNew(['meta_analysis_id' => $analysis->id, 'mission_key' => $key . self::MIN_SUFFIX]);
+        $ids = array_column($todo, 'id');
+        $before = array_values(array_filter((array) ($action->before['targets'] ?? []), fn ($t) => !in_array($t['id'] ?? null, $ids, true)));
+        $kept = array_values(array_filter((array) ($action->after['targets'] ?? []), fn ($r) => ($r['ok'] ?? false) && !in_array($r['id'] ?? null, $ids, true)));
+        $action->fill([
+            'kind' => self::TYPES['min_spend'], 'campaign_meta_id' => (string) ($todo[0]['campaign'] ?? ''), 'meta_ad_account_id' => $todo[0]['account'] ?? null,
+            'before' => ['targets' => [...$before, ...array_map(fn ($t) => ['id' => $t['id'], 'name' => $t['name'], 'level' => $t['level'],
+                'status' => $t['now']['status'] ?? null, 'min' => $t['min'] ?? null], $todo)]],
+            'status' => 'running', 'error' => null, 'simulated' => MetaUploadGateway::simulated(), 'requested_by' => $by?->id, 'finished_at' => null,
+        ])->save();
+
+        $results = $kept;
+        foreach ($todo as $t) {
+            $results[] = $this->turnOff($t, 'min_spend');
+        }
+        $ok = count(array_filter($results, fn ($r) => $r['ok']));
+        $firstError = collect($results)->first(fn ($r) => !$r['ok'])['error'] ?? null;
+        $status = match (true) {
+            $ok === count($results) => 'done',
+            $ok === 0 => 'failed',
+            default => 'partial',
+        };
+        $action->fill(['status' => $status, 'error' => $status === 'done' ? null : $firstError, 'after' => ['targets' => $results], 'finished_at' => now()])->save();
+
+        return $action;
     }
 
     public static function present(MetaAction $a): array

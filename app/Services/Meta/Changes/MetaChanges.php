@@ -491,6 +491,13 @@ class MetaChanges
                 continue;
             }
             $items = array_values(array_filter($a['urgent'], fn ($i) => in_array($i['kind'] ?? null, ChangeRules::MISSIONS[$ch['kind']], true) && (int) ($i['product_id'] ?? 0) === $productId));
+            // meta-ads-5 (la versión del botón Aprobar): un gasto mínimo quitado va con «Baja el presupuesto…» solo si esa bajada
+            // al mínimo lo pidió (budget.mins), y siempre antes con «Quita el gasto mínimo» (la lista va por gravedad: la bajada primero)
+            if ($ch['kind'] === 'min_off') {
+                $order = array_flip(ChangeRules::MISSIONS['min_off']);
+                $items = array_values(array_filter($items, fn ($i) => $i['kind'] !== 'decrease' || !empty($i['budget']['mins'])));
+                usort($items, fn ($x, $y) => $order[$x['kind']] <=> $order[$y['kind']]);
+            }
             $pick = collect($items)->first(fn ($i) => str_contains((string) ($i['key'] ?? ''), ":{$ch['campaign']}:"))
                 ?? collect($items)->first(fn ($i) => $city !== null && ($i['city'] ?? null) === $city)
                 ?? collect($items)->first(fn ($i) => ($i['city'] ?? null) === null);

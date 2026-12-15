@@ -108,6 +108,26 @@ function noes190(ChangeGateway $meta, string $key = '9:120300000000001:scale'): 
     return (new MetaApply(fn () => $meta))->plan(MetaAnalysis::find(1), $key)['problems'];
 }
 
+/** Algo que el sistema ya hizo en la campaña («Aprobar» de otra misión), terminado a esa hora (sin los segundos de más). */
+function cambioDelSistema190(string $kind, \Carbon\CarbonInterface $at): \Carbon\CarbonInterface
+{
+    $at = $at->copy()->startOfSecond();
+    MetaAction::create(['meta_analysis_id' => null, 'mission_key' => "otro:{$kind}", 'kind' => $kind, 'campaign_meta_id' => '120300000000001',
+        'status' => 'done', 'finished_at' => $at]);
+
+    return $at;
+}
+
+/** El "no" de la espera entre cambios grandes, con las horas de «Reglas» y en hora de Venezuela. */
+function esperaGrande190(string $what, \Carbon\CarbonInterface $at, int $hours): string
+{
+    $at = $at->copy()->timezone(config('app.timezone'));
+    $until = $at->copy()->addHours($hours);
+
+    return 'El ' . $at->format('d/m') . ' a las ' . $at->format('H:i') . " {$what}, y tu regla es esperar {$hours} horas entre cambios grandes: se puede desde el "
+        . $until->format('d/m') . ' a las ' . $until->format('H:i') . ' (hora de Venezuela).';
+}
+
 beforeEach(function () {
     Schema::create('settings', function ($t) {
         $t->id();
@@ -293,14 +313,69 @@ describe('.190: lo que se revisa justo antes', function () {
         expect(noes190(metaPresupuesto190()))->toBe(['La cuenta está en COP, no en dólares: este cambio se hace a mano.']);
     });
 
-    it('un cambio grande a la vez: anuncios nuevos desde el análisis, o el sistema ya la cambió en 24 horas', function () {
+    it('un cambio grande a la vez: anuncios nuevos desde el análisis, o un cambio grande del sistema en las horas de «Reglas»', function () {
         DB::table('meta_ads')->insert(['campaign_meta_id' => '120300000000001', 'meta_id' => '9', 'created_time' => now()->subHour()]);
         expect(noes190(metaPresupuesto190()))->toBe(['Desde el análisis entraron anuncios nuevos en esta campaña: un cambio grande a la vez. Vuelve mañana.']);
 
         DB::table('meta_ads')->delete();
-        MetaAction::create(['meta_analysis_id' => null, 'mission_key' => 'otro', 'kind' => 'scale', 'campaign_meta_id' => '120300000000001',
-            'status' => 'done', 'finished_at' => now()->subHours(5)]);
-        expect(noes190(metaPresupuesto190()))->toBe(['El sistema ya cambió esta campaña hace menos de 24 horas: un cambio grande a la vez.']);
+        $at = cambioDelSistema190('scale', now()->subHours(5));
+        expect(noes190(metaPresupuesto190()))->toBe([esperaGrande190('el sistema subió el presupuesto', $at, 24)]);
+    });
+
+    // meta-ads-4 (la versión del botón Aprobar): apagar anuncios o quitar el gasto mínimo no son cambios grandes (regla 26)
+    it('apagar anuncios o quitar el gasto mínimo no frenan el presupuesto', function () {
+        cambioDelSistema190('ads_off', now()->subHour());
+        cambioDelSistema190('min_off', now()->subMinutes(30));
+        $meta = metaPresupuesto190();
+
+        expect(noes190($meta))->toBe([])
+            ->and(aprobar190($meta)->status)->toBe('done')
+            ->and($meta->calls[array_search('campaignBudget', array_column($meta->calls, 0), true)])->toBe(['campaignBudget', '120300000000001', 4000, 4800]);
+    });
+
+    it('revivir, duplicar o subir un batch sí frenan', function () {
+        cambioDelSistema190('revive', now()->subHours(3));
+        expect(noes190(metaPresupuesto190()))->toHaveCount(1)->and(noes190(metaPresupuesto190())[0])->toContain('el sistema revivió un anuncio');
+
+        MetaAction::query()->delete();
+        cambioDelSistema190('duplicate', now()->subHours(3));
+        expect(noes190(metaPresupuesto190())[0])->toContain('el sistema duplicó un batch');
+
+        // Un revivir que no terminó no cuenta (lo creado quedó apagado)
+        MetaAction::query()->update(['status' => 'failed']);
+        expect(noes190(metaPresupuesto190()))->toBe([]);
+
+        // Una subida que terminó antes del análisis (creado hace 2 horas): no son «anuncios nuevos desde el análisis», pero sí un cambio grande
+        $at = now()->subHours(3);
+        DB::table('meta_uploads')->insert(['campaign_meta_id' => '120300000000001', 'status' => 'done', 'finished_at' => $at]);
+        expect(noes190(metaPresupuesto190()))->toBe([esperaGrande190('el sistema subió un batch', $at, 24)]);
+    });
+
+    it('prenderla otra vez frena', function () {
+        $foto = fn (string $status, $at) => DB::table('meta_entity_snapshots')->insert(['meta_ad_account_id' => 5, 'level' => 'campaign', 'meta_id' => '120300000000001',
+            'status' => $status, 'effective_status' => $status, 'daily_budget' => 40, 'recorded_at' => $at]);
+        $foto('PAUSED', now()->subHours(30));
+        $foto('ACTIVE', $at = now()->subHour());
+        expect(noes190(metaPresupuesto190()))->toBe([esperaGrande190('la campaña se volvió a prender', $at, 24)]);
+
+        DB::table('meta_entity_snapshots')->delete();
+        $foto('ACTIVE', now()->subHours(30));
+        $foto('ACTIVE', now()->subHour());
+        expect(noes190(metaPresupuesto190()))->toBe([]);
+    });
+
+    it('las horas salen de «Reglas»', function () {
+        $at = cambioDelSistema190('scale', now()->subHours(5));
+        (new DecisionSettings())->save(['change_wait_hours' => 4]);
+        expect(noes190(metaPresupuesto190()))->toBe([]);
+
+        (new DecisionSettings())->save(['change_wait_hours' => 6]);
+        expect(noes190(metaPresupuesto190()))->toBe([esperaGrande190('el sistema subió el presupuesto', $at, 6)]);
+
+        MetaAction::query()->delete();
+        cambioDelSistema190('scale', now()->subHour());
+        (new DecisionSettings())->save(['change_wait_hours' => 0]);
+        expect(noes190(metaPresupuesto190()))->toBe([]);
     });
 
     it('bajar no deja menos que los gastos mínimos de sus conjuntos', function () {
@@ -371,7 +446,30 @@ describe('.190: el resto', function () {
     it('lo que muestra el plan: hoy en Meta, el cambio, el % y lo que se revisa', function () {
         $plan = (new MetaApply(fn () => metaPresupuesto190()))->plan(MetaAnalysis::find(1), '9:120300000000001:scale');
 
-        expect($plan)->toMatchArray(['ready' => true, 'from' => 40.0, 'to' => 48.0, 'pct' => 20.0, 'live' => 40.0, 'problems' => [], 'checks' => ApplyRules::CHECKS])
-            ->and($plan['campaign'])->toMatchArray(['name' => 'SOLO BRILLO | CCS | CBO', 'account' => 'Meloon 2']);
+        expect($plan)->toMatchArray(['ready' => true, 'from' => 40.0, 'to' => 48.0, 'pct' => 20.0, 'live' => 40.0, 'problems' => [], 'checks' => ApplyRules::checks(24.0)])
+            ->and($plan['campaign'])->toMatchArray(['name' => 'SOLO BRILLO | CCS | CBO', 'account' => 'Meloon 2'])
+            // meta-ads-4: la espera es la de «Reglas» y solo cuentan los cambios grandes
+            ->and($plan['checks'][2])->toBe('Que el sistema no le hizo otro cambio grande (presupuesto, revivir, duplicar, subir un batch o prenderla otra vez) en las '
+                . 'últimas 24 horas (tu número en «Reglas»). Apagar anuncios o quitar un gasto mínimo no cuentan.')
+            ->and(ApplyRules::checks(0.0)[2])->toBe('Tu espera entre cambios grandes está en 0 horas («Reglas»): no se espera.')
+            ->and($plan['mins'])->toBe([]);
+    });
+
+    // diseno-5 (la versión del botón Aprobar): «Hecho» pasa a texto solo si el sistema de verdad puede cambiar Meta
+    it('el panel sabe si alguna conexión puede cambiar Meta', function () {
+        expect(MetaApply::anyCanWrite())->toBeTrue();
+
+        DB::table('meta_connections')->update(['scopes' => json_encode(['ads_read'])]);
+        expect(MetaApply::anyCanWrite())->toBeFalse();
+
+        // Si Meta no dijo qué permisos tiene, cuenta como que sí (como ApplyRules::basic, que solo frena con un «no» claro)
+        DB::table('meta_connections')->update(['scopes' => null]);
+        expect(MetaApply::anyCanWrite())->toBeTrue();
+
+        DB::table('meta_connections')->insert(['id' => 2, 'name' => 'BM solo lee', 'scopes' => json_encode(['ads_read'])]);
+        expect(MetaApply::anyCanWrite())->toBeTrue();
+
+        DB::table('meta_connections')->delete();
+        expect(MetaApply::anyCanWrite())->toBeFalse();
     });
 });

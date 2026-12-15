@@ -64,7 +64,7 @@ class AdFacts
             ->get(['c.meta_id', 'c.name', 'c.product_id', 'c.city_id', 'ci.name as city', 'c.effective_status', 'c.missing_since', 'c.meta']);
         $campaignIds = $campaigns->pluck('meta_id')->map(fn ($v) => (string) $v)->all();
         $adsets = DB::table('meta_adsets')->whereIn('campaign_meta_id', $campaignIds ?: ['-'])
-            ->get(['meta_id', 'name', 'campaign_meta_id', 'effective_status', 'missing_since', 'batch_code', 'angle_code', 'concept', 'stage', 'created_time', 'meta']);
+            ->get(['meta_id', 'name', 'campaign_meta_id', 'status', 'effective_status', 'missing_since', 'batch_code', 'angle_code', 'concept', 'stage', 'created_time', 'meta']);
         $ads = DB::table('meta_ads')->whereIn('campaign_meta_id', $campaignIds ?: ['-'])
             ->get(['id', 'meta_id', 'name', 'campaign_meta_id', 'adset_meta_id', 'effective_status', 'missing_since', 'meta_creative_ref_id',
                 'creative_type', 'video_length', 'angle_code', 'batch_code', 'created_time']);
@@ -112,6 +112,9 @@ class AdFacts
             $out[$pid]['adsets'][(string) $s->meta_id] = [
                 'meta_id' => (string) $s->meta_id, 'name' => $s->name, 'campaign_meta_id' => (string) $s->campaign_meta_id,
                 'active' => $s->effective_status === 'ACTIVE' && $s->missing_since === null,
+                // meta-ads-5 (la versión del botón Aprobar): prendido como lo configuraste (también si Meta todavía no lo muestra,
+                // en revisión): es lo que cuenta «Aprobar» para los gastos mínimos (MetaApply::context, MetaDecisions::floorMins)
+                'status_on' => $s->status === 'ACTIVE' && $s->missing_since === null,
                 // .87: si ya no está en Meta, no se puede duplicar en otra ciudad
                 'missing' => $s->missing_since !== null,
                 'batch_code' => $s->batch_code, 'angle_code' => $s->angle_code, 'concept' => $s->concept, 'stage' => $s->stage,

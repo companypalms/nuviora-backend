@@ -12,11 +12,13 @@ use App\Models\MetaUpload;
 use App\Models\Setting;
 use App\Models\User;
 use App\Notifications\MetaWorkNotification;
+use App\Services\Meta\Decisions\DecisionSettings;
 use App\Services\Meta\Decisions\Rules\AdRules;
 use App\Services\Meta\MetaApiException;
 use App\Services\Meta\MetaSnapshots;
 use App\Services\Meta\Upload\MetaUploadGateway;
 use App\Services\Meta\Upload\UploadRules;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -28,8 +30,12 @@ use Illuminate\Validation\ValidationException;
  * - plan(): lo que hay en Meta ahora, lo que se va a cambiar y lo que lo impide (ApplyRules).
  * - approve(): vuelve a revisar todo con lo que hay en Meta en ese momento, cambia el presupuesto (MetaWriter: como mucho
  *   20 %), vuelve a leer para saber cómo quedó (hecho, no se hizo o no se sabe: nunca lo reintenta solo), guarda la foto
- *   para que la regla de las 24 horas corra desde ya, marca la misión "Lo hizo el sistema" y avisa en la campanita.
+ *   para que la espera entre cambios grandes corra desde ya, marca la misión "Lo hizo el sistema" y avisa en la campanita.
  * - El interruptor «Cambiar presupuestos» viene apagado; solo el Administrador aprueba.
+ * - meta-ads-4 (la versión del botón Aprobar): la espera entre cambios grandes es la de «Reglas» (change_wait_hours) y solo
+ *   cuentan los cambios grandes del sistema (recentBig); apagar anuncios o quitar un gasto mínimo no la frenan.
+ * - meta-ads-5: «Baja el presupuesto a $25,00 por día» con gastos mínimos que no caben en $25 (MetaDecisions::floorMins):
+ *   primero los quita (MetaTurnOff::removeMins, su fila es la clave de la misión + '#min') y, solo si los quitó todos, baja.
  */
 class MetaApply
 {
@@ -62,7 +68,10 @@ class MetaApply
             'where' => $item['where'] ?? null, 'kind' => $item['kind'], 'title' => $item['title'] ?? null,
             'from' => $from, 'to' => $to, 'pct' => round(ApplyRules::pct($from, $to), 1),
             'live' => ApplyRules::dollars($ctx['live']['daily_budget'] ?? null),
-            'checks' => ApplyRules::CHECKS, 'problems' => $problems, 'ready' => $problems === [],
+            'checks' => ApplyRules::checks($ctx['wait_hours'], $ctx['mins'] !== []), 'problems' => $problems, 'ready' => $problems === [],
+            // meta-ads-5: los gastos mínimos que se quitan antes de bajar (leídos en Meta ahora) y lo que suman los que quedan
+            'mins' => array_map(fn ($m) => ['id' => $m['id'], 'name' => $m['name'], 'min' => $m['min'], 'todo' => $m['todo'], 'note' => $m['note']], $ctx['mins']),
+            'mins_left' => $ctx['min_spend'],
         ];
     }
 
@@ -70,7 +79,8 @@ class MetaApply
     public function approve(MetaAnalysis $analysis, string $key, ?User $by): MetaAction
     {
         [$item, $campaignId, $from, $to] = $this->mission($analysis, $key);
-        $lock = Cache::lock("meta-apply:{$campaignId}", 60);
+        // meta-ads-5: 120 segundos, porque antes de bajar puede quitar varios gastos mínimos (cada uno se escribe y se vuelve a leer)
+        $lock = Cache::lock("meta-apply:{$campaignId}", 120);
         if (!$lock->get()) {
             throw ValidationException::withMessages(['budget' => 'Ya se está cambiando esta campaña: espera un momento.']);
         }
@@ -96,6 +106,21 @@ class MetaApply
                 'simulated' => MetaUploadGateway::simulated(), 'requested_by' => $by?->id, 'finished_at' => null,
             ])->save();
 
+            // meta-ads-5: los gastos mínimos que no caben, primero. Si Meta no quita alguno, el presupuesto no se toca
+            $mins = null;
+            if ($todo = array_values(array_filter($ctx['mins'], fn ($m) => $m['todo']))) {
+                $mins = (new MetaTurnOff($this->gateways))->removeMins($analysis, $key, $todo, $by);
+                if ($mins->status !== 'done') {
+                    $failed = collect($mins->after['targets'] ?? [])->first(fn ($r) => !($r['ok'] ?? false));
+                    $action->fill(['status' => 'failed', 'finished_at' => now(), 'error' => 'antes hay que quitar el gasto mínimo de «' . ($failed['name'] ?? $failed['id'] ?? '')
+                        . '» y Meta no lo quitó (' . rtrim((string) ($failed['error'] ?? $mins->error ?? 'Meta no lo cambió'), '.') . ')'])->save();
+                    $this->notify($action, $ctx['live']['name'] ?? $campaign->name, $mins);
+
+                    return $action;
+                }
+            }
+            $mins ??= MetaAction::where('meta_analysis_id', $analysis->id)->where('mission_key', $key . MetaTurnOff::MIN_SUFFIX)->first();
+
             $error = null;
             try {
                 $gateway->campaignBudget($campaignId, $fromCents, $toCents, !empty($item['budget']['floor']));
@@ -119,7 +144,7 @@ class MetaApply
             if ($status === 'done') {
                 $this->done($action, $campaign, $after, $analysis, $key);
             }
-            $this->notify($action, $ctx['live']['name'] ?? $campaign->name);
+            $this->notify($action, $ctx['live']['name'] ?? $campaign->name, $mins);
 
             return $action;
         } finally {
@@ -189,6 +214,12 @@ class MetaApply
         }
         $since = $analysis->created_at ?? now();
         $campaignId = (string) ($campaign?->meta_id ?? '');
+        // meta-ads-4: la espera entre cambios grandes es la de «Reglas», como en el análisis (regla 26)
+        $hours = (float) (new DecisionSettings())->get()['change_wait_hours'];
+        // meta-ads-5: los gastos mínimos que la bajada al mínimo quita antes, leídos en Meta ahora (sus conjuntos no cuentan abajo)
+        $floorMins = !empty($item['budget']['floor']) && is_array($item['budget']['mins'] ?? null) ? array_values(array_filter(array_map(
+            fn ($m) => (string) ($m['id'] ?? ''), $item['budget']['mins']))) : [];
+        $mins = $campaignId !== '' && $floorMins ? (new MetaTurnOff($this->gateways))->liveMins($analysis, $campaignId, $floorMins) : [];
 
         return self::basicContext($analysis, $key, is_array($scopes) ? $scopes : null) + [
             'kind' => (string) $item['kind'], 'from' => $from, 'to' => $to,
@@ -199,11 +230,69 @@ class MetaApply
             // Un cambio grande a la vez: los anuncios que entraron desde el análisis (los vistos por la lectura y los que subió el sistema)
             'new_ads' => $campaignId === '' ? 0 : MetaAd::where('campaign_meta_id', $campaignId)->where('created_time', '>=', $since)->count()
                 + MetaUpload::where('campaign_meta_id', $campaignId)->where('status', 'done')->where('finished_at', '>=', $since)->count(),
-            'recent' => $campaignId !== '' && MetaAction::where('campaign_meta_id', $campaignId)->where('status', 'done')
-                ->where('finished_at', '>=', now()->subHours(ApplyRules::WAIT_HOURS))->exists(),
+            'wait_hours' => $hours,
+            'recent' => $campaignId === '' ? null : self::recentBig($campaignId, $hours),
+            // Los gastos mínimos de sus conjuntos prendidos (status ACTIVE: también los que Meta todavía no muestra, como cuenta
+            // AdFacts 'status_on'), sin los que la misión quita antes
             'min_spend' => $campaignId === '' ? 0.0 : (float) MetaAdset::where('campaign_meta_id', $campaignId)->whereNull('missing_since')
-                ->where('status', 'ACTIVE')->get(['meta'])->sum(fn ($s) => ApplyRules::dollars(($s->meta ?? [])['daily_min_spend_target'] ?? null) ?? 0),
+                ->where('status', 'ACTIVE')->when($floorMins, fn ($q) => $q->whereNotIn('meta_id', $floorMins))->get(['meta'])
+                ->sum(fn ($s) => ApplyRules::dollars(($s->meta ?? [])['daily_min_spend_target'] ?? null) ?? 0),
+            'mins' => $mins,
         ];
+    }
+
+    /**
+     * meta-ads-4: el último cambio grande que el sistema le hizo a la campaña en las últimas $hours horas (las de «Reglas»), o
+     * null: un presupuesto, revivir o duplicar que terminó bien (meta_actions, ApplyRules::BIG_KINDS; a medias, lo creado
+     * quedó apagado), un batch que subió («Aprobar y subir») o la campaña que se volvió a prender (de pausada a prendida en
+     * sus fotos, como OpsFacts y MetaDecisions::recentChange). Lo hecho a mano ya lo frenan la espera del análisis y "el
+     * presupuesto cambió" o "entraron anuncios nuevos" desde el análisis.
+     *
+     * @return array{what: string, at: Carbon, until: Carbon}|null
+     */
+    private static function recentBig(string $campaignId, float $hours): ?array
+    {
+        if ($hours <= 0) {
+            return null;
+        }
+        $tz = config('app.timezone');
+        $since = now()->subSeconds((int) round($hours * 3600));
+        $found = [];
+        $action = MetaAction::where('campaign_meta_id', $campaignId)->where('status', 'done')->whereIn('kind', array_keys(ApplyRules::BIG_KINDS))
+            ->where('finished_at', '>=', $since)->orderByDesc('finished_at')->first();
+        if ($action) {
+            $found[] = [ApplyRules::BIG_KINDS[$action->kind], Carbon::parse($action->finished_at)];
+        }
+        $upload = MetaUpload::where('campaign_meta_id', $campaignId)->where('status', 'done')->where('finished_at', '>=', $since)->orderByDesc('finished_at')->first();
+        if ($upload) {
+            $found[] = ['el sistema subió un batch', Carbon::parse($upload->finished_at)];
+        }
+        // Las fotos de la campaña desde la última de antes de la ventana: la que pasó de pausada a prendida dentro de ella
+        $snaps = DB::table('meta_entity_snapshots')->where('level', 'campaign')->where('meta_id', $campaignId);
+        $prev = (clone $snaps)->where('recorded_at', '<', $since)->orderByDesc('recorded_at')->orderByDesc('id')->first(['effective_status']);
+        foreach ((clone $snaps)->where('recorded_at', '>=', $since)->orderBy('recorded_at')->orderBy('id')->get(['effective_status', 'recorded_at']) as $r) {
+            if ($prev && $prev->effective_status === 'PAUSED' && $r->effective_status === 'ACTIVE') {
+                $found[] = ['la campaña se volvió a prender', Carbon::parse($r->recorded_at)];
+            }
+            $prev = $r;
+        }
+        if (!$found) {
+            return null;
+        }
+        usort($found, fn ($a, $b) => $b[1] <=> $a[1]);
+        $at = $found[0][1]->copy()->timezone($tz);
+
+        return ['what' => $found[0][0], 'at' => $at, 'until' => $at->copy()->addSeconds((int) round($hours * 3600))];
+    }
+
+    /**
+     * diseno-5 (la versión del botón Aprobar): ¿alguna conexión tiene el permiso para cambiar Meta? Con eso, y el interruptor,
+     * «Tu día en Meta Ads» deja los «Aprobar…» como únicos botones de tinta. Sin permisos conocidos cuenta como que sí (como
+     * ApplyRules::basic, que solo frena con un «no» claro); sin conexiones, no.
+     */
+    public static function anyCanWrite(): bool
+    {
+        return MetaConnection::get(['scopes'])->contains(fn ($c) => UploadRules::canUpload(is_array($c->scopes) ? $c->scopes : null) !== false);
     }
 
     /**
@@ -250,7 +339,7 @@ class MetaApply
         }
     }
 
-    /** Hecho: la foto para la regla de las 24 horas, el presupuesto nuevo en el sistema y la misión marcada. */
+    /** Hecho: la foto para la espera entre cambios grandes, el presupuesto nuevo en el sistema y la misión marcada. */
     private function done(MetaAction $action, MetaCampaign $campaign, array $after, MetaAnalysis $analysis, string $key): void
     {
         $now = now();
@@ -261,13 +350,16 @@ class MetaApply
         self::markDone($analysis, $key, $action->simulated);
     }
 
-    /** La campanita, con cómo terminó. */
-    private function notify(MetaAction $action, ?string $name): void
+    /** La campanita, con cómo terminó. meta-ads-5: con los gastos mínimos que se quitaron antes ($mins, la fila '#min'). */
+    private function notify(MetaAction $action, ?string $name, ?MetaAction $mins = null): void
     {
         $change = AdRules::money((float) ($action->before['budget'] ?? 0)) . ' → ' . AdRules::money((float) ($action->after['budget'] ?? 0));
+        $ok = $mins ? count(array_filter((array) ($mins->after['targets'] ?? []), fn ($r) => $r['ok'] ?? false)) : 0;
+        $sets = $ok === 1 ? '1 conjunto' : "{$ok} conjuntos";
         self::bell(match ($action->status) {
-            'done' => "Presupuesto de «{$name}» cambiado en Meta: {$change}" . ($action->simulated ? ' (simulado)' : '') . '.',
-            'failed' => "No se pudo cambiar el presupuesto de «{$name}»: {$action->error}",
+            'done' => "Presupuesto de «{$name}» cambiado en Meta: {$change}" . ($ok > 0 ? " (antes se quitó el gasto mínimo de {$sets})" : '')
+                . ($action->simulated ? ' (simulado)' : '') . '.',
+            'failed' => "No se pudo cambiar el presupuesto de «{$name}»: " . ($ok > 0 ? rtrim((string) $action->error, '.') . ". Ya se quitó el gasto mínimo de {$sets}." : $action->error),
             default => "No se pudo confirmar el presupuesto de «{$name}»: míralo en el Administrador de anuncios.",
         });
     }
