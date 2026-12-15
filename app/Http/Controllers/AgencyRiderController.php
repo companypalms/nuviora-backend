@@ -6,7 +6,6 @@ use App\Constants\OrderStatus;
 use App\Models\AgencyRider;
 use App\Models\Order;
 use App\Models\User;
-use App\Services\Agencies\AgencyAgreements;
 use App\Services\Agencies\AgencyRiderList;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Agencies\RiderBrakes;
@@ -16,14 +15,13 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 /**
- * S6 «Mis motorizados» y S7 «Sin devolver, no sale» (dueño, 15/12/2026, con las recomendadas de las preguntas 13 y 14), y el
- * acuerdo de la S3 visto por el dueño. La agencia administra solo su lista y pide permiso por los suyos; el dueño ve los
- * frenados, los dudosos y el acuerdo de cada agencia, deja salir hoy y enciende o apaga el freno. Las reglas, en
- * App\Services\Agencies\AgencyRiderList, RiderBrakes y AgencyAgreements.
+ * S6 «Mis motorizados» y S7 «Sin devolver, no sale» (dueño, 15/12/2026, con las recomendadas de las preguntas 13 y 14). La
+ * agencia administra solo su lista y pide permiso por los suyos; el dueño ve los frenados y los dudosos, deja salir hoy y
+ * enciende o apaga el freno. Las reglas, en App\Services\Agencies\AgencyRiderList y RiderBrakes.
  *
- * Motorizado sin teléfono (dueño, 15/12/2026: «no es necesario el número de teléfono, simplemente el nombre del motorizado»):
- * aquí solo viajan nombres. Los nombres de los motorizados solo los ven su agencia y el dueño; Gerente y Master, en el cuadro
- * de un pedido.
+ * Motorizado sin teléfono (dueño, 15/12/2026: «no es necesario el número de teléfono, simplemente el nombre del motorizado… No
+ * mandes nada de ningún acuerdo»): aquí solo viajan nombres, y el acuerdo de la S3 ya no sale. Los nombres de los motorizados
+ * solo los ven su agencia y el dueño; Gerente y Master, en el cuadro de un pedido.
  */
 class AgencyRiderController extends Controller
 {
@@ -119,9 +117,9 @@ class AgencyRiderController extends Controller
 
     /**
      * GET /custody/riders/overview: «Piezas en la calle» › «Motorizados»: el interruptor de la lista, el freno, los que piden
-     * permiso y los frenados, los dudosos y el acuerdo de cada agencia.
+     * permiso y los frenados, y los dudosos.
      */
-    public function overview(AgencyAgreements $agreements): JsonResponse
+    public function overview(): JsonResponse
     {
         $dubious = $this->list->dubious();
         $agencies = User::whereIn('id', $dubious->pluck('agency_id')->unique()->all())->pluck('names', 'id');
@@ -132,7 +130,6 @@ class AgencyRiderController extends Controller
             ...$this->brakes->overview(),
             'dubious' => $dubious->map(fn (AgencyRider $r) => ['id' => (int) $r->id, 'name' => $r->name, 'agency_id' => (int) $r->agency_id,
                 'agency' => $agencies[$r->agency_id] ?? '—', 'flag' => $r->flag, 'at' => $r->flagged_at?->format('d/m G:i')])->values()->all(),
-            'agreements' => $agreements->overview(),
         ]]);
     }
 
@@ -182,18 +179,6 @@ class AgencyRiderController extends Controller
         }
 
         return $this->answer($this->list->review($row, Auth::user()));
-    }
-
-    /** POST /custody/agreements/{agency}/phone { note }: S3, el dueño marca el acuerdo «Aceptado por teléfono». */
-    public function agreementByPhone(Request $request, AgencyAgreements $agreements, int $agency): JsonResponse
-    {
-        if (!AgencyAgreements::ready()) {
-            return response()->json(['status' => false, 'message' => 'Todavía no se puede guardar. Intenta en un rato.'], 503);
-        }
-
-        $result = $agreements->byPhone($agency, Auth::user(), $request->input('note'));
-
-        return $this->answer($result, $result['state'] ?? []);
     }
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -7,9 +7,8 @@ use Illuminate\Notifications\Notification;
 
 /**
  * S6 y S7: la campanita de los motorizados. Al dueño: un motorizado dudoso, una agencia que pide permiso para que un
- * motorizado frenado salga hoy, una pieza que dejó de frenar porque espera su decisión y la agencia que quiere hablar del
- * acuerdo. A la agencia: el dueño dejó salir hoy a su motorizado. Lo mandan App\Services\Agencies\AgencyRiderList,
- * RiderBrakes y AgencyAgreements.
+ * motorizado frenado salga hoy y una pieza que dejó de frenar porque espera su decisión. A la agencia: el dueño dejó salir hoy
+ * a su motorizado. Lo mandan App\Services\Agencies\AgencyRiderList y RiderBrakes.
  */
 class RiderNoticeNotification extends Notification
 {

@@ -3,7 +3,6 @@
 namespace App\Services\Announcements;
 
 use App\Models\User;
-use App\Services\Agencies\AgencyAgreements;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -34,7 +33,7 @@ final class Announcements
         'novedades-229' => ['Agencia'],
         // .230: lo de la S2 explicado a las agencias (la foto de la pieza dañada o del cambio, y lo que decide el dueño, en gris)
         'novedades-230' => ['Agencia'],
-        // .231: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su teléfono y «Sin devolver, no sale»)
+        // .231: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su nombre y «Sin devolver, no sale»)
         'novedades-231' => ['Agencia'],
     ];
 
@@ -46,8 +45,8 @@ final class Announcements
 
     /**
      * Lo que esa persona todavía no leyó, en orden (vacío si ningún aviso es para su rol, o si falta la tabla: no traba a nadie).
-     * S3: al final, el acuerdo de la agencia (Agencies\AgencyAgreements::KEY) mientras no lo acepte. No va en LIST porque no se
-     * cierra con «Entendido» sino con «Acepto» o «Lo hablo con el dueño», y su constancia es la suya (agency_agreements).
+     * Solo las «Novedades» de LIST: el acuerdo de la S3 ya no sale (dueño, 15/12/2026: «No mandes nada de ningún acuerdo,
+     * simplemente darles las notificaciones y ya»).
      */
     public static function pending(User $user): array
     {
@@ -57,10 +56,6 @@ final class Announcements
             $read = DB::table('announcement_reads')->where('user_id', $user->id)->whereIn('key', $keys)->pluck('key')->all();
             $out = array_values(array_diff($keys, $read));
         }
-        if (app(AgencyAgreements::class)->pendingFor($user)) {
-            $out[] = AgencyAgreements::KEY;
-        }
-
         return $out;
     }
 
