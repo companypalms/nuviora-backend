@@ -41,6 +41,16 @@ function menu229($test, Order $order): array
     return array_column($test->getJson("/api/orders/{$order->id}/available-statuses")->assertOk()->json('statuses'), 'description');
 }
 
+/** Lo que mira cancelar un pedido con los observers: las tablas de la custodia (como AntesDeSalirTest) y la bandeja del chat. */
+function paraCancelar229(): void
+{
+    foreach (['2026_12_05_210000_create_custody_cases_table', '2026_12_14_154704_add_rider_name_to_orders_trips_and_custody',
+        '2026_12_14_171035_add_owed_to_custody_cases', '2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases'] as $migration) {
+        (require database_path("migrations/{$migration}.php"))->up();
+    }
+    Schema::table('whatsapp_conversations', fn ($t) => $t->string('conversation_bucket')->nullable());
+}
+
 it('con «Todavía lo quiero» de hace 10 horas, la vendedora lo reabre en «Llamado 1» y n8n se entera', function () {
     Sanctum::actingAs($this->gigi);
     $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
@@ -122,6 +132,53 @@ it('cuenta la última pregunta: si volvió a salir y se canceló otra vez, la «
     expect(menu229($this, $order))->toBe(['Cancelado']);
 });
 
+it('la «Todavía lo quiero» sirve para reabrirlo una vez: si se cancela otra vez sin volver a salir, ya no', function () {
+    // Revisión de la .229 (15/12/2026): antes la misma respuesta servía para reabrirlo y cancelarlo cuantas veces quisiera en
+    // las 72 horas, y cada vuelta le mandaba a n8n el cambio de estado
+    paraCancelar229();
+    Sanctum::actingAs($this->gigi);
+    $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
+    pregunta229($order, 'wants');
+
+    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertOk();
+    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Cancelado', 'cancel_reason' => 'Al final no lo quiere',
+        'cancel_category' => 'no_lo_quiere'])->assertOk();
+
+    $o = $order->fresh();
+    expect($o->status_id)->toBe(PedidosBase::estado('Cancelado'))
+        ->and(menu229($this, $o))->toBe(['Cancelado'])
+        ->and(StillWantsReopen::until($o))->toBeNull();
+    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertStatus(422);
+    expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
+});
+
+it('si el Admin ya lo reabrió y se canceló otra vez, la vendedora tampoco lo reabre con esa respuesta', function () {
+    paraCancelar229();
+    $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
+    pregunta229($order, 'wants');
+
+    Sanctum::actingAs(PedidosBase::rol('Admin'));
+    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertOk();
+    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Cancelado', 'cancel_reason' => 'Al final no lo quiere',
+        'cancel_category' => 'no_lo_quiere'])->assertOk();
+
+    Sanctum::actingAs($this->gigi);
+    expect(menu229($this, $order->fresh()))->toBe(['Cancelado']);
+});
+
+it('un cambio de vendedora en el cancelado, o pasarlo de «Rechazado» a «Cancelado», no gasta la respuesta', function () {
+    Sanctum::actingAs($this->gigi);
+    $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
+    pregunta229($order, 'wants');
+    [$cancelado, $rechazado] = [PedidosBase::estado('Cancelado'), PedidosBase::estado('Rechazado')];
+    foreach ([[$rechazado, $cancelado], [$cancelado, $cancelado]] as [$from, $to]) {
+        DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => $order->id, 'from_status_id' => $from, 'to_status_id' => $to,
+            'seller_id' => 7, 'created_at' => now()->subHour(), 'updated_at' => now()->subHour()]);
+    }
+
+    expect(menu229($this, $order))->toEqualCanonicalizing(['Cancelado', 'Llamado 1']);
+});
+
 it('el aviso a la vendedora le dice que lo puede reabrir y hasta cuándo', function () {
     $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
     $id = pregunta229($order, null, 2);
@@ -135,18 +192,29 @@ it('el aviso a la vendedora le dice que lo puede reabrir y hasta cuándo', funct
         . 'Si lo quiere, pásalo a «Llamado 1» en el menú de estados: tienes hasta el 18/12 a las 13:00.');
 });
 
-it('el pedido le dice hasta cuándo lo puede reabrir a quien puede (la vendedora del pedido y el dueño), no a la líder', function () {
+it('el pedido le dice que lo puede reabrir a quien puede, y el plazo solo a la vendedora (el dueño no tiene plazo); a la líder, nada', function () {
+    // Revisión de la .229 (15/12/2026): al Admin, al Gerente y al Master les salía «hasta el …», un límite que para ellos no
+    // existe (lo sacan de «Cancelado» desde el menú cuando quieran)
     $lider = PedidosBase::rol('Vendedor', 'Lili', 8);
     PedidosBase::grupo($lider, [$this->gigi]);
     $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
     pregunta229($order, 'wants');
     $question = app(DeliveryQuestion::class);
+    $ve = fn ($user, ?Order $o = null) => array_intersect_key($question->forOrder($o ?? $order, $user), ['can_reopen' => 0, 'reopen_until' => 0]);
 
-    expect($question->forOrder($order, $this->gigi)['reopen_until'])->toBe('18/12 05:00')
-        ->and($question->forOrder($order, PedidosBase::rol('Admin'))['reopen_until'])->toBe('18/12 05:00')
-        ->and($question->forOrder($order, $lider)['reopen_until'])->toBeNull()
-        ->and($question->forOrder($order)['reopen_until'])->toBeNull();
+    expect($ve($this->gigi))->toBe(['reopen_until' => '18/12 05:00', 'can_reopen' => true])
+        ->and($ve(PedidosBase::rol('Admin')))->toBe(['reopen_until' => null, 'can_reopen' => true])
+        ->and($ve(PedidosBase::rol('Gerente')))->toBe(['reopen_until' => null, 'can_reopen' => true])
+        ->and($ve(PedidosBase::rol('Master')))->toBe(['reopen_until' => null, 'can_reopen' => true])
+        ->and($ve($lider))->toBe(['reopen_until' => null, 'can_reopen' => false])
+        ->and($ve(null))->toBe(['reopen_until' => null, 'can_reopen' => false]);
+
+    // pasadas las 72 horas de la pregunta: la vendedora ya no; el dueño sí, y sin plazo
+    Carbon::setTestNow(now()->addHours(63));
+    expect($ve($this->gigi))->toBe(['reopen_until' => null, 'can_reopen' => false])
+        ->and($ve(PedidosBase::rol('Admin', 'Otro Admin')))->toBe(['reopen_until' => null, 'can_reopen' => true]);
 
     DB::table('orders')->where('id', $order->id)->update(['status_id' => PedidosBase::estado('Llamado 1')]);
-    expect($question->forOrder($order->fresh(), $this->gigi)['reopen_until'])->toBeNull();
+    expect($ve($this->gigi, $order->fresh()))->toBe(['reopen_until' => null, 'can_reopen' => false])
+        ->and($ve(PedidosBase::rol('Admin', 'Tercer Admin'), $order->fresh()))->toBe(['reopen_until' => null, 'can_reopen' => false]);
 });

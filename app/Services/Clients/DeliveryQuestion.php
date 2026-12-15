@@ -816,8 +816,9 @@ class DeliveryQuestion
 
     /**
      * Para el pedido (el dueño y la vendedora; nunca la agencia): la última pregunta y lo que contestó. .229: con $viewer, si el
-     * cliente tocó «Todavía lo quiero» y quien lo mira puede reabrirlo (el Admin, el Gerente y el Master; la vendedora del
-     * pedido en las 72 horas de la pregunta, Orders\StillWantsReopen), hasta cuándo puede pasarlo a «Llamado 1».
+     * cliente tocó «Todavía lo quiero» y quien lo mira puede reabrirlo (can_reopen: el Admin, el Gerente y el Master, sin plazo;
+     * la vendedora del pedido en las 72 horas de la pregunta, Orders\StillWantsReopen), y solo a ella, hasta cuándo
+     * (reopen_until).
      */
     public function forOrder(Order $order, ?User $viewer = null): ?array
     {
@@ -829,6 +830,7 @@ class DeliveryQuestion
             return null;
         }
         $at = fn ($d) => $d ? Carbon::parse($d)->setTimezone(config('app.timezone'))->format('d/m H:i') : null;
+        $sellerCan = $viewer !== null && StillWantsReopen::allows($viewer, $order);
 
         return [
             'status' => $c->status,
@@ -844,8 +846,11 @@ class DeliveryQuestion
             'alarm' => $c->alarm_at !== null,
             'leader_finding_label' => $c->leader_finding ? self::FINDINGS[$c->leader_finding] ?? null : null,
             'decision' => $c->decision,
-            'reopen_until' => $viewer && (in_array($viewer->role?->description, ['Admin', 'Gerente', 'Master'], true) || StillWantsReopen::allows($viewer, $order))
-                ? $at(StillWantsReopen::until($order)) : null,
+            // .229: el plazo es solo de la vendedora (las 72 horas de la pregunta). Revisión (15/12/2026): al Admin, al Gerente y al
+            // Master les salía «hasta el …», un límite que para ellos no existe: lo sacan de «Cancelado» desde el menú cuando quieran
+            'reopen_until' => $sellerCan ? $at(StillWantsReopen::until($order)) : null,
+            'can_reopen' => $sellerCan || ($viewer && in_array($viewer->role?->description, ['Admin', 'Gerente', 'Master'], true)
+                && StillWantsReopen::wants($order) !== null),
         ];
     }
 }
