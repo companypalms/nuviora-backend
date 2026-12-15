@@ -265,14 +265,15 @@ describe('la barra: lo que sigue con el motorizado después del cierre', functio
         Carbon::setTestNow('2026-12-05 11:00:00');      // el sábado
         mdPedido(12, ['Asignar a agencia', 'Asignado a repartidor'], 'María');
         mdPedido(13, ['Asignar a agencia', 'En ruta', 'Novedades'], 'Pedro');
-        mdPedido(14, ['Asignar a agencia', 'Novedades'], 'Pedro');          // nunca salió de la bodega
+        mdPedido(14, ['Asignar a agencia', 'Novedades'], 'Pedro');          // se saltó la calle: S1, cuenta como salida
         mdPedido(15, ['Asignar a agencia', 'En ruta'], 'Kike', [[50, null]], 5); // de otra agencia
         Carbon::setTestNow('2026-12-07 09:10:00');      // el lunes
         mdPedido(11, ['Asignar a agencia', 'En ruta'], 'Pedro');
 
         Carbon::setTestNow('2026-12-07 15:00:00');      // todavía no cierra: solo lo de días anteriores
         $street = mdBarra($this)['street'];
-        expect($street['count'])->toBe(2)->and(array_column($street['orders'], 'order_id'))->toBe([12, 13])
+        // S1 (dueño, 15/12/2026: «una novedad sin marcar la salida cuenta como salida»): la #14 también está en la calle
+        expect($street['count'])->toBe(3)->and(array_column($street['orders'], 'order_id'))->toBe([12, 13, 14])
             ->and($street['orders'][0])->toMatchArray(['order' => '#12', 'rider' => 'María', 'rider_label' => 'María', 'status' => 'Asignado a repartidor',
                 'label' => 'Asignado a repartidor desde el 05/12 11:00 a. m.', 'products' => 'Solo Brillo'])
             ->and($street['orders'][1])->toMatchArray(['rider' => 'Pedro', 'status' => 'Novedades'])
@@ -280,12 +281,12 @@ describe('la barra: lo que sigue con el motorizado después del cierre', functio
 
         Carbon::setTestNow('2026-12-07 19:05:00');      // ya cerró PYP: también lo de hoy
         $street = mdBarra($this)['street'];
-        expect(array_column($street['orders'], 'order_id'))->toBe([12, 13, 11])
-            ->and($street['orders'][2])->toMatchArray(['rider' => 'Pedro', 'status' => 'En ruta', 'label' => 'En ruta desde las 9:10 a. m.']);
+        expect(array_column($street['orders'], 'order_id'))->toBe([12, 13, 14, 11])
+            ->and($street['orders'][3])->toMatchArray(['rider' => 'Pedro', 'status' => 'En ruta', 'label' => 'En ruta desde las 9:10 a. m.']);
 
         // Sin motorizado anotado, lo dice
         DB::table('orders')->where('id', 11)->update(['rider_name' => null]);
-        expect(mdBarra($this)['street']['orders'][2])->toMatchArray(['rider' => null, 'rider_label' => 'Sin motorizado anotado']);
+        expect(mdBarra($this)['street']['orders'][3])->toMatchArray(['rider' => null, 'rider_label' => 'Sin motorizado anotado']);
 
         // La otra agencia solo ve lo suyo
         expect(array_column(mdBarra($this, 5)['street']['orders'], 'order_id'))->toBe([15]);
@@ -334,14 +335,15 @@ describe('revisión de la .224', function () {
             Carbon::setTestNow('2026-12-07 15:00:00');
         };
 
+        // S1: las «Novedades» de María abren «Por confirmar»: están arriba, con lo que debe cada motorizado, y no se repiten abajo
         $armar(1, 2);
         [$pocas, $bar] = $consultas();
-        expect($bar['owed']['pieces'])->toBe(4)->and($bar['street']['count'])->toBe(4)
-            ->and($bar['street']['orders'][0]['products'])->toBe('Comprimax (talla S), Solo Brillo');
+        expect($bar['owed']['pieces'])->toBe(8)->and($bar['owed']['to_confirm'])->toBe(4)->and($bar['street']['count'])->toBe(2)
+            ->and($bar['street']['orders'][0]['products'])->toBe('Comprimax (talla M)');
 
         $armar(11, 6);
         [$muchas, $bar] = $consultas();
-        expect($bar['owed']['pieces'])->toBe(16)->and($bar['street']['count'])->toBe(16)->and($muchas)->toBe($pocas);
+        expect($bar['owed']['pieces'])->toBe(32)->and($bar['owed']['to_confirm'])->toBe(16)->and($bar['street']['count'])->toBe(8)->and($muchas)->toBe($pocas);
     });
 
     it('la columna «Por recibir» y la ventana del día siguiente no le mandan montos a la agencia (el dueño sí los ve)', function () {

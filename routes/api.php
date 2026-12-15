@@ -353,6 +353,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/custody/undo', [\App\Http\Controllers\CustodyController::class, 'undo']);
         // Revisión de la .224: «Sí, ya la trajo» (la pieza que el pedido volvió a usar sin que la agencia la confirmara)
         Route::post('/custody/owed', [\App\Http\Controllers\CustodyController::class, 'owed']);
+        // S1: «Nunca salió: está en el estante» (la novedad marcada sin salir a la calle)
+        Route::post('/custody/never-left', [\App\Http\Controllers\CustodyController::class, 'neverLeft']);
         Route::post('/custody/answer', [\App\Http\Controllers\CustodyController::class, 'answer']);
         // .204: lo que llega a la agencia se cuenta y se firma
         Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);

@@ -27,6 +27,9 @@ use Illuminate\Support\Facades\DB;
  *    Revisión de la .224: si el pedido vuelve a salir con ella (reclaimed) sin que la agencia la confirmara, NO sale: sigue
  *    como «La pieza de #1240 la tiene Pedro: ¿ya te la trajo?» (owedItem) hasta que la agencia toque «Sí, ya la trajo», el
  *    dueño la cierre o el pedido vuelva a salir (o se entregue) con ese mismo motorizado (CustodyCases::settleOwed).
+ *    S1 (dueño, 15/12/2026): también las piezas «Por confirmar» (el pedido volvió de la calle como novedad o reprogramado y
+ *    la sigue apartando): «Pedro tiene 1 pieza por confirmar», con la misma señal (ámbar en plazo, roja vencida). La
+ *    novedad que ya está «Por confirmar» no se repite en la parte 2.
  * 2. Lo que sigue con el motorizado después del cierre: los pedidos de la agencia en «Asignado a repartidor» o «En ruta», y
  *    en «Novedades» si salieron con el motorizado (CustodyCases::leftWithRider), con la regla 60 (HoldRelease::afterClose:
  *    de un día anterior, o de hoy si la agencia ya cerró; el día libre de la agencia no sale, como en «Tu día» y en su
@@ -60,14 +63,15 @@ class RiderDebts
     /** Sin agencia (el dueño sin ?agency_id=): la barra vacía, con la misma forma. */
     public function empty(): array
     {
-        return ['agency_id' => null, 'switch_on' => CustodyCases::enabled(), 'owed' => ['pieces' => 0, 'overdue_pieces' => 0, 'summary' => '', 'riders' => []],
+        return ['agency_id' => null, 'switch_on' => CustodyCases::enabled(), 'owed' => ['pieces' => 0, 'to_confirm' => 0, 'overdue_pieces' => 0, 'summary' => '', 'riders' => []],
             'street' => ['count' => 0, 'orders' => []], 'checked_at' => now()->toIso8601String()];
     }
 
     /** 1. Lo que debe cada motorizado, agrupado (el que tiene vencidas y más piezas, primero). */
     public function owed(int $agencyId): array
     {
-        $cases = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RETURN_KINDS)->whereIn('status', CustodyCases::OPEN)
+        // S1: también las piezas «Por confirmar» (las novedades y los reprogramados que salieron con el motorizado)
+        $cases = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RIDER_KINDS)->whereIn('status', CustodyCases::OPEN)
             ->orderBy('created_at')->orderBy('id')->get()->filter(fn (CustodyCase $c) => $c->remaining() > 0);
         // Revisión de la .224: también la pieza que el pedido volvió a usar sin que la agencia confirmara que llegó (sigue
         // hasta que la confirme, o se quita sola si el pedido vuelve a salir con el mismo motorizado: CustodyCases::settleOwed)
@@ -81,10 +85,11 @@ class RiderDebts
         foreach ($cases->map(fn ($c) => [$c, false])->concat($owed->map(fn ($c) => [$c, true])) as [$case, $isOwed]) {
             $rider = $case->rider_name !== null ? AgencyRiders::clean($case->rider_name) : null;
             $key = $rider !== null ? AgencyRiders::key($rider) : '';
-            $groups[$key] ??= ['rider' => $rider, 'label' => $rider ?? AgencyRiders::NONE, 'pieces' => 0, 'overdue_pieces' => 0, 'overdue' => false, 'items' => []];
+            $groups[$key] ??= ['rider' => $rider, 'label' => $rider ?? AgencyRiders::NONE, 'pieces' => 0, 'to_confirm' => 0, 'overdue_pieces' => 0, 'overdue' => false, 'items' => []];
             $item = $isOwed ? $this->owedItem($case, $orders[$case->order_id] ?? null, $rider) : $this->item($case, $orders[$case->order_id] ?? null);
             $groups[$key]['items'][] = $item;
             $groups[$key]['pieces'] += $item['quantity'];
+            $groups[$key]['to_confirm'] += !$isOwed && $case->kind === CustodyCases::HOLD ? $item['quantity'] : 0; // S1
             $groups[$key]['overdue_pieces'] += $item['overdue'] ? $item['quantity'] : 0;
             $groups[$key]['overdue'] = $groups[$key]['overdue'] || $item['overdue'];
         }
@@ -97,6 +102,7 @@ class RiderDebts
 
         return [
             'pieces' => array_sum(array_column($groups, 'pieces')),
+            'to_confirm' => array_sum(array_column($groups, 'to_confirm')), // S1: de ellas, las «Por confirmar»
             'overdue_pieces' => array_sum(array_column($groups, 'overdue_pieces')),
             'summary' => $this->summary($groups),
             'riders' => $groups,
@@ -120,6 +126,9 @@ class RiderDebts
         // Las «Novedades» cuentan solo si salieron con el motorizado (de una vez para todas)
         $novedades = $orders->filter(fn ($o) => $st[$o->status_id] === OrderStatus::NOVEDADES)->pluck('id')->all();
         $leftAt = $this->custody->leftWithRiderMany($novedades);
+        // S1: la novedad que ya tiene su pieza «Por confirmar» está arriba, con lo que debe cada motorizado: no se repite aquí
+        $confirming = $novedades ? CustodyCase::whereIn('order_id', $novedades)->where('kind', CustodyCases::HOLD)->whereIn('status', CustodyCases::OPEN)
+            ->pluck('order_id')->map(fn ($id) => (int) $id)->flip()->all() : [];
         // Revisión de la .224: la logística propia y lo que lleva cada pedido, de una vez para todos
         $ownRider = array_flip($this->stock->withRiderMany($orders->pluck('id')->all()));
         $lines = DB::table('order_products')->whereIn('order_id', $orders->pluck('id')->all())->whereNotNull('product_id')->orderBy('id')
@@ -130,8 +139,8 @@ class RiderDebts
         foreach ($orders as $order) {
             $status = (string) $st[$order->status_id];
             $left = $leftAt[(int) $order->id] ?? null;
-            if ($status === OrderStatus::NOVEDADES && $left === null) {
-                continue; // la novedad que nunca salió de la bodega no está con el motorizado
+            if ($status === OrderStatus::NOVEDADES && ($left === null || isset($confirming[(int) $order->id]))) {
+                continue; // la novedad que nunca salió de la bodega no está con el motorizado (S1: o ya está arriba, «Por confirmar»)
             }
             $since = Carbon::parse($entered[$order->id] ?? $order->updated_at ?? now());
             if (!HoldRelease::afterClose($since, $agency)) {
@@ -194,6 +203,8 @@ class RiderDebts
             'note' => $this->note($c),
             'owed' => false,
             'question' => null,
+            // S1: la pieza sigue apartada para su pedido; se confirma con «Llegó» en «Por recibir» (o «Nunca salió»)
+            'to_confirm' => $c->kind === CustodyCases::HOLD,
         ];
     }
 
@@ -241,6 +252,8 @@ class RiderDebts
                 !$missing && $c->owed_note !== null => "{$c->owed_note}: si es el mismo motorizado, o ya te la trajo, toca «Sí, ya la trajo».",
                 !$missing => 'El pedido volvió a salir con esta pieza antes de que confirmaras que llegó.',
                 $c->no_reason === 'lost_street' => 'Dijiste que se perdió en la calle y el pedido la volvió a usar: lo decide el dueño.',
+                // S1: la agencia respondió «No ha vuelto» antes de que el pedido volviera a salir
+                $c->owed_note === CustodyCases::NOT_BACK_NOTE => "Respondiste «No ha vuelto» antes de que saliera otra vez: {$who} todavía tiene la suya. Lo sabe el dueño.",
                 $c->owed_rider !== null => "Salió con {$c->owed_rider} con otra pieza del estante: {$who} todavía tiene la suya. Lo sabe el dueño.",
                 default => "{$c->owed_note}: {$who} todavía tiene la suya. Lo sabe el dueño.",
             },
@@ -263,19 +276,29 @@ class RiderDebts
             'rider_has' => 'Respondiste: el motorizado todavía la tiene.',
             'client_has' => 'Respondiste: la tiene el cliente.',
             'other' => 'Respondiste: ' . ($c->no_note ?: 'otro') . '.',
-            default => null,
+            // S1: el pedido la sigue apartando (no cae en «Sin Stock»), pero la pieza tiene que volver a la bodega
+            default => $c->kind === CustodyCases::HOLD
+                ? (CustodyCases::skipped($c) ? 'Se marcó la novedad sin la salida: si de verdad no salió, toca «Nunca salió» en «Por recibir».'
+                    : 'El pedido la sigue apartando: confírmala en «Por recibir» cuando el motorizado la traiga.')
+                : null,
         };
     }
 
-    /** «Pedro no ha devuelto 2 piezas · María 1 · sin motorizado anotado 1». */
+    /**
+     * «Pedro no ha devuelto 2 piezas · María 1 · sin motorizado anotado 1». S1: «Pedro tiene 1 pieza por confirmar» si todas
+     * las suyas son «Por confirmar», o «Pedro no ha devuelto 2 piezas (1 por confirmar)».
+     */
     private function summary(array $groups): string
     {
         $parts = [];
         foreach ($groups as $i => $g) {
             $n = $g['pieces'];
+            $k = $g['to_confirm'] ?? 0;
+            $pieces = $n === 1 ? 'pieza' : 'piezas';
             $parts[] = match (true) {
-                $i === 0 && $g['rider'] !== null => "{$g['rider']} no ha devuelto {$n} " . ($n === 1 ? 'pieza' : 'piezas'),
-                $i === 0 => "{$n} " . ($n === 1 ? 'pieza' : 'piezas') . ' sin motorizado anotado',
+                $i === 0 && $g['rider'] !== null && $k === $n => "{$g['rider']} tiene {$n} {$pieces} por confirmar",
+                $i === 0 && $g['rider'] !== null => "{$g['rider']} no ha devuelto {$n} {$pieces}" . ($k > 0 ? " ({$k} por confirmar)" : ''),
+                $i === 0 => "{$n} {$pieces} sin motorizado anotado" . ($k > 0 ? ($k === $n ? ' (por confirmar)' : " ({$k} por confirmar)") : ''),
                 $g['rider'] !== null => "{$g['rider']} {$n}",
                 default => "sin motorizado anotado {$n}",
             };

@@ -149,9 +149,11 @@ final class AgencyRiders
             // Revisión de la .224: de «Novedades» o «Novedad Solucionada» también sigue el mismo si la pieza salió con él
             // (CustodyCases::leftWithRider): casi siempre es el mismo motorizado que vuelve a salir. Si el pedido nunca salió
             // desde que volvió, el nombre es de una salida vieja y se borra.
-            $keep = in_array($from, HoldRelease::STREET, true)
-                || (in_array($from, [OrderStatus::NOVEDADES, OrderStatus::NOVEDAD_SOLUCIONADA], true)
-                    && $order->getAttribute('rider_name') !== null && app(CustodyCases::class)->leftWithRider($order) !== null);
+            // S1: si la novedad se marcó sin salir a la calle (cuenta como salida, pero sin motorizado), el nombre es de una
+            // salida vieja: se borra
+            $left = in_array($from, [OrderStatus::NOVEDADES, OrderStatus::NOVEDAD_SOLUCIONADA], true) && $order->getAttribute('rider_name') !== null
+                ? app(CustodyCases::class)->departure($order) : null;
+            $keep = in_array($from, HoldRelease::STREET, true) || ($left !== null && !$left['skipped']);
 
             return ['ok' => true, 'set' => !$keep, 'name' => null];
         }

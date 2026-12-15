@@ -261,10 +261,12 @@ it('revisión de la .224: si la agencia lo asigna a Pedro y lo saca «En ruta» 
     $case = CustodyCase::where('order_id', $order->id)->sole();
     expect($case->owed_state)->toBe('open');
 
-    // La asigna a Pedro (es la misma pieza: se quita) y cinco minutos después la saca «En ruta» con María
+    // La asigna a Pedro y cinco minutos después la saca «En ruta» con María. S1 (inventario-4, con el «sí» del dueño del
+    // 15/12/2026): la pieza ya estaba vencida (volvió ayer y nadie la confirmó), así que con Pedro tampoco se quita sola
+    // (antes se quitaba): sigue preguntando «¿ya te la trajo?»
     $this->travel(10)->minutes();
     sale224($this, $order->fresh(), 'Asignado a repartidor', 'Pedro')->assertOk();
-    expect($case->fresh()->owed_state)->toBe('closed');
+    expect($case->fresh()->owed_state)->toBe('open');
     $this->travel(5)->minutes();
     sale224($this, $order->fresh(), 'En ruta', 'María')->assertOk();
     expect($case->fresh())->owed_state->toBe('missing')->owed_rider->toBe('María');

@@ -76,11 +76,16 @@ class OrderStock
             }
         }
         if (!$ops) {
-            // Revisión de la .224 («que nunca pase por alto eso»): sale a la calle o se entrega con su pieza ya apartada. Si es
-            // una pieza que el motorizado todavía debía (el pedido la volvió a usar sin que la agencia la confirmara), se mira
-            // si sale con el mismo motorizado (se quita sola) o con otro (falta una pieza). No mueve el stock.
-            if (in_array($status, [...HoldRelease::STREET, OrderStatus::ENTREGADO], true) && CustodyCases::enabled()) {
-                app(CustodyCases::class)->settleOwed($order, $status);
+            if (CustodyCases::enabled()) {
+                // S1 (dueño, 15/12/2026): volvió de la calle como novedad o reprogramado con su pieza apartada: «Por confirmar»
+                // (sin moverla); al volver a salir o entregarse, se cierra o queda lo que el motorizado todavía debe
+                app(CustodyCases::class)->settleHolds($order, $status);
+                // Revisión de la .224 («que nunca pase por alto eso»): sale a la calle o se entrega con su pieza ya apartada. Si
+                // es una pieza que el motorizado todavía debía (el pedido la volvió a usar sin que la agencia la confirmara), se
+                // mira si sale con el mismo motorizado (se quita sola) o con otro (falta una pieza). No mueve el stock.
+                if (in_array($status, [...HoldRelease::STREET, OrderStatus::ENTREGADO], true)) {
+                    app(CustodyCases::class)->settleOwed($order, $status);
+                }
             }
 
             return [];
@@ -106,6 +111,8 @@ class OrderStock
             }
         });
         $this->log($order, $ops, $status);
+        // S1: «Por confirmar» (se abre, se cierra o queda lo que el motorizado todavía debe)
+        $custody?->settleHolds($order, $status);
         // Revisión de la .224: lo que el motorizado todavía debe de este pedido (la marca de reclaim): sigue, se quita o falta
         $custody?->settleOwed($order, $status);
 

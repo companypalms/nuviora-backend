@@ -101,11 +101,13 @@ class CustodyController extends Controller
         }
         $done = 0;
         $messages = [];
+        $onlyHolds = true; // S1: las piezas «Por confirmar» no vuelven a la venta: siguen apartadas para su pedido
         foreach ($data['lines'] as $line) {
             $case = $this->mine((int) $line['case_id']);
             if (!$case) {
                 return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
             }
+            $onlyHolds = $onlyHolds && $case->kind === CustodyCases::HOLD;
             $result = DB::transaction(fn () => $this->custody->arrive($case, (int) $line['qty'], (bool) ($line['damaged'] ?? false), (int) Auth::id(),
                 $this->isAdmin() ? $note : null));
             $done += $result['ok'] ? 1 : 0;
@@ -113,8 +115,9 @@ class CustodyController extends Controller
                 $messages[] = $result['message'];
             }
         }
+        $ok = $onlyHolds ? 'Listo: la pieza está en la bodega, apartada para su pedido.' : 'Listo: lo que llegó vuelve a la venta.';
 
-        return response()->json(['status' => $done > 0, 'message' => $done > 0 ? 'Listo: lo que llegó vuelve a la venta.' : implode(' ', $messages)], $done > 0 ? 200 : 422);
+        return response()->json(['status' => $done > 0, 'message' => $done > 0 ? $ok : implode(' ', $messages)], $done > 0 ? 200 : 422);
     }
 
     /**
@@ -149,6 +152,40 @@ class CustodyController extends Controller
         }
 
         return response()->json(['status' => $done > 0, 'message' => $done > 0 ? 'Listo: ya no sale en la barra.' : implode(' ', array_unique($messages))],
+            $done > 0 ? 200 : 422);
+    }
+
+    /**
+     * S1 POST /custody/never-left { case_ids, note }: «Nunca salió: está en el estante». Solo la novedad marcada sin salir a la
+     * calle («Asignar a agencia» → «Novedades»), que el sistema cuenta como salida. La agencia, las suyas; el dueño por ella,
+     * con un motivo. No mueve el stock. Se deshace dentro del minuto con /custody/undo.
+     */
+    public function neverLeft(Request $request): JsonResponse
+    {
+        $data = $request->validate(['case_ids' => 'required|array|min:1', 'case_ids.*' => 'integer', 'note' => 'nullable|string|max:300']);
+        $note = trim((string) ($data['note'] ?? '')) ?: null;
+        if ($this->isAdmin() && $note === null) {
+            return response()->json(['status' => false, 'message' => 'Escribe por qué lo confirmas tú por la agencia.'], 422);
+        }
+        $cases = [];
+        foreach ($data['case_ids'] as $id) {
+            $case = $this->mine((int) $id);
+            if (!$case) {
+                return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
+            }
+            $cases[] = $case;
+        }
+        $done = 0;
+        $messages = [];
+        foreach ($cases as $case) {
+            $result = DB::transaction(fn () => $this->custody->neverLeft($case, (int) Auth::id(), $this->isAdmin() ? $note : null));
+            $done += $result['ok'] ? 1 : 0;
+            if (!$result['ok']) {
+                $messages[] = $result['message'];
+            }
+        }
+
+        return response()->json(['status' => $done > 0, 'message' => $done > 0 ? 'Listo: nunca salió.' : implode(' ', array_unique($messages))],
             $done > 0 ? 200 : 422);
     }
 
@@ -331,14 +368,18 @@ class CustodyController extends Controller
         return $case && ($this->isAdmin() || (int) $case->agency_id === (int) Auth::id()) ? $case : null;
     }
 
-    /** Las piezas de la columna, una tarjeta por pedido. */
+    /**
+     * Las piezas de la columna, una tarjeta por pedido. S1: las «Por confirmar» (la pieza sigue apartada para su pedido) van en
+     * su propia tarjeta (kind street_hold), con «Llegó» y, si se marcó la novedad sin salir, «Nunca salió».
+     */
     private function byOrder(array $cases): array
     {
-        return collect($cases)->groupBy('order_id')->map(function ($group) {
+        return collect($cases)->groupBy(fn ($c) => $c['order_id'] . ($c['kind'] === CustodyCases::HOLD ? '|hold' : '|return'))->map(function ($group) {
             $first = $group->first();
             $deadline = $group->sortBy('deadline_at')->first();
 
             return [
+                'kind' => $first['kind'] === CustodyCases::HOLD ? CustodyCases::HOLD : 'return',
                 'order_id' => $first['order_id'],
                 'order' => $first['order'],
                 'client' => $first['client'],
