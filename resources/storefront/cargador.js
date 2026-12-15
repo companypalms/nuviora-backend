@@ -13,6 +13,12 @@
  * .169: en pasos numerados; primero sus datos y su estado o ciudad, y según eso la entrega y el pago.
  * .172: solo lo que se puede entregar con el stock de hoy (cada ciudad, la de las encomiendas, la oferta y la talla). Sin
  * stock en ninguna parte no sale nada: ni el nuestro ni Releasit.
+ * Plan «.234» (dueño, 14/12/2026): quien eligió pagar ahora con pago móvil nunca pasa a Releasit: si su pedido no se envía,
+ * el formulario se queda con sus datos y su foto ("No se pudo enviar…") y, si sigue fallando o ahora no se puede recibir,
+ * le da el número de "Tu WhatsApp" con un botón que abre el chat con sus datos escritos (solo a él: a los demás nunca sale un
+ * botón de pedir por WhatsApp). Una página abierta más de un día pide una firma nueva y vuelve a enviar. Un reenvío con
+ * cambios lo dice ("Guardamos lo que cambiaste"). Un producto "En testeo" (no_stock_ok) sale en todas sus ciudades: donde no
+ * hay stock solo se paga al recibir, sin decirle nada distinto al cliente.
  */
 (function () {
   'use strict';
@@ -32,6 +38,7 @@
   var PREVIEW = script.getAttribute('data-prueba') === '1' || /[?&]nvf_prueba=1/.test(location.search);
   var RELEASIT = '[id^="_rsi"],[class*="_rsi-"],[class*="_rsi_"],[id*="releasit" i],[class*="releasit" i],[id*="rsi-cod"],[class*="rsi-cod"]';
   var cfg = null;
+  var cfgAt = 0; // Plan «.234»: cuándo llegó la configuración (su firma vale un día)
   var hideStyle = null;
   var root = null;
   var started = false;
@@ -290,6 +297,10 @@
       '#nuviora-pedido .nvf-links .nvf-link{margin:0}' +
       '#nuviora-pedido .nvf-link{min-height:32px}' +
       '#nuviora-pedido .nvf-upload svg{width:20px;height:20px}' +
+      /* Plan «.234»: el número de contacto para quien ya pagó y no puede enviar */
+      '#nuviora-pedido .nvf-contact-box{margin:12px 0 0;text-align:center}' +
+      '#nuviora-pedido .nvf-contact{display:inline-block;margin-top:10px;background:#25D366;color:#fff;font-weight:800;padding:12px 20px;border-radius:999px;text-decoration:none}' +
+      '#nuviora-pedido .nvf-contact:focus-visible{outline:3px solid var(--nvf-text);outline-offset:2px}' +
       /* los "Paso 1, 2, 3" que ponía el CSS de cada landing ya los pone el formulario */
       '#nuviora-pedido form.nvf .nvf-offers::before,#nuviora-pedido form.nvf .nvf-label::before,#nuviora-pedido form.nvf .nvf-sum::before{content:none!important;display:none!important}' +
       '@media (max-width:340px){#nuviora-pedido .nvf-row{grid-template-columns:1fr}#nuviora-pedido .nvf-err{grid-column:1}}' +
@@ -392,6 +403,7 @@
       var box = parent.appendChild(el('div', { 'data-field': 'pay' }, [el('div', { class: 'nvf-sub', text: t.pay_label })]));
       var group = box.appendChild(el('div', { class: 'nvf-ships', role: 'radiogroup', 'aria-label': t.pay_label }));
       list.forEach(function (n) { group.appendChild(n.node); });
+      list.box = box; // Plan «.234»: en testeo, donde no hay stock se esconde (solo al recibir)
       return list;
     }
 
@@ -617,25 +629,27 @@
       return r;
     }
     function clearErr(box, err) { box.classList.remove('is-bad'); err.classList.remove('is-on'); }
+    // Plan «.234»: dice si lo pudo marcar (un campo que el formulario no tiene, como la oferta, no se puede)
     function bad(key, text) {
       if (key === 'receipt' && pm) {
         pm.upload.classList.add('is-bad');
         pm.err.textContent = text;
         pm.err.classList.add('is-on');
-        return;
+        return true;
       }
       if ((key === 'company' && courierBox) || key === 'pay') {
         msg.textContent = text;
-        return;
+        return true;
       }
       if (key === 'city' || key === 'state') key = 'where';
       if (key === 'office' && c.missing) key = 'office_text';
       var r = form.querySelector('[data-field="' + key + '"]');
-      if (!r || !r._box) return;
+      if (!r || !r._box) return false;
       r._box.classList.add('is-bad');
       r._err.textContent = text;
       r._err.classList.add('is-on');
       r.querySelector('input,select').setAttribute('aria-invalid', 'true');
+      return true;
     }
     // .165 (dueño: "con solo darle clic puede ser una equivocación"): tocar un campo, cambiar de oferta o marcar el express
     // solo cuenta en qué campos estuvo; "empezaron" y el InitiateCheckout salen la primera vez que escribe algo en un campo
@@ -663,7 +677,15 @@
     }
     function paying() {
       if (kind() === 'courier') return state.payment === 'asesora' && pay.advisor ? 'asesora' : 'pago_movil';
-      return state.payment === 'pago_movil' && pay.prepaid ? 'pago_movil' : 'cod';
+      return state.payment === 'pago_movil' && pay.prepaid && stocked() ? 'pago_movil' : 'cod';
+    }
+    // Plan «.234» (negocio-1): a domicilio, si la ciudad elegida tiene para la oferta y la talla. En un producto en testeo
+    // (no_stock_ok) salen también las ciudades sin stock: ahí solo se paga al recibir (no se cobra antes lo que no tenemos)
+    function stocked() {
+      var w = state.where;
+      if (!w || w.kind !== 'cod') return true;
+      var city = cfg.cities.filter(function (x) { return x.id === w.id; })[0];
+      return !city || enough(city.stock, cfg.offers[state.offer].units, size && size.value ? Number(size.value) : null);
     }
     // .172 (dueño: "no debería ofrecer si no hay stock"): cada ciudad y la de las encomiendas dicen cuánto pueden entregar
     // (hasta la oferta más grande): de esa talla; sin talla elegida, de alguna; sin tallas, del producto
@@ -675,7 +697,9 @@
       return keys.length ? keys.some(function (k) { return sizes[k] >= units; }) : stock.all >= units;
     }
     function places(units, vid) {
-      return { cities: cfg.cities.filter(function (x) { return enough(x.stock, units, vid); }), courier: !!courierCfg && enough(courierCfg.stock, units, vid) };
+      // Plan «.234»: un producto en testeo sale en todas sus ciudades (y sus ofertas y tallas, sin «Agotada»)
+      var cities = cfg.no_stock_ok ? cfg.cities : cfg.cities.filter(function (x) { return enough(x.stock, units, vid); });
+      return { cities: cities, courier: !!courierCfg && enough(courierCfg.stock, units, vid) };
     }
     function canSell(units, vid) { var p = places(units, vid); return p.cities.length > 0 || p.courier; }
     function fillWhere(p) {
@@ -721,6 +745,7 @@
       if (k === 'cod') codNotice.textContent = fill(t.cod_notice, { ciudad: state.where.name });
       if (k === 'courier') c.notice.textContent = fill(t.courier_notice, { estado: state.where.state, ciudades: list(codNames) });
       codPay.concat(courierPay).forEach(function (n) { n.node.classList.toggle('is-on', n.value === p); n.input.checked = n.value === p; });
+      if (codPay.box) codPay.box.hidden = !stocked();
       if (pm) {
         var show = p === 'pago_movil' && !!k;
         var slot = k === 'courier' ? courierPmSlot : codPmSlot;
@@ -773,7 +798,8 @@
       }
       btn.disabled = true;
       var courier = k === 'courier';
-      var body = JSON.stringify({
+      // Plan «.234»: un objeto (se convierte a texto en cada envío): si la página lleva más de un día abierta, la firma se renueva
+      var payload = {
         p: P, offer: x.offer.id, variant: size ? Number(size.value) : null, name: f.name.value.trim(), phone: f.phone.value.trim(),
         city: courier ? null : state.where.id, address: courier ? null : f.address.value.trim(), reference: courier ? null : f.reference.value.trim(),
         express: !courier && state.express, payment: paying(), account: state.account ? state.account.id : null,
@@ -783,15 +809,26 @@
           recipient_phone: c.rPhone.value.trim() || null } : null,
         rate: cfg.rate, visitor: visitor, landing: first && first.landing, referrer: first && first.referrer, page: location.href,
         fbp: cookie('_fbp'), fbc: fbc(), hp: hp.value, ts: cfg.ts, sig: cfg.sig
-      });
-      send(body, 0);
+      };
+      if (Date.now() - cfgAt > 23 * 3600 * 1000) { renew(payload); return; }
+      send(payload, 0, false);
     });
-    function send(body, attempt) {
-      fetch(BASE + '/tienda/pedidos', { method: 'POST', body: body, headers: { 'Content-Type': 'text/plain' } })
-        .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j }; }); })
+    // Plan «.234» (tienda-5): quien ya pagó con pago móvil nunca pasa a Releasit. Espera hasta 60 segundos (la foto sube lenta
+    // con datos malos; si se corta así, no se reintenta solo: él toca otra vez y, si ya había entrado, el servidor dice que es el
+    // mismo pedido). Al recibir y con una asesora siguen como antes: si no sale en 2 intentos, Releasit.
+    function send(payload, attempt, renewed) {
+      var prepaid = payload.payment === 'pago_movil';
+      var ctrl = prepaid && window.AbortController ? new AbortController() : null;
+      var timedOut = false;
+      var timer = ctrl ? setTimeout(function () { timedOut = true; ctrl.abort(); }, 60000) : null;
+      fetch(BASE + '/tienda/pedidos', { method: 'POST', body: JSON.stringify(payload), headers: { 'Content-Type': 'text/plain' }, signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j || {} }; }); })
         .then(function (r) {
+          if (timer) clearTimeout(timer);
           if (r.status === 200 && r.j.ok) return done(r.j, false);
           btn.disabled = false;
+          // la página llevaba más de un día abierta: firma nueva y otra vez (una sola)
+          if (r.status === 422 && r.j.expired && !renewed) return renew(payload);
           if (r.status === 422 && r.j.stock) {
             // .172: se agotó mientras llenaba el formulario: esa ciudad (o las encomiendas) ya no alcanza para lo que eligió
             var units = cfg.offers[state.offer].units;
@@ -808,19 +845,99 @@
             return;
           }
           if (r.status === 422 && r.j.fields) {
+            var marked = false;
             r.j.fields.forEach(function (k) {
-              bad(k, ({ phone: t.error_phone, receipt: t.error_receipt, id_number: t.error_id, office: t.error_office, company: t.error_office, city: t.error_where, state: t.error_where })[k] || t.error_required);
+              if (bad(k, ({ phone: t.error_phone, receipt: t.error_receipt, id_number: t.error_id, office: t.error_office, company: t.error_office, city: t.error_where, state: t.error_where })[k] || t.error_required)) marked = true;
             });
             track('error');
+            // Plan «.234»: lo que el cliente no puede corregir aquí (la oferta cambió mientras tenía la página abierta)
+            if (!marked && prepaid) stuck(t.send_failed, true);
             return;
           }
+          // Plan «.234»: muchos pedidos desde su conexión (el servidor lo cuenta)
+          if (r.status === 429 && r.j.busy) return prepaid ? stuck(t.send_busy, true) : fallback('send');
           if (r.status === 429 && r.j.message) { msg.textContent = r.j.message; return; }
+          // Plan «.234»: ahora no se puede recibir (el formulario se apagó, o la firma nueva tampoco sirvió)
+          if (prepaid && (r.status === 404 || r.status === 422)) return stuck(r.j.message || t.send_failed, true);
           throw new Error('status ' + r.status);
         })
         .catch(function () {
-          if (attempt < 1) { setTimeout(function () { send(body, attempt + 1); }, 1500); return; }
+          if (timer) clearTimeout(timer);
+          if (prepaid && timedOut) return stuck(t.send_failed, false);
+          if (attempt < 1) { setTimeout(function () { send(payload, attempt + 1, renewed); }, 1500); return; }
+          if (prepaid) return stuck(t.send_failed, false);
           fallback('send');
         });
+    }
+    // Plan «.234» (tienda-5): la página pide una firma nueva (la tasa y lo demás no cambian: es lo que el cliente vio y pagó) y
+    // vuelve a enviar a los 3,5 segundos (el servidor pide 3 desde la firma). Si no se puede, como un envío que falló.
+    function renew(payload) {
+      var prepaid = payload.payment === 'pago_movil';
+      btn.disabled = true;
+      var url = BASE + '/tienda/productos/' + encodeURIComponent(P) + '?tasa=' + encodeURIComponent(RATE) + '&precio=' + encodeURIComponent(PAGE_PRICE);
+      fetch(url).then(function (r) { if (!r.ok) throw new Error('status ' + r.status); return r.json(); })
+        .then(function (n) {
+          if (!n || !n.enabled || !n.ts || !n.sig) {
+            btn.disabled = false;
+            return prepaid ? stuck(t.send_failed, true) : fallback('send');
+          }
+          cfg.ts = n.ts;
+          cfg.sig = n.sig;
+          if (n.contact !== undefined) cfg.contact = n.contact;
+          cfgAt = Date.now();
+          payload.ts = n.ts;
+          payload.sig = n.sig;
+          setTimeout(function () { send(payload, 0, true); }, 3500);
+        })
+        .catch(function () {
+          btn.disabled = false;
+          if (prepaid) return stuck(t.send_failed, false);
+          fallback('send');
+        });
+    }
+    // Plan «.234» (tienda-5): el formulario se queda con sus datos y su foto, y dice por qué. La primera falla se cuenta; a la
+    // segunda (o si ahora no se puede recibir), el número de contacto.
+    var fails = 0;
+    function stuck(text, contactNow) {
+      btn.disabled = false;
+      msg.textContent = text;
+      fails++;
+      if (fails === 1) { track('send_failed'); flush(); }
+      if (contactNow || fails >= 2) showContact();
+    }
+    // El número de «Tu WhatsApp» y «Enviar mis datos por WhatsApp», que abre el chat con los datos de su pedido escritos (la
+    // foto la adjunta él). Solo le sale a quien eligió pagar ahora con pago móvil.
+    var contactBox = null;
+    function showContact() {
+      if (!cfg.contact || !cfg.contact.number) return;
+      if (!contactBox) {
+        contactBox = el('div', { class: 'nvf-notice nvf-contact-box', role: 'status' });
+        msg.parentNode.insertBefore(contactBox, msg.nextSibling);
+        track('contact');
+        flush();
+      }
+      contactBox.innerHTML = '';
+      contactBox.appendChild(el('div', { text: fill(t.send_contact, { numero: cfg.contact.text }) }));
+      var digits = String(cfg.contact.number).replace(/\D+/g, '');
+      var link = el('a', { class: 'nvf-contact', href: 'https://wa.me/' + digits, target: '_blank', rel: 'noopener', text: t.send_contact_button });
+      // los datos de ese momento (si corrigió algo después de la falla, van corregidos)
+      var refresh = function () { link.href = 'https://wa.me/' + digits + '?text=' + encodeURIComponent(contactMessage()); };
+      refresh();
+      link.addEventListener('click', refresh);
+      contactBox.appendChild(link);
+    }
+    function contactMessage() {
+      var x = totals();
+      var w = state.where;
+      var variant = size && size.value ? cfg.variants.filter(function (v) { return String(v.id) === size.value; })[0] : null;
+      var sizeName = variant ? variant.title : '';
+      var addr = f.address.value.trim(), ref = f.reference.value.trim();
+      var office = !w || w.kind !== 'courier' ? '' : c.missing ? c.officeText.value.trim() : (c.office.value ? c.office.options[c.office.selectedIndex].text : '');
+      var entrega = !w ? '' : w.kind === 'cod'
+        ? w.name + (addr ? ', ' + addr : '') + (ref ? ' (' + ref + ')' : '')
+        : (state.company || 'encomienda') + (office ? ', ' + office : '') + ', ' + w.state + (c.id.value.trim() ? ' · cédula ' + c.id.value.trim() : '');
+      return fill(t.send_contact_message, { nombre: f.name.value.trim(), telefono: f.phone.value.trim(), oferta: x.offer.title,
+        talla: sizeName ? ', talla ' + sizeName : '', entrega: entrega, monto: bs(x.total) });
     }
     function done(res, preview) {
       // .168: los eventos que dice el servidor (el "pedido hecho" siempre; el Purchase si sale al pedir)
@@ -832,13 +949,14 @@
       }
       var paid = (res.payment || paying()) === 'pago_movil';
       var advisor = (res.payment || paying()) === 'asesora';
-      var text = res.duplicate ? fill(t.repeat_text, { pedido: res.order })
+      // Plan «.234» (tienda-4): si lo volvió a enviar con algo distinto, lo guardamos y una asesora lo confirma por WhatsApp
+      var text = res.duplicate ? fill(res.changed ? t.repeat_changed_text : t.repeat_text, { pedido: res.order })
         : (paid ? (res.after_hours ? fill(t.thanks_prepaid_closed, { horario: res.hours || '', cuando: res.when || '' }) : t.thanks_prepaid_open)
           : (advisor ? t.thanks_advisor : t.thanks_text));
       var box = el('div', { class: 'nvf-done', role: 'status' }, [
         el('h3', { text: fill(paid ? t.thanks_prepaid_title : t.thanks_title, { pedido: res.order }) }),
         el('p', { text: text }),
-        (paid || advisor) && res.whatsapp && !res.duplicate ? el('p', { class: 'nvf-done-sub', text: t.thanks_go_whatsapp }) : null
+        res.whatsapp && (res.duplicate ? res.changed : (paid || advisor)) ? el('p', { class: 'nvf-done-sub', text: t.thanks_go_whatsapp }) : null
       ]);
       if (res.whatsapp) {
         var a = el('a', { href: res.whatsapp, rel: 'noopener', text: t.thanks_button });
@@ -886,6 +1004,7 @@
         if (c.available === false && !PREVIEW) { cfg = c; hideReleasit(); return; }
         if (!c.cities.length && !c.courier && !PREVIEW) return;
         cfg = c;
+        cfgAt = Date.now();
         try {
           render(mount);
           hideReleasit();
