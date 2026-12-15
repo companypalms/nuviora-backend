@@ -140,8 +140,11 @@ final class AgencyRiderList
 
     /**
      * Agrega un motorizado a la lista de la agencia, solo con su nombre (dueño, 15/12/2026: «no es necesario el número de
-     * teléfono»). Si ya está (el mismo nombre) lo devuelve; si la agencia lo había quitado, vuelve a la lista con su historia.
-     * ['ok' => true, 'rider', 'message'] o ['ok' => false, 'message'].
+     * teléfono»). Si ya está (el mismo nombre) lo devuelve con 'already' => true; si la agencia lo había quitado, vuelve a la
+     * lista con su historia. ['ok' => true, 'rider', 'message', 'already'] o ['ok' => false, 'message'].
+     * Revisión del cambio (pantallas): sin teléfono, el nombre es lo único que separa a dos motorizados. Si la agencia agrega un
+     * segundo «Pedro», no se agrega a nadie: el mensaje se lo dice y le recuerda cómo distinguirlo (el panel deja el
+     * formulario abierto, sin decir «listo»), para que las piezas de los dos no se mezclen.
      */
     public function add(int $agencyId, mixed $rawName, ?User $by): array
     {
@@ -161,20 +164,21 @@ final class AgencyRiderList
             $key = AgencyRiders::key($name);
             $same = fn (AgencyRider $r) => AgencyRiders::key($r->name) === $key;
             if ($active = $mine->whereNull('removed_at')->first($same)) {
-                return ['ok' => true, 'rider' => $active, 'message' => "{$active->name} ya estaba en tu lista."];
+                return ['ok' => true, 'rider' => $active, 'already' => true,
+                    'message' => "{$active->name} ya está en tu lista. Si es otro motorizado, agrégale algo que lo distinga, como la inicial de su apellido."];
             }
             // La agencia lo había quitado: vuelve con su historia (la misma fila; el freno lo sigue reconociendo)
             if ($back = $mine->whereNotNull('removed_at')->sortByDesc('id')->first($same)) {
                 $back->forceFill(['removed_at' => null, 'removed_by' => null])->save();
                 $this->event($back, 'edit', 'Volvió a la lista.', $by, ['back' => true]);
 
-                return ['ok' => true, 'rider' => $back, 'message' => "{$back->name} volvió a tu lista."];
+                return ['ok' => true, 'rider' => $back, 'already' => false, 'message' => "{$back->name} volvió a tu lista."];
             }
             // Sin teléfono: las columnas de la .231 no aceptan vacío (NOT NULL), quedan en ''
             $rider = AgencyRider::create(['agency_id' => $agencyId, 'name' => $name, 'phone' => '', 'phone_key' => '', 'created_by' => $by?->id]);
             $this->flag($rider);
 
-            return ['ok' => true, 'rider' => $rider, 'message' => "{$rider->name} quedó en tu lista."];
+            return ['ok' => true, 'rider' => $rider, 'already' => false, 'message' => "{$rider->name} quedó en tu lista."];
         });
     }
 

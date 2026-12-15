@@ -36,6 +36,9 @@ class AgencyRiderController extends Controller
      * repartidor» (revisión de la .224). «names» sigue como en la .224 (el panel de antes lo lee).
      * S6: «riders», la lista «Mis motorizados» y, al final, los nombres que usó antes y todavía no están en ella (id null). S7:
      * lo de cada uno con el freno (blocked, lo que tiene y cómo se destraba; o el aviso de lo que pasará desde su fecha).
+     * Revisión del cambio sin teléfono (rastro, regresiones y pantallas): «list_on» dice si el nombre nuevo que escribe la
+     * agencia queda en su lista (el interruptor del dueño, AgencyRiderList::on). Antes lo decía «phone_required»; sin él, el
+     * panel prometía «queda en tu lista» también con el interruptor apagado.
      */
     public function index(Request $request): JsonResponse
     {
@@ -67,16 +70,20 @@ class AgencyRiderController extends Controller
             'current' => $inAssigned ? $order->getAttribute('rider_name') : null,
             'current_id' => $inAssigned && $order->getAttribute('agency_rider_id') !== null ? (int) $order->getAttribute('agency_rider_id') : null,
             'riders' => $riders,
+            'list_on' => AgencyRiderList::on(),
             'brake' => RiderBrakes::state(),
         ]]);
     }
 
-    /** POST /custody/riders { name }: la agencia agrega un motorizado a «Mis motorizados» (solo el nombre; un «phone» se ignora). */
+    /**
+     * POST /custody/riders { name }: la agencia agrega un motorizado a «Mis motorizados» (solo el nombre; un «phone» se ignora).
+     * «already»: ese nombre ya estaba en su lista y no se agregó a nadie (el panel no lo muestra como «listo»).
+     */
     public function store(Request $request): JsonResponse
     {
         $result = $this->list->add((int) Auth::id(), $request->input('name'), Auth::user());
 
-        return $this->answer($result, $result['ok'] ? ['rider' => $this->list->present($result['rider'])] : []);
+        return $this->answer($result, $result['ok'] ? ['rider' => $this->list->present($result['rider']), 'already' => $result['already']] : []);
     }
 
     /** PUT /custody/riders/{rider} { name }: corrige el nombre (solo los suyos). */

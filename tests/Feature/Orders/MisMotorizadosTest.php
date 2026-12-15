@@ -109,10 +109,12 @@ describe('«Mis motorizados»: la agencia administra su lista, solo con nombres'
         Sanctum::actingAs($this->agencia);
         $res = $this->postJson('/api/custody/riders', ['name' => '  pedro   pérez '])->assertOk()->assertJsonPath('message', 'Pedro Pérez quedó en tu lista.');
         $id = AgencyRider::sole()->id;
-        expect($res->json('data.rider'))->toBe(['id' => $id, 'name' => 'Pedro Pérez']);
-        // Lo mismo otra vez: no se duplica, devuelve el mismo
+        expect($res->json('data.rider'))->toBe(['id' => $id, 'name' => 'Pedro Pérez'])->and($res->json('data.already'))->toBeFalse();
+        // Lo mismo otra vez: no se duplica, devuelve el mismo. Revisión del cambio (pantallas): sin teléfono, el nombre es lo
+        // único que los separa: «already» (el panel no dice «listo») y el mensaje le recuerda cómo distinguir a un segundo Pedro
         $this->postJson('/api/custody/riders', ['name' => 'PEDRO PÉREZ'])->assertOk()
-            ->assertJsonPath('message', 'Pedro Pérez ya estaba en tu lista.')->assertJsonPath('data.rider.id', $id);
+            ->assertJsonPath('message', 'Pedro Pérez ya está en tu lista. Si es otro motorizado, agrégale algo que lo distinga, como la inicial de su apellido.')
+            ->assertJsonPath('data.rider.id', $id)->assertJsonPath('data.already', true);
         expect(AgencyRider::count())->toBe(1);
 
         // Los errores del nombre
@@ -178,7 +180,8 @@ describe('el cuadro «¿Qué motorizado lo lleva?»', function () {
         $esperado = [['id' => $pedro->id, 'name' => 'Pedro', 'brake' => null], ['id' => null, 'name' => 'Ana', 'brake' => null]];
 
         Sanctum::actingAs($this->agencia);
-        $res = $this->getJson('/api/custody/riders?agency_id=11')->assertOk()->assertJsonMissingPath('data.phone_required');
+        $res = $this->getJson('/api/custody/riders?agency_id=11')->assertOk()->assertJsonMissingPath('data.phone_required')
+            ->assertJsonPath('data.list_on', true);
         expect($res->json('data.agency_id'))->toBe(10)
             ->and($res->json('data.riders'))->toBe($esperado)
             ->and($res->json('data.names'))->toBe(['Pedro', 'Ana'])
@@ -273,6 +276,9 @@ describe('el cuadro «¿Qué motorizado lo lleva?»', function () {
             ->assertJsonPath('message', 'Listo: las agencias sacan el pedido solo con el nombre del motorizado, sin guardarlo en su lista.');
         expect(AgencyRiderList::on())->toBeFalse();
         Sanctum::actingAs($this->agencia);
+        // Revisión del cambio sin teléfono (rastro, regresiones y pantallas): el cuadro sabe que está apagado y no promete
+        // «queda en tu lista»
+        $this->getJson('/api/custody/riders')->assertOk()->assertJsonPath('data.list_on', false);
         $order = s6Pedido();
         s6Sale($this, $order, 'Asignado a repartidor', ['rider_name' => 'Mario'])->assertOk(); // apagado: solo el nombre
         expect($order->fresh()->rider_name)->toBe('Mario')->and(AgencyRider::count())->toBe(0);
@@ -281,6 +287,8 @@ describe('el cuadro «¿Qué motorizado lo lleva?»', function () {
         $this->postJson('/api/custody/riders/list', ['on' => true])->assertOk()->assertJsonPath('data.on', true)
             ->assertJsonPath('message', 'Listo: el motorizado nuevo que escribe una agencia queda en su lista «Mis motorizados».');
         expect(DB::table('inventory_audit_logs')->pluck('action')->all())->toBe(['rider_list_off', 'rider_list_on']);
+        Sanctum::actingAs($this->agencia);
+        $this->getJson('/api/custody/riders')->assertOk()->assertJsonPath('data.list_on', true);
     });
 
     it('con la lista apagada, la agencia saca el pedido solo con el nombre, como en la .224', function () {
@@ -396,5 +404,6 @@ it('sin la migración de la S6 (el código llega antes), todo sigue como en la .
 
     s6Sale($this, $order, 'Asignado a repartidor', ['rider_name' => 'Pedro'])->assertOk();
     expect($order->fresh()->rider_name)->toBe('Pedro');
-    $this->getJson('/api/custody/riders')->assertOk()->assertJsonPath('data.names', ['Pedro'])->assertJsonMissingPath('data.phone_required');
+    $this->getJson('/api/custody/riders')->assertOk()->assertJsonPath('data.names', ['Pedro'])->assertJsonMissingPath('data.phone_required')
+        ->assertJsonPath('data.list_on', false);
 });
