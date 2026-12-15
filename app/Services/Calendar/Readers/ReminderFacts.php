@@ -191,12 +191,6 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // CLIENTE (S5): las posibles ventas no reportadas por decidir (si falla, el recordatorio no sale)
-        try {
-            $facts['inventory_security'] = app(\App\Services\Clients\UnreportedSales::class)->forCalendar();
-        } catch (\Throwable $e) {
-            report($e);
-        }
         // .202: las piezas que no volvieron a las agencias, y lo que no volvió por agencia para el día de pago (si falla, no sale)
         try {
             $custody = app(\App\Services\Inventory\CustodyCases::class);
@@ -224,12 +218,21 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // S8: las alarmas de robo que esperan «Es real» o «Falsa alarma» (si falla, el recordatorio no sale)
+        // S8 + CLIENTE (S5): «Seguridad del inventario», una sola tarea con un solo dato: las alarmas de robo que esperan «Es real»
+        // o «Falsa alarma» (count, items) y las posibles ventas no reportadas, del cliente que tocó «Sí, me lo entregaron»
+        // (sales). Si una parte falla, la otra igual sale
+        $security = ['count' => 0, 'items' => [], 'sales' => []];
         try {
-            $facts['inventory_security'] = \App\Services\Inventory\Watch\TheftAlarms::forDay();
+            $security = \App\Services\Inventory\Watch\TheftAlarms::forDay() + $security;
         } catch (\Throwable $e) {
             report($e);
         }
+        try {
+            $security['sales'] = app(\App\Services\Clients\UnreportedSales::class)->forCalendar();
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        $facts['inventory_security'] = $security;
         // .205: los conteos por revisar, los vencidos y lo que faltó en un conteo (si falla, el recordatorio no sale)
         try {
             $facts['stock_counts'] = app(\App\Services\Inventory\StockCounts::class)->facts();

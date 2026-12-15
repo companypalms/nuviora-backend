@@ -6,13 +6,29 @@ use App\Services\Calendar\Rules\ReminderRules;
 // CLIENTE · S5 (estudio de la seguridad del inventario: «Todo va en una sola tarea de "Tu día": "Seguridad del inventario: N
 // por decidir"»): cada posible venta no reportada (el cliente tocó «Sí, me lo entregaron») le sale al dueño en «Tu día», arriba
 // (prioridad alta), con lo que hace falta para decidir y el botón a «Piezas en la calle». Solo sale si hay alguna.
+// Cierre de la .229: es la misma tarea que las alarmas de robo de la S8 (un solo dato: count e items de las alarmas, sales de
+// las ventas no reportadas) y el número de arriba suma las dos.
 
-it('dice cuántas hay por decidir, con el pedido, la agencia, el motorizado y lo que encontró la líder', function () {
-    $facts = ['inventory_security' => [
+function sirVentas(): array
+{
+    return [
         ['order' => '#701', 'products' => 'Solo Brillo', 'agency' => 'PYP', 'rider' => 'Pedro', 'answered_at' => '15/12 09:30', 'leader' => null, 'sale_price' => 20.0],
         ['order' => '#702', 'products' => 'Wake Easy', 'agency' => 'PYP', 'rider' => null, 'answered_at' => '15/12 11:00',
             'leader' => 'El cliente mandó el capture de un pago a otra cuenta', 'sale_price' => 35.0],
+    ];
+}
+
+function sirAlarmas(): array
+{
+    return ['count' => 3, 'items' => [
+        ['id' => 1, 'title' => 'PYP · Pedro: 60 % de sus salidas no se entregaron esta semana', 'kind' => 'rider_returns', 'kind_label' => 'Un motorizado con muchos pedidos sin entregar', 'score' => 95, 'order_id' => null],
+        ['id' => 2, 'title' => 'PYP: el pedido #1601 estaba «Entregado» y pasó a «Cancelado»', 'kind' => 'delivered_changed', 'kind_label' => 'Una entrega que se cambió', 'score' => 60, 'order_id' => 1601],
+        ['id' => 3, 'title' => 'PYP: 5 pedidos quietos en «Asignar a agencia»', 'kind' => 'stale_assign', 'kind_label' => 'Pedidos quietos en «Asignar a agencia»', 'score' => 50, 'order_id' => null],
     ]];
+}
+
+it('dice cuántas hay por decidir, con el pedido, la agencia, el motorizado y lo que encontró la líder', function () {
+    $facts = ['inventory_security' => ['count' => 0, 'items' => [], 'sales' => sirVentas()]];
 
     $o = ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', $facts);
 
@@ -21,14 +37,59 @@ it('dice cuántas hay por decidir, con el pedido, la agencia, el motorizado y lo
         ->and($o['lines'][0]['value'])->toBe('PYP')
         ->and($o['lines'][0]['note'])->toBe('El cliente tocó «Sí, me lo entregaron» el 15/12 09:30 · lo llevaba Pedro · la líder todavía no lo revisa')
         ->and($o['lines'][1]['note'])->toContain('la líder: el cliente mandó el capture de un pago a otra cuenta')
-        ->and($o['actions'][0]['link'])->toBe('/piezas-en-la-calle')
+        ->and($o['actions'])->toBe([['label' => 'Ir a Piezas en la calle', 'link' => '/piezas-en-la-calle']])
+        ->and($o['link'])->toBe('/piezas-en-la-calle')
         ->and($o['auto_done'])->toBeFalse()
         ->and(DayPlan::RULE_DEFAULTS['inventory_security']['priority'])->toBe('alta');
 });
 
 it('no sale si no hay nada por decidir, ni en otro día que no sea hoy', function () {
-    expect(ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', ['inventory_security' => []])['hidden'] ?? false)->toBeTrue()
-        ->and(ReminderRules::occurrence('inventory_security', '2026-12-16', '2026-12-15', ['inventory_security' => [['order' => '#1']]])['hidden'] ?? false)->toBeTrue();
+    expect(ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', ['inventory_security' => ['count' => 0, 'items' => [], 'sales' => []]])['hidden'] ?? false)->toBeTrue()
+        ->and(ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', [])['hidden'] ?? false)->toBeTrue()
+        ->and(ReminderRules::occurrence('inventory_security', '2026-12-16', '2026-12-15', ['inventory_security' => ['count' => 3, 'items' => [], 'sales' => [['order' => '#1']]]])['hidden'] ?? false)->toBeTrue();
+});
+
+// Cierre de la .229 (choque con la S8): una sola tarea que suma las alarmas de robo y los clientes que dijeron que sí lo recibieron
+it('una sola tarea: suma las alarmas de robo y las ventas no reportadas, con los botones de las dos', function () {
+    $o = ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', ['inventory_security' => sirAlarmas() + ['sales' => sirVentas()]]);
+
+    expect($o['title'])->toBe('Seguridad del inventario: 5 por decidir')
+        ->and($o['details'])->toBe('3 alarmas de robo: cada una trae su prueba; márcalas «Es real» o «Falsa alarma» aquí mismo. '
+            . '2 clientes dicen que sí recibieron su pedido, pero se cancelaron: pueden ser ventas que no se reportaron. Decide en «Piezas en la calle».')
+        ->and(collect($o['lines'])->pluck('label')->all())->toBe([
+            'PYP · Pedro: 60 % de sus salidas no se entregaron esta semana', 'PYP: el pedido #1601 estaba «Entregado» y pasó a «Cancelado»',
+            'PYP: 5 pedidos quietos en «Asignar a agencia»', '#701 · Solo Brillo', '#702 · Wake Easy'])
+        ->and($o['lines'][0]['value'])->toBe('Grave')
+        ->and($o['lines'][3]['note'])->toStartWith('El cliente tocó «Sí, me lo entregaron»')
+        ->and($o['actions'])->toBe([
+            ['label' => 'Decidir aquí', 'security' => true],
+            ['label' => 'Ir a Piezas en la calle', 'link' => '/piezas-en-la-calle'],
+            ['label' => 'Ir al vigilante', 'link' => '/conteos-agencias'],
+        ])
+        ->and($o['link'])->toBe('/conteos-agencias');
+});
+
+it('con el reporte completo del vigilante (que ya trae las alarmas) quedan solo las ventas no reportadas', function () {
+    $facts = ['inventory_security' => sirAlarmas() + ['sales' => sirVentas()], 'inventory_watch' => ['verdict' => 'atencion', 'summary' => 'x', 'findings' => []]];
+    $o = ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', $facts);
+
+    expect($o['title'])->toBe('Seguridad del inventario: 2 por decidir')
+        ->and($o['lines'])->toHaveCount(2)
+        ->and($o['actions'])->toBe([['label' => 'Ir a Piezas en la calle', 'link' => '/piezas-en-la-calle']]);
+
+    $facts['inventory_security']['sales'] = [];
+    expect(ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', $facts)['hidden'] ?? false)->toBeTrue();
+});
+
+it('una sola alarma y una sola venta: «1 alarma» y «Un cliente»', function () {
+    $alarma = sirAlarmas();
+    $alarma['count'] = 1;
+    $alarma['items'] = array_slice($alarma['items'], 0, 1);
+    $o = ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', ['inventory_security' => $alarma + ['sales' => array_slice(sirVentas(), 0, 1)]]);
+
+    expect($o['title'])->toBe('Seguridad del inventario: 2 por decidir')
+        ->and($o['details'])->toStartWith('1 alarma de robo: trae su prueba;')
+        ->and($o['details'])->toContain('Un cliente dice que sí recibió su pedido');
 });
 
 // CLIENTE (revisión, S5 punto 4): «Si lo que se le debe descontar a una agencia es más que su próximo cierre, te avisa en «Tu día»»

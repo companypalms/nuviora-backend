@@ -14,6 +14,7 @@ use App\Models\OrderActivityLog;
 use App\Models\User;
 use App\Models\WhatsappMessage;
 use App\Services\Agencies\AgencyTrips;
+use App\Services\Calendar\Calendar;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Inventory\AgencyCharges;
 use App\Services\Inventory\AgencyHolds;
@@ -266,6 +267,7 @@ class UnreportedSales
         });
         if ($result['ok']) {
             app(AgencyHolds::class)->syncAgency((int) $c->agency_id);
+            Calendar::forgetToday(); // cierre de la .229: «Seguridad del inventario: N por decidir» baja al momento, como con las alarmas
         }
 
         return $result;
@@ -376,6 +378,7 @@ class UnreportedSales
         if ($order) {
             $this->log($c, $order, 'Se deshizo el cobro de la venta no reportada: vuelve a estar por decidir.', $by);
         }
+        Calendar::forgetToday(); // vuelve a «Seguridad del inventario» al momento
     }
 
     /** Queda en el historial del pedido (la agencia no ve los pedidos cancelados; los rechazados sí: el texto no dice de dónde salió). */

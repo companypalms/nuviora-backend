@@ -54,15 +54,6 @@ final class ReminderRules
             'help' => 'La ganancia neta de los productos de su grupo en la quincena (la de Reportes del negocio), menos el 10 %, por el 1 % (se cambian en Finanzas › Configuración). Se congela la madrugada del día de pago: lo que esa quincena suma después (los pedidos que se entregan más tarde) se le suma a la siguiente. Él solo ve su comisión; cuando la tildas, le sale "¡Cobrada!".',
             'link' => null,
         ],
-        // CLIENTE · S5 (estudio de la seguridad del inventario: «Todo va en una sola tarea de "Tu día": "Seguridad del
-        // inventario: N por decidir"»): las posibles ventas no reportadas (el cliente tocó «Sí, me lo entregaron»). Solo sale si
-        // hay alguna
-        'inventory_security' => [
-            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
-            'title' => 'Seguridad del inventario',
-            'help' => 'El cliente de un pedido que se canceló (o se rechazó) después de salir con el motorizado tocó «Sí, me lo entregaron». Puede ser una venta que el motorizado cobró en su cuenta. La líder de vendedoras lo revisa; tú decides: «Cobrar la venta a la agencia» (con dos señales), «Marcar entregado», «Falsa alarma» o «Esperar». Mientras no decidas, su precio queda retenido en el cierre de la agencia.',
-            'link' => '/piezas-en-la-calle',
-        ],
         'rate' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Revisar la tasa del día',
@@ -145,11 +136,14 @@ final class ReminderRules
             'link' => '/conteos-agencias',
         ],
         // S8 (dueño, 15/12/2026: «los motorizados… dicen que el cliente no quiso recibir, cuando el cliente sí recibió»): las
-        // alarmas de robo, todas en una sola tarea (solo sale si hay alguna por decidir)
+        // alarmas de robo, todas en una sola tarea (solo sale si hay alguna por decidir). CLIENTE · S5 (estudio de la seguridad
+        // del inventario: «Todo va en una sola tarea de "Tu día": "Seguridad del inventario: N por decidir"»): la misma tarea
+        // suma las posibles ventas no reportadas (el cliente tocó «Sí, me lo entregaron»)
         'inventory_security' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Seguridad del inventario',
-            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven o «Por confirmar» que no se confirman, un «Llegó» raro, lo que llega corto al recibir, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia.',
+            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven o «Por confirmar» que no se confirman, un «Llegó» raro, lo que llega corto al recibir, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia. '
+                . 'También las posibles ventas no reportadas: el cliente de un pedido que se canceló (o se rechazó) después de salir con el motorizado tocó «Sí, me lo entregaron». Puede ser una venta que el motorizado cobró en su cuenta. La líder de vendedoras lo revisa; tú decides en «Piezas en la calle»: «Cobrar la venta a la agencia» (con dos señales), «Marcar entregado», «Falsa alarma» o «Esperar». Mientras no decidas, su precio queda retenido en el cierre de la agencia.',
             'link' => '/conteos-agencias',
         ],
         // .208 (dueño, 05/12/2026): el conteo sorpresa de los miércoles, por aprobar (solo sale si hay alguno)
@@ -501,26 +495,6 @@ final class ReminderRules
                 $out['actions'] = [['label' => 'Ir a Inventario', 'link' => $rule['link']]];
                 break;
 
-            case 'inventory_security':
-                $sales = $isToday ? ($facts['inventory_security'] ?? []) : [];
-                if ($sales === []) {
-                    $out['hidden'] = true;
-                    break;
-                }
-                $out['title'] = 'Seguridad del inventario: ' . count($sales) . ' por decidir';
-                $out['details'] = count($sales) === 1
-                    ? 'Un cliente dice que sí recibió su pedido, pero se canceló: puede ser una venta que no se reportó. Decide en «Piezas en la calle».'
-                    : count($sales) . ' clientes dicen que sí recibieron su pedido, pero se cancelaron: pueden ser ventas que no se reportaron. Decide en «Piezas en la calle».';
-                $out['lines'] = array_map(fn (array $c) => [
-                    'label' => ($c['order'] ?? '') . (!empty($c['products']) ? ' · ' . $c['products'] : ''),
-                    'value' => (string) ($c['agency'] ?? ''),
-                    'note' => 'El cliente tocó «Sí, me lo entregaron»' . (!empty($c['answered_at']) ? ' el ' . $c['answered_at'] : '')
-                        . (!empty($c['rider']) ? ' · lo llevaba ' . $c['rider'] : '')
-                        . (!empty($c['leader']) ? ' · la líder: ' . mb_strtolower($c['leader']) : ' · la líder todavía no lo revisa'),
-                ], array_slice($sales, 0, 30));
-                $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
-                break;
-
             case 'custody_missing':
                 $missing = $isToday ? ($facts['custody_missing'] ?? []) : [];
                 if ($missing === []) {
@@ -620,18 +594,44 @@ final class ReminderRules
                 break;
 
             case 'inventory_security':
-                // S8: las alarmas de robo que esperan «Es real» o «Falsa alarma». Si salió el reporte completo del vigilante (con el
-                // punto cero), ya las trae y esta no sale
+                // S8 + CLIENTE (S5): una sola tarea que suma las alarmas de robo que esperan «Es real» o «Falsa alarma» y las
+                // posibles ventas no reportadas (el cliente tocó «Sí, me lo entregaron»). Si salió el reporte completo del vigilante
+                // (con el punto cero), ese ya trae las alarmas: aquí quedan solo las ventas no reportadas, que el vigilante no trae
                 $security = $isToday ? ($facts['inventory_security'] ?? null) : null;
-                if (!$security || (int) $security['count'] === 0 || !empty($facts['inventory_watch'])) {
+                $alarms = $security && empty($facts['inventory_watch']) ? (int) ($security['count'] ?? 0) : 0;
+                $sales = $security ? array_values($security['sales'] ?? []) : [];
+                $total = $alarms + count($sales);
+                if ($total === 0) {
                     $out['hidden'] = true;
                     break;
                 }
-                $out['title'] = "Seguridad del inventario: {$security['count']} por decidir";
-                $out['details'] = 'Cada una trae su prueba. Márcala «Es real» o «Falsa alarma» aquí mismo.';
-                $out['lines'] = array_map(fn (array $a) => ['label' => $a['title'], 'value' => $a['score'] >= 80 ? 'Grave' : 'Revisar', 'note' => $a['kind_label']],
-                    array_slice($security['items'], 0, 20));
-                $out['actions'] = [['label' => 'Decidir aquí', 'security' => true], ['label' => 'Ir al vigilante', 'link' => $rule['link']]];
+                $out['title'] = "Seguridad del inventario: {$total} por decidir";
+                $salesText = count($sales) === 1
+                    ? 'Un cliente dice que sí recibió su pedido, pero se canceló: puede ser una venta que no se reportó. Decide en «Piezas en la calle».'
+                    : count($sales) . ' clientes dicen que sí recibieron su pedido, pero se cancelaron: pueden ser ventas que no se reportaron. Decide en «Piezas en la calle».';
+                $out['details'] = match (true) {
+                    $sales === [] => 'Cada una trae su prueba. Márcala «Es real» o «Falsa alarma» aquí mismo.',
+                    $alarms === 0 => $salesText,
+                    default => ($alarms === 1 ? '1 alarma de robo: trae su prueba; márcala «Es real» o «Falsa alarma» aquí mismo.'
+                        : "{$alarms} alarmas de robo: cada una trae su prueba; márcalas «Es real» o «Falsa alarma» aquí mismo.") . ' ' . $salesText,
+                };
+                $out['lines'] = [
+                    ...($alarms ? array_map(fn (array $a) => ['label' => $a['title'], 'value' => $a['score'] >= 80 ? 'Grave' : 'Revisar', 'note' => $a['kind_label']],
+                        array_slice($security['items'] ?? [], 0, 20)) : []),
+                    ...array_map(fn (array $c) => [
+                        'label' => ($c['order'] ?? '') . (!empty($c['products']) ? ' · ' . $c['products'] : ''),
+                        'value' => (string) ($c['agency'] ?? ''),
+                        'note' => 'El cliente tocó «Sí, me lo entregaron»' . (!empty($c['answered_at']) ? ' el ' . $c['answered_at'] : '')
+                            . (!empty($c['rider']) ? ' · lo llevaba ' . $c['rider'] : '')
+                            . (!empty($c['leader']) ? ' · la líder: ' . mb_strtolower($c['leader']) : ' · la líder todavía no lo revisa'),
+                    ], array_slice($sales, 0, 30)),
+                ];
+                $out['actions'] = [
+                    ...($alarms ? [['label' => 'Decidir aquí', 'security' => true]] : []),
+                    ...($sales ? [['label' => 'Ir a Piezas en la calle', 'link' => '/piezas-en-la-calle']] : []),
+                    ...($alarms ? [['label' => 'Ir al vigilante', 'link' => $rule['link']]] : []),
+                ];
+                $out['link'] = $alarms ? $rule['link'] : '/piezas-en-la-calle';
                 break;
 
             case 'stock_counts':

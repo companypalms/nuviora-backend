@@ -40,7 +40,6 @@ final class DayPlan
         'sellers_pay' => ['priority' => 'alta', 'minutes' => 15],
         'agencies_pay' => ['priority' => 'alta', 'minutes' => 15],
         'editor_leader_pay' => ['priority' => 'alta', 'minutes' => 10],
-        'inventory_security' => ['priority' => 'alta', 'minutes' => 10], // CLIENTE (S5): las posibles ventas no reportadas
         'rate' => ['priority' => 'alta', 'minutes' => 5],
         'reconciliation' => ['priority' => 'alta', 'minutes' => 20],
         'approvals' => ['priority' => 'alta', 'minutes' => 10],
@@ -53,7 +52,7 @@ final class DayPlan
         'receipt_check' => ['priority' => 'alta', 'minutes' => 10],
         'stock_counts' => ['priority' => 'alta', 'minutes' => 15],
         'inventory_watch' => ['priority' => 'alta', 'minutes' => 10],
-        'inventory_security' => ['priority' => 'alta', 'minutes' => 10], // S8: las alarmas de robo
+        'inventory_security' => ['priority' => 'alta', 'minutes' => 10], // S8 + CLIENTE (S5): las alarmas de robo y las posibles ventas no reportadas
         'surprise_count' => ['priority' => 'media', 'minutes' => 2],
         'inventory_radiography' => ['priority' => 'media', 'minutes' => 5],
         'inventory' => ['priority' => 'normal', 'minutes' => 10],
