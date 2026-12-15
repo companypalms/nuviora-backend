@@ -551,7 +551,7 @@ class DeliveryQuestion
         $order = Order::find($check->order_id);
         $seller = User::find($order?->agent_id ?: $check->agent_id);
         if ($order && $seller && !$seller->isDeactivated()) {
-            // .229 (pedidos-4, la excepción a «revivir un cancelado, solo el Admin»): ella lo puede reabrir en «Llamado 1» en las
+            // .241 (pedidos-4, la excepción a «revivir un cancelado, solo el Admin»): ella lo puede reabrir en «Llamado 1» en las
             // 72 horas de la pregunta (Orders\StillWantsReopen); el aviso le dice cómo y hasta cuándo
             $until = StillWantsReopen::allows($seller, $order) ? StillWantsReopen::until($order)?->setTimezone(config('app.timezone')) : null;
             $this->notify($seller, new ClientStillWantsNotification($order->id,
@@ -815,7 +815,7 @@ class DeliveryQuestion
     }
 
     /**
-     * Para el pedido (el dueño y la vendedora; nunca la agencia): la última pregunta y lo que contestó. .229: con $viewer, si el
+     * Para el pedido (el dueño y la vendedora; nunca la agencia): la última pregunta y lo que contestó. .241: con $viewer, si el
      * cliente tocó «Todavía lo quiero» y quien lo mira puede reabrirlo (can_reopen: el dueño, sin plazo; la vendedora del pedido
      * en las 72 horas de la pregunta, Orders\StillWantsReopen), y solo a ella, hasta cuándo (reopen_until). El Gerente y el
      * Master no lo sacan de «Cancelado» (Orders\CancelledLock, la (b) del dueño del 15/12/2026).
@@ -846,7 +846,7 @@ class DeliveryQuestion
             'alarm' => $c->alarm_at !== null,
             'leader_finding_label' => $c->leader_finding ? self::FINDINGS[$c->leader_finding] ?? null : null,
             'decision' => $c->decision,
-            // .229: el plazo es solo de la vendedora (las 72 horas de la pregunta). Revisión (15/12/2026): al dueño le salía «hasta
+            // .241: el plazo es solo de la vendedora (las 72 horas de la pregunta). Revisión (15/12/2026): al dueño le salía «hasta
             // el …», un límite que para él no existe: lo saca de «Cancelado» desde el menú cuando quiera. Desde la (b) del dueño
             // (15/12/2026), el Gerente y el Master ya no lo sacan: a ellos no se les dice cómo reabrirlo
             'reopen_until' => $sellerCan ? $at(StillWantsReopen::until($order)) : null,

@@ -96,7 +96,7 @@ class OrderDeliveryReviewController extends Controller
     }
 
     /**
-     * .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): aprobar o negar una entrega mueve el pedido; si mientras tanto se
+     * .241 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): aprobar o negar una entrega mueve el pedido; si mientras tanto se
      * canceló, solo el dueño lo saca de «Cancelado» (Orders\CancelledLock). Se corta antes de tocar la solicitud: sigue pendiente.
      */
     private static function cancelledStop(OrderDeliveryReview $review, string $target)

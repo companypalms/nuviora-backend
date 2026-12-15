@@ -320,7 +320,7 @@ class OrderController extends Controller
                 'change_approval'       => ChangeRules::approvalState($order),
                 'receipt_checks_mode'   => \App\Services\Payments\ReceiptChecker::mode(),
                 'postponements'         => $order->postponements,
-                // .229 (pedidos-4): a qué Programado puede llevarlo quien lo mira; vacío, «Postponer Orden» no le sale
+                // .241 (pedidos-4): a qué Programado puede llevarlo quien lo mira; vacío, «Postponer Orden» no le sale
                 'postpone_targets'      => PostponeRules::allowedTargets($user, $order),
                 'is_return'             => $order->is_return,
                 'is_exchange'           => $order->is_exchange,
@@ -390,7 +390,7 @@ class OrderController extends Controller
             $newStatusId = $targetStatus->id;
             $newStatusRaw = $targetStatus->description;
 
-            // .229 (pedidos-4; el dueño, 15/12/2026: «De la 4 estoy de acuerdo con la A», la (b) del cruce): un pedido «Cancelado»
+            // .241 (pedidos-4; el dueño, 15/12/2026: «De la 4 estoy de acuerdo con la A», la (b) del cruce): un pedido «Cancelado»
             // lo saca solo el dueño (Admin), a cualquier estado. Antes del flujo, porque el Gerente y el Master no tienen lista y
             // lo sacaban desde el menú. La excepción (la vendedora del pedido a «Llamado 1» con «Todavía lo quiero») la deja
             // pasar CancelledLock y sigue abajo con su flujo. Se corta antes de guardar nada: sin historial y sin aviso a n8n.
@@ -411,7 +411,7 @@ class OrderController extends Controller
                     
                     if ($currentStatusRaw && $newStatusRaw) {
                         $allowedNext = $transitions[$currentStatusRaw] ?? [];
-                        // .229 (pedidos-4, la única excepción a «un cancelado lo saca solo el dueño»; decisión del dueño
+                        // .241 (pedidos-4, la única excepción a «un cancelado lo saca solo el dueño»; decisión del dueño
                         // del 15/12/2026, la (b) del cruce, ver CancelledLock): si el cliente tocó «Todavía lo quiero» en
                         // las 72 horas de la pregunta «¿Te lo entregaron?», la vendedora del pedido lo reabre en «Llamado 1»
                         if ($currentStatusRaw === OrderStatus::CANCELADO && StillWantsReopen::allows(Auth::user(), $order)) {
@@ -428,7 +428,7 @@ class OrderController extends Controller
                 }
             }
 
-            // .229 (pedidos-4; revisión, 15/12/2026): un «Programado…» por este PUT directo (el panel nunca lo hace: los dos abren
+            // .241 (pedidos-4; revisión, 15/12/2026): un «Programado…» por este PUT directo (el panel nunca lo hace: los dos abren
             // «Postponer Orden») sigue las mismas reglas que POST /postpone (una entregada, solo el Admin; la agencia, nunca). Un
             // cancelado ya lo frenó CancelledLock arriba. A los roles con lista de flujo no les cambia nada (la regla 7 ya los
             // frenó arriba con lo mismo).
@@ -2725,13 +2725,13 @@ class OrderController extends Controller
         }
         
         $allowedByFlow = $transitions ? ($transitionsNormalized[strtolower(trim($currentStatus))] ?? []) : $allStatuses->pluck('description')->toArray();
-        // .229 (pedidos-9; dueño, 14/12/2026): el Admin, el Gerente y el Master ven solo los estados que tienen columna en su
+        // .241 (pedidos-9; dueño, 14/12/2026): el Admin, el Gerente y el Master ven solo los estados que tienen columna en su
         // tablero (con «Rechazado»): ya no Activo, Inactivo, Reprogramado, los «Por aprobar…» ni Cambio de ubicacion. El que
         // tiene el pedido sale igual, marcado (abajo). Lo filtra el menú: el servidor no lo vuelve a revisar al guardar.
         if (in_array($userRole, $superRoles, true)) {
             $allowedByFlow = OrderStatus::SUPERVISOR_COLUMNS;
         }
-        // .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): un cancelado lo saca solo el dueño. A los demás (también al
+        // .241 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): un cancelado lo saca solo el dueño. A los demás (también al
         // Gerente y al Master) el menú les trae solo el estado que tiene (abajo). La excepción: si el cliente tocó «Todavía lo
         // quiero» en las 72 horas de la pregunta, la vendedora del pedido ve también «Llamado 1» (StillWantsReopen).
         if (CancelledLock::locked($user, $order)) {
@@ -2824,7 +2824,7 @@ class OrderController extends Controller
             return true;
         });
 
-        // .229 (pedidos-4): los dos «Programado…» abren «Postponer Orden», así que salen solo si ese rol puede reprogramar el
+        // .241 (pedidos-4): los dos «Programado…» abren «Postponer Orden», así que salen solo si ese rol puede reprogramar el
         // pedido (PostponeRules): al Gerente y al Master, por ejemplo, no en un cancelado ni en uno entregado. El que ya tiene
         // el pedido sale igual, marcado.
         $postponeTargets = PostponeRules::allowedTargets($user, $order);

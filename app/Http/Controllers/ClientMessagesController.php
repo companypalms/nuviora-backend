@@ -100,7 +100,7 @@ class ClientMessagesController extends Controller
             return response()->json(['status' => false, 'message' => 'No disponible.'], 403);
         }
 
-        // .229: con quien lo mira, para decirle hasta cuándo puede reabrirlo si el cliente tocó «Todavía lo quiero»
+        // .241: con quien lo mira, para decirle hasta cuándo puede reabrirlo si el cliente tocó «Todavía lo quiero»
         return response()->json(['status' => true, 'data' => ['question' => $question->forOrder($order, $request->user()), 'pay_notice' => $notices->forOrder($order)]]);
     }
 

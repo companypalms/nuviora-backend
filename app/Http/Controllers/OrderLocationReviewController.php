@@ -19,7 +19,7 @@ class OrderLocationReviewController extends Controller
         if ($review->status !== 'pending') {
             return response()->json(['status' => false, 'message' => 'Esta solicitud ya no está pendiente'], 422);
         }
-        // .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): con una ubicación nueva, aprobar pasa el pedido a «Cambio de
+        // .241 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): con una ubicación nueva, aprobar pasa el pedido a «Cambio de
         // ubicacion»; si mientras tanto se canceló, solo el dueño lo saca de «Cancelado» (CancelledLock). Antes de tocar la
         // solicitud: sigue pendiente.
         $current = Order::find($review->order_id);

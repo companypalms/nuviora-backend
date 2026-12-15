@@ -12,7 +12,7 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * .229 (pedidos-4, la única excepción a «un cancelado lo saca solo el dueño»; pregunta 10 del estudio de la seguridad del
+ * .241 (pedidos-4, la única excepción a «un cancelado lo saca solo el dueño»; pregunta 10 del estudio de la seguridad del
  * inventario y pregunta 58 de trabajo/PENDIENTES.md; decisión del dueño del 15/12/2026, por el chat: «De la 4 estoy de acuerdo
  * con la A», es decir la (b) del cruce con esta única excepción, ver CancelledLock): la vendedora del pedido puede reabrir un pedido cancelado cuando el cliente tocó «Todavía lo quiero» en la pregunta «¿Te lo
  * entregaron?» (Clients\DeliveryQuestion) y no pasaron las 72 horas desde que se le mandó la pregunta. Lo pasa a «Llamado 1»
@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\DB;
  * sigue siendo solo del Admin.
  *
  * Cuenta la última pregunta del pedido: si volvió a salir y se canceló otra vez, la «Todavía lo quiero» de la salida anterior ya
- * no vale. Y la respuesta sirve para reabrirlo UNA vez (revisión de la .229, 15/12/2026): si después de la pregunta alguien ya
+ * no vale. Y la respuesta sirve para reabrirlo UNA vez (revisión de la .241, 15/12/2026): si después de la pregunta alguien ya
  * lo sacó de «Cancelado» o «Rechazado» (la vendedora, el Admin) y se volvió a cancelar sin salir otra vez, no hay pregunta
  * nueva y la vieja ya se usó. Antes la vendedora podía reabrirlo y cancelarlo cuantas veces quisiera en las 72 horas, y cada
  * vuelta le llegaba a n8n. Sin la tabla de la pregunta (el código antes que su migración) no hay excepción.

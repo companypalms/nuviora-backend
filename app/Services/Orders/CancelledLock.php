@@ -7,7 +7,7 @@ use App\Models\Order;
 use App\Models\User;
 
 /**
- * .229 (pedidos-4; el dueño, 15/12/2026, por el chat, a la pregunta 4 del cruce: «De la 4 estoy de acuerdo con la A»): un
+ * .241 (pedidos-4; el dueño, 15/12/2026, por el chat, a la pregunta 4 del cruce: «De la 4 estoy de acuerdo con la A»): un
  * pedido «Cancelado» lo saca SOLO el dueño (rol Admin), a cualquier estado, no solo a un Programado. Es la opción (b) del
  * documento del cruce; hasta ahora la rama dejaba al Gerente y al Master sacarlo desde el menú de estados (la (a)).
  *

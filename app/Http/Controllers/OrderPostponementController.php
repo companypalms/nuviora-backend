@@ -15,7 +15,7 @@ class OrderPostponementController extends Controller
 {
     public function store(Request $request, Order $order)
     {
-        // .229 (pedidos-4; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que cada rol ya reprograma; a la
+        // .241 (pedidos-4; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que cada rol ya reprograma; a la
         // agencia no le sale; revivir un cancelado solo el Admin»): quién reprograma y desde dónde lo decide PostponeRules (una
         // entregada, solo el Admin; la agencia nunca, como desde la .226; un cancelado, solo el Admin; los demás, con la regla 7).
         // Sin ningún Programado posible se niega antes de mirar la fecha. Un intento negado no deja fila en el historial ni le

@@ -77,10 +77,10 @@ it('a las 20:30 de Venezuela, la fecha de Venezuela sigue siendo de hoy y la del
         ->and($manana->fresh()->status_id)->toBe(PedidosBase::estado('Programado para otro dia'));
 });
 
-// .229 (pedidos-4, «Postponer Orden» respeta quién mueve qué; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que
+// .241 (pedidos-4, «Postponer Orden» respeta quién mueve qué; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que
 // cada rol ya reprograma; a la agencia no le sale; revivir un cancelado solo el Admin»). Primero, lo que NO cambia (pedidos-23):
 // estas pasan con el código de la .232 y tienen que seguir pasando después del arreglo.
-describe('lo que no cambia con la .229', function () {
+describe('lo que no cambia con la .241', function () {
     it('la vendedora, en un «Programado para mas tarde», le cambia solo la hora (mismo estado)', function () {
         Sanctum::actingAs($this->gigi);
         $order = PedidosBase::pedidoEn('Programado para mas tarde', ['agent_id' => 7, 'scheduled_for' => '2026-12-14 15:00:00']);
@@ -123,10 +123,10 @@ describe('lo que no cambia con la .229', function () {
     });
 });
 
-// .229 (pedidos-4): lo que cambia. Cada rol reprograma solo desde los estados en que la regla 7 lo deja pasar a ese Programado;
+// .241 (pedidos-4): lo que cambia. Cada rol reprograma solo desde los estados en que la regla 7 lo deja pasar a ese Programado;
 // cambiar solo la hora o el día del mismo Programado siempre se puede; la agencia nunca; un cancelado, solo el Admin; una
 // entregada, también solo el Admin. Un intento negado no deja fila en el historial ni le avisa a n8n.
-describe('quién reprograma desde dónde (.229)', function () {
+describe('quién reprograma desde dónde (.241)', function () {
     it('la vendedora, en «Asignar a agencia», no lo reprograma: no queda en el historial y n8n no se entera', function () {
         Sanctum::actingAs($this->gigi);
         $order = PedidosBase::pedidoEn('Asignar a agencia', ['agent_id' => 7]);
@@ -221,11 +221,11 @@ describe('quién reprograma desde dónde (.229)', function () {
     });
 });
 
-// Revisión de la .229 (15/12/2026): «un cancelado, solo el Admin lo reprograma» vale también por el PUT /status directo con un
+// Revisión de la .241 (15/12/2026): «un cancelado, solo el Admin lo reprograma» vale también por el PUT /status directo con un
 // «Programado…» (el panel nunca lo hace: los dos abren «Postponer Orden»). Antes el Gerente y el Master lo revivían así, sin
 // fecha y sin fila en el historial. Desde la (b) del dueño (15/12/2026), sacarlo de «Cancelado» a cualquier estado también es
 // solo del Admin (SoloElDuenoSacaDeCanceladoTest).
-describe('el PUT directo a un «Programado…» (revisión de la .229)', function () {
+describe('el PUT directo a un «Programado…» (revisión de la .241)', function () {
     it('un cancelado: el Gerente y el Master no lo pasan a un Programado; el pedido sigue igual y n8n no se entera', function () {
         $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
 

@@ -8,7 +8,7 @@ use App\Models\User;
 use Carbon\Carbon;
 
 /**
- * .229 (pedidos-4; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que cada rol ya reprograma; a la agencia no
+ * .241 (pedidos-4; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que cada rol ya reprograma; a la agencia no
  * le sale; revivir un cancelado solo el Admin»): quién reprograma un pedido y desde dónde. Reprogramar es «Postponer Orden»
  * (menú «Acciones» del pedido) o elegir uno de los dos «Programado…» en el menú de estados: los dos abren la misma ventana y
  * llaman a POST /orders/{id}/postpone (secciones/pedidos-y-reparto › regla 75).

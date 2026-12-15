@@ -101,7 +101,7 @@ class Novelties
             if ($novelty->resolved_at || $novelty->escalated_at) {
                 return ['ok' => false, 'message' => 'La novedad ya está resuelta o escalada.', 'code' => 409];
             }
-            // .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): escalar pasa el pedido a «Novedades». Si el pedido ya se
+            // .241 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): escalar pasa el pedido a «Novedades». Si el pedido ya se
             // canceló (la novedad quedó abierta con la pieza de vuelta), solo el dueño lo saca de «Cancelado» (CancelledLock).
             // Antes de tocar la novedad: sigue abierta y sin escalar.
             $current = Order::find($novelty->order_id);

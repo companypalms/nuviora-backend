@@ -116,9 +116,9 @@ describe('la agencia y el Admin', function () {
     });
 });
 
-// .229 (pedidos-4 y pedidos-9). Primero, lo que NO cambia (pedidos-23): el menú de la vendedora y el de la agencia ya coinciden
+// .241 (pedidos-4 y pedidos-9). Primero, lo que NO cambia (pedidos-23): el menú de la vendedora y el de la agencia ya coinciden
 // con su flujo (regla 7). Pasan con el código de la .232 y tienen que seguir pasando después del arreglo.
-describe('lo que no cambia con la .229', function () {
+describe('lo que no cambia con la .241', function () {
     it('la vendedora, en «Llamado 1» con el pago y el link: sus 7 de siempre', function () {
         Sanctum::actingAs(PedidosBase::rol('Vendedor', 'Gigi', 7));
         $order = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222]);
@@ -145,13 +145,13 @@ describe('lo que no cambia con la .229', function () {
     });
 });
 
-// .229 (pedidos-9; dueño, 14/12/2026: el menú del Admin no ofrece estados sin columna, y «Rechazado» tiene la suya). Los 20
+// .241 (pedidos-9; dueño, 14/12/2026: el menú del Admin no ofrece estados sin columna, y «Rechazado» tiene la suya). Los 20
 // estados con columna en el tablero del Admin, el Gerente y el Master (secciones/pedidos-y-reparto › regla 6), en su orden.
-const COLUMNAS229 = ['Novedades', 'Novedad Solucionada', 'Nuevo', 'Sin Stock', 'Reprogramado para hoy', 'Asignado a vendedor', 'Llamado 1',
+const COLUMNAS241 = ['Novedades', 'Novedad Solucionada', 'Nuevo', 'Sin Stock', 'Reprogramado para hoy', 'Asignado a vendedor', 'Llamado 1',
     'Llamado 2', 'Llamado 3', 'Esperando Ubicacion', 'Confirmado', 'Pendiente de asignación a agencia', 'Asignar a agencia',
     'Asignado a repartidor', 'En ruta', 'Programado para mas tarde', 'Programado para otro dia', 'Entregado', 'Cancelado', 'Rechazado'];
 
-describe('el menú del Admin, el Gerente y el Master (.229, pedidos-9)', function () {
+describe('el menú del Admin, el Gerente y el Master (.241, pedidos-9)', function () {
     beforeEach(function () {
         // los de la lista compartida con usuarios, tiendas y monedas (StatusSeeder): 28 en total
         foreach ([26 => 'Activo', 27 => 'Inactivo', 28 => 'Por aprobar entrega'] as $id => $description) {
@@ -165,7 +165,7 @@ describe('el menú del Admin, el Gerente y el Master (.229, pedidos-9)', functio
         pago222($order, 50);
 
         $statuses = menu222($this, $order)[0];
-        expect($statuses)->toEqualCanonicalizing(COLUMNAS229)
+        expect($statuses)->toEqualCanonicalizing(COLUMNAS241)
             ->and($statuses)->not->toContain('Activo', 'Inactivo', 'Reprogramado', 'Por aprobar entrega', 'Por aprobar rechazo',
                 'Por aprobar cambio de ubicacion', 'Cambio de ubicacion', 'Asignar repartidor');
     });
@@ -176,7 +176,7 @@ describe('el menú del Admin, el Gerente y el Master (.229, pedidos-9)', functio
 
         foreach (['Gerente', 'Master'] as $rol) {
             Sanctum::actingAs(PedidosBase::rol($rol));
-            expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS229);
+            expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS241);
         }
     });
 
@@ -185,14 +185,14 @@ describe('el menú del Admin, el Gerente y el Master (.229, pedidos-9)', functio
         $order = PedidosBase::pedidoEn('Reprogramado', ['agent_id' => 7, 'location' => MAPS222]);
         pago222($order, 50);
 
-        expect(menu222($this, $order)[0])->toEqualCanonicalizing([...COLUMNAS229, 'Reprogramado']);
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing([...COLUMNAS241, 'Reprogramado']);
     });
 });
 
-// .229 (pedidos-4): los dos «Programado…» del menú abren «Postponer Orden», así que salen solo si ese rol puede reprogramar el
+// .241 (pedidos-4): los dos «Programado…» del menú abren «Postponer Orden», así que salen solo si ese rol puede reprogramar el
 // pedido (PostponeRules). Al Gerente y al Master no les salen en uno entregado; al Admin, sí. Un cancelado, desde la (b) del
 // dueño (15/12/2026), solo lo saca el Admin: al Gerente y al Master el menú no les ofrece nada (SoloElDuenoSacaDeCanceladoTest).
-describe('los «Programado…» del menú (.229, pedidos-4)', function () {
+describe('los «Programado…» del menú (.241, pedidos-4)', function () {
     it('un cancelado: el Gerente y el Master ven solo el estado que tiene; el Admin, los 20', function () {
         $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7, 'location' => MAPS222]);
         pago222($order, 50);
@@ -202,7 +202,7 @@ describe('los «Programado…» del menú (.229, pedidos-4)', function () {
             expect(menu222($this, $order)[0])->toBe(['Cancelado']);
         }
         Sanctum::actingAs(PedidosBase::rol('Admin'));
-        expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS229);
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS241);
     });
 
     it('una entregada: el Gerente ve los 18; el Admin, los 20', function () {
@@ -210,9 +210,9 @@ describe('los «Programado…» del menú (.229, pedidos-4)', function () {
         pago222($order, 50);
 
         Sanctum::actingAs(PedidosBase::rol('Gerente'));
-        expect(menu222($this, $order)[0])->toEqualCanonicalizing(array_values(array_diff(COLUMNAS229, ['Programado para mas tarde', 'Programado para otro dia'])));
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(array_values(array_diff(COLUMNAS241, ['Programado para mas tarde', 'Programado para otro dia'])));
         Sanctum::actingAs(PedidosBase::rol('Admin'));
-        expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS229);
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS241);
     });
 
     it('la vendedora, en un cancelado suyo: solo el estado que tiene', function () {
