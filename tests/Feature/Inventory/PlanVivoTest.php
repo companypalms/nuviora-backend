@@ -73,6 +73,7 @@ beforeEach(function () {
     Schema::create('notifications', fn ($t) => [$t->uuid('id')->primary(), $t->string('type'), $t->morphs('notifiable'), $t->text('data'), $t->timestamp('read_at')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up(); // .202
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up(); // revisión de la .224: lo que el motorizado todavía debe
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
     (require database_path('migrations/2026_12_05_230000_add_signed_receipts.php'))->up();
     (require database_path('migrations/2026_12_05_235000_create_stock_counts.php'))->up(); // .205
     Schema::create('cities', fn ($t) => [$t->id(), $t->string('name'), $t->timestamps()]);

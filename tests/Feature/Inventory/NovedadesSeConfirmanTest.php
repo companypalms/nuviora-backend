@@ -74,6 +74,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_05_235500_create_agency_charges.php'))->up();
     (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
 
     foreach (['Nuevo', 'Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Entregado', 'Cancelado', 'Rechazado', 'Programado para otro dia',
         'Reprogramado para hoy', 'Novedad Solucionada', 'Novedades', 'Programado para mas tarde', 'Llamado 1'] as $i => $name) {
@@ -473,19 +474,19 @@ describe('S1: volver a salir pide confirmar primero', function () {
         s1Sale(1, 'Asignado a repartidor', 'Pedro');
         expect(s1Caso(1)->status)->toBe('returned')->and(s1Caso(1)->owed_state)->toBeNull();
 
-        // «No ha vuelto»: falta una pieza (la tiene Pedro); el pedido sale con María; el stock no cambia
+        // «No ha vuelto»: falta una pieza (la tiene Pedro); el pedido sale con María. P1S2: la que falta se aparta del estante
         $ask2 = $custody->holdQuestion(Order::find(2), 'Asignar a agencia', 'Asignado a repartidor', 'María');
         $custody->answerHold($ask2['cases'], 'not_back', 4, 'María');
         s1Sale(2, 'Asignado a repartidor', 'María');
         $c = s1Caso(2);
         expect($c->status)->toBe('reclaimed')->and($c->owed_state)->toBe('missing')->and($c->owed_rider)->toBe('María')
-            ->and(s1Stock())->toBe([17, 0]);
+            ->and(s1Stock())->toBe([17, 1]);
         $pedro = collect(s1Barra($this)['owed']['riders'])->firstWhere('rider', 'Pedro');
         expect($pedro['items'][0])->toMatchArray(['order_id' => 2, 'status' => 'owed_missing', 'signal_label' => 'Falta'])
             ->and($pedro['items'][0]['note'])->toBe('Respondiste «No ha vuelto» antes de que saliera otra vez: Pedro todavía tiene la suya. Lo sabe el dueño.');
         Sanctum::actingAs(User::find(1));
         $row = collect($this->getJson('/api/custody/overview')->json('data.to_decide'))->firstWhere('id', $c->id);
-        expect($row['status'])->toBe('owed_missing')->and(array_column($row['decisions'], 'key'))->toBe(['owed_brought']);
+        expect($row['status'])->toBe('owed_missing')->and(array_column($row['decisions'], 'key'))->toBe(['found', 'lost', 'charge', 'wait']); // P1S2
     });
 
     it('si sale otro día sin responder (el dueño, o un camino sin la pregunta), sigue preguntando «¿ya te la trajo?» y no se quita sola aunque sea con Pedro', function () {
@@ -671,7 +672,7 @@ describe('Revisión de la S1: lo que encontraron los revisores', function () {
         // La del #2 vuelve sola a la venta (apagado), pero nadie confirmó que Pedro la trajo: lo decide el dueño
         expect(s1Caso(1)->status)->toBe('delivered')
             ->and(s1Caso(2)->status)->toBe('released')->and(s1Caso(2)->owed_state)->toBe('missing')
-            ->and(s1Stock())->toBe([19, 0])
+            ->and(s1Stock())->toBe([19, 1]) // P1S2: la que falta se aparta (también con «Por devolver» apagado: el caso ya existía)
             ->and(s1Barra($this)['owed']['to_confirm'])->toBe(0);
 
         // La novedad marcada sin salir no sale en la barra como si estuviera con el motorizado

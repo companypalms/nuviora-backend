@@ -23,6 +23,8 @@ class CustodyCase extends Model
         // Revisión de la .224: lo que el motorizado todavía debe de un pedido que volvió a salir con su pieza sin que la agencia
         // la confirmara (Inventory\CustodyCases::reclaim y settleOwed)
         'owed_qty', 'owed_at', 'owed_state', 'owed_note', 'owed_rider', 'owed_missing_at', 'owed_closed_at', 'owed_closed_by', 'owed_closed_how',
+        // P1S2: la «Falta» apartada (P1) y lo que llegó dañado, con su foto (S2)
+        'owed_held', 'owed_held_at', 'owed_wait_until', 'damaged_at', 'photo_path', 'photo_at',
     ];
 
     protected $casts = [
@@ -42,7 +44,15 @@ class CustodyCase extends Model
         'owed_at' => 'datetime',
         'owed_missing_at' => 'datetime',
         'owed_closed_at' => 'datetime',
+        'owed_held' => 'integer',
+        'owed_held_at' => 'datetime',
+        'owed_wait_until' => 'datetime',
+        'damaged_at' => 'datetime',
+        'photo_at' => 'datetime',
     ];
+
+    /** P1S2: la foto no viaja en el JSON (la ruta del archivo es del servidor): solo «tiene foto» (CustodyCases::present). */
+    protected $hidden = ['photo_path'];
 
     public function order(): BelongsTo
     {

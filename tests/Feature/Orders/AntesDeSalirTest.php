@@ -22,6 +22,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up();
     (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
     Setting::set(CustodyCases::SETTING_SWITCH, now()->subDay()->format('Y-m-d H:i:s'));
     $this->agencia = PedidosBase::rol('Agencia', 'Rapidito', 10);
     PedidosBase::stock(10, 50, 20);
@@ -80,7 +81,7 @@ it('la novedad abre «Por confirmar» (la pieza sigue apartada) y, otro día, la
     s1Estado($this, $order->fresh(), 'En ruta', ['rider_name' => 'Pedro'])->assertOk();
 });
 
-it('«No ha vuelto»: el pedido sale con María y la pieza de Pedro le llega al dueño como «Falta» (el stock no cambia)', function () {
+it('«No ha vuelto»: el pedido sale con María y la pieza de Pedro le llega al dueño como «Falta» (P1S2: apartada del estante)', function () {
     $order = s1Vuelto($this);
     $case = CustodyCase::where('order_id', $order->id)->sole();
 
@@ -88,7 +89,8 @@ it('«No ha vuelto»: el pedido sale con María y la pieza de Pedro le llega al 
     s1Estado($this, $order, 'Asignado a repartidor', ['rider_name' => 'María', 'street_hold_answer' => 'not_back'])->assertOk();
     expect($case->fresh())->status->toBe('reclaimed')->owed_state->toBe('missing')->owed_rider->toBe('María')
         ->and($order->fresh()->status_id)->toBe(PedidosBase::estado('Asignado a repartidor'))
-        ->and(s1Stock50())->toBe(19);
+        ->and(s1Stock50())->toBe(19)
+        ->and((int) DB::table('inventories')->where('product_id', 50)->value('defective_stock'))->toBe(1); // P1S2: la que falta se aparta (no se vende)
 
     $pedro = collect($this->getJson('/api/custody/rider-bar')->assertOk()->json('data.owed.riders'))->firstWhere('rider', 'Pedro');
     expect($pedro['items'][0])->toMatchArray(['owed' => true, 'status' => 'owed_missing', 'signal_label' => 'Falta']);

@@ -108,7 +108,7 @@ final class ReminderRules
         'custody_missing' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Piezas que no han vuelto a las agencias',
-            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía solo tienen «Ya la trajo» (la agencia también la puede cerrar desde su barra). Las «Por confirmar» (el pedido volvió de la calle como novedad o reprogramado y la sigue apartando) solo tienen «Ya volvió» y «Esperar»: «Pérdida» y «Descontar» moverían una pieza apartada para su pedido.',
+            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía ya están apartadas (no se venden) y tienen las mismas cuatro decisiones (la agencia también la puede cerrar desde su barra cuando la traiga). Las que llegaron dañadas traen la foto que tomó la agencia. Las «Por confirmar» (el pedido volvió de la calle como novedad o reprogramado y la sigue apartando) solo tienen «Ya volvió» y «Esperar»: «Pérdida» y «Descontar» moverían una pieza apartada para su pedido.',
             'link' => '/piezas-en-la-calle',
         ],
         // .204 (dueño, 05/12/2026): lo que no cuadró al recibir un traslado o una compra en una agencia, y lo que lleva más
@@ -504,13 +504,14 @@ final class ReminderRules
                 $n = count($missing);
                 $value = array_sum(array_column($missing, 'value'));
                 $out['title'] = ($n === 1 ? '1 pieza no ha vuelto a su agencia' : "{$n} piezas no han vuelto a sus agencias") . ' · ' . self::money($value);
-                // Segunda revisión de la .224: la que falta porque un pedido volvió a salir sin la pieza del motorizado solo tiene
-                // «Ya la trajo», y la agencia también la puede cerrar desde su barra
+                // Segunda revisión de la .224: la que falta porque un pedido volvió a salir sin la pieza del motorizado la puede
+                // cerrar también la agencia desde su barra. P1S2 (P1): ya está apartada y tiene las cuatro decisiones
                 $owedN = count(array_filter($missing, fn (array $c) => ($c['status'] ?? '') === 'owed_missing'));
+                $four = '«Apareció», «Pérdida», «Descontar a la agencia» o «Esperar»';
                 $out['details'] = match (true) {
-                    $owedN === 0 => 'La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle».',
-                    $owedN === $n => 'Un pedido volvió a salir sin la pieza que el motorizado debía: se cierra con «Ya la trajo» cuando la traiga (la agencia también puede, desde su barra). Míralo en «Piezas en la calle».',
-                    default => 'La agencia no puede cerrarlas, salvo las de un pedido que volvió a salir sin la pieza que el motorizado debía: esas se cierran con «Ya la trajo» cuando la traiga (también la agencia, desde su barra). Lo decides tú en «Piezas en la calle».',
+                    $owedN === 0 => "La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle» ({$four}).",
+                    $owedN === $n => "Un pedido volvió a salir sin la pieza que el motorizado debía: ya está apartada (no se vende). Decide en «Piezas en la calle»: {$four}. La agencia también la puede cerrar desde su barra cuando la traiga.",
+                    default => "La agencia no puede cerrarlas, salvo las de un pedido que volvió a salir sin la pieza que el motorizado debía (esas ya están apartadas y la agencia las cierra desde su barra cuando las traiga). Lo decides tú en «Piezas en la calle»: {$four}.",
                 };
                 $out['lines'] = array_map(fn (array $c) => [
                     'label' => $c['order'] . ' · ' . $c['product'] . ($c['size'] ? " ({$c['size']})" : ''),
@@ -518,7 +519,8 @@ final class ReminderRules
                     // Revisión de la .224: la que falta porque el pedido volvió a salir sin la pieza que el motorizado debía
                     'note' => (($c['status'] ?? '') === 'owed_missing' && !empty($c['owed']['note'])
                         ? $c['owed']['note'] . ': ' . ($c['rider'] ?? 'el motorizado') . ' todavía tiene la suya'
-                        : ($c['no_reason_label'] ? 'La agencia dijo: ' . mb_strtolower($c['no_reason_label']) . ($c['no_note'] ? " ({$c['no_note']})" : '') : 'Vencida sin respuesta'))
+                        : (!empty($c['damaged']) ? 'Llegó dañada: mira la foto' // P1S2 (S2)
+                        : ($c['no_reason_label'] ? 'La agencia dijo: ' . mb_strtolower($c['no_reason_label']) . ($c['no_note'] ? " ({$c['no_note']})" : '') : 'Vencida sin respuesta')))
                         . ' · salió ' . $c['left'],
                 ], array_slice($missing, 0, 30));
                 $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];

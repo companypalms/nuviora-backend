@@ -68,6 +68,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
     // Revisión de la .224: lo que el motorizado todavía debe de un pedido que volvió a salir con su pieza (reclaim)
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
 
     foreach (['Nuevo', 'Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Entregado', 'Cancelado', 'Rechazado', 'Programado para otro dia',
         'Reprogramado para hoy', 'Novedad Solucionada', 'Novedades'] as $i => $name) {
@@ -476,7 +477,9 @@ describe('revisión de la .224: el pedido vuelve a salir con la pieza que la age
             ->and(mdCaso(2)->owed_state)->toBe('missing')->and(mdCaso(2)->owed_note)->toBe('Se entregó sin el motorizado anotado en esta salida');
     });
 
-    it('si sale con OTRO motorizado (María), Pedro sigue debiendo la suya: falta una pieza y el dueño la decide; el stock no cambia', function () {
+    // P1S2 (P1, pregunta 35): desde ahora la pieza que falta se aparta (pasa a revisión, no se vende) y el dueño la decide con las cuatro
+    // decisiones (sus pruebas, en FaltaApartadaTest)
+    it('si sale con OTRO motorizado (María), Pedro sigue debiendo la suya: falta una pieza, se aparta y el dueño la decide', function () {
         mdPedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro');
         mdPasa(1, 'Asignar a agencia');
         expect(mdStock())->toBe([19, 0]);
@@ -486,7 +489,7 @@ describe('revisión de la .224: el pedido vuelve a salir con la pieza que la age
         $case = mdCaso(1);
         expect($case->owed_state)->toBe('missing')->and($case->owed_note)->toBe('Volvió a salir con María')
             ->and($case->owed_missing_at->format('H:i'))->toBe('16:00')
-            ->and(mdStock())->toBe([19, 0]); // el sistema no lo sabe: cuenta una pieza más en el estante de las que hay
+            ->and(mdStock())->toBe([19, 1]); // P1S2: se aparta una del estante (antes, el sistema contaba una pieza más de las que hay)
 
         // La agencia lo sigue viendo a nombre de Pedro, en rojo
         $item = mdEnBarra($this, 1);
@@ -495,17 +498,17 @@ describe('revisión de la .224: el pedido vuelve a salir con la pieza que la age
                 'question' => 'La pieza de #1 la tiene Pedro: ¿ya te la trajo?'])
             ->and($item['note'])->toBe('Salió con María con otra pieza del estante: Pedro todavía tiene la suya. Lo sabe el dueño.');
 
-        // Se entrega con María: sigue faltando
+        // Se entrega con María: sigue faltando (y apartada)
         mdSale(1, 'En ruta', 'María');
         mdPasa(1, 'Entregado');
-        expect(mdCaso(1)->owed_state)->toBe('missing')->and(mdStock())->toBe([19, 0]);
+        expect(mdCaso(1)->owed_state)->toBe('missing')->and(mdStock())->toBe([19, 1]);
 
         // El dueño: «Te toca decidir», con el motorizado; también en «Tu día» y en «Pagar a las agencias»
         Sanctum::actingAs(User::find(1));
         $data = $this->getJson('/api/custody/overview')->assertOk()->json('data');
         $row = collect($data['to_decide'])->firstWhere('id', $case->id);
         expect($row)->toMatchArray(['status' => 'owed_missing', 'rider' => 'Pedro', 'remaining' => 1])
-            ->and(array_column($row['decisions'], 'key'))->toBe(['owed_brought'])
+            ->and(array_column($row['decisions'], 'key'))->toBe(['found', 'lost', 'charge', 'wait']) // P1S2: las cuatro decisiones
             ->and($row['owed']['text'])->toContain('Volvió a salir con María')
             ->and($data['scoreboard']['to_decide'])->toBe(1);
         $hoy = now()->toDateString();
@@ -513,7 +516,7 @@ describe('revisión de la .224: el pedido vuelve a salir con la pieza que la age
         expect($o['title'])->toStartWith('1 pieza no ha vuelto a su agencia')->and($o['lines'][0]['note'])->toContain('Volvió a salir con María');
         expect(app(CustodyCases::class)->unreturnedByAgency()['PYP']['open'])->toBe(1);
 
-        // Pedro la trae: el dueño (o la agencia) la cierra. El stock no cambia: ya la contaba en el estante
+        // Pedro la trae: el dueño (o la agencia) la cierra. P1S2: lo apartado vuelve a la venta
         $this->postJson('/api/custody/owed', ['case_ids' => [$case->id]])->assertOk();
         expect(mdCaso(1)->owed_state)->toBe('closed')->and(mdCaso(1)->owed_closed_how)->toBe('owner')->and(mdStock())->toBe([19, 0])
             ->and(app(CustodyCases::class)->ownerFacts())->toBe([]);
@@ -525,7 +528,7 @@ describe('revisión de la .224: el pedido vuelve a salir con la pieza que la age
         mdPasa(1, 'Asignar a agencia');
         mdPasa(1, 'Cancelado'); // nunca volvió a salir: la pieza vuelve a la venta en el sistema, pero la tiene Pedro
 
-        expect(mdStock())->toBe([20, 0])
+        expect(mdStock())->toBe([20, 1]) // P1S2: por eso se aparta una del estante
             ->and(mdCaso(1)->owed_state)->toBe('missing')->and(mdCaso(1)->owed_note)->toBe('El pedido la soltó sin volver a salir')
             ->and(mdEnBarra($this, 1))->toMatchArray(['status' => 'owed_missing']);
     });
@@ -592,7 +595,7 @@ describe('revisión de la .224: los huecos de «se quita sola»', function () {
             ->and($case->owed_closed_at)->toBeNull()->and($case->owed_closed_how)->toBeNull()
             ->and(collect($case->events)->pluck('text')->implode(' '))->toContain('En la misma salida se cambió el motorizado de Pedro a María')
             ->and(mdEnBarra($this, 1))->toMatchArray(['status' => 'owed_missing', 'signal_label' => 'Falta'])
-            ->and(mdStock())->toBe([19, 0]);
+            ->and(mdStock())->toBe([19, 1]); // P1S2: la que falta se aparta
 
         mdPasa(1, 'Entregado');
         expect(mdCaso(1)->owed_state)->toBe('missing');
@@ -726,7 +729,7 @@ describe('revisión de la .224: los huecos de «se quita sola»', function () {
 
         $hoy = now()->toDateString();
         $o = \App\Services\Calendar\Rules\ReminderRules::occurrence('custody_missing', $hoy, $hoy, ['custody_missing' => app(CustodyCases::class)->ownerFacts()]);
-        expect($o['details'])->not->toContain('La agencia no puede cerrarlas')->and($o['details'])->toContain('«Ya la trajo»');
+        expect($o['details'])->not->toContain('La agencia no puede cerrarlas')->and($o['details'])->toContain('desde su barra'); // P1S2: y las cuatro decisiones
 
         Sanctum::actingAs(User::find(4));
         $this->postJson('/api/custody/owed', ['case_ids' => [mdCaso(1)->id]])->assertOk();

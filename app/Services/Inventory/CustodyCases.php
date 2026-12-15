@@ -61,6 +61,30 @@ class CustodyCases
 
     public const DECISIONS = ['found' => 'Apareció', 'lost' => 'Pérdida', 'charge' => 'Descontar a la agencia', 'wait' => 'Esperar'];
 
+    // ── P1S2 ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+    //
+    // Dueño (15/12/2026): aprobó hacer todo lo que falta del estudio de seguridad con las opciones recomendadas, «con los
+    // interruptores encendidos». P1 (pregunta 35 de trabajo/PENDIENTES.md): la pieza en «Falta» se aparta y la decide el dueño
+    // con las cuatro decisiones. S2 («Lo perdido y lo dañado no se cierran solos», pregunta 6): «Se perdió en la calle» y
+    // «Llegó dañada» se quedan en la lista de la agencia hasta que decida el dueño, y «Llegó dañada» pide una foto.
+
+    /**
+     * P1: lo que el dueño decide de una pieza en «Falta» (el pedido salió con otro motorizado, la soltó sin volver a salir, o la
+     * agencia respondió «No ha vuelto»). Como la «Falta» aparta su pieza (holdShort: pasa a revisión, no se vende), ya se puede
+     * mover el stock: «Apareció» la devuelve a la venta; «Pérdida» y «Descontar a la agencia» (al precio de venta, regla 79) la
+     * dan de baja; «Esperar» la deja apartada y vuelve a preguntar en 2 días.
+     */
+    public const OWED_DECISIONS = ['found', 'lost', 'charge', 'wait'];
+
+    /** P1: cómo se cerró una «Falta» que decidió el dueño (owed_closed_how). */
+    public const OWED_DECIDED = ['found', 'lost', 'charged'];
+
+    /** S2: la foto de «Llegó dañada» (o de la pieza de un cambio) vale si se subió en estas horas. */
+    public const PHOTO_HOURS = 24;
+
+    /** S2: dónde se guardan las fotos (la carpeta privada del servidor: solo las ve el dueño, por su ruta). */
+    public const PHOTO_DISK = 'local';
+
     // ── S1 «Las novedades también se confirman» ──────────────────────────────────────────────────────────────────────
     //
     // Dueño (15/12/2026, aprobada con las opciones recomendadas: «Primero quiero que hagamos todo lo que acabas de decir…
@@ -829,8 +853,12 @@ class CustodyCases
                 $case->owed_closed_by = null;
                 $case->owed_closed_how = null;
                 $this->event($case, 'owed_missing', self::NOT_BACK_NOTE . ($rider !== null ? " (sale con {$rider})" : '')
-                    . ": {$who} todavía tiene la suya y el sistema la sigue contando en la bodega. Falta una pieza: la decide el dueño. El stock no cambia.", $by,
+                    . ": {$who} todavía tiene la suya y el pedido sale con otra del estante. Falta una pieza: la decide el dueño.", $by,
                     ['qty' => $n]);
+                // P1S2 (P1): la que falta se aparta del estante (el pedido ya tenía su pieza: no hay nada más que mover)
+                $case->owed_held = 0;
+                $case->owed_wait_until = null;
+                $this->holdShort($case);
             }
             $case->save();
         }
@@ -969,6 +997,10 @@ class CustodyCases
     private function markOwed(CustodyCase $case, int $n): void
     {
         $open = in_array($case->owed_state, self::OWED_OPEN, true);
+        if ($case->owed_state === 'missing') {
+            // P1S2: ya faltaba y ahora debe más: lo que se aparta se mira otra vez cuando el pedido termine de moverse (holdShorts)
+            $case->owed_held_at = null;
+        }
         $case->owed_qty = ($open ? (int) $case->owed_qty : 0) + $n;
         if (!$open) {
             $case->owed_state = 'open';
@@ -983,9 +1015,10 @@ class CustodyCases
         $who = $case->rider_name ?? 'el motorizado';
         $this->event($case, 'owed', "La agencia no había confirmado que {$who} trajo la pieza: sigue en su barra («¿ya te la trajo?») hasta que la "
             . "confirme o el pedido vuelva a salir con {$who}. El stock no cambia.", null, ['qty' => $n]);
-        // La que la agencia dio por perdida en la calle (hallazgo inventario-4): el pedido usa una pieza que no está
+        // La que la agencia dio por perdida en la calle (hallazgo inventario-4): el pedido usa una pieza que no está.
+        // P1S2: aquí el pedido todavía no tomó su pieza (reclaim va antes de la salida): se aparta al terminar (holdShorts)
         if ($case->status === 'missing' && $case->no_reason === 'lost_street' && $case->owed_state === 'open') {
-            $this->markOwedMissing($case, 'La agencia había dicho que se perdió en la calle', null, true);
+            $this->markOwedMissing($case, 'La agencia había dicho que se perdió en la calle', null, true, false);
         }
     }
 
@@ -1194,15 +1227,147 @@ class CustodyCases
     private function closeOwed(CustodyCase $case, string $how, ?int $by, string $text): void
     {
         $prev = $case->owed_state;
+        // P1S2: lo que se apartó por la «Falta» vuelve a la venta si la pieza volvió (o no faltaba: se corrigió el nombre). Va
+        // antes del evento de cierre: «Deshacer» mira el último evento («Sí, ya la trajo»)
+        if ($prev === 'missing' && in_array($how, ['brought', 'owner', 'same_rider', 'found'], true)) {
+            $this->releaseShort($case, 'restock', "Volvió la pieza que faltaba ({$this->sourceLabel($case)}).");
+        }
         $case->owed_state = 'closed';
         $case->owed_closed_at = now();
         $case->owed_closed_by = $by;
         $case->owed_closed_how = $how;
-        $this->event($case, match ($how) { 'same_rider' => 'owed_same_rider', 'merged' => 'owed_merged', default => 'owed_brought' }, $text, $by,
-            ['prev_state' => $prev, 'qty' => (int) $case->owed_qty]);
+        $case->owed_wait_until = null;
+        $this->event($case, match (true) {
+            $how === 'same_rider' => 'owed_same_rider',
+            $how === 'merged' => 'owed_merged',
+            in_array($how, self::OWED_DECIDED, true) => 'owed_decided', // P1S2: lo decidió el dueño (no se deshace como «Sí, ya la trajo»)
+            default => 'owed_brought',
+        }, $text, $by, ['prev_state' => $prev, 'qty' => (int) $case->owed_qty]);
     }
 
-    private function markOwedMissing(CustodyCase $case, string $why, ?string $otherRider = null, bool $lost = false): void
+    /**
+     * P1S2, P1 (pregunta 35; dueño, 15/12/2026, con la recomendada): la pieza en «Falta» se aparta. Tantas piezas como falten
+     * (owed_qty) pasan del estante a revisión en esa bodega (no se venden ni salen), para que el sistema no cuente una pieza que
+     * no está. Solo lo que hay en el estante: si no queda ninguna, no se aparta nada (lo dice el historial: el sistema ya no la
+     * contaba) y el dueño decide igual. Queda cuándo (owed_held_at), para que la tarea de cada 15 minutos no lo intente otra vez.
+     * La agencia no lo ve: para ella sigue siendo «Falta» en su barra, con «Sí, ya la trajo».
+     */
+    private function holdShort(CustodyCase $case): void
+    {
+        if ($case->owed_state !== 'missing') {
+            return;
+        }
+        $case->owed_held_at = now();
+        $need = (int) $case->owed_qty - (int) $case->owed_held;
+        if ($need <= 0) {
+            return;
+        }
+        $variantId = $case->variant_id ? (int) $case->variant_id : null;
+        $n = min($need, $this->onShelf((int) $case->warehouse_id, (int) $case->product_id, $variantId));
+        $who = $case->rider_name ?? 'el motorizado';
+        $what = $this->pieceLabel((int) $case->product_id, $variantId);
+        if ($n > 0) {
+            app(OrderStock::class)->intoReview((int) $case->warehouse_id, (int) $case->product_id, $variantId, $n,
+                "Falta ({$this->sourceLabel($case)}): {$who} todavía tiene la suya. Se aparta del estante hasta que decida el dueño.");
+            $case->owed_held = (int) $case->owed_held + $n;
+        }
+        $this->event($case, 'owed_short', match (true) {
+            $n === $need => "{$n} pieza(s) de {$what} se aparta del estante (en revisión, no se vende) mientras decide el dueño: el sistema ya no cuenta una pieza que no está.",
+            $n > 0 => "Se apartó {$n} pieza(s) de {$what} (en revisión, no se vende): no había más en el estante.",
+            default => "No se apartó nada: en el estante no había ninguna {$what} (el sistema ya no la contaba). Lo decide el dueño.",
+        }, null, ['qty' => $n]);
+    }
+
+    /**
+     * P1S2, P1: lo que todavía no se apartó de las «Falta» de este pedido (las que nacieron antes de que el pedido terminara de
+     * moverse, como la pieza que la agencia dio por perdida y el pedido vuelve a usar). Lo llama OrderStock al terminar.
+     */
+    public function holdShorts(Order $order): void
+    {
+        foreach (CustodyCase::where('order_id', $order->id)->where('owed_state', 'missing')->whereNull('owed_held_at')->orderBy('id')->get() as $case) {
+            $this->holdShort($case);
+            $case->save();
+        }
+    }
+
+    /**
+     * P1S2, P1: lo apartado por la «Falta» sale de revisión: vuelve a la venta (restock: la pieza volvió, o no faltaba) o se da
+     * de baja (discard: «Pérdida» o «Descontar a la agencia»; la nota dice «no volvió», como las demás bajas de lo que no
+     * volvió, y así el justificante no la cuenta dos veces). Devuelve el problema, o null si salió bien.
+     */
+    private function releaseShort(CustodyCase $case, string $action, string $why): ?string
+    {
+        $n = (int) $case->owed_held;
+        if ($n <= 0) {
+            return null;
+        }
+        $result = $this->review->resolve((int) $case->warehouse_id, (int) $case->product_id, $case->variant_id ? ProductVariant::find($case->variant_id) : null,
+            $n, $action, $why);
+        if (!$result['ok']) {
+            Log::warning("custody: no se pudo soltar lo apartado por la «Falta» del caso {$case->id}: {$result['message']}");
+
+            return $result['message'];
+        }
+        $case->owed_held = 0;
+        $this->event($case, $action === 'restock' ? 'owed_short_back' : 'owed_short_out', $action === 'restock'
+            ? "Lo apartado ({$n}) vuelve a la venta." : "Lo apartado ({$n}) sale del stock.", null, ['qty' => $n]);
+        if ($action === 'restock') {
+            try {
+                app(\App\Services\InventoryService::class)->recheckStock((int) $case->product_id, (int) $case->warehouse_id, false);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * P1S2, P1 (pregunta 35; dueño, 15/12/2026, con la recomendada): la decisión del dueño sobre una pieza en «Falta».
+     * «Apareció» (la pieza volvió: lo apartado vuelve a la venta), «Pérdida» (lo apartado sale del stock como merma),
+     * «Descontar a la agencia» (sale del stock y se descuenta de su cierre al precio de venta, o el monto que pone el dueño,
+     * regla 79; se cobra lo que falta aunque no se haya podido apartar) o «Esperar» (sigue apartada y en la barra de la agencia;
+     * le vuelve a salir al dueño en 2 días). Queda quién y cuándo.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    public function decideOwed(CustodyCase $case, string $decision, int $by, ?string $note = null, ?float $amount = null): array
+    {
+        if ($case->owed_state !== 'missing') {
+            return ['ok' => false, 'message' => 'Esa pieza ya no está en «Falta».'];
+        }
+        if (!in_array($decision, self::OWED_DECISIONS, true)) {
+            return ['ok' => false, 'message' => 'Elige qué hacer con esa pieza.'];
+        }
+        $note = trim((string) $note) ?: null;
+        $who = $case->rider_name ?? 'el motorizado';
+        $was = $case->owed_note ? " (estaba en «Falta»: {$case->owed_note})" : '';
+        $extra = $note ? " {$note}" : '';
+        if ($decision === 'wait') {
+            $case->owed_wait_until = now()->addDays(self::WAIT_DAYS);
+            $this->event($case, 'owed_wait', 'El dueño: esperar. Sigue apartada y en la barra de la agencia; vuelve a preguntarle el '
+                . $this->when($case->owed_wait_until) . ".{$extra}", $by);
+        } elseif ($decision === 'found') {
+            $this->closeOwed($case, 'found', $by, "El dueño decidió «Apareció»: {$who} trajo la pieza{$was}. Vuelve a la venta.{$extra}");
+        } else {
+            $charge = $decision === 'charge';
+            $problem = $this->releaseShort($case, 'discard', ($charge ? 'Se descuenta a la agencia' : 'Pérdida') . ": no volvió ({$this->sourceLabel($case)}, «Falta»).");
+            if ($problem !== null) {
+                return ['ok' => false, 'message' => $problem];
+            }
+            if ($charge) {
+                $row = app(AgencyCharges::class)->create($case, max(1, (int) $case->owed_qty), $amount, $by, $this->sourceLabel($case) . ' · Falta');
+                $this->event($case, 'charged', 'Por descontar a la agencia: ' . $this->money((float) $row->amount_usd) . ' (precio de venta).', $by, ['charge_id' => $row->id]);
+            }
+            $this->closeOwed($case, $charge ? 'charged' : 'lost', $by, ($charge ? 'El dueño: se le descuenta a la agencia en su cierre' : 'El dueño: pérdida (sale del stock como merma)')
+                . "{$was}.{$extra}");
+        }
+        $case->save();
+
+        return ['ok' => true, 'message' => self::DECISIONS[$decision] . ': listo.'];
+    }
+
+    private function markOwedMissing(CustodyCase $case, string $why, ?string $otherRider = null, bool $lost = false, bool $holdNow = true): void
     {
         $case->owed_state = 'missing';
         $case->owed_note = mb_substr($why, 0, 160);
@@ -1212,10 +1377,16 @@ class CustodyCases
         $case->owed_closed_at = null;
         $case->owed_closed_by = null;
         $case->owed_closed_how = null;
+        $case->owed_wait_until = null;
         $who = $case->rider_name ?? 'el motorizado';
         $this->event($case, 'owed_missing', $lost
             ? "{$why} y el pedido la volvió a usar: el sistema la cuenta, pero no está. Falta una pieza: la decide el dueño."
             : "{$why}: {$who} todavía tiene la suya y el sistema la cuenta en la bodega. Falta una pieza: la decide el dueño.");
+        // P1S2 (P1): se aparta ya, salvo que el pedido todavía no termine de moverse (entonces, holdShorts al terminar)
+        $case->owed_held_at = null;
+        if ($holdNow) {
+            $this->holdShort($case);
+        }
     }
 
     /**
@@ -1280,6 +1451,7 @@ class CustodyCases
             $case->owed_closed_by = null;
             $case->owed_closed_how = null;
             $this->event($case, 'undone', 'Se deshizo: la pieza vuelve a la barra de la agencia («¿ya te la trajo?»).', $by);
+            $this->holdShort($case); // P1S2: si estaba en «Falta», se aparta otra vez
             $case->save();
 
             return ['ok' => true, 'message' => 'Deshecho: vuelve a la barra.'];
@@ -1453,10 +1625,21 @@ class CustodyCases
     public function tick(): array
     {
         $out = ['due' => 0, 'late' => 0, 'reminded' => 0];
-        if (!self::enabled()) {
-            return $out;
-        }
+        // P1S2, S2 punto 5 (inventario-6, adelantado con el «sí» del dueño del 15/12/2026): apagar «Por devolver» solo deja de
+        // abrir casos nuevos. Lo que ya estaba abierto sigue venciendo, recordándole a la agencia y llegándole al dueño (antes,
+        // apagado, todo se quedaba quieto). Sin nada abierto, no hace nada
         $now = now();
+        // P1S2, P1: lo que está en «Falta» y todavía no se apartó (lo de antes de publicar, o un pedido que no terminó de moverse)
+        foreach (CustodyCase::where('owed_state', 'missing')->whereNull('owed_held_at')->orderBy('id')->get() as $case) {
+            try {
+                DB::transaction(function () use ($case) {
+                    $this->holdShort($case);
+                    $case->save();
+                });
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
 
         $due = CustodyCase::where('status', 'pending')->whereNull('overdue_notified_at')->where('due_at', '<=', $now)->get();
         foreach ($due->groupBy('agency_id') as $agencyId => $cases) {
@@ -1551,13 +1734,17 @@ class CustodyCases
     public function ownerFacts(): array
     {
         return $this->needsOwner()->whereIn('kind', self::RIDER_KINDS)->map(fn (CustodyCase $c) => $this->present($c))->values() // S1: también «Por confirmar»
-            ->concat($this->owedMissing()->map(fn (CustodyCase $c) => $this->presentOwed($c)))->values()->all();
+            ->concat($this->owedMissing(null, false)->map(fn (CustodyCase $c) => $this->presentOwed($c)))->values()->all(); // P1S2: sin lo que espera
     }
 
-    /** Revisión de la .224: las piezas que faltan porque el pedido volvió a salir sin que el motorizado devolviera la suya. */
-    public function owedMissing(?int $agencyId = null): Collection
+    /**
+     * Revisión de la .224: las piezas que faltan porque el pedido volvió a salir sin que el motorizado devolviera la suya.
+     * P1S2: sin $waiting, sin las que el dueño dejó en «Esperar» (le vuelven a salir a los 2 días).
+     */
+    public function owedMissing(?int $agencyId = null, bool $waiting = true): Collection
     {
         return CustodyCase::where('owed_state', 'missing')->when($agencyId, fn ($q) => $q->where('agency_id', $agencyId))
+            ->when(!$waiting, fn ($q) => $q->where(fn ($w) => $w->whereNull('owed_wait_until')->orWhere('owed_wait_until', '<=', now())))
             ->orderBy('owed_missing_at')->orderBy('id')->get();
     }
 
@@ -1614,25 +1801,53 @@ class CustodyCases
             $out[$key]['sales_value'] = round($out[$key]['sales_value'] + $sales->sum('amount_usd'), 2);
             $out[$key]['overflow'] = $overflow;
         }
+        // P1S2 (P1): lo que faltaba y el dueño descontó a la agencia en los últimos 7 días
+        $owedCharged = CustodyCase::where('owed_closed_how', 'charged')->where('owed_closed_at', '>=', now()->subDays(7))->get();
+        $names = $names->union(User::whereIn('id', $owedCharged->pluck('agency_id')->unique()->all())->pluck('names', 'id'));
+        foreach ($owedCharged->groupBy('agency_id') as $agencyId => $group) {
+            $key = (string) ($names[$agencyId] ?? $agencyId);
+            $out[$key] ??= ['open' => 0, 'open_value' => 0.0, 'charged' => 0, 'charged_value' => 0.0];
+            $out[$key]['charged'] += (int) $group->sum('owed_qty');
+            $out[$key]['charged_value'] = round($out[$key]['charged_value'] + $group->sum(fn ($c) => (int) $c->owed_qty * (float) $c->unit_cost_usd), 2);
+        }
 
         return $out;
     }
 
-    /** Lo por devolver de cada almacén y producto ("almacén|producto" => piezas), para la tarjeta del producto. */
+    /**
+     * Lo por devolver de cada almacén y producto ("almacén|producto" => piezas), para la tarjeta del producto. P1S2: también lo
+     * apartado por una «Falta» (está en revisión y lo decide el dueño).
+     */
     public static function openByStock(): array
     {
-        return CustodyCase::whereIn('status', self::OPEN)->whereIn('kind', self::IN_REVIEW_KINDS)->groupBy('warehouse_id', 'product_id')
+        $out = CustodyCase::whereIn('status', self::OPEN)->whereIn('kind', self::IN_REVIEW_KINDS)->groupBy('warehouse_id', 'product_id')
             ->selectRaw('warehouse_id, product_id, SUM(quantity - quantity_back) AS n')->get()
             ->mapWithKeys(fn ($r) => ["{$r->warehouse_id}|{$r->product_id}" => (int) $r->n])->all();
+        foreach (CustodyCase::where('owed_state', 'missing')->where('owed_held', '>', 0)->groupBy('warehouse_id', 'product_id')
+            ->selectRaw('warehouse_id, product_id, SUM(owed_held) AS n')->get() as $r) {
+            $key = "{$r->warehouse_id}|{$r->product_id}";
+            $out[$key] = ($out[$key] ?? 0) + (int) $r->n;
+        }
+
+        return $out;
     }
 
-    /** Lo por devolver de un almacén, producto y talla (lo que «Revisar» no puede tocar). */
+    /**
+     * Lo por devolver de un almacén, producto y talla (lo que «Revisar» no puede tocar).
+     * P1S2: también la pieza de un cambio que todavía no llegó (inventario-21, adelantado con el «sí» del dueño del 15/12/2026:
+     * antes «Revisar» la podía poner a la venta), la dañada que espera la decisión del dueño (S2) y lo apartado por una «Falta»
+     * (P1): todo eso se decide en «Piezas en la calle».
+     */
     public static function openFor(int $warehouseId, int $productId, ?int $variantId): int
     {
-        return (int) CustodyCase::whereIn('status', self::OPEN)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
-            ->whereIn('kind', ['return', 'transfer_short', 'purchase_short', 'count_short'])
+        $cases = (int) CustodyCase::whereIn('status', self::OPEN)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
+            ->whereIn('kind', ['return', 'exchange', 'transfer_short', 'purchase_short', 'count_short'])
             ->when($variantId, fn ($q) => $q->where('variant_id', $variantId))
             ->sum(DB::raw('quantity - quantity_back'));
+        $short = (int) CustodyCase::where('owed_state', 'missing')->where('warehouse_id', $warehouseId)->where('product_id', $productId)
+            ->when($variantId, fn ($q) => $q->where('variant_id', $variantId))->sum('owed_held');
+
+        return $cases + $short;
     }
 
     /** La pantalla del dueño «Piezas en la calle». */
@@ -1646,7 +1861,10 @@ class CustodyCases
         $owed = CustodyCase::whereIn('owed_state', self::OWED_OPEN)->when($agencyId, fn ($q) => $q->where('agency_id', $agencyId))
             ->orderBy('owed_at')->orderBy('id')->get();
         $owedOpen = $owed->where('owed_state', 'open');
-        $owedMissing = $owed->where('owed_state', 'missing');
+        // P1S2 (P1): la «Falta» que el dueño dejó en «Esperar» va con lo por devolver hasta que vuelva a tocarle
+        $waits = fn (CustodyCase $c) => $c->owed_wait_until !== null && $c->owed_wait_until->gt(now());
+        $owedWaiting = $owed->where('owed_state', 'missing')->filter($waits);
+        $owedMissing = $owed->where('owed_state', 'missing')->reject($waits);
         $history = CustodyCase::whereNotIn('status', self::OPEN)->where('updated_at', '>=', now()->subDays(30))
             ->where(fn ($q) => $q->where('kind', '!=', self::HOLD)->orWhere('status', '!=', 'delivered')) // revisión de la S1 (M5 de la trampa)
             ->where(fn ($q) => $q->whereNull('owed_state')->orWhereNotIn('owed_state', self::OWED_OPEN)) // revisión de la .224: lo que sigue debiendo, arriba
@@ -1659,7 +1877,8 @@ class CustodyCases
         return [
             'scoreboard' => [
                 'street' => array_sum(array_column($street, 'pieces')),
-                'to_return' => $open->whereIn('kind', self::RIDER_KINDS)->sum(fn ($c) => $c->remaining()) + (int) $owedOpen->sum('owed_qty'), // S1: con «Por confirmar»
+                'to_return' => $open->whereIn('kind', self::RIDER_KINDS)->sum(fn ($c) => $c->remaining()) + (int) $owedOpen->sum('owed_qty')
+                    + (int) $owedWaiting->sum('owed_qty'), // S1: con «Por confirmar»; P1S2: y la «Falta» que espera
                 'overdue' => $overdue->count() + $owedOverdue->count(),
                 'to_decide_value' => round($owner->sum(fn ($c) => $c->remaining() * (float) $c->unit_cost_usd)
                     + $owedMissing->sum(fn ($c) => (int) $c->owed_qty * (float) $c->unit_cost_usd), 2),
@@ -1668,7 +1887,7 @@ class CustodyCases
             'street' => $street,
             // Lo que ya le toca al dueño sale arriba, no también aquí
             'open' => $open->whereNotIn('id', $owner->pluck('id')->all())->map(fn ($c) => $this->present($c))->values()
-                ->concat($owedOpen->map(fn ($c) => $this->presentOwed($c)))->values()->all(),
+                ->concat($owedOpen->concat($owedWaiting)->map(fn ($c) => $this->presentOwed($c)))->values()->all(),
             'to_decide' => $owner->map(fn ($c) => $this->present($c))->values()
                 ->concat($owedMissing->map(fn ($c) => $this->presentOwed($c)))->values()->all(),
             'history' => $history->map(fn ($c) => $this->present($c))->values()->all(),
@@ -1771,7 +1990,12 @@ class CustodyCases
             'deadline' => $deadline ? $this->near($deadline) : null,
             'deadline_at' => $deadline?->format('Y-m-d H:i:s'),
             'overdue' => $missing || ($deadline !== null && $deadline->lt(now())),
-            'decisions' => [['key' => 'owed_brought', 'label' => 'Ya la trajo']],
+            // P1S2 (P1): la que falta ya está apartada: el dueño la decide con las cuatro decisiones (POST .../decide con owed)
+            'decisions' => $missing ? array_map(fn ($d) => ['key' => $d, 'label' => self::DECISIONS[$d]], self::OWED_DECISIONS)
+                : [['key' => 'owed_brought', 'label' => 'Ya la trajo']],
+            'wait_until' => $missing && $c->owed_wait_until !== null && $c->owed_wait_until->gt(now()) ? $this->near($c->owed_wait_until) : null,
+            // P1S2 (P1): cuántas se apartaron del estante (solo el dueño: presentOwed no va a la agencia)
+            'owed' => ($this->owedInfo($c) ?? []) + ['held' => (int) $c->owed_held],
             'swap_with' => null,
             'value' => round($qty * (float) $c->unit_cost_usd, 2),
             'sale_value' => round(max(1, $qty) * AgencyCharges::salePrice($c), 2),
@@ -1799,6 +2023,10 @@ class CustodyCases
                 'brought' => "La agencia confirmó que {$who} la trajo ({$this->when($c->owed_closed_at)}){$wasMissing}.",
                 'same_rider' => "Volvió a salir con {$who}: era la misma pieza ({$this->when($c->owed_closed_at)}).",
                 'owner' => "El dueño confirmó que {$who} la trajo ({$this->when($c->owed_closed_at)}){$wasMissing}.",
+                // P1S2 (P1): lo que decidió el dueño de una pieza en «Falta»
+                'found' => "El dueño decidió «Apareció»: {$who} la trajo ({$this->when($c->owed_closed_at)}){$wasMissing}.",
+                'lost' => "El dueño la dio por perdida: salió del stock como merma ({$this->when($c->owed_closed_at)}){$wasMissing}.",
+                'charged' => "El dueño se la descontó a la agencia, al precio de venta ({$this->when($c->owed_closed_at)}){$wasMissing}.",
                 // Revisión de la S1 (M3): el pedido volvió otra vez con esta pieza: sigue en su tarjeta nueva (una sola pieza)
                 'merged' => "El pedido volvió otra vez con esta pieza ({$this->when($c->owed_closed_at)}): sigue en la tarjeta nueva de este pedido.",
                 default => null,

@@ -143,7 +143,8 @@ class DefectiveStockController extends Controller
             ? \App\Models\InventoryVariant::where('warehouse_id', $data['warehouse_id'])->where('variant_id', $variant->id)->value('defective_stock')
             : \App\Models\Inventory::where('warehouse_id', $data['warehouse_id'])->where('product_id', $data['product_id'])->value('defective_stock')) - $toReturn;
         if ($toReturn > 0 && $qty > $free) {
-            return response()->json(['status' => false, 'message' => "{$toReturn} de esas piezas están «Por devolver»: las confirma la agencia en su Kanban, o tú en «Piezas en la calle». Para revisar hay {$free}."], 422);
+            // P1S2: también la pieza de un cambio que no llegó, la dañada que espera tu decisión y lo apartado por una «Falta»
+            return response()->json(['status' => false, 'message' => "{$toReturn} de esas piezas están «Por devolver» o esperan tu decisión: las confirma la agencia en su Kanban, o las decides tú en «Piezas en la calle». Para revisar hay {$free}."], 422);
         }
         $out = $review->resolve((int) $data['warehouse_id'], (int) $data['product_id'], $variant, $qty, $data['action'], trim((string) ($data['notes'] ?? '')));
         if ($out['ok']) { // .200: la decisión queda en la Auditoría

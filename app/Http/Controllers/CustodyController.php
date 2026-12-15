@@ -280,12 +280,18 @@ class CustodyController extends Controller
         return response()->json(['status' => true, 'data' => $this->custody->present($case) + ['history' => $this->custody->history($case)]]);
     }
 
-    /** POST /custody/cases/{case}/decide { decision: found|lost|charge|wait, note } (el dueño). */
+    /**
+     * POST /custody/cases/{case}/decide { decision: found|lost|charge|wait, note, amount, owed } (el dueño). P1S2 (P1): con
+     * owed, la decisión es sobre la pieza en «Falta» de ese caso (lo que el motorizado todavía debe), no sobre el caso.
+     */
     public function decide(Request $request, CustodyCase $case): JsonResponse
     {
-        $data = $request->validate(['decision' => 'required|string', 'note' => 'nullable|string|max:300', 'amount' => 'nullable|numeric|min:0|max:100000']);
-        $result = DB::transaction(fn () => $this->custody->decide($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null,
-            isset($data['amount']) ? (float) $data['amount'] : null));
+        $data = $request->validate(['decision' => 'required|string', 'note' => 'nullable|string|max:300', 'amount' => 'nullable|numeric|min:0|max:100000',
+            'owed' => 'boolean']);
+        $amount = isset($data['amount']) ? (float) $data['amount'] : null;
+        $result = DB::transaction(fn () => !empty($data['owed'])
+            ? $this->custody->decideOwed($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null, $amount)
+            : $this->custody->decide($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null, $amount));
 
         return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
     }

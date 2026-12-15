@@ -208,8 +208,9 @@ class CustodyStatement
         }
 
         // 3. Lo que volvió y la agencia confirmó, lo que volvió a salir con su pedido y los faltantes de otros conteos
+        // P1S2 (P1): también lo apartado por una «Falta» (puede ser de una pieza «Por confirmar», que no está en revisión)
         $cases = CustodyCase::where('warehouse_id', $w)->where('product_id', $p)->where(fn ($q) => $sameVariant($q))
-            ->whereIn('kind', CustodyCases::IN_REVIEW_KINDS)->where('updated_at', '>', $t0)->get();
+            ->where(fn ($q) => $q->whereIn('kind', CustodyCases::IN_REVIEW_KINDS)->orWhereNotNull('owed_held_at'))->where('updated_at', '>', $t0)->get();
         foreach ($cases as $case) {
             $source = $case->order_id ? 'pedido ' . (Order::find($case->order_id)?->number_label ?? "#{$case->order_id}")
                 : ($case->transfer_id ? "traslado #{$case->transfer_id}" : ($case->purchase_id ? "compra #{$case->purchase_id}" : "conteo #{$case->count_id}"));
@@ -224,6 +225,9 @@ class CustodyStatement
                         . ', confirmado por ' . ($users[$e['by'] ?? 0] ?? 'la agencia')],
                     $e['kind'] === 'undone' && $qty > 0 => [-$qty, "Se deshizo la confirmación: {$source}"],
                     $e['kind'] === 'reclaimed' && $qty > 0 => [$qty, "Volvió y salió otra vez con su pedido: {$source}"],
+                    // P1S2 (P1): la pieza en «Falta» se aparta (la tiene el motorizado) y vuelve si aparece
+                    $e['kind'] === 'owed_short' && $qty > 0 => [-$qty, "Falta: {$source} (la tiene " . ($case->rider_name ?? 'el motorizado') . '): se apartó del estante'],
+                    $e['kind'] === 'owed_short_back' && $qty > 0 => [$qty, "Volvió la pieza que faltaba: {$source}"],
                     $e['kind'] === 'decided' && ($e['decision'] ?? null) === 'origin' && $qty > 0 => [$qty, "Se quedó en el origen: {$source}"],
                     $e['kind'] === 'opened' && $case->kind === 'count_short' && (int) $case->count_id !== (int) $excludeCount
                         && (int) $case->count_id !== (int) $this->currentCount => [-(int) $case->quantity, "Faltó en el conteo #{$case->count_id}"],
