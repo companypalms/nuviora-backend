@@ -180,8 +180,9 @@ class Watchman
         if ($runs('late_returns')) {
             try { // S8 (revisión): cada señal va aparte: si una falla, las demás (y la IA) corren igual
                 foreach ($agencies as $id => $name) {
-                    // S8: también lo que «Falta» (revisión de la .224: el pedido volvió a salir sin la pieza que el motorizado debía)
-                    $late = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('updated_at', '>=', $from)
+                    // S8: también lo que «Falta» (revisión de la .224: el pedido volvió a salir sin la pieza que el motorizado debía).
+                    // Cierre de la S8: y las piezas «Por confirmar» (S1) vencidas o que «No ha vuelto» (CustodyCases::RIDER_KINDS)
+                    $late = CustodyCase::where('agency_id', $id)->whereIn('kind', CustodyCases::RIDER_KINDS)->where('updated_at', '>=', $from)
                         ->where(fn ($q) => $q->where('status', 'late')->orWhereIn('no_reason', ['lost_street', 'client_has'])->orWhereIn('decision', ['lost', 'charge'])
                             ->orWhere('owed_state', 'missing'))->orderBy('id')->get();
                     if ($late->count() >= 2) {
@@ -302,8 +303,14 @@ class Watchman
         $limit = (int) (Setting::get(self::SETTING_AI_DAILY) ?? self::AI_DAILY);
         $done = DB::table('custody_ai_checks')->where('created_at', '>=', now()->startOfDay())->count();
         $checked = DB::table('custody_ai_checks')->pluck('order_id')->all();
-        $cases = CustodyCase::where('kind', 'return')->whereNotNull('order_id')->where('created_at', '>=', now()->subDays(3))
-            ->whereNotIn('order_id', $checked ?: [0])->orderBy('id')->get()->unique('order_id');
+        // Cierre de la S8 (con la S1, .226): la agencia nunca cancela; la novedad abre «Por confirmar» y, cuando la vendedora
+        // cancela (a veces días después), esa misma pieza pasa a «Por devolver» con la fecha de la novedad. Cuenta desde que
+        // pasó a «Por devolver» (su último «opened»), no desde que se abrió la tarjeta
+        $from = now()->subDays(3);
+        $cases = CustodyCase::where('kind', 'return')->whereNotNull('order_id')
+            ->where(fn ($q) => $q->where('created_at', '>=', $from)->orWhere('updated_at', '>=', $from))
+            ->whereNotIn('order_id', $checked ?: [0])->orderBy('id')->get()
+            ->filter(fn (CustodyCase $c) => self::openedAsReturn($c)->gte($from))->unique('order_id');
         foreach ($cases as $case) {
             if ($done >= $limit) {
                 break;
@@ -483,6 +490,25 @@ class Watchman
         }
 
         return $title;
+    }
+
+    /**
+     * Cierre de la S8 (con la S1): cuándo la pieza pasó a «Por devolver»: su último «opened» (la «Por confirmar» que pasa a
+     * «Por devolver» lo anota, CustodyCases::holdBecomesReturn); sin historial, cuando se abrió.
+     */
+    private static function openedAsReturn(CustodyCase $case): Carbon
+    {
+        $at = collect($case->events ?? [])->where('kind', 'opened')->pluck('at')->filter()->last();
+        $opened = null;
+        if ($at) {
+            try {
+                $opened = Carbon::parse((string) $at);
+            } catch (\Throwable) {
+                // una fecha que no se lee: como sin historial
+            }
+        }
+
+        return $opened !== null && $opened->gt($case->created_at) ? $opened : $case->created_at->copy();
     }
 
     /**

@@ -252,11 +252,16 @@ final class TheftAlarms
      * nombre en 30 días, lo vencido, lo perdido, lo que «la tiene el cliente», lo descontado y lo que «Falta». Dos piezas o más,
      * y el doble de los demás de su agencia (o de su ciudad, o de todos) o 10 puntos más. Una pieza nueva pone al día la
      * abierta. Revisión: junta el mismo motorizado escrito distinto (riderAliases).
+     *
+     * Cierre de la S8 (con la S1, .226): también las piezas «Por confirmar» (CustodyCases::RIDER_KINDS, lo que el motorizado
+     * tiene que traer): la vencida, la que «No ha vuelto» o la que el pedido soltó sin confirmar («Falta»). Como lo «a tiempo»
+     * (CustodyCases::onTime), no se mide lo que se entregó, «Nunca salió» ni la misma salida del mismo motorizado.
      */
     private function riderUnreturned(Collection $agencies, Collection $cities): int
     {
-        $cases = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->whereNotNull('rider_name')->whereNotNull('agency_id')
-            ->where('created_at', '>=', now()->subDays(30))->orderBy('id')->get();
+        $cases = CustodyCase::whereIn('kind', CustodyCases::RIDER_KINDS)->whereNotNull('rider_name')->whereNotNull('agency_id')
+            ->where('created_at', '>=', now()->subDays(30))->orderBy('id')->get()
+            ->reject(fn (CustodyCase $c) => in_array($c->status, ['delivered', 'never_left'], true) || $c->owed_closed_how === 'same_rider');
         $clean = $cases->map(fn ($c) => [(int) $c->agency_id, AgencyRiders::clean($c->rider_name), $c])->filter(fn ($c) => $c[1] !== null)->values();
         $aliases = self::riderAliases($clean->groupBy(0)->map(fn ($g) => $g->pluck(1)->all())->all());
         $riders = [];
@@ -548,7 +553,8 @@ final class TheftAlarms
      */
     private function failAfterArrive(Collection $agencies): int
     {
-        $arrived = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
+        // Cierre de la S8: también el «Llegó» de una pieza «Por confirmar» (S1): es el mismo botón
+        $arrived = CustodyCase::whereIn('kind', CustodyCases::RIDER_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
             ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
         if ($arrived->isEmpty()) {
             return 0;
@@ -681,7 +687,8 @@ final class TheftAlarms
      */
     private function fastArrive(Collection $agencies, Collection $cities): int
     {
-        $cases = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
+        // Cierre de la S8: también el «Llegó» de una pieza «Por confirmar» (S1); «Nunca salió» no es un «Llegó»
+        $cases = CustodyCase::whereIn('kind', CustodyCases::RIDER_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
             ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
         if ($cases->isEmpty()) {
             return 0;
