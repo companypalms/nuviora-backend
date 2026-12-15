@@ -303,6 +303,7 @@ it('cambiar el proveedor rehace las cuentas con su bulto, su plazo, dónde llega
     $plan = (new PlanEngine())->compute($f->in);
     expect([$plan['purchases'][0]['supplier_id'], $plan['purchases'][0]['supplier'], $plan['purchases'][0]['lead_time_days']])->toBe([2, 'Cristóbal', 10.0])
         ->and($plan['suppliers'][0]['supplier'])->toBe('Cristóbal')
+        ->and($plan['supplier_recalc'])->toBeTrue()
         ->and($plan['purchases'][0]['explanation'])->toContain('Tarda en llegar: 10 días.');
     // revisión del 15/12/2026: nunca se le compró y no tiene costo en «Proveedores»: sin costo (lo escribe el dueño), no los
     // $5,00 del proveedor de antes
@@ -383,6 +384,8 @@ it('un plan de antes (sin las opciones de proveedor) no cambia al elegir otro pr
     $f = peCristobal();
     $f->in['constraints'] = ['supplier' => [50 => 2]];
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);
+    // y el plan lo dice, para que la pantalla no prometa que se rehacen las cuentas (revisión del 15/12/2026)
+    expect((new PlanEngine())->compute($f->in)['supplier_recalc'])->toBeFalse();
 });
 
 it('la primera compra la decides tú: si le pones cantidad, se compra eso', function () {

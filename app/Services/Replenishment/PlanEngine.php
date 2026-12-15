@@ -942,6 +942,9 @@ class PlanEngine
             ],
             'balance' => $balance,
             'lines' => $lineRows,
+            // plan «.227» (revisión del 15/12/2026): si elegir otro proveedor rehace las cuentas. Los planes generados antes de
+            // ese plan no guardaron las opciones de cada proveedor: ahí el proveedor elegido solo se usa al aprobar.
+            'supplier_recalc' => array_key_exists('supplier_catalog', $in),
         ];
     }
 
