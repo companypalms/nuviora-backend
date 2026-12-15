@@ -677,7 +677,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
      * ---------------------**/
     Route::get('company-accounts-options', [CompanyAccountController::class, 'options'])->middleware('role:Admin,Gerente,Master');
     Route::apiResource('company-accounts', CompanyAccountController::class)->only(['index', 'show']);
-    Route::apiResource('company-accounts', CompanyAccountController::class)->except(['index', 'show'])->middleware('role:Admin,Gerente,Master');
+    Route::apiResource('company-accounts', CompanyAccountController::class)->only(['store', 'update'])->middleware('role:Admin,Gerente,Master');
+    // Plan «.236» (datos-2): borrar, solo el Admin y solo una cuenta que nunca se usó (el controlador lo revisa)
+    Route::delete('company-accounts/{company_account}', [CompanyAccountController::class, 'destroy'])->middleware('role:Admin');
 
     /**---------------------
      * CONCILIACIÓN de pagos digitales con los extractos (documento de Fran del 2026-10-06, Módulo 1). Los extractos

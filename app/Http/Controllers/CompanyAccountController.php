@@ -21,6 +21,11 @@ class CompanyAccountController extends Controller
             foreach ($accounts->where('method', PaymentAccounts::KIND) as $a) {
                 $a->setAttribute('today', $today[$a->id] ?? ['orders' => 0, 'bs' => 0.0]);
             }
+            // Plan «.236» (datos-2): si ya recibió pagos (entonces no tiene el basurero: solo se apaga)
+            $used = array_flip(CompanyAccount::usedIds($accounts->pluck('id')->all()));
+            foreach ($accounts as $a) {
+                $a->setAttribute('used', isset($used[$a->id]));
+            }
         }
 
         return response()->json($accounts);
@@ -62,8 +67,15 @@ class CompanyAccountController extends Controller
         return response()->json($companyAccount->load('statementSource'));
     }
 
+    /**
+     * Plan «.236» (datos-2, dueño 14/12/2026): solo el Admin (la ruta) y solo una cuenta que nunca se usó. Borrar una que ya
+     * recibió pagos les quitaba la cuenta a sus pedidos, comprobantes, conciliaciones y pagos (las llaves con nullOnDelete).
+     */
     public function destroy(CompanyAccount $companyAccount)
     {
+        if ($companyAccount->isUsed()) {
+            return response()->json(['status' => false, 'message' => "«{$companyAccount->name}» ya recibió pagos: no se puede borrar, porque se perdería a qué cuenta pagó cada cliente. Apágala con el interruptor «Activa»."], 422);
+        }
         $companyAccount->delete();
 
         return response()->json(null, 204);
