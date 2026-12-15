@@ -132,7 +132,8 @@ class PlanData
 
         // .210: los días sin stock (de la foto diaria): empezó el día sin nada libre (la foto del día anterior) y no entregó
         // .211: y hace cuántos días empezó con stock libre por última vez (para "se quedó sin stock recientemente")
-        [$stockoutDays, $lastStock] = $this->stockoutDays($today, $delivered);
+        // Plan «.227» (inventario-1): también talla por talla, en 'stockout_by_size'
+        [$stockoutDays, $lastStock, $stockoutBySize] = $this->stockoutDays($today, $delivered, $variantsByProduct);
 
         // Días desde la última entrega (stock muerto, §74)
         $lastDelivery = [];
@@ -330,6 +331,7 @@ class PlanData
             'cash_available' => $cash,
             'transfer_unit_cost' => $avgTrip !== null ? round((float) $avgTrip, 4) : null,
             'stockout_days' => $stockoutDays,  // .210
+            'stockout_by_size' => $stockoutBySize, // plan «.227» (inventario-1)
             'last_stock' => $lastStock,        // .211
             'overdue_purchases' => $overdue,   // .210
         ];
@@ -416,18 +418,30 @@ class PlanData
     /**
      * .210: los días sin stock de los últimos 30, por "almacén|producto" (días atrás => true): el día empezó sin nada libre
      * (la foto del día anterior en 0 o menos) y no se entregó nada. Sin foto, el día no cuenta como sin stock.
+     *
+     * Plan «.227» (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»): además, para los
+     * productos con tallas, por "almacén|producto|talla" (sus tallas activas): un día es sin stock para una talla si la foto de
+     * la noche anterior la tenía en 0 (o sin fila: desde ese plan la foto guarda las tallas en 0) y ese día no se entregó nada
+     * de ella. Dos casos se miran por el producto entero (suma en 0 y nada entregado del producto): los días que solo tienen el
+     * relleno (el total del producto) y las noches en que el almacén tenía piezas sin talla libres (pueden ser de cualquier
+     * talla; dueño, 15/12/2026, pregunta 3 (A): se quedan así y se les pone talla en el próximo conteo). Lo de "por producto"
+     * sigue igual: lo usan los productos sin tallas, la línea sin talla, la regla de los 14 días (last_stock, por producto) y
+     * los planes de antes.
+     *
+     * @return array{0: array<string, array<int, true>>, 1: array<string, int>, 2: array<string, array<int, true>>} los días sin
+     *     stock por producto, hace cuántos días tuvo stock y los días sin stock por talla
      */
-    /** @return array{0: array<string, array<int, true>>, 1: array<string, int>} los días sin stock y hace cuántos días tuvo stock */
-    private function stockoutDays(string $today, array $delivered): array
+    private function stockoutDays(string $today, array $delivered, array $variantsByProduct = []): array
     {
         $out = [];
         $last = [];
+        $bySize = [];
         try {
             $rows = DB::table('stock_daily_snapshots')->where('snapshot_date', '>=', date('Y-m-d', strtotime("{$today} -31 days")))
-                ->where('snapshot_date', '<', $today)->groupBy('snapshot_date', 'warehouse_id', 'product_id')
-                ->selectRaw('snapshot_date, warehouse_id, product_id, SUM(COALESCE(available, stock)) AS free')->get();
+                ->where('snapshot_date', '<', $today)
+                ->get(['snapshot_date', 'warehouse_id', 'product_id', 'variant_id', 'source', DB::raw('COALESCE(available, stock) AS free')]);
         } catch (\Throwable $e) {
-            return [[], []];
+            return [[], [], []];
         }
         $soldByDay = [];
         foreach ($delivered as $k => $days) {
@@ -436,20 +450,46 @@ class PlanData
                 $soldByDay["{$w}|{$p}"][$ago] = ($soldByDay["{$w}|{$p}"][$ago] ?? 0) + $units;
             }
         }
+        // Cada noche, por almacén y producto: lo libre del producto, lo libre sin talla, lo de cada talla y si es la foto de la noche
+        $nights = [];
         foreach ($rows as $r) {
+            $day = substr((string) $r->snapshot_date, 0, 10);
+            $nk = "{$day}|{$r->warehouse_id}|{$r->product_id}";
+            $nights[$nk] ??= ['day' => $day, 'w' => (int) $r->warehouse_id, 'p' => (int) $r->product_id, 'free' => 0.0, 'unsized' => 0.0, 'sizes' => [], 'night' => true];
+            $nights[$nk]['free'] += (float) $r->free;
+            if ((int) $r->variant_id === 0) {
+                $nights[$nk]['unsized'] += (float) $r->free;
+            } else {
+                $nights[$nk]['sizes'][(int) $r->variant_id] = ($nights[$nk]['sizes'][(int) $r->variant_id] ?? 0) + (float) $r->free;
+            }
+            if ($r->source !== 'night') {
+                $nights[$nk]['night'] = false;
+            }
+        }
+        foreach ($nights as $n) {
             // La foto de la noche del día D es como empezó el día D+1
-            $ago = (int) round((strtotime($today) - strtotime(substr((string) $r->snapshot_date, 0, 10))) / 86400) - 1;
-            $k = "{$r->warehouse_id}|{$r->product_id}";
-            if ((float) $r->free > 0) {
+            $ago = (int) round((strtotime($today) - strtotime($n['day'])) / 86400) - 1;
+            $k = "{$n['w']}|{$n['p']}";
+            $productOut = $n['free'] <= 0 && $ago >= 1 && $ago <= 30 && empty($soldByDay[$k][$ago]);
+            if ($n['free'] > 0) {
                 $last[$k] = min($last[$k] ?? $ago, $ago);
+            } elseif ($productOut) {
+                $out[$k][$ago] = true;
+            }
+            if ($ago < 1 || $ago > 30) {
                 continue;
             }
-            if ($ago >= 1 && $ago <= 30 && empty($soldByDay[$k][$ago])) {
-                $out[$k][$ago] = true;
+            // Plan «.227»: talla por talla (con el relleno o con piezas sin talla libres, el producto entero)
+            $whole = !$n['night'] || $n['unsized'] > 0;
+            foreach ($variantsByProduct[$n['p']] ?? [] as $v) {
+                $sizeOut = $whole ? $productOut : ($n['sizes'][$v] ?? 0) <= 0 && empty($delivered["{$k}|{$v}"][$ago]);
+                if ($sizeOut) {
+                    $bySize["{$k}|{$v}"][$ago] = true;
+                }
             }
         }
 
-        return [$out, $last];
+        return [$out, $last, $bySize];
     }
 
     /**

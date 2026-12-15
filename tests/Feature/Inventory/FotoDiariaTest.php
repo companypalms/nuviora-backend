@@ -81,7 +81,7 @@ describe('la foto de la noche', function () {
         $s = fdFila('2026-12-06', 2, 60, 601);
         expect([$s->stock, $s->review, $s->available, $s->to_return, $s->held_shelf, $s->held_street, $s->source])->toBe([5, 1, 4, 1, 1, 0, 'night']);
         expect(fdFila('2026-12-06', 2, 60)->stock)->toBe(7)
-            ->and(fdFila('2026-12-06', 2, 60, 602))->toBeNull();                 // la talla en 0 no hace falta
+            ->and(fdFila('2026-12-06', 2, 60, 602))->toBeNull();                 // la talla en 0 que no tuvo stock en 30 días no deja fila
         $sb = fdFila('2026-12-06', 2, 50);
         expect([$sb->stock, $sb->available, $sb->held_shelf, $sb->held_street])->toBe([20, 20, 0, 1]);
     });
@@ -91,6 +91,38 @@ describe('la foto de la noche', function () {
 
         expect(fdFila('2026-12-06', 2, 70)->stock)->toBe(0)
             ->and(DB::table('stock_daily_snapshots')->where('warehouse_id', 9)->count())->toBe(0);
+    });
+
+    // Plan «.227» (inventario-1; dueño, 14/12/2026: «la foto nocturna guarda también las tallas en 0 y el plan cuenta los días
+    // sin stock talla por talla»)
+    it('una talla en 0 deja su fila si tuvo stock en ese almacén en los 30 días anteriores (plan «.227»)', function () {
+        DB::table('stock_daily_snapshots')->insert(['snapshot_date' => '2026-11-06', 'warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 602,
+            'stock' => 3, 'available' => 3, 'source' => 'night']);   // hace 30 días: la M tenía 3
+        app(DailySnapshot::class)->take();
+
+        $m = fdFila('2026-12-06', 2, 60, 602);
+        expect([$m->stock, $m->review, $m->available, $m->source])->toBe([0, 0, 0, 'night']);
+
+        // hace 31 días ya no cuenta
+        DB::table('stock_daily_snapshots')->where('snapshot_date', '2026-11-06')->update(['snapshot_date' => '2026-11-05']);
+        app(DailySnapshot::class)->take();
+        expect(fdFila('2026-12-06', 2, 60, 602))->toBeNull();
+    });
+
+    it('la talla que ya no está en el almacén también deja su fila; un 0 no alarga la ventana; sin el producto, no (plan «.227»)', function () {
+        DB::table('stock_daily_snapshots')->insert([
+            ['snapshot_date' => '2026-12-01', 'warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 603, 'stock' => 2, 'available' => 2, 'source' => 'night'],
+            ['snapshot_date' => '2026-12-05', 'warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 604, 'stock' => 0, 'available' => 0, 'source' => 'night'],
+            ['snapshot_date' => '2026-12-02', 'warehouse_id' => 2, 'product_id' => 80, 'variant_id' => 801, 'stock' => 4, 'available' => 4, 'source' => 'night'],
+            ['snapshot_date' => '2026-12-02', 'warehouse_id' => 1, 'product_id' => 60, 'variant_id' => 601, 'stock' => 4, 'available' => 4, 'source' => 'night'],
+        ]);
+        app(DailySnapshot::class)->take();
+
+        expect(fdFila('2026-12-06', 2, 60, 603)?->stock)->toBe(0)              // la 3XL tuvo 2 el 01/12: su día sin stock queda escrito
+            ->and(fdFila('2026-12-06', 2, 60, 604))->toBeNull()                  // solo tuvo una fila en 0
+            ->and(fdFila('2026-12-06', 2, 80, 801))->toBeNull()                  // PYP ya no tiene ese producto
+            ->and(fdFila('2026-12-06', 1, 60, 601))->toBeNull()                  // el principal no tiene Comprimax
+            ->and(fdFila('2026-12-06', 2, 60, 601)->stock)->toBe(5);             // lo de siempre no cambia
     });
 
     it('tomarla dos veces la misma noche no duplica: la segunda reemplaza a la primera', function () {

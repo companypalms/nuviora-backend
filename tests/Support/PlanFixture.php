@@ -75,6 +75,20 @@ class PlanFixture
         return $this;
     }
 
+    /**
+     * Plan «.227» (inventario-1): una talla de ese almacén no tuvo stock esos días (días atrás), aunque el producto sí. Con
+     * esto el input trae 'stockout_by_size', como los planes de PlanData desde ese plan (sin esto, es un input de antes).
+     */
+    public function sizeStockout(int $w, int $p, int $v, array $agos): self
+    {
+        $this->in['stockout_by_size'] ??= [];
+        foreach ($agos as $ago) {
+            $this->in['stockout_by_size']["{$w}|{$p}|{$v}"][$ago] = true;
+        }
+
+        return $this;
+    }
+
     /** .211: pedidos en «Sin Stock» de esa ciudad (creados hace $ago días). */
     public function waiting(int $city, int $p, int $units, int $ago = 1): self
     {

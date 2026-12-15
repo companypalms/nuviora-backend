@@ -13,6 +13,11 @@ use Illuminate\Support\Facades\DB;
  * calle con los motorizados. Cada producto que el almacén tiene (aunque esté en 0) deja al menos su fila: así un día sin
  * stock queda escrito.
  *
+ * Plan «.227» (inventario-1; dueño, 14/12/2026: «la foto nocturna guarda también las tallas en 0 y el plan cuenta los días
+ * sin stock talla por talla»): una talla en 0 deja su fila si tuvo stock en ese almacén en los 30 días anteriores (y el
+ * almacén todavía tiene el producto). Una fila en 0 no alarga sola la ventana: solo cuenta la que tuvo stock. Así el plan ve
+ * el día en que se agotó la 3XL aunque queden otras tallas.
+ *
  * La primera noche (la tabla vacía) rellena los 60 días anteriores con lo que dicen los movimientos, desde el stock de hoy
  * hacia atrás: solo el total de cada producto (sin tallas ni revisión, que el historial no guarda). Un día que ya tiene su
  * foto nunca se pisa con el relleno. Se guarda 13 meses (400 días).
@@ -27,14 +32,23 @@ class DailySnapshot
     {
         $date = ($day ?? now())->toDateString();
         $rows = $this->current();
+        // Plan «.227» (inventario-1): las tallas que tuvieron stock en cada almacén en los 30 días anteriores dejan su fila
+        // aunque hoy estén en 0 (o ya no tengan fila en el almacén), si el almacén todavía tiene el producto
+        $recent = $this->recentSizes($date);
+        foreach ($recent as $key => [$w, $p, $v]) {
+            if (!isset($rows[$key]) && isset($rows["{$w}|{$p}|0"])) {
+                $rows[$key] = ['warehouse_id' => $w, 'product_id' => $p, 'variant_id' => $v, 'stock' => 0, 'review' => 0,
+                    'to_return' => 0, 'held_shelf' => 0, 'held_street' => 0, 'absent' => 0];
+            }
+        }
 
         $stamp = now();
         $insert = [];
-        foreach ($rows as $r) {
+        foreach ($rows as $key => $r) {
             unset($r['absent']);
             $empty = !$r['stock'] && !$r['review'] && !$r['to_return'] && !$r['held_shelf'] && !$r['held_street'];
-            if ($empty && $r['variant_id'] !== 0) {
-                continue; // una talla en 0 no hace falta: el producto ya deja su fila
+            if ($empty && $r['variant_id'] !== 0 && !isset($recent[$key])) {
+                continue; // una talla en 0 sin stock en los 30 días anteriores no hace falta: el producto ya deja su fila
             }
             $insert[] = $r + ['snapshot_date' => $date, 'available' => $r['stock'] - $r['review'], 'source' => 'night', 'created_at' => $stamp];
         }
@@ -176,6 +190,25 @@ class DailySnapshot
         }
 
         return $filled;
+    }
+
+    /**
+     * Plan «.227» (inventario-1): las tallas que tuvieron stock (más de 0) en cada almacén en los 30 días anteriores a $date,
+     * por "almacén|producto|talla". Solo las filas con stock cuentan: una talla que ya estaba en 0 no se arrastra para siempre.
+     *
+     * @return array<string, array{0:int, 1:int, 2:int}>
+     */
+    private function recentSizes(string $date): array
+    {
+        $out = [];
+        $rows = DB::table('stock_daily_snapshots')->where('snapshot_date', '>=', date('Y-m-d', strtotime("{$date} -30 days")))
+            ->where('snapshot_date', '<', $date)->where('variant_id', '<>', 0)->where('stock', '>', 0)
+            ->distinct()->get(['warehouse_id', 'product_id', 'variant_id']);
+        foreach ($rows as $r) {
+            $out["{$r->warehouse_id}|{$r->product_id}|{$r->variant_id}"] = [(int) $r->warehouse_id, (int) $r->product_id, (int) $r->variant_id];
+        }
+
+        return $out;
     }
 
     /** Borra lo de más de 13 meses. */

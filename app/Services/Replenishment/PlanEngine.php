@@ -66,10 +66,14 @@ namespace App\Services\Replenishment;
  * .214 (dueño, 05/12/2026, «apruebo»): cada línea trae el rango probable de lo que se venderá en 7 días (range7, P10–P90):
  * el pronóstico ± lo que varía la venta de un día a otro en los días con stock. Lo que acierta cada línea (lo mide cada
  * noche PlanMeasure) y si su stock es cierto los agrega PlanService.
+ *
+ * Plan «.227», «Plan de compras más exacto» (dueño, 14/12/2026, decisiones de los hallazgos; 15/12/2026, respuestas):
+ * - inventario-1: los días sin stock van talla por talla ('stockout_by_size', stockoutOf): si se agotó la 3XL y quedan otras
+ *   tallas, para la 3XL esos días no cuentan como «no se vendió».
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-8'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal
+    public const VERSION = 'm5-plan-9'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal; 9: plan «.227» los días sin stock por talla
 
     /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
     public const RECENT_STOCK_DAYS = 14;
@@ -147,13 +151,13 @@ class PlanEngine
             foreach ([7, 14, 30] as $win) {
                 if ($win === 7 || $hist >= $win) {
                     $span = $win === 7 ? max(1, min(7, $hist ?: 7)) : $win;
-                    // .210: los días sin stock no cuentan para lo entregado
-                    $out = count(array_filter(array_keys($in['stockout_days']["{$l['warehouse_id']}|{$l['product_id']}"] ?? []), fn ($ago) => $ago >= 1 && $ago <= $span));
+                    // .210: los días sin stock no cuentan para lo entregado (plan «.227»: los de su talla)
+                    $out = count(array_filter(array_keys($this->stockoutOf($l)), fn ($ago) => $ago >= 1 && $ago <= $span));
                     $l['windows'][$win] = ['span' => $span, 'in_stock' => max(0, $span - $out), 'delivered' => $this->sumDays($l['days'], $span), 'sin_stock' => 0.0];
                 }
             }
             $l['delivered30'] = $this->sumDays($l['days'], 30);
-            $l['stockout30'] = count($in['stockout_days']["{$l['warehouse_id']}|{$l['product_id']}"] ?? []);
+            $l['stockout30'] = count($this->stockoutOf($l));
         }
         unset($l);
         // Sin Stock: por ciudad, repartido entre sus almacenes según lo que entrega cada uno (o en partes iguales).
@@ -1178,7 +1182,7 @@ class PlanEngine
         if (!$l['allowed'] || $l['forecast'] <= 0) {
             return null;
         }
-        $out = $this->in['stockout_days']["{$l['warehouse_id']}|{$l['product_id']}"] ?? [];
+        $out = $this->stockoutOf($l); // plan «.227»: los de su talla
         $span = min(30, max(7, (int) ($this->in['products'][$l['product_id']]['history_days'] ?? 30)));
         $vals = [];
         for ($ago = 1; $ago <= $span; $ago++) {
@@ -1194,6 +1198,21 @@ class PlanEngine
         $center = $l['forecast'] * 7;
 
         return [(int) max(0, floor($center - $spread + 1e-9)), (int) ceil($center + $spread - 1e-9)];
+    }
+
+    /**
+     * Plan «.227» (inventario-1): los días sin stock de una línea (días atrás => true). Una talla usa los suyos
+     * ('stockout_by_size', "almacén|producto|talla"), sin caer en los del producto: una talla sin días sin stock no hereda los
+     * del producto. Los productos sin tallas, la línea sin talla y los planes de antes de ese plan (sin esa clave) usan los
+     * del producto entero ('stockout_days', "almacén|producto"), como antes.
+     */
+    private function stockoutOf(array $l): array
+    {
+        if ($l['variant_id'] && array_key_exists('stockout_by_size', $this->in)) {
+            return $this->in['stockout_by_size']["{$l['warehouse_id']}|{$l['product_id']}|{$l['variant_id']}"] ?? [];
+        }
+
+        return $this->in['stockout_days']["{$l['warehouse_id']}|{$l['product_id']}"] ?? [];
     }
 
     /** .212: una talla que no hacía falta y llega con el bulto (o para llegar al mínimo) */

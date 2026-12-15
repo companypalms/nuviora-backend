@@ -181,6 +181,30 @@ it('los días sin stock salen de la foto diaria: empezó el día sin nada libre 
     expect($in['stockout_days']['2|50'] ?? null)->toBe([3 => true]);
 });
 
+// Plan «.227» (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»; 15/12/2026, pregunta 3 (A):
+// las piezas sin talla se quedan así, y esas noches se mira el producto entero)
+it('los días sin stock van talla por talla; con piezas sin talla o con el relleno, se mira el producto entero (plan «.227»)', function () {
+    $foto = fn (string $d, int $p, int $v, int $free, string $source = 'night') => DB::table('stock_daily_snapshots')->insert(['snapshot_date' => $d,
+        'warehouse_id' => 2, 'product_id' => $p, 'variant_id' => $v, 'stock' => $free, 'available' => $source === 'night' ? $free : null, 'source' => $source]);
+    $foto('2026-12-05', 60, 0, 0, 'backfill');          // el relleno: solo el producto, en 0 (empezó así el 6: hace 4 días)
+    foreach (['2026-12-06', '2026-12-07'] as $d) {      // sin piezas sin talla; la S con 4; la M sin fila (hace 3 y 2 días)
+        $foto($d, 60, 0, 0);
+        $foto($d, 60, 601, 4);
+    }
+    $foto('2026-12-08', 60, 0, 3);                       // 3 sin talla (pueden ser de cualquier talla) y la S en 0 (hace 1 día)
+    $foto('2026-12-08', 60, 601, 0);
+    $foto('2026-12-06', 50, 0, 0);                       // Solo Brillo no tiene tallas: va como siempre
+    $in = app(PlanData::class)->build(7);
+    $dias = fn (?array $d) => $d === null ? null : collect(array_keys($d))->sort()->values()->all();
+
+    expect($dias($in['stockout_by_size']['2|60|602'] ?? null))->toBe([2, 3, 4])   // el 1 no: había piezas sin talla
+        ->and($dias($in['stockout_by_size']['2|60|601'] ?? null))->toBe([4])       // la S tenía; el 1, por las piezas sin talla
+        ->and($in['stockout_days']['2|60'] ?? null)->toBe([4 => true])             // el producto entero, como antes
+        ->and($in['last_stock']['2|60'] ?? null)->toBe(1)                          // sin cambio: por producto
+        ->and($in['stockout_days']['2|50'] ?? null)->toBe([3 => true])
+        ->and(array_values(array_filter(array_keys($in['stockout_by_size']), fn ($k) => explode('|', $k)[1] === '50')))->toBe([]);
+});
+
 it('lo de «Sin Stock» vale lo que de verdad se entrega; el estado de Meta Ads y la primera compra', function () {
     foreach (range(1, 10) as $i) {               // 10 creados en la ventana madura, 6 entregados
         DB::table('order_financials')->insert(['order_id' => 100 + $i, 'product_id' => 50, 'outcome' => $i <= 6 ? 'delivered' : 'cancelled', 'kind' => 'normal',

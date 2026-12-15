@@ -69,6 +69,22 @@ it('un producto agotado 3 de 7 días: lo entregado se divide entre los 4 días c
     expect(implode(' ', $plan['lines'][0]['reasons']))->toContain('3 días sin stock en 30: no cuentan como «no se vendió»');
 });
 
+// Plan «.227» (inventario-1; dueño, 14/12/2026: «el plan cuenta los días sin stock talla por talla»)
+it('una talla agotada 3 de 7 días cuenta sus días sin stock aunque las otras tallas tengan (plan «.227»)', function () {
+    // la S tiene 50 y no vende; la 3XL está en 0 y entregó 2 por día los días 1 a 4
+    $f = (new PlanFixture())->warehouse(1, 1)->product(60, ['history_days' => 7])->size(1, 60, 601, 'S', 50, 0)->size(1, 60, 603, '3XL', 0, 0);
+    foreach ([1, 2, 3, 4] as $ago) {
+        $f->in['delivered']['1|60|603'][$ago] = 2;
+    }
+    $f->stockout(1, 60, [10, 11]);                           // el producto entero (lo de antes): la talla no lo hereda
+    expect(peResumen($f)['compras'])->toBe([[60, 1, 13, 13]]);                  // sin días sin stock de la talla: 8 en 7 días × 11
+    $f->sizeStockout(1, 60, 603, [5, 6, 7]);
+    expect(peResumen($f)['compras'])->toBe([[60, 1, 22, 22]]);                  // 8 en 4 días = 2 por día × 11
+    $lines = collect((new PlanEngine())->compute($f->in)['lines'])->keyBy('variant');
+    expect(implode(' ', $lines['3XL']['reasons']))->toContain('3 días sin stock en 30: no cuentan como «no se vendió»')
+        ->and(implode(' ', $lines['S']['reasons']))->not->toContain('días sin stock');
+});
+
 it('la primera compra (en testeo o nunca comprado) ya viene con su ideal y una nota para revisarla (.216; antes en 0)', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['first_purchase' => true])->stock(1, 50, 10)->sells(1, 50, 2);
     $plan = (new PlanEngine())->compute($f->in);
