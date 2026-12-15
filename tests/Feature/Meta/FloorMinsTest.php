@@ -25,7 +25,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 
-// meta-ads-5 (la versión del botón Aprobar): «Baja el presupuesto a $25,00 por día» (la escalera, regla 24, paso 2) se trababa
+// meta-ads-5 (la versión del botón Aprobar, .238): «Baja el presupuesto a $25,00 por día» (la escalera, regla 24, paso 2) se trababa
 // cuando los gastos mínimos de los conjuntos prendidos no cabían en $25: Meta no deja que sumen más que el presupuesto de la
 // campaña, y «Aprobar» se negaba («quita algún gasto mínimo primero»). Ahora la misión dice cuáles se quitan y «Aprobar y
 // cambiar en Meta» los quita y después baja, todo junto. El orden es el que eligió el dueño (la opción A, que cuida la regla 29

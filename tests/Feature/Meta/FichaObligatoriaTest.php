@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
-// La ficha obligatoria (dueño, 15/12/2026): "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
+// La ficha obligatoria (.238; dueño, 15/12/2026): "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
 // los 7 días, sino que apenas veamos que ese producto se está anunciando, se debe validar si tiene ficha y si no tiene ficha. Yo
 // debo poder colocar la ficha, me debe salir como tarea." Y antes, sobre el tope de 7 días de la ciudad que no puede pedir su
 // batch urgente: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe ser una tarea que coloque

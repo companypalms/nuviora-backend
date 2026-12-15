@@ -423,7 +423,7 @@ class CampaignRules
      * si lleva esos días cerrados bloqueada y en esos días no dejó dinero (compras × BE − gasto ≤ 0, MetaDecisions::gain, la
      * cuenta de la `.126`), y no se está recuperando, «Pausa la campaña». La marca `await` sigue: si se destraba, el pedido sale
      * y la ciudad vuelve a esperar su batch (y la cuenta del tope vuelve a empezar, BatchAsks).
-     * La ficha obligatoria (dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
+     * La ficha obligatoria (.238; dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
      * ser una tarea que coloque yo"): bloqueada solo porque falta la ficha, el tope no cuenta y la ciudad nunca se pausa por eso;
      * la misión lo dice y remite a la tarea «Completa la ficha de …» de «Tu día» (BatchAsks::PROFILE).
      */

@@ -463,7 +463,7 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
             ->and($b['proposal'])->not->toContain('22/12');
     });
 
-    // La ficha obligatoria (dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
+    // La ficha obligatoria (.238; dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
     // ser una tarea que coloque yo"): la ficha que falta no cuenta para el tope; los otros motivos, sí
     it('la ficha obligatoria: bloqueada solo porque falta la ficha, nunca se pausa por el tope (aunque lleve días y pierda); sin ángulo o Malo, sí', function () use ($drain, $span, $sigue) {
         $bloq = fn (string $why, ?array $for = ['since' => '2026-12-12', 'closed' => 10, 'spend' => 250.0, 'purchases' => 20.0]) => ['ladder' => ['batch' => null,

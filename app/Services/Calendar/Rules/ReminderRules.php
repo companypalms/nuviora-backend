@@ -26,7 +26,7 @@ use Carbon\CarbonImmutable;
  * - `.153`: el 15 y el último, la comisión del líder de editores de esa quincena (Editors\Commissions); antes del 14/11 o
  *   sin líder, no sale.
  * - `.233`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
- * - La ficha obligatoria (dueño, 15/12/2026): «Completa la ficha de …», solo cuando a un producto que se anuncia le falta (y
+ * - La ficha obligatoria (.238; dueño, 15/12/2026): «Completa la ficha de …», solo cuando a un producto que se anuncia le falta (y
  *   tildada el día que completaste la última).
  */
 final class ReminderRules
@@ -211,7 +211,7 @@ final class ReminderRules
             'help' => 'Cada madrugada, a las 4:10 (hora de Venezuela), el sistema vuelve a leer los últimos 7 días de Meta, y los domingos a las 4:40 los últimos 30, porque Meta suma compras tarde a días que ya pasaron. Sin esa relectura, el costo por compra de 3 y 7 días puede verse peor de lo que es. Solo sale el día que no corre (lo del domingo, el lunes); lo marcas tú.',
             'link' => null,
         ],
-        // La ficha obligatoria (dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar
+        // La ficha obligatoria (.238; dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar
         // a los 7 días, sino que apenas veamos que ese producto se está anunciando, se debe validar si tiene ficha y si no tiene
         // ficha. Yo debo poder colocar la ficha, me debe salir como tarea."): una sola tarea con todos los que se anuncian (en
         // cualquier modo) o están en testeo sin la ficha completa, con un botón a la ficha de cada uno. Solo sale si falta alguna, y

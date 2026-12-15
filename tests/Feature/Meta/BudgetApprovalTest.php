@@ -322,7 +322,7 @@ describe('.190: lo que se revisa justo antes', function () {
         expect(noes190(metaPresupuesto190()))->toBe([esperaGrande190('el sistema subió el presupuesto', $at, 24)]);
     });
 
-    // meta-ads-4 (la versión del botón Aprobar): apagar anuncios o quitar el gasto mínimo no son cambios grandes (regla 26)
+    // meta-ads-4 (la versión del botón Aprobar, .238): apagar anuncios o quitar el gasto mínimo no son cambios grandes (regla 26)
     it('apagar anuncios o quitar el gasto mínimo no frenan el presupuesto', function () {
         cambioDelSistema190('ads_off', now()->subHour());
         cambioDelSistema190('min_off', now()->subMinutes(30));
@@ -455,7 +455,7 @@ describe('.190: el resto', function () {
             ->and($plan['mins'])->toBe([]);
     });
 
-    // diseno-5 (la versión del botón Aprobar): «Hecho» pasa a texto solo si el sistema de verdad puede cambiar Meta
+    // diseno-5 (la versión del botón Aprobar, .238): «Hecho» pasa a texto solo si el sistema de verdad puede cambiar Meta
     it('el panel sabe si alguna conexión puede cambiar Meta', function () {
         expect(MetaApply::anyCanWrite())->toBeTrue();
 

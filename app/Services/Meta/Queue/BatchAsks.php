@@ -45,7 +45,7 @@ final class BatchAsks
     public const ANGLE = 'tienes que elegir el ángulo nuevo del producto (te sale en «Tu día»)';
 
     /**
-     * La ficha obligatoria (dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
+     * La ficha obligatoria (.238; dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
      * ser una tarea que coloque yo"): la misión remite a la tarea de «Tu día» y este motivo no cuenta para el tope de «Reglas»
      * (isProfile). Antes decía «complétala en «Ficha del producto»».
      */
@@ -57,7 +57,7 @@ final class BatchAsks
     public const CITY = 'no hay una ciudad prendida donde probarlo';
 
     /**
-     * La ficha obligatoria (dueño, 15/12/2026): ¿el pedido no se pudo pedir solo porque falta la ficha? Ese motivo no cuenta para el
+     * La ficha obligatoria (.238; dueño, 15/12/2026): ¿el pedido no se pudo pedir solo porque falta la ficha? Ese motivo no cuenta para el
      * tope de «Reglas» (`batch_blocked_max_days`): ni sus días (record, MetaDecisions::ladder) ni la pausa (CampaignRules). Los
      * demás (producto Malo, sin ángulo, sin ciudad, descartado) sí. PHP puro.
      */
@@ -133,7 +133,7 @@ final class BatchAsks
     }
 
     /**
-     * La ficha obligatoria (dueño, 15/12/2026): las ciudades cuyo batch urgente sigue sin poder pedirse porque falta la ficha, por
+     * La ficha obligatoria (.238; dueño, 15/12/2026): las ciudades cuyo batch urgente sigue sin poder pedirse porque falta la ficha, por
      * producto (la tarea «Completa la ficha de …» de «Tu día» las nombra; una ciudad sin nombre queda en null).
      *
      * @return array<int, list<?string>>
@@ -262,7 +262,7 @@ final class BatchAsks
                         }
                         $values = ['status' => 'asked', 'creative_batch_id' => $batchId, 'asked_on' => $askedOn, 'blocked_since' => null];
                     } else {
-                        // .233, el tope de «Reglas»: desde cuándo sigue bloqueado sin interrupción. La ficha obligatoria (dueño, 15/12/2026):
+                        // .233, el tope de «Reglas»: desde cuándo sigue bloqueado sin interrupción. La ficha obligatoria (.238; dueño, 15/12/2026):
                         // la ficha que falta no cuenta (sin día de inicio), y lo bloqueado por la ficha tampoco se arrastra a otro motivo
                         $kept = $row && $row->status === 'blocked' && $row->blocked_since !== null && !self::isProfile($row->blocked_reason);
                         $since = self::isProfile($reason) ? null : ($kept ? $row->blocked_since->toDateString() : $today);

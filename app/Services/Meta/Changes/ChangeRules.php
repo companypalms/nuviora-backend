@@ -41,7 +41,7 @@ final class ChangeRules
     public const MISSIONS = [
         'raise' => ['scale'], 'lower' => ['decrease', 'step_down', 'undo_raise'], 'pause' => ['pause_city'], 'resume' => ['relaunch'],
         'ads_off' => ['stop_creatives', 'hold_prune', 'intervene'], 'new_batch' => ['few_batches', 'launch_ready', 'launch_test', 'relaunch', 'intervene'],
-        // meta-ads-5 (la versión del botón Aprobar): también la bajada al mínimo que quita antes los gastos mínimos que no caben
+        // meta-ads-5 (la versión del botón Aprobar, .238): también la bajada al mínimo que quita antes los gastos mínimos que no caben
         // (MetaChanges::mission la usa solo si la trajo, y prefiere «Quita el gasto mínimo»)
         'min_off' => ['min_spend', 'decrease'], 'price' => ['price_down'],
     ];

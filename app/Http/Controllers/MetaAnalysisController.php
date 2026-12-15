@@ -53,7 +53,7 @@ class MetaAnalysisController extends Controller
             'new_product' => $this->newProduct(), // .118
             'upload_on' => MetaUploads::on(), // .155: «Aprobar y subir»
             'budget_on' => MetaApply::on(), // .190: «Aprobar» en las misiones de presupuesto
-            // diseno-5 (la versión del botón Aprobar): si alguna conexión puede cambiar Meta; con eso, «Hecho» pasa a texto
+            // diseno-5 (la versión del botón Aprobar, .238): si alguna conexión puede cambiar Meta; con eso, «Hecho» pasa a texto
             'can_write' => MetaApply::anyCanWrite(),
         ]);
     }

@@ -213,7 +213,7 @@ describe('revisión de la .233: «Baja el presupuesto a $25» se aprueba de punt
             ->and(MetaAnalysis::find($analysis->id)->marks[$key]['status'])->toBe('done');
     });
 
-    // meta-ads-5 (la versión del botón Aprobar): con $10,00 de mínimo en cada batch ($30,00), en $25,00 no caben. Aquí los tres
+    // meta-ads-5 (la versión del botón Aprobar, .238): con $10,00 de mínimo en cada batch ($30,00), en $25,00 no caben. Aquí los tres
     // venden a $6,00 (los tres son «el mejor» de la regla 29): igual hay que quitar uno, y la misión guardada lo lleva a «Aprobar»
     it('con gastos mínimos que no caben en $25, la decisión los lleva hasta la misión guardada y su «Aprobar»', function () {
         $decisions = piso233Decisiones([], ['B0090 FLEX' => 10.0, 'B0126 FLEX' => 10.0, 'B0187 FLEX' => 10.0]);

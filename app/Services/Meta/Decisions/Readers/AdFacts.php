@@ -112,7 +112,7 @@ class AdFacts
             $out[$pid]['adsets'][(string) $s->meta_id] = [
                 'meta_id' => (string) $s->meta_id, 'name' => $s->name, 'campaign_meta_id' => (string) $s->campaign_meta_id,
                 'active' => $s->effective_status === 'ACTIVE' && $s->missing_since === null,
-                // meta-ads-5 (la versión del botón Aprobar): prendido como lo configuraste (también si Meta todavía no lo muestra,
+                // meta-ads-5 (la versión del botón Aprobar, .238): prendido como lo configuraste (también si Meta todavía no lo muestra,
                 // en revisión): es lo que cuenta «Aprobar» para los gastos mínimos (MetaApply::context, MetaDecisions::floorMins)
                 'status_on' => $s->status === 'ACTIVE' && $s->missing_since === null,
                 // .87: si ya no está en Meta, no se puede duplicar en otra ciudad

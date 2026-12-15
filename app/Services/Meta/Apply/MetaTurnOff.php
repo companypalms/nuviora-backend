@@ -28,7 +28,7 @@ use Illuminate\Validation\ValidationException;
  * Antes de aprobar se ve la lista exacta, leída en Meta en ese momento; lo que ya está apagado se salta. Solo apaga: nunca
  * borra. Después lo vuelve a leer para confirmarlo, guarda la foto y, si la misión solo apagaba, la marca hecha.
  *
- * meta-ads-5 (la versión del botón Aprobar): «Baja el presupuesto a $25,00 por día» quita antes los gastos mínimos que no
+ * meta-ads-5 (la versión del botón Aprobar, .238): «Baja el presupuesto a $25,00 por día» quita antes los gastos mínimos que no
  * caben (liveMins y removeMins, que usa MetaApply); su fila va con la clave de la misión + MIN_SUFFIX.
  */
 class MetaTurnOff

@@ -212,7 +212,7 @@ class MetaReminderFacts
     }
 
     /**
-     * La ficha obligatoria (dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
+     * La ficha obligatoria (.238; dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
      * los 7 días, sino que apenas veamos que ese producto se está anunciando, se debe validar si tiene ficha… me debe salir como
      * tarea"): para «Completa la ficha de …» (antes era una línea «Sin ficha» dentro de «Encargos por aprobar», solo de los
      * productos en modo normal). Los productos que se anuncian ahora (una campaña prendida en Meta, en cualquier modo) y los que

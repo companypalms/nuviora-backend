@@ -162,7 +162,7 @@ final class UrgentList
                         'why' => self::cooledBy($cool), 'detail' => array_values(array_filter([...self::numbers($n), $a['reading'], $a['proposal']]))];
                 }
                 // .124: los batches que ya se probaron y siguen con gasto mínimo (no donde la campaña se pausa ni en un producto en pausa).
-                // meta-ads-5 (la versión del botón Aprobar): tampoco el día que se baja al mínimo con mínimos que no caben: van dentro
+                // meta-ads-5 (la versión del botón Aprobar, .238): tampoco el día que se baja al mínimo con mínimos que no caben: van dentro
                 // de esa misión («Primero quita el gasto mínimo de…»)
                 if (($n['mins']['off'] ?? []) && !in_array($kind, ['pause_city', 'not_sold', 'product_off'], true) && !in_array($mode, ['paused', 'abandoned'], true)
                     && empty($n['floor_mins']['off'])) {
@@ -534,7 +534,7 @@ final class UrgentList
 
     /**
      * `.190`: la campaña y de cuánto a cuánto, en las misiones de presupuesto que se pueden aprobar; si no, null. meta-ads-5 (la
-     * versión del botón Aprobar): al bajar al mínimo, los gastos mínimos que «Aprobar» quita antes (MetaDecisions::floorMins).
+     * versión del botón Aprobar, .238): al bajar al mínimo, los gastos mínimos que «Aprobar» quita antes (MetaDecisions::floorMins).
      */
     private static function budget(string $kind, array $a, string $campaign, bool $wait, ?array $n = null): ?array
     {
@@ -720,7 +720,7 @@ final class UrgentList
             default => [(string) $a['label'], array_values(array_filter([$open, $a['proposal'] ?? null]))],
         };
 
-        // meta-ads-5 (la versión del botón Aprobar): al bajar al mínimo con gastos mínimos que no caben en $25, primero se quitan
+        // meta-ads-5 (la versión del botón Aprobar, .238): al bajar al mínimo con gastos mínimos que no caben en $25, primero se quitan
         if ($kind === 'decrease' && !empty($a['floor']) && ($fm = $n['floor_mins'] ?? null) && ($fm['off'] ?? [])) {
             array_splice($steps, 1, 0, [self::floorStep($fm)]);
             $lines = [...self::floorLines($fm), ...$lines];
@@ -862,7 +862,7 @@ final class UrgentList
     }
 
     /**
-     * meta-ads-5 (la versión del botón Aprobar): el paso de quitar los gastos mínimos que no caben al bajar al mínimo, con
+     * meta-ads-5 (la versión del botón Aprobar, .238): el paso de quitar los gastos mínimos que no caben al bajar al mínimo, con
      * sus nombres y montos (MetaDecisions::floorMins). @param array{to: float, off: list<array{adset: string, min: float}>} $fm
      */
     private static function floorStep(array $fm): string
@@ -1219,7 +1219,7 @@ final class UrgentList
         if (!empty($ladder['await']) && empty($ladder['hold']) && ($ladder['blocked'] ?? null) !== null) {
             // .233, el tope de «Reglas»: cuándo toca pausar si sigue así (con 0, nunca)
             // Revisión de la .233: ya pasado el tope, por qué no se pausa (blocked_over)
-            // La ficha obligatoria (dueño, 15/12/2026): la ficha que falta no cuenta para el tope
+            // La ficha obligatoria (.238; dueño, 15/12/2026): la ficha que falta no cuenta para el tope
             return 'No se pudo pedir el batch urgente al líder: ' . $ladder['blocked'] . '. ' . match (true) {
                 \App\Services\Meta\Queue\BatchAsks::isProfile($ladder['blocked']) => 'La ficha no cuenta para tu tope: la ciudad no se pausa por eso',
                 ($ladder['blocked_until'] ?? null) !== null => 'Si el ' . date('d/m', strtotime($ladder['blocked_until'])) . ' sigue así y sin dejar dinero, toca pausar la ciudad',

@@ -284,7 +284,7 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // La ficha obligatoria (dueño, 15/12/2026): los productos que se anuncian sin ficha completa, aparte de lo demás de Meta para
+        // La ficha obligatoria (.238; dueño, 15/12/2026): los productos que se anuncian sin ficha completa, aparte de lo demás de Meta para
         // que la tarea salga aunque otra parte falle (si esto falla, la tarea no sale)
         try {
             $facts['meta_profiles'] = $this->meta->profiles($now);

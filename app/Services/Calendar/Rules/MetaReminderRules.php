@@ -222,7 +222,7 @@ final class MetaReminderRules
     }
 
     /**
-     * La ficha obligatoria (dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
+     * La ficha obligatoria (.238; dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
      * los 7 días, sino que apenas veamos que ese producto se está anunciando, se debe validar si tiene ficha y si no tiene ficha. Yo
      * debo poder colocar la ficha, me debe salir como tarea."): una sola tarea con los productos que se anuncian (o están en
      * testeo) sin la ficha completa: lo que le falta a cada uno y un botón a su ficha. Dice qué ciudad no puede pedir su batch

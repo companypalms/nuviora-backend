@@ -724,7 +724,7 @@ class MetaDecisions
             // .124: los batches vivos que ya se probaron y siguen con gasto mínimo, los que todavía se prueban y los que se prueban sin mínimo
             // .130: no se quita el del mejor (el de CPA más bajo en 7 días) ni el de los que venden en la C o debajo
             $mins = self::testedMins($f, $out, $id, in_array($action['key'], ['hold_prune', 'intervene'], true), now()->toDateTimeString(), (int) $s['min_spend_days'], $c['target']);
-            // meta-ads-5 (la versión del botón Aprobar): al bajar al mínimo de la escalera, los gastos mínimos que no caben en $25
+            // meta-ads-5 (la versión del botón Aprobar, .238): al bajar al mínimo de la escalera, los gastos mínimos que no caben en $25
             $floorMins = $action['key'] === 'decrease' && !empty($action['floor']) && ($action['to'] ?? null)
                 ? self::floorMins($f, $out, $id, $mins, (float) $action['to']) : null;
             // .82: los números de la ciudad, para la frase de cada tarea del análisis ("$10,29 por compra; tu límite es $7,22")
@@ -1029,7 +1029,7 @@ class MetaDecisions
     }
 
     /**
-     * meta-ads-5 (la versión del botón Aprobar): al bajar al mínimo de la escalera («Baja el presupuesto a $25,00 por día»,
+     * meta-ads-5 (la versión del botón Aprobar, .238): al bajar al mínimo de la escalera («Baja el presupuesto a $25,00 por día»,
      * regla 24), Meta no deja que los gastos mínimos de los conjuntos prendidos sumen más que el presupuesto de la campaña.
      * Si no caben en $to, cuáles se quitan antes, en este orden (la opción A del dueño, que cuida la regla 29 «A quién no»):
      * siempre (a) los de los conjuntos que ya no muestran anuncios y (b) los que la regla 29 ya manda quitar ($mins['off']);
@@ -1062,7 +1062,7 @@ class MetaDecisions
             }
         };
         $byName = fn (string $name) => (string) (array_search($name, array_map(fn ($set) => (string) $set['name'], $sets), true) ?: '');
-        // (a) siempre: los que ya no muestran anuncios. Revisión del botón Aprobar: liveSets también deja fuera los que solo tienen
+        // (a) siempre: los que ya no muestran anuncios. Revisión del botón Aprobar (.238): liveSets también deja fuera los que solo tienen
         // anuncios de creativos que pierden (o se apagan) en esta ciudad; esos siguen corriendo hasta que se apaguen, y el porqué
         // lo dice así (no «no le quedan anuncios corriendo»)
         $live = self::liveSets($f, $out, $campaignId, false);
@@ -1615,7 +1615,7 @@ class MetaDecisions
      * (la `.221` tomaba $streakStart + 1): es el día en que el pedido urgente quedó de verdad en la cola del líder ($ask, de
      * meta_batch_asks), con sus días cerrados, si es de esta racha; blocked, por qué no se pudo pedir (visto en esta racha), y
      * blocked_for, para el tope de «Reglas»: desde cuándo sigue bloqueado (blocked_since, nunca antes de la racha), sus días
-     * cerrados y lo gastado y vendido en esos días. La ficha obligatoria (dueño, 15/12/2026): null si está bloqueado porque falta
+     * cerrados y lo gastado y vendido en esos días. La ficha obligatoria (.238; dueño, 15/12/2026): null si está bloqueado porque falta
      * la ficha (BatchAsks::isProfile), que no cuenta para el tope.
      * `.233` (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o
      * menos"): lowered es la última bajada que dejó el presupuesto en $floorMax o menos; las demás (un −10 % a mano, «Devolver

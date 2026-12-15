@@ -12,7 +12,7 @@ use Illuminate\Support\Carbon;
  * cada "no" en palabras (PHP puro). El análisis ya aplicó las reglas a las 12:30 a. m.; aquí se comprueba que nada cambió
  * desde entonces y se vuelven a cuidar las del dueño: un cambio grande a la vez, la espera de «Reglas» y nunca más de 20 %.
  *
- * meta-ads-4 (la versión del botón Aprobar): la espera es la de «Reglas» («Después de un cambio grande, esperar»,
+ * meta-ads-4 (la versión del botón Aprobar, .238): la espera es la de «Reglas» («Después de un cambio grande, esperar»,
  * change_wait_hours) y solo cuentan los cambios grandes, como en el análisis (regla 26): apagar anuncios o quitar un gasto
  * mínimo no frenan el presupuesto. Antes eran 24 horas fijas contando cualquier cosa que el sistema hizo en la campaña.
  */

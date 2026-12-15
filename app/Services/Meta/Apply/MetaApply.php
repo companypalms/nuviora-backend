@@ -32,7 +32,7 @@ use Illuminate\Validation\ValidationException;
  *   20 %), vuelve a leer para saber cómo quedó (hecho, no se hizo o no se sabe: nunca lo reintenta solo), guarda la foto
  *   para que la espera entre cambios grandes corra desde ya, marca la misión "Lo hizo el sistema" y avisa en la campanita.
  * - El interruptor «Cambiar presupuestos» viene apagado; solo el Administrador aprueba.
- * - meta-ads-4 (la versión del botón Aprobar): la espera entre cambios grandes es la de «Reglas» (change_wait_hours) y solo
+ * - meta-ads-4 (la versión del botón Aprobar, .238): la espera entre cambios grandes es la de «Reglas» (change_wait_hours) y solo
  *   cuentan los cambios grandes del sistema (recentBig); apagar anuncios o quitar un gasto mínimo no la frenan.
  * - meta-ads-5: «Baja el presupuesto a $25,00 por día» con gastos mínimos que no caben en $25 (MetaDecisions::floorMins):
  *   primero los quita (MetaTurnOff::removeMins, su fila es la clave de la misión + '#min') y, solo si los quitó todos, baja.
@@ -72,7 +72,7 @@ class MetaApply
             // meta-ads-5: los gastos mínimos que se quitan antes de bajar (leídos en Meta ahora) y lo que suman los que quedan
             'mins' => array_map(fn ($m) => ['id' => $m['id'], 'name' => $m['name'], 'min' => $m['min'], 'todo' => $m['todo'], 'note' => $m['note']], $ctx['mins']),
             'mins_left' => $ctx['min_spend'],
-            // Revisión del botón Aprobar: si los que quedan caben (la ventana solo dice «caben» cuando es así; si no, sale el "no")
+            // Revisión del botón Aprobar (.238): si los que quedan caben (la ventana solo dice «caben» cuando es así; si no, sale el "no")
             'mins_fit' => ApplyRules::minsFit($to, $ctx['min_spend']),
         ];
     }
@@ -288,7 +288,7 @@ class MetaApply
     }
 
     /**
-     * diseno-5 (la versión del botón Aprobar): ¿alguna conexión tiene el permiso para cambiar Meta? Con eso, y el interruptor,
+     * diseno-5 (la versión del botón Aprobar, .238): ¿alguna conexión tiene el permiso para cambiar Meta? Con eso, y el interruptor,
      * «Tu día en Meta Ads» deja los «Aprobar…» como únicos botones de tinta. Sin permisos conocidos cuenta como que sí (como
      * ApplyRules::basic, que solo frena con un «no» claro); sin conexiones, no.
      */

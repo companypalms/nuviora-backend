@@ -15,13 +15,13 @@ use Illuminate\Support\Facades\DB;
 class ProductProfiles
 {
     /**
-     * La ficha obligatoria (dueño, 15/12/2026): las fichas que quedaron completas hoy ({date, ids}), para que la tarea «Completa la
+     * La ficha obligatoria (.238; dueño, 15/12/2026): las fichas que quedaron completas hoy ({date, ids}), para que la tarea «Completa la
      * ficha de …» de «Tu día» se tilde sola el día que completas la última. Solo sirve para ese día.
      */
     public const COMPLETED = 'meta.profiles.completed';
 
     /**
-     * La ficha obligatoria (dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha… apenas veamos que ese
+     * La ficha obligatoria (.238; dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha… apenas veamos que ese
      * producto se está anunciando, se debe validar si tiene ficha"): los productos que se están anunciando ahora, con una campaña
      * prendida en Meta (la parte de las campañas activas de MetaAnalyzer::products; el gasto de los últimos 7 días no cuenta: una
      * campaña ya apagada no se está anunciando), en cualquier modo.
@@ -118,7 +118,7 @@ class ProductProfiles
     }
 
     /**
-     * La ficha obligatoria (dueño, 15/12/2026): anota que la ficha quedó completa hoy y pone «Tu día» al día al momento. Si falla,
+     * La ficha obligatoria (.238; dueño, 15/12/2026): anota que la ficha quedó completa hoy y pone «Tu día» al día al momento. Si falla,
      * la ficha ya quedó guardada: solo no se tilda la tarea de hoy.
      */
     private static function markCompleted(int $productId): void
