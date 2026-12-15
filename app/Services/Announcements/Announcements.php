@@ -28,10 +28,9 @@ final class Announcements
         'novedades-226' => ['Agencia'],
         // .227: lo de la S10 explicado a las agencias (lo que llega se cuenta y se firma en «Por recibir», y la pregunta del estante)
         'novedades-227' => ['Agencia'],
-        // CLIENTE (S5 y S9): lo que cambia en el cierre de la agencia (lo retenido hasta que se aclara, la venta no reportada que se
-        // descuenta, sin decir cómo se comprueba) y que el cliente de pago móvil recibe la cuenta de la tienda. La clave no lleva
-        // el número de la versión (se pone al cerrarla)
-        'novedades-cierres' => ['Agencia'],
+        // .229: lo de la S5 y la S9 explicado a las agencias (lo que cambia en su cierre: lo retenido hasta que se aclara, la venta
+        // no reportada que se descuenta, sin decir cómo se comprueba; y que el cliente de pago móvil recibe la cuenta de la tienda)
+        'novedades-229' => ['Agencia'],
     ];
 
     /** Las claves que le tocan a ese rol, en orden. */
