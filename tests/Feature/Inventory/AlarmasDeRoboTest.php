@@ -1681,3 +1681,61 @@ describe('revisión de la P1S2: la «Falta» que decide el dueño y la pieza da�
             ->and(arbLineas($a[0]))->toContain('#3701 · Wake Easy · 2 min después de pasar a «Novedades» · «Llegó dañada»');
     });
 });
+
+// Revisión del arreglo de la .232 (motorizado renombrado; dueño, 15/12/2026: cada pieza tiene UN solo motorizado). La agencia
+// corrigió «Pedro» a «Pedro G.» ayer y hoy agregó a otro «Pedro» (otra persona). Antes las alarmas juntaban por el nombre: lo de
+// Pedro G. (que salió como «Pedro») y lo del Pedro nuevo se sumaban, y la alarma le cargaba al uno lo del otro.
+describe('revisión del arreglo de la .232: el motorizado renombrado', function () {
+    beforeEach(function () {
+        (require database_path('migrations/2026_12_15_090445_s7_agency_riders_brake_and_agreement.php'))->up(); // S6: «Mis motorizados»
+        DB::table('agency_riders')->insert([
+            ['id' => 1, 'agency_id' => 4, 'name' => 'Pedro G.', 'phone' => '', 'phone_key' => '', 'created_at' => now()->subDays(20), 'updated_at' => now()->subDay()],
+            ['id' => 2, 'agency_id' => 4, 'name' => 'Pedro', 'phone' => '', 'phone_key' => '', 'created_at' => now()->subHours(12), 'updated_at' => now()->subHours(12)],
+        ]);
+        DB::table('agency_rider_events')->insert(['agency_rider_id' => 1, 'agency_id' => 4, 'kind' => 'edit', 'reason' => 'Antes: Pedro.',
+            'data' => json_encode(['name' => 'Pedro']), 'created_at' => now()->subDay(), 'updated_at' => now()->subDay()]);
+        arbEncender();
+    });
+
+    it('las piezas que no vuelven y las devoluciones tarde: lo de Pedro G. (con la fila o de antes de la lista) es suyo, con su nombre de hoy; el Pedro nuevo no suma', function () {
+        foreach ([3801, 3802, 3803, 3804] as $o) {
+            arbPedido($o, 4, 7);
+        }
+        arbCaso(3801, 4, ['rider_name' => 'Pedro', 'agency_rider_id' => 1, 'status' => 'late']);                                   // con la fila
+        arbCaso(3802, 4, ['rider_name' => 'Pedro', 'status' => 'late', 'left_at' => now()->subDays(25), 'created_at' => now()->subDays(25)]); // de antes de la lista
+        arbCaso(3803, 4, ['rider_name' => 'Pedro', 'agency_rider_id' => 2, 'status' => 'returned', 'quantity_back' => 1]);           // el Pedro nuevo
+        arbCaso(3804, 4, ['rider_name' => 'Pedro', 'agency_rider_id' => 2, 'status' => 'returned', 'quantity_back' => 1]);
+        foreach (range(1, 5) as $i) {
+            arbPedido(3810 + $i, 4, 7);
+            arbCaso(3810 + $i, 4, ['rider_name' => 'María', 'status' => 'returned', 'quantity_back' => 1]);
+        }
+        app(Watchman::class)->run();
+
+        $a = arbAlarmas('rider_unreturned');
+        expect($a)->toHaveCount(1) // antes: «PYP · Pedro: 2 de 4 piezas…» (las del Pedro nuevo sumadas)
+            ->and($a[0]->title)->toBe('PYP · Pedro G. (antes «Pedro»): 2 de 2 piezas no volvieron en 30 días (los demás de PYP: 0 de 7)')
+            ->and(arbLineas($a[0]))->toBe(['#3801 · Wake Easy · «Por devolver» vencida · a nombre de «Pedro»', '#3802 · Wake Easy · «Por devolver» vencida · a nombre de «Pedro»']);
+        expect(arbLineas(arbAlarmas('late_returns')->first()))->toBe(['#3801 · «Por devolver» vencida · la tenía Pedro G.', '#3802 · «Por devolver» vencida · la tenía Pedro G.']);
+    });
+
+    it('las salidas sin entregar: las de Pedro G. (cuando se llamaba «Pedro») no se juntan con las del Pedro nuevo', function () {
+        $id = 3900;
+        $salidas = function (string $rider, ?int $row, array $results, Carbon $at) use (&$id) {
+            foreach ($results as $r) {
+                $id++;
+                arbPedido($id, 4, $r === 'entregado' ? 5 : 8);
+                arbCarrera($id, 4, $rider, $r, $at);
+                DB::table('agency_trips')->where('order_id', $id)->update(['agency_rider_id' => $row]);
+            }
+        };
+        $salidas('Pedro', 1, [...array_fill(0, 4, 'entregado'), ...array_fill(0, 4, 'rechazado')], now()->subDays(2)); // Pedro G., antes de corregirlo
+        $salidas('Pedro', 2, array_fill(0, 8, 'entregado'), now()->subHours(3));                                      // el Pedro nuevo
+        $salidas('María', null, [...array_fill(0, 9, 'entregado'), 'rechazado'], now()->subDays(2));
+        app(Watchman::class)->run();
+
+        $a = arbAlarmas('rider_returns');
+        expect($a)->toHaveCount(1) // antes: «PYP · Pedro: 25 %…» (las 16 salidas juntas)
+            ->and($a[0]->title)->toBe('PYP · Pedro G. (antes «Pedro»): 50 % de sus salidas no se entregaron esta semana (los demás de PYP: 6 %)')
+            ->and(arbLineas($a[0]))->toContain('La agencia le corrigió el nombre en «Mis motorizados» (antes «Pedro»): es el mismo motorizado.');
+    });
+});

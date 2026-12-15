@@ -183,6 +183,7 @@ final class RiderBrakes
         $agencies = collect($subjects)->pluck('agency_id')->map(fn ($a) => (int) $a)->unique()->values()->all();
         // Arreglo de la .232: de quién es cada pieza (una sola fila, o un nombre suelto), de una vez para estas agencias
         $owners = (new RiderOwners())->load($agencies);
+        $subjects = $this->ownSubjects($subjects, $owners);
 
         // Las piezas que pueden frenar: vencidas, lo que «Falta» y las perdidas en la calle de los últimos 30 días
         $since = now()->subDays(self::DAYS);
@@ -204,7 +205,7 @@ final class RiderBrakes
         $out = [];
         foreach ($subjects as $s) {
             $self = (int) $s['agency_id'];
-            $rowId = $s['row'] ? (int) $s['row']->id : null;
+            $rowId = $s['row'] ? (int) $s['row']->id : ($s['owner'] ?? null);
             $key = AgencyRiders::key($s['name']);
             // La pieza es de la fila de la lista que la tiene (RiderOwners); a un nombre de antes (sin fila) solo le toca lo suelto
             // con ese nombre en su agencia
@@ -230,6 +231,46 @@ final class RiderBrakes
         }
 
         return $out;
+    }
+
+    /**
+     * Revisión del arreglo de la .232 (hallazgo 2): un nombre escrito que hoy no es de nadie de la lista pero que SÍ fue de una
+     * fila (el nombre de antes de Pedro G., o el de uno que la agencia quitó) es de esa fila (RiderOwners): lo que salga con él
+     * se le carga a ella, así que el freno también es el de ella. Antes, con «Anotar al motorizado nuevo en la lista» apagado,
+     * la agencia corregía al Pedro frenado a «Pedro G.», escribía «Pedro» y salía: el sistema decía que era la misma persona,
+     * pero no la frenaba (y como no se agregaba a nadie, tampoco quedaba nadie «dudoso»). Si esa fila sigue en la lista, el
+     * cuadro y el 422 hablan de ella («Pedro G. tiene 1 pieza sin devolver…», con su permiso del día y «Pedir permiso»); si la
+     * agencia la quitó, cuenta lo de ella con el nombre escrito. Los nombres de antes de la S6 que nunca fueron de una fila
+     * siguen sueltos, como antes.
+     *
+     * @param  list<array{key: string, agency_id: int, name: string, row: ?AgencyRider}>  $subjects
+     * @return list<array{key: string, agency_id: int, name: string, row: ?AgencyRider, owner?: int}>
+     */
+    private function ownSubjects(array $subjects, RiderOwners $owners): array
+    {
+        $found = [];
+        foreach ($subjects as $i => $s) {
+            if ($s['row'] === null && ($owner = $owners->owner((int) $s['agency_id'], null, $s['name'], now())) !== null) {
+                $found[$i] = $owner;
+            }
+        }
+        if ($found === []) {
+            return $subjects;
+        }
+        $rows = AgencyRider::whereIn('id', array_values(array_unique($found)))->get()->keyBy('id');
+        foreach ($found as $i => $owner) {
+            $row = $rows[$owner] ?? null;
+            if ($row === null) {
+                continue;
+            }
+            $subjects[$i]['owner'] = $owner;
+            if ($row->removed_at === null) {
+                $subjects[$i]['row'] = $row;
+                $subjects[$i]['name'] = $row->name;
+            }
+        }
+
+        return $subjects;
     }
 
     /**
@@ -532,10 +573,14 @@ final class RiderBrakes
         $orders = Order::whereIn('id', $new->pluck('order_id')->filter()->unique()->all())->pluck('name', 'id');
         $agencies = User::whereIn('id', $new->pluck('agency_id')->unique()->all())->pluck('names', 'id');
         $lines = [];
+        // Revisión del arreglo de la .232 (hallazgo 3): el motorizado con su nombre de hoy («Pedro G.», no el «Pedro» con que salió)
+        $owners = (new RiderOwners())->load($new->pluck('agency_id')->all());
         foreach ($new as $c) {
-            $line = '#' . ltrim((string) ($orders[$c->order_id] ?? $c->order_id), '#') . " ({$c->rider_name}, " . ($agencies[$c->agency_id] ?? 'la agencia') . ')';
+            $who = $owners->label((int) $c->agency_id, $c->getAttribute('agency_rider_id'), (string) $c->rider_name, $c->left_at ?? $c->created_at) ?? $c->rider_name;
+            $line = '#' . ltrim((string) ($orders[$c->order_id] ?? $c->order_id), '#') . " ({$who}, " . ($agencies[$c->agency_id] ?? 'la agencia') . ')';
             AgencyRiderEvent::create(['agency_rider_id' => $c->getAttribute('agency_rider_id'), 'agency_id' => $c->agency_id, 'kind' => 'lapsed',
-                'reason' => mb_substr("La pieza del {$line} espera tu decisión hace más de 2 días: ya no frena a {$c->rider_name}.", 0, 300), 'case_id' => $c->id]);
+                'reason' => mb_substr("La pieza del {$line} espera tu decisión hace más de 2 días: ya no frena a " . rtrim((string) $who, '.') . '.', 0, 300),
+                'case_id' => $c->id]); // «Pedro G.», sin «G..»
             $lines[] = $line;
         }
         $n = count($lines);

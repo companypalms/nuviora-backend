@@ -1632,13 +1632,16 @@ class OrderController extends Controller
 
         // .197: el stock, los WhatsApp sin leer y las tasas de toda la página, de una vez
         app(\App\Services\Orders\OrderListData::class)->load($items);
+        // Revisión del arreglo de la .232 (hallazgo 5): «Lo lleva» de la tarjeta con el nombre de hoy de su motorizado
+        $riderOwners = $this->riderOwnersFor($items);
 
-        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate) {
+        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners) {
             // Check and sync status ONLY if it's not already in terminal status
             $order->syncStockStatus();
             
             $check = $order->getStockDetails();
             $orderArray = $order->toArray();
+            $orderArray = $riderOwners->addLabel($order, $orderArray);
 
             // 🔒 HIDE AGENT FOR AGENCIES
             if (\Illuminate\Support\Facades\Auth::user()->role?->description === 'Agencia') {
@@ -1689,6 +1692,17 @@ class OrderController extends Controller
                 'has_more'     => $hasMore,
             ],
         ]);
+    }
+
+    /**
+     * Revisión del arreglo de la .232 (hallazgo 5, motorizado renombrado): de quién es cada pedido de la página que tiene
+     * motorizado (Agencies\RiderOwners), leído de una vez por agencia. La tarjeta de la agencia dice «Lo lleva:» con el nombre de
+     * HOY de su fila (rider_label): si la agencia corrigió «Pedro» a «Pedro G.», ya no dice «Pedro» (que hoy es otro).
+     */
+    private function riderOwnersFor(iterable $orders, ?\App\Services\Agencies\RiderOwners $owners = null): \App\Services\Agencies\RiderOwners
+    {
+        return ($owners ?? new \App\Services\Agencies\RiderOwners())->load(collect($orders)->filter(fn ($o) => $o->getAttribute('rider_name') !== null)
+            ->pluck('agency_id')->filter()->all());
     }
 
     /**
@@ -1785,6 +1799,7 @@ class OrderController extends Controller
         $statusMap = \App\Models\Status::all()->keyBy('id');
         // .197: lo de cada columna se lee de una vez (los almacenes y las tasas, una vez para todo el tablero)
         $listData = app(\App\Services\Orders\OrderListData::class);
+        $riderOwners = new \App\Services\Agencies\RiderOwners(); // revisión del arreglo de la .232 (hallazgo 5): una vez por agencia
 
         foreach ($statusMap as $statusId => $status) {
             $statusName = $status->description;
@@ -1815,6 +1830,7 @@ class OrderController extends Controller
                     ->take(15)
                     ->get();
                 $listData->load($orders);
+                $this->riderOwnersFor($orders, $riderOwners);
 
                 // .222 (diseno-1): desde dónde sigue la columna al bajar (GET /orders con after), tomado ANTES de
                 // syncStockStatus, que puede guardar la orden y cambiarle updated_at
@@ -1825,6 +1841,7 @@ class OrderController extends Controller
                     $order->syncStockStatus();
                     $check = $order->getStockDetails();
                     $orderArray = $order->toArray();
+                    $orderArray = $riderOwners->addLabel($order, $orderArray);
                     
                     if ($user->role?->description === 'Agencia') {
                         $orderArray['agent'] = null;

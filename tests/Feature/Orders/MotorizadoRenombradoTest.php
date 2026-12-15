@@ -1,9 +1,12 @@
 <?php
 
+use App\Events\OrderUpdated;
 use App\Models\AgencyRider;
+use App\Models\AgencyRiderEvent;
 use App\Models\CustodyCase;
 use App\Models\Order;
 use App\Models\Setting;
+use App\Services\Agencies\AgencyRiderList;
 use App\Services\Agencies\RiderBrakes;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\OrderStock;
@@ -277,4 +280,157 @@ it('sin la lista (el código llega antes que la migración), todo sigue por el n
     expect($barra['summary'])->toBe('Pedro no ha devuelto 1 pieza')->and($barra['riders'][0]['rider_id'])->toBeNull();
     expect($this->getJson('/api/custody/agency')->assertOk()->json('data.0.pieces.0.rider'))->toBe('Pedro');
     expect(DB::table('custody_cases')->count())->toBe(1);
+});
+
+// Revisión del arreglo (15/12/2026): lo que encontró la revisión del código, cada caso con el flujo de verdad. 1) el cuadro de
+// «En ruta» traía elegido al «Pedro» nuevo en un pedido de Pedro G.; 2) con «Anotar al motorizado nuevo en la lista» apagado,
+// escribir el nombre de antes esquivaba el freno; 3) los textos de «Piezas en la calle», del historial y de las campanitas
+// decían el nombre con que salió la pieza; 4) ponerle a una fila el nombre de otra que se quitó le cargaba lo nuevo a la
+// quitada; 5) la tarjeta del tablero seguía diciendo «Lo lleva: Pedro». Y la misma pieza contada dos veces si el pedido sale
+// con Pedro G. y vuelve. La 6 (las alarmas de robo) está en tests/Feature/Inventory/AlarmasDeRoboTest.php.
+describe('revisión del arreglo', function () {
+    it('1: el cuadro de «En ruta» de un pedido de Pedro G. (asignado cuando se llamaba «Pedro», con la fila o solo con el nombre) trae a Pedro G., no al Pedro nuevo', function () {
+        $pedroId = mrAgregaPedro($this);
+        $conFila = mrPedido();
+        mrEstado($this, $conFila, 'Asignado a repartidor', ['rider_id' => $pedroId])->assertOk();
+        $soloNombre = mrPedido('Asignado a repartidor', ['rider_name' => 'Pedro', 'rider_at' => now()->subHour()]); // de antes de la lista
+        [$pedroG, $nuevo] = mrRenombraYAgrega($this, $pedroId);
+
+        foreach ([$conFila, $soloNombre] as $order) {
+            $data = $this->getJson("/api/custody/riders?order_id={$order->id}")->assertOk()->json('data');
+            expect($data['current'])->toBe('Pedro G.')->and($data['current_id'])->toBe($pedroG->id)
+                ->and(collect($data['riders'])->map(fn ($r) => [$r['id'], $r['name']])->all())->toBe([[$nuevo->id, 'Pedro'], [$pedroG->id, 'Pedro G.']]);
+        }
+        // Un pedido que no está en «Asignado a repartidor» no trae a nadie puesto (como antes)
+        expect($this->getJson('/api/custody/riders?order_id=' . mrPedido()->id)->assertOk()->json('data'))->toMatchArray(['current' => null, 'current_id' => null]);
+    });
+
+    it('2: con la lista apagada, escribir «Pedro» (el nombre de antes de Pedro G.) es Pedro G.: lo frena igual, con su permiso del día, y el pedido es suyo', function () {
+        Setting::set(RiderBrakes::SETTING, now()->subHour()->format('Y-m-d H:i:s'));
+        mrPieza($this, '#P222-60', ['rider_name' => 'Pedro']); // de antes de la lista
+        $pedroId = mrAgregaPedro($this);
+        Setting::set(AgencyRiderList::SETTING, ''); // el dueño apagó «Anotar al motorizado nuevo en la lista»
+        $this->travel(5)->minutes();
+        $this->putJson("/api/custody/riders/{$pedroId}", ['name' => 'Pedro G.'])->assertOk();
+        $this->travel(5)->minutes();
+
+        $escrito = mrPedido();
+        $res = mrEstado($this, $escrito, 'Asignado a repartidor', ['rider_name' => 'Pedro'])->assertStatus(422); // antes: salía
+        expect($res->json('rider_blocked'))->toMatchArray(['rider_id' => $pedroId, 'name' => 'Pedro G.', 'short' => '1 pieza sin devolver', 'can_ask' => true])
+            ->and($res->json('message'))->toStartWith('Pedro G. tiene 1 pieza sin devolver desde el 14/12 (#P222-60).');
+        expect(AgencyRider::count())->toBe(1)->and($escrito->fresh()->rider_name)->toBeNull();
+
+        // El dueño deja salir hoy a Pedro G.: escrito «Pedro» también sale, y el pedido es de Pedro G. (no se lo puede quitar)
+        Sanctum::actingAs($this->dueno);
+        $this->postJson("/api/custody/riders/{$pedroId}/pass", ['reason' => 'Trae la pieza hoy'])->assertOk();
+        Sanctum::actingAs($this->agencia);
+        mrEstado($this, $escrito->fresh(), 'Asignado a repartidor', ['rider_name' => 'Pedro'])->assertOk();
+        expect($escrito->fresh())->rider_name->toBe('Pedro')->agency_rider_id->toBeNull();
+        CustodyCase::query()->update(['status' => 'returned', 'quantity_back' => 1]); // la pieza vieja ya volvió
+        $this->deleteJson("/api/custody/riders/{$pedroId}")->assertStatus(422)
+            ->assertJsonPath('message', "Pedro G. todavía lleva el pedido {$escrito->fresh()->number_label}. Cuando lo entregue o vuelva, lo puedes quitar.");
+    });
+
+    it('3: «Piezas en la calle» y el historial dicen el nombre de hoy de quien tiene la pieza que falta (Pedro G.), no el «Pedro» con que salió', function () {
+        $pedroId = mrAgregaPedro($this);
+        $uno = mrVuelveAUsar($this, $pedroId);
+        [$pedroG, $nuevo] = mrRenombraYAgrega($this, $pedroId);
+        mrEstado($this, $uno, 'Asignado a repartidor', ['rider_id' => $nuevo->id])->assertOk(); // sale con el Pedro nuevo: falta la de Pedro G.
+        $case = CustodyCase::where('order_id', $uno->id)->sole();
+        expect($case->owed_state)->toBe('missing');
+
+        Sanctum::actingAs($this->dueno);
+        $data = $this->getJson("/api/custody/cases/{$case->id}")->assertOk()->json('data');
+        expect($data['rider'])->toBe('Pedro G.')
+            ->and($data['owed']['text'])->toBe('Volvió a salir con Pedro: Pedro G. todavía tiene la suya. Falta una pieza: ya está apartada del estante (no se vende).');
+        expect(collect($case->events)->pluck('text')->filter(fn ($t) => str_contains($t, 'todavía tiene la suya'))->values()->all())
+            ->toBe(['Volvió a salir con Pedro: Pedro G. todavía tiene la suya y el sistema la cuenta en la bodega. Falta una pieza: la decide el dueño.']);
+
+        // El dueño decide «Apareció»: el historial también dice Pedro G.
+        $this->postJson("/api/custody/cases/{$case->id}/decide", ['decision' => 'found', 'owed' => true])->assertOk();
+        expect($this->getJson("/api/custody/cases/{$case->id}")->assertOk()->json('data.owed.text'))->toStartWith('El dueño decidió «Apareció»: Pedro G. la trajo');
+        expect(collect($case->fresh()->events)->last()['text'])->toContain('Pedro G.');
+    });
+
+    it('3: la campanita «ya no frena» dice el nombre de hoy del motorizado (Pedro G.)', function () {
+        Setting::set(RiderBrakes::SETTING, now()->subHour()->format('Y-m-d H:i:s'));
+        mrPieza($this, '#P222-60', ['rider_name' => 'Pedro', 'no_reason' => 'client_has', 'answered_at' => now()->subHours(50)]); // de antes de la lista
+        $pedroId = mrAgregaPedro($this);
+        mrRenombraYAgrega($this, $pedroId);
+
+        expect(app(RiderBrakes::class)->tick())->toBe(1)
+            ->and(AgencyRiderEvent::where('kind', 'lapsed')->sole()->reason)
+            ->toBe('La pieza del #P222-60 (Pedro G., Rapidito) espera tu decisión hace más de 2 días: ya no frena a Pedro G.');
+    });
+
+    it('4: si la agencia le pone «Pedro» a otro después de quitar al primero, lo que sale solo con «Pedro» es del de hoy: su venta cobrada lo frena y el dueño lo ve', function () {
+        Setting::set(RiderBrakes::SETTING, now()->subHour()->format('Y-m-d H:i:s'));
+        $quitado = mrAgregaPedro($this);
+        $this->deleteJson("/api/custody/riders/{$quitado}")->assertOk();
+        $this->travel(5)->minutes();
+        $juan = (int) $this->postJson('/api/custody/riders', ['name' => 'Juan'])->assertOk()->json('data.rider.id');
+        $this->putJson("/api/custody/riders/{$juan}", ['name' => 'Pedro'])->assertOk(); // edit() lo deja: el primero está quitado
+        $this->travel(5)->minutes();
+
+        // Las ventas no reportadas cobradas (delivery_checks guarda solo el nombre): una de cuando solo el quitado se llamaba «Pedro»
+        // y otra de hoy, ya con Juan llamándose «Pedro»
+        Schema::create('delivery_checks', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('agency_id')->nullable(),
+            $t->string('rider_name', 80)->nullable(), $t->timestamp('left_at')->nullable(), $t->string('decision', 16)->nullable(), $t->timestamp('decided_at')->nullable(), $t->timestamps()]);
+        foreach (['#55528' => now()->subMinutes(9), '#55529' => now()->subMinutes(2)] as $pedido => $left) {
+            DB::table('delivery_checks')->insert(['order_id' => mrPedido('Cancelado', ['name' => $pedido])->id, 'agency_id' => 10, 'rider_name' => 'Pedro',
+                'left_at' => $left, 'decision' => 'charge', 'decided_at' => now(), 'created_at' => now()]);
+        }
+
+        $res = mrEstado($this, mrPedido(), 'Asignado a repartidor', ['rider_id' => $juan])->assertStatus(422); // antes: salía
+        expect($res->json('rider_blocked'))->toMatchArray(['rider_id' => $juan, 'name' => 'Pedro', 'short' => '1 entrega no reportada'])
+            ->and($res->json('message'))->toContain('(#55529, 15/12)');
+        Sanctum::actingAs($this->dueno);
+        $dueno = $this->getJson('/api/custody/riders/overview')->assertOk()->json('data.riders');
+        expect(collect($dueno)->map(fn ($r) => [$r['id'], $r['name'], $r['blocked'], $r['short']])->all())->toBe([[$juan, 'Pedro', true, '1 entrega no reportada']]);
+    });
+
+    it('5: la tarjeta del tablero de la agencia (la lista y el aviso en vivo) dice «Lo lleva» con el nombre de hoy', function () {
+        $pedroId = mrAgregaPedro($this);
+        $order = mrPedido();
+        mrEstado($this, $order, 'Asignado a repartidor', ['rider_id' => $pedroId])->assertOk();
+        $suelto = mrPedido('Asignado a repartidor', ['rider_name' => 'Luis', 'rider_at' => now()]); // un nombre que nunca estuvo en la lista
+        mrRenombraYAgrega($this, $pedroId);
+
+        $tarjetas = collect($this->getJson('/api/kanban-data')->assertOk()->json('data')['Asignado a repartidor']['items'])->keyBy('id');
+        expect($tarjetas[$order->id])->toMatchArray(['rider_name' => 'Pedro', 'rider_label' => 'Pedro G.'])
+            ->and($tarjetas[$order->id]['rider_label_at'])->toBe($tarjetas[$order->id]['rider_at'])
+            ->and($tarjetas[$suelto->id])->toMatchArray(['rider_name' => 'Luis', 'rider_label' => 'Luis']);
+        expect((new OrderUpdated($order->fresh()))->broadcastWith()['order'])->toMatchArray(['rider_name' => 'Pedro', 'rider_label' => 'Pedro G.']);
+        expect((new OrderUpdated(mrPedido()))->broadcastWith()['order'])->not->toHaveKey('rider_label'); // sin motorizado, nada
+    });
+
+    it('la pieza que Pedro G. ya debía (vencida) no se cuenta dos veces si el pedido sale con él y vuelve como novedad', function () {
+        $pedroId = mrAgregaPedro($this);
+        $order = mrPedido();
+        mrEstado($this, $order, 'Asignado a repartidor', ['rider_id' => $pedroId])->assertOk();
+        mrEstado($this, $order->fresh(), 'En ruta', ['rider_id' => $pedroId])->assertOk();
+        $pasa = function (string $estado) use ($order) { // como en el sistema: el registro y el stock (sin los avisos al cliente)
+            DB::table('orders')->where('id', $order->id)->update(['status_id' => PedidosBase::estado($estado), 'updated_at' => now()]);
+            DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => $order->id, 'to_status_id' => PedidosBase::estado($estado), 'user_id' => 1,
+                'created_at' => now(), 'updated_at' => now()]);
+            app(OrderStock::class)->sync(Order::find($order->id));
+        };
+        $pasa('Cancelado');
+        $debe = CustodyCase::where('order_id', $order->id)->sole();
+        $this->travel(3)->days();                       // se le venció el plazo
+        $pasa('Asignar a agencia');                      // la vendedora lo vuelve a mandar: usa la misma pieza
+        expect($debe->fresh()->owed_state)->toBe('open');
+        [$pedroG] = mrRenombraYAgrega($this, $pedroId);
+
+        mrEstado($this, $order->fresh(), 'Asignado a repartidor', ['rider_id' => $pedroG->id])->assertOk();
+        expect($debe->fresh()->owed_state)->toBe('open'); // vencida: con el mismo motorizado no se quita sola
+        mrEstado($this, $order->fresh(), 'En ruta', ['rider_id' => $pedroG->id])->assertOk();
+        $this->travel(1)->hours();
+        mrEstado($this, $order->fresh(), 'Novedades', ['novedad_type' => 'No atendió', 'novedad_description' => 'no contestó'])->assertOk();
+
+        // Una sola pieza: la tarjeta nueva («Por confirmar», de Pedro G.) toma la que debía (antes «Pedro» y «Pedro G.» no se juntaban)
+        expect($debe->fresh()->owed_closed_how)->toBe('merged');
+        $barra = $this->getJson('/api/custody/rider-bar')->assertOk()->json('data.owed');
+        expect($barra['pieces'])->toBe(1)->and($barra['summary'])->toBe('Pedro G. tiene 1 pieza por confirmar');
+    });
 });

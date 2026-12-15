@@ -8,6 +8,7 @@ use App\Models\InventoryAuditLog;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\Agencies\AgencyRiders;
+use App\Services\Agencies\RiderOwners;
 use App\Services\Agencies\WorkingHours;
 use App\Services\Business\Holidays;
 use App\Services\Calendar\Calendar;
@@ -19,6 +20,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * S8 · Las alarmas de robo (estudios/ESTUDIO-SEGURIDAD-INVENTARIO-MOTORIZADOS-14-12-2026.md, parte 4, S8). El dueño lo aprobó
@@ -196,25 +198,29 @@ final class TheftAlarms
      * no anuladas, con su nombre: .224) que no terminaron en «Entregado», contra los demás de su agencia; si no hay con
      * quién, contra los de su ciudad o contra todos. El 15 % o más, y el doble del grupo o 10 puntos más. Revisión: suma las
      * salidas que no pasaron por «En ruta» (departuresWithoutRoute) y junta el mismo motorizado escrito distinto
-     * (riderAliases: «Pedro» y «Pedro P.»).
+     * (riderAliases: «Pedro» y «Pedro P.»). Revisión del arreglo de la .232: el de «Mis motorizados» va por su fila (riderGroups).
      */
     private function riderReturns(Collection $agencies, Collection $cities): int
     {
         $from = now()->subDays(7);
+        $columns = ['order_id', 'agency_id', 'rider_name', 'result', 'started_at', 'closed_at'];
+        if (Schema::hasColumn('agency_trips', 'agency_rider_id')) {
+            $columns[] = 'agency_rider_id'; // S6: la fila de «Mis motorizados» de esa salida
+        }
         $trips = DB::table('agency_trips')->whereNotNull('rider_name')->whereNull('voided_at')->whereNotNull('closed_at')
             ->where('trip_date', '>=', $from->toDateString())->where('started_at', '>=', $from)->orderBy('started_at')
-            ->get(['order_id', 'agency_id', 'rider_name', 'result', 'started_at', 'closed_at'])
+            ->get($columns)
             // Revisión del cierre (trampa 5): la re-entrega desde «Novedad Solucionada» abre y cierra su carrera a la vez con el
             // motorizado de la salida anterior (AgencyTrips::onStatusChange): nadie dijo quién la llevó. Como en la S1 («la pieza
             // no se le carga a nadie»), no cuenta para ningún motorizado
             ->reject(fn ($t) => abs(Carbon::parse($t->started_at)->diffInSeconds(Carbon::parse($t->closed_at))) <= self::SAME_MOMENT_SECONDS)
             ->concat($this->departuresWithoutRoute($from));
         $clean = $trips->map(fn ($t) => [(int) $t->agency_id, AgencyRiders::clean($t->rider_name), $t])->filter(fn ($t) => $t[1] !== null)->values();
-        $aliases = self::riderAliases($clean->groupBy(0)->map(fn ($g) => $g->pluck(1)->all())->all());
+        [$groupOf, $owners] = self::riderGroups($clean, fn ($t) => [$t->agency_rider_id ?? null, $t->started_at ?? null]);
         $riders = [];
-        foreach ($clean as [$agencyId, $name, $t]) {
-            $k = $aliases["{$agencyId}|{$name}"];
-            $riders[$k] ??= ['agency' => $agencyId, 'names' => [], 'out' => 0, 'fail' => 0, 'by' => [], 'orders' => []];
+        foreach ($clean as $i => [$agencyId, $name, $t]) {
+            [$k, $row] = $groupOf[$i];
+            $riders[$k] ??= ['agency' => $agencyId, 'row' => $row, 'names' => [], 'out' => 0, 'fail' => 0, 'by' => [], 'orders' => []];
             $riders[$k]['names'][$name] = ($riders[$k]['names'][$name] ?? 0) + 1;
             $riders[$k]['out']++;
             if ($t->result !== 'entregado') {
@@ -236,10 +242,13 @@ final class TheftAlarms
                 continue;
             }
             $agency = (string) ($agencies[$r['agency']] ?? 'Una agencia');
-            [$name, $also] = self::riderName($r['names']);
+            [$name, $also] = self::riderName($r['names'], $r['row'] !== null ? $owners->name($r['row']) : null);
             $labels = ['agency' => "los demás de {$agency}", 'city' => 'los motorizados de su ciudad', 'all' => 'los demás motorizados'];
             $lines = ["Salió {$r['out']} veces con un pedido y {$r['fail']} no se entregaron: " . $this->breakdown($r['by']) . '.'];
-            if ($also !== '') {
+            if ($also !== '' && $r['row'] !== null) {
+                // Revisión del arreglo de la .232: el de «Mis motorizados» salió con un nombre que la agencia después le corrigió
+                $lines[] = "La agencia le corrigió el nombre en «Mis motorizados»{$also}: es el mismo motorizado.";
+            } elseif ($also !== '') {
                 $lines[] = "La agencia lo escribió de " . count($r['names']) . ' formas (' . implode(', ', array_map(fn ($x) => "«{$x}»", array_keys($r['names']))) . '): se suman.';
             }
             if ($groups['agency']['total'] > 0) {
@@ -271,7 +280,8 @@ final class TheftAlarms
      * Un motorizado con piezas que no vuelven (el estudio, S8 punto 4, con la S6 de la .224): de lo que quedó «Por devolver» a su
      * nombre en 30 días, lo vencido, lo perdido, lo que «la tiene el cliente», lo descontado y lo que «Falta». Dos piezas o más,
      * y el doble de los demás de su agencia (o de su ciudad, o de todos) o 10 puntos más. Una pieza nueva pone al día la
-     * abierta. Revisión: junta el mismo motorizado escrito distinto (riderAliases).
+     * abierta. Revisión: junta el mismo motorizado escrito distinto (riderAliases). Revisión del arreglo de la .232: el de «Mis
+     * motorizados» va por su fila (riderGroups).
      *
      * Cierre de la S8 (con la S1, .226): también las piezas «Por confirmar» (CustodyCases::RIDER_KINDS, lo que el motorizado
      * tiene que traer): la vencida, la que «No ha vuelto» o la que el pedido soltó sin confirmar («Falta»). Como lo «a tiempo»
@@ -283,11 +293,11 @@ final class TheftAlarms
             ->where('created_at', '>=', now()->subDays(30))->orderBy('id')->get()
             ->reject(fn (CustodyCase $c) => in_array($c->status, ['delivered', 'never_left'], true) || $c->owed_closed_how === 'same_rider');
         $clean = $cases->map(fn ($c) => [(int) $c->agency_id, AgencyRiders::clean($c->rider_name), $c])->filter(fn ($c) => $c[1] !== null)->values();
-        $aliases = self::riderAliases($clean->groupBy(0)->map(fn ($g) => $g->pluck(1)->all())->all());
+        [$groupOf, $owners] = self::riderGroups($clean, fn (CustodyCase $c) => [$c->getAttribute('agency_rider_id'), $c->left_at ?? $c->created_at]);
         $riders = [];
-        foreach ($clean as [$agencyId, $name, $c]) {
-            $k = $aliases["{$agencyId}|{$name}"];
-            $riders[$k] ??= ['agency' => $agencyId, 'names' => [], 'pieces' => 0, 'lost' => 0, 'cases' => []];
+        foreach ($clean as $i => [$agencyId, $name, $c]) {
+            [$k, $row] = $groupOf[$i];
+            $riders[$k] ??= ['agency' => $agencyId, 'row' => $row, 'names' => [], 'pieces' => 0, 'lost' => 0, 'cases' => []];
             $riders[$k]['names'][$name] = ($riders[$k]['names'][$name] ?? 0) + 1;
             $riders[$k]['pieces'] += (int) $c->quantity;
             $lost = self::unreturned($c);
@@ -310,7 +320,7 @@ final class TheftAlarms
                 continue;
             }
             $agency = (string) ($agencies[$r['agency']] ?? 'Una agencia');
-            [$name, $also] = self::riderName($r['names']);
+            [$name, $also] = self::riderName($r['names'], $r['row'] !== null ? $owners->name($r['row']) : null);
             $labels = ['agency' => "los demás de {$agency}", 'city' => 'los motorizados de su ciudad', 'all' => 'los demás motorizados'];
             $labelsOf = $this->orderLabels(array_map(fn ($c) => (int) $c->order_id, $r['cases']));
             $lines = array_map(fn (CustodyCase $c) => ($labelsOf[(int) $c->order_id] ?? "#{$c->order_id}") . ' · ' . $custody->pieceLabel((int) $c->product_id, $c->variant_id)
@@ -371,7 +381,8 @@ final class TheftAlarms
             }
 
             return (object) ['order_id' => (int) $l->order_id, 'agency_id' => (int) $l->agency_id, 'rider_name' => $rider,
-                'result' => $results[$statuses[$l->to_status_id] ?? ''] ?? 'otro'];
+                'result' => $results[$statuses[$l->to_status_id] ?? ''] ?? 'otro',
+                'started_at' => $l->created_at]; // revisión del arreglo de la .232: cuándo salió (de quién era ese nombre entonces)
         })->values();
     }
 
@@ -419,14 +430,50 @@ final class TheftAlarms
     }
 
     /**
+     * Revisión del arreglo de la .232 (hallazgo 6, motorizado renombrado; dueño, 15/12/2026: cada pieza tiene UN solo motorizado):
+     * de qué motorizado es cada salida o pieza. La de una fila de «Mis motorizados» (Agencies\RiderOwners: la fila que guardó la
+     * salida, o la que tenía ese nombre entonces) va con su fila: dos filas nunca se juntan. Antes «Pedro G.» (que se llamaba
+     * «Pedro») y el «Pedro» nuevo que la agencia agregó después se sumaban por el nombre, y la alarma le cargaba al uno lo del
+     * otro. Los nombres sueltos (sin fila: los de antes de la lista) se juntan entre ellos como antes (riderAliases).
+     *
+     * @param  Collection<int, array{0: int, 1: string, 2: object}>  $clean  [agencia, nombre limpio, la salida o la pieza]
+     * @param  \Closure(object): array{0: mixed, 1: mixed}  $of  [la fila guardada, cuándo salió]
+     * @return array{0: array<int, array{0: string, 1: ?int}>, 1: RiderOwners}  por cada una: [la clave del grupo, la fila o null]
+     */
+    private static function riderGroups(Collection $clean, \Closure $of): array
+    {
+        $owners = (new RiderOwners())->load($clean->pluck(0)->unique()->values()->all());
+        $rows = $clean->map(function (array $e) use ($owners, $of) {
+            [$riderId, $at] = $of($e[2]);
+
+            return $owners->owner($e[0], $riderId, $e[1], $at);
+        });
+        $loose = $clean->filter(fn (array $e, int $i) => $rows[$i] === null);
+        $aliases = self::riderAliases($loose->groupBy(0)->map(fn ($g) => $g->pluck(1)->all())->all());
+        $out = [];
+        foreach ($clean as $i => [$agencyId, $name]) {
+            $out[$i] = $rows[$i] !== null ? ["{$agencyId}|id:{$rows[$i]}", $rows[$i]] : [$aliases["{$agencyId}|{$name}"], null];
+        }
+
+        return [$out, $owners];
+    }
+
+    /**
      * El nombre con que se muestra un motorizado (el que más se usó; si empatan, el más largo) y « (también «…»)» con las
-     * otras formas en que se escribió.
+     * otras formas en que se escribió. Revisión del arreglo de la .232: el de «Mis motorizados» ($current), con su nombre de
+     * hoy y « (antes «…»)» con los nombres que tenía cuando salió (su fila los tuvo: no son otra forma de escribirlo, y
+     * «también «Pedro»» se leía como si sumara al «Pedro» nuevo).
      *
      * @param  array<string, int>  $names
      * @return array{0: string, 1: string}
      */
-    private static function riderName(array $names): array
+    private static function riderName(array $names, ?string $current = null): array
     {
+        if ($current !== null) {
+            $before = array_values(array_filter(array_keys($names), fn ($n) => AgencyRiders::key((string) $n) !== AgencyRiders::key($current)));
+
+            return [$current, $before ? ' (antes «' . implode('», «', $before) . '»)' : ''];
+        }
         $list = array_keys($names);
         usort($list, fn ($a, $b) => [$names[$b], mb_strlen($b)] <=> [$names[$a], mb_strlen($a)]);
         $others = array_slice($list, 1);

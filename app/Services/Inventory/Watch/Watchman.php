@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\Setting;
 use App\Models\StockCount;
 use App\Models\User;
+use App\Services\Agencies\RiderOwners;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\CustodyStatement;
 use App\Services\Inventory\HoldRelease;
@@ -206,6 +207,7 @@ class Watchman
                             ->orWhere('owed_state', 'missing')->orWhereIn('owed_closed_how', ['lost', 'charged']))->orderBy('id')->get()
                         ->reject(fn (CustodyCase $c) => $c->damaged_at !== null && $c->decision !== 'charge')->values();
                     if ($late->count() >= 2) {
+                        $owners = (new RiderOwners())->load([(int) $id]);
                         $n += self::raiseFor('late_returns', "late_returns|{$id}", $late->pluck('id')->all(), (int) $id, // S8 (revisión): sin repetir
                             "{$name}: {$late->count()} piezas que no volvieron a tiempo o se perdieron esta semana",
                             ['lines' => $late->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . ' · '
@@ -221,7 +223,9 @@ class Watchman
                                     $c->kind === CustodyCases::HOLD => '«Por confirmar» vencida',
                                     default => '«Por devolver» vencida',
                                 }
-                                . ($c->rider_name ? " · la tenía {$c->rider_name}" : ''))->all()], 60 + min(30, $late->count() * 5)); // S8: quién la tenía (.224)
+                                // revisión del arreglo de la .232 (hallazgo 3): con su nombre de hoy («Pedro G.», no el «Pedro» con que salió)
+                                . ($c->rider_name ? ' · la tenía ' . $owners->label((int) $c->agency_id, $c->getAttribute('agency_rider_id'), (string) $c->rider_name,
+                                    $c->left_at ?? $c->created_at) : ''))->all()], 60 + min(30, $late->count() * 5)); // S8: quién la tenía (.224)
                     }
                 }
             } catch (\Throwable $e) {

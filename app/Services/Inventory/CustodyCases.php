@@ -565,13 +565,16 @@ class CustodyCases
     private function mergeOwed(CustodyCase $into, Order $order): CustodyCase
     {
         // Solo la que se sabe de quién es (sin owed_note: la pieza sin motorizado anotado de antes de la .224 puede ser otra) y
-        // del mismo motorizado
+        // del mismo motorizado. Revisión del arreglo de la .232: el mismo motorizado es la misma fila de «Mis motorizados»
+        // (RiderOwners), no el mismo nombre. Antes, si la agencia corregía «Pedro» a «Pedro G.» y el pedido salía con él y
+        // volvía, la pieza que debía («Pedro») y la nueva («Pedro G.») no se juntaban: la barra la contaba dos veces
         $owed = CustodyCase::where('order_id', $order->id)->where('id', '!=', $into->id)->where('owed_state', 'open')->whereNull('owed_note')
             ->where('warehouse_id', $into->warehouse_id)->where('product_id', $into->product_id)
             ->when($into->variant_id, fn ($q) => $q->where('variant_id', $into->variant_id), fn ($q) => $q->whereNull('variant_id'))
             ->orderBy('id')->get()
             ->filter(fn (CustodyCase $o) => $into->rider_name === null || $o->rider_name === null
-                || AgencyRiders::key((string) $into->rider_name) === AgencyRiders::key((string) $o->rider_name));
+                || $this->owners()->same((int) $into->agency_id, [$into->getAttribute('agency_rider_id'), (string) $into->rider_name, $into->left_at ?? $into->created_at],
+                    [$o->getAttribute('agency_rider_id'), (string) $o->rider_name, $o->left_at ?? $o->created_at]));
         foreach ($owed as $o) {
             $deadline = $this->owedDeadline($o);
             $card = $into->kind === self::HOLD ? '«Por confirmar»' : '«Por devolver»';
@@ -586,7 +589,7 @@ class CustodyCases
                     $into->agency_rider_id = $o->getAttribute('agency_rider_id'); // S6
                 }
             }
-            $this->event($into, 'merged', "Es la misma pieza que " . ($o->rider_name ?? 'el motorizado') . ' todavía debía desde el ' . $this->when($o->owed_at)
+            $this->event($into, 'merged', "Es la misma pieza que " . ($this->riderLabel($o) ?? 'el motorizado') . ' todavía debía desde el ' . $this->when($o->owed_at)
                 . ($deadline ? ': conserva el plazo de entonces (' . $this->when($deadline) . ').' : '.'));
             $into->save();
         }
@@ -965,7 +968,7 @@ class CustodyCases
             } else {
                 $n = $case->remaining();
                 $this->closeHold($case, 'reclaimed', $by, 'Antes de volver a salir, la agencia respondió «No ha vuelto».');
-                $who = $case->rider_name ?? 'el motorizado';
+                $who = $this->riderLabel($case) ?? 'el motorizado';
                 $case->owed_qty = $n;
                 $case->owed_at = now();
                 $case->owed_state = 'missing';
@@ -1141,9 +1144,9 @@ class CustodyCases
             $case->owed_closed_by = null;
             $case->owed_closed_how = null;
         }
-        $who = $case->rider_name ?? 'el motorizado';
+        $who = $this->riderLabel($case) ?? 'el motorizado';
         $this->event($case, 'owed', "La agencia no había confirmado que {$who} trajo la pieza: sigue en su barra («¿ya te la trajo?») hasta que la "
-            . "confirme o el pedido vuelva a salir con {$who}. El stock no cambia.", null, ['qty' => $n]);
+            . 'confirme o el pedido vuelva a salir con ' . rtrim($who, '.') . '. El stock no cambia.', null, ['qty' => $n]); // «Pedro G.», sin «G..»
         // La que la agencia dio por perdida en la calle (hallazgo inventario-4): el pedido usa una pieza que no está.
         // P1S2: aquí el pedido todavía no tomó su pieza (reclaim va antes de la salida): se aparta al terminar (holdShorts)
         if ($case->status === 'missing' && $case->no_reason === 'lost_street' && $case->owed_state === 'open') {
@@ -1236,7 +1239,7 @@ class CustodyCases
                 }
             } elseif ($case->owed_state === 'closed' && $inStint($case->owed_closed_at) && $fresh && !$same) {
                 // Se quitó al asignarlo a Pedro, pero en esta misma salida lo sacan con otro: ya no es la misma pieza
-                $this->event($case, 'owed_rider_changed', "En la misma salida se cambió el motorizado de {$case->rider_name} a {$rider}: ya no es la misma pieza.");
+                $this->event($case, 'owed_rider_changed', "En la misma salida se cambió el motorizado de {$this->riderLabel($case)} a {$rider}: ya no es la misma pieza.");
                 $this->markOwedMissing($case, $went, $rider);
             } elseif ($case->owed_note === self::NOT_BACK_NOTE) {
                 continue; // revisión de la S1 (G1): la agencia respondió «No ha vuelto»: le llega al dueño, nunca se quita sola
@@ -1252,7 +1255,7 @@ class CustodyCases
                 && AgencyRiders::key($rider) !== AgencyRiders::key((string) $case->owed_rider)) {
                 $case->owed_rider = mb_substr((string) $rider, 0, 80); // de María a Luis en la misma salida: sigue faltando, con quién salió
                 $case->owed_note = mb_substr($went, 0, 160);
-                $this->event($case, 'owed_rider_changed', "En la misma salida se cambió el motorizado a {$rider}: la pieza de {$case->rider_name} sigue faltando.");
+                $this->event($case, 'owed_rider_changed', "En la misma salida se cambió el motorizado a {$rider}: la pieza de {$this->riderLabel($case)} sigue faltando.");
             } else {
                 continue;
             }
@@ -1336,7 +1339,7 @@ class CustodyCases
         if (!in_array($case->owed_state, self::OWED_OPEN, true)) {
             return ['ok' => false, 'message' => 'Esa pieza ya estaba confirmada.'];
         }
-        $who = $case->rider_name ?? 'el motorizado';
+        $who = $this->riderLabel($case) ?? 'el motorizado';
         $missing = $case->owed_state === 'missing';
         // Segunda revisión de la .224: si estaba en «Falta», la línea de tiempo dice que salió de «Te toca decidir» y por qué faltaba
         $wasMissing = $missing && $case->owed_note ? " (estaba en «Falta»: {$case->owed_note})" : '';
@@ -1447,7 +1450,7 @@ class CustodyCases
 
             return;
         }
-        $who = $case->rider_name ?? 'el motorizado';
+        $who = $this->riderLabel($case) ?? 'el motorizado';
         $n = $this->takeFromShelf($case, $need, "Falta ({$this->sourceLabel($case)}): {$who} todavía tiene la suya. Se aparta del estante hasta que decida el dueño.");
         $case->owed_held = (int) $case->owed_held + $n;
         if ($n === 0 && !$first) {
@@ -1576,7 +1579,7 @@ class CustodyCases
             return ['ok' => false, 'message' => 'Elige qué hacer con esa pieza.'];
         }
         $note = trim((string) $note) ?: null;
-        $who = $case->rider_name ?? 'el motorizado';
+        $who = $this->riderLabel($case) ?? 'el motorizado';
         $was = $case->owed_note ? " (estaba en «Falta»: {$case->owed_note})" : '';
         $extra = $note ? " {$note}" : '';
         if ($decision === 'wait') {
@@ -1645,13 +1648,13 @@ class CustodyCases
         $case->owed_closed_how = null;
         if (!self::p1s2Ready()) {
             // Revisión de la P1S2 (fidelidad 10): sin las columnas nuevas (el código llegó antes que la migración), como antes
-            $who = $case->rider_name ?? 'el motorizado';
+            $who = $this->riderLabel($case) ?? 'el motorizado';
             $this->event($case, 'owed_missing', "{$why}: {$who} todavía tiene la suya y el sistema la cuenta en la bodega. Falta una pieza: la decide el dueño.");
 
             return;
         }
         $case->owed_wait_until = null;
-        $who = $case->rider_name ?? 'el motorizado';
+        $who = $this->riderLabel($case) ?? 'el motorizado';
         $this->event($case, 'owed_missing', $lost
             ? "{$why} y el pedido la volvió a usar: el sistema la cuenta, pero no está. Falta una pieza: la decide el dueño."
             : "{$why}: {$who} todavía tiene la suya y el sistema la cuenta en la bodega. Falta una pieza: la decide el dueño.");
@@ -1948,7 +1951,7 @@ class CustodyCases
 
         return ($name ? '#' . ltrim((string) $name, '#') : $this->sourceLabel($case))
             . ' · ' . $this->pieceLabel((int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null)
-            . ($case->rider_name ? " · lo tenía {$case->rider_name}" : '');
+            . ($case->rider_name ? " · lo tenía {$this->riderLabel($case)}" : ''); // revisión del arreglo de la .232 (hallazgo 3): su nombre de hoy
     }
 
     /** P1S2 (S2): la campanita del dueño (el Admin), con el enlace a «Piezas en la calle». Si falla, no traba lo demás. */
@@ -2628,7 +2631,7 @@ class CustodyCases
         if ((int) $c->owed_qty <= 0 || $c->owed_state === null) {
             return null;
         }
-        $who = $c->rider_name ?? 'el motorizado';
+        $who = $this->riderLabel($c) ?? 'el motorizado'; // revisión del arreglo de la .232 (hallazgo 3): su nombre de hoy
         $qty = (int) $c->owed_qty;
         // Segunda revisión de la .224: si se cerró una pieza que estaba en «Falta», el historial lo dice (y por qué faltaba)
         $wasMissing = $c->owed_missing_at !== null && $c->owed_note ? " (estaba en «Falta»: {$c->owed_note})" : '';

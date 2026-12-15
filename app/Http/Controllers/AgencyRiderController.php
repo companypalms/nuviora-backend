@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\Agencies\AgencyRiderList;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Agencies\RiderBrakes;
+use App\Services\Agencies\RiderOwners;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -64,11 +65,22 @@ class AgencyRiderController extends Controller
             $riders[] = ['id' => null, 'name' => $name, 'brake' => $this->brakeFor($eval['name:' . AgencyRiders::key($name)] ?? null)];
         }
 
+        // Revisión del arreglo de la .232 (hallazgo 1): el que ya lleva el pedido es su fila de «Mis motorizados» (RiderOwners), con
+        // su nombre de HOY. Antes «current» era el nombre guardado en el pedido («Pedro», de cuando Pedro G. se llamaba así) y el
+        // cuadro traía elegido al «Pedro» nuevo, que va antes en la lista: si la agencia confirmaba, el pedido pasaba a un inocente
+        $current = $currentId = null;
+        if ($inAssigned && $order->getAttribute('rider_name') !== null) {
+            $owners = (new RiderOwners())->load([(int) $order->agency_id]);
+            $currentId = $owners->owner((int) $order->agency_id, $order->getAttribute('agency_rider_id'), (string) $order->getAttribute('rider_name'),
+                $order->getAttribute('rider_at'));
+            $current = $owners->label((int) $order->agency_id, $currentId, (string) $order->getAttribute('rider_name'));
+        }
+
         return response()->json(['status' => true, 'data' => [
             'agency_id' => $agencyId ?: null,
             'names' => array_values(array_unique(array_column($riders, 'name'))),
-            'current' => $inAssigned ? $order->getAttribute('rider_name') : null,
-            'current_id' => $inAssigned && $order->getAttribute('agency_rider_id') !== null ? (int) $order->getAttribute('agency_rider_id') : null,
+            'current' => $current,
+            'current_id' => $currentId,
             'riders' => $riders,
             'list_on' => AgencyRiderList::on(),
             'brake' => RiderBrakes::state(),

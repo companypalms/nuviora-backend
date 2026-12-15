@@ -4,6 +4,7 @@ namespace App\Services\Agencies;
 
 use App\Models\AgencyRider;
 use App\Models\AgencyRiderEvent;
+use App\Models\Order;
 use Illuminate\Support\Carbon;
 
 /**
@@ -22,6 +23,9 @@ use Illuminate\Support\Carbon;
  * Lo usan el freno (RiderBrakes), «Mis motorizados» (AgencyRiderList: lo que debe y lo que lleva, para quitarlo), la barra de
  * la agencia (Inventory\RiderDebts) y «Por recibir» y «Piezas en la calle» (Inventory\CustodyCases: el nombre de hoy de quien la
  * tiene, y si el pedido vuelve a salir con el mismo motorizado). Se arma de una vez por agencia (dos consultas).
+ * Revisión del arreglo (15/12/2026): también el cuadro «¿Qué motorizado lo lleva?» (AgencyRiderController: el que ya lo lleva,
+ * por su fila), la tarjeta del tablero (OrderController y el aviso en vivo OrderUpdated: rider_label), las alarmas de robo
+ * (Inventory\Watch\TheftAlarms: cada fila es un motorizado) y las líneas de Watchman y de la campanita «ya no frena».
  */
 final class RiderOwners
 {
@@ -103,10 +107,17 @@ final class RiderOwners
         }
         $t = self::stamp($at);
         if ($t !== null) {
+            // La que tenía ese nombre en ese momento. Revisión del arreglo (hallazgo 4): una fila quitada nunca suelta su nombre;
+            // si la agencia después le pone ese nombre a otra fila («Juan» → «Pedro»), las dos lo «tienen» a la vez, y es de la
+            // que lo tomó más tarde (la que sigue en la lista). Antes ganaba la quitada y el «Pedro» de hoy esquivaba el freno
+            $now = null;
             foreach ($held as $h) {
-                if ($h['from'] <= $t && ($h['to'] === null || $t < $h['to'])) {
-                    return $h['id']; // la que tenía ese nombre en ese momento
+                if ($h['from'] <= $t && ($h['to'] === null || $t < $h['to']) && ($now === null || $h['from'] >= $now['from'])) {
+                    $now = $h;
                 }
+            }
+            if ($now !== null) {
+                return $now['id'];
             }
         }
 
@@ -133,6 +144,38 @@ final class RiderOwners
         $clean = $name !== null ? AgencyRiders::clean($name) : null;
 
         return $owner !== null ? ($this->name($owner) ?? $clean) : $clean;
+    }
+
+    /**
+     * Revisión del arreglo de la .232 (hallazgo 5): el motorizado que lleva el pedido, con su nombre de HOY, para la tarjeta del
+     * Kanban de la agencia («Lo lleva: Pedro G.»). orders.rider_name guarda el nombre con que salió y corregir el nombre no lo
+     * cambia. Null: el pedido no tiene motorizado anotado.
+     */
+    public function orderLabel(Order $order): ?string
+    {
+        $name = $order->getAttribute('rider_name');
+        if ($name === null || !$order->agency_id) {
+            return $name;
+        }
+
+        return $this->label((int) $order->agency_id, $order->getAttribute('agency_rider_id'), (string) $name, $order->getAttribute('rider_at'));
+    }
+
+    /**
+     * Lo mismo, agregado a lo que se manda del pedido (las listas del Kanban y el aviso en vivo): rider_label (el nombre de hoy) y
+     * rider_label_at (el rider_at de la salida para la que se calculó). El panel mezcla lo que llega con lo que ya tenía: si la
+     * respuesta de un cambio de estado trae otra salida sin rider_label, el de antes ya no es de esta salida y la tarjeta dice
+     * rider_name (que en una salida nueva es el nombre de hoy).
+     */
+    public function addLabel(Order $order, array $data): array
+    {
+        if ($order->getAttribute('rider_name') === null) {
+            return $data;
+        }
+        $data['rider_label'] = $this->orderLabel($order);
+        $data['rider_label_at'] = $data['rider_at'] ?? null;
+
+        return $data;
     }
 
     /**
