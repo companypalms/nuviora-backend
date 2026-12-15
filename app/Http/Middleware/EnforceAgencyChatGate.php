@@ -35,6 +35,7 @@ class EnforceAgencyChatGate
         $user = $request->user();
 
         if ($user && !$request->is(...self::EXEMPT) && AgencyChatGate::isAgency($user)) {
+            // pedidos-13: la cuenta guardada 10 s (este chequeo corre en cada clic de la agencia)
             $pending = AgencyChatGate::pendingCount($user);
 
             if ($pending >= AgencyChatGate::threshold()) {
@@ -43,6 +44,7 @@ class EnforceAgencyChatGate
                     'agency_chat_gate' => true,
                     'pending_count'    => $pending,
                     'threshold'        => AgencyChatGate::threshold(),
+                    'to_unlock'        => AgencyChatGate::toUnlock($pending),
                 ], 423);
             }
         }

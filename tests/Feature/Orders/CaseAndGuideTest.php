@@ -121,7 +121,8 @@ beforeEach(function () {
     Schema::create('sales_group_members', fn ($t) => [$t->id(), $t->unsignedBigInteger('sales_group_id'), $t->unsignedBigInteger('user_id'), $t->string('role'),
         $t->timestamp('ended_at')->nullable(), $t->timestamps()]);
     Schema::create('internal_conversations', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->timestamps()]);
-    Schema::create('internal_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('conversation_id'), $t->timestamps()]);
+    // el candado de la agencia mira quién escribió el último mensaje (pedidos-13)
+    Schema::create('internal_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('conversation_id'), $t->unsignedBigInteger('sender_id')->nullable(), $t->timestamps()]);
     Schema::create('warehouses', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->unsignedBigInteger('city_id')->nullable(), $t->boolean('is_active')->default(true), $t->timestamps()]);
     // la logística propia: la operadora llega a las órdenes de su centro
     Schema::create('logistics_orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('center_id'), $t->string('status')->default('en_ruta'), $t->timestamps()]);

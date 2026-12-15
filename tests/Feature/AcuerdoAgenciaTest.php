@@ -22,7 +22,9 @@ beforeEach(function () {
     Schema::create('users', fn ($t) => [$t->id(), $t->string('names'), $t->string('surnames')->default(''), $t->string('phone')->default(''), $t->string('address')->default(''), $t->string('email')->nullable(),
         $t->string('password')->default('x'), $t->unsignedBigInteger('role_id')->nullable(), $t->timestamp('deactivated_at')->nullable(),
         $t->unsignedBigInteger('deactivated_by')->nullable(), $t->string('deactivation_reason', 300)->nullable(), $t->timestamps()]);
-    Schema::create('orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('agency_id')->nullable(), $t->timestamps()]);
+    // el candado cuenta solo los chats de pedidos abiertos (pedidos-13): mira el estado del pedido
+    Schema::create('statuses', fn ($t) => [$t->id(), $t->string('description'), $t->timestamps()]);
+    Schema::create('orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('agency_id')->nullable(), $t->unsignedBigInteger('status_id')->nullable(), $t->timestamps()]);
     Schema::create('internal_conversations', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->timestamps()]);
     Schema::create('internal_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('conversation_id'), $t->unsignedBigInteger('sender_id')->nullable(), $t->timestamps()]);
     Schema::create('settings', fn ($t) => [$t->id(), $t->string('key'), $t->text('value')->nullable(), $t->timestamps()]);

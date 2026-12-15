@@ -425,6 +425,9 @@ class InternalChatController extends Controller
         }
 
         $conversation->update(['last_message_at' => $message->created_at]);
+        // pedidos-13: la agencia del pedido se vuelve a contar en su próximo clic: si contestó, se desbloquea en ese
+        // momento; si la vendedora escribió la 5.ª sin respuesta, se bloquea en ese momento
+        \App\Services\AgencyChatGate::forget((int) $conversation->order?->agency_id);
 
         event(new InternalMessageSent($message));
 
@@ -514,8 +517,10 @@ class InternalChatController extends Controller
     }
 
     /**
-     * Estado del candado del chat para la agencia: si está bloqueada y la lista
-     * de hilos que debe responder. El modal del frontend consume esto.
+     * Estado del candado del chat para la agencia: si está bloqueada, cuántas tiene que contestar para seguir (to_unlock) y,
+     * solo mientras está bloqueada, la lista de hilos que debe responder. El modal del frontend consume esto.
+     * pedidos-13: primero la cuenta guardada (10 s); la lista se trae fresca solo si está bloqueada, y su número pasa a ser
+     * la cuenta guardada.
      */
     public function gateStatus(Request $request)
     {
@@ -527,15 +532,27 @@ class InternalChatController extends Controller
                 'blocked'       => false,
                 'pending_count' => 0,
                 'threshold'     => $threshold,
+                'to_unlock'     => 0,
                 'conversations' => [],
             ]);
         }
 
-        $pending = \App\Services\AgencyChatGate::pendingConversations($user, [
-            'order:id,name,client_id,agent_id,agency_id',
-            'order.client:id,first_name,last_name',
-            'order.agent.role',
-        ]);
+        $count = \App\Services\AgencyChatGate::pendingCount($user);
+        $pending = collect();
+        if ($count >= $threshold) {
+            $pending = \App\Services\AgencyChatGate::pendingConversations($user, [
+                'order:id,name,client_id,agent_id,agency_id',
+                'order.client:id,first_name,last_name',
+                'order.agent.role',
+            ]);
+            $count = $pending->count();
+            \Illuminate\Support\Facades\Cache::put(\App\Services\AgencyChatGate::cacheKey($user->id), $count,
+                \App\Services\AgencyChatGate::CACHE_SECONDS);
+        }
+        $blocked = $count >= $threshold;
+        if (!$blocked) {
+            $pending = collect();
+        }
 
         $conversations = $pending->map(function (InternalConversation $c) {
             $order = $c->order;
@@ -557,9 +574,10 @@ class InternalChatController extends Controller
         })->values();
 
         return response()->json([
-            'blocked'       => $pending->count() >= $threshold,
-            'pending_count' => $pending->count(),
+            'blocked'       => $blocked,
+            'pending_count' => $count,
             'threshold'     => $threshold,
+            'to_unlock'     => \App\Services\AgencyChatGate::toUnlock($count),
             'conversations' => $conversations,
         ]);
     }
