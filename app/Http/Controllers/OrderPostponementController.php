@@ -3,9 +3,11 @@
 // app/Http/Controllers/OrderPostponementController.php
 namespace App\Http\Controllers;
 
+use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\OrderPostponement;
 use App\Models\Status;
+use App\Services\Orders\PostponeRules;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -13,16 +15,16 @@ class OrderPostponementController extends Controller
 {
     public function store(Request $request, Order $order)
     {
-        // 🔒 LOCK: No editar si está Entregado (excepto Admin)
-        if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
-            return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
-        }
+        // .229 (pedidos-4; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que cada rol ya reprograma; a la
+        // agencia no le sale; revivir un cancelado solo el Admin»): quién reprograma y desde dónde lo decide PostponeRules (una
+        // entregada, solo el Admin; la agencia nunca, como desde la .226; un cancelado, solo el Admin; los demás, con la regla 7).
+        // Sin ningún Programado posible se niega antes de mirar la fecha. Un intento negado no deja fila en el historial ni le
+        // avisa a n8n: se corta antes de crear la reprogramación y de guardar el pedido.
+        $user = Auth::user();
+        if (!PostponeRules::allowedTargets($user, $order)) {
+            [$message, $code] = PostponeRules::problem($user, $order, OrderStatus::PROGRAMADO_OTRO_DIA);
 
-        // Revisión de la S1 (15/12/2026, la trampa A3; pedidos-4, ya decidido por el dueño el 14/12/2026 para la .229: «Postponer
-        // Orden» no le sale a la agencia): la agencia no pospone. Si el pedido no se pudo entregar, lo marca en «Novedades», que
-        // abre «Por confirmar» aunque no haya marcado la salida. Posponerlo dejaba la pieza sin confirmar y sin preguntas.
-        if (Auth::user()?->role?->description === 'Agencia') {
-            return response()->json(['status' => false, 'message' => 'La agencia no pospone pedidos: si no se pudo entregar, márcalo en «Novedades».'], 403);
+            return response()->json(['status' => false, 'message' => $message], $code);
         }
 
         $data = $request->validate([
@@ -31,6 +33,16 @@ class OrderPostponementController extends Controller
             'novedad_resolution' => 'nullable|string|max:2000',
         ]);
 
+        // Decidimos el status según el día (simple y útil):
+        // - Si es hoy mismo => "Programado para mas tarde"
+        // - Si es otro día => "Programado para otro dia"
+        $scheduled = \Carbon\Carbon::parse($data['scheduled_for']);
+        $statusDesc = PostponeRules::targetFor($scheduled);
+        if ($problem = PostponeRules::problem($user, $order, $statusDesc)) {
+            return response()->json(['status' => false, 'message' => $problem[0]], $problem[1]);
+        }
+        $statusId   = Status::where('description', $statusDesc)->value('id');
+
         // Guardamos historial
         $postponement = OrderPostponement::create([
             'order_id'     => $order->id,
@@ -38,13 +50,6 @@ class OrderPostponementController extends Controller
             'reason'       => $data['reason'] ?? null,
             'scheduled_for' => $data['scheduled_for'],
         ]);
-
-        // Decidimos el status según el día (simple y útil):
-        // - Si es hoy mismo => "Programado para mas tarde"
-        // - Si es otro día => "Reprogramado"
-        $scheduled = \Carbon\Carbon::parse($data['scheduled_for']);
-        $statusDesc = $scheduled->isToday() ? 'Programado para mas tarde' : 'Programado para otro dia';
-        $statusId   = Status::where('description', $statusDesc)->value('id');
 
         // Persistimos en la orden (incluye scheduled_for)
         $updateData = [

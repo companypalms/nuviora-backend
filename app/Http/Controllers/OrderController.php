@@ -29,6 +29,7 @@ use App\Constants\OrderStatus;
 use App\Services\Orders\ChangeRules;
 use App\Services\Orders\OrderRelocation;
 use App\Services\Orders\Cancellations;
+use App\Services\Orders\PostponeRules;
 
 class OrderController extends Controller
 {
@@ -317,6 +318,8 @@ class OrderController extends Controller
                 'change_approval'       => ChangeRules::approvalState($order),
                 'receipt_checks_mode'   => \App\Services\Payments\ReceiptChecker::mode(),
                 'postponements'         => $order->postponements,
+                // .229 (pedidos-4): a qué Programado puede llevarlo quien lo mira; vacío, «Postponer Orden» no le sale
+                'postpone_targets'      => PostponeRules::allowedTargets($user, $order),
                 'is_return'             => $order->is_return,
                 'is_exchange'           => $order->is_exchange,
                 'parent_order_id'       => $order->parent_order_id,
@@ -2788,7 +2791,14 @@ class OrderController extends Controller
             
             return true;
         });
-        
+
+        // .229 (pedidos-4): los dos «Programado…» abren «Postponer Orden», así que salen solo si ese rol puede reprogramar el
+        // pedido (PostponeRules): al Gerente y al Master, por ejemplo, no en un cancelado ni en uno entregado. El que ya tiene
+        // el pedido sale igual, marcado.
+        $postponeTargets = PostponeRules::allowedTargets($user, $order);
+        $availableStatuses = $availableStatuses->reject(fn ($status) => $status->description !== $currentStatus
+            && in_array($status->description, PostponeRules::TARGETS, true) && !in_array($status->description, $postponeTargets, true));
+
         return response()->json([
             'statuses' => $availableStatuses->values(),
             'current_status' => $currentStatus,

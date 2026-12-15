@@ -122,3 +122,101 @@ describe('lo que no cambia con la .229', function () {
         Http::assertNothingSent();
     });
 });
+
+// .229 (pedidos-4): lo que cambia. Cada rol reprograma solo desde los estados en que la regla 7 lo deja pasar a ese Programado;
+// cambiar solo la hora o el día del mismo Programado siempre se puede; la agencia nunca; un cancelado, solo el Admin; una
+// entregada, también solo el Admin. Un intento negado no deja fila en el historial ni le avisa a n8n.
+describe('quién reprograma desde dónde (.229)', function () {
+    it('la vendedora, en «Asignar a agencia», no lo reprograma: no queda en el historial y n8n no se entera', function () {
+        Sanctum::actingAs($this->gigi);
+        $order = PedidosBase::pedidoEn('Asignar a agencia', ['agent_id' => 7]);
+
+        postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertStatus(422)
+            ->assertJson(['status' => false, 'message' => 'Desde «Asignar a agencia» no puedes reprogramar este pedido.']);
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Asignar a agencia'))
+            ->and(DB::table('order_postponements')->count())->toBe(0)
+            ->and(DB::table('order_activity_logs')->where('action', 'postponed')->count())->toBe(0);
+        Http::assertNothingSent();
+    });
+
+    it('la vendedora no revive un cancelado suyo', function () {
+        Sanctum::actingAs($this->gigi);
+        $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
+
+        postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertForbidden()
+            ->assertJson(['message' => 'Solo el Admin puede revivir un pedido cancelado.']);
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'))
+            ->and(DB::table('order_postponements')->count())->toBe(0);
+        Http::assertNothingSent();
+    });
+
+    it('la vendedora no lo reprograma desde «Sin Stock» ni desde «Nuevo»', function () {
+        Sanctum::actingAs($this->gigi);
+        foreach (['Sin Stock', 'Nuevo'] as $estado) {
+            $order = PedidosBase::pedidoEn($estado, ['agent_id' => 7]);
+            postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertStatus(422)
+                ->assertJson(['message' => "Desde «{$estado}» no puedes reprogramar este pedido."]);
+            expect($order->fresh()->status_id)->toBe(PedidosBase::estado($estado));
+        }
+        expect(DB::table('order_postponements')->count())->toBe(0);
+    });
+
+    it('desde «Pendiente de asignación a agencia», la vendedora solo lo programa para otro día', function () {
+        Sanctum::actingAs($this->gigi);
+        $order = PedidosBase::pedidoEn('Pendiente de asignación a agencia', ['agent_id' => 7]);
+
+        postponer222($this, $order, ['scheduled_for' => '2026-12-14T18:00'])->assertStatus(422)
+            ->assertJson(['message' => 'Desde «Pendiente de asignación a agencia» solo puedes programarlo para otro día.']);
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Pendiente de asignación a agencia'));
+
+        postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertOk();
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Programado para otro dia'))
+            ->and(DB::table('order_postponements')->count())->toBe(1);
+    });
+
+    it('un cancelado: el Gerente y el Master no lo reprograman; el Admin sí', function () {
+        $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
+
+        foreach (['Gerente', 'Master'] as $rol) {
+            Sanctum::actingAs(PedidosBase::rol($rol));
+            postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertForbidden()
+                ->assertJson(['message' => 'Solo el Admin puede revivir un pedido cancelado.']);
+            expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
+        }
+
+        Sanctum::actingAs(PedidosBase::rol('Admin'));
+        postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertOk();
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Programado para otro dia'))
+            ->and(DB::table('order_postponements')->count())->toBe(1);
+    });
+
+    it('PostponeRules::allowedTargets: a qué Programado puede llevarlo cada uno', function () {
+        $mas = 'Programado para mas tarde';
+        $otro = 'Programado para otro dia';
+        $gigi = $this->gigi;
+        $targets = fn ($user, string $estado, array $extra = []) => \App\Services\Orders\PostponeRules::allowedTargets($user,
+            PedidosBase::pedidoEn($estado, $extra + ['agent_id' => 7]));
+
+        expect($targets($gigi, 'Llamado 1'))->toEqualCanonicalizing([$mas, $otro])
+            ->and($targets($gigi, 'Programado para mas tarde'))->toEqualCanonicalizing([$mas, $otro])
+            ->and($targets($gigi, 'Novedades'))->toEqualCanonicalizing([$mas, $otro])
+            ->and($targets($gigi, 'Asignar a agencia'))->toBe([])
+            ->and($targets($gigi, 'Sin Stock'))->toBe([])
+            ->and($targets($gigi, 'Cancelado'))->toBe([])
+            ->and($targets($gigi, 'Entregado'))->toBe([])
+            ->and($targets($gigi, 'Pendiente de asignación a agencia'))->toBe([$otro])
+            ->and($targets(PedidosBase::rol('Agencia', 'Rapidito', 10), 'En ruta', ['agency_id' => 10]))->toBe([]);
+
+        $gerente = PedidosBase::rol('Gerente');
+        $admin = PedidosBase::rol('Admin');
+        $sinLista = PedidosBase::rol('Shopify');
+        expect($targets($gerente, 'Asignar a agencia'))->toEqualCanonicalizing([$mas, $otro])
+            ->and($targets($gerente, 'Cancelado'))->toBe([])
+            ->and($targets($gerente, 'Entregado'))->toBe([])
+            ->and($targets(PedidosBase::rol('Master'), 'Cancelado'))->toBe([])
+            ->and($targets($admin, 'Cancelado'))->toEqualCanonicalizing([$mas, $otro])
+            ->and($targets($admin, 'Entregado'))->toEqualCanonicalizing([$mas, $otro])
+            ->and($targets($sinLista, 'Llamado 1'))->toEqualCanonicalizing([$mas, $otro])
+            ->and($targets($sinLista, 'Cancelado'))->toBe([]);
+    });
+});

@@ -188,3 +188,37 @@ describe('el menú del Admin, el Gerente y el Master (.229, pedidos-9)', functio
         expect(menu222($this, $order)[0])->toEqualCanonicalizing([...COLUMNAS229, 'Reprogramado']);
     });
 });
+
+// .229 (pedidos-4): los dos «Programado…» del menú abren «Postponer Orden», así que salen solo si ese rol puede reprogramar el
+// pedido (PostponeRules). Al Gerente y al Master no les salen en un cancelado ni en uno entregado; al Admin, sí.
+describe('los «Programado…» del menú (.229, pedidos-4)', function () {
+    it('un cancelado: el Gerente y el Master ven los 18 (sin los dos Programados); el Admin, los 20', function () {
+        $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+        $sinProgramados = array_values(array_diff(COLUMNAS229, ['Programado para mas tarde', 'Programado para otro dia']));
+
+        foreach (['Gerente', 'Master'] as $rol) {
+            Sanctum::actingAs(PedidosBase::rol($rol));
+            expect(menu222($this, $order)[0])->toEqualCanonicalizing($sinProgramados);
+        }
+        Sanctum::actingAs(PedidosBase::rol('Admin'));
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS229);
+    });
+
+    it('una entregada: el Gerente ve los 18; el Admin, los 20', function () {
+        $order = PedidosBase::pedidoEn('Entregado', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+
+        Sanctum::actingAs(PedidosBase::rol('Gerente'));
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(array_values(array_diff(COLUMNAS229, ['Programado para mas tarde', 'Programado para otro dia'])));
+        Sanctum::actingAs(PedidosBase::rol('Admin'));
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS229);
+    });
+
+    it('la vendedora, en un cancelado suyo: solo el estado que tiene', function () {
+        Sanctum::actingAs(PedidosBase::rol('Vendedor', 'Gigi', 7));
+        $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7, 'location' => MAPS222]);
+
+        expect(menu222($this, $order)[0])->toBe(['Cancelado']);
+    });
+});
