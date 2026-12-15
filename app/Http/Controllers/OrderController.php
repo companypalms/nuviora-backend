@@ -812,6 +812,22 @@ class OrderController extends Controller
         if (!$departure['ok']) {
             return response()->json(['status' => false, 'message' => $departure['message'], 'rider_name_required' => true], 422);
         }
+        // S1 (dueño, 15/12/2026: «Volver a salir otro día pide confirmar primero»): si el pedido volvió de la calle y nadie tocó
+        // «Llegó», antes de salir otra vez la agencia responde «¿Está aquí la Wake Easy del #55600?» (street_hold_answer: here
+        // o not_back). El mismo día con el mismo motorizado es la misma pieza: sale sin preguntas. Admin, Gerente y Master no
+        // tienen que responder (como el motorizado). Va antes de la carrera y del stock (los observers, al guardar).
+        $custody = app(\App\Services\Inventory\CustodyCases::class);
+        $holdAsk = $custody->holdQuestion($order, Status::whereKey($oldStatusId)->value('description'), $newStatusRaw,
+            $departure['set'] ? $departure['name'] : $order->getAttribute('rider_name'));
+        if ($holdAsk) {
+            $answer = $request->input('street_hold_answer');
+            if (in_array($answer, ['here', 'not_back'], true)) {
+                $custody->answerHold($holdAsk['cases'], $answer, Auth::id(), $departure['set'] ? $departure['name'] : $order->getAttribute('rider_name'));
+            } elseif (Auth::user()?->role?->description === 'Agencia' || $answer !== null) {
+                return response()->json(['status' => false, 'message' => $holdAsk['message'], 'street_hold_required' => true,
+                    'pieces' => $holdAsk['pieces']], 422);
+            }
+        }
         \App\Services\Agencies\AgencyRiders::apply($order, $departure);
 
         $order->save();
