@@ -115,3 +115,32 @@ describe('la agencia y el Admin', function () {
         expect($order->fresh()->status_id)->toBe(PedidosBase::estado('En ruta'));
     });
 });
+
+// .229 (pedidos-4 y pedidos-9). Primero, lo que NO cambia (pedidos-23): el menú de la vendedora y el de la agencia ya coinciden
+// con su flujo (regla 7). Pasan con el código de la .232 y tienen que seguir pasando después del arreglo.
+describe('lo que no cambia con la .229', function () {
+    it('la vendedora, en «Llamado 1» con el pago y el link: sus 7 de siempre', function () {
+        Sanctum::actingAs(PedidosBase::rol('Vendedor', 'Gigi', 7));
+        $order = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(['Llamado 1', 'Llamado 2', 'Esperando Ubicacion', 'Programado para mas tarde',
+            'Programado para otro dia', 'Asignar a agencia', 'Cancelado']);
+    });
+
+    it('la vendedora, en «Pendiente de asignación a agencia» con el pago: sus 4 de siempre (solo «otro dia»)', function () {
+        Sanctum::actingAs(PedidosBase::rol('Vendedor', 'Gigi', 7));
+        $order = PedidosBase::pedidoEn('Pendiente de asignación a agencia', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(['Pendiente de asignación a agencia', 'Asignar a agencia',
+            'Programado para otro dia', 'Cancelado']);
+    });
+
+    it('la agencia, en «Asignar a agencia»: sus 3 de siempre', function () {
+        Sanctum::actingAs(PedidosBase::rol('Agencia', 'Rapidito', 10));
+        $order = PedidosBase::pedidoEn('Asignar a agencia', ['agency_id' => 10]);
+
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing(['Asignar a agencia', 'Asignado a repartidor', 'Novedades']);
+    });
+});

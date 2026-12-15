@@ -76,3 +76,49 @@ it('a las 20:30 de Venezuela, la fecha de Venezuela sigue siendo de hoy y la del
     expect($hoy->fresh()->status_id)->toBe(PedidosBase::estado('Programado para mas tarde'))
         ->and($manana->fresh()->status_id)->toBe(PedidosBase::estado('Programado para otro dia'));
 });
+
+// .229 (pedidos-4, «Postponer Orden» respeta quién mueve qué; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que
+// cada rol ya reprograma; a la agencia no le sale; revivir un cancelado solo el Admin»). Primero, lo que NO cambia (pedidos-23):
+// estas pasan con el código de la .232 y tienen que seguir pasando después del arreglo.
+describe('lo que no cambia con la .229', function () {
+    it('la vendedora, en un «Programado para mas tarde», le cambia solo la hora (mismo estado)', function () {
+        Sanctum::actingAs($this->gigi);
+        $order = PedidosBase::pedidoEn('Programado para mas tarde', ['agent_id' => 7, 'scheduled_for' => '2026-12-14 15:00:00']);
+
+        postponer222($this, $order, ['scheduled_for' => '2026-12-14T17:00'])->assertOk();
+
+        $o = $order->fresh();
+        expect($o->status_id)->toBe(PedidosBase::estado('Programado para mas tarde'))
+            ->and($o->scheduled_for->toDateTimeString())->toBe('2026-12-14 17:00:00')
+            ->and(DB::table('order_postponements')->where('order_id', $o->id)->count())->toBe(1);
+    });
+
+    it('el Gerente reprograma desde «Asignar a agencia» (Admin, Gerente y Master, desde cualquier estado)', function () {
+        Sanctum::actingAs(PedidosBase::rol('Gerente'));
+        $order = PedidosBase::pedidoEn('Asignar a agencia', ['agent_id' => 7]);
+
+        postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertOk();
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Programado para otro dia'));
+    });
+
+    it('una entregada: la vendedora tampoco la pospone', function () {
+        Sanctum::actingAs($this->gigi);
+        $order = PedidosBase::pedidoEn('Entregado', ['agent_id' => 7]);
+
+        postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertForbidden()
+            ->assertJson(['message' => 'No se puede modificar una orden entregada.']);
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Entregado'))
+            ->and(DB::table('order_postponements')->count())->toBe(0);
+    });
+
+    it('la agencia no pospone (la .226), tampoco desde «En ruta»: el pedido sigue igual y n8n no se entera', function () {
+        Sanctum::actingAs(PedidosBase::rol('Agencia', 'Rapidito', 10));
+        $order = PedidosBase::pedidoEn('En ruta', ['agency_id' => 10, 'agent_id' => 7]);
+
+        postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertForbidden()
+            ->assertJson(['message' => 'La agencia no pospone pedidos: si no se pudo entregar, márcalo en «Novedades».']);
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('En ruta'))
+            ->and(DB::table('order_postponements')->count())->toBe(0);
+        Http::assertNothingSent();
+    });
+});
