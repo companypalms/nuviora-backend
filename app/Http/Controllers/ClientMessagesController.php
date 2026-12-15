@@ -20,6 +20,9 @@ use Illuminate\Http\Request;
  */
 class ClientMessagesController extends Controller
 {
+    /** Quién ve lo que contestó el cliente en el pedido (la vendedora, solo en los suyos: lo cuida order.access). */
+    public const CAN_SEE_ANSWER = ['Admin', 'Gerente', 'Master', 'Vendedor'];
+
     /** GET /clients/switches (Admin): «Preguntar al cliente» y «Avisar al cliente antes de recibir», con sus plantillas. */
     public function switches(ClientTemplates $templates): JsonResponse
     {
@@ -91,7 +94,9 @@ class ClientMessagesController extends Controller
     /** GET /orders/{order}/client-messages: lo que contestó el cliente y si recibió la cuenta de la tienda (nunca la agencia). */
     public function forOrder(Request $request, Order $order, DeliveryQuestion $question, PayNotices $notices): JsonResponse
     {
-        if (in_array($request->user()->role?->description, ['Agencia', 'Repartidor', 'Operador logístico'], true)) {
+        // CLIENTE (revisión 2): solo quien lo puede ver (no una lista de quién no): el dueño, el Gerente, el Master y la vendedora.
+        // La agencia, el repartidor, el operador logístico y los editores, no
+        if (!in_array($request->user()->role?->description, self::CAN_SEE_ANSWER, true)) {
             return response()->json(['status' => false, 'message' => 'No disponible.'], 403);
         }
 

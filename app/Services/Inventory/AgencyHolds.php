@@ -20,7 +20,8 @@ use Illuminate\Support\Facades\DB;
  *   al precio de venta del pedido menos lo que ya se le cobró por su pieza, y cada pieza que no volvió y ya venció su plazo
  *   (vencida desde antes de hoy, perdida en la calle o que «la tiene el cliente») sin decidir, al precio de venta de la pieza;
  * - se guarda como un descuento de clase «hold» (agency_charges.kind) y se reserva en su cierre listo como cualquier descuento
- *   (AgencyCharges::assign): se paga el resto;
+ *   (AgencyCharges::assign): se paga el resto. Revisión 2: lo que nace después de aprobarse ese cierre espera al siguiente que
+ *   se apruebe (AgencyCharges::waitsNextClosure): la agencia lo ve cambiar una vez por semana, no a la mañana siguiente;
  * - cuando el dueño decide (o toca «Soltar»), lo retenido se suelta: si el cierre todavía no se pagó, desaparece; si ya se pagó
  *   con eso retenido, se le devuelve en el siguiente cierre (un «release», con monto negativo). Si decide cobrar, el cobro va
  *   aparte (su propio descuento), así que nunca se cobra dos veces;
@@ -154,7 +155,8 @@ class AgencyHolds
             return;
         }
         try {
-            // Un candado por agencia: el cálculo del día, una decisión y el pago del cierre no reparten los descuentos a la vez
+            // Un candado por agencia: el cálculo del día, una decisión y «Soltar» no reparten los descuentos a la vez. El pago del
+            // cierre no lo usa: lo cuida assign(), que reserva cada descuento solo si nadie lo tomó en el medio
             Cache::lock("agency-charges:{$agencyId}", 30)->block(10, function () use ($agencyId, $create) {
                 if (!$this->sync($agencyId, $create)) {
                     return;
@@ -241,12 +243,15 @@ class AgencyHolds
         if (($hold->kind ?? 'charge') !== self::KIND_HOLD || $hold->settled_at || !in_array($hold->status, ['pending', 'applied'], true)) {
             return ['ok' => false, 'message' => 'Eso no está retenido.'];
         }
-        DB::transaction(fn () => $this->settle($hold, $by, true));
         $agencyId = (int) $hold->agency_id;
-        $closure = AgencyWeeklyClosure::where('agency_id', $agencyId)->where('status', AgencyWeeklyClosure::READY)->orderBy('period_start')->first();
-        if ($closure) {
-            app(\App\Services\Finance\AgencyCash::class)->syncClosure($closure);
-        }
+        // CLIENTE (revisión 2): con el mismo candado que el cálculo de las 5:00 y las decisiones (syncAgency)
+        Cache::lock("agency-charges:{$agencyId}", 30)->block(10, function () use ($hold, $by, $agencyId) {
+            DB::transaction(fn () => $this->settle($hold, $by, true));
+            $closure = AgencyWeeklyClosure::where('agency_id', $agencyId)->where('status', AgencyWeeklyClosure::READY)->orderBy('period_start')->first();
+            if ($closure) {
+                app(\App\Services\Finance\AgencyCash::class)->syncClosure($closure);
+            }
+        });
 
         return ['ok' => true, 'message' => $hold->fresh()->status === 'cancelled'
             ? 'Listo: se paga en este cierre.' : 'Listo: se le devuelve en el próximo cierre.'];

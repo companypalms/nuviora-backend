@@ -37,6 +37,20 @@ it('el día de pagar a las agencias avisa cuando lo que hay que descontarle no c
 
     $o = ReminderRules::occurrence('agencies_pay', '2026-12-16', '2026-12-16', $facts);
 
-    $line = collect($o['lines'])->firstWhere('label', 'PYP: lo que hay que descontarle no cabe en su cierre');
+    $line = collect($o['lines'])->firstWhere('label', 'PYP: descuentos y retenido que no caben en su cierre');
     expect($line)->not->toBeNull()->and($line['note'])->toContain('próximo cierre');
+});
+
+// CLIENTE (revisión 2): las ventas no reportadas por descontar van en su propio renglón (no son «piezas que no volvieron»)
+it('el día de pagar a las agencias separa las ventas no reportadas de las piezas que no volvieron', function () {
+    $facts = ['custody_by_agency' => ['PYP' => ['open' => 1, 'open_value' => 20.0, 'charged' => 0, 'charged_value' => 0.0,
+        'sales' => 2, 'sales_value' => 45.0, 'overflow' => 0.0]]];
+
+    $o = ReminderRules::occurrence('agencies_pay', '2026-12-16', '2026-12-16', $facts);
+
+    $sales = collect($o['lines'])->firstWhere('label', 'PYP: ventas no reportadas por descontar');
+    $pieces = collect($o['lines'])->firstWhere('label', 'PYP: piezas que no volvieron');
+    expect($sales['note'])->toBe('2 ventas')->and($sales['value'])->toContain('45')
+        ->and($pieces['note'])->toBe('1 sin decidir')
+        ->and(collect($o['lines'])->firstWhere('label', 'PYP: descuentos y retenido que no caben en su cierre'))->toBeNull();
 });

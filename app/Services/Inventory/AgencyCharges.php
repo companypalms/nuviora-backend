@@ -99,8 +99,15 @@ class AgencyCharges
             ->whereNull('voided_at')->value('paid_amount');
         $room = (float) $closure->final_approved_total - $paid;
         $total = 0.0;
-        foreach (AgencyCharge::where('agency_id', $closure->agency_id)->where('status', 'pending')->whereNull('closure_id')->orderBy('id')->get() as $charge) {
-            if ($total + $charge->amount_usd > $room + 0.004) {
+        // CLIENTE (revisión 2): primero lo que se le devuelve (los montos negativos: siempre caben y le dejan más lugar al resto);
+        // después los descuentos, del más viejo al más nuevo, mientras quepan (.206). Lo nuevo retenido que nació después de
+        // aprobar este cierre espera al siguiente: si apareciera en un cierre ya aprobado la mañana siguiente, la agencia sabría
+        // qué cliente habló (waitsNextClosure)
+        $pending = AgencyCharge::where('agency_id', $closure->agency_id)->where('status', 'pending')->whereNull('closure_id')->orderBy('id')->get()
+            ->reject(fn (AgencyCharge $c) => self::waitsNextClosure($c, $closure))
+            ->sortBy(fn (AgencyCharge $c) => [(float) $c->amount_usd < 0 ? 0 : 1, (int) $c->id]);
+        foreach ($pending as $charge) {
+            if ((float) $charge->amount_usd > 0 && $total + $charge->amount_usd > $room + 0.004) {
                 break;
             }
             // solo si nadie lo tomó en el medio (otro cierre, el pago)
@@ -110,6 +117,17 @@ class AgencyCharges
         }
 
         return round($total, 2);
+    }
+
+    /**
+     * CLIENTE (revisión 2): lo retenido que nació después de que se aprobó este cierre no se reserva en él: espera al siguiente
+     * (que se aprueba después). Así la agencia solo ve cambiar lo retenido al aprobarse un cierre, una vez por semana, y no a la
+     * mañana siguiente de que un cliente tocó «Sí, me lo entregaron».
+     */
+    public static function waitsNextClosure(AgencyCharge $charge, ?AgencyWeeklyClosure $closure): bool
+    {
+        return ($charge->kind ?? 'charge') === AgencyHolds::KIND_HOLD && $closure?->approved_at !== null
+            && $charge->created_at !== null && $charge->created_at->gt($closure->approved_at);
     }
 
     /** Al pagar el cierre: lo reservado queda descontado. Devuelve el total. */
@@ -186,10 +204,16 @@ class AgencyCharges
         return $out;
     }
 
-    /** Por agencia: lo que falta por descontar. */
+    /**
+     * Por agencia: lo que falta por descontar. CLIENTE (revisión 2): solo los descuentos (faltantes y ventas no reportadas): lo
+     * retenido no es un descuento y lo que se le devuelve de lo retenido es un monto negativo; sumados inflaban o rebajaban la
+     * cifra «Por descontar» de «Conteos de agencias».
+     */
     public static function pendingByAgency(): array
     {
-        return AgencyCharge::where('status', 'pending')->groupBy('agency_id')->selectRaw('agency_id, SUM(amount_usd) AS total, COUNT(*) AS n')->get()
+        return AgencyCharge::where('status', 'pending')
+            ->when(\App\Support\SchemaCheck::hasColumn('agency_charges', 'kind'), fn ($q) => $q->where(fn ($w) => $w->whereNull('kind')->orWhere('kind', 'charge')))
+            ->groupBy('agency_id')->selectRaw('agency_id, SUM(amount_usd) AS total, COUNT(*) AS n')->get()
             ->mapWithKeys(fn ($r) => [(int) $r->agency_id => ['total' => round((float) $r->total, 2), 'count' => (int) $r->n]])->all();
     }
 

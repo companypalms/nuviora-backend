@@ -1573,13 +1573,15 @@ class CustodyCases
         $owed = $this->owedMissing(); // revisión de la .224: lo que falta porque el pedido volvió a salir sin la pieza del motorizado
         $charges = \App\Support\SchemaCheck::hasTable('agency_charges') ? \App\Models\AgencyCharge::where('status', 'pending')->get() : collect();
         $isCharge = fn ($c) => ($c->kind ?? 'charge') === 'charge';
+        // el cierre listo de cada agencia (el más viejo, como AgencyCharges::resync): lo que ahí no cupo pasa a la semana siguiente
         $ready = $charges->isEmpty() ? collect() : \App\Models\AgencyWeeklyClosure::where('status', \App\Models\AgencyWeeklyClosure::READY)
-            ->whereIn('agency_id', $charges->pluck('agency_id')->unique())->pluck('agency_id')->flip();
+            ->whereIn('agency_id', $charges->pluck('agency_id')->unique())->orderBy('period_start')->get()->unique('agency_id')->keyBy('agency_id');
         $names = User::whereIn('id', $cases->pluck('agency_id')->concat($owed->pluck('agency_id'))->concat($charges->pluck('agency_id'))->unique()->all())->pluck('names', 'id');
         $out = [];
+        // CLIENTE (revisión 2): las ventas no reportadas van aparte de las piezas (`sales`): no son piezas que no volvieron
         $row = function ($agencyId) use (&$out, $names) {
             $key = (string) ($names[$agencyId] ?? $agencyId);
-            $out[$key] ??= ['open' => 0, 'open_value' => 0.0, 'charged' => 0, 'charged_value' => 0.0, 'overflow' => 0.0];
+            $out[$key] ??= ['open' => 0, 'open_value' => 0.0, 'charged' => 0, 'charged_value' => 0.0, 'sales' => 0, 'sales_value' => 0.0, 'overflow' => 0.0];
 
             return $key;
         };
@@ -1595,14 +1597,21 @@ class CustodyCases
         }
         foreach ($charges->groupBy('agency_id') as $agencyId => $group) {
             $own = $group->filter($isCharge);
-            // lo que no cupo en el cierre listo (los descuentos y lo retenido que quedaron sin reservar)
-            $overflow = isset($ready[$agencyId]) ? round($group->whereNull('closure_id')->filter(fn ($c) => (float) $c->amount_usd > 0)->sum('amount_usd'), 2) : 0.0;
+            $sales = $own->filter(fn ($c) => ($c->delivery_check_id ?? null) !== null);
+            $pieces = $own->filter(fn ($c) => ($c->delivery_check_id ?? null) === null);
+            // lo que no cupo en el cierre listo (los descuentos y lo retenido que quedaron sin reservar). Revisión 2: sin lo nuevo
+            // retenido que espera al próximo cierre a propósito (AgencyCharges::waitsNextClosure): ese no es «no cabe»
+            $closure = $ready[$agencyId] ?? null;
+            $overflow = $closure ? round($group->whereNull('closure_id')->filter(fn ($c) => (float) $c->amount_usd > 0)
+                ->reject(fn ($c) => AgencyCharges::waitsNextClosure($c, $closure))->sum('amount_usd'), 2) : 0.0;
             if ($own->isEmpty() && $overflow <= 0) {
                 continue;
             }
             $key = $row($agencyId);
-            $out[$key]['charged'] += (int) $own->sum('quantity');
-            $out[$key]['charged_value'] = round($out[$key]['charged_value'] + $own->sum('amount_usd'), 2);
+            $out[$key]['charged'] += (int) $pieces->sum('quantity');
+            $out[$key]['charged_value'] = round($out[$key]['charged_value'] + $pieces->sum('amount_usd'), 2);
+            $out[$key]['sales'] += $sales->count();
+            $out[$key]['sales_value'] = round($out[$key]['sales_value'] + $sales->sum('amount_usd'), 2);
             $out[$key]['overflow'] = $overflow;
         }
 

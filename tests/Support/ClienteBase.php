@@ -84,6 +84,7 @@ final class ClienteBase
         (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();
         (require database_path('migrations/2026_12_05_235500_create_agency_charges.php'))->up();
         (require database_path('migrations/2026_12_15_070853_create_delivery_checks_and_pay_notices.php'))->up();
+        (require database_path('migrations/2026_12_15_093428_create_pay_notice_bases.php'))->up(); // revisión 2: la base del aviso
     }
 
     /** Meta de mentira: las plantillas según $plantillas, y cada mensaje que sale con su número. */

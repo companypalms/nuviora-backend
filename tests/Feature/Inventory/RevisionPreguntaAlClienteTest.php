@@ -162,9 +162,13 @@ describe('el horario', function () {
         app(DeliveryQuestion::class)->run();
         expect(DeliveryCheck::sole()->status)->toBe('scheduled')->and(rpEnviadas(ClientTemplates::QUESTION))->toBe(0);
 
-        Carbon::setTestNow('2026-12-21 08:05:00'); // lunes
+        Carbon::setTestNow('2026-12-21 08:05:00'); // lunes, en los primeros 10 minutos del horario: todavía no (revisión 2)
         ClienteBase::abrirTienda();
         app(DeliveryQuestion::class)->run();
+        expect(DeliveryCheck::sole()->waited_at)->not->toBeNull();
+        Carbon::setTestNow('2026-12-21 08:11:00'); // ya pasaron los 10 minutos: se programa a una hora al azar en la media hora
+        app(DeliveryQuestion::class)->run();
+        expect(DeliveryCheck::sole()->status)->toBe('scheduled')->and(DeliveryCheck::sole()->waited_at)->toBeNull();
         Carbon::setTestNow(now()->addMinutes(DeliveryQuestion::OPENING_MINUTES + 1));
         app(DeliveryQuestion::class)->run();
         expect(DeliveryCheck::sole()->status)->toBe('sent');

@@ -13,6 +13,7 @@ use App\Notifications\ClientStillWantsNotification;
 use App\Notifications\DeliveryAlarmNotification;
 use App\Services\Assignment\AssignOrderService;
 use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\HoldRelease;
 use App\Services\Inventory\OrderStock;
 use App\Support\SchemaCheck;
 use Illuminate\Support\Carbon;
@@ -48,11 +49,25 @@ class DeliveryQuestion
     public const MAX_MINUTES = 180;
     /** Al abrir la tienda, lo que esperaba sale a una hora al azar dentro de esta media hora (no todo junto). */
     public const OPENING_MINUTES = 30;
+    /**
+     * CLIENTE (revisión 2): nunca en los primeros minutos del horario. n8n manda lo que esperaba la apertura en sus primeros 4
+     * minutos (`planDeEstado`: apertura + 2 + 0 a 2): así su `cancelado_basico` (con el flujo viejo) siempre llega antes y la
+     * pregunta lo ve y no sale (un solo mensaje).
+     */
+    public const OPENING_GAP_MINUTES = 10;
     public const NO_ANSWER_HOURS = 24;
     /** Lo que el cliente escribe después de la pregunta queda en ese pedido (si no tiene otro abierto) durante estas horas. */
     public const LINK_HOURS = 72;
-    /** Una pregunta que no pudo salir en estos días ya no sale. */
+    /** Una pregunta que no pudo salir en estos días (con la tienda abierta: Meta que no contesta) ya no sale. */
     public const EXPIRE_DAYS = 2;
+    /**
+     * CLIENTE (revisión 2): lo que espera la apertura (domingo, el 24 y el 25 de diciembre, la tienda cerrada) no vence a los 2
+     * días: n8n ya no le mandó `cancelado_basico`, así que el cliente se quedaría sin ningún mensaje. Sale al abrir, hasta este
+     * tope (como n8n, que busca la apertura en las próximas 2 semanas).
+     */
+    public const WAIT_MAX_DAYS = 14;
+    /** El mensaje de n8n al cancelar: si ya le llegó, la pregunta no sale (un solo mensaje, pregunta 9 del estudio). */
+    public const N8N_CANCELLED = 'cancelado_basico';
     /** El horario del equipo (secciones/whatsapp-y-n8n, regla 18): de lunes a sábado, de 8:00 a 19:00 (hora de Venezuela). */
     public const TEAM_FROM = 8;
     public const TEAM_TO = 19;
@@ -136,25 +151,42 @@ class DeliveryQuestion
     }
 
     /**
-     * Cuándo salió con el motorizado la última vez: «Asignado a repartidor» o «En ruta» desde que se apartó su pieza
-     * (CustodyCases::leftWithRider) o, si la agencia se saltó la calle, la novedad marcada desde «Asignar a agencia».
+     * Cuándo salió con el motorizado la última vez: desde un minuto antes de que se apartó su pieza (la última salida de stock
+     * del pedido), la última vez que pasó a «Asignado a repartidor» o «En ruta» desde un estado que no es la calle; o, si la
+     * agencia se saltó la calle, la primera novedad marcada después de apartarla.
+     *
+     * CLIENTE (revisión 2): no usa CustodyCases::leftWithRider, porque desde la S1 ese deja de contar la salida cuando la agencia
+     * confirma «Llegó» en su «Por confirmar» (para la pieza, ya no está con el motorizado). Para el cliente sí salió: un pedido
+     * «En ruta» que la vendedora pospone (la pieza vuelve y se confirma) y después se cancela es justo la forma B («lo quiere
+     * otro día») y lleva su pregunta.
      */
     public function leftAt(Order $order): ?Carbon
     {
-        $left = app(CustodyCases::class)->leftWithRider($order);
-        if ($left) {
-            return $left;
-        }
         $lastOut = DB::table('inventory_movements')->where('reference_type', OrderStock::REFERENCE)->where('reference_id', $order->id)
             ->where('movement_type', 'out')->max('created_at');
-        $novelty = DB::table('statuses')->where('description', OrderStatus::NOVEDADES)->value('id');
-        if (!$lastOut || !$novelty) {
+        if (!$lastOut) {
             return null;
         }
-        $at = DB::table('order_tracking_comprehensive_logs')->where('order_id', $order->id)->where('to_status_id', $novelty)
-            ->where('created_at', '>=', Carbon::parse($lastOut)->subMinute())->min('created_at');
+        $st = DB::table('statuses')->pluck('description', 'id');
+        $logs = DB::table('order_tracking_comprehensive_logs')->where('order_id', $order->id)
+            ->where(fn ($q) => $q->whereNull('from_status_id')->orWhereColumn('from_status_id', '!=', 'to_status_id'))
+            ->where('created_at', '>=', Carbon::parse($lastOut)->subMinute())->orderBy('created_at')->orderBy('id')->get(['to_status_id', 'created_at']);
+        $left = null;
+        $novelty = null;
+        $inStreet = false;
+        foreach ($logs as $log) {
+            $status = $st[$log->to_status_id] ?? null;
+            $street = in_array($status, HoldRelease::STREET, true);
+            if ($street && !$inStreet) {
+                $left = Carbon::parse($log->created_at); // empieza una salida (van en orden: queda la última)
+            }
+            if ($status === OrderStatus::NOVEDADES && $novelty === null) {
+                $novelty = Carbon::parse($log->created_at);
+            }
+            $inStreet = $street;
+        }
 
-        return $at ? Carbon::parse($at) : null;
+        return $left ?? $novelty;
     }
 
     // ── Mandarla (cada minuto) ────────────────────────────────────────────────────────────────────────────────────
@@ -174,7 +206,12 @@ class DeliveryQuestion
                 !$order => 'El pedido ya no existe.',
                 !$on => 'Se apagó «Preguntar al cliente» antes de que saliera.',
                 !in_array($status, [OrderStatus::CANCELADO, OrderStatus::RECHAZADO], true) => "El pedido ya no está cancelado ni rechazado (está en «{$status}»).",
-                $check->due_at->lt(now()->subDays(self::EXPIRE_DAYS)) => 'Pasaron más de 2 días sin poder mandarla: ya no se pregunta.',
+                // CLIENTE (revisión 2): con el flujo viejo de n8n (el que no lee «pregunta_entrega»), el cliente ya recibió
+                // `cancelado_basico`: la pregunta no sale también (un solo mensaje). Con el flujo nuevo, n8n no lo manda y sale esta
+                self::n8nSentCancelled($check) => 'Ya le llegó «' . self::N8N_CANCELLED . '» de n8n (su flujo todavía no es el nuevo): un solo mensaje, no se le pregunta.',
+                $check->triggered_at && $check->triggered_at->lt(now()->subDays(self::WAIT_MAX_DAYS)) => 'Pasaron más de 14 días sin poder mandarla: ya no se pregunta.',
+                // lo que espera la apertura no vence (revisión 2: en las fiestas el cliente se quedaría sin ningún mensaje)
+                !$check->waited_at && $check->due_at->lt(now()->subDays(self::EXPIRE_DAYS)) => 'Pasaron más de 2 días sin poder mandarla: ya no se pregunta.',
                 default => null,
             };
             if ($why === null) {
@@ -225,17 +262,78 @@ class DeliveryQuestion
 
     /**
      * Si se le puede preguntar ahora: la jornada de la tienda abierta (el equipo está para leer lo que conteste) y dentro del
-     * horario del equipo, de lunes a sábado de 8:00 a 19:00 (secciones/whatsapp-y-n8n, regla 18; nunca un domingo). No se
-     * cruza con el horario de la agencia: la pregunta no es de la entrega, y mejor si el motorizado no está trabajando.
+     * horario de la regla 18 de secciones/whatsapp-y-n8n: el del equipo, de lunes a sábado de 8:00 a 19:00 (nunca un domingo),
+     * cruzado con el de la agencia del pedido, como n8n. CLIENTE (revisión 2): con el mismo horario que n8n y nunca en sus
+     * primeros 10 minutos, el `cancelado_basico` de n8n que esperaba la apertura sale primero (y la pregunta no se duplica).
      */
     private function canAskNow(Order $order): bool
     {
         $now = now();
-        if ($now->isSunday() || $now->hour < self::TEAM_FROM || $now->hour >= self::TEAM_TO) {
+        $agency = $order->agency_id ? User::find($order->agency_id) : null;
+        $window = self::windowToday($agency, $now);
+        $hour = $now->hour + $now->minute / 60;
+        if ($window === null || $hour < $window[0] + self::OPENING_GAP_MINUTES / 60 || $hour >= $window[1]) {
             return false;
         }
 
         return !$order->shop_id || $this->business->isBusinessOpen($order->shop_id);
+    }
+
+    /**
+     * Las horas de hoy en que se trabaja (regla 18, como `ventanaDelDia` de flujos-n8n/generador/libreria.js): las del equipo
+     * cruzadas con las de la agencia, [abre, cierra] en horas (9.5 = 9:30) o null si hoy no. Si la agencia no tiene horario, o
+     * su horario nunca coincide con el del equipo, vale solo el del equipo.
+     * @return array{0: float, 1: float}|null
+     */
+    public static function windowToday(?User $agency, Carbon $now): ?array
+    {
+        $week = $agency ? \App\Services\Agencies\WorkingHours::weekSchedule($agency) : null;
+        if ($week !== null && !collect(range(1, 6))->contains(fn (int $day) => self::crossDay($day, $week) !== null)) {
+            $week = null; // no coincide nunca con el del equipo: solo el del equipo
+        }
+
+        return self::crossDay($now->dayOfWeekIso, $week);
+    }
+
+    /** @return array{0: float, 1: float}|null */
+    private static function crossDay(int $day, ?array $week): ?array
+    {
+        if ($day === 7) {
+            return null; // el domingo no se trabaja
+        }
+        $from = (float) self::TEAM_FROM;
+        $to = (float) self::TEAM_TO;
+        if ($week !== null) {
+            $hours = $week[$day] ?? null;
+            if ($hours === null) {
+                return null; // la agencia no trabaja ese día
+            }
+            $from = max($from, self::hours($hours[0] ?? null, 0.0));
+            $to = min($to, self::hours($hours[1] ?? null, 24.0));
+        }
+
+        return $from < $to ? [$from, $to] : null;
+    }
+
+    /** «09:30» → 9.5; sin hora, $default. */
+    private static function hours(?string $time, float $default): float
+    {
+        if ($time === null || trim($time) === '') {
+            return $default;
+        }
+        [$h, $m] = array_pad(array_map('intval', explode(':', $time)), 2, 0);
+
+        return (float) ($h + $m / 60);
+    }
+
+    /** Si n8n (el flujo viejo) ya le mandó `cancelado_basico` a ese pedido desde que se canceló (y no falló). */
+    public static function n8nSentCancelled(DeliveryCheck $check): bool
+    {
+        return WhatsappMessage::where('order_id', $check->order_id)->where('is_from_client', false)
+            ->where('template_name', self::N8N_CANCELLED)
+            ->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'failed'))
+            ->when($check->triggered_at, fn ($q) => $q->where('created_at', '>=', $check->triggered_at))
+            ->exists();
     }
 
     /** Las gracias que no salieron porque Meta no contestó: salen en el minuto siguiente (hasta 2 días después). */
@@ -393,6 +491,13 @@ class DeliveryQuestion
         if ($order) {
             $this->sendThanks($check, $order);
             $this->notifyAlarm($check, $order);
+            // CLIENTE (revisión 2, la tabla de la S4): y la guía en PDF de su producto, si tiene («decir la verdad le conviene»).
+            // Después de la alarma (subir el PDF tarda); si falla, la alarma y las gracias ya quedaron
+            try {
+                app(\App\Services\WhatsApp\DeliveryPdfSender::class)->sendForConfirmedDelivery($order);
+            } catch (\Throwable $e) {
+                report($e);
+            }
         }
         // CLIENTE (revisión): lo retenido en el cierre de la agencia NO se calcula aquí: si apareciera minutos después del botón,
         // la agencia (y su motorizado, que sabe dónde vive el cliente) sabría que el cliente habló. Se calcula una vez al día
@@ -568,15 +673,17 @@ class DeliveryQuestion
 
     /**
      * Lo que escribió o mandó el cliente después de la pregunta: en ese pedido o desde el mismo teléfono (aunque el webhook lo
-     * haya guardado en otro registro del mismo cliente o en otro pedido abierto).
+     * haya guardado en otro registro del mismo cliente o en otro pedido abierto). Con $window, solo lo de las 72 horas
+     * siguientes (CLIENTE, revisión 2: una foto de otra compra semanas después no es una señal de esta).
      */
-    public static function clientMessages(DeliveryCheck $c)
+    public static function clientMessages(DeliveryCheck $c, bool $window = false)
     {
         $last10 = self::last10($c->phone);
         $clients = strlen($last10) >= 7 ? \App\Models\Client::where('phone', 'like', "%{$last10}")->pluck('id') : collect();
         $clientId = Order::whereKey($c->order_id)->value('client_id');
 
         return WhatsappMessage::where('is_from_client', true)->where('sent_at', '>=', $c->sent_at)
+            ->when($window, fn ($q) => $q->where('sent_at', '<=', Carbon::parse($c->sent_at)->addHours(self::LINK_HOURS)))
             ->where(fn ($q) => $q->where('order_id', $c->order_id)->orWhereIn('client_id', $clients->push($clientId)->filter()->unique()->values()));
     }
 
@@ -631,8 +738,19 @@ class DeliveryQuestion
      */
     public static function forN8n(Order $order): bool
     {
-        if (!SchemaCheck::hasTable('delivery_checks') || !ClientTemplates::on('question')
-            || !DeliveryCheck::where('order_id', $order->id)->whereIn('status', ['scheduled', 'sent'])->where('triggered_at', '>=', now()->subDays(3))->exists()) {
+        // CLIENTE (revisión 2): solo la pregunta de ESTA cancelación (nacida desde la última vez que pasó a «Cancelado»), por salir o
+        // ya salida. Una de una cancelación anterior no cuenta: si el Admin lo reabre y se cancela otra vez sin volver a salir, no
+        // hay pregunta nueva y n8n manda `cancelado_basico` como siempre (el cliente nunca se queda sin ningún mensaje)
+        if (!SchemaCheck::hasTable('delivery_checks') || !ClientTemplates::on('question')) {
+            return false;
+        }
+        $cancelled = DB::table('statuses')->where('description', OrderStatus::CANCELADO)->value('id');
+        $since = $cancelled ? DB::table('order_tracking_comprehensive_logs')->where('order_id', $order->id)->where('to_status_id', $cancelled)->max('created_at') : null;
+        $ours = DeliveryCheck::where('order_id', $order->id)->where('triggered_at', '>=', now()->subDays(self::WAIT_MAX_DAYS))
+            ->when($since, fn ($q) => $q->whereIn('status', ['scheduled', 'sent'])->where('triggered_at', '>=', Carbon::parse($since)->subMinute()),
+                fn ($q) => $q->where('status', 'scheduled'))
+            ->exists();
+        if (!$ours) {
             return false;
         }
 
@@ -656,14 +774,34 @@ class DeliveryQuestion
             return true;
         }
         // CLIENTE (revisión): lo que escribe ese teléfono en las 72 horas después de una pregunta, aunque caiga en otro pedido
-        // abierto (el capture o el nombre del motorizado no le llegan a la agencia ni al repartidor de ese otro pedido)
-        if (!$m->is_from_client || !$m->client_id) {
+        // abierto (el capture o el nombre del motorizado no le llegan a la agencia ni al repartidor de ese otro pedido). Revisión
+        // 2: también lo que se le escribe (la vendedora que le pide el nombre de quien se lo entregó, en ese otro pedido)
+        if (!$m->client_id) {
             return false;
         }
         $last10 = self::last10(\App\Models\Client::whereKey($m->client_id)->value('phone'));
 
         return strlen($last10) >= 7 && DeliveryCheck::whereNotNull('sent_at')->where('sent_at', '<=', $at)
             ->where('sent_at', '>=', Carbon::parse($at)->subHours(self::LINK_HOURS))->where('phone', 'like', "%{$last10}")->exists();
+    }
+
+    /** Cuándo sale la pregunta que espera, dicho como de verdad pasa: «cerca de las 14:20», «hoy, al abrir» o «al abrir el próximo día de trabajo». */
+    private function dueLabel(DeliveryCheck $c, Order $order): string
+    {
+        $tz = config('app.timezone');
+        $agency = $order->agency_id ? User::find($order->agency_id) : null;
+        $now = now()->setTimezone($tz);
+        // lo que ya espera la apertura mira la hora de ahora; lo demás, la hora que le toca
+        $at = $c->waited_at ? $now : Carbon::parse($c->due_at)->setTimezone($tz);
+        $window = self::windowToday($agency, $at);
+        $hour = $at->hour + $at->minute / 60;
+        $opens = $window !== null ? $window[0] + self::OPENING_GAP_MINUTES / 60 : null;
+        if (!$c->waited_at && $window !== null && $hour >= $opens && $hour < $window[1]) {
+            return 'cerca de las ' . $at->format('H:i');
+        }
+
+        // cae antes de abrir un día que se trabaja: ese día al abrir; si no, el próximo día de trabajo
+        return $window !== null && $hour < $opens && $at->isSameDay($now) ? 'hoy, al abrir' : 'al abrir el próximo día de trabajo';
     }
 
     /** Para el pedido (el dueño y la vendedora; nunca la agencia): la última pregunta y lo que contestó. */
@@ -681,6 +819,8 @@ class DeliveryQuestion
         return [
             'status' => $c->status,
             'due_at' => $at($c->due_at),
+            // CLIENTE (revisión 2): si le toca fuera del horario (o ya espera la apertura), sale al abrir, no a esa hora
+            'due_label' => $c->status === 'scheduled' ? $this->dueLabel($c, $order) : null,
             'sent_at' => $at($c->sent_at),
             'skip_reason' => $c->status === 'scheduled' ? null : $c->skip_reason,
             'answer' => $c->answer,

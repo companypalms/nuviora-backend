@@ -373,10 +373,20 @@ final class ReminderRules
                 foreach ($custody as $agency => $c) {
                     // CLIENTE (S5): lo que hay que descontarle es más que su cierre listo: lo que no cabe pasa a la semana siguiente
                     if (($c['overflow'] ?? 0) > 0) {
+                        // CLIENTE (revisión 2): son descuentos y lo retenido (que no es un descuento); se reservan en orden, del
+                        // más viejo al más nuevo, y en el primero que no cabe se para (.206): lo demás espera al próximo cierre
                         $out['lines'][] = [
-                            'label' => "{$agency}: lo que hay que descontarle no cabe en su cierre",
+                            'label' => "{$agency}: descuentos y retenido que no caben en su cierre",
                             'value' => self::money($c['overflow']),
-                            'note' => 'Es más de lo que se le paga esta semana: esa parte se le descuenta en el próximo cierre.',
+                            'note' => 'Se reservan del más viejo al más nuevo hasta que uno no cabe: esa parte pasa al próximo cierre.',
+                        ];
+                    }
+                    // CLIENTE (revisión 2): las ventas no reportadas por descontar, en su propio renglón (no son piezas)
+                    if (($c['sales'] ?? 0) > 0) {
+                        $out['lines'][] = [
+                            'label' => "{$agency}: ventas no reportadas por descontar",
+                            'value' => self::money($c['sales_value'] ?? 0),
+                            'note' => $c['sales'] === 1 ? '1 venta' : "{$c['sales']} ventas",
                         ];
                     }
                     if ($c['open'] + $c['charged'] === 0) {
@@ -390,7 +400,7 @@ final class ReminderRules
                     ];
                 }
                 $out['actions'] = [['label' => 'Ir a cierres', 'link' => $rule['link']]];
-                if (array_filter($custody, fn ($c) => $c['open'] + $c['charged'] > 0)) {
+                if (array_filter($custody, fn ($c) => $c['open'] + $c['charged'] + ($c['sales'] ?? 0) > 0)) {
                     $out['actions'][] = ['label' => 'Ver piezas que no volvieron', 'link' => '/piezas-en-la-calle'];
                 }
                 break;

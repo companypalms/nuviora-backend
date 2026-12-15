@@ -209,10 +209,11 @@ class UnreportedSales
         if ($this->question->pieceOverdue($c)) {
             $out[] = ['key' => 'piece', 'label' => 'La pieza no volvió y ya se le venció el plazo a la agencia'];
         }
-        // lo que mandó desde ese teléfono (aunque esté guardado en otro registro del mismo cliente)
-        if ($c->sent_at && DeliveryQuestion::clientMessages($c)->whereNotNull('media')->get()
+        // lo que mandó desde ese teléfono (aunque esté guardado en otro registro del mismo cliente). Revisión 2: solo en las 72
+        // horas después de la pregunta (una foto de otra compra, semanas después, no es una señal de esta)
+        if ($c->sent_at && DeliveryQuestion::clientMessages($c, true)->whereNotNull('media')->get()
             ->contains(fn (WhatsappMessage $m) => in_array($m->media['type'] ?? null, ['image', 'document'], true))) {
-            $out[] = ['key' => 'media', 'label' => 'El cliente mandó una foto o un documento después de la pregunta'];
+            $out[] = ['key' => 'media', 'label' => 'El cliente mandó una foto o un documento en los 3 días después de la pregunta'];
         }
 
         return $out;

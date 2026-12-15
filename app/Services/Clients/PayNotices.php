@@ -22,9 +22,11 @@ use Illuminate\Support\Carbon;
  *   le toca el pedido ya no va en camino (se entregó, se canceló, volvió con una novedad…), no sale.
  * - La cuenta tiene que estar activa: si el dueño la desactivó, el pedido recibe otra activa (como al repartir las cuentas) y
  *   queda en su historial. Con --dry-run no se le da ninguna: solo se dice cuál le tocaría.
- * - Con «Avisar al cliente antes de recibir» apagado (nace apagado), o sin la plantilla «Activa» en Meta, no se manda nada y
+ * - Con «Avisar al cliente antes de recibir» apagado (al publicar queda encendido: lo apaga el dueño), o sin la plantilla «Activa» en Meta, no se manda nada y
  *   queda dicho por qué.
  * Sale en el minuto siguiente (el comando `clientes:mensajes`), a cualquier hora: el pedido ya va en camino.
+ * CLIENTE (revisión 2): si paga por pago móvil y cuánto se mira en los pagos que dejó la vendedora (pay_notice_bases), no en
+ * lo que cambie la agencia o el repartidor antes de salir (rememberBasis). Sin base (pedidos de antes), los del pedido.
  */
 class PayNotices
 {
@@ -97,11 +99,48 @@ class PayNotices
         return $new;
     }
 
-    /** Si el cliente le paga al recibir por pago móvil (no la encomienda ni lo que ya pagó por adelantado). */
+    /**
+     * Si el cliente le paga al recibir por pago móvil (no la encomienda ni lo que ya pagó por adelantado). CLIENTE (revisión 2):
+     * por lo que dejó la vendedora (la base) o por lo que tiene ahora: si la agencia le quita el pago móvil antes de «En ruta»,
+     * el aviso igual sale; si lo agrega (el cliente decidió pagar así), también.
+     */
     public static function paysByPagoMovil(Order $order): bool
     {
         return !$order->courier_shipment && !$order->prepaid_at
-            && $order->payments()->where('method', PaymentAccounts::METHOD)->where('amount', '>', 0)->exists();
+            && (self::basis($order)?->isNotEmpty() || $order->payments()->where('method', PaymentAccounts::METHOD)->where('amount', '>', 0)->exists());
+    }
+
+    /** Los roles que entregan: lo que ellos guardan en los pagos no cambia la base del aviso. */
+    public const DELIVERY_ROLES = ['Agencia', 'Repartidor'];
+
+    /**
+     * CLIENTE (revisión 2): al guardar los pagos (PUT /orders/{id}/payment), lo que deja la vendedora (o el Admin, el Gerente o
+     * el Master) queda como la base del aviso «Antes de recibir». Lo que guarda la agencia o el repartidor no: así no puede
+     * cambiar «Pago Móvil» por «Dólares», ni bajar el monto, para que el cliente no reciba la cuenta de la tienda o reciba otro
+     * monto. Si falla, los pagos igual quedan guardados (el aviso usa los pagos del pedido, como antes).
+     */
+    public static function rememberBasis(Order $order, ?\App\Models\User $by): void
+    {
+        if (!SchemaCheck::hasTable('pay_notice_bases') || in_array($by?->role?->description, self::DELIVERY_ROLES, true)) {
+            return;
+        }
+        $payments = $order->payments()->where('method', PaymentAccounts::METHOD)->where('amount', '>', 0)->get()
+            ->map(fn ($p) => ['amount' => (float) $p->amount, 'rate' => $p->rate !== null ? (float) $p->rate : null,
+                'binance_usd_rate' => $p->binance_usd_rate !== null ? (float) $p->binance_usd_rate : null])->values()->all();
+        \Illuminate\Support\Facades\DB::table('pay_notice_bases')->updateOrInsert(['order_id' => $order->id],
+            ['payments' => json_encode($payments), 'saved_by' => $by?->id, 'updated_at' => now(), 'created_at' => now()]);
+    }
+
+    /** Los pagos por pago móvil que dejó la vendedora, o null si nunca los guardó ella (entonces vale lo que tiene el pedido). */
+    public static function basis(Order $order): ?\Illuminate\Support\Collection
+    {
+        if (!SchemaCheck::hasTable('pay_notice_bases')) {
+            return null;
+        }
+        $row = \Illuminate\Support\Facades\DB::table('pay_notice_bases')->where('order_id', $order->id)->value('payments');
+        $decoded = $row !== null ? json_decode((string) $row, true) : null;
+
+        return is_array($decoded) ? collect($decoded)->filter(fn ($p) => is_array($p) && (float) ($p['amount'] ?? 0) > 0)->values() : null;
     }
 
     /** @return array{sent: int, skipped: int, failed: int, items: list<string>} */
@@ -165,9 +204,14 @@ class PayNotices
      */
     public static function amountBs(Order $order): float
     {
-        // la misma cuenta de la conciliación (PaymentAccountRules::orderBs); el pago sin ninguna tasa guardada, con la de ahora
+        // la misma cuenta de la conciliación (PaymentAccountRules::orderBs); el pago sin ninguna tasa guardada, con la de ahora.
+        // CLIENTE (revisión 2): con los pagos que dejó la vendedora, si los guardó ella (no los que cambió la agencia)
         $today = (float) (Setting::get('rate_binance_usd') ?? 0);
-        $payments = $order->payments()->where('method', PaymentAccounts::METHOD)->get()
+        $basis = self::basis($order);
+        $source = $basis !== null && $basis->isNotEmpty()
+            ? $basis->map(fn (array $p) => (object) ['method' => PaymentAccounts::METHOD, 'amount' => $p['amount'] ?? 0, 'rate' => $p['rate'] ?? null, 'binance_usd_rate' => $p['binance_usd_rate'] ?? null])
+            : $order->payments()->where('method', PaymentAccounts::METHOD)->get();
+        $payments = $source
             ->map(fn ($p) => ['method' => $p->method, 'amount' => (float) $p->amount, 'rate' => (float) $p->rate ?: ((float) $p->binance_usd_rate ?: $today)]);
 
         return \App\Services\Payments\PaymentAccountRules::orderBs($payments);

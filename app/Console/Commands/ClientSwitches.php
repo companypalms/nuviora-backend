@@ -6,9 +6,10 @@ use App\Services\Clients\ClientTemplates;
 use Illuminate\Console\Command;
 
 /**
- * CLIENTE (S4 + S9): los dos interruptores de los mensajes al cliente, sin buscar la pantalla. Al publicar quedan APAGADOS:
- * «Preguntar al cliente» espera a que el dueño importe el flujo nuevo de n8n (con el viejo, el cliente de un pedido que salió y
- * se canceló recibe `cancelado_basico` y además la pregunta). Después, un solo comando los enciende:
+ * CLIENTE (S4 + S9): los dos interruptores de los mensajes al cliente, sin buscar la pantalla. Revisión 2 (dueño, 15/12/2026:
+ * «dame la versión ya con los interruptores encendidos»): al publicar quedan ENCENDIDOS (la migración los enciende). Con el flujo
+ * viejo de n8n, el cliente de un pedido que salió y se canceló recibe `cancelado_basico` y la pregunta no sale (un solo
+ * mensaje); sale cuando el dueño importa el flujo nuevo. Este comando dice cómo están y los apaga o enciende:
  *
  *   php artisan clientes:interruptores                     cómo están y sus plantillas en Meta (no cambia nada)
  *   php artisan clientes:interruptores --encender          enciende los dos (o --encender=pregunta / --encender=aviso)
@@ -53,8 +54,10 @@ class ClientSwitches extends Command
             $this->show($state);
         }
         if (ClientTemplates::on('question')) {
-            $this->line('Recuerda: con «Preguntar al cliente» encendido, tu n8n debe tener el flujo nuevo (el que lee «pregunta_entrega»).'
-                . ' Con el viejo, el cliente recibe «cancelado_basico» y además la pregunta.');
+            $old = ClientTemplates::oldN8nSkips();
+            $this->line('Recuerda: la pregunta sale cuando tu n8n tiene el flujo nuevo (el que lee «pregunta_entrega»). Con el viejo, al cliente'
+                . ' le llega «cancelado_basico» y la pregunta no sale (nunca le llegan los dos).'
+                . ($old > 0 ? " En los últimos 7 días, {$old} no salieron por eso: importa el flujo nuevo." : ''));
         }
 
         return self::SUCCESS;

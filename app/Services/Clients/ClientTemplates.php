@@ -20,8 +20,12 @@ use Illuminate\Support\Facades\Cache;
  * - `antes_de_recibir_pago_movil` (S9): al pasar a «En ruta», a quien paga por pago móvil: la cuenta de la tienda y el monto en
  *   bolívares («Nunca» el monto en dólares, la tasa ni el BCV).
  *
- * Los interruptores nacen apagados: «Preguntar al cliente» (S4) y «Avisar al cliente antes de recibir» (S9). Encendidos, si la
- * plantilla no está «Activa» (aprobada) en Meta, no se manda nada y la pantalla lo dice. Ninguna nombra a una IA.
+ * Los interruptores: «Preguntar al cliente» (S4) y «Avisar al cliente antes de recibir» (S9). CLIENTE (revisión 2; dueño,
+ * 15/12/2026: «dame la versión ya con los interruptores encendidos para yo no tener que hacer mucho»): al publicar quedan
+ * ENCENDIDOS (la migración 2026_12_15_093723_clients_switches_on_at_publish); el dueño los apaga en «Piezas en la calle» o con
+ * `php artisan clientes:interruptores --apagar`. Encendidos, si la plantilla no está «Activa» (aprobada) en Meta, no se manda
+ * nada y la pantalla lo dice. Con el flujo viejo de n8n, al cliente le llega `cancelado_basico` y la pregunta no sale (un solo
+ * mensaje, DeliveryQuestion::n8nSentCancelled): sale cuando el dueño importa el flujo nuevo. Ninguna nombra a una IA.
  */
 class ClientTemplates
 {
@@ -95,7 +99,23 @@ class ClientTemplates
             'templates' => $templates,
             // Encendido, pero sin la plantilla aprobada: no manda nada (y lo dice)
             'ready' => $since !== '' && collect($templates)->every(fn ($t) => $t['active']),
+            // CLIENTE (revisión 2): las preguntas de los últimos 7 días que no salieron porque n8n todavía tiene el flujo viejo
+            // (al cliente le llegó `cancelado_basico`): mientras haya, al dueño le falta importar el flujo nuevo
+            'n8n_old' => $switch === 'question' ? self::oldN8nSkips() : 0,
         ];
+    }
+
+    /** Cuántas preguntas de los últimos 7 días no salieron porque ya le había llegado `cancelado_basico` de n8n (el flujo viejo). */
+    public static function oldN8nSkips(): int
+    {
+        try {
+            return \App\Support\SchemaCheck::hasTable('delivery_checks')
+                ? \App\Models\DeliveryCheck::where('status', 'skipped')->where('skip_reason', 'like', 'Ya le llegó «' . DeliveryQuestion::N8N_CANCELLED . '»%')
+                    ->where('updated_at', '>=', now()->subDays(7))->count()
+                : 0;
+        } catch (\Throwable) {
+            return 0;
+        }
     }
 
     /** El dueño lo enciende o lo apaga. Queda en el registro del inventario, como «Por devolver». */

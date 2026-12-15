@@ -216,7 +216,8 @@ it('«Pagar a las agencias» (inventario-14): las piezas al precio de venta, lo 
 
     expect($row['open'])->toBe(1)
         ->and($row['open_value'])->toBe(20.0) // al precio de venta, no al costo (5)
-        ->and($row['charged_value'])->toBe(20.0) // la venta no reportada por descontar
+        ->and($row['charged_value'])->toBe(0.0) // revisión 2: la venta no reportada no es una pieza: va en su propio renglón
+        ->and($row['sales'])->toBe(1)->and($row['sales_value'])->toBe(20.0)
         ->and($row['overflow'])->toBe(20.0);
 });
 
