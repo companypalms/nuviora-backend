@@ -49,6 +49,7 @@ class Watchman
         'delivered_changed' => 'Una entrega que se cambió',
         'fast_count' => 'Un conteo firmado demasiado rápido',
         'delivered_unreported' => 'Posible entrega no reportada',
+        ...TheftAlarms::KINDS, // S8: las alarmas de robo nuevas
     ];
 
     public function __construct(private WatchAi $ai)
@@ -62,15 +63,29 @@ class Watchman
         return $v === null || !in_array($v, [false, 0, '0', 'false', 'off'], true);
     }
 
-    /** @return array{alerts: int, checked: int, explained: int, verdict: ?string} */
+    /**
+     * S8 (dueño, 15/12/2026; `negocio-8`): sin el punto cero el vigilante completo no corre, pero las alarmas de robo sí, con su
+     * propio interruptor (TheftAlarms): las señales que no necesitan conteos, las nuevas de la S8 y la IA que lee al cliente.
+     * Sin el reporte de la mañana ni la explicación de los faltantes (verdict null).
+     *
+     * @return array{alerts: int, checked: int, explained: int, verdict: ?string}
+     */
     public function run(): array
     {
-        if (!self::enabled() || !StockCounts::enabled()) {
+        $full = self::enabled() && StockCounts::enabled();
+        $alarms = TheftAlarms::on();
+        if (!$full && !$alarms) {
             return ['alerts' => 0, 'checked' => 0, 'explained' => 0, 'verdict' => null];
         }
-        $alerts = $this->signals();
+        $alerts = $this->signals($full ? null : TheftAlarms::FROM_WATCH);
+        if ($alarms) {
+            $alerts += app(TheftAlarms::class)->signals();
+        }
         $checked = $this->conversations();
         $alerts += $checked['alerts'];
+        if (!$full) {
+            return ['alerts' => $alerts, 'checked' => $checked['checked'], 'explained' => 0, 'verdict' => null];
+        }
         $explained = $this->explainOpen();
         $report = $this->report();
 
@@ -79,9 +94,11 @@ class Watchman
 
     // ── Las señales con números ────────────────────────────────────────────────────────────────────────────────────
 
-    public function signals(): int
+    /** @param  list<string>|null  $only  S8: solo esas señales (sin el punto cero, las que no necesitan conteos); null = todas */
+    public function signals(?array $only = null): int
     {
         $n = 0;
+        $runs = fn (string $kind) => $only === null || in_array($kind, $only, true);
         $agencies = User::whereHas('role', fn ($q) => $q->where('description', 'Agencia'))->pluck('names', 'id');
         $street = DB::table('statuses')->whereIn('description', HoldRelease::STREET)->pluck('id')->all();
         $week = now()->format('o-W');
@@ -89,109 +106,121 @@ class Watchman
         $base = now()->subDays(63);
 
         // 1. Rechazos o cancelaciones después de salir con el motorizado
-        $departures = fn (int $agency, Carbon $a, Carbon $b) => DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
-            ->where('o.agency_id', $agency)->whereIn('l.to_status_id', $street ?: [0])->whereBetween('l.created_at', [$a, $b])->distinct()->count('l.order_id');
-        $returns = fn (int $agency, Carbon $a, Carbon $b) => CustodyCase::where('agency_id', $agency)->where('kind', 'return')->whereBetween('created_at', [$a, $b])
-            ->distinct()->count('order_id');
-        $all = ['out' => 0, 'back' => 0];
-        $perAgency = [];
-        foreach ($agencies as $id => $name) {
-            $perAgency[$id] = ['out' => $departures($id, $from, now()), 'back' => $returns($id, $from, now()),
-                'base_out' => $departures($id, $base, $from), 'base_back' => $returns($id, $base, $from)];
-            $all['out'] += $perAgency[$id]['out'];
-            $all['back'] += $perAgency[$id]['back'];
-        }
-        foreach ($perAgency as $id => $r) {
-            if ($r['out'] < 5) {
-                continue;
+        if ($runs('post_street_returns')) {
+            $departures = fn (int $agency, Carbon $a, Carbon $b) => DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
+                ->where('o.agency_id', $agency)->whereIn('l.to_status_id', $street ?: [0])->whereBetween('l.created_at', [$a, $b])->distinct()->count('l.order_id');
+            $returns = fn (int $agency, Carbon $a, Carbon $b) => CustodyCase::where('agency_id', $agency)->where('kind', 'return')->whereBetween('created_at', [$a, $b])
+                ->distinct()->count('order_id');
+            $all = ['out' => 0, 'back' => 0];
+            $perAgency = [];
+            foreach ($agencies as $id => $name) {
+                $perAgency[$id] = ['out' => $departures($id, $from, now()), 'back' => $returns($id, $from, now()),
+                    'base_out' => $departures($id, $base, $from), 'base_back' => $returns($id, $base, $from)];
+                $all['out'] += $perAgency[$id]['out'];
+                $all['back'] += $perAgency[$id]['back'];
             }
-            $rate = $r['back'] / $r['out'];
-            $baseRate = $r['base_out'] ? $r['base_back'] / $r['base_out'] : 0.0;
-            $othersOut = $all['out'] - $r['out'];
-            $others = $othersOut > 0 ? ($all['back'] - $r['back']) / $othersOut : null;
-            if ($rate >= 0.10 && $rate >= max(2 * $baseRate, $baseRate + 0.05)) {
-                $orders = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('created_at', '>=', $from)->orderByDesc('id')->limit(10)
-                    ->get(['order_id', 'why'])->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . " · {$c->why}")->unique()->values()->all();
-                $n += $this->alert('post_street_returns', "post_street_returns|{$id}|{$week}", $id,
-                    "{$agencies[$id]}: " . round($rate * 100) . ' % de lo que salió con el motorizado volvió esta semana (lo normal suyo es ' . round($baseRate * 100) . ' %)',
-                    ['lines' => array_merge([
-                        "Esta semana salieron {$r['out']} pedidos con el motorizado y {$r['back']} volvieron (rechazados o cancelados).",
-                        'En las 8 semanas anteriores volvía el ' . round($baseRate * 100) . ' %.',
-                        $others !== null ? 'En las otras agencias, esta semana, el ' . round($others * 100) . ' %.' : null,
-                    ], $orders)], min(95, 50 + (int) round(($rate - $baseRate) * 200)));
+            foreach ($perAgency as $id => $r) {
+                if ($r['out'] < 5) {
+                    continue;
+                }
+                $rate = $r['back'] / $r['out'];
+                $baseRate = $r['base_out'] ? $r['base_back'] / $r['base_out'] : 0.0;
+                $othersOut = $all['out'] - $r['out'];
+                $others = $othersOut > 0 ? ($all['back'] - $r['back']) / $othersOut : null;
+                if ($rate >= 0.10 && $rate >= max(2 * $baseRate, $baseRate + 0.05)) {
+                    $orders = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('created_at', '>=', $from)->orderByDesc('id')->limit(10)
+                        ->get(['order_id', 'why'])->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . " · {$c->why}")->unique()->values()->all();
+                    $n += $this->alert('post_street_returns', "post_street_returns|{$id}|{$week}", $id,
+                        "{$agencies[$id]}: " . round($rate * 100) . ' % de lo que salió con el motorizado volvió esta semana (lo normal suyo es ' . round($baseRate * 100) . ' %)',
+                        ['lines' => array_merge([
+                            "Esta semana salieron {$r['out']} pedidos con el motorizado y {$r['back']} volvieron (rechazados o cancelados).",
+                            'En las 8 semanas anteriores volvía el ' . round($baseRate * 100) . ' %.',
+                            $others !== null ? 'En las otras agencias, esta semana, el ' . round($others * 100) . ' %.' : null,
+                        ], $orders)], min(95, 50 + (int) round(($rate - $baseRate) * 200)));
+                }
             }
         }
 
         // 2. Devoluciones tarde o perdidas
-        foreach ($agencies as $id => $name) {
-            $late = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('updated_at', '>=', $from)
-                ->where(fn ($q) => $q->where('status', 'late')->orWhereIn('no_reason', ['lost_street', 'client_has'])->orWhereIn('decision', ['lost', 'charge']))->get();
-            if ($late->count() >= 2) {
-                $n += $this->alert('late_returns', "late_returns|{$id}|{$week}", $id,
-                    "{$name}: {$late->count()} piezas que no volvieron a tiempo o se perdieron esta semana",
-                    ['lines' => $late->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . ' · '
-                        . ($c->no_reason ? CustodyCases::REASONS[$c->no_reason] : ($c->decision ? 'decidida: ' . $c->decision : 'vencida')))->all()], 60 + min(30, $late->count() * 5));
+        if ($runs('late_returns')) {
+            foreach ($agencies as $id => $name) {
+                $late = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('updated_at', '>=', $from)
+                    ->where(fn ($q) => $q->where('status', 'late')->orWhereIn('no_reason', ['lost_street', 'client_has'])->orWhereIn('decision', ['lost', 'charge']))->get();
+                if ($late->count() >= 2) {
+                    $n += $this->alert('late_returns', "late_returns|{$id}|{$week}", $id,
+                        "{$name}: {$late->count()} piezas que no volvieron a tiempo o se perdieron esta semana",
+                        ['lines' => $late->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . ' · '
+                            . ($c->no_reason ? CustodyCases::REASONS[$c->no_reason] : ($c->decision ? 'decidida: ' . $c->decision : 'vencida')))->all()], 60 + min(30, $late->count() * 5));
+                }
             }
         }
 
         // 3. El mismo producto y talla falta en dos conteos o más
-        $repeat = CustodyCase::where('kind', 'count_short')->where('created_at', '>=', now()->subDays(60))
-            ->get(['agency_id', 'product_id', 'variant_id', 'count_id', 'quantity'])->groupBy(fn ($c) => "{$c->agency_id}|{$c->product_id}|" . (int) $c->variant_id);
-        foreach ($repeat as $key => $group) {
-            if ($group->pluck('count_id')->unique()->count() < 2) {
-                continue;
+        if ($runs('repeat_shortage')) {
+            $repeat = CustodyCase::where('kind', 'count_short')->where('created_at', '>=', now()->subDays(60))
+                ->get(['agency_id', 'product_id', 'variant_id', 'count_id', 'quantity'])->groupBy(fn ($c) => "{$c->agency_id}|{$c->product_id}|" . (int) $c->variant_id);
+            foreach ($repeat as $key => $group) {
+                if ($group->pluck('count_id')->unique()->count() < 2) {
+                    continue;
+                }
+                $first = $group->first();
+                $n += $this->alert('repeat_shortage', "repeat_shortage|{$key}|" . $group->max('count_id'), (int) $first->agency_id,
+                    ($agencies[$first->agency_id] ?? 'Una agencia') . ': ' . $this->piece((int) $first->product_id, $first->variant_id) . ' faltó en '
+                    . $group->pluck('count_id')->unique()->count() . ' conteos (' . $group->sum('quantity') . ' piezas)',
+                    ['lines' => $group->map(fn ($c) => "Conteo #{$c->count_id}: faltaron {$c->quantity}")->all()], 80, (int) $first->product_id);
             }
-            $first = $group->first();
-            $n += $this->alert('repeat_shortage', "repeat_shortage|{$key}|" . $group->max('count_id'), (int) $first->agency_id,
-                ($agencies[$first->agency_id] ?? 'Una agencia') . ': ' . $this->piece((int) $first->product_id, $first->variant_id) . ' faltó en '
-                . $group->pluck('count_id')->unique()->count() . ' conteos (' . $group->sum('quantity') . ' piezas)',
-                ['lines' => $group->map(fn ($c) => "Conteo #{$c->count_id}: faltaron {$c->quantity}")->all()], 80, (int) $first->product_id);
         }
 
         // 4. Recepciones que llegan cortas del mismo origen o del mismo proveedor
-        $month = now()->format('Y-m');
-        $shortTransfers = CustodyCase::where('kind', 'transfer_short')->where('created_at', '>=', now()->subDays(30))->get(['transfer_id', 'quantity', 'agency_id']);
-        foreach ($shortTransfers->groupBy(fn ($c) => (int) DB::table('inventory_transfers')->where('id', $c->transfer_id)->value('from_warehouse_id')) as $origin => $group) {
-            if ($group->pluck('transfer_id')->unique()->count() >= 2) {
-                $name = (string) DB::table('warehouses')->where('id', $origin)->value('name');
-                $n += $this->alert('short_receipts', "short_receipts|w{$origin}|{$month}|" . $group->pluck('transfer_id')->unique()->count(), null,
-                    "Los traslados desde {$name} llegan cortos: " . $group->pluck('transfer_id')->unique()->count() . ' traslados en 30 días (' . $group->sum('quantity') . ' piezas)',
-                    ['lines' => $group->map(fn ($c) => "Traslado #{$c->transfer_id}: faltaron {$c->quantity}")->all()], 65);
+        if ($runs('short_receipts')) {
+            $month = now()->format('Y-m');
+            $shortTransfers = CustodyCase::where('kind', 'transfer_short')->where('created_at', '>=', now()->subDays(30))->get(['transfer_id', 'quantity', 'agency_id']);
+            foreach ($shortTransfers->groupBy(fn ($c) => (int) DB::table('inventory_transfers')->where('id', $c->transfer_id)->value('from_warehouse_id')) as $origin => $group) {
+                if ($group->pluck('transfer_id')->unique()->count() >= 2) {
+                    $name = (string) DB::table('warehouses')->where('id', $origin)->value('name');
+                    $n += $this->alert('short_receipts', "short_receipts|w{$origin}|{$month}|" . $group->pluck('transfer_id')->unique()->count(), null,
+                        "Los traslados desde {$name} llegan cortos: " . $group->pluck('transfer_id')->unique()->count() . ' traslados en 30 días (' . $group->sum('quantity') . ' piezas)',
+                        ['lines' => $group->map(fn ($c) => "Traslado #{$c->transfer_id}: faltaron {$c->quantity}")->all()], 65);
+                }
             }
-        }
-        $shortPurchases = CustodyCase::whereIn('kind', ['purchase_short', 'purchase_diff'])->where('created_at', '>=', now()->subDays(30))->get(['purchase_id', 'quantity']);
-        foreach ($shortPurchases->groupBy(fn ($c) => (int) DB::table('inventory_purchases')->where('id', $c->purchase_id)->value('supplier_id')) as $supplier => $group) {
-            if ($group->pluck('purchase_id')->unique()->count() >= 2) {
-                $name = (string) DB::table('suppliers')->where('id', $supplier)->value('name');
-                $n += $this->alert('short_receipts', "short_receipts|s{$supplier}|{$month}|" . $group->pluck('purchase_id')->unique()->count(), null,
-                    "Las compras a {$name} no cuadran con la factura: " . $group->pluck('purchase_id')->unique()->count() . ' compras en 30 días',
-                    ['lines' => $group->map(fn ($c) => "Compra #{$c->purchase_id}: {$c->quantity} piezas de diferencia")->all()], 60);
+            $shortPurchases = CustodyCase::whereIn('kind', ['purchase_short', 'purchase_diff'])->where('created_at', '>=', now()->subDays(30))->get(['purchase_id', 'quantity']);
+            foreach ($shortPurchases->groupBy(fn ($c) => (int) DB::table('inventory_purchases')->where('id', $c->purchase_id)->value('supplier_id')) as $supplier => $group) {
+                if ($group->pluck('purchase_id')->unique()->count() >= 2) {
+                    $name = (string) DB::table('suppliers')->where('id', $supplier)->value('name');
+                    $n += $this->alert('short_receipts', "short_receipts|s{$supplier}|{$month}|" . $group->pluck('purchase_id')->unique()->count(), null,
+                        "Las compras a {$name} no cuadran con la factura: " . $group->pluck('purchase_id')->unique()->count() . ' compras en 30 días',
+                        ['lines' => $group->map(fn ($c) => "Compra #{$c->purchase_id}: {$c->quantity} piezas de diferencia")->all()], 60);
+                }
             }
         }
 
         // 5. Entregas que después se cambiaron
-        $delivered = (int) DB::table('statuses')->where('description', OrderStatus::ENTREGADO)->value('id');
-        $statuses = DB::table('statuses')->pluck('description', 'id');
-        $changed = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
-            ->where('l.from_status_id', $delivered)->where('l.to_status_id', '<>', $delivered)->where('l.created_at', '>=', $from)->whereNotNull('o.agency_id')
-            ->get(['l.order_id', 'l.to_status_id', 'l.user_id', 'l.created_at', 'o.agency_id']);
-        $users = User::pluck('names', 'id');
-        foreach ($changed as $c) {
-            $label = Order::find($c->order_id)?->number_label ?? "#{$c->order_id}";
-            $n += $this->alert('delivered_changed', "delivered_changed|{$c->order_id}|{$c->created_at}", (int) $c->agency_id,
-                ($agencies[$c->agency_id] ?? 'Una agencia') . ": el pedido {$label} estaba «Entregado» y pasó a «" . ($statuses[$c->to_status_id] ?? '') . '»',
-                ['lines' => ['Lo cambió ' . ($users[$c->user_id] ?? 'alguien') . ' el ' . Carbon::parse($c->created_at)->format('d/m g:i a') . '.']], 60, null, (int) $c->order_id);
+        if ($runs('delivered_changed')) {
+            $delivered = (int) DB::table('statuses')->where('description', OrderStatus::ENTREGADO)->value('id');
+            $statuses = DB::table('statuses')->pluck('description', 'id');
+            $changed = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
+                ->where('l.from_status_id', $delivered)->where('l.to_status_id', '<>', $delivered)->where('l.created_at', '>=', $from)->whereNotNull('o.agency_id')
+                ->get(['l.order_id', 'l.to_status_id', 'l.user_id', 'l.created_at', 'o.agency_id']);
+            $users = User::pluck('names', 'id');
+            foreach ($changed as $c) {
+                $label = Order::find($c->order_id)?->number_label ?? "#{$c->order_id}";
+                $n += $this->alert('delivered_changed', "delivered_changed|{$c->order_id}|{$c->created_at}", (int) $c->agency_id,
+                    ($agencies[$c->agency_id] ?? 'Una agencia') . ": el pedido {$label} estaba «Entregado» y pasó a «" . ($statuses[$c->to_status_id] ?? '') . '»',
+                    ['lines' => ['Lo cambió ' . ($users[$c->user_id] ?? 'alguien') . ' el ' . Carbon::parse($c->created_at)->format('d/m g:i a') . '.']], 60, null, (int) $c->order_id);
+            }
         }
 
         // 6. Conteos firmados en un tiempo imposible (menos de 3 segundos por casilla, con 10 casillas o más)
-        foreach (StockCount::whereNotNull('started_at')->whereNotNull('submitted_at')->where('submitted_at', '>=', $from)->where('kind', '<>', 'owner')->get() as $count) {
-            $lines = $count->lines()->count();
-            $seconds = $count->started_at->diffInSeconds($count->submitted_at);
-            if ($lines >= 10 && $seconds < $lines * 3) {
-                $n += $this->alert('fast_count', "fast_count|{$count->id}", (int) $count->agency_id,
-                    ($agencies[$count->agency_id] ?? 'Una agencia') . ": firmó un conteo de {$lines} casillas en " . max(1, (int) round($seconds)) . ' segundos',
-                    ['lines' => ["Conteo #{$count->id}: abrió la lista el " . $count->started_at->format('d/m g:i:s a') . ' y firmó el ' . $count->submitted_at->format('d/m g:i:s a') . '.',
-                        'Contar de verdad lleva al menos unos segundos por talla: puede que solo haya escrito los números.']], 70);
+        if ($runs('fast_count')) {
+            foreach (StockCount::whereNotNull('started_at')->whereNotNull('submitted_at')->where('submitted_at', '>=', $from)->where('kind', '<>', 'owner')->get() as $count) {
+                $lines = $count->lines()->count();
+                $seconds = $count->started_at->diffInSeconds($count->submitted_at);
+                if ($lines >= 10 && $seconds < $lines * 3) {
+                    $n += $this->alert('fast_count', "fast_count|{$count->id}", (int) $count->agency_id,
+                        ($agencies[$count->agency_id] ?? 'Una agencia') . ": firmó un conteo de {$lines} casillas en " . max(1, (int) round($seconds)) . ' segundos',
+                        ['lines' => ["Conteo #{$count->id}: abrió la lista el " . $count->started_at->format('d/m g:i:s a') . ' y firmó el ' . $count->submitted_at->format('d/m g:i:s a') . '.',
+                            'Contar de verdad lleva al menos unos segundos por talla: puede que solo haya escrito los números.']], 70);
+                }
             }
         }
 

@@ -258,7 +258,8 @@ class CustodyController extends Controller
         $agencyId = (int) $request->query('agency_id') ?: null;
 
         return response()->json(['status' => true, 'data' => $this->custody->overview($agencyId, trim((string) $request->query('q')) ?: null)
-            + ['switch' => CustodyCases::switchState()]]); // .218: el interruptor de «Por devolver»
+            + ['switch' => CustodyCases::switchState(), // .218: el interruptor de «Por devolver»
+                'alarms' => \App\Services\Inventory\Watch\TheftAlarms::state()]]); // S8: cómo están las alarmas de robo
     }
 
     /** POST /custody/switch (el dueño, .218): enciende o apaga «Por devolver» sin el punto cero. */
