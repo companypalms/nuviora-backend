@@ -27,7 +27,7 @@ class ReceiptCheck extends Model
         'issues' => 'array',
         'amount' => 'float',
         'reviewed_at' => 'datetime',
-        // Plan .226 (dinero-2): desde cuándo está en la fila de «Revisar otra vez» (null: en la de siempre)
+        // .234 (dinero-2): desde cuándo está en la fila de «Revisar otra vez» (null: en la de siempre)
         'retry_queued_at' => 'datetime',
     ];
 

@@ -71,11 +71,11 @@ final class ReminderRules
         'approvals' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Comprobantes y vueltos por aprobar',
-            // plan .226 (dinero-16): lo que frena y lo que solo avisa, por separado
+            // .234 (dinero-16): lo que frena y lo que solo avisa, por separado
             'help' => 'Los comprobantes que frenan la entrega no dejan entregar esa orden hasta que los apruebes o se revisen otra vez; los que solo avisan (fecha vieja, otro banco, pagó un poco de más, foto repetida) no frenan nada. Un vuelto por validar frena la orden; uno por pagar espera que se le devuelva al cliente.',
             'link' => '/por-aprobar',
         ],
-        // Plan .226 (dinero-3 = ia-2; dueño, 14/12/2026): si OpenAI falla, las entregas siguen frenadas, pero aquí se dice (solo
+        // .234 (dinero-3 = ia-2; dueño, 14/12/2026): si OpenAI falla, las entregas siguen frenadas, pero aquí se dice (solo
         // sale si hoy falló alguna vez). Nunca se tilda solo: lo marca el dueño ('auto' false: no dice «se tilda solo»)
         'ai_failures' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => false,
@@ -83,7 +83,7 @@ final class ReminderRules
             'help' => 'OpenAI no contestó: puede ser la clave, el saldo o que OpenAI está caído. Mientras falle, los comprobantes quedan «Sin revisar» y, con la revisión en «Frena la entrega», esas entregas siguen frenadas hasta que los revises otra vez o los apruebes; los encargos, el análisis y los reportes salen con plantilla o con los números.',
             'link' => '/por-aprobar',
         ],
-        // Plan .226 (dinero-2): el trabajador de la cola que lee los comprobantes está parado o muy atrasado (solo sale si algún
+        // .234 (dinero-2): el trabajador de la cola que lee los comprobantes está parado o muy atrasado (solo sale si algún
         // comprobante lleva más de 10 minutos «Revisando» en la fila de siempre; se va solo)
         'receipts_reader' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
@@ -482,10 +482,10 @@ final class ReminderRules
                     $out['details'] = 'Revisa los comprobantes, los vueltos por validar y los vueltos por pagar.';
                 }
                 $out['actions'] = [['label' => 'Ir a Por aprobar', 'link' => $rule['link']]];
-                // plan .226 (la decisión del dueño): el pago del formulario con la tasa rara se aprueba en el pedido o ahí
+                // .234 (la decisión del dueño): el pago del formulario con la tasa rara se aprueba en el pedido o ahí
                 if ($isToday && (int) ($facts['approvals']['rate_holds'] ?? 0) > 0) {
                     $out['actions'][] = ['label' => 'Ir a Formulario de la tienda', 'link' => '/formulario-tienda'];
-                    // revisión del plan .226 (15/12/2026): cuáles son, porque «Pedidos del formulario» solo lista los últimos 30
+                    // revisión de la .234 (15/12/2026): cuáles son, porque «Pedidos del formulario» solo lista los últimos 30
                     $out['lines'] = array_map(fn (string $name) => ['label' => $name, 'value' => '', 'note' => 'pagó con la tasa rara: no se entrega hasta que apruebes el pago'],
                         $facts['approvals']['rate_hold_orders'] ?? []);
                 }
@@ -949,11 +949,11 @@ final class ReminderRules
     {
         $parts = [];
         if (array_key_exists('receipts_blocking', $counts)) {
-            // plan .226 (dinero-16): lo que frena una entrega y lo que solo avisa, por separado (en «observe», lo que frenaría)
+            // .234 (dinero-16): lo que frena una entrega y lo que solo avisa, por separado (en «observe», lo que frenaría)
             $blocking = (int) $counts['receipts_blocking'];
             $notice = (int) ($counts['receipts_notice'] ?? 0);
             if ($blocking > 0) {
-                // revisión del plan .226 (15/12/2026): apagada no es «solo avisa»
+                // revisión de la .234 (15/12/2026): apagada no es «solo avisa»
                 $why = ($counts['mode'] ?? 'enforce') === 'off' ? '(hoy la revisión está apagada)' : '(hoy la revisión solo avisa)';
                 $parts[] = ($counts['mode'] ?? 'enforce') === 'enforce'
                     ? ($blocking === 1 ? '1 comprobante frena una entrega' : "{$blocking} comprobantes frenan una entrega")
@@ -965,7 +965,7 @@ final class ReminderRules
         } elseif (($counts['receipts'] ?? 0) > 0) {
             $parts[] = $counts['receipts'] === 1 ? '1 comprobante por revisar' : "{$counts['receipts']} comprobantes por revisar";
         }
-        // plan .226, la decisión del dueño (14/12/2026): el pago del formulario con la tasa rara no se entrega sin su aprobación
+        // .234, la decisión del dueño (14/12/2026): el pago del formulario con la tasa rara no se entrega sin su aprobación
         if (($holds = (int) ($counts['rate_holds'] ?? 0)) > 0) {
             $parts[] = $holds === 1 ? '1 pago del formulario con la tasa rara espera tu aprobación' : "{$holds} pagos del formulario con la tasa rara esperan tu aprobación";
         }

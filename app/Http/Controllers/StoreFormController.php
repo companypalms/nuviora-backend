@@ -313,7 +313,7 @@ class StoreFormController extends Controller
                 // revisó" solo cuando el pago quedó bien o aprobado: si volvieron a guardar el pago con la tasa de hoy, el aviso de la
                 // tasa se va pero manda el monto ("Monto insuficiente"), y eso también falta revisarlo
                 'rate' => $f->rate, 'system_rate' => $f->system_rate, 'rate_gap_pct' => StorefrontRules::rateGap($f->rate, $f->system_rate),
-                // Plan .226 (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»): en cualquier modo de la revisión (también
+                // .234 (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»): en cualquier modo de la revisión (también
                 // apagada), «pending» hasta que el Admin apruebe el pago («Aprobar el pago», aquí o en el pedido)
                 'rate_review' => $f->payment === StorefrontOrder::PREPAID && StorefrontRules::rateOff($f->rate, $f->system_rate)
                     ? (PrepaidState::needsRateApproval((int) $f->order_id) === null ? 'done' : 'pending') : null])->all();

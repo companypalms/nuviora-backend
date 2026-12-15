@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan `.226`, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»; 15/12/2026: «Solo yo… soy el único
+ * `.234`, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»; 15/12/2026: «Solo yo… soy el único
  * que tiene ese poder»): cuándo y quién aprobó el pago por adelantado del formulario con la tasa que se alejó más de 5 % de la
  * Binance del sistema («Aprobar el pago»). Solo agrega estas dos columnas: al volver atrás el código, se quedan.
  */

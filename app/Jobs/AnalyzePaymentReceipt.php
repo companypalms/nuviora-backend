@@ -22,7 +22,7 @@ use Throwable;
  * seguridad, encola otra lectura completa con el de respaldo (Fran, 2026-10-09: Luna → Sol → revisión manual). Cada
  * lectura va en su propio trabajo, para no pasar el tiempo límite.
  *
- * Plan `.226` (dueño, 14/12/2026):
+ * `.234` (dueño, 14/12/2026):
  * - dinero-1: en «enforce», la foto del repartidor se lee en el momento (readNow), dentro de la subida, hasta 30 segundos; así
  *   el «Entregado» que su app pide enseguida ya encuentra la revisión terminada. Lo que no alcanza sigue en la cola de siempre.
  * - dinero-2: «Revisar otra vez» (requeue) va por su propia fila (RETRY_QUEUE), que lee un trabajador de corta vida que el reloj
@@ -34,10 +34,10 @@ class AnalyzePaymentReceipt implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable;
 
-    /** Plan .226: la fila de «Revisar otra vez» (uno por uno o «Revisar otra vez todos»). */
+    /** .234: la fila de «Revisar otra vez» (uno por uno o «Revisar otra vez todos»). */
     public const RETRY_QUEUE = 'receipts-retry';
 
-    /** Plan .226: ninguna llamada de la lectura al momento espera más que esto… */
+    /** .234: ninguna llamada de la lectura al momento espera más que esto… */
     private const NOW_CALL_SECONDS = 25;
 
     /** …ni empieza otra si quedan menos de estos segundos. */
@@ -52,7 +52,7 @@ class AnalyzePaymentReceipt implements ShouldQueue
     /** Lectura completa con el modelo de respaldo. */
     public bool $escalate = false;
 
-    /** Plan .226: la marca del envío a «Revisar otra vez» (retry_queued_at). Los trabajos de antes no la traen: null. */
+    /** .234: la marca del envío a «Revisar otra vez» (retry_queued_at). Los trabajos de antes no la traen: null. */
     public ?string $retryToken = null;
 
     public function __construct(public int $receiptId, bool $reread = false, bool $escalate = false, ?string $retryToken = null)
@@ -81,7 +81,7 @@ class AnalyzePaymentReceipt implements ShouldQueue
     }
 
     /**
-     * Plan .226 (dinero-1): lee el comprobante ahora, dentro de la subida, hasta $seconds segundos (el repartidor en «enforce»).
+     * .234 (dinero-1): lee el comprobante ahora, dentro de la subida, hasta $seconds segundos (el repartidor en «enforce»).
      * Hace los mismos pasos que la cola (lectura, respaldo y relectura); cada llamada a OpenAI espera como mucho 25 segundos o
      * lo que queda, y no empieza otra si quedan menos de 5. Si no termina a tiempo o la IA falla, el paso que falta va a la cola
      * de siempre (con sus 3 intentos) y la revisión sigue «Revisando». El corte por tiempo no cuenta como falla de la IA.
@@ -115,7 +115,7 @@ class AnalyzePaymentReceipt implements ShouldQueue
     }
 
     /**
-     * Plan .226 (dinero-2): «Revisar otra vez» por la fila de «Revisar otra vez». Una sola actualización condicional: solo si no
+     * .234 (dinero-2): «Revisar otra vez» por la fila de «Revisar otra vez». Una sola actualización condicional: solo si no
      * se está leyendo (no está «Revisando», o está atascado). Devuelve false si ya se estaba leyendo: dos toques no lo mandan
      * dos veces.
      */
@@ -138,7 +138,7 @@ class AnalyzePaymentReceipt implements ShouldQueue
     public function handle(ReceiptReader $reader, ReceiptChecker $checker): void
     {
         if ($this->stale()) {
-            return; // plan .226: ya se mandó a «Revisar otra vez»: esta lectura vieja no hace nada
+            return; // .234: ya se mandó a «Revisar otra vez»: esta lectura vieja no hace nada
         }
         $then = $this->step($reader, $checker);
         if ($then) {
@@ -192,7 +192,7 @@ class AnalyzePaymentReceipt implements ShouldQueue
         return $then;
     }
 
-    /** Plan .226: si este trabajo ya no vale (el comprobante se mandó a «Revisar otra vez» después de encolarlo). */
+    /** .234: si este trabajo ya no vale (el comprobante se mandó a «Revisar otra vez» después de encolarlo). */
     private function stale(): bool
     {
         $check = ReceiptCheck::where('payment_receipt_id', $this->receiptId)->first();
@@ -205,7 +205,7 @@ class AnalyzePaymentReceipt implements ShouldQueue
     {
         Log::warning('Revisión ' . ($this->reread ? '(segunda lectura) ' : ($this->escalate ? '(modelo de respaldo) ' : '')) . "del comprobante {$this->receiptId} falló: " . $e->getMessage());
         if ($this->stale()) {
-            return; // plan .226: otra lectura más nueva de «Revisar otra vez» manda
+            return; // .234: otra lectura más nueva de «Revisar otra vez» manda
         }
         if ($this->reread || $this->escalate) {
             // Sin la segunda lectura (o sin el modelo de respaldo) vale lo de la primera

@@ -5,7 +5,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan `.226`, pregunta P3 (dueño, 15/12/2026: «Desde el mismo día que se publica»; y para todas las versiones: «dame la
+ * `.234`, pregunta P3 (dueño, 15/12/2026: «Desde el mismo día que se publica»; y para todas las versiones: «dame la
  * versión ya con los interruptores encendidos para yo no tener que hacer mucho»): al publicar, la revisión de comprobantes
  * queda en «enforce» (frena «Entregado» si el comprobante no está bien) sin tocar el .env del servidor. Es el ajuste
  * Payments\ReceiptMode::SETTING («receipt_checks.mode»), que manda sobre RECEIPT_CHECKS_MODE del .env; el dueño lo cambia o lo

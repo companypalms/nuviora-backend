@@ -15,7 +15,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\ComprobantesBase as CB;
 use Tests\Support\PedidosBase;
 
-// Plan .226 (dueño, 14/12/2026): «Por aprobar» › «Comprobantes» pone primero lo que frena una entrega y entran los «Revisando»
+// .234 (dueño, 14/12/2026): «Por aprobar» › «Comprobantes» pone primero lo que frena una entrega y entran los «Revisando»
 // atascados (dinero-16 y dinero-2); «Revisar otra vez» va por su propia fila y no se manda dos veces; «Revisar otra vez todos»
 // es solo del Admin (dinero-3); los mensajes de «No se puede entregar» (con el del repartidor, sin «Revisar otra vez»).
 
@@ -34,7 +34,7 @@ beforeEach(function () {
 afterEach(fn () => Carbon::setTestNow());
 
 /** Las 12 revisiones de la cola (una por pedido de Gigi): la clave dice qué es cada una. */
-function cola226(): array
+function cola234(): array
 {
     $mk = fn (string $status, array $issues = [], array $extra = [], array $order = []) => CB::revision(CB::pedido('En ruta', $order + ['agent_id' => 7]), $status, $issues, $extra);
     $old = fn (int $minutes) => ['created_at' => now()->subMinutes($minutes), 'updated_at' => now()->subMinutes($minutes)];
@@ -57,7 +57,7 @@ function cola226(): array
 
 describe('la cola de «Por aprobar» › «Comprobantes» (dinero-16 y dinero-2)', function () {
     it('entran los atascados; se cuenta aparte lo que frena y lo que solo avisa; el lector parado, solo la fila de siempre', function () {
-        $c = cola226();
+        $c = cola234();
         $ids = app(ApprovalQueues::class)->receipts()->pluck('id')->sort()->values()->all();
         $want = collect([1, 2, 3, 4, 5, 7, 9, 10, 12])->map(fn ($k) => $c[$k]->id)->sort()->values()->all();
         expect($ids)->toBe($want);
@@ -70,7 +70,7 @@ describe('la cola de «Por aprobar» › «Comprobantes» (dinero-16 y dinero-2)
     });
 
     it('GET /receipt-checks: primero lo que frena, con su etiqueta; el atascado lo dice; la vendedora no entra', function () {
-        $c = cola226();
+        $c = cola234();
         Sanctum::actingAs($this->admin);
         $r = $this->getJson('/api/receipt-checks')->assertOk();
         $rows = collect($r->json('checks'));
@@ -107,7 +107,7 @@ describe('la cola de «Por aprobar» › «Comprobantes» (dinero-16 y dinero-2)
 
 describe('«Revisar otra vez», por su propia fila (dinero-2)', function () {
     it('un atascado: lo manda cualquiera que ve la orden, una sola vez; el que no está atascado, no', function () {
-        $c = cola226();
+        $c = cola234();
         Sanctum::actingAs($this->gigi);
         $url = fn (ReceiptCheck $x) => "/api/orders/{$x->order_id}/receipt-checks/{$x->id}/retry";
 
@@ -134,7 +134,7 @@ describe('«Revisar otra vez», por su propia fila (dinero-2)', function () {
     });
 
     it('la lectura vieja que esperaba en la cola parada ya no llama a OpenAI; la de la fila nueva sí', function () {
-        $c = cola226();
+        $c = cola234();
         AnalyzePaymentReceipt::requeue($c[5]);
         Http::fake(['api.openai.com/*' => CB::respuesta(CB::leido())]);
 
@@ -203,7 +203,7 @@ describe('lo que dice «No se puede entregar» en «enforce»', function () {
     it('«No cuadra»: «que lo apruebe (borrarlo, solo el Admin)»; si fue a otra cuenta, «Solo el Admin» (P4)', function () {
         $order = CB::pedido();
         CB::revision($order, 'fail', [CB::aviso('amount', 'Monto insuficiente: el comprobante dice Bs. 700,00.', 'fail')]);
-        // revisión del plan .226: el Gerente y el Master lo aprueban, pero no lo borran
+        // revisión de la .234: el Gerente y el Master lo aprueban, pero no lo borran
         expect(app(ReceiptChecker::class)->deliveryBlockMessage($order->fresh()))
             ->toBe('No se puede entregar: Monto insuficiente: el comprobante dice Bs. 700,00. Pide a administración que lo apruebe (borrarlo, solo el Admin).');
 
@@ -317,8 +317,8 @@ it('la fila de «Revisar otra vez» tiene su lector de corta vida: cada minuto, 
         ->and((string) $worker->command)->toContain('--tries=3')->toContain('--timeout=80')->toContain('--max-time=540');
 });
 
-// Revisión del plan .226 (15/12/2026): lo que encontró la revisión antes de cerrar la versión.
-describe('revisión del plan .226', function () {
+// Revisión de la .234 (15/12/2026): lo que encontró la revisión antes de cerrar la versión.
+describe('revisión de la .234', function () {
     it('el comprobante de un pedido ya «Entregado» sigue en la cola, pero no frena ni cuenta en «frenan una entrega»', function () {
         $done = CB::revision(CB::pedido('Entregado'), 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')]);
         $open = CB::revision(CB::pedido('En ruta'), 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')]);

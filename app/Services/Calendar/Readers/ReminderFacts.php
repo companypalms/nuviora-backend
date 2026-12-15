@@ -175,7 +175,7 @@ class ReminderFacts
         $facts = ['rates' => $this->rates()];
         $facts['reconciliation'] = $this->pendingReconciliation($now);
         $facts['approvals'] = $this->approvals->counts();
-        // Plan .226 (dinero-3 y dinero-2): si la IA falló hoy y si el lector de comprobantes está parado (si falla, no salen)
+        // .234 (dinero-3 y dinero-2): si la IA falló hoy y si el lector de comprobantes está parado (si falla, no salen)
         try {
             $facts['ai_failures'] = app(\App\Services\Ai\AiHealth::class)->today();
         } catch (\Throwable $e) {

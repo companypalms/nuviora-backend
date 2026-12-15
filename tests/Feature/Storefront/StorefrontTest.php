@@ -1237,7 +1237,7 @@ describe('.223: la tasa que se aleja', function () {
         expect($this->sent)->toBe([])
             ->and(StorefrontOrder::first()->confirm_status)->toBeNull();
 
-        // plan .226 (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»): frena la entrega, en cualquier modo, hasta que
+        // .234 (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»): frena la entrega, en cualquier modo, hasta que
         // se apruebe el pago (antes decía «no frena la entrega»)
         foreach (['enforce', 'observe', 'off'] as $mode) {
             config(['services.receipt_checks.mode' => $mode]);
@@ -1277,7 +1277,7 @@ describe('.223: la tasa que se aleja', function () {
     it('aprobado con el pedido ya entregado: no le sale el «ya confirmamos»; sin entregar, sí', function (bool $entregado) {
         ($this->pagar)('300');
         ($this->leido)(15450);
-        // un pedido que la agencia entregó antes de que se aprobara el pago (con la .223 la tasa no frenaba; desde la .226 sí,
+        // un pedido que la agencia entregó antes de que se aprobara el pago (con la .223 la tasa no frenaba; desde la .234 sí,
         // así que aquí se pasa a «Entregado» directo en la base)
         $entregado && Order::first()->update(['status_id' => 2]);
         ($this->correr)();
@@ -1292,7 +1292,7 @@ describe('.223: la tasa que se aleja', function () {
             expect($this->sent)->toBe([])
                 ->and(DB::table('whatsapp_messages')->count())->toBe(0)
                 ->and(StorefrontOrder::first()->confirm_status)->toBeNull()
-                // no «Pago validado. En unos minutos le llega…»: no le va a llegar. Plan .226 (el punto 1 de la .223): ya se
+                // no «Pago validado. En unos minutos le llega…»: no le va a llegar. .234 (el punto 1 de la .223): ya se
                 // entregó, así que tampoco «Escríbele…»: «El pedido ya se entregó: no hace falta escribirle»
                 ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('delivered');
         } else {
@@ -1461,10 +1461,10 @@ describe('.223: la tasa que se aleja', function () {
         expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('done');
     });
 
-    // Plan .226, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»), con sus respuestas del 15/12/2026:
+    // .234, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»), con sus respuestas del 15/12/2026:
     // P1 (b) «Solo yo… soy el único que tiene ese poder» (solo el Admin aprueba ese pago) y P2 (a) «no se puede marcar
     // entregado si no está bien el comprobante» (se frena solo «Entregado», en los tres modos de la revisión)
-    describe('.226: la tasa rara no se entrega sin que el Admin apruebe el pago', function () {
+    describe('.234: la tasa rara no se entrega sin que el Admin apruebe el pago', function () {
         beforeEach(function () {
             (require database_path('migrations/2026_12_15_131325_add_rate_approval_to_storefront_orders.php'))->up();
             Schema::create('order_updates', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id')->nullable(),

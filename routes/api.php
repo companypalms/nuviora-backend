@@ -514,7 +514,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::post('/orders/{order}/receipt-checks/{check}/retry', [\App\Http\Controllers\ReceiptCheckController::class, 'retry'])->middleware('order.access');
     Route::post('/orders/{order}/receipt-checks/{check}/approve', [\App\Http\Controllers\ReceiptCheckController::class, 'approve'])->middleware('role:Admin,Gerente,Master');
     Route::get('/receipt-checks', [\App\Http\Controllers\ReceiptCheckController::class, 'index'])->middleware('role:Admin,Gerente,Master');
-    // Plan .226 (dueño, 14/12 y 15/12/2026): «Revisar otra vez todos» (solo el Admin, desde «Tu día»); el modo de la revisión,
+    // .234 (dueño, 14/12 y 15/12/2026): «Revisar otra vez todos» (solo el Admin, desde «Tu día»); el modo de la revisión,
     // que manda sobre el .env (solo el Admin lo cambia); y «Aprobar el pago» con la tasa rara del formulario (solo el Admin)
     Route::post('/receipt-checks/retry-all', [\App\Http\Controllers\ReceiptCheckController::class, 'retryAll'])->middleware(['role:Admin', 'throttle:5,1']);
     Route::get('/receipt-checks/mode', [\App\Http\Controllers\ReceiptCheckController::class, 'mode'])->middleware('role:Admin,Gerente,Master');

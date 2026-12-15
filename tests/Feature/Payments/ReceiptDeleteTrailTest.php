@@ -5,7 +5,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\ComprobantesBase as CB;
 use Tests\Support\PedidosBase;
 
-// Plan .226 (datos-3; dueño, 14/12/2026): borrar un comprobante deja rastro en el historial del pedido (quién, cuándo y qué
+// .234 (datos-3; dueño, 14/12/2026): borrar un comprobante deja rastro en el historial del pedido (quién, cuándo y qué
 // había dicho la IA), también si no era el último; y un «No cuadra» o una copia de otro pago solo los borra el Admin.
 
 beforeEach(function () {

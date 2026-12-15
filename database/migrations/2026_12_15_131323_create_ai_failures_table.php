@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan `.226` (dinero-3 = ia-2; dueño, 14/12/2026: si la IA falla, las entregas siguen frenadas pero «Tu día» lo avisa): cada
+ * `.234` (dinero-3 = ia-2; dueño, 14/12/2026: si la IA falla, las entregas siguen frenadas pero «Tu día» lo avisa): cada
  * llamada a OpenAI que vuelve con error o sin conexión, de cualquier parte del sistema (Ai\AiHealth la anota). Solo el mensaje
  * de error de OpenAI, nunca lo que se le mandó. Solo agrega esta tabla: al volver atrás el código, se queda.
  */

@@ -29,7 +29,7 @@ use App\Services\WhatsAppService;
  * con esa tasa, el "ya confirmamos tu pago" no sale solo hasta que administración apruebe un comprobante del pedido; con la
  * revisión automática apagada, la vendedora recibe también el aviso de las dos tasas. Y si se valida cuando la agencia ya lo
  * entregó (dueño, 14/12: "ya tiene su producto"), el "ya confirmamos tu pago" no sale.
- * Plan `.226`: con la tasa rara, espera a que el Admin apruebe el pago (PrepaidState::needsRateApproval); y un «Revisando» que
+ * `.234`: con la tasa rara, espera a que el Admin apruebe el pago (PrepaidState::needsRateApproval); y un «Revisando» que
  * administración aprobó ya no hace esperar (dinero-2).
  */
 class PrepaidMessages
@@ -81,7 +81,7 @@ class PrepaidMessages
             if ($state !== 'ok') {
                 if ($state === 'manual' && !$dryRun) {
                     // .223: si pagó con una tasa que se aleja más de 5 % de la del sistema, también el aviso con las dos tasas y los Bs.
-                    // Plan .226 (dueño, 14/12 y 15/12/2026): ese pago lo aprueba solo el Admin y sin eso no se entrega
+                    // .234 (dueño, 14/12 y 15/12/2026): ese pago lo aprueba solo el Admin y sin eso no se entrega
                     $hold = PrepaidState::needsRateApproval((int) $f->order_id);
                     $this->toSeller($f, $hold
                         ? 'La revisión automática de comprobantes está apagada. ' . StorefrontRules::rateIssue($hold->rate, $hold->system_rate, (float) $hold->total_usd)
@@ -225,12 +225,12 @@ class PrepaidMessages
             return 'manual';
         }
         $checks = ReceiptCheck::where('order_id', $orderId)->get(['status', 'reviewed_at']);
-        // Plan .226 (dinero-2): un «Revisando» que administración aprobó ya no espera: cuenta como aprobado
+        // .234 (dinero-2): un «Revisando» que administración aprobó ya no espera: cuenta como aprobado
         if ($checks->isEmpty() || $checks->contains(fn ($c) => $c->status === ReceiptCheck::PENDING && !$c->isApproved())) {
             return 'wait';
         }
         // .223: se frena aquí, en el mismo proceso que manda el "ya confirmamos", aunque el trabajador de la cola con el código
-        // viejo haya dejado el comprobante "Verificado" sin el aviso, o esté en ERROR. Plan .226: hasta que el Admin apruebe el
+        // viejo haya dejado el comprobante "Verificado" sin el aviso, o esté en ERROR. .234: hasta que el Admin apruebe el
         // pago (needsRateApproval; volver a guardar los pagos con la tasa de hoy ya no lo suelta)
         if (PrepaidState::needsRateApproval($orderId) !== null) {
             return 'review';

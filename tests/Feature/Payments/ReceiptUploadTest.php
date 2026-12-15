@@ -13,7 +13,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\ComprobantesBase;
 use Tests\Support\PedidosBase;
 
-// Plan .226 (dinero-1 = pedidos-15; dueño, 14/12/2026): en «enforce», el repartidor tiene que poder seguir marcando entregas
+// .234 (dinero-1 = pedidos-15; dueño, 14/12/2026): en «enforce», el repartidor tiene que poder seguir marcando entregas
 // normales desde su app (la misma, sin actualizarla). Su foto se lee en el momento, dentro de la subida, hasta 30 segundos;
 // y la misma foto no se sube dos veces en la misma orden (en cualquier modo). Base en memoria; OpenAI es de mentira.
 

@@ -11,7 +11,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Event;
 
 /**
- * Plan `.226` (dinero-3 = ia-2; dueño, 14/12/2026): si OpenAI falla, las entregas siguen frenadas en «enforce» (no se pasa solo
+ * `.234` (dinero-3 = ia-2; dueño, 14/12/2026): si OpenAI falla, las entregas siguen frenadas en «enforce» (no se pasa solo
  * a «observe»), pero «Tu día» lo dice: «La IA falló N veces hoy», con cuántas en cada parte y lo último que respondió.
  *
  * Se cuenta sin tocar los 18 lugares que llaman a OpenAI: un oyente de las llamadas del cliente HTTP de Laravel (registrado en

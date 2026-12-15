@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\Auth;
  * Revisión de comprobantes con IA (Fran, 2026-10-03): lo que ve cada orden, la lista de Fran con lo que no
  * cuadra, y la aprobación a mano cuando la IA se equivoca.
  *
- * Plan `.226` (dueño, 14/12/2026 y 15/12/2026):
+ * `.234` (dueño, 14/12/2026 y 15/12/2026):
  * - «Por aprobar» › «Comprobantes»: primero lo que frena una entrega, con su etiqueta; cada tarjeta se aprueba ahí mismo; entran
  *   los «Revisando» atascados (dinero-16 y dinero-2). Arriba, el modo de la revisión, que solo el Admin cambia (P3).
  * - «Revisar otra vez» va por su propia fila y no se manda dos veces (dinero-2); «Revisar otra vez todos», solo el Admin, desde
@@ -39,14 +39,14 @@ class ReceiptCheckController extends Controller
             'status' => true,
             'mode' => ReceiptChecker::mode(),
             'checks' => $checks,
-            // revisión del plan .226: el freno de la tasa rara dice a cada rol qué hacer (solo el Admin tiene «Aprobar el pago»)
+            // revisión de la .234: el freno de la tasa rara dice a cada rol qué hacer (solo el Admin tiene «Aprobar el pago»)
             'delivery_block' => app(ReceiptChecker::class)->deliveryBlockMessage($order, true, Auth::user()?->role?->description),
         ]);
     }
 
     /**
      * Lo que Fran tiene que revisar: no cuadra, no se lee, dudoso, no se pudo revisar o atascado «Revisando», de las últimas 2
-     * semanas. Plan .226 (dinero-16): ordenado aquí (no con FIELD(), que solo existe en MySQL): primero lo que frena una
+     * semanas. .234 (dinero-16): ordenado aquí (no con FIELD(), que solo existe en MySQL): primero lo que frena una
      * entrega; después «No cuadra», «No se lee», «Sin revisar» o atascado, y al final «Revisar»; dentro de cada grupo, el más
      * nuevo primero. Como mucho 200.
      */
@@ -92,7 +92,7 @@ class ReceiptCheckController extends Controller
     }
 
     /**
-     * Fran lo da por bueno: ya no bloquea la entrega. Queda una nota en la orden. Plan .226: el pago con la tasa rara y el que
+     * Fran lo da por bueno: ya no bloquea la entrega. Queda una nota en la orden. .234: el pago con la tasa rara y el que
      * fue a otra cuenta solo los aprueba el Admin (P1 y P4, dueño 15/12/2026). Si el pedido tenía el freno de la tasa, se
      * revisa otra vez (el aviso de la tasa se va y sale solo el «ya confirmamos»).
      */
@@ -120,7 +120,7 @@ class ReceiptCheckController extends Controller
     }
 
     /**
-     * Vuelve a leer el comprobante (por ejemplo, si la IA estaba caída). Plan .226 (dinero-2): todos los que ven la orden, en
+     * Vuelve a leer el comprobante (por ejemplo, si la IA estaba caída). .234 (dinero-2): todos los que ven la orden, en
      * «Sin revisar», «No se lee» o un «Revisando» atascado; el Admin y el Gerente, además, en cualquier estado que no sea
      * «Revisando». Va por la fila de «Revisar otra vez» y no se manda dos veces mientras se lee.
      */
@@ -147,7 +147,7 @@ class ReceiptCheckController extends Controller
     }
 
     /**
-     * Plan .226 (dinero-3; dueño, 14/12/2026): «Revisar otra vez todos», el botón de «La IA falló N veces hoy» en «Tu día» (solo
+     * .234 (dinero-3; dueño, 14/12/2026): «Revisar otra vez todos», el botón de «La IA falló N veces hoy» en «Tu día» (solo
      * el Admin). Manda los «Sin revisar» de «Por aprobar», del más viejo al más nuevo y hasta 200, por la fila de «Revisar otra
      * vez». Los «Revisando» atascados no: se aprueban o se revisan uno por uno.
      */
@@ -171,7 +171,7 @@ class ReceiptCheckController extends Controller
     }
 
     /**
-     * Plan .226, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»; P1, 15/12/2026: «Solo yo… soy el
+     * .234, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»; P1, 15/12/2026: «Solo yo… soy el
      * único que tiene ese poder»): el Admin aprueba el pago por adelantado del formulario con la tasa que se alejó. Queda en el
      * historial del pedido; se revisan otra vez sus comprobantes (el aviso de la tasa se va) y ya se puede marcar «Entregado».
      */
@@ -194,14 +194,14 @@ class ReceiptCheckController extends Controller
         return response()->json(['status' => true, 'message' => 'Pago aprobado: ya se puede entregar.', 'prepaid' => PrepaidState::of($order->fresh('status'))]);
     }
 
-    /** Plan .226 (P3): el modo de la revisión, para la pantalla. */
+    /** .234 (P3): el modo de la revisión, para la pantalla. */
     public function mode()
     {
         return response()->json(['status' => true, 'mode_state' => ReceiptMode::state()]);
     }
 
     /**
-     * Plan .226 (P3; dueño, 15/12/2026: «Desde el mismo día que se publica»): el Admin cambia o apaga el modo de la revisión
+     * .234 (P3; dueño, 15/12/2026: «Desde el mismo día que se publica»): el Admin cambia o apaga el modo de la revisión
      * (manda sobre el .env). Queda en la auditoría.
      */
     public function setMode(Request $request)
@@ -244,7 +244,7 @@ class ReceiptCheckController extends Controller
             'approved_at' => $c->reviewed_at?->toDateTimeString(),
             'review_note' => $c->review_note,
             'created_at' => $c->created_at?->toDateTimeString(),
-            // plan .226
+            // .234
             'stuck' => ReceiptChecker::stuck($c),
             'admin_only_delete' => ReceiptChecker::adminOnlyDelete($c),
             'admin_only_approve' => $c->isApproved() ? null : ReceiptChecker::adminOnlyApproval($c),

@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * Plan `.226` (los comprobantes con IA, dueño 14/12/2026 y 15/12/2026): la base de sus pruebas (ReceiptUploadTest,
+ * `.234` (los comprobantes con IA, dueño 14/12/2026 y 15/12/2026): la base de sus pruebas (ReceiptUploadTest,
  * ReceiptQueueTest, ReceiptDeleteTrailTest, AiHealthTest y ReceiptModeTest). Arma lo de PedidosBase (los cambios de estado) y
  * le suma los comprobantes, sus revisiones, la cuenta de pago móvil de la empresa, las fallas de la IA y el formulario de la
  * tienda. OpenAI es de mentira (Http::fake con la forma de la Responses API) y las fotos van a un disco de mentira. En la base
@@ -143,7 +143,7 @@ final class ComprobantesBase
         ob_start();
         imagejpeg($img);
         $bytes = ob_get_clean();
-        $path = tempnam(sys_get_temp_dir(), 'nx226');
+        $path = tempnam(sys_get_temp_dir(), 'nx234');
         file_put_contents($path, $bytes);
 
         return new \Illuminate\Http\UploadedFile($path, $nombre, 'image/jpeg', null, true);

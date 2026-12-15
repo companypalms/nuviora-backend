@@ -21,10 +21,10 @@ class ReceiptReader
     /** Los datos con su propia confianza (Fran, 2026-10-09: "nivel de confianza de los campos"). */
     public const CONFIDENCE_FIELDS = ['monto', 'referencia', 'fecha', 'banco'];
 
-    /** Cuánto espera cada llamada a OpenAI. Plan .226: la lectura del repartidor al momento espera menos (withTimeout). */
+    /** Cuánto espera cada llamada a OpenAI. .234: la lectura del repartidor al momento espera menos (withTimeout). */
     private int $timeout = 60;
 
-    /** Plan .226 (dinero-1): una copia que espera como mucho $seconds cada llamada (la lectura al momento del repartidor). */
+    /** .234 (dinero-1): una copia que espera como mucho $seconds cada llamada (la lectura al momento del repartidor). */
     public function withTimeout(int $seconds): static
     {
         $copy = clone $this;

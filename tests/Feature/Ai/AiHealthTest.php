@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 
-// Plan .226 (dinero-3 = ia-2; dueño, 14/12/2026): cada llamada a OpenAI que vuelve con error o sin conexión se anota, de
+// .234 (dinero-3 = ia-2; dueño, 14/12/2026): cada llamada a OpenAI que vuelve con error o sin conexión se anota, de
 // cualquier parte del sistema, sin tocar los lugares que la llaman; «Tu día» dice «La IA falló N veces hoy». Nunca rompe la
 // llamada. OpenAI es de mentira (Http::fake); base en memoria.
 

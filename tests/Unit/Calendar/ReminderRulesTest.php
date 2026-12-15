@@ -184,10 +184,10 @@ describe('Ajustes', function () {
     });
 });
 
-// Plan .226 (dueño, 14/12/2026): «Comprobantes y vueltos por aprobar» cuenta aparte lo que frena y lo que solo avisa
+// .234 (dueño, 14/12/2026): «Comprobantes y vueltos por aprobar» cuenta aparte lo que frena y lo que solo avisa
 // (dinero-16), y dos avisos nuevos que solo salen si algo anda mal: «La IA falló N veces hoy» (dinero-3, nunca se tilda solo)
 // y «El lector de comprobantes no está corriendo» (dinero-2, se va solo).
-describe('.226: los comprobantes en «Tu día»', function () {
+describe('.234: los comprobantes en «Tu día»', function () {
     it('lo que frena y lo que solo avisa, por separado (en «observe», lo que frenaría); las cuentas viejas siguen igual', function () {
         $c = ['receipts' => 5, 'receipts_blocking' => 2, 'receipts_notice' => 3, 'to_validate' => 1, 'to_pay' => 0, 'mode' => 'enforce'];
         expect(ReminderRules::approvalsText($c))->toBe('2 comprobantes frenan una entrega, 3 comprobantes solo avisan y 1 vuelto por validar.')
@@ -232,7 +232,7 @@ describe('.226: los comprobantes en «Tu día»', function () {
             ->and(ReminderRules::RULES['receipts_reader']['auto'])->toBeTrue();
     });
 
-    // Revisión del plan .226 (15/12/2026)
+    // Revisión de la .234 (15/12/2026)
     it('con la revisión apagada no dice «solo avisa»; «Por qué importa» habla de «Frena la entrega», no de «enforce»', function () {
         expect(ReminderRules::approvalsText(['receipts_blocking' => 2, 'receipts_notice' => 0, 'mode' => 'off']))
             ->toBe('2 comprobantes frenarían una entrega (hoy la revisión está apagada).')

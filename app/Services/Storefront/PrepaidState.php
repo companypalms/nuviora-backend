@@ -18,7 +18,7 @@ use App\Models\StorefrontOrder;
  * en que el sistema le escribe (por ejemplo, aprobado tarde), "escríbele que ya confirmamos" en vez de "en unos minutos le llega".
  * Lo mismo si se valida con el pedido ya entregado (dueño, 14/12): el sistema ya no le manda el "ya confirmamos".
  *
- * Plan `.226` (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»; 15/12/2026: «Solo yo… soy el único que tiene ese
+ * `.234` (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»; 15/12/2026: «Solo yo… soy el único que tiene ese
  * poder»): con la tasa rara, el pedido no se marca «Entregado» hasta que el Admin apruebe el pago (needsRateApproval,
  * deliveryHold). Ya entregado y sin problema en el comprobante: «delivered» («no hace falta escribirle»).
  */
@@ -37,17 +37,17 @@ final class PrepaidState
             return ['at' => $order->prepaid_at->toDateTimeString(), 'state' => $receipt === 'review' ? 'review' : 'registered',
                 'confirm_sent_at' => null, 'source' => 'seller'];
         }
-        // .223; plan .226: mientras el Admin no apruebe el pago (volver a guardar los pagos ya no lo suelta)
+        // .223; .234: mientras el Admin no apruebe el pago (volver a guardar los pagos ya no lo suelta)
         $holdFront = self::needsRateApproval((int) $order->id);
         $hold = $holdFront !== null;
         $delivered = $order->status?->description === OrderStatus::ENTREGADO;
         $state = match (true) {
             $front?->confirm_status === 'sent' => 'confirmed',  // ya se le avisó por WhatsApp
-            // .223: la tasa se alejó: la aprueba el Admin («Aprobar el pago»). Plan .226: «todavía no se puede marcar Entregado»
+            // .223: la tasa se alejó: la aprueba el Admin («Aprobar el pago»). .234: «todavía no se puede marcar Entregado»
             // no vale para uno que la agencia ya entregó antes de esta versión (la .223 no frenaba): ese sigue como «review»
             $hold && !$delivered && $receipt === 'manual' => 'rate_manual', // con la revisión automática apagada
             $hold && !$delivered => 'rate',
-            // plan .226 (el punto 1 que dejó la .223): ya entregado y sin problema en el comprobante: no hace falta escribirle
+            // .234 (el punto 1 que dejó la .223): ya entregado y sin problema en el comprobante: no hace falta escribirle
             $delivered && in_array($receipt, ['ok', 'manual'], true) => 'delivered',
             $front?->confirm_status === 'seller', $receipt === 'manual' => 'seller', // validado sin poder avisarle, o sin revisión automática
             $receipt === 'review' => 'review',                  // el comprobante tiene un problema
@@ -59,13 +59,13 @@ final class PrepaidState
 
         return ['at' => $order->prepaid_at->toDateTimeString(), 'state' => $state, 'confirm_sent_at' => $front?->confirm_sent_at?->toDateTimeString(),
             'source' => 'form', 'location_missing' => PrepaidMessages::locationMissing($order), // .182
-            // plan .226: las dos tasas, para «Aprobar el pago» (solo el Admin lo ve)
+            // .234: las dos tasas, para «Aprobar el pago» (solo el Admin lo ve)
             'rate_hold' => $holdFront ? ['rate' => $holdFront->rate, 'system_rate' => $holdFront->system_rate,
                 'gap_pct' => StorefrontRules::rateGap($holdFront->rate, $holdFront->system_rate), 'text' => self::rateText($holdFront)] : null];
     }
 
     /**
-     * Plan `.226`, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»): el pedido del formulario que pagó
+     * `.234`, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»): el pedido del formulario que pagó
      * por adelantado con una tasa que se aleja más de 5 % de la Binance del sistema (o sin ella), mientras el Admin no apruebe
      * su pago. Mira las tasas que guardó el formulario (storefront_orders), no las de los pagos: volver a guardar los pagos con
      * la tasa de hoy no lo suelta. Los pedidos de antes de la `.223` no se comparan.
@@ -81,7 +81,7 @@ final class PrepaidState
     }
 
     /**
-     * Plan `.226`: el pago con la tasa rara ya se aprobó: el Admin tocó «Aprobar el pago» (rate_approved_at), o alguien aprobó a
+     * `.234`: el pago con la tasa rara ya se aprobó: el Admin tocó «Aprobar el pago» (rate_approved_at), o alguien aprobó a
      * mano un comprobante del pedido (lo que ya valía en la `.223`; desde esta versión, con la tasa rara, solo el Admin puede).
      */
     public static function rateApproved(int $orderId, ?StorefrontOrder $front = null): bool
@@ -95,11 +95,11 @@ final class PrepaidState
     }
 
     /**
-     * Plan `.226`: lo que frena «Entregado» por la tasa rara, en los tres modos de la revisión y para todos los roles (también
+     * `.234`: lo que frena «Entregado» por la tasa rara, en los tres modos de la revisión y para todos los roles (también
      * el Admin), o null. P2 (dueño, 15/12/2026: «no se puede marcar entregado si no está bien el comprobante»): solo
      * «Entregado»; «Asignar a agencia» sigue. Un cambio o una devolución nunca.
      *
-     * Revisión del plan .226 (15/12/2026): el texto depende de quién lo lee ($role; null = el del Admin). Solo el Admin tiene
+     * Revisión de la .234 (15/12/2026): el texto depende de quién lo lee ($role; null = el del Admin). Solo el Admin tiene
      * «Aprobar el pago»; el repartidor y la agencia, en la puerta del cliente, leen qué hacer en palabras simples (sin las dos
      * tasas ni el recuadro, que la app del repartidor no tiene): no entregar («Que no se entregue sin mi aprobación»), avisar y
      * volver a marcar «Entregado» cuando lo aprueben.

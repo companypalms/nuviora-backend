@@ -8,7 +8,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\ComprobantesBase as CB;
 use Tests\Support\PedidosBase;
 
-// Plan .226, pregunta P3 (dueño, 15/12/2026: «Desde el mismo día que se publica»; y para todas las versiones, los interruptores
+// .234, pregunta P3 (dueño, 15/12/2026: «Desde el mismo día que se publica»; y para todas las versiones, los interruptores
 // encendidos al publicar): la revisión queda en «enforce» al publicar, sin tocar el .env. Un ajuste en settings que manda sobre
 // el .env, con su «apagar» en la pantalla (solo el Admin) y su rastro en la auditoría.
 

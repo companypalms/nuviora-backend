@@ -514,7 +514,7 @@ class OrderController extends Controller
                 ], 422);
             }
 
-            // Fran (2026-10-03): el comprobante tiene que cuadrar con el pago (revisión con IA, modo "enforce"). Plan .226: y el
+            // Fran (2026-10-03): el comprobante tiene que cuadrar con el pago (revisión con IA, modo "enforce"). .234: y el
             // pago del formulario con la tasa rara, aprobado por el Admin (en cualquier modo); el repartidor no tiene «Revisar
             // otra vez», así que su mensaje solo le pide la aprobación (y el de la tasa rara le dice a cada rol qué hacer)
             $role = Auth::user()?->role?->description;
@@ -2803,14 +2803,14 @@ class OrderController extends Controller
              return response()->json(['status' => false, 'message' => 'No se recibió ninguna imagen'], 400);
         }
 
-        // Plan .226 (dinero-1): la foto del repartidor se lee en el momento, solo si la revisión frena («enforce»): así el
+        // .234 (dinero-1): la foto del repartidor se lee en el momento, solo si la revisión frena («enforce»): así el
         // «Entregado» que su app pide enseguida ya la encuentra leída. El interruptor es receipt_checks.rider_wait_seconds (0 la
         // apaga y todo vuelve a la cola de siempre, al instante)
         $started = microtime(true);
         $riderWait = Auth::user()?->role?->description === 'Repartidor' && \App\Services\Payments\ReceiptChecker::mode() === 'enforce'
             ? max(0, (int) rescue(fn () => \App\Models\Setting::get('receipt_checks.rider_wait_seconds', 30), 30, false)) : 0;
 
-        // Plan .226 (dinero-1): la misma foto no se guarda dos veces en la misma orden (también con la revisión apagada): un
+        // .234 (dinero-1): la misma foto no se guarda dos veces en la misma orden (también con la revisión apagada): un
         // segundo toque de «Marcar entregado» no crea otra foto, ni otra lectura, ni otra copia en «Por aprobar». Se compara la
         // huella SHA-256 del archivo; los comprobantes viejos sin huella la calculan aquí. En otra orden sí se sube (regla 11)
         $fingerprints = app(\App\Services\Payments\ReceiptFingerprint::class);
@@ -2884,7 +2884,7 @@ class OrderController extends Controller
             return response()->json(['status' => false, 'message' => 'Recibo no encontrado'], 404);
         }
 
-        // Plan .226 (datos-3, dueño 14/12/2026): un «No cuadra» o una copia de otro pago solo lo borra el Admin (los demás ven un
+        // .234 (datos-3, dueño 14/12/2026): un «No cuadra» o una copia de otro pago solo lo borra el Admin (los demás ven un
         // candado en la pantalla). El repetido dentro de la misma orden sí lo borra quien ve la orden
         $check = $receipt->check;
         if ($check && \App\Services\Payments\ReceiptChecker::adminOnlyDelete($check) && Auth::user()?->role?->description !== 'Admin') {

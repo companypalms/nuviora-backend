@@ -7,7 +7,7 @@ use App\Models\Setting;
 use App\Services\Calendar\Calendar;
 
 /**
- * Plan `.226`, pregunta P3 (dueño, 15/12/2026: «Desde el mismo día que se publica»): el modo de la revisión de comprobantes
+ * `.234`, pregunta P3 (dueño, 15/12/2026: «Desde el mismo día que se publica»): el modo de la revisión de comprobantes
  * con IA ya no depende solo del .env del servidor. El ajuste «receipt_checks.mode» (off, observe o enforce) manda sobre
  * RECEIPT_CHECKS_MODE; vacío, manda el .env como antes. Lo enciende en «enforce» la migración al publicar
  * (2026_12_15_131326_receipt_checks_enforce_at_publish) y el dueño lo cambia o lo apaga en «Por aprobar» › «Comprobantes».

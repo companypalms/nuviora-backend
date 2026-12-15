@@ -16,7 +16,7 @@ use Illuminate\Database\Eloquent\Builder;
  * validar y vueltos por pagar. Las usan sus páginas y el calendario del dueño (cuántos hay hoy), así los números son
  * siempre los mismos.
  *
- * Plan `.226` (dueño, 14/12/2026): entran también los «Revisando» atascados (dinero-2); counts() separa lo que frena una entrega
+ * `.234` (dueño, 14/12/2026): entran también los «Revisando» atascados (dinero-2); counts() separa lo que frena una entrega
  * de lo que solo avisa (dinero-16), cuántos «Sin revisar» manda «Revisar otra vez todos» (dinero-3) y los pedidos del
  * formulario con la tasa rara que esperan que el Admin apruebe su pago (rate_holds; la decisión del dueño).
  */
@@ -33,13 +33,13 @@ class ApprovalQueues
 
     /**
      * Comprobantes sin revisar de órdenes que no se cancelaron ni se rechazaron: los de las últimas 2 semanas y, revisión del plan
-     * .226 (15/12/2026), los más viejos de un pedido que todavía no se entregó (en «enforce» siguen frenando su entrega: si no
+     * .234 (15/12/2026), los más viejos de un pedido que todavía no se entregó (en «enforce» siguen frenando su entrega: si no
      * estuvieran aquí, nadie los vería).
      */
     public function receipts(): Builder
     {
         return ReceiptCheck::query()
-            // plan .226 (dinero-2): también los «Revisando» atascados (5 minutos en la fila de siempre; 30 en la de «Revisar otra vez»)
+            // .234 (dinero-2): también los «Revisando» atascados (5 minutos en la fila de siempre; 30 en la de «Revisar otra vez»)
             ->where(fn ($q) => $q->whereIn('status', self::RECEIPT_STATUSES)
                 ->orWhere(fn ($p) => $p->where('status', ReceiptCheck::PENDING)->where(fn ($s) => $s
                     ->where(fn ($d) => $d->whereNull('retry_queued_at')->where('updated_at', '<=', now()->subMinutes(ReceiptChecker::STUCK_MINUTES)))
@@ -51,7 +51,7 @@ class ApprovalQueues
     }
 
     /**
-     * Plan .226 (dinero-2): los comprobantes que llevan más de $minutes minutos «Revisando» en la fila de siempre (sin
+     * .234 (dinero-2): los comprobantes que llevan más de $minutes minutos «Revisando» en la fila de siempre (sin
      * aprobar, de los últimos 14 días): «El lector de comprobantes no está corriendo». Los de la fila de «Revisar otra vez» no
      * cuentan: el aviso habla del lector de siempre.
      *
@@ -75,8 +75,8 @@ class ApprovalQueues
     }
 
     /**
-     * Plan .226, la decisión del dueño (14/12/2026): los pedidos del formulario con la tasa rara cuyo pago todavía no aprobó el
-     * Admin, que no se entregaron, cancelaron ni rechazaron. Revisión del plan .226 (15/12/2026): sin corte de fecha, porque el
+     * .234, la decisión del dueño (14/12/2026): los pedidos del formulario con la tasa rara cuyo pago todavía no aprobó el
+     * Admin, que no se entregaron, cancelaron ni rechazaron. Revisión de la .234 (15/12/2026): sin corte de fecha, porque el
      * freno de «Entregado» no lo tiene (un pedido pagado que esperó stock más de 14 días seguía frenado sin que «Tu día» lo dijera).
      */
     public function rateHolds(): int
@@ -85,7 +85,7 @@ class ApprovalQueues
     }
 
     /**
-     * Revisión del plan .226: esos mismos pedidos, con su orden (el número que «Tu día» muestra: «Pedidos del formulario» solo
+     * Revisión de la .234: esos mismos pedidos, con su orden (el número que «Tu día» muestra: «Pedidos del formulario» solo
      * lista los últimos 30), del más viejo al más nuevo.
      *
      * @return \Illuminate\Support\Collection<int, StorefrontOrder>
@@ -135,7 +135,7 @@ class ApprovalQueues
     }
 
     /**
-     * Cuántos hay en cada cola ahora (lo que ve administración). Plan .226: los comprobantes, también separados en los que
+     * Cuántos hay en cada cola ahora (lo que ve administración). .234: los comprobantes, también separados en los que
      * frenan una entrega y los que solo avisan (sin los de un pedido con la tasa rara, que van en rate_holds para no contarlos
      * dos veces), los «Sin revisar» que manda «Revisar otra vez todos» y el modo de la revisión.
      */
@@ -154,7 +154,7 @@ class ApprovalQueues
             'receipts_retryable' => $queue->where('status', ReceiptCheck::ERROR)->count(),
             'mode' => ReceiptChecker::mode(),
             'rate_holds' => $held->count(),
-            // revisión del plan .226: sus números, para «Tu día» (hasta 10)
+            // revisión de la .234: sus números, para «Tu día» (hasta 10)
             'rate_hold_orders' => $held->take(10)->map(fn (StorefrontOrder $f) => $f->order?->name ?? "#{$f->order_id}")->all(),
             'to_validate' => $this->changesToValidate()->get()->filter(fn (Order $o) => ChangeRules::needsApproval($o))->count(),
             'to_pay' => $this->vueltosToPay()->count(),
@@ -162,7 +162,7 @@ class ApprovalQueues
     }
 
     /**
-     * Plan .226: el comprobante es de un pedido del formulario con la tasa rara que todavía frena «Entregado» (sin entregar y
+     * .234: el comprobante es de un pedido del formulario con la tasa rara que todavía frena «Entregado» (sin entregar y
      * sin que el Admin apruebe el pago). Uno ya entregado antes de esta versión (la .223 lo dejaba) ya no frena nada: cuenta como
      * cualquier otro. La orden tiene que venir con su estado.
      */
