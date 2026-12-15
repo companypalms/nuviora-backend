@@ -62,6 +62,11 @@ class OrderUpdated implements ShouldBroadcast
         }
         if ($this->order->agent_id) {
             $channels[] = new PrivateChannel('orders.agent.' . $this->order->agent_id);
+            // cadenas-4: también el canal del grupo de la vendedora, que escucha su líder. Se busca al transmitir (con la
+            // vendedora de ese momento) y no en el constructor: así Event::fake de otras pruebas no lo ejecuta
+            if ($groupId = \App\Services\SalesGroups\GroupChannel::groupOf((int) $this->order->agent_id)) {
+                $channels[] = new PrivateChannel(\App\Services\SalesGroups\GroupChannel::PREFIX . $groupId);
+            }
         }
         if ($this->order->deliverer_id) {
             $channels[] = new PrivateChannel('orders.deliverer.' . $this->order->deliverer_id);

@@ -22,6 +22,9 @@ Broadcast::channel('orders.deliverer.{id}', function ($user, $id) {
     return (int) $user->id === (int) $id && $user->role?->description === 'Repartidor';
 });
 
+// cadenas-4: la Líder escucha en vivo las órdenes de su grupo (solo la líder de ese grupo)
+Broadcast::channel('orders.group.{groupId}', fn ($user, $groupId) => \App\Services\SalesGroups\GroupChannel::canJoin($user, $groupId));
+
 // El canal del chat de WhatsApp de un pedido (CLIENTE, S4: la agencia ya no lo escucha; las reglas, en OrderAccess)
 Broadcast::channel('orders.{id}', fn ($user, $id) => \App\Services\Orders\OrderAccess::canListenToOrder($user, (int) $id));
 Broadcast::channel('whatsapp', function ($user) {
