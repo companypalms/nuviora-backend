@@ -437,3 +437,44 @@ describe('por agencia y producto', function () {
                 '#1203 · Wake Easy · el dom 13/12 a las 11:00 a. m., fuera de su horario');
     });
 });
+
+describe('la forma C y el teléfono del cliente', function () {
+    it('un «Entregado» con un pago que no fue a la cuenta de la empresa (sin mostrar la cuenta)', function () {
+        arbEncender();
+        $falla = json_encode([['level' => 'fail', 'code' => 'destination', 'text' => 'El pago móvil no fue a la cuenta de la empresa: 04141234567.']]);
+        $duda = json_encode([['level' => 'warn', 'code' => 'destination', 'text' => 'No se ve a qué teléfono se hizo el pago.']]);
+        arbPedido(1301, 4, 5, ['delivered_at' => now()->subDay(), 'rider_name' => 'Pedro']);
+        arbPedido(1302, 4, 5, ['delivered_at' => now()->subDay()]);
+        arbPedido(1303, 4, 6);                                                   // no se entregó: no es la forma C
+        arbPedido(1304, 4, 5, ['delivered_at' => now()->subDays(20)]);           // viejo
+        foreach ([[1301, $falla, now()->subDay()], [1302, $duda, null], [1303, $falla, null], [1304, $falla, null]] as $i => [$o, $issues, $reviewed]) {
+            DB::table('receipt_checks')->insert(['payment_receipt_id' => $i + 1, 'order_id' => $o, 'status' => 'fail', 'issues' => $issues, 'reviewed_at' => $reviewed,
+                'reviewed_by' => $reviewed ? 1 : null, 'created_at' => now()->subDays(2), 'updated_at' => now()]);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('receipt_other_account');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: el pedido #1301 se marcó «Entregado» con un pago que no fue a la cuenta de la empresa')
+            ->and((int) $a[0]->order_id)->toBe(1301)
+            ->and(arbLineas($a[0]))->toContain('Lo entregó Pedro.', 'Alguien aprobó ese comprobante a mano.')
+            ->and($a[0]->evidence)->not->toContain('0414');
+    });
+
+    it('el teléfono del cliente que cambió después de salir con el motorizado (sin mostrar el número)', function () {
+        arbEncender();
+        $cambio = fn (int $o, Carbon $at, array $props) => DB::table('order_activity_logs')->insert(['order_id' => $o, 'action' => 'client_updated',
+            'description' => "Actualizó 'Teléfono' del cliente de '+584140000000' a '+584149998877'", 'properties' => json_encode($props), 'created_at' => $at, 'updated_at' => $at]);
+        foreach ([1401 => [8, 10, 2, ['phone' => '+584149998877']], 1402 => [8, 5, 8, ['phone' => '+584149998877']], 1403 => [5, 10, 2, ['phone' => '+584149998877']],
+            1404 => [8, 10, 2, ['address1' => 'Otra calle']]] as $o => [$status, $salio, $cambio_h, $props]) {
+            arbPedido($o, 4, $status, ['client_id' => $o]);
+            arbPaso($o, 2, 3, now()->subHours($salio), 4);
+            $cambio($o, now()->subHours($cambio_h), $props);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('phone_changed');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: el teléfono del cliente del pedido #1401 cambió después de salir con el motorizado')
+            ->and(arbLineas($a[0])[0])->toBe('Salió con el motorizado el 14/12 6:30 p. m. y el teléfono cambió el 15/12 2:30 a. m. (lo cambió un pedido nuevo de la tienda o el sistema).')
+            ->and($a[0]->evidence)->not->toContain('9998877')->not->toContain('0000000');
+    });
+});

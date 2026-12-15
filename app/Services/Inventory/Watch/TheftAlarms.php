@@ -11,6 +11,7 @@ use App\Services\Agencies\AgencyRiders;
 use App\Services\Agencies\WorkingHours;
 use App\Services\Calendar\Calendar;
 use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\HoldRelease;
 use App\Services\Inventory\PuntoCero;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -144,7 +145,8 @@ final class TheftAlarms
         $agencies = User::whereHas('role', fn ($q) => $q->where('description', 'Agencia'))->pluck('names', 'id');
         $cities = DB::table('warehouses')->whereNotNull('user_id')->whereIn('user_id', $agencies->keys()->all())->pluck('city_id', 'user_id');
         $n = 0;
-        foreach (['riderReturns', 'riderUnreturned', 'staleAssign', 'noveltyNoDeparture', 'failAfterArrive', 'manyDepartures', 'fastArrive'] as $signal) {
+        foreach (['riderReturns', 'riderUnreturned', 'staleAssign', 'noveltyNoDeparture', 'failAfterArrive', 'manyDepartures', 'fastArrive',
+            'receiptOtherAccount', 'phoneChanged'] as $signal) {
             try {
                 $n += $this->{$signal}($agencies, $cities);
             } catch (\Throwable $e) {
@@ -453,7 +455,80 @@ final class TheftAlarms
         return $n;
     }
 
+    // ── La forma C y el teléfono del cliente (el estudio, S8 puntos 9 y 10) ─────────────────────────────────────────────
+
+    /**
+     * Un pedido «Entregado» esta semana con un comprobante que, según la revisión de comprobantes, no fue a la cuenta de la
+     * empresa (la forma C: el motorizado cobró en su cuenta y subió el capture). No muestra la cuenta ni el teléfono que se leyó.
+     */
+    private function receiptOtherAccount(Collection $agencies): int
+    {
+        $orders = DB::table('orders')->where('status_id', $this->statusId(OrderStatus::ENTREGADO))->whereNotNull('agency_id')
+            ->where('delivered_at', '>=', now()->subDays(7))->get(['id', 'agency_id', 'rider_name'])->keyBy('id');
+        if ($orders->isEmpty()) {
+            return 0;
+        }
+        $checks = DB::table('receipt_checks')->whereIn('order_id', $orders->keys()->all())->orderBy('id')->get(['order_id', 'issues', 'reviewed_at'])
+            ->filter(fn ($c) => collect(json_decode((string) $c->issues, true) ?: [])->contains(fn ($i) => is_array($i) && ($i['code'] ?? null) === 'destination' && ($i['level'] ?? null) === 'fail'))
+            ->groupBy('order_id');
+        $labels = $this->orderLabels($checks->keys()->map(fn ($id) => (int) $id)->all());
+        $n = 0;
+        foreach ($checks as $orderId => $group) {
+            $o = $orders[$orderId];
+            $n += Watchman::raise('receipt_other_account', "receipt_other_account|{$orderId}", (int) $o->agency_id,
+                ($agencies[$o->agency_id] ?? 'Una agencia') . ': el pedido ' . ($labels[(int) $orderId] ?? "#{$orderId}") . ' se marcó «Entregado» con un pago que no fue a la cuenta de la empresa',
+                ['lines' => [
+                    'La revisión de comprobantes leyó que el pago fue a otra cuenta.',
+                    $o->rider_name ? "Lo entregó {$o->rider_name}." : null,
+                    $group->contains(fn ($c) => $c->reviewed_at !== null) ? 'Alguien aprobó ese comprobante a mano.' : null,
+                    'Mira el comprobante en el pedido y búscalo en la conciliación: si el dinero no llegó a la empresa, lo cobró otro.',
+                ]], 85, null, (int) $orderId);
+        }
+
+        return $n;
+    }
+
+    /**
+     * El teléfono del cliente cambió después de que el pedido salió con el motorizado (y no se entregó): la pregunta «¿Te lo
+     * entregaron?» va al teléfono de la salida (S4). Lo anota ClientObserver en el historial del pedido; aquí no sale el número.
+     */
+    private function phoneChanged(Collection $agencies): int
+    {
+        $departures = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
+            ->whereIn('l.to_status_id', $this->streetIds() ?: [0])->where('l.created_at', '>=', now()->subDays(7))->whereNotNull('o.agency_id')
+            ->where('o.status_id', '<>', $this->statusId(OrderStatus::ENTREGADO))
+            ->groupBy('l.order_id', 'o.agency_id')->selectRaw('l.order_id, o.agency_id, MAX(l.created_at) AS at')->get()->keyBy('order_id');
+        if ($departures->isEmpty()) {
+            return 0;
+        }
+        $changes = DB::table('order_activity_logs')->whereIn('order_id', $departures->keys()->all())->where('action', 'client_updated')
+            ->where('created_at', '>=', Carbon::parse($departures->min('at')))->orderBy('id')->get(['id', 'order_id', 'user_id', 'properties', 'created_at'])
+            ->filter(fn ($c) => array_key_exists('phone', (array) (json_decode((string) $c->properties, true) ?: []))
+                && Carbon::parse($c->created_at)->gt(Carbon::parse($departures[$c->order_id]->at)));
+        $users = $changes->isEmpty() ? collect() : User::whereIn('id', $changes->pluck('user_id')->filter()->unique()->all())->pluck('names', 'id');
+        $labels = $this->orderLabels($changes->pluck('order_id')->map(fn ($id) => (int) $id)->all());
+        $n = 0;
+        foreach ($changes as $c) {
+            $d = $departures[$c->order_id];
+            $n += Watchman::raise('phone_changed', "phone_changed|{$c->order_id}|{$c->id}", (int) $d->agency_id,
+                ($agencies[$d->agency_id] ?? 'Una agencia') . ': el teléfono del cliente del pedido ' . ($labels[(int) $c->order_id] ?? "#{$c->order_id}")
+                . ' cambió después de salir con el motorizado',
+                ['lines' => [
+                    'Salió con el motorizado el ' . self::at(Carbon::parse($d->at)) . ' y el teléfono cambió el ' . self::at(Carbon::parse($c->created_at))
+                        . ' (lo cambió ' . ($c->user_id ? ($users[$c->user_id] ?? 'alguien') : 'un pedido nuevo de la tienda o el sistema') . ').',
+                    'Si le preguntas al cliente si se lo entregaron, usa el número de antes: está en el historial del pedido.',
+                ]], 65, null, (int) $c->order_id);
+        }
+
+        return $n;
+    }
+
     // ── Piezas sueltas ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    private function streetIds(): array
+    {
+        return DB::table('statuses')->whereIn('description', HoldRelease::STREET)->pluck('id')->all();
+    }
 
     private const DAYS = [1 => 'lun', 2 => 'mar', 3 => 'mié', 4 => 'jue', 5 => 'vie', 6 => 'sáb', 7 => 'dom'];
 
