@@ -378,9 +378,12 @@ final class TheftAlarms
     }
 
     /**
-     * Lo que no se entrega justo después de un «Llegó» del mismo producto (el estudio: «la agencia cómplice que toca «Llegó» sin
-     * la pieza»): en las 48 horas después de que la agencia confirmó una pieza, 2 o más pedidos de ese producto salieron y no
-     * se entregaron.
+     * Lo que no se entrega justo después de un «Llegó» (el estudio: «la agencia cómplice que toca «Llegó» sin la pieza»).
+     * Revisión (las tres revisiones del 15/12/2026): por cada «Llegó» que tocó la agencia, mira solo el primer pedido de ese
+     * mismo producto y talla que la agencia intentó entregar en las 48 horas siguientes (el que usa esa pieza): una salida
+     * con el motorizado o una novedad sin salir (sin la pieza, el pedido ni sale). Avisa si 2 o más de esos primeros pedidos
+     * no se entregaron y son muchos más de lo normal de ese producto en esa agencia (sus salidas de 30 días fuera de esas
+     * ventanas; con menos de 10, las de toda la agencia): el doble o 20 puntos más. Sin con qué comparar, la mitad o más.
      */
     private function failAfterArrive(Collection $agencies): int
     {
@@ -389,39 +392,84 @@ final class TheftAlarms
         if ($arrived->isEmpty()) {
             return 0;
         }
-        $trips = DB::table('agency_trips')->whereNull('voided_at')->whereNotNull('closed_at')->where('result', '<>', 'entregado')
-            ->where('started_at', '>=', $arrived->min('confirmed_at'))->whereIn('agency_id', $arrived->pluck('agency_id')->unique()->all())
-            ->orderBy('started_at')->get(['order_id', 'agency_id', 'started_at', 'result']);
-        $productsOf = DB::table('order_products')->whereIn('order_id', $trips->pluck('order_id')->unique()->all() ?: [0])->get(['order_id', 'product_id'])
-            ->groupBy('order_id')->map(fn ($rows) => $rows->pluck('product_id')->map(fn ($p) => (int) $p)->all());
-        $pairs = [];
+        $agencyIds = $arrived->pluck('agency_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $from30 = now()->subDays(30);
+        // Las salidas de esas agencias en 30 días (para lo normal y para los intentos) y las novedades sin salir de la semana
+        $trips = DB::table('agency_trips')->whereNull('voided_at')->whereNotNull('closed_at')->whereIn('agency_id', $agencyIds)
+            ->where('started_at', '>=', $from30)->orderBy('started_at')->get(['id', 'order_id', 'agency_id', 'started_at', 'result']);
+        $novelties = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
+            ->where('l.from_status_id', $this->statusId(OrderStatus::ASIGNAR_A_AGENCIA))->where('l.to_status_id', $this->statusId(OrderStatus::NOVEDADES))
+            ->whereIn('o.agency_id', $agencyIds)->where('l.created_at', '>=', $arrived->min('confirmed_at'))
+            ->get(['l.order_id', 'o.agency_id', 'l.created_at']);
+        $attempts = collect();
+        foreach ($trips as $t) {
+            $attempts->push(['key' => "t{$t->id}", 'order' => (int) $t->order_id, 'agency' => (int) $t->agency_id, 'at' => Carbon::parse($t->started_at),
+                'failed' => $t->result !== 'entregado', 'text' => 'salió el %s y no se entregó (' . (self::RESULTS[$t->result][0] ?? $t->result) . ')']);
+        }
+        foreach ($novelties as $l) {
+            $attempts->push(['key' => "n{$l->order_id}", 'order' => (int) $l->order_id, 'agency' => (int) $l->agency_id, 'at' => Carbon::parse($l->created_at),
+                'failed' => true, 'text' => 'pasó a «Novedades» sin salir el %s', 'novelty' => true]);
+        }
+        $attempts = $attempts->sortBy(fn ($a) => $a['at']->timestamp)->values();
+        $lines = DB::table('order_products')->whereIn('order_id', $attempts->pluck('order')->unique()->all() ?: [0])->get(['order_id', 'product_id', 'variant_id'])
+            ->groupBy('order_id')->map(fn ($rows) => $rows->map(fn ($r) => (int) $r->product_id . '|' . (int) $r->variant_id)->unique()->all());
+        $has = fn (int $order, int $product, ?int $variant) => in_array($product . '|' . (int) $variant, $lines[$order] ?? [], true);
+        $hasProduct = fn (int $order, int $product) => collect($lines[$order] ?? [])->contains(fn ($k) => str_starts_with($k, "{$product}|"));
+
+        // El primer intento de ese producto y talla después de cada «Llegó» (cada intento se usa una vez)
+        $groups = [];
+        $used = [];
+        $windows = [];
         foreach ($arrived as $case) {
             $until = $case->confirmed_at->copy()->addHours(48);
-            foreach ($trips as $t) {
-                $at = Carbon::parse($t->started_at);
-                if ((int) $t->agency_id === (int) $case->agency_id && (int) $t->order_id !== (int) $case->order_id && $at->gt($case->confirmed_at) && $at->lte($until)
-                    && in_array((int) $case->product_id, $productsOf[$t->order_id] ?? [], true)) {
-                    $pairs["{$case->agency_id}|{$case->product_id}"][(int) $t->order_id] ??= ['case' => $case, 'order' => (int) $t->order_id, 'at' => $at, 'result' => $t->result];
-                }
-            }
-        }
-        $custody = app(CustodyCases::class);
-        $n = 0;
-        foreach ($pairs as $key => $group) {
-            if (count($group) < 2) {
+            $windows[] = [(int) $case->agency_id, (int) $case->product_id, $case->confirmed_at, $until];
+            $first = $attempts->first(fn ($a) => $a['agency'] === (int) $case->agency_id && $a['order'] !== (int) $case->order_id && !isset($used[$a['key']])
+                && $a['at']->gt($case->confirmed_at) && $a['at']->lte($until) && $has($a['order'], (int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null));
+            if ($first === null) {
                 continue;
             }
-            [$agencyId, $productId] = array_map('intval', explode('|', $key));
-            $agency = (string) ($agencies[$agencyId] ?? 'Una agencia');
-            $product = $custody->pieceLabel($productId, null);
-            $labels = $this->orderLabels([...array_keys($group), ...array_map(fn ($p) => (int) $p['case']->order_id, $group)]);
-            $lines = array_map(fn ($p) => '«Llegó» de ' . ($labels[(int) $p['case']->order_id] ?? '#' . $p['case']->order_id) . ' el ' . self::at($p['case']->confirmed_at)
-                . ' → ' . ($labels[$p['order']] ?? "#{$p['order']}") . ' salió el ' . self::at($p['at']) . ' y no se entregó (' . (self::RESULTS[$p['result']][0] ?? $p['result']) . ')',
-                array_slice(array_values($group), 0, 8));
+            $used[$first['key']] = true;
+            $k = "{$case->agency_id}|{$case->product_id}|" . (int) $case->variant_id;
+            $groups[$k] ??= ['agency' => (int) $case->agency_id, 'product' => (int) $case->product_id, 'variant' => $case->variant_id ? (int) $case->variant_id : null,
+                'total' => 0, 'failed' => []];
+            $groups[$k]['total']++;
+            if ($first['failed']) {
+                $groups[$k]['failed'][] = ['case' => $case, 'attempt' => $first];
+            }
+        }
+        $inWindow = fn (array $a, int $product) => collect($windows)->contains(fn ($w) => $w[0] === $a['agency'] && $w[1] === $product && $a['at']->gt($w[2]) && $a['at']->lte($w[3]));
+
+        $custody = app(CustodyCases::class);
+        $n = 0;
+        foreach ($groups as $g) {
+            if (count($g['failed']) < 2) {
+                continue;
+            }
+            $agency = (string) ($agencies[$g['agency']] ?? 'Una agencia');
+            $product = $custody->pieceLabel($g['product'], $g['variant']);
+            // Lo normal: las salidas de 30 días de ese producto en esa agencia, fuera de las ventanas de 48 horas; si son menos de 10, las de toda la agencia
+            $normal = $attempts->filter(fn ($a) => $a['agency'] === $g['agency'] && empty($a['novelty']) && $hasProduct($a['order'], $g['product']) && !$inWindow($a, $g['product']));
+            $normalOf = $product;
+            if ($normal->count() < 10) {
+                $normal = $attempts->filter(fn ($a) => $a['agency'] === $g['agency'] && empty($a['novelty']));
+                $normalOf = 'todos sus productos';
+            }
+            $base = $normal->count() >= 10 ? $normal->where('failed', true)->count() / $normal->count() : null;
+            $share = count($g['failed']) / $g['total'];
+            if ($share < ($base !== null ? max(2 * $base, $base + 0.20) : 0.5)) {
+                continue;
+            }
+            $orderIds = array_map(fn ($f) => $f['attempt']['order'], $g['failed']);
+            $labels = $this->orderLabels([...$orderIds, ...array_map(fn ($f) => (int) $f['case']->order_id, $g['failed'])]);
+            $lines = array_map(fn ($f) => '«Llegó» de ' . ($labels[(int) $f['case']->order_id] ?? '#' . $f['case']->order_id) . ' el ' . self::at($f['case']->confirmed_at)
+                . ' → ' . ($labels[$f['attempt']['order']] ?? '#' . $f['attempt']['order']) . ' ' . sprintf($f['attempt']['text'], self::at($f['attempt']['at'])),
+                array_slice($g['failed'], 0, 8));
+            $lines[] = $base !== null ? "Lo normal de {$normalOf} en {$agency}: " . round($base * 100) . " % sin entregar ({$normal->count()} salidas en 30 días)."
+                : "Todavía no hay 10 salidas de {$agency} en 30 días para saber lo normal.";
             $lines[] = "Puede que la pieza nunca haya vuelto: pídele a {$agency} un conteo corto de {$product}.";
-            $n += Watchman::raiseFor('fail_after_arrive', "fail_after_arrive|{$agencyId}|{$productId}", array_keys($group), $agencyId,
-                "{$agency} · {$product}: " . count($group) . ' pedidos no se entregaron justo después de un «Llegó» del mismo producto',
-                ['lines' => $lines], 70, $productId);
+            $n += Watchman::raiseFor('fail_after_arrive', "fail_after_arrive|{$g['agency']}|{$g['product']}|" . (int) $g['variant'], $orderIds, $g['agency'],
+                "{$agency} · {$product}: " . count($g['failed']) . " de {$g['total']} pedidos que salieron justo después de un «Llegó» no se entregaron",
+                ['lines' => $lines], 70, $g['product']);
         }
 
         return $n;

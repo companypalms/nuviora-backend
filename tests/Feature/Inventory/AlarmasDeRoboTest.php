@@ -388,28 +388,32 @@ describe('por agencia y producto', function () {
             ->and(arbLineas($a[0])[0])->toStartWith('#902 · Wake Easy · lo marcó PYP el 13/12');
     });
 
-    it('lo que no se entrega justo después de un «Llegó» del mismo producto', function () {
+    it('lo que no se entrega justo después de un «Llegó» del mismo producto y talla (la primera salida después de cada uno)', function () {
         arbEncender();
-        arbPedido(1001, 4, 7);
-        arbCaso(1001, 4, ['status' => 'returned', 'quantity_back' => 1, 'confirmed_at' => now()->subDays(3), 'confirmed_by' => 4, 'created_at' => now()->subDays(3)->subHour()]);
-        $llego = now()->subDays(3);
-        arbPedido(1002, 4, 7);
-        arbCarrera(1002, 4, 'Pedro', 'rechazado', $llego->copy()->addHours(5));
-        arbPedido(1003, 4, 8);
-        arbCarrera(1003, 4, 'Pedro', 'novedad', $llego->copy()->addDay());
-        arbPedido(1004, 4, 5);
-        arbCarrera(1004, 4, 'Pedro', 'entregado', $llego->copy()->addHours(3));  // se entregó
+        // lo normal de Wake Easy en PYP: 10 salidas en 30 días, 1 sin entregar
+        foreach (range(1, 10) as $i) {
+            arbPedido(990 + $i, 4, $i === 1 ? 7 : 5);
+            arbCarrera(990 + $i, 4, 'María', $i === 1 ? 'rechazado' : 'entregado', now()->subDays(20));
+        }
+        // dos «Llegó» de Wake Easy, y el primer pedido de Wake Easy que sale después de cada uno no se entrega
+        foreach ([[1001, 1002, 5, 'rechazado'], [1011, 1012, 2, 'novedad']] as [$llego, $sale, $dias, $res]) {
+            arbPedido($llego, 4, 7);
+            arbCaso($llego, 4, ['status' => 'returned', 'quantity_back' => 1, 'confirmed_at' => now()->subDays($dias), 'confirmed_by' => 4,
+                'created_at' => now()->subDays($dias)->subHour()]);
+            arbPedido($sale, 4, $res === 'rechazado' ? 7 : 8);
+            arbCarrera($sale, 4, 'Pedro', $res, now()->subDays($dias)->addHours(2));
+        }
+        arbPedido(1003, 4, 5);
+        arbCarrera(1003, 4, 'Pedro', 'entregado', now()->subDays(5)->addHours(30));  // la segunda salida después del primer «Llegó»: no cuenta
         arbPedido(1005, 4, 7, [], 60);
-        arbCarrera(1005, 4, 'Pedro', 'rechazado', $llego->copy()->addHours(2));  // otro producto
-        arbCarrera(1001, 4, 'Pedro', 'rechazado', $llego->copy()->addHour());    // el mismo pedido del «Llegó»
-        arbPedido(1006, 4, 7);
-        arbCarrera(1006, 4, 'Pedro', 'rechazado', $llego->copy()->subHours(2));  // antes del «Llegó»
+        arbCarrera(1005, 4, 'Pedro', 'rechazado', now()->subDays(5)->addHour());     // otro producto
         app(Watchman::class)->run();
         $a = arbAlarmas('fail_after_arrive');
         expect($a)->toHaveCount(1)
-            ->and($a[0]->title)->toBe('PYP · Wake Easy: 2 pedidos no se entregaron justo después de un «Llegó» del mismo producto')
+            ->and($a[0]->title)->toBe('PYP · Wake Easy: 2 de 2 pedidos que salieron justo después de un «Llegó» no se entregaron')
             ->and((int) $a[0]->product_id)->toBe(50)
-            ->and(arbLineas($a[0]))->toContain('Puede que la pieza nunca haya vuelto: pídele a PYP un conteo corto de Wake Easy.');
+            ->and(arbLineas($a[0]))->toContain('Lo normal de Wake Easy en PYP: 10 % sin entregar (10 salidas en 30 días).',
+                'Puede que la pieza nunca haya vuelto: pídele a PYP un conteo corto de Wake Easy.');
     });
 
     it('un pedido que salió 3 veces o más sin entregarse', function () {
@@ -738,5 +742,49 @@ describe('revisión: «Llegó» muy rápido o fuera de horario', function () {
         DB::table('custody_cases')->where('agency_id', 5)->update(['confirmed_at' => DB::raw('created_at')]);   // Dalgo también al momento
         app(Watchman::class)->run();
         expect(arbAlarmas('fast_arrive'))->toHaveCount(0);
+    });
+});
+
+describe('revisión: lo que no se entrega después de un «Llegó»', function () {
+    it('no mezcla tallas: un «Llegó» de la M no explica lo que pasa con la XL', function () {
+        arbEncender();
+        DB::table('product_variants')->insert([['id' => 601, 'product_id' => 60, 'title' => 'M', 'key' => 'm'], ['id' => 604, 'product_id' => 60, 'title' => 'XL', 'key' => 'xl']]);
+        foreach ([[1601, 1602, 5], [1611, 1612, 2]] as [$llego, $sale, $dias]) {
+            arbPedido($llego, 4, 7, [], 60);
+            arbCaso($llego, 4, ['product_id' => 60, 'variant_id' => 601, 'status' => 'returned', 'quantity_back' => 1, 'confirmed_at' => now()->subDays($dias),
+                'confirmed_by' => 4, 'created_at' => now()->subDays($dias)->subHour()]);
+            DB::table('orders')->insert(['id' => $sale, 'name' => "#{$sale}", 'status_id' => 7, 'agency_id' => 4]);
+            DB::table('order_products')->insert(['order_id' => $sale, 'product_id' => 60, 'variant_id' => 604, 'quantity' => 1]);
+            arbCarrera($sale, 4, 'Pedro', 'rechazado', now()->subDays($dias)->addHours(2));
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fail_after_arrive'))->toHaveCount(0);
+    });
+
+    it('un «Llegó» y después 8 salidas con 2 rechazos (lo normal) no avisa: solo cuenta la primera salida', function () {
+        arbEncender();
+        arbPedido(1701, 4, 7);
+        arbCaso(1701, 4, ['status' => 'returned', 'quantity_back' => 1, 'confirmed_at' => now()->subDays(3), 'confirmed_by' => 4, 'created_at' => now()->subDays(3)->subHour()]);
+        foreach (range(1, 8) as $i) {
+            arbPedido(1710 + $i, 4, $i >= 7 ? 7 : 5);
+            arbCarrera(1710 + $i, 4, 'Pedro', $i >= 7 ? 'rechazado' : 'entregado', now()->subDays(3)->addHours($i));
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fail_after_arrive'))->toHaveCount(0);
+    });
+
+    it('cuenta también la novedad sin salida: sin la pieza, el pedido ni sale', function () {
+        arbEncender();
+        foreach ([[1801, 1802, 5], [1811, 1812, 2]] as [$llego, $sale, $dias]) {
+            arbPedido($llego, 4, 7);
+            arbCaso($llego, 4, ['status' => 'returned', 'quantity_back' => 1, 'confirmed_at' => now()->subDays($dias), 'confirmed_by' => 4,
+                'created_at' => now()->subDays($dias)->subHour()]);
+            arbPedido($sale, 4, 8);
+            arbPaso($sale, 2, 8, now()->subDays($dias)->addHours(3), 4);       // de «Asignar a agencia» a «Novedades» sin salir
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('fail_after_arrive');
+        expect($a)->toHaveCount(1)
+            ->and(arbLineas($a[0]))->toContain('«Llegó» de #1801 el 10/12 4:30 a. m. → #1802 pasó a «Novedades» sin salir el 10/12 7:30 a. m.');
     });
 });
