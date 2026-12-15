@@ -11,13 +11,11 @@ use App\Services\Finance\ExchangeRates;
 
 /**
  * Cambiar las tasas del día (lo mismo que "Tasa y pagos › Tasa del dólar": ExchangeRates::set). Las que no se dicen
- * quedan como están. Si una cambia más de 20 %, la tarjeta avisa (un cero de más o de menos).
+ * quedan como están. Si una cambia más de un 5 %, la tarjeta avisa con la misma pregunta de la pantalla («¿Seguro? Ayer era
+ * Bs X…», ExchangeRates::BIG_CHANGE_PCT y confirmText; plan «.236», dinero-5: hasta entonces avisaba desde el 20 %).
  */
 class RatesChangeTool extends ChangeTool
 {
-    /** Desde cuánto cambio se avisa (en %). */
-    public const BIG_CHANGE = 20;
-
     public function __construct(private ExchangeRates $rates)
     {
     }
@@ -52,6 +50,8 @@ class RatesChangeTool extends ChangeTool
     public function propose(array $args, ActionContext $context): Proposal
     {
         $current = $this->rates->current();
+        // Plan «.236»: cuándo se guardó cada tasa (para «Ayer era…»)
+        $at = $this->rates->savedOn();
         $new = [];
         $lines = [];
         $warnings = [];
@@ -69,9 +69,9 @@ class RatesChangeTool extends ChangeTool
             $changes = $current[$key] === null || abs($value - $current[$key]) > 0.0001;
             $lines[] = Proposal::line($label, self::bs($value), $changes && $current[$key] !== null ? self::bs($current[$key]) : null)
                 + ($changes ? [] : ['same' => true]);
-            if ($changes && $current[$key] > 0 && abs($value - $current[$key]) / $current[$key] * 100 > self::BIG_CHANGE) {
-                $warnings[] = "{$label} cambia " . number_format(abs($value - $current[$key]) / $current[$key] * 100, 0, ',', '.') . ' %. Revisa que no sobre ni falte un cero.';
-            }
+        }
+        foreach (ExchangeRates::bigChangesBetween($current, $new, $at) as $change) {
+            $warnings[] = ExchangeRates::confirmText($change, $context->now);
         }
         if (array_filter($lines, fn ($l) => empty($l['same'])) === []) {
             throw new ToolProblem('Las tasas ya están así: no hay nada que cambiar.');
@@ -90,7 +90,8 @@ class RatesChangeTool extends ChangeTool
 
     public function execute(array $payload, ActionContext $context): Outcome
     {
-        $this->rates->set($payload, $context->user->id);
+        // «Confirmar» en la tarjeta es la confirmación del salto (la tarjeta ya lo preguntó)
+        $this->rates->set($payload, $context->user->id, confirmed: true);
 
         return new Outcome('Tasas guardadas: ' . implode(' · ', array_map(fn ($k) => ExchangeRates::LABELS[$k] . ' ' . self::bs($payload[$k]), ExchangeRates::KEYS)) . '.',
             ['label' => 'Ver las tasas', 'to' => '/admin/tasa-y-pagos']);

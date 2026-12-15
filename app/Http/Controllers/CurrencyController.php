@@ -6,6 +6,7 @@ use App\Models\Currency;
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use App\Services\Finance\ExchangeRates;
+use App\Services\Finance\RateChangeNeedsConfirmation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -94,15 +95,28 @@ class CurrencyController extends Controller
      * Guarda las tasas del día (la pantalla "Tasa y pagos › Tasa del dólar"). Solo el Admin (por la ruta, desde el paso 5
      * del asistente: antes la API dejaba también a Gerente, Vendedor y Agencia). La lógica está en
      * Services\Finance\ExchangeRates, que comparte con el asistente.
+     * Plan «.236» (dinero-5 = n8n-10, dueño 14/12/2026): ninguna tasa en 0 ('La tasa tiene que ser mayor que 0.'); si una cambia
+     * más de un 5 %, responde 422 con code big_change y la pregunta de cada una (changes), y se guarda al reenviar con confirm=1
+     * («Sí, guardar»).
      */
     public function create(Request $request, ExchangeRates $rates)
     {
+        $rate = ['required', 'numeric', 'gt:0'];
         $request->validate([
-            'bcv_usd'     => ['required', 'numeric', 'min:0'],
-            'bcv_eur'     => ['required', 'numeric', 'min:0'],
-            'binance_usd' => ['required', 'numeric', 'min:0'],
+            'bcv_usd'     => $rate,
+            'bcv_eur'     => $rate,
+            'binance_usd' => $rate,
+            'confirm'     => ['nullable', 'boolean'],
+        ], [
+            '*.gt' => 'La tasa tiene que ser mayor que 0.',
         ]);
-        $created = $rates->set($request->only(ExchangeRates::KEYS), Auth::id());
+        try {
+            $created = $rates->set($request->only(ExchangeRates::KEYS), Auth::id(), $request->boolean('confirm'));
+        } catch (RateChangeNeedsConfirmation $e) {
+            return response()->json(['status' => false, 'code' => 'big_change', 'message' => $e->getMessage(), 'changes' => $e->changes], 422);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
+        }
 
         return response()->json(['data' => $created], 200);
     }
