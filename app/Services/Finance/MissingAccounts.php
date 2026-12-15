@@ -26,6 +26,13 @@ use Illuminate\Validation\ValidationException;
  * - «Pagos a repartidores sin cuenta»: lo que la operadora le pagó a un repartidor propio (regla 50).
  * Lo leen Finanzas › «Caja» y la tarea de «Tu día», así las dos cuentan lo mismo. Al elegir la cuenta, en bolívares, los Bs
  * quedan fijos (los escritos, o a la tasa de ese momento) para que la pasada de la noche no los cambie.
+ *
+ * Fuera de aquí (la respuesta recomendada al dueño: en una versión chica aparte, justo después): el efectivo que la caja del
+ * centro le entrega al Admin («Me lo entregaron», center_cash_movements) todavía no entra a la caja. Haría falta: sus cuentas
+ * (dólares y bolívares) y su tasa en center_cash_movements; CashLedger::syncCenterCash con dos patas internas, como «Liquidar
+ * efectivo» (sale de «Efectivo pendiente — repartidores propios» y entra a la cuenta elegida), incluido en resyncAll; una
+ * tercera lista aquí («Efectivo del centro sin cuenta») con su ruta solo del Admin, su tarjeta en «Caja» y su parte en la tarea
+ * de «Tu día».
  */
 class MissingAccounts
 {
