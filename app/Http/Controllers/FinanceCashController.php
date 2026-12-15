@@ -14,12 +14,15 @@ use App\Models\ReceivableCollection;
 use App\Models\FinancialAccount;
 use App\Models\FinancialAuditLog;
 use App\Models\FinancialTransaction as Tx;
+use App\Models\Order;
 use App\Models\OrderRefund;
 use App\Models\ReconciliationItem;
+use App\Models\RiderPayout;
 use App\Services\Finance\CashAccounts;
 use App\Services\Finance\CashDashboard;
 use App\Services\Finance\CashLedger;
 use App\Services\Finance\CashMovements;
+use App\Services\Finance\MissingAccounts;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -36,7 +39,7 @@ use RuntimeException;
  */
 class FinanceCashController extends Controller
 {
-    public function index(CashLedger $ledger): JsonResponse
+    public function index(CashLedger $ledger, MissingAccounts $missing): JsonResponse
     {
         $start = CashLedger::startDate();
         $accounts = $ledger->balances();
@@ -75,6 +78,10 @@ class FinanceCashController extends Controller
                 'unlinked' => $unlinked->pluck('name')->values(),
                 'items_without_account' => $withoutAccount,
                 'refunds_without_account' => $refundsWithoutAccount,
+                // Plan «.237» (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no salen
+                // de ninguna cuenta: el Admin dice de cuál salieron
+                'changes_without_account' => $missing->changes(),
+                'rider_payouts_without_account' => $missing->riderPayouts(),
             ],
             'kinds' => array_diff_key(FinancialAccount::KINDS, [FinancialAccount::AGENCY_CASH => 1]),
             'currencies' => FinancialAccount::CURRENCIES,
@@ -439,6 +446,38 @@ class FinanceCashController extends Controller
             ['account' => $account->id, 'amount' => $refund->amount, 'currency' => $refund->currency], null, Auth::id());
 
         return response()->json(['message' => "El reembolso sale de {$account->name}."]);
+    }
+
+    /**
+     * Plan «.237» (dinero-9): de qué cuenta salió el vuelto de la empresa de una orden («Vueltos sin cuenta»). Nunca una en
+     * euros. En bolívares se puede escribir lo que salió; si no, el vuelto a su tasa BCV euro. Queda fijo.
+     */
+    public function changeAccount(Request $request, Order $order, MissingAccounts $missing): JsonResponse
+    {
+        $data = $request->validate([
+            'financial_account_id' => 'required|integer|exists:financial_accounts,id',
+            'amount' => 'nullable|numeric|min:0.01|max:9999999999',
+        ], ['financial_account_id.required' => 'Elige la cuenta de donde salió.']);
+        $message = $missing->setChange($order, FinancialAccount::findOrFail($data['financial_account_id']),
+            isset($data['amount']) ? (float) $data['amount'] : null, $request->user());
+
+        return response()->json(['message' => $message]);
+    }
+
+    /**
+     * Plan «.237» (dinero-13): de qué cuenta salió lo que la operadora le pagó a un repartidor propio («Pagos a repartidores
+     * sin cuenta»). Nunca una en euros. En bolívares, lo escrito o a la Binance de ahora; queda fijo.
+     */
+    public function riderPayoutAccount(Request $request, RiderPayout $payout, MissingAccounts $missing): JsonResponse
+    {
+        $data = $request->validate([
+            'financial_account_id' => 'required|integer|exists:financial_accounts,id',
+            'amount' => 'nullable|numeric|min:0.01|max:9999999999',
+        ], ['financial_account_id.required' => 'Elige la cuenta de donde salió.']);
+        $message = $missing->setRiderPayout($payout, FinancialAccount::findOrFail($data['financial_account_id']),
+            isset($data['amount']) ? (float) $data['amount'] : null, $request->user());
+
+        return response()->json(['message' => $message]);
     }
 
     public function movementReceipt(CashMovement $movement)

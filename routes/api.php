@@ -1143,6 +1143,12 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/receivables/{receivable}/void', [\App\Http\Controllers\FinanceCashController::class, 'voidReceivable']);
         Route::post('/receivable-collections/{collection}/void', [\App\Http\Controllers\FinanceCashController::class, 'voidCollection']);
         Route::put('/refunds/{refund}/account', [\App\Http\Controllers\FinanceCashController::class, 'refundAccount']);
+        // Plan «.237» (dinero-9 y dinero-13): de qué cuenta salió un vuelto de la empresa o un pago a un repartidor propio, y
+        // «Registrar pago» al equipo (vendedoras y líder de editores) desde «Tu día»
+        Route::put('/changes/{order}/account', [\App\Http\Controllers\FinanceCashController::class, 'changeAccount'])->whereNumber('order');
+        Route::put('/rider-payouts/{payout}/account', [\App\Http\Controllers\FinanceCashController::class, 'riderPayoutAccount'])->whereNumber('payout');
+        Route::post('/team-payments', [\App\Http\Controllers\FinanceTeamPaymentController::class, 'store']);
+        Route::post('/team-payments/{payment}/void', [\App\Http\Controllers\FinanceTeamPaymentController::class, 'void'])->whereNumber('payment');
         Route::post('/recurring-expenses/{recurring}/payments', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPay']);
         Route::post('/recurring-payments/{payment}/void', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPaymentVoid']);
     });

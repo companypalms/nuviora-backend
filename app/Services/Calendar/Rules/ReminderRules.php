@@ -34,6 +34,10 @@ use Carbon\CarbonImmutable;
  *   tildada el día que completaste la última).
  * - .244: las órdenes abiertas que siguen con una cuenta de pago móvil desactivada, solo si hay alguna.
  * - .249 (inventario-12): los traslados olvidados (más de 2 días en tránsito o más de 3 pendientes), solo si hay alguno.
+ * - Plan «.237» (dinero-13 = calendario-6): «Pagar a las vendedoras» y la comisión del líder de editores traen «Registrar
+ *   pago» por persona y se tildan solas cuando cada una tiene su pago (a mano ya no: Calendar::PAID_BY_PAYMENT). Y
+ *   (dinero-9) «Caja: … sin cuenta», solo si hay algún vuelto de la empresa o pago a un repartidor que no dice de qué cuenta
+ *   salió.
  */
 final class ReminderRules
 {
@@ -44,10 +48,11 @@ final class ReminderRules
     public const WEEKDAY_RULES = ['sellers_pay' => 1, 'agencies_pay' => 3, 'review_week' => self::DEFAULT_WEEKDAY, 'editors_week' => 1, 'learnings_week' => 6];
 
     public const RULES = [
+        // Plan «.237» (dinero-13 = calendario-6): se tilda sola cuando cada vendedora tiene su pago registrado
         'sellers_pay' => [
-            'type' => 'payment', 'group' => null, 'repeat' => 'weekly', 'accumulates' => true, 'auto' => false,
+            'type' => 'payment', 'group' => null, 'repeat' => 'weekly', 'accumulates' => true, 'auto' => true,
             'title' => 'Pagar a las vendedoras',
-            'help' => 'Lo que ganó cada vendedora de lunes a domingo de la semana pasada: sus comisiones, sus upsells y, si es líder, su parte del grupo. Es lo mismo que ve cada una en Ganancias.',
+            'help' => 'Lo que ganó cada vendedora de lunes a domingo de la semana pasada: sus comisiones, sus upsells y, si es líder, su parte del grupo (lo mismo que ve cada una en Ganancias). Con «Registrar pago» anotas cuánto le pagaste, cuándo y de qué cuenta: sale de la caja y la ganancia no cambia, porque la comisión ya se restó al entregar. Cuando todas tienen su pago, esto se tilda solo.',
             'link' => null,
         ],
         'agencies_pay' => [
@@ -58,9 +63,9 @@ final class ReminderRules
         ],
         // .153 (dueño, 2026-11-17: "la comisión se la pago cada 15 y último, por lo que tenemos que coordinar bien eso")
         'editor_leader_pay' => [
-            'type' => 'payment', 'group' => null, 'repeat' => 'twice_monthly', 'accumulates' => true, 'auto' => false,
+            'type' => 'payment', 'group' => null, 'repeat' => 'twice_monthly', 'accumulates' => true, 'auto' => true,
             'title' => 'Pagar la comisión del líder de editores',
-            'help' => 'La ganancia neta de los productos de su grupo en la quincena (la de Reportes del negocio), menos el 10 %, por el 1 % (se cambian en Finanzas › Configuración). Se congela la madrugada del día de pago: lo que esa quincena suma después (los pedidos que se entregan más tarde) se le suma a la siguiente. Él solo ve su comisión; cuando la tildas, le sale "¡Cobrada!".',
+            'help' => 'La ganancia neta de los productos de su grupo en la quincena (la de Reportes del negocio), menos el 10 %, por el 1 % (se cambian en Finanzas › Configuración). Se congela la madrugada del día de pago: lo que esa quincena suma después (los pedidos que se entregan más tarde) se le suma a la siguiente. Con «Registrar pago» anotas cuánto le pagaste, cuándo y de qué cuenta: sale de la caja. Cuando todos los líderes tienen su pago, esto se tilda solo y él ve «¡Cobrada!». Él solo ve su comisión.',
             'link' => null,
         ],
         'rate' => [
@@ -82,6 +87,15 @@ final class ReminderRules
             // .234 (dinero-16): lo que frena y lo que solo avisa, por separado
             'help' => 'Los comprobantes que frenan la entrega no dejan entregar esa orden hasta que los apruebes o se revisen otra vez; los que solo avisan (fecha vieja, otro banco, pagó un poco de más, foto repetida) no frenan nada. Un vuelto por validar frena la orden; uno por pagar espera que se le devuelva al cliente.',
             'link' => '/por-aprobar',
+        ],
+        // Plan «.237» (dinero-9 y dinero-13; lo pidió el revisor: todo le llega al dueño dentro del sistema): los vueltos de la
+        // empresa y los pagos a los repartidores propios que no dicen de qué cuenta salió el dinero (solo sale si hay alguno; se
+        // va solo cuando no queda ninguno)
+        'cash_without_account' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Vueltos y pagos sin cuenta',
+            'help' => 'Vueltos de la empresa y pagos a los repartidores propios que no dicen de qué cuenta salió el dinero. Mientras no lo digas, no salen de la caja, y la caja (y lo que puedes destinar a comprar inventario) dice que hay más de lo que hay. Se elige en Finanzas › «Caja».',
+            'link' => '/finanzas?tab=cash',
         ],
         // .234 (dinero-3 = ia-2; dueño, 14/12/2026): si OpenAI falla, las entregas siguen frenadas, pero aquí se dice (solo
         // sale si hoy falló alguna vez). Nunca se tilda solo: lo marca el dueño ('auto' false: no dice «se tilda solo»)
@@ -418,8 +432,11 @@ final class ReminderRules
      *
      * Los pagos de la semana leen $facts['sellers'] y $facts['closures'] por el lunes de la semana que pagan.
      *
-     * @return array{title: string, details: string, link: ?string, actions: list<array{label: string, link?: string, mark?: string, angle?: int, review?: bool, security?: bool, transfers?: bool}>,
-     *               lines: list<array{label: string, value: string, note: ?string}>, auto_done: bool, auto_note: ?string, hidden?: bool}
+     * Plan «.237»: en los pagos al equipo, cada línea puede traer 'pay' (a quién se le registra el pago, con «Registrar pago») o
+     * 'paid' (su pago registrado: id y texto, con «Anular»); la acción 'team' es «Registrar pago» de la primera que falta.
+     *
+     * @return array{title: string, details: string, link: ?string, actions: list<array{label: string, link?: string, mark?: string, angle?: int, review?: bool, security?: bool, transfers?: bool, team?: array}>,
+     *               lines: list<array{label: string, value: string, note: ?string, pay?: array, paid?: array{id: int, text: string}}>, auto_done: bool, auto_note: ?string, hidden?: bool}
      */
     public static function occurrence(string $key, string $due, string $today, array $facts): array
     {
@@ -432,16 +449,37 @@ final class ReminderRules
             case 'sellers_pay':
                 [$from, $to] = self::lastWeek($d);
                 $rows = $facts['sellers'][$from->toDateString()] ?? [];
-                $out['details'] = self::weekLabel($from, $to) . ': ' . match (true) {
+                // Plan «.237»: lo que ya se le pagó a cada una con «Registrar pago»; se paga cuando la semana terminó
+                $payments = $facts['seller_payments'][$from->toDateString()] ?? [];
+                $ended = $to->toDateString() < $today;
+                $period = self::weekLabel($from, $to);
+                $paid = 0;
+                $first = null;
+                $out['lines'] = [];
+                foreach ($rows as $r) {
+                    $line = ['label' => $r['name'], 'value' => self::money($r['total']), 'note' => self::sellerParts($r)];
+                    if ($payment = $payments[$r['id']] ?? null) {
+                        $line['paid'] = ['id' => $payment['id'], 'text' => self::paidText($payment)];
+                        $paid++;
+                    } elseif ($ended) {
+                        $line['pay'] = ['kind' => 'seller_week', 'user_id' => $r['id'], 'name' => $r['name'], 'start' => $from->toDateString(),
+                            'end' => $to->toDateString(), 'earned' => (float) $r['total'], 'period' => $period];
+                        $first ??= $line['pay'];
+                    }
+                    $out['lines'][] = $line;
+                }
+                $out['details'] = $period . ': ' . match (true) {
                     $from->toDateString() > $today => 'lo que gane cada vendedora esa semana (todavía no empieza).',
                     $to->toDateString() >= $today => self::sellersSummary($rows) . ' La semana todavía no termina: es lo de hasta ahora.',
-                    default => self::sellersSummary($rows),
+                    default => self::sellersSummary($rows) . ($rows !== [] ? " Pagadas: {$paid} de " . count($rows) . '.' : ''),
                 };
-                $out['lines'] = array_map(fn (array $r) => [
-                    'label' => $r['name'],
-                    'value' => self::money($r['total']),
-                    'note' => self::sellerParts($r),
-                ], $rows);
+                if ($first) {
+                    $out['actions'] = [['label' => 'Registrar pago', 'team' => $first]];
+                }
+                if ($ended && $paid === count($rows)) {
+                    $out['auto_done'] = true;
+                    $out['auto_note'] = $rows === [] ? 'Nadie ganó comisiones esa semana.' : 'Todas las vendedoras de esa semana tienen su pago registrado.';
+                }
                 break;
 
             case 'agencies_pay':
@@ -513,11 +551,65 @@ final class ReminderRules
                     $frozen => count($rows) === 1 ? 'ya está congelada; es lo que le pagas.' : 'ya están congeladas; es lo que les pagas.',
                     default => 'lo de hasta ahora. Se congela la madrugada del día de pago.',
                 };
-                $out['lines'] = array_map(fn (array $r) => [
-                    'label' => $r['name'],
-                    'value' => $r['amount'] !== null ? self::money($r['amount']) : '—',
-                    'note' => $r['frozen'] ? null : 'lo de hasta ahora',
-                ], $rows);
+                // Plan «.237»: «Registrar pago» desde que la quincena se congela; se tilda sola cuando todos tienen su pago
+                $settled = 0;
+                $paid = 0;
+                $first = null;
+                $out['lines'] = [];
+                foreach ($rows as $r) {
+                    $line = ['label' => $r['name'], 'value' => $r['amount'] !== null ? self::money($r['amount']) : '—', 'note' => $r['frozen'] ? null : 'lo de hasta ahora'];
+                    if ($payment = $r['payment'] ?? null) {
+                        $line['paid'] = ['id' => $payment['id'], 'text' => self::paidText($payment)];
+                        $settled++;
+                        $paid++;
+                    } elseif ($r['frozen'] && (float) $r['amount'] <= 0) {
+                        $line['note'] = 'nada que pagar';
+                        $settled++;
+                    } elseif ($r['frozen']) {
+                        $line['pay'] = ['kind' => 'editor_leader', 'user_id' => $r['id'], 'name' => $r['name'], 'start' => $r['start'], 'end' => $r['end'],
+                            'earned' => (float) $r['amount'], 'period' => CommissionRules::periodLabel(['start' => $r['start'], 'end' => $r['end']])];
+                        $first ??= $line['pay'];
+                    }
+                    $out['lines'][] = $line;
+                }
+                if ($first) {
+                    $out['actions'] = [['label' => 'Registrar pago', 'team' => $first]];
+                }
+                if ($frozen && $settled === count($rows)) {
+                    $out['auto_done'] = true;
+                    $out['auto_note'] = $paid > 0 ? 'Todos los líderes tienen su pago registrado.' : 'No había nada que pagar esa quincena.';
+                }
+                break;
+
+            case 'cash_without_account':
+                // Plan «.237»: solo hoy (lo de ahora), y solo si queda algo sin cuenta; nunca se tilda: se va cuando no queda ninguno
+                $f = $isToday ? ($facts['cash_without_account'] ?? null) : null;
+                $changes = (int) ($f['changes_count'] ?? 0);
+                $payouts = (int) ($f['payouts_count'] ?? 0);
+                if ($changes + $payouts === 0) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $parts = [];
+                if ($changes > 0) {
+                    $parts[] = $changes === 1 ? '1 vuelto sin cuenta' : "{$changes} vueltos sin cuenta";
+                }
+                if ($payouts > 0) {
+                    $parts[] = $payouts === 1 ? '1 pago a repartidores sin cuenta' : "{$payouts} pagos a repartidores sin cuenta";
+                }
+                $out['title'] = 'Caja: ' . implode(' · ', $parts);
+                $out['details'] = 'No salen de la caja hasta que digas de qué cuenta salió el dinero.';
+                $dm = fn (string $ymd) => CarbonImmutable::parse($ymd)->format('j/n');
+                foreach ($f['changes'] ?? [] as $c) {
+                    $out['lines'][] = ['label' => ($c['order'] ?? "Orden {$c['order_id']}") . ' · vuelto', 'value' => self::money((float) $c['amount_usd']),
+                        'note' => "{$c['method']} · entregado el {$dm($c['delivered_on'])} · " . ($c['paid'] ? 'ya pagado' : 'todavía por pagar')];
+                }
+                foreach ($f['payouts'] ?? [] as $p) {
+                    $out['lines'][] = ['label' => "Pago a {$p['rider']}", 'value' => self::money((float) $p['amount_usd']),
+                        'note' => "{$p['method_label']} · el {$dm($p['pay_date'])}" . ($p['center'] ? " ({$p['center']})" : '')];
+                }
+                $out['lines'] = array_slice($out['lines'], 0, 20);
+                $out['actions'] = [['label' => 'Ir a Caja', 'link' => $rule['link']]];
                 break;
 
             case 'rate':
@@ -1175,6 +1267,19 @@ final class ReminderRules
         $parts[] = (count($unpaid) === 1 ? '1 por pagar' : count($unpaid) . ' por pagar') . ($owed > 0 ? ' (' . self::money($owed) . ')' : '');
 
         return $text . implode(' y ', $parts) . '.';
+    }
+
+    /**
+     * Plan «.237»: un pago al equipo registrado: "Pagado $20,50 el 14/12 desde Caja USD" o, en bolívares, "Pagado Bs 4.000,00
+     * (≈ $10,00) el 14/12 desde Banesco".
+     *
+     * @param array{amount: float, currency: string, amount_usd: float, paid_at: string, account: ?string} $p
+     */
+    public static function paidText(array $p): string
+    {
+        return 'Pagado ' . ExpenseRules::amount((float) $p['amount'], $p['currency'])
+            . ($p['currency'] === 'VES' ? ' (≈ ' . self::money((float) $p['amount_usd']) . ')' : '')
+            . ' el ' . CarbonImmutable::parse($p['paid_at'])->format('j/n') . ($p['account'] ? " desde {$p['account']}" : '');
     }
 
     /** "$1.234,56" (como el resto del panel). */

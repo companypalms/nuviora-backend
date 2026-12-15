@@ -21,7 +21,9 @@ use App\Models\OrderProduct;
 use App\Models\OrderRefund;
 use App\Models\PayablePayment;
 use App\Models\ReconciliationItem;
+use App\Models\RiderPayout;
 use App\Models\Status;
+use App\Models\TeamPayment;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 
@@ -50,6 +52,13 @@ class FinanceTriggers
         });
         // Un cambio o una devolución también cambian la economía de la orden original (R3)
         Order::saved(fn (Order $order) => self::mark([$order->id, $order->parent_order_id]));
+        // Plan «.237» (dinero-9): si se corrige el vuelto de una orden a la que el Admin ya le puso cuenta (por cualquier camino),
+        // otro método le quita esa cuenta y otro monto recalcula sus Bs con la misma tasa. La caja, en el minuto siguiente
+        Order::saved(function (Order $order) {
+            if ($order->wasChanged(['change_amount', 'change_amount_company', 'change_method_company', 'change_covered_by'])) {
+                self::safely(fn () => app(MissingAccounts::class)->afterChangeEdited($order));
+            }
+        });
 
         foreach ([OrderProduct::class, AgencyTrip::class, OrderDeliveryRoute::class, Earning::class, LeaderCommission::class, OrderRefund::class] as $class) {
             $class::saved(fn (Model $m) => self::mark([$m->order_id, $m->getOriginal('order_id')]));
@@ -96,6 +105,9 @@ class FinanceTriggers
         RecurringExpensePayment::saved(fn (RecurringExpensePayment $p) => self::safely(fn () => app(CashLedger::class)->syncRecurringPayment($p)));
         OrderRefund::saved(fn (OrderRefund $r) => self::safely(fn () => app(CashLedger::class)->syncRefund($r)));
         ReceivableCollection::saved(fn (ReceivableCollection $c) => self::safely(fn () => app(CashLedger::class)->syncReceivableCollection($c)));
+        // Plan «.237» (dinero-13): los pagos al equipo y a los repartidores propios salen de su cuenta al momento
+        TeamPayment::saved(fn (TeamPayment $p) => self::safely(fn () => app(CashLedger::class)->syncTeamPayment($p)));
+        RiderPayout::saved(fn (RiderPayout $p) => self::safely(fn () => app(CashLedger::class)->syncRiderPayout($p)));
         AgencyWeeklyClosure::saved(function (AgencyWeeklyClosure $closure) {
             if ($closure->wasChanged(['status', 'final_approved_total']) || $closure->wasRecentlyCreated) {
                 self::safely(fn () => app(AgencyCash::class)->syncClosure($closure));

@@ -70,6 +70,12 @@ beforeEach(function () {
         {
             return [];
         }
+
+        // Plan «.237»: los pagos de la semana, vacíos (solo se piden si «Pagar a las vendedoras» está encendido)
+        public function weeks(array $sellerWeeks, array $closureWeeks): array
+        {
+            return ['sellers' => [], 'closures' => [], 'seller_payments' => []];
+        }
     });
     $this->travelTo(CarbonImmutable::parse('2026-11-06 09:00:00'));
     $role = Role::forceCreate(['description' => 'Admin']);
@@ -151,5 +157,21 @@ describe('El asistente marca lo que se corrió por un feriado', function () use 
         $p = $this->tool->propose($args(['texto' => 'contar caja', 'fecha' => '2026-12-26']), $this->ctx);
         $this->tool->execute($p->payload, $this->ctx);
         expect(substr(DB::table('calendar_marks')->where('item_key', $this->jueves)->value('occurs_on'), 0, 10))->toBe('2026-12-24');
+    });
+});
+
+describe('Lo que se tilda solo con los pagos (plan «.237»)', function () use ($args) {
+    beforeEach(function () {
+        Setting::set('calendar', ['started_on' => '2026-11-01', 'rules' => ['sellers_pay' => ['on' => true]] + array_map(fn () => ['on' => false], ReminderRules::RULES)]);
+    });
+
+    it('«Pagar a las vendedoras» no lo marca como hecho: se tilda solo con «Registrar pago»; descartarla sí', function () use ($args) {
+        expect(fn () => $this->tool->propose($args(['clave' => 'rule:sellers_pay', 'fecha' => '2026-11-09']), $this->ctx))
+            ->toThrow(ToolProblem::class, '«Pagar a las vendedoras» se tilda solo cuando registras los pagos con «Registrar pago» en «Tu día». Puedo descartarla si quieres.');
+        expect(fn () => $this->tool->propose($args(['texto' => 'pagar a las vendedoras', 'fecha' => '2026-11-09']), $this->ctx))
+            ->toThrow(ToolProblem::class, 'se tilda solo cuando registras los pagos');
+
+        $p = $this->tool->propose($args(['clave' => 'rule:sellers_pay', 'fecha' => '2026-11-09', 'estado' => 'descartado']), $this->ctx);
+        expect($p->payload)->toMatchArray(['item_key' => 'rule:sellers_pay', 'due' => '2026-11-09', 'status' => 'dismissed']);
     });
 });

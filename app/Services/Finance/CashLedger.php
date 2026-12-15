@@ -16,10 +16,13 @@ use App\Models\PayablePayment;
 use App\Models\ReceivableCollection;
 use App\Models\RecurringExpensePayment;
 use App\Models\ReconciliationItem;
+use App\Models\RiderPayout;
 use App\Models\Setting;
 use App\Models\Status;
+use App\Models\TeamPayment;
 use App\Models\User;
 use App\Services\EarningsService;
+use App\Services\Metrics\PersonName;
 use App\Services\Payments\ReceiptChecker;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -36,7 +39,11 @@ use Illuminate\Support\Facades\DB;
  * - los pagos digitales de la conciliación del Módulo 1 (§75): entran a su cuenta el día que se pagaron, aunque la orden
  *   no esté entregada (anticipo, §76; el ingreso nace al entregar, en el P&L);
  * - el efectivo que cobró la agencia al entregar (§42), igual que en su liquidación;
- * - el vuelto que dio la empresa.
+ * - el vuelto que dio la empresa (plan «.237», dinero-9: de la cuenta que eligió el Admin en «Vueltos sin cuenta» o, si no
+ *   eligió, de la de su método).
+ * Plan «.237» (dinero-13): también lo que se le paga al equipo (las comisiones de las vendedoras y del líder de editores, con
+ * «Registrar pago») y lo que la operadora le pagó a un repartidor propio, cuando el Admin dice de qué cuenta salió. No son
+ * gastos: la ganancia no cambia.
  */
 class CashLedger
 {
@@ -52,6 +59,18 @@ class CashLedger
     ];
 
     private const CURRENCY_LABEL = ['VES' => 'Bs', 'USD' => 'USD', 'USDT' => 'USDT', 'EUR' => 'EUR'];
+
+    /** Plan «.237»: cómo se dio el vuelto de la empresa, con los textos de «Gestión de Vuelto» (OrderChangeSection.tsx). */
+    public const CHANGE_METHOD_LABEL = [
+        'BOLIVARES_PAGOMOVIL' => 'Pago Móvil (Bolívares)', 'BOLIVARES_TRANSFERENCIA' => 'Transferencia Bancaria (Bs)', 'ZELLE_DOLARES' => 'Zelle (Dólares)',
+        'BINANCE_DOLARES' => 'Binance PAY (USDT)', 'PAYPAL_DOLARES' => 'Paypal (Dólares)', 'ZINLI_DOLARES' => 'Zinli (Dólares)', 'DOLARES_EFECTIVO' => 'Dólares efectivo',
+    ];
+
+    /** Plan «.237»: un vuelto sin método (como los de la app del repartidor). */
+    public const CHANGE_NO_METHOD = 'sin decir por dónde';
+
+    /** Plan «.237»: las monedas de las que puede salir un vuelto o un pago al equipo elegidos a mano (nunca euros). */
+    public const OUT_CURRENCIES = ['VES', 'USD', 'USDT'];
 
     /** @var array<int, ?FinancialAccount> por company_account_id */
     private array $byCompanyAccount = [];
@@ -190,7 +209,7 @@ class CashLedger
             $relevant = DB::table('orders')->whereIn('id', $chunk)->where('status_id', $this->deliveredId())->where('delivered_at', '>=', $after)->pluck('id')
                 ->merge(Tx::whereNull('voided_at')->where('source_type', 'order')->whereIn('source_id', $chunk)->pluck('source_id'))
                 ->map(fn ($id) => (int) $id)->unique()->values()->all();
-            $orders = Order::with(['payments', 'agency:id,names'])->whereIn('id', $relevant ?: [0])->get()->keyBy('id');
+            $orders = Order::with(['payments', 'agency:id,names', 'changeExtra'])->whereIn('id', $relevant ?: [0])->get()->keyBy('id');
             $legs = [];
             $reasons = [];
             foreach ($relevant as $id) {
@@ -252,13 +271,17 @@ class CashLedger
         }
 
         $change = round((float) $cash['change_company'], 2);
-        $kind = self::CHANGE_KIND[$cash['method_company'] ?? ''] ?? null;
-        $account = $kind ? $this->accountOfMethod($kind) : null;
+        $chosen = $this->chosenChangeAccount($order);
+        $account = $chosen ?? $this->changeAccountOf($order, $cash['method_company'] ?? null);
         if ($change > 0.005 && $account && $this->counts($account, $date)) {
-            $rate = $account->currency === 'VES'
-                ? (float) ($order->change_rate ?: $order->payments->firstWhere('eur_rate', '>', 0)?->eur_rate ?: (Setting::get('rate_bcv_eur', 0) ?: self::binanceRate()))
-                : 1.0;
-            $amount = $account->currency === 'VES' ? round($change * $rate, 2) : $change;
+            // Plan «.237»: con la cuenta que eligió el Admin, en bolívares salen los Bs que quedaron fijos al elegirla
+            $paidVes = $chosen ? (float) ($order->changeExtra?->change_paid_ves ?? 0) : 0.0;
+            if ($account->currency === 'VES' && $paidVes > 0) {
+                [$amount, $rate] = [round($paidVes, 2), round($paidVes / $change, 4)];
+            } else {
+                $rate = $account->currency === 'VES' ? self::changeRate($order) : 1.0;
+                $amount = $account->currency === 'VES' ? round($change * $rate, 2) : $change;
+            }
             $legs[] = [
                 'leg' => 'change',
                 'financial_account_id' => $account->id,
@@ -275,6 +298,80 @@ class CashLedger
         }
 
         return $legs;
+    }
+
+    /** La tasa del vuelto en bolívares: la de la orden, la BCV euro de un pago, la BCV euro de hoy o, si no, la Binance. */
+    public static function changeRate(Order $order): float
+    {
+        return (float) ($order->change_rate ?: $order->payments->firstWhere('eur_rate', '>', 0)?->eur_rate ?: (Setting::get('rate_bcv_eur', 0) ?: self::binanceRate()));
+    }
+
+    /**
+     * Plan «.237» (dinero-9): de qué cuenta sale el vuelto de la empresa de una orden: la que eligió el Admin en «Vueltos sin
+     * cuenta» o, si no eligió, la de su método cuando ese método tiene una sola cuenta de la caja. null: no sale de ninguna
+     * (y va a «Vueltos sin cuenta»).
+     */
+    public function changeAccountOf(Order $order, ?string $method): ?FinancialAccount
+    {
+        if ($chosen = $this->chosenChangeAccount($order)) {
+            return $chosen;
+        }
+        $kind = self::CHANGE_KIND[$method ?? ''] ?? null;
+
+        return $kind ? $this->accountOfMethod($kind) : null;
+    }
+
+    /** La cuenta que eligió el Admin para el vuelto (nunca una en euros). */
+    private function chosenChangeAccount(Order $order): ?FinancialAccount
+    {
+        $id = $order->changeExtra?->change_financial_account_id;
+        $account = $id ? FinancialAccount::find($id) : null;
+
+        return $account && in_array($account->currency, self::OUT_CURRENCIES, true) ? $account : null;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Pagos al equipo y a los repartidores propios (plan «.237», dinero-13)
+
+    /**
+     * Lo que el dueño le pagó a una vendedora (por semana) o al líder de editores (por quincena) sale de su cuenta el día que
+     * se pagó. No es gasto: la ganancia no cambia (la comisión de la vendedora ya se restó al entregar).
+     */
+    public function syncTeamPayment(TeamPayment|int $payment): void
+    {
+        $id = $payment instanceof TeamPayment ? $payment->id : $payment;
+        $p = TeamPayment::with(['account', 'user:id,names,surnames'])->find($id);
+        $reason = !$p ? 'El pago ya no existe.' : ($p->voided_at ? "Se anuló el pago: {$p->void_reason}" : null);
+        $legs = [];
+        if ($p && !$p->voided_at && $p->account && $this->counts($p->account, $p->paid_at->toDateString())) {
+            $name = PersonName::of($p->user?->names, $p->user?->surnames) ?: "usuario {$p->user_id}";
+            $period = 'del ' . $p->period_start->format('j/n') . ' al ' . $p->period_end->format('j/n');
+            $legs[] = $this->outLeg($p->account, $p->paid_at->toDateString(), $p->amount, $p->currency, (float) $p->rate, $p->amount_usd, Tx::TEAM_PAYMENT,
+                $p->kind === TeamPayment::EDITOR_LEADER ? "Comisión del líder de editores de {$name}: {$period}" : "Pago a {$name}: semana {$period}");
+        }
+        $this->apply('team_payment', $id, $legs, $reason ?? 'El pago ya no dice de qué cuenta salió.');
+    }
+
+    /**
+     * Lo que la operadora le pagó a un repartidor propio (regla 50) sale de la cuenta que dijo el Admin, el día que se pagó.
+     * En bolívares, con los Bs que quedaron fijos al elegir la cuenta. Sin cuenta, no sale (está en «Pagos a repartidores sin
+     * cuenta»).
+     */
+    public function syncRiderPayout(RiderPayout|int $payout): void
+    {
+        $id = $payout instanceof RiderPayout ? $payout->id : $payout;
+        $p = RiderPayout::with(['account', 'rider:id,names,surnames', 'center:id,name'])->find($id);
+        $legs = [];
+        $date = $p ? ($p->paid_at ? $p->paid_at->copy()->setTimezone(config('app.timezone'))->toDateString() : $p->pay_date->toDateString()) : null;
+        if ($p && $p->account && $this->counts($p->account, $date)) {
+            $bolivares = $p->account->currency === 'VES' && (float) $p->paid_ves > 0;
+            $usd = round((float) $p->amount_usd, 2);
+            $name = PersonName::of($p->rider?->names, $p->rider?->surnames) ?: "repartidor {$p->rider_id}";
+            $legs[] = $this->outLeg($p->account, $date, $bolivares ? (float) $p->paid_ves : $usd, $bolivares ? 'VES' : 'USD',
+                $bolivares && $usd > 0 ? round((float) $p->paid_ves / $usd, 4) : 1.0, $usd, Tx::RIDER_PAYMENT,
+                "Pago a {$name}" . ($p->center?->name ? " ({$p->center->name})" : '') . ' del ' . $p->pay_date->format('j/n'));
+        }
+        $this->apply('rider_payout', $id, $legs, !$p ? 'El pago ya no existe.' : 'El pago ya no dice de qué cuenta salió.');
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -549,6 +646,9 @@ class CashLedger
             'recurring_payment' => [RecurringExpensePayment::class, 'paid_at', 'syncRecurringPayment'],
             'refund' => [OrderRefund::class, 'refunded_at', 'syncRefund'],
             'receivable_collection' => [ReceivableCollection::class, 'collected_at', 'syncReceivableCollection'],
+            // Plan «.237» (dinero-13): los pagos al equipo y a los repartidores propios
+            'team_payment' => [TeamPayment::class, 'paid_at', 'syncTeamPayment'],
+            'rider_payout' => [RiderPayout::class, 'pay_date', 'syncRiderPayout'],
         ] as $type => [$class, $dateColumn, $method]) {
             $ids = $class::where($dateColumn, '>', $since)->pluck('id')
                 ->merge(Tx::whereNull('voided_at')->where('source_type', $type)->pluck('source_id'))->unique();

@@ -53,6 +53,13 @@ class Calendar
     /** Cuánto se guarda lo de hoy (el número de arriba lo pide cada pantalla). */
     public const TODAY_CACHE_SECONDS = 60;
 
+    /**
+     * Plan «.237» (dinero-13 = calendario-6): las tareas que se tildan solas con los pagos registrados («Registrar pago»): a
+     * mano no se marcan como hechas (ni con la casilla, ni por la API, ni con el asistente); «Descartar hoy» sí. Las marcas
+     * «hecho» que ya existen son de antes (pagos hechos a mano) y siguen valiendo.
+     */
+    public const PAID_BY_PAYMENT = ['rule:sellers_pay', 'rule:editor_leader_pay'];
+
     private const TYPE_ORDER = ['payment' => 0, 'task' => 1, 'review' => 2];
 
     /** Primero lo propio del día, después Meta Ads y los editores (.67) y al final la rutina de todos los días. */
@@ -308,6 +315,9 @@ class Calendar
     /** Marca una aparición como hecha o descartada (con una nota si se quiere). Solo un día que le toca. */
     public function mark(string $itemKey, string $due, string $status, ?string $note, User $by, string $source = 'owner'): void
     {
+        if ($status === 'done' && in_array($itemKey, self::PAID_BY_PAYMENT, true)) {
+            throw ValidationException::withMessages(['status' => 'Esto se tilda solo cuando registras los pagos: usa «Registrar pago».']);
+        }
         if (!$this->exists($itemKey, $due)) {
             throw ValidationException::withMessages(['item_key' => 'Eso ya no está en el calendario en esa fecha. Actualiza la página.']);
         }

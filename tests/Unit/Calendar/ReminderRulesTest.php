@@ -126,11 +126,16 @@ describe('Pagos de la semana', function () use ($on, $dates) {
             ['id' => 9, 'name' => 'Gigi', 'orders' => 10.0, 'upsells' => 0.0, 'leadership' => 0.0, 'total' => 10.0],
         ]]];
         $o = ReminderRules::occurrence('sellers_pay', '2026-11-02', '2026-11-02', $facts);
-        expect($o['details'])->toBe('Del lunes 26/10 al domingo 1/11: 2 personas, total $30,50.');
+        // Plan «.237»: la semana ya terminó, así que cada una trae «Registrar pago» (nadie tiene su pago registrado)
+        $period = 'Del lunes 26/10 al domingo 1/11';
+        $carla = ['kind' => 'seller_week', 'user_id' => 8, 'name' => 'Carla', 'start' => '2026-10-26', 'end' => '2026-11-01', 'earned' => 20.5, 'period' => $period];
+        expect($o['details'])->toBe('Del lunes 26/10 al domingo 1/11: 2 personas, total $30,50. Pagadas: 0 de 2.');
         expect($o['lines'])->toBe([
-            ['label' => 'Carla', 'value' => '$20,50', 'note' => 'comisiones $15,00 · upsells $2,00 · líder $3,50'],
-            ['label' => 'Gigi', 'value' => '$10,00', 'note' => 'comisiones $10,00'],
+            ['label' => 'Carla', 'value' => '$20,50', 'note' => 'comisiones $15,00 · upsells $2,00 · líder $3,50', 'pay' => $carla],
+            ['label' => 'Gigi', 'value' => '$10,00', 'note' => 'comisiones $10,00',
+                'pay' => ['kind' => 'seller_week', 'user_id' => 9, 'name' => 'Gigi', 'start' => '2026-10-26', 'end' => '2026-11-01', 'earned' => 10.0, 'period' => $period]],
         ]);
+        expect($o['actions'])->toBe([['label' => 'Registrar pago', 'team' => $carla]]);
         expect($o['auto_done'])->toBeFalse();
         // El lunes de la semana que viene: la semana todavía no terminó
         $next = ReminderRules::occurrence('sellers_pay', '2026-11-02', '2026-10-29', $facts);
@@ -139,6 +144,105 @@ describe('Pagos de la semana', function () use ($on, $dates) {
             ->toBe('Del lunes 26/10 al domingo 1/11: nadie ganó comisiones esa semana.');
         expect(ReminderRules::occurrence('sellers_pay', '2026-11-16', '2026-10-29', [])['details'])
             ->toBe('Del lunes 9/11 al domingo 15/11: lo que gane cada vendedora esa semana (todavía no empieza).');
+        // La semana que todavía no termina no trae «Registrar pago» ni se tilda
+        expect(array_column($next['lines'], 'pay'))->toBe([])
+            ->and($next['actions'])->toBe([])
+            ->and($next['auto_done'])->toBeFalse();
+    });
+
+    // Plan «.237» (dinero-13 = calendario-6): «Registrar pago» por vendedora; se tilda sola cuando todas tienen su pago
+    describe('«Registrar pago» a las vendedoras (.237)', function () {
+        $week = ['2026-12-07' => [
+            ['id' => 8, 'name' => 'Carla', 'orders' => 15.0, 'upsells' => 2.0, 'leadership' => 3.5, 'total' => 20.5],
+            ['id' => 9, 'name' => 'Gigi', 'orders' => 10.0, 'upsells' => 0.0, 'leadership' => 0.0, 'total' => 10.0],
+        ]];
+        $paid = fn (int $id, float $amount, string $currency = 'USD', ?float $usd = null, string $account = 'Caja USD') => [$id => ['id' => $id + 100,
+            'amount' => $amount, 'currency' => $currency, 'amount_usd' => $usd ?? $amount, 'paid_at' => '2026-12-14', 'account' => $account]];
+
+        it('una pagada y otra no: la que falta trae «Registrar pago» (también arriba) y la pagada dice cuánto, cuándo y de dónde', function () use ($week, $paid) {
+            $o = ReminderRules::occurrence('sellers_pay', '2026-12-14', '2026-12-14', ['sellers' => $week, 'seller_payments' => ['2026-12-07' => $paid(9, 10.0)]]);
+            $carla = ['kind' => 'seller_week', 'user_id' => 8, 'name' => 'Carla', 'start' => '2026-12-07', 'end' => '2026-12-13', 'earned' => 20.5,
+                'period' => 'Del lunes 7/12 al domingo 13/12'];
+            expect($o['lines'][0]['pay'])->toBe($carla)
+                ->and($o['lines'][0])->not->toHaveKey('paid')
+                ->and($o['lines'][1]['paid'])->toBe(['id' => 109, 'text' => 'Pagado $10,00 el 14/12 desde Caja USD'])
+                ->and($o['lines'][1])->not->toHaveKey('pay')
+                ->and($o['details'])->toEndWith('Pagadas: 1 de 2.')
+                ->and($o['actions'])->toBe([['label' => 'Registrar pago', 'team' => $carla]])
+                ->and($o['auto_done'])->toBeFalse();
+        });
+
+        it('en bolívares dice los Bs y su equivalente', function () use ($week, $paid) {
+            $o = ReminderRules::occurrence('sellers_pay', '2026-12-14', '2026-12-14', ['sellers' => $week,
+                'seller_payments' => ['2026-12-07' => $paid(9, 4000.0, 'VES', 10.0, 'Banesco')]]);
+            expect($o['lines'][1]['paid']['text'])->toBe('Pagado Bs 4.000,00 (≈ $10,00) el 14/12 desde Banesco');
+        });
+
+        it('las dos pagadas: se tilda sola', function () use ($week, $paid) {
+            $o = ReminderRules::occurrence('sellers_pay', '2026-12-14', '2026-12-14', ['sellers' => $week,
+                'seller_payments' => ['2026-12-07' => $paid(8, 20.5) + $paid(9, 10.0)]]);
+            expect($o['auto_done'])->toBeTrue()
+                ->and($o['auto_note'])->toBe('Todas las vendedoras de esa semana tienen su pago registrado.')
+                ->and($o['actions'])->toBe([])
+                ->and($o['details'])->toEndWith('Pagadas: 2 de 2.');
+        });
+
+        it('nadie ganó comisiones y la semana terminó: se tilda sola', function () {
+            $o = ReminderRules::occurrence('sellers_pay', '2026-12-14', '2026-12-14', []);
+            expect($o['auto_done'])->toBeTrue()
+                ->and($o['auto_note'])->toBe('Nadie ganó comisiones esa semana.');
+        });
+
+        it('el 10/12 la semana del 7 todavía no termina: nadie trae «Registrar pago» y no se tilda', function () use ($week) {
+            $o = ReminderRules::occurrence('sellers_pay', '2026-12-14', '2026-12-10', ['sellers' => $week]);
+            expect(array_filter(array_column($o['lines'], 'pay')))->toBe([])
+                ->and($o['auto_done'])->toBeFalse()
+                ->and($o['details'])->toEndWith('La semana todavía no termina: es lo de hasta ahora.');
+        });
+
+        it('las dos tareas de pago al equipo se tildan solas («Recordatorios fijos» dice «se tilda solo»)', function () {
+            expect(ReminderRules::RULES['sellers_pay']['auto'])->toBeTrue()
+                ->and(ReminderRules::RULES['editor_leader_pay']['auto'])->toBeTrue();
+        });
+    });
+
+    // Plan «.237» (dinero-9 y dinero-13): lo que no dice de qué cuenta salió, para que el dueño lo vea en «Tu día»
+    describe('«Caja: … sin cuenta» (.237)', function () {
+        $facts = ['cash_without_account' => [
+            'changes' => [
+                ['order_id' => 1, 'order' => '#P9001', 'amount_usd' => 5.0, 'method' => 'Dólares efectivo', 'delivered_on' => '2026-11-20', 'paid' => true],
+                ['order_id' => 2, 'order' => '#P9002', 'amount_usd' => 3.0, 'method' => 'sin decir por dónde', 'delivered_on' => '2026-12-02', 'paid' => false],
+            ],
+            'changes_count' => 2,
+            'payouts' => [['id' => 7, 'rider' => 'Pedro', 'center' => 'Centro', 'amount_usd' => 12.0, 'method_label' => 'Efectivo en dólares', 'pay_date' => '2026-12-10']],
+            'payouts_count' => 1,
+        ]];
+
+        it('cada vuelto y cada pago en una línea, con «Ir a Caja»; nunca se tilda: se va cuando no queda ninguno', function () use ($facts) {
+            $o = ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $facts);
+            expect($o['title'])->toBe('Caja: 2 vueltos sin cuenta · 1 pago a repartidores sin cuenta')
+                ->and($o['details'])->toBe('No salen de la caja hasta que digas de qué cuenta salió el dinero.')
+                ->and($o['lines'])->toBe([
+                    ['label' => '#P9001 · vuelto', 'value' => '$5,00', 'note' => 'Dólares efectivo · entregado el 20/11 · ya pagado'],
+                    ['label' => '#P9002 · vuelto', 'value' => '$3,00', 'note' => 'sin decir por dónde · entregado el 2/12 · todavía por pagar'],
+                    ['label' => 'Pago a Pedro', 'value' => '$12,00', 'note' => 'Efectivo en dólares · el 10/12 (Centro)'],
+                ])
+                ->and($o['actions'])->toBe([['label' => 'Ir a Caja', 'link' => '/finanzas?tab=cash']])
+                ->and($o['auto_done'])->toBeFalse()
+                ->and($o['hidden'] ?? false)->toBeFalse();
+        });
+
+        it('con uno solo, en singular', function () use ($facts) {
+            $one = ['cash_without_account' => ['changes' => [$facts['cash_without_account']['changes'][0]], 'changes_count' => 1, 'payouts' => [], 'payouts_count' => 0]];
+            expect(ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $one)['title'])->toBe('Caja: 1 vuelto sin cuenta');
+        });
+
+        it('sin nada, u otro día que no es hoy, no sale', function () use ($facts) {
+            $empty = ['cash_without_account' => ['changes' => [], 'changes_count' => 0, 'payouts' => [], 'payouts_count' => 0]];
+            expect(ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $empty)['hidden'] ?? false)->toBeTrue()
+                ->and(ReminderRules::occurrence('cash_without_account', '2026-12-15', '2026-12-14', $facts)['hidden'] ?? false)->toBeTrue()
+                ->and(ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', [])['hidden'] ?? false)->toBeTrue();
+        });
     });
 
     it('agencias: el cierre de cada una y se tilda solo cuando todas quedan pagadas', function () {

@@ -6,8 +6,10 @@ use App\Models\CalendarMark;
 use App\Models\EditorCommission;
 use App\Models\Product;
 use App\Models\Setting;
+use App\Models\TeamPayment;
 use App\Models\User;
 use App\Services\Business\Holidays;
+use App\Services\Finance\TeamPayments;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Metrics\PersonName;
 use Carbon\CarbonImmutable;
@@ -19,7 +21,8 @@ use Illuminate\Support\Facades\Schema;
  * `.153` — la comisión del líder de editores (las reglas, en CommissionRules): la quincena que va corriendo, el congelado
  * del día de pago y lo que lee el recordatorio "Pagar la comisión del líder de editores" del calendario del dueño.
  *
- * Pagada = el dueño tildó ese recordatorio (CalendarMark "hecho" del último día de la quincena).
+ * Pagada = el dueño registró su pago con «Registrar pago» (plan «.237»: TeamPayment), o lo tildó a mano antes (la marca
+ * «hecho» del último día de la quincena).
  * Revisión del 15/12/2026: el día de pago se corre por los feriados como el recordatorio (CommissionRules, con holidays()).
  */
 class Commissions
@@ -109,7 +112,8 @@ class Commissions
         $amount = $q['start'] > $today ? 0.0 : $this->live($leader->id, $q, $last, $now);
         $previous = $last?->amount_usd;
         $bar = CommissionRules::bar($amount, $previous, $q, $today);
-        $lastRow = $last ? ['amount' => $last->amount_usd, 'payday' => $last->payday->toDateString(), 'paid' => $this->paid($last->period_end->toDateString())] : null;
+        $lastRow = $last ? ['amount' => $last->amount_usd, 'payday' => $last->payday->toDateString(),
+            'paid' => $this->paid($leader->id, $last->period_start->toDateString(), $last->period_end->toDateString())] : null;
 
         return [
             'amount' => $amount,
@@ -127,7 +131,9 @@ class Commissions
      * de hasta ahora) y el periodo que se paga (`.157`: el primero puede empezar a mitad de la quincena anterior), o null si
      * esa quincena no se paga con el sistema.
      *
-     * @return ?list<array{id: int, name: string, amount: ?float, frozen: bool, start: string, end: string}>
+     * Plan «.237»: cada fila trae su pago registrado ('payment'), si lo tiene.
+     *
+     * @return ?list<array{id: int, name: string, amount: ?float, frozen: bool, start: string, end: string, payment: ?array}>
      */
     public function forReminder(string $due, CarbonImmutable $now): ?array
     {
@@ -137,27 +143,34 @@ class Commissions
             return null;
         }
         $this->freeze($now);
+        $payments = TeamPayments::paidMap(TeamPayment::EDITOR_LEADER, [$q['start']])[$q['start']] ?? [];
         $rows = [];
         foreach (self::leaders() as $leader) {
             $name = PersonName::of($leader->names, $leader->surnames) ?: "Usuario {$leader->id}";
             $frozen = EditorCommission::where('user_id', $leader->id)->whereDate('period_start', $q['start'])->first();
             if ($frozen) {
-                $rows[] = ['id' => $leader->id, 'name' => $name, 'amount' => $frozen->amount_usd, 'frozen' => true, 'start' => $q['start'], 'end' => $q['end']];
+                $rows[] = ['id' => $leader->id, 'name' => $name, 'amount' => $frozen->amount_usd, 'frozen' => true, 'start' => $q['start'], 'end' => $q['end'],
+                    'payment' => $payments[$leader->id] ?? null];
                 continue;
             }
             $last = $this->lastFrozen($leader->id);
             $isNext = $last ? CommissionRules::next(self::range($last), self::holidays())['start'] === $q['start'] : $q['start'] === CommissionRules::first($since, self::holidays())['start'];
             $amount = $q['start'] <= $now->toDateString() && $isNext ? $this->live($leader->id, $q, $last, $now) : null;
-            $rows[] = ['id' => $leader->id, 'name' => $name, 'amount' => $amount, 'frozen' => false, 'start' => $q['start'], 'end' => $q['end']];
+            $rows[] = ['id' => $leader->id, 'name' => $name, 'amount' => $amount, 'frozen' => false, 'start' => $q['start'], 'end' => $q['end'], 'payment' => null];
         }
 
         return $rows;
     }
 
-    /** Si el dueño ya tildó el pago de esa quincena (por su último día). */
-    public function paid(string $end): bool
+    /**
+     * Si esa quincena del líder ya está pagada: tiene su pago registrado (plan «.237», no anulado) o el dueño la tildó a mano.
+     * Desde la «.237» Calendar::mark ya no deja tildar a mano esa tarea, así que toda marca «hecho» es un pago de antes (o de un
+     * tiempo en que se volvió al código viejo): también es un pago hecho y cuenta, sin fecha de corte.
+     */
+    public function paid(int $leaderId, string $start, string $end): bool
     {
-        return CalendarMark::where('item_key', 'rule:' . self::REMINDER)->whereDate('occurs_on', $end)->where('status', 'done')->exists();
+        return TeamPayment::where('kind', TeamPayment::EDITOR_LEADER)->where('user_id', $leaderId)->whereDate('period_start', $start)->whereNull('voided_at')->exists()
+            || CalendarMark::where('item_key', 'rule:' . self::REMINDER)->whereDate('occurs_on', $end)->where('status', 'done')->exists();
     }
 
     /** La comisión de hasta ahora de una quincena que no se congeló: la suya más lo que creció la anterior. */

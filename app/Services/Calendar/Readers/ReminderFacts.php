@@ -4,15 +4,14 @@ namespace App\Services\Calendar\Readers;
 
 use App\Models\AgencyWeeklyClosure;
 use App\Models\Currency;
-use App\Models\Earning;
-use App\Models\LeaderCommission;
 use App\Models\ReconciliationDay;
 use App\Models\ReconciliationItem;
 use App\Models\RecurringExpense;
 use App\Models\Setting;
-use App\Models\User;
 use App\Services\Editors\Commissions;
+use App\Services\Finance\MissingAccounts;
 use App\Services\Finance\OtherPayments;
+use App\Services\Finance\TeamPayments;
 use App\Services\Metrics\GoalSettings;
 use App\Services\Metrics\PersonName;
 use App\Services\Payments\ApprovalQueues;
@@ -71,7 +70,8 @@ class ReminderFacts
 
     /**
      * Los pagos de cada semana que piden los recordatorios (por el lunes de la semana): lo que ganó cada vendedora y los
-     * cierres de las agencias.
+     * cierres de las agencias. Plan «.237»: y lo que ya se le pagó a cada vendedora con «Registrar pago» (seller_payments; sin
+     * semanas de vendedoras no se pregunta).
      *
      * @param list<string> $sellerWeeks lunes "Y-m-d"
      * @param list<string> $closureWeeks lunes "Y-m-d"
@@ -82,6 +82,7 @@ class ReminderFacts
         foreach (array_unique($sellerWeeks) as $monday) {
             $facts['sellers'][$monday] = $this->sellerWeek($monday);
         }
+        $facts['seller_payments'] = TeamPayments::paidMap('seller_week', $sellerWeeks);
         if ($closureWeeks !== []) {
             $closures = AgencyWeeklyClosure::with('agency:id,names,surnames')
                 ->whereIn('period_start', array_unique($closureWeeks))
@@ -133,40 +134,14 @@ class ReminderFacts
     }
 
     /**
-     * Lo que ganó cada vendedora esa semana (de lunes a domingo, por la fecha de cada comisión), igual que su pantalla de
-     * Ganancias (EarningsService::forUser): comisiones por pedido, upsells y, si es líder, su parte del grupo.
+     * Lo que ganó cada vendedora esa semana (de lunes a domingo). Plan «.237»: vive en Finance\TeamPayments, que también lo
+     * usa para saber cuánto ganó cada una al registrar su pago.
      *
      * @return list<array{id: int, name: string, orders: float, upsells: float, leadership: float, total: float}>
      */
     private function sellerWeek(string $monday): array
     {
-        $from = $monday;
-        $to = CarbonImmutable::parse($monday)->addDays(6)->toDateString();
-        $people = [];
-        $earnings = Earning::whereIn('role_type', ['vendedor', 'upsell'])->whereBetween('earning_date', [$from, $to])
-            ->selectRaw('user_id, role_type, SUM(amount_usd) AS usd')->groupBy('user_id', 'role_type')->get();
-        foreach ($earnings as $e) {
-            $people[$e->user_id][$e->role_type === 'upsell' ? 'upsells' : 'orders'] = (float) $e->usd;
-        }
-        $leaders = LeaderCommission::whereBetween('earning_date', [$from, $to])
-            ->selectRaw('leader_id, SUM(amount_usd) AS usd')->groupBy('leader_id')->get();
-        foreach ($leaders as $l) {
-            $people[$l->leader_id]['leadership'] = (float) $l->usd;
-        }
-        $names = User::whereIn('id', array_keys($people))->get(['id', 'names', 'surnames'])->keyBy('id');
-
-        $rows = [];
-        foreach ($people as $id => $p) {
-            $row = ['id' => (int) $id, 'name' => PersonName::of($names->get($id)?->names, $names->get($id)?->surnames) ?: "Usuario {$id}",
-                'orders' => round($p['orders'] ?? 0, 2), 'upsells' => round($p['upsells'] ?? 0, 2), 'leadership' => round($p['leadership'] ?? 0, 2)];
-            $row['total'] = round($row['orders'] + $row['upsells'] + $row['leadership'], 2);
-            if ($row['total'] > 0) {
-                $rows[] = $row;
-            }
-        }
-        usort($rows, fn ($a, $b) => $b['total'] <=> $a['total'] ?: strcmp($a['name'], $b['name']));
-
-        return $rows;
+        return app(TeamPayments::class)->sellerWeek($monday);
     }
 
     /** Lo de ahora mismo, para los recordatorios de hoy. Si algo falla, ese recordatorio se muestra sin el dato. */
@@ -288,6 +263,13 @@ class ReminderFacts
         // recordatorio no sale)
         try {
             $facts['payment_accounts_off'] = app(\App\Services\Payments\PaymentAccounts::class)->inactiveWithOpenOrders();
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        // Plan «.237» (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no dicen de qué
+        // cuenta salió el dinero (si falla, el recordatorio no sale)
+        try {
+            $facts['cash_without_account'] = app(MissingAccounts::class)->forCalendar();
         } catch (\Throwable $e) {
             report($e);
         }

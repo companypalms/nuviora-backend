@@ -71,6 +71,9 @@ beforeEach(function () {
     }
     $this->migration = require database_path('migrations/2026_11_17_100000_add_editor_leader_commission.php');
     $this->migration->up();
+    // Plan «.237»: los pagos registrados (Commissions::current y forReminder los leen siempre), con la cuenta de la caja
+    Schema::create('financial_accounts', fn ($t) => [$t->id(), $t->string('name'), $t->timestamps()]);
+    (require database_path('migrations/2026_12_15_172001_create_team_payments_table.php'))->up();
     // "Ajeno" no es de su grupo
     DB::table('products')->where('id', 3)->update(['editor_leader_id' => null]);
 
@@ -290,7 +293,36 @@ describe('El recordatorio del dueño', function () {
         $facts = app(ReminderFacts::class)->editorCommissions(['2026-11-30'], CarbonImmutable::now());
         $o = ReminderRules::occurrence('editor_leader_pay', '2026-11-30', '2026-11-30', $facts);
         expect($o['details'])->toBe('Del 14/11 al 30/11: ya está congelada; es lo que le pagas.')
-            ->and($o['lines'][0])->toBe(['label' => 'Leo', 'value' => '$22,50', 'note' => null]);
+            // Plan «.237»: congelada y sin pago registrado, trae «Registrar pago»
+            ->and($o['lines'][0])->toBe(['label' => 'Leo', 'value' => '$22,50', 'note' => null, 'pay' => ['kind' => 'editor_leader', 'user_id' => $this->leader->id,
+                'name' => 'Leo', 'start' => '2026-11-14', 'end' => '2026-11-30', 'earned' => 22.5, 'period' => 'Del 14/11 al 30/11']])
+            ->and($o['actions'][0]['label'])->toBe('Registrar pago')
+            ->and($o['auto_done'])->toBeFalse();
+    });
+
+    it('con su pago registrado, la línea dice «Pagado…», la tarea se tilda sola y él ve «¡Cobrada!» (.237)', function () {
+        $this->facts->profits[$this->nov] = [1 => 2500.0];
+        // Antes de congelar no hay «Registrar pago»
+        $this->travelTo(CarbonImmutable::parse('2026-11-25 10:00:00'));
+        $facts = app(ReminderFacts::class)->editorCommissions(['2026-11-30'], CarbonImmutable::now());
+        $o = ReminderRules::occurrence('editor_leader_pay', '2026-11-30', '2026-11-25', $facts);
+        expect($o['lines'][0])->not->toHaveKey('pay')
+            ->and($o['actions'])->toBe([]);
+
+        $this->travelTo(CarbonImmutable::parse('2026-11-30 09:00:00'));
+        app(Commissions::class)->freeze(CarbonImmutable::now());
+        DB::table('team_payments')->insert(['kind' => 'editor_leader', 'user_id' => $this->leader->id, 'period_start' => '2026-11-14', 'period_end' => '2026-11-30',
+            'earned_usd' => 22.5, 'amount' => 22.5, 'currency' => 'USD', 'amount_usd' => 22.5, 'paid_at' => '2026-11-30', 'created_at' => now(), 'updated_at' => now()]);
+        $facts = app(ReminderFacts::class)->editorCommissions(['2026-11-30'], CarbonImmutable::now());
+        $o = ReminderRules::occurrence('editor_leader_pay', '2026-11-30', '2026-11-30', $facts);
+        expect($o['lines'][0]['paid']['text'])->toBe('Pagado $22,50 el 30/11')
+            ->and($o['lines'][0])->not->toHaveKey('pay')
+            ->and($o['auto_done'])->toBeTrue()
+            ->and($o['auto_note'])->toBe('Todos los líderes tienen su pago registrado.');
+
+        $this->travelTo(CarbonImmutable::parse('2026-12-02 08:00:00'));
+        Cache::flush();
+        expect(app(Commissions::class)->current($this->leader, CarbonImmutable::now())['notice'])->toBe(['tone' => 'green', 'text' => '¡Cobrada! $22,50']);
     });
 
     it('sin líder de editores no sale', function () {
