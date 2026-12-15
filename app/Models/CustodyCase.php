@@ -20,6 +20,7 @@ class CustodyCase extends Model
         'count_id', // .205: lo que faltó en un conteo
         'explanation', // .207: el faltante en palabras simples
         'rider_name', // .224: quién tenía la pieza al abrirse (Agencies\AgencyRiders)
+        'agency_rider_id', // S6: el motorizado de la lista «Mis motorizados» (el freno de la S7 lo sigue)
         // Revisión de la .224: lo que el motorizado todavía debe de un pedido que volvió a salir con su pieza sin que la agencia
         // la confirmara (Inventory\CustodyCases::reclaim y settleOwed)
         'owed_qty', 'owed_at', 'owed_state', 'owed_note', 'owed_rider', 'owed_missing_at', 'owed_closed_at', 'owed_closed_by', 'owed_closed_how',

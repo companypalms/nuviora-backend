@@ -105,6 +105,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     // quién es); qué aviso es para qué rol, en App\Services\Announcements\Announcements
     Route::get('announcements/pending', [\App\Http\Controllers\AnnouncementController::class, 'pending']);
     Route::post('announcements/{key}/read', [\App\Http\Controllers\AnnouncementController::class, 'read'])->where('key', '[a-z0-9-]{1,64}');
+    // S3: el acuerdo de la agencia (el texto y «Acepto» o «Lo hablo con el dueño»); sale como un aviso más, también con el chat bloqueado
+    Route::get('announcements/agreement', [\App\Http\Controllers\AnnouncementController::class, 'agreement']);
+    Route::post('announcements/agreement', [\App\Http\Controllers\AnnouncementController::class, 'answerAgreement']);
     // Editar datos del usuario
     Route::put('user/{user}', [AuthController::class, 'edit_user_data']);
     // Validar token y obtener datos del usuario logueado
@@ -369,9 +372,23 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
         Route::post('/stock-counts/{count}/start', [\App\Http\Controllers\StockCountController::class, 'start']); // .207
     });
-    // .224: los motorizados que la agencia ya usó, para el cuadro «¿Qué motorizado lo lleva?» (la agencia, solo los suyos)
-    Route::get('/custody/riders', [\App\Http\Controllers\CustodyController::class, 'riders'])->middleware('role:Admin,Gerente,Master,Agencia');
+    // .224: los motorizados que la agencia ya usó, para el cuadro «¿Qué motorizado lo lleva?» (la agencia, solo los suyos). S6:
+    // con la lista «Mis motorizados» (nombre y teléfono) y, S7, lo que frena a cada uno
+    Route::get('/custody/riders', [\App\Http\Controllers\AgencyRiderController::class, 'index'])->middleware('role:Admin,Gerente,Master,Agencia');
+    // S6 y S7: la agencia administra su lista y pide permiso por un motorizado frenado (solo los suyos)
+    Route::middleware('role:Agencia')->group(function () {
+        Route::post('/custody/riders', [\App\Http\Controllers\AgencyRiderController::class, 'store']);
+        Route::put('/custody/riders/{rider}', [\App\Http\Controllers\AgencyRiderController::class, 'update'])->whereNumber('rider');
+        Route::delete('/custody/riders/{rider}', [\App\Http\Controllers\AgencyRiderController::class, 'destroy'])->whereNumber('rider');
+        Route::post('/custody/riders/{rider}/ask', [\App\Http\Controllers\AgencyRiderController::class, 'ask'])->whereNumber('rider');
+    });
     Route::middleware('role:Admin')->group(function () {
+        // S6, S7 y S3: los motorizados (frenados, dudosos, «Dejar salir hoy», el freno) y el acuerdo de cada agencia
+        Route::get('/custody/riders/overview', [\App\Http\Controllers\AgencyRiderController::class, 'overview']);
+        Route::post('/custody/riders/brake', [\App\Http\Controllers\AgencyRiderController::class, 'brake']);
+        Route::post('/custody/riders/{rider}/pass', [\App\Http\Controllers\AgencyRiderController::class, 'pass'])->whereNumber('rider');
+        Route::post('/custody/riders/{rider}/reviewed', [\App\Http\Controllers\AgencyRiderController::class, 'reviewed'])->whereNumber('rider');
+        Route::post('/custody/agreements/{agency}/phone', [\App\Http\Controllers\AgencyRiderController::class, 'agreementByPhone'])->whereNumber('agency');
         Route::get('/custody/overview', [\App\Http\Controllers\CustodyController::class, 'overview']);
         Route::post('/custody/switch', [\App\Http\Controllers\CustodyController::class, 'toggle']); // .218: el interruptor de «Por devolver»
         Route::post('/custody/receipts/switch', [\App\Http\Controllers\CustodyController::class, 'receiptsSwitch']); // S10: la recepción a ciegas, agencia por agencia

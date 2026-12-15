@@ -3,6 +3,7 @@
 namespace App\Services\Announcements;
 
 use App\Models\User;
+use App\Services\Agencies\AgencyAgreements;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -28,6 +29,8 @@ final class Announcements
         'novedades-226' => ['Agencia'],
         // .227: lo de la S10 explicado a las agencias (lo que llega se cuenta y se firma en «Por recibir», y la pregunta del estante)
         'novedades-227' => ['Agencia'],
+        // S7: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su teléfono y «Sin devolver, no sale»)
+        'novedades-s7' => ['Agencia'],
     ];
 
     /** Las claves que le tocan a ese rol, en orden. */
@@ -36,16 +39,24 @@ final class Announcements
         return array_keys(array_filter(self::LIST, fn (array $roles) => in_array($role, $roles, true)));
     }
 
-    /** Lo que esa persona todavía no leyó, en orden (vacío si ningún aviso es para su rol, o si falta la tabla: no traba a nadie). */
+    /**
+     * Lo que esa persona todavía no leyó, en orden (vacío si ningún aviso es para su rol, o si falta la tabla: no traba a nadie).
+     * S3: al final, el acuerdo de la agencia (Agencies\AgencyAgreements::KEY) mientras no lo acepte. No va en LIST porque no se
+     * cierra con «Entendido» sino con «Acepto» o «Lo hablo con el dueño», y su constancia es la suya (agency_agreements).
+     */
     public static function pending(User $user): array
     {
         $keys = self::forRole($user->role?->description);
-        if ($keys === [] || !self::ready()) {
-            return [];
+        $out = [];
+        if ($keys !== [] && self::ready()) {
+            $read = DB::table('announcement_reads')->where('user_id', $user->id)->whereIn('key', $keys)->pluck('key')->all();
+            $out = array_values(array_diff($keys, $read));
         }
-        $read = DB::table('announcement_reads')->where('user_id', $user->id)->whereIn('key', $keys)->pluck('key')->all();
+        if (app(AgencyAgreements::class)->pendingFor($user)) {
+            $out[] = AgencyAgreements::KEY;
+        }
 
-        return array_values(array_diff($keys, $read));
+        return $out;
     }
 
     /**

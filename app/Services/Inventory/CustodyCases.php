@@ -165,6 +165,18 @@ class CustodyCases
         return self::switchState();
     }
 
+    /**
+     * S6: la pieza guarda también qué motorizado de «Mis motorizados» la tenía (el del pedido, o el de antes si el pedido pasó
+     * a otra agencia), para que el freno de la S7 lo siga aunque la agencia le corrija el nombre.
+     */
+    private static function copyRiderId(CustodyCase $case, Order $order): void
+    {
+        $id = $order->getAttribute('rider_name') !== null ? $order->getAttribute('agency_rider_id') : $order->getOriginal('agency_rider_id');
+        if ($id !== null) {
+            $case->agency_rider_id = (int) $id;
+        }
+    }
+
     /** La agencia dueña del almacén, o null si no es el almacén de una agencia. */
     public static function agencyOf(int $warehouseId): ?int
     {
@@ -433,6 +445,7 @@ class CustodyCases
         ]);
         if ($rider !== null) {
             $case->rider_name = $rider;
+            self::copyRiderId($case, $order); // S6
         }
         $this->event($case, 'opened', "{$why}. {$qty} pieza(s) de {$what} quedan «Por devolver» en " . ($agency?->names ?? 'la agencia')
             . ': hay que traerlas antes del ' . $this->when($due) . '.' . ($rider !== null ? " Lo tiene: {$rider}." : ''));
@@ -467,7 +480,12 @@ class CustodyCases
             if ($deadline !== null && ($into->due_at === null || $deadline->lt($into->due_at))) {
                 $into->due_at = $deadline;
             }
-            $into->rider_name ??= $o->rider_name;
+            if ($into->rider_name === null && $o->rider_name !== null) {
+                $into->rider_name = $o->rider_name;
+                if ($o->getAttribute('agency_rider_id') !== null) {
+                    $into->agency_rider_id = $o->getAttribute('agency_rider_id'); // S6
+                }
+            }
             $this->event($into, 'merged', "Es la misma pieza que " . ($o->rider_name ?? 'el motorizado') . ' todavía debía desde el ' . $this->when($o->owed_at)
                 . ($deadline ? ': conserva el plazo de entonces (' . $this->when($deadline) . ').' : '.'));
             $into->save();
@@ -647,6 +665,7 @@ class CustodyCases
             ]);
             if ($rider !== null) {
                 $case->rider_name = $rider;
+                self::copyRiderId($case, $order); // S6
             }
             $this->event($case, 'opened', "{$why}. " . (int) $h['quantity'] . ' pieza(s) de ' . $this->pieceLabel((int) $h['product_id'], $h['variant_id'])
                 . ' quedan «Por confirmar» en ' . ($agency?->names ?? 'la agencia') . ': el pedido la sigue apartando, y la agencia confirma que llegó antes del '

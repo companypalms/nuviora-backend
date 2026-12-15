@@ -80,6 +80,9 @@ try {
     // .202 (dueño, 05/12/2026): lo por devolver. Al cierre de cada agencia, el aviso de lo que falta; lo vencido, un
     // recordatorio cada hora mientras la agencia trabaja
     Schedule::command('custody:tick')->everyFifteenMinutes()->withoutOverlapping(10);
+    // S7 (dueño, 15/12/2026: «Sin devolver, no sale»): cada hora, la pieza que espera tu decisión más de 48 horas deja de frenar
+    // a su motorizado y te avisa una vez (solo con el freno encendido)
+    Schedule::command('riders:avisos')->hourlyAt(7)->withoutOverlapping(30);
     // .203 (dueño, 05/12/2026): la foto diaria del stock (por almacén, producto y talla) para Reabastecimiento; la primera
     // noche rellena los 60 días anteriores
     Schedule::command('inventory:foto-diaria')->dailyAt('23:55')->withoutOverlapping(30);

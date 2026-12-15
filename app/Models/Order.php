@@ -46,6 +46,10 @@ class Order extends Model
                 && !$order->isDirty('rider_name') && $order->getAttribute('rider_name') !== null) {
                 $order->rider_name = null;
                 $order->rider_at = null;
+                // S6: también el motorizado de la lista «Mis motorizados» (es de la otra agencia)
+                if ($order->getAttribute('agency_rider_id') !== null) {
+                    $order->agency_rider_id = null;
+                }
             }
         });
     }

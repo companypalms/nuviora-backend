@@ -113,7 +113,8 @@ class AgencyTrips
                 'trip_date' => now()->toDateString(),
                 'started_at' => now(),
                 'earning_id' => $earning->id,
-            ] + ($order->rider_name !== null ? ['rider_name' => $order->rider_name] : [])); // .224: el motorizado de esa salida
+            ] + ($order->rider_name !== null ? ['rider_name' => $order->rider_name] : []) // .224: el motorizado de esa salida
+              + ($order->agency_rider_id !== null ? ['agency_rider_id' => $order->agency_rider_id] : [])); // S6: el de la lista «Mis motorizados»
         });
         $this->activity($trip, 'Carrera de ' . strtolower(AgencyTrip::TYPES[$type]) . " para {$agency->names}: $" . number_format($price, 2) . '.');
 

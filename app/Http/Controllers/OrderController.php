@@ -810,10 +810,13 @@ class OrderController extends Controller
         // .224 (dueño, 14/12/2026: «que nunca pase por alto eso»): la agencia dice qué motorizado lleva el pedido al pasarlo a
         // «Asignado a repartidor» o a «En ruta»; sin nombre no sale (Admin y Gerente pueden dejarlo vacío). Va después de los
         // demás frenos: el nombre se anota solo si el pedido de verdad sale. La carrera y el caso «Por devolver» lo copian.
+        // S6: el motorizado se elige de «Mis motorizados» (rider_id) o es uno nuevo con su teléfono (rider_phone). S7: el que tiene
+        // piezas sin devolver no sale con un pedido nuevo (rider_blocked, con lo que tiene y cómo se destraba)
         $departure = app(\App\Services\Agencies\AgencyRiders::class)->departure($order, Auth::user(), $request->input('rider_name'),
-            Status::whereKey($oldStatusId)->value('description'), $newStatusRaw);
+            Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $request->input('rider_id'), $request->input('rider_phone'));
         if (!$departure['ok']) {
-            return response()->json(['status' => false, 'message' => $departure['message'], 'rider_name_required' => true], 422);
+            return response()->json(['status' => false, 'message' => $departure['message'], 'rider_name_required' => true]
+                + array_intersect_key($departure, ['rider_phone_required' => true, 'rider_blocked' => true]), 422);
         }
         // S1 (dueño, 15/12/2026: «Volver a salir otro día pide confirmar primero»): si el pedido volvió de la calle y nadie tocó
         // «Llegó», antes de salir otra vez la agencia responde «¿Está aquí la Wake Easy del #55600?» (street_hold_answer: here

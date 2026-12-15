@@ -14,6 +14,7 @@ class AgencyTrip extends Model
         'order_id', 'agency_id', 'delivery_route_id', 'deliverer_id', 'type', 'result', 'result_status_id', 'price_usd',
         'trip_date', 'started_at', 'closed_at', 'earning_id', 'voided_at', 'voided_by', 'void_reason',
         'rider_name', // .224: el motorizado de la agencia en esa carrera (Agencies\AgencyRiders)
+        'agency_rider_id', // S6: el motorizado de la lista «Mis motorizados»
     ];
 
     protected $casts = [

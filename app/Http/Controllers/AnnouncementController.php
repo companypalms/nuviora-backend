@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Agencies\AgencyAgreements;
 use App\Services\Announcements\Announcements;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,5 +29,28 @@ class AnnouncementController extends Controller
         }
 
         return response()->json(['status' => true, 'data' => ['key' => $key, 'read_at' => $at->toIso8601String()]]);
+    }
+
+    /** S3 GET /announcements/agreement — el acuerdo de la agencia: el texto y su respuesta (solo la agencia). */
+    public function agreement(Request $request, AgencyAgreements $agreements): JsonResponse
+    {
+        $user = $request->user()->loadMissing('role');
+        if ($user->role?->description !== 'Agencia') {
+            return response()->json(['status' => false, 'message' => 'El acuerdo es para las agencias.'], 404);
+        }
+
+        return response()->json(['status' => true, 'data' => $agreements->forAgency($user)]);
+    }
+
+    /**
+     * S3 POST /announcements/agreement { answer: accept|talk, name } — «Acepto» (con el nombre de quien acepta) o «Lo hablo con
+     * el dueño». Cada agencia responde solo por ella (la sesión dice quién es).
+     */
+    public function answerAgreement(Request $request, AgencyAgreements $agreements): JsonResponse
+    {
+        $result = $agreements->answer($request->user()->loadMissing('role'), $request->input('answer'), $request->input('name'));
+
+        return response()->json(['status' => $result['ok'], 'message' => $result['message']] + (isset($result['state']) ? ['data' => $result['state']] : []),
+            $result['status']);
     }
 }

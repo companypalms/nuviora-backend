@@ -129,19 +129,63 @@ final class AgencyRiders
 
     /**
      * Lo que se anota en una salida (el pedido pasa de $from a $to). ['ok' => false, 'message'] si falta el nombre (la
-     * agencia) o es muy largo; si no, ['ok' => true, 'set' => bool, 'name' => ?string]: set = false deja el que ya tenía.
+     * agencia) o es muy largo; si no, ['ok' => true, 'set' => bool, 'name' => ?string, 'rider_id' => ?int]: set = false deja
+     * el que ya tenía.
+     *
+     * S6 (dueño, 15/12/2026): el motorizado se elige de «Mis motorizados» ($riderId, de la lista de esa agencia) o por su nombre.
+     * Con la lista encendida (AgencyRiderList::on), la agencia no saca un pedido con un nombre que no está en su lista sin
+     * escribir su teléfono ($rawPhone): queda agregado (422 con rider_phone_required si falta). Los demás roles pueden seguir
+     * escribiendo solo el nombre (como en la .224).
+     * S7: si el motorizado tiene piezas sin devolver (y el freno está encendido), la agencia no lo saca con un pedido nuevo: 422
+     * con rider_blocked, lo que tiene y cómo se destraba (Agencies\RiderBrakes).
      */
-    public function departure(Order $order, ?User $by, mixed $raw, ?string $from, ?string $to): array
+    public function departure(Order $order, ?User $by, mixed $raw, ?string $from, ?string $to, mixed $riderId = null, mixed $rawPhone = null): array
     {
         if (!in_array($to, HoldRelease::STREET, true) || $from === $to) {
             return ['ok' => true, 'set' => false, 'name' => null];
         }
-        $name = self::clean($raw);
+        $isAgency = $by?->role?->description === 'Agencia';
+        $agencyId = $order->agency_id ? (int) $order->agency_id : null;
+        $row = null;
+        if (is_scalar($riderId) && (string) $riderId !== '' && AgencyRiderList::ready()) {
+            // S6: de la lista de la agencia del pedido (nunca la de otra)
+            $row = $agencyId ? app(AgencyRiderList::class)->find($agencyId, (int) $riderId) : null;
+            if ($row === null) {
+                return ['ok' => false, 'message' => AgencyRiderList::NOT_IN_LIST];
+            }
+            $name = $row->name;
+        } else {
+            $name = self::clean($raw);
+        }
         if ($name !== null && ($problem = self::problem($name)) !== null) {
             return ['ok' => false, 'message' => $problem];
         }
+        if ($name !== null && $row === null && $agencyId && AgencyRiderList::ready()) {
+            $list = app(AgencyRiderList::class);
+            $row = $list->findByName($agencyId, $name);
+            $hasPhone = is_scalar($rawPhone) && trim((string) $rawPhone) !== '';
+            if ($row === null && ($hasPhone || ($isAgency && AgencyRiderList::on()))) {
+                if (!$hasPhone) {
+                    return ['ok' => false, 'message' => sprintf(AgencyRiderList::PHONE_NEEDED, $this->resolve($agencyId, $name)), 'rider_phone_required' => true];
+                }
+                $added = $list->add($agencyId, $this->resolve($agencyId, $name), $rawPhone, $by);
+                if (!$added['ok']) {
+                    return ['ok' => false, 'message' => $added['message'], 'rider_phone_required' => true];
+                }
+                $row = $added['rider'];
+            }
+        }
+        if ($name !== null && $isAgency) {
+            $brake = app(RiderBrakes::class)->check($order, $from, $agencyId, $row?->name ?? $this->resolve($agencyId, $name), $row);
+            if ($brake !== null) {
+                return ['ok' => false, 'message' => $brake['message'] . ' ' . $brake['how'], 'rider_blocked' => [
+                    'rider_id' => $brake['rider_id'], 'name' => $brake['name'], 'message' => $brake['message'], 'how' => $brake['how'],
+                    'short' => $brake['short'], 'can_ask' => $brake['can_ask'], 'asked' => $brake['asked'],
+                ]];
+            }
+        }
         if ($name === null) {
-            if ($by?->role?->description === 'Agencia') {
+            if ($isAgency) {
                 return ['ok' => false, 'message' => self::REQUIRED];
             }
 
@@ -158,24 +202,35 @@ final class AgencyRiders
             return ['ok' => true, 'set' => !$keep, 'name' => null];
         }
 
-        return ['ok' => true, 'set' => true, 'name' => $this->resolve($order->agency_id ? (int) $order->agency_id : null, $name)];
+        return ['ok' => true, 'set' => true, 'name' => $row?->name ?? $this->resolve($agencyId, $name), 'rider_id' => $row ? (int) $row->id : null];
     }
 
-    /** Anota en el pedido lo que decidió departure() (antes de guardarlo). */
+    /**
+     * Anota en el pedido lo que decidió departure() (antes de guardarlo). S6: también el motorizado de la lista
+     * (agency_rider_id); un nombre que no está en la lista lo deja vacío.
+     */
     public static function apply(Order $order, array $departure): void
     {
         if (empty($departure['set'])) {
             return;
         }
+        $hasColumn = array_key_exists('agency_rider_id', $order->getAttributes());
         if ($departure['name'] === null) {
             if ($order->getAttribute('rider_name') !== null) {
                 $order->rider_name = null;
                 $order->rider_at = null;
+            }
+            if ($hasColumn && $order->getAttribute('agency_rider_id') !== null) {
+                $order->agency_rider_id = null;
             }
 
             return;
         }
         $order->rider_name = $departure['name'];
         $order->rider_at = now();
+        $riderId = $departure['rider_id'] ?? null;
+        if ($riderId !== null || $hasColumn) {
+            $order->agency_rider_id = $riderId;
+        }
     }
 }
