@@ -472,7 +472,7 @@ function pcTraslados(): array
 
 describe('los traslados de «Por conseguir» se crean al registrar la compra', function () {
     beforeEach(function () {
-        (require database_path('migrations/2026_12_15_160000_to_get_transfers_on_at_publish.php'))->up(); // la columna y el interruptor encendido
+        (require database_path('migrations/2026_12_15_170000_to_get_transfers_on_at_publish.php'))->up(); // la columna y el interruptor encendido
         // Comprimax sin proveedor, «Llega a» el principal: 20 S y 10 M. De ahí, 12 S y 6 M a PYP y 4 S a Dalgo
         $this->plan = pvPlan([
             ['product_id' => 60, 'variant_id' => 601, 'recommended_qty' => 20, 'supplier_id' => null, 'receiving_warehouse_id' => 1],
@@ -575,15 +575,15 @@ describe('los traslados de «Por conseguir» se crean al registrar la compra', f
         $log = fn () => DB::table('inventory_audit_logs')->where('action', 'replenishment_settings_updated')->count();
         expect($log())->toBe(1)
             ->and(app(\App\Services\Replenishment\ReplenishmentConfig::class)->settings()['to_get_transfers'])->toBe(1);
-        (require database_path('migrations/2026_12_15_160000_to_get_transfers_on_at_publish.php'))->up();
+        (require database_path('migrations/2026_12_15_170000_to_get_transfers_on_at_publish.php'))->up();
         expect($log())->toBe(1);
-        (require database_path('migrations/2026_12_15_160000_to_get_transfers_on_at_publish.php'))->down();
+        (require database_path('migrations/2026_12_15_170000_to_get_transfers_on_at_publish.php'))->down();
         expect(app(\App\Services\Replenishment\ReplenishmentConfig::class)->settings()['to_get_transfers'])->toBe(0);
     });
 });
 
 it('«Llega a» sin proveedor con el interruptor encendido: el aviso del plan dice que sus traslados se crean solos (ajuste del dueño 1)', function () {
-    (require database_path('migrations/2026_12_15_160000_to_get_transfers_on_at_publish.php'))->up();
+    (require database_path('migrations/2026_12_15_170000_to_get_transfers_on_at_publish.php'))->up();
     $plan = pvGenerado(fn (PlanFixture $f) => $f->warehouse(2, 1)->product(50, [], null)->stock(1, 50, 0)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 3));
     $sim = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/simulate", ['constraints' => ['receiving' => [50 => 1]]])->assertOk()->json('plan');
     expect(array_column($sim['alerts'], 'text'))->toContain('Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a Almacén 1 y sus traslados se crean solos cuando registres la compra.')

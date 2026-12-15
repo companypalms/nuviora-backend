@@ -38,7 +38,7 @@ use Illuminate\Validation\ValidationException;
  * registró la compra (lastNote).
  *
  * El interruptor: «to_get_transfers» en la configuración de Reabastecimiento (ReplenishmentConfig, 1 = encendido), que la
- * migración 2026_12_15_160000 enciende al publicar; se apaga en Reabastecimiento › Configuración › «Traslados». Apagado (o
+ * migración 2026_12_15_170000 enciende al publicar; se apaga en Reabastecimiento › Configuración › «Traslados». Apagado (o
  * sin la migración), todo es como la (A): al aprobar esos traslados bajan a 0 y los arma el plan cuando llegue la compra.
  */
 class ToGetTransfers
