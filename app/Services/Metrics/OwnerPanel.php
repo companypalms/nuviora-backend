@@ -2,6 +2,7 @@
 
 namespace App\Services\Metrics;
 
+use App\Constants\ReturnReasons;
 use App\Models\Setting;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Metrics\Readers\MoneyReader;
@@ -217,6 +218,9 @@ class OwnerPanel
             'who' => ['rows' => $current['who'], 'help' => LossRules::WHO_HELP],
             'novelties' => ['rows' => $current['novelties'], 'help' => LossRules::REJECTED_HELP],
             'latest' => ['rows' => $current['latest'], 'help' => LossRules::LATEST_HELP],
+            // plan «.238»: ¿por qué cambian o devuelven? (por motivo y por producto)
+            'returns_why' => LossRules::returnsWhy(...array_values($this->orders->returnsWhy($period, $filters)))
+                + ['labels' => ReturnReasons::LABELS + [LossRules::NO_REASON => ReturnReasons::NONE_LABEL], 'help' => LossRules::RETURNS_WHY_HELP],
             'updated_at' => $now->format('H:i'),
         ];
     }

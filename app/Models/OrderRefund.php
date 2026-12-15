@@ -9,7 +9,8 @@ class OrderRefund extends Model
 {
     public const METHODS = ['Pago móvil', 'Transferencia', 'Zelle', 'Binance', 'Efectivo', 'Otro'];
 
-    protected $fillable = ['order_id', 'amount_usd', 'method', 'financial_account_id', 'amount', 'currency', 'rate', 'refunded_at', 'notes', 'receipt_path', 'user_id'];
+    protected $fillable = ['order_id', 'amount_usd', 'method', 'financial_account_id', 'amount', 'currency', 'rate', 'refunded_at', 'notes', 'receipt_path', 'user_id',
+        'reason']; // plan «.238»: por qué devuelve el cliente (App\Constants\ReturnReasons)
 
     /** §77: el método del reembolso y el método del Módulo 1 por el que sale (para saber de qué cuenta de la caja). */
     public const METHOD_KIND = ['Pago móvil' => 'pago_movil', 'Transferencia' => 'transferencia', 'Zelle' => 'zelle', 'Binance' => 'binance'];
@@ -39,6 +40,9 @@ class OrderRefund extends Model
             'method' => $this->method,
             'refunded_at' => $this->refunded_at?->toDateString(),
             'notes' => $this->notes,
+            // plan «.238»: el motivo (null en los de antes)
+            'reason' => $this->reason,
+            'reason_label' => \App\Constants\ReturnReasons::label($this->reason),
             'has_receipt' => (bool) $this->receipt_path,
             'user_name' => $this->user?->names,
             'created_at' => $this->created_at?->toDateTimeString(),

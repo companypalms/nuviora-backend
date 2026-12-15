@@ -23,10 +23,17 @@ class DefectiveReview
     {
     }
 
-    /** @return array{ok: bool, message: string, code: int} */
-    public function resolve(int $warehouseId, int $productId, ?ProductVariant $variant, int $qty, string $action, string $note = ''): array
+    /**
+     * Plan «.238»: $headline reemplaza, al volver a la venta, el «Pieza defectuosa revisada: {qty} de {what} vuelve a la
+     * venta.» de la nota (con «{qty}» y «{what}» adentro), para no llamar defectuosa a una pieza buena (la que el cliente
+     * devolvió por talla en un cambio). El « (Old: X, New: Y)» queda siempre: lo leen LotLedger, CustodyStatement,
+     * DailySnapshot y LedgerCheck.
+     *
+     * @return array{ok: bool, message: string, code: int}
+     */
+    public function resolve(int $warehouseId, int $productId, ?ProductVariant $variant, int $qty, string $action, string $note = '', ?string $headline = null): array
     {
-        return DB::transaction(function () use ($warehouseId, $productId, $variant, $qty, $action, $note) {
+        return DB::transaction(function () use ($warehouseId, $productId, $variant, $qty, $action, $note, $headline) {
             $inv = Inventory::where('warehouse_id', $warehouseId)->where('product_id', $productId)->lockForUpdate()->first();
             $have = (int) ($inv->defective_stock ?? 0);
             if ($have < $qty) {
@@ -74,7 +81,8 @@ class DefectiveReview
                 // El ajuste lleva "(Old/New)" con la misma cantidad: el total no cambia (inventory:audit lo lee así)
                 'notes'             => ($discard
                         ? "Pieza defectuosa dada de baja: {$qty} de {$what}."
-                        : "Pieza defectuosa revisada: {$qty} de {$what} vuelve a la venta. (Old: {$old}, New: {$new})")
+                        : ($headline !== null ? strtr($headline, ['{qty}' => (string) $qty, '{what}' => $what]) : "Pieza defectuosa revisada: {$qty} de {$what} vuelve a la venta.")
+                            . " (Old: {$old}, New: {$new})")
                     . ($note !== '' ? " {$note}" : ''),
             ]);
 

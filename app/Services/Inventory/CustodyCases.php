@@ -3,6 +3,7 @@
 namespace App\Services\Inventory;
 
 use App\Constants\OrderStatus;
+use App\Constants\ReturnReasons;
 use App\Models\CustodyCase;
 use App\Models\InventoryAuditLog;
 use App\Models\Order;
@@ -234,6 +235,21 @@ class CustodyCases
         if ($id !== null) {
             $case->agency_rider_id = (int) $id;
         }
+    }
+
+    /**
+     * Plan «.238» (negocio-6): al confirmar que llegó (sin daño), ¿vuelve a la venta? Lo devuelto de un pedido y lo que faltó
+     * al recibir o al contar, sí; la pieza de un cambio, solo si el cliente la devolvió por talla (está buena). La de un cambio
+     * por defecto, por otro motivo o de antes (sin motivo) queda en revisión para el dueño.
+     */
+    public static function restocksOnArrival(CustodyCase $case): bool
+    {
+        if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short', 'count_short'], true)) {
+            return true;
+        }
+
+        // Solo para los cambios se mira la orden (todas sus columnas: los esquemas de antes, sin el motivo, se leen igual)
+        return $case->kind === 'exchange' && $case->order_id && Order::find($case->order_id)?->exchange_reason === ReturnReasons::SIZE;
     }
 
     /** La agencia dueña del almacén, o null si no es el almacén de una agencia. */
@@ -1697,7 +1713,8 @@ class CustodyCases
         }
         // P1S2 (S2, dueño 15/12/2026 con la recomendada): «Llegó dañada» pide una foto, y también el «Llegó» de la pieza que se
         // retira en un cambio (en un cambio de talla está buena y se podría vender por fuera). La agencia la sube antes de
-        // confirmar (POST /custody/cases/{id}/photo); el dueño, cuando confirma por ella con su motivo, no
+        // confirmar (POST /custody/cases/{id}/photo); el dueño, cuando confirma por ella con su motivo, no. Plan «.238»
+        // (pregunta 1, la recomendada): el cambio por talla también la pide, aunque al confirmarla vuelva a la venta
         $rider = in_array($case->kind, self::RETURN_KINDS, true);
         if ($rider && $note === null && ($damaged || $case->kind === 'exchange') && !$this->hasFreshPhoto($case)) {
             return ['ok' => false, 'message' => $damaged ? 'Toma una foto de la pieza dañada antes de confirmarla.'
@@ -1712,9 +1729,12 @@ class CustodyCases
 
             return $this->arriveDamaged($case, $qty, $by, $note);
         }
-        if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short', 'count_short'], true) && !$damaged) {
+        // Plan «.238»: también la pieza de un cambio por talla (restocksOnArrival), con su propia nota (no es defectuosa)
+        $restocks = !$damaged && self::restocksOnArrival($case);
+        if ($restocks) {
             $result = $this->review->resolve($case->warehouse_id, $case->product_id, $case->variant_id ? ProductVariant::find($case->variant_id) : null,
-                $qty, 'restock', 'Llegó a la agencia (' . $this->sourceLabel($case) . ').');
+                $qty, 'restock', 'Llegó a la agencia (' . $this->sourceLabel($case) . ').',
+                $case->kind === 'exchange' ? 'Pieza que el cliente devolvió por talla: {qty} de {what} llegó a la agencia y vuelve a la venta.' : null);
             if (!$result['ok']) {
                 return ['ok' => false, 'message' => $result['message']];
             }
@@ -1739,8 +1759,13 @@ class CustodyCases
             . ($note ? ". Motivo: {$note}" : '') . '.', $by, ['qty' => $qty, 'damaged' => $damaged, 'prev_status' => $prev]);
         $case->save();
 
-        return ['ok' => true, 'message' => $case->kind === self::HOLD ? 'Listo: la pieza está en la bodega, apartada para su pedido.'
-            : ($damaged ? 'Anotado: llegó dañada y queda en revisión.' : 'Listo: vuelve a la venta.')];
+        return ['ok' => true, 'message' => match (true) {
+            $case->kind === self::HOLD => 'Listo: la pieza está en la bodega, apartada para su pedido.',
+            $damaged => 'Anotado: llegó dañada y queda en revisión.',
+            // Plan «.238»: la de un cambio por defecto (u otro motivo) no vuelve a la venta: la revisa el dueño
+            !$restocks && $case->kind === 'exchange' => 'Listo: queda en revisión (la revisa el dueño).',
+            default => 'Listo: vuelve a la venta.',
+        }];
     }
 
     /** Deshacer el último «Llegó» de esa persona, dentro del minuto. */
@@ -1781,7 +1806,8 @@ class CustodyCases
         }
         $qty = (int) $last['qty'];
         $order = Order::find($case->order_id);
-        if ($case->kind === 'return' && empty($last['damaged'])) {
+        // Plan «.238»: la pieza de un cambio por talla volvió a la venta al confirmarla: vuelve a revisión, «Por devolver»
+        if (($case->kind === 'return' || ($case->kind === 'exchange' && self::restocksOnArrival($case))) && empty($last['damaged'])) {
             try {
                 app(OrderStock::class)->intoReview($case->warehouse_id, $case->product_id, $case->variant_id, $qty,
                     'Se deshizo «Llegó» del pedido ' . ($order?->number_label ?? "#{$case->order_id}") . ': vuelve a «Por devolver».');
@@ -2054,7 +2080,8 @@ class CustodyCases
         $variant = $case->variant_id ? ProductVariant::find($case->variant_id) : null;
         $source = $this->sourceLabel($case);
         if ($decision === 'found') {
-            if ($case->kind !== 'exchange') {
+            // Plan «.238»: la de un cambio por talla también vuelve a la venta (el cliente la devolvió buena)
+            if (self::restocksOnArrival($case)) {
                 $result = $this->review->resolve($case->warehouse_id, $case->product_id, $variant, $n, 'restock', "Llegó dañada y el dueño la revisó: está buena ({$source}).");
                 if (!$result['ok']) {
                     return ['ok' => false, 'message' => $result['message']];
@@ -2093,7 +2120,7 @@ class CustodyCases
         $case->decision_note = $note;
         $label = self::decisionLabel($case, $decision);
         $this->event($case, 'decided', match ($decision) {
-            'found' => $case->kind === 'exchange' ? 'El dueño: queda en revisión (se revisa en Inventario).' : 'El dueño: está buena, vuelve a la venta.',
+            'found' => self::restocksOnArrival($case) ? 'El dueño: está buena, vuelve a la venta.' : 'El dueño: queda en revisión (se revisa en Inventario).',
             'lost' => 'El dueño: pérdida (llegó dañada; sale del stock como merma).',
             default => 'El dueño: llegó dañada, se le descuenta a la agencia en su cierre.',
         } . ($note ? " {$note}" : ''), $by);
@@ -2135,7 +2162,7 @@ class CustodyCases
         }
         // P1S2 (S2): la que llegó dañada ya está en la bodega
         if ($case->damaged_at !== null && $decision === 'found') {
-            return $case->kind === 'exchange' ? 'Queda en revisión' : 'Está buena, a la venta';
+            return self::restocksOnArrival($case) ? 'Está buena, a la venta' : 'Queda en revisión'; // plan «.238»: el cambio por talla, a la venta
         }
 
         return self::DECISIONS[$decision] ?? Receipts::LABELS[$decision] ?? $decision;

@@ -86,3 +86,32 @@ describe('Pérdidas', function () use ($week, $order, $cancel) {
         expect($cards['returns']['detail'])->toBe('0 cambios y 0 devoluciones');
     });
 });
+
+// Plan «.238» (negocio-6; secciones/panel-y-reportes › regla 80): ¿por qué cambian o devuelven? Por motivo, en el orden fijo de
+// la lista, y por producto, del que más tiene al que menos. Cuenta pedidos, no dinero.
+describe('¿Por qué cambian o devuelven?', function () {
+    it('cuenta los cambios y los reembolsos por motivo y por producto; lo de antes sale «Sin motivo (de antes)»', function () {
+        $r = LossRules::returnsWhy(
+            [['product' => 'Comprimax', 'reason' => 'talla'], ['product' => 'Comprimax', 'reason' => 'talla'],
+                ['product' => 'Comprimax', 'reason' => 'defecto'], ['product' => 'Releev', 'reason' => null]],
+            [['product' => 'Comprimax', 'reason' => 'no_esperado'], ['product' => 'Releev', 'reason' => 'otro']],
+        );
+
+        expect(array_map(fn ($x) => [$x['label'], $x['exchanges'], $x['refunds']], $r['by_reason']))->toBe([
+            ['Talla', 2, 0],
+            ['Defecto', 1, 0],
+            ['No era lo que esperaba', 0, 1],
+            ['Otro', 0, 1],
+            ['Sin motivo (de antes)', 1, 0],
+        ]);
+        expect(array_column($r['by_product'], 'product'))->toBe(['Comprimax', 'Releev'])
+            ->and($r['by_product'][0]['counts'])->toBe(['talla' => 2, 'defecto' => 1, 'no_esperado' => 1, 'otro' => 0, 'none' => 0])
+            ->and($r['by_product'][0]['total'])->toBe(4)
+            ->and($r['by_product'][1]['counts'])->toBe(['talla' => 0, 'defecto' => 0, 'no_esperado' => 0, 'otro' => 1, 'none' => 1])
+            ->and($r['by_product'][1]['total'])->toBe(2);
+    });
+
+    it('sin cambios ni reembolsos, las dos listas vacías', function () {
+        expect(LossRules::returnsWhy([], []))->toBe(['by_reason' => [], 'by_product' => []]);
+    });
+});

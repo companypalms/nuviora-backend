@@ -226,6 +226,9 @@ class OrderController extends Controller
                 'product_id' => $op->product_id,
                 'variant_id' => $op->variant_id,
                 'variant_title' => $op->variant_id ? $op->size : null,
+                // plan «.238»: en una orden de cambio, la talla que devuelve el cliente (variant_id es la que se lleva)
+                'returned_variant_id' => $op->returned_variant_id,
+                'returned_size' => $op->returned_variant_id ? $op->returnedVariant?->title : null,
                 'variants'  => $variantOptions[$op->product_id] ?? [], // para cambiar la talla, con lo que hay de cada una
                 'showable_name' => $op->showable_name ?? ($op->product->showable_name ?? null),
                 'title'     => $op->title ?? ($op->product->title ?? $op->product->name ?? 'Producto'),
@@ -326,6 +329,10 @@ class OrderController extends Controller
                 'postpone_targets'      => PostponeRules::allowedTargets($user, $order),
                 'is_return'             => $order->is_return,
                 'is_exchange'           => $order->is_exchange,
+                // plan «.238»: por qué cambia el cliente (null en los cambios de antes)
+                'exchange_reason'       => $order->exchange_reason,
+                'exchange_reason_label' => \App\Constants\ReturnReasons::label($order->exchange_reason),
+                'exchange_reason_note'  => $order->exchange_reason_note,
                 'parent_order_id'       => $order->parent_order_id,
                 'parent_order'          => $order->parentOrder,
                 'return_orders'         => $order->returnOrders,
@@ -3554,12 +3561,19 @@ class OrderController extends Controller
     }
 
     /**
-     * Crea la orden de CAMBIO de una orden entregada (Fran §8).
+     * Crea la orden de CAMBIO de una orden entregada (Fran §8; secciones/pedidos-y-reparto › regla 66).
      * - is_exchange = true, el nombre termina en "(CAMBIO)" y el total es 0 (el cliente no paga).
      * - Misma vendedora; la agencia es la de la orden original o, si no tenía, la de su ciudad.
-     * - Nace en "Asignar a agencia" con los productos (y tallas) de la original: la pieza buena sale del
-     *   almacén de la agencia (OrderStock), y al entregarse la defectuosa entra a ese almacén como defectuosa.
-     * - Es una sola carrera, de tipo cambio (AgencyTrips).
+     * - Es una sola carrera, de tipo cambio (AgencyTrips). Una por orden.
+     * Plan «.238» (inventario-3 y negocio-6; dueño, 14/12/2026):
+     * - Pide el motivo (reason: App\Constants\ReturnReasons; con «Otro», reason_note) y qué productos se cambian (lines: de
+     *   cada línea de la orden, la talla que devuelve el cliente y la que se lleva, y cuántas). Sin lines, todas con su talla.
+     * - Revisa el stock como cualquier pedido (secciones/inventario › regla 92): el almacén de su agencia tiene que tener, por
+     *   sí solo, lo que se lleva el cliente (lo que está en revisión no cuenta). Si no alcanza, no nace y lo dice con lo que
+     *   hay en revisión (422, stock_problem). El Admin la puede crear igual (force): aparta igual y queda en negativo.
+     * - Cada línea guarda variant_id = la talla que se lleva y returned_variant_id = la que devuelve. Si la talla cambia, el
+     *   nombre dice la nueva (nameWithVariant, como al cambiar la talla en la orden). Al entregarse, la pieza retirada entra
+     *   con la talla que devolvió (OrderStock::intakeDefective): por talla vuelve a la venta; si no, queda en revisión.
      * Las devoluciones ya no crean orden: son un reembolso (OrderRefundController).
      */
     public function createReturn(Request $request, Order $order)
@@ -3608,65 +3622,253 @@ class OrderController extends Controller
             return response()->json(['status' => false, 'message' => 'Esta orden ya tiene un cambio creado.'], 422);
         }
 
-        $suffix = ' (CAMBIO)';
-
-        $returnOrder = Order::create([
-            'order_id' => $returnOrderId,
-            'order_number' => $returnOrderNumber,
-            'name' => $order->name . $suffix,
-            'current_total_price' => 0, // Client doesn't pay
-            'currency' => $order->currency,
-            'processed_at' => now(),
-            'client_id' => $order->client_id,
-            'status_id' => $assignedStatus->id,
-            'agent_id' => $order->agent_id,
-            'city_id' => $order->city_id,
-            'province_id' => $order->province_id,
-            'agency_id' => $agencyId,
-            'warehouse_id' => $agencyId ? Warehouse::where('user_id', $agencyId)->value('id') : null,
-            'agency_locked' => (bool) $agencyId, // la del cambio no la cambia el reparto
-            'shop_id' => $order->shop_id,
-            'location' => $order->location, // Copy delivery address/location link
-            'is_return' => false,
-            'is_exchange' => true,
-            'parent_order_id' => $order->id,
+        // Plan «.238»: el motivo y qué se cambia
+        $data = $request->validate([
+            'reason' => 'required|in:' . implode(',', array_keys(\App\Constants\ReturnReasons::LABELS)),
+            'reason_note' => 'nullable|required_if:reason,' . \App\Constants\ReturnReasons::OTHER . '|string|max:300',
+            'lines' => 'nullable|array',
+            'lines.*.order_product_id' => 'required|integer',
+            'lines.*.returned_variant_id' => 'nullable|integer',
+            'lines.*.variant_id' => 'nullable|integer',
+            'lines.*.quantity' => 'nullable|integer|min:1',
+            'force' => 'nullable|boolean',
+        ], [
+            'reason.required' => 'Elige por qué cambia el cliente.',
+            'reason.in' => 'Elige por qué cambia el cliente.',
+            'reason_note.required_if' => 'Escribe el motivo del cambio.',
+            'reason_note.max' => 'El motivo es muy largo: usa hasta 300 letras.',
         ]);
+        $reason = $data['reason'];
+        $note = $reason === \App\Constants\ReturnReasons::OTHER ? trim((string) ($data['reason_note'] ?? '')) : null;
+        if ($reason === \App\Constants\ReturnReasons::OTHER && $note === '') {
+            return response()->json(['status' => false, 'message' => 'Escribe el motivo del cambio.', 'errors' => ['reason_note' => ['Escribe el motivo del cambio.']]], 422);
+        }
 
-        // Los mismos productos y tallas (antes no se copiaba la talla). Al crearse cada línea,
-        // OrderStock descuenta la pieza buena del almacén de la agencia.
-        foreach ($order->products as $product) {
-            OrderProduct::create([
-                'order_id' => $returnOrder->id,
-                'product_id' => $product->product_id,
-                'title' => $product->title,
-                'name' => $product->name,
-                'showable_name' => $product->showable_name,
-                'price' => 0, // No cost for return
-                'quantity' => $product->quantity,
-                'variant_id' => $product->variant_id,
-                'size' => $product->size,
-                'image' => $product->image,
-                'is_upsell' => false,
+        $planned = $this->exchangeLines($order, $data['lines'] ?? null, $reason);
+        if (is_string($planned)) {
+            return response()->json(['status' => false, 'message' => $planned, 'errors' => ['lines' => [$planned]]], 422);
+        }
+
+        // Revisa el stock como cualquier pedido (regla 92): el almacén de su agencia, por sí solo
+        $warehouseId = $agencyId ? Warehouse::where('user_id', $agencyId)->value('id') : null;
+        $warehouseId ??= $order->warehouse_id ?: Warehouse::where('is_main', true)->value('id');
+        $forced = false;
+        if ($warehouseId) {
+            $check = app(\App\Services\Inventory\StockCheck::class)->inWarehouses($order, [(int) $warehouseId],
+                collect($planned)->map(fn (array $l, int $i) => ['id' => $i + 1, 'product_id' => $l['product_id'], 'variant_id' => $l['variant_id'],
+                    'quantity' => $l['quantity']]))[(int) $warehouseId];
+            if (!$check['ok']) {
+                $isAdmin = $user->role?->description === 'Admin';
+                if (!($isAdmin && $request->boolean('force'))) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => $this->exchangeStockProblem((int) $warehouseId, $planned, $check),
+                        'stock_problem' => true,
+                        'can_force' => $isAdmin,
+                    ], 422);
+                }
+                $forced = true;
+            }
+        }
+
+        $suffix = ' (CAMBIO)';
+        // Todo junto (la orden y sus líneas). Lo que hacía el observer al crearla (asignar y avisar a n8n) va después, ya con
+        // sus productos: si algo falla, no queda una orden de cambio a medias
+        $returnOrder = \App\Services\Orders\OrderIntake::deferring(fn () => \Illuminate\Support\Facades\DB::transaction(function () use (
+            $order, $returnOrderId, $returnOrderNumber, $suffix, $assignedStatus, $agencyId, $reason, $note, $planned
+        ) {
+            $returnOrder = Order::create([
+                'order_id' => $returnOrderId,
+                'order_number' => $returnOrderNumber,
+                'name' => $order->name . $suffix,
+                'current_total_price' => 0, // Client doesn't pay
+                'currency' => $order->currency,
+                'processed_at' => now(),
+                'client_id' => $order->client_id,
+                'status_id' => $assignedStatus->id,
+                'agent_id' => $order->agent_id,
+                'city_id' => $order->city_id,
+                'province_id' => $order->province_id,
+                'agency_id' => $agencyId,
+                'warehouse_id' => $agencyId ? Warehouse::where('user_id', $agencyId)->value('id') : null,
+                'agency_locked' => (bool) $agencyId, // la del cambio no la cambia el reparto
+                'shop_id' => $order->shop_id,
+                'location' => $order->location, // Copy delivery address/location link
+                'is_return' => false,
+                'is_exchange' => true,
+                'parent_order_id' => $order->id,
+                'exchange_reason' => $reason,
+                'exchange_reason_note' => $note,
             ]);
+
+            // Los productos que se cambian, con la talla que se lleva (variant_id) y la que devuelve (returned_variant_id). Al
+            // crearse cada línea, OrderStock aparta la pieza que se lleva del almacén de la agencia
+            foreach ($planned as $l) {
+                $op = $l['line'];
+                $changed = $l['returned_variant_id'] !== $l['variant_id'];
+                $oldTitle = $l['returned_title'];
+                $newTitle = $l['new_title'];
+                $name = $op->name;
+                if ($changed && $oldTitle !== null && $newTitle !== null && str_ends_with((string) $name, " - {$oldTitle}")) {
+                    $name = substr((string) $name, 0, -strlen(" - {$oldTitle}")) . " - {$newTitle}";
+                }
+                OrderProduct::create([
+                    'order_id' => $returnOrder->id,
+                    'product_id' => $op->product_id,
+                    'title' => $op->title,
+                    'name' => $name,
+                    'showable_name' => $changed && $newTitle !== null
+                        ? $this->nameWithVariant($op->showable_name ?: $op->title, $oldTitle, $newTitle)
+                        : $op->showable_name,
+                    'price' => 0, // No cost for return
+                    'quantity' => $l['quantity'],
+                    'variant_id' => $l['variant_id'],
+                    'returned_variant_id' => $l['returned_variant_id'],
+                    'size' => $l['variant_id'] ? $newTitle : $op->size,
+                    'image' => $op->image,
+                    'is_upsell' => false,
+                ]);
+            }
+
+            return $returnOrder;
+        }));
+
+        // Lo que hacía el observer al crearla, ya con sus productos: asignar (trae la vendedora de la original) y avisar a n8n
+        // su estado, igual que antes
+        try {
+            $before = (int) $returnOrder->status_id;
+            app(\App\Services\Assignment\AssignOrderService::class)->assignOne($returnOrder);
+            $returnOrder->refresh();
+            if ((int) $returnOrder->status_id === $before) {
+                app(\App\Services\WebhookService::class)->triggerOrderStatus($returnOrder);
+            }
+        } catch (\Throwable $e) {
+            report($e);
         }
 
         // Log activity
-        $labelLabel = 'cambio';
         \App\Models\OrderActivityLog::create([
             'order_id' => $returnOrder->id,
             'user_id' => $user->id,
             'action' => 'order_created',
-            'description' => "Orden de {$labelLabel} creada desde orden {$order->number_label}",
+            'description' => "Orden de cambio creada desde orden {$order->number_label}. " . $this->exchangeReasonText($reason, $note, $planned),
             'properties' => [
                 'parent_order_id' => $order->id,
                 'created_by' => $user->names ?? $user->email,
+                'reason' => $reason,
+                'forced' => $forced,
             ]
         ]);
+        if ($forced) {
+            \App\Models\OrderActivityLog::create([
+                'order_id' => $returnOrder->id,
+                'user_id' => $user->id,
+                'action' => 'stock_forced',
+                'description' => 'Se creó sin stock suficiente: el Admin eligió «Crear igual» (queda en negativo para que se vea).',
+            ]);
+        }
 
         return response()->json([
             'status' => true,
             'message' => 'Orden de cambio creada exitosamente',
             'order' => $returnOrder->fresh(['client', 'status', 'products', 'agency']),
         ]);
+    }
+
+    /**
+     * Plan «.238»: las líneas del cambio. Sin $lines, todas las de la orden con su misma talla. Cada una: la línea original,
+     * el producto, la talla que se lleva y la que devuelve (con sus nombres) y cuántas. Devuelve el texto del problema si algo
+     * no cuadra.
+     *
+     * @return list<array{line: OrderProduct, product_id: int, variant_id: ?int, returned_variant_id: ?int, quantity: int, new_title: ?string, returned_title: ?string, product: string}>|string
+     */
+    private function exchangeLines(Order $order, ?array $lines, string $reason): array|string
+    {
+        $original = $order->products()->get()->keyBy('id');
+        $requested = $lines === null
+            ? $original->map(fn (OrderProduct $op) => ['order_product_id' => $op->id, 'returned_variant_id' => $op->variant_id,
+                'variant_id' => $op->variant_id, 'quantity' => (int) $op->quantity])->values()->all()
+            : $lines;
+        $productIds = $original->pluck('product_id')->unique()->all();
+        $variants = ProductVariant::whereIn('product_id', $productIds)->get()->keyBy('id');
+        $withSizes = $variants->where('is_active', true)->pluck('product_id')->unique()->flip();
+        $products = Product::whereIn('id', $productIds)->get()->keyBy('id');
+
+        $planned = [];
+        foreach ($requested as $r) {
+            $op = $original->get((int) ($r['order_product_id'] ?? 0));
+            if (!$op) {
+                return 'Ese producto no es de esta orden.';
+            }
+            $max = max(1, (int) $op->quantity);
+            $qty = (int) ($r['quantity'] ?? $op->quantity);
+            if ($qty < 1 || $qty > $max) {
+                return "De ese producto la orden tiene {$max}: elige de 1 a {$max}.";
+            }
+            $returned = !empty($r['returned_variant_id']) ? (int) $r['returned_variant_id'] : null;
+            $new = !empty($r['variant_id']) ? (int) $r['variant_id'] : null;
+            if ($withSizes->has($op->product_id) && ($returned === null || $new === null)) {
+                return 'Elige la talla que devuelve y la que se lleva.';
+            }
+            foreach ([$returned, $new] as $v) {
+                if ($v !== null && (int) ($variants->get($v)?->product_id ?? 0) !== (int) $op->product_id) {
+                    return 'Esa talla no es de ese producto.';
+                }
+            }
+            $product = $products->get($op->product_id);
+            $planned[] = [
+                'line' => $op,
+                'product_id' => (int) $op->product_id,
+                'variant_id' => $new,
+                'returned_variant_id' => $returned,
+                'quantity' => $qty,
+                'new_title' => $new ? $variants->get($new)?->title : null,
+                'returned_title' => $returned ? $variants->get($returned)?->title : null,
+                'product' => (string) ($product?->showable_name ?: $product?->title ?: $op->title ?: 'Producto'),
+            ];
+        }
+        if ($planned === []) {
+            return 'Elige al menos un producto que se cambia.';
+        }
+        if ($reason === \App\Constants\ReturnReasons::SIZE && !collect($planned)->contains(fn ($l) => $l['variant_id'] !== $l['returned_variant_id'])) {
+            return 'Si el cambio es por talla, elige la talla nueva que se lleva.';
+        }
+
+        return $planned;
+    }
+
+    /**
+     * Plan «.238» (regla 92): el cambio no nace sin stock. Dice qué falta, cuánto hay para vender y cuántas están en revisión
+     * en ese almacén, para que se elija otra talla, se revisen las piezas o se mande mercancía.
+     */
+    private function exchangeStockProblem(int $warehouseId, array $planned, array $check): string
+    {
+        $parts = [];
+        foreach ($planned as $i => $l) {
+            $line = $check['lines'][$i + 1] ?? null;
+            if (!$line || $line['has_stock']) {
+                continue;
+            }
+            $review = $l['variant_id']
+                ? (int) InventoryVariant::where('warehouse_id', $warehouseId)->where('variant_id', $l['variant_id'])->value('defective_stock')
+                : (int) \App\Models\Inventory::where('warehouse_id', $warehouseId)->where('product_id', $l['product_id'])->value('defective_stock');
+            $parts[] = $l['product'] . ($l['new_title'] ? " ({$l['new_title']})" : '') . ': hay ' . max(0, (int) $line['available']) . ' para vender'
+                . ($review > 0 ? " ({$review} en revisión)" : '');
+        }
+        $where = Warehouse::whereKey($warehouseId)->value('name') ?? 'el almacén de la agencia';
+
+        return "No alcanza el stock para el cambio en {$where}: " . implode('; ', $parts)
+            . '. Elige otra talla, revisa las piezas en revisión o mándale mercancía a esa agencia.';
+    }
+
+    /** Plan «.238»: el motivo para el historial: «Motivo: Talla (devuelve 2XL, se lleva L).» */
+    private function exchangeReasonText(string $reason, ?string $note, array $planned): string
+    {
+        $label = \App\Constants\ReturnReasons::label($reason) ?? $reason;
+        $sizes = collect($planned)->filter(fn ($l) => $l['returned_title'] !== null || $l['new_title'] !== null)
+            ->map(fn ($l) => (count($planned) > 1 ? "{$l['product']}: " : '') . 'devuelve ' . ($l['returned_title'] ?? 'sin talla') . ', se lleva ' . ($l['new_title'] ?? 'sin talla'))
+            ->implode('; ');
+
+        return "Motivo: {$label}" . ($note ? " («{$note}»)" : '') . ($sizes !== '' ? " ({$sizes})" : '') . '.';
     }
 }

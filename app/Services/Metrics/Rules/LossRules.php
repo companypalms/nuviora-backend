@@ -3,6 +3,7 @@
 namespace App\Services\Metrics\Rules;
 
 use App\Constants\OrderStatus;
+use App\Constants\ReturnReasons;
 use App\Services\Metrics\Period;
 use App\Services\Orders\Cancellations;
 
@@ -96,6 +97,52 @@ final class LossRules
 
     /** Cuántos motivos escritos se muestran en la lista. */
     public const LATEST = 15;
+
+    /** Plan «.238» (regla 80 de panel-y-reportes): la caja «¿Por qué cambian o devuelven?». */
+    public const RETURNS_WHY_HELP = 'Los cambios creados y los reembolsos registrados en este período, por qué fueron y de qué producto. El motivo se elige al crearlos; lo de antes de que se pidiera sale «Sin motivo (de antes)». Los reembolsos van por la fecha en que se registraron.';
+
+    /** La clave de «Sin motivo (de antes)» en returnsWhy. */
+    public const NO_REASON = 'none';
+
+    /**
+     * Plan «.238»: ¿por qué cambian o devuelven? Cada hecho es ['product' => nombre, 'reason' => clave de ReturnReasons o
+     * null]. by_reason, en el orden fijo de la lista (y «Sin motivo (de antes)» al final), solo los que tienen algo, con
+     * cuántos cambios y cuántos reembolsos; by_product, de cada producto cuántos de cada motivo y el total, del que más tiene
+     * al que menos. Cuenta pedidos, no dinero (el dinero devuelto sigue en su tarjeta).
+     *
+     * @param iterable<array{product: string, reason: ?string}> $exchanges
+     * @param iterable<array{product: string, reason: ?string}> $refunds
+     * @return array{by_reason: list<array{key: string, label: string, exchanges: int, refunds: int, total: int}>,
+     *               by_product: list<array{product: string, counts: array<string, int>, total: int}>}
+     */
+    public static function returnsWhy(iterable $exchanges, iterable $refunds): array
+    {
+        $labels = ReturnReasons::LABELS + [self::NO_REASON => ReturnReasons::NONE_LABEL];
+        $reasons = array_fill_keys(array_keys($labels), ['exchanges' => 0, 'refunds' => 0]);
+        $products = [];
+        foreach (['exchanges' => $exchanges, 'refunds' => $refunds] as $kind => $facts) {
+            foreach ($facts as $f) {
+                $f = (array) $f;
+                $key = isset(ReturnReasons::LABELS[$f['reason'] ?? '']) ? $f['reason'] : self::NO_REASON;
+                $reasons[$key][$kind]++;
+                $product = (string) ($f['product'] ?? '') ?: 'Sin producto';
+                $products[$product] ??= ['product' => $product, 'counts' => array_fill_keys(array_keys($labels), 0), 'total' => 0];
+                $products[$product]['counts'][$key]++;
+                $products[$product]['total']++;
+            }
+        }
+        $byReason = [];
+        foreach ($reasons as $key => $n) {
+            if ($n['exchanges'] + $n['refunds'] > 0) {
+                $byReason[] = ['key' => $key, 'label' => $labels[$key], 'exchanges' => $n['exchanges'], 'refunds' => $n['refunds'],
+                    'total' => $n['exchanges'] + $n['refunds']];
+            }
+        }
+        $byProduct = array_values($products);
+        usort($byProduct, fn ($a, $b) => [$b['total'], $a['product']] <=> [$a['total'], $b['product']]);
+
+        return ['by_reason' => $byReason, 'by_product' => $byProduct];
+    }
 
     /**
      * Un hecho es un pedido: ['created_at', 'kind', 'outcome', 'status', 'novedad_type', 'shipping', 'refunded',

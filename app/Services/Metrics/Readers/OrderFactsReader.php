@@ -119,6 +119,35 @@ class OrderFactsReader
     }
 
     /**
+     * Plan «.238» (negocio-6; secciones/panel-y-reportes › regla 80): ¿por qué cambian o devuelven? Los cambios creados en el
+     * período (por la fecha del cambio, con los filtros de siempre) y los reembolsos registrados en el período (por la fecha
+     * del reembolso; tienda, ciudad y producto de la orden original). De cada uno, el producto principal del pedido y el
+     * motivo (null: de antes, sin motivo).
+     *
+     * @return array{exchanges: list<array{product: string, reason: ?string}>, refunds: list<array{product: string, reason: ?string}>}
+     */
+    public function returnsWhy(Period $period, Filters $filters): array
+    {
+        $name = fn ($r) => ['product' => (string) ($r->product_name ?: $r->product_title ?: 'Sin producto'), 'reason' => $r->reason !== null ? (string) $r->reason : null];
+        $exchanges = $this->base($period, $filters)->where('o.is_exchange', true)
+            ->leftJoin('products as p', 'p.id', '=', 'f.product_id')
+            ->select('o.exchange_reason as reason', 'p.title as product_title', 'p.showable_name as product_name')
+            ->get()->map($name)->all();
+        $refunds = DB::table('order_refunds as r')
+            ->join('orders as o', 'o.id', '=', 'r.order_id')
+            ->join('order_financials as f', 'f.order_id', '=', 'o.id')
+            ->leftJoin('products as p', 'p.id', '=', 'f.product_id')
+            ->whereBetween('r.refunded_at', [$period->fromDate(), $period->toDate()])
+            ->when($filters->shopId, fn ($q, $id) => $q->where('o.shop_id', $id))
+            ->when($filters->cityId, fn ($q, $id) => $q->where('f.city_id', $id))
+            ->when($filters->productId, fn ($q, $id) => $q->where('f.product_id', $id))
+            ->select('r.reason', 'p.title as product_title', 'p.showable_name as product_name')
+            ->get()->map($name)->all();
+
+        return ['exchanges' => $exchanges, 'refunds' => $refunds];
+    }
+
+    /**
      * Pedidos normales creados cada día por producto y ciudad, de todas las tiendas. Con el filtro de tienda, la
      * publicidad de cada producto y ciudad se reparte según cuántos de esos pedidos son de la tienda.
      *

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Constants\OrderStatus;
+use App\Constants\ReturnReasons;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\OrderRefund;
@@ -18,6 +19,9 @@ use Illuminate\Validation\Rule;
  * Devolución = reembolso (tarea 3b, Fran §7). Se le transfiere el dinero al cliente y el producto se
  * queda con él: no hay orden hija, carrera ni movimiento de stock, y la vendedora conserva su comisión.
  * La orden queda marcada con orders.refunded_usd. El acceso a la orden lo cuida el middleware order.access.
+ * Plan «.238» (negocio-6; dueño, 14/12/2026): cada reembolso dice por qué devuelve el cliente (reason: Talla, Defecto, No era lo
+ * que esperaba u Otro, App\Constants\ReturnReasons); con «Otro», la nota es obligatoria. Se ve en la tarjeta «Devoluciones» y en
+ * «Pérdidas» (secciones/panel-y-reportes › regla 80). Los de antes no tienen motivo.
  */
 class OrderRefundController extends Controller
 {
@@ -53,11 +57,15 @@ class OrderRefundController extends Controller
             'amount_usd' => ['required', 'numeric', 'min:0.01', 'max:' . max(0.01, $refundable)],
             'method' => ['nullable', 'string', Rule::in(OrderRefund::METHODS)],
             'refunded_at' => ['nullable', 'date', 'before_or_equal:today'],
-            'notes' => ['nullable', 'string', 'max:1000'],
+            'notes' => ['nullable', 'string', 'max:1000', 'required_if:reason,' . ReturnReasons::OTHER],
             'receipt' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
+            'reason' => ['required', Rule::in(array_keys(ReturnReasons::LABELS))], // plan «.238»
         ], [
             'amount_usd.max' => 'El reembolso no puede superar lo que queda por devolver ($' . number_format($refundable, 2) . ').',
             'refunded_at.before_or_equal' => 'La fecha del reembolso no puede ser futura.',
+            'reason.required' => 'Elige por qué devuelve el cliente.',
+            'reason.in' => 'Elige por qué devuelve el cliente.',
+            'notes.required_if' => 'Escribe el motivo del reembolso.',
         ]);
         if ($refundable <= 0) {
             return response()->json(['status' => false, 'message' => 'Esta orden ya se reembolsó completa.'], 422);
@@ -72,6 +80,7 @@ class OrderRefundController extends Controller
                     'method' => $data['method'] ?? null,
                     'refunded_at' => $data['refunded_at'] ?? now()->toDateString(),
                     'notes' => $data['notes'] ?? null,
+                    'reason' => $data['reason'],
                     'receipt_path' => $path,
                     'user_id' => Auth::id(),
                 ]);
@@ -87,6 +96,7 @@ class OrderRefundController extends Controller
         }
 
         $text = 'Reembolso de $' . number_format($refund->amount_usd, 2) . ($refund->method ? " por {$refund->method}" : '')
+            . '. Motivo: ' . ReturnReasons::label($refund->reason) . ($refund->reason === ReturnReasons::OTHER && $refund->notes ? " («{$refund->notes}»)" : '')
             . '. El producto se queda con el cliente; no se mueve stock ni se quita la comisión.';
         OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'refund', 'description' => $text, 'properties' => ['refund_id' => $refund->id]]);
         OrderUpdate::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'message' => "💸 {$text}"]);
