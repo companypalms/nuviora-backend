@@ -26,6 +26,8 @@ final class Announcements
         'novedades-224' => ['Agencia'],
         // .226: lo de la S1 explicado a las agencias («Por confirmar», la pregunta antes de volver a salir y que una novedad no se pospone)
         'novedades-226' => ['Agencia'],
+        // .227: lo de la S10 explicado a las agencias (lo que llega se cuenta y se firma en «Por recibir», y la pregunta del estante)
+        'novedades-227' => ['Agencia'],
     ];
 
     /** Las claves que le tocan a ese rol, en orden. */
