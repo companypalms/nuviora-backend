@@ -15,6 +15,7 @@ use App\Services\Logistics\RiderCash;
 use App\Services\Metrics\Filters;
 use App\Services\Metrics\Period;
 use App\Services\Metrics\PersonName;
+use App\Services\Metrics\Rules\WhatsappRules;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +29,8 @@ use Illuminate\Support\LazyCollection;
  * Quién tenía el pedido en cada momento:
  * - la vendedora: el historial de estados (order_tracking_comprehensive_logs guarda la vendedora de cada cambio; en el
  *   historial viejo, de antes del 12/02/2026, se usa la vendedora de hoy);
- * - la agencia y el repartidor: los cambios registrados en order_activity_logs ("Cambió la agencia de … a …").
+ * - la agencia y el repartidor: los cambios registrados en order_activity_logs ("Cambió la agencia de … a …");
+ * - la dueña de cada chat de WhatsApp, para el tiempo de respuesta de las vendedoras: Readers\WhatsappReader.
  * Para no recorrer todo el historial, se leen los pedidos que entraron a ventas o a reparto en el período o hasta
  * LOOKBACK_DAYS antes (un pedido que se pasa de una vendedora o agencia a otra lo hace en esos días).
  */
@@ -39,8 +41,12 @@ class TeamReader
     /** Cuántos pedidos se leen por consulta. */
     private const CHUNK = 1000;
 
-    public function __construct(private MoneyReader $money, private LogisticsSettings $logistics, private RiderCash $riderCash)
-    {
+    public function __construct(
+        private MoneyReader $money,
+        private LogisticsSettings $logistics,
+        private RiderCash $riderCash,
+        private WhatsappReader $whatsapp,
+    ) {
     }
 
     /**
@@ -124,6 +130,20 @@ class TeamReader
     public function sellerJourneys(Period $period, Filters $filters, array $entry, array $stage): LazyCollection
     {
         return $this->chunked($this->reached($period, $entry), fn (array $ids) => $this->sellerChunk($ids, $filters));
+    }
+
+    /**
+     * Los chats de WhatsApp de las vendedoras (whatsapp-11): cada espera que empezó en el período con la dueña del chat en ese
+     * momento y su primera respuesta a mano, y los tramos con alguna tienda abierta (el reloj solo corre ahí).
+     *
+     * @return array{rows: LazyCollection, open: list<array{0: string, 1: string}>}
+     */
+    public function sellerWhatsapp(Period $period, Filters $filters): array
+    {
+        return [
+            'rows' => $this->whatsapp->waits($period, $filters),
+            'open' => WhatsappRules::intervals($this->whatsapp->openDays($period), Carbon::now()->format('Y-m-d H:i:s')),
+        ];
     }
 
     private function sellerChunk(array $ids, Filters $filters): LazyCollection

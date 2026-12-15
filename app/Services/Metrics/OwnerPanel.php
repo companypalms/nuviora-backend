@@ -8,6 +8,7 @@ use App\Services\Finance\OrderEconomics;
 use App\Services\Metrics\Readers\MoneyReader;
 use App\Services\Metrics\Readers\OrderFactsReader;
 use App\Services\Metrics\Readers\TeamReader;
+use App\Services\Metrics\Readers\WhatsappReader;
 use App\Services\Metrics\Rules\AlertRules;
 use App\Services\Metrics\Rules\FunnelRules;
 use App\Services\Metrics\Rules\GoalRules;
@@ -15,6 +16,7 @@ use App\Services\Metrics\Rules\LossRules;
 use App\Services\Metrics\Rules\MoneyRules;
 use App\Services\Metrics\Rules\SalesRules;
 use App\Services\Metrics\Rules\TeamRules;
+use App\Services\Metrics\Rules\WhatsappRules;
 use App\Services\Metrics\Team\TeamCatalog;
 use App\Services\Metrics\Team\TeamRole;
 use Carbon\CarbonImmutable;
@@ -23,7 +25,7 @@ use Illuminate\Support\Facades\Cache;
 /**
  * El panel del dueño (diccionario de métricas, §7 y §8): junta lo que leen los lectores con lo que calculan las reglas.
  * Solo lee (las metas del dueño se guardan aparte, en GoalSettings). Cada sección del panel ("Ver": Ventas, Dinero,
- * Embudo, Pérdidas, Equipo) es un método; las alertas de arriba y las metas (§6), otros dos.
+ * Embudo, Pérdidas, Equipo, WhatsApp) es un método; las alertas de arriba y las metas (§6), otros dos.
  */
 class OwnerPanel
 {
@@ -44,6 +46,7 @@ class OwnerPanel
         private MoneyReader $money,
         private TeamReader $team,
         private GoalSettings $goals,
+        private WhatsappReader $whatsapp,
     ) {
     }
 
@@ -221,6 +224,48 @@ class OwnerPanel
             // .249: ¿por qué cambian o devuelven? (por motivo y por producto)
             'returns_why' => LossRules::returnsWhy(...array_values($this->orders->returnsWhy($period, $filters)))
                 + ['labels' => ReturnReasons::LABELS + [LossRules::NO_REASON => ReturnReasons::NONE_LABEL], 'help' => LossRules::RETURNS_WHY_HELP],
+            'updated_at' => $now->format('H:i'),
+        ];
+    }
+
+    /**
+     * WhatsApp (whatsapp-11 y n8n-11): las personas que escribieron (sin los filtros: muchas escriben antes de tener un
+     * pedido) con «Sin vendedora», «Nadie les contestó» y «Compraron», y cada mensaje automático con cuántos salieron, cuántos
+     * clientes contestaron y cuántos de esos pedidos se entregaron. El tiempo de respuesta de cada vendedora está en Equipo.
+     */
+    public function whatsapp(Period $period, Filters $filters): array
+    {
+        $now = CarbonImmutable::now();
+        $previous = $period->previous();
+        $maturityDays = (int) Setting::get(OrderEconomics::SETTING_MATURITY_LAG, 4);
+        $maturing = $period->isMaturing($now, $maturityDays);
+
+        $persons = WhatsappRules::persons($this->whatsapp->persons($period));
+        $before = WhatsappRules::persons($this->whatsapp->persons($previous));
+
+        return [
+            'period' => $period->toArray() + ['compare_label' => $period->compareLabel],
+            'previous' => $previous->toArray(),
+            'filters' => $filters->toArray(),
+            'maturing' => $maturing,
+            'maturity_days' => $maturityDays,
+            'pending' => $this->orders->pending($period, $filters),
+            'cards' => WhatsappRules::personCards($persons, $before, $maturing),
+            'persons' => [
+                'wrote' => $persons['wrote'],
+                'wrote_before' => $before['wrote'],
+                'new' => $persons['new'],
+                'ordered' => $persons['ordered'],
+                'help' => WhatsappRules::PERSONS_HELP,
+                'filters_note' => $filters->any() ? WhatsappRules::PERSONS_FILTERS_NOTE : null,
+            ],
+            'templates' => [
+                'rows' => WhatsappRules::templates($this->whatsapp->templates($period, $filters)),
+                'help' => WhatsappRules::TEMPLATES_HELP,
+                'columns' => WhatsappRules::TEMPLATE_COLUMNS,
+                'replies_open' => WhatsappRules::repliesOpen($period->end->format('Y-m-d H:i:s'), $now->format('Y-m-d H:i:s')),
+            ],
+            'since_note' => $period->start->format('Y-m-d H:i:s') < WhatsappRules::SINCE ? WhatsappRules::SINCE_NOTE : null,
             'updated_at' => $now->format('H:i'),
         ];
     }

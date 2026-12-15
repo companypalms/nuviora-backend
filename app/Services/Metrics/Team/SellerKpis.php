@@ -8,6 +8,7 @@ use App\Services\Metrics\Period;
 use App\Services\Metrics\Readers\TeamReader;
 use App\Services\Metrics\Rules\FunnelRules;
 use App\Services\Metrics\Rules\LossRules;
+use App\Services\Metrics\Rules\WhatsappRules;
 use App\Services\Orders\Cancellations;
 
 /**
@@ -23,6 +24,8 @@ use App\Services\Orders\Cancellations;
  *   cada cambio de estado).
  * - Un mismo cálculo sirve para una vendedora, para un grupo de venta (las líderes) y para todo el equipo: en los grupos
  *   y en el total, un pedido que pasó por dos vendedoras cuenta una vez.
+ * - El tiempo de respuesta en WhatsApp le cuenta a la dueña del chat cuando el cliente escribió (Readers\WhatsappReader;
+ *   las reglas, en Rules\WhatsappRules). Una vendedora que solo tuvo chats, sin pedidos, sale con 0 atendidos.
  */
 final class SellerKpis extends TeamRole
 {
@@ -91,6 +94,16 @@ final class SellerKpis extends TeamRole
             'better' => 'lower',
             'card' => true,
             'help' => 'El tiempo normal (la mitad tardó menos) desde que le entra un pedido hasta que lo mueve por primera vez, por ejemplo a "Llamado 1". Si le entra de noche, cuenta también la noche.',
+        ],
+        // whatsapp-11 (dueño, 14/12/2026): lo que tarda en contestar el chat, con lo que dejó sin contestar en su detalle
+        'wa_reply' => [
+            'label' => 'Tiempo de respuesta en WhatsApp',
+            'format' => 'hours',
+            'better' => 'lower',
+            'card' => true,
+            // El detalle («De N chats contestados · M sin contestar») también va en la tabla, debajo del número
+            'table_detail' => true,
+            'help' => 'El tiempo normal (la mitad tardó menos) desde que un cliente escribe por WhatsApp hasta que alguien le contesta a mano desde el sistema. Varios mensajes seguidos cuentan una vez, desde el primero. Solo corre con alguna tienda abierta, aunque ese día ella libre (el sistema no sabe qué días libra cada una): lo que llega de noche empieza a contar al abrir. Lo automático no es respuesta, y una respuesta que Meta no dejó salir no corta la espera. Le cuenta a la dueña del chat cuando el cliente escribió (como en «WhatsApp CRM»), aunque conteste otra persona. Lo que nadie contestó no entra en el tiempo: sale debajo, «sin contestar». Desde el 14/04/2026.',
         ],
         'upsell_rate' => [
             'label' => 'Con upsell',
@@ -166,7 +179,7 @@ final class SellerKpis extends TeamRole
 
     public function help(): string
     {
-        return 'Cada vendedora con los pedidos que le entraron en el período: qué tanto entrega, confirma y cancela, qué tan rápido atiende, cuánto vende y cuánto gana. Con los filtros de tienda, ciudad y producto, solo cuentan esos pedidos.';
+        return 'Cada vendedora con los pedidos que le entraron en el período: qué tanto entrega, confirma y cancela, qué tan rápido atiende y contesta el WhatsApp, cuánto vende y cuánto gana. Con los filtros de tienda, ciudad y producto, solo cuentan esos pedidos (y los mensajes unidos a ellos).';
     }
 
     public function metrics(): array
@@ -190,14 +203,16 @@ final class SellerKpis extends TeamRole
             'journeys' => $reader->sellerJourneys($period, $filters, self::ENTRY, self::STAGE),
             'people' => $reader->people($this->systemRoles()),
             'groups' => $reader->salesGroups($period),
+            'whatsapp' => $reader->sellerWhatsapp($period, $filters),
         ];
     }
 
     /**
      * facts: journeys (un pedido con su historial: order_id, agent_id, status, revenue, has_upsell, returns, commission,
-     * leader_commission, reason_key y logs: at, status, seller, changed, reassigned), people (id => name, group) y
-     * groups (id => name, leader_id, leader, members). Además de people y totals devuelve groups (para las líderes) y
-     * el embudo y los motivos de cada vendedora (para su detalle).
+     * leader_commission, reason_key y logs: at, status, seller, changed, reassigned), people (id => name, group),
+     * groups (id => name, leader_id, leader, members) y whatsapp (rows: las esperas de los chats con su dueña; open: los
+     * tramos con alguna tienda abierta; sin esa clave no hay tiempo de respuesta en WhatsApp). Además de people y totals
+     * devuelve groups (para las líderes) y el embudo y los motivos de cada vendedora (para su detalle).
      */
     public function compute(mixed $facts, Period $period): array
     {
@@ -234,6 +249,26 @@ final class SellerKpis extends TeamRole
                 self::add($allGroups, $o, array_values(array_unique($inGroups)), false);
             }
             self::add($total, $o, $o['attendees'], false);
+        }
+
+        // WhatsApp: cada espera le cuenta a la dueña del chat; las de un Gerente, Admin o Master (no están en people), a nadie
+        foreach (WhatsappRules::waits($facts['whatsapp']['rows'] ?? [], $facts['whatsapp']['open'] ?? []) as $w) {
+            $s = $w['seller'];
+            if ($s === null || !isset($people[$s])) {
+                continue;
+            }
+            $sellers[$s] ??= self::emptyRaw();
+            self::addWait($sellers[$s], $w['hours']);
+            $inGroups = false;
+            foreach (array_unique($memberOf[$s] ?? []) as $gid) {
+                $byGroup[$gid] ??= self::emptyRaw();
+                self::addWait($byGroup[$gid], $w['hours']);
+                $inGroups = true;
+            }
+            if ($inGroups) {
+                self::addWait($allGroups, $w['hours']);
+            }
+            self::addWait($total, $w['hours']);
         }
 
         $out = [];
@@ -357,7 +392,17 @@ final class SellerKpis extends TeamRole
     {
         return ['attended' => 0, 'delivered' => 0, 'open' => 0, 'revenue' => 0.0, 'with_upsell' => 0, 'commission' => 0.0, 'leader_commission' => 0.0,
             'returns' => 0, 'confirmed' => 0, 'rejected_confirmed' => 0, 'cancelled' => 0, 'rescheduled' => 0, 'rescheduled_delivered' => 0,
-            'response' => [], 'reached' => [], 'reasons' => [], 'members' => []];
+            'response' => [], 'reached' => [], 'reasons' => [], 'members' => [], 'wa' => [], 'wa_open' => 0];
+    }
+
+    /** Suma una espera de WhatsApp: lo que tardó la respuesta, o una más sin contestar. */
+    private static function addWait(array &$raw, ?float $hours): void
+    {
+        if ($hours === null) {
+            $raw['wa_open']++;
+        } else {
+            $raw['wa'][] = $hours;
+        }
     }
 
     /** Suma un pedido a una vendedora, a un grupo o al total ("members": las de ahí que lo atendieron). */
@@ -420,6 +465,7 @@ final class SellerKpis extends TeamRole
                 'confirmation' => self::pct($r['confirmed'], $r['attended']),
                 'cancel_rate' => self::pct($r['cancelled'], $r['attended']),
                 'response_time' => self::median($r['response']),
+                'wa_reply' => self::median($r['wa']),
                 'upsell_rate' => self::pct($r['with_upsell'], $r['delivered']),
                 'revenue' => round($r['revenue'], 2),
                 'ticket' => self::ratio($r['revenue'], $r['delivered']),
@@ -438,6 +484,8 @@ final class SellerKpis extends TeamRole
                 'confirmation' => $of($r['confirmed'], $r['attended'], 'confirmados'),
                 'cancel_rate' => self::plural($r['cancelled'], 'cancelado', 'cancelados'),
                 'response_time' => 'De ' . self::plural(count($r['response']), 'pedido movido', 'pedidos movidos'),
+                'wa_reply' => 'De ' . self::plural(count($r['wa']), 'chat contestado', 'chats contestados')
+                    . ($r['wa_open'] > 0 ? ' · ' . number_format($r['wa_open'], 0, ',', '.') . ' sin contestar' : ''),
                 'upsell_rate' => $of($r['with_upsell'], $r['delivered'], 'entregas'),
                 'revenue' => self::plural($r['delivered'], 'pedido entregado', 'pedidos entregados'),
                 'rescheduled_delivered' => $of($r['rescheduled_delivered'], $r['rescheduled'], 'reprogramados'),

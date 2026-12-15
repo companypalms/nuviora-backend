@@ -10,7 +10,9 @@ use App\Services\Metrics\Team\TeamRole;
  * - las tarjetas del rol (los KPIs con "card"), contra el período anterior, como en las demás secciones;
  * - una fila por persona con sus KPIs de ahora y del período anterior;
  * - "pocos datos": quien no llega al mínimo de su rol va al final del ranking, en gris;
- * - las marcas de los KPIs con "flag": quien tiene el doble del promedio o más (y al menos 2).
+ * - las marcas de los KPIs con "flag": quien tiene el doble del promedio o más (y al menos 2);
+ * - el detalle de los KPIs con "table_detail" (el «De N chats contestados · M sin contestar» del tiempo de respuesta en
+ *   WhatsApp) también en la tabla, debajo del número; el de los demás, solo en las tarjetas.
  */
 final class TeamRules
 {
@@ -39,6 +41,7 @@ final class TeamRules
             'totals' => array_intersect_key($current['totals']['values'], $metrics),
             'totals_previous' => array_map(fn ($key) => empty($metrics[$key]['now']) ? ($before['totals']['values'][$key] ?? null) : null,
                 array_combine(array_keys($metrics), array_keys($metrics))),
+            'totals_details' => self::tableDetails($current['totals']['details'] ?? [], $metrics),
         ];
     }
 
@@ -56,6 +59,7 @@ final class TeamRules
                 'matures' => (bool) ($m['matures'] ?? false),
                 'now' => (bool) ($m['now'] ?? false),
                 'flag' => (bool) ($m['flag'] ?? false),
+                'table_detail' => (bool) ($m['table_detail'] ?? false),
             ];
         }
 
@@ -91,6 +95,7 @@ final class TeamRules
                 'previous' => $previous,
                 'low_data' => (int) ($values[$base['key']] ?? 0) < $base['min'],
                 'flags' => [],
+                'details' => self::tableDetails($p['details'] ?? [], $metrics),
                 // Para las metas: lo mejor que puede llegar a ser cada KPI y cuántos pedidos tiene en camino
                 'best' => self::best($p['values'], $metrics),
                 'open' => isset($p['values']['open']) ? (int) $p['values']['open'] : null,
@@ -112,6 +117,13 @@ final class TeamRules
         }
 
         return self::sort($rows, $role->rankBy(), $metrics[$role->rankBy()]['better'] ?? 'higher');
+    }
+
+    /** Los detalles que van en la tabla: solo los de los KPIs con "table_detail". */
+    private static function tableDetails(array $details, array $metrics): array
+    {
+        return array_filter(array_intersect_key($details, array_filter($metrics, fn ($m) => !empty($m['table_detail']))),
+            fn ($d) => $d !== null && $d !== '');
     }
 
     /** "effectiveness" => effectiveness_best, de los KPIs del rol que lo tienen. */

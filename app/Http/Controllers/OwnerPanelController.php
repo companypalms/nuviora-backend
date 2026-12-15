@@ -63,6 +63,14 @@ class OwnerPanelController extends Controller
         return response()->json($panel->losses($period, $filters));
     }
 
+    /** WhatsApp: las personas que escribieron y los mensajes automáticos (whatsapp-11 y n8n-11). */
+    public function whatsapp(Request $request, OwnerPanel $panel): JsonResponse
+    {
+        [$period, $filters] = $this->scope($request);
+
+        return response()->json($panel->whatsapp($period, $filters));
+    }
+
     /** Equipo: los KPIs de las personas de un rol del catálogo (por defecto, las vendedoras). */
     public function team(Request $request, OwnerPanel $panel): JsonResponse
     {

@@ -132,3 +132,88 @@ describe('Equipo › Líderes', function () use ($order, $log, $people, $week) {
         expect(array_keys($table['people']))->toBe([1, 2]);
     });
 });
+
+// Panel del dueño › Equipo: «Tiempo de respuesta en WhatsApp» (whatsapp-11). Las esperas llegan del lector (WhatsappReader)
+// con la dueña del chat; aquí, con la jornada de 08:00 a 19:00 cada día de la semana.
+$whatsapp = function (array $rows) {
+    $days = [];
+    foreach (['2026-10-19', '2026-10-20', '2026-10-21', '2026-10-22', '2026-10-23', '2026-10-24', '2026-10-25'] as $d) {
+        $days[] = ['date' => $d, 'open_at' => "{$d} 08:00:00", 'close_at' => "{$d} 19:00:00"];
+    }
+
+    return ['rows' => $rows, 'open' => \App\Services\Metrics\Rules\WhatsappRules::intervals($days, '2026-10-29 10:15:00')];
+};
+$wait = fn (int $client, string $at, ?string $reply, ?int $seller, ?int $prev = null) =>
+    ['client_id' => $client, 'at' => $at, 'prev_client' => $prev, 'reply_at' => $reply, 'seller' => $seller];
+$chats = [
+    $wait(11, '2026-10-20 09:00:00', '2026-10-20 09:30:00', 1),       // 30 minutos
+    $wait(12, '2026-10-20 10:00:00', '2026-10-20 10:06:00', 1),       // 6 minutos
+    $wait(12, '2026-10-20 10:01:00', '2026-10-20 10:06:00', 1, 1),    // un segundo mensaje seguido: no es otra espera
+    $wait(13, '2026-10-20 18:50:00', '2026-10-21 08:08:00', 1, 0),    // de noche: 10 + 8 = 18 minutos
+    $wait(14, '2026-10-21 11:00:00', null, 2),                         // a Bea nadie le contestó
+    $wait(15, '2026-10-21 11:00:00', '2026-10-21 15:00:00', 9),       // el 9 no es vendedora: no cuenta
+];
+
+describe('Equipo › Tiempo de respuesta en WhatsApp', function () use ($order, $log, $people, $week, $whatsapp, $chats) {
+    it('es el tiempo normal de cada vendedora con lo que dejó sin contestar, y cuenta a quien solo tuvo chats', function () use ($order, $log, $people, $week, $whatsapp, $chats) {
+        $journeys = [$order('Entregado', 3, [$log('2026-10-20 09:00:00', 'Asignado a vendedor', 3), $log('2026-10-21 10:00:00', 'Entregado', 3)])];
+        $r = (new SellerKpis())->compute(['journeys' => $journeys, 'people' => $people, 'groups' => [], 'whatsapp' => $whatsapp($chats)], $week);
+
+        $ana = $r['people'][1];
+        expect($ana['values']['wa_reply'])->toBe(0.3);
+        expect($ana['details']['wa_reply'])->toBe('De 3 chats contestados');
+        // Ana no recibió pedidos: sale igual, con 0 atendidos (al final, «pocos datos»)
+        expect($ana['values']['attended'])->toBe(0);
+
+        $bea = $r['people'][2];
+        expect($bea['values']['wa_reply'])->toBeNull();
+        expect($bea['details']['wa_reply'])->toBe('De 0 chats contestados · 1 sin contestar');
+
+        // Caro no tuvo chats
+        expect($r['people'][3]['values']['wa_reply'])->toBeNull();
+        expect($r['people'][3]['details']['wa_reply'])->toBe('De 0 chats contestados');
+        expect(isset($r['people'][9]))->toBeFalse();
+
+        expect($r['totals']['values']['wa_reply'])->toBe(0.3);
+        expect($r['totals']['details']['wa_reply'])->toBe('De 3 chats contestados · 1 sin contestar');
+    });
+
+    it('sin los chats en los hechos (como antes) no tiene número y lo demás no cambia', function () use ($order, $log, $people, $week) {
+        $journeys = [$order('Entregado', 1, [$log('2026-10-20 09:00:00', 'Asignado a vendedor', 1), $log('2026-10-20 09:20:00', 'Llamado 1', 1), $log('2026-10-21 10:00:00', 'Entregado', 1)])];
+        $r = (new SellerKpis())->compute(['journeys' => $journeys, 'people' => $people, 'groups' => []], $week);
+        expect($r['people'][1]['values']['wa_reply'])->toBeNull();
+        expect($r['people'][1]['values']['attended'])->toBe(1);
+        expect($r['people'][1]['values']['effectiveness'])->toBe(100.0);
+        expect($r['people'][1]['values']['response_time'])->toBe(round(20 / 60, 2));
+        expect(array_keys($r['people']))->toBe([1]);
+    });
+
+    it('va en la tabla con su detalle y como tarjeta de las vendedoras', function () {
+        $metrics = (new SellerKpis())->metrics();
+        expect($metrics['wa_reply']['label'])->toBe('Tiempo de respuesta en WhatsApp');
+        expect($metrics['wa_reply']['format'])->toBe('hours');
+        expect($metrics['wa_reply']['better'])->toBe('lower');
+        expect($metrics['wa_reply']['card'])->toBeTrue();
+        expect($metrics['wa_reply']['table_detail'])->toBeTrue();
+        // Justo después de «Velocidad de atención»
+        $keys = array_keys($metrics);
+        expect($keys[array_search('response_time', $keys) + 1])->toBe('wa_reply');
+    });
+
+    it('en las líderes va por grupo, con lo que quedó sin contestar, y sin tarjeta', function () use ($order, $log, $people, $week, $whatsapp, $chats) {
+        $groups = [7 => ['name' => 'Norte', 'leader_id' => 1, 'leader' => 'Ana', 'members' => [1, 2]]];
+        $journeys = [$order('Entregado', 2, [$log('2026-10-20 09:00:00', 'Asignado a vendedor', 2), $log('2026-10-21 10:00:00', 'Entregado', 2)])];
+        $r = (new LeaderKpis())->compute(['journeys' => $journeys, 'people' => $people, 'groups' => $groups, 'whatsapp' => $whatsapp($chats)], $week);
+        expect($r['people'][7]['values']['wa_reply'])->toBe(0.3);
+        expect($r['people'][7]['details']['wa_reply'])->toBe('De 3 chats contestados · 1 sin contestar');
+        expect($r['totals']['values']['wa_reply'])->toBe(0.3);
+        expect((new LeaderKpis())->metrics()['wa_reply']['card'])->toBeFalse();
+    });
+
+    it('un grupo que solo tuvo chats también sale', function () use ($people, $week, $whatsapp, $chats) {
+        $groups = [7 => ['name' => 'Norte', 'leader_id' => 1, 'leader' => 'Ana', 'members' => [1, 2]]];
+        $r = (new LeaderKpis())->compute(['journeys' => [], 'people' => $people, 'groups' => $groups, 'whatsapp' => $whatsapp($chats)], $week);
+        expect($r['people'][7]['values']['attended'])->toBe(0);
+        expect($r['people'][7]['values']['wa_reply'])->toBe(0.3);
+    });
+});

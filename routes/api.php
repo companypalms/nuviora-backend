@@ -935,6 +935,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/losses', [\App\Http\Controllers\OwnerPanelController::class, 'losses']);
         Route::get('/losses/insights', [\App\Http\Controllers\OwnerPanelController::class, 'lossesInsights']);
         Route::get('/team', [\App\Http\Controllers\OwnerPanelController::class, 'team']);
+        Route::get('/whatsapp', [\App\Http\Controllers\OwnerPanelController::class, 'whatsapp']);
         Route::get('/team/person', [\App\Http\Controllers\OwnerPanelController::class, 'teamPerson']);
         Route::get('/alerts', [\App\Http\Controllers\OwnerPanelController::class, 'alerts']);
         Route::get('/goals', [\App\Http\Controllers\OwnerPanelController::class, 'goals']);

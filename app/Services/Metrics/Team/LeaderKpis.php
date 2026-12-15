@@ -27,6 +27,7 @@ final class LeaderKpis extends TeamRole
         'confirmation' => SellerKpis::METRICS['confirmation'],
         'cancel_rate' => SellerKpis::METRICS['cancel_rate'],
         'response_time' => SellerKpis::METRICS['response_time'],
+        'wa_reply' => SellerKpis::METRICS['wa_reply'],
         'revenue' => SellerKpis::METRICS['revenue'],
         'commission' => [
             'label' => 'Comisión de las vendedoras',
@@ -77,6 +78,7 @@ final class LeaderKpis extends TeamRole
             $metrics[$key]['card'] = true;
         }
         $metrics['response_time']['card'] = false;
+        $metrics['wa_reply']['card'] = false;
 
         return $metrics;
     }

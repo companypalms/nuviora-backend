@@ -52,6 +52,18 @@ describe('Equipo › ranking y tabla', function () use ($person) {
         expect($cash['change'])->toBeNull();
         expect($built['rows'][0]['previous']['cash'])->toBeNull();
     });
+
+    it('el detalle de un KPI con "table_detail" va también en la tabla (cada fila y todos juntos), y el de los demás no', function () {
+        $p = fn (string $name) => ['name' => $name, 'group' => null, 'values' => ['attended' => 12, 'wa_reply' => 0.3],
+            'details' => ['wa_reply' => 'De 3 chats contestados · 1 sin contestar', 'effectiveness' => '5 de 12 entregados']];
+        $built = TeamRules::build(new SellerKpis(), ['people' => [1 => $p('Ana')], 'totals' => ['values' => ['wa_reply' => 0.3],
+            'details' => ['wa_reply' => 'De 3 chats contestados', 'effectiveness' => 'x']]], ['people' => [], 'totals' => ['values' => [], 'details' => []]], false);
+        expect($built['rows'][0]['details'])->toBe(['wa_reply' => 'De 3 chats contestados · 1 sin contestar']);
+        expect($built['totals_details'])->toBe(['wa_reply' => 'De 3 chats contestados']);
+        $columns = array_column($built['columns'], 'table_detail', 'key');
+        expect($columns['wa_reply'])->toBeTrue();
+        expect($columns['effectiveness'])->toBeFalse();
+    });
 });
 
 describe('Equipo › catálogo de roles', function () {
