@@ -22,8 +22,9 @@ return new class extends Migration
         if (!Schema::hasColumn('clients', 'chat_agent_id')) {
             Schema::table('clients', function (Blueprint $table) {
                 $table->unsignedBigInteger('chat_agent_id')->nullable()->after('agent_id');
-                $table->foreign('chat_agent_id', 'clients_chat_agent_id_foreign')->references('id')->on('users')->nullOnDelete();
+                // primero el índice: así la llave lo usa y la base no crea otro igual
                 $table->index('chat_agent_id', 'clients_chat_agent_id_idx');
+                $table->foreign('chat_agent_id', 'clients_chat_agent_id_foreign')->references('id')->on('users')->nullOnDelete();
             });
         }
         if (!Schema::hasIndex('clients', 'clients_last_wa_received_idx')) {
