@@ -1068,3 +1068,25 @@ Dir: Calle Real de Sabana Grande, Torre Lido piso 7, Caracas",
         expect(Watchman::aiTitle($a))->toBe('PYP · [motorizado] (también «[motorizado]»): 43 % de sus salidas no se entregaron esta semana');
     });
 });
+
+describe('revisión: la ventana y la orden de cada noche', function () {
+    it('con más de 50 por decidir, la ventana trae primero las más graves y la cuenta completa', function () {
+        DB::table('custody_alerts')->insert(['kind' => 'rider_returns', 'fingerprint' => 'grave', 'agency_id' => 4, 'title' => 'La grave y vieja',
+            'evidence' => json_encode(['lines' => []]), 'score' => 95, 'status' => 'open', 'created_at' => now()->subDays(5), 'updated_at' => now()]);
+        foreach (range(1, 54) as $i) {
+            DB::table('custody_alerts')->insert(['kind' => 'stale_assign', 'fingerprint' => "x{$i}", 'agency_id' => 4, 'title' => "Una más {$i}",
+                'evidence' => json_encode(['lines' => []]), 'score' => 50, 'status' => 'open', 'created_at' => now(), 'updated_at' => now()]);
+        }
+        $r = $this->getJson('/api/inventory-watch/alarms')->assertOk();
+        expect($r->json('data.state.open'))->toBe(55)
+            ->and($r->json('data.open'))->toHaveCount(50)
+            ->and($r->json('data.open.0.title'))->toBe('La grave y vieja')
+            ->and(TheftAlarms::forDay()['count'])->toBe(55)
+            ->and(TheftAlarms::forDay()['items'][0]['title'])->toBe('La grave y vieja');
+    });
+
+    it('la orden de cada noche no dice «apagado» cuando corren solo las alarmas de robo', function () {
+        arbEncender();
+        $this->artisan('inventory:vigilar')->expectsOutputToContain('Reporte completo: no (sin el punto cero solo corren las alarmas de robo).')->assertSuccessful();
+    });
+});

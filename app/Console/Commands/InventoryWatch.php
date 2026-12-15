@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Services\Inventory\Watch\TheftAlarms;
 use App\Services\Inventory\Watch\Watchman;
 use Illuminate\Console\Command;
 
@@ -18,7 +19,10 @@ class InventoryWatch extends Command
     public function handle(Watchman $watchman): int
     {
         $out = $watchman->run();
-        $this->info("Alertas nuevas: {$out['alerts']}. Conversaciones revisadas: {$out['checked']}. Faltantes explicados: {$out['explained']}. Veredicto: " . ($out['verdict'] ?? 'apagado') . '.');
+        // S8 (revisión): sin el punto cero corren solo las alarmas de robo (con su interruptor): no es «apagado»
+        $verdict = $out['verdict'] !== null ? "Veredicto: {$out['verdict']}."
+            : (TheftAlarms::on() ? 'Reporte completo: no (sin el punto cero solo corren las alarmas de robo).' : 'Veredicto: apagado.');
+        $this->info("Alertas nuevas: {$out['alerts']}. Conversaciones revisadas: {$out['checked']}. Faltantes explicados: {$out['explained']}. {$verdict}");
 
         return self::SUCCESS;
     }

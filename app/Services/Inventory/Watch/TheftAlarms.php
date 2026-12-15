@@ -1022,10 +1022,13 @@ final class TheftAlarms
         return DB::table('custody_alerts')->where('status', 'open')->whereIn('kind', self::alarmKinds());
     }
 
-    /** Las abiertas, ordenadas por lo grave y por lo que el dueño decidió antes en las parecidas (.208). */
+    /**
+     * Las abiertas, ordenadas por lo grave y por lo que el dueño decidió antes en las parecidas (.208). Revisión: se ordenan
+     * todas (hasta 500) antes de cortar, para que una grave y vieja no quede fuera de las primeras.
+     */
     public static function open(int $limit = 50): Collection
     {
-        return Learner::rank(self::openQuery()->orderByDesc('id')->limit($limit)->get());
+        return Learner::rank(self::openQuery()->orderByDesc('id')->limit(500)->get())->take($limit)->values();
     }
 
     /**
