@@ -270,3 +270,71 @@ describe('las alarmas por agencia, sin el punto cero', function () {
             ->and(arbLineas($a))->toBe(['#901 · vencida · la tenía Pedro', '#902 · falta: Volvió a salir con María · la tenía Pedro']);
     });
 });
+
+describe('por motorizado (la .224 guarda quién llevaba cada salida)', function () {
+    it('muchos pedidos sin entregar: contra los demás de su agencia, de su ciudad o, si no hay, de todas', function () {
+        arbEncender();
+        $id = 2000;
+        $viajes = function (int $agency, string $rider, array $results, ?Carbon $at = null) use (&$id) {
+            foreach ($results as $r) {
+                $id++;
+                arbPedido($id, $agency, $r === 'entregado' ? 5 : 8);
+                arbCarrera($id, $agency, $rider, $r, $at ?? now()->subDays(2));
+            }
+        };
+        $viajes(4, 'Pedro', ['entregado', 'entregado', 'entregado', 'entregado', 'rechazado', 'rechazado', 'rechazado', 'novedad', 'novedad']);
+        $viajes(4, 'pedro', ['cancelado']);                       // el mismo Pedro, escrito en minúsculas
+        arbPedido(2900, 4, 4);
+        arbCarrera(2900, 4, 'Pedro', null, now()->subHour());     // sigue en la calle: no cuenta
+        arbPedido(2901, 4, 8);
+        arbCarrera(2901, 4, 'Pedro', 'rechazado', now()->subDay(), true); // anulada: no cuenta
+        $viajes(4, 'María', [...array_fill(0, 9, 'entregado'), 'rechazado']);
+        $viajes(4, 'María', array_fill(0, 10, 'rechazado'), now()->subDays(10)); // la semana pasada: no cuenta
+        $viajes(5, 'Luis', [...array_fill(0, 9, 'entregado'), 'novedad']);
+        $viajes(5, 'Pedro', array_fill(0, 10, 'entregado'));      // otro Pedro, de Dalgo
+        $viajes(6, 'Ana', [...array_fill(0, 3, 'entregado'), ...array_fill(0, 7, 'rechazado')]); // sola en Zeta y en su ciudad
+
+        app(Watchman::class)->run();
+        $a = arbAlarmas('rider_returns')->keyBy('agency_id');
+        expect($a->keys()->sort()->values()->all())->toBe([4, 6])
+            ->and($a[4]->title)->toBe('PYP · Pedro: 60 % de sus salidas no se entregaron esta semana (los demás de PYP: 10 %)')
+            ->and(array_slice(arbLineas($a[4]), 0, 3))->toBe([
+                'Salió 10 veces con un pedido y 6 no se entregaron: 3 rechazados, 2 en novedad y 1 cancelado.',
+                'Los demás motorizados de PYP: 10 % de 10 salidas.',
+                'Los motorizados de su ciudad: 7 % de 30 salidas.',
+            ])
+            ->and($a[6]->title)->toBe('Zeta · Ana: 70 % de sus salidas no se entregaron esta semana (los demás motorizados: 20 %)')
+            ->and(arbLineas($a[6])[0])->toBe('Salió 10 veces con un pedido y 7 no se entregaron: 7 rechazados.');
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);   // la misma no se repite
+    });
+
+    it('piezas que no vuelven: 2 o más en 30 días, contra los demás de su agencia; una nueva vuelve a avisar', function () {
+        arbEncender();
+        foreach ([3001, 3002, 3003, 3009] as $o) {
+            arbPedido($o, 4, 7);
+        }
+        arbCaso(3001, 4, ['rider_name' => 'Pedro', 'status' => 'late', 'created_at' => now()->subDays(5)]);
+        arbCaso(3002, 4, ['rider_name' => 'Pedro', 'status' => 'missing', 'no_reason' => 'lost_street', 'created_at' => now()->subDays(3)]);
+        arbCaso(3003, 4, ['rider_name' => 'Pedro', 'status' => 'returned', 'quantity_back' => 1]);
+        arbCaso(3009, 4, ['rider_name' => 'Pedro', 'status' => 'late', 'created_at' => now()->subDays(40)]); // hace más de 30 días
+        foreach (range(1, 5) as $i) {
+            arbPedido(3100 + $i, 4, 7);
+            arbCaso(3100 + $i, 4, ['rider_name' => 'María', 'status' => 'returned', 'quantity_back' => 1]);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('rider_unreturned');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP · Pedro: 2 de 3 piezas no volvieron en 30 días (los demás de PYP: 0 de 5)')
+            ->and(arbLineas($a[0]))->toBe(['#3001 · Wake Easy · vencida', '#3002 · Wake Easy · la agencia dijo: se perdió o se dañó en la calle']);
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);
+
+        arbPedido(3004, 4, 4);
+        arbCaso(3004, 4, ['rider_name' => 'Pedro', 'status' => 'reclaimed', 'quantity_back' => 1, 'owed_qty' => 1, 'owed_state' => 'missing',
+            'owed_note' => 'Volvió a salir con María']);
+        app(Watchman::class)->run();
+        $a = arbAlarmas('rider_unreturned');
+        expect($a)->toHaveCount(2)
+            ->and($a[1]->title)->toBe('PYP · Pedro: 3 de 4 piezas no volvieron en 30 días (los demás de PYP: 0 de 5)')
+            ->and(arbLineas($a[1])[2])->toBe('#3004 · Wake Easy · falta: Volvió a salir con María');
+    });
+});

@@ -2,8 +2,11 @@
 
 namespace App\Services\Inventory\Watch;
 
+use App\Models\CustodyCase;
 use App\Models\InventoryAuditLog;
 use App\Models\Setting;
+use App\Models\User;
+use App\Services\Agencies\AgencyRiders;
 use App\Services\Calendar\Calendar;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\PuntoCero;
@@ -117,10 +120,229 @@ final class TheftAlarms
 
     // ── Las señales nuevas de la S8 ────────────────────────────────────────────────────────────────────────────────
 
-    /** Cada noche, con las alarmas encendidas (Watchman::run). Devuelve cuántas alertas nuevas salieron. */
+    /** Un motorizado se mide con al menos estas salidas en la semana… */
+    public const RIDER_MIN_TRIPS = 8;
+
+    /** …y se compara con un grupo (los demás de su agencia, de su ciudad o todos) que sume al menos estas. */
+    public const RIDER_REF_TRIPS = 10;
+
+    /** Las piezas que no vuelven se comparan con un grupo que haya tenido al menos estas por devolver en 30 días. */
+    public const RIDER_REF_PIECES = 5;
+
+    /** Lo que no se entregó en una salida (agency_trips.result), en palabras. */
+    private const RESULTS = ['rechazado' => ['rechazado', 'rechazados'], 'novedad' => ['en novedad', 'en novedad'],
+        'cancelado' => ['cancelado', 'cancelados'], 'otro' => ['por otro motivo', 'por otro motivo']];
+
+    /**
+     * Cada noche, con las alarmas encendidas (Watchman::run). Devuelve cuántas alertas nuevas salieron. Cada señal va aparte:
+     * si una falla (lo anota en el registro), las demás corren igual.
+     */
     public function signals(): int
     {
-        return 0;
+        $agencies = User::whereHas('role', fn ($q) => $q->where('description', 'Agencia'))->pluck('names', 'id');
+        $cities = DB::table('warehouses')->whereNotNull('user_id')->whereIn('user_id', $agencies->keys()->all())->pluck('city_id', 'user_id');
+        $n = 0;
+        foreach (['riderReturns', 'riderUnreturned'] as $signal) {
+            try {
+                $n += $this->{$signal}($agencies, $cities);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return $n;
+    }
+
+    // ── Por motorizado ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Un motorizado con muchos pedidos sin entregar (el estudio, S8 punto 4): sus salidas de la semana (las carreras cerradas y
+     * no anuladas, con su nombre: .224) que no terminaron en «Entregado», contra los demás de su agencia; si no hay con
+     * quién, contra los de su ciudad o contra todos. El 15 % o más, y el doble del grupo o 10 puntos más.
+     */
+    private function riderReturns(Collection $agencies, Collection $cities): int
+    {
+        $from = now()->subDays(7);
+        $riders = [];
+        $trips = DB::table('agency_trips')->whereNotNull('rider_name')->whereNull('voided_at')->whereNotNull('closed_at')
+            ->where('trip_date', '>=', $from->toDateString())->where('started_at', '>=', $from)->orderBy('started_at')
+            ->get(['order_id', 'agency_id', 'rider_name', 'result']);
+        foreach ($trips as $t) {
+            $name = AgencyRiders::clean($t->rider_name);
+            if ($name === null) {
+                continue;
+            }
+            $k = (int) $t->agency_id . '|' . AgencyRiders::key($name);
+            $riders[$k] ??= ['agency' => (int) $t->agency_id, 'name' => $name, 'out' => 0, 'fail' => 0, 'by' => [], 'orders' => []];
+            $riders[$k]['out']++;
+            if ($t->result !== 'entregado') {
+                $result = isset(self::RESULTS[$t->result]) ? $t->result : 'otro';
+                $riders[$k]['fail']++;
+                $riders[$k]['by'][$result] = ($riders[$k]['by'][$result] ?? 0) + 1;
+                $riders[$k]['orders'][] = [(int) $t->order_id, $result];
+            }
+        }
+        $n = 0;
+        $week = now()->format('o-W');
+        foreach ($riders as $k => $r) {
+            if ($r['out'] < self::RIDER_MIN_TRIPS) {
+                continue;
+            }
+            $rate = $r['fail'] / $r['out'];
+            $groups = $this->groups($riders, $k, $cities, 'out', 'fail');
+            $ref = collect($groups)->first(fn ($g) => $g['total'] >= self::RIDER_REF_TRIPS);
+            if ($ref === null || $rate < 0.15 || $rate < max(2 * $ref['rate'], $ref['rate'] + 0.10)) {
+                continue;
+            }
+            $agency = (string) ($agencies[$r['agency']] ?? 'Una agencia');
+            $labels = ['agency' => "los demás de {$agency}", 'city' => 'los motorizados de su ciudad', 'all' => 'los demás motorizados'];
+            $lines = ["Salió {$r['out']} veces con un pedido y {$r['fail']} no se entregaron: " . $this->breakdown($r['by']) . '.'];
+            if ($groups['agency']['total'] > 0) {
+                $lines[] = "Los demás motorizados de {$agency}: " . round($groups['agency']['rate'] * 100) . " % de {$groups['agency']['total']} salidas.";
+            }
+            if ($groups['city']['total'] > 0) {
+                $lines[] = 'Los motorizados de su ciudad: ' . round($groups['city']['rate'] * 100) . " % de {$groups['city']['total']} salidas.";
+            }
+            if ($ref['key'] === 'all') {
+                $lines[] = "No hay otros motorizados de {$agency} ni de su ciudad con salidas esta semana: se compara con todos (" . round($ref['rate'] * 100)
+                    . " % de {$ref['total']} salidas).";
+            }
+            $labelsOf = $this->orderLabels(array_column($r['orders'], 0));
+            foreach (array_slice($r['orders'], 0, 8) as [$orderId, $result]) {
+                $lines[] = ($labelsOf[$orderId] ?? "#{$orderId}") . ' · ' . self::RESULTS[$result][0];
+            }
+            $n += Watchman::raise('rider_returns', 'rider_returns|' . $r['agency'] . '|' . mb_substr(AgencyRiders::key($r['name']), 0, 60) . "|{$week}", $r['agency'],
+                "{$agency} · {$r['name']}: " . round($rate * 100) . ' % de sus salidas no se entregaron esta semana (' . $labels[$ref['key']] . ': ' . round($ref['rate'] * 100) . ' %)',
+                ['lines' => $lines], min(95, 50 + (int) round(($rate - $ref['rate']) * 200)));
+        }
+
+        return $n;
+    }
+
+    /**
+     * Un motorizado con piezas que no vuelven (el estudio, S8 punto 4, con la S6 de la .224): de lo que quedó «Por devolver» a su
+     * nombre en 30 días, lo vencido, lo perdido, lo que «la tiene el cliente», lo descontado y lo que «Falta». Dos piezas o más,
+     * y el doble de los demás de su agencia (o de su ciudad, o de todos) o 10 puntos más. Una pieza nueva vuelve a avisar.
+     */
+    private function riderUnreturned(Collection $agencies, Collection $cities): int
+    {
+        $cases = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->whereNotNull('rider_name')->where('created_at', '>=', now()->subDays(30))
+            ->orderBy('id')->get();
+        $riders = [];
+        foreach ($cases as $c) {
+            $name = AgencyRiders::clean($c->rider_name);
+            if ($name === null || !$c->agency_id) {
+                continue;
+            }
+            $k = (int) $c->agency_id . '|' . AgencyRiders::key($name);
+            $riders[$k] ??= ['agency' => (int) $c->agency_id, 'name' => $name, 'pieces' => 0, 'lost' => 0, 'cases' => []];
+            $riders[$k]['pieces'] += (int) $c->quantity;
+            $lost = self::unreturned($c);
+            if ($lost > 0) {
+                $riders[$k]['lost'] += $lost;
+                $riders[$k]['cases'][] = $c;
+            }
+        }
+        $n = 0;
+        $custody = app(CustodyCases::class);
+        foreach ($riders as $k => $r) {
+            if ($r['lost'] < 2 || $r['pieces'] === 0) {
+                continue;
+            }
+            $rate = $r['lost'] / $r['pieces'];
+            $groups = $this->groups($riders, $k, $cities, 'pieces', 'lost');
+            $ref = collect($groups)->first(fn ($g) => $g['total'] >= self::RIDER_REF_PIECES);
+            $refRate = $ref['rate'] ?? 0.0;
+            if ($rate < max(2 * $refRate, $refRate + 0.10)) {
+                continue;
+            }
+            $agency = (string) ($agencies[$r['agency']] ?? 'Una agencia');
+            $labels = ['agency' => "los demás de {$agency}", 'city' => 'los motorizados de su ciudad', 'all' => 'los demás motorizados'];
+            $labelsOf = $this->orderLabels(array_map(fn ($c) => (int) $c->order_id, $r['cases']));
+            $lines = array_map(fn (CustodyCase $c) => ($labelsOf[(int) $c->order_id] ?? "#{$c->order_id}") . ' · ' . $custody->pieceLabel((int) $c->product_id, $c->variant_id)
+                . ' · ' . self::unreturnedText($c), array_slice($r['cases'], 0, 10));
+            $last = (int) collect($r['cases'])->max('id');
+            $n += Watchman::raise('rider_unreturned', 'rider_unreturned|' . $r['agency'] . '|' . mb_substr(AgencyRiders::key($r['name']), 0, 60) . "|{$last}", $r['agency'],
+                "{$agency} · {$r['name']}: {$r['lost']} de {$r['pieces']} piezas no volvieron en 30 días"
+                . ($ref ? ' (' . $labels[$ref['key']] . ": {$ref['bad']} de {$ref['total']})" : ''),
+                ['lines' => $lines], min(95, 60 + 10 * $r['lost']));
+        }
+
+        return $n;
+    }
+
+    /** Cuántas piezas de un caso no volvieron (0 si volvió o todavía está en plazo). */
+    private static function unreturned(CustodyCase $c): int
+    {
+        if ($c->owed_state === 'missing') {
+            return max(1, (int) $c->owed_qty);
+        }
+        $lost = in_array($c->status, ['late', 'missing', 'lost', 'charged'], true) || in_array($c->no_reason, ['lost_street', 'client_has'], true);
+
+        return $lost ? max(1, (int) $c->quantity - (int) $c->quantity_back) : 0;
+    }
+
+    private static function unreturnedText(CustodyCase $c): string
+    {
+        return match (true) {
+            $c->owed_state === 'missing' => 'falta: ' . ($c->owed_note ?: 'volvió a salir sin la pieza'),
+            (bool) $c->no_reason => 'la agencia dijo: ' . mb_strtolower(CustodyCases::REASONS[$c->no_reason] ?? $c->no_reason),
+            $c->status === 'late' => 'vencida',
+            $c->status === 'lost' => 'el dueño la dio por perdida',
+            $c->status === 'charged' => 'descontada a la agencia',
+            default => 'no volvió',
+        };
+    }
+
+    /**
+     * Los grupos con que se compara un motorizado: los demás de su agencia, los de su ciudad (sin él) y todos los demás, cada
+     * uno con su total, lo malo y la tasa.
+     *
+     * @return array{agency: array, city: array, all: array}
+     */
+    private function groups(array $riders, string $self, Collection $cities, string $totalKey, string $badKey): array
+    {
+        $me = $riders[$self];
+        $city = $cities[$me['agency']] ?? null;
+        $out = [];
+        foreach (['agency', 'city', 'all'] as $g) {
+            $total = 0;
+            $bad = 0;
+            foreach ($riders as $k => $r) {
+                $in = match ($g) {
+                    'agency' => $r['agency'] === $me['agency'],
+                    'city' => $city !== null && ($cities[$r['agency']] ?? null) === $city,
+                    'all' => true,
+                };
+                if ($k !== $self && $in) {
+                    $total += $r[$totalKey];
+                    $bad += $r[$badKey];
+                }
+            }
+            $out[$g] = ['key' => $g, 'total' => $total, 'bad' => $bad, 'rate' => $total > 0 ? $bad / $total : 0.0];
+        }
+
+        return $out;
+    }
+
+    /** «3 rechazados, 2 en novedad y 1 cancelado». */
+    private function breakdown(array $by): string
+    {
+        $parts = [];
+        foreach (self::RESULTS as $key => [$one, $many]) {
+            if (!empty($by[$key])) {
+                $parts[] = $by[$key] . ' ' . ($by[$key] === 1 ? $one : $many);
+            }
+        }
+
+        return count($parts) > 1 ? implode(', ', array_slice($parts, 0, -1)) . ' y ' . end($parts) : (string) ($parts[0] ?? '');
+    }
+
+    /** «#1234» de cada pedido, de una vez. */
+    private function orderLabels(array $ids): array
+    {
+        return $ids === [] ? [] : DB::table('orders')->whereIn('id', array_unique($ids))->pluck('name', 'id')
+            ->map(fn ($name) => '#' . ltrim((string) $name, '#'))->all();
     }
 
     // ── Lo que el dueño tiene por decidir ──────────────────────────────────────────────────────────────────────────

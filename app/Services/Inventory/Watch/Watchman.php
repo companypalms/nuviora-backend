@@ -551,6 +551,12 @@ class Watchman
     /** Una alerta nueva (la misma no se repite). Devuelve 1 si es nueva. */
     private function alert(string $kind, string $fingerprint, ?int $agencyId, string $title, array $evidence, int $score, ?int $productId = null, ?int $orderId = null): int
     {
+        return self::raise($kind, $fingerprint, $agencyId, $title, $evidence, $score, $productId, $orderId);
+    }
+
+    /** S8: lo mismo, para las alarmas de robo nuevas (TheftAlarms). Devuelve 1 si es nueva. */
+    public static function raise(string $kind, string $fingerprint, ?int $agencyId, string $title, array $evidence, int $score, ?int $productId = null, ?int $orderId = null): int
+    {
         if (DB::table('custody_alerts')->where('fingerprint', mb_substr($fingerprint, 0, 120))->exists()) {
             return 0;
         }
