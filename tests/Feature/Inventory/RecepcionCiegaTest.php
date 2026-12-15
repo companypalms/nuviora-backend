@@ -813,3 +813,94 @@ describe('revisión de la S10', function () {
             ->and($dalgo->json('message'))->toContain('Recibido');
     });
 });
+
+/** Un pedido de PYP con $piezas de un producto que salió con Pedro y volvió a «Novedades»: con la S1, su tarjeta «Por confirmar». */
+function s10NovedadPorConfirmar(int $id, int $product, int $piezas = 1): CustodyCase
+{
+    $st = DB::table('statuses')->pluck('id', 'description');
+    DB::table('orders')->insert(['id' => $id, 'name' => "#{$id}", 'status_id' => $st['Nuevo'], 'agency_id' => 4, 'client_id' => 9,
+        'rider_name' => 'Pedro', 'rider_at' => now(), 'created_at' => now()->subDay(), 'updated_at' => now()->subDay()]);
+    DB::table('order_products')->insert(['order_id' => $id, 'product_id' => $product, 'quantity' => $piezas]);
+    foreach (['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Novedades'] as $estado) {
+        DB::table('orders')->where('id', $id)->update(['status_id' => $st[$estado], 'updated_at' => now()]);
+        DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => $id, 'to_status_id' => $st[$estado], 'user_id' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        app(OrderStock::class)->sync(Order::find($id));
+    }
+
+    return CustodyCase::where('order_id', $id)->where('kind', CustodyCases::HOLD)->sole();
+}
+
+// .227 (la S10 unida a la S1, 15/12/2026): la pregunta de un número usa las piezas «Por confirmar» de la S1
+describe('la pregunta de un número con «Por confirmar» (S1)', function () {
+    beforeEach(fn () => app(Receipts::class)->setSwitch(4, true));
+
+    it('la pieza «Por confirmar» que todavía no volvió puede andar en la calle: «sin poder saberlo», con la nota para el dueño', function () {
+        $hold = s10NovedadPorConfirmar(55600, 70);
+        expect($hold->status)->toBe('pending')->and($hold->remaining())->toBe(1);
+        s10Llego($this, s10Rechazado(1240, 70));
+        $check = ShelfCheck::sole();
+
+        $res = $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => s10Debe(70) - 1])->assertOk();
+        expect($check->fresh()->status)->toBe('unsure')
+            ->and($check->fresh()->note)->toContain('#55600 en Novedades («Por confirmar»)')
+            ->and($check->fresh()->note)->toContain('no se sabe si falta')
+            ->and(StockCount::count())->toBe(0)
+            ->and($res->json('message'))->toBe('Gracias: quedó anotado.');
+    });
+
+    it('si falta más que las piezas «Por confirmar», se abre el conteo corto y el dueño lee cuáles eran dudosas', function () {
+        s10NovedadPorConfirmar(55600, 70);
+        s10Llego($this, s10Rechazado(1240, 70));
+        $check = ShelfCheck::sole();
+        $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => s10Debe(70) - 2])->assertOk();
+
+        expect($check->fresh()->status)->toBe('off')
+            ->and(StockCount::sole()->note)->toContain('#55600 en Novedades («Por confirmar»)');
+    });
+
+    it('el «Llegó» de una pieza «Por confirmar» también saca la pregunta, y esa pieza ya no es dudosa', function () {
+        Lottery::alwaysLose();
+        $hold = s10NovedadPorConfirmar(55600, 70);
+        $res = s10Llego($this, $hold);
+
+        $check = ShelfCheck::sole();
+        expect($res->json('message'))->toBe('Listo: la pieza está en la bodega, apartada para su pedido.')
+            ->and($res->json('data.shelf_check.question'))->toBe('¿Cuántas Wake Easy tienes ahora en el estante?')
+            ->and($check->reason)->toBe('new')
+            ->and($check->case_id)->toBe($hold->id)
+            ->and($hold->fresh()->status)->toBe('returned');
+
+        // Ya llegó: si dice una menos de lo que debería haber, falta de verdad (conteo corto, sin dudosas)
+        $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => s10Debe(70) - 1])->assertOk();
+        expect($check->fresh()->status)->toBe('off')
+            ->and($check->fresh()->note)->toBeNull()
+            ->and(StockCount::sole()->note)->toContain('al confirmar que volvió la pieza «Por confirmar» de #55600')
+            ->and(StockCount::sole()->note)->not->toContain('Dudosas');
+    });
+
+    it('de una tarjeta con dos piezas, la que ya llegó no es dudosa: solo la que falta por confirmar', function () {
+        $hold = s10NovedadPorConfirmar(55600, 70, 2);
+        Sanctum::actingAs(User::find(4));
+        $res = $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $hold->id, 'qty' => 1]]])->assertOk();
+        expect($hold->fresh()->remaining())->toBe(1)
+            ->and($hold->fresh()->status)->toBe('pending');
+        $check = ShelfCheck::sole();
+        expect($res->json('data.shelf_check.id'))->toBe($check->id);
+
+        // Una menos: cabe con la que sigue «Por confirmar»
+        $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => s10Debe(70) - 1])->assertOk();
+        expect($check->fresh()->status)->toBe('unsure')
+            ->and($check->fresh()->note)->toContain('#55600');
+    });
+
+    it('de una tarjeta con dos piezas y una ya llegada, dos menos ya no cabe: conteo corto', function () {
+        $hold = s10NovedadPorConfirmar(55600, 70, 2);
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $hold->id, 'qty' => 1]]])->assertOk();
+        $check = ShelfCheck::sole();
+
+        $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => s10Debe(70) - 2])->assertOk();
+        expect($check->fresh()->status)->toBe('off')
+            ->and(StockCount::sole()->note)->toContain('#55600 en Novedades («Por confirmar»)');
+    });
+});

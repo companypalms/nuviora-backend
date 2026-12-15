@@ -38,7 +38,9 @@ use Illuminate\Support\Lottery;
  *   están en «Novedades», reprogramados o por aprobar. El sistema lo cuenta en el estante, pero la ayuda dice «las que andan
  *   en la calle, no». Si la respuesta queda entre «lo que debería haber menos esas» y «lo que debería haber», no se sabe si
  *   falta: queda «unsure», con la nota para el dueño, y no se abre conteo. Si falta más, el conteo lleva la nota de las dudosas.
- *   Al unir con la S1, esto debe salir de las piezas «Por confirmar» abiertas.
+ *   Con la S1 (.226), las dudosas de un pedido con «Por confirmar» abierta de ese producto son las que su tarjeta todavía no
+ *   confirmó (CustodyCases::HOLD: lo que ya llegó de ella no es dudoso); los demás pedidos que salieron con el motorizado
+ *   (sin tarjeta, por ejemplo con «Por devolver» apagado o de antes de la S1), como antes.
  * - «Deshacer» el «Llegó» y apagar la agencia quitan la pregunta sin responder (cancelled).
  */
 final class ShelfChecks
@@ -269,8 +271,12 @@ final class ShelfChecks
     /**
      * Revisión de la S10: las piezas de ese producto (y talla) que el sistema cuenta en el estante de esa bodega pero pueden
      * andar en la calle: apartadas por pedidos que salieron con el motorizado (CustodyCases::leftWithRiderMany) y que no están
-     * en «Asignado a repartidor» ni en «En ruta» ni entregados («Novedades», reprogramados, por aprobar…). Nadie confirma todavía
-     * si volvieron (eso lo hace la S1).
+     * en «Asignado a repartidor» ni en «En ruta» ni entregados («Novedades», reprogramados, por aprobar…).
+     *
+     * S10 unida a la S1 (.226): si el pedido tiene «Por confirmar» abierta de ese producto (y talla) en esa bodega, las dudosas
+     * son las que esa tarjeta todavía no confirmó (lo que la agencia ya marcó «Llegó» está en el estante), y nunca más de lo
+     * que el pedido aparta ahí. Los pedidos sin tarjeta (con «Por devolver» apagado, o que salieron antes de la S1) siguen como
+     * antes: todo lo que apartan, si salieron con el motorizado.
      *
      * @return array{0: int, 1: list<string>}  [cuántas, «#55600 en Novedades»]
      */
@@ -292,12 +298,34 @@ final class ShelfChecks
         if ($held->isEmpty()) {
             return [0, []];
         }
-        $left = array_keys(array_filter(app(CustodyCases::class)->leftWithRiderMany($held->keys()->all())));
+        // S1: lo que sus tarjetas «Por confirmar» abiertas todavía no confirmaron, por pedido
+        $toConfirm = [];
+        foreach (CustodyCase::where('kind', CustodyCases::HOLD)->whereIn('status', CustodyCases::OPEN)
+            ->whereIn('order_id', $held->keys()->all())->where('warehouse_id', (int) $check->warehouse_id)->where('product_id', (int) $check->product_id)
+            ->when($check->variant_id, fn ($q) => $q->where('variant_id', (int) $check->variant_id))
+            ->get(['order_id', 'quantity', 'quantity_back']) as $c) {
+            $toConfirm[(int) $c->order_id] = ($toConfirm[(int) $c->order_id] ?? 0) + $c->remaining();
+        }
+        $left = array_keys(array_filter(app(CustodyCases::class)->leftWithRiderMany(array_values(array_diff($held->keys()->all(), array_keys($toConfirm))))));
+        $doubts = [];
+        foreach ($toConfirm as $orderId => $n) {
+            if (min($n, $held[$orderId]) > 0) {
+                $doubts[$orderId] = [min($n, $held[$orderId]), true];
+            }
+        }
+        foreach ($left as $orderId) {
+            $doubts[(int) $orderId] = [$held[(int) $orderId], false];
+        }
+        if ($doubts === []) {
+            return [0, []];
+        }
+        ksort($doubts);
         $n = 0;
         $labels = [];
-        foreach (Order::with('status')->whereIn('id', $left ?: [0])->orderBy('id')->get() as $order) {
-            $n += $held[(int) $order->id];
-            $labels[] = $order->number_label . ' en ' . ($order->status?->description ?? 'otro estado');
+        foreach (Order::with('status')->whereIn('id', array_keys($doubts))->orderBy('id')->get() as $order) {
+            [$pieces, $hold] = $doubts[(int) $order->id];
+            $n += $pieces;
+            $labels[] = $order->number_label . ' en ' . ($order->status?->description ?? 'otro estado') . ($hold ? ' («Por confirmar»)' : '');
         }
 
         return [$n, $labels];
@@ -313,12 +341,14 @@ final class ShelfChecks
         return [$name, $size !== null ? (string) $size : null];
     }
 
-    /** De dónde salió: «al confirmar la devolución de #1240». */
+    /** De dónde salió: «al confirmar la devolución de #1240» (S1: «al confirmar que volvió la pieza «Por confirmar» de #55600»). */
     private function source(ShelfCheck $check): string
     {
-        $orderId = $check->case_id ? CustodyCase::whereKey($check->case_id)->value('order_id') : null;
+        $case = $check->case_id ? CustodyCase::find($check->case_id, ['id', 'order_id', 'kind']) : null;
+        $orderId = $case?->order_id;
         $order = $orderId ? Order::find($orderId) : null;
+        $label = $order?->number_label ?? ($orderId ? "#{$orderId}" : 'un pedido');
 
-        return 'al confirmar la devolución de ' . ($order?->number_label ?? ($orderId ? "#{$orderId}" : 'un pedido'));
+        return $case?->kind === CustodyCases::HOLD ? "al confirmar que volvió la pieza «Por confirmar» de {$label}" : "al confirmar la devolución de {$label}";
     }
 }
