@@ -15,10 +15,12 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\PedidosBase;
 
 // S7 «Sin devolver, no sale» (dueño, 15/12/2026, aprobado con las recomendadas de las preguntas 13 y 14): un motorizado (por
-// su teléfono) con una pieza vencida sin devolver, una venta no reportada cobrada en 30 días o una SEGUNDA pérdida en la calle
-// en 30 días no lleva pedidos nuevos. La primera pérdida no frena. El freno nace con su fecha, dos semanas después de publicar,
+// su nombre en su agencia) con una pieza vencida sin devolver, una venta no reportada cobrada en 30 días o una SEGUNDA pérdida
+// en la calle en 30 días no lleva pedidos nuevos. La primera pérdida no frena. El freno nace con su fecha, dos semanas después de publicar,
 // y el dueño lo enciende antes o lo apaga; deja salir hoy con un motivo, y lo que espera su decisión más de 48 horas deja de
-// frenar. Con el flujo de verdad (el controlador y los observers), en la base en memoria.
+// frenar. Motorizado sin teléfono (dueño, 15/12/2026: «simplemente el nombre del motorizado»): el freno lo reconoce por su
+// nombre dentro de su agencia (también quitado y con sus nombres de antes); el mismo nombre en otra agencia es otro motorizado.
+// Con el flujo de verdad (el controlador y los observers), en la base en memoria.
 
 beforeEach(function () {
     Carbon::setTestNow('2026-12-29 10:00:00'); // martes
@@ -35,8 +37,8 @@ beforeEach(function () {
     $this->otra = PedidosBase::rol('Agencia', 'Veloz', 11);
     $this->dueno = PedidosBase::rol('Admin', 'Dueño', 1);
     PedidosBase::stock(10, 50, 20);
-    $this->pedro = AgencyRider::create(['agency_id' => 10, 'name' => 'Pedro', 'phone' => '0414-1234567', 'phone_key' => '4141234567']);
-    $this->juan = AgencyRider::create(['agency_id' => 10, 'name' => 'Juan', 'phone' => '0424-7654321', 'phone_key' => '4247654321']);
+    $this->pedro = s7Motorizado(10, 'Pedro');
+    $this->juan = s7Motorizado(10, 'Juan');
 });
 
 afterEach(fn () => Carbon::setTestNow());
@@ -60,7 +62,13 @@ function s7Pieza(array $extra): CustodyCase
 
 function s7Sale($test, Order $order, int $riderId, string $status = 'Asignado a repartidor')
 {
-    return $test->putJson("/api/orders/{$order->id}/status", ['status' => $status, 'rider_id' => $riderId, 'rider_ui' => 's6']);
+    return $test->putJson("/api/orders/{$order->id}/status", ['status' => $status, 'rider_id' => $riderId]);
+}
+
+/** Un motorizado de la lista, solo con su nombre (las columnas del teléfono de la .231 quedan vacías). */
+function s7Motorizado(int $agencia, string $nombre): AgencyRider
+{
+    return AgencyRider::create(['agency_id' => $agencia, 'name' => $nombre, 'phone' => '', 'phone_key' => '']);
 }
 
 it('con una pieza vencida, el motorizado no lleva un pedido nuevo: el cuadro dice qué tiene y cómo se destraba; otro sí sale', function () {
@@ -87,53 +95,53 @@ it('con una pieza vencida, el motorizado no lleva un pedido nuevo: el cuadro dic
     s7Sale($this, s7Pedido(), $this->pedro->id)->assertOk();
 });
 
-it('el freno sigue al teléfono: el mismo motorizado en otra agencia tampoco sale, sin enseñarle a esa agencia lo de la otra', function () {
+it('sin teléfono, el freno es de cada agencia: el Pedro de otra agencia (el mismo nombre) sí sale, sin ver nada de la otra', function () {
     $pieza = s7Pieza(['rider_name' => 'Pedro', 'agency_rider_id' => $this->pedro->id, 'late_at' => '2026-12-28 19:00:00']);
     $label = ltrim((string) Order::find($pieza->order_id)->name, '#');
-    $pedrito = AgencyRider::create(['agency_id' => 11, 'name' => 'Pedrito', 'phone' => '+58 414 1234567', 'phone_key' => '4141234567']);
+    $pedroVeloz = s7Motorizado(11, 'Pedro');
     PedidosBase::stock(11, 50, 5);
     Sanctum::actingAs($this->otra);
-    $order = PedidosBase::pedidoEn('Asignar a agencia', ['agency_id' => 11]);
-    PedidosBase::linea($order, 50);
+    $veloz = fn () => tap(PedidosBase::pedidoEn('Asignar a agencia', ['agency_id' => 11]), fn ($o) => PedidosBase::linea($o, 50));
 
-    // Revisión de la S7 (fidelidad 2, trampa 4, regresiones 2): ni el pedido, ni la fecha, ni la agencia, ni «tu bodega»
-    $res = s7Sale($this, $order, $pedrito->id)->assertStatus(422);
-    expect($res->json('rider_blocked.short'))->toBe('Tiene que resolver algo con el dueño')
-        ->and($res->json('rider_blocked.message'))->toBe('Pedrito tiene algo pendiente que tiene que resolver con el dueño. Por ahora no puede llevar pedidos nuevos.')
-        ->and($res->json('rider_blocked.how'))->toBe('Elige a otro motorizado o pide permiso al dueño para que salga hoy.')
-        ->and($res->json('rider_blocked.can_ask'))->toBeTrue();
-    $todo = json_encode([$res->json(), $this->getJson('/api/custody/riders')->json()], JSON_UNESCAPED_UNICODE);
-    foreach ([$label, 'Rapidito', '28/12', 'bodega', 'Por recibir', 'teléfono'] as $dato) {
-        expect($todo)->not->toContain($dato);
+    // Con el de su lista o con su nombre, sale
+    $todo = [s7Sale($this, $veloz(), $pedroVeloz->id)->assertOk()->json()];
+    $todo[] = $this->putJson('/api/orders/' . $veloz()->id . '/status', ['status' => 'Asignado a repartidor', 'rider_name' => 'pedro'])->assertOk()->json();
+    $todo[] = $this->getJson('/api/custody/riders')->assertOk()->json();
+    expect(collect($todo[2]['data']['riders'])->firstWhere('name', 'Pedro')['brake'])->toBeNull()
+        ->and(AgencyRider::where('agency_id', 11)->count())->toBe(1); // el nombre fue al de su lista, no a otro
+    foreach ([$label, 'Rapidito', '28/12', 'algo pendiente'] as $dato) {
+        expect(json_encode($todo, JSON_UNESCAPED_UNICODE))->not->toContain($dato);
     }
 
-    // El dueño ve todo, con la agencia del pedido
+    // El de Rapidito sigue frenado en su agencia; el dueño ve solo ese
+    Sanctum::actingAs($this->agencia);
+    s7Sale($this, s7Pedido(), $this->pedro->id)->assertStatus(422)->assertJsonPath('rider_blocked.short', '1 pieza sin devolver');
     Sanctum::actingAs($this->dueno);
-    $over = collect($this->getJson('/api/custody/riders/overview')->json('data.riders'))->firstWhere('name', 'Pedrito');
-    expect($over['reasons'][0]['text'])->toBe("Pedrito tiene 1 pieza sin devolver desde el 28/12 (#{$label} de Rapidito).");
+    $over = collect($this->getJson('/api/custody/riders/overview')->json('data.riders'));
+    expect($over->pluck('agency')->all())->toBe(['Rapidito'])
+        ->and($over[0]['reasons'][0]['text'])->toBe("Pedro tiene 1 pieza sin devolver desde el 28/12 (#{$label}).");
 });
 
-it('lo suyo y lo de otra agencia juntos: la agencia ve lo suyo con su pedido y lo otro sin detalles', function () {
+it('una pérdida en cada agencia no se suman: no frena (ni al de una ni al de la otra)', function () {
     s7Pieza(['rider_name' => 'Pedro', 'agency_rider_id' => $this->pedro->id, 'status' => 'missing', 'no_reason' => 'lost_street', 'answered_at' => '2026-12-20 12:00:00']);
-    $pedrito = AgencyRider::create(['agency_id' => 11, 'name' => 'Pedrito', 'phone' => '0414-1234567', 'phone_key' => '4141234567']);
+    $pedroVeloz = s7Motorizado(11, 'Pedro');
     $suya = PedidosBase::pedidoEn('Cancelado', ['agency_id' => 11, 'name' => '#81818']);
     CustodyCase::create(['kind' => 'return', 'order_id' => $suya->id, 'warehouse_id' => 2, 'agency_id' => 11, 'product_id' => 50, 'quantity' => 1, 'status' => 'lost',
-        'decision' => 'lost', 'no_reason' => 'lost_street', 'answered_at' => '2026-12-22 12:00:00', 'rider_name' => 'Pedrito', 'agency_rider_id' => $pedrito->id]);
+        'decision' => 'lost', 'no_reason' => 'lost_street', 'answered_at' => '2026-12-22 12:00:00', 'rider_name' => 'Pedro', 'agency_rider_id' => $pedroVeloz->id]);
     PedidosBase::stock(11, 50, 5);
     Sanctum::actingAs($this->otra);
     $order = PedidosBase::pedidoEn('Asignar a agencia', ['agency_id' => 11]);
     PedidosBase::linea($order, 50);
 
-    // Una pérdida en cada agencia: dos en 30 días, frena; a Veloz solo se le dice «algo pendiente»
-    $res = s7Sale($this, $order, $pedrito->id)->assertStatus(422);
-    expect($res->json('rider_blocked.message'))->toBe('Pedrito tiene algo pendiente que tiene que resolver con el dueño. Por ahora no puede llevar pedidos nuevos.')
-        ->and($res->json('rider_blocked.message'))->not->toContain('81818');
+    s7Sale($this, $order, $pedroVeloz->id)->assertOk();
+    Sanctum::actingAs($this->agencia);
+    s7Sale($this, s7Pedido(), $this->pedro->id)->assertOk();
 });
 
 it('las piezas de antes de la S6 (solo el nombre) también frenan, y el nombre corregido no lo esquiva', function () {
     s7Pieza(['rider_name' => 'Pedro']); // de antes de la lista: sin agency_rider_id
     Sanctum::actingAs($this->agencia);
-    $this->putJson("/api/custody/riders/{$this->pedro->id}", ['name' => 'Pedro Pérez', 'phone' => '0414-1234567'])->assertOk();
+    $this->putJson("/api/custody/riders/{$this->pedro->id}", ['name' => 'Pedro Pérez'])->assertOk();
 
     s7Sale($this, s7Pedido(), $this->pedro->id)->assertStatus(422)->assertJsonPath('rider_blocked.short', '1 pieza sin devolver');
 });
@@ -246,7 +254,7 @@ describe('el permiso: «Pedir permiso» de la agencia y «Dejar salir hoy» del 
 
         Sanctum::actingAs($this->dueno);
         $over = $this->getJson('/api/custody/riders/overview')->assertOk()->json('data');
-        expect($over['riders'][0])->toMatchArray(['name' => 'Pedro', 'phone' => '0414-1234567', 'agency' => 'Rapidito', 'blocked' => true])
+        expect($over['riders'][0])->toMatchArray(['name' => 'Pedro', 'agency' => 'Rapidito', 'blocked' => true])->not->toHaveKey('phone')
             ->and($over['riders'][0]['asked'])->toMatchArray(['reason' => 'Es el único que conoce la zona', 'answered' => false]);
         $this->postJson("/api/custody/riders/{$this->pedro->id}/pass", ['reason' => ''])->assertStatus(422);
         $this->postJson("/api/custody/riders/{$this->pedro->id}/pass", ['reason' => 'Hablé con la agencia: la trae mañana'])->assertOk();
@@ -339,7 +347,7 @@ it('el dueño enciende ya el freno o lo apaga (queda en la auditoría); nadie m�
 });
 
 describe('lo que intenta esquivar el freno', function () {
-    it('no se quita a un motorizado frenado, y quitado antes y agregado con otro teléfono sigue frenado y es dudoso (fidelidad 3, trampa 2)', function () {
+    it('no se quita a un motorizado frenado, y quitado antes y vuelto a agregar con su nombre vuelve el mismo, frenado (fidelidad 3, trampa 2)', function () {
         foreach (['2026-12-20 12:00:00', '2026-12-22 12:00:00'] as $at) {
             s7Pieza(['rider_name' => 'Pedro', 'agency_rider_id' => $this->pedro->id, 'status' => 'lost', 'decision' => 'lost', 'no_reason' => 'lost_street', 'answered_at' => $at]);
         }
@@ -347,27 +355,28 @@ describe('lo que intenta esquivar el freno', function () {
         $this->deleteJson("/api/custody/riders/{$this->pedro->id}")->assertStatus(422)
             ->assertJsonPath('message', 'Todavía no puedes quitar a Pedro de tu lista: 2 perdidas en la calle.');
 
-        // Si ya estaba quitado (la segunda pérdida llegó después), volver a agregarlo con otro teléfono no lo esquiva
+        // Si ya estaba quitado (la segunda pérdida llegó después), volver a agregarlo con su nombre trae la misma fila y su historia
         $this->pedro->update(['removed_at' => now()->subDay()]);
-        $res = $this->postJson('/api/custody/riders', ['name' => 'Pedro', 'phone' => '0412-9999998'])->assertOk();
-        $nuevo = AgencyRider::find($res->json('data.rider.id'));
-        expect($nuevo->id)->not->toBe($this->pedro->id)
-            ->and($nuevo->flag)->toContain('Lo quitó con el teléfono 0414-1234567 y lo volvió a agregar con otro, con algo pendiente (2 perdidas en la calle)');
-        s7Sale($this, s7Pedido(), $nuevo->id)->assertStatus(422)->assertJsonPath('rider_blocked.short', '2 perdidas en la calle');
+        $this->postJson('/api/custody/riders', ['name' => 'pedro'])->assertOk()
+            ->assertJsonPath('message', 'Pedro volvió a tu lista.')->assertJsonPath('data.rider.id', $this->pedro->id);
+        expect(AgencyRider::where('agency_id', 10)->count())->toBe(2)->and($this->pedro->fresh()->removed_at)->toBeNull();
+        s7Sale($this, s7Pedido(), $this->pedro->id)->assertStatus(422)->assertJsonPath('rider_blocked.short', '2 perdidas en la calle');
+        // …y escribirlo al despachar, también
+        $this->putJson('/api/orders/' . s7Pedido()->id . '/status', ['status' => 'Asignado a repartidor', 'rider_name' => 'PEDRO'])->assertStatus(422)
+            ->assertJsonPath('rider_blocked.rider_id', $this->pedro->id);
     });
 
-    it('cambiar el teléfono no le borra el freno que sigue al teléfono de otra agencia, y queda como dudoso (trampa 3)', function () {
+    it('corregir el nombre de uno frenado no lo destraba (el freno lo sigue por su nombre de antes)', function () {
         s7Pieza(['rider_name' => 'Pedro', 'agency_rider_id' => $this->pedro->id]);
-        $pedrito = AgencyRider::create(['agency_id' => 11, 'name' => 'Pedrito', 'phone' => '0414-1234567', 'phone_key' => '4141234567']);
-        PedidosBase::stock(11, 50, 5);
-        Sanctum::actingAs($this->otra);
-        $this->putJson("/api/custody/riders/{$pedrito->id}", ['name' => 'Pedrito', 'phone' => '0416-5550000'])->assertOk();
-        expect($pedrito->fresh()->flag)->toContain('Cambió el teléfono que también estaba en Rapidito')
-            ->and($pedrito->fresh()->flag)->toContain('mientras tiene algo pendiente');
+        s7Pieza(['rider_name' => 'Pedro']); // y una de antes de la lista, solo con el nombre
+        Sanctum::actingAs($this->agencia);
+        $this->putJson("/api/custody/riders/{$this->pedro->id}", ['name' => 'Pedro Pérez'])->assertOk();
 
-        $order = PedidosBase::pedidoEn('Asignar a agencia', ['agency_id' => 11]);
-        PedidosBase::linea($order, 50);
-        s7Sale($this, $order, $pedrito->id)->assertStatus(422);
+        s7Sale($this, s7Pedido(), $this->pedro->id)->assertStatus(422)->assertJsonPath('rider_blocked.short', '2 piezas sin devolver')
+            ->assertJsonPath('rider_blocked.name', 'Pedro Pérez');
+        // Otro motorizado nuevo que se agrega mientras tanto es dudoso
+        $otro = $this->postJson('/api/custody/riders', ['name' => 'Pedro G.'])->assertOk()->json('data.rider.id');
+        expect(AgencyRider::find($otro)->flag)->toBe('Lo agregó mientras Pedro Pérez está frenado.');
     });
 
     it('un pedido que se anotó otro día con el motorizado no se salta el freno al pasar a «En ruta» (trampa 6, regresiones 4)', function () {
@@ -385,20 +394,36 @@ describe('lo que intenta esquivar el freno', function () {
         s7Sale($this, $novedad->fresh(), $this->juan->id, 'En ruta')->assertOk();
     });
 
-    it('los nombres de antes de la S6 frenados también cuentan para el dudoso; agregar a ese mismo con su teléfono no es dudoso y ya puede pedir permiso (trampa 9)', function () {
+    it('los nombres de antes de la S6 frenados también cuentan para el dudoso; agregar a ese mismo no es dudoso y ya puede pedir permiso (trampa 9)', function () {
         s7Pieza(['rider_name' => 'Carlos']); // de antes de la lista, solo el nombre
         s7Pedido('Entregado', ['rider_name' => 'Carlos', 'rider_at' => now()->subDays(3)]);
         Sanctum::actingAs($this->agencia);
         $carlos = collect($this->getJson('/api/custody/riders')->json('data.riders'))->firstWhere('name', 'Carlos');
-        expect($carlos['needs_phone'])->toBeTrue()->and($carlos['brake']['blocked'])->toBeTrue();
+        expect($carlos['id'])->toBeNull()->and($carlos)->not->toHaveKey('needs_phone')->and($carlos['brake']['blocked'])->toBeTrue()
+            ->and($carlos['brake']['can_ask'])->toBeFalse(); // para pedir permiso, primero a la lista
 
-        $pablo = $this->postJson('/api/custody/riders', ['name' => 'Pablo', 'phone' => '0416-5550001'])->json('data.rider.id');
+        $pablo = $this->postJson('/api/custody/riders', ['name' => 'Pablo'])->json('data.rider.id');
         expect(AgencyRider::find($pablo)->flag)->toBe('Lo agregó mientras Carlos está frenado.');
 
-        $id = $this->postJson('/api/custody/riders', ['name' => 'Carlos', 'phone' => '0416-5550002'])->json('data.rider.id');
+        $id = $this->postJson('/api/custody/riders', ['name' => 'Carlos'])->json('data.rider.id');
         expect(AgencyRider::find($id)->flag)->toBeNull();
         $nuevo = collect($this->getJson('/api/custody/riders')->json('data.riders'))->firstWhere('name', 'Carlos');
         expect($nuevo['id'])->toBe($id)->and($nuevo['brake']['blocked'])->toBeTrue()->and($nuevo['brake']['can_ask'])->toBeTrue();
+    });
+
+    it('el nombre nuevo al despachar queda en la lista y el freno lo reconoce por su nombre: puede pedir permiso', function () {
+        s7Pieza(['rider_name' => 'Carlos']); // de antes de la lista, solo el nombre
+        Sanctum::actingAs($this->agencia);
+        $order = s7Pedido();
+
+        $res = $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Asignado a repartidor', 'rider_name' => 'carlos'])->assertStatus(422)
+            ->assertJson(['rider_name_required' => true]);
+        $carlos = AgencyRider::where('agency_id', 10)->where('name', 'Carlos')->sole();
+        expect($carlos->phone)->toBe('')->and($carlos->flag)->toBeNull()
+            ->and($res->json('rider_blocked'))->toMatchArray(['rider_id' => $carlos->id, 'name' => 'Carlos', 'short' => '1 pieza sin devolver', 'can_ask' => true])
+            ->and($res->json())->not->toHaveKey('rider_phone_required')
+            ->and($order->fresh()->status_id)->toBe(PedidosBase::estado('Asignar a agencia'));
+        $this->postJson("/api/custody/riders/{$carlos->id}/ask", ['reason' => 'Es el único que conoce la zona'])->assertOk();
     });
 });
 
@@ -435,7 +460,7 @@ it('«Pedir permiso» sale en «Tu día» › «Seguridad del inventario» hasta
 it('un motorizado nuevo en una agencia que tiene a otro frenado es dudoso', function () {
     s7Pieza(['rider_name' => 'Pedro', 'agency_rider_id' => $this->pedro->id]);
     Sanctum::actingAs($this->agencia);
-    $id = $this->postJson('/api/custody/riders', ['name' => 'Pablo', 'phone' => '0416-5550000'])->assertOk()->json('data.rider.id');
+    $id = $this->postJson('/api/custody/riders', ['name' => 'Pablo'])->assertOk()->json('data.rider.id');
 
     expect(AgencyRider::find($id)->flag)->toBe('Lo agregó mientras Pedro está frenado.');
 });

@@ -19,51 +19,36 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * S6 «El motorizado de cada salida», lo que faltaba de la .224 (dueño, 15/12/2026, aprobado con la recomendada de la pregunta
- * 13: «Obligatorio; lo agrega la agencia y a ti solo te avisa de los dudosos»):
+ * 13: «Obligatorio; lo agrega la agencia y a ti solo te avisa de los dudosos»).
  *
- * - Cada agencia tiene su lista «Mis motorizados», con nombre y teléfono (no tienen cuenta ni contraseña). La administra ella:
- *   agrega, corrige el nombre o el teléfono y quita (quitar no borra: su historia sigue contando para el freno de la S7). No
- *   puede quitar a uno que todavía tiene piezas por devolver o un pedido en la calle.
- * - En cada salida, el cuadro «¿Qué motorizado lo lleva?» elige de esa lista y deja agregar uno nuevo con su teléfono. Con la
- *   lista encendida (riders.list_on_at, la enciende la migración al publicar), la agencia no saca un pedido con un nombre que no
- *   está en su lista sin escribir su teléfono: queda agregado para la próxima vez. Los nombres que ya usó antes de la S6 (de la
- *   .224, sin teléfono) salen en el cuadro; al elegir uno, se escribe su teléfono una sola vez.
- * - El teléfono se guarda con sus últimos 10 dígitos (phone_key): «0414-1234567», «+58 414 1234567» y «584141234567» son el
- *   mismo. En una agencia no se repite. El mismo teléfono en otra agencia, o el que antes estuvo con otro nombre, se marca
- *   «dudoso»; también el motorizado nuevo de una agencia que tiene a otro frenado (S7). Al dueño solo le avisan los dudosos
- *   (la campanita), y la primera semana después de publicar no le avisa nada, mientras las agencias cargan sus motorizados.
- * - Los nombres y teléfonos son datos personales: solo los ven la agencia (los suyos) y el dueño. No viajan a n8n ni al cliente.
- *
- * Revisión de la S7 (las tres revisiones, 15/12/2026):
- * - El teléfono tiene que parecer de verdad (el freno lo sigue): de Venezuela, un celular (0412, 0414, 0416, 0422, 0424 o 0426)
- *   o un fijo (02xx), sin los 7 números iguales; uno de otro país, solo con su código (+57…), y queda como dudoso.
- * - No se quita a un motorizado que tiene algo que lo frena (o lo frenará desde la fecha del freno): quitarlo y agregarlo con
- *   otro teléfono lo esquivaba. Además, el que se agrega con el mismo nombre de uno quitado de esa agencia es el mismo para el
- *   freno (RiderBrakes), y si ya trae algo pendiente queda como dudoso.
- * - Cambiar el teléfono de uno que lo compartía con otra agencia, o que tiene algo pendiente, queda como dudoso, y el freno lo
- *   sigue reconociendo por el teléfono de antes.
- * - El panel de antes de la S6 (una pestaña abierta desde antes de publicar) no manda la marca rider_ui: con él, la agencia saca
- *   el pedido solo con el nombre, como en la .224, en vez de quedarse trabada pidiendo un teléfono que no puede escribir
- *   (AgencyRiders::departure). Al recargar la página ya usa la lista.
- * - El dueño enciende o apaga la lista con teléfono en «Piezas en la calle» (el interruptor «Pedir el motorizado», con su
- *   auditoría): cada regla tiene su «apagar».
+ * Motorizado sin teléfono (dueño, 15/12/2026: «la agencia nada más debería colocar el nombre del motorizado… no es necesario
+ * el número de teléfono, simplemente el nombre del motorizado para que ellos puedan tener el orden»):
+ * - Cada agencia tiene su lista «Mis motorizados», solo con nombres (no tienen cuenta ni contraseña, y no se pide, ni se
+ *   guarda, ni se muestra un teléfono: las columnas phone y phone_key de la migración .231 quedan vacías y sin uso). La
+ *   administra ella: agrega, corrige el nombre y quita (quitar no borra: su historia sigue contando para el freno de la S7).
+ *   No puede quitar a uno que todavía tiene piezas por devolver, un pedido en la calle o algo que lo frena.
+ * - En cada salida, el cuadro «¿Qué motorizado lo lleva?» elige de esa lista o escribe el nombre de uno nuevo. Con el
+ *   interruptor encendido (riders.list_on_at, la enciende la migración al publicar), el nombre nuevo que la agencia escribe al
+ *   despachar queda solo en su lista, sin pedir nada más (AgencyRiders::departure). Los nombres que usó antes de la S6 (de la
+ *   .224) salen en el cuadro y, al usarlos, también quedan en la lista.
+ * - «pedro» y «Pedro» son el mismo: en una agencia no se repite un nombre. El que se agrega con el nombre de uno que la
+ *   agencia quitó vuelve con su historia (la misma fila). Cada agencia tiene su lista: el mismo nombre en otra agencia es
+ *   otro motorizado (hay muchos «Pedro»).
+ * - «Dudoso»: el motorizado nuevo de una agencia que tiene a otro frenado (S7). Al dueño solo le avisan los dudosos (la
+ *   campanita), y la primera semana después de publicar no le avisa nada, mientras las agencias cargan sus motorizados.
+ * - Los nombres son datos personales: solo los ven la agencia (los suyos) y el dueño. No viajan a n8n ni al cliente.
+ * - El dueño enciende o apaga «Anotar al motorizado nuevo en la lista» en «Piezas en la calle» (con su auditoría): cada regla
+ *   tiene su «apagar». Apagado, la agencia saca el pedido solo con el nombre, como en la .224.
  */
 final class AgencyRiderList
 {
-    /** Desde cuándo la lista con teléfono es obligatoria para la agencia (vacío: apagada, como en la .224). */
+    /** Desde cuándo el motorizado nuevo que escribe la agencia queda en su lista (vacío: apagado, como en la .224). */
     public const SETTING = 'riders.list_on_at';
 
     /** La primera semana no se le avisa nada al dueño (las agencias cargan sus motorizados). */
     public const QUIET_DAYS = 7;
 
     public const NAME_REQUIRED = 'Escribe el nombre del motorizado.';
-
-    public const PHONE_BAD = 'Escribe el teléfono del motorizado con su código, por ejemplo 0414-1234567 (si es de otro país, con su + y su código).';
-
-    /** Revisión de la S7: un celular de Venezuela (0412, 0414, 0416, 0422, 0424, 0426) o un fijo (02xx), sin el 0 de adelante. */
-    private const VE_PHONE = '/^(4(12|14|16|22|24|26)|2\d{2})\d{7}$/';
-
-    public const PHONE_NEEDED = 'Escribe el teléfono de %s: queda en «Mis motorizados» para la próxima vez.';
 
     public const NOT_IN_LIST = 'Ese motorizado ya no está en tu lista. Elige otro.';
 
@@ -72,7 +57,7 @@ final class AgencyRiderList
         return Schema::hasTable('agency_riders');
     }
 
-    /** La lista con teléfono está encendida (la agencia no saca un pedido con un motorizado sin teléfono). */
+    /** Encendido: el motorizado nuevo que la agencia escribe al despachar queda en su lista «Mis motorizados». */
     public static function on(): bool
     {
         return self::ready() && self::since() !== null;
@@ -85,58 +70,7 @@ final class AgencyRiderList
         return $value !== '' ? Carbon::parse($value) : null;
     }
 
-    /**
-     * El teléfono limpio: ['phone' => «0414-1234567», 'key' => «4141234567», 'foreign' => false], o null si no parece un
-     * teléfono. Un número venezolano se escribe siempre igual, venga como venga.
-     * Revisión de la S7 (fidelidad 11): como el freno sigue al teléfono, uno inventado («1111111111») lo esquivaba. Uno de
-     * Venezuela tiene que ser un celular o un fijo de verdad, sin los 7 números iguales; uno de otro país se acepta solo con su
-     * código («+57 300 123 4567») y queda como dudoso (foreign).
-     */
-    public static function phone(mixed $raw): ?array
-    {
-        if (!is_scalar($raw)) {
-            return null;
-        }
-        $text = trim((string) $raw);
-        $digits = (string) preg_replace('/\D+/', '', $text);
-        $plus = str_starts_with($text, '+') || str_starts_with($digits, '00');
-        if (str_starts_with($digits, '00')) {
-            $digits = substr($digits, 2);
-        }
-        if (strlen($digits) < 10 || strlen($digits) > 15) {
-            return null;
-        }
-        // Venezuela: 10 dígitos (414…), 11 con el 0 (0414…) o 12 con el 58 (58414…, +58 414…)
-        $local = match (true) {
-            strlen($digits) === 10 && !$plus => $digits,
-            strlen($digits) === 11 && $digits[0] === '0' && !$plus => substr($digits, 1),
-            strlen($digits) === 12 && str_starts_with($digits, '58') => substr($digits, 2),
-            default => null,
-        };
-        if ($local !== null) {
-            if (!preg_match(self::VE_PHONE, $local) || preg_match('/^\d{3}(\d)\1{6}$/', $local)) {
-                return null;
-            }
-
-            return ['phone' => '0' . substr($local, 0, 3) . '-' . substr($local, 3), 'key' => $local, 'foreign' => false];
-        }
-        // Otro país: solo con su código (y no el 58 de Venezuela escrito de otra forma)
-        if (!$plus || str_starts_with($digits, '58')) {
-            return null;
-        }
-
-        return ['phone' => '+' . $digits, 'key' => substr($digits, -10), 'foreign' => true];
-    }
-
-    /** Los últimos 10 dígitos de un teléfono ya guardado (el de antes de corregirlo), o null. */
-    public static function keyOf(mixed $phone): ?string
-    {
-        $digits = is_scalar($phone) ? (string) preg_replace('/\D+/', '', (string) $phone) : '';
-
-        return strlen($digits) >= 10 ? substr($digits, -10) : null;
-    }
-
-    /** Revisión de la S7 (regresiones 5 y trampa 1): el interruptor «Pedir el motorizado», como lo ve el dueño. */
+    /** Revisión de la S7 (regresiones 5 y trampa 1): el interruptor «Anotar al motorizado nuevo en la lista», como lo ve el dueño. */
     public static function switchState(): array
     {
         $since = self::since();
@@ -146,9 +80,9 @@ final class AgencyRiderList
     }
 
     /**
-     * El dueño enciende o apaga la lista con teléfono (queda en la auditoría del inventario). Apagada, la agencia saca el pedido
-     * solo con el nombre, como en la .224; el freno de la S7 sigue con su propio interruptor. Al volver a encenderla, la primera
-     * semana sin campanita empieza otra vez: las agencias vuelven a cargar sus motorizados.
+     * El dueño enciende o apaga «Anotar al motorizado nuevo en la lista» (queda en la auditoría del inventario). Apagado, la
+     * agencia saca el pedido solo con el nombre, como en la .224; el freno de la S7 sigue con su propio interruptor. Al volver
+     * a encenderlo, la primera semana sin campanita empieza otra vez: las agencias vuelven a cargar sus motorizados.
      */
     public function setSwitch(bool $on): array
     {
@@ -181,8 +115,8 @@ final class AgencyRiderList
     }
 
     /**
-     * Los nombres que la agencia usó antes de la S6 (la lista de la .224: 90 días, sin teléfono) y que todavía no están en
-     * «Mis motorizados» (ni quitados, ni con un nombre viejo de uno que se corrigió). En el cuadro piden su teléfono una vez.
+     * Los nombres que la agencia usó antes de la S6 (la lista de la .224: 90 días) y que todavía no están en «Mis motorizados»
+     * (ni quitados, ni con un nombre viejo de uno que se corrigió). Salen al final del cuadro; al usarlos, quedan en la lista.
      *
      * @return list<string>
      */
@@ -205,10 +139,11 @@ final class AgencyRiderList
     }
 
     /**
-     * Agrega un motorizado a la lista de la agencia. Si ya está (mismo nombre y teléfono) lo devuelve; si la agencia lo había
-     * quitado, vuelve a la lista con su historia. ['ok' => true, 'rider', 'message'] o ['ok' => false, 'message'].
+     * Agrega un motorizado a la lista de la agencia, solo con su nombre (dueño, 15/12/2026: «no es necesario el número de
+     * teléfono»). Si ya está (el mismo nombre) lo devuelve; si la agencia lo había quitado, vuelve a la lista con su historia.
+     * ['ok' => true, 'rider', 'message'] o ['ok' => false, 'message'].
      */
-    public function add(int $agencyId, mixed $rawName, mixed $rawPhone, ?User $by): array
+    public function add(int $agencyId, mixed $rawName, ?User $by): array
     {
         if (!self::ready()) {
             return ['ok' => false, 'message' => 'La lista de motorizados todavía no está lista. Intenta en un rato.'];
@@ -220,43 +155,31 @@ final class AgencyRiderList
         if (($problem = AgencyRiders::problem($name)) !== null) {
             return ['ok' => false, 'message' => $problem];
         }
-        $phone = self::phone($rawPhone);
-        if ($phone === null) {
-            return ['ok' => false, 'message' => self::PHONE_BAD];
-        }
 
-        return DB::transaction(function () use ($agencyId, $name, $phone, $by) {
+        return DB::transaction(function () use ($agencyId, $name, $by) {
             $mine = AgencyRider::where('agency_id', $agencyId)->lockForUpdate()->get();
             $key = AgencyRiders::key($name);
-            $active = $mine->whereNull('removed_at');
-            $samePhone = $active->firstWhere('phone_key', $phone['key']);
-            $sameName = $active->first(fn (AgencyRider $r) => AgencyRiders::key($r->name) === $key);
-            if ($samePhone && $sameName && $samePhone->is($sameName)) {
-                return ['ok' => true, 'rider' => $samePhone, 'message' => "{$samePhone->name} ya estaba en tu lista."];
+            $same = fn (AgencyRider $r) => AgencyRiders::key($r->name) === $key;
+            if ($active = $mine->whereNull('removed_at')->first($same)) {
+                return ['ok' => true, 'rider' => $active, 'message' => "{$active->name} ya estaba en tu lista."];
             }
-            if ($samePhone) {
-                return ['ok' => false, 'message' => "Ese teléfono ya está en tu lista como {$samePhone->name}."];
-            }
-            if ($sameName) {
-                return ['ok' => false, 'message' => "{$sameName->name} ya está en tu lista con el teléfono {$sameName->phone}. Si cambió de teléfono, corrígelo en «Mis motorizados»."];
-            }
-            // La agencia lo había quitado: vuelve con su historia (el mismo nombre y el mismo teléfono)
-            $back = $mine->whereNotNull('removed_at')->first(fn (AgencyRider $r) => $r->phone_key === $phone['key'] && AgencyRiders::key($r->name) === $key);
-            if ($back) {
-                $back->forceFill(['removed_at' => null, 'removed_by' => null, 'phone' => $phone['phone']])->save();
+            // La agencia lo había quitado: vuelve con su historia (la misma fila; el freno lo sigue reconociendo)
+            if ($back = $mine->whereNotNull('removed_at')->sortByDesc('id')->first($same)) {
+                $back->forceFill(['removed_at' => null, 'removed_by' => null])->save();
                 $this->event($back, 'edit', 'Volvió a la lista.', $by, ['back' => true]);
 
                 return ['ok' => true, 'rider' => $back, 'message' => "{$back->name} volvió a tu lista."];
             }
-            $rider = AgencyRider::create(['agency_id' => $agencyId, 'name' => $name, 'phone' => $phone['phone'], 'phone_key' => $phone['key'], 'created_by' => $by?->id]);
-            $this->flag($rider, 'agregó', null, $phone['foreign'] ? ['el teléfono no es de Venezuela'] : []);
+            // Sin teléfono: las columnas de la .231 no aceptan vacío (NOT NULL), quedan en ''
+            $rider = AgencyRider::create(['agency_id' => $agencyId, 'name' => $name, 'phone' => '', 'phone_key' => '', 'created_by' => $by?->id]);
+            $this->flag($rider);
 
             return ['ok' => true, 'rider' => $rider, 'message' => "{$rider->name} quedó en tu lista."];
         });
     }
 
-    /** Corrige el nombre o el teléfono (queda anotado cómo era). */
-    public function edit(AgencyRider $rider, mixed $rawName, mixed $rawPhone, ?User $by): array
+    /** Corrige el nombre (queda anotado cómo era: el freno lo sigue reconociendo por su nombre de antes). */
+    public function edit(AgencyRider $rider, mixed $rawName, ?User $by): array
     {
         $name = AgencyRiders::clean($rawName);
         if ($name === null) {
@@ -265,41 +188,16 @@ final class AgencyRiderList
         if (($problem = AgencyRiders::problem($name)) !== null) {
             return ['ok' => false, 'message' => $problem];
         }
-        $phone = self::phone($rawPhone);
-        if ($phone === null) {
-            return ['ok' => false, 'message' => self::PHONE_BAD];
-        }
         $others = AgencyRider::active()->where('agency_id', $rider->agency_id)->where('id', '!=', $rider->id)->get();
-        if ($same = $others->firstWhere('phone_key', $phone['key'])) {
-            return ['ok' => false, 'message' => "Ese teléfono ya está en tu lista como {$same->name}."];
-        }
         if ($same = $others->first(fn (AgencyRider $r) => AgencyRiders::key($r->name) === AgencyRiders::key($name))) {
             return ['ok' => false, 'message' => "{$same->name} ya está en tu lista."];
         }
-        if ($name === $rider->name && $phone['phone'] === $rider->phone) {
+        if ($name === $rider->name) {
             return ['ok' => true, 'rider' => $rider, 'message' => 'Sin cambios.'];
         }
-        $before = ['name' => $rider->name, 'phone' => $rider->phone];
-        $phoneChanged = $phone['key'] !== $rider->phone_key;
-        // Revisión de la S7 (trampa 3): cambiar el teléfono de uno que lo compartía con otra agencia, o que tiene algo que lo
-        // frena, no borra lo suyo: el freno lo sigue reconociendo por el teléfono de antes (keep_phone) y queda como dudoso
-        $why = [];
-        if ($phoneChanged) {
-            $shared = AgencyRider::where('phone_key', $rider->phone_key)->where('agency_id', '!=', $rider->agency_id)->orderBy('id')->first();
-            if ($shared) {
-                $why[] = 'cambió el teléfono que también estaba en ' . (User::whereKey($shared->agency_id)->value('names') ?? 'otra agencia');
-            }
-            $pending = app(RiderBrakes::class)->forAgency((int) $rider->agency_id, collect([$rider]), [])['id:' . $rider->id];
-            if ($pending['reasons'] !== []) {
-                $why[] = "cambió el teléfono mientras tiene algo pendiente ({$pending['owner_short']})";
-            }
-        }
-        $rider->forceFill(['name' => $name, 'phone' => $phone['phone'], 'phone_key' => $phone['key']])->save();
-        $this->event($rider, 'edit', 'Antes: ' . $before['name'] . ' · ' . $before['phone'] . '.', $by, $before + ($why !== [] ? ['keep_phone' => true] : []));
-        if ($phoneChanged) {
-            $rider->forceFill(['flag' => null, 'flagged_at' => null, 'reviewed_at' => null, 'reviewed_by' => null])->save();
-            $this->flag($rider, 'cambió el teléfono de', $before['name'], array_merge($why, $phone['foreign'] ? ['el teléfono no es de Venezuela'] : []));
-        }
+        $before = $rider->name;
+        $rider->forceFill(['name' => $name])->save();
+        $this->event($rider, 'edit', "Antes: {$before}.", $by, ['name' => $before]);
 
         return ['ok' => true, 'rider' => $rider->fresh(), 'message' => 'Listo: quedó corregido.'];
     }
@@ -317,8 +215,8 @@ final class AgencyRiderList
             return ['ok' => false, 'message' => "{$rider->name} todavía lleva " . (count($street) === 1 ? 'el pedido ' : 'los pedidos ') . implode(', ', $street)
                 . '. Cuando lo entregue o vuelva, lo puedes quitar.'];
         }
-        // Revisión de la S7 (fidelidad 3 y trampa 2): quitarlo y agregarlo con otro teléfono le borraba el freno. Mientras tenga
-        // algo que lo frena (o lo frenará desde la fecha del freno), sigue en la lista. Sin decir de qué agencia es lo pendiente
+        // Revisión de la S7 (fidelidad 3 y trampa 2): mientras tenga algo que lo frena (o lo frenará desde la fecha del freno),
+        // sigue en la lista, a la vista con «No puede salir»
         $pending = app(RiderBrakes::class)->forAgency((int) $rider->agency_id, collect([$rider]), [])['id:' . $rider->id];
         if ($pending['reasons'] !== []) {
             return ['ok' => false, 'message' => "Todavía no puedes quitar a {$rider->name} de tu lista: " . lcfirst((string) $pending['short']) . '.'];
@@ -345,7 +243,7 @@ final class AgencyRiderList
     /** Lo que ve la agencia (y el dueño) de un motorizado de la lista. */
     public function present(AgencyRider $r): array
     {
-        return ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone, 'needs_phone' => false];
+        return ['id' => (int) $r->id, 'name' => $r->name];
     }
 
     /** Las piezas que el motorizado todavía tiene que traer a esta agencia (abiertas, también lo que «Falta»). */
@@ -378,55 +276,28 @@ final class AgencyRiderList
     }
 
     /**
-     * Por qué es dudoso (o null): el mismo teléfono en otra agencia, o con otro nombre antes en esta; o una agencia que lo
-     * agrega mientras tiene a otro frenado (S7). Lo anota y, pasada la primera semana, le avisa al dueño.
-     * Revisión de la S7: también el que llega ya con algo pendiente (de uno quitado con su mismo nombre, o de su teléfono), el
-     * teléfono de otro país y lo que manda edit() ($extra).
+     * Dudoso: la agencia lo agrega mientras tiene a otro frenado (S7). Lo anota y, pasada la primera semana, le avisa al dueño.
+     * Motorizado sin teléfono (dueño, 15/12/2026): es la única razón; lo del teléfono (el mismo en otra agencia, el de otro
+     * país, cambiarlo) se fue con el teléfono, y el mismo nombre en otra agencia es otro motorizado.
      */
-    private function flag(AgencyRider $rider, string $verb, ?string $before = null, array $extra = []): void
+    private function flag(AgencyRider $rider): void
     {
-        $why = $extra;
-        $same = AgencyRider::where('phone_key', $rider->phone_key)->where('id', '!=', $rider->id)->orderBy('id')->get();
-        $agencies = User::whereIn('id', $same->pluck('agency_id')->push($rider->agency_id)->unique()->all())->pluck('names', 'id');
-        foreach ($same->where('agency_id', '!=', $rider->agency_id)->take(2) as $other) {
-            $why[] = 'el mismo teléfono está en ' . ($agencies[$other->agency_id] ?? 'otra agencia')
-                . (AgencyRiders::key($other->name) === AgencyRiders::key($rider->name) ? '' : " como {$other->name}");
-        }
-        foreach ($same->where('agency_id', $rider->agency_id)->take(1) as $old) {
-            if (AgencyRiders::key($old->name) !== AgencyRiders::key($rider->name)) {
-                $why[] = "el mismo teléfono estuvo en su lista como {$old->name}";
-            }
-        }
-        $brakes = app(RiderBrakes::class);
-        if ($before === null) {
-            // Revisión de la S7 (fidelidad 3 y trampa 2): el que vuelve con el mismo nombre de uno quitado y otro teléfono trae lo
-            // de antes (RiderBrakes lo reconoce); si eso lo frena, es dudoso
-            $old = AgencyRider::where('agency_id', $rider->agency_id)->where('id', '!=', $rider->id)->whereNotNull('removed_at')->orderByDesc('id')->get()
-                ->first(fn (AgencyRider $r) => AgencyRiders::key($r->name) === AgencyRiders::key($rider->name) && $r->phone_key !== $rider->phone_key);
-            $own = $old ? $brakes->forAgency((int) $rider->agency_id, collect([$rider]), [])['id:' . $rider->id] : null;
-            if ($own && $own['reasons'] !== []) {
-                $why[] = "lo quitó con el teléfono {$old->phone} y lo volvió a agregar con otro, con algo pendiente ({$own['owner_short']})";
-            }
-        }
-        if (RiderBrakes::on()) {
-            $braked = $brakes->brakedIn((int) $rider->agency_id, (int) $rider->id, $rider->name);
-            if ($braked !== []) {
-                $why[] = 'lo agregó mientras ' . implode(' y ', array_slice($braked, 0, 2)) . (count($braked) === 1 ? ' está frenado' : ' están frenados');
-            }
-        }
-        if ($why === []) {
+        if (!RiderBrakes::on()) {
             return;
         }
-        $flag = mb_substr(ucfirst(implode('; ', $why)) . '.', 0, 300);
+        $braked = app(RiderBrakes::class)->brakedIn((int) $rider->agency_id, (int) $rider->id, $rider->name);
+        if ($braked === []) {
+            return;
+        }
+        $flag = mb_substr('Lo agregó mientras ' . implode(' y ', array_slice($braked, 0, 2)) . (count($braked) === 1 ? ' está frenado.' : ' están frenados.'), 0, 300);
         $rider->forceFill(['flag' => $flag, 'flagged_at' => now(), 'reviewed_at' => null, 'reviewed_by' => null])->save();
 
         $since = self::since();
         if ($since === null || now()->lt($since->copy()->addDays(self::QUIET_DAYS))) {
             return; // la primera semana, nada: las agencias están cargando sus motorizados
         }
-        $agency = $agencies[$rider->agency_id] ?? 'Una agencia';
-        $what = $before !== null ? "{$verb} {$before} ({$rider->name}, {$rider->phone})" : "{$verb} a {$rider->name} ({$rider->phone})";
-        self::notifyOwner('Motorizado dudoso', "{$agency} {$what}: {$flag} Revísalo en «Piezas en la calle».");
+        $agency = User::whereKey($rider->agency_id)->value('names') ?? 'Una agencia';
+        self::notifyOwner('Motorizado dudoso', "{$agency} agregó a {$rider->name}: {$flag} Revísalo en «Piezas en la calle».");
     }
 
     private function event(AgencyRider $rider, string $kind, string $reason, ?User $by, array $data = []): void

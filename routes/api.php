@@ -389,7 +389,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/agency-holds/{charge}/release', [\App\Http\Controllers\ClientMessagesController::class, 'release']);
     });
     // .224: los motorizados que la agencia ya usó, para el cuadro «¿Qué motorizado lo lleva?» (la agencia, solo los suyos). S6:
-    // con la lista «Mis motorizados» (nombre y teléfono) y, S7, lo que frena a cada uno
+    // con la lista «Mis motorizados» (solo el nombre) y, S7, lo que frena a cada uno
     Route::get('/custody/riders', [\App\Http\Controllers\AgencyRiderController::class, 'index'])->middleware('role:Admin,Gerente,Master,Agencia');
     // S6 y S7: la agencia administra su lista y pide permiso por un motorizado frenado (solo los suyos)
     Route::middleware('role:Agencia')->group(function () {
@@ -402,7 +402,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // S6, S7 y S3: los motorizados (frenados, dudosos, «Dejar salir hoy», el freno) y el acuerdo de cada agencia
         Route::get('/custody/riders/overview', [\App\Http\Controllers\AgencyRiderController::class, 'overview']);
         Route::post('/custody/riders/brake', [\App\Http\Controllers\AgencyRiderController::class, 'brake']);
-        Route::post('/custody/riders/list', [\App\Http\Controllers\AgencyRiderController::class, 'listSwitch']); // revisión de la S7: «Pedir el motorizado»
+        Route::post('/custody/riders/list', [\App\Http\Controllers\AgencyRiderController::class, 'listSwitch']); // revisión de la S7: «Anotar al motorizado nuevo en la lista»
         Route::post('/custody/riders/{rider}/pass', [\App\Http\Controllers\AgencyRiderController::class, 'pass'])->whereNumber('rider');
         Route::post('/custody/riders/{rider}/reviewed', [\App\Http\Controllers\AgencyRiderController::class, 'reviewed'])->whereNumber('rider');
         Route::post('/custody/agreements/{agency}/phone', [\App\Http\Controllers\AgencyRiderController::class, 'agreementByPhone'])->whereNumber('agency');

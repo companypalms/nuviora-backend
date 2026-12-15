@@ -133,17 +133,17 @@ final class AgencyRiders
      * el que ya tenía.
      *
      * S6 (dueño, 15/12/2026): el motorizado se elige de «Mis motorizados» ($riderId, de la lista de esa agencia) o por su nombre.
-     * Con la lista encendida (AgencyRiderList::on), la agencia no saca un pedido con un nombre que no está en su lista sin
-     * escribir su teléfono ($rawPhone): queda agregado (422 con rider_phone_required si falta). Los demás roles pueden seguir
-     * escribiendo solo el nombre (como en la .224).
+     * Motorizado sin teléfono (dueño, 15/12/2026: «la agencia nada más debería colocar el nombre del motorizado… no es necesario
+     * el número de teléfono»): con el interruptor encendido (AgencyRiderList::on), el nombre de la agencia que no está en su
+     * lista queda solo en ella, sin pedir nada más, y el pedido sale con ese motorizado. Nunca se traba por la lista: si no se
+     * pudo agregar, sale solo con el nombre. Apagado, o si despacha otro rol (Admin, Gerente…), se anota solo el nombre, como
+     * en la .224 (y el de la lista, si ya está en ella). El panel de antes de la S6 y el nuevo mandan lo mismo (el nombre o
+     * el rider_id): no hace falta distinguirlos.
      * S7: si el motorizado tiene piezas sin devolver (y el freno está encendido), la agencia no lo saca con un pedido nuevo: 422
-     * con rider_blocked, lo que tiene y cómo se destraba (Agencies\RiderBrakes).
-     * Revisión de la S7 (trampa 1): $listUi es false cuando el cambio viene del panel de antes de la S6 (una pestaña abierta desde
-     * antes de publicar, que no manda rider_ui ni sabe pedir el teléfono). Con él, un nombre que no está en la lista sale como
-     * en la .224 (solo el nombre), en vez de quedarse trabado en «Escribe el teléfono»; el freno lo mira igual por el nombre. Al
-     * recargar la página, el panel nuevo usa la lista.
+     * con rider_blocked, lo que tiene y cómo se destraba (Agencies\RiderBrakes). El freno lo reconoce por su nombre dentro de
+     * su agencia (también el que se acaba de agregar a la lista).
      */
-    public function departure(Order $order, ?User $by, mixed $raw, ?string $from, ?string $to, mixed $riderId = null, mixed $rawPhone = null, bool $listUi = true): array
+    public function departure(Order $order, ?User $by, mixed $raw, ?string $from, ?string $to, mixed $riderId = null): array
     {
         if (!in_array($to, HoldRelease::STREET, true) || $from === $to) {
             return ['ok' => true, 'set' => false, 'name' => null];
@@ -167,16 +167,9 @@ final class AgencyRiders
         if ($name !== null && $row === null && $agencyId && AgencyRiderList::ready()) {
             $list = app(AgencyRiderList::class);
             $row = $list->findByName($agencyId, $name);
-            $hasPhone = is_scalar($rawPhone) && trim((string) $rawPhone) !== '';
-            if ($row === null && ($hasPhone || ($isAgency && AgencyRiderList::on() && $listUi))) {
-                if (!$hasPhone) {
-                    return ['ok' => false, 'message' => sprintf(AgencyRiderList::PHONE_NEEDED, $this->resolve($agencyId, $name)), 'rider_phone_required' => true];
-                }
-                $added = $list->add($agencyId, $this->resolve($agencyId, $name), $rawPhone, $by);
-                if (!$added['ok']) {
-                    return ['ok' => false, 'message' => $added['message'], 'rider_phone_required' => true];
-                }
-                $row = $added['rider'];
+            if ($row === null && $isAgency && AgencyRiderList::on()) {
+                $added = $list->add($agencyId, $this->resolve($agencyId, $name), $by);
+                $row = $added['ok'] ? $added['rider'] : null; // si no se pudo, sale solo con el nombre (nunca se traba por la lista)
             }
         }
         if ($name !== null && $isAgency) {

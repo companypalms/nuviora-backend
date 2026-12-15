@@ -6,8 +6,10 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * S6: un motorizado de la lista «Mis motorizados» de una agencia (nombre y teléfono; no tiene cuenta ni contraseña). Las
- * reglas, en App\Services\Agencies\AgencyRiderList; el freno de la S7, en App\Services\Agencies\RiderBrakes.
+ * S6: un motorizado de la lista «Mis motorizados» de una agencia (no tiene cuenta ni contraseña). Solo el nombre (dueño,
+ * 15/12/2026: «no es necesario el número de teléfono»): phone y phone_key quedan vacíos y sin uso; las columnas son de la
+ * migración .231 y no se borran. Las reglas, en App\Services\Agencies\AgencyRiderList; el freno de la S7, en
+ * App\Services\Agencies\RiderBrakes.
  */
 class AgencyRider extends Model
 {

@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * S7: lo que pasa con un motorizado de la lista: «Pedir permiso» (ask), «Dejar salir hoy» (pass), la pieza que dejó de
- * frenar porque espera al dueño (lapsed) y los cambios de nombre o teléfono (edit). App\Services\Agencies\RiderBrakes.
+ * frenar porque espera al dueño (lapsed) y los cambios de nombre (edit). App\Services\Agencies\RiderBrakes.
  */
 class AgencyRiderEvent extends Model
 {

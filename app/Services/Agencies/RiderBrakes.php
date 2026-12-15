@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\Schema;
  * S7 «Sin devolver, no sale» (dueño, 15/12/2026, aprobado con las recomendadas de las preguntas 13 y 14: «Lo vencido, una
  * venta no reportada cobrada y la segunda pérdida en 30 días»; «el freno, encendido a las 2 semanas»).
  *
- * Un motorizado (por su teléfono, en todas las agencias donde esté) no puede llevar pedidos nuevos si tiene:
+ * Un motorizado (por su nombre, dentro de su agencia) no puede llevar pedidos nuevos si tiene:
  * - una pieza vencida que no volvió ni con el plazo extra (custody_cases «late» de lo que sale con el motorizado, también la
  *   «Por confirmar» de la S1) o una que «Falta» porque el pedido volvió a salir sin la suya (owed missing);
  * - una venta no reportada cobrada en los últimos 30 días (S5: delivery_checks con «Cobrar la venta a la agencia»; si la S5
@@ -43,13 +43,15 @@ use Illuminate\Support\Facades\Schema;
  * motivo que le llega al dueño. Solo frena a la agencia (Admin, Gerente y Master no eligen motorizados de la lista). Frena una
  * salida, nunca a la agencia entera (recomendada de la pregunta 14: frenaría las ventas de todos los clientes).
  *
- * Revisión de la S7 (fidelidad 2, trampa 4 y regresiones 2): lo que es de OTRA agencia (el mismo teléfono) frena igual, pero a
- * esta agencia no se le dice qué pedido, ni de cuándo, ni de qué agencia: «Pedrito tiene algo pendiente que tiene que resolver
- * con el dueño». El dueño ve todo, con la agencia de cada pedido.
- * Quién es «el mismo» (identities): el de la lista; los de su agencia con su mismo nombre, también los quitados (quitarlo y
- * agregarlo con otro teléfono no lo esquiva); los que tienen su teléfono o el teléfono de antes que se cambió siendo dudoso
- * (keep_phone), en cualquier agencia; y sus nombres de antes de corregirlos. Las piezas de antes de la S6 no tienen el motorizado
- * de la lista: se reconocen por la agencia y el nombre.
+ * Quién es «el mismo» (identities), motorizado sin teléfono (dueño, 15/12/2026: «simplemente el nombre del motorizado para
+ * que ellos puedan tener el orden»): el de la lista; los de su agencia con su mismo nombre, también los quitados (quitarlo y
+ * volverlo a agregar no lo esquiva); y sus nombres de antes de corregirlos. Las piezas de antes de la S6 no tienen el
+ * motorizado de la lista: se reconocen por la agencia y el nombre. El freno es de cada agencia: el mismo nombre en otra
+ * agencia es otro motorizado (hay muchos «Pedro»), así que lo de otra agencia ya no se cruza.
+ * Revisión de la S7 (fidelidad 2, trampa 4 y regresiones 2): si un día lo de otra agencia llegara a contar, a esta agencia no
+ * se le diría qué pedido, ni de cuándo, ni de qué agencia («tiene algo pendiente que tiene que resolver con el dueño»). Esa
+ * rama (result, $foreign) queda, pero sin el cruce por teléfono ya no se activa. El dueño ve todo, con la agencia de cada
+ * pedido.
  */
 final class RiderBrakes
 {
@@ -146,8 +148,8 @@ final class RiderBrakes
 
     /**
      * Los nombres de los motorizados frenados de la agencia (menos el nuevo), para marcar al nuevo como dudoso. Revisión de la S7
-     * (fidelidad 3 y trampa 9): también los que quitó en los últimos 30 días y los nombres de antes de la S6 (sin teléfono).
-     * El que tiene el mismo nombre que el nuevo no cuenta: es el mismo (AgencyRiderList::flag lo mira aparte).
+     * (fidelidad 3 y trampa 9): también los que quitó en los últimos 30 días y los nombres que usó antes de la S6. El que tiene
+     * el mismo nombre que el nuevo no cuenta: es el mismo.
      */
     public function brakedIn(int $agencyId, int $exceptId, ?string $exceptName = null): array
     {
@@ -220,7 +222,8 @@ final class RiderBrakes
 
     /**
      * Quién es «el mismo» motorizado de cada uno: los ids de la lista (ids) y los pares «agencia|nombre» (pairs) con que se
-     * reconocen las piezas de antes de la S6 (y los nombres de antes de corregirlos).
+     * reconocen las piezas de antes de la S6 (y los nombres de antes de corregirlos). Motorizado sin teléfono (dueño,
+     * 15/12/2026): todo dentro de su agencia, por su nombre; el cruce por teléfono entre agencias se fue con el teléfono.
      *
      * @return array<string, array{ids: array<string, true>, pairs: array<string, true>}>
      */
@@ -235,51 +238,28 @@ final class RiderBrakes
 
             return $out;
         }
-        $edits = fn (array $ids) => $ids === [] ? collect() : AgencyRiderEvent::whereIn('agency_rider_id', $ids)->where('kind', 'edit')
-            ->get(['agency_rider_id', 'data'])->groupBy('agency_rider_id');
 
-        // 1. Los de su agencia con su mismo nombre (también los quitados) y sus teléfonos (el de antes, si se cambió siendo dudoso)
+        // Los de su agencia con su mismo nombre (también los quitados), con sus nombres de antes de corregirlos
         $agencyRows = AgencyRider::whereIn('agency_id', $rows->pluck('agency_id')->unique()->all())->get();
-        $agencyEdits = $edits($agencyRows->pluck('id')->all());
-        $base = [];
-        $phoneKeys = [];
-        foreach ($subjects as $s) {
-            if (!$s['row']) {
-                continue;
-            }
-            $key = AgencyRiders::key($s['row']->name);
-            $members = $agencyRows->filter(fn (AgencyRider $r) => (int) $r->agency_id === (int) $s['row']->agency_id
-                && ((int) $r->id === (int) $s['row']->id || AgencyRiders::key($r->name) === $key))->values();
-            if (!$members->contains(fn (AgencyRider $r) => (int) $r->id === (int) $s['row']->id)) {
-                $members->push($s['row']);
-            }
-            $keys = [];
-            foreach ($members as $r) {
-                $keys[$r->phone_key] = true;
-                foreach ($agencyEdits[$r->id] ?? [] as $e) {
-                    if (!empty($e->data['keep_phone']) && ($k = AgencyRiderList::keyOf($e->data['phone'] ?? null)) !== null) {
-                        $keys[$k] = true;
-                    }
-                }
-            }
-            $base[$s['key']] = $members;
-            $phoneKeys[$s['key']] = array_map('strval', array_keys($keys));
-        }
-
-        // 2. Los que tienen esos teléfonos, en cualquier agencia (también los quitados), con sus nombres de antes
-        $allKeys = array_values(array_unique(array_merge([], ...array_values($phoneKeys))));
-        $siblings = $allKeys ? AgencyRider::whereIn('phone_key', $allKeys)->get() : collect();
-        $otherEdits = $edits($siblings->pluck('id')->diff($agencyRows->pluck('id'))->values()->all());
+        $edits = $agencyRows->isEmpty() ? collect() : AgencyRiderEvent::whereIn('agency_rider_id', $agencyRows->pluck('id')->all())->where('kind', 'edit')
+            ->get(['agency_rider_id', 'data'])->groupBy('agency_rider_id');
         foreach ($subjects as $s) {
             $pairs = [$s['agency_id'] . '|' . AgencyRiders::key($s['name']) => true];
             $ids = [];
-            $members = ($base[$s['key']] ?? collect())->concat($s['row'] ? $siblings->whereIn('phone_key', $phoneKeys[$s['key']])->all() : []);
-            foreach ($members->unique('id') as $r) {
-                $ids['id:' . $r->id] = true;
-                $pairs[$r->agency_id . '|' . AgencyRiders::key($r->name)] = true;
-                foreach ($agencyEdits[$r->id] ?? $otherEdits[$r->id] ?? [] as $e) {
-                    if (!empty($e->data['name'])) {
-                        $pairs[$r->agency_id . '|' . AgencyRiders::key((string) $e->data['name'])] = true;
+            if ($s['row']) {
+                $key = AgencyRiders::key($s['row']->name);
+                $members = $agencyRows->filter(fn (AgencyRider $r) => (int) $r->agency_id === (int) $s['row']->agency_id
+                    && ((int) $r->id === (int) $s['row']->id || AgencyRiders::key($r->name) === $key))->values();
+                if (!$members->contains(fn (AgencyRider $r) => (int) $r->id === (int) $s['row']->id)) {
+                    $members->push($s['row']);
+                }
+                foreach ($members as $r) {
+                    $ids['id:' . $r->id] = true;
+                    $pairs[$r->agency_id . '|' . AgencyRiders::key($r->name)] = true;
+                    foreach ($edits[$r->id] ?? [] as $e) {
+                        if (!empty($e->data['name'])) {
+                            $pairs[$r->agency_id . '|' . AgencyRiders::key((string) $e->data['name'])] = true;
+                        }
                     }
                 }
             }
@@ -502,7 +482,7 @@ final class RiderBrakes
 
     /**
      * «Piezas en la calle» › «Motorizados»: el freno, los que piden permiso, los frenados (o los que se frenarían, con el freno
-     * todavía apagado) y cuándo deja de frenar lo que espera tu decisión. Con nombre y teléfono (solo el dueño).
+     * todavía apagado) y cuándo deja de frenar lo que espera tu decisión. Con su nombre y su agencia (solo el dueño).
      */
     public function overview(): array
     {
@@ -518,7 +498,7 @@ final class RiderBrakes
                 continue;
             }
             $riders[] = [
-                'id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone, 'agency_id' => (int) $r->agency_id,
+                'id' => (int) $r->id, 'name' => $r->name, 'agency_id' => (int) $r->agency_id,
                 'agency' => $agencies[$r->agency_id] ?? '—',
                 'blocked' => $e['blocked'], 'reasons' => array_map(fn ($x) => ['kind' => $x['kind'], 'text' => $x['text'], 'short' => $x['short']], $e['reasons']),
                 'short' => $e['owner_short'], 'pass' => $e['pass'], 'asked' => $e['asked'],

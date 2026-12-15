@@ -21,8 +21,9 @@ use Illuminate\Support\Facades\DB;
  * frenados, los dudosos y el acuerdo de cada agencia, deja salir hoy y enciende o apaga el freno. Las reglas, en
  * App\Services\Agencies\AgencyRiderList, RiderBrakes y AgencyAgreements.
  *
- * Los nombres y teléfonos de los motorizados son datos personales: solo los ven su agencia y el dueño (el Gerente y el Master
- * ven los nombres, sin teléfono).
+ * Motorizado sin teléfono (dueño, 15/12/2026: «no es necesario el número de teléfono, simplemente el nombre del motorizado»):
+ * aquí solo viajan nombres. Los nombres de los motorizados solo los ven su agencia y el dueño; Gerente y Master, en el cuadro
+ * de un pedido.
  */
 class AgencyRiderController extends Controller
 {
@@ -35,8 +36,8 @@ class AgencyRiderController extends Controller
      * suyos (no importa el ?agency_id= que mande); Admin, Gerente y Master, los de ?agency_id= o los de la agencia del pedido
      * ?order_id=. «current» (y «current_id») es el motorizado que el pedido ya tiene, solo si está hoy en «Asignado a
      * repartidor» (revisión de la .224). «names» sigue como en la .224 (el panel de antes lo lee).
-     * S6: «riders», la lista «Mis motorizados» y, al final, los nombres de antes sin teléfono (needs_phone). S7: lo de cada uno
-     * con el freno (blocked, lo que tiene y cómo se destraba; o el aviso de lo que pasará desde su fecha).
+     * S6: «riders», la lista «Mis motorizados» y, al final, los nombres que usó antes y todavía no están en ella (id null). S7:
+     * lo de cada uno con el freno (blocked, lo que tiene y cómo se destraba; o el aviso de lo que pasará desde su fecha).
      */
     public function index(Request $request): JsonResponse
     {
@@ -48,7 +49,6 @@ class AgencyRiderController extends Controller
         } else {
             $agencyId = (int) ($request->query('agency_id') ?: $order?->agency_id);
         }
-        $phones = in_array($role, ['Agencia', 'Admin'], true);
         $inAssigned = $order && $order->status_id
             && DB::table('statuses')->where('id', $order->status_id)->value('description') === OrderStatus::ASIGNADO_A_REPARTIDOR;
 
@@ -60,10 +60,7 @@ class AgencyRiderController extends Controller
             $riders[] = $this->list->present($row) + ['brake' => $this->brakeFor($eval['id:' . $row->id] ?? null)];
         }
         foreach ($legacy as $name) {
-            $riders[] = ['id' => null, 'name' => $name, 'phone' => null, 'needs_phone' => true, 'brake' => $this->brakeFor($eval['name:' . AgencyRiders::key($name)] ?? null)];
-        }
-        if (!$phones) {
-            $riders = array_map(fn ($r) => array_merge($r, ['phone' => null]), $riders);
+            $riders[] = ['id' => null, 'name' => $name, 'brake' => $this->brakeFor($eval['name:' . AgencyRiders::key($name)] ?? null)];
         }
 
         return response()->json(['status' => true, 'data' => [
@@ -72,27 +69,26 @@ class AgencyRiderController extends Controller
             'current' => $inAssigned ? $order->getAttribute('rider_name') : null,
             'current_id' => $inAssigned && $order->getAttribute('agency_rider_id') !== null ? (int) $order->getAttribute('agency_rider_id') : null,
             'riders' => $riders,
-            'phone_required' => AgencyRiderList::on(),
             'brake' => RiderBrakes::state(),
         ]]);
     }
 
-    /** POST /custody/riders { name, phone }: la agencia agrega un motorizado a «Mis motorizados». */
+    /** POST /custody/riders { name }: la agencia agrega un motorizado a «Mis motorizados» (solo el nombre; un «phone» se ignora). */
     public function store(Request $request): JsonResponse
     {
-        $result = $this->list->add((int) Auth::id(), $request->input('name'), $request->input('phone'), Auth::user());
+        $result = $this->list->add((int) Auth::id(), $request->input('name'), Auth::user());
 
         return $this->answer($result, $result['ok'] ? ['rider' => $this->list->present($result['rider'])] : []);
     }
 
-    /** PUT /custody/riders/{rider} { name, phone }: corrige el nombre o el teléfono (solo los suyos). */
+    /** PUT /custody/riders/{rider} { name }: corrige el nombre (solo los suyos). */
     public function update(Request $request, int $rider): JsonResponse
     {
         $row = $this->mine($rider);
         if (!$row) {
             return response()->json(['status' => false, 'message' => 'Ese motorizado no está en tu lista.'], 404);
         }
-        $result = $this->list->edit($row, $request->input('name'), $request->input('phone'), Auth::user());
+        $result = $this->list->edit($row, $request->input('name'), Auth::user());
 
         return $this->answer($result, $result['ok'] ? ['rider' => $this->list->present($result['rider'])] : []);
     }
@@ -122,7 +118,7 @@ class AgencyRiderController extends Controller
     // ── El dueño ─────────────────────────────────────────────────────────────────────────────────────────────────
 
     /**
-     * GET /custody/riders/overview: «Piezas en la calle» › «Motorizados»: la lista con teléfono, el freno, los que piden
+     * GET /custody/riders/overview: «Piezas en la calle» › «Motorizados»: el interruptor de la lista, el freno, los que piden
      * permiso y los frenados, los dudosos y el acuerdo de cada agencia.
      */
     public function overview(AgencyAgreements $agreements): JsonResponse
@@ -134,7 +130,7 @@ class AgencyRiderController extends Controller
             'ready' => AgencyRiderList::ready(),
             'list' => AgencyRiderList::switchState(),
             ...$this->brakes->overview(),
-            'dubious' => $dubious->map(fn (AgencyRider $r) => ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone, 'agency_id' => (int) $r->agency_id,
+            'dubious' => $dubious->map(fn (AgencyRider $r) => ['id' => (int) $r->id, 'name' => $r->name, 'agency_id' => (int) $r->agency_id,
                 'agency' => $agencies[$r->agency_id] ?? '—', 'flag' => $r->flag, 'at' => $r->flagged_at?->format('d/m G:i')])->values()->all(),
             'agreements' => $agreements->overview(),
         ]]);
@@ -150,8 +146,9 @@ class AgencyRiderController extends Controller
     }
 
     /**
-     * POST /custody/riders/list { on }: revisión de la S7 (regresiones 5 y trampa 1), el interruptor «Pedir el motorizado» (la
-     * lista con teléfono). Apagada, la agencia saca el pedido solo con el nombre, como en la .224. Queda en la auditoría.
+     * POST /custody/riders/list { on }: revisión de la S7 (regresiones 5 y trampa 1), el interruptor «Anotar al motorizado nuevo
+     * en la lista». Encendido, el motorizado nuevo que escribe una agencia queda en su lista (solo el nombre); apagado, la
+     * agencia saca el pedido solo con el nombre, como en la .224. Queda en la auditoría.
      */
     public function listSwitch(Request $request): JsonResponse
     {
@@ -161,8 +158,8 @@ class AgencyRiderController extends Controller
         $on = $request->boolean('on');
         $state = $this->list->setSwitch($on);
 
-        return response()->json(['status' => true, 'message' => $on ? 'Listo: las agencias eligen de «Mis motorizados», con su teléfono.'
-            : 'Listo: las agencias sacan el pedido solo con el nombre del motorizado.', 'data' => $state]);
+        return response()->json(['status' => true, 'message' => $on ? 'Listo: el motorizado nuevo que escribe una agencia queda en su lista «Mis motorizados».'
+            : 'Listo: las agencias sacan el pedido solo con el nombre del motorizado, sin guardarlo en su lista.', 'data' => $state]);
     }
 
     /** POST /custody/riders/{rider}/pass { reason }: «Dejar salir hoy» (solo hoy, con el motivo anotado). */
