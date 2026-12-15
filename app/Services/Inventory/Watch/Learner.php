@@ -121,7 +121,7 @@ class Learner
         $value = round($shorts->sum(fn ($c) => (int) $c->quantity * AgencyCharges::salePrice($c)), 2);
         // S1 (inventario-4): la misma regla de «a tiempo» que el tablero de la agencia (CustodyCases::onTime)
         $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RIDER_KINDS)->where('created_at', '>=', $from)
-            ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at']);
+            ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at', 'owed_closed_how']);
         $rate = CustodyCases::onTime($returns);
         $onTime = $rate['total'] ? 100 * $rate['on_time'] / $rate['total'] : 100;
         $receipts = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', Receipts::KINDS)->where('created_at', '>=', $from)->count();

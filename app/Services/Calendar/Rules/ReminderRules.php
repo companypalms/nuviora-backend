@@ -108,7 +108,7 @@ final class ReminderRules
         'custody_missing' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Piezas que no han vuelto a las agencias',
-            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía solo tienen «Ya la trajo» (la agencia también la puede cerrar desde su barra).',
+            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía solo tienen «Ya la trajo» (la agencia también la puede cerrar desde su barra). Las «Por confirmar» (el pedido volvió de la calle como novedad o reprogramado y la sigue apartando) solo tienen «Ya volvió» y «Esperar»: «Pérdida» y «Descontar» moverían una pieza apartada para su pedido.',
             'link' => '/piezas-en-la-calle',
         ],
         // .204 (dueño, 05/12/2026): lo que no cuadró al recibir un traslado o una compra en una agencia, y lo que lleva más
