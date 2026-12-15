@@ -18,6 +18,13 @@ class OrderPostponementController extends Controller
             return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
         }
 
+        // Revisión de la S1 (15/12/2026, la trampa A3; pedidos-4, ya decidido por el dueño el 14/12/2026 para la .229: «Postponer
+        // Orden» no le sale a la agencia): la agencia no pospone. Si el pedido no se pudo entregar, lo marca en «Novedades», que
+        // abre «Por confirmar» aunque no haya marcado la salida. Posponerlo dejaba la pieza sin confirmar y sin preguntas.
+        if (Auth::user()?->role?->description === 'Agencia') {
+            return response()->json(['status' => false, 'message' => 'La agencia no pospone pedidos: si no se pudo entregar, márcalo en «Novedades».'], 403);
+        }
+
         $data = $request->validate([
             'scheduled_for'      => 'required|date',
             'reason'             => 'nullable|string|max:2000',
