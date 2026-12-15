@@ -56,10 +56,21 @@ class AgencyCharges
     /** Deshacer un descuento que todavía no se pagó. */
     public function cancel(AgencyCharge $charge, int $by, ?string $reason = null): void
     {
+        // CLIENTE (S5): lo retenido se suelta con «Soltar» (AgencyHolds) y lo devuelto de lo retenido no se deshace
+        if (($charge->kind ?? 'charge') === AgencyHolds::KIND_HOLD) {
+            throw ValidationException::withMessages(['charge' => 'Eso está retenido hasta que decidas: usa «Soltar» para pagarlo.']);
+        }
+        if (($charge->kind ?? 'charge') === AgencyHolds::KIND_RELEASE) {
+            throw ValidationException::withMessages(['charge' => 'Eso es lo retenido que se le devuelve a la agencia: no se deshace.']);
+        }
         if ($charge->status !== 'pending') {
             throw ValidationException::withMessages(['charge' => $charge->status === 'applied' ? 'Ese descuento ya se hizo: el cierre está pagado.' : 'Ese descuento ya estaba deshecho.']);
         }
         $charge->update(['status' => 'cancelled', 'closure_id' => null, 'cancelled_at' => now(), 'cancelled_by' => $by, 'cancel_reason' => $reason ? mb_substr($reason, 0, 300) : null]);
+        // CLIENTE (S5): deshacer el cobro de una venta no reportada la vuelve a «por decidir» (y sus carreras vuelven a pagarse)
+        if ($charge->delivery_check_id ?? null) {
+            app(\App\Services\Clients\UnreportedSales::class)->undo((int) $charge->delivery_check_id, $by);
+        }
         $this->resync((int) $charge->agency_id);
     }
 
@@ -128,21 +139,37 @@ class AgencyCharges
 
     public function present(AgencyCharge $c): array
     {
+        // CLIENTE (S5): la clase del descuento: un faltante o una venta no reportada (charge), lo retenido (hold) o lo que se
+        // devuelve de lo retenido (release)
+        $kind = $c->kind ?? 'charge';
+
         return [
             'id' => (int) $c->id,
             'case_id' => $c->custody_case_id ? (int) $c->custody_case_id : null,
+            'kind' => $kind,
+            'sale' => ($c->delivery_check_id ?? null) !== null && $kind === 'charge', // una venta no reportada
             'description' => $c->description,
             'quantity' => (int) $c->quantity,
             'amount' => (float) $c->amount_usd,
             'status' => $c->status,
-            'status_label' => match ($c->status) { 'pending' => $c->closure_id ? 'Se descuenta al pagar este cierre' : 'Por descontar', 'applied' => 'Descontado', default => 'Deshecho' },
+            'status_label' => match (true) {
+                $kind === AgencyHolds::KIND_HOLD && $c->status === 'pending' => $c->closure_id ? 'Retenido en este cierre' : 'Retenido',
+                $kind === AgencyHolds::KIND_HOLD && $c->status === 'applied' => ($c->settled_at ?? null) ? 'Retenido (ya se devolvió)' : 'Retenido al pagar',
+                $kind === AgencyHolds::KIND_RELEASE && $c->status === 'pending' => $c->closure_id ? 'Se paga en este cierre' : 'Se paga en el próximo cierre',
+                $kind === AgencyHolds::KIND_RELEASE && $c->status === 'applied' => 'Pagado',
+                $c->status === 'pending' => $c->closure_id ? 'Se descuenta al pagar este cierre' : 'Por descontar',
+                $c->status === 'applied' => 'Descontado',
+                default => 'Deshecho',
+            },
+            // «Soltar» (el dueño): lo retenido que todavía no se resolvió
+            'releasable' => $kind === AgencyHolds::KIND_HOLD && !($c->settled_at ?? null) && in_array($c->status, ['pending', 'applied'], true),
             'closure_id' => $c->closure_id ? (int) $c->closure_id : null,
             'created' => $c->created_at?->copy()->setTimezone(config('app.timezone'))->format('d/m/Y'),
         ];
     }
 
     /** Vuelve a calcular la deuda del cierre listo de esa agencia (con lo que hay que descontar ahora). */
-    private function resync(int $agencyId): void
+    public function resync(int $agencyId): void
     {
         $closure = AgencyWeeklyClosure::where('agency_id', $agencyId)->where('status', AgencyWeeklyClosure::READY)->orderBy('period_start')->first();
         if ($closure) {

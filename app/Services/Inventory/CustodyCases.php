@@ -1360,7 +1360,12 @@ class CustodyCases
     }
 
     /** La decisión del dueño sobre una pieza que no vuelve. */
-    public function decide(CustodyCase $case, string $decision, int $by, ?string $note = null, ?float $amount = null): array
+    /**
+     * CLIENTE (S5): con $coveredBy (el descuento de una venta no reportada), la pieza que tampoco volvió se cierra con ese mismo
+     * cobro («si la pieza tampoco volvió, ese caso se cierra con el mismo cobro»): sale del stock como descontada y no se crea
+     * otro descuento.
+     */
+    public function decide(CustodyCase $case, string $decision, int $by, ?string $note = null, ?float $amount = null, ?int $coveredBy = null): array
     {
         if (!in_array($case->status, self::OPEN, true)) {
             return ['ok' => false, 'message' => 'Esa pieza ya estaba resuelta.'];
@@ -1391,7 +1396,9 @@ class CustodyCases
                 return ['ok' => false, 'message' => $result['message']];
             }
             $case->status = $decision === 'charge' ? 'charged' : 'lost';
-            if ($decision === 'charge') {
+            if ($decision === 'charge' && $coveredBy) {
+                $this->event($case, 'charged', 'Se cobra con la venta no reportada de este pedido (un solo descuento).', $by, ['charge_id' => $coveredBy]);
+            } elseif ($decision === 'charge') {
                 // .206: se le descuenta del cierre semanal, al precio de venta (o el monto que puso el dueño)
                 $charge = app(AgencyCharges::class)->create($case, $n, $amount, $by, $this->sourceLabel($case));
                 $this->event($case, 'charged', 'Por descontar a la agencia: ' . $this->money((float) $charge->amount_usd) . ' (precio de venta).', $by, ['charge_id' => $charge->id]);
@@ -1409,6 +1416,10 @@ class CustodyCases
         };
         $this->event($case, 'decided', $text . ($note && $decision !== 'found' ? " {$note}" : ''), $by);
         $case->save();
+        // CLIENTE (S5): lo retenido por esta pieza en el cierre de la agencia se suelta (o se le devuelve) al decidirla
+        if ($decision !== 'wait' && AgencyHolds::enabled()) {
+            app(AgencyHolds::class)->syncAgency((int) $case->agency_id);
+        }
 
         return ['ok' => true, 'message' => self::decisionLabel($case, $decision) . ': listo.'];
     }

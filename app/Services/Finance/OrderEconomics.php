@@ -199,10 +199,10 @@ class OrderEconomics
     private function computeRows(array $ids, bool $repair): array
     {
         $st = $this->statusIds();
-        $orders = DB::table('orders')->whereIn('id', $ids)->get([
+        $orders = DB::table('orders')->whereIn('id', $ids)->get(array_merge([
             'id', 'status_id', 'created_at', 'delivered_at', 'updated_at', 'current_total_price', 'refunded_usd', 'city_id',
             'agency_id', 'is_exchange', 'is_return', 'parent_order_id', 'was_shipped', 'courier_shipment',
-        ])->keyBy('id');
+        ], \App\Support\SchemaCheck::hasColumn('orders', 'unreported_sale_at') ? ['unreported_sale_at'] : []))->keyBy('id');
         $this->zoneId = CourierZone::id();
         $this->courierFee = $this->zoneId !== null ? CourierZone::feeUsd() : null;
         if ($orders->isEmpty()) {
@@ -239,12 +239,33 @@ class OrderEconomics
 
         $rows = [];
         foreach ($orders as $o) {
-            $o->delivered_at = $this->repairDeliveredAt($o, $st['delivered'], $repair);
+            // CLIENTE (S5): la venta no reportada que se cobró a la agencia cuenta como entregada el día que se cobró (sin tocar
+            // orders.delivered_at: el pedido sigue cancelado o rechazado)
+            $o->delivered_at = ($o->unreported_sale_at ?? null) ? $o->unreported_sale_at : $this->repairDeliveredAt($o, $st['delivered'], $repair);
             $rows[] = $this->economics($o, $lines->get($o->id, collect()), $held->get($o->id, collect()), $trips->get($o->id, collect()),
                 $approved, $earnings->get($o->id, collect()), $tripEarningIds, (float) ($leader[$o->id] ?? 0), isset($returned[$o->id]), $st, $purchases);
         }
 
         return $rows;
+    }
+
+    /**
+     * Si la orden cuenta como entregada, no entregada o abierta. CLIENTE (S5, pregunta 12 del estudio de la seguridad del
+     * inventario: «la venta cobrada cuenta como venta: como entregada en las métricas y en las reglas de Meta, sin mover
+     * stock»): la venta no reportada que el dueño le cobró a la agencia (unreported_sale_at) cuenta como entregada.
+     * @param array{delivered: int, cancelled: int, rejected: int} $st
+     */
+    public static function outcome(int $statusId, array $st, ?string $unreportedSaleAt = null): string
+    {
+        if ($unreportedSaleAt) {
+            return OrderFinancial::DELIVERED;
+        }
+
+        return match ($statusId) {
+            $st['delivered'] => OrderFinancial::DELIVERED,
+            $st['cancelled'], $st['rejected'] => OrderFinancial::NOT_DELIVERED,
+            default => OrderFinancial::OPEN,
+        };
     }
 
     /**
@@ -263,11 +284,7 @@ class OrderEconomics
     private function economics(object $o, Collection $lines, Collection $held, Collection $trips, Collection $approved,
         Collection $earnings, array $tripEarningIds, float $leader, bool $hasDeliveredReturn, array $st, PurchaseCost $purchases): array
     {
-        $outcome = match ((int) $o->status_id) {
-            $st['delivered'] => OrderFinancial::DELIVERED,
-            $st['cancelled'], $st['rejected'] => OrderFinancial::NOT_DELIVERED,
-            default => OrderFinancial::OPEN,
-        };
+        $outcome = self::outcome((int) $o->status_id, $st, $o->unreported_sale_at ?? null);
         $delivered = $outcome === OrderFinancial::DELIVERED;
         $kind = $o->is_exchange ? OrderFinancial::KIND_EXCHANGE : ($o->is_return ? OrderFinancial::KIND_RETURN : OrderFinancial::KIND_NORMAL);
 
