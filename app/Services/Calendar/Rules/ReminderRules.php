@@ -140,7 +140,7 @@ final class ReminderRules
         'inventory_security' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Seguridad del inventario',
-            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven o «Por confirmar» que no se confirman, un «Llegó» raro, lo que llega corto al recibir, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia.',
+            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven o «Por confirmar» que no se confirman, un «Llegó» raro, lo que llega corto al recibir, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia. También los permisos que piden hoy las agencias para que un motorizado frenado salga («Sin devolver, no sale»): se deciden en «Piezas en la calle» con «Dejar salir hoy».',
             'link' => '/conteos-agencias',
         ],
         // .208 (dueño, 05/12/2026): el conteo sorpresa de los miércoles, por aprobar (solo sale si hay alguno)
@@ -576,15 +576,31 @@ final class ReminderRules
                 // S8: las alarmas de robo que esperan «Es real» o «Falsa alarma». Si salió el reporte completo del vigilante (con el
                 // punto cero), ya las trae y esta no sale
                 $security = $isToday ? ($facts['inventory_security'] ?? null) : null;
-                if (!$security || (int) $security['count'] === 0 || !empty($facts['inventory_watch'])) {
+                $alarms = $security && empty($facts['inventory_watch']) ? (int) $security['count'] : 0;
+                // S7 (revisión, fidelidad 5): también los permisos que piden hoy las agencias por un motorizado frenado («Dejar
+                // salir hoy» en «Piezas en la calle»). No los trae el reporte del vigilante: salen aunque él salga
+                $permits = $isToday ? ($facts['rider_permits'] ?? null) : null;
+                $asks = $permits ? (int) $permits['count'] : 0;
+                if ($alarms + $asks === 0) {
                     $out['hidden'] = true;
                     break;
                 }
-                $out['title'] = "Seguridad del inventario: {$security['count']} por decidir";
-                $out['details'] = 'Cada una trae su prueba. Márcala «Es real» o «Falsa alarma» aquí mismo.';
-                $out['lines'] = array_map(fn (array $a) => ['label' => $a['title'], 'value' => $a['score'] >= 80 ? 'Grave' : 'Revisar', 'note' => $a['kind_label']],
-                    array_slice($security['items'], 0, 20));
-                $out['actions'] = [['label' => 'Decidir aquí', 'security' => true], ['label' => 'Ir al vigilante', 'link' => $rule['link']]];
+                $out['title'] = 'Seguridad del inventario: ' . ($alarms + $asks) . ' por decidir';
+                $out['details'] = implode(' ', array_filter([
+                    $alarms ? 'Cada una trae su prueba. Márcala «Es real» o «Falsa alarma» aquí mismo.' : null,
+                    $asks ? ($asks === 1 ? 'Una agencia pide' : 'Las agencias piden') . ' permiso para que un motorizado frenado salga hoy: «Dejar salir hoy» en «Piezas en la calle».' : null,
+                ]));
+                $out['lines'] = array_slice([
+                    ...array_map(fn (array $p) => ['label' => "{$p['rider']} · {$p['agency']}", 'value' => 'Pide permiso',
+                        'note' => '«' . $p['reason'] . '»' . ($p['short'] ? " · {$p['short']}" : '')], $asks ? $permits['items'] : []),
+                    ...array_map(fn (array $a) => ['label' => $a['title'], 'value' => $a['score'] >= 80 ? 'Grave' : 'Revisar', 'note' => $a['kind_label']],
+                        $alarms ? $security['items'] : []),
+                ], 0, 20);
+                $out['actions'] = array_values(array_filter([
+                    $alarms ? ['label' => 'Decidir aquí', 'security' => true] : null,
+                    $asks ? ['label' => 'Ver los permisos', 'link' => '/piezas-en-la-calle'] : null,
+                    $alarms ? ['label' => 'Ir al vigilante', 'link' => $rule['link']] : null,
+                ]));
                 break;
 
             case 'stock_counts':

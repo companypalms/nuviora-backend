@@ -19,6 +19,13 @@ use Illuminate\Support\Facades\Schema;
  *   «Piezas en la calle» y, si lo acordaron por teléfono, toca «Aceptado por teléfono» con una nota.
  * - El texto vive aquí (el panel lo pide): así la copia guardada es exactamente lo que la agencia leyó. Si un día cambia una
  *   regla, se sube VERSION y les sale otra vez.
+ *
+ * Revisión de la S7 (las tres revisiones, 15/12/2026):
+ * - La regla 4 dice lo mismo que hace el freno: desde qué día rige (mientras tiene su fecha) y sus tres motivos (una pieza
+ *   vencida sin devolver, un pedido entregado sin reportarlo, dos piezas perdidas en la calle en 30 días), sin decir cómo se
+ *   comprueba nada; y que se destraba cuando la pieza llega o el dueño decide.
+ * - «Lo hablo con el dueño» otra vez dentro de sus 24 horas no guarda otra constancia ni le manda otra campanita al dueño.
+ * - La agencia no ve la nota del dueño de «Aceptado por teléfono» (es del dueño).
  */
 final class AgencyAgreements
 {
@@ -38,6 +45,9 @@ final class AgencyAgreements
     /** El texto del acuerdo, en el tono del dueño (para ayudarte como agencia, por qué es necesario; sin amenazas). */
     public static function text(): array
     {
+        $brake = RiderBrakes::state();
+        $since = $brake['scheduled'] && $brake['date_text'] ? "Desde el {$brake['date_text']}, un" : 'Un';
+
         return [
             'version' => self::KEY,
             'eyebrow' => 'Para leer con calma · 2 minutos',
@@ -56,8 +66,9 @@ final class AgencyAgreements
                     'text' => 'En cada salida eliges el motorizado de «Mis motorizados», con su nombre y su teléfono. Así siempre sabemos quién tiene '
                         . 'cada pieza, y nadie carga con lo que no le toca.'],
                 ['title' => 'Sin devolver, no sale',
-                    'text' => 'Un motorizado que tiene piezas vencidas sin devolver no lleva pedidos nuevos hasta que las devuelva. Se destraba solo '
-                        . 'cuando la pieza llega a tu bodega.'],
+                    'text' => "{$since} motorizado no lleva pedidos nuevos mientras tenga una pieza vencida sin devolver, un pedido entregado sin "
+                        . 'reportarlo o dos piezas perdidas en la calle en 30 días. Se destraba cuando la pieza llega a tu bodega o cuando el dueño lo '
+                        . 'decide. Mientras tanto, eliges a otro motorizado o le pides permiso al dueño.'],
                 ['title' => 'Lo que no vuelve se descuenta',
                     'text' => 'Si una pieza no vuelve, se descuenta del cierre de esa semana, al precio de venta. Y si un pedido reportado como no '
                         . 'entregado sí se entregó, la agencia responde por esa venta: se descuenta al precio de venta y no se paga la carrera.'],
@@ -92,10 +103,10 @@ final class AgencyAgreements
         return $last->answered_at === null || now()->gte($last->answered_at->copy()->addHours(self::TALK_HOURS));
     }
 
-    /** Lo que ve la agencia: el texto y su respuesta. */
+    /** Lo que ve la agencia: el texto y su respuesta (sin la nota del dueño: revisión de la S7, trampa 5). */
     public function forAgency(User $user): array
     {
-        return self::text() + ['state' => $this->state($this->latest((int) $user->id)), 'pending' => $this->pendingFor($user)];
+        return self::text() + ['state' => ['note' => null] + $this->state($this->latest((int) $user->id)), 'pending' => $this->pendingFor($user)];
     }
 
     /**
@@ -115,7 +126,12 @@ final class AgencyAgreements
         }
         $last = $this->latest((int) $user->id);
         if ($last && in_array($last->answer, ['accept', 'phone'], true)) {
-            return ['ok' => true, 'status' => 200, 'message' => 'El acuerdo ya estaba aceptado.', 'state' => $this->state($last)];
+            return ['ok' => true, 'status' => 200, 'message' => 'El acuerdo ya estaba aceptado.', 'state' => ['note' => null] + $this->state($last)];
+        }
+        // Revisión de la S7 (trampa 8): «Lo hablo con el dueño» otra vez dentro de sus 24 horas no guarda otra ni vuelve a avisar
+        if ($rawAnswer === 'talk' && $last && $last->answer === 'talk' && $last->answered_at && now()->lt($last->answered_at->copy()->addHours(self::TALK_HOURS))) {
+            return ['ok' => true, 'status' => 200, 'state' => $this->state($last),
+                'message' => 'Ya le avisamos al dueño. Mientras tanto, puedes seguir trabajando.'];
         }
         $name = null;
         if ($rawAnswer === 'accept') {

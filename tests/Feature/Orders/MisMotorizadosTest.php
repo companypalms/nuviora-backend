@@ -49,9 +49,10 @@ function s6Pedido(string $estado = 'Asignar a agencia', array $extra = []): Orde
     return $order;
 }
 
-function s6Sale($test, Order $order, string $status, array $body = [])
+/** El cambio de estado como lo manda el panel de la S6 (con rider_ui=s6); $oldPanel: el panel de antes de publicar, sin la marca. */
+function s6Sale($test, Order $order, string $status, array $body = [], bool $oldPanel = false)
 {
-    return $test->putJson("/api/orders/{$order->id}/status", ['status' => $status] + $body);
+    return $test->putJson("/api/orders/{$order->id}/status", ['status' => $status] + $body + ($oldPanel ? [] : ['rider_ui' => 's6']));
 }
 
 it('la migración enciende la lista con teléfono al publicar y deja el freno de la S7 con su fecha, dos semanas después', function () {
@@ -70,13 +71,18 @@ it('la migración enciende la lista con teléfono al publicar y deja el freno de
 });
 
 it('el teléfono se escribe siempre igual: «0414-1234567», «+58 414 1234567» y «584141234567» son el mismo', function () {
-    foreach (['0414-1234567', '+58 414 1234567', '584141234567', '4141234567', '(0414) 123.45.67'] as $raw) {
-        expect(AgencyRiderList::phone($raw))->toBe(['phone' => '0414-1234567', 'key' => '4141234567']);
+    foreach (['0414-1234567', '+58 414 1234567', '584141234567', '4141234567', '(0414) 123.45.67', '0058 414 1234567'] as $raw) {
+        expect(AgencyRiderList::phone($raw))->toBe(['phone' => '0414-1234567', 'key' => '4141234567', 'foreign' => false]);
     }
-    expect(AgencyRiderList::phone('0212 555 1234'))->toBe(['phone' => '0212-5551234', 'key' => '2125551234']);
-    expect(AgencyRiderList::phone('+57 300 123 4567'))->toBe(['phone' => '+573001234567', 'key' => '3001234567']);
-    foreach (['', '123', 'abc', '0414-12', null, ['x']] as $bad) {
+    expect(AgencyRiderList::phone('0212 555 1234'))->toBe(['phone' => '0212-5551234', 'key' => '2125551234', 'foreign' => false]);
+    // Revisión de la S7 (fidelidad 11): uno de otro país, solo con su código (y queda como dudoso)
+    expect(AgencyRiderList::phone('+57 300 123 4567'))->toBe(['phone' => '+573001234567', 'key' => '3001234567', 'foreign' => true]);
+    // …y uno inventado no sirve: sin código de Venezuela, sin operadora de verdad o con los 7 números iguales
+    foreach (['', '123', 'abc', '0414-12', null, ['x'], '1111111111', '573001234567', '0499-1234567', '0414-1111111', '0424 000 0000', '5841411111111'] as $bad) {
         expect(AgencyRiderList::phone($bad))->toBeNull();
+    }
+    foreach (['0412-1234567', '0416-1234567', '0422-1234567', '0424-1234567', '0426-1234567', '0261-7654321'] as $ok) {
+        expect(AgencyRiderList::phone($ok))->not->toBeNull();
     }
 });
 
@@ -91,7 +97,7 @@ describe('«Mis motorizados»: la agencia administra su lista', function () {
 
         $this->postJson('/api/custody/riders', ['name' => 'Juan', 'phone' => '04141234567'])->assertStatus(422)
             ->assertJsonPath('message', 'Ese teléfono ya está en tu lista como Pedro Pérez.');
-        $this->postJson('/api/custody/riders', ['name' => 'PEDRO PÉREZ', 'phone' => '0424-9999999'])->assertStatus(422)
+        $this->postJson('/api/custody/riders', ['name' => 'PEDRO PÉREZ', 'phone' => '0424-9876543'])->assertStatus(422)
             ->assertJsonPath('message', 'Pedro Pérez ya está en tu lista con el teléfono 0414-1234567. Si cambió de teléfono, corrígelo en «Mis motorizados».');
         $this->postJson('/api/custody/riders', ['name' => 'Luis', 'phone' => '123'])->assertStatus(422)->assertJsonPath('message', AgencyRiderList::PHONE_BAD);
         $this->postJson('/api/custody/riders', ['name' => 'x', 'phone' => '0414-7777777'])->assertStatus(422)
@@ -213,6 +219,39 @@ describe('el cuadro «¿Qué motorizado lo lleva?»', function () {
         expect($order->fresh()->agency_rider_id)->toBeNull()->and($order->fresh()->rider_name)->toBeNull();
     });
 
+    it('con el panel de antes de publicar (sin rider_ui), un nombre nuevo sale como en la .224 en vez de trabarse pidiendo el teléfono (trampa 1)', function () {
+        Sanctum::actingAs($this->agencia);
+        $order = s6Pedido();
+
+        s6Sale($this, $order, 'Asignado a repartidor', ['rider_name' => 'Mario'], oldPanel: true)->assertOk();
+        expect($order->fresh()->rider_name)->toBe('Mario')->and($order->fresh()->agency_rider_id)->toBeNull()->and(AgencyRider::count())->toBe(0);
+        // Con el panel nuevo, ese mismo nombre pide su teléfono una vez
+        s6Sale($this, s6Pedido(), 'Asignado a repartidor', ['rider_name' => 'Mario'])->assertStatus(422)->assertJson(['rider_phone_required' => true]);
+        // Un nombre que ya está en la lista lo usa también desde el panel viejo
+        $luis = AgencyRider::create(['agency_id' => 10, 'name' => 'Luis', 'phone' => '0412-5550000', 'phone_key' => '4125550000']);
+        $otro = s6Pedido();
+        s6Sale($this, $otro, 'Asignado a repartidor', ['rider_name' => 'luis'], oldPanel: true)->assertOk();
+        expect((int) $otro->fresh()->agency_rider_id)->toBe($luis->id);
+    });
+
+    it('el dueño apaga y enciende la lista con teléfono desde «Piezas en la calle» (queda en la auditoría); la agencia no puede', function () {
+        Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action'), $t->string('entity_type'),
+            $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(), $t->timestamps()]);
+        Sanctum::actingAs($this->agencia);
+        $this->postJson('/api/custody/riders/list', ['on' => false])->assertForbidden();
+
+        Sanctum::actingAs($this->dueno);
+        $this->getJson('/api/custody/riders/overview')->assertOk()->assertJsonPath('data.list.on', true);
+        $this->postJson('/api/custody/riders/list', ['on' => false])->assertOk()->assertJsonPath('data.on', false);
+        expect(AgencyRiderList::on())->toBeFalse();
+        Sanctum::actingAs($this->agencia);
+        s6Sale($this, s6Pedido(), 'Asignado a repartidor', ['rider_name' => 'Mario'])->assertOk(); // apagada: solo el nombre
+
+        Sanctum::actingAs($this->dueno);
+        $this->postJson('/api/custody/riders/list', ['on' => true])->assertOk()->assertJsonPath('data.on', true);
+        expect(DB::table('inventory_audit_logs')->pluck('action')->all())->toBe(['rider_list_off', 'rider_list_on']);
+    });
+
     it('con la lista apagada, la agencia saca el pedido solo con el nombre, como en la .224', function () {
         Setting::set(AgencyRiderList::SETTING, '');
         Sanctum::actingAs($this->agencia);
@@ -242,7 +281,7 @@ describe('los dudosos: al dueño solo le avisan ellos, y la primera semana nada'
         expect(AgencyRider::find($id)->flag)->toBe('El mismo teléfono está en Veloz como Pedrito.');
         Notification::assertNothingSent();
         // Uno sin nada raro no se marca
-        $ana = $this->postJson('/api/custody/riders', ['name' => 'Ana', 'phone' => '0424-1111111'])->json('data.rider.id');
+        $ana = $this->postJson('/api/custody/riders', ['name' => 'Ana', 'phone' => '0424-1112233'])->json('data.rider.id');
         expect(AgencyRider::find($ana)->flag)->toBeNull();
 
         Sanctum::actingAs($this->dueno);
@@ -269,7 +308,7 @@ describe('los dudosos: al dueño solo le avisan ellos, y la primera semana nada'
         Carbon::setTestNow('2026-12-23 09:00:00');
         AgencyRider::create(['agency_id' => 11, 'name' => 'Pedro', 'phone' => '0414-1234567', 'phone_key' => '4141234567']);
         Sanctum::actingAs($this->agencia);
-        $id = $this->postJson('/api/custody/riders', ['name' => 'Juan', 'phone' => '0424-2222222'])->json('data.rider.id');
+        $id = $this->postJson('/api/custody/riders', ['name' => 'Juan', 'phone' => '0424-2223344'])->json('data.rider.id');
         expect(AgencyRider::find($id)->flag)->toBeNull();
 
         $this->putJson("/api/custody/riders/{$id}", ['name' => 'Juan', 'phone' => '04141234567'])->assertOk();

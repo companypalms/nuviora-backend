@@ -127,14 +127,12 @@ class AgencyRiderController extends Controller
      */
     public function overview(AgencyAgreements $agreements): JsonResponse
     {
-        $since = AgencyRiderList::since();
         $dubious = $this->list->dubious();
         $agencies = User::whereIn('id', $dubious->pluck('agency_id')->unique()->all())->pluck('names', 'id');
 
         return response()->json(['status' => true, 'data' => [
             'ready' => AgencyRiderList::ready(),
-            'list' => ['on' => AgencyRiderList::on(), 'since' => $since?->format('Y-m-d H:i:s'),
-                'quiet_until' => $since && !AgencyRiderList::loud() ? $since->copy()->addDays(AgencyRiderList::QUIET_DAYS)->format('d/m') : null],
+            'list' => AgencyRiderList::switchState(),
             ...$this->brakes->overview(),
             'dubious' => $dubious->map(fn (AgencyRider $r) => ['id' => (int) $r->id, 'name' => $r->name, 'phone' => $r->phone, 'agency_id' => (int) $r->agency_id,
                 'agency' => $agencies[$r->agency_id] ?? '—', 'flag' => $r->flag, 'at' => $r->flagged_at?->format('d/m G:i')])->values()->all(),
@@ -149,6 +147,22 @@ class AgencyRiderController extends Controller
         $state = $this->brakes->setSwitch($on);
 
         return response()->json(['status' => true, 'message' => $on ? 'Listo: el freno quedó encendido.' : 'Listo: el freno quedó apagado.', 'data' => $state]);
+    }
+
+    /**
+     * POST /custody/riders/list { on }: revisión de la S7 (regresiones 5 y trampa 1), el interruptor «Pedir el motorizado» (la
+     * lista con teléfono). Apagada, la agencia saca el pedido solo con el nombre, como en la .224. Queda en la auditoría.
+     */
+    public function listSwitch(Request $request): JsonResponse
+    {
+        if (!AgencyRiderList::ready()) {
+            return response()->json(['status' => false, 'message' => 'Todavía no se puede cambiar. Intenta en un rato.'], 503);
+        }
+        $on = $request->boolean('on');
+        $state = $this->list->setSwitch($on);
+
+        return response()->json(['status' => true, 'message' => $on ? 'Listo: las agencias eligen de «Mis motorizados», con su teléfono.'
+            : 'Listo: las agencias sacan el pedido solo con el nombre del motorizado.', 'data' => $state]);
     }
 
     /** POST /custody/riders/{rider}/pass { reason }: «Dejar salir hoy» (solo hoy, con el motivo anotado). */
@@ -193,14 +207,21 @@ class AgencyRiderController extends Controller
         return $this->list->find((int) Auth::id(), $id);
     }
 
-    /** Lo del freno que ve el cuadro (sin la lista de piezas por dentro). */
+    /**
+     * Lo del freno que ve el cuadro (sin la lista de piezas por dentro, que es del dueño). Revisión de la S7 (fidelidad 6 y
+     * trampa 5): del «Dejar salir hoy», solo cuándo; el motivo es del dueño.
+     */
     private function brakeFor(?array $e): ?array
     {
         if ($e === null || ($e['reasons'] === [] && $e['pass'] === null)) {
             return null;
         }
+        $out = array_intersect_key($e, array_flip(['blocked', 'short', 'message', 'how', 'warning', 'pass', 'asked', 'can_ask']));
+        if ($out['pass'] !== null) {
+            $out['pass'] = ['at' => $out['pass']['at']];
+        }
 
-        return array_intersect_key($e, array_flip(['blocked', 'short', 'message', 'how', 'warning', 'pass', 'asked', 'can_ask']));
+        return $out;
     }
 
     private function answer(array $result, array $data = []): JsonResponse

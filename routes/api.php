@@ -386,6 +386,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // S6, S7 y S3: los motorizados (frenados, dudosos, «Dejar salir hoy», el freno) y el acuerdo de cada agencia
         Route::get('/custody/riders/overview', [\App\Http\Controllers\AgencyRiderController::class, 'overview']);
         Route::post('/custody/riders/brake', [\App\Http\Controllers\AgencyRiderController::class, 'brake']);
+        Route::post('/custody/riders/list', [\App\Http\Controllers\AgencyRiderController::class, 'listSwitch']); // revisión de la S7: «Pedir el motorizado»
         Route::post('/custody/riders/{rider}/pass', [\App\Http\Controllers\AgencyRiderController::class, 'pass'])->whereNumber('rider');
         Route::post('/custody/riders/{rider}/reviewed', [\App\Http\Controllers\AgencyRiderController::class, 'reviewed'])->whereNumber('rider');
         Route::post('/custody/agreements/{agency}/phone', [\App\Http\Controllers\AgencyRiderController::class, 'agreementByPhone'])->whereNumber('agency');

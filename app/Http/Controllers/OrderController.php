@@ -812,8 +812,11 @@ class OrderController extends Controller
         // demás frenos: el nombre se anota solo si el pedido de verdad sale. La carrera y el caso «Por devolver» lo copian.
         // S6: el motorizado se elige de «Mis motorizados» (rider_id) o es uno nuevo con su teléfono (rider_phone). S7: el que tiene
         // piezas sin devolver no sale con un pedido nuevo (rider_blocked, con lo que tiene y cómo se destraba)
+        // Revisión de la S7 (trampa 1): el panel de la S6 manda rider_ui=s6; sin eso (una pestaña de antes de publicar) un nombre
+        // nuevo sale como en la .224, en vez de pedir un teléfono que ese panel no sabe pedir
         $departure = app(\App\Services\Agencies\AgencyRiders::class)->departure($order, Auth::user(), $request->input('rider_name'),
-            Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $request->input('rider_id'), $request->input('rider_phone'));
+            Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $request->input('rider_id'), $request->input('rider_phone'),
+            $request->input('rider_ui') === 's6' || $request->filled('rider_id') || $request->filled('rider_phone'));
         if (!$departure['ok']) {
             return response()->json(['status' => false, 'message' => $departure['message'], 'rider_name_required' => true]
                 + array_intersect_key($departure, ['rider_phone_required' => true, 'rider_blocked' => true]), 422);

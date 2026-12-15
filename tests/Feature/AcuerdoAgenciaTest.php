@@ -155,3 +155,40 @@ it('si el código llega antes que la migración, el acuerdo no sale y nada se ro
     $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', []);
     $this->postJson('/api/announcements/agreement', ['answer' => 'accept', 'name' => 'María'])->assertStatus(503);
 });
+
+describe('revisión de la S7', function () {
+    it('la regla 4 dice lo mismo que el freno: desde qué día, sus tres motivos y que también se destraba si decide el dueño (fidelidad 8, trampa 11)', function () {
+        Sanctum::actingAs($this->pyp);
+        $rule = collect($this->getJson('/api/announcements/agreement')->json('data.rules'))->firstWhere('title', 'Sin devolver, no sale')['text'];
+
+        expect($rule)->toStartWith('Desde el 29/12, un motorizado no lleva pedidos nuevos mientras tenga una pieza vencida sin devolver, un pedido entregado sin reportarlo o dos piezas perdidas en la calle en 30 días.')
+            ->toContain('o cuando el dueño lo decide')->not->toContain('solo cuando');
+        // Con el freno ya encendido, sin la fecha
+        DB::table('settings')->where('key', 'riders.brake_from')->update(['value' => '2026-12-15 08:00:00']);
+        expect(AgencyAgreements::text()['rules'][3]['text'])->toStartWith('Un motorizado no lleva pedidos nuevos mientras tenga');
+    });
+
+    it('«Lo hablo con el dueño» otra vez dentro de sus 24 horas no guarda otra constancia ni le avisa otra vez al dueño (trampa 8)', function () {
+        Sanctum::actingAs($this->pyp);
+        foreach (range(1, 3) as $i) {
+            $this->postJson('/api/announcements/agreement', ['answer' => 'talk'])->assertOk()->assertJsonPath('data.answer', 'talk');
+        }
+
+        expect(DB::table('agency_agreements')->count())->toBe(1);
+        Notification::assertSentToTimes($this->admin, RiderNoticeNotification::class, 1);
+        // Pasadas las 24 horas sí cuenta otra vez
+        Carbon::setTestNow('2026-12-16 09:41:00');
+        $this->postJson('/api/announcements/agreement', ['answer' => 'talk'])->assertOk();
+        expect(DB::table('agency_agreements')->count())->toBe(2);
+    });
+
+    it('la agencia no ve la nota del dueño de «Aceptado por teléfono» (trampa 5)', function () {
+        Sanctum::actingAs($this->admin);
+        $this->postJson("/api/custody/agreements/{$this->zoom->id}/phone", ['note' => 'Nota interna: sospecho de esta agencia'])->assertOk();
+
+        Sanctum::actingAs($this->zoom);
+        $res = $this->getJson('/api/announcements/agreement')->assertOk();
+        expect($res->json('data.state.answer'))->toBe('phone')->and($res->json('data.state.note'))->toBeNull();
+        $this->postJson('/api/announcements/agreement', ['answer' => 'accept', 'name' => 'Luis'])->assertOk()->assertJsonPath('data.note', null);
+    });
+});

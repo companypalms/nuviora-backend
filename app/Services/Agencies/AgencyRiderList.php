@@ -5,6 +5,7 @@ namespace App\Services\Agencies;
 use App\Models\AgencyRider;
 use App\Models\AgencyRiderEvent;
 use App\Models\CustodyCase;
+use App\Models\InventoryAuditLog;
 use App\Models\Order;
 use App\Models\Setting;
 use App\Models\User;
@@ -32,6 +33,20 @@ use Illuminate\Support\Facades\Schema;
  *   «dudoso»; también el motorizado nuevo de una agencia que tiene a otro frenado (S7). Al dueño solo le avisan los dudosos
  *   (la campanita), y la primera semana después de publicar no le avisa nada, mientras las agencias cargan sus motorizados.
  * - Los nombres y teléfonos son datos personales: solo los ven la agencia (los suyos) y el dueño. No viajan a n8n ni al cliente.
+ *
+ * Revisión de la S7 (las tres revisiones, 15/12/2026):
+ * - El teléfono tiene que parecer de verdad (el freno lo sigue): de Venezuela, un celular (0412, 0414, 0416, 0422, 0424 o 0426)
+ *   o un fijo (02xx), sin los 7 números iguales; uno de otro país, solo con su código (+57…), y queda como dudoso.
+ * - No se quita a un motorizado que tiene algo que lo frena (o lo frenará desde la fecha del freno): quitarlo y agregarlo con
+ *   otro teléfono lo esquivaba. Además, el que se agrega con el mismo nombre de uno quitado de esa agencia es el mismo para el
+ *   freno (RiderBrakes), y si ya trae algo pendiente queda como dudoso.
+ * - Cambiar el teléfono de uno que lo compartía con otra agencia, o que tiene algo pendiente, queda como dudoso, y el freno lo
+ *   sigue reconociendo por el teléfono de antes.
+ * - El panel de antes de la S6 (una pestaña abierta desde antes de publicar) no manda la marca rider_ui: con él, la agencia saca
+ *   el pedido solo con el nombre, como en la .224, en vez de quedarse trabada pidiendo un teléfono que no puede escribir
+ *   (AgencyRiders::departure). Al recargar la página ya usa la lista.
+ * - El dueño enciende o apaga la lista con teléfono en «Piezas en la calle» (el interruptor «Pedir el motorizado», con su
+ *   auditoría): cada regla tiene su «apagar».
  */
 final class AgencyRiderList
 {
@@ -43,7 +58,10 @@ final class AgencyRiderList
 
     public const NAME_REQUIRED = 'Escribe el nombre del motorizado.';
 
-    public const PHONE_BAD = 'Escribe el teléfono del motorizado con su código, por ejemplo 0414-1234567.';
+    public const PHONE_BAD = 'Escribe el teléfono del motorizado con su código, por ejemplo 0414-1234567 (si es de otro país, con su + y su código).';
+
+    /** Revisión de la S7: un celular de Venezuela (0412, 0414, 0416, 0422, 0424, 0426) o un fijo (02xx), sin el 0 de adelante. */
+    private const VE_PHONE = '/^(4(12|14|16|22|24|26)|2\d{2})\d{7}$/';
 
     public const PHONE_NEEDED = 'Escribe el teléfono de %s: queda en «Mis motorizados» para la próxima vez.';
 
@@ -68,23 +86,79 @@ final class AgencyRiderList
     }
 
     /**
-     * El teléfono limpio: ['phone' => «0414-1234567», 'key' => «4141234567»], o null si no parece un teléfono (de 10 a 15
-     * dígitos). Un número venezolano se escribe siempre igual, venga como venga.
+     * El teléfono limpio: ['phone' => «0414-1234567», 'key' => «4141234567», 'foreign' => false], o null si no parece un
+     * teléfono. Un número venezolano se escribe siempre igual, venga como venga.
+     * Revisión de la S7 (fidelidad 11): como el freno sigue al teléfono, uno inventado («1111111111») lo esquivaba. Uno de
+     * Venezuela tiene que ser un celular o un fijo de verdad, sin los 7 números iguales; uno de otro país se acepta solo con su
+     * código («+57 300 123 4567») y queda como dudoso (foreign).
      */
     public static function phone(mixed $raw): ?array
     {
         if (!is_scalar($raw)) {
             return null;
         }
-        $digits = (string) preg_replace('/\D+/', '', (string) $raw);
+        $text = trim((string) $raw);
+        $digits = (string) preg_replace('/\D+/', '', $text);
+        $plus = str_starts_with($text, '+') || str_starts_with($digits, '00');
+        if (str_starts_with($digits, '00')) {
+            $digits = substr($digits, 2);
+        }
         if (strlen($digits) < 10 || strlen($digits) > 15) {
             return null;
         }
-        $key = substr($digits, -10);
-        $venezuelan = (strlen($digits) === 10 || (strlen($digits) === 11 && $digits[0] === '0') || (strlen($digits) === 12 && str_starts_with($digits, '58')))
-            && in_array($key[0], ['2', '4'], true);
+        // Venezuela: 10 dígitos (414…), 11 con el 0 (0414…) o 12 con el 58 (58414…, +58 414…)
+        $local = match (true) {
+            strlen($digits) === 10 && !$plus => $digits,
+            strlen($digits) === 11 && $digits[0] === '0' && !$plus => substr($digits, 1),
+            strlen($digits) === 12 && str_starts_with($digits, '58') => substr($digits, 2),
+            default => null,
+        };
+        if ($local !== null) {
+            if (!preg_match(self::VE_PHONE, $local) || preg_match('/^\d{3}(\d)\1{6}$/', $local)) {
+                return null;
+            }
 
-        return ['phone' => $venezuelan ? '0' . substr($key, 0, 3) . '-' . substr($key, 3) : '+' . $digits, 'key' => $key];
+            return ['phone' => '0' . substr($local, 0, 3) . '-' . substr($local, 3), 'key' => $local, 'foreign' => false];
+        }
+        // Otro país: solo con su código (y no el 58 de Venezuela escrito de otra forma)
+        if (!$plus || str_starts_with($digits, '58')) {
+            return null;
+        }
+
+        return ['phone' => '+' . $digits, 'key' => substr($digits, -10), 'foreign' => true];
+    }
+
+    /** Los últimos 10 dígitos de un teléfono ya guardado (el de antes de corregirlo), o null. */
+    public static function keyOf(mixed $phone): ?string
+    {
+        $digits = is_scalar($phone) ? (string) preg_replace('/\D+/', '', (string) $phone) : '';
+
+        return strlen($digits) >= 10 ? substr($digits, -10) : null;
+    }
+
+    /** Revisión de la S7 (regresiones 5 y trampa 1): el interruptor «Pedir el motorizado», como lo ve el dueño. */
+    public static function switchState(): array
+    {
+        $since = self::since();
+
+        return ['on' => self::on(), 'since' => $since?->format('Y-m-d H:i:s'),
+            'quiet_until' => $since && !self::loud() ? $since->copy()->addDays(self::QUIET_DAYS)->format('d/m') : null];
+    }
+
+    /**
+     * El dueño enciende o apaga la lista con teléfono (queda en la auditoría del inventario). Apagada, la agencia saca el pedido
+     * solo con el nombre, como en la .224; el freno de la S7 sigue con su propio interruptor. Al volver a encenderla, la primera
+     * semana sin campanita empieza otra vez: las agencias vuelven a cargar sus motorizados.
+     */
+    public function setSwitch(bool $on): array
+    {
+        $before = self::switchState();
+        if (self::ready() && $on !== $before['on']) {
+            Setting::set(self::SETTING, $on ? now()->format('Y-m-d H:i:s') : '');
+            InventoryAuditLog::record($on ? 'rider_list_on' : 'rider_list_off', 'setting', null, $before, self::switchState());
+        }
+
+        return self::switchState();
     }
 
     /** Los motorizados de la lista de la agencia (los que siguen), por nombre. */
@@ -175,7 +249,7 @@ final class AgencyRiderList
                 return ['ok' => true, 'rider' => $back, 'message' => "{$back->name} volvió a tu lista."];
             }
             $rider = AgencyRider::create(['agency_id' => $agencyId, 'name' => $name, 'phone' => $phone['phone'], 'phone_key' => $phone['key'], 'created_by' => $by?->id]);
-            $this->flag($rider, 'agregó');
+            $this->flag($rider, 'agregó', null, $phone['foreign'] ? ['el teléfono no es de Venezuela'] : []);
 
             return ['ok' => true, 'rider' => $rider, 'message' => "{$rider->name} quedó en tu lista."];
         });
@@ -207,11 +281,24 @@ final class AgencyRiderList
         }
         $before = ['name' => $rider->name, 'phone' => $rider->phone];
         $phoneChanged = $phone['key'] !== $rider->phone_key;
+        // Revisión de la S7 (trampa 3): cambiar el teléfono de uno que lo compartía con otra agencia, o que tiene algo que lo
+        // frena, no borra lo suyo: el freno lo sigue reconociendo por el teléfono de antes (keep_phone) y queda como dudoso
+        $why = [];
+        if ($phoneChanged) {
+            $shared = AgencyRider::where('phone_key', $rider->phone_key)->where('agency_id', '!=', $rider->agency_id)->orderBy('id')->first();
+            if ($shared) {
+                $why[] = 'cambió el teléfono que también estaba en ' . (User::whereKey($shared->agency_id)->value('names') ?? 'otra agencia');
+            }
+            $pending = app(RiderBrakes::class)->forAgency((int) $rider->agency_id, collect([$rider]), [])['id:' . $rider->id];
+            if ($pending['reasons'] !== []) {
+                $why[] = "cambió el teléfono mientras tiene algo pendiente ({$pending['owner_short']})";
+            }
+        }
         $rider->forceFill(['name' => $name, 'phone' => $phone['phone'], 'phone_key' => $phone['key']])->save();
-        $this->event($rider, 'edit', 'Antes: ' . $before['name'] . ' · ' . $before['phone'] . '.', $by, $before);
+        $this->event($rider, 'edit', 'Antes: ' . $before['name'] . ' · ' . $before['phone'] . '.', $by, $before + ($why !== [] ? ['keep_phone' => true] : []));
         if ($phoneChanged) {
             $rider->forceFill(['flag' => null, 'flagged_at' => null, 'reviewed_at' => null, 'reviewed_by' => null])->save();
-            $this->flag($rider, 'cambió el teléfono de', $before['name']);
+            $this->flag($rider, 'cambió el teléfono de', $before['name'], array_merge($why, $phone['foreign'] ? ['el teléfono no es de Venezuela'] : []));
         }
 
         return ['ok' => true, 'rider' => $rider->fresh(), 'message' => 'Listo: quedó corregido.'];
@@ -229,6 +316,12 @@ final class AgencyRiderList
         if ($street !== []) {
             return ['ok' => false, 'message' => "{$rider->name} todavía lleva " . (count($street) === 1 ? 'el pedido ' : 'los pedidos ') . implode(', ', $street)
                 . '. Cuando lo entregue o vuelva, lo puedes quitar.'];
+        }
+        // Revisión de la S7 (fidelidad 3 y trampa 2): quitarlo y agregarlo con otro teléfono le borraba el freno. Mientras tenga
+        // algo que lo frena (o lo frenará desde la fecha del freno), sigue en la lista. Sin decir de qué agencia es lo pendiente
+        $pending = app(RiderBrakes::class)->forAgency((int) $rider->agency_id, collect([$rider]), [])['id:' . $rider->id];
+        if ($pending['reasons'] !== []) {
+            return ['ok' => false, 'message' => "Todavía no puedes quitar a {$rider->name} de tu lista: " . lcfirst((string) $pending['short']) . '.'];
         }
         $rider->forceFill(['removed_at' => now(), 'removed_by' => $by?->id])->save();
 
@@ -287,10 +380,12 @@ final class AgencyRiderList
     /**
      * Por qué es dudoso (o null): el mismo teléfono en otra agencia, o con otro nombre antes en esta; o una agencia que lo
      * agrega mientras tiene a otro frenado (S7). Lo anota y, pasada la primera semana, le avisa al dueño.
+     * Revisión de la S7: también el que llega ya con algo pendiente (de uno quitado con su mismo nombre, o de su teléfono), el
+     * teléfono de otro país y lo que manda edit() ($extra).
      */
-    private function flag(AgencyRider $rider, string $verb, ?string $before = null): void
+    private function flag(AgencyRider $rider, string $verb, ?string $before = null, array $extra = []): void
     {
-        $why = [];
+        $why = $extra;
         $same = AgencyRider::where('phone_key', $rider->phone_key)->where('id', '!=', $rider->id)->orderBy('id')->get();
         $agencies = User::whereIn('id', $same->pluck('agency_id')->push($rider->agency_id)->unique()->all())->pluck('names', 'id');
         foreach ($same->where('agency_id', '!=', $rider->agency_id)->take(2) as $other) {
@@ -302,8 +397,19 @@ final class AgencyRiderList
                 $why[] = "el mismo teléfono estuvo en su lista como {$old->name}";
             }
         }
+        $brakes = app(RiderBrakes::class);
+        if ($before === null) {
+            // Revisión de la S7 (fidelidad 3 y trampa 2): el que vuelve con el mismo nombre de uno quitado y otro teléfono trae lo
+            // de antes (RiderBrakes lo reconoce); si eso lo frena, es dudoso
+            $old = AgencyRider::where('agency_id', $rider->agency_id)->where('id', '!=', $rider->id)->whereNotNull('removed_at')->orderByDesc('id')->get()
+                ->first(fn (AgencyRider $r) => AgencyRiders::key($r->name) === AgencyRiders::key($rider->name) && $r->phone_key !== $rider->phone_key);
+            $own = $old ? $brakes->forAgency((int) $rider->agency_id, collect([$rider]), [])['id:' . $rider->id] : null;
+            if ($own && $own['reasons'] !== []) {
+                $why[] = "lo quitó con el teléfono {$old->phone} y lo volvió a agregar con otro, con algo pendiente ({$own['owner_short']})";
+            }
+        }
         if (RiderBrakes::on()) {
-            $braked = app(RiderBrakes::class)->brakedIn((int) $rider->agency_id, (int) $rider->id);
+            $braked = $brakes->brakedIn((int) $rider->agency_id, (int) $rider->id, $rider->name);
             if ($braked !== []) {
                 $why[] = 'lo agregó mientras ' . implode(' y ', array_slice($braked, 0, 2)) . (count($braked) === 1 ? ' está frenado' : ' están frenados');
             }

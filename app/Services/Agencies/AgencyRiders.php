@@ -138,8 +138,12 @@ final class AgencyRiders
      * escribiendo solo el nombre (como en la .224).
      * S7: si el motorizado tiene piezas sin devolver (y el freno está encendido), la agencia no lo saca con un pedido nuevo: 422
      * con rider_blocked, lo que tiene y cómo se destraba (Agencies\RiderBrakes).
+     * Revisión de la S7 (trampa 1): $listUi es false cuando el cambio viene del panel de antes de la S6 (una pestaña abierta desde
+     * antes de publicar, que no manda rider_ui ni sabe pedir el teléfono). Con él, un nombre que no está en la lista sale como
+     * en la .224 (solo el nombre), en vez de quedarse trabado en «Escribe el teléfono»; el freno lo mira igual por el nombre. Al
+     * recargar la página, el panel nuevo usa la lista.
      */
-    public function departure(Order $order, ?User $by, mixed $raw, ?string $from, ?string $to, mixed $riderId = null, mixed $rawPhone = null): array
+    public function departure(Order $order, ?User $by, mixed $raw, ?string $from, ?string $to, mixed $riderId = null, mixed $rawPhone = null, bool $listUi = true): array
     {
         if (!in_array($to, HoldRelease::STREET, true) || $from === $to) {
             return ['ok' => true, 'set' => false, 'name' => null];
@@ -164,7 +168,7 @@ final class AgencyRiders
             $list = app(AgencyRiderList::class);
             $row = $list->findByName($agencyId, $name);
             $hasPhone = is_scalar($rawPhone) && trim((string) $rawPhone) !== '';
-            if ($row === null && ($hasPhone || ($isAgency && AgencyRiderList::on()))) {
+            if ($row === null && ($hasPhone || ($isAgency && AgencyRiderList::on() && $listUi))) {
                 if (!$hasPhone) {
                     return ['ok' => false, 'message' => sprintf(AgencyRiderList::PHONE_NEEDED, $this->resolve($agencyId, $name)), 'rider_phone_required' => true];
                 }
