@@ -24,7 +24,7 @@ try {
         app(\App\Services\Assignment\WeightedAssigner::class)->reset();
     })->dailyAt($open);
 
-    // .225 (automatico-2; dueño, 14/12/2026: "candados de 5–10 min en tareas de cada minuto y 30–60 en las de cada
+    // .233 (automatico-2; dueño, 14/12/2026: "candados de 5–10 min en tareas de cada minuto y 30–60 en las de cada
     // hora/noche"): ninguna tarea lleva el candado de 24 h de withoutOverlapping() sin minutos. Si el servidor se reinicia
     // justo cuando una corre, vuelve sola en 10 minutos (las de cada minuto), 15 (meta:sync), 30 (las de cada hora) o 60
     // (las de la noche). El nombre del candado no cambia: uno viejo ya pegado vence en su plazo de antes.
@@ -40,7 +40,7 @@ try {
     Schedule::command('orders:cancel-old-sin-stock')->dailyAt('03:10')->withoutOverlapping(30);
     // Logística propia (Fran, 21/10): sin operador y órdenes que esperan ventana. Una pasada por minuto hasta que el
     // proceso de supervisor (logistics:tick --loop) corra las rondas de 90 s (paso S4 del plan)
-    Schedule::command('logistics:tick')->everyMinute()->withoutOverlapping(10); // .225: candado de 10 min
+    Schedule::command('logistics:tick')->everyMinute()->withoutOverlapping(10); // .233: candado de 10 min
     // .106 (dueño, 2026-11-05): el PDF del producto al cliente 10 min después de Entregado, con la ventana de 24 h abierta
     Schedule::command('whatsapp:delivery-pdfs')->everyMinute()->withoutOverlapping(10)->runInBackground();
     // .168 (dueño, 2026-11-21): a quien pagó por adelantado en el formulario, el aviso de fuera de horario y "ya confirmamos tu pago"
@@ -55,9 +55,9 @@ try {
     Schedule::command('reconciliation:prepare')->dailyAt('06:00');
     // Meta Ads, solo lectura (documento de Fran del 2026-10-08, Módulo 2): cada 30 minutos (§7), y los días recientes
     // otra vez porque Meta corrige las compras atribuidas (§25)
-    // .225: candado de 15 min, debajo de los 30 de su vuelta (un candado pegado nunca le quita una), como su worker
+    // .233: candado de 15 min, debajo de los 30 de su vuelta (un candado pegado nunca le quita una), como su worker
     Schedule::command('meta:sync')->everyThirtyMinutes()->withoutOverlapping(15);
-    // .225 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
+    // .233 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
     // corrió"): a las 04:00 y 04:30 caía en el mismo minuto que la lectura de cada 30 minutos y casi nunca corría. Ahora
     // tiene su propio «único» en la cola y, si hay otra lectura de la conexión corriendo, espera su turno
     // (SyncMetaConnection::WAIT_TURNS). Si un día no corre, lo avisa «Tu día» (Meta\RecheckWatch).
@@ -71,10 +71,10 @@ try {
     // con un worker de corta vida como el de Meta. Cada hora se reintenta lo que Google no pudo responder (§42).
     Schedule::command('queue:work --queue=delivery --stop-when-empty --tries=3 --timeout=40 --max-time=300')
         ->everyMinute()->withoutOverlapping(10)->runInBackground();
-    Schedule::command('delivery:retry')->hourly()->withoutOverlapping(30); // .225: candado de 30 min
+    Schedule::command('delivery:retry')->hourly()->withoutOverlapping(30); // .233: candado de 30 min
     // Cierres semanales de las agencias (§20): al terminar la semana se abre el de cada agencia con carreras. Cada hora,
     // por si el servidor estuvo apagado el lunes. El archivo se procesa en su propia cola (la IA puede tardar).
-    Schedule::command('delivery:closures')->hourly()->withoutOverlapping(30); // .225: candado de 30 min
+    Schedule::command('delivery:closures')->hourly()->withoutOverlapping(30); // .233: candado de 30 min
     Schedule::command('queue:work --queue=closures --stop-when-empty --tries=1 --timeout=420 --max-time=500')
         ->everyMinute()->withoutOverlapping(15)->runInBackground();
     // Finanzas (Módulo 4 de Fran): la economía de cada orden se recalcula al minuto de cualquier cambio, y cada noche
@@ -114,9 +114,9 @@ try {
     // yo me levante ya esté listo"): el análisis a las 00:30 de Caracas (4:30 en Portugal), con el día anterior ya cerrado
     // (meta:sync trae ayer y hoy cada 30 minutos). Antes, en orden: el CPA y los estados de los creativos.
     // CPA objetivo y break-even reales, cada día antes del análisis de campañas (pedido del dueño, 2026-10-30)
-    Schedule::command('finance:cpa')->dailyAt('00:15')->withoutOverlapping(60); // .225: candado de 60 min
+    Schedule::command('finance:cpa')->dailyAt('00:15')->withoutOverlapping(60); // .233: candado de 60 min
     // Etapa 5, paso 2a: los estados automáticos de los creativos, con días cerrados y el CPA del día ya calculado
-    Schedule::command('meta:creative-statuses')->dailyAt('00:20')->withoutOverlapping(60); // .225: candado de 60 min
+    Schedule::command('meta:creative-statuses')->dailyAt('00:20')->withoutOverlapping(60); // .233: candado de 60 min
     // .131: el historial de cambios con su hipótesis, antes del análisis
     Schedule::command('meta:changes')->dailyAt('00:25')->withoutOverlapping(30);
     // Etapa 5, paso 3a: el análisis de campañas del día, después del CPA y de los estados

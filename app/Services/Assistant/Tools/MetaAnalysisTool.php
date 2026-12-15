@@ -64,7 +64,7 @@ class MetaAnalysisTool extends MetaTool
         $marks = $a->marks ?? [];
         $items = [];
         $list = [];
-        // .225 (revisión): el batch urgente de la escalera, con el pedido real (anotado después del análisis), como en «Tu día en Meta Ads»
+        // .233 (revisión): el batch urgente de la escalera, con el pedido real (anotado después del análisis), como en «Tu día en Meta Ads»
         foreach (array_slice(BatchAsks::live($a->urgent ?? [], $a->date->toDateString()), 0, self::MAX_ITEMS) as $u) {
             $mark = $marks[$u['key']] ?? null;
             $marked = $mark ? ($mark['status'] === 'done' ? 'hecho' : 'no está de acuerdo') . ($mark['note'] ? ': ' . Present::mask($mark['note']) : '') : null;

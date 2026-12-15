@@ -179,8 +179,8 @@ final class UrgentList
                     continue; // en liquidación no entran creativos: si no hay qué podar, es mantener
                 }
                 $prune = $n['prune'] ?? [];
-                // .225 (meta-ads-3): la ciudad que espera su batch urgente: «Tu día en Meta Ads» le pone al día el aviso con el pedido
-                // real (BatchAsks::live). Revisión de la .225: todas las que esperan (no solo el pedido de hoy), con lo que leyó el
+                // .233 (meta-ads-3): la ciudad que espera su batch urgente: «Tu día en Meta Ads» le pone al día el aviso con el pedido
+                // real (BatchAsks::live). Revisión de la .233: todas las que esperan (no solo el pedido de hoy), con lo que leyó el
                 // análisis (ask_was), para que también se vea si se volvió a pedir o si lo descartaste. La «Pausa» del tope, no
                 $ld = $a['ladder'] ?? [];
                 $ask = !empty($ld['await']) && $kind !== 'pause_city';
@@ -678,7 +678,7 @@ final class UrgentList
                     'No lances batches hoy: un cambio grande a la vez.']],
             // .125: si es por los 14 días sin dejar dinero, lo dice
             'pause_city' => [match (true) {
-                // .225, el tope de «Reglas»: el batch urgente no se pudo pedir en esos días y no dejó dinero (revisión de la .225: los
+                // .233, el tope de «Reglas»: el batch urgente no se pudo pedir en esos días y no dejó dinero (revisión de la .233: los
                 // días cerrados de verdad, que pasan del tope si la pausa no se aplicó)
                 ($a['blocked_cap'] ?? null) !== null => 'Pausa la campaña: ' . (int) ($a['blocked_cap']['closed'] ?? $a['blocked_cap']['days']) . ' días sin poder pedir su batch y sin dejar dinero',
                 ($a['chronic'] ?? null) !== null => "Pausa la campaña: {$a['chronic']['days']} días sin dejar dinero",
@@ -1163,7 +1163,7 @@ final class UrgentList
     }
 
     /**
-     * `.87`: el aviso de una ciudad que pide creativos y hoy no tiene qué podar ni qué lanzar. `.225` (meta-ads-3): el del batch
+     * `.87`: el aviso de una ciudad que pide creativos y hoy no tiene qué podar ni qué lanzar. `.233` (meta-ads-3): el del batch
      * urgente de la escalera, primero: si de verdad no se pudo pedir, por qué; si hoy se pide, desde cuándo cuentan los días
      * (BatchAsks::live lo pone al día con el pedido real, y le pasa `when` = «hoy»).
      */
@@ -1171,8 +1171,8 @@ final class UrgentList
     {
         $live = $n['live'] ?? null;
         if (!empty($ladder['await']) && empty($ladder['hold']) && ($ladder['blocked'] ?? null) !== null) {
-            // .225, el tope de «Reglas»: cuándo toca pausar si sigue así (con 0, nunca)
-            // Revisión de la .225: ya pasado el tope, por qué no se pausa (blocked_over)
+            // .233, el tope de «Reglas»: cuándo toca pausar si sigue así (con 0, nunca)
+            // Revisión de la .233: ya pasado el tope, por qué no se pausa (blocked_over)
             return 'No se pudo pedir el batch urgente al líder: ' . $ladder['blocked'] . '. ' . match (true) {
                 ($ladder['blocked_until'] ?? null) !== null => 'Si el ' . date('d/m', strtotime($ladder['blocked_until'])) . ' sigue así y sin dejar dinero, toca pausar la ciudad',
                 ($ladder['blocked_over'] ?? null) !== null => "Ya pasó tu tope, pero {$ladder['blocked_over']}: por ahora no se pausa",

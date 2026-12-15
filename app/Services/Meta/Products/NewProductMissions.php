@@ -169,7 +169,7 @@ class NewProductMissions
     private function conditions(array $decisions, string $today, ?string $forecast): array
     {
         $testing = ProductProfile::where('phase', 'testing')->pluck('product_id')->map(fn ($v) => (int) $v)->all();
-        // Revisión de la .225: una ciudad cuyo batch urgente no se pudo pedir no cuenta en «Hoy necesitan un batch» (nadie puede hacerlo)
+        // Revisión de la .233: una ciudad cuyo batch urgente no se pudo pedir no cuenta en «Hoy necesitan un batch» (nadie puede hacerlo)
         $decisions = array_map([BatchAsks::class, 'unblocked'], $decisions);
         $active = array_filter($decisions, fn ($d, $pid) => ($d['product']['mode'] ?? 'normal') === 'normal' && ($d['plan']['urgency']['level'] ?? 5) < 5 && !in_array((int) $pid, $testing, true), ARRAY_FILTER_USE_BOTH);
         $ready = CreativeBatch::whereIn('product_id', array_keys($active) ?: [0])->where('status', 'bank')->whereNull('testing_round')->distinct()->pluck('product_id')->map(fn ($v) => (int) $v)->all();
@@ -183,7 +183,7 @@ class NewProductMissions
                 $needToday[] = "{$d['product']['name']} en {$city}";
             }
         }
-        // .225 (meta-ads-3): el batch urgente de la escalera de un producto que quedó afuera (en testeo o sin trabajo, U5) también
+        // .233 (meta-ads-3): el batch urgente de la escalera de un producto que quedó afuera (en testeo o sin trabajo, U5) también
         // cuenta, para que siga valiendo creativos › regla 6 ("ninguna ciudad de un producto activo necesita un batch hoy")
         foreach (array_diff_key($decisions, $active) as $pid => $d) {
             if (($d['product']['mode'] ?? 'normal') === 'normal') {

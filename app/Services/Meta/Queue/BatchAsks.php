@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * `.225` (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo/sin stock/sin ficha; si no se puede, la
+ * `.233` (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo/sin stock/sin ficha; si no se puede, la
  * misión dice por qué y no cuenta los 3 días; los días desde que el pedido existe en la cola del líder"): el pedido urgente de
  * la escalera de Meta (secciones/meta-ads › regla 24), anotado de verdad en `meta_batch_asks`, una fila abierta por campaña.
  * - Lo anota QueueProposer al final de cada corrida (record): 'asked' cuando el batch que cubre el pedido de hoy está en la
@@ -27,14 +27,14 @@ final class BatchAsks
 {
     public const TABLE = 'meta_batch_asks';
 
-    /** Revisión de la .225: la marca en el contenedor de que la tabla existe (ready). */
+    /** Revisión de la .233: la marca en el contenedor de que la tabla existe (ready). */
     private const READY = 'meta.batch_asks.ready';
 
     /** Por qué no se pudo pedir, como lo lee el dueño («No se pudo pedir el batch urgente al líder: …»). */
     public const MALO = 'el producto está Malo por su efectividad y no recibe encargos nuevos mientras decides en su misión';
 
     /**
-     * Revisión de la .225: el motivo del batch urgente descartado, con el día del descarte (antes decía «hoy… mañana», y el día
+     * Revisión de la .233: el motivo del batch urgente descartado, con el día del descarte (antes decía «hoy… mañana», y el día
      * siguiente quedaba mal). Al día siguiente del descarte se vuelve a pedir (DemandRules no lo pide el mismo día).
      */
     public static function discarded(string $date): string
@@ -69,7 +69,7 @@ final class BatchAsks
     }
 
     /**
-     * Revisión de la .225: el producto sin las campañas cuyo batch urgente no se pudo pedir (la marca `ladder.blocked`, también
+     * Revisión de la .233: el producto sin las campañas cuyo batch urgente no se pudo pedir (la marca `ladder.blocked`, también
      * la «Pausa» del tope). Para «Hoy necesitan un batch» de la cola de productos por montar (creativos › regla 6): nadie puede
      * hacer ese batch, así que no frena la salida del siguiente producto. PHP puro.
      */
@@ -93,7 +93,7 @@ final class BatchAsks
             return [];
         }
         $rows = MetaBatchAsk::whereIn('campaign_meta_id', $campaignIds)->whereNull('closed_on')->orderBy('id')->get();
-        // Revisión de la .225: un pedido cuyo batch descartaste en «Cola y banca» ya no está en la cola del líder: se lee como
+        // Revisión de la .233: un pedido cuyo batch descartaste en «Cola y banca» ya no está en la cola del líder: se lee como
         // bloqueado («lo descartaste el dd/mm…»), así la escalera no pausa por un batch que nunca llegó, conserva la marca de
         // espera y la corrida siguiente lo vuelve a pedir
         $gone = CreativeBatch::whereIn('id', $rows->where('status', 'asked')->pluck('creative_batch_id')->filter()->values()->all() ?: [0])->where('status', 'discarded')
@@ -223,7 +223,7 @@ final class BatchAsks
                         }
                         $values = ['status' => 'asked', 'creative_batch_id' => $batchId, 'asked_on' => $askedOn, 'blocked_since' => null];
                     } else {
-                        // .225, el tope de «Reglas»: desde cuándo sigue bloqueado sin interrupción
+                        // .233, el tope de «Reglas»: desde cuándo sigue bloqueado sin interrupción
                         $since = $row && $row->status === 'blocked' && $row->blocked_since !== null ? $row->blocked_since->toDateString() : $today;
                         $values = ['status' => 'blocked', 'creative_batch_id' => $status === 'discarded' ? $batchId : null, 'asked_on' => null,
                             'blocked_reason' => mb_substr((string) $reason, 0, 255), 'blocked_on' => $today, 'blocked_since' => $since];
@@ -242,7 +242,7 @@ final class BatchAsks
     /**
      * «Tu día en Meta Ads»: el aviso de hoy que dice «Hoy se le pide un batch urgente al líder» se pone al día con el pedido
      * real, al abrirlo (las misiones con `ask`). Un análisis de otro día queda como estaba. La clave no cambia (las marcas
-     * se conservan). Revisión de la .225: todas las misiones que esperan el batch urgente llevan `ask` y `ask_was` (lo que leyó
+     * se conservan). Revisión de la .233: todas las misiones que esperan el batch urgente llevan `ask` y `ask_was` (lo que leyó
      * el análisis): se ponen al día cuando el pedido cambió después (se pidió, se volvió a pedir, lo descartaste o se bloqueó).
      * Lo que se puso al día queda también en `live` (el asistente lo lee junto al texto del análisis).
      */
@@ -257,7 +257,7 @@ final class BatchAsks
             return $urgent;
         }
         $batches = CreativeBatch::whereIn('id', array_values(array_filter(array_column($rows, 'creative_batch_id'))) ?: [0])->get(['id', 'number', 'status'])->keyBy('id');
-        // .225, el tope de «Reglas»: cuándo toca pausar una ciudad que sigue bloqueada (0 = nunca)
+        // .233, el tope de «Reglas»: cuándo toca pausar una ciudad que sigue bloqueada (0 = nunca)
         $cap = (int) (new DecisionSettings())->get()['batch_blocked_max_days'];
         foreach ($urgent as &$u) {
             $row = $rows[(string) ($u['ask'] ?? '')] ?? null;
@@ -266,7 +266,7 @@ final class BatchAsks
             }
             $batch = $row['creative_batch_id'] !== null ? ($batches[$row['creative_batch_id']] ?? null) : null;
             $notice = ($u['group'] ?? null) === 'aviso';
-            // Revisión de la .225: lo que leyó el análisis (ask_was: 'new', 'asked:Y-m-d' o 'blocked:motivo'); si sigue igual, su texto
+            // Revisión de la .233: lo que leyó el análisis (ask_was: 'new', 'asked:Y-m-d' o 'blocked:motivo'); si sigue igual, su texto
             // ya está bien. Los análisis de antes, sin ask_was, eran del pedido de hoy
             $was = (string) ($u['ask_was'] ?? 'new');
             if ($row['status'] === 'asked' && $batch !== null && $batch->status !== 'discarded') {
@@ -338,7 +338,7 @@ final class BatchAsks
     }
 
     /**
-     * Revisión de la .225: si la tabla existe se pregunta una vez por proceso (cada pedido web, cada trabajo de la cola); antes
+     * Revisión de la .233: si la tabla existe se pregunta una vez por proceso (cada pedido web, cada trabajo de la cola); antes
      * era una consulta en cada llamada (y forProducts se llama dentro de bucles). Se guarda en el contenedor de la app, no en una
      * variable estática, para que cada prueba (con su base nueva) vuelva a preguntar. Solo se recuerda el «sí».
      */

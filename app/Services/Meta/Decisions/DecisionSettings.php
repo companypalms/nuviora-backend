@@ -100,7 +100,7 @@ class DecisionSettings
         'ladder_min_cpa' => [3, 1, 50],
         'floor_budget' => [25, 5, 1000],
         'floor_days' => [2, 1, 14],
-        // .225 (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o
+        // .233 (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o
         // menos"): una bajada más arriba (un −10 % a mano, «Devolver la subida») no salta el paso del mínimo. Nunca vale menos
         // que floor_budget (MetaDecisions::plan usa el mayor de los dos)
         'floor_tested_max' => [30, 5, 1000],
@@ -109,7 +109,7 @@ class DecisionSettings
         // .221 (dueño, 11/12/2026, DrainBlast): en el mínimo y sin nada en la banca no se pausa: se le pide un batch urgente al líder
         // y se esperan estos días cerrados a que llegue
         'batch_wait_days' => [3, 1, 14],
-        // .225, el tope (meta-ads-3; el dueño todavía no lo eligió: se deja como número de «Reglas»): una ciudad con el pedido urgente
+        // .233, el tope (meta-ads-3; el dueño todavía no lo eligió: se deja como número de «Reglas»): una ciudad con el pedido urgente
         // bloqueado (no se pudo pedir: producto Malo, sin ángulo, sin ficha ni creativo libre) que lleva estos días cerrados así y
         // en esos días no dejó dinero (compras × BE − gasto ≤ 0, la cuenta de la .126) se pausa. 0 = nunca (sin tope)
         'batch_blocked_max_days' => [7, 0, 60],

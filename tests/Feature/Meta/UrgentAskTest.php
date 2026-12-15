@@ -20,7 +20,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
-// .225 (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo/sin stock/sin ficha; si no se puede, la misión
+// .233 (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo/sin stock/sin ficha; si no se puede, la misión
 // dice por qué y no cuenta los 3 días; los días desde que el pedido existe en la cola del líder"; sin ficha: "una variación de un
 // creativo que funciona, con la plantilla y sin la IA"). DrainBlast Carabobo, en $25 desde el principio y sin nada en la banca.
 
@@ -208,7 +208,7 @@ function urgFila(string $campaign = URG_CAR): ?array
         'blocked_on' => $r->blocked_on?->toDateString(), 'blocked_since' => $r->blocked_since?->toDateString(), 'closed_on' => $r->closed_on?->toDateString()] : null;
 }
 
-describe('.225: quién recibe el batch urgente (DemandPlanner)', function () {
+describe('.233: quién recibe el batch urgente (DemandPlanner)', function () {
     it('también en testeo o sin trabajo (U5); un producto Malo no; uno en testeo que no espera, tampoco (como antes)', function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
         $decisions = [5 => urgDecision(5, 'FlexiStep'), 6 => urgDecision(6, 'Comprimax', ['level' => 5]), 7 => urgDecision(7, 'DrainBlast', ['malo' => true]),
@@ -224,7 +224,7 @@ describe('.225: quién recibe el batch urgente (DemandPlanner)', function () {
     });
 });
 
-describe('.225: qué se pide (ProposalRules)', function () {
+describe('.233: qué se pide (ProposalRules)', function () {
     $angles = ['profile_angles' => ['order' => ['DOL'], 'lost' => [], 'used' => [], 'chosen' => null]];
 
     it('el urgente se pide aunque la ciudad no tenga stock (se testea sin stock, como «Adelantar»)', function () use ($angles) {
@@ -257,7 +257,7 @@ describe('.225: qué se pide (ProposalRules)', function () {
             ->and($plan([], ['creatives' => [], 'winner' => null])['needs_reference'])->toBeTrue();
     });
 
-    it('revisión de la .225: la hipótesis dice lo mismo que prueban las piezas', function () use ($angles) {
+    it('revisión de la .233: la hipótesis dice lo mismo que prueban las piezas', function () use ($angles) {
         // el ganador pide arreglar el medio del video (como lo arma MetaDecisions con video.iterate = 'middle')
         $w = ['iterate_key' => 'middle', 'iterate' => 'el medio del video (el ritmo y la duración)'] + urgGanador(410, 'C0410');
         $creativos = [410 => urgCreativo(410, 'C0410'), 377 => urgCreativo(377, 'C0377', 'intermediate', 'image', 2)];
@@ -275,7 +275,7 @@ describe('.225: qué se pide (ProposalRules)', function () {
             'iterate' => 'el hook (los primeros segundos)']);
     });
 
-    it('revisión de la .225: no se varía un creativo que descansa (.116: «No pidas más versiones»)', function () use ($angles) {
+    it('revisión de la .233: no se varía un creativo que descansa (.116: «No pidas más versiones»)', function () use ($angles) {
         $creativos = [410 => urgCreativo(410, 'C0410'),
             388 => urgCreativo(388, 'C0388', 'promising', 'video', 5) + ['rest' => 'No pidas más versiones de este creativo hasta el 20/12: perdieron sus últimas 3 iteraciones.'],
             377 => urgCreativo(377, 'C0377', 'intermediate', 'image', 2)];
@@ -289,7 +289,7 @@ describe('.225: qué se pide (ProposalRules)', function () {
     });
 });
 
-describe('.225: el pedido se anota de verdad (QueueProposer y BatchAsks)', function () {
+describe('.233: el pedido se anota de verdad (QueueProposer y BatchAsks)', function () {
     it('DrainBlast en testeo, sin stock y sin ficha: se pide una variación con la plantilla, fuera de la ronda; la espera cuenta desde ese día', function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
         config(['services.openai.key' => null]);
@@ -315,7 +315,7 @@ describe('.225: el pedido se anota de verdad (QueueProposer y BatchAsks)', funct
             ->and(MetaBatchAsk::count())->toBe(1);
     });
 
-    it('revisión de la .225: el líder sigue leyendo que es una variación en las corridas siguientes y en la iteración del análisis', function () {
+    it('revisión de la .233: el líder sigue leyendo que es una variación en las corridas siguientes y en la iteración del análisis', function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
         config(['services.openai.key' => null]);
         $d = [7 => urgDecision(7, 'DrainBlast', ['creatives' => [410 => urgCreativo(410, 'C0410')], 'winner' => urgGanador(410, 'C0410')])];
@@ -378,7 +378,7 @@ describe('.225: el pedido se anota de verdad (QueueProposer y BatchAsks)', funct
         expect($ia->inputs)->toBe([])->and(DB::table('creative_batches')->where('product_id', 7)->count())->toBe(1);
     });
 
-    it('revisión de la .225: aunque la IA devuelva la clave del urgente sin ficha, ese encargo sale con la plantilla', function () {
+    it('revisión de la .233: aunque la IA devuelva la clave del urgente sin ficha, ese encargo sale con la plantilla', function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
         config(['services.openai.key' => 'sk-prueba']);
         DB::table('product_profiles')->insert(['product_id' => 9, 'what_it_is' => 'a', 'benefits' => 'b', 'mechanism' => 'c']);
@@ -446,7 +446,7 @@ describe('.225: el pedido se anota de verdad (QueueProposer y BatchAsks)', funct
     });
 });
 
-describe('.225: un día suelto no reinicia la cuenta', function () {
+describe('.233: un día suelto no reinicia la cuenta', function () {
     // DrainBlast Carabobo pierde desde el 09/12 (la racha, desde el 11/12): $25 por día y 2 compras ($12,50; BE $8,83)
     $h = function (string $today, array $newAds = []) {
         $daily = [];
@@ -497,7 +497,7 @@ describe('.225: un día suelto no reinicia la cuenta', function () {
             ->and($e['action']['reading'])->toContain('El 14/12 se le pidió un batch urgente al líder y en 4 días cerrados no llegó.');
     });
 
-    it('revisión de la .225: si descartas el batch urgente mientras espera, al día siguiente no sale «Pausa»: se vuelve a pedir', function () use ($escalera, $anotar) {
+    it('revisión de la .233: si descartas el batch urgente mientras espera, al día siguiente no sale «Pausa»: se vuelve a pedir', function () use ($escalera, $anotar) {
         $id = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 201, 'status' => 'approved']);
         $e = $escalera('2026-12-14');
         $anotar('2026-12-14', $e['action'], $e['facts'], $id);
@@ -550,7 +550,7 @@ describe('.225: un día suelto no reinicia la cuenta', function () {
     });
 });
 
-describe('.225: el urgente de un producto en testeo', function () {
+describe('.233: el urgente de un producto en testeo', function () {
     it('no entra a la ronda de testeo: queda para la ciudad que lo espera, que lo lanza cuando llega a la banca', function () {
         urgEnTesteo(5, true, 1);
         foreach (['RODI', 'ESPA', 'CAMI'] as $i => $code) {
@@ -571,7 +571,7 @@ describe('.225: el urgente de un producto en testeo', function () {
         expect($a['key'])->toBe('intervene')->and($a['proposal'])->toStartWith('Primero un batch nuevo: lanzar B0201 de la banca.');
     });
 
-    it('revisión de la .225: la iteración que el análisis manda en la misma corrida tampoco entra a la ronda', function () {
+    it('revisión de la .233: la iteración que el análisis manda en la misma corrida tampoco entra a la ronda', function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
         config(['services.openai.key' => null]);
         urgEnTesteo(5, true, 1);
@@ -598,7 +598,7 @@ describe('.225: el urgente de un producto en testeo', function () {
             ->and(urgFila())->toMatchArray(['status' => 'asked', 'creative_batch_id' => $id, 'asked_on' => '2026-12-14']);
     });
 
-    it('revisión de la .225: con la reserva en 0 días, el pedido urgente queda anotado con su batch, no con uno de la ronda', function () {
+    it('revisión de la .233: con la reserva en 0 días, el pedido urgente queda anotado con su batch, no con uno de la ronda', function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 00:35:00', 'America/Caracas'));
         config(['services.openai.key' => null]);
         (new DecisionSettings())->save(['reserve_due_days' => 0]);
@@ -635,7 +635,7 @@ describe('.225: el urgente de un producto en testeo', function () {
         expect($conditions->invoke(new NewProductMissions(), $decisions, $today, null)['need_today'])->toBe(['DrainBlast en Carabobo', 'Comprimax en Carabobo']);
     });
 
-    it('revisión de la .225: una ciudad cuyo batch urgente no se pudo pedir no frena la salida del siguiente producto (nadie puede hacer ese batch)', function () {
+    it('revisión de la .233: una ciudad cuyo batch urgente no se pudo pedir no frena la salida del siguiente producto (nadie puede hacer ese batch)', function () {
         $today = now(config('app.timezone'))->toDateString();
         DB::table('products')->insert(['id' => 20, 'title' => 'GLOWMAX']);
         DB::table('product_profiles')->insert(['product_id' => 20, 'what_it_is' => 'a', 'benefits' => 'b', 'mechanism' => 'c', 'phase' => 'queued', 'queue_position' => 1]);
@@ -654,7 +654,7 @@ describe('.225: el urgente de un producto en testeo', function () {
     });
 });
 
-describe('.225: «Tu día en Meta Ads» con el pedido real', function () {
+describe('.233: «Tu día en Meta Ads» con el pedido real', function () {
     beforeEach(function () {
         $this->travelTo(CarbonImmutable::parse('2026-12-14 09:00:00', 'America/Caracas'));
         $this->aviso = ['key' => '7:' . URG_CAR . ':hold_prune', 'group' => 'aviso', 'kind' => 'hold_prune',
@@ -685,7 +685,7 @@ describe('.225: «Tu día en Meta Ads» con el pedido real', function () {
             ->and($b['detail'][0])->toBe('No se pudo pedir el batch urgente al líder: ' . BatchAsks::ANGLE . '.');
     });
 
-    it('revisión de la .225: el aviso se pone al día también si el análisis ya decía otra cosa (bloqueado, o pedido y después descartado)', function () {
+    it('revisión de la .233: el aviso se pone al día también si el análisis ya decía otra cosa (bloqueado, o pedido y después descartado)', function () {
         $id = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 202, 'status' => 'approved']);
         MetaBatchAsk::create(['product_id' => 7, 'campaign_meta_id' => URG_CAR, 'status' => 'asked', 'creative_batch_id' => $id, 'asked_on' => '2026-12-14']);
         // el análisis de las 00:30 leyó «lo descartaste ayer»; a las 00:35 se volvió a pedir
@@ -703,7 +703,7 @@ describe('.225: «Tu día en Meta Ads» con el pedido real', function () {
             ->and($b['detail'][0])->toBe('No se pudo pedir el batch urgente al líder: lo descartaste el 14/12 en «Cola y banca»; al día siguiente se vuelve a pedir.');
     });
 
-    it('revisión de la .225: el asistente también lee lo que pasó después con el pedido (no solo el texto del análisis)', function () {
+    it('revisión de la .233: el asistente también lee lo que pasó después con el pedido (no solo el texto del análisis)', function () {
         Schema::table('meta_analyses', fn ($t) => [$t->string('status')->nullable(), $t->json('text')->nullable(), $t->json('warnings')->nullable(),
             $t->unsignedBigInteger('requested_by')->nullable()]);
         Schema::create('users', fn ($t) => [$t->id(), $t->string('names')->nullable(), $t->timestamps()]);
@@ -723,7 +723,7 @@ describe('.225: «Tu día en Meta Ads» con el pedido real', function () {
     });
 });
 
-describe('.225, el tope de «Reglas»: desde cuándo sigue bloqueado', function () {
+describe('.233, el tope de «Reglas»: desde cuándo sigue bloqueado', function () {
     it('se conserva mientras siga bloqueado sin interrupción; si se pudo pedir, la cuenta del tope vuelve a empezar', function () {
         $id = DB::table('creative_batches')->insertGetId(['product_id' => 7, 'number' => 201, 'status' => 'approved']);
         $d = [7 => urgDecision(7, 'DrainBlast')];
@@ -757,7 +757,7 @@ describe('.225, el tope de «Reglas»: desde cuándo sigue bloqueado', function 
     });
 });
 
-describe('Revisión de la .225: sin consultas de más', function () {
+describe('Revisión de la .233: sin consultas de más', function () {
     it('saber si la tabla existe se pregunta una sola vez (no en cada llamada)', function () {
         DB::enableQueryLog();
         BatchAsks::stamp();
@@ -769,7 +769,7 @@ describe('Revisión de la .225: sin consultas de más', function () {
     });
 });
 
-describe('.225: el caché de las decisiones ve un pedido nuevo', function () {
+describe('.233: el caché de las decisiones ve un pedido nuevo', function () {
     it('cambiar una fila de meta_batch_asks cambia la llave del caché', function () {
         $facts = Mockery::mock(AdFacts::class);
         $facts->shouldReceive('load')->times(2)->andReturn([]);

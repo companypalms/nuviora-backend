@@ -43,7 +43,7 @@ final class ProposalRules
      *        (su variación anterior no tiene resultado o ya se le probó todo) y los tipos de la última variación de cada uno
      * @param bool $anyStock `.175`: "Adelantar" del líder no mira el stock (el dueño: "nosotros testeamos sin stock, y dependiendo
      *        de los resultados de las campañas decidimos si compramos stock o no")
-     * @param array<int, array{iterate_only: bool}> $urgent `.225` (meta-ads-3): los productos con una ciudad que espera el batch
+     * @param array<int, array{iterate_only: bool}> $urgent `.233` (meta-ads-3): los productos con una ciudad que espera el batch
      *        urgente de la escalera: se piden sin mirar el stock; sin ficha (iterate_only), como variación de un creativo que
      *        funciona y está libre (IterationRules), o needs_reference si no queda ninguno
      * @return list<array{product_id: int, product: string, kind: string, angle_code: ?string, reference_id: ?int, reference: ?string,
@@ -55,10 +55,10 @@ final class ProposalRules
         $products = [];
         foreach ($decisions as $pid => $d) {
             $dates = array_values($quotas[$pid] ?? []);
-            // .225: el urgente de la escalera se pide aunque la ciudad no tenga stock (se testea sin stock, como «Adelantar»)
+            // .233: el urgente de la escalera se pide aunque la ciudad no tenga stock (se testea sin stock, como «Adelantar»)
             $u = $urgent[$pid] ?? null;
             $city = self::city($d['campaigns'] ?? [], $anyStock || $u !== null);
-            // .225: si la única que espera ya salió en «Pausa» por el tope de «Reglas» (y se destrabó), el pedido es para ella
+            // .233: si la única que espera ya salió en «Pausa» por el tope de «Reglas» (y se destrabó), el pedido es para ella
             if ($city === null && $u !== null) {
                 $waits = array_filter($d['campaigns'] ?? [], fn ($c) => ($c['active'] ?? false) && !empty($c['action']['ladder']['await']));
                 $city = $waits ? ['city_id' => reset($waits)['city_id'] ?? null, 'city' => reset($waits)['city'] ?? null] : null;
@@ -172,7 +172,7 @@ final class ProposalRules
     }
 
     /**
-     * `.225` (meta-ads-3; dueño, 14/12/2026, sin ficha: "una variación de un creativo que funciona, con la plantilla y sin la
+     * `.233` (meta-ads-3; dueño, 14/12/2026, sin ficha: "una variación de un creativo que funciona, con la plantilla y sin la
      * IA"): el batch urgente de la escalera de un producto sin ficha. Una variación (sin ideas nuevas) del ganador o, si está
      * ocupado, del primero libre de references(), con la regla de una variación a la vez y sin repetir el tipo (`.133`,
      * IterationRules: los de $iterations['skip'] tienen una variación sin resultado), y nunca de uno que descansa (`.116`). Si no queda ninguno libre, needs_reference:
@@ -190,7 +190,7 @@ final class ProposalRules
         }
         $ref = null;
         $test = null;
-        // Revisión de la .225: tampoco uno que descansa (`.116`, «No pidas más versiones»: su ángulo descansa o perdieron sus
+        // Revisión de la .233: tampoco uno que descansa (`.116`, «No pidas más versiones»: su ángulo descansa o perdieron sus
         // últimas iteraciones). El ganador ya viene sin esos (MetaDecisions)
         $rested = array_map('intval', array_column(array_filter($d['creatives'] ?? [], fn ($c) => !empty($c['rest'])), 'id'));
         foreach ($pool as $r) {
@@ -204,7 +204,7 @@ final class ProposalRules
             }
         }
         $u = $d['plan']['urgency'];
-        // Revisión de la .225: la hipótesis dice lo mismo que prueban las piezas ($test, no el tipo de la referencia): el ganador,
+        // Revisión de la .233: la hipótesis dice lo mismo que prueban las piezas ($test, no el tipo de la referencia): el ganador,
         // lo que pide arreglar su video (como one()); después, el formato o hooks nuevos
         $iterate = match (true) {
             $ref === null => null,
@@ -230,7 +230,7 @@ final class ProposalRules
     }
 
     /**
-     * `.225`: las referencias posibles en orden (la de reference() es la primera): los creativos activos que funcionan o casi
+     * `.233`: las referencias posibles en orden (la de reference() es la primera): los creativos activos que funcionan o casi
      * (proven, promising, intermediate, failing), de ese ángulo si los hay; consistencia entre ciudades > volumen > CPA.
      *
      * @return list<array{id: int, label: string, type: ?string, angle: ?string}>

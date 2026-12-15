@@ -25,7 +25,7 @@ use Carbon\CarbonImmutable;
  * - `.116`: el ángulo que propone la IA, solo cuando hay uno por decidir (hidden: los demás días no sale).
  * - `.153`: el 15 y el último, la comisión del líder de editores de esa quincena (Editors\Commissions); antes del 14/11 o
  *   sin líder, no sale.
- * - `.225`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
+ * - `.233`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
  */
 final class ReminderRules
 {
@@ -183,7 +183,7 @@ final class ReminderRules
             'help' => 'Tu rutina de cada mañana (el análisis sale a las 12:30 a. m., hora de Venezuela): 1) lo urgente de tus campañas (qué subir, bajar o pausar en cada ciudad, con el monto); 2) qué hacer con cada creativo (ESCALAR, MANTENER, PARAR o ITERAR), que haces tú en el Administrador de anuncios; 3) lo que hay que iterar ya le llegó solo al editor líder, que lo reparte en "Encargos del equipo". Se tilda solo al abrirlo.',
             'link' => '/meta-ads/analisis',
         ],
-        // .225 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si
+        // .233 (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si
         // no corrió"): solo sale el día que la relectura de Meta no terminó bien (lo del domingo, el lunes; lo lee
         // Meta\RecheckWatch). Lo marca el dueño (auto false: no tiene «se tilda solo»).
         'meta_recheck' => [
@@ -778,7 +778,7 @@ final class ReminderRules
                 $out['actions'] = [['label' => 'Abrir el análisis', 'link' => $rule['link']]];
                 break;
 
-            case 'meta_recheck': // .225
+            case 'meta_recheck': // .233
             case 'meta_queue':
             case 'meta_angles':
             case 'meta_deliveries':

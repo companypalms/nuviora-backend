@@ -51,10 +51,10 @@ class QueueProposer
     /** `.88`: el porqué de los batches de inicio de un producto nuevo. */
     public const START = 'Producto nuevo: uno de sus batches de inicio, para probar sus ángulos.';
 
-    /** `.225`: lo que lee el líder en el batch urgente de un producto sin ficha (sin montos). */
+    /** `.233`: lo que lee el líder en el batch urgente de un producto sin ficha (sin montos). */
     public const NO_PROFILE = ' Este producto todavía no tiene ficha: es una variación del creativo de referencia (el mismo mensaje).';
 
-    /** `.225`: por qué no se pidió el urgente de un producto sin ficha. */
+    /** `.233`: por qué no se pidió el urgente de un producto sin ficha. */
     public const NO_REFERENCE = 'Falta la ficha del producto y no hay un creativo libre para variar: el dueño completa la ficha para que la IA escriba el encargo.';
 
     /** Cuántos batches testeados sin aprendizaje se mandan por vez. */
@@ -96,7 +96,7 @@ class QueueProposer
         }
         $missingProfile = array_merge($missingProfile, \Illuminate\Support\Facades\DB::table('products')->whereIn('id', array_diff($testingIds, $complete) ?: [0])
             ->get(['title', 'showable_name'])->map(fn ($p) => $p->showable_name ?: $p->title)->all());
-        // .225 (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo/sin stock/sin ficha"): las campañas que
+        // .233 (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo/sin stock/sin ficha"): las campañas que
         // esperan el batch urgente de la escalera. Sus productos piden ese batch aunque estén en testeo o sin ficha; sin ficha
         // (iterate_only), como variación de un creativo que funciona, con la plantilla y sin la IA ("sin ficha, la IA no escribe")
         $urgent = BatchAsks::awaiting($decisions);
@@ -114,7 +114,7 @@ class QueueProposer
         // .88: lo que necesita cada producto y para cuándo; lo que ya viene en camino cuenta (se adelanta su fecha)
         $demand = DemandPlanner::plan($decisions, $testingIds, $s, $today);
         $reasons = [];
-        // Revisión de la .225: el porqué se rearma en cada corrida; el de la variación de un producto sin ficha lo sigue diciendo
+        // Revisión de la .233: el porqué se rearma en cada corrida; el de la variación de un producto sin ficha lo sigue diciendo
         $variations = CreativeBatch::whereIn('id', array_merge([0], ...array_map(fn ($pid) => array_keys($demand[$pid]['slots']['covered'] ?? []), $iterOnly)))
             ->where('kind', 'iteration')->pluck('id')->map(fn ($v) => (int) $v)->all();
         foreach ($demand as $pid => $dm) {
@@ -136,13 +136,13 @@ class QueueProposer
             $quotas[$pid] = array_slice($quotas[$pid], count($used));
             $done[$pid] = count($used);
             foreach ($used as $id => $date) {
-                // .225: la iteración del análisis de un producto sin ficha también es una variación del creativo de referencia
+                // .233: la iteración del análisis de un producto sin ficha también es una variación del creativo de referencia
                 $reasons[$id] = self::reason($demand[$pid], $date, $today) . (in_array((int) $pid, $iterOnly, true) ? self::NO_PROFILE : '');
             }
         }
         // 2. Lo demás lo piden las reglas y lo redacta la IA (.64: solo con la ficha completa); el testeo, para la fecha de la reserva
         $later = $now->copy()->addDays((int) $s['reserve_due_days'])->toDateString();
-        // .225: el batch que cubre un pedido urgente (anotado, o el de hoy) no entra a la ronda de testeo: es para la ciudad que lo espera
+        // .233: el batch que cubre un pedido urgente (anotado, o el de hoy) no entra a la ronda de testeo: es para la ciudad que lo espera
         $keep = BatchAsks::reserved();
         foreach (array_keys($urgent) as $pid) {
             foreach (['covered', 'advance'] as $k) {
@@ -152,7 +152,7 @@ class QueueProposer
                     }
                 }
             }
-            // Revisión de la .225: también la iteración que el análisis (AnalysisSender) acaba de mandar para hoy en esta corrida
+            // Revisión de la .233: también la iteración que el análisis (AnalysisSender) acaba de mandar para hoy en esta corrida
             foreach ($sent['used'][$pid] ?? [] as $id => $date) {
                 if ($date <= $today) {
                     $keep[] = (int) $id;
@@ -161,7 +161,7 @@ class QueueProposer
         }
         $testing = array_map(fn ($items) => array_map(fn ($i) => $i + ['due' => $later], $items),
             TestingPhase::candidates(array_values(array_diff(array_intersect($testingIds, $complete), $stopped)), $decisions, array_values(array_unique($keep))));
-        // .133: un creativo con una variación sin resultado (o que hoy no se itera) tampoco lo iteran las reglas. .225: tampoco la
+        // .133: un creativo con una variación sin resultado (o que hoy no se itera) tampoco lo iteran las reglas. .233: tampoco la
         // referencia de una variación urgente sin ficha (todos los creativos activos de esos productos)
         $winners = array_filter(array_map(fn ($d) => (int) ($d['plan']['work']['winner']['id'] ?? 0), $normal));
         $variable = [];
@@ -178,7 +178,7 @@ class QueueProposer
             array_map(fn ($pid) => ['iterate_only' => in_array($pid, $iterOnly, true)], array_combine(array_keys($urgent), array_keys($urgent))));
         // .116: sin ángulos disponibles no se pide nada: la IA se lo propone al dueño (solo a él) en su calendario
         $noAngle = array_unique(array_column(array_filter($plan, fn ($p) => $p['needs_angle'] ?? false), 'product_id'));
-        // .225: el urgente sin ficha y sin un creativo libre para variar no se pide (la misión dice por qué)
+        // .233: el urgente sin ficha y sin un creativo libre para variar no se pide (la misión dice por qué)
         $noReference = array_unique(array_column(array_filter($plan, fn ($p) => $p['needs_reference'] ?? false), 'product_id'));
         $plan = array_values(array_filter($plan, fn ($p) => !($p['needs_angle'] ?? false) && !($p['needs_reference'] ?? false)));
         foreach ($noAngle as $pid) {
@@ -189,7 +189,7 @@ class QueueProposer
         $unfilled = [];
         foreach (array_filter($quotas) as $pid => $dates) {
             foreach (array_slice($dates, (int) ($planned[$pid] ?? 0)) as $date) {
-                // .225: `code`, para que BatchAsks anote por qué no se pudo pedir el urgente
+                // .233: `code`, para que BatchAsks anote por qué no se pudo pedir el urgente
                 $code = match (true) {
                     in_array($pid, $noAngle, false) => 'angle',
                     in_array($pid, $noReference, false) => 'reference',
@@ -208,7 +208,7 @@ class QueueProposer
         foreach ($plan as $i => &$p) {
             $p['key'] = 'E' . ($i + 1);
             $p['pieces'] = $pieces;
-            // .225: la variación urgente sin ficha no va a la IA: no hace falta lo del producto
+            // .233: la variación urgente sin ficha no va a la IA: no hace falta lo del producto
             $p['context'] = ($p['iterate_only'] ?? false) ? ['personas' => []] : $this->context($p, $decisions);
         }
         unset($p);
@@ -222,12 +222,12 @@ class QueueProposer
             'test_idea' => $b->test_idea, 'persona' => $b->persona?->name, 'style' => $b->style, 'concept' => $b->concept,
         ])->values()->all();
 
-        // Revisión de la .225: template_urgent, los productos sin ficha cuyo batch urgente salió con la plantilla («Cola y banca» lo dice)
+        // Revisión de la .233: template_urgent, los productos sin ficha cuyo batch urgente salió con la plantilla («Cola y banca» lo dice)
         $run = ['at' => now()->toIso8601String(), 'created' => 0, 'replaced' => $replaced, 'learnings' => 0, 'status' => 'nothing', 'model' => null, 'error' => null,
             'missing_profile' => $missingProfile, 'sent' => $sent['sent'], 'unfilled' => count($unfilled), 'template_urgent' => []];
         $created = [];
         if ($plan !== [] || $testedRows !== []) {
-            // .225: a la IA, solo lo que tiene ficha; la variación urgente sin ficha sale con la plantilla (si no queda nada, no se la llama)
+            // .233: a la IA, solo lo que tiene ficha; la variación urgente sin ficha sale con la plantilla (si no queda nada, no se la llama)
             $forAi = array_values(array_filter($plan, fn ($p) => !($p['iterate_only'] ?? false)));
             if ($forAi !== [] || $testedRows !== []) {
                 [$text, $run] = $this->write($forAi, $testedRows, $run);
@@ -239,7 +239,7 @@ class QueueProposer
                 $drafts = collect($text['encargos'] ?? [])->keyBy('clave');
                 $queue = new BatchQueue($this->settings);
                 foreach ($plan as $p) {
-                    // .88: directo al líder, aprobado y con su fecha. Revisión de la .225: la variación urgente sin ficha, siempre con la
+                    // .88: directo al líder, aprobado y con su fecha. Revisión de la .233: la variación urgente sin ficha, siempre con la
                     // plantilla, aunque la IA conteste una clave que no se le mandó
                     $draft = ($p['iterate_only'] ?? false) ? null : ($drafts[$p['key']] ?? null);
                     $batch = $this->create($p, $draft ?? QueueWriter::example([$p], [])['encargos'][0], $today, $userId);
@@ -247,7 +247,7 @@ class QueueProposer
                     $batch = $queue->approve($batch, null);
                     $reasons[$batch->id] = isset($p['testing']) ? self::START : self::reason($demand[$p['product_id']], $p['due'], $today)
                         . (($p['iterate_only'] ?? false) ? self::NO_PROFILE : '');
-                    // .225: lo que puede cubrir el pedido urgente (BatchAsks::record). Revisión de la .225: los de la ronda de testeo, no
+                    // .233: lo que puede cubrir el pedido urgente (BatchAsks::record). Revisión de la .233: los de la ronda de testeo, no
                     // (con la reserva en 0 días vencen hoy y salen antes que el urgente)
                     if (!isset($p['testing'])) {
                         $created[$p['product_id']][] = ['id' => (int) $batch->id, 'due' => (string) $p['due']];
@@ -267,7 +267,7 @@ class QueueProposer
                 }
             });
         }
-        // .225: lo que pasó hoy con el pedido urgente de cada ciudad que lo espera (de ahí cuentan sus días). Si falla, el resto queda
+        // .233: lo que pasó hoy con el pedido urgente de cada ciudad que lo espera (de ahí cuentan sus días). Si falla, el resto queda
         try {
             BatchAsks::record($decisions, $demand, $sent['used'], $created, $unfilled, $today);
         } catch (\Throwable $e) {

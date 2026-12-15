@@ -36,7 +36,7 @@ final class AnalysisFacts
                         + (isset($a['cooldown']) ? ['cooldown' => $a['cooldown']] : [])
                         // .123: entre C y BE, qué se espera y hasta cuándo
                         + (isset($a['ladder']) ? ['ladder' => $a['ladder']] : [])
-                        // .225 (revisión): la marca de bajar al mínimo antes de pausar (CampaignRules::ladder). La regla del dueño
+                        // .233 (revisión): la marca de bajar al mínimo antes de pausar (CampaignRules::ladder). La regla del dueño
                         // (.220): "bajar el presupuesto a $25 por día y darle 48 horas cerradas"; es la única bajada de más de un 20 %
                         // de una vez. Sin ella, UrgentList::budget no la pasaba a la misión y «Aprobar y cambiar en Meta» la
                         // rechazaba con «El cambio es de más de 20 %» (a mano en Meta sí se podía)
@@ -47,7 +47,7 @@ final class AnalysisFacts
                         + (isset($a['raise']) ? ['raise' => $a['raise']] : [])
                         // .145: el producto es Malo (su efectividad y sus pedidos)
                         + (isset($a['worth']) ? ['worth' => $a['worth']] : [])
-                        // .225, el tope de «Reglas»: la ciudad se pausa porque el batch urgente no se pudo pedir y no dejó dinero
+                        // .233, el tope de «Reglas»: la ciudad se pausa porque el batch urgente no se pudo pedir y no dejó dinero
                         + (isset($a['blocked_cap']) ? ['blocked_cap' => $a['blocked_cap']] : []),
                     'notes' => array_map(fn ($n) => $n['label'] . ': ' . $n['text'], $c['notes'] ?? []),
                     'budget_notes' => $c['budget_notes'] ?? [],

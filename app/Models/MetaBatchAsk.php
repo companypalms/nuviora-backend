@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * `.225` (meta-ads-3): el pedido urgente de la escalera de una campaña (Services\Meta\Queue\BatchAsks). 'asked': el batch que
+ * `.233` (meta-ads-3): el pedido urgente de la escalera de una campaña (Services\Meta\Queue\BatchAsks). 'asked': el batch que
  * lo cubre ya está en la cola del líder desde asked_on; 'blocked': no se pudo pedir (blocked_reason), visto así por última vez
  * el blocked_on y sin interrupción desde blocked_since. closed_on: su batch entró a la campaña, la campaña se pausó o volvió a
  * vender debajo del BE.

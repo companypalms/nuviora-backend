@@ -184,7 +184,7 @@ class MetaAnalysisController extends Controller
             'id' => $a->id, 'date' => $a->date->toDateString(), 'version' => $a->version, 'status' => $a->status,
             'created_at' => $a->created_at?->toIso8601String(), 'requested_by' => $a->requester?->names,
             'model' => $a->model, 'error' => $a->error, 'warnings' => $a->warnings ?? [],
-            // .225 (meta-ads-3): el aviso de hoy del batch urgente de la escalera, con el pedido real (anotado después del análisis)
+            // .233 (meta-ads-3): el aviso de hoy del batch urgente de la escalera, con el pedido real (anotado después del análisis)
             'urgent' => BatchAsks::live($a->urgent ?? [], $a->date->toDateString()), 'marks' => (object) ($a->marks ?? []),
             'facts' => $a->facts ?? [], 'text' => $a->text,
             // .82: la racha: cuántos días seguidos, hasta el día anterior a este análisis, se resolvieron todas las misiones

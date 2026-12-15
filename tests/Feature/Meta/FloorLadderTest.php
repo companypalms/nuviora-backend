@@ -32,13 +32,13 @@ describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function 
             ->and($l['lowered'])->toBe(['date' => '2026-12-11', 'closed' => 0, 'from' => 106.8, 'to' => 30.0])
             ->and($l['recent'])->toBe(['spend' => 190.27, 'purchases' => 24.0])
             ->and($l['span'])->toBe(['days' => 5, 'spend' => 542.03, 'purchases' => 81.0])
-            // .225 (meta-ads-3): sin el pedido anotado de verdad, no hay día del pedido (la .221 lo calculaba: el 09/12)
+            // .233 (meta-ads-3): sin el pedido anotado de verdad, no hay día del pedido (la .221 lo calculaba: el 09/12)
             ->and($l['asked'])->toBeNull()->and($l['blocked'])->toBeNull();
         // sin racha, no hay escalera
         expect(MetaDecisions::ladder($h, ['adsets' => []], '1', null, '2026-12-10', 2))->toBeNull();
     });
 
-    it('.225: el día del pedido urgente es el que quedó anotado (meta_batch_asks), si es de esta racha; o por qué no se pudo pedir', function () use ($h) {
+    it('.233: el día del pedido urgente es el que quedó anotado (meta_batch_asks), si es de esta racha; o por qué no se pudo pedir', function () use ($h) {
         $con = fn (?array $ask) => MetaDecisions::ladder($h, ['adsets' => []], '1', '2026-12-08', '2026-12-10', 2, INF, $ask);
 
         expect($con(['status' => 'asked', 'asked_on' => '2026-12-09'])['asked'])->toBe(['date' => '2026-12-09', 'closed' => 1])
@@ -49,7 +49,7 @@ describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function 
             ->and($con(['status' => 'blocked', 'blocked_reason' => 'X', 'blocked_on' => '2026-12-02'])['blocked'])->toBeNull();
     });
 
-    it('.225, el tope: desde cuándo sigue bloqueado, sus días cerrados y lo que gastó y vendió en esos días', function () use ($h) {
+    it('.233, el tope: desde cuándo sigue bloqueado, sus días cerrados y lo que gastó y vendió en esos días', function () use ($h) {
         $con = fn (array $ask) => MetaDecisions::ladder($h, ['adsets' => []], '1', '2026-12-08', '2026-12-10', 2, INF, ['status' => 'blocked', 'blocked_reason' => 'X',
             'blocked_on' => '2026-12-10'] + $ask)['blocked_for'];
 
@@ -62,7 +62,7 @@ describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function 
             ->and(MetaDecisions::ladder($h, ['adsets' => []], '1', '2026-12-08', '2026-12-10', 2)['blocked_for'])->toBeNull();
     });
 
-    it('revisión de la .225, el tope: una racha de más de 30 días (CampaignRules::streak mira 30) no corre el día en que empezó el bloqueo', function () {
+    it('revisión de la .233, el tope: una racha de más de 30 días (CampaignRules::streak mira 30) no corre el día en que empezó el bloqueo', function () {
         // pierde todos los días desde el 10/11; ayer, 31/12: la racha llega a su máximo (desde el 02/12) y sigue más atrás
         $daily = [];
         for ($d = '2026-11-10'; $d <= '2026-12-31'; $d = date('Y-m-d', strtotime("{$d} +1 day"))) {
@@ -82,8 +82,8 @@ describe('.220: lo que se hizo desde que empezó a perder (PHP puro)', function 
         expect($l2['blocked_for']['since'])->toBe('2026-11-25')->and($l2['blocked_for']['closed'])->toBe(37);
     });
 
-    // .225 (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o menos")
-    it('.225: solo una bajada a $30 o menos es el paso del mínimo; un −10 % a mano o «Devolver la subida», no', function () use ($h) {
+    // .233 (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o menos")
+    it('.233: solo una bajada a $30 o menos es el paso del mínimo; un −10 % a mano o «Devolver la subida», no', function () use ($h) {
         $con = fn (array $events, float $max = 30.0) => MetaDecisions::ladder(['budget_events' => $events] + $h, ['adsets' => []], '1', '2026-12-08', '2026-12-10', 2, $max)['lowered'];
         $ev = fn (string $date, float $from, float $to) => ['at' => "{$date} 08:00:00", 'date' => $date, 'from' => $from, 'to' => $to];
 

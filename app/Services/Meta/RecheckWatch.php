@@ -9,7 +9,7 @@ use App\Models\Setting;
 use Carbon\CarbonImmutable;
 
 /**
- * `.225` (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
+ * `.233` (meta-ads-1; dueño, 14/12/2026: "relectura a las 4:10 (domingos 4:40), espera su turno y avisa en «Tu día» si no
  * corrió"): qué relecturas de Meta tocaban y cuáles no terminaron bien. Lo lee el recordatorio 'meta_recheck' de «Tu día»
  * (Calendar\Readers\ReminderFacts → Calendar\Rules\MetaReminderRules).
  *

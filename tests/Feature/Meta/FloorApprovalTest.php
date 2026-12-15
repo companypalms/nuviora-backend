@@ -15,16 +15,16 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 
-// Revisión de la .225: «Baja el presupuesto a $25» de punta a punta. La regla del dueño (.220, 11/12/2026: "si en los próximos
+// Revisión de la .233: «Baja el presupuesto a $25» de punta a punta. La regla del dueño (.220, 11/12/2026: "si en los próximos
 // 2 días no se recupera, pues deberíamos bajar el presupuesto a $25 por día y darle 48 horas cerradas"): bajar al mínimo antes
 // de pausar es la única bajada de más de un 20 % de una vez. Aquí se sigue el camino de verdad, sin saltarse ningún paso: las
 // decisiones (MetaDecisions::compute) → los hechos del análisis (AnalysisFacts::build) → la misión (UrgentList::build) → el
 // análisis guardado → «Aprobar y cambiar en Meta» (MetaApply con el Meta simulado, FakeChangeGateway).
 
 /** FlexiStep Caracas: una campaña CBO de $106,80 por día (C $4,87, BE $7,21). Número propio: el Meta simulado guarda su presupuesto en memoria. */
-const PISO225_CCS = '120225000000101';
+const PISO233_CCS = '120225000000101';
 
-function piso225Ventanas(float $spend, float $purchases): array
+function piso233Ventanas(float $spend, float $purchases): array
 {
     $t = MetaMetrics::sum([['spend' => $spend, 'purchases' => $purchases, 'impressions' => 14000, 'reach' => 10000]]);
     $x = ['totals' => $t, 'metrics' => MetaMetrics::compute($t)];
@@ -36,16 +36,16 @@ function piso225Ventanas(float $spend, float $purchases): array
  * Las decisiones de hoy (14/12). Del 03 al 06/12 ganaba ($40 y 10 compras por día); desde el 07/12 gasta $106,80 y vende 13
  * ($8,22 por compra, encima del BE). El 10/12 entró B0187: ya tuvo sus 2 días cerrados y no se recuperó. Nada en la banca.
  */
-function piso225Decisiones(array $budgetEvents = []): array
+function piso233Decisiones(array $budgetEvents = []): array
 {
     $daily = [];
     for ($d = '2026-12-03'; $d <= '2026-12-13'; $d = date('Y-m-d', strtotime("{$d} +1 day"))) {
         $daily[$d] = $d < '2026-12-07' ? ['spend' => 40.0, 'purchases' => 10.0] : ['spend' => 106.8, 'purchases' => 13.0];
     }
     $meta = ['product' => ['id' => 1146, 'name' => 'FlexiStep® Tobillera', 'mode' => 'normal'], 'dates' => AdFacts::dates(),
-        'campaigns' => [PISO225_CCS => ['meta_id' => PISO225_CCS, 'name' => 'FLEXISTEP | CCS | CBO | 21/09/2026', 'city_id' => 1, 'city' => 'Distrito Capital',
+        'campaigns' => [PISO233_CCS => ['meta_id' => PISO233_CCS, 'name' => 'FLEXISTEP | CCS | CBO | 21/09/2026', 'city_id' => 1, 'city' => 'Distrito Capital',
             'active' => true, 'daily_budget' => 106.8, 'target' => 4.87, 'break_even' => 7.21, 'target_source' => 'financial', 'target_no_cost' => false,
-            'windows' => piso225Ventanas(320.4, 39)]],
+            'windows' => piso233Ventanas(320.4, 39)]],
         'adsets' => [], 'ads' => [], 'creatives' => []];
     // Tres batches corriendo, que ni ganan ni pierden (nada que apagar: no son «pocos anuncios corriendo»)
     $n = 0;
@@ -53,11 +53,11 @@ function piso225Decisiones(array $budgetEvents = []): array
         $n++;
         $setId = "piso{$n}";
         $adId = '12022500000020' . $n;
-        $meta['adsets'][$setId] = ['meta_id' => $setId, 'name' => $name, 'campaign_meta_id' => PISO225_CCS, 'active' => true, 'missing' => false, 'batch_code' => null,
+        $meta['adsets'][$setId] = ['meta_id' => $setId, 'name' => $name, 'campaign_meta_id' => PISO233_CCS, 'active' => true, 'missing' => false, 'batch_code' => null,
             'angle_code' => null, 'concept' => null, 'stage' => null, 'min_spend' => 0.0, 'created_time' => $created, 'windows' => []];
-        $meta['ads'][$adId] = ['id' => $n, 'meta_id' => $adId, 'name' => "C09{$n}0 FLEX", 'campaign_meta_id' => PISO225_CCS, 'adset_meta_id' => $setId, 'creative_id' => $n,
+        $meta['ads'][$adId] = ['id' => $n, 'meta_id' => $adId, 'name' => "C09{$n}0 FLEX", 'campaign_meta_id' => PISO233_CCS, 'adset_meta_id' => $setId, 'creative_id' => $n,
             'creative_type' => 'video', 'video_length' => null, 'angle_code' => null, 'batch_code' => null, 'active' => true, 'created_time' => $created,
-            'windows' => piso225Ventanas(60.0, 10)];
+            'windows' => piso233Ventanas(60.0, 10)];
         $meta['creatives'][$n] = ['id' => $n, 'label' => "C09{$n}0 FLEX", 'type' => 'video', 'status' => null, 'status_source' => null, 'angle_code' => null,
             'batch_code' => null, 'creative_code' => null, 'iteration_of' => null, 'ads' => [$adId]];
     }
@@ -70,7 +70,7 @@ function piso225Decisiones(array $budgetEvents = []): array
     $ops = Mockery::mock(OpsFacts::class);
     $ops->allows('worth')->andReturn([]);
     $ops->allows('campaigns')->andReturn(['history_since' => '2026-10-01', 'today' => '2026-12-14', 'yesterday' => '2026-12-13', 'campaigns' => [
-        PISO225_CCS => ['daily' => $daily, 'budget_events' => $budgetEvents, 'status_events' => [], 'ad_pauses' => [],
+        PISO233_CCS => ['daily' => $daily, 'budget_events' => $budgetEvents, 'status_events' => [], 'ad_pauses' => [],
             'new_ads' => ['2026-11-20', '2026-12-01', '2026-12-10'], 'mins' => 0.0]]]);
     $ops->allows('products')->andReturn([1146 => ['price' => 25.0, 'price_change' => null, 'version' => null, 'cities' => [1 => $city],
         'dismissed' => [], 'bank' => ['codes' => [], 'ready' => [], 'launched' => []]]]);
@@ -79,9 +79,9 @@ function piso225Decisiones(array $budgetEvents = []): array
 }
 
 /** Lo que hace MetaAnalyzer::run con las decisiones: los hechos, la lista y el análisis guardado. */
-function piso225Analisis(array $decisions): MetaAnalysis
+function piso233Analisis(array $decisions): MetaAnalysis
 {
-    $facts = AnalysisFacts::build($decisions, ['campaigns' => [PISO225_CCS => 'FLEXISTEP | CCS | CBO | 21/09/2026']]);
+    $facts = AnalysisFacts::build($decisions, ['campaigns' => [PISO233_CCS => 'FLEXISTEP | CCS | CBO | 21/09/2026']]);
 
     return MetaAnalysis::create(['date' => '2026-12-14', 'version' => 1, 'status' => 'ok', 'facts' => $facts, 'urgent' => UrgentList::build($facts)]);
 }
@@ -173,16 +173,16 @@ beforeEach(function () {
     DB::table('meta_connections')->insert(['id' => 1, 'name' => 'BM Meloon', 'scopes' => json_encode(['ads_read', 'ads_management'])]);
     DB::table('meta_ad_accounts')->insert(['id' => 5, 'meta_connection_id' => 1, 'meta_id' => '777', 'name' => 'Meloon 2', 'currency' => 'USD']);
     // En Meta, como la leyó el análisis: $106,80 por día
-    DB::table('meta_campaigns')->insert(['id' => 1, 'meta_ad_account_id' => 5, 'meta_id' => PISO225_CCS, 'name' => 'FLEXISTEP | CCS | CBO | 21/09/2026',
+    DB::table('meta_campaigns')->insert(['id' => 1, 'meta_ad_account_id' => 5, 'meta_id' => PISO233_CCS, 'name' => 'FLEXISTEP | CCS | CBO | 21/09/2026',
         'status' => 'ACTIVE', 'effective_status' => 'ACTIVE', 'meta' => json_encode(['daily_budget' => '10680'])]);
     MetaApply::setOn(true);
     Notification::fake();
 });
 
-describe('revisión de la .225: «Baja el presupuesto a $25» se aprueba de punta a punta', function () {
+describe('revisión de la .233: «Baja el presupuesto a $25» se aprueba de punta a punta', function () {
     it('la decisión de la escalera, la misión guardada y «Aprobar y cambiar en Meta»: de $106,80 a $25,00 de una vez', function () {
-        $decisions = piso225Decisiones();
-        $a = $decisions[1146]['campaigns'][PISO225_CCS]['action'];
+        $decisions = piso233Decisiones();
+        $a = $decisions[1146]['campaigns'][PISO233_CCS]['action'];
 
         // 1. La regla (CampaignRules::ladder, paso 2): el batch ya tuvo sus días y no se recuperó → bajar al mínimo, con la marca
         expect($a['key'])->toBe('decrease')->and($a['from'])->toBe(106.8)->and($a['to'])->toBe(25.0)->and($a['floor'] ?? null)->toBeTrue()
@@ -191,14 +191,14 @@ describe('revisión de la .225: «Baja el presupuesto a $25» se aprueba de punt
 
         // 2. La marca pasa por los hechos del análisis (aquí se perdía: AnalysisFacts::build copiaba solo algunas claves) y la
         // misión del análisis guardado la lleva hasta «Aprobar»
-        $analysis = piso225Analisis($decisions);
-        $key = '1146:' . PISO225_CCS . ':decrease';
+        $analysis = piso233Analisis($decisions);
+        $key = '1146:' . PISO233_CCS . ':decrease';
         $saved = MetaAnalysis::find($analysis->id);
         $m = collect($saved->urgent)->firstWhere('key', $key);
         expect($saved->facts[0]['cities'][0]['action']['floor'] ?? null)->toBeTrue()
             ->and($m['title'])->toBe('Baja el presupuesto a $25,00 por día')
             ->and($m['budget']['floor'] ?? null)->toBeTrue()
-            ->and($m['budget'])->toEqual(['campaign' => PISO225_CCS, 'from' => 106.8, 'to' => 25.0, 'floor' => true]);
+            ->and($m['budget'])->toEqual(['campaign' => PISO233_CCS, 'from' => 106.8, 'to' => 25.0, 'floor' => true]);
 
         // 3. «Aprobar y cambiar en Meta»: nada lo impide, y Meta queda en $25,00
         $apply = new MetaApply(fn () => new FakeChangeGateway());
@@ -207,14 +207,14 @@ describe('revisión de la .225: «Baja el presupuesto a $25» se aprueba de punt
 
         $action = $apply->approve($analysis, $key, User::find(1));
         expect($action->status)->toBe('done')
-            ->and((new FakeChangeGateway())->campaign(PISO225_CCS)['daily_budget'])->toBe(2500)
+            ->and((new FakeChangeGateway())->campaign(PISO233_CCS)['daily_budget'])->toBe(2500)
             ->and(MetaApply::present($action)['text'])->toBe('Hecho en Meta por el sistema: $106,80 → $25,00 por día.')
             ->and(MetaAnalysis::find($analysis->id)->marks[$key]['status'])->toBe('done');
     });
 
     it('la marca es lo único que la deja pasar: la misma bajada sin ella sigue saliendo «El cambio es de más de 20 %»', function () {
-        $analysis = piso225Analisis(piso225Decisiones());
-        $key = '1146:' . PISO225_CCS . ':decrease';
+        $analysis = piso233Analisis(piso233Decisiones());
+        $key = '1146:' . PISO233_CCS . ':decrease';
         $urgent = $analysis->urgent;
         foreach ($urgent as $i => $u) {
             if ($u['key'] === $key) {

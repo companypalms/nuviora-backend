@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * `.225` (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo, sin stock o sin ficha; si no se puede, la
+ * `.233` (meta-ads-3; dueño, 14/12/2026: "pedir el batch urgente también en testeo, sin stock o sin ficha; si no se puede, la
  * misión dice por qué y no cuenta los 3 días; los días desde que el pedido existe en la cola del líder"): el pedido urgente de
  * la escalera de cada campaña. 'asked': está en la cola del líder (con su batch y desde cuándo); 'blocked': no se pudo pedir
  * (por qué, el último día que se vio así y desde cuándo sigue así, para el tope de «Reglas»). Una fila se cierra (closed_on)
