@@ -556,7 +556,7 @@ class DeliveryQuestion
             $until = StillWantsReopen::allows($seller, $order) ? StillWantsReopen::until($order)?->setTimezone(config('app.timezone')) : null;
             $this->notify($seller, new ClientStillWantsNotification($order->id,
                 "El cliente de {$order->name} tocó «Todavía lo quiero» después de que se canceló. Escríbele por WhatsApp para ver cómo lo quiere."
-                . ($until ? ' Si lo quiere, pásalo a «Llamado 1» en el menú de estados: tienes hasta el ' . $until->format('d/m') . ' a las ' . $until->format('H:i') . '.' : '')));
+                . ($until ? ' Si lo quiere, pásalo a «' . StillWantsReopen::TARGET . '» en el menú de estados: tienes hasta el ' . $until->format('d/m') . ' a las ' . $until->format('H:i') . '.' : '')));
         }
     }
 

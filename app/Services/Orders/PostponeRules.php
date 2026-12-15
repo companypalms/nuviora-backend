@@ -65,7 +65,8 @@ final class PostponeRules
         if ($current === OrderStatus::CANCELADO && $role !== 'Admin') {
             // La única excepción (StillWantsReopen) no es reprogramar: es reabrirlo en «Llamado 1» desde el menú de estados
             return [StillWantsReopen::allows($user, $order)
-                ? 'Solo el Admin puede revivir un pedido cancelado. Como el cliente tocó «Todavía lo quiero», tú lo puedes reabrir: pásalo a «Llamado 1» en el menú de estados.'
+                ? 'Solo el Admin puede revivir un pedido cancelado. Como el cliente tocó «Todavía lo quiero», tú lo puedes reabrir: pásalo a «'
+                    . StillWantsReopen::TARGET . '» en el menú de estados.'
                 : 'Solo el Admin puede revivir un pedido cancelado.', 403];
         }
         if (in_array($role, self::SUPER_ROLES, true) || self::flowAllows($user, $current, $target)) {
