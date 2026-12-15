@@ -25,6 +25,12 @@ class StoreChat
 
     private const MAX_OUTPUT_TOKENS = 1200; // incluye lo que razona; la respuesta pide 60 palabras como máximo
 
+    /**
+     * Los celulares que un visitante de la tienda puede dejar sin que se los pidan, al día: cada uno es una fila en "Por
+     * contactar" y un aviso en la campanita, y no llama a la IA (no cuenta para los topes). Más que eso es abuso.
+     */
+    public const UNASKED_PER_DAY = 3;
+
     public function __construct(private StoreChatFacts $facts)
     {
     }
@@ -80,7 +86,9 @@ class StoreChat
      * "Por contactar" sin llamar a la IA (que nunca ve el número) y el cliente recibe la confirmación con el horario.
      * Chat en las landings (dueño, 15/12/2026, pregunta 2, la A; `tienda-20`): también el celular de Venezuela que el cliente
      * escribe sin que se lo pidan se guarda en "Por contactar", con su última pregunta, y se avisa como hasta ahora (el
-     * mensaje por WhatsApp con plantilla es otro paso). Las respuestas usan la tasa de la página y lo que dice su landing.
+     * mensaje por WhatsApp con plantilla es otro paso); con su «apagar» en Ajustes y hasta UNASKED_PER_DAY por visitante al
+     * día en la tienda. Las respuestas usan la tasa de la página y lo que dice su landing (si «Leer lo que dice tu landing»
+     * está prendido).
      *
      * @return array{id: int, question: string, answer: string, status: string, reason: ?string, raw: ?string, ready: bool, note: string, button: string}
      */
@@ -108,7 +116,10 @@ class StoreChat
         // escribe sin que se lo pidan (con su última pregunta)
         $phone = $exam ? null : StoreChatRules::phoneIn($raw);
         $asked = $conversation->awaiting_phone;
-        if ($phone !== null && !$asked && StorefrontRules::phone($phone) === null) {
+        // sin pedírselo: solo un celular de Venezuela, con el interruptor prendido y hasta UNASKED_PER_DAY por visitante al día
+        // en la tienda (si no, el mensaje sigue como una pregunta más, con el número tapado)
+        if ($phone !== null && !$asked && (!$settings['unasked_phone'] || StorefrontRules::phone($phone) === null
+            || ($source === StoreChatConversation::STORE && $this->callbacksToday($visitor) >= self::UNASKED_PER_DAY))) {
             $phone = null;
         }
         if ($phone !== null) {
@@ -198,6 +209,13 @@ class StoreChat
         ])->save();
 
         return self::toChat($message, $ready);
+    }
+
+    /** Los clientes "Por contactar" que dejó hoy ese visitante en la tienda (en cualquier producto). */
+    private function callbacksToday(string $visitor): int
+    {
+        return StoreChatCallback::where('created_at', '>=', today())
+            ->whereHas('conversation', fn ($q) => $q->where('visitor', $visitor)->where('source', StoreChatConversation::STORE))->count();
     }
 
     /** Las preguntas de hoy de ese visitante en la tienda (en cualquier producto). */

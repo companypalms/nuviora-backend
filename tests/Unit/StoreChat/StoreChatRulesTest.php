@@ -117,7 +117,8 @@ describe('Lo que sabe la IA', function () {
             ->toContain('Nunca dentro de las frases que te doy con sus palabras exactas')
             ->toContain('Sin apodos: nunca digas "mi amor", "mi reina"')
             ->toContain('no adivines si es hombre o mujer')
-            ->toContain('Nunca digas que eres una IA, un robot, un bot, un programa ni nada automático, y nunca digas que eres una persona.')
+            ->toContain('Nunca digas que eres una IA, un robot, un bot, un programa ni nada automático, nunca digas que eres una persona y nunca te pongas un nombre.')
+            ->toContain('o cómo te llamas, responde con estas palabras')
             ->toContain('responde con estas palabras: "Soy el chat de ayuda de la tienda 😊 Te respondo tus dudas por aquí y, cuando hagas tu pedido, una asesora te escribe por WhatsApp."')
             ->toStartWith('Eres el chat de ayuda de la tienda en la página de «Solo Brillo»')
             ->not->toContain('virtual')
@@ -233,7 +234,68 @@ describe('La revisión antes de enviar', function () {
     });
 
     it('los números se comparan sin separadores ni decimales en cero', function () {
-        expect(StoreChatRules::numbers('15.600,00 Bs, 15,600 y 0414'))->toBe(['15600', '414']);
+        expect(StoreChatRules::numbers('15.600,00 Bs, 15,600 y 0414'))->toBe(['15600', '414'])
+            // "5 mil" es 5.000
+            ->and(StoreChatRules::numbers('5 mil, 15,6 mil Bs y 1.500 mil'))->toBe(['5000', '15600', '1500000'])
+            ->and(StoreChatRules::clientAmounts('¿en 5 mil? ¿48h? ¿de 2 a 3 días? ¿un 20 %? ¿Bs.D 700?'))->toBe(['5000', '48', '2', '3', '20', '700']);
+    });
+
+    it('revisión: los números de la landing no son datos (montos, plazos ni cifras grandes); sus tallas sí', function () {
+        $facts = storeFacts(['landing' => ['ok' => true, 'text' => "Recíbelo en 24 horas en toda Venezuela\nMás de 10.000 clientes felices\nTallas 38 a 44"]]);
+
+        expect(StoreChatRules::check('¡Te llega en 24 horas! 😊', $facts))->toBe('El número «24» sale de la landing (como monto, plazo o cifra grande) y no está en los datos')
+            ->and(StoreChatRules::check('Ya somos más de 10.000 clientes 🥰', $facts))->toStartWith('El número «10000» sale de la landing')
+            ->and(StoreChatRules::check('Tenemos de la 38 a la 44 😊', $facts))->toBeNull()
+            // una talla de la landing tampoco pasa como monto ni como plazo
+            ->and(StoreChatRules::check('Te llega en 38 días.', $facts))->toBe('El número «38» va como monto o plazo y así no está en los datos')
+            // sin la landing, igual
+            ->and(StoreChatRules::check('¡Te llega en 24 horas! 😊', storeFacts()))->toBe('El número «24» no está en los datos');
+    });
+
+    it('tienda-21: un monto o un plazo de la respuesta solo pasa si en los datos también lo es, como lo haya escrito el cliente', function () {
+        foreach ([['Te lo dejo en 5.000 Bs 😊', '¿me lo dejas en 5000?', '5000'], ['Va, te lo dejo en 5 mil 😊', '¿me lo dejas en 5 mil?', '5000'],
+            ['Sí, te llega en 2 días 😊', '¿llega en 2 o 3 días?', '2'], ['Sí, te llega en 48h 😊', '¿me llega en 48h?', '48'],
+            ['¡Listo! Te hago el 20 % 😊', '¿me haces un 20%?', '20'], ['Te lo dejo en 5.000 😊', '¿me lo dejas en 5000?', '5000']] as [$answer, $client, $n]) {
+            expect(StoreChatRules::check($answer, storeFacts(), [$client]))->toBe("El número «{$n}» es un monto o un plazo que dijo el cliente y no está en los datos", $answer);
+        }
+        // un número de los datos que no es un plazo no sirve de plazo ("2 unidades" no es "2 días")
+        expect(StoreChatRules::check('Te llega en 2 días.', storeFacts()))->toBe('El número «2» va como monto o plazo y así no está en los datos')
+            // con un rango en los datos, los dos números son plazos
+            ->and(StoreChatRules::check('Te llega en 2 o 3 días 😊', storeFacts(['details' => 'Las encomiendas llegan de 2 a 3 días hábiles.'])))->toBeNull()
+            ->and(StoreChatRules::check('Dura unos 3 meses y trae 10 % de descuento en 2 unidades 😊', storeFacts()))->toBeNull()
+            ->and(StoreChatRules::check('Te llevas 4 unidades 😊', storeFacts(), ['¿Puedo llevar 4 unidades?']))->toBeNull();
+    });
+
+    it('15/12: "automático" del producto pasa; del chat, no', function () {
+        expect(StoreChatRules::check('Tiene un sensor automático y cierre automático 😊', storeFacts()))->toBeNull()
+            ->and(StoreChatRules::check('Se ajusta automáticamente a tu cuerpo 😊', storeFacts()))->toBeNull();
+        foreach (['Es un mensaje automático.', 'Soy un chat automático 😊', 'Te respondo automáticamente.', 'Soy un programa de la tienda.', 'Es una respuesta automatizada.'] as $answer) {
+            expect(StoreChatRules::check($answer, storeFacts()))->toStartWith('Nombra a una IA', $answer);
+        }
+        // en los textos fijos (los escribe el sistema) "automático" nunca va
+        expect(preg_match(StoreChatRules::AUTOMATIC, 'Un mensaje automático'))->toBe(1);
+    });
+
+    it('15/12: no se pone un nombre ni dice que es real; tampoco "asistente digital" ni "modelo de lenguaje"', function () {
+        foreach (['Soy Ana, tu asesora de la tienda 😊', '¡Hola! Soy María de la tienda', '¡Claro! Soy real y te atiendo yo misma 😊', 'Me llamo Ana 😊', 'Mi nombre es Carla.'] as $answer) {
+            expect(StoreChatRules::check($answer, storeFacts()))->toBe('Dice que es una persona', $answer);
+        }
+        foreach (['Soy tu asistente digital de la tienda 😊', 'Soy un modelo de lenguaje 😊'] as $answer) {
+            expect(StoreChatRules::check($answer, storeFacts()))->toStartWith('Nombra a una IA', $answer);
+        }
+        expect(StoreChatRules::check(StoreChatRules::ROBOT, storeFacts()))->toBeNull()
+            ->and(StoreChatRules::check('Soy el chat de ayuda de la tienda 😊', storeFacts()))->toBeNull()
+            ->and(StoreChatRules::example(storeFacts(), '¿Cómo te llamas?')['respuesta'])->toEndWith(StoreChatRules::ROBOT);
+    });
+});
+
+describe('El precio de hoy (lo que cobra el formulario)', function () {
+    it('con una oferta de 1 unidad, su precio (con su descuento); sin ella, el del producto; sin precio, ninguno', function () {
+        expect(StoreChatRules::todayPrice(12000, [['units' => 1, 'price_bs' => 10800], ['units' => 2, 'price_bs' => 19200]]))->toBe(10800)
+            ->and(StoreChatRules::todayPrice(12000, [['units' => 2, 'price_bs' => 19200]]))->toBe(12000)
+            ->and(StoreChatRules::todayPrice(12000, []))->toBe(12000)
+            ->and(StoreChatRules::todayPrice(null, [['units' => 1, 'price_bs' => 10800]]))->toBeNull()
+            ->and(StoreChatRules::todayPrice(12000, [['units' => 1, 'price_bs' => null]]))->toBe(12000);
     });
 });
 
@@ -244,15 +306,32 @@ describe('Datos personales', function () {
             ->and(StoreChatRules::mask('04141234567'))->toBe('[teléfono]')
             ->and(StoreChatRules::mask('Tallas 35 40 42 44 46, cuesta 15.600'))->toBe('Tallas 35 40 42 44 46, cuesta 15.600');
     });
+
+    it('15/12: tapa también la cédula, el nombre y la dirección; la ciudad, las tallas, los precios y "en casa" quedan', function () {
+        expect(StoreChatRules::mask('Soy María Pérez, mi cédula es V-12.345.678 y vivo en la Av. Bolívar, casa 12, Maracay'))
+            ->toBe('Soy [nombre], mi cédula es [cédula] y vivo en la [dirección], casa 12, Maracay')
+            ->and(StoreChatRules::mask('me llamo ana perez y quiero saber si llega'))->toBe('me llamo [nombre] y quiero saber si llega')
+            ->and(StoreChatRules::mask('Mi nombre es José. ¿Tiene garantía?'))->toBe('Mi nombre es [nombre]. ¿Tiene garantía?')
+            ->and(StoreChatRules::mask('e 1234567'))->toBe('[cédula]')
+            ->and(StoreChatRules::mask('C.I. 9.876.543, RIF J-123456789'))->toBe('C.I. [cédula], RIF [cédula]')
+            ->and(StoreChatRules::mask('cédula 25123456'))->toBe('cédula [cédula]')
+            ->and(StoreChatRules::mask('Mi dirección es Urb. La Granja, calle 3, edificio Sol, apto 4B. ¿Cuándo llega?'))
+            ->toBe('Mi dirección es [dirección]. ¿Cuándo llega?')
+            ->and(StoreChatRules::mask('vivo en Maracay, ¿llega a mi dirección? lo uso en casa 2 veces al día, cuesta Bs 15.600 y talla 42'))
+            ->toBe('vivo en Maracay, ¿llega a mi dirección? lo uso en casa 2 veces al día, cuesta Bs 15.600 y talla 42')
+            ->and(StoreChatRules::mask('soy de Caracas y lo vi en la calle'))->toBe('soy de Caracas y lo vi en la calle');
+    });
 });
 
 describe('Los ajustes', function () {
     it('apagado por defecto y con topes en su rango', function () {
         expect(StoreChatRules::settings(null))->toBe(['enabled' => false, 'product_ids' => [], 'daily_answers' => 300, 'per_visitor' => 20, 'support_phone' => '0414-3581111',
-            'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES])
+            'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true])
             ->and(StoreChatRules::settings(['enabled' => true, 'product_ids' => ['5', 5, 'x', 0], 'daily_answers' => 1, 'per_visitor' => 999]))
             ->toBe(['enabled' => true, 'product_ids' => [5], 'daily_answers' => 10, 'per_visitor' => 100, 'support_phone' => '0414-3581111',
-                'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES]);
+                'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true])
+            // chat en las landings: cada cosa nueva con su «apagar»
+            ->and(StoreChatRules::settings(['read_landing' => false, 'unasked_phone' => '0']))->toMatchArray(['read_landing' => false, 'unasked_phone' => false]);
     });
 
     it('sin qué es, para qué sirve o cómo funciona no hay ficha', function () {

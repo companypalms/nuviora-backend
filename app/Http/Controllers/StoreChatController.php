@@ -42,6 +42,9 @@ class StoreChatController extends Controller
             'hours' => 'sometimes|nullable|string|max:' . StoreChatRules::HOURS_MAX,
             // .162: las políticas de la tienda (pago y envíos, el pedido, las ofertas)
             'policies' => 'sometimes|nullable|string|max:' . StoreChatRules::POLICIES_MAX,
+            // chat en las landings: «Leer lo que dice tu landing» y «Guardar el WhatsApp que el cliente escribe sin que se lo pidan»
+            'read_landing' => 'sometimes|boolean',
+            'unasked_phone' => 'sometimes|boolean',
         ]);
         if (array_key_exists('support_phone', $data)) {
             $phone = trim((string) $data['support_phone']);
@@ -82,6 +85,7 @@ class StoreChatController extends Controller
     public function rereadLanding(Request $request, Product $product, LandingText $landing, StoreChatReport $report)
     {
         $data = $request->validate(['url' => 'required|string|max:1000']);
+        abort_unless(StoreChat::settings()['read_landing'], 422, 'El chat no lee tu landing: está apagado en «Ajustes» (Leer lo que dice tu landing).');
         $landing->forget($data['url']);
         $knowledge = $report->knowledge($product, CarbonImmutable::now(), $data['url']);
 

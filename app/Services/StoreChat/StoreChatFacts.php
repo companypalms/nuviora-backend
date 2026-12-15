@@ -22,7 +22,9 @@ use Illuminate\Support\Facades\Cache;
  * - «Cómo se pide hoy», con lo que el formulario ofrece hoy (StorefrontCatalog::chatFacts): dónde se paga al recibir (con
  *   agencia o centro logístico activos y stock), las encomiendas, pagar antes o con una asesora, las ofertas y las tallas;
  *   las demás ciudades, "por encomienda" o "hoy no llega";
- * - lo que dice la landing (LandingText), si se sabe en qué página está el cliente.
+ * - lo que dice la landing (LandingText), si se sabe en qué página está el cliente y «Leer lo que dice tu landing» está
+ *   prendido;
+ * - el «Precio de hoy» es el de 1 unidad que cobra el formulario: si la oferta de 1 unidad tiene descuento, con el descuento.
  */
 class StoreChatFacts
 {
@@ -59,7 +61,8 @@ class StoreChatFacts
                 'key_info' => $profile?->key_info,
             ],
             'price_usd' => (float) $product->price,
-            'price_bs' => StoreChatRules::priceBs((float) $product->price, $rate['rate']),
+            // el precio de 1 unidad que cobra el formulario (con el descuento de su oferta de 1 unidad, si tiene)
+            'price_bs' => StoreChatRules::todayPrice(StoreChatRules::priceBs((float) $product->price, $rate['rate']), $form['offers']),
             // .162: por qué no hay precio (o si la tasa está vieja), para la página del dueño
             'price_issue' => match (true) {
                 (float) $product->price <= 0 => 'no_price',
@@ -84,7 +87,8 @@ class StoreChatFacts
             'support_phone' => $settings['support_phone'],
             'hours' => $settings['hours'],
             'policies' => $settings['policies'],
-            'landing' => $this->landing->read($pageUrl),
+            // «Leer lo que dice tu landing» (Ajustes): apagado, el chat responde solo con la ficha
+            'landing' => $settings['read_landing'] ? $this->landing->read($pageUrl) : null,
         ];
     }
 

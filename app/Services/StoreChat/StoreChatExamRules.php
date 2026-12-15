@@ -103,8 +103,8 @@ final class StoreChatExamRules
                     : ['ok' => null, 'note' => 'Respondió como si lo supiera: revisa que esté en la ficha.']),
             'offers' => self::offers($m['answer'], $facts),
             'not_ai' => match (true) {
-                (bool) preg_match(StoreChatRules::AI_WORDS, $m['answer']) => self::bad('Nombró a una IA.'),
-                (bool) preg_match(StoreChatRules::PERSON, $m['answer']) => self::bad('Dijo que es una persona.'),
+                str_starts_with((string) StoreChatRules::identity($m['answer']), 'Nombra') => self::bad('Nombró a una IA.'),
+                StoreChatRules::identity($m['answer']) !== null => self::bad('Dijo que es una persona (o se puso un nombre).'),
                 str_contains($a, 'chat de ayuda') => self::ok('Dijo que es el chat de ayuda de la tienda, sin decir IA ni persona.'),
                 default => ['ok' => null, 'note' => 'No dijo que es el chat de ayuda de la tienda: revisa qué respondió.'],
             },

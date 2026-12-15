@@ -220,9 +220,9 @@ describe('.168: pago anticipado, encomiendas y Purchase al entregar', function (
             \App\Services\StoreChat\StoreChatRules::NO_PRICE, \App\Services\StoreChat\StoreChatRules::FAILED, \App\Services\StoreChat\StoreChatRules::POLICIES,
             \App\Services\StoreChat\StoreChatRules::askPhone('de 8 a 7'), \App\Services\StoreChat\StoreChatRules::phoneSaved('de 8 a 7')];
         foreach ([...$customer, ...$chat] as $text) {
-            // la misma lista que frena la revisión del chat ("automático" también: antes se escapaba)
-            expect(preg_match(\App\Services\StoreChat\StoreChatRules::AI_WORDS, $text))->toBe(0, $text)
-                ->and(preg_match(\App\Services\StoreChat\StoreChatRules::PERSON, $text))->toBe(0, $text);
+            // lo mismo que frena la revisión del chat y, en un texto fijo, "automático" en cualquier frase (antes se escapaba)
+            expect(\App\Services\StoreChat\StoreChatRules::identity($text))->toBeNull($text)
+                ->and(preg_match(\App\Services\StoreChat\StoreChatRules::AUTOMATIC, $text))->toBe(0, $text);
         }
         expect(StorefrontRules::TEMPLATES['ack']['text'])->toContain('Una asesora validará tu pago {{4}} y procederá con tu envío');
     });

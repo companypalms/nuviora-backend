@@ -105,6 +105,8 @@ class StoreChatReport
             'sizes' => $facts['sizes'],
             'landings' => $this->landing->options($product),
             'landing' => $facts['landing'],
+            // «Leer lo que dice tu landing» (Ajustes): apagado, el chat responde solo con la ficha
+            'landing_on' => StoreChat::settings()['read_landing'],
             'landing_max' => LandingText::MAX,
             'landing_hours' => LandingText::HOURS,
         ];

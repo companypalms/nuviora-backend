@@ -16,6 +16,29 @@ describe('Lo que lee de la landing', function () {
             ->toBe('Talla 42, frasco de 500 g, resultados en 7 días, 2 unidades');
     });
 
+    it('15/12: también Bs.D y VED, y el precio sin moneda después de «Precio», «Antes», «Ahora» u «Oferta»', function () {
+        foreach (['Bs.D 8.394', 'VED 8.394', '8.394,00 Bs.D', 'BsD 8.394'] as $amount) {
+            expect(LandingText::withoutAmounts("Precio {$amount} hoy"))->toBe('Precio hoy', $amount);
+        }
+        expect(LandingText::withoutAmounts('Precio 45.000'))->toBe('')
+            ->and(LandingText::withoutAmounts('Antes 59.900 Ahora 39.900'))->toBe('')
+            ->and(LandingText::withoutAmounts('Oferta 2x 15.000'))->toBe('')
+            ->and(LandingText::withoutAmounts('Precio de hoy: 39.900'))->toBe('')
+            // lo que no es un precio queda
+            ->and(LandingText::withoutAmounts('Ahora 3 veces más rápido, talla 42'))->toBe('Ahora 3 veces más rápido, talla 42');
+    });
+
+    it('15/12: saca las reseñas y los testimonios (nombres de clientes y lo que cuentan); la vista previa de las fotos queda', function () {
+        $html = '<html><body><main><h1>Comprimax</h1><p>Moldea tu cintura</p>'
+            . '<div class="jdgm-rev"><b>María José Pérez</b>, Caracas<p>¡Me encantó! Bajé 3 tallas</p></div>'
+            . '<section id="shopify-section-template--1__testimonials"><p>Carla, Valencia: lo recomiendo</p></section>'
+            . '<div class="product-Reviews-widget"><p>Ana: excelente</p></div><div class="loox-rating">4,8 de 5</div>'
+            . '<div class="product__media-preview"><p>Usa tu talla de siempre</p></div>'
+            . '<span class="price">Bs.D 8.394,00</span></main></body></html>';
+
+        expect(LandingText::clean($html))->toBe("Comprimax\nMoldea tu cintura\nUsa tu talla de siempre");
+    });
+
     it('saca scripts, estilos, menú, pie, formularios y botones; una línea por bloque, sin repetidas ni montos', function () {
         $html = '<!doctype html><html><head><title>Solo Brillo</title><style>.x{color:red}</style><script>var precio = 29.99;</script></head><body>'
             . '<div id="shopify-section-sections--1__header" class="shopify-section shopify-section-group-header-group"><a href="/">Inicio</a> <a href="/c">Catálogo</a></div>'

@@ -22,7 +22,8 @@ use Throwable;
  *
  * - Solo lee direcciones de «Direcciones de tu tienda» (Formulario de la tienda › Ajustes), nunca otra; una página que
  *   manda a otra dirección que no está ahí tampoco se lee.
- * - Saca los scripts, los estilos, el menú, el pie y los botones; junta los espacios; quita todo monto (en dólares y en
+ * - Saca los scripts, los estilos, el menú, el pie, los botones y las reseñas (nombres de clientes y testimonios: el chat
+ *   nunca los da); junta los espacios; quita todo monto (en dólares y en
  *   bolívares) y los % de descuento (si no, la revisión los tomaría por números permitidos y el chat podría dar el precio de
  *   la página en vez del del formulario); tapa teléfonos y correos; corta en 6.000 letras.
  * - Se guarda 24 horas por dirección («Volver a leer» la borra). Si falla, el chat sigue sin ese texto y «Lo que sabe el
@@ -45,6 +46,12 @@ class LandingText
     private const VISIT_DAYS = 30;
 
     private const OPTIONS_MINUTES = 10;
+
+    /**
+     * Un bloque de reseñas o testimonios, por su class o su id (Judge.me, Loox, Shopify Product Reviews, Stamped, Yotpo,
+     * Okendo, Rivyo o los del tema). "preview" no cuenta (la vista previa de las fotos del producto).
+     */
+    private const REVIEWS = '/(?<!p)review|testimon|rese(?:ñ|n)a|opinion|jdgm|judge-?me|loox|\bspr-|stamped|yotpo|okendo|rivyo/iu';
 
     /**
      * Lo que dice la página (de la caché si se leyó en las últimas 24 horas). null: sin dirección.
@@ -164,7 +171,15 @@ class LandingText
                 . '|//cart-drawer|//cart-notification|//menu-drawer|//header-drawer|//predictive-search|//details-modal'
                 . '|//*[contains(@class, "shopify-section-group-header-group") or contains(@class, "shopify-section-group-footer-group")]'
                 . '|//*[starts-with(@id, "shopify-section-") and (contains(@id, "header") or contains(@id, "footer") or contains(@id, "announcement"))]');
-            foreach ($drop ? iterator_to_array($drop) : [] as $node) {
+            $nodes = $drop ? iterator_to_array($drop) : [];
+            // las reseñas y los testimonios: traen nombres de clientes y lo que cuentan; el chat nunca da testimonios y eso no se
+            // le manda a la IA
+            foreach ($xp->query('//body//*[(@class or @id) and not(self::main)]') ?: [] as $node) {
+                if ($node instanceof \DOMElement && preg_match(self::REVIEWS, $node->getAttribute('class') . ' ' . $node->getAttribute('id'))) {
+                    $nodes[] = $node;
+                }
+            }
+            foreach ($nodes as $node) {
                 $node->parentNode?->removeChild($node);
             }
             $body = $dom->getElementsByTagName('body')->item(0) ?? $dom->documentElement;
@@ -198,15 +213,21 @@ class LandingText
 
     /**
      * Sin montos ni % de descuento (PHP puro): "$29,99", "29.99$", "USD 30", "30 dólares", "Bs 8.394", "8.394,00 Bs.",
-     * "50% OFF" y "-50 %" se quitan; los demás números (tallas, gramos, días) quedan.
+     * "Bs.D 8.394", "VED 8.394", "50% OFF" y "-50 %" se quitan; también el número que va después de "Precio", "Antes",
+     * "Ahora", "Oferta", "Total" o "Solo por" ("Precio 45.000", "Antes 59.900 Ahora 39.900", "Oferta 2x 15.000"). Los demás
+     * números (tallas, gramos, días) quedan.
      */
     public static function withoutAmounts(string $text, bool $keepLines = false): string
     {
-        $currency = '(?:US\$|U\$S|USD|\$|€|EUR|VES|VEF|REF\.?|Bs\.?(?:\s?[SF]\b\.?)?)';
+        $bs = 'Bs\.?(?:\s?[SFD]\b\.?)?';
+        $currency = '(?:US\$|U\$S|USD|\$|€|EUR|VES|VED|VEF|REF\.?|' . $bs . ')';
         $text = (string) preg_replace([
             '/(?<![\p{L}\d])' . $currency . '\s*\d[\d.,]*/iu',
-            '/\d[\d.,]*\s*(?:US\$|USD|\$|€|EUR|euros?|d[oó]lares?|bol[ií]vares?|Bs\.?(?:\s?[SF]\b\.?)?|VES|VEF|REF)(?![\p{L}])/iu',
+            '/\d[\d.,]*\s*(?:US\$|USD|\$|€|EUR|euros?|d[oó]lares?|bol[ií]vares?|' . $bs . '|VES|VED|VEF|REF)(?![\p{L}])/iu',
             '/[-−–]?\s*\d+(?:[.,]\d+)?\s*%\s*(?:OFF\b|de\s+descuento\b|dcto\b\.?|desc\b\.?)?/iu',
+            // un precio sin moneda, después de su palabra (de 2 cifras o más: "Ahora 3 veces más rápido" queda)
+            '/(?<![\p{L}])(?:precio(?:\s+(?:de\s+)?(?:hoy|especial|normal|regular|final|oferta))?|antes|ahora|oferta|total|valor|pvp|por\s+s[oó]lo|s[oó]lo\s+por|a\s+s[oó]lo)'
+                . '\s*:?\s*(?:\d+\s*[x×]\s*)?\d[\d.,]*\d/iu',
         ], ' ', $text);
 
         $text = (string) preg_replace(['/\(\s*\)/u', '/ {2,}/u'], ['', ' '], $text);
