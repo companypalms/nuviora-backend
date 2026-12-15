@@ -44,11 +44,13 @@ class AgencyHolds
     public function desired(int $agencyId): array
     {
         $out = [];
+        $orders = []; // los pedidos ya retenidos por su venta no reportada: su pieza no se retiene otra vez (la venta ya la incluye)
         if (SchemaCheck::hasTable('delivery_checks')) {
             $checks = DeliveryCheck::where('agency_id', $agencyId)->whereNotNull('alarm_at')
                 ->where(fn ($q) => $q->whereNull('decision')->orWhere('decision', 'wait'))->get();
             foreach ($checks as $c) {
                 $out["check:{$c->id}"] = ['amount' => UnreportedSales::salePrice((int) $c->order_id), 'check_id' => (int) $c->id, 'case_id' => null];
+                $orders[(int) $c->order_id] = true;
             }
         }
         if (SchemaCheck::hasTable('custody_cases')) {
@@ -57,6 +59,9 @@ class AgencyHolds
                 ->where(fn ($q) => $q->where('status', 'missing')->orWhere('no_reason', 'client_has')
                     ->orWhere(fn ($w) => $w->where('status', 'late')->where('late_at', '<', $today)))->get();
             foreach ($cases as $c) {
+                if (isset($orders[(int) $c->order_id])) {
+                    continue;
+                }
                 $out["case:{$c->id}"] = ['amount' => round(max(1, $c->remaining()) * AgencyCharges::salePrice($c), 2), 'check_id' => null, 'case_id' => (int) $c->id];
             }
         }

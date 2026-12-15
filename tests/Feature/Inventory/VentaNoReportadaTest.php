@@ -221,6 +221,17 @@ describe('lo retenido en el cierre', function () {
         expect(app(ClosureList::class)->present($next->fresh(), \App\Models\AgencyClosureSetting::make(['agency_id' => 4]))['to_pay'])->toBe(50.0);
     });
 
+    it('el pedido que ya está retenido por la venta no reportada no se retiene otra vez por su pieza', function () {
+        vnrAlarma();
+        CustodyCase::forceCreate(['kind' => 'return', 'order_id' => 701, 'warehouse_id' => 2, 'agency_id' => 4, 'product_id' => 50, 'quantity' => 1,
+            'status' => 'late', 'why' => 'Cancelado', 'left_at' => '2026-12-12 10:00:00', 'due_at' => '2026-12-12 19:00:00', 'late_at' => '2026-12-13 20:00:00']);
+        vnrCierre('2026-12-08', AgencyWeeklyClosure::READY);
+
+        app(AgencyHolds::class)->syncAgency(4);
+
+        expect(AgencyCharge::where('kind', 'hold')->pluck('hold_key')->all())->toBe(['check:' . DeliveryCheck::sole()->id]);
+    });
+
     it('también se retiene la pieza vencida que el dueño todavía no decide', function () {
         ClienteBase::pedido(720, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Novedades', 'Cancelado']);
         CustodyCase::forceCreate(['kind' => 'return', 'order_id' => 720, 'warehouse_id' => 2, 'agency_id' => 4, 'product_id' => 50, 'quantity' => 1,
