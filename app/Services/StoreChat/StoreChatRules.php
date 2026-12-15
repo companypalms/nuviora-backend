@@ -389,7 +389,7 @@ final class StoreChatRules
         $other = $facts['other_cities'] ?? [];
         $courier = $facts['courier'] ?? null;
         if (!($facts['available'] ?? true) || ($cities === [] && $courier === null)) {
-            return ['Hoy no hay unidades para pedirlo en la página. No prometas cuándo llega ni cuándo hay: pide su WhatsApp (regla 2).'];
+            return ['Hoy no hay unidades para pedirlo en la página: no prometas cuándo llega ni cuándo hay; pide su WhatsApp para que una asesora le escriba.'];
         }
         $lines = [];
         if ($cities !== []) {

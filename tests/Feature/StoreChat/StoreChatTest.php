@@ -628,7 +628,7 @@ describe('El chat en las landings, paso 1: lo mismo que el formulario (15/12/202
 
         $facts = ($this->facts)();
         expect($facts)->cities->toBe([])->available->toBeFalse()
-            ->and(StoreChatRules::howLines($facts))->toBe(['Hoy no hay unidades para pedirlo en la página. No prometas cuándo llega ni cuándo hay: pide su WhatsApp (regla 2).']);
+            ->and(StoreChatRules::howLines($facts))->toBe(['Hoy no hay unidades para pedirlo en la página: no prometas cuándo llega ni cuándo hay; pide su WhatsApp para que una asesora le escriba.']);
     });
 
     it('con las encomiendas prendidas, el resto del país va por encomienda (MRW o Zoom, pagada antes); el Express nunca', function () {

@@ -66,7 +66,7 @@ describe('Lo que sabe la IA', function () {
             ->toBe(['Todo el país: por encomienda con MRW, pagada antes con pago móvil. Se retira en la oficina y el envío es gratis.'])
             // sin stock en ninguna parte: no promete cuándo llega
             ->and(StoreChatRules::howLines(storeFacts(['cities' => [], 'courier' => null, 'available' => false])))
-            ->toBe(['Hoy no hay unidades para pedirlo en la página. No prometas cuándo llega ni cuándo hay: pide su WhatsApp (regla 2).']);
+            ->toBe(['Hoy no hay unidades para pedirlo en la página: no prometas cuándo llega ni cuándo hay; pide su WhatsApp para que una asesora le escriba.']);
     });
 
     it('las ofertas sin 1 unidad, las tallas y sin precio en bolívares', function () {

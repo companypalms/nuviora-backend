@@ -241,7 +241,7 @@ class LandingText
                 return self::fail($url, 'La página no tiene texto que leer.');
             }
 
-            return ['url' => $url, 'ok' => true, 'text' => $text, 'at' => now()->toDateTimeString(), 'error' => null];
+            return ['url' => $url, 'ok' => true, 'text' => $text, 'at' => now()->toIso8601String(), 'error' => null];
         } catch (Throwable $e) {
             return self::fail($url, 'La página no respondió (se esperó ' . self::TIMEOUT_SECONDS . ' segundos).');
         }
@@ -288,6 +288,6 @@ class LandingText
 
     private static function fail(string $url, string $error): array
     {
-        return ['url' => $url, 'ok' => false, 'text' => '', 'at' => now()->toDateTimeString(), 'error' => $error];
+        return ['url' => $url, 'ok' => false, 'text' => '', 'at' => now()->toIso8601String(), 'error' => $error];
     }
 }
