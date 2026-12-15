@@ -32,6 +32,7 @@ use Carbon\CarbonImmutable;
  * - `.233`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
  * - La ficha obligatoria (.238; dueño, 15/12/2026): «Completa la ficha de …», solo cuando a un producto que se anuncia le falta (y
  *   tildada el día que completaste la última).
+ * - Plan «.236»: las órdenes abiertas que siguen con una cuenta de pago móvil desactivada, solo si hay alguna.
  */
 final class ReminderRules
 {
@@ -138,6 +139,14 @@ final class ReminderRules
             'title' => 'Pedidos en «Nuevo» con vendedora',
             'help' => 'Un pedido en «Nuevo» con una vendedora puesta no lo ve nadie: ella no tiene esa columna y el reparto lo salta porque ya tiene vendedora.',
             'link' => '/ordenes',
+        ],
+        // Plan «.236» (dinero-17, dueño 14/12/2026): una cuenta de pago móvil desactivada que todavía tienen órdenes abiertas (solo
+        // sale si hay alguna; también si la desactivó el Gerente, que no puede pasarlas)
+        'payment_accounts_off' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Órdenes con una cuenta desactivada',
+            'help' => 'Una cuenta de pago móvil desactivada todavía la tienen órdenes abiertas: la agencia les dice «pide la cuenta a la vendedora». Pásalas a otra cuenta con «Pasar sus órdenes abiertas a otra cuenta».',
+            'link' => '/admin/tasa-y-pagos?seccion=cuentas',
         ],
         // .200 (dueño, 05/12/2026): la revisión de la noche encontró algo nuevo que no cuadra (solo sale si hay algo)
         'inventory_ledger' => [
@@ -867,6 +876,23 @@ final class ReminderRules
                     'note' => $o['product'] !== '' ? $o['product'] : null,
                 ], array_slice($waiting, 0, 20));
                 $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
+                break;
+
+            case 'payment_accounts_off':
+                $off = $isToday ? ($facts['payment_accounts_off'] ?? []) : [];
+                if ($off === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = array_sum(array_map(fn (array $a) => (int) $a['open'], $off));
+                $out['title'] = $n === 1 ? '1 orden sigue con una cuenta desactivada' : "{$n} órdenes siguen con una cuenta desactivada";
+                $out['details'] = 'La agencia les dice «pide la cuenta a la vendedora» hasta que las pases a otra cuenta.';
+                $out['lines'] = array_map(fn (array $a) => [
+                    'label' => (string) $a['name'],
+                    'value' => (int) $a['open'] === 1 ? '1 orden' : "{$a['open']} órdenes",
+                    'note' => null,
+                ], array_slice($off, 0, 20));
+                $out['actions'] = [['label' => 'Ir a Cuentas de la empresa', 'link' => $rule['link']]];
                 break;
 
             case 'nuevo_con_vendedora':

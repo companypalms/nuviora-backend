@@ -680,6 +680,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::apiResource('company-accounts', CompanyAccountController::class)->only(['store', 'update'])->middleware('role:Admin,Gerente,Master');
     // Plan «.236» (datos-2): borrar, solo el Admin y solo una cuenta que nunca se usó (el controlador lo revisa)
     Route::delete('company-accounts/{company_account}', [CompanyAccountController::class, 'destroy'])->middleware('role:Admin');
+    // Plan «.236» (dinero-17): «Pasar sus órdenes abiertas a otra cuenta», solo el Admin (cambiar la cuenta de una orden es suyo)
+    Route::post('company-accounts/{companyAccount}/move-open-orders', [CompanyAccountController::class, 'moveOpenOrders'])->middleware('role:Admin');
 
     /**---------------------
      * CONCILIACIÓN de pagos digitales con los extractos (documento de Fran del 2026-10-06, Módulo 1). Los extractos

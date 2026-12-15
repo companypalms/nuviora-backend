@@ -252,3 +252,34 @@ describe('.234: los comprobantes en «Tu día»', function () {
         expect(ReminderRules::occurrence('approvals', '2026-12-15', '2026-12-15', ['approvals' => ['receipts' => 1]])['lines'])->toBe([]);
     });
 });
+
+// Plan .236 (dinero-17, dueño 14/12/2026): mientras alguna orden abierta siga con una cuenta de pago móvil desactivada, el Admin
+// lo ve en «Tu día» (también si la desactivó el Gerente), con cada cuenta y cuántas tiene. Se va sola cuando no queda ninguna.
+describe('Órdenes con una cuenta desactivada (.236)', function () {
+    it('dice cuántas órdenes, cada cuenta y adónde ir', function () {
+        $facts = ['payment_accounts_off' => [['id' => 1, 'name' => 'Banesco Juan', 'open' => 3], ['id' => 2, 'name' => 'Mercantil', 'open' => 1]]];
+        $o = ReminderRules::occurrence('payment_accounts_off', '2026-12-14', '2026-12-14', $facts);
+        expect($o['title'])->toBe('4 órdenes siguen con una cuenta desactivada')
+            ->and($o['details'])->toBe('La agencia les dice «pide la cuenta a la vendedora» hasta que las pases a otra cuenta.')
+            ->and($o['lines'])->toBe([['label' => 'Banesco Juan', 'value' => '3 órdenes', 'note' => null], ['label' => 'Mercantil', 'value' => '1 orden', 'note' => null]])
+            ->and($o['actions'])->toBe([['label' => 'Ir a Cuentas de la empresa', 'link' => '/admin/tasa-y-pagos?seccion=cuentas']])
+            ->and($o['hidden'] ?? false)->toBeFalse();
+    });
+
+    it('con una sola orden, en singular', function () {
+        $o = ReminderRules::occurrence('payment_accounts_off', '2026-12-14', '2026-12-14', ['payment_accounts_off' => [['id' => 1, 'name' => 'A', 'open' => 1]]]);
+        expect($o['title'])->toBe('1 orden sigue con una cuenta desactivada');
+    });
+
+    it('sin ninguna, u otro día, no sale', function () {
+        expect(ReminderRules::occurrence('payment_accounts_off', '2026-12-14', '2026-12-14', ['payment_accounts_off' => []])['hidden'] ?? false)->toBeTrue()
+            ->and(ReminderRules::occurrence('payment_accounts_off', '2026-12-14', '2026-12-14', [])['hidden'] ?? false)->toBeTrue()
+            ->and(ReminderRules::occurrence('payment_accounts_off', '2026-12-13', '2026-12-14',
+                ['payment_accounts_off' => [['id' => 1, 'name' => 'A', 'open' => 1]]])['hidden'] ?? false)->toBeTrue();
+    });
+
+    it('va en la rutina diaria y se tilda sola', function () {
+        expect(ReminderRules::RULES['payment_accounts_off'])->toMatchArray(['type' => 'task', 'group' => 'daily', 'repeat' => 'daily',
+            'accumulates' => false, 'auto' => true, 'link' => '/admin/tasa-y-pagos?seccion=cuentas']);
+    });
+});

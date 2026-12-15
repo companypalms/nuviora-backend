@@ -6,6 +6,9 @@ use App\Constants\OrderStatus;
 use App\Models\CompanyAccount;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
+use App\Models\ReceiptCheck;
+use App\Services\Calendar\Calendar;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +18,8 @@ use Illuminate\Support\Facades\DB;
  * entra a una sola cuenta). Cuando la vendedora registra un pago por Pago Móvil, la orden recibe su cuenta
  * (PaymentAccountRules: la que menos Bs lleva hoy) y se queda con ella; el Admin la puede cambiar a mano. La plantilla
  * que copia la agencia y el cuadro de cuentas de la orden muestran esa.
+ * Plan «.236» (dinero-17, dueño 14/12/2026): una cuenta desactivada ya no se da; el Admin pasa todas sus órdenes abiertas a
+ * otra cuenta de una vez (moveOpenOrders) y, mientras quede alguna, lo ve en «Tu día» (inactiveWithOpenOrders).
  */
 class PaymentAccounts
 {
@@ -161,6 +166,112 @@ class PaymentAccounts
         }
 
         return $out;
+    }
+
+    // --- Plan «.236» (dinero-17, dueño 14/12/2026): «Pasar sus órdenes abiertas a otra cuenta» ---
+
+    /**
+     * Las órdenes abiertas de esas cuentas: tienen un pago por pago móvil, no están entregadas, canceladas ni rechazadas, no
+     * pagaron por adelantado y no tienen un comprobante en Bs aceptado (el mismo «aceptado» de la conciliación,
+     * DayBuilder::accepted). Las que ya le pagaron a la cuenta se quedan con ella: si se movieran, la conciliación buscaría su
+     * pago en el extracto de la otra cuenta.
+     */
+    public function openOrders(array $accountIds): Builder
+    {
+        return $this->withPagoMovil($accountIds)->whereDoesntHave('paymentReceipts.check', fn ($q) => self::acceptedBs($q));
+    }
+
+    /** Las abiertas que ya le pagaron a esa cuenta (comprobante en Bs aceptado): se quedan con ella. */
+    public function paidToAccount(int $accountId): int
+    {
+        return $this->withPagoMovil([$accountId])->whereHas('paymentReceipts.check', fn ($q) => self::acceptedBs($q))->count();
+    }
+
+    /** Cuántas órdenes abiertas tiene cada cuenta (las que no tienen ninguna no están). @return array<int, int> */
+    public function openCounts(array $accountIds): array
+    {
+        if ($accountIds === []) {
+            return [];
+        }
+
+        return $this->openOrders($accountIds)->toBase()->groupBy('payment_account_id')
+            ->selectRaw('payment_account_id AS id, COUNT(*) AS n')->pluck('n', 'id')
+            ->mapWithKeys(fn ($n, $id) => [(int) $id => (int) $n])->all();
+    }
+
+    /**
+     * Para «Tu día» (la tarea «N órdenes siguen con una cuenta desactivada»): las cuentas de pago móvil desactivadas que todavía
+     * tienen órdenes abiertas.
+     * @return list<array{id: int, name: string, open: int}>
+     */
+    public function inactiveWithOpenOrders(): array
+    {
+        $inactive = CompanyAccount::where('method', self::KIND)->where('is_active', false)->orderBy('id')->get(['id', 'name']);
+        $counts = $this->openCounts($inactive->pluck('id')->all());
+
+        return $inactive->filter(fn (CompanyAccount $a) => ($counts[$a->id] ?? 0) > 0)
+            ->map(fn (CompanyAccount $a) => ['id' => (int) $a->id, 'name' => (string) $a->name, 'open' => $counts[$a->id]])->values()->all();
+    }
+
+    /**
+     * Pasa las órdenes abiertas de $from a $to o, sin $to, las reparte entre las que reciben órdenes (cada una a la que menos Bs
+     * lleva hoy, PaymentAccountRules::spread). Cada orden lo anota en su historial. Si el cliente ya había recibido la cuenta
+     * vieja en el aviso «Antes de recibir» y el pedido va en camino, le sale otra vez con la nueva (lo mismo que al cambiarla a
+     * mano, change()). Con el candado de siempre, para que no choque con una orden que recibe su cuenta en ese momento.
+     * @return array{moved: array<int, int>, kept: int} moved: por orden, la cuenta nueva; kept: las que ya le pagaron a $from
+     */
+    public function moveOpenOrders(CompanyAccount $from, ?CompanyAccount $to, ?int $userId): array
+    {
+        $result = Cache::lock('payment-account-pick', 60)->block(10, function () use ($from, $to, $userId) {
+            $orders = $this->openOrders([$from->id])->with('payments')->orderBy('id')->get();
+            $kept = $this->paidToAccount($from->id);
+            if ($orders->isEmpty()) {
+                return ['moved' => [], 'kept' => $kept];
+            }
+            if ($to) {
+                $picked = $orders->mapWithKeys(fn (Order $o) => [$o->id => $to->id])->all();
+                $accounts = collect([$to]);
+            } else {
+                $accounts = $this->candidates();
+                $bs = $orders->mapWithKeys(fn (Order $o) => [$o->id => PaymentAccountRules::orderBs($o->payments)])->all();
+                $picked = PaymentAccountRules::spread($this->load($accounts), $bs, now()->toDateTimeString());
+            }
+            $moved = [];
+            foreach ($orders as $order) {
+                $account = isset($picked[$order->id]) ? $accounts->firstWhere('id', $picked[$order->id]) : null;
+                if ($account) {
+                    $this->assign($order, $account, $userId, $from);
+                    $moved[$order->id] = (int) $account->id;
+                }
+            }
+
+            return ['moved' => $moved, 'kept' => $kept];
+        });
+        foreach (array_keys($result['moved']) as $orderId) {
+            try {
+                app(\App\Services\Clients\PayNotices::class)->onAccountChanged(Order::find($orderId));
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+        Calendar::forgetToday();
+
+        return $result;
+    }
+
+    /** Las órdenes de esas cuentas que siguen abiertas y pagan por pago móvil (con o sin comprobante). */
+    private function withPagoMovil(array $accountIds): Builder
+    {
+        return Order::query()->whereIn('orders.payment_account_id', $accountIds)->whereNull('orders.prepaid_at')
+            ->whereHas('payments', fn ($q) => $q->where('method', self::METHOD))
+            ->whereDoesntHave('status', fn ($q) => $q->whereIn('description', self::CLOSED));
+    }
+
+    /** Un comprobante en Bs que el sistema da por recibido: cuadra, cuadra con advertencia o lo aprobó administración. */
+    private static function acceptedBs($query): void
+    {
+        $query->whereIn('kind', ['pago_movil', 'transferencia'])
+            ->where(fn ($q) => $q->whereIn('status', [ReceiptCheck::OK, ReceiptCheck::WARNING])->orWhereNotNull('reviewed_at'));
     }
 
     private function assign(Order $order, CompanyAccount $account, ?int $userId, ?CompanyAccount $from = null): void

@@ -278,6 +278,13 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // Plan «.236» (dinero-17): las cuentas de pago móvil desactivadas que todavía tienen órdenes abiertas (si falla, el
+        // recordatorio no sale)
+        try {
+            $facts['payment_accounts_off'] = app(\App\Services\Payments\PaymentAccounts::class)->inactiveWithOpenOrders();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .233: las relecturas de Meta que no terminaron bien (si falla, el recordatorio no sale)
         try {
             $facts['meta_recheck'] = app(\App\Services\Meta\RecheckWatch::class)->missing($now);
