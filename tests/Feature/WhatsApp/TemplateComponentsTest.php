@@ -11,7 +11,7 @@ use Tests\Support\ChatsBase;
 use Tests\Support\ClienteBase;
 use Tests\Support\PedidosBase;
 
-// Chats de WhatsApp (plan .232, whatsapp-14; dueño, 14/12/2026): «El chat del pedido manda la plantilla con datos equivocados».
+// Chats de WhatsApp (.240, whatsapp-14; dueño, 14/12/2026): «El chat del pedido manda la plantilla con datos equivocados».
 // El servidor arma la plantilla igual desde «WhatsApp CRM» y desde el chat del pedido (WhatsappTemplate::sendComponents). Antes
 // el chat del pedido le ponía la primera variable a un encabezado sin {{n}} y Meta la rechazaba. La ventana con casillas y vista
 // previa del panel (TemplateSendDialog) se prueba a mano. En la base en memoria; Meta de mentira.
@@ -46,7 +46,7 @@ describe('WhatsappTemplate::sendComponents', function () {
         ]);
     });
 
-    // Revisión de la .232 (15/12/2026): lo que todavía NO se arregla, para que la guía no lo prometa. Un encabezado de foto no
+    // Revisión de la .240 (15/12/2026): lo que todavía NO se arregla, para que la guía no lo prometa. Un encabezado de foto no
     // tiene {{n}}, así que no se manda (ni la foto ni la primera variable, como hacía antes el chat del pedido). Meta pide la foto
     // al enviar: esa plantilla sigue sin salir desde los dos chats, como ya pasaba en «WhatsApp CRM». Si algún día se manda la foto,
     // esta prueba se cambia junto con la regla 50 de whatsapp-y-n8n.

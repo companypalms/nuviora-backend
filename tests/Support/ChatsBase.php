@@ -10,9 +10,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Chats de WhatsApp (plan `.232`): la base de sus pruebas (tests/Feature/WhatsApp). Arma lo de ClienteBase (los pedidos con sus
+ * Chats de WhatsApp (`.240`): la base de sus pruebas (tests/Feature/WhatsApp). Arma lo de ClienteBase (los pedidos con sus
  * observers, la conversación con su pestaña, los ajustes, la auditoría y la pregunta «¿Te lo entregaron?» de la .229) y le suma
- * las 4 migraciones de la .232, corridas de verdad (así también se prueban). Meta es de mentira (ClienteBase::meta: cada envío
+ * las 4 migraciones de la .240, corridas de verdad (así también se prueban). Meta es de mentira (ClienteBase::meta: cada envío
  * contesta «wamid.N»). En la base en memoria: no toca la base local ni Meta.
  */
 final class ChatsBase

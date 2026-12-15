@@ -34,10 +34,10 @@ class WhatsappMessageReceived implements ShouldBroadcast
         $client = $this->message->client;
         $clientId = $this->message->client_id ?? $this->message->order?->client_id;
 
-        // .232 (whatsapp-16): la pestaña se calcula con la regla de las pestañas (solo cuenta lo de una persona). Antes salía de
+        // .240 (whatsapp-16): la pestaña se calcula con la regla de las pestañas (solo cuenta lo de una persona). Antes salía de
         // la conversación guardada, y con «Orden Entregado» (que la cierra) mandaba 'follow_up' por defecto
         $bucket = 'follow_up';
-        // .232 (whatsapp-1): la dueña del chat (WhatsApp\ChatOwner), la misma regla de «WhatsApp CRM». Con clients.agent_id
+        // .240 (whatsapp-1): la dueña del chat (WhatsApp\ChatOwner), la misma regla de «WhatsApp CRM». Con clients.agent_id
         // desincronizado, la vendedora perdía el botón verde y la campanita de un cliente suyo (BroadcastMonitor lo descarta)
         $agentId = $client?->agent_id ?? $this->message->order?->agent_id;
         try {

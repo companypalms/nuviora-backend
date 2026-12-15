@@ -16,7 +16,7 @@ use Tests\Support\ChatsBase;
 use Tests\Support\ClienteBase;
 use Tests\Support\PedidosBase;
 
-// Chats de WhatsApp (plan .232, whatsapp-12; dueño, 14/12/2026): «Cuando el dueño mira un chat, la vendedora pierde el «sin
+// Chats de WhatsApp (.240, whatsapp-12; dueño, 14/12/2026): «Cuando el dueño mira un chat, la vendedora pierde el «sin
 // leer»». Solo la dueña del chat lo marca leído al abrirlo; el Admin, el Gerente, el Master y la líder que solo miran no se lo
 // quitan. Contestar (desde «WhatsApp CRM» o desde el chat del pedido) sí lo deja leído para todas, con el aviso en vivo a la
 // lista y al botón verde de «Órdenes». Lo privado de la .229 (la agencia no se entera de cuándo se habla con el cliente

@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\Log;
 class CrmAssignmentService
 {
     /**
-     * .232 (whatsapp-2, regla 57; dueño, 14/12/2026): el reparto al abrir. Quien escribió en estas horas sin pedido y sin
+     * .240 (whatsapp-2, regla 57; dueño, 14/12/2026): el reparto al abrir. Quien escribió en estas horas sin pedido y sin
      * vendedora (o con su vendedora desactivada) recibe una del turno cuando hay alguna tienda abierta.
      */
     public const WAITING_HOURS = 72;
@@ -41,7 +41,7 @@ class CrmAssignmentService
     }
 
     /**
-     * Le da vendedora por turnos al chat que no tiene dueña o cuya dueña está desactivada (.232: la dueña es la de
+     * Le da vendedora por turnos al chat que no tiene dueña o cuya dueña está desactivada (.240: la dueña es la de
      * WhatsApp\ChatOwner, no solo clients.agent_id). Con todo cerrado no hace nada: lo reparte al abrir distributeWaiting().
      */
     public static function assignNextAgent($client, ?int $by = null)
@@ -142,7 +142,7 @@ class CrmAssignmentService
     }
 
     /**
-     * .232 (whatsapp-2, regla 57): al abrir, los que escribieron sin vendedora. Con «Repartir al abrir» encendido, alguna tienda
+     * .240 (whatsapp-2, regla 57): al abrir, los que escribieron sin vendedora. Con «Repartir al abrir» encendido, alguna tienda
      * abierta y vendedoras en el roster, reparte por turnos a quienes escribieron en las últimas 72 horas y no tienen dueña (o
      * la tienen desactivada): los leads sin pedido y los clientes de una desactivada. No toca a quien tiene un pedido abierto
      * sin vendedora: a ese lo reparte su pedido (pedidos-y-reparto › reglas 18 y 19). Correrlo otra vez no reparte a nadie más.

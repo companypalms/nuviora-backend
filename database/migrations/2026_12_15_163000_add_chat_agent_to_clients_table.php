@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Chats de WhatsApp (plan `.232`, whatsapp-1 y whatsapp-2; dueño, 14/12/2026). `clients.chat_agent_id` = la dueña del chat
+ * Chats de WhatsApp (`.240`, whatsapp-1 y whatsapp-2; dueño, 14/12/2026). `clients.chat_agent_id` = la dueña del chat
  * puesta a mano («Reasignar Agente» con el pedido cerrado) o por reemplazo (el cliente de una vendedora desactivada que
  * escribe). Vacía = el chat sigue al último pedido con vendedora, como siempre (WhatsApp\ChatOwner). Un pedido nuevo con
  * vendedora, o un cambio de vendedora de un pedido, la vuelve a vaciar (OrderObserver): el chat vuelve a seguir al pedido.

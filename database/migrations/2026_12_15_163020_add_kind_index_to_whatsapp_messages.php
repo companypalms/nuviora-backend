@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Chats de WhatsApp (plan `.232`, whatsapp-16; dueño, 14/12/2026: «persona contra automático»). Las pestañas de «WhatsApp CRM»
+ * Chats de WhatsApp (`.240`, whatsapp-16; dueño, 14/12/2026: «persona contra automático»). Las pestañas de «WhatsApp CRM»
  * buscan el último mensaje QUE CUENTA de cada cliente (del cliente, o de una persona nuestra: WhatsappMessage::countsForBucket)
  * con `ORDER BY sent_at DESC, id DESC LIMIT 1`. Con este índice la base lo encuentra sin leer la tabla (unos 400 mil mensajes
  * en producción): trae también is_from_client y message_type. El índice de la .197 (wa_messages_client_sent_idx) no se toca.

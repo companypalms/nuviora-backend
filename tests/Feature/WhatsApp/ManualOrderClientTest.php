@@ -10,7 +10,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\ChatsBase;
 use Tests\Support\PedidosBase;
 
-// Chats de WhatsApp (plan .232, whatsapp-4; dueño, 14/12/2026): «Un pedido hecho a mano crea un cliente repetido». El pedido a
+// Chats de WhatsApp (.240, whatsapp-4; dueño, 14/12/2026): «Un pedido hecho a mano crea un cliente repetido». El pedido a
 // mano busca al cliente por los últimos 10 dígitos del teléfono (como el mensaje que llega, Shopify y el formulario): si esa
 // persona ya escribió por WhatsApp, el pedido queda con ese mismo cliente, y sus respuestas y su ubicación llegan al pedido. Si
 // dos clientes comparten los 10 dígitos, el más viejo (también en el mensaje que llega). En la base en memoria.

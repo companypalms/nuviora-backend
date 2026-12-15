@@ -101,7 +101,7 @@ class WhatsappMessageController extends Controller
 
         if (!$message->is_from_client) {
             if ($request->filled('template_name')) {
-                // .232 (whatsapp-14): la plantilla se arma igual que en «WhatsApp CRM» (WhatsappTemplate::sendComponents). Antes
+                // .240 (whatsapp-14): la plantilla se arma igual que en «WhatsApp CRM» (WhatsappTemplate::sendComponents). Antes
                 // aquí se le ponía vars[0] a un encabezado de texto fijo (sin {{n}}) y Meta la rechazaba. Una plantilla con foto en
                 // el encabezado sigue sin salir, como en el CRM (ver sendComponents)
                 $components = \App\Models\WhatsappTemplate::sendComponents($tpl, is_array($vars) ? $vars : []);
@@ -119,7 +119,7 @@ class WhatsappMessageController extends Controller
 
         $message->refresh();
         $bucket = \App\Services\ConversationBucketService::recalculate($order->client_id);
-        // .232 (whatsapp-12): contestar desde el chat del pedido también deja leído el chat para todas, con el aviso en vivo
+        // .240 (whatsapp-12): contestar desde el chat del pedido también deja leído el chat para todas, con el aviso en vivo
         if (!$message->is_from_client && $order->client) {
             ChatOwner::readOnReply($order->client, $bucket);
         }
@@ -182,7 +182,7 @@ class WhatsappMessageController extends Controller
                     'sent_at' => now(),
                 ]);
                 $bucket = \App\Services\ConversationBucketService::recalculate($order->client_id);
-                // .232 (whatsapp-12): mandar un archivo también es contestar: el chat queda leído para todas
+                // .240 (whatsapp-12): mandar un archivo también es contestar: el chat queda leído para todas
                 if ($order->client) {
                     ChatOwner::readOnReply($order->client, $bucket);
                 }
@@ -218,7 +218,7 @@ class WhatsappMessageController extends Controller
             }
         }
 
-        // .232 (whatsapp-12; dueño, 14/12/2026): al abrirlo, solo la vendedora del pedido o la dueña del chat marca leído. El
+        // .240 (whatsapp-12; dueño, 14/12/2026): al abrirlo, solo la vendedora del pedido o la dueña del chat marca leído. El
         // Admin, el Gerente y el Master que solo miran no se lo quitan a la vendedora (contestar sí: ChatOwner::readOnReply)
         $client = $order->client_id ? \App\Models\Client::find($order->client_id) : null;
         $isOwner = (int) $order->agent_id === (int) $user->id || ($client && ChatOwner::of($client) === (int) $user->id);

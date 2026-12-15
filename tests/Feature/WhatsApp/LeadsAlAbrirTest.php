@@ -12,7 +12,7 @@ use Tests\Support\ChatsBase;
 use Tests\Support\ClienteBase;
 use Tests\Support\PedidosBase;
 
-// Chats de WhatsApp (plan .232, whatsapp-2, regla 57; dueño, 14/12/2026): «Quien escribe con todo cerrado no recibe vendedora».
+// Chats de WhatsApp (.240, whatsapp-2, regla 57; dueño, 14/12/2026): «Quien escribe con todo cerrado no recibe vendedora».
 // Al abrir, cada minuto (whatsapp:repartir-leads), quien escribió en las últimas 72 horas sin pedido y sin vendedora (o con su
 // vendedora desactivada) recibe una del turno. La líder ve en «Mi grupo» cuántos fueron. Se apaga con «Repartir al abrir» (solo
 // el Admin). Encendido al publicar (su migración, con su auditoría). En la base en memoria.

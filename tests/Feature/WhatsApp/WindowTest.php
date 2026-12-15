@@ -8,7 +8,7 @@ use Tests\Support\ChatsBase;
 use Tests\Support\ClienteBase;
 use Tests\Support\PedidosBase;
 
-// Chats de WhatsApp (plan .232, whatsapp-10; dueño, 14/12/2026): «El aviso de la ventana de 24 h no se actualiza». El servidor
+// Chats de WhatsApp (.240, whatsapp-10; dueño, 14/12/2026): «El aviso de la ventana de 24 h no se actualiza». El servidor
 // dice que se cerró la ventana (window_closed) para que la pantalla pase a «24h vencida» y deje el texto en el cuadro. La
 // pantalla (CrmChatArea) no tiene pruebas automáticas: la lista de pruebas a mano del plan la cubre. En la base en memoria.
 

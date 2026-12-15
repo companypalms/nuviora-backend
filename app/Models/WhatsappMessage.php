@@ -19,7 +19,7 @@ class WhatsappMessage extends Model
     const TYPE_SYSTEM     = 'system_event';
 
     /**
-     * Chats de WhatsApp (plan `.232`, whatsapp-16; dueño, 14/12/2026: «persona contra automático»). Para las pestañas de
+     * Chats de WhatsApp (`.240`, whatsapp-16; dueño, 14/12/2026: «persona contra automático»). Para las pestañas de
      * «WhatsApp CRM» solo cuenta lo que escribe una persona: el cliente, o alguien nuestro desde «WhatsApp CRM» o desde el chat
      * del pedido (TYPE_AGENT: texto, plantilla o archivo). Los automáticos (n8n, lo que el sistema manda solo, el PDF) y el
      * aviso «Orden …» (TYPE_SYSTEM) no son respuesta. Vale desde este ajuste (la hora en que se publicó, que pone su migración);
@@ -31,7 +31,7 @@ class WhatsappMessage extends Model
      */
     public const HUMAN_SINCE_SETTING = 'whatsapp.solo_personas_desde';
 
-    /** Sin corte: todo cuenta (como antes de la `.232`). */
+    /** Sin corte: todo cuenta (como antes de la `.240`). */
     public const COUNT_ALL = '9999-12-31 00:00:00';
 
     protected $fillable = [

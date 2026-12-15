@@ -6,7 +6,7 @@ use App\Services\CrmAssignmentService;
 use Illuminate\Console\Command;
 
 /**
- * Chats de WhatsApp (plan `.232`, whatsapp-2, regla 57; dueño, 14/12/2026): «Quien escribe con todo cerrado no recibe
+ * Chats de WhatsApp (`.240`, whatsapp-2, regla 57; dueño, 14/12/2026): «Quien escribe con todo cerrado no recibe
  * vendedora». Cada minuto: con «Repartir al abrir» encendido, alguna tienda abierta y vendedoras en el roster, a quien escribió
  * en las últimas 72 horas sin pedido y sin vendedora (o con su vendedora desactivada) se le da una del turno. Así cubre la
  * apertura sola, la apertura a mano con «Guardar Roster» más tarde y el roster vacío en el momento del mensaje.

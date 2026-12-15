@@ -43,7 +43,7 @@ class OrderObserver
             'description' => 'Orden creada/importada.',
         ]);
 
-        // .232 (whatsapp-1, regla 3): un pedido nuevo con vendedora vuelve a mandar en el chat: se borra la dueña puesta a mano
+        // .240 (whatsapp-1, regla 3): un pedido nuevo con vendedora vuelve a mandar en el chat: se borra la dueña puesta a mano
         // o por reemplazo (con el query builder: no escribe una línea en el historial de cada pedido)
         if ($order->agent_id && $order->client_id && \App\Services\WhatsApp\ChatOwner::enabled()) {
             \App\Models\Client::whereKey($order->client_id)->whereNotNull('chat_agent_id')->update(['chat_agent_id' => null]);
@@ -149,7 +149,7 @@ class OrderObserver
 
                 // --- Sync CRM: Actualizar la propiedad del cliente y de la conversación ---
                 if ($order->client_id && $newValue) {
-                    // .232 (whatsapp-1): el chat vuelve a seguir al pedido (se borra la dueña puesta a mano o por reemplazo)
+                    // .240 (whatsapp-1): el chat vuelve a seguir al pedido (se borra la dueña puesta a mano o por reemplazo)
                     \App\Models\Client::where('id', $order->client_id)->update(['agent_id' => $newValue]
                         + (\App\Services\WhatsApp\ChatOwner::enabled() ? ['chat_agent_id' => null] : []));
                     \App\Models\WhatsappConversation::where('client_id', $order->client_id)

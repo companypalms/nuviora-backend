@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Chats de WhatsApp (plan `.232`, whatsapp-1 y whatsapp-2; dueño, 14/12/2026). Cada vez que un chat cambia de dueña sin que
+ * Chats de WhatsApp (`.240`, whatsapp-1 y whatsapp-2; dueño, 14/12/2026). Cada vez que un chat cambia de dueña sin que
  * cambie un pedido, queda una fila: de quién, a quién, quién lo hizo y el motivo (WhatsApp\ChatOwner::reasonFor, una sola
  * definición):
  * - `lead`: un lead sin pedidos con vendedora que escribió con la tienda abierta y recibió una por turnos;

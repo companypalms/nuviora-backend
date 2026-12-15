@@ -5,7 +5,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Chats de WhatsApp (plan `.232`; dueño, 15/12/2026: «dame la versión ya con los interruptores encendidos para yo no tener que
+ * Chats de WhatsApp (`.240`; dueño, 15/12/2026: «dame la versión ya con los interruptores encendidos para yo no tener que
  * hacer mucho»). Al publicar deja encendidos los dos ajustes nuevos de «WhatsApp CRM»:
  * - `whatsapp.repartir_al_abrir` = '1' (whatsapp-2, regla 57): con alguna tienda abierta, cada minuto, a quien escribió en las
  *   últimas 72 horas sin pedido y sin vendedora (o con su vendedora desactivada) se le da una del turno. Lo apaga el Admin en
@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Schema;
 return new class extends Migration
 {
     // down() busca este texto exacto: no cambiarlo después de que corra en algún lado
-    private const REASON = 'Encendido al publicar los chats de WhatsApp (plan .232; decisión del dueño, 15/12/2026: «dame la versión ya con los interruptores encendidos»).';
+    private const REASON = 'Encendido al publicar los chats de WhatsApp (.240; decisión del dueño, 15/12/2026: «dame la versión ya con los interruptores encendidos»).';
 
     public function up(): void
     {

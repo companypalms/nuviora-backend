@@ -23,11 +23,11 @@ class WhatsappTemplate extends Model
     ];
 
     /**
-     * .232 (whatsapp-14; dueño, 14/12/2026): los componentes que se le mandan a Meta para una plantilla, armados igual desde
+     * .240 (whatsapp-14; dueño, 14/12/2026): los componentes que se le mandan a Meta para una plantilla, armados igual desde
      * «WhatsApp CRM» y desde el chat del pedido (antes el chat del pedido le ponía vars[0] a un encabezado de texto fijo, sin
      * {{n}}, y Meta la rechazaba). Un parámetro por cada {{n}} del encabezado y del cuerpo (vars[n-1], o vacío). Sin la
      * plantilla guardada (o sin sus componentes de Meta), las variables que lleguen van al cuerpo.
-     * OJO (revisión de la .232, 15/12/2026): un encabezado de FOTO, video o documento no se manda (no tiene {{n}}), y Meta pide
+     * OJO (revisión de la .240, 15/12/2026): un encabezado de FOTO, video o documento no se manda (no tiene {{n}}), y Meta pide
      * ese archivo al enviar: esas plantillas siguen sin salir desde los dos chats, como ya pasaba en «WhatsApp CRM». Los envíos
      * automáticos que sí llevan archivo lo arman aparte (DeliveryPdfSender, ReportDelivery).
      */

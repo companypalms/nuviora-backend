@@ -15,7 +15,7 @@ use Tests\Support\ChatsBase;
 use Tests\Support\ClienteBase;
 use Tests\Support\PedidosBase;
 
-// Chats de WhatsApp (plan .232, whatsapp-1; dueño, 14/12/2026): «Un cliente que ya compró no se puede pasar a otra vendedora».
+// Chats de WhatsApp (.240, whatsapp-1; dueño, 14/12/2026): «Un cliente que ya compró no se puede pasar a otra vendedora».
 // «Reasignar Agente» le da el CHAT a otra aunque el pedido esté cerrado (el pedido y su comisión siguen con la anterior), el
 // cliente de una vendedora desactivada pasa a otra del turno cuando escribe, y la dueña del chat es la misma en la lista, en el
 // aviso en vivo y en el leído (WhatsApp\ChatOwner). En la base en memoria; Meta de mentira.

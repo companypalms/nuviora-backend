@@ -13,7 +13,7 @@ use Tests\Support\ChatsBase;
 use Tests\Support\ClienteBase;
 use Tests\Support\PedidosBase;
 
-// Chats de WhatsApp (plan .232, whatsapp-16; dueño, 14/12/2026: «persona contra automático»): «Los mensajes automáticos sacan
+// Chats de WhatsApp (.240, whatsapp-16; dueño, 14/12/2026: «persona contra automático»): «Los mensajes automáticos sacan
 // un chat de «Atención»». Las pestañas cuentan solo lo que escribe una persona (el cliente o alguien nuestro); los automáticos y
 // el aviso «Orden …» no son respuesta. Vale desde el corte (whatsapp.solo_personas_desde, la hora de publicar); lo de antes
 // cuenta como antes. La lista (SQL), los contadores y el cálculo en PHP coinciden. Pregunta del 15/12 (recomendada, mientras
@@ -79,7 +79,7 @@ it('la pestaña sale de lo que escribe una persona, igual en la lista, en el PHP
     expect(bkPestanas($this, 1))->toBe([$esperada, $esperada, $esperada]);
 })->with('casos');
 
-it('con el ajuste vacío, las pestañas cuentan todo, como antes de la .232', function () {
+it('con el ajuste vacío, las pestañas cuentan todo, como antes de la .240', function () {
     Setting::set(WhatsappMessage::HUMAN_SINCE_SETTING, '');
     bkChat(1, false, [[true, BK_CLIENTE, '2026-12-15 10:00:00', null], [false, BK_AUTO, '2026-12-15 10:05:00', null]]);
 

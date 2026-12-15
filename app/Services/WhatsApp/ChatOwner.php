@@ -12,7 +12,7 @@ use App\Services\Clients\DeliveryQuestion;
 use App\Support\SchemaCheck;
 
 /**
- * Chats de WhatsApp (plan `.232`; dueño, 14/12/2026): la DUEÑA de cada chat, con la misma regla en todos lados (quién ve el chat
+ * Chats de WhatsApp (`.240`; dueño, 14/12/2026): la DUEÑA de cada chat, con la misma regla en todos lados (quién ve el chat
  * en «WhatsApp CRM», a quién le llega el aviso en vivo, quién lo marca leído y el reparto).
  *
  * La dueña es:
@@ -24,7 +24,7 @@ use App\Support\SchemaCheck;
  * Un pedido nuevo con vendedora, o un cambio de vendedora de un pedido, borra la dueña puesta (OrderObserver): el chat vuelve a
  * seguir al pedido (regla 3).
  *
- * Si la columna todavía no existe (el código llegó antes que su migración), todo funciona como antes de la `.232`.
+ * Si la columna todavía no existe (el código llegó antes que su migración), todo funciona como antes de la `.240`.
  */
 final class ChatOwner
 {
@@ -48,7 +48,7 @@ final class ChatOwner
     public static function scope($query, array $ids): void
     {
         $ids = array_values(array_map('intval', $ids));
-        // La regla de antes de la .232 (la orden manda, no clients.agent_id):
+        // La regla de antes de la .240 (la orden manda, no clients.agent_id):
         //  A. con algún pedido con vendedora: la del ÚLTIMO pedido que tuvo vendedora;
         //  B. sin ningún pedido con vendedora (un lead, o un pedido todavía sin tomar): la del lead.
         $byOrders = function ($q) use ($ids) {

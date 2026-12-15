@@ -635,7 +635,7 @@ class MyGroupController extends Controller
                     ];
                 })->values(),
             ])->values(),
-            // .232 (whatsapp-2, regla 57; dueño, 14/12/2026): cuántos que escribieron por WhatsApp sin pedido y sin vendedora
+            // .240 (whatsapp-2, regla 57; dueño, 14/12/2026): cuántos que escribieron por WhatsApp sin pedido y sin vendedora
             // recibieron una hoy al abrir (el reparto de whatsapp:repartir-leads), y cuántos fueron a cada una del grupo
             'whatsapp_leads' => $this->whatsappLeads($ids),
         ];
