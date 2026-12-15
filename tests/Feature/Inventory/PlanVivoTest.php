@@ -365,14 +365,27 @@ it('la revisión antes de aprobar: los avisos con números siempre, y la IA (o s
         ->and(implode(' | ', $texts))->toContain('Pusiste 80 de Producto 50; el sistema recomendaba');
 
     config(['services.openai.key' => '']);
-    expect($reviewer->review($plan)['source'])->toBe('example');
+    $sin = $reviewer->review($plan);
+    expect([$sin['source'], $sin['unknown_numbers']])->toBe(['example', []]);
 
+    // Plan «.227» (ia-6; dueño, 14/12/2026: «el texto de la IA del plan pasa por el control de números»; 15/12/2026, pregunta 2
+    // (A): solo $ y %): $400,00 (80 × $5,00) y $20,00 están en los datos; $999,00 y el 45 % no
     config(['services.openai.key' => 'clave-de-prueba']);
-    \Illuminate\Support\Facades\Http::fake(['api.openai.com/*' => \Illuminate\Support\Facades\Http::response(['output' => [['type' => 'message', 'content' => [['type' => 'output_text',
-        'text' => json_encode(['resumen' => 'El plan compra de más.', 'avisos' => [['producto' => 'Producto 50', 'texto' => 'Revisa la cantidad.', 'nivel' => 'alto']], 'porque' => []])]]]]])]);
+    $ai = ['resumen' => 'El plan compra por $400,00.', 'porque' => [],
+        'avisos' => [['producto' => 'Producto 50', 'texto' => 'Con $20,00 de CPA (está en los datos), vendes $999,00 y acierta el 45 %.', 'nivel' => 'alto']]];
+    \Illuminate\Support\Facades\Http::fake(['api.openai.com/*' => \Illuminate\Support\Facades\Http::sequence()
+        ->push(['output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode($ai)]]]]])
+        ->push([], 500)]);
     $r = $reviewer->review($plan);
-    expect($r['source'])->toBe('ai')->and($r['ai']['resumen'])->toBe('El plan compra de más.');
-    \Illuminate\Support\Facades\Http::assertSent(fn ($req) => str_contains($req->body(), 'avisos_con_numeros') && !str_contains($req->body(), 'telefono'));
+    expect($r['source'])->toBe('ai')->and($r['ai']['resumen'])->toBe('El plan compra por $400,00.')
+        ->and($r['unknown_numbers'])->toBe(['$999,00', '45 %']);
+    \Illuminate\Support\Facades\Http::assertSent(fn ($req) => str_contains($req->body(), 'avisos_con_numeros') && str_contains($req->body(), '$400,00')
+        && !str_contains($req->body(), 'telefono'));
+
+    // la IA falla (se guarda 12 horas por versión del plan: se limpia para preguntar otra vez): quedan los avisos con números
+    \Illuminate\Support\Facades\Cache::flush();
+    $e = $reviewer->review($plan);
+    expect([$e['source'], $e['ai'], $e['unknown_numbers']])->toBe(['error', null, []]);
 });
 
 // .217 (dueño, 07/12/2026: "si el producto está en testeo y no le he comprado a nadie, no me debería frenar el plan")

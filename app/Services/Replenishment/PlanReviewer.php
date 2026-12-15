@@ -3,6 +3,7 @@
 namespace App\Services\Replenishment;
 
 use App\Services\Inventory\Watch\WatchAi;
+use App\Services\Metrics\Reports\TextCheck;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -14,6 +15,13 @@ use Illuminate\Support\Facades\Cache;
  * a «Aprobar», sin tope (dueño: «no le pongas tope a la revisión con IA»); la misma versión del plan no se pregunta dos
  * veces (caché). Sin clave (esta PC) sale un ejemplo; si la IA falla, quedan los avisos con números. Va sin datos de
  * clientes: solo productos, almacenes y números.
+ *
+ * Plan «.227» (ia-6; dueño, 14/12/2026: «el texto de la IA del plan pasa por el control de números; sus avisos marcados como
+ * «de la IA»»; 15/12/2026, pregunta 2 (A): solo $ y %): lo que escribe la IA pasa por el mismo control de los reportes
+ * (Metrics\Reports\TextCheck: montos en $ y porcentajes que no están en lo que leyó). Lo que no está sale en 'unknown_numbers'
+ * y la pantalla lo avisa en rojo. Por eso el resumen que lee lleva los montos escritos como en la pantalla ("$1.234,50") y los
+ * porcentajes con "%". El control no revisa cantidades sueltas (piezas, días). Se corre cada vez (no cuesta), también con la
+ * respuesta guardada.
  */
 class PlanReviewer
 {
@@ -21,17 +29,25 @@ class PlanReviewer
     {
     }
 
-    /** @return array{checks: array, ai: ?array, source: string} */
+    /** @return array{checks: array, ai: ?array, source: string, unknown_numbers: string[]} */
     public function review(array $plan): array
     {
         $checks = $this->checks($plan);
         $input = json_encode($this->summary($plan, $checks), JSON_UNESCAPED_UNICODE);
         if (!WatchAi::available()) {
-            return ['checks' => $checks, 'ai' => $this->example($plan), 'source' => 'example'];
+            return ['checks' => $checks, 'ai' => $this->example($plan), 'source' => 'example', 'unknown_numbers' => []];
         }
         $ai = Cache::remember('plan-review:' . md5((string) $input), now()->addHours(12), fn () => $this->ai->ask('revision_plan', self::INSTRUCTIONS, self::SCHEMA, (string) $input) ?? false);
 
-        return ['checks' => $checks, 'ai' => $ai ?: null, 'source' => $ai ? 'ai' : 'error'];
+        return ['checks' => $checks, 'ai' => $ai ?: null, 'source' => $ai ? 'ai' : 'error',
+            'unknown_numbers' => $ai ? TextCheck::unknown($this->written($ai), (string) $input) : []]; // plan «.227»
+    }
+
+    /** Plan «.227» (ia-6): todo lo que escribió la IA (el resumen, sus avisos y el porqué), para el control de números. */
+    private function written(array $ai): string
+    {
+        return implode("\n", array_merge([(string) ($ai['resumen'] ?? '')], array_map(fn ($x) => (string) ($x['texto'] ?? ''), (array) ($ai['avisos'] ?? [])),
+            array_map(fn ($x) => (string) ($x['texto'] ?? ''), (array) ($ai['porque'] ?? []))));
     }
 
     /** Los avisos con números: [level (alto, medio, bajo), product, text], sin repetir producto y aviso. */
@@ -107,16 +123,23 @@ class PlanReviewer
         $transfers = $plan['transfers'];
         usort($transfers, fn ($a, $b) => $b['quantity'] <=> $a['quantity']);
 
+        // Plan «.227» (ia-6): los montos y los porcentajes escritos como en la pantalla, para que el control de números los encuentre
+        $budget = $plan['budget'] ?? null;
+        if (is_array($budget) && isset($budget['total'])) {
+            $budget['total'] = self::money((float) $budget['total']);
+        }
+
         return [
-            'compras_total_usd' => $plan['capital']['required_usd'] ?? null,
-            'tope_de_dinero' => $plan['budget'] ?? null,
+            'compras_total_usd' => isset($plan['capital']['required_usd']) ? self::money((float) $plan['capital']['required_usd']) : null,
+            'tope_de_dinero' => $budget,
             'compras' => array_map(function ($p) use ($linesBySku) {
                 $ls = $linesBySku["{$p['product_id']}|" . (int) $p['variant_id']] ?? [];
 
                 return array_filter([
                     'producto' => $p['product'] . ($p['variant'] ? " {$p['variant']}" : ''), 'comprar' => $p['recommended'], 'ideal' => $p['ideal'],
-                    'costo_usd' => $p['cost_usd'], 'proveedor' => $p['supplier'], 'alcanza_para_dias' => $p['days_after'] ?? null,
-                    'vende_por_dia' => round(array_sum(array_column($ls, 'forecast_daily')), 2), 'acierta_pct' => $p['accuracy'] ?? null,
+                    'costo_usd' => $p['cost_usd'] !== null ? self::money((float) $p['cost_usd']) : null, 'proveedor' => $p['supplier'],
+                    'alcanza_para_dias' => $p['days_after'] ?? null, 'vende_por_dia' => round(array_sum(array_column($ls, 'forecast_daily')), 2),
+                    'acierta_pct' => isset($p['accuracy']) ? "{$p['accuracy']} %" : null,
                     'cpa' => $ls[0]['cpa']['health'] ?? null, 'lo_puso_el_dueno' => !empty($p['fixed']) ?: null,
                     'por_que' => array_slice(array_values(array_unique(array_merge(...array_map(fn ($l) => $l['reasons'], $ls ?: [['reasons' => []]])))), 0, 4),
                 ], fn ($v) => $v !== null && $v !== []);
@@ -150,7 +173,8 @@ Marca solo lo que de verdad parece raro o arriesgado (máximo 6 avisos), del má
 plata, comprar mucho más de lo que se vende, mandar mercancía a donde casi no se vende, un pronóstico que acierta poco en una
 compra grande, una cantidad que puso el dueño muy distinta de la recomendada. Los "avisos_con_numeros" ya los ve el dueño: no
 los repitas palabra por palabra; agrega solo lo que ellos no dicen. Después explica en una frase el porqué de las 3 compras o
-traslados más grandes (usa "por_que" de cada una). Nunca propongas cambiar reglas ni hagas cuentas nuevas.
+traslados más grandes (usa "por_que" de cada una). Nunca propongas cambiar reglas ni hagas cuentas nuevas. Si nombras un
+monto o un porcentaje, cópialo tal como viene en la entrada.
 TXT;
 
     private const SCHEMA = [
