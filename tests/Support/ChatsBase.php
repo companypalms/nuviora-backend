@@ -18,10 +18,10 @@ use Illuminate\Support\Facades\Schema;
 final class ChatsBase
 {
     public const MIGRACIONES = [
-        '2026_12_15_131500_add_chat_agent_to_clients_table.php',
-        '2026_12_15_131510_create_whatsapp_chat_handoffs_table.php',
-        '2026_12_15_131520_add_kind_index_to_whatsapp_messages.php',
-        '2026_12_15_131530_whatsapp_crm_switches_on_at_publish.php',
+        '2026_12_15_163000_add_chat_agent_to_clients_table.php',
+        '2026_12_15_163010_create_whatsapp_chat_handoffs_table.php',
+        '2026_12_15_163020_add_kind_index_to_whatsapp_messages.php',
+        '2026_12_15_163030_whatsapp_crm_switches_on_at_publish.php',
     ];
 
     public static function esquema(bool $migraciones = true): void
