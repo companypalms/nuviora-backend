@@ -873,3 +873,87 @@ describe('revisión: la forma C con un capture que no deja ver la cuenta', funct
             ->and($a[0]->evidence)->not->toContain('7776655');
     });
 });
+
+describe('revisión: el mismo motorizado con otro nombre o sin «En ruta»', function () {
+    /** Salidas de un motorizado (carreras cerradas hace 2 días). */
+    function arbSalidas(int &$id, int $agency, string $rider, array $results): void
+    {
+        foreach ($results as $r) {
+            $id++;
+            arbPedido($id, $agency, $r === 'entregado' ? 5 : 8);
+            arbCarrera($id, $agency, $rider, $r, now()->subDays(2));
+        }
+    }
+
+    it('«Pedro» y «Pedro P.» en la misma agencia se suman (con 7 salidas cada uno no llegaban al mínimo)', function () {
+        arbEncender();
+        $id = 4000;
+        arbSalidas($id, 4, 'Pedro', ['entregado', 'entregado', 'entregado', 'entregado', 'rechazado', 'rechazado', 'rechazado']);
+        arbSalidas($id, 4, 'pedro p.', ['entregado', 'entregado', 'entregado', 'entregado', 'novedad', 'novedad', 'cancelado']);
+        arbSalidas($id, 4, 'María', [...array_fill(0, 9, 'entregado'), 'rechazado']);
+        arbSalidas($id, 4, 'Pedro Gómez', array_fill(0, 3, 'entregado'));  // otro Pedro: «Pedro» podría ser de los dos…
+        app(Watchman::class)->run();
+        expect(arbAlarmas('rider_returns'))->toHaveCount(0);           // …así que «Pedro» queda solo y no se mide
+
+        DB::table('agency_trips')->where('rider_name', 'Pedro Gómez')->delete();
+        app(Watchman::class)->run();
+        $a = arbAlarmas('rider_returns');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP · Pedro P. (también «Pedro»): 43 % de sus salidas no se entregaron esta semana (los demás de PYP: 10 %)')
+            ->and(arbLineas($a[0]))->toContain('La agencia lo escribió de 2 formas («Pedro», «Pedro P.»): se suman.');
+    });
+
+    it('las piezas que no vuelven también se suman con el nombre escrito distinto', function () {
+        arbEncender();
+        foreach ([[4101, 'Pedro'], [4102, 'Pedro P']] as [$o, $rider]) {
+            arbPedido($o, 4, 7);
+            arbCaso($o, 4, ['rider_name' => $rider, 'status' => 'late']);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('rider_unreturned');
+        expect($a)->toHaveCount(1)->and($a[0]->title)->toStartWith('PYP · Pedro P (también «Pedro»): 2 de 2 piezas no volvieron en 30 días');
+    });
+
+    it('cuenta las salidas que pasaron de «Asignado a repartidor» a «Novedades» sin «En ruta», con el motorizado de ese momento', function () {
+        arbEncender();
+        $id = 4200;
+        arbSalidas($id, 4, 'Juan', ['entregado', 'entregado', 'entregado', 'rechazado', 'rechazado']);   // 5 carreras: no llega al mínimo
+        arbSalidas($id, 4, 'María', [...array_fill(0, 9, 'entregado'), 'rechazado']);
+        foreach (range(1, 3) as $i) {                                   // 3 salidas más de Juan, sin «En ruta»
+            $o = 4300 + $i;
+            arbPedido($o, 4, 8, ['rider_name' => 'Juan', 'rider_at' => now()->subDays(2)->subHour()]);
+            arbPaso($o, 2, 3, now()->subDays(2)->subHour(), 4);
+            arbPaso($o, 3, 8, now()->subDays(2), 4);
+        }
+        // un pedido que salió con Juan sin «En ruta» y después salió con Luis: el historial dice que esa vez lo llevaba Juan
+        arbPedido(4304, 4, 4, ['rider_name' => 'Luis', 'rider_at' => now()->subDay()]);
+        DB::table('order_activity_logs')->insert([
+            ['order_id' => 4304, 'action' => 'updated', 'description' => "Anotó el motorizado: 'Juan'", 'properties' => json_encode(['rider_name' => ['old' => null, 'new' => 'Juan']]),
+                'created_at' => now()->subDays(3), 'updated_at' => now()->subDays(3)],
+            ['order_id' => 4304, 'action' => 'updated', 'description' => "Cambió el motorizado de 'Juan' a 'Luis'", 'properties' => json_encode(['rider_name' => ['old' => 'Juan', 'new' => 'Luis']]),
+                'created_at' => now()->subDay(), 'updated_at' => now()->subDay()],
+        ]);
+        arbPaso(4304, 3, 8, now()->subDays(2), 4);
+        app(Watchman::class)->run();
+        $a = arbAlarmas('rider_returns');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP · Juan: 67 % de sus salidas no se entregaron esta semana (los demás de PYP: 10 %)')
+            ->and(arbLineas($a[0])[0])->toBe('Salió 9 veces con un pedido y 6 no se entregaron: 2 rechazados y 4 en novedad.');
+    });
+
+    it('los textos: «sin motorizado anotado» y con pocos para comparar no dice que no hay nadie', function () {
+        arbEncender();
+        arbPedido(4401, 4, 7);
+        foreach ([6, 4, 1] as $d) {
+            arbCarrera(4401, 4, null, 'novedad', now()->subDays($d));
+        }
+        $id = 4500;
+        arbSalidas($id, 6, 'Ana', [...array_fill(0, 3, 'entregado'), ...array_fill(0, 7, 'rechazado')]);
+        arbSalidas($id, 6, 'Beto', array_fill(0, 3, 'entregado'));      // Zeta tiene otro, pero con 3 salidas
+        arbSalidas($id, 4, 'María', [...array_fill(0, 8, 'entregado'), 'rechazado', 'rechazado']);
+        app(Watchman::class)->run();
+        expect(arbLineas(arbAlarmas('many_departures')[0])[0])->toContain(' · sin motorizado anotado · ')
+            ->and(arbLineas(arbAlarmas('rider_returns')->firstWhere('agency_id', 6)))
+            ->toContain('Los demás motorizados de Zeta y de su ciudad tienen menos de 10 salidas esta semana: se compara con todos (15 % de 13 salidas).');
+    });
+});
