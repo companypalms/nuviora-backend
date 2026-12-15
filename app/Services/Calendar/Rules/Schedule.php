@@ -22,9 +22,21 @@ use Carbon\CarbonInterface;
  *
  * Cada aparición tiene dos fechas: "due" es el día que le toca de verdad (con esa se tilda, así no cambia si cambia la
  * regla del domingo) y "date" es el día en que se muestra.
+ *
+ * Ajuste del dueño (15/12/2026, por el chat: «Tu día» no sale los feriados: «ni la rutina, ni el bloque de Meta Ads, ni los
+ * pagos»): un feriado de la lista «business.holidays» (Business\Holidays; hoy 24/12, 25/12, 31/12 y 01/01) es como un
+ * domingo. Lo de todos los días no sale; lo que se repite y cae feriado se corre igual que el domingo, saltando también los
+ * domingos y los otros feriados (un pago al día de trabajo anterior: el del 25/12 al 23/12; una tarea o una revisión al
+ * siguiente: la del 25/12 al sábado 26/12); y «el último día hábil» no es un feriado (el de diciembre es el 30). Como el
+ * domingo, no se corre lo de un solo día (lo eligió el dueño). A diferencia del domingo, una nota de «algunos días de la
+ * semana» sí se corre si su día cae feriado (el dueño marcó el jueves, no la Navidad). La lista llega como parámetro
+ * ($holidays, fechas «AAAA-MM-DD»): sin ella, todo es como antes.
  */
 final class Schedule
 {
+    /** Cuántos días se mira de más a cada lado con feriados: un pago o una tarea se puede correr hasta 3 días (feriados seguidos y el domingo). */
+    private const HOLIDAY_REACH = 4;
+
     /** Cómo puede repetir el dueño una nota. "last_workday" es solo de los recordatorios del sistema. */
     public const REPEATS = [
         'none' => 'Solo ese día',
@@ -49,9 +61,10 @@ final class Schedule
      * @param array{repeat: string, start: string, until?: ?string, type: string, weekday?: ?int, day?: ?int, days?: ?list<int>, every?: ?int} $pattern
      *        start: desde qué día existe (y, si no se dice otra cosa, de él salen el día de la semana y el del mes).
      *        days: `.129`, los días de la semana que marcó el dueño (1 = lunes … 7 = domingo); every: cada cuántas semanas o días.
+     * @param list<string> $holidays ajuste del 15/12/2026: los feriados («AAAA-MM-DD»), que son como un domingo
      * @return list<array{date: string, due: string, moved: bool}>
      */
-    public static function dates(array $pattern, CarbonImmutable $from, CarbonImmutable $to): array
+    public static function dates(array $pattern, CarbonImmutable $from, CarbonImmutable $to, array $holidays = []): array
     {
         $from = $from->startOfDay();
         $to = $to->startOfDay();
@@ -59,9 +72,10 @@ final class Schedule
         $until = !empty($pattern['until']) ? CarbonImmutable::parse($pattern['until'])->startOfDay() : null;
         $repeat = $pattern['repeat'];
 
-        // Un día de más a cada lado: un domingo corrido puede caer adentro del rango
-        $lo = $from->subDay()->max($start);
-        $hi = $to->addDay();
+        // Un día de más a cada lado: un domingo corrido puede caer adentro del rango (con feriados, hasta HOLIDAY_REACH)
+        $reach = self::reach($holidays);
+        $lo = $from->subDays($reach)->max($start);
+        $hi = $to->addDays($reach);
         if ($until && $until->lt($hi)) {
             $hi = $until;
         }
@@ -72,8 +86,8 @@ final class Schedule
         $out = [];
         // .129: el domingo que marcó el dueño entre los días de la semana se queda el domingo: lo eligió él
         $keepSunday = $repeat === 'weekly' && !empty($pattern['days']);
-        foreach (self::dueDates($repeat, $pattern, $start, $lo, $hi) as $due) {
-            $date = $keepSunday ? $due : self::shift($due, $repeat, $pattern['type']);
+        foreach (self::dueDates($repeat, $pattern, $start, $lo, $hi, $holidays) as $due) {
+            $date = self::shift($due, $repeat, $pattern['type'], $holidays, $keepSunday);
             if ($date->gte($from) && $date->lte($to)) {
                 $out[] = ['date' => $date->toDateString(), 'due' => $due->toDateString(), 'moved' => !$date->eq($due)];
             }
@@ -84,10 +98,11 @@ final class Schedule
     }
 
     /** Si una cosa tiene una aparición que le toca ese día (para tildarla: no se tilda un día que no le corresponde). */
-    public static function isDue(array $pattern, string $due): bool
+    public static function isDue(array $pattern, string $due, array $holidays = []): bool
     {
         $day = CarbonImmutable::parse($due);
-        foreach (self::dates($pattern, $day->subDays(2), $day->addDays(2)) as $d) {
+        $reach = self::reach($holidays) + 1;
+        foreach (self::dates($pattern, $day->subDays($reach), $day->addDays($reach), $holidays) as $d) {
             if ($d['due'] === $due) {
                 return true;
             }
@@ -96,14 +111,30 @@ final class Schedule
         return false;
     }
 
-    /** El domingo: el pago se adelanta al sábado, lo demás pasa al lunes. Lo de un solo día no se corre. */
-    public static function shift(CarbonImmutable $due, string $repeat, string $type): CarbonImmutable
+    /**
+     * El domingo: el pago se adelanta al sábado, lo demás pasa al lunes. Lo de un solo día no se corre.
+     * Ajuste del 15/12/2026: un feriado ($holidays) también: el pago se adelanta al día de trabajo anterior y lo demás pasa al
+     * siguiente, saltando domingos y feriados (sin feriados, es lo de siempre). $keepSunday: el domingo que marcó el dueño en
+     * una nota de «algunos días de la semana» se queda el domingo (.129); si cae feriado, se corre igual.
+     */
+    public static function shift(CarbonImmutable $due, string $repeat, string $type, array $holidays = [], bool $keepSunday = false): CarbonImmutable
     {
-        if ($repeat === 'none' || in_array($repeat, self::SYSTEM_REPEATS, true) || !$due->isSunday()) {
+        if ($repeat === 'none' || in_array($repeat, self::SYSTEM_REPEATS, true)) {
             return $due;
         }
+        $off = fn (CarbonImmutable $d) => ($d->isSunday() && !$keepSunday) || in_array($d->toDateString(), $holidays, true);
+        $date = $due;
+        for ($i = 0; $i < 7 && $off($date); $i++) {
+            $date = $type === 'payment' ? $date->subDay() : $date->addDay();
+        }
 
-        return $type === 'payment' ? $due->subDay() : $due->addDay();
+        return $date;
+    }
+
+    /** Ajuste del 15/12/2026: ¿se trabaja ese día? (ni domingo ni feriado). */
+    public static function isWorkday(CarbonImmutable $day, array $holidays = []): bool
+    {
+        return !$day->isSunday() && !in_array($day->toDateString(), $holidays, true);
     }
 
     /**
@@ -171,17 +202,28 @@ final class Schedule
         return self::WEEKDAYS[$d->dayOfWeekIso] . ' ' . $d->format('j/n');
     }
 
-    /** Por qué se corrió: "El 15 cae domingo: se adelantó al sábado." */
+    /**
+     * Por qué se corrió: "El 15 cae domingo: se adelantó al sábado." Ajuste del 15/12/2026: el feriado dice a qué día
+     * ("El 25/12 es feriado: se adelantó al miércoles 23/12."), y también el domingo que saltó un feriado.
+     */
     public static function movedText(string $due, string $date): string
     {
         $d = CarbonImmutable::parse($due);
         $to = CarbonImmutable::parse($date);
+        if ($d->isSunday() && abs((int) round($d->diffInDays($to))) === 1) {
+            return 'El ' . $d->format('j/n') . ' cae domingo: ' . ($to->lt($d) ? 'se adelantó al sábado.' : 'pasó al lunes.');
+        }
 
-        return 'El ' . $d->format('j/n') . ' cae domingo: ' . ($to->lt($d) ? 'se adelantó al sábado.' : 'pasó al lunes.');
+        return 'El ' . $d->format('j/n') . ($d->isSunday() ? ' cae domingo: ' : ' es feriado: ') . ($to->lt($d) ? 'se adelantó al ' : 'pasó al ') . self::dayName($date) . '.';
+    }
+
+    private static function reach(array $holidays): int
+    {
+        return $holidays === [] ? 1 : self::HOLIDAY_REACH;
     }
 
     /** @return list<CarbonImmutable> los días que le tocan, entre lo y hi (incluidos), sin correr. */
-    private static function dueDates(string $repeat, array $pattern, CarbonImmutable $start, CarbonImmutable $lo, CarbonImmutable $hi): array
+    private static function dueDates(string $repeat, array $pattern, CarbonImmutable $start, CarbonImmutable $lo, CarbonImmutable $hi, array $holidays = []): array
     {
         $days = [];
         switch ($repeat) {
@@ -211,8 +253,9 @@ final class Schedule
                 }
                 break;
             case 'daily':
+                // ajuste del 15/12/2026: ni el domingo ni un feriado
                 for ($d = $lo; $d->lte($hi); $d = $d->addDay()) {
-                    if (!$d->isSunday()) {
+                    if (self::isWorkday($d, $holidays)) {
                         $days[] = $d;
                     }
                 }
@@ -226,7 +269,7 @@ final class Schedule
             case 'twice_monthly':
             case 'last_workday':
                 for ($m = $lo->startOfMonth(); $m->lte($hi); $m = $m->addMonthNoOverflow()) {
-                    foreach (self::monthDays($repeat, $pattern, $start, $m) as $d) {
+                    foreach (self::monthDays($repeat, $pattern, $start, $m, $holidays) as $d) {
                         if ($d->gte($lo) && $d->lte($hi)) {
                             $days[] = $d;
                         }
@@ -239,14 +282,19 @@ final class Schedule
     }
 
     /** @return list<CarbonImmutable> */
-    private static function monthDays(string $repeat, array $pattern, CarbonImmutable $start, CarbonImmutable $month): array
+    private static function monthDays(string $repeat, array $pattern, CarbonImmutable $start, CarbonImmutable $month, array $holidays = []): array
     {
         $last = $month->endOfMonth()->startOfDay();
+        // ajuste del 15/12/2026: el último día hábil tampoco es un feriado (el de diciembre de 2026 es el 30)
+        $workday = $last;
+        for ($i = 0; $i < 7 && !self::isWorkday($workday, $holidays); $i++) {
+            $workday = $workday->subDay();
+        }
 
         return match ($repeat) {
             'monthly' => [$month->addDays(min((int) ($pattern['day'] ?? $start->day), $month->daysInMonth) - 1)],
             'twice_monthly' => [$month->addDays(14), $last],
-            'last_workday' => [$last->isSunday() ? $last->subDay() : $last],
+            'last_workday' => [$workday],
             default => [],
         };
     }

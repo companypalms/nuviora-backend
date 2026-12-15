@@ -87,6 +87,8 @@ class Calendar
             'days' => $days,
             'plans' => $plans,
             'zone' => $this->settings->zone(),
+            // ajuste del 15/12/2026: los feriados de ese rango (la pantalla dice «Feriado: no se trabaja.»)
+            'holidays' => self::holidaysBetween($from->toDateString(), $to->toDateString()),
         ];
     }
 
@@ -134,6 +136,9 @@ class Calendar
         return [
             'date' => $today->toDateString(),
             'label' => ucfirst(Schedule::dayName($today->toDateString())),
+            // ajuste del 15/12/2026: hoy es feriado («Es feriado: no se trabaja.») y los de los próximos días («Mañana»)
+            'holiday' => in_array($today->toDateString(), self::holidays(), true),
+            'holidays' => self::holidaysBetween($today->toDateString(), $today->addDays(7)->toDateString()),
             'items' => $items,
             'overdue' => $overdue,
             'counts' => ['pending' => $pending, 'overdue' => count($overdue), 'done' => $done],
@@ -526,6 +531,32 @@ class Calendar
         return ['on_time' => $onTime, 'timed' => $finished->count(), 'streak' => TimerRules::streak($days, $today, $holidays), 'best' => TimerRules::best($days, $holidays)];
     }
 
+    /**
+     * Ajuste del dueño (15/12/2026, por el chat: «Tu día» no sale los feriados: ni la rutina, ni el bloque de Meta Ads, ni los
+     * pagos; y la racha no se corta): la lista de feriados del sistema (Business\Holidays, «business.holidays»). Un feriado es
+     * como un domingo (Rules\Schedule): lo de todos los días no sale y lo que se repite se corre. No hay ningún aviso del
+     * calendario que salga el domingo «porque no espera» (la rutina entera es de lunes a sábado), así que el feriado tampoco
+     * tiene excepciones. Lo atrasado de los días anteriores se sigue viendo, como un domingo.
+     *
+     * @return list<string>
+     */
+    private static function holidays(): array
+    {
+        return \App\Services\Business\Holidays::dates();
+    }
+
+    /** Cuántos días se leen de más a cada lado (lo que se corre por un domingo o un feriado puede caer adentro). */
+    private static function reach(array $holidays): int
+    {
+        return $holidays === [] ? 1 : 4;
+    }
+
+    /** Ajuste del 15/12/2026: los feriados de la lista que caen entre dos días (para que la pantalla diga «Es feriado»). */
+    private static function holidaysBetween(string $from, string $to): array
+    {
+        return array_values(array_filter(self::holidays(), fn (string $d) => $d >= $from && $d <= $to));
+    }
+
     private static function planKeyOf(array $item): string
     {
         return $item['item_key'] . '|' . $item['due_date'];
@@ -605,13 +636,13 @@ class Calendar
         if (preg_match('/^note:(\d+)$/', $itemKey, $m)) {
             $note = CalendarNote::active()->find((int) $m[1]);
 
-            return $note !== null && Schedule::isDue($note->pattern(), $due);
+            return $note !== null && Schedule::isDue($note->pattern(), $due, self::holidays());
         }
         if (preg_match('/^rule:(\w+)$/', $itemKey, $m) && isset(ReminderRules::RULES[$m[1]])) {
             $rules = $this->settings->rules();
 
             return $rules[$m[1]]['on'] && $due >= $this->settings->startedOn(CarbonImmutable::now())
-                && Schedule::isDue(ReminderRules::pattern($m[1], $rules), $due);
+                && Schedule::isDue(ReminderRules::pattern($m[1], $rules), $due, self::holidays());
         }
         if (preg_match('/^expense:(\d+)$/', $itemKey, $m)) {
             $recurring = RecurringExpense::where('is_active', true)->find((int) $m[1]);
@@ -645,9 +676,12 @@ class Calendar
         $started = $this->settings->startedOn($now);
         $today = $now->toDateString();
         $items = [];
-        foreach ($this->facts->expenses($to->addDay()) as $expense) {
+        // Ajuste del 15/12/2026: un pago que cae feriado se adelanta al día de trabajo anterior (el del 1/1 al 30/12)
+        $holidays = self::holidays();
+        $reach = self::reach($holidays);
+        foreach ($this->facts->expenses($to->addDays($reach)) as $expense) {
             foreach ($expense['dues'] as $due) {
-                $date = Schedule::shift(CarbonImmutable::parse($due['due_date']), $expense['frequency'], 'payment')->toDateString();
+                $date = Schedule::shift(CarbonImmutable::parse($due['due_date']), $expense['frequency'], 'payment', $holidays)->toDateString();
                 if ($due['due_date'] < $started || $date < $from->toDateString() || $date > $to->toDateString()) {
                     continue;
                 }
@@ -684,9 +718,11 @@ class Calendar
     /** @return list<array> */
     private function noteOccurrences(CarbonImmutable $from, CarbonImmutable $to): array
     {
-        // Un día de más a cada lado: lo que cae domingo se corre al sábado o al lunes
-        $lo = $from->subDay()->toDateString();
-        $hi = $to->addDay()->toDateString();
+        // Un día de más a cada lado: lo que cae domingo se corre al sábado o al lunes (con feriados, hasta 4: ajuste del 15/12/2026)
+        $holidays = self::holidays();
+        $reach = self::reach($holidays);
+        $lo = $from->subDays($reach)->toDateString();
+        $hi = $to->addDays($reach)->toDateString();
         $notes = CalendarNote::active()
             ->where('date', '<=', $hi)
             ->where(fn ($q) => $q->where('repeat', '!=', 'none')->orWhere('date', '>=', $lo))
@@ -697,7 +733,7 @@ class Calendar
         foreach ($notes as $note) {
             $fields = $note->fields();
             $pattern = $note->pattern();
-            foreach (Schedule::dates($pattern, $from, $to) as $d) {
+            foreach (Schedule::dates($pattern, $from, $to, $holidays) as $d) {
                 $items[] = [
                     'item_key' => $note->itemKey(),
                     'date' => $d['date'],
@@ -735,7 +771,10 @@ class Calendar
         $today = $now->toDateString();
         // Los recordatorios del sistema existen desde que existe el calendario: antes no hay nada que hacer ni atrasado
         $started = $this->settings->startedOn($now);
-        $facts = $this->facts->forRange($from->subDay(), $to->addDay());
+        // Ajuste del 15/12/2026: la rutina y el bloque de Meta Ads no salen un feriado; lo demás se corre como el domingo
+        $holidays = self::holidays();
+        $reach = self::reach($holidays);
+        $facts = $this->facts->forRange($from->subDays($reach), $to->addDays($reach));
         // Lo de ahora (conciliación, por aprobar, inventario) solo hace falta si hoy está en el rango
         if ($today >= $from->toDateString() && $today <= $to->toDateString()) {
             $facts += $this->facts->now($now);
@@ -748,7 +787,7 @@ class Calendar
             if (!$rules[$key]['on']) {
                 continue;
             }
-            $dates[$key] = array_values(array_filter(Schedule::dates(ReminderRules::pattern($key, $rules), $from, $to), fn ($d) => $d['due'] >= $started));
+            $dates[$key] = array_values(array_filter(Schedule::dates(ReminderRules::pattern($key, $rules), $from, $to, $holidays), fn ($d) => $d['due'] >= $started));
             if (isset($weeks[$key])) {
                 foreach ($dates[$key] as $d) {
                     $weeks[$key][] = ReminderRules::lastWeek(CarbonImmutable::parse($d['due']))[0]->toDateString();
