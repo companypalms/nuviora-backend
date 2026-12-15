@@ -486,7 +486,8 @@ describe('los traslados de «Por conseguir» se crean al registrar la compra', f
     });
 
     it('al aprobar no se crea nada todavía: quedan «por armar» y «Por conseguir» lo dice', function () {
-        expect($this->aprobado->json('message'))->toContain('1 producto sin proveedor quedó en «Pedidos» › «Por conseguir». Sus 3 traslados se crean solos cuando registres la compra.')
+        // revisión: 2 traslados (PYP y Dalgo; las tallas van juntas), el mismo número que dice al registrar la compra
+        expect($this->aprobado->json('message'))->toContain('1 producto sin proveedor quedó en «Pedidos» › «Por conseguir». Sus 2 traslados se crean solos cuando registres la compra.')
             ->and(DB::table('inventory_transfers')->count())->toBe(0)
             ->and(DB::table('forecast_transfer_recommendations')->where('forecast_id', $this->plan)->orderBy('id')->pluck('to_build_qty')->map(fn ($q) => (int) $q)->all())->toBe([12, 4, 6])
             ->and((int) DB::table('forecast_transfer_recommendations')->where('forecast_id', $this->plan)->sum('approved_qty'))->toBe(0);
@@ -579,6 +580,100 @@ describe('los traslados de «Por conseguir» se crean al registrar la compra', f
         expect($log())->toBe(1);
         (require database_path('migrations/2026_12_15_170000_to_get_transfers_on_at_publish.php'))->down();
         expect(app(\App\Services\Replenishment\ReplenishmentConfig::class)->settings()['to_get_transfers'])->toBe(0);
+    });
+
+    // Revisión del ajuste 1 (15/12/2026)
+
+    it('revisión: la compra que ya llegó a otro almacén no propone cancelarla (no se puede): plan nuevo, sin registrarla otra vez', function () {
+        $p = app(\App\Services\Finance\InventoryPurchases::class);
+        $compra = $p->create(['product_id' => 60, 'warehouse_id' => 3, 'quantity' => 30, 'variants' => [601 => 20, 602 => 10], 'supplier_id' => 1,
+            'total_amount' => 150, 'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30']);
+        expect($compra->status)->toBe('received')
+            ->and($p->toGetNote())->toContain('sus traslados (22 piezas) no se crearon. Esta compra ya entró al stock de Bodega Agencia: Dalgo: no la registres otra vez. Genera un plan nuevo para repartirla desde ahí.')
+            ->and($p->toGetNote())->not->toContain('cancela')
+            ->and(DB::table('inventory_transfers')->count())->toBe(0);
+        // de verdad no se puede cancelar (por eso ya no se propone)
+        expect(fn () => $p->cancel($compra, 'Era al principal'))->toThrow(ValidationException::class);
+    });
+
+    it('revisión: si al recibir llega menos, los traslados bajan en la misma proporción (como si se hubiera registrado así) y no se llevan stock de antes', function () {
+        $compra = pcCompra($this, [601 => 20, 602 => 10])->json('purchase.id');
+        $r = $this->postJson("/api/finance/purchases/{$compra}/receive", ['quantity' => 20, 'variants' => [601 => 15, 602 => 5], 'total_amount' => 100,
+            'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30'])->assertOk();
+        // lo mismo que registrar 15 S y 5 M de una vez: 9 S y 3 M a PYP, 3 S a Dalgo
+        expect(pcTraslados())->toBe([[1, 2, $compra, 'pending', [601 => 9, 602 => 3]], [1, 3, $compra, 'pending', [601 => 3]]])
+            ->and($r->json('message'))->toContain("Llegó menos de lo registrado: sus traslados del plan #{$this->plan} bajaron en la misma proporción: 12 a Bodega Agencia: PYP, 3 a Bodega Agencia: Dalgo.")
+            ->and(DB::table('forecast_transfer_recommendations')->where('forecast_id', $this->plan)->orderBy('id')->pluck('approved_qty')->map(fn ($q) => (int) $q)->all())->toBe([9, 3, 3])
+            ->and(DB::table('inventory_audit_logs')->where('action', 'plan_transfers_lowered')->count())->toBe(1)
+            ->and(DB::table('inventory_audit_logs')->where('action', 'transfer_lowered')->count())->toBe(2);
+        foreach (\App\Models\InventoryTransfer::orderBy('id')->get() as $t) {
+            app(InventoryTransfers::class)->dispatch($t);
+        }
+        // el principal tenía 10 S y 10 M; llegaron 15 S y 5 M y salieron 12 S y 3 M: lo de antes no se tocó
+        expect(DB::table('inventory_variants')->where('warehouse_id', 1)->orderBy('variant_id')->pluck('quantity', 'variant_id')->map(fn ($q) => (int) $q)->all())
+            ->toBe([601 => 13, 602 => 12]);
+    });
+
+    it('revisión: al recibir, el traslado que queda sin piezas se cancela; si llega todo, no cambia nada', function () {
+        $compra = pcCompra($this, [601 => 20, 602 => 10])->json('purchase.id');
+        $p = app(\App\Services\Finance\InventoryPurchases::class);
+        $p->receive(\App\Models\InventoryPurchase::findOrFail($compra), ['quantity' => 12, 'variants' => [601 => 2, 602 => 10], 'total_amount' => 60,
+            'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30']);
+        // S: 2 de 20 → 12 × 2/20 = 1 a PYP y 4 × 2/20 = 0 a Dalgo (se cancela); M llegó entero
+        expect(pcTraslados())->toBe([[1, 2, $compra, 'pending', [601 => 1, 602 => 6]], [1, 3, $compra, 'cancelled', [601 => 4]]])
+            ->and($p->toGetNote())->toContain(': 7 a Bodega Agencia: PYP. Se canceló el de Bodega Agencia: Dalgo: no llegó nada para él.');
+    });
+
+    it('revisión: si al recibir llega todo, los traslados no cambian', function () {
+        $compra = pcCompra($this, [601 => 20, 602 => 10])->json('purchase.id');
+        $r = $this->postJson("/api/finance/purchases/{$compra}/receive", ['quantity' => 30, 'variants' => [601 => 20, 602 => 10], 'total_amount' => 150,
+            'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30'])->assertOk();
+        expect(pcTraslados())->toBe([[1, 2, $compra, 'pending', [601 => 12, 602 => 6]], [1, 3, $compra, 'pending', [601 => 4]]])
+            ->and($r->json('message'))->not->toContain('traslado');
+    });
+
+    it('revisión: si se recibe en otro almacén, sus traslados se cancelan y ninguno sale con el stock de antes', function () {
+        $compra = pcCompra($this, [601 => 20, 602 => 10])->json('purchase.id');
+        $p = app(\App\Services\Finance\InventoryPurchases::class);
+        $p->receive(\App\Models\InventoryPurchase::findOrFail($compra), ['quantity' => 30, 'variants' => [601 => 20, 602 => 10], 'total_amount' => 150,
+            'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30', 'warehouse_id' => 2, 'on_behalf_reason' => 'Llegó directo a PYP']);
+        expect(array_column(pcTraslados(), 3))->toBe(['cancelled', 'cancelled'])
+            ->and($p->toGetNote())->toContain("Ojo: esta compra llegó a Bodega Agencia: PYP y sus traslados del plan #{$this->plan} para Comprimax salían de Almacén Principal: se cancelaron los 2. Genera un plan nuevo para repartirla desde ahí.")
+            ->and(DB::table('inventory_audit_logs')->where('action', 'plan_transfers_cancelled')->count())->toBe(1)
+            ->and(DB::table('inventory_variants')->where('warehouse_id', 1)->orderBy('variant_id')->pluck('quantity')->map(fn ($q) => (int) $q)->all())->toBe([10, 10]);
+    });
+
+    it('revisión: un traslado atado a una compra que llegó a otro almacén no sale (cualquier traslado, también los del plan con proveedor)', function () {
+        $p = app(\App\Services\Finance\InventoryPurchases::class);
+        $compra = $p->createPending(['supplier_id' => 1, 'product_id' => 50, 'warehouse_id' => 1, 'quantity' => 10, 'total_amount' => 50, 'currency' => 'USD',
+            'expected_at' => '2026-12-09', \App\Services\Finance\InventoryPurchases::FROM_PLAN => true]);
+        $t = app(InventoryTransfers::class)->create(1, 3, [['product_id' => 50, 'quantity' => 5]], 'Plan', \App\Models\InventoryTransfer::PENDING, $compra->id);
+        $p->receive($compra, ['quantity' => 10, 'total_amount' => 50, 'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30',
+            'warehouse_id' => 2, 'on_behalf_reason' => 'Llegó directo a PYP']);
+        expect(fn () => app(InventoryTransfers::class)->dispatch($t))
+            ->toThrow(ValidationException::class, 'La compra #' . $compra->id . ' llegó a Bodega Agencia: PYP, no a Almacén Principal: este traslado salía con ella.');
+        expect((int) DB::table('inventories')->where('warehouse_id', 1)->where('product_id', 50)->value('quantity'))->toBe(30);
+    });
+
+    it('revisión: sin decir las tallas no se crea ni se marca nada (y no dice «ya se habían creado»); registrada otra vez con tallas, sí', function () {
+        $r = $this->postJson('/api/finance/purchases', ['supplier_id' => 1, 'product_id' => 60, 'warehouse_id' => 1, 'quantity' => 30,
+            'total_amount' => 150, 'currency' => 'USD', 'expected_at' => now()->addDays(2)->toDateString()])->assertCreated();
+        expect(DB::table('inventory_transfers')->count())->toBe(0)
+            ->and($r->json('message'))->toContain('30 piezas no dicen su talla: los traslados de S, M no se crearon. Para que se creen, cancela la compra y regístrala otra vez con sus tallas.')
+            ->and(DB::table('forecast_transfer_recommendations')->where('forecast_id', $this->plan)->whereNotNull('built_at')->count())->toBe(0);
+        app(\App\Services\Finance\InventoryPurchases::class)->cancel(\App\Models\InventoryPurchase::findOrFail($r->json('purchase.id')), 'Sin tallas');
+        $otra = pcCompra($this, [601 => 20, 602 => 10]);
+        expect($otra->json('message'))->toContain('Se crearon solos 2 traslados')->not->toContain('ya se habían creado')
+            ->and(array_column(pcTraslados(), 2))->toBe([$otra->json('purchase.id'), $otra->json('purchase.id')]);
+    });
+
+    it('revisión: con solo algunas tallas, se crean las que vienen y el aviso dice cuáles no', function () {
+        $r = $this->postJson('/api/finance/purchases', ['supplier_id' => 1, 'product_id' => 60, 'warehouse_id' => 1, 'quantity' => 30, 'variants' => [601 => 20],
+            'total_amount' => 150, 'currency' => 'USD', 'expected_at' => now()->addDays(2)->toDateString()])->assertCreated();
+        $compra = $r->json('purchase.id');
+        expect(pcTraslados())->toBe([[1, 2, $compra, 'pending', [601 => 12]], [1, 3, $compra, 'pending', [601 => 4]]])
+            ->and($r->json('message'))->toContain('10 piezas no dicen su talla: los traslados de M no se crearon.')
+            ->and(DB::table('forecast_transfer_recommendations')->where('forecast_id', $this->plan)->orderBy('id')->get()->map(fn ($x) => $x->built_at !== null)->all())->toBe([true, true, false]);
     });
 });
 

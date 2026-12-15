@@ -125,7 +125,8 @@ class ReceivePurchaseTool extends ChangeTool
         $received = PurchaseTool::guard(fn () => $this->purchases->receive($purchase, $payload['data']));
 
         return new Outcome(
-            InventoryPurchases::receivedMessage($received),
+            // revisión del ajuste del dueño 1 (15/12/2026): y lo que pasó con los traslados de «Por conseguir» que creó
+            InventoryPurchases::receivedMessage($received) . (($note = $this->purchases->toGetNote()) ? " {$note}" : ''),
             ['label' => 'Ver el inventario', 'to' => '/inventory'],
         );
     }

@@ -19,7 +19,9 @@ use Illuminate\Validation\ValidationException;
  * - Al cancelar uno que ya salió, vuelve al origen de la misma forma. Uno que no salió se cancela sin mover nada.
  * - Pendiente y Preparando (§92) son para los traslados que vengan del plan aprobado (entrega 4); el de la pantalla de
  *   traslados sale en el momento (R2: "al registrarlo, la mercancía queda En tránsito").
- * - Si depende de una compra (§58, §92), no puede salir hasta que esa compra se reciba.
+ * - Si depende de una compra (§58, §92), no puede salir hasta que esa compra se reciba. Revisión del ajuste del dueño 1
+ *   (15/12/2026): ni si la compra llegó a otro almacén que el de donde sale (salía con lo de esa compra: se llevaría stock
+ *   de antes). Se cancela y, si hace falta, se manda uno desde donde llegó.
  * - .204 (dueño, 05/12/2026): hacia una agencia, lo recibe la agencia contando y firmando (receiveCounted, desde
  *   Inventory\Receipts); el Admin solo lo recibe por ella con un motivo. Al almacén principal y al centro, como siempre.
  */
@@ -130,6 +132,11 @@ class InventoryTransfers
                 if ($purchase && $purchase->status !== InventoryPurchase::RECEIVED) {
                     throw ValidationException::withMessages(['purchase' => 'Requiere recepción de proveedor antes de ejecutar: la compra todavía no llega (§58).']);
                 }
+                // Revisión del ajuste del dueño 1 (15/12/2026): la compra llegó a otro almacén (§21): este traslado no tiene con qué salir
+                if ($purchase && (int) $purchase->warehouse_id !== (int) $transfer->from_warehouse_id) {
+                    throw ValidationException::withMessages(['purchase' => "La compra #{$purchase->id} llegó a " . (Warehouse::whereKey($purchase->warehouse_id)->value('name') ?? 'otro almacén')
+                        . ', no a ' . ($transfer->fromWarehouse?->name ?? 'este almacén') . ': este traslado salía con ella. Cancélalo y, si hace falta, manda uno desde donde llegó.']);
+                }
             }
             $before = $transfer->snapshot();
             $transit = Warehouse::transitId();
@@ -218,6 +225,44 @@ class InventoryTransfers
             $transfer->update(['status' => InventoryTransfer::CANCELLED, 'cancelled_at' => now(), 'cancelled_by' => auth()->id(),
                 'cancel_reason' => mb_substr($reason, 0, 500)]);
             InventoryAuditLog::record('transfer_cancelled', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot(), $reason);
+
+            return $this->fresh($transfer);
+        });
+    }
+
+    /**
+     * Revisión del ajuste del dueño 1 (15/12/2026): bajar las líneas de un traslado que todavía no salió (nunca subirlas), por
+     * ejemplo porque su compra llegó con menos piezas (Replenishment\ToGetTransfers::afterReceive). $quantities: id de la
+     * línea => piezas nuevas. Una línea en 0 se quita; si no queda ninguna, el traslado se cancela con ese motivo. No mueve
+     * stock (todavía no salió). Queda en la auditoría (transfer_lowered).
+     *
+     * @param array<int, int> $quantities
+     */
+    public function lower(InventoryTransfer $transfer, array $quantities, string $reason): InventoryTransfer
+    {
+        return DB::transaction(function () use ($transfer, $quantities, $reason) {
+            $transfer = $this->locked($transfer, InventoryTransfer::NOT_DISPATCHED, 'Este traslado ya salió o se canceló.');
+            $before = $transfer->snapshot();
+            $new = [];
+            foreach ($transfer->lines as $line) {
+                $new[(int) $line->id] = array_key_exists((int) $line->id, $quantities)
+                    ? max(0, min((int) $line->quantity, (int) $quantities[(int) $line->id])) : (int) $line->quantity;
+            }
+            if (array_sum($new) <= 0) { // no queda nada: se cancela (las líneas quedan como eran, para ver qué iba)
+                $transfer->update(['status' => InventoryTransfer::CANCELLED, 'cancelled_at' => now(), 'cancelled_by' => auth()->id(),
+                    'cancel_reason' => mb_substr($reason, 0, 500)]);
+                InventoryAuditLog::record('transfer_cancelled', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot(), $reason);
+
+                return $this->fresh($transfer);
+            }
+            foreach ($transfer->lines as $line) {
+                if ($new[(int) $line->id] === 0) {
+                    $line->delete();
+                } elseif ($new[(int) $line->id] < (int) $line->quantity) {
+                    $line->update(['quantity' => $new[(int) $line->id]]);
+                }
+            }
+            InventoryAuditLog::record('transfer_lowered', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot(), $reason);
 
             return $this->fresh($transfer);
         });

@@ -107,7 +107,9 @@ class ReplenishmentPlanController extends Controller
     {
         $n = count($summary['batches'] ?? []);
         $get = count(array_unique(array_column($summary['to_get'] ?? [], 'product_id'))); // .217
-        $build = count($summary['to_build'] ?? []); // ajuste del dueño 1 (15/12/2026)
+        // ajuste del dueño 1 (15/12/2026): cuántos traslados nacen al registrar la compra: uno por producto y destino, como los crea
+        // ToGetTransfers (las tallas van juntas), para que diga el mismo número que «Se crearon solos N traslados»
+        $build = count(array_unique(array_map(fn ($t) => "{$t['product_id']}|{$t['to']}", $summary['to_build'] ?? [])));
 
         return 'Plan aprobado.' . ($n ? ' ' . ($n === 1 ? 'Nació 1 pedido a un proveedor: mándalo' : "Nacieron {$n} pedidos a proveedores: mándalos") . ' desde «Pedidos».' : '')
             . ($get ? ' ' . ($get === 1 ? '1 producto sin proveedor quedó' : "{$get} productos sin proveedor quedaron") . ' en «Pedidos» › «Por conseguir».' : '')

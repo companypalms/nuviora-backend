@@ -65,8 +65,9 @@ class InventoryPurchases
     }
 
     /**
-     * Ajuste del dueño 1 (15/12/2026): lo que pasó con los traslados de «Por conseguir» al registrar la última compra
-     * («Se crearon solos 2 traslados…», o el aviso si llega a otro almacén). Null: no había nada que hacer.
+     * Ajuste del dueño 1 (15/12/2026): lo que pasó con los traslados de «Por conseguir» al registrar o recibir la última
+     * compra («Se crearon solos 2 traslados…», «bajaron en la misma proporción», o el aviso si llega a otro almacén). Null:
+     * no había nada que hacer.
      */
     public function toGetNote(): ?string
     {
@@ -80,18 +81,26 @@ class InventoryPurchases
      */
     private function afterRegister(InventoryPurchase $purchase, array $data, array $split, int $quantity): void
     {
+        $this->toGet->forget();
         if ($data[self::FROM_PLAN] ?? false) {
             return;
         }
-        $bought = [];
+        $this->toGet->afterPurchase($purchase, self::bySize($split, $quantity));
+    }
+
+    /** Lo de cada talla (variant_id => piezas) y lo que no dice su talla con la clave 0. */
+    private static function bySize(array $split, int $quantity): array
+    {
+        $out = [];
         foreach ($split as $variantId => $n) {
-            $bought[(int) $variantId] = (int) $n;
+            $out[(int) $variantId] = (int) $n;
         }
-        $rest = $quantity - array_sum($bought);
+        $rest = $quantity - array_sum($out);
         if ($rest > 0) {
-            $bought[0] = ($bought[0] ?? 0) + $rest;
+            $out[0] = ($out[0] ?? 0) + $rest;
         }
-        $this->toGet->afterPurchase($purchase, $bought);
+
+        return $out;
     }
 
     /**
@@ -199,6 +208,7 @@ class InventoryPurchases
      */
     public function receive(InventoryPurchase $purchase, array $data): InventoryPurchase
     {
+        $this->toGet->forget(); // ajuste del dueño 1: el texto de los traslados es solo de esta recepción
         // .204: a una agencia, se guarda la factura y entra cuando la agencia la cuenta
         $warehouseId = (int) ($data['warehouse_id'] ?? 0) ?: (int) $purchase->warehouse_id;
         if ($this->waitsForCount($warehouseId, $data)) {
@@ -262,6 +272,9 @@ class InventoryPurchases
             $after = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
             FinancialAuditLog::record('inventory_purchase_received', 'inventory_purchase', $purchase->id, $before, $after);
             InventoryAuditLog::record('purchase_received', 'inventory_purchase', $purchase->id, $before, $after);
+            // Revisión del ajuste del dueño 1 (15/12/2026): los traslados de «Por conseguir» que creó esta compra se corrigen con lo
+            // que llegó de verdad (menos piezas: bajan en la misma proporción; otro almacén: se cancelan). No cambia ningún monto
+            $this->toGet->afterReceive($purchase->fresh(), self::bySize($this->inventory->variantSplit((int) $product->id, $data['variants'] ?? null, $quantity), $quantity));
 
             return $purchase->fresh(['supplier', 'product', 'warehouse']);
         });

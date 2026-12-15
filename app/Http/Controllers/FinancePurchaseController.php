@@ -60,7 +60,8 @@ class FinancePurchaseController extends Controller
         }
 
         return response()->json([
-            'message' => InventoryPurchases::receivedMessage($received),
+            // revisión del ajuste del dueño 1 (15/12/2026): y lo que pasó con los traslados de «Por conseguir» que creó
+            'message' => InventoryPurchases::receivedMessage($received) . (($note = $this->purchases->toGetNote()) ? " {$note}" : ''),
             'purchase' => $received->toPayload(),
         ]);
     }
