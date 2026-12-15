@@ -56,11 +56,15 @@ class ReceiptCheckController extends Controller
             ->with(['order:id,name,status_id,agent_id,agency_id,current_total_price,is_return,is_exchange,prepaid_at', 'order.status:id,description',
                 'order.agent:id,names', 'order.agency:id,names', 'receipt', 'reviewer:id,names,surnames'])
             ->get();
-        $rows = $checks->map(function (ReceiptCheck $c) {
-            $blocks = ApprovalQueues::rateHeld($c) || ReceiptChecker::blocksDelivery($c, false);
+        $enforce = ReceiptChecker::mode() === 'enforce';
+        $rows = $checks->map(function (ReceiptCheck $c) use ($enforce) {
+            // blocks: frena (o frenaría, en «observe») la entrega; blocks_now: la frena hoy (en «enforce», o la tasa rara, que
+            // frena en cualquier modo)
+            $rate = ApprovalQueues::rateHeld($c);
+            $blocks = $rate || ReceiptChecker::blocksDelivery($c, false);
             $group = $blocks ? 0 : ($c->status === ReceiptCheck::WARNING ? 2 : 1);
 
-            return ['check' => $c, 'blocks' => $blocks, 'group' => $group];
+            return ['check' => $c, 'blocks' => $blocks, 'blocks_now' => $rate || ($blocks && $enforce), 'group' => $group];
         })->sort(fn ($a, $b) => [$a['group'], $b['check']->id] <=> [$b['group'], $a['check']->id])
             ->take(ApprovalQueues::MAX_RECEIPTS)->values();
 
@@ -72,6 +76,7 @@ class ReceiptCheckController extends Controller
             'blocking' => $rows->where('blocks', true)->count(),
             'checks' => $rows->map(fn (array $r) => $this->present($r['check']) + [
                 'blocks' => $r['blocks'],
+                'blocks_now' => $r['blocks_now'],
                 'order' => [
                     'id' => $r['check']->order->id,
                     'name' => $r['check']->order->name,

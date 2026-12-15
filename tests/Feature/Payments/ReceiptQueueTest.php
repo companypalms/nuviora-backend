@@ -76,7 +76,7 @@ describe('la cola de «Por aprobar» › «Comprobantes» (dinero-16 y dinero-2)
         $rows = collect($r->json('checks'));
         expect($r->json('total'))->toBe(9)
             ->and($r->json('blocking'))->toBe(6)
-            ->and($rows->take(6)->every(fn ($x) => $x['blocks'] === true))->toBeTrue()
+            ->and($rows->take(6)->every(fn ($x) => $x['blocks'] === true && $x['blocks_now'] === true))->toBeTrue()
             ->and($rows->skip(6)->every(fn ($x) => $x['blocks'] === false))->toBeTrue()
             ->and($rows->firstWhere('id', $c[5]->id)['stuck'])->toBeTrue()
             ->and($rows->firstWhere('id', $c[1]->id)['admin_only_delete'])->toBeTrue()
@@ -85,6 +85,23 @@ describe('la cola de «Por aprobar» › «Comprobantes» (dinero-16 y dinero-2)
 
         Sanctum::actingAs($this->gigi);
         $this->getJson('/api/receipt-checks')->assertForbidden();
+    });
+
+    it('en «observe», lo que frenaría no frena hoy; el pago con la tasa rara frena igual y solo lo aprueba el Admin', function () {
+        CB::modo('observe');
+        $fail = CB::revision(CB::pedido(), 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')]);
+        $rate = CB::pedido('En ruta', ['prepaid_at' => now()]);
+        DB::table('storefront_orders')->insert(['order_id' => $rate->id, 'payment' => 'pago_movil', 'rate' => 300, 'system_rate' => 400, 'total_usd' => 20,
+            'created_at' => now(), 'updated_at' => now()]);
+        $held = CB::revision($rate, 'warning', [CB::aviso('store_rate', 'Revisar pago: el cliente pagó con la tasa de la tienda (Bs 300,00 por dólar)…')]);
+
+        Sanctum::actingAs($this->gerente);
+        $rows = collect($this->getJson('/api/receipt-checks')->assertOk()->json('checks'));
+        expect($rows->firstWhere('id', $fail->id))->toMatchArray(['blocks' => true, 'blocks_now' => false, 'admin_only_approve' => null])
+            ->and($rows->firstWhere('id', $held->id))->toMatchArray(['blocks' => true, 'blocks_now' => true])
+            ->and($rows->firstWhere('id', $held->id)['admin_only_approve'])->toContain('solo el Admin lo aprueba')
+            ->and(ReceiptChecker::blocksDelivery(ReceiptCheck::with('order')->find($held->id)))->toBeTrue()
+            ->and(app(ReceiptChecker::class)->deliveryBlockMessage($rate->fresh()))->toStartWith('No se puede entregar todavía');
     });
 });
 
