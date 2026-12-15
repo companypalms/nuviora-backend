@@ -374,9 +374,9 @@ describe('.223: la tasa del pago por adelantado', function () {
     });
 });
 
-// Plan «.234» (dueño, 14/12/2026: el formulario no pierde pedidos): lo que cambió en un reenvío (tienda-4), el número de
+// .242 (dueño, 14/12/2026: el formulario no pierde pedidos): lo que cambió en un reenvío (tienda-4), el número de
 // contacto para quien pagó y no pudo enviar (tienda-5) y los dos ajustes nuevos (negocio-1 y el tope por conexión).
-describe('Plan «.234»: el formulario no pierde pedidos', function () {
+describe('.242: el formulario no pierde pedidos', function () {
     $antes = ['units' => 2, 'offer' => 'LLEVA 2 GALONES CON 25% DE DESCUENTO', 'size' => 'S', 'place' => 'Distrito Capital', 'address' => 'Urb. Las Acacias', 'payment' => 'cod'];
 
     it('los ajustes nuevos: en testeo sin stock se pide igual (prendido) y el tope por hora de una conexión, de 10 a 200', function () {

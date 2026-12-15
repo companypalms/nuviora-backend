@@ -37,7 +37,7 @@ class AppServiceProvider extends ServiceProvider
         // Paso 6: una cuenta desactivada no entra con ninguna sesión vieja (además, al desactivarla se borran sus sesiones)
         \Laravel\Sanctum\Sanctum::authenticateAccessTokensUsing(fn ($token, bool $isValid) => $isValid && $token->tokenable?->deactivated_at === null);
         // .164: los topes del formulario de la tienda (público), por IP. Generosos: en Venezuela muchos teléfonos comparten la IP.
-        // Plan «.234» (tienda-5): el de la hora sale de «Ajustes» (ip_hour_max, 20 de entrada) y la respuesta la puede leer la
+        // .242 (tienda-5): el de la hora sale de «Ajustes» (ip_hour_max, 20 de entrada) y la respuesta la puede leer la
         // tienda (StorefrontController::busy: quien ya pagó no cae a Releasit y cada frenado se cuenta)
         \Illuminate\Support\Facades\RateLimiter::for('tienda-ver', fn (\Illuminate\Http\Request $r) => \Illuminate\Cache\RateLimiting\Limit::perMinute(120)->by($r->ip()));
         \Illuminate\Support\Facades\RateLimiter::for('tienda-pedidos', function (\Illuminate\Http\Request $r) {

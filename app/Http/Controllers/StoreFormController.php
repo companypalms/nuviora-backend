@@ -105,7 +105,7 @@ class StoreFormController extends Controller
             'whatsapp_message_prepaid' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_advisor' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_courier' => 'sometimes|nullable|string|max:1000',
-            // Plan «.234»: un producto «En testeo» sin stock se pide igual (negocio-1) y el tope por hora de una conexión (tienda-5)
+            // .242: un producto «En testeo» sin stock se pide igual (negocio-1) y el tope por hora de una conexión (tienda-5)
             'testing_no_stock' => 'sometimes|boolean',
             'ip_hour_max' => 'sometimes|integer|min:10|max:200',
         ]);
@@ -125,7 +125,7 @@ class StoreFormController extends Controller
         $before = StorefrontCatalog::settings();
         $saved = StorefrontCatalog::saveSettings($data + ['releasit_selector' => '', 'pixel_id' => '', 'capi_test_code' => '']);
         Cache::forget('storefront:kpis:' . implode(',', $saved['product_ids']));
-        // Plan «.234»: el interruptor del testeo sin stock y el tope por conexión quedan en la auditoría, como los demás
+        // .242: el interruptor del testeo sin stock y el tope por conexión quedan en la auditoría, como los demás
         // interruptores que se encienden al publicar
         foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max'] as $key => $action) {
             if ($before[$key] !== $saved[$key]) {
@@ -303,7 +303,7 @@ class StoreFormController extends Controller
 
         return ['cities' => array_map(fn ($c) => $line($c['id'], $c['name']), $cities),
             'courier' => $origin !== null ? $line($origin, (string) City::whereKey($origin)->value('name')) : null,
-            // Plan «.234» (negocio-1): está «En testeo» con el ajuste prendido: donde no hay stock se pide igual (al recibir)
+            // .242 (negocio-1): está «En testeo» con el ajuste prendido: donde no hay stock se pide igual (al recibir)
             'testing' => StorefrontCatalog::sellsWithoutStock($p->id, $s)];
     }
 

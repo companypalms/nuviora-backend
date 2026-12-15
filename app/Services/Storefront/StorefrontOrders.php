@@ -51,7 +51,7 @@ class StorefrontOrders
 
     public const LIMIT_DAY = 'No pudimos recibir tu pedido en este momento.';
 
-    /** Plan «.234» (tienda-4): la línea de la nota de un reenvío que trajo la foto de un pago (el recuadro de la vendedora la busca). */
+    /** .242 (tienda-4): la línea de la nota de un reenvío que trajo la foto de un pago (el recuadro de la vendedora la busca). */
     public const RECEIPT_CHANGE = 'mandó la foto de un comprobante de pago (está en los comprobantes del pedido)';
 
     public function __construct(private OrderSources $sources, private OrderIntake $intake)
@@ -77,7 +77,7 @@ class StorefrontOrders
             $before = StorefrontOrder::with('order')->where('phone_last10', $last10)->where('product_id', $product->id)->whereNotNull('order_id')
                 ->where('created_at', '>=', now()->subMinutes(StorefrontRules::SAME_ORDER_MINUTES))->latest('id')->first();
             if ($before && $before->order) {
-                // Plan «.234» (tienda-4; dueño, 14/12/2026): si trae algo distinto (la foto de su pago, otra oferta, otro lugar u
+                // .242 (tienda-4; dueño, 14/12/2026): si trae algo distinto (la foto de su pago, otra oferta, otro lugar u
                 // otra forma de pago), lo nuevo no se pierde: la foto queda en el pedido y la vendedora ve qué cambió
                 $payment = (string) ($in['payment'] ?? (!empty($in['courier']) ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
                 $changes = StorefrontRules::changes($this->asItWas($product, $before), $this->asItIs($product, $in, $payment));
@@ -107,7 +107,7 @@ class StorefrontOrders
                 throw new StorefrontLimit(self::LIMIT_DAY);
             }
             // .172: ¿todavía hay? Otro cliente pudo llevarse lo último mientras este llenaba el formulario. Si no ha pagado, no
-            // entra; si ya pagó, entra igual con el aviso para la vendedora. Plan «.234» (negocio-1): un producto «En testeo» que
+            // entra; si ya pagó, entra igual con el aviso para la vendedora. .242 (negocio-1): un producto «En testeo» que
             // se paga al recibir (a domicilio) entra igual, sin aviso: OrderIntake::finish lo pasa a «Sin Stock», como uno de Releasit
             if (($short = $this->soldOut($product, $in, $s)) !== null) {
                 $testing = empty($in['courier']) && ($in['payment'] ?? StorefrontOrder::COD) === StorefrontOrder::COD
@@ -143,7 +143,7 @@ class StorefrontOrders
     }
 
     /**
-     * Plan «.234» (tienda-4): los cuatro datos del primer envío, para StorefrontRules::changes. Si el dueño volvió a guardar las
+     * .242 (tienda-4): los cuatro datos del primer envío, para StorefrontRules::changes. Si el dueño volvió a guardar las
      * ofertas, la de antes ya no tiene su número: se busca la de las mismas unidades.
      */
     private function asItWas(Product $product, StorefrontOrder $before): array
@@ -159,7 +159,7 @@ class StorefrontOrders
             'size' => $size ?: null, 'place' => $place, 'address' => null, 'payment' => (string) $before->payment];
     }
 
-    /** Plan «.234» (tienda-4): los mismos cuatro datos del envío de ahora (una oferta que ya no existe no se compara). */
+    /** .242 (tienda-4): los mismos cuatro datos del envío de ahora (una oferta que ya no existe no se compara). */
     private function asItIs(Product $product, array $in, string $payment): array
     {
         $offer = !empty($in['offer']) ? ProductOffer::where('product_id', $product->id)->find($in['offer']) : null;
@@ -178,7 +178,7 @@ class StorefrontOrders
     }
 
     /**
-     * Plan «.234» (tienda-4): la foto del comprobante del reenvío, si es otra (la misma foto no se guarda dos veces en el pedido;
+     * .242 (tienda-4): la foto del comprobante del reenvío, si es otra (la misma foto no se guarda dos veces en el pedido;
      * los comprobantes viejos sin huella la calculan aquí, como al subir uno en el pedido).
      *
      * @param ?array{bytes: string, ext: string} $receipt
@@ -197,7 +197,7 @@ class StorefrontOrders
     }
 
     /**
-     * Plan «.234» (tienda-4; dueño, 14/12/2026): lo nuevo de un reenvío se guarda sin cambiar el pedido. La foto va solo a los
+     * .242 (tienda-4; dueño, 14/12/2026): lo nuevo de un reenvío se guarda sin cambiar el pedido. La foto va solo a los
      * comprobantes del pedido (y se revisa como cualquiera): no llena orders.payment_receipt, el candado de «Entregado» (la agencia
      * sigue subiendo su foto del cobro), ni registra el pago, ni pone «Ya pagó». La nota dice qué cambió y la vendedora la ve
      * arriba del pedido (changesOf). Nada a Meta ni a n8n, y no se revisa el stock. En un pedido a domicilio que en el reenvío
@@ -232,7 +232,7 @@ class StorefrontOrders
     }
 
     /**
-     * Plan «.234» (tienda-4): lo que cambió en el último reenvío anotado del pedido, sin la línea de la foto (null si no hay
+     * .242 (tienda-4): lo que cambió en el último reenvío anotado del pedido, sin la línea de la foto (null si no hay
      * ninguno), para no anotar dos veces el mismo reenvío.
      *
      * @return ?list<string>
@@ -245,7 +245,7 @@ class StorefrontOrders
     }
 
     /**
-     * Plan «.234» (tienda-4): las fotos que el cliente mandó al reenviar el formulario. No abren el candado de «Entregado»: al
+     * .242 (tienda-4): las fotos que el cliente mandó al reenviar el formulario. No abren el candado de «Entregado»: al
      * borrar otro comprobante del pedido, orders.payment_receipt no pasa a una de ellas (OrderController::deletePaymentReceipt).
      *
      * @return list<int>
@@ -257,7 +257,7 @@ class StorefrontOrders
     }
 
     /**
-     * Plan «.234» (tienda-4): los reenvíos con cambios de un pedido, para el recuadro «El cliente volvió a enviar el formulario»
+     * .242 (tienda-4): los reenvíos con cambios de un pedido, para el recuadro «El cliente volvió a enviar el formulario»
      * (vendedora, gerente, admin y master; la agencia no).
      *
      * @return list<array{at: ?string, minutes: int, changes: list<string>, warning: bool}>

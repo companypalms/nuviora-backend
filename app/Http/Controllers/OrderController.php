@@ -306,7 +306,7 @@ class OrderController extends Controller
                 'courier_guide_photo_url'     => \App\Services\Orders\DeliveryCase::guidePhotoUrl($order),
                 'courier_guide_at'            => $order->courier_guide_at?->toDateTimeString(),
                 'prepaid'                     => \App\Services\Storefront\PrepaidState::of($order),
-                // Plan «.234» (tienda-4): «El cliente volvió a enviar el formulario» con lo que cambió (la agencia no lo ve)
+                // .242 (tienda-4): «El cliente volvió a enviar el formulario» con lo que cambió (la agencia no lo ve)
                 'storefront_changes'          => $user?->role?->description === 'Agencia' ? [] : \App\Services\Storefront\StorefrontOrders::changesOf($order),
                 'cash_received'        => $order->cash_received,
                 'change_amount'        => $order->change_amount,
@@ -2997,7 +2997,7 @@ class OrderController extends Controller
         // Eliminar de BD
         $receipt->delete();
 
-        // Actualizar el campo payment_receipt si era el que se borró y quedan más. Plan «.234» (tienda-4): nunca con una foto que
+        // Actualizar el campo payment_receipt si era el que se borró y quedan más. .242 (tienda-4): nunca con una foto que
         // el cliente mandó al reenviar el formulario (no abre el candado de «Entregado»: la agencia sube la suya del cobro)
         $remaining = $order->paymentReceipts()->whereNotIn('id', \App\Services\Storefront\StorefrontOrders::resentReceiptIds($order))->latest()->first();
         if ($remaining) {

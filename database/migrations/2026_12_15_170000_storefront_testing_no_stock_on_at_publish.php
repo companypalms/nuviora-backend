@@ -5,7 +5,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan «.234» (negocio-1; dueño, 14/12/2026: un producto en testeo sin stock se pide igual con el formulario propio, como con
+ * .242 (negocio-1; dueño, 14/12/2026: un producto en testeo sin stock se pide igual con el formulario propio, como con
  * Releasit; y para todas las versiones, 15/12/2026: «dame la versión ya con los interruptores encendidos para yo no tener que
  * hacer mucho»): al publicar, «Productos en testeo sin stock: dejar pedir igual» queda encendido en los ajustes del formulario
  * (settings.storefront_form.testing_no_stock = true). El dueño lo apaga en «Formulario de la tienda» › «Ajustes». Queda en la

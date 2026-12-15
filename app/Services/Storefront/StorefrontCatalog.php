@@ -110,7 +110,7 @@ class StorefrontCatalog
         }
         $name = $base['name'];
         // .172: solo donde hay stock: cada ciudad con delivery, y la de las encomiendas (dueño: "no debería ofrecer si no hay stock").
-        // Plan «.234» (negocio-1): un producto «En testeo» sale en todas sus ciudades con delivery, cada una con su stock real
+        // .242 (negocio-1): un producto «En testeo» sale en todas sus ciudades con delivery, cada una con su stock real
         // (la página ofrece pagar ahora solo donde alcanza; donde no, al recibir, y el pedido entra a «Sin Stock»). La
         // encomienda sigue pidiendo stock en su ciudad de origen
         $origin = self::courierOn($s) ? (int) $s['courier_origin_city_id'] : null;
@@ -135,7 +135,7 @@ class StorefrontCatalog
             'offers' => StorefrontRules::offers($price, $base['offers'], $rate, mb_strtoupper($name)),
             'variants' => $base['variants'],
             'cities' => $cities,
-            // .172: sin stock en ninguna parte, el formulario no sale (y Releasit sigue escondido: nadie puede pedir). Plan «.234»:
+            // .172: sin stock en ninguna parte, el formulario no sale (y Releasit sigue escondido: nadie puede pedir). .242:
             // salvo un producto «En testeo» (no_stock_ok: todas sus ciudades salen, aunque no tengan stock)
             'available' => $cities !== [] || $courier !== null,
             'no_stock_ok' => $open,
@@ -150,7 +150,7 @@ class StorefrontCatalog
             'releasit' => $s['releasit_selector'],
             'pay' => ['prepaid' => $s['prepaid_enabled'], 'advisor' => $s['advisor_enabled']],
             'courier' => $courier,
-            // Plan «.234» (tienda-5): «Tu WhatsApp», para quien ya pagó con pago móvil y no puede enviar el formulario
+            // .242 (tienda-5): «Tu WhatsApp», para quien ya pagó con pago móvil y no puede enviar el formulario
             'contact' => ($text = StorefrontRules::localPhone($s['whatsapp_number'])) !== null ? ['number' => $s['whatsapp_number'], 'text' => $text] : null,
             'ts' => $ts = now()->timestamp,
             'sig' => StorefrontRules::sign($ts, (string) config('app.key')),
@@ -194,7 +194,7 @@ class StorefrontCatalog
     }
 
     /**
-     * Plan «.234» (negocio-1; NEGOCIO.md, principio 7: se testea sin mercancía): con «Productos en testeo sin stock: dejar pedir
+     * .242 (negocio-1; NEGOCIO.md, principio 7: se testea sin mercancía): con «Productos en testeo sin stock: dejar pedir
      * igual» prendido y la ficha del producto «En testeo» (product_profiles.phase, la misma que mira el plan de compras), se
      * pide aunque no haya stock: al recibir, y el pedido entra a «Sin Stock» como uno de Releasit. La fase se guarda 30 segundos.
      */

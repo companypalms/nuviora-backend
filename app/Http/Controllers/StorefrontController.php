@@ -24,7 +24,7 @@ use Symfony\Component\HttpFoundation\Response;
 class StorefrontController extends Controller
 {
     /**
-     * Los pasos del embudo que se cuentan (sin datos personales). Plan «.234» (tienda-5): send_failed (un envío con pago móvil
+     * Los pasos del embudo que se cuentan (sin datos personales). .242 (tienda-5): send_failed (un envío con pago móvil
      * que no salió: el cliente se queda en el formulario) y contact (vio el número para mandar su comprobante). Los frenados por
      * muchos pedidos desde una conexión (ip_limit) los cuenta solo el servidor (busy).
      */
@@ -80,7 +80,7 @@ class StorefrontController extends Controller
             || $age < StorefrontRules::MIN_SECONDS) {
             return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 422);
         }
-        // Plan «.234» (tienda-5): con la firma buena y de hace más de un día no es un robot: la página quedó abierta. El cargador
+        // .242 (tienda-5): con la firma buena y de hace más de un día no es un robot: la página quedó abierta. El cargador
         // pide una firma nueva y vuelve a enviar (uno viejo en caché lo sigue tratando como una falla, sin romperse)
         if ($age > StorefrontRules::SIGN_MAX_SECONDS) {
             return $this->json($request, ['ok' => false, 'expired' => true], 422);
@@ -141,7 +141,7 @@ class StorefrontController extends Controller
             return $this->json($request, ['ok' => false, 'fields' => ['offer']], 422);
         }
         $front = $r['storefront'];
-        // Plan «.234» (tienda-4): en un reenvío con cambios, el WhatsApp y la respuesta van con la forma de pago que eligió esta
+        // .242 (tienda-4): en un reenvío con cambios, el WhatsApp y la respuesta van con la forma de pago que eligió esta
         // vez (el pedido no cambia: lo confirma la vendedora)
         $payment = (string) ($r['payment'] ?? $front->payment);
         $wa = StorefrontOrders::whatsapp($r['order'], $s, $payment);
@@ -259,7 +259,7 @@ class StorefrontController extends Controller
     }
 
     /**
-     * Plan «.234» (tienda-5): la respuesta de los topes por conexión (5 pedidos por minuto y «Pedidos por hora desde una misma
+     * .242 (tienda-5): la respuesta de los topes por conexión (5 pedidos por minuto y «Pedidos por hora desde una misma
      * conexión (tope)»), que la tienda ahora puede leer: sale de aquí con su permiso para la tienda, y el manejador de
      * bootstrap/app.php no lo quita. Quien ya pagó con pago móvil lee «Estamos recibiendo muchos pedidos desde tu conexión…» y
      * el número de contacto; quien paga al recibir pasa a Releasit. Sin 'message' a propósito: un cargador viejo en caché cae

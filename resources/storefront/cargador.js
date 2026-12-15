@@ -13,7 +13,7 @@
  * .169: en pasos numerados; primero sus datos y su estado o ciudad, y según eso la entrega y el pago.
  * .172: solo lo que se puede entregar con el stock de hoy (cada ciudad, la de las encomiendas, la oferta y la talla). Sin
  * stock en ninguna parte no sale nada: ni el nuestro ni Releasit.
- * Plan «.234» (dueño, 14/12/2026): quien eligió pagar ahora con pago móvil nunca pasa a Releasit: si su pedido no se envía,
+ * .242 (dueño, 14/12/2026): quien eligió pagar ahora con pago móvil nunca pasa a Releasit: si su pedido no se envía,
  * el formulario se queda con sus datos y su foto ("No se pudo enviar…") y, si sigue fallando o ahora no se puede recibir,
  * le da el número de "Tu WhatsApp" con un botón que abre el chat con sus datos escritos (solo a él: a los demás nunca sale un
  * botón de pedir por WhatsApp). Una página abierta más de un día pide una firma nueva y vuelve a enviar. Un reenvío con
@@ -38,7 +38,7 @@
   var PREVIEW = script.getAttribute('data-prueba') === '1' || /[?&]nvf_prueba=1/.test(location.search);
   var RELEASIT = '[id^="_rsi"],[class*="_rsi-"],[class*="_rsi_"],[id*="releasit" i],[class*="releasit" i],[id*="rsi-cod"],[class*="rsi-cod"]';
   var cfg = null;
-  var cfgAt = 0; // Plan «.234»: cuándo llegó la configuración (su firma vale un día)
+  var cfgAt = 0; // .242: cuándo llegó la configuración (su firma vale un día)
   var hideStyle = null;
   var root = null;
   var started = false;
@@ -297,7 +297,7 @@
       '#nuviora-pedido .nvf-links .nvf-link{margin:0}' +
       '#nuviora-pedido .nvf-link{min-height:32px}' +
       '#nuviora-pedido .nvf-upload svg{width:20px;height:20px}' +
-      /* Plan «.234»: el número de contacto para quien ya pagó y no puede enviar */
+      /* .242: el número de contacto para quien ya pagó y no puede enviar */
       '#nuviora-pedido .nvf-contact-box{margin:12px 0 0;text-align:center}' +
       '#nuviora-pedido .nvf-contact{display:inline-block;margin-top:10px;background:#25D366;color:#fff;font-weight:800;padding:12px 20px;border-radius:999px;text-decoration:none}' +
       '#nuviora-pedido .nvf-contact:focus-visible{outline:3px solid var(--nvf-text);outline-offset:2px}' +
@@ -403,7 +403,7 @@
       var box = parent.appendChild(el('div', { 'data-field': 'pay' }, [el('div', { class: 'nvf-sub', text: t.pay_label })]));
       var group = box.appendChild(el('div', { class: 'nvf-ships', role: 'radiogroup', 'aria-label': t.pay_label }));
       list.forEach(function (n) { group.appendChild(n.node); });
-      list.box = box; // Plan «.234»: en testeo, donde no hay stock se esconde (solo al recibir)
+      list.box = box; // .242: en testeo, donde no hay stock se esconde (solo al recibir)
       return list;
     }
 
@@ -629,7 +629,7 @@
       return r;
     }
     function clearErr(box, err) { box.classList.remove('is-bad'); err.classList.remove('is-on'); }
-    // Plan «.234»: dice si lo pudo marcar (un campo que el formulario no tiene, como la oferta, no se puede)
+    // .242: dice si lo pudo marcar (un campo que el formulario no tiene, como la oferta, no se puede)
     function bad(key, text) {
       if (key === 'receipt' && pm) {
         pm.upload.classList.add('is-bad');
@@ -679,11 +679,11 @@
       if (kind() === 'courier') return state.payment === 'asesora' && pay.advisor ? 'asesora' : 'pago_movil';
       return state.payment === 'pago_movil' && pay.prepaid && canPayNow() ? 'pago_movil' : 'cod';
     }
-    // Plan «.234» (negocio-1): «Pagar ahora» se ofrece donde hay stock. Si ya subió la foto de su pago móvil, se queda aunque
+    // .242 (negocio-1): «Pagar ahora» se ofrece donde hay stock. Si ya subió la foto de su pago móvil, se queda aunque
     // después cambie a una oferta, talla o ciudad sin stock (producto en testeo): ya pagó, así que no se manda «al recibir» sin
     // su foto (la agencia le cobraría otra vez); entra pagado y la vendedora ve que se agotó (ofrécele esperar o devuélvele el pago)
     function canPayNow() { return stocked() || !!state.receipt; }
-    // Plan «.234» (negocio-1): a domicilio, si la ciudad elegida tiene para la oferta y la talla. En un producto en testeo
+    // .242 (negocio-1): a domicilio, si la ciudad elegida tiene para la oferta y la talla. En un producto en testeo
     // (no_stock_ok) salen también las ciudades sin stock: ahí solo se paga al recibir (no se cobra antes lo que no tenemos)
     function stocked() {
       var w = state.where;
@@ -701,7 +701,7 @@
       return keys.length ? keys.some(function (k) { return sizes[k] >= units; }) : stock.all >= units;
     }
     function places(units, vid) {
-      // Plan «.234»: un producto en testeo sale en todas sus ciudades (y sus ofertas y tallas, sin «Agotada»)
+      // .242: un producto en testeo sale en todas sus ciudades (y sus ofertas y tallas, sin «Agotada»)
       var cities = cfg.no_stock_ok ? cfg.cities : cfg.cities.filter(function (x) { return enough(x.stock, units, vid); });
       return { cities: cities, courier: !!courierCfg && enough(courierCfg.stock, units, vid) };
     }
@@ -802,7 +802,7 @@
       }
       btn.disabled = true;
       var courier = k === 'courier';
-      // Plan «.234»: un objeto (se convierte a texto en cada envío): si la página lleva más de un día abierta, la firma se renueva
+      // .242: un objeto (se convierte a texto en cada envío): si la página lleva más de un día abierta, la firma se renueva
       var payload = {
         p: P, offer: x.offer.id, variant: size ? Number(size.value) : null, name: f.name.value.trim(), phone: f.phone.value.trim(),
         city: courier ? null : state.where.id, address: courier ? null : f.address.value.trim(), reference: courier ? null : f.reference.value.trim(),
@@ -817,7 +817,7 @@
       if (Date.now() - cfgAt > 23 * 3600 * 1000) { renew(payload); return; }
       send(payload, 0, false);
     });
-    // Plan «.234» (tienda-5): quien ya pagó con pago móvil nunca pasa a Releasit. Espera hasta 60 segundos (la foto sube lenta
+    // .242 (tienda-5): quien ya pagó con pago móvil nunca pasa a Releasit. Espera hasta 60 segundos (la foto sube lenta
     // con datos malos; si se corta así, no se reintenta solo: él toca otra vez y, si ya había entrado, el servidor dice que es el
     // mismo pedido). Al recibir y con una asesora siguen como antes: si no sale en 2 intentos, Releasit.
     function send(payload, attempt, renewed) {
@@ -854,11 +854,11 @@
               if (bad(k, ({ phone: t.error_phone, receipt: t.error_receipt, id_number: t.error_id, office: t.error_office, company: t.error_office, city: t.error_where, state: t.error_where })[k] || t.error_required)) marked = true;
             });
             track('error');
-            // Plan «.234»: lo que el cliente no puede corregir aquí (la oferta cambió mientras tenía la página abierta)
+            // .242: lo que el cliente no puede corregir aquí (la oferta cambió mientras tenía la página abierta)
             if (!marked && prepaid) stuck(t.send_failed, true);
             return;
           }
-          // Plan «.234»: muchos pedidos desde su conexión (el servidor lo cuenta)
+          // .242: muchos pedidos desde su conexión (el servidor lo cuenta)
           if (r.status === 429 && r.j.busy) return prepaid ? stuck(t.send_busy, true) : fallback('send');
           // el tope del día o el del teléfono (el servidor no guardó nada): quien ya pagó ve también el número para mandar su
           // comprobante; al recibir, solo el mensaje, como antes
@@ -867,7 +867,7 @@
             msg.textContent = r.j.message;
             return;
           }
-          // Plan «.234»: ahora no se puede recibir (el formulario se apagó, o la firma nueva tampoco sirvió)
+          // .242: ahora no se puede recibir (el formulario se apagó, o la firma nueva tampoco sirvió)
           if (prepaid && (r.status === 404 || r.status === 422)) return stuck(r.j.message || t.send_failed, true);
           throw new Error('status ' + r.status);
         })
@@ -879,7 +879,7 @@
           fallback('send');
         });
     }
-    // Plan «.234» (tienda-5): la página pide una firma nueva (la tasa y lo demás no cambian: es lo que el cliente vio y pagó) y
+    // .242 (tienda-5): la página pide una firma nueva (la tasa y lo demás no cambian: es lo que el cliente vio y pagó) y
     // vuelve a enviar a los 3,5 segundos (el servidor pide 3 desde la firma). Si no se puede, como un envío que falló.
     function renew(payload) {
       var prepaid = payload.payment === 'pago_movil';
@@ -905,7 +905,7 @@
           fallback('send');
         });
     }
-    // Plan «.234» (tienda-5): el formulario se queda con sus datos y su foto, y dice por qué. La primera falla se cuenta; a la
+    // .242 (tienda-5): el formulario se queda con sus datos y su foto, y dice por qué. La primera falla se cuenta; a la
     // segunda (o si ahora no se puede recibir), el número de contacto.
     var fails = 0;
     function stuck(text, contactNow) {
@@ -959,7 +959,7 @@
       }
       var paid = (res.payment || paying()) === 'pago_movil';
       var advisor = (res.payment || paying()) === 'asesora';
-      // Plan «.234» (tienda-4): si lo volvió a enviar con algo distinto, lo guardamos y una asesora lo confirma por WhatsApp
+      // .242 (tienda-4): si lo volvió a enviar con algo distinto, lo guardamos y una asesora lo confirma por WhatsApp
       var text = res.duplicate ? fill(res.changed ? t.repeat_changed_text : t.repeat_text, { pedido: res.order })
         : (paid ? (res.after_hours ? fill(t.thanks_prepaid_closed, { horario: res.hours || '', cuando: res.when || '' }) : t.thanks_prepaid_open)
           : (advisor ? t.thanks_advisor : t.thanks_text));

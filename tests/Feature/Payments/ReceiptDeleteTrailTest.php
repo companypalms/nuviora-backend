@@ -79,9 +79,9 @@ it('sin revisión de la IA, o todavía revisándose, también lo dice', function
     );
 });
 
-// Plan «.234» (tienda-4): la foto que el cliente mandó al reenviar el formulario queda en los comprobantes, pero no abre el
+// .242 (tienda-4): la foto que el cliente mandó al reenviar el formulario queda en los comprobantes, pero no abre el
 // candado de «Entregado»: al borrar otro comprobante, orders.payment_receipt no pasa a ella
-function reenvio234($order, string $path = 'payment_receipts/reenvio.jpg'): int
+function reenvio242($order, string $path = 'payment_receipts/reenvio.jpg'): int
 {
     $id = DB::table('payment_receipts')->insertGetId(['order_id' => $order->id, 'path' => $path, 'original_name' => 'comprobante-WEB-1-2.jpg',
         'created_at' => now()->addMinute(), 'updated_at' => now()->addMinute()]);
@@ -92,9 +92,9 @@ function reenvio234($order, string $path = 'payment_receipts/reenvio.jpg'): int
     return $id;
 }
 
-it('Plan «.234»: la agencia borra su foto del cobro y solo queda la del reenvío del formulario: el candado de «Entregado» queda cerrado', function () {
+it('.242: la agencia borra su foto del cobro y solo queda la del reenvío del formulario: el candado de «Entregado» queda cerrado', function () {
     $cobro = CB::revision($this->order, 'ok');
-    $foto = reenvio234($this->order);
+    $foto = reenvio242($this->order);
     Sanctum::actingAs($this->gigi);
     ($this->borrar)($cobro)->assertOk();
 
@@ -102,10 +102,10 @@ it('Plan «.234»: la agencia borra su foto del cobro y solo queda la del reenv�
         ->and(DB::table('payment_receipts')->pluck('id')->all())->toBe([$foto]);
 });
 
-it('Plan «.234»: si queda otro comprobante del pedido, el candado pasa a ese (como antes), no a la foto del reenvío', function () {
+it('.242: si queda otro comprobante del pedido, el candado pasa a ese (como antes), no a la foto del reenvío', function () {
     $uno = CB::revision($this->order, 'ok');
     $otro = CB::revision($this->order, 'ok');
-    reenvio234($this->order);
+    reenvio242($this->order);
     Sanctum::actingAs($this->gigi);
     ($this->borrar)($otro)->assertOk();
 

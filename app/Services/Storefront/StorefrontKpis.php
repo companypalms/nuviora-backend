@@ -77,7 +77,7 @@ class StorefrontKpis
                     . ' · pasaron a WhatsApp ' . ($w['funnel']['whatsapp'] ?? 0) . '.'],
             ['key' => 'express', 'label' => 'Delivery Express', 'value' => $exp, 'base' => $expBase, 'unit' => '% de los pedidos', 'goal' => 'Hoy, 1 de cada 4', 'state' => 'info',
                 'note' => 'Pedidos que agregaron el Delivery Express.'],
-            // .223: también los "pedido hecho" que no llegaron a la API de Meta (después de sus 3 intentos). Plan «.234» (tienda-5):
+            // .223: también los "pedido hecho" que no llegaron a la API de Meta (después de sus 3 intentos). .242 (tienda-5):
             // el valor no cambia; la nota suma los envíos con pago móvil que fallaron (no siempre son pedidos perdidos: muchos tocan
             // otra vez y entra), cuántos vieron el número de contacto y los frenados por muchos pedidos desde una misma conexión
             ['key' => 'technical', 'label' => 'Técnico', 'value' => (float) ($w['fallback'] + $w['capi_failed'] + ($w['placed_failed'] ?? 0)), 'base' => null, 'unit' => 'fallas',
@@ -128,7 +128,7 @@ class StorefrontKpis
             'attributed' => DB::table('order_sources')->whereIn('order_id', $ids ?: [0])->whereNotNull('ad_meta_id')->count(),
             ...$this->closed($ids),
             'fallback' => $events['fallback'] ?? 0,
-            // Plan «.234» (tienda-5): los dos primeros los manda la página; los frenados por conexión los cuenta el servidor
+            // .242 (tienda-5): los dos primeros los manda la página; los frenados por conexión los cuenta el servidor
             'send_failed' => $events['send_failed'] ?? 0, 'contact' => $events['contact'] ?? 0, 'ip_limit' => $events['ip_limit'] ?? 0,
             'days' => (int) $start->diffInDays(today()) + 1,
             'funnel' => array_intersect_key($events, array_flip(['view', 'start', 'submit', 'error', 'whatsapp', 'fallback'])),

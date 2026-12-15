@@ -139,7 +139,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_11_22_100000_purchase_mode_by_product.php'))->up();
     // .223: la tasa del sistema en cada pedido (y por qué Meta no recibió el "pedido hecho")
     (require database_path('migrations/2026_12_14_100000_storefront_rate_check_and_placed_error.php'))->up();
-    // Plan «.234» (negocio-1): la fase de cada producto (ficha): «En testeo» sin stock se pide igual con el ajuste prendido,
+    // .242 (negocio-1): la fase de cada producto (ficha): «En testeo» sin stock se pide igual con el ajuste prendido,
     // que viene así; la configuración, el pedido y el panel la leen
     Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('phase')->nullable()->default('iterate'), $t->timestamps()]);
 
@@ -1755,20 +1755,20 @@ describe('.223: los avisos a Meta del formulario van por la cola y se reintentan
     });
 });
 
-// Plan «.234» (dueño, 14/12/2026): el formulario no pierde pedidos.
+// .242 (dueño, 14/12/2026): el formulario no pierde pedidos.
 // - tienda-4: si el cliente vuelve a enviar en 30 minutos con algo distinto (la foto de su pago, otra oferta, otro lugar u
 //   otra forma de pago), es el mismo pedido, pero lo nuevo queda: la foto en los comprobantes y una nota que la vendedora ve.
 // - tienda-5: la página de más de un día pide una firma nueva (no es un robot); el tope por conexión se lee, se cuenta y su
 //   número por hora está en «Ajustes»; el número de contacto para quien pagó y no pudo enviar.
 // - negocio-1: un producto «En testeo» sin stock se pide igual (al recibir) y el pedido entra a «Sin Stock».
-function auditoria234(): void
+function auditoria242(): void
 {
     Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action', 40), $t->string('entity_type', 40),
         $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(),
         $t->timestamp('created_at')->nullable()]);
 }
 
-describe('Plan «.234»: el formulario no pierde pedidos', function () {
+describe('.242: el formulario no pierde pedidos', function () {
     beforeEach(function () {
         tablas168();
         Illuminate\Support\Facades\Storage::fake('public');
@@ -2001,7 +2001,7 @@ describe('Plan «.234»: el formulario no pierde pedidos', function () {
     });
 
     it('negocio-1 y tienda-5: en el panel, «Hoy sale en» sabe que está en testeo; los dos ajustes se guardan y quedan en la auditoría', function () {
-        auditoria234();
+        auditoria242();
         ($this->enTesteo)();
         Sanctum::actingAs(User::find(1));
         $r = $this->getJson('/api/store-form')->assertOk();
@@ -2018,7 +2018,7 @@ describe('Plan «.234»: el formulario no pierde pedidos', function () {
     });
 
     it('negocio-1: la migración lo enciende al publicar, una sola vez y sin pisar lo que eligió el dueño', function () {
-        auditoria234();
+        auditoria242();
         $migration = fn () => require database_path('migrations/2026_12_15_170000_storefront_testing_no_stock_on_at_publish.php');
         // los ajustes como estaban antes de esta versión (sin la clave nueva)
         $read = fn () => json_decode((string) DB::table('settings')->where('key', 'storefront_form')->value('value'), true);
