@@ -38,6 +38,10 @@ class InventoryController extends Controller
         }
 
         $rawInventory = $query->get();
+        // S10 «a ciegas»: lo que la agencia tiene por contar (lo que le llega, su conteo abierto, la pregunta de un número) va sin
+        // números; el dueño y los demás roles ven todo
+        $blind = $role === 'Agencia' ? \App\Services\Inventory\Blind::products((int) Auth::id()) : [];
+        $hide = fn (array $row) => in_array((int) $row['product_id'], $blind, true) ? \App\Services\Inventory\Blind::mask($row) : $row + ['blind' => false];
         // Módulo 5 (§15): "En tránsito" solo aparece cuando de verdad hay algo en camino
         $transitId = \App\Models\Warehouse::transitId();
         $rawInventory = $rawInventory->reject(fn ($inv) => (int) $inv->warehouse_id === $transitId && (int) $inv->quantity === 0)->values();
@@ -54,7 +58,7 @@ class InventoryController extends Controller
             foreach ($rawInventory as $inv) {
                 if (!$inv->product) continue;
                 
-                $flattened[] = [
+                $flattened[] = $hide([
                     'product_id'   => $inv->product_id,
                     'product'      => $inv->product,
                     'warehouse_id' => $inv->warehouse_id,
@@ -62,7 +66,7 @@ class InventoryController extends Controller
                     'quantity'     => (int) $inv->quantity,
                     'defective_stock' => (int) $inv->defective_stock,
                     'to_return'    => (int) ($toReturn["{$inv->warehouse_id}|{$inv->product_id}"] ?? 0),
-                ] + $variantStock->present((int) $inv->quantity, $inv->product->variants, $breakdown->get("{$inv->warehouse_id}|{$inv->product_id}"));
+                ] + $variantStock->present((int) $inv->quantity, $inv->product->variants, $breakdown->get("{$inv->warehouse_id}|{$inv->product_id}")));
                 $processedProductIds[] = $inv->product_id;
             }
 
@@ -97,7 +101,7 @@ class InventoryController extends Controller
 
         // 1. Procesar registros existentes
         foreach ($rawInventory as $inv) {
-            $mappedInventory[] = [
+            $mappedInventory[] = $hide([
                 'id'              => $inv->id,
                 'inventory_id'    => $inv->id,
                 'product_id'      => $inv->product_id,
@@ -106,7 +110,7 @@ class InventoryController extends Controller
                 'sku'             => $inv->product?->sku ?? 'S/SKU',
                 'stock_available' => $inv->quantity,
                 'warehouse_name'  => $inv->warehouse?->name ?? 'N/A',
-            ] + $variantStock->present((int) $inv->quantity, $inv->product?->variants ?? collect(), $breakdown->get("{$inv->warehouse_id}|{$inv->product_id}"));
+            ] + $variantStock->present((int) $inv->quantity, $inv->product?->variants ?? collect(), $breakdown->get("{$inv->warehouse_id}|{$inv->product_id}")));
             $processedProductIds[] = $inv->product_id;
         }
 

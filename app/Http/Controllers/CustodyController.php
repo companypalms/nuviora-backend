@@ -6,10 +6,13 @@ use App\Models\CustodyCase;
 use App\Models\InventoryPurchase;
 use App\Models\InventoryTransfer;
 use App\Models\Order;
+use App\Models\ShelfCheck;
+use App\Models\User;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\Receipts;
 use App\Services\Inventory\RiderDebts;
+use App\Services\Inventory\ShelfChecks;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -102,6 +105,7 @@ class CustodyController extends Controller
         $done = 0;
         $messages = [];
         $onlyHolds = true; // S1: las piezas «Por confirmar» no vuelven a la venta: siguen apartadas para su pedido
+        $arrived = [];
         foreach ($data['lines'] as $line) {
             $case = $this->mine((int) $line['case_id']);
             if (!$case) {
@@ -113,11 +117,14 @@ class CustodyController extends Controller
             $done += $result['ok'] ? 1 : 0;
             if (!$result['ok']) {
                 $messages[] = $result['message'];
+            } else {
+                $arrived[] = $case;
             }
         }
         $ok = $onlyHolds ? 'Listo: la pieza está en la bodega, apartada para su pedido.' : 'Listo: lo que llegó vuelve a la venta.';
 
-        return response()->json(['status' => $done > 0, 'message' => $done > 0 ? $ok : implode(' ', $messages)], $done > 0 ? 200 : 422);
+        return response()->json(['status' => $done > 0, 'message' => $done > 0 ? $ok : implode(' ', $messages),
+            'data' => ['shelf_check' => $this->shelfCheck($arrived)]], $done > 0 ? 200 : 422);
     }
 
     /**
@@ -220,6 +227,7 @@ class CustodyController extends Controller
             'answers.*.note' => 'nullable|string|max:500',
         ]);
         $errors = [];
+        $arrived = [];
         foreach ($data['answers'] as $a) {
             $case = $this->mine((int) $a['case_id']);
             if (!$case || $this->isAdmin()) {
@@ -229,11 +237,13 @@ class CustodyController extends Controller
                 $a['reason'] ?? null, $a['note'] ?? null, (int) Auth::id()));
             if (!$result['ok']) {
                 $errors[(string) $case->id] = $result['message'];
+            } elseif ((bool) $a['arrived']) {
+                $arrived[] = $case;
             }
         }
 
-        return response()->json(['status' => $errors === [], 'message' => $errors === [] ? 'Gracias: quedó anotado.' : 'Revisa las piezas marcadas.', 'errors' => $errors],
-            $errors === [] ? 200 : 422);
+        return response()->json(['status' => $errors === [], 'message' => $errors === [] ? 'Gracias: quedó anotado.' : 'Revisa las piezas marcadas.', 'errors' => $errors,
+            'data' => ['shelf_check' => $this->shelfCheck($arrived)]], $errors === [] ? 200 : 422);
     }
 
     /** GET /custody/overview (el dueño): «Piezas en la calle». */
@@ -323,7 +333,9 @@ class CustodyController extends Controller
             'counts.*.variant_id' => 'nullable|integer',
             'counts.*.quantity' => 'required|integer|min:0|max:100000',
             'signed' => 'accepted',
-        ], ['signed.accepted' => 'Marca «Conté yo estas piezas» para firmar.']);
+            // S10: además de «Conté yo estas piezas», la agencia acepta el compromiso (Receipts::PLEDGE)
+            'pledge' => 'accepted',
+        ], ['signed.accepted' => 'Marca «Conté yo estas piezas» para firmar.', 'pledge.accepted' => 'Lee el compromiso y acéptalo para firmar.']);
         $item = $data['type'] === 'transfer' ? InventoryTransfer::find($data['id']) : InventoryPurchase::find($data['id']);
         $warehouseId = (int) ($item?->to_warehouse_id ?? $item?->warehouse_id ?? 0);
         if (!$item || $this->isAdmin() || CustodyCases::agencyOf($warehouseId) !== (int) Auth::id()) {
@@ -332,6 +344,46 @@ class CustodyController extends Controller
         $result = $data['type'] === 'transfer'
             ? $receipts->countTransfer($item, $data['counts'], (int) Auth::id(), $request->ip())
             : $receipts->countPurchase($item, $data['counts'], (int) Auth::id(), $request->ip());
+        if ($result['ok']) {
+            Receipts::signed($data['type'], (int) $item->id, $request->ip(), $request->userAgent()); // S10: quién, cuándo, desde dónde y qué aceptó
+        }
+
+        return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
+    }
+
+    /**
+     * S10 POST /custody/receipts/switch { agency_id, on } (el dueño): enciende o apaga la recepción firmada y a ciegas de una
+     * agencia. Al encenderla vale para lo nuevo que le llegue; al apagarla, lo que ya espera su conteo sigue esperándolo.
+     */
+    public function receiptsSwitch(Request $request, Receipts $receipts): JsonResponse
+    {
+        $data = $request->validate(['agency_id' => 'required|integer', 'on' => 'required|boolean']);
+        $agency = User::with('role')->find((int) $data['agency_id']);
+        if ($agency?->role?->description !== 'Agencia') {
+            return response()->json(['status' => false, 'message' => 'Esa cuenta no es una agencia.'], 422);
+        }
+        $state = $receipts->setSwitch((int) $agency->id, (bool) $data['on']);
+
+        return response()->json(['status' => true, 'data' => $state, 'message' => $state['switch']
+            ? "Recepción a ciegas encendida en {$agency->names}: lo que le llegue desde ahora lo cuenta y lo firma ella. Ya le llegó el aviso."
+            : "Recepción a ciegas apagada en {$agency->names}: lo nuevo que le llegue lo recibes tú con «Recibido». Lo que ya esperaba su conteo sigue esperándolo."]);
+    }
+
+    /**
+     * S10 POST /custody/shelf-checks/{check}/answer { quantity } o { skip: true }: la agencia responde la pregunta de un número
+     * («¿Cuántas Wake Easy tienes ahora en el estante?») o toca «No puedo contar ahora». Solo la agencia de la pregunta.
+     */
+    public function shelfCheckAnswer(Request $request, ShelfCheck $check, ShelfChecks $checks): JsonResponse
+    {
+        if ($this->isAdmin() || (int) $check->agency_id !== (int) Auth::id()) {
+            return response()->json(['status' => false, 'message' => 'Esa pregunta no es de tu agencia.'], 403);
+        }
+        $data = $request->validate(['quantity' => 'nullable|integer|min:0|max:100000', 'skip' => 'boolean']);
+        $skip = (bool) ($data['skip'] ?? false);
+        if (!$skip && !isset($data['quantity'])) {
+            return response()->json(['status' => false, 'message' => 'Escribe cuántas hay (0 si no hay ninguna) o toca «No puedo contar ahora».'], 422);
+        }
+        $result = $checks->answer($check, $skip ? null : (int) $data['quantity'], (int) Auth::id(), $request->ip());
 
         return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
     }
@@ -344,6 +396,18 @@ class CustodyController extends Controller
         $result = $other ? $receipts->swap($case, $other, (int) Auth::id()) : ['ok' => false, 'message' => 'No se encontró la otra talla.'];
 
         return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
+    }
+
+    /** S10: después de un «Llegó» de la agencia (no del dueño por ella), la pregunta de un número, si toca. */
+    private function shelfCheck(array $arrived): ?array
+    {
+        if ($this->isAdmin() || $arrived === []) {
+            return null;
+        }
+        $checks = app(ShelfChecks::class);
+        $check = $checks->afterArrival((int) Auth::id(), $arrived);
+
+        return $check ? $checks->present($check) : null;
     }
 
     private function isAdmin(): bool

@@ -56,6 +56,10 @@ class WarehouseController extends Controller
         }
 
         $warehouses = $query->get();
+        // S10 «a ciegas»: con algo por contar, la agencia no ve el total de su bodega (total menos lo que sí ve = lo que no ve)
+        if ($user->role?->description === 'Agencia' && \App\Services\Inventory\Blind::products((int) $user->id) !== []) {
+            $warehouses->each(fn ($w) => $w->setAttribute('total_items_stock', null));
+        }
 
         return response()->json([
             'success' => true,
@@ -247,8 +251,13 @@ class WarehouseController extends Controller
         // Tarea 4: cada fila lleva su stock por variante y lo que quedó sin variante
         $variantStock = app(\App\Services\Inventory\VariantStock::class);
         $breakdown = $variantStock->breakdown([$warehouse->id]);
-        $inventory = $query->get()->map(function ($inv) use ($variantStock, $breakdown) {
+        // S10 «a ciegas»: lo que la agencia tiene por contar va sin números
+        $blind = $user->role?->description === 'Agencia' ? \App\Services\Inventory\Blind::products((int) $user->id) : [];
+        $inventory = $query->get()->map(function ($inv) use ($variantStock, $breakdown, $blind) {
             $extra = $variantStock->present((int) $inv->quantity, $inv->product?->variants ?? collect(), $breakdown->get("{$inv->warehouse_id}|{$inv->product_id}"));
+            $extra = in_array((int) $inv->product_id, $blind, true)
+                ? \App\Services\Inventory\Blind::mask($extra + ['quantity' => $inv->quantity, 'defective_stock' => $inv->defective_stock])
+                : $extra + ['blind' => false];
             foreach ($extra as $key => $value) {
                 $inv->setAttribute($key, $value);
             }

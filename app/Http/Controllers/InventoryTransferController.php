@@ -41,8 +41,21 @@ class InventoryTransferController extends Controller
             })
             ->orderByDesc('id')->limit(300)->get();
 
+        // S10 «a ciegas»: lo que viene hacia la agencia y espera su conteo (o va a esperarlo) va sin cantidades para ella
+        $own = $user?->role?->description === 'Agencia' ? Warehouse::where('user_id', $user->id)->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
+        $payload = $transfers->map(function (InventoryTransfer $t) use ($own) {
+            $row = $t->toPayload();
+            if (!\App\Services\Inventory\Blind::hidesTransfer($t, $own)) {
+                return $row + ['blind' => false];
+            }
+            $row['units'] = null;
+            $row['lines'] = array_map(fn (array $l) => array_merge($l, ['quantity' => null]), $row['lines']);
+
+            return $row + ['blind' => true];
+        });
+
         return response()->json([
-            'transfers' => $transfers->map->toPayload()->values(),
+            'transfers' => $payload->values(),
             'statuses' => InventoryTransfer::STATUSES,
         ]);
     }

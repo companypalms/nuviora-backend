@@ -3,10 +3,12 @@
 namespace App\Services\Inventory;
 
 use App\Models\CustodyCase;
+use App\Models\Inventory;
 use App\Models\InventoryAuditLog;
 use App\Models\InventoryPurchase;
 use App\Models\InventoryTransfer;
 use App\Models\ProductVariant;
+use App\Models\Setting;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Notifications\CustodyReminderNotification;
@@ -15,6 +17,7 @@ use App\Services\InventoryService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -31,9 +34,31 @@ use Illuminate\Validation\ValidationException;
  *   faltante de la agencia).
  * - Los casos van en custody_cases (con el traslado o la compra en vez del pedido) y se deciden en «Piezas en la calle».
  * - Empieza después del punto cero, como lo por devolver.
+ *
+ * S10 «La agencia firma lo que recibe y cuenta a ciegas» (dueño, 14/12/2026: «no hay compromiso de parte de la agencia de que
+ * ellos digan que sí recibieron X mercancía»; 15/12/2026: «Primero quiero que hagamos todo lo que acabas de decir porque me
+ * parece excelente todo lo que falta por hacer. Entonces vamos a hacerlo ya»; pregunta 17 del estudio de seguridad, la
+ * recomendada: por agencia, empezando por PYP):
+ * - Sin punto cero (dueño, 09/12/2026: «No vamos a tener limpieza ni punto cero»), cada agencia tiene su propio interruptor
+ *   (SETTING_SWITCH). Nace apagado en todas; el dueño lo enciende en «Conteos de las agencias». Vale para lo NUEVO que llega:
+ *   lo que ya venía en camino al encenderlo se recibe como siempre. Al apagarlo, lo que ya esperaba el conteo de la agencia
+ *   sigue esperándolo (o el dueño lo recibe por ella con un motivo), como «Por devolver» (.218).
+ * - Al firmar, la agencia acepta el compromiso (PLEDGE): queda quién, cuándo, desde dónde y el texto que aceptó.
+ * - Lo que llega por primera vez a una agencia (Wake Easy, la tabla Push Up) queda «cierto» al firmar: no tenía fila, así que
+ *   StockCounts::verifyEmpty no lo veía.
+ * - A ciegas: mientras la recepción está pendiente, la agencia no ve cuántas piezas vienen (Inventory\Blind).
  */
 class Receipts
 {
+    /**
+     * S10: el interruptor de cada agencia: {id de la agencia: desde cuándo (Y-m-d H:i:s)}. La que no está, apagada. Nace vacío
+     * (apagado en todas).
+     */
+    public const SETTING_SWITCH = 'custody.receipts_on';
+
+    /** S10: lo que la agencia lee y acepta al firmar (sin montos: el descuento es «al precio de venta», regla 79). */
+    public const PLEDGE = 'Recibí y conté estas piezas. Desde ahora respondo por ellas: lo que falte o no vuelva se descuenta al precio de venta.';
+
     /** Lo que no cuadró al recibir. */
     public const KINDS = ['transfer_short', 'transfer_over', 'purchase_short', 'purchase_diff'];
 
@@ -69,10 +94,86 @@ class Receipts
     ) {
     }
 
-    /** ¿Lo que llega a este almacén lo cuenta una agencia? (.218: solo con el punto cero; el interruptor de «Por devolver» no lo enciende) */
+    /**
+     * ¿Lo que llega a este almacén lo cuenta una agencia? (.218: el interruptor de «Por devolver» no lo enciende). S10: con el
+     * punto cero o con el interruptor de esa agencia encendido.
+     */
     public static function needsCount(int $warehouseId): bool
     {
-        return PuntoCero::done() && CustodyCases::agencyOf($warehouseId) !== null;
+        $agencyId = CustodyCases::agencyOf($warehouseId);
+
+        return $agencyId !== null && (PuntoCero::done() || self::switchOn($agencyId));
+    }
+
+    /** S10: las agencias con el interruptor encendido: id => desde cuándo. */
+    public static function switches(): array
+    {
+        $all = Setting::get(self::SETTING_SWITCH);
+        $out = [];
+        foreach (is_array($all) ? $all : [] as $agencyId => $since) {
+            if ((int) $agencyId > 0 && (string) $since !== '') {
+                $out[(int) $agencyId] = (string) $since;
+            }
+        }
+
+        return $out;
+    }
+
+    /** S10: ¿esta agencia cuenta y firma lo que le llega? */
+    public static function switchOn(?int $agencyId): bool
+    {
+        return $agencyId !== null && isset(self::switches()[$agencyId]);
+    }
+
+    /** S10: cómo está el interruptor de una agencia (on: también con el punto cero). */
+    public static function switchState(int $agencyId): array
+    {
+        $since = self::switches()[$agencyId] ?? null;
+
+        return ['agency_id' => $agencyId, 'on' => $since !== null || PuntoCero::done(), 'switch' => $since !== null, 'since' => $since,
+            'by_punto_cero' => PuntoCero::done()];
+    }
+
+    /**
+     * S10: el dueño enciende o apaga la recepción firmada de una agencia. Queda en la auditoría. Al encenderla, a la agencia le
+     * llega el aviso de lo que cambia. Al apagarla, lo que ya espera su conteo sigue esperándolo.
+     */
+    public function setSwitch(int $agencyId, bool $on): array
+    {
+        $before = self::switchState($agencyId);
+        if ($on !== $before['switch']) {
+            $all = self::switches();
+            if ($on) {
+                $all[$agencyId] = now()->format('Y-m-d H:i:s');
+            } else {
+                unset($all[$agencyId]);
+            }
+            Setting::set(self::SETTING_SWITCH, (object) $all);
+            InventoryAuditLog::record($on ? 'receipts_on' : 'receipts_off', 'user', $agencyId, $before, self::switchState($agencyId));
+            if ($on) {
+                try {
+                    User::find($agencyId)?->notify(new CustodyReminderNotification('Desde hoy cuentas lo que te llega',
+                        'Desde hoy, cada traslado o compra que te llegue entra a la venta cuando lo cuentes y lo firmes en «Por recibir». '
+                        . 'Se cuenta a ciegas: no vas a ver cuántas piezas vienen, cuéntalas una por una. Y a veces, al confirmar una '
+                        . 'devolución, te vamos a preguntar cuántas hay en el estante de ese producto.'));
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+            }
+        }
+
+        return self::switchState($agencyId);
+    }
+
+    /**
+     * S10: la firma con el compromiso, en la auditoría: quién (la sesión), cuándo, desde dónde (la dirección y el navegador) y
+     * el texto que aceptó.
+     */
+    public static function signed(string $type, int $id, ?string $ip, ?string $agent): void
+    {
+        $where = trim(($ip ?: 'sin dirección') . ($agent ? ' · ' . mb_substr($agent, 0, 160) : ''));
+        InventoryAuditLog::record('receipt_signed', $type === 'transfer' ? 'inventory_transfer' : 'inventory_purchase', $id, null, null,
+            'Contado y firmado por la agencia. Aceptó: «' . self::PLEDGE . "». Desde: {$where}");
     }
 
     /** El aviso a la agencia: viene mercancía hacia su bodega. */
@@ -84,7 +185,8 @@ class Receipts
         }
         try {
             User::find($agencyId)?->notify(new CustodyReminderNotification('Mercancía en camino',
-                "{$what} viene hacia tu bodega. Cuando llegue, cuéntala en «Por recibir» (la primera columna de Órdenes): entra a la venta cuando la firmes."));
+                // S10: con la vista Lite no hay columnas: «Por recibir» se abre desde la barra de arriba
+                "{$what} viene hacia tu bodega. Cuando llegue, cuéntala pieza por pieza en «Por recibir» (la primera columna de Órdenes, o desde la barra de arriba): entra a la venta cuando la firmes."));
         } catch (\Throwable $e) {
             report($e);
         }
@@ -105,7 +207,7 @@ class Receipts
         foreach ($transfers as $t) {
             $since = $t->dispatched_at ?? $t->created_at;
             $out[] = ['type' => 'transfer', 'id' => (int) $t->id, 'label' => "Traslado #{$t->id}", 'from' => (string) ($t->fromWarehouse?->name ?? ''),
-                'since' => self::near($since), 'since_at' => $since?->format('Y-m-d H:i:s'),
+                'since' => self::near($since), 'since_at' => $since?->format('Y-m-d H:i:s'), 'pledge' => self::PLEDGE,
                 'products' => $this->toCount($t->lines->map(fn ($l) => [(int) $l->product_id, $l->variant_id ? (int) $l->variant_id : null])->all())];
         }
         $purchases = InventoryPurchase::where('status', InventoryPurchase::PENDING)->where('count_status', 'awaiting')
@@ -113,7 +215,40 @@ class Receipts
         foreach ($purchases as $p) {
             $pairs = array_map(fn ($v) => [(int) $p->product_id, $v ?: null], array_keys($this->expected($p)));
             $out[] = ['type' => 'purchase', 'id' => (int) $p->id, 'label' => "Compra #{$p->id}", 'from' => 'Proveedor',
-                'since' => self::near($p->updated_at), 'since_at' => $p->updated_at?->format('Y-m-d H:i:s'), 'products' => $this->toCount($pairs)];
+                'since' => self::near($p->updated_at), 'since_at' => $p->updated_at?->format('Y-m-d H:i:s'), 'pledge' => self::PLEDGE,
+                'products' => $this->toCount($pairs)];
+        }
+
+        return $out;
+    }
+
+    /**
+     * S10: lo que espera su conteo, para la barra fija de la agencia («Mercancía por contar»): qué es y de dónde viene, sin
+     * cantidades.
+     */
+    public function barFor(int $agencyId): array
+    {
+        if (!Schema::hasTable('inventory_transfers') || !Schema::hasTable('inventory_purchases')) {
+            return ['count' => 0, 'items' => []];
+        }
+        $items = array_map(fn (array $r) => array_intersect_key($r, array_flip(['type', 'id', 'label', 'from', 'since', 'since_at'])), $this->forAgency($agencyId));
+
+        return ['count' => count($items), 'items' => $items];
+    }
+
+    /** S10: cuántos traslados y compras esperan el conteo de cada agencia (agencia => cuántos), para «Conteos de las agencias». */
+    public static function waitingByAgency(): array
+    {
+        $agencyOf = StockCounts::agencyWarehouses();
+        $out = [];
+        $warehouses = [
+            ...InventoryTransfer::where('status', InventoryTransfer::IN_TRANSIT)->where('count_required', true)->whereNull('counted_at')->pluck('to_warehouse_id')->all(),
+            ...InventoryPurchase::where('status', InventoryPurchase::PENDING)->where('count_status', 'awaiting')->pluck('warehouse_id')->all(),
+        ];
+        foreach ($warehouses as $w) {
+            if ($agencyId = $agencyOf[(int) $w] ?? null) {
+                $out[$agencyId] = ($out[$agencyId] ?? 0) + 1;
+            }
         }
 
         return $out;
@@ -131,10 +266,13 @@ class Receipts
         foreach ($transfer->lines()->pluck('product_id')->unique() as $productId) {
             app(StockCounts::class)->verifyEmpty((int) $transfer->to_warehouse_id, (int) $productId);
         }
+        // S10: lo que llega por primera vez a la agencia (no tenía fila) queda cierto con esta firma
+        $first = $this->firstArrivals((int) $transfer->to_warehouse_id, $transfer->lines()->pluck('product_id')->unique()->all());
 
-        return DB::transaction(function () use ($transfer, $counted, $by, $ip) {
+        return DB::transaction(function () use ($transfer, $counted, $by, $ip, $first) {
             ['transfer' => $t, 'extra' => $extra] = $this->transfers->receiveCounted($transfer, $counted, $by, $ip);
             $to = (int) $t->to_warehouse_id;
+            $this->verifyFirst($to, $first, $by);
             $agencyId = CustodyCases::agencyOf($to);
             $from = (string) ($t->fromWarehouse?->name ?? 'el origen');
             $left = $t->dispatched_at ?? $t->created_at;
@@ -177,12 +315,15 @@ class Receipts
     public function countPurchase(InventoryPurchase $purchase, array $counts, int $by, ?string $ip): array
     {
         app(StockCounts::class)->verifyEmpty((int) $purchase->warehouse_id, (int) $purchase->product_id); // .205
+        $first = $this->firstArrivals((int) $purchase->warehouse_id, [(int) $purchase->product_id]); // S10
 
-        return DB::transaction(function () use ($purchase, $counts, $by, $ip) {
+        return DB::transaction(function () use ($purchase, $counts, $by, $ip, $first) {
             $p = InventoryPurchase::lockForUpdate()->findOrFail($purchase->id);
             if ($p->status !== InventoryPurchase::PENDING || $p->count_status !== 'awaiting') {
                 throw ValidationException::withMessages(['purchase' => 'Esta compra no espera el conteo de la agencia.']);
             }
+            // S10: la firma fija el punto de partida, aunque no cuadre con la factura (lo que falte queda como faltante suyo)
+            $this->verifyFirst((int) $p->warehouse_id, $first, $by);
             $counted = [];
             foreach ($this->countedMap($counts) as $key => $n) {
                 [$productId, $variantId] = array_map('intval', explode('|', $key));
@@ -502,6 +643,30 @@ class Receipts
         }
 
         return $out;
+    }
+
+    /** S10: los productos que esa bodega nunca tuvo (sin fila en inventories). */
+    private function firstArrivals(int $warehouseId, array $productIds): array
+    {
+        $have = Inventory::where('warehouse_id', $warehouseId)->whereIn('product_id', $productIds ?: [0])->pluck('product_id')
+            ->map(fn ($id) => (int) $id)->all();
+
+        return array_values(array_diff(array_map('intval', $productIds), $have));
+    }
+
+    /**
+     * S10: lo que llega por primera vez queda cierto con la firma de la agencia («llegó por primera vez y la agencia lo
+     * firmó»). Desde ahí, lo que falte en un conteo es un faltante (regla 76).
+     */
+    private function verifyFirst(int $warehouseId, array $productIds, int $by): void
+    {
+        if (!$productIds) {
+            return;
+        }
+        foreach ($productIds as $productId) {
+            Inventory::firstOrCreate(['warehouse_id' => $warehouseId, 'product_id' => $productId], ['quantity' => 0]);
+        }
+        app(StockCounts::class)->verify($warehouseId, $productIds, 'receipt', $by);
     }
 
     /** Lo vendible subió: los pedidos de esa agencia que esperaban este producto en "Sin Stock" pueden seguir. */

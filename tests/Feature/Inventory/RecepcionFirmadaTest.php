@@ -198,11 +198,12 @@ describe('traslados hacia una agencia', function () {
     it('por HTTP: solo la agencia dueña de la bodega lo cuenta, y tiene que firmar', function () {
         $t = rfTraslado();
         Sanctum::actingAs(User::find(5));
-        $this->postJson('/api/custody/receipts/count', ['type' => 'transfer', 'id' => $t->id, 'counts' => [], 'signed' => true])->assertStatus(403);
+        $this->postJson('/api/custody/receipts/count', ['type' => 'transfer', 'id' => $t->id, 'counts' => [], 'signed' => true, 'pledge' => true])->assertStatus(403);
         Sanctum::actingAs(User::find(4));
         $this->postJson('/api/custody/receipts/count', ['type' => 'transfer', 'id' => $t->id, 'counts' => []])->assertStatus(422);
         expect($this->getJson('/api/custody/receipts')->assertOk()->json('data.0.id'))->toBe($t->id);
-        $this->postJson('/api/custody/receipts/count', ['type' => 'transfer', 'id' => $t->id, 'signed' => true,
+        // S10: además de «Conté yo estas piezas», el compromiso (Receipts::PLEDGE)
+        $this->postJson('/api/custody/receipts/count', ['type' => 'transfer', 'id' => $t->id, 'signed' => true, 'pledge' => true,
             'counts' => rfConteo([[60, 601, 5], [60, 602, 5], [50, null, 3]])])->assertOk();
         expect($t->fresh()->status)->toBe('received');
     });

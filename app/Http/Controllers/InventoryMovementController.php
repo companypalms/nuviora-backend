@@ -68,6 +68,11 @@ class InventoryMovementController extends Controller
             });
         }
 
+        // S10 «a ciegas»: la agencia no ve los movimientos de lo que tiene por contar (con ellos podría sacar el número)
+        if ($user->role?->description === 'Agencia' && ($blind = \App\Services\Inventory\Blind::products((int) $user->id)) !== []) {
+            $query->whereNotIn('product_id', $blind);
+        }
+
         // Filter by date range
         if ($request->has('from_date')) {
             $query->whereDate('created_at', '>=', $request->from_date);
@@ -116,6 +121,10 @@ class InventoryMovementController extends Controller
             
             if (!$canView) {
                 return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
+            }
+            // S10 «a ciegas»
+            if (in_array((int) $movement->product_id, \App\Services\Inventory\Blind::products((int) $user->id), true)) {
+                return response()->json(['success' => false, 'message' => 'Ese producto está por contar: lo vuelves a ver cuando lo cuentes y lo firmes.'], 403);
             }
         }
 

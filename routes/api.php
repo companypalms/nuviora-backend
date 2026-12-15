@@ -359,6 +359,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // .204: lo que llega a la agencia se cuenta y se firma
         Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);
         Route::post('/custody/receipts/count', [\App\Http\Controllers\CustodyController::class, 'count']);
+        // S10: la pregunta de un número («¿Cuántas Wake Easy tienes ahora en el estante?»), solo la agencia de la pregunta
+        Route::post('/custody/shelf-checks/{check}/answer', [\App\Http\Controllers\CustodyController::class, 'shelfCheckAnswer']);
         // .206: el justificante y los descuentos (la agencia ve los suyos)
         Route::get('/custody/cases/{case}/statement', [\App\Http\Controllers\CustodyController::class, 'statement']);
         Route::get('/custody/charges', [\App\Http\Controllers\CustodyController::class, 'charges']);
@@ -372,6 +374,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::middleware('role:Admin')->group(function () {
         Route::get('/custody/overview', [\App\Http\Controllers\CustodyController::class, 'overview']);
         Route::post('/custody/switch', [\App\Http\Controllers\CustodyController::class, 'toggle']); // .218: el interruptor de «Por devolver»
+        Route::post('/custody/receipts/switch', [\App\Http\Controllers\CustodyController::class, 'receiptsSwitch']); // S10: la recepción a ciegas, agencia por agencia
         Route::get('/custody/cases/{case}', [\App\Http\Controllers\CustodyController::class, 'show']);
         Route::post('/custody/cases/{case}/decide', [\App\Http\Controllers\CustodyController::class, 'decide']);
         Route::post('/custody/cases/{case}/swap', [\App\Http\Controllers\CustodyController::class, 'swap']);

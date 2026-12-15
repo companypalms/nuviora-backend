@@ -56,6 +56,10 @@ class RiderDebts
             'switch_on' => CustodyCases::enabled(),
             'owed' => $this->owed($agencyId),
             'street' => $this->street($agencyId),
+            // S10: lo que le llegó y espera que lo cuente («Mercancía por contar», sin cantidades) y la pregunta de un número que
+            // todavía no respondió
+            'receipts' => app(Receipts::class)->barFor($agencyId),
+            'shelf_check' => app(ShelfChecks::class)->pendingFor($agencyId),
             'checked_at' => now()->toIso8601String(),
         ];
     }
@@ -64,7 +68,8 @@ class RiderDebts
     public function empty(): array
     {
         return ['agency_id' => null, 'switch_on' => CustodyCases::enabled(), 'owed' => ['pieces' => 0, 'to_confirm' => 0, 'overdue_pieces' => 0, 'summary' => '', 'riders' => []],
-            'street' => ['count' => 0, 'orders' => []], 'checked_at' => now()->toIso8601String()];
+            'street' => ['count' => 0, 'orders' => []], 'receipts' => ['count' => 0, 'items' => []], 'shelf_check' => null,
+            'checked_at' => now()->toIso8601String()];
     }
 
     /** 1. Lo que debe cada motorizado, agrupado (el que tiene vencidas y más piezas, primero). */

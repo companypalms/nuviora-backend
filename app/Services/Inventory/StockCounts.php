@@ -112,6 +112,34 @@ class StockCounts
     }
 
     /**
+     * S10, la pregunta de un número: si no cuadró (o la agencia no pudo contar), un conteo corto de ese producto. Si la agencia
+     * ya tiene un conteo abierto, se le suma ese producto (no se cancela el otro); si está recontando, se deja como está y la
+     * nota queda en ese conteo. El porqué ($note, con lo que debería haber) lo ve solo el dueño.
+     */
+    public function openCheck(int $warehouseId, int $productId, string $note): StockCount
+    {
+        return DB::transaction(function () use ($warehouseId, $productId, $note) {
+            $open = StockCount::where('warehouse_id', $warehouseId)->whereIn('status', ['open', 'recount'])->lockForUpdate()->orderByDesc('id')->first();
+            if ($open) {
+                if ($open->status === 'open' && !$open->lines()->where('product_id', $productId)->exists()) {
+                    foreach ($this->linesFor($warehouseId, [$productId]) as [$p, $v]) {
+                        $open->lines()->create(['product_id' => $p, 'variant_id' => $v]);
+                    }
+                }
+                $open->note = mb_substr(trim(($open->note ? "{$open->note} · " : '') . $note), 0, 500);
+                $open->save();
+
+                return $open;
+            }
+            $count = $this->open($warehouseId, 'check', now(), now()->addHours(self::SPOT_HOURS), [$productId], $note);
+            $this->notify($count->agency_id, 'Conteo corto', 'Cuenta ' . $this->label($productId, null) . ' de tu bodega y fírmalo en «Por recibir» antes del '
+                . self::when($count->due_at) . '.');
+
+            return $count;
+        });
+    }
+
+    /**
      * «Anotar el conteo por la agencia»: el conteo que la agencia le pasó al dueño (por WhatsApp). Se firma a nombre del dueño
      * con su nota y pasa a revisión (o se acepta solo si cuadra).
      *
@@ -357,7 +385,7 @@ class StockCounts
         return [[
             'id' => (int) $count->id,
             'kind' => $count->kind,
-            'label' => $count->kind === 'weekly' ? 'Conteo de la semana' : 'Conteo que pidió el dueño',
+            'label' => match ($count->kind) { 'weekly' => 'Conteo de la semana', 'check' => 'Conteo corto', default => 'Conteo que pidió el dueño' }, // S10: check
             'status' => $count->status,
             'due' => self::near($count->due_at),
             'overdue' => $count->due_at !== null && $count->due_at->lt(now()),
@@ -371,6 +399,9 @@ class StockCounts
     {
         $agencies = self::agencyWarehouses();
         $names = User::whereIn('id', array_values($agencies))->pluck('names', 'id');
+        $receipts = Receipts::switches(); // S10
+        $waiting = Receipts::waitingByAgency();
+        $checks = ShelfChecks::monthByAgency();
         $review = StockCount::where('status', 'review')->orderBy('submitted_at')->get();
         $rows = [];
         $pendingCharges = AgencyCharges::pendingByAgency();
@@ -398,6 +429,15 @@ class StockCounts
             $pending = $pendingCharges[$agencyId] ?? ['total' => 0, 'count' => 0];
             $rows[] = [
                 'risk' => Watch\Learner::agencyLevel((int) $agencyId), // .208
+                // S10: la recepción firmada y a ciegas de esta agencia (su interruptor), lo que espera su conteo y la pregunta de un
+                // número de este mes
+                'receipts' => [
+                    'on' => isset($receipts[$agencyId]) || PuntoCero::done(),
+                    'switch' => isset($receipts[$agencyId]),
+                    'since' => isset($receipts[$agencyId]) ? self::when(Carbon::parse($receipts[$agencyId])) : null,
+                    'waiting' => (int) ($waiting[$agencyId] ?? 0),
+                    'checks' => $checks[$agencyId] ?? ['asked' => 0, 'matched' => 0],
+                ],
                 // .206: el tablero de la agencia
                 'board' => [
                     'accuracy' => $accepted->isNotEmpty() ? (int) round((float) $accepted->avg()) : null,
@@ -446,7 +486,8 @@ class StockCounts
         foreach ($this->group(collect($this->linesFor($warehouseId, null, true))->map(fn ($l) => (object) ['product_id' => $l[0], 'variant_id' => $l[1]])) as $p) {
             $row = $inv[$p['product_id']] ?? null;
             $out[] = $p + ['quantity' => (int) ($row->quantity ?? 0), 'verified' => $row?->verified_at !== null,
-                'verified_how' => match ($row?->verified_source) { 'count' => 'por un conteo', 'zero' => 'quedó en 0', 'owner' => 'lo dijiste tú', default => null },
+                'verified_how' => match ($row?->verified_source) { 'count' => 'por un conteo', 'zero' => 'quedó en 0', 'owner' => 'lo dijiste tú',
+                    'receipt' => 'llegó por primera vez y la agencia lo firmó', default => null }, // S10: receipt
                 'verified_when' => $row?->verified_at ? self::when(Carbon::parse($row->verified_at)) : null];
         }
         usort($out, fn ($a, $b) => [$a['verified'], $a['product']] <=> [$b['verified'], $b['product']]);
@@ -477,7 +518,8 @@ class StockCounts
             'id' => (int) $c->id,
             'agency' => (string) ($names[$c->agency_id] ?? ''),
             'kind' => $c->kind,
-            'kind_label' => match ($c->kind) { 'weekly' => 'Conteo de la semana', 'spot' => 'Conteo pedido', default => 'Anotado por ti' },
+            'kind_label' => match ($c->kind) { 'weekly' => 'Conteo de la semana', 'spot' => 'Conteo pedido', 'check' => 'Conteo corto (pregunta de un número)',
+                default => 'Anotado por ti' },
             'status' => $c->status,
             'signed' => $c->submitted_at ? self::when($c->submitted_at) . ' · ' . ($names[$c->signed_by] ?? '') : null,
             'note' => $c->note,
