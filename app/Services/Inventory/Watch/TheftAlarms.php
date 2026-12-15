@@ -40,6 +40,11 @@ use Illuminate\Support\Facades\Log;
  *   alarma». **Nunca mueven stock, nunca cobran y nunca le dicen nada al cliente ni a la agencia.**
  * - Esperan la S4 («¿Te lo entregaron?»): «el cliente dice que se lo entregaron», «el motorizado no llegó» y el cliente que
  *   escribe después de cerrado el pedido (la IA ya lee lo que escribió desde la salida).
+ * - Revisión (las tres revisiones del 15/12/2026): solo una fecha las enciende; la alerta abierta se pone al día y lo ya
+ *   decidido no vuelve (Watchman::raiseFor); los «Llegó» rápidos, las novedades sin salida y lo que falla después de un
+ *   «Llegó» se miden contra lo normal o contra las otras agencias de su ciudad; «Asignar a agencia» no cuenta los días
+ *   libres; el mismo motorizado escrito distinto se suma y cuentan sus salidas sin «En ruta»; el teléfono solo si cambian
+ *   sus últimos 10 dígitos; la forma C también con un capture que no deja ver la cuenta (receipt_unclear).
  */
 final class TheftAlarms
 {
