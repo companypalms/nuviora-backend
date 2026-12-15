@@ -9,10 +9,12 @@ use App\Models\PaymentReceipt;
 use App\Models\ReceiptCheck;
 use App\Models\ReconciliationDay;
 use App\Models\ReconciliationItem;
+use App\Services\Calendar\Calendar;
 use App\Services\Payments\ReceiptChecker;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * Arma la conciliación de un día (documento de Fran del 2026-10-06, Módulo 1):
@@ -22,6 +24,8 @@ use Illuminate\Support\Collection;
  * - §12 y §13: de ellos sale qué extractos hacen falta: los de las cuentas que recibieron pagos, y ninguno más.
  * - §14: cada fecha es una conciliación aparte, que queda hasta completarse.
  * - §3 y §11: cada pago guarda una copia de sus datos, que queda aunque después se borre el comprobante.
+ * - Plan «.236» (dinero-8): un comprobante de un día pasado que se aprueba a mano o se lee otra vez pone al día su día
+ *   (refreshForReceipt), además del comando de las 06:00 y de abrir el día.
  */
 class DayBuilder
 {
@@ -69,6 +73,34 @@ class DayBuilder
         $this->refreshStatus($day);
 
         return $day->fresh();
+    }
+
+    /**
+     * Plan «.236» (dinero-8, dueño 14/12/2026): pone al día la conciliación del día de un comprobante que se acaba de aprobar a
+     * mano o de leer otra vez, para que un pago aceptado tarde no quede nunca fuera de la conciliación ni de la caja. Solo si
+     * el comprobante es de un día ya pasado (el de hoy lo arma el comando de mañana a las 06:00) y no es de antes del primer
+     * día de conciliación que existe (no crea días viejos que pidan extractos de hace meses). build() hace lo demás: crea el
+     * día si no existía, suma el pago y, si estaba «Completada» y el pago queda sin conciliar, la deja otra vez pendiente; lo
+     * que el Admin ya resolvió no se toca. Null si no hizo nada.
+     */
+    public function refreshForReceipt(?PaymentReceipt $receipt): ?ReconciliationDay
+    {
+        if (!$receipt?->created_at) {
+            return null;
+        }
+        $date = Carbon::parse($receipt->created_at)->timezone(config('app.timezone'))->startOfDay();
+        if ($date->gte(Carbon::today())) {
+            return null;
+        }
+        $first = ReconciliationDay::min('date');
+        if ($first === null || $date->lt(Carbon::parse($first)->startOfDay())) {
+            return null;
+        }
+        // reconciliation_days.date es único: dos aprobaciones a la vez no crean el mismo día
+        $day = Cache::lock('reconciliation-day:' . $date->toDateString(), 30)->block(10, fn () => $this->build($date));
+        Calendar::forgetToday();
+
+        return $day;
     }
 
     /**

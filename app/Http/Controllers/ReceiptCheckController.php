@@ -6,11 +6,13 @@ use App\Jobs\AnalyzePaymentReceipt;
 use App\Models\Order;
 use App\Models\OrderUpdate;
 use App\Models\ReceiptCheck;
+use App\Models\ReconciliationItem;
 use App\Models\StorefrontOrder;
 use App\Services\Calendar\Calendar;
 use App\Services\Payments\ApprovalQueues;
 use App\Services\Payments\ReceiptChecker;
 use App\Services\Payments\ReceiptMode;
+use App\Services\Reconciliation\DayBuilder;
 use App\Services\Storefront\PrepaidState;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -94,7 +96,8 @@ class ReceiptCheckController extends Controller
     /**
      * Fran lo da por bueno: ya no bloquea la entrega. Queda una nota en la orden. .234: el pago con la tasa rara y el que
      * fue a otra cuenta solo los aprueba el Admin (P1 y P4, dueño 15/12/2026). Si el pedido tenía el freno de la tasa, se
-     * revisa otra vez (el aviso de la tasa se va y sale solo el «ya confirmamos»).
+     * revisa otra vez (el aviso de la tasa se va y sale solo el «ya confirmamos»). Plan «.236» (dinero-8): si el comprobante es
+     * de un día pasado, su pago entra a la conciliación de ese día, y el mensaje lo dice.
      */
     public function approve(Request $request, Order $order, ReceiptCheck $check)
     {
@@ -115,8 +118,23 @@ class ReceiptCheckController extends Controller
             app(ReceiptChecker::class)->evaluateOrder($order);
         }
         rescue(fn () => Calendar::forgetToday(), null, false);
+        $message = 'Comprobante aprobado.';
+        // Plan «.236» (dinero-8): si es de un día pasado, su pago entra a la conciliación de ese día (si falla, el comprobante
+        // igual queda aprobado: el día se pone al día al abrirlo)
+        try {
+            $day = app(DayBuilder::class)->refreshForReceipt($check->receipt);
+            $item = $day ? ReconciliationItem::where('reconciliation_day_id', $day->id)->where('payment_receipt_id', $check->payment_receipt_id)->first() : null;
+            if ($item) {
+                $date = $day->date->format('d/m');
+                $message .= in_array($item->status, ReconciliationItem::RESOLVED, true)
+                    ? " Su pago ya está conciliado (día {$date})."
+                    : " Su pago está en la conciliación del {$date}, en «Pendientes».";
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
-        return response()->json(['status' => true, 'message' => 'Comprobante aprobado.', 'check' => $this->present($check->fresh('reviewer')->setRelation('order', $order))]);
+        return response()->json(['status' => true, 'message' => $message, 'check' => $this->present($check->fresh('reviewer')->setRelation('order', $order))]);
     }
 
     /**

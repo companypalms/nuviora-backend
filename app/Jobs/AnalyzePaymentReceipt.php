@@ -8,6 +8,7 @@ use App\Services\Ai\AiHealth;
 use App\Services\Payments\ReceiptChecker;
 use App\Services\Payments\ReceiptFingerprint;
 use App\Services\Payments\ReceiptReader;
+use App\Services\Reconciliation\DayBuilder;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -29,6 +30,9 @@ use Throwable;
  *   prende cada minuto (routes/console.php): no atrasa los avisos en vivo y funciona aunque el trabajador fijo esté parado. Cada
  *   envío lleva su marca (retryToken = retry_queued_at): la lectura vieja que seguía esperando en la cola parada, o una anterior
  *   de la misma fila, ya no hace nada ni llama a OpenAI (no se paga dos veces).
+ *
+ * Plan «.236» (dinero-8): al terminar la última lectura (o al fallar), si el comprobante es de un día pasado, su pago entra a la
+ * conciliación de ese día (DayBuilder::refreshForReceipt). Al publicar hay que reiniciar el trabajador de la cola.
  */
 class AnalyzePaymentReceipt implements ShouldQueue
 {
@@ -187,9 +191,27 @@ class AnalyzePaymentReceipt implements ShouldQueue
         if ($then) {
             // Sin el resultado de esta lectura a la vista: puede ser un error que la siguiente corrige
             $check->forceFill(['status' => ReceiptCheck::PENDING, 'issues' => []])->save();
+        } else {
+            // Plan «.236» (dinero-8): terminó la última lectura; si el comprobante es de un día pasado, su pago entra a esa
+            // conciliación
+            self::refreshReconciliation($this->receiptId);
         }
 
         return $then;
+    }
+
+    /**
+     * Plan «.236» (dinero-8, dueño 14/12/2026: «aprobar o releer»): pone al día la conciliación del día del comprobante si ya
+     * pasó (DayBuilder::refreshForReceipt). Al subir un comprobante el día es hoy y no hace nada. Si falla, la lectura igual
+     * queda guardada: el día se pone al día al abrirlo.
+     */
+    private static function refreshReconciliation(int $receiptId): void
+    {
+        try {
+            app(DayBuilder::class)->refreshForReceipt(PaymentReceipt::find($receiptId));
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     /** .234: si este trabajo ya no vale (el comprobante se mandó a «Revisar otra vez» después de encolarlo). */
@@ -213,11 +235,14 @@ class AnalyzePaymentReceipt implements ShouldQueue
             if ($check?->order) {
                 app(ReceiptChecker::class)->evaluateOrder($check->order);
             }
+            self::refreshReconciliation($this->receiptId); // plan «.236»: la lectura terminó con lo de la primera
             return;
         }
         ReceiptCheck::where('payment_receipt_id', $this->receiptId)->update([
             'status' => ReceiptCheck::ERROR,
             'error' => mb_strimwidth($e->getMessage(), 0, 500),
         ]);
+        // Plan «.236»: un «Sin revisar» de un día pasado entra a esa conciliación como un pago sin datos (DayBuilder::paymentsOf)
+        self::refreshReconciliation($this->receiptId);
     }
 }
