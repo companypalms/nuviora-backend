@@ -9,9 +9,9 @@ use Carbon\CarbonImmutable;
  * ejemplo, revisar lo que tenga que ver con el flujo correcto de trabajo del editor de contenido". Los recordatorios de
  * Meta Ads y de los editores, en PHP puro (los datos los lee Readers\MetaReminderFacts):
  *
- * - todos los días (de lunes a sábado), en su propio bloque: los encargos por aprobar (con los testeos por decidir y los
- *   productos sin ficha), las entregas que solo revisa el dueño, que ningún encargo se quede quieto y los batches que
- *   esperan en la banca para lanzarse;
+ * - todos los días (de lunes a sábado), en su propio bloque: los encargos por aprobar (con los testeos por decidir), las
+ *   entregas que solo revisa el dueño, que ningún encargo se quede quieto y los batches que esperan en la banca para lanzarse;
+ *   y, solo si falta alguna, la ficha de los productos que se anuncian (la ficha obligatoria, dueño, 15/12/2026);
  * - cada semana: el trabajo de cada editor (los lunes, la semana pasada) y lo que aprendimos de los batches que
  *   terminaron su test (los sábados, los 7 días anteriores).
  * Se tildan solos cuando no queda nada. Lo de "ahora" solo sirve para hoy: otro día se muestra lo general.
@@ -37,6 +37,9 @@ final class MetaReminderRules
     private const LANDINGS_LINK = '/meta-ads/landings?tab=encargos';
     private const TARGETS_LINK = '/admin/meta-ads?tab=targets';
 
+    /** La ficha de un producto (Integraciones › Meta Ads › Ficha del producto), con ese producto elegido. */
+    private const PROFILE_LINK = '/admin/integraciones?seccion=meta&tab=profile&producto=';
+
     /**
      * Completa lo que dice un recordatorio de Meta Ads en una fecha ($out viene armado por ReminderRules::occurrence).
      * $facts['meta_work'] es lo de ahora (MetaReminderFacts::now); 'editor_weeks' y 'learnings', lo de cada semana.
@@ -49,6 +52,8 @@ final class MetaReminderRules
         match ($key) {
             // .233: lo de la relectura de Meta solo sirve para hoy (Meta\RecheckWatch, leído en ReminderFacts::now)
             'meta_recheck' => self::recheck($out, $due === $today ? ($facts['meta_recheck'] ?? []) : []),
+            // la ficha obligatoria: lo que falta solo sirve para hoy (MetaReminderFacts::profiles, leído en ReminderFacts::now)
+            'meta_profile' => self::profile($out, $due === $today ? ($facts['meta_profiles'] ?? null) : null),
             'meta_queue' => self::queue($out, $work),
             'meta_angles' => self::angles($out, $work),
             'meta_deliveries' => self::deliveries($out, $work),
@@ -216,6 +221,57 @@ final class MetaReminderRules
         $out['actions'] = [['label' => 'Ver las sincronizaciones', 'link' => '/admin/meta-ads']];
     }
 
+    /**
+     * La ficha obligatoria (dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
+     * los 7 días, sino que apenas veamos que ese producto se está anunciando, se debe validar si tiene ficha y si no tiene ficha. Yo
+     * debo poder colocar la ficha, me debe salir como tarea."): una sola tarea con los productos que se anuncian (o están en
+     * testeo) sin la ficha completa: lo que le falta a cada uno y un botón a su ficha. Dice qué ciudad no puede pedir su batch
+     * urgente por eso, y que no se pausa (la ficha no cuenta para el tope de «Reglas»). Solo sale hoy y si falta alguna; el día que
+     * completas la última sale tildada (lo completado hoy, como «Lista»). Reemplaza la línea «Sin ficha» de «Encargos por aprobar».
+     *
+     * @param ?array{missing: list<array{id: int, product: string, lack: list<string>, campaigns: int, testing: bool, blocked: list<?string>}>,
+     *               done: list<array{id: int, product: string}>} $p
+     */
+    private static function profile(array &$out, ?array $p): void
+    {
+        $missing = $p['missing'] ?? [];
+        $done = $p['done'] ?? [];
+        if ($missing === [] && $done === []) {
+            $out['hidden'] = true;
+
+            return;
+        }
+        $doneLines = array_map(fn ($d) => ['label' => $d['product'], 'value' => 'Lista', 'note' => 'La completaste hoy.'], $done);
+        if ($missing === []) {
+            $one = count($done) === 1;
+            $out['title'] = 'Completa la ficha de ' . ($one ? $done[0]['product'] : count($done) . ' productos');
+            $out['details'] = $one ? 'Ya está completa: la IA ya le puede escribir encargos.' : 'Ya están completas: la IA ya les puede escribir encargos.';
+            $out['lines'] = $doneLines;
+            $out['auto_done'] = true;
+            $out['auto_note'] = 'Completaste la ficha de ' . self::join(array_column($done, 'product')) . ' hoy.';
+
+            return;
+        }
+        $n = count($missing);
+        $one = $n === 1;
+        $cities = array_merge(...array_column($missing, 'blocked'));
+        $out['title'] = 'Completa la ficha de ' . ($one ? $missing[0]['product'] : "{$n} productos");
+        $out['details'] = ($one ? "{$missing[0]['product']} se está anunciando" : "{$n} productos se están anunciando") . ' y su ficha no está completa. Sin ficha, la IA no '
+            . ($one ? 'le' : 'les') . ' escribe encargos ni landings.'
+            . ($cities === [] ? '' : (count($cities) === 1 ? ' Mientras falte, esa ciudad no se pausa por eso' : ' Mientras falte, esas ciudades no se pausan por eso')
+                . ': la ficha no cuenta para tu tope de «Reglas».');
+        $out['lines'] = array_merge(array_map(function ($m) {
+            $cities = array_map(fn ($c) => $c ?? 'una ciudad sin nombre', $m['blocked']);
+            $note = 'Le falta: ' . self::join(array_map('mb_strtolower', $m['lack'])) . '.';
+            if ($cities !== []) {
+                $note .= ' ' . self::join($cities) . (count($cities) === 1 ? ' no puede' : ' no pueden') . ' pedir su batch urgente hasta que la completes.';
+            }
+
+            return ['label' => $m['product'], 'value' => $m['testing'] ? 'En testeo' : self::count($m['campaigns'], 'campaña activa', 'campañas activas'), 'note' => $note];
+        }, $missing), $doneLines);
+        $out['actions'] = array_map(fn ($m) => ['label' => $one ? 'Completar la ficha' : "Ficha de {$m['product']}", 'link' => self::PROFILE_LINK . $m['id']], $missing);
+    }
+
     /** `.116`: lo que propone la IA para los productos sin ángulos disponibles. Solo sale hoy y si hay algo por decidir. */
     private static function angles(array &$out, ?array $work): void
     {
@@ -263,9 +319,6 @@ final class MetaReminderRules
                 default => "la ronda {$t['round']} del testeo terminó sin ganador y no quedan ángulos: agrega ángulos a la ficha o revisa la oferta o la landing",
             }];
         }
-        foreach ($work['no_profile'] as $name) {
-            $out['lines'][] = ['label' => $name, 'value' => 'Sin ficha', 'note' => 'la IA no le propone encargos hasta que llenes su ficha'];
-        }
         // .79: un producto nuevo sin CPA de referencia no se puede juzgar
         foreach ($work['no_reference'] ?? [] as $r) {
             $out['lines'][] = ['label' => $r['product'], 'value' => 'Sin CPA', 'note' => $r['no_cost']
@@ -280,9 +333,6 @@ final class MetaReminderRules
         }
         if ($work['testing'] !== []) {
             $parts[] = self::count(count($work['testing']), 'testeo', 'testeos') . ' por decidir.';
-        }
-        if ($work['no_profile'] !== []) {
-            $parts[] = self::count(count($work['no_profile']), 'producto activo sin ficha', 'productos activos sin ficha') . (count($work['no_profile']) === 1 ? ': no recibe encargos.' : ': no reciben encargos.');
         }
         if (($work['no_reference'] ?? []) !== []) {
             $n = count($work['no_reference']);

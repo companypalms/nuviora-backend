@@ -44,9 +44,27 @@ final class BatchAsks
 
     public const ANGLE = 'tienes que elegir el ángulo nuevo del producto (te sale en «Tu día»)';
 
-    public const PROFILE = 'falta la ficha del producto y no hay un creativo libre para variar: complétala en «Ficha del producto»';
+    /**
+     * La ficha obligatoria (dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
+     * ser una tarea que coloque yo"): la misión remite a la tarea de «Tu día» y este motivo no cuenta para el tope de «Reglas»
+     * (isProfile). Antes decía «complétala en «Ficha del producto»».
+     */
+    public const PROFILE = 'falta la ficha del producto y no hay un creativo libre para variar: complétala con la tarea «Completa la ficha de …» de «Tu día»';
+
+    /** Cómo empieza PROFILE (también el texto de antes, que puede quedar en una fila de la `.233`). */
+    private const PROFILE_START = 'falta la ficha del producto';
 
     public const CITY = 'no hay una ciudad prendida donde probarlo';
+
+    /**
+     * La ficha obligatoria (dueño, 15/12/2026): ¿el pedido no se pudo pedir solo porque falta la ficha? Ese motivo no cuenta para el
+     * tope de «Reglas» (`batch_blocked_max_days`): ni sus días (record, MetaDecisions::ladder) ni la pausa (CampaignRules). Los
+     * demás (producto Malo, sin ángulo, sin ciudad, descartado) sí. PHP puro.
+     */
+    public static function isProfile(?string $reason): bool
+    {
+        return $reason !== null && str_starts_with($reason, self::PROFILE_START);
+    }
 
     /**
      * Las campañas activas que hoy esperan su batch urgente (la marca `ladder.await` de CampaignRules), por producto. PHP puro.
@@ -109,6 +127,27 @@ final class BatchAsks
                 $row = ['status' => 'blocked', 'asked_on' => null, 'blocked_reason' => self::discarded($on), 'blocked_on' => $on, 'blocked_since' => null] + $row;
             }
             $out[(string) $r->campaign_meta_id] = $row;
+        }
+
+        return $out;
+    }
+
+    /**
+     * La ficha obligatoria (dueño, 15/12/2026): las ciudades cuyo batch urgente sigue sin poder pedirse porque falta la ficha, por
+     * producto (la tarea «Completa la ficha de …» de «Tu día» las nombra; una ciudad sin nombre queda en null).
+     *
+     * @return array<int, list<?string>>
+     */
+    public static function profileBlocked(): array
+    {
+        if (!self::ready()) {
+            return [];
+        }
+        $out = [];
+        foreach (MetaBatchAsk::whereNull('closed_on')->where('status', 'blocked')->orderBy('id')->get(['product_id', 'city', 'blocked_reason']) as $r) {
+            if (self::isProfile($r->blocked_reason) && !in_array($r->city, $out[(int) $r->product_id] ?? [], true)) {
+                $out[(int) $r->product_id][] = $r->city;
+            }
         }
 
         return $out;
@@ -223,8 +262,10 @@ final class BatchAsks
                         }
                         $values = ['status' => 'asked', 'creative_batch_id' => $batchId, 'asked_on' => $askedOn, 'blocked_since' => null];
                     } else {
-                        // .233, el tope de «Reglas»: desde cuándo sigue bloqueado sin interrupción
-                        $since = $row && $row->status === 'blocked' && $row->blocked_since !== null ? $row->blocked_since->toDateString() : $today;
+                        // .233, el tope de «Reglas»: desde cuándo sigue bloqueado sin interrupción. La ficha obligatoria (dueño, 15/12/2026):
+                        // la ficha que falta no cuenta (sin día de inicio), y lo bloqueado por la ficha tampoco se arrastra a otro motivo
+                        $kept = $row && $row->status === 'blocked' && $row->blocked_since !== null && !self::isProfile($row->blocked_reason);
+                        $since = self::isProfile($reason) ? null : ($kept ? $row->blocked_since->toDateString() : $today);
                         $values = ['status' => 'blocked', 'creative_batch_id' => $status === 'discarded' ? $batchId : null, 'asked_on' => null,
                             'blocked_reason' => mb_substr((string) $reason, 0, 255), 'blocked_on' => $today, 'blocked_since' => $since];
                     }
@@ -290,7 +331,8 @@ final class BatchAsks
                 continue;
             }
             if ($notice) {
-                $since = $row['status'] === 'blocked' ? ($row['blocked_since'] ?? null) : null;
+                // la ficha obligatoria: la ficha que falta no cuenta para el tope (una fila de la .233 puede traer su día de inicio)
+                $since = $row['status'] === 'blocked' && !self::isProfile($reason) ? ($row['blocked_since'] ?? null) : null;
                 $u['title'] = UrgentList::waiting('hold_prune', null, null, ['await' => true, 'blocked' => $reason]
                     + ($cap > 0 && $since !== null ? ['blocked_until' => date('Y-m-d', strtotime("{$since} +" . ($cap + 1) . ' days'))] : []));
                 $u['live'] = $u['title'];

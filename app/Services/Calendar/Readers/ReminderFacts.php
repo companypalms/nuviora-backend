@@ -284,6 +284,13 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // La ficha obligatoria (dueño, 15/12/2026): los productos que se anuncian sin ficha completa, aparte de lo demás de Meta para
+        // que la tarea salga aunque otra parte falle (si esto falla, la tarea no sale)
+        try {
+            $facts['meta_profiles'] = $this->meta->profiles($now);
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .67: Meta Ads y los editores (si falla, esos recordatorios se muestran sin el dato)
         try {
             $facts['meta_work'] = $this->meta->now($now);

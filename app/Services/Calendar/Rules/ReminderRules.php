@@ -26,6 +26,8 @@ use Carbon\CarbonImmutable;
  * - `.153`: el 15 y el último, la comisión del líder de editores de esa quincena (Editors\Commissions); antes del 14/11 o
  *   sin líder, no sale.
  * - `.233`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
+ * - La ficha obligatoria (dueño, 15/12/2026): «Completa la ficha de …», solo cuando a un producto que se anuncia le falta (y
+ *   tildada el día que completaste la última).
  */
 final class ReminderRules
 {
@@ -209,12 +211,23 @@ final class ReminderRules
             'help' => 'Cada madrugada, a las 4:10 (hora de Venezuela), el sistema vuelve a leer los últimos 7 días de Meta, y los domingos a las 4:40 los últimos 30, porque Meta suma compras tarde a días que ya pasaron. Sin esa relectura, el costo por compra de 3 y 7 días puede verse peor de lo que es. Solo sale el día que no corre (lo del domingo, el lunes); lo marcas tú.',
             'link' => null,
         ],
+        // La ficha obligatoria (dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar
+        // a los 7 días, sino que apenas veamos que ese producto se está anunciando, se debe validar si tiene ficha y si no tiene
+        // ficha. Yo debo poder colocar la ficha, me debe salir como tarea."): una sola tarea con todos los que se anuncian (en
+        // cualquier modo) o están en testeo sin la ficha completa, con un botón a la ficha de cada uno. Solo sale si falta alguna, y
+        // tildada el día que completaste la última (lo leen MetaReminderFacts::profiles y MetaReminderRules)
+        'meta_profile' => [
+            'type' => 'task', 'group' => 'meta', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Completa la ficha de los productos que se anuncian',
+            'help' => 'Todo producto que se está anunciando (con una campaña prendida en Meta, en cualquier modo) o que está en testeo tiene que tener su ficha completa: qué es, para qué sirve, cómo funciona y al menos un buyer persona. Sin ficha, la IA no le escribe encargos ni landings, y si una ciudad necesita su batch urgente, solo se puede pedir una variación de un creativo que ya funciona. Si ni eso se puede, esa ciudad espera sin pausarse: la ficha que falta no cuenta para el tope de días de «Reglas». Sale apenas el producto se anuncia y se tilda sola cuando ya no falta ninguna.',
+            'link' => null,
+        ],
         // .67 (dueño, 2026-11-01): "que en el calendario se vea todo lo que tengo que revisar en sus respectivos tiempos,
         // por ejemplo, revisar lo que tenga que ver con el flujo correcto de trabajo del editor de contenido"
         'meta_queue' => [
             'type' => 'task', 'group' => 'meta', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Encargos por aprobar',
-            'help' => 'Cada día, después de las 12:30 a. m., la IA propone los encargos del día: mientras no los apruebas, los editores no tienen trabajo nuevo. También avisa si un testeo terminó sin ganador y te toca decidir, o si a un producto activo le falta la ficha (sin ficha, la IA no le propone encargos). Se tilda solo cuando no queda nada.',
+            'help' => 'Cada día, después de las 12:30 a. m., la IA propone los encargos del día: mientras no los apruebas, los editores no tienen trabajo nuevo. También avisa si un testeo terminó sin ganador y te toca decidir. Los productos sin ficha tienen su propia tarea («Completa la ficha de …»). Se tilda solo cuando no queda nada.',
             'link' => '/meta-ads/cola',
         ],
         // .116 (dueño, 2026-11-09): "me gustaría que me lo propusiera a mí solamente (en mi calendario y en mis tareas por hacer en el día)"
@@ -839,6 +852,7 @@ final class ReminderRules
                 break;
 
             case 'meta_recheck': // .233
+            case 'meta_profile': // la ficha obligatoria
             case 'meta_queue':
             case 'meta_angles':
             case 'meta_deliveries':

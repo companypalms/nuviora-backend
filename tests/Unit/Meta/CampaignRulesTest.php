@@ -462,6 +462,34 @@ describe('.221: nunca se pausa sin haberle dado su batch', function () {
         expect($b['key'])->toBe('hold_prune')->and($b['ladder']['blocked_over'])->toBe('en los últimos días cerrados vende debajo de tu BE (se está recuperando)')
             ->and($b['proposal'])->not->toContain('22/12');
     });
+
+    // La ficha obligatoria (dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
+    // ser una tarea que coloque yo"): la ficha que falta no cuenta para el tope; los otros motivos, sí
+    it('la ficha obligatoria: bloqueada solo porque falta la ficha, nunca se pausa por el tope (aunque lleve días y pierda); sin ángulo o Malo, sí', function () use ($drain, $span, $sigue) {
+        $bloq = fn (string $why, ?array $for = ['since' => '2026-12-12', 'closed' => 10, 'spend' => 250.0, 'purchases' => 20.0]) => ['ladder' => ['batch' => null,
+            'lowered' => null, 'span' => $span, 'recent' => $sigue, 'blocked' => $why, 'blocked_for' => $for]];
+
+        // sin ficha: 10 días cerrados bloqueada y perdiendo, y no se pausa; la misión dice que falta la ficha y remite a la tarea
+        $a = $drain($bloq(\App\Services\Meta\Queue\BatchAsks::PROFILE));
+        expect($a['key'])->toBe('hold_prune')
+            ->and($a)->not->toHaveKey('blocked_cap')
+            ->and($a['ladder'])->toBe(['await' => true, 'days' => 3, 'blocked' => \App\Services\Meta\Queue\BatchAsks::PROFILE])
+            ->and($a['reading'])->toEndWith('No hay batch en la banca y no se pudo pedir uno urgente al líder: ' . \App\Services\Meta\Queue\BatchAsks::PROFILE . '.')
+            ->and($a['reading'])->toContain('complétala con la tarea «Completa la ficha de …» de «Tu día»')
+            ->and($a['proposal'])->toBe('La ficha que falta no cuenta para tu tope: los días de espera no cuentan y la ciudad no se pausa por eso. En cuanto '
+                . 'completes la ficha, el pedido sale solo con el siguiente análisis. No tocar el presupuesto.')
+            ->and(\App\Services\Meta\Analysis\UrgentList::waiting('hold_prune', null, null, $a['ladder']))
+            ->toBe('No se pudo pedir el batch urgente al líder: ' . \App\Services\Meta\Queue\BatchAsks::PROFILE . '. La ficha no cuenta para tu tope: la ciudad no se pausa por eso');
+        // también sin la cuenta del tope (como la arma ahora MetaDecisions::ladder) y con un texto viejo de la .233
+        expect($drain($bloq(\App\Services\Meta\Queue\BatchAsks::PROFILE, null))['proposal'])->toStartWith('La ficha que falta no cuenta para tu tope')
+            ->and($drain($bloq('falta la ficha del producto y no hay un creativo libre para variar: complétala en «Ficha del producto»'))['key'])->toBe('hold_prune');
+        // sin ángulo, Malo, sin ciudad o descartado: el tope sí cuenta
+        foreach ([\App\Services\Meta\Queue\BatchAsks::ANGLE, \App\Services\Meta\Queue\BatchAsks::MALO, \App\Services\Meta\Queue\BatchAsks::CITY,
+            \App\Services\Meta\Queue\BatchAsks::discarded('2026-12-11')] as $why) {
+            $b = $drain($bloq($why));
+            expect($b['key'])->toBe('pause_city')->and($b['blocked_cap'])->toBe(['days' => 7, 'closed' => 10]);
+        }
+    });
 });
 
 describe('Entre C y BE, y en el break-even o encima', function () {

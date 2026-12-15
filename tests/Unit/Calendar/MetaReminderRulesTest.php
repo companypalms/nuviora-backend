@@ -118,20 +118,27 @@ describe('Que los editores vayan al día', function () use ($open, $leaders, $wo
 });
 
 describe('Los encargos por aprobar y la banca', function () use ($work, $occ) {
-    it('lo propuesto, los testeos por decidir y los productos sin ficha', function () use ($work, $occ) {
+    it('lo propuesto y los testeos por decidir', function () use ($work, $occ) {
         $o = $occ('meta_queue', ['meta_work' => $work([
             'proposed' => ['videos' => ['Comprimax' => 2, 'FlexiStep' => 1], 'landings' => ['Comprimax' => 1]],
             'testing' => [['product' => 'Cervimax', 'round' => 1, 'can_next' => true, 'no_angles' => false]],
-            'no_profile' => ['Solo Brillo'],
         ])]);
-        expect($o['details'])->toBe('3 encargos de video y 1 de landing por aprobar. 1 testeo por decidir. 1 producto activo sin ficha: no recibe encargos.')
-            ->and(array_column($o['lines'], 'value', 'label'))->toBe(['Comprimax' => '1 encargo', 'FlexiStep' => '1 encargo', 'Cervimax' => 'Decidir', 'Solo Brillo' => 'Sin ficha'])
+        expect($o['details'])->toBe('3 encargos de video y 1 de landing por aprobar. 1 testeo por decidir.')
+            ->and(array_column($o['lines'], 'value', 'label'))->toBe(['Comprimax' => '1 encargo', 'FlexiStep' => '1 encargo', 'Cervimax' => 'Decidir'])
             ->and($o['lines'][3]['note'])->toBe('la ronda 1 del testeo terminó sin ganador: prueba los siguientes ángulos o revisa la oferta o la landing')
-            ->and($o['lines'][4]['note'])->toBe('la IA no le propone encargos hasta que llenes su ficha')
             ->and($o['auto_done'])->toBeFalse()
             ->and(array_column($o['actions'], 'link'))->toBe(['/meta-ads/cola', '/meta-ads/landings?tab=encargos']);
         $none = $occ('meta_queue', ['meta_work' => $work([])]);
         expect($none['auto_done'])->toBeTrue()->and($none['details'])->toBe('No hay encargos por aprobar ni testeos por decidir.');
+    });
+
+    it('la ficha obligatoria (dueño, 15/12/2026): los productos sin ficha ya no van aquí (tienen su tarea, «Completa la ficha de …»), y no frenan que se tilde', function () use ($work, $occ) {
+        // lo que leía antes (no_profile) ya no se mira: no repite la tarea de la ficha
+        $o = $occ('meta_queue', ['meta_work' => $work(['no_profile' => ['Solo Brillo']])]);
+        expect(array_column($o['lines'], 'label'))->not->toContain('Solo Brillo')
+            ->and($o['details'])->toBe('No hay encargos por aprobar ni testeos por decidir.')
+            ->and($o['auto_done'])->toBeTrue()
+            ->and(ReminderRules::RULES['meta_queue']['help'])->not->toContain('le falta la ficha');
     });
 
     it('.79: los productos nuevos sin CPA de referencia, con dónde ponerlo', function () use ($work, $occ) {
@@ -275,5 +282,93 @@ describe('La relectura de Meta que no corrió', function () use ($on, $dates) {
         expect($dates('meta_recheck', $on, '2026-12-14', '2026-12-20'))
             ->toBe(['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19']);
         expect(\App\Services\Calendar\Rules\DayPlan::RULE_DEFAULTS['meta_recheck'])->toBe(['priority' => 'alta', 'minutes' => 5]);
+    });
+});
+
+// La ficha obligatoria (dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
+// los 7 días, sino que apenas veamos que ese producto se está anunciando, se debe validar si tiene ficha y si no tiene ficha. Yo
+// debo poder colocar la ficha, me debe salir como tarea."). Lo que falta lo lee MetaReminderFacts::profiles.
+describe('La ficha obligatoria: «Completa la ficha de …»', function () use ($on, $dates) {
+    $falta = fn (array $over = []) => $over + ['id' => 7, 'product' => 'DrainBlast', 'lack' => ['Qué es', 'Cómo funciona', 'al menos un buyer persona'],
+        'campaigns' => 2, 'testing' => false, 'blocked' => []];
+    $ficha = fn (array $missing, array $done = [], string $due = '2026-12-15') => ReminderRules::occurrence('meta_profile', $due, '2026-12-15',
+        ['meta_profiles' => ['missing' => $missing, 'done' => $done]]);
+
+    it('una sola tarea: con un producto, su nombre, lo que le falta y un botón a su ficha', function () use ($falta, $ficha) {
+        $o = $ficha([$falta()]);
+        expect($o['title'])->toBe('Completa la ficha de DrainBlast')
+            ->and($o['details'])->toBe('DrainBlast se está anunciando y su ficha no está completa. Sin ficha, la IA no le escribe encargos ni landings.')
+            ->and($o['lines'])->toBe([['label' => 'DrainBlast', 'value' => '2 campañas activas', 'note' => 'Le falta: qué es, cómo funciona y al menos un buyer persona.']])
+            ->and($o['actions'])->toBe([['label' => 'Completar la ficha', 'link' => '/admin/integraciones?seccion=meta&tab=profile&producto=7']])
+            ->and($o['auto_done'])->toBeFalse()
+            ->and($o['hidden'] ?? false)->toBeFalse();
+    });
+
+    it('con varios, los cuenta en el título y trae un botón por producto; el de testeo dice «En testeo»', function () use ($falta, $ficha) {
+        $o = $ficha([$falta(['id' => 8, 'product' => 'Comprimax', 'campaigns' => 1, 'lack' => ['Para qué sirve']]), $falta(),
+            $falta(['id' => 9, 'product' => 'Termafit', 'campaigns' => 0, 'testing' => true])]);
+        expect($o['title'])->toBe('Completa la ficha de 3 productos')
+            ->and($o['details'])->toBe('3 productos se están anunciando y su ficha no está completa. Sin ficha, la IA no les escribe encargos ni landings.')
+            ->and(array_column($o['lines'], 'value', 'label'))->toBe(['Comprimax' => '1 campaña activa', 'DrainBlast' => '2 campañas activas', 'Termafit' => 'En testeo'])
+            ->and($o['lines'][0]['note'])->toBe('Le falta: para qué sirve.')
+            ->and($o['actions'])->toBe([
+                ['label' => 'Ficha de Comprimax', 'link' => '/admin/integraciones?seccion=meta&tab=profile&producto=8'],
+                ['label' => 'Ficha de DrainBlast', 'link' => '/admin/integraciones?seccion=meta&tab=profile&producto=7'],
+                ['label' => 'Ficha de Termafit', 'link' => '/admin/integraciones?seccion=meta&tab=profile&producto=9'],
+            ]);
+    });
+
+    it('la ciudad que no puede pedir su batch urgente por la ficha: lo dice, y que no se pausa por eso (no cuenta para el tope)', function () use ($falta, $ficha) {
+        $o = $ficha([$falta(['blocked' => ['Carabobo']])]);
+        expect($o['lines'][0]['note'])->toBe('Le falta: qué es, cómo funciona y al menos un buyer persona. Carabobo no puede pedir su batch urgente hasta que la completes.')
+            ->and($o['details'])->toEndWith(' Mientras falte, esa ciudad no se pausa por eso: la ficha no cuenta para tu tope de «Reglas».');
+        $dos = $ficha([$falta(['blocked' => ['Carabobo', null]])]);
+        expect($dos['lines'][0]['note'])->toEndWith('Carabobo y una ciudad sin nombre no pueden pedir su batch urgente hasta que la completes.')
+            ->and($dos['details'])->toEndWith(' Mientras falte, esas ciudades no se pausan por eso: la ficha no cuenta para tu tope de «Reglas».');
+    });
+
+    it('se tilda sola cuando ya no falta ninguna (el día que completaste la última); lo completado hoy sale como «Lista»', function () use ($falta, $ficha) {
+        $lista = ['id' => 5, 'product' => 'FlexiStep'];
+        // todavía falta una: no se tilda, y la que completaste hoy queda abajo
+        $o = $ficha([$falta()], [$lista]);
+        expect($o['auto_done'])->toBeFalse()->and($o['title'])->toBe('Completa la ficha de DrainBlast')
+            ->and(array_column($o['lines'], 'value', 'label'))->toBe(['DrainBlast' => '2 campañas activas', 'FlexiStep' => 'Lista'])
+            ->and($o['lines'][1]['note'])->toBe('La completaste hoy.')
+            ->and(array_column($o['actions'], 'label'))->toBe(['Completar la ficha']);
+        // ya no falta ninguna: tildada
+        $done = $ficha([], [$lista]);
+        expect($done['auto_done'])->toBeTrue()
+            ->and($done['title'])->toBe('Completa la ficha de FlexiStep')
+            ->and($done['auto_note'])->toBe('Completaste la ficha de FlexiStep hoy.')
+            ->and($done['details'])->toBe('Ya está completa: la IA ya le puede escribir encargos.')
+            ->and($done['lines'])->toBe([['label' => 'FlexiStep', 'value' => 'Lista', 'note' => 'La completaste hoy.']])
+            ->and($done['actions'])->toBe([]);
+        $dos = $ficha([], [$lista, ['id' => 7, 'product' => 'DrainBlast']]);
+        expect($dos['title'])->toBe('Completa la ficha de 2 productos')
+            ->and($dos['auto_note'])->toBe('Completaste la ficha de FlexiStep y DrainBlast hoy.')
+            ->and($dos['details'])->toBe('Ya están completas: la IA ya les puede escribir encargos.');
+    });
+
+    it('si no falta ninguna y hoy no completaste ninguna, no sale; otro día tampoco (solo sale hoy)', function () use ($falta, $ficha) {
+        expect($ficha([])['hidden'])->toBeTrue()
+            ->and(ReminderRules::occurrence('meta_profile', '2026-12-15', '2026-12-15', [])['hidden'])->toBeTrue()
+            ->and($ficha([$falta()], [], '2026-12-16')['hidden'])->toBeTrue();
+    });
+
+    it('va en el bloque de Meta, justo después de la relectura; no se acumula, se tilda sola y es de prioridad alta (de lunes a sábado)', function () use ($on, $dates) {
+        $rule = ReminderRules::RULES['meta_profile'];
+        expect($rule['group'])->toBe('meta')
+            ->and($rule['type'])->toBe('task')
+            ->and($rule['accumulates'])->toBeFalse()
+            ->and($rule['auto'])->toBeTrue()
+            ->and($rule['help'])->toContain('cualquier modo')->toContain('no cuenta para el tope')
+            ->and(array_slice(array_keys(array_filter(ReminderRules::RULES, fn ($r) => $r['group'] === 'meta')), 0, 4))
+            ->toBe(['meta_analysis', 'meta_recheck', 'meta_profile', 'meta_queue'])
+            ->and($on['meta_profile'])->toBe(['on' => true]);
+        expect($dates('meta_profile', $on, '2026-12-14', '2026-12-20'))
+            ->toBe(['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19']);
+        expect(\App\Services\Calendar\Rules\DayPlan::RULE_DEFAULTS['meta_profile'])->toBe(['priority' => 'alta', 'minutes' => 15]);
+        // calendario › regla 14: un recordatorio fijo más
+        expect(ReminderRules::RULES)->toHaveCount(34);
     });
 });

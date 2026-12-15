@@ -60,6 +60,7 @@ final class DayPlan
         'inventory' => ['priority' => 'normal', 'minutes' => 10],
         'meta_analysis' => ['priority' => 'alta', 'minutes' => 15],
         'meta_recheck' => ['priority' => 'alta', 'minutes' => 5], // .233: solo sale si la relectura de Meta no corrió
+        'meta_profile' => ['priority' => 'alta', 'minutes' => 15], // la ficha obligatoria: solo sale si a un producto que se anuncia le falta
         'meta_queue' => ['priority' => 'normal', 'minutes' => 10],
         'meta_deliveries' => ['priority' => 'normal', 'minutes' => 15],
         'meta_flow' => ['priority' => 'normal', 'minutes' => 5],

@@ -1603,7 +1603,8 @@ class MetaDecisions
      * (la `.221` tomaba $streakStart + 1): es el día en que el pedido urgente quedó de verdad en la cola del líder ($ask, de
      * meta_batch_asks), con sus días cerrados, si es de esta racha; blocked, por qué no se pudo pedir (visto en esta racha), y
      * blocked_for, para el tope de «Reglas»: desde cuándo sigue bloqueado (blocked_since, nunca antes de la racha), sus días
-     * cerrados y lo gastado y vendido en esos días.
+     * cerrados y lo gastado y vendido en esos días. La ficha obligatoria (dueño, 15/12/2026): null si está bloqueado porque falta
+     * la ficha (BatchAsks::isProfile), que no cuenta para el tope.
      * `.233` (meta-ads-7; dueño, 14/12/2026: "solo cuenta como «ya probé el mínimo» una bajada que dejó el presupuesto en $30 o
      * menos"): lowered es la última bajada que dejó el presupuesto en $floorMax o menos; las demás (un −10 % a mano, «Devolver
      * la subida») no son el paso del mínimo.
@@ -1649,8 +1650,9 @@ class MetaDecisions
             'span' => ['days' => $closed($since) + 1] + $sum($since, $yesterday),
             'asked' => $askedOn !== null && $askedOn >= $since ? ['date' => $askedOn, 'closed' => $closed($askedOn)] : null,
             'blocked' => $blocked ? (string) ($ask['blocked_reason'] ?? '') : null,
-            // .233, el tope: sus días cerrados son los de después del día en que empezó a estar bloqueado
-            'blocked_for' => $blocked ? ['since' => $blockedSince, 'closed' => $closed($blockedSince)]
+            // .233, el tope: sus días cerrados son los de después del día en que empezó a estar bloqueado. La ficha obligatoria
+            // (dueño, 15/12/2026): bloqueado porque falta la ficha no entra a esa cuenta (la ficha es una tarea del dueño)
+            'blocked_for' => $blocked && !BatchAsks::isProfile($ask['blocked_reason'] ?? null) ? ['since' => $blockedSince, 'closed' => $closed($blockedSince)]
                 + $sum(date('Y-m-d', strtotime("{$blockedSince} +1 day")), $yesterday) : null,
         ];
     }

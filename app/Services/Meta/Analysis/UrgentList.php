@@ -1219,7 +1219,9 @@ final class UrgentList
         if (!empty($ladder['await']) && empty($ladder['hold']) && ($ladder['blocked'] ?? null) !== null) {
             // .233, el tope de «Reglas»: cuándo toca pausar si sigue así (con 0, nunca)
             // Revisión de la .233: ya pasado el tope, por qué no se pausa (blocked_over)
+            // La ficha obligatoria (dueño, 15/12/2026): la ficha que falta no cuenta para el tope
             return 'No se pudo pedir el batch urgente al líder: ' . $ladder['blocked'] . '. ' . match (true) {
+                \App\Services\Meta\Queue\BatchAsks::isProfile($ladder['blocked']) => 'La ficha no cuenta para tu tope: la ciudad no se pausa por eso',
                 ($ladder['blocked_until'] ?? null) !== null => 'Si el ' . date('d/m', strtotime($ladder['blocked_until'])) . ' sigue así y sin dejar dinero, toca pausar la ciudad',
                 ($ladder['blocked_over'] ?? null) !== null => "Ya pasó tu tope, pero {$ladder['blocked_over']}: por ahora no se pausa",
                 default => 'Mientras tanto, la ciudad no se pausa',

@@ -13,8 +13,10 @@ use App\Models\User;
 use App\Services\Meta\Analysis\MetaAnalyzer;
 use App\Services\Meta\Landings\LandingTaskRules;
 use App\Services\Meta\Products\ProductModes;
+use App\Services\Meta\Products\ProductProfileRules;
 use App\Services\Meta\Products\ProductProfiles;
 use App\Services\Meta\Products\TestingPhase;
+use App\Services\Meta\Queue\BatchAsks;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Metrics\PersonName;
 use Carbon\CarbonImmutable;
@@ -23,7 +25,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * `.67`: los datos de Meta Ads y de los editores que miran los recordatorios del calendario (Rules\MetaReminderRules).
  * Solo lee: lo que está por aprobar, los encargos abiertos con su última entrega, la banca, los testeos por decidir, los
- * productos activos sin ficha, lo que hizo cada editor en una semana y los batches que terminaron su test.
+ * productos que se anuncian sin ficha (profiles, aparte), lo que hizo cada editor en una semana y los batches que terminaron su test.
  */
 class MetaReminderFacts
 {
@@ -43,7 +45,6 @@ class MetaReminderFacts
             // .116: los ángulos que la IA le propone al dueño
             'angle_proposals' => AngleProposal::where('status', AngleProposal::PENDING)->orderBy('id')->get(['id', 'product_id', 'name', 'about', 'why'])
                 ->map(fn (AngleProposal $p) => ['id' => (int) $p->id, 'product' => $names[$p->product_id] ?? "Producto {$p->product_id}", 'name' => $p->name, 'about' => $p->about, 'why' => $p->why])->all(),
-            'no_profile' => $this->noProfile($names),
             // .219: lo nuevo de la banca que el dueño no revisó
             'owner_review' => \App\Services\Meta\Queue\OwnerReview::waiting($names),
             'no_reference' => $this->noReference($names),
@@ -211,19 +212,41 @@ class MetaReminderFacts
     }
 
     /**
-     * Los productos a los que la IA no les propone encargos porque les falta la ficha (como QueueProposer): los que tienen
-     * campañas activas o gasto en los últimos 7 días, en modo normal, y los que están en testeo.
+     * La ficha obligatoria (dueño, 15/12/2026: "Cada producto que se esté anunciando debe tener la ficha. Eso de salir no esperar a
+     * los 7 días, sino que apenas veamos que ese producto se está anunciando, se debe validar si tiene ficha… me debe salir como
+     * tarea"): para «Completa la ficha de …» (antes era una línea «Sin ficha» dentro de «Encargos por aprobar», solo de los
+     * productos en modo normal). Los productos que se anuncian ahora (una campaña prendida en Meta, en cualquier modo) y los que
+     * están en testeo: los que no tienen la ficha completa (con lo que les falta, sus campañas prendidas y las ciudades que no
+     * pueden pedir su batch urgente por eso) y los que la completaron hoy (para tildarla). Se lee en vivo: no espera el análisis.
+     *
+     * @return array{missing: list<array{id: int, product: string, lack: list<string>, campaigns: int, testing: bool, blocked: list<?string>}>,
+     *               done: list<array{id: int, product: string}>}
      */
-    private function noProfile(array $names): array
+    public function profiles(CarbonImmutable $now): array
     {
-        $stopped = ProductAdSetting::where('mode', '!=', 'normal')->pluck('product_id')->map(fn ($v) => (int) $v)->all();
+        $names = $this->productNames();
+        $live = ProductProfiles::advertised();
         $testing = ProductProfile::where('phase', 'testing')->pluck('product_id')->map(fn ($v) => (int) $v)->all();
-        $ids = array_values(array_unique(array_merge(array_diff(MetaAnalyzer::products(), $stopped), $testing)));
-        $missing = array_diff($ids, ProductProfiles::completeIds($ids));
-        $out = array_map(fn ($id) => $names[$id] ?? "Producto {$id}", $missing);
-        sort($out);
+        $ids = array_values(array_unique([...array_keys($live), ...$testing]));
+        $fichas = ProductProfiles::many($ids);
+        $completed = ProductProfiles::completedOn($now->setTimezone(config('app.timezone'))->toDateString());
+        $blocked = BatchAsks::profileBlocked();
+        $missing = $done = [];
+        foreach ($ids as $id) {
+            $name = $names[$id] ?? "Producto {$id}";
+            $lack = ProductProfileRules::missing($fichas[$id]['profile'], $fichas[$id]['personas']);
+            if ($lack !== []) {
+                $missing[] = ['id' => $id, 'product' => $name, 'lack' => $lack, 'campaigns' => $live[$id] ?? 0, 'testing' => in_array($id, $testing, true),
+                    'blocked' => $blocked[$id] ?? []];
+            } elseif (in_array($id, $completed, true)) {
+                $done[] = ['id' => $id, 'product' => $name];
+            }
+        }
+        $byName = fn ($a, $b) => [$a['product'], $a['id']] <=> [$b['product'], $b['id']];
+        usort($missing, $byName);
+        usort($done, $byName);
 
-        return $out;
+        return ['missing' => $missing, 'done' => $done];
     }
 
     /**

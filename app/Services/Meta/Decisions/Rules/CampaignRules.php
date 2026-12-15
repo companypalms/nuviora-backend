@@ -423,6 +423,9 @@ class CampaignRules
      * si lleva esos días cerrados bloqueada y en esos días no dejó dinero (compras × BE − gasto ≤ 0, MetaDecisions::gain, la
      * cuenta de la `.126`), y no se está recuperando, «Pausa la campaña». La marca `await` sigue: si se destraba, el pedido sale
      * y la ciudad vuelve a esperar su batch (y la cuenta del tope vuelve a empezar, BatchAsks).
+     * La ficha obligatoria (dueño, 15/12/2026: "eso de no tiene ficha no me parece que deba tomarse en cuenta porque la ficha debe
+     * ser una tarea que coloque yo"): bloqueada solo porque falta la ficha, el tope no cuenta y la ciudad nunca se pausa por eso;
+     * la misión lo dice y remite a la tarea «Completa la ficha de …» de «Tu día» (BatchAsks::PROFILE).
      */
     private function blocked(array $l, string $blocked, string $data, string $base, string $pruneText, float $be, int $waitDays, bool $recovered, string $relaunch,
         ?float $budget, array $lost): array
@@ -431,6 +434,12 @@ class CampaignRules
         $for = $l['blocked_for'] ?? null;
         $days = fn (int $n) => $n === 1 ? '1 día cerrado' : "{$n} días cerrados";
         $ladder = ['await' => true, 'days' => $waitDays, 'blocked' => $blocked];
+        if (\App\Services\Meta\Queue\BatchAsks::isProfile($blocked)) {
+            return $this->out('hold_prune', $data, "{$base} No hay batch en la banca y no se pudo pedir uno urgente al líder: {$blocked}.",
+                'La ficha que falta no cuenta para tu tope: los días de espera no cuentan y la ciudad no se pausa por eso. En cuanto completes la ficha, '
+                . 'el pedido sale solo con el siguiente análisis. No tocar el presupuesto.' . $pruneText)
+                + ['ladder' => $ladder] + $lost;
+        }
         if ($cap > 0 && $for !== null) {
             $gain = \App\Services\Meta\Decisions\MetaDecisions::gain((float) $for['spend'], (float) $for['purchases'], $be);
             if ((int) $for['closed'] >= $cap && !$recovered && $gain !== null && $gain <= 0) {
