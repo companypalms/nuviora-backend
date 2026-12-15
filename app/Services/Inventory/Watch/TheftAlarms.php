@@ -43,8 +43,12 @@ use Illuminate\Support\Facades\Log;
  * - Esperan la S4 («¿Te lo entregaron?»): «el cliente dice que se lo entregaron», «el motorizado no llegó» y el cliente que
  *   escribe después de cerrado el pedido (la IA ya lee lo que escribió desde la salida).
  * - Cierre (15/12/2026): usan también las piezas «Por confirmar» de la S1 (lo que no vuelve y el «Llegó» de cada una), las
- *   recepciones que la agencia contó corto (S10, también por la agencia que recibe) y la pregunta de un número (S10): un
- *   «Llegó» que se comprobó contando no es raro.
+ *   recepciones que la agencia contó corto (S10, también por la agencia que recibe) y la pregunta de un número (S10), que va
+ *   en la línea de cada «Llegó».
+ * - Revisión del cierre (las tres revisiones del 15/12/2026): el «Llegó» de una «Por confirmar» cuenta para lo que falla
+ *   después desde que su pedido soltó la pieza; una pregunta que cuadró no borra un «Llegó» (pregunta 45 de los pendientes);
+ *   la novedad sin salida no es un «Llegó» rápido; la re-entrega sin salida no se le carga a ningún motorizado; un pedido que
+ *   sigue saliendo vuelve a avisar; la «Vista Lite» vuelve a avisar si se duplican sus novedades sin salida.
  * - Revisión (las tres revisiones del 15/12/2026): solo una fecha las enciende; la alerta abierta se pone al día y lo ya
  *   decidido no vuelve (Watchman::raiseFor); los «Llegó» rápidos, las novedades sin salida y lo que falla después de un
  *   «Llegó» se miden contra lo normal o contra las otras agencias de su ciudad; «Asignar a agencia» no cuenta los días
@@ -156,6 +160,9 @@ final class TheftAlarms
     /** Las piezas que no vuelven se comparan con un grupo que haya tenido al menos estas por devolver en 30 días. */
     public const RIDER_REF_PIECES = 5;
 
+    /** Revisión del cierre: una carrera que se abrió y se cerró en estos segundos o menos es la re-entrega sin salida marcada. */
+    public const SAME_MOMENT_SECONDS = 5;
+
     /** Lo que no se entregó en una salida (agency_trips.result), en palabras. */
     private const RESULTS = ['rechazado' => ['rechazado', 'rechazados'], 'novedad' => ['en novedad', 'en novedad'],
         'cancelado' => ['cancelado', 'cancelados'], 'otro' => ['por otro motivo', 'por otro motivo']];
@@ -195,7 +202,11 @@ final class TheftAlarms
         $from = now()->subDays(7);
         $trips = DB::table('agency_trips')->whereNotNull('rider_name')->whereNull('voided_at')->whereNotNull('closed_at')
             ->where('trip_date', '>=', $from->toDateString())->where('started_at', '>=', $from)->orderBy('started_at')
-            ->get(['order_id', 'agency_id', 'rider_name', 'result'])
+            ->get(['order_id', 'agency_id', 'rider_name', 'result', 'started_at', 'closed_at'])
+            // Revisión del cierre (trampa 5): la re-entrega desde «Novedad Solucionada» abre y cierra su carrera a la vez con el
+            // motorizado de la salida anterior (AgencyTrips::onStatusChange): nadie dijo quién la llevó. Como en la S1 («la pieza
+            // no se le carga a nadie»), no cuenta para ningún motorizado
+            ->reject(fn ($t) => abs(Carbon::parse($t->started_at)->diffInSeconds(Carbon::parse($t->closed_at))) <= self::SAME_MOMENT_SECONDS)
             ->concat($this->departuresWithoutRoute($from));
         $clean = $trips->map(fn ($t) => [(int) $t->agency_id, AgencyRiders::clean($t->rider_name), $t])->filter(fn ($t) => $t[1] !== null)->values();
         $aliases = self::riderAliases($clean->groupBy(0)->map(fn ($g) => $g->pluck(1)->all())->all());
@@ -535,7 +546,9 @@ final class TheftAlarms
                 . ' · lo marcó ' . ($users[$l->user_id] ?? 'alguien') . ' el ' . self::at(Carbon::parse($l->created_at)))->all();
             if ($r['lite']) {
                 $lines[] = 'Con la «Vista Lite» no tiene «Asignado a repartidor» ni «En ruta»: no puede marcar la salida. Apagarla es la pregunta 37 de tus pendientes.';
-                $n += Watchman::raiseFor('novelty_no_departure', "novelty_no_departure|{$agencyId}|lite", [], $agencyId,
+                // Revisión del cierre (trampa 8): ya decidida no vuelve cada semana, pero sí si se duplican (de 3 a 5 es el nivel 1,
+                // de 6 a 11 el 2, de 12 a 23 el 3…): el nivel va como lo que sigue la alerta (Watchman::raiseFor)
+                $n += Watchman::raiseFor('novelty_no_departure', "novelty_no_departure|{$agencyId}|lite", [self::doublingLevel($r['none'], 3)], $agencyId,
                     "{$agency} tiene la «Vista Lite»: {$r['none']} de sus {$r['total']} novedades de esta semana no dicen si el pedido salió ni con qué motorizado",
                     ['lines' => $lines], 55);
                 continue;
@@ -551,6 +564,18 @@ final class TheftAlarms
         return $n;
     }
 
+    /** Revisión del cierre: cuántas veces se duplicó $n desde $min (de $min a 2×$min−1 es el 1, hasta 4×$min−1 el 2…). */
+    private static function doublingLevel(int $n, int $min): int
+    {
+        $level = 1;
+        while ($n >= 2 * $min) {
+            $n = intdiv($n, 2);
+            $level++;
+        }
+
+        return $level;
+    }
+
     /**
      * Lo que no se entrega justo después de un «Llegó» (el estudio: «la agencia cómplice que toca «Llegó» sin la pieza»).
      * Revisión (las tres revisiones del 15/12/2026): por cada «Llegó» que tocó la agencia, mira solo el primer pedido de ese
@@ -558,26 +583,34 @@ final class TheftAlarms
      * con el motorizado o una novedad sin salir (sin la pieza, el pedido ni sale). Avisa si 2 o más de esos primeros pedidos
      * no se entregaron y son muchos más de lo normal de ese producto en esa agencia (sus salidas de 30 días fuera de esas
      * ventanas; con menos de 10, las de toda la agencia): el doble o 20 puntos más. Sin con qué comparar, la mitad o más.
+     * Revisión del cierre: el «Llegó» de una «Por confirmar» cuenta desde que su pedido soltó la pieza (holdsBackToSale), y un
+     * «Llegó» cuya pregunta de un número cuadró cuenta igual (lo dice su línea).
      */
     private function failAfterArrive(Collection $agencies): int
     {
-        // Cierre de la S8: también el «Llegó» de una pieza «Por confirmar» (S1): es el mismo botón
-        $arrived = CustodyCase::whereIn('kind', CustodyCases::RIDER_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
-            ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
-        // Cierre de la S8 (con la S10): un «Llegó» con la pregunta de un número que cuadró está comprobado: la pieza volvió
-        $checks = $this->shelfChecks($arrived);
-        $arrived = $arrived->reject(fn (CustodyCase $c) => ($checks[(int) $c->id] ?? null) === 'ok')->values();
+        // Los «Llegó» de «Por devolver» de la semana: la pieza vuelve a la venta en ese momento ('at')
+        $arrived = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
+            ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get()
+            ->map(fn (CustodyCase $c) => ['case' => $c, 'at' => $c->confirmed_at->copy(), 'sale' => false]);
+        // Revisión del cierre (fidelidad 2, regresiones 3): el «Llegó» de una «Por confirmar» (S1) deja la pieza apartada para su
+        // mismo pedido, así que el siguiente pedido no la usa. Vuelve a la venta cuando ese pedido se cancela, se rechaza o vuelve
+        // a ventas sin haber salido otra vez: la ventana empieza ahí (holdsBackToSale)
+        $arrived = $arrived->concat($this->holdsBackToSale())->sortBy(fn ($a) => $a['at']->timestamp)->values();
         if ($arrived->isEmpty()) {
             return 0;
         }
-        $agencyIds = $arrived->pluck('agency_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
+        // Cierre de la S8 (con la S10): lo que dijo la pregunta de un número. Revisión del cierre (trampa 2): que cuadre no prueba
+        // que la pieza volvió (la agencia puede mirar el número en «Inventario» antes de tocar «Llegó»: pregunta 45 de tus
+        // pendientes), y que el pedido siguiente falle lo contradice: cuenta igual, y la línea dice que cuadró
+        $checks = $this->shelfChecks($arrived->pluck('case'));
+        $agencyIds = $arrived->map(fn ($a) => (int) $a['case']->agency_id)->unique()->values()->all();
         $from30 = now()->subDays(30);
         // Las salidas de esas agencias en 30 días (para lo normal y para los intentos) y las novedades sin salir de la semana
         $trips = DB::table('agency_trips')->whereNull('voided_at')->whereNotNull('closed_at')->whereIn('agency_id', $agencyIds)
             ->where('started_at', '>=', $from30)->orderBy('started_at')->get(['id', 'order_id', 'agency_id', 'started_at', 'result']);
         $novelties = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
             ->where('l.from_status_id', $this->statusId(OrderStatus::ASIGNAR_A_AGENCIA))->where('l.to_status_id', $this->statusId(OrderStatus::NOVEDADES))
-            ->whereIn('o.agency_id', $agencyIds)->where('l.created_at', '>=', $arrived->min('confirmed_at'))
+            ->whereIn('o.agency_id', $agencyIds)->where('l.created_at', '>=', $arrived->first()['at'])
             ->get(['l.order_id', 'o.agency_id', 'l.created_at']);
         $attempts = collect();
         foreach ($trips as $t) {
@@ -598,11 +631,13 @@ final class TheftAlarms
         $groups = [];
         $used = [];
         $windows = [];
-        foreach ($arrived as $case) {
-            $until = $case->confirmed_at->copy()->addHours(48);
-            $windows[] = [(int) $case->agency_id, (int) $case->product_id, $case->confirmed_at, $until];
+        foreach ($arrived as $arrival) {
+            $case = $arrival['case'];
+            $from = $arrival['at'];
+            $until = $from->copy()->addHours(48);
+            $windows[] = [(int) $case->agency_id, (int) $case->product_id, $from, $until];
             $first = $attempts->first(fn ($a) => $a['agency'] === (int) $case->agency_id && $a['order'] !== (int) $case->order_id && !isset($used[$a['key']])
-                && $a['at']->gt($case->confirmed_at) && $a['at']->lte($until) && $has($a['order'], (int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null));
+                && $a['at']->gt($from) && $a['at']->lte($until) && $has($a['order'], (int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null));
             if ($first === null) {
                 continue;
             }
@@ -612,7 +647,7 @@ final class TheftAlarms
                 'total' => 0, 'failed' => []];
             $groups[$k]['total']++;
             if ($first['failed']) {
-                $groups[$k]['failed'][] = ['case' => $case, 'attempt' => $first];
+                $groups[$k]['failed'][] = ['case' => $case, 'sale' => $arrival['sale'] ? $from : null, 'attempt' => $first];
             }
         }
         $inWindow = fn (array $a, int $product) => collect($windows)->contains(fn ($w) => $w[0] === $a['agency'] && $w[1] === $product && $a['at']->gt($w[2]) && $a['at']->lte($w[3]));
@@ -641,6 +676,7 @@ final class TheftAlarms
             $labels = $this->orderLabels([...$orderIds, ...array_map(fn ($f) => (int) $f['case']->order_id, $g['failed'])]);
             $lines = array_map(fn ($f) => '«Llegó» de ' . ($labels[(int) $f['case']->order_id] ?? '#' . $f['case']->order_id) . ' el ' . self::at($f['case']->confirmed_at)
                 . (isset(self::CHECK_TEXT[$checks[(int) $f['case']->id] ?? '']) ? ' (' . self::CHECK_TEXT[$checks[(int) $f['case']->id]] . ')' : '') // con la S10
+                . ($f['sale'] ? ', volvió a la venta el ' . self::at($f['sale']) : '') // revisión del cierre: la «Por confirmar»
                 . ' → ' . ($labels[$f['attempt']['order']] ?? '#' . $f['attempt']['order']) . ' ' . sprintf($f['attempt']['text'], self::at($f['attempt']['at'])),
                 array_slice($g['failed'], 0, 8));
             $lines[] = $base !== null ? "Lo normal de {$normalOf} en {$agency}: " . round($base * 100) . " % sin entregar ({$normal->count()} salidas en 30 días)."
@@ -654,6 +690,48 @@ final class TheftAlarms
         return $n;
     }
 
+    /**
+     * Revisión del cierre (fidelidad 2, regresiones 3): los «Llegó» de «Por confirmar» (S1) que tocó la agencia cuya pieza volvió
+     * a la venta esta semana: el pedido se canceló, se rechazó o volvió a ventas (OrderStatus::RETURN_STATUSES) sin volver a
+     * salir ni entregarse antes (si salió o se entregó, la usó él). 'at' = ese momento. Sin la novedad sin salida (la pieza no
+     * salió, o la agencia no lo marcó: eso ya es «Novedades sin marcar la salida») ni «Sí, está aquí» (se responde al despachar).
+     *
+     * @return Collection<int, array{case: CustodyCase, at: Carbon, sale: bool}>
+     */
+    private function holdsBackToSale(): Collection
+    {
+        $holds = CustodyCase::where('kind', CustodyCases::HOLD)->where('status', 'returned')->whereNotNull('confirmed_at')
+            ->where('confirmed_at', '>=', now()->subDays(30))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get()
+            ->reject(fn (CustodyCase $c) => CustodyCases::skipped($c) || self::answeredHere($c))->values();
+        if ($holds->isEmpty()) {
+            return collect();
+        }
+        $back = DB::table('statuses')->whereIn('description', OrderStatus::RETURN_STATUSES)->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $used = DB::table('statuses')->whereIn('description', [...HoldRelease::STREET, OrderStatus::ENTREGADO])->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $logs = DB::table('order_tracking_comprehensive_logs')->whereIn('order_id', $holds->pluck('order_id')->unique()->all())
+            ->whereIn('to_status_id', [...$back, ...$used] ?: [0])->where('created_at', '>=', $holds->first()->confirmed_at)
+            ->orderBy('created_at')->orderBy('id')->get(['order_id', 'to_status_id', 'created_at'])->groupBy('order_id');
+        $week = now()->subDays(7);
+
+        return $holds->map(function (CustodyCase $c) use ($logs, $back, $week) {
+            $next = collect($logs[$c->order_id] ?? [])->first(fn ($l) => Carbon::parse($l->created_at)->gte($c->confirmed_at));
+            if ($next === null || !in_array((int) $next->to_status_id, $back, true)) {
+                return null; // todavía apartada para su pedido, o la usó él
+            }
+            $at = Carbon::parse($next->created_at);
+
+            return $at->gte($week) ? ['case' => $c, 'at' => $at, 'sale' => true] : null;
+        })->filter()->values();
+    }
+
+    /** Revisión del cierre (regresiones 1): la pieza «Por confirmar» se cerró con «Sí, está aquí» al volver a salir, no con «Llegó». */
+    private static function answeredHere(CustodyCase $c): bool
+    {
+        $events = collect($c->events ?? []);
+
+        return $c->kind === CustodyCases::HOLD && $events->contains('kind', 'hold_returned') && !$events->contains('kind', 'arrived');
+    }
+
     /** Un pedido que salió 3 veces o más (en 30 días, con una esta semana) sin entregarse: cada salida se le paga a la agencia. */
     private function manyDepartures(Collection $agencies): int
     {
@@ -662,7 +740,7 @@ final class TheftAlarms
             return 0;
         }
         $trips = DB::table('agency_trips')->whereIn('order_id', $recent)->whereNull('voided_at')->whereNotNull('closed_at')->where('started_at', '>=', now()->subDays(30))
-            ->orderBy('started_at')->get(['order_id', 'agency_id', 'rider_name', 'result', 'started_at'])->groupBy('order_id');
+            ->orderBy('started_at')->get(['id', 'order_id', 'agency_id', 'rider_name', 'result', 'started_at'])->groupBy('order_id');
         $delivered = $this->statusId(OrderStatus::ENTREGADO);
         $status = DB::table('orders')->whereIn('id', $recent)->pluck('status_id', 'id');
         $labels = $this->orderLabels($recent);
@@ -676,7 +754,8 @@ final class TheftAlarms
             $lines = $group->map(fn ($t) => self::at(Carbon::parse($t->started_at)) . ' · ' . ($t->rider_name ? "con {$t->rider_name}" : mb_strtolower(AgencyRiders::NONE)) . ' · '
                 . (self::RESULTS[$t->result][0] ?? $t->result))->values()->all();
             $lines[] = 'A la agencia se le paga cada salida.';
-            $n += Watchman::raise('many_departures', "many_departures|{$orderId}", $agencyId,
+            // revisión del cierre (trampa 6): con cada salida nueva la abierta se pone al día y, ya decidida, vuelve a avisar
+            $n += Watchman::raiseFor('many_departures', "many_departures|{$orderId}", $group->pluck('id')->all(), $agencyId,
                 ($agencies[$agencyId] ?? 'Una agencia') . ": el pedido {$label} salió {$group->count()} veces sin entregarse",
                 ['lines' => $lines], min(90, 60 + 5 * ($group->count() - 3)), null, (int) $orderId);
         }
@@ -701,7 +780,9 @@ final class TheftAlarms
     {
         // Cierre de la S8: también el «Llegó» de una pieza «Por confirmar» (S1); «Nunca salió» no es un «Llegó»
         $cases = CustodyCase::whereIn('kind', CustodyCases::RIDER_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
-            ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
+            ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get()
+            // revisión del cierre (regresiones 1): «Sí, está aquí» se responde al despachar otra vez, no es un «Llegó»
+            ->reject(fn (CustodyCase $c) => self::answeredHere($c))->values();
         if ($cases->isEmpty()) {
             return 0;
         }
@@ -724,11 +805,13 @@ final class TheftAlarms
             $schedule = $schedules[$agencyId] ?? null;
             $hours = $schedule[$at->dayOfWeekIso] ?? null;
             $off = $schedule !== null && ($hours === null || !WorkingHours::inHours($at, $hours[0], $hours[1]));
-            $fast = $minutes < self::FAST_ARRIVE_MINUTES;
+            // Revisión del cierre (regresiones 1, trampa 4): la novedad sin salida («Asignar a agencia» → «Novedades») no salió con
+            // el motorizado (o la agencia no lo marcó, y eso ya es «Novedades sin marcar la salida»): los minutos desde la novedad
+            // no dicen nada. Solo cuenta si fue fuera de su horario
+            $fast = $minutes < self::FAST_ARRIVE_MINUTES && !($c->kind === CustodyCases::HOLD && CustodyCases::skipped($c));
+            // Revisión del cierre (trampa 2): la pregunta de un número que cuadró no lo borra (la agencia puede mirar el número
+            // antes de tocar «Llegó»: pregunta 45 de tus pendientes); su línea lo dice
             $check = $checks[(int) $c->id] ?? null;
-            if ($check === 'ok') {
-                $off = $fast = false; // contó a ciegas y cuadró: la pieza estaba
-            }
             $per[$agencyId] ??= ['total' => 0, 'odd' => 0, 'items' => []];
             $per[$agencyId]['total']++;
             if ($fast || $off) {
@@ -765,12 +848,13 @@ final class TheftAlarms
         return $n;
     }
 
-    /** Cierre de la S8 (con la S10): lo que dice la pregunta de un número que no cuadró, junto a su «Llegó». */
-    private const CHECK_TEXT = ['off' => 'la pregunta de un número no cuadró', 'skipped' => 'en la pregunta de un número dijo «No puedo contar ahora»'];
+    /** Cierre de la S8 (con la S10): lo que dijo la pregunta de un número, junto a su «Llegó» (revisión del cierre: también si cuadró). */
+    private const CHECK_TEXT = ['ok' => 'la pregunta de un número cuadró', 'off' => 'la pregunta de un número no cuadró',
+        'skipped' => 'en la pregunta de un número dijo «No puedo contar ahora»'];
 
     /**
      * Cierre de la S8 (con la S10, .227): la pregunta de un número que salió con cada «Llegó» (Inventory\ShelfChecks), ya
-     * respondida: id del caso => ok (contó a ciegas y cuadró: la pieza estaba), off (no cuadró), skipped («No puedo contar
+     * respondida: id del caso => ok (contó a ciegas y cuadró), off (no cuadró), skipped («No puedo contar
      * ahora») o unsure (no se sabe: puede andar en la calle o hay una recepción sin firmar). Sin la tabla, nada.
      *
      * @param  Collection<int, CustodyCase>  $cases
@@ -1014,7 +1098,7 @@ final class TheftAlarms
         return match (true) {
             $c->owed_state === 'missing' => 'falta: ' . ($c->owed_note ?: 'volvió a salir sin la pieza'),
             (bool) $c->no_reason => 'la agencia dijo: ' . mb_strtolower(CustodyCases::REASONS[$c->no_reason] ?? $c->no_reason),
-            $c->status === 'late' => 'vencida',
+            $c->status === 'late' => $c->kind === CustodyCases::HOLD ? '«Por confirmar» vencida' : '«Por devolver» vencida', // revisión del cierre (fidelidad 5)
             $c->status === 'lost' => 'el dueño la dio por perdida',
             $c->status === 'charged' => 'descontada a la agencia',
             default => 'no volvió',

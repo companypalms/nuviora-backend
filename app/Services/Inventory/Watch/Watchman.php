@@ -120,8 +120,10 @@ class Watchman
                 // a otra), y sin el punto cero solo vuelve lo que salió desde que se encendió «Por devolver» (left_at del caso)
                 $departures = self::departuresByAgency($street, $from1, now());
                 $baseDepartures = $base1->lt($from1) ? self::departuresByAgency($street, $base1, $from1) : [];
-                $returns = fn (int $agency, Carbon $a, Carbon $b) => CustodyCase::where('agency_id', $agency)->where('kind', 'return')->whereBetween('created_at', [$a, $b])
-                    ->when($since, fn ($q) => $q->where('left_at', '>=', $since))->distinct()->count('order_id');
+                // Revisión del cierre de la S8 (trampa 1): también la «Por confirmar» que la agencia confirmó con «Llegó» antes de que
+                // la vendedora cancelara (con la S1 es el camino normal, y no abre «Por devolver»): self::cameBack
+                $backIds = self::returnStatusIds();
+                $returns = fn (int $agency, Carbon $a, Carbon $b) => self::cameBack($agency, $a, $b, $since, $backIds)->pluck('order_id')->unique()->count();
                 $all = ['out' => 0, 'back' => 0];
                 $perAgency = [];
                 foreach ($agencies as $id => $name) {
@@ -131,7 +133,7 @@ class Watchman
                     $all['out'] += $perAgency[$id]['out'];
                     $all['back'] += $perAgency[$id]['back'];
                 }
-                $cities = $since ? DB::table('warehouses')->whereIn('user_id', $agencies->keys()->all())->pluck('city_id', 'user_id') : collect();
+                $cities = DB::table('warehouses')->whereIn('user_id', $agencies->keys()->all())->pluck('city_id', 'user_id');
                 $sinceText = $since ? $since->format('d/m') : null;
                 foreach ($perAgency as $id => $r) {
                     if ($r['out'] < 5) {
@@ -154,19 +156,34 @@ class Watchman
                         $baseRate = $r['base_out'] ? $r['base_back'] / $r['base_out'] : 0.0;
                         $othersOut = $all['out'] - $r['out'];
                         $others = $othersOut > 0 ? ($all['back'] - $r['back']) / $othersOut : null;
-                        if ($rate < 0.10 || $rate < max(2 * $baseRate, $baseRate + 0.05)) {
+                        $baseText = $since && $base1->eq($since) ? "Desde que se encendió «Por devolver» ({$sinceText}) volvía el " . round($baseRate * 100) . ' %.'
+                            : 'En las 8 semanas anteriores volvía el ' . round($baseRate * 100) . ' %.';
+                        // Revisión del cierre de la S8 (trampa 3; el estudio, parte 6: «La agencia entera es la que roba»): una agencia que
+                        // siempre devuelve mucho tiene eso en lo normal suyo y nunca avisaba. También contra las otras de su ciudad (o
+                        // todas): el doble o 10 puntos más
+                        [$cityRate, $inCity] = self::othersRate($perAgency, $cities, (int) $id);
+                        $own = $rate >= max(2 * $baseRate, $baseRate + 0.05);
+                        $vsCity = $cityRate !== null && $rate >= max(2 * $cityRate, $cityRate + 0.10);
+                        if ($rate < 0.10 || (!$own && !$vsCity)) {
                             continue;
                         }
-                        $title = "{$agencies[$id]}: " . round($rate * 100) . ' % de lo que salió con el motorizado volvió esta semana (lo normal suyo es ' . round($baseRate * 100) . ' %)';
-                        $lines = [$first,
-                            $since && $base1->eq($since) ? "Desde que se encendió «Por devolver» ({$sinceText}) volvía el " . round($baseRate * 100) . ' %.'
-                                : 'En las 8 semanas anteriores volvía el ' . round($baseRate * 100) . ' %.',
-                            $others !== null ? 'En las otras agencias, esta semana, el ' . round($others * 100) . ' %.' : null];
-                        $score = min(95, 50 + (int) round(($rate - $baseRate) * 200));
+                        if ($own) {
+                            $title = "{$agencies[$id]}: " . round($rate * 100) . ' % de lo que salió con el motorizado volvió esta semana (lo normal suyo es ' . round($baseRate * 100) . ' %)';
+                            $lines = [$first, $baseText, $others !== null ? 'En las otras agencias, esta semana, el ' . round($others * 100) . ' %.' : null];
+                            $score = min(95, 50 + (int) round(($rate - $baseRate) * 200));
+                        } else {
+                            $where = $inCity ? 'las otras agencias de su ciudad' : 'las otras agencias';
+                            $title = "{$agencies[$id]}: " . round($rate * 100) . " % de lo que salió con el motorizado volvió esta semana (en {$where}, el " . round($cityRate * 100) . ' %)';
+                            $lines = [$first, $baseText, "Siempre le vuelve mucho más que a {$where}: lo normal suyo ya lo incluye, por eso se compara con ellas."];
+                            $score = min(95, 50 + (int) round(($rate - $cityRate) * 200));
+                        }
                     }
-                    $back = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('created_at', '>=', $from1)
-                        ->when($since, fn ($q) => $q->where('left_at', '>=', $since))->orderByDesc('id')->get(['order_id', 'why']);
-                    $orders = $back->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . " · {$c->why}")->unique()->values()->all();
+                    $back = self::cameBack((int) $id, $from1, now(), $since, $backIds)->sortByDesc('id')->unique('order_id');
+                    $statusOf = DB::table('orders')->whereIn('id', $back->pluck('order_id')->take(10)->all() ?: [0])->pluck('status_id', 'id');
+                    $statusNames = DB::table('statuses')->pluck('description', 'id');
+                    $orders = $back->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . " · {$c->why}"
+                        . ($c->kind === CustodyCases::HOLD ? ' → «' . ($statusNames[$statusOf[$c->order_id] ?? 0] ?? 'otro estado') . '» (ya había confirmado «Llegó»)' : ''))
+                        ->unique()->values()->all();
                     // S8 (revisión): la abierta se pone al día y lo ya decidido no vuelve el lunes (raiseFor)
                     $n += self::raiseFor('post_street_returns', "post_street_returns|{$id}", $back->pluck('order_id')->all(), (int) $id, $title,
                         ['lines' => array_merge($lines, $orders)], $score);
@@ -192,8 +209,10 @@ class Watchman
                                 . match (true) {
                                     $c->owed_state === 'missing' => 'falta: ' . ($c->owed_note ?: 'volvió a salir sin la pieza'),
                                     (bool) $c->no_reason => CustodyCases::REASONS[$c->no_reason] ?? $c->no_reason,
-                                    (bool) $c->decision => 'decidida: ' . $c->decision,
-                                    default => 'vencida',
+                                    // revisión del cierre de la S8: en palabras («decidida: pérdida», no «lost») y cuál de las dos venció
+                                    (bool) $c->decision => 'decidida: ' . mb_strtolower(CustodyCases::DECISIONS[$c->decision] ?? $c->decision),
+                                    $c->kind === CustodyCases::HOLD => '«Por confirmar» vencida',
+                                    default => '«Por devolver» vencida',
                                 }
                                 . ($c->rider_name ? " · la tenía {$c->rider_name}" : ''))->all()], 60 + min(30, $late->count() * 5)); // S8: quién la tenía (.224)
                     }
@@ -309,7 +328,9 @@ class Watchman
         // Por el almacén de origen, si llegan cortos a 2 agencias o más
         $origins = $transfers->isEmpty() ? collect()
             : DB::table('inventory_transfers')->whereIn('id', $transfers->pluck('transfer_id')->unique()->all())->pluck('from_warehouse_id', 'id');
-        foreach ($transfers->groupBy(fn (CustodyCase $c) => (int) ($origins[$c->transfer_id] ?? 0)) as $origin => $group) {
+        // Revisión del cierre (fidelidad 4): lo que el dueño ya dio por «Apareció» no faltó en el origen ni en el camino
+        $fromOrigin = $transfers->reject(fn (CustodyCase $c) => $c->status === 'found');
+        foreach ($fromOrigin->groupBy(fn (CustodyCase $c) => (int) ($origins[$c->transfer_id] ?? 0)) as $origin => $group) {
             $count = $group->pluck('transfer_id')->unique()->count();
             $to = $group->pluck('agency_id')->filter()->unique()->count();
             if (!$origin || $count < 2 || $to < 2) {
@@ -356,10 +377,20 @@ class Watchman
         // cancela (a veces días después), esa misma pieza pasa a «Por devolver» con la fecha de la novedad. Cuenta desde que
         // pasó a «Por devolver» (su último «opened»), no desde que se abrió la tarjeta
         $from = now()->subDays(3);
-        $cases = CustodyCase::where('kind', 'return')->whereNotNull('order_id')
+        $returns = CustodyCase::where('kind', 'return')->whereNotNull('order_id')
             ->where(fn ($q) => $q->where('created_at', '>=', $from)->orWhere('updated_at', '>=', $from))
             ->whereNotIn('order_id', $checked ?: [0])->orderBy('id')->get()
-            ->filter(fn (CustodyCase $c) => self::openedAsReturn($c)->gte($from))->unique('order_id');
+            ->filter(fn (CustodyCase $c) => self::openedAsReturn($c)->gte($from));
+        // Revisión del cierre (trampa 1): si la agencia confirmó la «Por confirmar» con «Llegó» antes de que la vendedora
+        // cancelara, no se abre «Por devolver» (OrderStock::sync): ese pedido también se lee, desde que se canceló, se rechazó o
+        // volvió a ventas. Si no, un toque de la agencia bastaba para que la IA nunca leyera a ese cliente
+        $holds = CustodyCase::where('kind', CustodyCases::HOLD)->whereIn('status', self::HOLD_CAME_BACK)->whereNotNull('order_id')
+            ->where('updated_at', '>=', now()->subDays(30))->whereNotIn('order_id', $checked ?: [0])->orderBy('id')->get();
+        $back = $holds->isEmpty() ? collect() : DB::table('order_tracking_comprehensive_logs')->whereIn('order_id', $holds->pluck('order_id')->unique()->all())
+            ->whereIn('to_status_id', self::returnStatusIds() ?: [0])->where('created_at', '>=', $from)
+            ->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id');
+        $holds = $holds->filter(fn (CustodyCase $c) => isset($back[$c->order_id]) && Carbon::parse($back[$c->order_id])->gte($c->created_at));
+        $cases = $returns->concat($holds)->sortBy('id')->unique('order_id')->values();
         foreach ($cases as $case) {
             if ($done >= $limit) {
                 break;
@@ -771,6 +802,43 @@ class Watchman
 
     /** S8 (revisión): sin ciudad con qué comparar, todas las demás agencias sirven si suman al menos estas salidas. */
     public const ALL_MIN_OUT = 20;
+
+    /**
+     * Revisión del cierre de la S8 (trampa 1): cómo queda una «Por confirmar» (S1) que la agencia ya había confirmado en la bodega
+     * cuando el pedido volvió a la venta («Llegó», o el dueño «Apareció»), o que el pedido soltó sin confirmar. No «Nunca salió»
+     * (no salió con el motorizado) ni lo entregado.
+     */
+    public const HOLD_CAME_BACK = ['returned', 'found', CustodyCases::RELEASED];
+
+    /** Los estados que devuelven la pieza a la venta (el pedido se canceló, se rechazó o volvió a ventas: OrderStatus::RETURN_STATUSES). */
+    private static function returnStatusIds(): array
+    {
+        return DB::table('statuses')->whereIn('description', OrderStatus::RETURN_STATUSES)->pluck('id')->map(fn ($id) => (int) $id)->all();
+    }
+
+    /**
+     * S8: lo que volvió de la calle (rechazado, cancelado o de vuelta a ventas) a una agencia, de lo que salió entre $a y $b: sus
+     * «Por devolver» y, revisión del cierre (trampa 1), las «Por confirmar» de la S1 que la agencia ya había confirmado con «Llegó»
+     * cuando el pedido volvió a la venta. Esas no abren «Por devolver» (OrderStock::sync, CustodyCases::confirmedBack) y, como
+     * casi toda devolución empieza como novedad, sin ellas casi nada contaba. Sin la novedad sin salida (no salió con el
+     * motorizado). Sin el punto cero, solo lo que salió desde que se encendió «Por devolver» ($since).
+     *
+     * @param  list<int>  $backIds  self::returnStatusIds()
+     * @return Collection<int, CustodyCase>
+     */
+    private static function cameBack(int $agency, Carbon $a, Carbon $b, ?Carbon $since, array $backIds): Collection
+    {
+        $returns = CustodyCase::where('agency_id', $agency)->where('kind', 'return')->whereBetween('created_at', [$a, $b])
+            ->when($since, fn ($q) => $q->where('left_at', '>=', $since))->orderBy('id')->get(['id', 'kind', 'order_id', 'why']);
+        $holds = CustodyCase::where('agency_id', $agency)->where('kind', CustodyCases::HOLD)->whereIn('status', self::HOLD_CAME_BACK)
+            ->whereBetween('created_at', [$a, $b])->when($since, fn ($q) => $q->where('left_at', '>=', $since))
+            ->whereExists(fn ($q) => $q->select(DB::raw(1))->from('order_tracking_comprehensive_logs as r')->whereColumn('r.order_id', 'custody_cases.order_id')
+                ->whereIn('r.to_status_id', $backIds ?: [0])->whereColumn('r.created_at', '>=', 'custody_cases.created_at'))
+            ->orderBy('id')->get(['id', 'kind', 'order_id', 'why', 'events'])
+            ->reject(fn (CustodyCase $c) => CustodyCases::skipped($c));
+
+        return $returns->concat($holds)->values();
+    }
 
     /**
      * S8: desde cuándo hay casos «Por devolver» para contar: con el punto cero hecho, null (como siempre: 8 semanas); sin él,

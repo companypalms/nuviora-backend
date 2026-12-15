@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Schema;
  * S8 «Las alarmas de robo». Dueño, 15/12/2026: «dame la versión ya con los interruptores encendidos para yo no tener que hacer
  * mucho». Al publicar, enciende las alarmas de robo (Inventory\Watch\TheftAlarms::SETTING, «inventory.theft_alarms»: desde
  * cuándo; vacío o cualquier cosa que no sea una fecha = apagadas) con «desde» = el momento de esta migración. Queda en la
- * auditoría del inventario (theft_alarms_on, «Encendida al publicar la v2026.10.30.228»), como cuando el dueño toca el
+ * auditoría del inventario (theft_alarms_on, «Encendida al publicar las alarmas de robo (S8)…»), como cuando el dueño toca el
  * interruptor en «Piezas en la calle». La primera revisión corre esa noche a las 4:30 a. m. (hora de Venezuela). A la agencia
  * no le cambia nada: no se le avisa.
  *
@@ -21,7 +21,9 @@ return new class extends Migration
 {
     private const KEY = 'inventory.theft_alarms';
 
-    private const REASON = 'Encendida al publicar la v2026.10.30.228 (decisión del dueño, 15/12/2026): las alarmas de robo.';
+    // Revisión del cierre: sin el número de versión (se pone al cerrarla y otra rama sobre la .227 puede salir antes). down()
+    // busca este texto exacto: no cambiarlo después de que corra en algún lado
+    private const REASON = 'Encendida al publicar las alarmas de robo (S8; decisión del dueño, 15/12/2026).';
 
     public function up(): void
     {

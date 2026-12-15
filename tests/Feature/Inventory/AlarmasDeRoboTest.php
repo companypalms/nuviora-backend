@@ -1,12 +1,15 @@
 <?php
 
 use App\Http\Middleware\EnforceAgencyChatGate;
+use App\Models\CustodyCase;
+use App\Models\Order;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Services\Calendar\Rules\DayPlan;
 use App\Services\Calendar\Rules\ReminderRules;
 use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\OrderStock;
 use App\Services\Inventory\PuntoCero;
 use App\Services\Inventory\Watch\TheftAlarms;
 use App\Services\Inventory\Watch\Watchman;
@@ -270,7 +273,7 @@ describe('las alarmas por agencia, sin el punto cero', function () {
         app(Watchman::class)->run();
         $a = arbAlarmas('late_returns')->first();
         expect($a->title)->toBe('PYP: 2 piezas que no volvieron a tiempo o se perdieron esta semana')
-            ->and(arbLineas($a))->toBe(['#901 · vencida · la tenía Pedro', '#902 · falta: Volvió a salir con María · la tenía Pedro']);
+            ->and(arbLineas($a))->toBe(['#901 · «Por devolver» vencida · la tenía Pedro', '#902 · falta: Volvió a salir con María · la tenía Pedro']);
     });
 });
 
@@ -328,7 +331,7 @@ describe('por motorizado (la .224 guarda quién llevaba cada salida)', function 
         $a = arbAlarmas('rider_unreturned');
         expect($a)->toHaveCount(1)
             ->and($a[0]->title)->toBe('PYP · Pedro: 2 de 3 piezas no volvieron en 30 días (los demás de PYP: 0 de 5)')
-            ->and(arbLineas($a[0]))->toBe(['#3001 · Wake Easy · vencida', '#3002 · Wake Easy · la agencia dijo: se perdió o se dañó en la calle']);
+            ->and(arbLineas($a[0]))->toBe(['#3001 · Wake Easy · «Por devolver» vencida', '#3002 · Wake Easy · la agencia dijo: se perdió o se dañó en la calle']);
         expect(app(Watchman::class)->run()['alerts'])->toBe(0);
 
         arbPedido(3004, 4, 4);
@@ -1126,7 +1129,7 @@ describe('cierre: las piezas «Por confirmar» (S1) cuentan como lo que el motor
         $a = arbAlarmas('rider_unreturned');
         expect($a)->toHaveCount(1)
             ->and($a[0]->title)->toBe('PYP · Pedro: 2 de 3 piezas no volvieron en 30 días (los demás de PYP: 0 de 5)')
-            ->and(arbLineas($a[0]))->toBe(['#3201 · Wake Easy · vencida', '#3202 · Wake Easy · falta: ' . CustodyCases::NOT_BACK_NOTE]);
+            ->and(arbLineas($a[0]))->toBe(['#3201 · Wake Easy · «Por confirmar» vencida', '#3202 · Wake Easy · falta: ' . CustodyCases::NOT_BACK_NOTE]);
     });
 
     it('las devoluciones tarde o perdidas cuentan también las «Por confirmar» vencidas o que «No ha vuelto»', function () {
@@ -1139,7 +1142,7 @@ describe('cierre: las piezas «Por confirmar» (S1) cuentan como lo que el motor
         app(Watchman::class)->run();
         $a = arbAlarmas('late_returns')->first();
         expect($a->title)->toBe('PYP: 2 piezas que no volvieron a tiempo o se perdieron esta semana')
-            ->and(arbLineas($a))->toBe(['#3301 · vencida · la tenía Pedro', '#3302 · falta: ' . CustodyCases::NOT_BACK_NOTE . ' · la tenía Pedro']);
+            ->and(arbLineas($a))->toBe(['#3301 · «Por confirmar» vencida · la tenía Pedro', '#3302 · falta: ' . CustodyCases::NOT_BACK_NOTE . ' · la tenía Pedro']);
     });
 
     it('un «Llegó» de una pieza «Por confirmar» es un «Llegó»: cuenta para los rápidos o fuera de horario', function () {
@@ -1158,13 +1161,13 @@ describe('cierre: las piezas «Por confirmar» (S1) cuentan como lo que el motor
             ->and(arbLineas($a[0]))->toContain('#3401 · Wake Easy · 2 min después de pasar a «Novedades»', 'En las otras agencias de su ciudad: 0 de 10.');
     });
 
-    it('y para lo que no se entrega justo después de un «Llegó» del mismo producto', function () {
+    it('para lo que no se entrega después de un «Llegó», la «Por confirmar» cuenta desde que su pedido soltó la pieza (revisión: fidelidad 2, regresiones 3)', function () {
         arbEncender();
         foreach (range(1, 10) as $i) {                                                  // lo normal de Wake Easy en PYP: 1 de 10 sin entregar
             arbPedido(3500 + $i, 4, $i === 1 ? 7 : 5);
             arbCarrera(3500 + $i, 4, 'María', $i === 1 ? 'rechazado' : 'entregado', now()->subDays(20));
         }
-        foreach ([[3521, 3522, 5], [3531, 3532, 2]] as [$llego, $sale, $dias]) {
+        foreach ([[3521, 3522, 5], [3531, 3532, 2], [3541, 3542, 3]] as [$llego, $sale, $dias]) {
             arbPedido($llego, 4, 8);
             arbCaso($llego, 4, ['kind' => CustodyCases::HOLD, 'status' => 'returned', 'quantity_back' => 1, 'confirmed_at' => now()->subDays($dias),
                 'confirmed_by' => 4, 'created_at' => now()->subDays($dias)->subHour()]);
@@ -1172,8 +1175,24 @@ describe('cierre: las piezas «Por confirmar» (S1) cuentan como lo que el motor
             arbCarrera($sale, 4, 'Pedro', 'rechazado', now()->subDays($dias)->addHours(2));
         }
         app(Watchman::class)->run();
-        expect(arbAlarmas('fail_after_arrive'))->toHaveCount(1)
-            ->and(arbAlarmas('fail_after_arrive')->first()->title)->toBe('PYP · Wake Easy: 2 de 2 pedidos que salieron justo después de un «Llegó» no se entregaron');
+        expect(arbAlarmas('fail_after_arrive'))->toHaveCount(0);   // las tres siguen apartadas para su pedido (en «Novedades»): los otros no las usan
+
+        // La vendedora cancela el #3521 y el #3531: la pieza vuelve a la venta y el siguiente pedido de Wake Easy no se entrega.
+        // El #3541 volvió a salir antes de cancelarse: su pieza la usó él
+        foreach ([[3521, 3523, 5], [3531, 3533, 2], [3541, 3543, 3]] as [$llego, $sale, $dias]) {
+            if ($llego === 3541) {
+                arbPaso($llego, 8, 3, now()->subDays($dias)->addHours(2)->addMinutes(30), 4);
+            }
+            arbPaso($llego, $llego === 3541 ? 3 : 8, 6, now()->subDays($dias)->addHours(3), 1);
+            DB::table('orders')->where('id', $llego)->update(['status_id' => 6]);
+            arbPedido($sale, 4, 7);
+            arbCarrera($sale, 4, 'Pedro', 'rechazado', now()->subDays($dias)->addHours(4));
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('fail_after_arrive');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP · Wake Easy: 2 de 2 pedidos que salieron justo después de un «Llegó» no se entregaron')
+            ->and(arbLineas($a[0])[0])->toBe('«Llegó» de #3521 el 10/12 4:30 a. m., volvió a la venta el 10/12 7:30 a. m. → #3523 salió el 10/12 8:30 a. m. y no se entregó (rechazado)');
     });
 
     it('la IA lee también lo que la vendedora canceló días después de la novedad (la «Por confirmar» que pasó a «Por devolver»)', function () {
@@ -1267,7 +1286,15 @@ describe('cierre: las recepciones contadas y firmadas (S10)', function () {
         expect(app(Watchman::class)->run()['alerts'])->toBe(0);
     });
 
-    it('un «Llegó» rápido con la pregunta de un número que cuadró está comprobado; si no cuadró, lo dice', function () {
+    it('lo que el dueño ya dio por «Apareció» no cuenta para el origen (revisión del cierre, fidelidad 4)', function () {
+        arbEncender();
+        arbCorto(31, 1, 4, 1);
+        arbCorto(32, 1, 6, 2, ['status' => 'found', 'decision' => 'found']);   // apareció en la bodega de Zeta: no faltó en el camino
+        app(Watchman::class)->run();
+        expect(arbAlarmas('short_receipts'))->toHaveCount(0);
+    });
+
+    it('un «Llegó» rápido cuya pregunta de un número cuadró cuenta igual (la agencia puede ver el número antes: revisión, trampa 2); la línea dice cómo salió', function () {
         (require database_path('migrations/2026_12_15_070820_create_shelf_checks_table.php'))->up();
         arbEncender();
         $casos = [];
@@ -1281,7 +1308,8 @@ describe('cierre: las recepciones contadas y firmadas (S10)', function () {
             'status' => 'ok', 'answer' => 20, 'expected' => 20, 'answered_at' => '2026-12-14 12:03:00', 'answered_by' => 4, 'created_at' => '2026-12-14 12:02:00',
             'updated_at' => '2026-12-14 12:03:00']);
         app(Watchman::class)->run();
-        expect(arbAlarmas('fast_arrive'))->toHaveCount(0);                // contó a ciegas y cuadró: la pieza estaba (quedan 2 de 4)
+        expect(arbAlarmas('fast_arrive'))->toHaveCount(1)                 // cuadró, pero eso no prueba que la pieza volvió
+            ->and(arbLineas(arbAlarmas('fast_arrive')[0]))->toContain('#3701 · Wake Easy · 2 min después de pasar a «Novedades» · la pregunta de un número cuadró');
 
         DB::table('shelf_checks')->where('id', $pregunta)->update(['status' => 'off', 'answer' => 19]);
         app(Watchman::class)->run();
@@ -1290,7 +1318,7 @@ describe('cierre: las recepciones contadas y firmadas (S10)', function () {
             ->and(arbLineas($a[0]))->toContain('#3701 · Wake Easy · 2 min después de pasar a «Novedades» · la pregunta de un número no cuadró');
     });
 
-    it('lo que no se entrega después de un «Llegó» comprobado con la pregunta de un número no cuenta', function () {
+    it('lo que no se entrega después de un «Llegó» cuya pregunta de un número cuadró cuenta igual: el pedido que falla lo contradice (revisión, trampa 2)', function () {
         (require database_path('migrations/2026_12_15_070820_create_shelf_checks_table.php'))->up();
         arbEncender();
         foreach (range(1, 10) as $i) {
@@ -1308,7 +1336,9 @@ describe('cierre: las recepciones contadas y firmadas (S10)', function () {
         $pregunta = DB::table('shelf_checks')->insertGetId(['agency_id' => 4, 'warehouse_id' => 2, 'product_id' => 50, 'case_id' => $casos[0], 'reason' => 'random',
             'status' => 'ok', 'answer' => 20, 'expected' => 20, 'answered_at' => now()->subDays(5), 'answered_by' => 4, 'created_at' => now()->subDays(5), 'updated_at' => now()]);
         app(Watchman::class)->run();
-        expect(arbAlarmas('fail_after_arrive'))->toHaveCount(0);          // la primera se comprobó contando: queda 1 de 1
+        expect(arbAlarmas('fail_after_arrive'))->toHaveCount(1)          // cuadró, y aun así el pedido siguiente no se entregó
+            ->and(arbLineas(arbAlarmas('fail_after_arrive')[0])[0])
+            ->toBe('«Llegó» de #3821 el 10/12 4:30 a. m. (la pregunta de un número cuadró) → #3822 salió el 10/12 6:30 a. m. y no se entregó (rechazado)');
 
         DB::table('shelf_checks')->where('id', $pregunta)->update(['status' => 'skipped', 'answer' => null]);
         app(Watchman::class)->run();
@@ -1318,7 +1348,7 @@ describe('cierre: las recepciones contadas y firmadas (S10)', function () {
     });
 });
 
-describe('al publicar la .228: las alarmas de robo quedan encendidas (dueño, 15/12/2026)', function () {
+describe('al publicar la S8: las alarmas de robo quedan encendidas (dueño, 15/12/2026)', function () {
     /** La migración que las enciende al publicar. */
     function arbMigracion(): object
     {
@@ -1340,7 +1370,7 @@ describe('al publicar la .228: las alarmas de robo quedan encendidas (dueño, 15
             ->and(arbAuditoria())->toHaveCount(1);
         $log = arbAuditoria()->first();
         expect([$log->entity_type, $log->entity_id, $log->user_id])->toBe(['setting', null, null])
-            ->and($log->reason)->toStartWith('Encendida al publicar la v2026.10.30.228')
+            ->and($log->reason)->toBe('Encendida al publicar las alarmas de robo (S8; decisión del dueño, 15/12/2026).')   // sin el número: se pone al cerrar la versión
             ->and(json_decode($log->before, true))->toBe(['on' => false, 'since' => null])
             ->and(json_decode($log->after, true))->toBe(['on' => true, 'since' => '2026-12-15 04:30:00']);
         $this->getJson('/api/inventory-watch/alarms')->assertOk()->assertJsonPath('data.state.on', true);
@@ -1384,5 +1414,195 @@ describe('al publicar la .228: las alarmas de robo quedan encendidas (dueño, 15
         arbMigracion()->up();
         arbMigracion()->down();
         expect(TheftAlarms::on())->toBeFalse();
+    });
+});
+
+// ── Revisión del cierre de la S8 (fidelidad, trampa y regresiones, 15/12/2026) ─────────────────────────────────────────────
+
+describe('revisión del cierre: la «Por confirmar» confirmada antes de que la vendedora cancele (trampa 1)', function () {
+    /** Lo que el flujo real de la S1 necesita en la base en memoria (OrderStock::sync y CustodyCases). */
+    function arbFlujoS1(): void
+    {
+        Schema::table('orders', fn ($t) => [$t->unsignedBigInteger('agent_id')->nullable(), $t->timestamp('prepaid_at')->nullable(), $t->boolean('is_return')->default(false),
+            $t->boolean('is_exchange')->default(false), $t->timestamp('cancelled_at')->nullable(), $t->dateTime('scheduled_for')->nullable()]);
+        Schema::table('order_products', fn ($t) => [$t->string('size')->nullable(), $t->decimal('price', 10, 2)->default(0)]);
+        Schema::create('inventory_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id'),
+            $t->integer('quantity')->default(0), $t->integer('defective_stock')->default(0), $t->timestamps()]);
+        Schema::create('logistics_orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('rider_id')->nullable(),
+            $t->unsignedBigInteger('pickup_rider_id')->nullable(), $t->timestamp('departed_at')->nullable(), $t->string('status')->nullable(), $t->timestamps()]);
+    }
+
+    /** El pedido pasa a ese estado como en el sistema: su historial y su stock (OrderStock::sync abre y cierra «Por confirmar»). */
+    function arbPasa(int $id, int $to): void
+    {
+        $from = (int) DB::table('orders')->where('id', $id)->value('status_id');
+        DB::table('orders')->where('id', $id)->update(['status_id' => $to, 'updated_at' => now()]);
+        arbPaso($id, $from, $to, now(), 4);
+        app(OrderStock::class)->sync(Order::find($id));
+    }
+
+    it('el flujo real de la S1 (salida → «Novedades» → «Llegó» → Cancelado) no abre «Por devolver»: la IA lee igual al cliente', function () {
+        arbFlujoS1();
+        DB::table('clients')->insert(['id' => 92, 'first_name' => 'Rosa']);
+        Carbon::setTestNow('2026-12-14 10:00:00');
+        arbPedido(7001, 4, 1, ['client_id' => 92, 'rider_name' => 'Pedro', 'rider_at' => now()]);
+        arbPasa(7001, 2);                                             // «Asignar a agencia»
+        arbPasa(7001, 4);                                             // «En ruta» con Pedro
+        Carbon::setTestNow('2026-12-14 14:00:00');
+        arbPasa(7001, 8);                                             // «no lo quiso»: «Novedades» abre «Por confirmar»
+        Carbon::setTestNow('2026-12-14 14:30:00');
+        expect(app(CustodyCases::class)->arrive(CustodyCase::where('order_id', 7001)->sole(), 1, false, 4)['ok'])->toBeTrue();   // la agencia toca «Llegó»
+        DB::table('whatsapp_messages')->insert(['client_id' => 92, 'order_id' => 7001, 'body' => 'ya me llegó, gracias', 'is_from_client' => true,
+            'created_at' => now(), 'updated_at' => now()]);
+        Carbon::setTestNow('2026-12-14 16:00:00');
+        arbPasa(7001, 6);                                             // al rato la vendedora lo cancela
+        Carbon::setTestNow('2026-12-15 04:30:00');
+        expect(CustodyCase::where('order_id', 7001)->get(['kind', 'status'])->map(fn ($c) => "{$c->kind}|{$c->status}")->all())
+            ->toBe(['street_hold|returned']);                         // no se abre «Por devolver»: antes la IA no lo leía
+
+        arbEncender();
+        arbIa();
+        expect(app(Watchman::class)->run()['checked'])->toBe(1)
+            ->and(DB::table('custody_ai_checks')->pluck('order_id')->all())->toBe([7001])
+            ->and(arbAlarmas('delivered_unreported'))->toHaveCount(1);
+    });
+
+    it('«muchos rechazos» la cuenta como lo que volvió (no la que sigue en «Novedades» ni la novedad sin salida)', function () {
+        Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(5)->format('Y-m-d H:i:s'));
+        arbEncender();
+        $porConfirmar = fn (int $o, array $extra = []) => arbCaso($o, 4, $extra + ['kind' => CustodyCases::HOLD, 'status' => 'returned', 'quantity_back' => 1,
+            'why' => 'Volvió de la calle como «Novedades»', 'left_at' => now()->subDays(2), 'created_at' => now()->subDays(2)->addHours(3),
+            'confirmed_at' => now()->subDays(2)->addHours(4), 'confirmed_by' => 4]);
+        foreach (range(1, 6) as $i) {
+            arbSalio(7100 + $i, 4, now()->subDays(2), false);           // PYP: 6 salidas
+        }
+        $sinSalida = json_encode([['at' => now()->subDays(2)->format('Y-m-d H:i:s'), 'kind' => 'opened', 'text' => 'Pasó a «Novedades» sin marcar la salida.', 'skipped' => true]]);
+        foreach ([7101 => [], 7102 => [], 7103 => [], 7105 => ['events' => $sinSalida]] as $o => $extra) {
+            $porConfirmar($o, $extra);                                 // la agencia tocó «Llegó» y después la vendedora canceló
+            arbPaso($o, 8, 6, now()->subDay(), 1);
+            DB::table('orders')->where('id', $o)->update(['status_id' => 6]);
+        }
+        $porConfirmar(7104);                                            // sigue en «Novedades»: todavía puede entregarse
+        foreach (range(1, 10) as $i) {
+            arbSalio(7200 + $i, 5, now()->subDays(2), $i === 1);        // Dalgo (su ciudad): 1 de 10
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('post_street_returns');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: 50 % de lo que salió con el motorizado volvió esta semana (en las otras agencias de su ciudad, el 10 %)')
+            ->and(arbLineas($a[0]))->toContain('#7103 · Volvió de la calle como «Novedades» → «Cancelado» (ya había confirmado «Llegó»)');
+    });
+});
+
+describe('revisión del cierre: las demás', function () {
+    it('una agencia que siempre devuelve mucho avisa contra las otras de su ciudad, aunque sea lo normal suyo (trampa 3)', function () {
+        arbEncender();                                                  // «Por devolver» encendido el 05/11: ya hay lo normal suyo
+        foreach (range(1, 10) as $i) {
+            arbSalio(7300 + $i, 4, now()->subDays(20), $i <= 3);         // PYP, antes: 3 de 10
+            arbSalio(7320 + $i, 4, now()->subDays(2), $i <= 3);          // PYP, esta semana: 3 de 10 (lo de siempre)
+            arbSalio(7340 + $i, 5, now()->subDays(20), $i === 1);        // Dalgo (su ciudad), antes: 1 de 10
+            arbSalio(7360 + $i, 5, now()->subDays(2), $i === 1);         // Dalgo, esta semana: 1 de 10
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('post_street_returns');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: 30 % de lo que salió con el motorizado volvió esta semana (en las otras agencias de su ciudad, el 10 %)')
+            ->and(arbLineas($a[0]))->toContain('Desde que se encendió «Por devolver» (05/11) volvía el 30 %.',
+                'Siempre le vuelve mucho más que a las otras agencias de su ciudad: lo normal suyo ya lo incluye, por eso se compara con ellas.');
+    });
+
+    it('«Llegó» muy rápido: la novedad sin salida y «Sí, está aquí» no cuentan (regresiones 1, trampa 4)', function () {
+        arbEncender();
+        $sinSalida = ['events' => json_encode([['at' => '2026-12-14 12:00:00', 'kind' => 'opened', 'text' => 'Pasó a «Novedades» sin marcar la salida.', 'skipped' => true]])];
+        foreach (range(1, 3) as $i) {
+            arbPorConfirmar(7400 + $i, 4, '2026-12-14 12:00:00', 2, $sinSalida);   // llamó al cliente antes de despachar y tocó «Llegó» a los 2 minutos
+        }
+        arbPorConfirmar(7404, 4, '2026-12-14 12:00:00', 60);
+        foreach (range(1, 10) as $i) {
+            arbPorConfirmar(7420 + $i, 5, '2026-12-14 12:00:00', 60);              // Dalgo (su ciudad): ninguno
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fast_arrive'))->toHaveCount(0);
+
+        $aqui = ['events' => json_encode([['at' => '2026-12-14 12:00:00', 'kind' => 'opened', 'text' => 'Volvió de la calle como «Novedades».'],
+            ['at' => '2026-12-14 12:02:00', 'by' => 4, 'kind' => 'hold_returned', 'text' => 'Antes de volver a salir, la agencia respondió «Sí, está aquí».']])];
+        foreach (range(5, 7) as $i) {
+            arbPorConfirmar(7400 + $i, 4, '2026-12-14 12:00:00', 2, $aqui);        // «Sí, está aquí» al despachar otra vez
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fast_arrive'))->toHaveCount(0);
+    });
+
+    it('la re-entrega desde «Novedad Solucionada» (la carrera se abre y se cierra a la vez) no se le carga al motorizado de antes (trampa 5)', function () {
+        arbEncender();
+        $id = 7500;
+        arbSalidas($id, 4, 'Pedro', [...array_fill(0, 7, 'entregado'), 'rechazado']);   // 1 de 8
+        arbSalidas($id, 4, 'María', [...array_fill(0, 9, 'entregado'), 'rechazado']);   // 1 de 10
+        foreach (range(1, 4) as $i) {                                                    // 4 re-entregas sin entregar, con el nombre de la salida de antes
+            $id++;
+            arbPedido($id, 4, 8);
+            $at = now()->subDay()->addMinutes($i);
+            DB::table('agency_trips')->insert(['order_id' => $id, 'agency_id' => 4, 'rider_name' => 'Pedro', 'type' => 'reentrega', 'result' => 'novedad', 'price_usd' => 3,
+                'trip_date' => $at->toDateString(), 'started_at' => $at, 'closed_at' => $at, 'created_at' => $at, 'updated_at' => $at]);
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('rider_returns'))->toHaveCount(0);                            // con ellas eran 5 de 12 (42 %)
+    });
+
+    it('un pedido que sigue saliendo pone al día su alerta y, ya decidida, vuelve a avisar con la salida nueva (trampa 6)', function () {
+        arbEncender();
+        arbPedido(7601, 4, 8);
+        foreach ([6, 4, 2] as $d) {
+            arbCarrera(7601, 4, 'Pedro', 'novedad', now()->subDays($d));
+        }
+        expect(app(Watchman::class)->run()['alerts'])->toBe(1);
+        arbCarrera(7601, 4, 'Pedro', 'novedad', now()->subDay());
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0)
+            ->and(arbAlarmas('many_departures'))->toHaveCount(1)
+            ->and(arbAlarmas('many_departures')[0]->title)->toBe('PYP: el pedido #7601 salió 4 veces sin entregarse');
+        DB::table('custody_alerts')->update(['status' => 'real', 'decided_at' => now()]);
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);                         // lo mismo no vuelve
+        arbCarrera(7601, 4, 'Pedro', 'novedad', now()->subHours(3));
+        expect(app(Watchman::class)->run()['alerts'])->toBe(1)
+            ->and(arbAlarmas('many_departures')->last()->title)->toBe('PYP: el pedido #7601 salió 5 veces sin entregarse');
+    });
+
+    it('la «Vista Lite» ya decidida vuelve a avisar si se duplican sus novedades sin salida (trampa 8)', function () {
+        arbEncender();
+        DB::table('users')->where('id', 4)->update(['is_lite_view' => true]);
+        foreach (range(1, 3) as $i) {
+            arbPedido(7700 + $i, 4, 8);
+            arbPaso(7700 + $i, 2, 8, now()->subDays($i), 4);
+        }
+        app(Watchman::class)->run();
+        DB::table('custody_alerts')->update(['status' => 'real', 'decided_at' => now()]);
+        Carbon::setTestNow('2026-12-22 04:30:00');                                      // otra semana, el doble
+        foreach (range(4, 9) as $i) {
+            arbPedido(7700 + $i, 4, 8);
+            arbPaso(7700 + $i, 2, 8, now()->subDay(), 4);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('novelty_no_departure');
+        expect($a)->toHaveCount(2)
+            ->and($a[1]->title)->toBe('PYP tiene la «Vista Lite»: 6 de sus 6 novedades de esta semana no dicen si el pedido salió ni con qué motorizado');
+    });
+
+    it('las devoluciones tarde o perdidas dicen la decisión en palabras', function () {
+        arbEncender();
+        arbPedido(7801, 4, 6);
+        arbPedido(7802, 4, 6);
+        arbCaso(7801, 4, ['status' => 'lost', 'decision' => 'lost']);
+        arbCaso(7802, 4, ['status' => 'charged', 'decision' => 'charge']);
+        app(Watchman::class)->run();
+        expect(arbLineas(arbAlarmas('late_returns')->first()))->toBe(['#7801 · decidida: pérdida', '#7802 · decidida: descontar a la agencia']);
+    });
+
+    it('«Seguridad del inventario» es una sola tarea: al unir con la S5 (cambio/cliente) hay que juntarlas en una (fidelidad 1)', function () {
+        $src = fn (string $f) => (string) file_get_contents(app_path("Services/Calendar/{$f}"));
+        $aviso = 'La S8 y la S5 crean la misma tarea «Seguridad del inventario»: déjala una sola (un solo dato y un solo caso que muestre las alarmas y las ventas no reportadas).';
+        expect(substr_count($src('Rules/ReminderRules.php'), "case 'inventory_security':"))->toBe(1, $aviso)
+            ->and(preg_match_all("/'inventory_security'\\s*=>/", $src('Rules/ReminderRules.php')))->toBe(1, $aviso)
+            ->and(preg_match_all("/'inventory_security'\\s*=>/", $src('Rules/DayPlan.php')))->toBe(1, $aviso)
+            ->and(substr_count($src('Readers/ReminderFacts.php'), "\$facts['inventory_security'] ="))->toBe(1, $aviso);
     });
 });
