@@ -575,6 +575,9 @@ class ExternalWhatsAppController extends Controller
                 // la pregunta «¿Te lo entregaron?» del sistema, así que n8n no le manda también `cancelado_basico` (el generador
                 // lo lee cuando el dueño importe el flujo nuevo)
                 'pregunta_entrega' => rescue(fn () => \App\Services\Clients\DeliveryQuestion::forN8n($order), false, false),
+                // n8n-7 (dueño, 14/12/2026: «Se arregla: n8n no manda «cancelado» con motivo «duplicado o de prueba»
+                // (check-window manda el motivo)»): por qué se canceló, {category, label}, o null si no está cancelado
+                'cancel_reason' => rescue(fn () => $this->cancelReason($order), null, false),
                 // .173: su caso (domicilio_al_recibir, domicilio_pagado, encomienda_pagada, encomienda_por_pagar), si se le
                 // cobra al entregar y la encomienda (empresa, oficina donde retira, quien retira y la foto de la guía)
             ] + DeliveryCase::forOrder($order) : null,
@@ -610,6 +613,27 @@ class ExternalWhatsAppController extends Controller
             ],
             'timestamp' => now()->toDateTimeString()
         ]);
+    }
+
+    /**
+     * n8n-7: el motivo de la cancelación para n8n, de la última cancelación aprobada (order_cancellations; la del cierre de la
+     * jornada trae «sistema», la de «Sin Stock» vencido «sin_stock_vencido»). null si el pedido no está «Cancelado» (lo
+     * reactivaron) o no tiene ninguna. Las de antes del 29/10/2026 traen category null: para n8n, «cancelado» sale como siempre.
+     *
+     * @return array{category: ?string, label: ?string}|null
+     */
+    private function cancelReason(Order $order): ?array
+    {
+        if ($order->status?->description !== \App\Constants\OrderStatus::CANCELADO || !\App\Support\SchemaCheck::hasTable('order_cancellations')) {
+            return null;
+        }
+        $category = \App\Models\OrderCancellation::where('order_id', $order->id)->where('status', 'approved')->latest('id')->first(['id', 'category']);
+        if (!$category) {
+            return null;
+        }
+        $key = $category->category !== null && $category->category !== '' ? (string) $category->category : null;
+
+        return ['category' => $key, 'label' => $key !== null ? (\App\Services\Orders\Cancellations::CATEGORIES[$key] ?? null) : null];
     }
 
     /**

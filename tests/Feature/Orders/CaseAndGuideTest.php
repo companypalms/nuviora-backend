@@ -333,3 +333,65 @@ describe('.173: la encomienda cobrada completa queda «Ya pagó» sola', functio
             ->and(Order::find($form)->prepaid_at->toDateTimeString())->toBe('2026-11-21 10:00:00');
     });
 });
+
+// n8n-7 (dueño, 14/12/2026: «Se arregla: n8n no manda «cancelado» con motivo «duplicado o de prueba» (check-window manda el
+// motivo)»): check-window le dice a n8n por qué se canceló el pedido (la última cancelación aprobada), y el flujo nuevo no le
+// manda «cancelado» ni la recuperación a un pedido duplicado o de prueba.
+describe('n8n-7: el motivo de la cancelación para n8n', function () {
+    beforeEach(function () {
+        Schema::create('order_cancellations', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id')->nullable(),
+            $t->text('reason')->nullable(), $t->string('category')->nullable(), $t->string('source')->nullable(), $t->string('status')->default('approved'),
+            $t->unsignedBigInteger('reviewed_by')->nullable(), $t->timestamp('reviewed_at')->nullable(), $t->text('response_note')->nullable(),
+            $t->unsignedBigInteger('previous_status_id')->nullable(), $t->timestamps()]);
+    });
+
+    function cancelar173(int $order, ?string $category, string $status = 'approved'): void
+    {
+        DB::table('order_cancellations')->insert(['order_id' => $order, 'reason' => 'Prueba de cancelación', 'category' => $category, 'source' => 'user',
+            'status' => $status, 'created_at' => now(), 'updated_at' => now()]);
+    }
+
+    it('cancelado como duplicado: {category: duplicado, label: «Pedido duplicado o de prueba»}', function () {
+        [$order, $client] = pedido173([], 'Cancelado');
+        cancelar173($order, 'duplicado');
+
+        expect(ventana173($this, $order, $client)['order']['cancel_reason'])->toBe(['category' => 'duplicado', 'label' => 'Pedido duplicado o de prueba']);
+    });
+
+    it('con otro motivo, el suyo; el del cierre de la jornada, «sistema» (sin texto de la lista); sin motivo de la lista, null y null', function () {
+        [$a, $ca] = pedido173([], 'Cancelado');
+        cancelar173($a, 'no_contesta');
+        [$b, $cb] = pedido173([], 'Cancelado');
+        cancelar173($b, 'sistema');
+        [$c, $cc] = pedido173([], 'Cancelado');
+        cancelar173($c, null); // de antes del 29/10/2026 o de la revisión vieja
+
+        expect(ventana173($this, $a, $ca)['order']['cancel_reason'])->toBe(['category' => 'no_contesta', 'label' => 'No contesta / no se pudo contactar'])
+            ->and(ventana173($this, $b, $cb)['order']['cancel_reason'])->toBe(['category' => 'sistema', 'label' => null])
+            ->and(ventana173($this, $c, $cc)['order']['cancel_reason'])->toBe(['category' => null, 'label' => null]);
+    });
+
+    it('vale la última cancelación aprobada; si el pedido ya no está cancelado (lo reactivaron), null', function () {
+        [$order, $client] = pedido173([], 'Cancelado');
+        cancelar173($order, 'duplicado');
+        cancelar173($order, 'no_lo_quiere');
+        cancelar173($order, 'duplicado', 'rejected');
+        expect(ventana173($this, $order, $client)['order']['cancel_reason']['category'])->toBe('no_lo_quiere');
+
+        [$otro, $cliente] = pedido173([], 'Reprogramado para hoy');
+        cancelar173($otro, 'duplicado'); // se canceló como duplicado y después la vendedora lo reactivó
+        expect(ventana173($this, $otro, $cliente)['order']['cancel_reason'])->toBeNull();
+
+        [$sin, $c3] = pedido173([], 'Cancelado'); // cancelado sin ninguna fila (por ejemplo, en bloque por el sistema viejo)
+        expect(ventana173($this, $sin, $c3)['order']['cancel_reason'])->toBeNull();
+    });
+
+    it('sin la tabla de cancelaciones (un sistema viejo), check-window contesta igual, con null', function () {
+        Schema::drop('order_cancellations');
+        app()->forgetInstance('schema-check:order_cancellations');
+        [$order, $client] = pedido173([], 'Cancelado');
+
+        $r = ventana173($this, $order, $client);
+        expect($r['order']['cancel_reason'])->toBeNull()->and($r['order']['status'])->toBe('Cancelado');
+    });
+});
