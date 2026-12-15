@@ -219,3 +219,15 @@ it('«Pagar a las agencias» (inventario-14): las piezas al precio de venta, lo 
         ->and($row['charged_value'])->toBe(20.0) // la venta no reportada por descontar
         ->and($row['overflow'])->toBe(20.0);
 });
+
+it('«Pagar a las agencias» al unir con la S1: la pieza «Por confirmar» vencida también sale como «sin decidir», al precio de venta', function () {
+    // CLIENTE (rebase sobre la .227): la S1 sumó la pieza «Por confirmar» que no volvió (no se descuenta: sigue apartada para su
+    // pedido) y la S5 pasó todo al precio de venta. Las dos cosas quedan juntas
+    ClienteBase::pedido(721, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Novedades']);
+    rvPieza(721, 'late', ['kind' => CustodyCases::HOLD, 'unit_cost_usd' => 5, 'why' => 'Novedades']);
+    rvPieza(721, 'delivered', ['kind' => CustodyCases::HOLD, 'unit_cost_usd' => 5, 'why' => 'Novedades']); // ya entregada: no cuenta
+
+    $row = app(CustodyCases::class)->unreturnedByAgency()['PYP'];
+
+    expect($row['open'])->toBe(1)->and($row['open_value'])->toBe(20.0)->and($row['charged'])->toBe(0)->and($row['overflow'])->toBe(0.0);
+});
