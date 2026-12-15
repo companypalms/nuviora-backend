@@ -31,6 +31,8 @@ final class Announcements
         // .229: lo de la S5 y la S9 explicado a las agencias (lo que cambia en su cierre: lo retenido hasta que se aclara, la venta
         // no reportada que se descuenta, sin decir cómo se comprueba; y que el cliente de pago móvil recibe la cuenta de la tienda)
         'novedades-229' => ['Agencia'],
+        // P1S2: lo de la S2 explicado a las agencias (la foto de la pieza dañada o del cambio, y lo que decide el dueño, en gris)
+        'novedades-p1s2' => ['Agencia'],
     ];
 
     /** Las claves que le tocan a ese rol, en orden. */
