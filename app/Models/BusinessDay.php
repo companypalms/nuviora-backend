@@ -9,7 +9,8 @@ class BusinessDay extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['date', 'shop_id', 'open_at', 'close_at', 'opened_by', 'closed_by'];
+    // pedidos-8: la foto del roster al cerrar y quién reabrió (BusinessService::closeShop y reopenShop)
+    protected $fillable = ['date', 'shop_id', 'open_at', 'close_at', 'opened_by', 'closed_by', 'roster_at_close', 'reopened_at', 'reopened_by'];
     protected $appends = ['is_open'];
 
     public function shop()
@@ -18,9 +19,11 @@ class BusinessDay extends Model
     }
 
     protected $casts = [
-        'open_at'  => 'datetime',
-        'close_at' => 'datetime',
-        'date'     => 'date',
+        'open_at'         => 'datetime',
+        'close_at'        => 'datetime',
+        'date'            => 'date',
+        'roster_at_close' => 'array',
+        'reopened_at'     => 'datetime',
     ];
 
     public function opener()

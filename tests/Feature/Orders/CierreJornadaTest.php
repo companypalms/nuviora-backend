@@ -1,8 +1,13 @@
 <?php
 
+use App\Models\BusinessDay;
 use App\Models\Order;
+use App\Models\Setting;
+use App\Models\User;
 use App\Observers\OrderObserver;
+use App\Services\Assignment\AssignOrderService;
 use App\Services\Business\BusinessService;
+use App\Services\InventoryService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -13,6 +18,9 @@ use Tests\Support\PedidosBase;
 // se resolvió vuelve a «Nuevo» sin vendedora; lo que ya había llegado así a otro cierre y nunca se confirmó se cancela
 // (pedidos-1: lo que ya se confirmó, nunca); lo programado para otro día suelta la vendedora. Todo en bloque, sin avisar a
 // n8n. En una base en memoria.
+// pedidos-8 (dueño, 14/12/2026: «aviso antes de cerrar con cuántos vuelven a «Nuevo» y cuántos se cancelan + botón «Reabrir
+// jornada» solo Admin»; qué pasa con los pedidos al reabrir, con la recomendada (c) mientras el dueño contesta): al final, el
+// aviso (close-preview), el mensaje del cierre, la foto del roster y «Reabrir jornada» (BusinessService::reopenShop).
 
 beforeEach(function () {
     PedidosBase::esquema();
@@ -170,4 +178,282 @@ it('la ruta vieja assign-agency pone la fecha de confirmación solo al pasar a �
     $this->putJson("/api/orders/{$llamado->id}/assign-agency", ['agency_id' => 10])->assertOk();
     expect(marca222($llamado))->toBe(['status' => 'Asignar a agencia', 'agent_id' => 7, 'reset_count' => 0])
         ->and($llamado->fresh()->received_at)->not->toBeNull();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// pedidos-8: el aviso antes de cerrar y «Reabrir jornada» (plan-229.md, «pedidos-8»; secciones/pedidos-y-reparto › reglas
+// 17, 24 y 70). La tienda 1 abre a las 08:00 con Gigi (7) y Lola (8) en el roster y Ana (9) sacada de él. Se cierra a las
+// 14:00 por error y se reabre a las 15:00.
+// ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Los pedidos del plan: A «Llamado 2» de Gigi; B «Esperando Ubicacion» de Lola; C «Asignado a vendedor» de Gigi que ya
+ * llegó así a otro cierre (se cancela); D «Reprogramado para hoy» de Lola para las 09:00; E «Programado para otro dia» de
+ * Gigi para dentro de 3 días; F ya en «Asignar a agencia»; G de la tienda 2.
+ */
+function jornadaP8(): array
+{
+    Carbon::setTestNow('2026-12-14 14:00:00');
+    PedidosBase::rol('Vendedor', 'Lola', 8);
+    PedidosBase::rol('Vendedor', 'Ana', 9);
+    DB::table('daily_agent_rosters')->insert([
+        ['date' => '2026-12-14', 'agent_id' => 8, 'shop_id' => 1, 'is_active' => true],
+        ['date' => '2026-12-14', 'agent_id' => 9, 'shop_id' => 1, 'is_active' => false],
+    ]);
+
+    return [
+        'A' => PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7]),
+        'B' => PedidosBase::pedidoEn('Esperando Ubicacion', ['agent_id' => 8]),
+        'C' => PedidosBase::pedidoEn('Asignado a vendedor', ['agent_id' => 7, 'reset_count' => 1]),
+        'D' => PedidosBase::pedidoEn('Reprogramado para hoy', ['agent_id' => 8, 'scheduled_for' => '2026-12-14 09:00:00']),
+        'E' => PedidosBase::pedidoEn('Programado para otro dia', ['agent_id' => 7, 'scheduled_for' => '2026-12-17 10:00:00']),
+        'F' => PedidosBase::pedidoEn('Asignar a agencia', ['agent_id' => 7, 'received_at' => '2026-12-14 11:00:00']),
+        'G' => PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'shop_id' => 2]),
+    ];
+}
+
+/** Cierra la tienda 1 a las 14:00 (como lo hace «Cerrar Jornada») y pasa el reloj a las 15:00. */
+function cerrarPorErrorP8(): void
+{
+    app(BusinessService::class)->closeShop(1, 1);
+    Carbon::setTestNow('2026-12-14 15:00:00');
+}
+
+function reabrirP8(\Tests\TestCase $test, ?User $admin = null)
+{
+    Sanctum::actingAs($admin ?? PedidosBase::rol('Admin', 'Dueño'));
+
+    return $test->postJson('/api/business/reopen?shop_id=1');
+}
+
+function rosterP8(int $shop = 1): array
+{
+    return DB::table('daily_agent_rosters')->where('shop_id', $shop)->orderBy('agent_id')->pluck('is_active', 'agent_id')
+        ->map(fn ($v) => (bool) $v)->all();
+}
+
+it('pedidos-8: antes de cerrar, el aviso cuenta cuántos vuelven a «Nuevo» y cuántos se cancelan, sin tocar nada', function () {
+    jornadaP8();
+    $antes = DB::table('orders')->orderBy('id')->get()->toJson();
+
+    Sanctum::actingAs(PedidosBase::rol('Gerente'));
+    $this->getJson('/api/business/close-preview?shop_id=1')->assertOk()
+        ->assertJsonPath('data.to_new', 2)->assertJsonPath('data.to_cancel', 1)->assertJsonPath('data.to_tomorrow', 1);
+
+    expect(DB::table('orders')->orderBy('id')->get()->toJson())->toBe($antes)
+        ->and(DB::table('business_days')->where('shop_id', 1)->value('close_at'))->toBeNull()
+        ->and(DB::table('order_activity_logs')->count())->toBe(0);
+
+    Sanctum::actingAs(User::find(7));
+    $this->getJson('/api/business/close-preview?shop_id=1')->assertForbidden();
+});
+
+it('pedidos-8: al cerrar, el mensaje dice lo que pasó, queda la foto del roster y la hora de «Reprogramado para hoy»', function () {
+    $p = jornadaP8();
+
+    Sanctum::actingAs(PedidosBase::rol('Admin'));
+    $this->postJson('/api/business/close?shop_id=1')->assertOk()
+        ->assertJsonPath('message', 'Jornada cerrada: 2 pedidos volvieron a «Nuevo», 1 se canceló y 1 «Reprogramado para hoy» pasó a mañana.')
+        ->assertJsonPath('data.to_new', 2)->assertJsonPath('data.to_cancel', 1);
+
+    $props = json_decode(DB::table('order_activity_logs')->where('order_id', $p['D']->id)->where('action', 'closing_rescheduled')->value('properties'), true);
+    expect(BusinessDay::where('shop_id', 1)->first()->roster_at_close)->toBe([7, 8])
+        ->and($props)->toMatchArray(['old_scheduled_for' => '2026-12-14 09:00:00', 'new_scheduled_for' => '2026-12-15 09:00:00', 'agent_id' => 8]);
+
+    // una tienda sin pedidos: lo dice
+    DB::table('shops')->insert(['id' => 3, 'name' => 'Tienda 3']);
+    DB::table('business_days')->insert(['shop_id' => 3, 'date' => '2026-12-14', 'open_at' => '2026-12-14 08:00:00']);
+    $this->postJson('/api/business/close?shop_id=3')->assertOk()->assertJsonPath('message', 'Jornada cerrada: ningún pedido cambió de estado.');
+});
+
+it('pedidos-8: «Reabrir jornada» es solo del Admin y devuelve cada pedido a su estado y a su vendedora, sin avisar a n8n', function () {
+    $p = jornadaP8();
+    $sinCambio = collect(['F', 'G'])->mapWithKeys(fn ($k) => [$k => marca222($p[$k])])->all();
+    cerrarPorErrorP8();
+
+    Sanctum::actingAs(PedidosBase::rol('Gerente'));
+    $this->postJson('/api/business/reopen?shop_id=1')->assertForbidden()->assertJsonPath('message', 'Solo el Admin puede reabrir la jornada.');
+    expect(app(AssignOrderService::class)->isBusinessOpen(1))->toBeFalse();
+
+    $seguimiento = DB::table('order_tracking_comprehensive_logs')->count();
+    $admin = PedidosBase::rol('Admin', 'Dueño');
+    reabrirP8($this, $admin)->assertOk()
+        ->assertJsonPath('message', 'Jornada reabierta: 5 pedidos volvieron como estaban.')
+        ->assertJsonPath('data.restored', 5)->assertJsonPath('data.cancelled_restored', 1)->assertJsonPath('data.skipped', 0)
+        ->assertJsonPath('data.unassigned', 0)->assertJsonPath('data.roster', 'restored');
+
+    // Cada uno como estaba antes del cierre, con su vendedora
+    expect(marca222($p['A']))->toBe(['status' => 'Llamado 2', 'agent_id' => 7, 'reset_count' => 0])
+        ->and(marca222($p['B']))->toBe(['status' => 'Esperando Ubicacion', 'agent_id' => 8, 'reset_count' => 0])
+        ->and(marca222($p['D']))->toMatchArray(['status' => 'Reprogramado para hoy', 'agent_id' => 8])
+        ->and($p['D']->fresh()->scheduled_for->toDateTimeString())->toBe('2026-12-14 09:00:00')
+        ->and(marca222($p['E']))->toMatchArray(['status' => 'Programado para otro dia', 'agent_id' => 7])
+        ->and($p['E']->fresh()->scheduled_for->toDateTimeString())->toBe('2026-12-17 10:00:00');
+
+    // C (la recomendada): deja de estar cancelado, con su marca: si al cierre de verdad sigue sin resolverse, se cancela
+    $cancelacion = DB::table('order_cancellations')->where('order_id', $p['C']->id)->get();
+    expect(marca222($p['C']))->toBe(['status' => 'Asignado a vendedor', 'agent_id' => 7, 'reset_count' => 1])
+        ->and($p['C']->fresh()->cancelled_at)->toBeNull()
+        ->and($cancelacion)->toHaveCount(1)
+        ->and($cancelacion[0]->status)->toBe('rejected')
+        ->and($cancelacion[0]->response_note)->toBe('Anulada: se reabrió la jornada.')
+        ->and((int) $cancelacion[0]->reviewed_by)->toBe($admin->id);
+
+    // Lo que el cierre no tocó, igual
+    expect(collect(['F', 'G'])->mapWithKeys(fn ($k) => [$k => marca222($p[$k])])->all())->toBe($sinCambio);
+
+    // El historial lo dice, con quién lo hizo
+    $linea = DB::table('order_activity_logs')->where('order_id', $p['A']->id)->where('action', 'reopen_restored')->first();
+    expect($linea->description)->toBe('Volvió a «Llamado 2» con Gigi al reabrir la jornada.')
+        ->and((int) $linea->user_id)->toBe($admin->id)
+        ->and(historial222($p['C'], 'reopen_restored'))->toBe('Volvió a «Asignado a vendedor» con Gigi al reabrir la jornada: ya no está cancelado.')
+        ->and(historial222($p['E'], 'reopen_restored'))->toBe('Volvió a tener a Gigi al reabrir la jornada (sigue en «Programado para otro dia»).');
+
+    // «Equipo» y las alarmas leen la lista de cambios de estado: el cierre no deja fila, así que la reapertura tampoco
+    // (si no, a Gigi le entraría otra vez el pedido A y los relojes de las piezas empezarían de nuevo)
+    expect(DB::table('order_tracking_comprehensive_logs')->count())->toBe($seguimiento);
+
+    // La tienda abierta otra vez, con su roster de antes (Ana sigue fuera)
+    $day = BusinessDay::where('shop_id', 1)->first();
+    expect($day->close_at)->toBeNull()
+        ->and((int) $day->reopened_by)->toBe($admin->id)
+        ->and($day->reopened_at->toDateTimeString())->toBe('2026-12-14 15:00:00')
+        ->and(app(AssignOrderService::class)->isBusinessOpen(1))->toBeTrue()
+        ->and((bool) Setting::get('business_is_open'))->toBeTrue()
+        ->and(rosterP8())->toBe([7 => true, 8 => true, 9 => false])
+        ->and(rosterP8(2))->toBe([7 => true]);
+
+    Http::assertNothingSent();
+    expect(OrderObserver::$muteWebhooks)->toBeFalse();
+});
+
+it('pedidos-8: un pedido que alguien movió después del cierre no se toca al reabrir', function () {
+    $p = jornadaP8();
+    cerrarPorErrorP8();
+    // B lo tomó Gigi a mano con la tienda cerrada; C lo volvieron a cancelar a mano
+    DB::table('orders')->where('id', $p['B']->id)->update(['status_id' => PedidosBase::estado('Llamado 1'), 'agent_id' => 7]);
+    DB::table('order_cancellations')->insert(['order_id' => $p['C']->id, 'user_id' => 7, 'reason' => 'Ya no lo quiere', 'category' => 'no_lo_quiere',
+        'source' => 'user', 'status' => 'approved', 'created_at' => now(), 'updated_at' => now()]);
+
+    reabrirP8($this)->assertOk()
+        ->assertJsonPath('data.restored', 3)->assertJsonPath('data.skipped', 2)
+        ->assertJsonPath('message', 'Jornada reabierta: 3 pedidos volvieron como estaban. 2 no se tocaron porque alguien los movió después del cierre.');
+
+    expect(marca222($p['B']))->toBe(['status' => 'Llamado 1', 'agent_id' => 7, 'reset_count' => 1])
+        ->and(marca222($p['C']))->toMatchArray(['status' => 'Cancelado'])
+        ->and(DB::table('order_cancellations')->where('order_id', $p['C']->id)->pluck('status')->all())->toBe(['approved', 'approved'])
+        ->and(marca222($p['A']))->toMatchArray(['status' => 'Llamado 2', 'agent_id' => 7]);
+});
+
+it('pedidos-8: no se reabre una jornada que no está cerrada, ni una tienda automática que ya pasó su hora de cierre', function () {
+    jornadaP8();
+    DB::table('shops')->insert(['id' => 3, 'name' => 'Tienda 3']);
+
+    // abierta y sin cerrar, o nunca abierta
+    expect(excepcion222(fn () => app(BusinessService::class)->reopenShop(1, 1)))->toBe([409, 'La jornada de hoy de esta tienda no está cerrada.'])
+        ->and(excepcion222(fn () => app(BusinessService::class)->reopenShop(3, 1)))->toBe([409, 'La jornada de hoy de esta tienda no está cerrada.']);
+
+    // se cierra sola a la 1:00 p. m.: a las 3:00 p. m. se volvería a cerrar en un minuto (shops:check-schedule)
+    cerrarPorErrorP8();
+    DB::table('shops')->where('id', 1)->update(['auto_schedule_enabled' => true, 'auto_open_at' => '08:00:00', 'auto_close_at' => '13:00:00']);
+    $texto = 'Esta tienda se cierra sola a la 1:00 p. m. y esa hora ya pasó: si la reabres, se vuelve a cerrar en un minuto.';
+    reabrirP8($this)->assertStatus(409)->assertJsonPath('message', $texto);
+    $this->getJson('/api/business/today?shop_id=1')->assertOk()
+        ->assertJsonPath('data.can_reopen', false)->assertJsonPath('data.reopen_blocked', $texto);
+    expect(app(AssignOrderService::class)->isBusinessOpen(1))->toBeFalse();
+
+    // antes de su hora, sí
+    DB::table('shops')->where('id', 1)->update(['auto_close_at' => '19:00:00']);
+    reabrirP8($this)->assertOk();
+});
+
+it('pedidos-8: cerrar, reabrir y cerrar otra vez cuenta lo mismo, y la segunda reapertura solo mira el último cierre', function () {
+    $p = jornadaP8();
+    cerrarPorErrorP8();
+    reabrirP8($this)->assertOk();
+
+    Carbon::setTestNow('2026-12-14 16:00:00');
+    expect(app(BusinessService::class)->closePreview(1))->toMatchArray(['to_new' => 2, 'to_cancel' => 1, 'to_tomorrow' => 1]);
+    app(BusinessService::class)->closeShop(1, 1);
+    expect(marca222($p['C']))->toMatchArray(['status' => 'Cancelado', 'agent_id' => 7]);
+
+    Carbon::setTestNow('2026-12-14 16:30:00');
+    reabrirP8($this)->assertOk()->assertJsonPath('data.restored', 5)->assertJsonPath('data.skipped', 0);
+    expect(marca222($p['C']))->toBe(['status' => 'Asignado a vendedor', 'agent_id' => 7, 'reset_count' => 1])
+        ->and(DB::table('order_cancellations')->where('order_id', $p['C']->id)->pluck('status')->all())->toBe(['rejected', 'rejected'])
+        ->and(DB::table('order_activity_logs')->where('order_id', $p['A']->id)->where('action', 'reopen_restored')->count())->toBe(2);
+});
+
+it('pedidos-8: «Tiendas» le ofrece «Reabrir jornada» solo al Admin, con lo que hizo el cierre', function () {
+    jornadaP8();
+
+    Sanctum::actingAs(PedidosBase::rol('Admin'));
+    $this->getJson('/api/business/today?shop_id=1')->assertOk()
+        ->assertJsonPath('data.can_reopen', false)->assertJsonPath('data.closed_summary', null)->assertJsonPath('data.is_open', true);
+
+    cerrarPorErrorP8();
+    $this->getJson('/api/business/today?shop_id=1')->assertOk()
+        ->assertJsonPath('data.can_reopen', true)->assertJsonPath('data.reopen_blocked', null)
+        ->assertJsonPath('data.closed_summary', ['moved' => 4, 'cancelled' => 1]);
+
+    Sanctum::actingAs(PedidosBase::rol('Gerente'));
+    $this->getJson('/api/business/today?shop_id=1')->assertOk()
+        ->assertJsonPath('data.can_reopen', false)->assertJsonPath('data.closed_summary', ['moved' => 4, 'cancelled' => 1]);
+});
+
+it('pedidos-8: al reabrir, sale de «Sin Stock» lo que recuperó stock con la tienda cerrada, como al abrir', function () {
+    jornadaP8();
+    $h = PedidosBase::pedidoEn('Sin Stock', ['agent_id' => 7, 'previous_status_id' => PedidosBase::estado('Llamado 1')]);
+    cerrarPorErrorP8();
+    // llegó stock con la tienda cerrada: queda anotado para salir al abrir (InventoryService::waitForOpening)
+    Setting::set(InventoryService::SETTING_WAITING_OPEN, [$h->id]);
+
+    reabrirP8($this)->assertOk()->assertJsonPath('data.released_sin_stock', 1)
+        ->assertJsonPath('message', 'Jornada reabierta: 5 pedidos volvieron como estaban. 1 salió de «Sin Stock».');
+
+    expect(marca222($h))->toMatchArray(['status' => 'Llamado 1', 'agent_id' => 7])
+        ->and(Setting::get(InventoryService::SETTING_WAITING_OPEN))->toBe([]);
+});
+
+it('pedidos-8: si la vendedora se desactivó después del cierre, su pedido vuelve sin ella y se reparte en la misma reapertura', function () {
+    $p = jornadaP8();
+    // el reparto de verdad (AssignOrderService::assignBacklog), con su saldo por tienda
+    (require database_path('migrations/2026_09_24_120002_create_assignment_pools_table.php'))->up();
+    cerrarPorErrorP8();
+    DB::table('users')->where('id', 8)->update(['deactivated_at' => now()]);
+
+    reabrirP8($this)->assertOk()
+        ->assertJsonPath('data.restored', 3)->assertJsonPath('data.unassigned', 2)->assertJsonPath('data.assigned', 2)
+        ->assertJsonPath('message', 'Jornada reabierta: 3 pedidos volvieron como estaban. 2 volvieron sin vendedora porque su cuenta está desactivada. 2 se repartieron.');
+
+    // B: «Nuevo» sin la marca, y el reparto se lo da a Gigi; D sigue «Reprogramado para hoy» y también le toca a Gigi
+    expect(marca222($p['B']))->toBe(['status' => 'Asignado a vendedor', 'agent_id' => 7, 'reset_count' => 0])
+        ->and(marca222($p['D']))->toMatchArray(['status' => 'Reprogramado para hoy', 'agent_id' => 7])
+        ->and($p['D']->fresh()->scheduled_for->toDateTimeString())->toBe('2026-12-14 09:00:00')
+        ->and(rosterP8())->toBe([7 => true, 8 => false, 9 => false]);
+});
+
+it('pedidos-8: el roster que se guardó después del cierre se respeta, y un cierre de antes de esta versión pide armarlo', function () {
+    $p = jornadaP8();
+    cerrarPorErrorP8();
+    // «Guardar Roster» con la tienda cerrada: solo Gigi
+    DB::table('daily_agent_rosters')->where('shop_id', 1)->delete();
+    DB::table('daily_agent_rosters')->insert(['date' => '2026-12-14', 'agent_id' => 7, 'shop_id' => 1, 'is_active' => true]);
+
+    reabrirP8($this)->assertOk()->assertJsonPath('data.roster', 'kept');
+    expect(rosterP8())->toBe([7 => true]);
+
+    // Un cierre de antes de esta versión: sin foto del roster ni la hora de antes de «Reprogramado para hoy»
+    Carbon::setTestNow('2026-12-14 17:00:00');
+    app(BusinessService::class)->closeShop(1, 1);
+    DB::table('business_days')->where('shop_id', 1)->update(['roster_at_close' => null]);
+    DB::table('order_activity_logs')->where('action', 'closing_rescheduled')->update(['properties' => json_encode([
+        'old_status' => PedidosBase::estado('Reprogramado para hoy'), 'new_status' => PedidosBase::estado('Programado para otro dia'), 'agent_id' => 8])]);
+
+    Carbon::setTestNow('2026-12-14 17:10:00');
+    reabrirP8($this)->assertOk()->assertJsonPath('data.roster', 'missing')
+        ->assertJsonPath('message', 'Jornada reabierta: 5 pedidos volvieron como estaban. Arma el roster de hoy con «Guardar Roster»: nadie recibe pedidos hasta que lo guardes.');
+    expect(rosterP8())->toBe([7 => false])
+        ->and(marca222($p['D']))->toMatchArray(['status' => 'Reprogramado para hoy', 'agent_id' => 8])
+        ->and($p['D']->fresh()->scheduled_for->toDateTimeString())->toBe('2026-12-14 09:00:00');
 });

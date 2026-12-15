@@ -338,6 +338,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('/business/status', [BusinessController::class, 'status']); // estado actual
     Route::post('/business/open',   [BusinessController::class, 'open']);   // abrir jornada (ahora)
     Route::post('/business/close',  [BusinessController::class, 'close']);  // cerrar jornada (ahora)
+    Route::get('/business/close-preview', [BusinessController::class, 'closePreview']); // pedidos-8: qué haría el cierre (Admin y Gerente)
+    Route::post('/business/reopen', [BusinessController::class, 'reopen']); // pedidos-8: «Reabrir jornada» (solo el Admin)
     Route::get('/inventory', [InventoryController::class, 'index']);
     Route::get('/inventory/by-city', [\App\Http\Controllers\CityStockController::class, 'index']); // por ciudad, sin agencias (Fran 30-sep)
     Route::put('/inventory/{product}/adjust', \App\Http\Controllers\RetiredController::class); // .200: ya no se usa

@@ -217,6 +217,8 @@ final class PedidosBase
 
         // .224: el motorizado de cada salida (en el pedido y en la carrera)
         (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
+        // pedidos-8: la foto del roster al cerrar y quién reabrió la jornada
+        (require database_path('migrations/2026_12_15_132134_add_reopen_to_business_days.php'))->up();
 
         foreach (self::ESTADOS as $id => $description) {
             DB::table('statuses')->insert(['id' => $id, 'description' => $description]);
