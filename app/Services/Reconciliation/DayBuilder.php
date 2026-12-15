@@ -25,7 +25,8 @@ use Illuminate\Support\Facades\Cache;
  * - §14: cada fecha es una conciliación aparte, que queda hasta completarse.
  * - §3 y §11: cada pago guarda una copia de sus datos, que queda aunque después se borre el comprobante.
  * - Plan «.236» (dinero-8): un comprobante de un día pasado que se aprueba a mano o se lee otra vez pone al día su día
- *   (refreshForReceipt), además del comando de las 06:00 y de abrir el día.
+ *   (refreshForReceipt), además del comando de las 06:00 y de abrir el día. Cada pago de la orden queda una sola vez en el día,
+ *   aunque su comprobante cambie de estado después de buscarlo (oncePerPayment).
  */
 class DayBuilder
 {
@@ -50,6 +51,7 @@ class DayBuilder
         $day ??= ReconciliationDay::create(['date' => $date->toDateString(), 'status' => ReconciliationDay::PENDING]);
 
         $existing = $day->items()->get()->keyBy(fn (ReconciliationItem $i) => $this->key($i));
+        $wanted = $this->oncePerPayment($wanted, $existing);
         foreach ($wanted as $key => $attributes) {
             $item = $existing->get($key);
             if (!$item) {
@@ -58,10 +60,11 @@ class DayBuilder
                 $item->update($attributes); // todavía no se buscó: vale la última lectura del comprobante
             }
         }
-        // Lo que dejó de ser un pago aceptado (p. ej. ahora no cuadra) y todavía no se buscó, sale. Si se borró el
-        // comprobante, el pago queda con sus datos (§11).
+        // Lo que dejó de ser un pago aceptado (p. ej. ahora no cuadra) y todavía no se buscó, sale; también el pago sin datos
+        // que ya se buscó (sin encontrarlo, porque no tenía con qué) si ahora llegan sus datos, y nadie lo resolvió a mano. Si se
+        // borró el comprobante, el pago queda con sus datos (§11).
         foreach ($existing as $key => $item) {
-            if (!isset($wanted[$key]) && $item->status === ReconciliationItem::PENDING
+            if (!isset($wanted[$key]) && ($item->status === ReconciliationItem::PENDING || $this->nowWithData($item, $wanted))
                 && $item->payment_receipt_id && PaymentReceipt::whereKey($item->payment_receipt_id)->exists()) {
                 $item->delete();
             }
@@ -177,6 +180,37 @@ class DayBuilder
         }
 
         return $out;
+    }
+
+    /**
+     * Plan «.236» (revisión): cada pago de la orden queda una sola vez en el día, aunque su comprobante cambie de estado después
+     * de buscarlo. Pasa con «Revisar otra vez» de uno ya conciliado: mientras se lee, o si la lectura falla, ya no está aceptado
+     * y paymentsOf() pide su pago «sin datos»; sin esto, el mismo pago saldría conciliado y además «Pago no encontrado», el día
+     * volvería a «Requiere revisión» y la caja lo contaría dos veces. Lo que ya está en el día no se toca. No se suma:
+     * - un pago sin datos si el día ya tiene ese pago de la orden (misma familia) buscado o resuelto;
+     * - un pago con datos si el administrador ya resolvió a mano el pago sin datos de esa orden (lo que decidió se queda, §20).
+     */
+    private function oncePerPayment(array $wanted, Collection $existing): array
+    {
+        $searched = $existing->reject(fn (ReconciliationItem $i) => $i->status === ReconciliationItem::PENDING);
+        $manualWithoutData = $searched->whereNull('receipt_check_id')->whereIn('status', ReconciliationItem::MANUAL);
+
+        return array_filter($wanted, fn (array $a, string $key) => $existing->has($key)
+            || !$this->samePayment($a['receipt_check_id'] === null ? $searched : $manualWithoutData, $a), ARRAY_FILTER_USE_BOTH);
+    }
+
+    /** Plan «.236» (revisión): un pago sin datos que el sistema buscó y ahora llega con sus datos (un pago con datos de su orden). */
+    private function nowWithData(ReconciliationItem $item, array $wanted): bool
+    {
+        return $item->receipt_check_id === null && !in_array($item->status, ReconciliationItem::MANUAL, true)
+            && collect($wanted)->contains(fn (array $a) => $a['receipt_check_id'] !== null && $this->samePayment(collect([$item]), $a));
+    }
+
+    /** Si entre esas filas está el pago de esa orden y esa familia. */
+    private function samePayment(Collection $items, array $attributes): bool
+    {
+        return $items->contains(fn (ReconciliationItem $i) => (int) $i->order_id === (int) $attributes['order_id']
+            && $this->family($i->method) === $this->family($attributes['method']));
     }
 
     /** Un comprobante digital que el sistema da por recibido: cuadra, cuadra con advertencia o lo aprobó el administrador. */

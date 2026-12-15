@@ -9,6 +9,7 @@ use App\Models\ReconciliationDay;
 use App\Models\ReconciliationItem;
 use App\Services\Payments\ReceiptChecker;
 use App\Services\Payments\ReceiptReader;
+use App\Services\Reconciliation\DayBuilder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -170,5 +171,81 @@ describe('releer un comprobante de un día pasado (dinero-8)', function () {
         expect($check->fresh()->status)->toBe(ReceiptCheck::ERROR);
         $day = ReconciliationDay::whereDate('date', '2026-12-12')->first();
         expect($day?->items()->where('payment_receipt_id', $check->payment_receipt_id)->whereNull('receipt_check_id')->exists())->toBeTrue();
+    });
+});
+
+/** La lectura de mentira de un comprobante que sale bien: Bs 3.600, ref. 00123456, del $dia. */
+function lecturaBien236(string $dia): ReceiptReader
+{
+    $reader = Mockery::mock(ReceiptReader::class);
+    $reader->shouldReceive('read')->once()->andReturn(['data' => CB::leido(['monto' => 3600, 'referencia' => '00123456', 'fecha' => $dia]),
+        'model' => 'gpt-6-luna', 'input_tokens' => 10, 'output_tokens' => 5]);
+
+    return $reader;
+}
+
+// Revisión del plan .236: cada pago queda una sola vez en el día aunque su comprobante cambie de estado después de buscarlo. Si
+// no, el mismo pago sale conciliado y además «Pago no encontrado», el día vuelve a «Requiere revisión» y la caja lo cuenta.
+describe('el mismo pago no queda dos veces en el día (revisión)', function () {
+    it('«Revisar otra vez» de uno ya conciliado: mientras se lee y si la lectura falla, el día sigue «Completada» con una sola fila', function () {
+        $day = diaCompleto236($this, '2026-12-10', [['00123456', 3600]]);
+        $check = tarde236('2026-12-10', 'ok');
+        app(DayBuilder::class)->build(Carbon::parse('2026-12-10'));
+        expect($day->items()->where('receipt_check_id', $check->id)->value('status'))->toBe(ReconciliationItem::MATCHED)
+            ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
+
+        // «Revisar otra vez» (el Admin o el Gerente, en cualquier estado): «Revisando»; alguien abre el día mientras tanto
+        DB::table('receipt_checks')->where('id', $check->id)->update(['status' => ReceiptCheck::PENDING]);
+        app(DayBuilder::class)->build(Carbon::parse('2026-12-10'));
+        expect($day->items()->where('payment_receipt_id', $check->payment_receipt_id)->count())->toBe(1);
+
+        // OpenAI no contesta en los 3 intentos: «Sin revisar»
+        (new AnalyzePaymentReceipt($check->payment_receipt_id))->failed(new RuntimeException('OpenAI no contestó'));
+        expect($check->fresh()->status)->toBe(ReceiptCheck::ERROR)
+            ->and($day->items()->where('payment_receipt_id', $check->payment_receipt_id)->count())->toBe(1)
+            ->and($day->items()->count())->toBe(2)
+            ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
+
+        // Después la lectura sale bien: igual, una sola fila
+        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien236('2026-12-10'), app(ReceiptChecker::class));
+        expect($check->fresh()->status)->toBe(ReceiptCheck::OK)
+            ->and($day->items()->where('payment_receipt_id', $check->payment_receipt_id)->pluck('status')->all())->toBe([ReconciliationItem::MATCHED])
+            ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
+    });
+
+    it('uno que se buscó sin datos (no encontrado): al leerlo bien, su pago queda una vez, con los datos, y se concilia', function () {
+        $day = diaCompleto236($this, '2026-12-10', [['00123456', 3600]]);
+        $check = tarde236('2026-12-10', 'error', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
+        app(DayBuilder::class)->build(Carbon::parse('2026-12-10'));
+        $sinDatos = $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->first();
+        expect($sinDatos->receipt_check_id)->toBeNull()
+            ->and($sinDatos->status)->toBe(ReconciliationItem::NOT_FOUND)
+            ->and($day->fresh()->status)->toBe(ReconciliationDay::REVIEW);
+
+        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien236('2026-12-10'), app(ReceiptChecker::class));
+
+        $rows = $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->get();
+        expect($check->fresh()->status)->toBe(ReceiptCheck::OK)
+            ->and($rows)->toHaveCount(1)
+            ->and($rows[0]->receipt_check_id)->toBe($check->id)
+            ->and($rows[0]->status)->toBe(ReconciliationItem::MATCHED)
+            ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
+    });
+
+    it('si administración ya resolvió a mano el pago sin datos, leerlo bien después no lo suma otra vez', function () {
+        $day = diaCompleto236($this, '2026-12-10', [['00123456', 3600]]);
+        $check = tarde236('2026-12-10', 'error', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
+        app(DayBuilder::class)->build(Carbon::parse('2026-12-10'));
+        $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->first()
+            ->forceFill(['status' => ReconciliationItem::CONFIRMED])->save();
+
+        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien236('2026-12-10'), app(ReceiptChecker::class));
+
+        $rows = $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->get();
+        expect($check->fresh()->status)->toBe(ReceiptCheck::OK)
+            ->and($rows)->toHaveCount(1)
+            ->and($rows[0]->receipt_check_id)->toBeNull()
+            ->and($rows[0]->status)->toBe(ReconciliationItem::CONFIRMED)
+            ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
     });
 });
