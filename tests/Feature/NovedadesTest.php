@@ -1,0 +1,127 @@
+<?php
+
+use App\Models\User;
+use App\Services\Announcements\Announcements;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Laravel\Sanctum\Sanctum;
+
+// .225 «Novedades» (dueño, 15/12/2026: «quiero que en su perfil, apenas ellas entran el día de hoy, les aparezca un pop-up bien
+// estético, bien bonito… que sea un lenguaje de decidimos hacer estos cambios para ayudarte como agencia a hacer tu trabajo un
+// poco más fácil»): el aviso sale una sola vez por persona, solo al rol que le toca; cada quien marca solo lo suyo y el dueño ve
+// en Configuración › «Usuarios» cuándo lo leyó cada agencia. En la base en memoria, con la migración de verdad.
+
+beforeEach(function () {
+    Carbon::setTestNow('2026-12-15 07:10:00'); // hora de Venezuela, como todo el sistema
+    Schema::create('roles', fn ($t) => [$t->id(), $t->string('description'), $t->timestamps()]);
+    Schema::create('users', fn ($t) => [$t->id(), $t->string('names'), $t->string('surnames')->default(''), $t->string('phone')->default(''), $t->string('address')->default(''), $t->string('email')->nullable(),
+        $t->string('password')->default('x'), $t->unsignedBigInteger('role_id')->nullable(), $t->timestamp('deactivated_at')->nullable(),
+        $t->unsignedBigInteger('deactivated_by')->nullable(), $t->string('deactivation_reason', 300)->nullable(), $t->timestamps()]);
+    // el candado del chat interno de la agencia mira estas tablas en cada llamada de la agencia
+    Schema::create('orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('agency_id')->nullable(), $t->timestamps()]);
+    Schema::create('internal_conversations', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->timestamps()]);
+    Schema::create('internal_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('conversation_id'), $t->unsignedBigInteger('sender_id')->nullable(), $t->timestamps()]);
+    foreach (['Admin', 'Gerente', 'Vendedor', 'Agencia'] as $i => $role) {
+        DB::table('roles')->insert(['id' => $i + 1, 'description' => $role]);
+    }
+
+    $migration = require database_path('migrations/2026_12_15_061928_create_announcement_reads_table.php');
+    $migration->up();
+    $migration->up(); // se puede correr dos veces
+
+    $this->make = fn (string $name, int $roleId) => User::create(['names' => $name, 'email' => strtolower($name) . '@prueba.test', 'role_id' => $roleId]);
+    $this->admin = ($this->make)('Dueno', 1);
+    $this->gerente = ($this->make)('Gema', 2);
+    $this->seller = ($this->make)('Ana', 3);
+    $this->pyp = ($this->make)('PYP', 4);
+    $this->zoom = ($this->make)('Zoom', 4);
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+it('el aviso de la .224 es para las agencias', function () {
+    expect(Announcements::LIST)->toHaveKey('novedades-224');
+    expect(Announcements::forRole('Agencia'))->toBe(['novedades-224']);
+    expect(Announcements::forRole('Vendedor'))->toBe([]);
+    expect(Announcements::forRole(null))->toBe([]);
+});
+
+it('a la agencia le sale una sola vez: después de «Entendido» ya no está pendiente', function () {
+    Sanctum::actingAs($this->pyp);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => ['novedades-224']]);
+
+    $this->postJson('/api/announcements/novedades-224/read')->assertOk()
+        ->assertJsonPath('data.key', 'novedades-224')
+        ->assertJsonPath('data.read_at', Carbon::parse('2026-12-15 07:10:00')->toIso8601String());
+
+    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => []]);
+    // la otra agencia todavía no lo leyó
+    Sanctum::actingAs($this->zoom);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-224']);
+});
+
+it('tocar «Entendido» otra vez da lo mismo: una sola fila y queda la hora de la primera vez', function () {
+    Sanctum::actingAs($this->pyp);
+    $this->postJson('/api/announcements/novedades-224/read')->assertOk();
+    Carbon::setTestNow('2026-12-15 09:30:00');
+    $this->postJson('/api/announcements/novedades-224/read')->assertOk()
+        ->assertJsonPath('data.read_at', Carbon::parse('2026-12-15 07:10:00')->toIso8601String());
+
+    expect(DB::table('announcement_reads')->count())->toBe(1);
+    expect(DB::table('announcement_reads')->where('user_id', $this->pyp->id)->value('read_at'))->toBe('2026-12-15 07:10:00');
+});
+
+it('cada quien marca solo lo suyo: no se puede marcar por otra persona', function () {
+    Sanctum::actingAs($this->pyp);
+    $this->postJson('/api/announcements/novedades-224/read', ['user_id' => $this->zoom->id])->assertOk();
+
+    expect(DB::table('announcement_reads')->pluck('user_id')->all())->toBe([$this->pyp->id]);
+    expect(Announcements::pending($this->zoom->load('role')))->toBe(['novedades-224']);
+});
+
+it('a los otros roles no les sale y no pueden marcarlo', function () {
+    foreach ([$this->admin, $this->gerente, $this->seller] as $user) {
+        Sanctum::actingAs($user);
+        $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => []]);
+        $this->postJson('/api/announcements/novedades-224/read')->assertNotFound();
+    }
+    expect(DB::table('announcement_reads')->count())->toBe(0);
+});
+
+it('una clave que no existe no se guarda, y una mal escrita ni llega', function () {
+    Sanctum::actingAs($this->pyp);
+    $this->postJson('/api/announcements/novedades-999/read')->assertNotFound()->assertJsonPath('message', 'Ese aviso no es para tu cuenta.');
+    $this->postJson('/api/announcements/Novedades_224/read')->assertNotFound();
+    expect(DB::table('announcement_reads')->count())->toBe(0);
+});
+
+it('sin sesión no responde', function () {
+    $this->getJson('/api/announcements/pending')->assertUnauthorized();
+    $this->postJson('/api/announcements/novedades-224/read')->assertUnauthorized();
+});
+
+it('el dueño ve en «Usuarios» cuándo leyó cada agencia, y quién todavía no', function () {
+    Sanctum::actingAs($this->pyp);
+    $this->postJson('/api/announcements/novedades-224/read')->assertOk();
+
+    Sanctum::actingAs($this->admin);
+    $rows = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
+
+    expect($rows['PYP']['announcement'])->toBe(['key' => 'novedades-224', 'read_at' => Carbon::parse('2026-12-15 07:10:00')->toIso8601String(), 'read_at_text' => '15/12 7:10']);
+    expect($rows['Zoom']['announcement'])->toBe(['key' => 'novedades-224', 'read_at' => null, 'read_at_text' => null]);
+    expect($rows['Ana']['announcement'])->toBeNull(); // a la vendedora no le toca ningún aviso
+});
+
+it('la constancia es solo para el dueño: el Gerente ve la lista igual que antes', function () {
+    Sanctum::actingAs($this->gerente);
+    $rows = $this->getJson('/api/users')->assertOk()->json('data.data');
+
+    expect(collect($rows)->pluck('names')->all())->toContain('PYP');
+    expect(collect($rows)->every(fn ($row) => !array_key_exists('announcement', $row)))->toBeTrue();
+});
+
+it('la agencia no ve la lista de usuarios', function () {
+    Sanctum::actingAs($this->pyp);
+    $this->getJson('/api/users')->assertForbidden();
+});

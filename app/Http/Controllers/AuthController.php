@@ -14,6 +14,7 @@ use Illuminate\Validation\Rule;
 use App\Models\Warehouse;
 use App\Models\WarehouseType;
 use App\Services\Users\UserAccounts;
+use App\Services\Announcements\Announcements;
 
 class AuthController extends Controller
 {
@@ -70,6 +71,11 @@ class AuthController extends Controller
             ->paginate(20)
             ->withQueryString();
         $users->getCollection()->each->makeVisible('deactivation_reason');
+        // .225: la constancia del dueño («Leyó las novedades: 15/12 7:10»), en la fila de cada agencia. Solo la ve el Admin
+        if ($request->user()?->role?->description === 'Admin') {
+            $receipts = Announcements::receipts($users->getCollection());
+            $users->getCollection()->each(fn (User $u) => $u->setAttribute('announcement', $receipts[$u->id] ?? null));
+        }
 
         return response()->json(['status' => true, 'data' => $users]);
     }
