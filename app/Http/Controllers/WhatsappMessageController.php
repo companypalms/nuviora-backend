@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use App\Models\WhatsappMessage;
 use App\Models\Order;
 use App\Services\WhatsAppService;
+use App\Services\WhatsApp\ChatOwner;
 
 class WhatsappMessageController extends Controller
 {
@@ -100,39 +101,9 @@ class WhatsappMessageController extends Controller
 
         if (!$message->is_from_client) {
             if ($request->filled('template_name')) {
-                if ($tpl) {
-                    if (!empty($tpl->meta_components)) {
-                        foreach ($tpl->meta_components as $component) {
-                            $rawType = strtoupper($component['type'] ?? '');
-                            if (!in_array($rawType, ['HEADER', 'BODY'])) continue;
-
-                            $text = $component['text'] ?? '';
-                            preg_match_all('/\{\{(\d+)\}\}/u', $text, $matches);
-                            
-                            $parameters = [];
-                            if (!empty($matches[1])) {
-                                foreach ($matches[1] as $placeholderNum) {
-                                    $idx = (int)$placeholderNum - 1;
-                                    $parameters[] = ['type' => 'text', 'text' => (string)($vars[$idx] ?? '')];
-                                }
-                            } else if ($rawType === 'HEADER' && count($vars) > 0) {
-                                $parameters[] = ['type' => 'text', 'text' => (string)$vars[0]];
-                            }
-
-                            if (!empty($parameters)) {
-                                $components[] = [
-                                    'type' => strtolower($rawType),
-                                    'parameters' => $parameters
-                                ];
-                            }
-                        }
-                    }
-                } else {
-                    if ($request->has('vars')) {
-                        $parameters = array_map(fn($v) => ['type' => 'text', 'text' => $v], $request->vars);
-                        $components[] = ['type' => 'body', 'parameters' => $parameters];
-                    }
-                }
+                // .232 (whatsapp-14): la plantilla se arma igual que en «WhatsApp CRM» (WhatsappTemplate::sendComponents). Antes
+                // aquí se le ponía vars[0] a un encabezado sin {{n}} (de texto fijo o de foto) y Meta la rechazaba
+                $components = \App\Models\WhatsappTemplate::sendComponents($tpl, is_array($vars) ? $vars : []);
                 $result = $service->sendTemplate($order->client->phone, $request->template_name, 'es', $components);
             } else {
                 $result = $service->sendMessage($order->client->phone, $message->body);
@@ -146,7 +117,11 @@ class WhatsappMessageController extends Controller
         }
 
         $message->refresh();
-        \App\Services\ConversationBucketService::recalculate($order->client_id);
+        $bucket = \App\Services\ConversationBucketService::recalculate($order->client_id);
+        // .232 (whatsapp-12): contestar desde el chat del pedido también deja leído el chat para todas, con el aviso en vivo
+        if (!$message->is_from_client && $order->client) {
+            ChatOwner::readOnReply($order->client, $bucket);
+        }
         event(new \App\Events\WhatsappMessageReceived($message));
 
         return response()->json($message, 201);
@@ -205,7 +180,11 @@ class WhatsappMessageController extends Controller
                     'message_id' => $result['messages'][0]['id'],
                     'sent_at' => now(),
                 ]);
-                \App\Services\ConversationBucketService::recalculate($order->client_id);
+                $bucket = \App\Services\ConversationBucketService::recalculate($order->client_id);
+                // .232 (whatsapp-12): mandar un archivo también es contestar: el chat queda leído para todas
+                if ($order->client) {
+                    ChatOwner::readOnReply($order->client, $bucket);
+                }
                 event(new \App\Events\WhatsappMessageReceived($msg));
                 return response()->json($msg, 201);
             }
@@ -238,9 +217,17 @@ class WhatsappMessageController extends Controller
             }
         }
 
+        // .232 (whatsapp-12; dueño, 14/12/2026): al abrirlo, solo la vendedora del pedido o la dueña del chat marca leído. El
+        // Admin, el Gerente y el Master que solo miran no se lo quitan a la vendedora (contestar sí: ChatOwner::readOnReply)
+        $client = $order->client_id ? \App\Models\Client::find($order->client_id) : null;
+        $isOwner = (int) $order->agent_id === (int) $user->id || ($client && ChatOwner::of($client) === (int) $user->id);
+        if (!$isOwner) {
+            return response()->json(['status' => 'success', 'marked' => false]);
+        }
+
         WhatsappMessage::where('order_id', $orderId)->where('is_from_client', true)->update(['status' => 'read']);
         \App\Services\ConversationBucketService::recalculate($order->client_id);
         event(new \App\Events\OrderUpdated($order));
-        return response()->json(['status' => 'success']);
+        return response()->json(['status' => 'success', 'marked' => true]);
     }
 }

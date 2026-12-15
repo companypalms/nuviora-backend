@@ -148,7 +148,7 @@ class UserAccounts
             $chats = WhatsappConversation::where('agent_id', $id)->where('status', 'open')->count();
             if ($chats > 0) {
                 $lines[] = ['key' => 'chats', 'count' => $chats, 'tone' => 'info',
-                    'text' => self::plural($chats, 'chat de WhatsApp abierto', 'chats de WhatsApp abiertos') . ': cuando el cliente escriba, pasa solo a otra vendedora del turno. También puedes pasarlos desde WhatsApp CRM.'];
+                    'text' => self::plural($chats, 'chat de WhatsApp abierto', 'chats de WhatsApp abiertos') . ': cuando el cliente escriba, pasa solo a otra vendedora del turno (si escribe con la tienda cerrada, al abrir). También puedes pasarlos desde WhatsApp CRM.'];
             }
             if (DailyAgentRoster::where('agent_id', $id)->where('date', now()->toDateString())->where('is_active', true)->exists()) {
                 $lines[] = ['key' => 'roster', 'tone' => 'info', 'text' => 'Está en el roster de hoy: sale al desactivarla.'];

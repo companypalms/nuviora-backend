@@ -23,6 +23,41 @@ class WhatsappTemplate extends Model
     ];
 
     /**
+     * .232 (whatsapp-14; dueño, 14/12/2026): los componentes que se le mandan a Meta para una plantilla, armados igual desde
+     * «WhatsApp CRM» y desde el chat del pedido (antes el chat del pedido le ponía vars[0] a un encabezado sin {{n}}, de texto
+     * fijo o de foto, y Meta la rechazaba). Un parámetro por cada {{n}} del encabezado y del cuerpo (vars[n-1], o vacío). Sin la
+     * plantilla guardada (o sin sus componentes de Meta), las variables que lleguen van al cuerpo.
+     */
+    public static function sendComponents(?self $tpl, ?array $vars): array
+    {
+        $vars = array_values($vars ?? []);
+        $components = [];
+        if ($tpl && !empty($tpl->meta_components)) {
+            foreach ($tpl->meta_components as $component) {
+                $rawType = strtoupper($component['type'] ?? '');
+                if (!in_array($rawType, ['HEADER', 'BODY'], true)) {
+                    continue;
+                }
+                preg_match_all('/\{\{(\d+)\}\}/u', (string) ($component['text'] ?? ''), $matches);
+                $parameters = [];
+                foreach ($matches[1] ?? [] as $placeholderNum) {
+                    $parameters[] = ['type' => 'text', 'text' => (string) ($vars[(int) $placeholderNum - 1] ?? '')];
+                }
+                if ($parameters !== []) {
+                    $components[] = ['type' => strtolower($rawType), 'parameters' => $parameters];
+                }
+            }
+
+            return $components;
+        }
+        if ($vars !== []) {
+            $components[] = ['type' => 'body', 'parameters' => array_map(fn ($v) => ['type' => 'text', 'text' => (string) $v], $vars)];
+        }
+
+        return $components;
+    }
+
+    /**
      * Render the template body replacing placeholders {{1}}, {{2}}, etc. with provided vars.
      */
     public function render(array $vars): string

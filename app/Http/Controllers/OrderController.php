@@ -2501,7 +2501,10 @@ class OrderController extends Controller
             // Clean phone number / logic could be added here, but for now direct usage
             // 2. Client Logic
             // Clean phone number / logic check
-            $client = Client::where('phone', $request->client_phone)->first();
+            // .232 (whatsapp-4; dueño, 14/12/2026): por los últimos 10 dígitos, como el mensaje que llega, Shopify y el formulario.
+            // Antes buscaba el teléfono exacto («04121234567» no encontraba al «📱 Lead» +584121234567) y creaba un cliente
+            // repetido: las respuestas y la ubicación del cliente no llegaban al pedido
+            $client = Client::byPhone($request->client_phone);
 
             if (!$client) {
                 // Use a large random number ID for manual clients to mock Shopify ID

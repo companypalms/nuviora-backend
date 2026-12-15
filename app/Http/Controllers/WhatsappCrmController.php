@@ -7,7 +7,9 @@ use App\Models\Client;
 use App\Models\Order;
 use App\Models\WhatsappConversation;
 use App\Models\WhatsappMessage;
+use App\Models\WhatsappChatHandoff;
 use App\Services\ConversationBucketService;
+use App\Services\WhatsApp\ChatOwner;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\DB;
@@ -27,6 +29,10 @@ use Illuminate\Support\Facades\DB;
  * clients.agent_id se desincroniza (round-robin de leads + mass-updates de cierre de
  * tienda), por eso NO se usa para decidir propiedad de clientes que ya tienen órdenes.
  * Esta regla se aplica igual en TODOS los métodos.
+ *
+ * .232 (dueño, 14/12/2026): antes de todo eso manda la dueña puesta a mano o por reemplazo (clients.chat_agent_id:
+ * «Reasignar Agente» con el pedido cerrado, o el cliente de una vendedora desactivada que escribió). La regla vive en un solo
+ * lugar, WhatsApp\ChatOwner (también el aviso en vivo, el leído y el reparto).
  */
 class WhatsappCrmController extends Controller
 {
@@ -81,53 +87,35 @@ class WhatsappCrmController extends Controller
      * Aplica el filtro de visibilidad al query de Client.
      * Centralizado para ser reutilizado en todos los métodos.
      *
+     * .232: la regla vive en WhatsApp\ChatOwner::scope (la dueña puesta a mano o por reemplazo; si no hay, la ORDEN manda,
+     * como dice el comentario de arriba: la del último pedido con vendedora, o la del lead si nunca tuvo uno).
+     *
      * @param  mixed  $userOrId  una usuaria, un id o una lista de ids (la Líder con su grupo)
      */
     private function applyVisibilityScope($query, $userOrId): void
     {
         $userId = is_object($userOrId) ? [(int) $userOrId->id] : array_map('intval', (array) $userOrId);
-        
-        // ── LA ORDEN ES LA ÚNICA FUENTE DE VERDAD ───────────────────────────
-        // El "dueño" de un cliente se decide SIEMPRE por la propiedad de la orden,
-        // nunca por clients.agent_id (que se desincroniza: el round-robin de leads
-        // del CRM y los mass-updates de cierre de tienda lo dejan apuntando a otra
-        // vendedora). clients.agent_id solo aplica a clientes que TODAVÍA no tienen
-        // ninguna orden asignada.
-        $query->where(function ($q) use ($userId) {
-            // A. Cliente con al menos UNA orden asignada:
-            //    visible SOLO para la vendedora de la ÚLTIMA orden que tuvo dueña
-            //    (la "última dueña real"). Se ignora a propósito una orden posterior
-            //    que haya quedado con agent_id = NULL (fuera de horario, sin stock,
-            //    reset por cierre de tienda): la dueña real sigue siendo la anterior.
-            $q->whereHas('orders', function ($oq) use ($userId) {
-                $oq->whereIn('agent_id', $userId)
-                   ->whereRaw('orders.id = (
-                        SELECT MAX(o2.id) FROM orders o2
-                        WHERE o2.client_id = orders.client_id
-                          AND o2.agent_id IS NOT NULL
-                   )');
-            })
-            // B. Cliente SIN ninguna orden asignada todavía (lead puro, o pedido que
-            //    aún no ha sido tomado por ninguna vendedora): cae al dueño del lead
-            //    del CRM. En cuanto CUALQUIER orden reciba una dueña real, la rama A
-            //    toma el control y esta deja de aplicar para todos.
-            ->orWhere(function ($sub) use ($userId) {
-                $sub->whereIn('agent_id', $userId)
-                    ->whereDoesntHave('orders', function ($oq) {
-                        $oq->whereNotNull('agent_id');
-                    });
-            });
-        });
+
+        ChatOwner::scope($query, $userId);
     }
 
     /**
      * Aplica el filtro de bucket (atención / seguimiento / cerrado) a un query de Client.
      * Refleja exactamente la lógica de ConversationBucketService::calculateBucket en SQL.
      * Centralizado para reutilizar tanto en el listado como en el conteo de badges.
+     *
+     * .232 (whatsapp-16; dueño, 14/12/2026: «persona contra automático»): se mira el último mensaje QUE CUENTA
+     * (WhatsappMessage::countsForBucket: del cliente o de una persona nuestra), no el último de cualquiera. «Seguimiento» y
+     * «Cerrados» también toman al chat sin ningún mensaje que cuente (por ejemplo, un cliente que nunca escribió y solo recibió
+     * la confirmación de n8n y «Orden Entregado»), como calculateBucket.
      */
-    private function applyBucketFilter($query, string $bucket): void
+    private function applyBucketFilter($query, string $bucket, ?string $since = null): void
     {
-        $query->where(function ($q) use ($bucket) {
+        $since ??= WhatsappMessage::humanOnlySince();
+        [$last, $lastBindings] = WhatsappMessage::lastCountingSql($since);
+        [$exists, $existsBindings] = WhatsappMessage::countingExistsSql($since);
+
+        $query->where(function ($q) use ($bucket, $last, $lastBindings, $exists, $existsBindings) {
             // CASO A: El bucket está forzado manualmente en la tabla whatsapp_conversations
             $q->whereExists(function ($sub) use ($bucket) {
                 $sub->select(DB::raw(1))
@@ -138,7 +126,7 @@ class WhatsappCrmController extends Controller
                     ->where('whatsapp_conversations.conversation_bucket', $bucket);
             })
             // CASO B: No es manual (o no tiene registro manual), seguimos la lógica automática
-            ->orWhere(function ($sq) use ($bucket) {
+            ->orWhere(function ($sq) use ($bucket, $last, $lastBindings, $exists, $existsBindings) {
                 // Asegurar que NO haya un bloqueo manual de OTRO bucket
                 $sq->whereNotExists(function ($sub) {
                     $sub->select(DB::raw(1))
@@ -148,21 +136,19 @@ class WhatsappCrmController extends Controller
                         ->where('whatsapp_conversations.is_manual_bucket', true);
                 });
 
+                // Respuesta nuestra (lo último que cuenta), o todavía nada que cuente
+                $ours = fn ($w) => $w->whereRaw("0 = {$last}", $lastBindings)->orWhereRaw("NOT {$exists}", $existsBindings);
+
                 // Lógica automática según el bucket solicitado
                 if ($bucket === 'requires_attention') {
-                    $sq->whereRaw('1 = (SELECT is_from_client FROM whatsapp_messages WHERE whatsapp_messages.client_id = clients.id ORDER BY sent_at DESC, id DESC LIMIT 1)');
+                    $sq->whereRaw("1 = {$last}", $lastBindings);
                 } elseif ($bucket === 'closed') {
-                    $sq->whereRaw('0 = (SELECT is_from_client FROM whatsapp_messages WHERE whatsapp_messages.client_id = clients.id ORDER BY sent_at DESC, id DESC LIMIT 1)')
+                    $sq->where($ours)
                        ->whereHas('latestOrder.status', function ($osq) {
                            $osq->whereIn('description', ['Entregado', 'Cancelado', 'Rechazado']);
                        });
                 } elseif ($bucket === 'follow_up') {
-                    $sq->where(function ($fsq) {
-                        // Respuesta nuestra
-                        $fsq->whereRaw('0 = (SELECT is_from_client FROM whatsapp_messages WHERE whatsapp_messages.client_id = clients.id ORDER BY sent_at DESC, id DESC LIMIT 1)')
-                            // O no tiene mensajes
-                            ->orWhereDoesntHave('whatsappMessages');
-                    })
+                    $sq->where($ours)
                     // Y NO debe ser un pedido cerrado (porque cerrado gana a seguimiento)
                     ->whereDoesntHave('latestOrder.status', function ($osq) {
                         $osq->whereIn('description', ['Entregado', 'Cancelado', 'Rechazado']);
@@ -237,8 +223,10 @@ class WhatsappCrmController extends Controller
         }
 
         // 4. Filtro por bucket (BASADO EN ÚLTIMA INTERACCIÓN + MANUAL)
+        // .232: desde cuándo cuenta solo lo de una persona (un solo ajuste leído para todo el listado)
+        $since = WhatsappMessage::humanOnlySince();
         if ($bucket && $bucket !== 'all') {
-            $this->applyBucketFilter($query, $bucket);
+            $this->applyBucketFilter($query, $bucket, $since);
         }
 
         // 5. Filtro por rango de fecha
@@ -258,13 +246,17 @@ class WhatsappCrmController extends Controller
 
         // 7. Orden dinámico
         if ($sortBy === 'unread') {
-            $query->orderByRaw("CASE 
+            // .232 (whatsapp-16): las prioridades miran el último mensaje QUE CUENTA, como las pestañas. Igual que antes, los
+            // cerrados van con «Seguimiento» (prioridad 2)
+            [$last, $lastBindings] = WhatsappMessage::lastCountingSql($since);
+            [$exists, $existsBindings] = WhatsappMessage::countingExistsSql($since);
+            $query->orderByRaw("CASE
                 /* PRIORIDAD 1: Atención (Manual o Automático) */
                 WHEN (
                     EXISTS (SELECT 1 FROM whatsapp_conversations WHERE client_id = clients.id AND status = 'open' AND is_manual_bucket = 1 AND conversation_bucket = 'requires_attention')
                     OR (
                         NOT EXISTS (SELECT 1 FROM whatsapp_conversations WHERE client_id = clients.id AND status = 'open' AND is_manual_bucket = 1)
-                        AND 1 = (SELECT is_from_client FROM whatsapp_messages WHERE client_id = clients.id ORDER BY sent_at DESC, id DESC LIMIT 1)
+                        AND 1 = {$last}
                     )
                 ) THEN 1
                 /* PRIORIDAD 2: Seguimiento (Manual o Automático) */
@@ -273,12 +265,12 @@ class WhatsappCrmController extends Controller
                     OR (
                         NOT EXISTS (SELECT 1 FROM whatsapp_conversations WHERE client_id = clients.id AND status = 'open' AND is_manual_bucket = 1)
                         AND (
-                            0 = (SELECT is_from_client FROM whatsapp_messages WHERE client_id = clients.id ORDER BY sent_at DESC, id DESC LIMIT 1)
-                            OR NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE client_id = clients.id)
+                            0 = {$last}
+                            OR NOT {$exists}
                         )
                     )
                 ) THEN 2
-                ELSE 3 END")
+                ELSE 3 END", array_merge($lastBindings, $lastBindings, $existsBindings))
                 ->orderBy('unread_count', 'desc');
         }
         
@@ -286,7 +278,7 @@ class WhatsappCrmController extends Controller
 
         // 8. Eager load relaciones necesarias
         $paginator = $query
-            ->with([
+            ->with(array_merge([
                 'activeWhatsappConversation', // Usar la relación activa que creamos
                 'latestWhatsappMessage',
                 'latestOrder.status',
@@ -296,21 +288,32 @@ class WhatsappCrmController extends Controller
                 'latestOrder.province',
                 'latestOrder.client',
                 'agent',
-            ])
+                // .232: la pestaña sale del último mensaje que cuenta; la dueña del chat (puesta, o la del último pedido con vendedora)
+                'latestCountingWhatsappMessage',
+                'lastAssignedOrder.agent',
+            ], ChatOwner::enabled() ? ['chatAgent'] : []))
             ->paginate(50);
 
         // 9. Transformar la respuesta
         $bucketCounts = ['requires_attention' => 0, 'follow_up' => 0, 'closed' => 0];
+        // .232: «Ver Orden» solo si el pedido es de quien mira (o de su grupo, la líder), o si mira el Admin o el Gerente (la misma
+        // regla de OrderAccess::can, sin una consulta por fila). La nueva dueña de un chat cuyo pedido cerrado es de otra no lo abre
+        $canOpen = $isAdmin ? null : ($this->teamIds($user) ?? [(int) $user->id]);
 
-        $paginator->getCollection()->transform(function ($client) use (&$bucketCounts) {
+        $paginator->getCollection()->transform(function ($client) use (&$bucketCounts, $canOpen) {
             $conversation = $client->activeWhatsappConversation;
             $latestMsg    = $client->latestWhatsappMessage;
             $order        = $client->latestOrder;
+            // .232 (whatsapp-1): la dueña del chat, como ChatOwner::of pero con lo que ya se cargó
+            $owner        = ($client->chat_agent_id ? $client->chatAgent : null)
+                ?? $client->lastAssignedOrder?->agent
+                ?? $client->agent;
 
             // Lógica CENTRALIZADA Y ESTRICTA (Vía Service)
+            // .232 (whatsapp-16): con el último mensaje que cuenta (lo de una persona), no con el último de cualquiera
             $bucketName = ConversationBucketService::calculateBucket(
-                $conversation ?? new WhatsappConversation(['client_id' => $client->id]), 
-                $latestMsg,
+                $conversation ?? new WhatsappConversation(['client_id' => $client->id]),
+                $client->latestCountingWhatsappMessage,
                 $order
             );
 
@@ -329,6 +332,8 @@ class WhatsappCrmController extends Controller
                 'client_phone'        => $client->phone,
                 'agent_id'            => $client->agent_id,
                 'agent_name'          => $client->agent?->names,
+                'chat_agent_id'       => $owner?->id,
+                'chat_agent_name'     => $owner?->names,
                 'is_lead'             => !$order,
                 'is_window_open'      => $client->isWhatsappWindowOpen(),
                 'unread_count'        => $client->unread_count,
@@ -352,6 +357,7 @@ class WhatsappCrmController extends Controller
                     'location'        => $order->city?->name ?? '-',
                     'address1'        => $order->client?->address1 ?? null,
                     'address2'        => $order->client?->address2 ?? null,
+                    'can_open'        => $canOpen === null || in_array((int) $order->agent_id, $canOpen, true),
                 ] : null,
             ];
         });
@@ -370,13 +376,58 @@ class WhatsappCrmController extends Controller
         $totalCounts = [];
         foreach (['requires_attention', 'follow_up', 'closed'] as $b) {
             $bq = $buildStatsQuery();
-            $this->applyBucketFilter($bq, $b);
+            $this->applyBucketFilter($bq, $b, $since);
             $totalCounts[$b] = $bq->count();
         }
 
         return response()->json(array_merge($paginator->toArray(), [
             'bucket_counts' => $totalCounts,
-        ]));
+        ], $this->isOwnerAdmin($user) ? [
+            // .232 (whatsapp-2): el interruptor «Repartir al abrir», solo para el Admin
+            'settings' => ['repartir_al_abrir' => \App\Services\CrmAssignmentService::distributeOn()],
+        ] : []));
+    }
+
+    /** Solo el rol «Admin» (no el Gerente ni el Master): el interruptor «Repartir al abrir» (.232). */
+    private function isOwnerAdmin($user): bool
+    {
+        if (!$user->relationLoaded('role')) {
+            $user->load('role');
+        }
+
+        return $user->role?->description === 'Admin';
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // PUT /whatsapp-crm/settings
+    // ─────────────────────────────────────────────────────────────────────────
+    /**
+     * .232 (whatsapp-2, regla 57; dueño, 14/12/2026): «Repartir al abrir» encendido o apagado. Solo el Admin. Cada cambio
+     * queda en la auditoría, como los interruptores de la .229.
+     */
+    public function updateSettings(Request $request)
+    {
+        $user = Auth::user();
+        if (!$this->isOwnerAdmin($user)) {
+            return response()->json(['message' => 'Solo el Admin cambia esto.'], 403);
+        }
+        $request->validate(['repartir_al_abrir' => 'required|boolean']);
+        $before = \App\Services\CrmAssignmentService::distributeOn();
+        $on = $request->boolean('repartir_al_abrir');
+        if ($on !== $before) {
+            \App\Models\Setting::set(\App\Services\CrmAssignmentService::SETTING_SWITCH, $on ? '1' : '0');
+            try {
+                \App\Models\InventoryAuditLog::record($on ? 'whatsapp_repartir_on' : 'whatsapp_repartir_off', 'setting', null, ['on' => $before], ['on' => $on]);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => $on ? 'Repartir al abrir: Encendido.' : 'Repartir al abrir: Apagado.',
+            'settings' => ['repartir_al_abrir' => $on],
+        ]);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -414,7 +465,8 @@ class WhatsappCrmController extends Controller
         // Validar ventana de 24h (solo para mensajes libres, no plantillas)
         if (!$request->filled('template_name')) {
             if (!$client->isWhatsappWindowOpen()) {
-                return response()->json(['message' => 'Ventana de 24 horas cerrada. Usa una plantilla oficial.'], 403);
+                // .232 (whatsapp-10): window_closed para que la pantalla pase a «24h vencida» y deje el texto en el cuadro
+                return response()->json(['message' => 'Ventana de 24 horas cerrada. Usa una plantilla oficial.', 'window_closed' => true], 403);
             }
         }
 
@@ -447,31 +499,8 @@ class WhatsappCrmController extends Controller
 
         // Enviar via API de WhatsApp
         if ($request->filled('template_name')) {
-            if ($tpl && !empty($tpl->meta_components)) {
-                foreach ($tpl->meta_components as $component) {
-                    $rawType = strtoupper($component['type'] ?? '');
-                    if (!in_array($rawType, ['HEADER', 'BODY'])) continue;
-
-                    $text = $component['text'] ?? '';
-                    preg_match_all('/\{\{(\d+)\}\}/u', $text, $matches);
-
-                    $parameters = [];
-                    if (!empty($matches[1])) {
-                        foreach ($matches[1] as $placeholderNum) {
-                            $idx = (int)$placeholderNum - 1;
-                            $parameters[] = ['type' => 'text', 'text' => (string)($vars[$idx] ?? '')];
-                        }
-                    }
-
-                    if (!empty($parameters)) {
-                        $components[] = ['type' => strtolower($rawType), 'parameters' => $parameters];
-                    }
-                }
-            } elseif ($request->has('vars')) {
-                $parameters  = array_map(fn($v) => ['type' => 'text', 'text' => (string)$v], $request->vars);
-                $components[] = ['type' => 'body', 'parameters' => $parameters];
-            }
-
+            // .232 (whatsapp-14): armada igual que en el chat del pedido (WhatsappTemplate::sendComponents)
+            $components = \App\Models\WhatsappTemplate::sendComponents($tpl, is_array($vars) ? $vars : []);
             $result = $service->sendTemplate($client->phone, $request->template_name, 'es', $components);
         } else {
             $result = $service->sendMessage($client->phone, $message->body);
@@ -484,16 +513,12 @@ class WhatsappCrmController extends Controller
             Log::error('WHATSAPP_CRM_SEND_ERROR: ' . json_encode($result));
         }
 
-        // Marcar como leídos todos los mensajes del cliente al responder
-        WhatsappMessage::where('client_id', $client->id)
-            ->where('is_from_client', true)
-            ->where('status', '!=', 'read')
-            ->update(['status' => 'read']);
-
         $client->update(['last_interaction_at' => now()]);
         $message->refresh();
 
-        ConversationBucketService::recalculate($client->id);
+        $bucket = ConversationBucketService::recalculate($client->id);
+        // .232 (whatsapp-12): contestar deja leído el chat para todas, y se avisa en vivo (la lista y el botón verde de «Órdenes»)
+        ChatOwner::readOnReply($client, $bucket);
         event(new \App\Events\WhatsappMessageReceived($message));
 
         return response()->json($message, 201);
@@ -546,13 +571,9 @@ class WhatsappCrmController extends Controller
                     'media'          => asset('storage/' . $path),
                 ]);
 
-                // Marcar como leídos todos los mensajes del cliente al responder
-                WhatsappMessage::where('client_id', $client->id)
-                    ->where('is_from_client', true)
-                    ->where('status', '!=', 'read')
-                    ->update(['status' => 'read']);
-
-                ConversationBucketService::recalculate($client->id);
+                // .232 (whatsapp-12): contestar deja leído el chat para todas, con el aviso en vivo
+                $bucket = ConversationBucketService::recalculate($client->id);
+                ChatOwner::readOnReply($client, $bucket);
                 event(new \App\Events\WhatsappMessageReceived($msg));
 
                 return response()->json($msg, 201);
@@ -575,13 +596,13 @@ class WhatsappCrmController extends Controller
 
         $client = Client::findOrFail($clientId);
 
-        // La Líder mirando el chat de una de sus vendedoras no se lo marca como leído a ella
-        if (!$this->isAdmin() && $this->teamIds($user) !== null) {
-            $own = Client::where('id', $clientId);
-            $this->applyVisibilityScope($own, $user);
-            if (!$own->exists()) {
-                return response()->json(['status' => true, 'message' => 'Chat de tu grupo: queda sin leer para su vendedora']);
-            }
+        // .232 (whatsapp-12; dueño, 14/12/2026): solo la dueña del chat lo marca leído al abrirlo. El Admin, el Gerente, el Master
+        // y la líder que solo miran no se lo quitan a la vendedora (antes la excepción era solo de la líder). Contestar sí lo
+        // deja leído para todas (ChatOwner::readOnReply). Si el Admin es la dueña (un lead que le tocó en el roster), sí marca
+        $own = Client::where('id', $clientId);
+        $this->applyVisibilityScope($own, $user);
+        if (!$own->exists()) {
+            return response()->json(['status' => true, 'marked' => false, 'message' => 'Solo miraste el chat: sigue sin leer para su vendedora.']);
         }
 
         WhatsappMessage::where('client_id', $clientId)
@@ -593,10 +614,12 @@ class WhatsappCrmController extends Controller
         // Si la orden está Entregada/Cancelada → closed
         $newBucket = ConversationBucketService::recalculate($clientId);
 
-        event(new \App\Events\WhatsappChatRead((int)$clientId, $client->agent_id, $newBucket));
+        // .232: el aviso va a la dueña del chat (antes a clients.agent_id, que se desincroniza)
+        event(new \App\Events\WhatsappChatRead((int)$clientId, ChatOwner::of($client), $newBucket));
 
         return response()->json([
-            'status' => true, 
+            'status' => true,
+            'marked' => true,
             'message' => 'Mensajes marcados como leídos',
             'conversation_bucket' => $newBucket
         ]);
@@ -636,6 +659,12 @@ class WhatsappCrmController extends Controller
 
     /**
      * Reasignar una conversación específica (y opcionalmente el cliente/orden).
+     *
+     * .232 (whatsapp-1; dueño, 14/12/2026): le da el CHAT a otra vendedora aunque el último pedido esté cerrado. Si el último
+     * pedido sigue abierto, ese pedido también pasa (y si estaba en «Nuevo», pasa a «Asignado a vendedor»: OrderStateObserver,
+     * .222); el chat vuelve a seguir al pedido. Si está cerrado (o no hay pedidos), el pedido y su comisión siguen siendo de la
+     * anterior y la nueva queda como dueña del chat (clients.chat_agent_id) hasta que un pedido del cliente reciba otra
+     * vendedora. Un pedido más viejo que siga abierto no se mueve: el dueño decidió sobre el chat, no sobre los pedidos.
      */
     public function assignAgent(Request $request, $clientId)
     {
@@ -644,37 +673,59 @@ class WhatsappCrmController extends Controller
         }
 
         $request->validate(['agent_id' => 'required|exists:users,id']);
-        if (\App\Services\CrmAssignmentService::agentIsGone((int) $request->agent_id)) {
+        $agentId = (int) $request->agent_id;
+        if (\App\Services\CrmAssignmentService::agentIsGone($agentId)) {
             return response()->json(['status' => false, 'message' => 'Esa cuenta está desactivada: elige otra vendedora.'], 422);
         }
+        $client = Client::find($clientId);
+        if (!$client) {
+            return response()->json(['status' => false, 'message' => 'No se encontró ese cliente.'], 404);
+        }
+        $agent = \App\Models\User::find($agentId);
+        $from = ChatOwner::of($client);
 
         $conv = WhatsappConversation::firstOrCreate(
-            ['client_id' => $clientId, 'status' => 'open'],
-            ['agent_id' => $request->agent_id]
+            ['client_id' => $client->id, 'status' => 'open'],
+            ['agent_id' => $agentId]
         );
 
-        $conv->update(['agent_id' => $request->agent_id]);
+        $conv->update(['agent_id' => $agentId]);
 
         // Sync client
-        $client = $conv->client;
-        if ($client) {
-            $client->update(['agent_id' => $request->agent_id]);
-            
-            // Sync latest active order
-            $latestOrder = Order::where('client_id', $client->id)->orderBy('created_at', 'desc')->first();
-            if ($latestOrder) {
-                $latestOrder->load('status');
-                $terminalStatuses = ['Entregado', 'Cancelado', 'Rechazado'];
-                if (!$latestOrder->status || !in_array($latestOrder->status->description, $terminalStatuses)) {
-                    $latestOrder->update(['agent_id' => $request->agent_id]);
-                    event(new \App\Events\OrderUpdated($latestOrder));
-                }
+        $client->update(['agent_id' => $agentId]);
+
+        // Sync latest active order
+        $movedOrder = null;
+        $latestOrder = Order::where('client_id', $client->id)->orderBy('created_at', 'desc')->first();
+        if ($latestOrder) {
+            $latestOrder->load('status');
+            $terminalStatuses = ['Entregado', 'Cancelado', 'Rechazado'];
+            if (!$latestOrder->status || !in_array($latestOrder->status->description, $terminalStatuses)) {
+                $latestOrder->update(['agent_id' => $agentId]);
+                event(new \App\Events\OrderUpdated($latestOrder));
+                $movedOrder = $latestOrder;
             }
         }
+        if (ChatOwner::enabled()) {
+            // con el query builder: no escribe una línea en el historial de cada pedido (ClientObserver)
+            if ($movedOrder) {
+                Client::whereKey($client->id)->update(['chat_agent_id' => null]); // el chat sigue a su pedido abierto
+            } elseif (ChatOwner::hasAssignedOrders($client)) {
+                Client::whereKey($client->id)->update(['chat_agent_id' => $agentId]);
+            }
+        }
+        ChatOwner::logHandoff((int) $client->id, $from, $agentId, WhatsappChatHandoff::MANUAL, Auth::id());
+
+        $clientName = trim(($client->first_name ?? '') . ' ' . ($client->last_name ?? '')) ?: 'este cliente';
+        $agentName = trim(($agent?->names ?? '') . ' ' . ($agent?->surnames ?? ''));
+        $message = "Listo: el chat de {$clientName} ahora es de {$agentName}."
+            . ($movedOrder ? ' También su pedido ' . ($movedOrder->name ?: "#{$movedOrder->order_number}") . '.' : '');
 
         return response()->json([
             'status' => true,
-            'message' => 'Chat reasignado exitosamente',
+            'message' => $message,
+            'chat_agent_id' => $agentId,
+            'chat_agent_name' => $agent?->names,
             'conversation' => $conv->load('agent')
         ]);
     }

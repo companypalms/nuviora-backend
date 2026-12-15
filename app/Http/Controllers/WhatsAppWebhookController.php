@@ -183,8 +183,9 @@ class WhatsAppWebhookController extends Controller
             // Client/Lead
             $cleanPhone = preg_replace('/[^0-9]/', '', $from);
             $last10     = substr($cleanPhone, -10);
-            $client = \App\Models\Client::where('phone', 'like', "%{$last10}")->first();
-            
+            // .232 (whatsapp-4): si dos clientes comparten esos 10 dígitos, el más viejo, como Shopify, el formulario y el pedido a mano
+            $client = \App\Models\Client::where('phone', 'like', "%{$last10}")->orderBy('id')->first();
+
             if (!$client) {
                 $tempId = (int) (microtime(true) * 1000); 
                 $client = \App\Models\Client::create([
@@ -220,9 +221,12 @@ class WhatsAppWebhookController extends Controller
             }
 
             // assignNextAgent() internamente también verifica si hay tiendas abiertas.
-            // Si su vendedora está desactivada (paso 6), el lead pasa a otra del turno.
-            if (!$client->agent_id || \App\Services\CrmAssignmentService::agentIsGone($client->agent_id)) {
-                \App\Services\CrmAssignmentService::assignNextAgent($client); 
+            // .232 (whatsapp-1): manda la dueña del chat (WhatsApp\ChatOwner), no solo clients.agent_id. Si no tiene, o es una
+            // vendedora desactivada (también la de un cliente que ya compró), pasa a otra del turno. Con todo cerrado espera al
+            // reparto al abrir (whatsapp:repartir-leads, regla 57)
+            $owner = \App\Services\WhatsApp\ChatOwner::of($client);
+            if ($owner === null || \App\Services\CrmAssignmentService::agentIsGone($owner)) {
+                \App\Services\CrmAssignmentService::assignNextAgent($client);
             }
 
             $receivedAt = now();

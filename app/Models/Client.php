@@ -31,9 +31,45 @@ class Client extends Model
         'last_whatsapp_received_at' => 'datetime',
         'last_interaction_at' => 'datetime',
         'agent_id' => 'integer',
+        // .232: la dueña del chat puesta a mano o por reemplazo (WhatsApp\ChatOwner). Se escribe con el query builder
+        'chat_agent_id' => 'integer',
     ];
 
     protected $appends = ['is_whatsapp_window_open'];
+
+    /**
+     * Chats de WhatsApp (plan `.232`, whatsapp-4; dueño, 14/12/2026): el cliente de un teléfono, por sus últimos 10 dígitos,
+     * como lo buscan el mensaje que llega, Shopify y el formulario. Si dos clientes comparten esos 10 dígitos, el más viejo. Con
+     * menos de 7 dígitos, ninguno (como Shopify). Así el pedido a mano para «04121234567» encuentra al «📱 Lead» +584121234567.
+     */
+    public static function byPhone(?string $phone): ?self
+    {
+        $digits = preg_replace('/\D/', '', (string) $phone);
+        if (strlen($digits) < 7) {
+            return null;
+        }
+        $last10 = substr($digits, -10);
+
+        return static::where('phone', 'like', "%{$last10}")->orderBy('id')->first();
+    }
+
+    /** .232: la dueña del chat puesta a mano o por reemplazo (vacía: el chat sigue al último pedido con vendedora). */
+    public function chatAgent()
+    {
+        return $this->belongsTo(User::class, 'chat_agent_id');
+    }
+
+    /** .232: el último pedido que tuvo vendedora (el que manda en el chat si no hay dueña puesta: WhatsApp\ChatOwner). */
+    public function lastAssignedOrder()
+    {
+        return $this->hasOne(Order::class)->ofMany(['id' => 'max'], fn ($q) => $q->whereNotNull($q->qualifyColumn('agent_id')));
+    }
+
+    /** .232 (whatsapp-16): el último mensaje que cuenta para la pestaña (WhatsappMessage::scopeCountsForBucket). */
+    public function latestCountingWhatsappMessage()
+    {
+        return $this->hasOne(WhatsappMessage::class)->ofMany(['sent_at' => 'max', 'id' => 'max'], fn ($q) => $q->countsForBucket());
+    }
 
     public function getIsWhatsappWindowOpenAttribute()
     {

@@ -30,6 +30,9 @@ try {
     // (las de la noche). El nombre del candado no cambia: uno viejo ya pegado vence en su plazo de antes.
     // Fase 4: órdenes que esperan en "Nuevo" porque todas las vendedoras estaban en su máximo.
     Schedule::command('orders:assign-waiting')->everyMinute()->withoutOverlapping(10);
+    // .232 (dueño, 14/12/2026): al abrir, los que escribieron por WhatsApp sin pedido y sin vendedora (o con la suya
+    // desactivada) reciben una del turno. Se apaga con «Repartir al abrir» en «WhatsApp CRM» (solo el Admin)
+    Schedule::command('whatsapp:repartir-leads')->everyMinute()->withoutOverlapping(5)->runInBackground();
     // Alerta de saturación de las vendedoras respecto de su grupo (spec de la Líder §9)
     Schedule::command('groups:check-saturation')->everyMinute()->withoutOverlapping(10);
     // Órdenes que esperan agencia porque todas las de su ciudad estaban llenas (tarea 6)

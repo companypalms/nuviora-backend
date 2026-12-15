@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
 class WhatsappMessage extends Model
 {
@@ -16,6 +17,22 @@ class WhatsappMessage extends Model
     const TYPE_AGENT      = 'outgoing_agent_message';
     const TYPE_AUTOMATED  = 'outgoing_automated_message';
     const TYPE_SYSTEM     = 'system_event';
+
+    /**
+     * Chats de WhatsApp (plan `.232`, whatsapp-16; dueño, 14/12/2026: «persona contra automático»). Para las pestañas de
+     * «WhatsApp CRM» solo cuenta lo que escribe una persona: el cliente, o alguien nuestro desde «WhatsApp CRM» o desde el chat
+     * del pedido (TYPE_AGENT: texto, plantilla o archivo). Los automáticos (n8n, lo que el sistema manda solo, el PDF) y el
+     * aviso «Orden …» (TYPE_SYSTEM) no son respuesta. Vale desde este ajuste (la hora en que se publicó, que pone su migración);
+     * lo de antes cuenta como antes. Vacío = cuenta todo, como antes de esta versión.
+     * Un mensaje nuestro que Meta rechazó («fallido») igual cuenta: el dueño decidió persona contra automático, no salió contra
+     * no salió (y en la copia local todo sale «fallido»). Lo que toca el cliente en un botón de una plantilla (por ejemplo, «¿Te
+     * lo entregaron?», que procesa Clients\DeliveryQuestion) es un mensaje del cliente y cuenta: la opción recomendada de la
+     * pregunta que se le hizo al dueño el 15/12/2026, mientras contesta.
+     */
+    public const HUMAN_SINCE_SETTING = 'whatsapp.solo_personas_desde';
+
+    /** Sin corte: todo cuenta (como antes de la `.232`). */
+    public const COUNT_ALL = '9999-12-31 00:00:00';
 
     protected $fillable = [
         'order_id',
@@ -64,6 +81,59 @@ class WhatsappMessage extends Model
             ->get(['template_name', 'body'])
             ->map(fn ($m) => $m->template_name ?: trim(substr($m->body, strlen('Plantilla:'))))
             ->filter()->unique()->values()->all();
+    }
+
+    /** Desde cuándo las pestañas cuentan solo lo de una persona («Y-m-d H:i:s»), o COUNT_ALL si el ajuste está vacío. */
+    public static function humanOnlySince(): string
+    {
+        try {
+            $value = trim((string) Setting::where('key', self::HUMAN_SINCE_SETTING)->value('value'));
+        } catch (\Throwable) {
+            return self::COUNT_ALL; // sin la tabla de ajustes: como antes
+        }
+        if ($value === '' || !preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/', $value)) {
+            return self::COUNT_ALL;
+        }
+        try {
+            return Carbon::parse($value)->format('Y-m-d H:i:s');
+        } catch (\Throwable) {
+            return self::COUNT_ALL;
+        }
+    }
+
+    /** Los mensajes que cuentan para la pestaña (HUMAN_SINCE_SETTING). Es la única definición de «respuesta de una persona». */
+    public function scopeCountsForBucket($query, ?string $since = null)
+    {
+        $since ??= self::humanOnlySince();
+
+        return $query->where(fn ($q) => $q->where($q->qualifyColumn('is_from_client'), true)
+            ->orWhere($q->qualifyColumn('message_type'), self::TYPE_AGENT)
+            ->orWhere($q->qualifyColumn('sent_at'), '<', $since));
+    }
+
+    /**
+     * Lo mismo que scopeCountsForBucket, en SQL, para las subconsultas de las pestañas del listado (por cliente: clients.id).
+     * @return array{0: string, 1: array} la condición sobre el alias wm y sus valores
+     */
+    private static function countingCondition(string $since): array
+    {
+        return ['(wm.is_from_client = 1 OR wm.message_type = ? OR wm.sent_at < ?)', [self::TYPE_AGENT, $since]];
+    }
+
+    /** ¿Es del cliente (1) o nuestro (0) el último mensaje que cuenta? NULL si no tiene ninguno. */
+    public static function lastCountingSql(string $since): array
+    {
+        [$cond, $bindings] = self::countingCondition($since);
+
+        return ["(SELECT wm.is_from_client FROM whatsapp_messages wm WHERE wm.client_id = clients.id AND {$cond} ORDER BY wm.sent_at DESC, wm.id DESC LIMIT 1)", $bindings];
+    }
+
+    /** ¿Tiene el cliente algún mensaje que cuente? */
+    public static function countingExistsSql(string $since): array
+    {
+        [$cond, $bindings] = self::countingCondition($since);
+
+        return ["EXISTS (SELECT 1 FROM whatsapp_messages wm WHERE wm.client_id = clients.id AND {$cond})", $bindings];
     }
 
     public function order()

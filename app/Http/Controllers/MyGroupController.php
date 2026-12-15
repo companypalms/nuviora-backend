@@ -635,7 +635,24 @@ class MyGroupController extends Controller
                     ];
                 })->values(),
             ])->values(),
+            // .232 (whatsapp-2, regla 57; dueño, 14/12/2026): cuántos que escribieron por WhatsApp sin pedido y sin vendedora
+            // recibieron una hoy al abrir (el reparto de whatsapp:repartir-leads), y cuántos fueron a cada una del grupo
+            'whatsapp_leads' => $this->whatsappLeads($ids),
         ];
+    }
+
+    /** @param  int[]  $ids  las del grupo */
+    private function whatsappLeads(array $ids): array
+    {
+        if (!\App\Services\WhatsApp\ChatOwner::logsHandoffs()) {
+            return ['total' => 0, 'members' => (object) []];
+        }
+        $today = \App\Models\WhatsappChatHandoff::where('reason', \App\Models\WhatsappChatHandoff::OPENING)
+            ->where('created_at', '>=', now()->startOfDay())->where('created_at', '<', now()->startOfDay()->addDay());
+        $members = (clone $today)->whereIn('to_agent_id', $ids)->groupBy('to_agent_id')->selectRaw('to_agent_id, COUNT(*) as c')
+            ->pluck('c', 'to_agent_id')->map(fn ($c) => (int) $c)->all();
+
+        return ['total' => (int) $today->count(), 'members' => (object) $members];
     }
 
     private function log(string $description): void

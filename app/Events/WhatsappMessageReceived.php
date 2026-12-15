@@ -31,19 +31,30 @@ class WhatsappMessageReceived implements ShouldBroadcast
 
     public function broadcastWith(): array
     {
-        $conv = \App\Models\WhatsappConversation::where('client_id', $this->message->client_id)
-            ->where('status', 'open')
-            ->orderByDesc('id')
-            ->first();
-        $bucket = $conv?->conversation_bucket ?? 'follow_up';
-
         $client = $this->message->client;
         $clientId = $this->message->client_id ?? $this->message->order?->client_id;
+
+        // .232 (whatsapp-16): la pestaña se calcula con la regla de las pestañas (solo cuenta lo de una persona). Antes salía de
+        // la conversación guardada, y con «Orden Entregado» (que la cierra) mandaba 'follow_up' por defecto
+        $bucket = 'follow_up';
+        // .232 (whatsapp-1): la dueña del chat (WhatsApp\ChatOwner), la misma regla de «WhatsApp CRM». Con clients.agent_id
+        // desincronizado, la vendedora perdía el botón verde y la campanita de un cliente suyo (BroadcastMonitor lo descarta)
+        $agentId = $client?->agent_id ?? $this->message->order?->agent_id;
+        try {
+            if ($clientId) {
+                $bucket = \App\Services\ConversationBucketService::bucketFor((int) $clientId);
+            }
+            if ($client) {
+                $agentId = \App\Services\WhatsApp\ChatOwner::of($client) ?? $this->message->order?->agent_id;
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         return [
             'message' => array_merge($this->message->toArray(), [
                 'client_id'           => $clientId,
-                'agent_id'            => $client?->agent_id ?? $this->message->order?->agent_id,
+                'agent_id'            => $agentId,
                 'agency_id'           => $this->message->order?->agency_id,
                 'conversation_bucket' => $bucket,
                 // Incluir datos del cliente para el toast de notificacion y para identificar el contacto

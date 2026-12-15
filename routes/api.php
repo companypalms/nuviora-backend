@@ -562,6 +562,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/conversations/{clientId}/read',         [\App\Http\Controllers\WhatsappCrmController::class, 'markAsRead']);
         Route::post('/conversations/{clientId}/move',         [\App\Http\Controllers\WhatsappCrmController::class, 'moveToBucket']);
         Route::post('/conversations/{clientId}/assign',       [\App\Http\Controllers\WhatsappCrmController::class, 'assignAgent']);
+        // .232 (whatsapp-2): «Repartir al abrir» (el controlador deja solo al rol Admin)
+        Route::put('/settings',                               [\App\Http\Controllers\WhatsappCrmController::class, 'updateSettings']);
     });
 
     // --- Media Explorer (Filesystem) ---

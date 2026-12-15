@@ -11,6 +11,11 @@ use Illuminate\Support\Facades\Log;
  *
  * Única fuente de verdad para calcular y persistir el conversation_bucket.
  * Basado en la columna is_from_client (ya que message_type no existe en DB).
+ *
+ * .232 (whatsapp-16; dueño, 14/12/2026: «persona contra automático»): la pestaña sale del último mensaje QUE CUENTA
+ * (WhatsappMessage::scopeCountsForBucket): lo del cliente o de una persona nuestra. Un automático (n8n, el PDF, lo que el
+ * sistema manda solo) o el aviso «Orden …» ya no saca un chat de «Atención». Es la misma regla del listado en SQL
+ * (WhatsappCrmController::applyBucketFilter), para que la lista, los contadores y este cálculo coincidan.
  */
 class ConversationBucketService
 {
@@ -24,7 +29,7 @@ class ConversationBucketService
             ['conversation_bucket' => WhatsappConversation::BUCKET_FOLLOW_UP]
         );
 
-        // 1. Obtener el último mensaje
+        // 1. Obtener el último mensaje (cualquiera: rompe el bloqueo manual, como siempre; whatsapp-13 sigue pendiente)
         $lastMessage = WhatsappMessage::where('client_id', $clientId)
             ->latest('id')
             ->first();
@@ -32,11 +37,9 @@ class ConversationBucketService
         // 2. Si hay interaccion (cliente o vendedora), se rompe el bloqueo manual y recalcula
         if ($lastMessage) {
             $conv->is_manual_bucket = false;
-            $bucket = self::calculateBucket($conv, $lastMessage);
-        } else {
-            // Si no hay mensajes, calculamos normal según el estado actual
-            $bucket = self::calculateBucket($conv, $lastMessage);
         }
+        // .232: la pestaña, del último mensaje que cuenta (no de cualquiera)
+        $bucket = self::calculateBucket($conv, self::lastCountingMessage($clientId));
 
         $conv->update([
             'conversation_bucket' => $bucket,
@@ -47,8 +50,24 @@ class ConversationBucketService
         return $bucket;
     }
 
+    /** .232: la pestaña de un cliente ahora mismo, sin guardar nada (para el aviso en vivo). */
+    public static function bucketFor(int $clientId): string
+    {
+        $conv = WhatsappConversation::where('client_id', $clientId)->where('status', 'open')->orderByDesc('id')->first()
+            ?? new WhatsappConversation(['client_id' => $clientId]);
+
+        return self::calculateBucket($conv, self::lastCountingMessage($clientId));
+    }
+
+    /** .232: el último mensaje que cuenta para la pestaña, con el mismo orden que el SQL del listado. */
+    public static function lastCountingMessage(int $clientId): ?WhatsappMessage
+    {
+        return WhatsappMessage::where('client_id', $clientId)->countsForBucket()
+            ->orderByDesc('sent_at')->orderByDesc('id')->first();
+    }
+
     /**
-     * Lógica central de cálculo.
+     * Lógica central de cálculo. $lastMessage es el último mensaje que cuenta (.232).
      */
     public static function calculateBucket(WhatsappConversation $conv, ?WhatsappMessage $lastMessage, ?\App\Models\Order $latestOrder = null): string
     {
