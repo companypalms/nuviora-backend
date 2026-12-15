@@ -121,6 +121,16 @@ it('la constancia es solo para el dueño: el Gerente ve la lista igual que antes
     expect(collect($rows)->every(fn ($row) => !array_key_exists('announcement', $row)))->toBeTrue();
 });
 
+it('si el código llega antes que la migración, nada se rompe: el aviso no sale y «Usuarios» se ve como antes', function () {
+    Schema::drop('announcement_reads');
+
+    Sanctum::actingAs($this->pyp);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => []]);
+    Sanctum::actingAs($this->admin);
+    $rows = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
+    expect($rows['PYP']['announcement'])->toBeNull();
+});
+
 it('la agencia no ve la lista de usuarios', function () {
     Sanctum::actingAs($this->pyp);
     $this->getJson('/api/users')->assertForbidden();

@@ -5,13 +5,14 @@ namespace App\Services\Announcements;
 use App\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * `.225` «Novedades» (dueño, 15/12/2026: «quiero que en su perfil, apenas ellas entran el día de hoy, les aparezca un pop-up
  * bien estético, bien bonito… que sea un lenguaje de decidimos hacer estos cambios para ayudarte como agencia a hacer tu
  * trabajo un poco más fácil… y explicas por qué esto es necesario»): los avisos que salen una sola vez, al entrar, encima de
  * todo. Aquí solo vive qué aviso es para qué rol y quién lo leyó y cuándo (tabla announcement_reads); el contenido vive en el
- * panel (src/components/announcements/announcements.tsx), con la misma clave.
+ * panel (src/components/announcements/announcements.ts), con la misma clave.
  *
  * Para un aviso nuevo: una línea en LIST (la clave y sus roles) y su contenido en el panel.
  */
@@ -29,11 +30,11 @@ final class Announcements
         return array_keys(array_filter(self::LIST, fn (array $roles) => in_array($role, $roles, true)));
     }
 
-    /** Lo que esa persona todavía no leyó, en orden (vacío si ningún aviso es para su rol). */
+    /** Lo que esa persona todavía no leyó, en orden (vacío si ningún aviso es para su rol, o si falta la tabla: no traba a nadie). */
     public static function pending(User $user): array
     {
         $keys = self::forRole($user->role?->description);
-        if ($keys === []) {
+        if ($keys === [] || !self::ready()) {
             return [];
         }
         $read = DB::table('announcement_reads')->where('user_id', $user->id)->whereIn('key', $keys)->pluck('key')->all();
@@ -71,8 +72,8 @@ final class Announcements
                 $latest[$user->id] = end($keys);
             }
         }
-        if ($latest === []) {
-            return [];
+        if ($latest === [] || !self::ready()) {
+            return []; // sin la tabla (la migración todavía no corrió), la lista de usuarios se ve igual que antes
         }
         $reads = DB::table('announcement_reads')->whereIn('user_id', array_keys($latest))->whereIn('key', array_unique(array_values($latest)))
             ->get(['user_id', 'key', 'read_at'])
@@ -86,5 +87,11 @@ final class Announcements
         }
 
         return $out;
+    }
+
+    /** La tabla existe (si el código llega antes que su migración, nada se rompe: el aviso no sale y «Usuarios» se ve como antes). */
+    private static function ready(): bool
+    {
+        return Schema::hasTable('announcement_reads');
     }
 }
