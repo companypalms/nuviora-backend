@@ -616,14 +616,16 @@ class ReceiptChecker
      *   (PrepaidState::deliveryHold). P2 (15/12/2026): solo aquí, en «Entregado»; «Asignar a agencia» no se frena.
      * - Lo demás, solo en «enforce». Si la IA no pudo revisar (caída, error), también frena (dueño, 14/12/2026: las entregas
      *   siguen frenadas; «Tu día» avisa que la IA falló, Ai\AiHealth).
-     * $canRetry: false para el repartidor, que no tiene «Revisar otra vez» (el mensaje solo le dice que pida la aprobación).
+     * $canRetry: false para el repartidor, que no tiene «Revisar otra vez» ni puede borrar un comprobante (el mensaje solo le
+     * dice que pida a administración que lo apruebe o lo borre). $role: quién lo lee (el freno de la tasa rara le dice a cada uno
+     * qué hacer; null = el texto del Admin).
      */
-    public function deliveryBlockMessage(Order $order, bool $canRetry = true): ?string
+    public function deliveryBlockMessage(Order $order, bool $canRetry = true, ?string $role = null): ?string
     {
         if ($order->is_return || $order->is_exchange) {
             return null;
         }
-        if ($hold = PrepaidState::deliveryHold($order)) {
+        if ($hold = PrepaidState::deliveryHold($order, $role)) {
             return $hold;
         }
         if (self::mode() !== 'enforce') {
@@ -637,16 +639,20 @@ class ReceiptChecker
             return 'Todavía se está revisando el comprobante. Intenta de nuevo en unos segundos.';
         }
 
+        // Revisión del plan .226 (15/12/2026): el repartidor no puede borrar un comprobante (RestrictLimitedRoles), y una foto
+        // nueva no suelta la que frena: a él solo se le dice que lo pida
+        $askToFix = fn (string $who = 'a administración') => "Pide {$who} que lo apruebe o lo borre.";
         $bad = $checks->first(fn ($c) => in_array($c->status, [ReceiptCheck::FAIL, ReceiptCheck::UNREADABLE], true) && !$c->isApproved());
         if ($bad) {
             $reason = collect($bad->issues ?? [])->firstWhere('level', 'fail')['text'] ?? ($bad->issues[0]['text'] ?? 'El comprobante no cuadra con el pago.');
             if ($bad->status === ReceiptCheck::FAIL) {
-                // Plan .226 (datos-3): un «No cuadra» ya no lo borra la vendedora ni la agencia, solo el Admin. Y si el pago fue a
-                // otra cuenta, solo el Admin lo aprueba (P4, dueño 15/12/2026)
-                return "No se puede entregar: {$reason} " . (self::adminOnlyApproval($bad) ? 'Solo el Admin lo puede aprobar o borrar.' : 'Pide a administración que lo apruebe o lo borre.');
+                // Plan .226 (datos-3): un «No cuadra» ya no lo borra la vendedora ni la agencia, solo el Admin (el Gerente y el
+                // Master lo aprueban, pero no lo borran). Y si el pago fue a otra cuenta, solo el Admin lo aprueba (P4, dueño
+                // 15/12/2026)
+                return "No se puede entregar: {$reason} " . (self::adminOnlyApproval($bad) ? 'Solo el Admin lo puede aprobar o borrar.' : 'Pide a administración que lo apruebe (borrarlo, solo el Admin).');
             }
 
-            return "No se puede entregar: {$reason} Borra ese comprobante y sube el correcto, o pide a administración que lo apruebe.";
+            return "No se puede entregar: {$reason} " . ($canRetry ? 'Borra ese comprobante y sube el correcto, o pide a administración que lo apruebe.' : $askToFix());
         }
 
         // Fran (2026-10-16, #8885 de Meloon): con una lectura dudosa la revisión dice "Revisar", pero si el monto no se
@@ -661,15 +667,17 @@ class ReceiptChecker
                 return "No se puede entregar: {$doubt['text']} Pide a administración que lo apruebe.";
             }
 
-            return "No se puede entregar: {$doubt['text']} Borra ese comprobante y sube una foto clara, o pide "
-                . (self::adminOnlyApproval($doubtful) ? 'al Admin' : 'a administración') . ' que lo apruebe.';
+            $who = self::adminOnlyApproval($doubtful) ? 'al Admin' : 'a administración';
+
+            return "No se puede entregar: {$doubt['text']} " . ($canRetry ? "Borra ese comprobante y sube una foto clara, o pide {$who} que lo apruebe." : $askToFix($who));
         }
 
         // Fran (2026-10-17, "por nada del mundo"): tampoco se entrega si un comprobante no se ve bien, aunque el monto
         // cuadre, ni si el pago puede estar ya en otra orden (el posible duplicado; el seguro ya bloquea arriba). Solo
         // administración lo libera, aprobándolo.
         if ($checks->contains(fn ($c) => !$c->isApproved() && self::unclear($c))) {
-            return 'No se puede entregar: el comprobante no se ve bien. Borra ese comprobante y sube una foto o un capture claro, o pide a administración que lo apruebe.';
+            return 'No se puede entregar: el comprobante no se ve bien. '
+                . ($canRetry ? 'Borra ese comprobante y sube una foto o un capture claro, o pide a administración que lo apruebe.' : $askToFix());
         }
         $possibleDuplicate = $checks->filter(fn ($c) => !$c->isApproved())->flatMap(fn ($c) => $c->issues ?? [])
             ->first(fn ($i) => ($i['code'] ?? null) === 'duplicate' && str_starts_with($i['text'] ?? '', 'Posible duplicado'));
@@ -751,14 +759,20 @@ class ReceiptChecker
 
     /**
      * Si este comprobante frena (o frenaría, en «observe») la entrega de su orden: lo mismo que deliveryBlockMessage para una
-     * orden de un solo comprobante, sin mirar el modo (dinero-16). La orden tiene que venir cargada (is_return, is_exchange y
-     * prepaid_at). $withRate = false deja fuera el freno de la tasa rara, que «Tu día» cuenta aparte (rate_holds).
+     * orden de un solo comprobante, sin mirar el modo (dinero-16). La orden tiene que venir cargada (is_return, is_exchange,
+     * prepaid_at y su estado). $withRate = false deja fuera el freno de la tasa rara, que «Tu día» cuenta aparte (rate_holds).
+     * Revisión del plan .226 (15/12/2026): la de un pedido que ya está «Entregado» no frena nada (ya no hay entrega que frenar):
+     * sigue en «Por aprobar» con su estado, pero sin «Frena la entrega» ni contar en «frenan una entrega», como la tasa rara
+     * (ApprovalQueues::rateHeld).
      */
     public static function blocksDelivery(ReceiptCheck $check, bool $withRate = true): bool
     {
         $order = $check->order;
         if ($order && ($order->is_return || $order->is_exchange)) {
             return false; // un cambio o una devolución nunca frena
+        }
+        if ($order?->status?->description === 'Entregado') {
+            return false;
         }
         if ($withRate && $order?->prepaid_at && PrepaidState::needsRateApproval((int) $check->order_id) !== null) {
             return true; // la decisión del dueño (14/12/2026), en cualquier modo
@@ -815,7 +829,8 @@ class ReceiptChecker
     {
         $order = $check->order;
         if ($order?->prepaid_at && !$order->is_return && !$order->is_exchange && PrepaidState::needsRateApproval((int) $check->order_id) !== null) {
-            return 'Es el pago de un pedido del formulario con una tasa que se alejó más de 5 % de la Binance: solo el Admin lo aprueba.';
+            // revisión del plan .226 (15/12/2026): sin decir «5 %», que no vale cuando el sistema no tenía la Binance del día
+            return 'Es el pago de un pedido del formulario con la tasa rara (no cuadra con la Binance del sistema o no se pudo comparar): solo el Admin lo aprueba.';
         }
         $otherAccount = collect($check->issues ?? [])->contains(fn ($i) => ($i['code'] ?? null) === 'destination'
             && str_contains(mb_strtolower($i['text'] ?? ''), self::OTHER_ACCOUNT));

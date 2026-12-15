@@ -80,7 +80,7 @@ final class ReminderRules
         'ai_failures' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => false,
             'title' => 'La IA falló hoy',
-            'help' => 'OpenAI no contestó: puede ser la clave, el saldo o que OpenAI está caído. Mientras falle, los comprobantes quedan «Sin revisar» y, en «enforce», esas entregas siguen frenadas hasta que los revises otra vez o los apruebes; los encargos, el análisis y los reportes salen con plantilla o con los números.',
+            'help' => 'OpenAI no contestó: puede ser la clave, el saldo o que OpenAI está caído. Mientras falle, los comprobantes quedan «Sin revisar» y, con la revisión en «Frena la entrega», esas entregas siguen frenadas hasta que los revises otra vez o los apruebes; los encargos, el análisis y los reportes salen con plantilla o con los números.',
             'link' => '/por-aprobar',
         ],
         // Plan .226 (dinero-2): el trabajador de la cola que lee los comprobantes está parado o muy atrasado (solo sale si algún
@@ -88,7 +88,7 @@ final class ReminderRules
         'receipts_reader' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'El lector de comprobantes no está corriendo',
-            'help' => 'El programa del servidor que lee los comprobantes con la IA está parado o muy atrasado. Mientras tanto, en «enforce», esas entregas siguen frenadas: «Revisar otra vez» en el pedido los lee por otra fila, o apruébalos en «Por aprobar» › «Comprobantes» si el pago está bien. Hay que volver a prenderlo en el servidor: avísale a Claude.',
+            'help' => 'El programa del servidor que lee los comprobantes con la IA está parado o muy atrasado. Mientras tanto, con la revisión en «Frena la entrega», esas entregas siguen frenadas: «Revisar otra vez» en el pedido los lee por otra fila, o apruébalos en «Por aprobar» › «Comprobantes» si el pago está bien. Hay que volver a prenderlo en el servidor: avísale a Claude.',
             'link' => '/por-aprobar',
         ],
         // .161: los clientes del chat de la tienda que dejaron su WhatsApp (solo sale si hay alguno esperando)
@@ -485,6 +485,9 @@ final class ReminderRules
                 // plan .226 (la decisión del dueño): el pago del formulario con la tasa rara se aprueba en el pedido o ahí
                 if ($isToday && (int) ($facts['approvals']['rate_holds'] ?? 0) > 0) {
                     $out['actions'][] = ['label' => 'Ir a Formulario de la tienda', 'link' => '/formulario-tienda'];
+                    // revisión del plan .226 (15/12/2026): cuáles son, porque «Pedidos del formulario» solo lista los últimos 30
+                    $out['lines'] = array_map(fn (string $name) => ['label' => $name, 'value' => '', 'note' => 'pagó con la tasa rara: no se entrega hasta que apruebes el pago'],
+                        $facts['approvals']['rate_hold_orders'] ?? []);
                 }
                 break;
 
@@ -950,9 +953,11 @@ final class ReminderRules
             $blocking = (int) $counts['receipts_blocking'];
             $notice = (int) ($counts['receipts_notice'] ?? 0);
             if ($blocking > 0) {
+                // revisión del plan .226 (15/12/2026): apagada no es «solo avisa»
+                $why = ($counts['mode'] ?? 'enforce') === 'off' ? '(hoy la revisión está apagada)' : '(hoy la revisión solo avisa)';
                 $parts[] = ($counts['mode'] ?? 'enforce') === 'enforce'
                     ? ($blocking === 1 ? '1 comprobante frena una entrega' : "{$blocking} comprobantes frenan una entrega")
-                    : ($blocking === 1 ? '1 comprobante frenaría una entrega (hoy la revisión solo avisa)' : "{$blocking} comprobantes frenarían una entrega (hoy la revisión solo avisa)");
+                    : ($blocking === 1 ? "1 comprobante frenaría una entrega {$why}" : "{$blocking} comprobantes frenarían una entrega {$why}");
             }
             if ($notice > 0) {
                 $parts[] = $notice === 1 ? '1 comprobante solo avisa' : "{$notice} comprobantes solo avisan";

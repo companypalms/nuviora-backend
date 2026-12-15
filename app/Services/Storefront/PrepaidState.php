@@ -98,16 +98,30 @@ final class PrepaidState
      * Plan `.226`: lo que frena «Entregado» por la tasa rara, en los tres modos de la revisión y para todos los roles (también
      * el Admin), o null. P2 (dueño, 15/12/2026: «no se puede marcar entregado si no está bien el comprobante»): solo
      * «Entregado»; «Asignar a agencia» sigue. Un cambio o una devolución nunca.
+     *
+     * Revisión del plan .226 (15/12/2026): el texto depende de quién lo lee ($role; null = el del Admin). Solo el Admin tiene
+     * «Aprobar el pago»; el repartidor y la agencia, en la puerta del cliente, leen qué hacer en palabras simples (sin las dos
+     * tasas ni el recuadro, que la app del repartidor no tiene): no entregar («Que no se entregue sin mi aprobación»), avisar y
+     * volver a marcar «Entregado» cuando lo aprueben.
      */
-    public static function deliveryHold(Order $order): ?string
+    public static function deliveryHold(Order $order, ?string $role = null): ?string
     {
         if ($order->is_return || $order->is_exchange || !$order->prepaid_at) {
             return null;
         }
         $front = self::needsRateApproval((int) $order->id);
+        if (!$front) {
+            return null;
+        }
 
-        return $front ? 'No se puede entregar todavía: ' . self::rateText($front)
-            . ' Solo el Admin aprueba ese pago («Aprobar el pago», en el recuadro «YA PAGÓ POR ADELANTADO» del pedido).' : null;
+        return match (true) {
+            $role === null || $role === 'Admin' => 'No se puede entregar todavía: ' . self::rateText($front)
+                . ' Solo el Admin aprueba ese pago («Aprobar el pago», en el recuadro «YA PAGÓ POR ADELANTADO» del pedido).',
+            in_array($role, ['Repartidor', 'Agencia'], true) => 'No se puede entregar todavía: el cliente pagó por adelantado con otra tasa y ese pago lo'
+                . ' tiene que aprobar el Admin. No entregues el producto: avísale a la vendedora o al Admin y, cuando lo aprueben, vuelve a marcar «Entregado».',
+            default => 'No se puede entregar todavía: ' . self::rateText($front)
+                . ' Ese pago lo tiene que aprobar el Admin: avísale y, cuando lo apruebe, vuelve a marcar «Entregado».',
+        };
     }
 
     /** «el cliente pagó con la tasa de la tienda (Bs 300,00), un 25 % lejos de la Binance del sistema (Bs 400,00).» */

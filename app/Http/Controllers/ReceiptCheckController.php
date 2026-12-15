@@ -39,7 +39,8 @@ class ReceiptCheckController extends Controller
             'status' => true,
             'mode' => ReceiptChecker::mode(),
             'checks' => $checks,
-            'delivery_block' => app(ReceiptChecker::class)->deliveryBlockMessage($order),
+            // revisión del plan .226: el freno de la tasa rara dice a cada rol qué hacer (solo el Admin tiene «Aprobar el pago»)
+            'delivery_block' => app(ReceiptChecker::class)->deliveryBlockMessage($order, true, Auth::user()?->role?->description),
         ]);
     }
 

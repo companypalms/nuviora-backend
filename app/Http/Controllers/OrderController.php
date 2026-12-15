@@ -516,8 +516,9 @@ class OrderController extends Controller
 
             // Fran (2026-10-03): el comprobante tiene que cuadrar con el pago (revisión con IA, modo "enforce"). Plan .226: y el
             // pago del formulario con la tasa rara, aprobado por el Admin (en cualquier modo); el repartidor no tiene «Revisar
-            // otra vez», así que su mensaje solo le pide la aprobación
-            if ($blocked = app(\App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order, Auth::user()?->role?->description !== 'Repartidor')) {
+            // otra vez», así que su mensaje solo le pide la aprobación (y el de la tasa rara le dice a cada rol qué hacer)
+            $role = Auth::user()?->role?->description;
+            if ($blocked = app(\App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order, $role !== 'Repartidor', $role)) {
                 return response()->json(['status' => false, 'message' => $blocked, 'receipt_check_block' => true], 422);
             }
 

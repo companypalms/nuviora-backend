@@ -31,7 +31,11 @@ class ApprovalQueues
     /** Lo más que lista «Por aprobar» › «Comprobantes» y lo más que manda «Revisar otra vez todos». */
     public const MAX_RECEIPTS = 200;
 
-    /** Comprobantes sin revisar de las últimas 2 semanas, de órdenes que no se cancelaron ni se rechazaron. */
+    /**
+     * Comprobantes sin revisar de órdenes que no se cancelaron ni se rechazaron: los de las últimas 2 semanas y, revisión del plan
+     * .226 (15/12/2026), los más viejos de un pedido que todavía no se entregó (en «enforce» siguen frenando su entrega: si no
+     * estuvieran aquí, nadie los vería).
+     */
     public function receipts(): Builder
     {
         return ReceiptCheck::query()
@@ -41,7 +45,8 @@ class ApprovalQueues
                     ->where(fn ($d) => $d->whereNull('retry_queued_at')->where('updated_at', '<=', now()->subMinutes(ReceiptChecker::STUCK_MINUTES)))
                     ->orWhere('retry_queued_at', '<=', now()->subMinutes(ReceiptChecker::RETRY_LINE_MINUTES)))))
             ->whereNull('reviewed_at')
-            ->where('created_at', '>=', now()->subDays(14))
+            ->where(fn ($q) => $q->where('created_at', '>=', now()->subDays(14))
+                ->orWhereHas('order', fn ($o) => $o->whereDoesntHave('status', fn ($s) => $s->where('description', 'Entregado'))))
             ->whereHas('order', fn ($q) => $q->whereDoesntHave('status', fn ($s) => $s->whereIn('description', ['Cancelado', 'Rechazado'])));
     }
 
@@ -71,18 +76,31 @@ class ApprovalQueues
 
     /**
      * Plan .226, la decisión del dueño (14/12/2026): los pedidos del formulario con la tasa rara cuyo pago todavía no aprobó el
-     * Admin, de los últimos 14 días, que no se entregaron, cancelaron ni rechazaron.
+     * Admin, que no se entregaron, cancelaron ni rechazaron. Revisión del plan .226 (15/12/2026): sin corte de fecha, porque el
+     * freno de «Entregado» no lo tiene (un pedido pagado que esperó stock más de 14 días seguía frenado sin que «Tu día» lo dijera).
      */
     public function rateHolds(): int
     {
+        return $this->rateHeldOrders()->count();
+    }
+
+    /**
+     * Revisión del plan .226: esos mismos pedidos, con su orden (el número que «Tu día» muestra: «Pedidos del formulario» solo
+     * lista los últimos 30), del más viejo al más nuevo.
+     *
+     * @return \Illuminate\Support\Collection<int, StorefrontOrder>
+     */
+    public function rateHeldOrders(): \Illuminate\Support\Collection
+    {
         return StorefrontOrder::query()
             ->where('payment', StorefrontOrder::PREPAID)->whereNotNull('order_id')->whereNotNull('system_rate')
-            ->where('created_at', '>=', now()->subDays(14))
             ->whereHas('order', fn ($q) => $q->whereNotNull('prepaid_at')
                 ->whereDoesntHave('status', fn ($s) => $s->whereIn('description', ['Entregado', 'Cancelado', 'Rechazado'])))
+            ->with('order:id,name')
+            ->orderBy('id')
             ->get()
             ->filter(fn (StorefrontOrder $f) => StorefrontRules::rateOff($f->rate, $f->system_rate) && !PrepaidState::rateApproved((int) $f->order_id, $f))
-            ->count();
+            ->values();
     }
 
     /**
@@ -127,6 +145,7 @@ class ApprovalQueues
         $rated = $queue->filter(fn (ReceiptCheck $c) => self::rateHeld($c));
         $rest = $queue->diffKeys($rated);
         $blocking = $rest->filter(fn (ReceiptCheck $c) => ReceiptChecker::blocksDelivery($c, false))->count();
+        $held = $this->safeRateHolds();
 
         return [
             'receipts' => $queue->count(),
@@ -134,7 +153,9 @@ class ApprovalQueues
             'receipts_notice' => $rest->count() - $blocking,
             'receipts_retryable' => $queue->where('status', ReceiptCheck::ERROR)->count(),
             'mode' => ReceiptChecker::mode(),
-            'rate_holds' => $this->safeRateHolds(),
+            'rate_holds' => $held->count(),
+            // revisión del plan .226: sus números, para «Tu día» (hasta 10)
+            'rate_hold_orders' => $held->take(10)->map(fn (StorefrontOrder $f) => $f->order?->name ?? "#{$f->order_id}")->all(),
             'to_validate' => $this->changesToValidate()->get()->filter(fn (Order $o) => ChangeRules::needsApproval($o))->count(),
             'to_pay' => $this->vueltosToPay()->count(),
         ];
@@ -155,14 +176,14 @@ class ApprovalQueues
     }
 
     /** Sin las tablas del formulario (una base a medias en una prueba), ninguno. */
-    private function safeRateHolds(): int
+    private function safeRateHolds(): \Illuminate\Support\Collection
     {
         try {
-            return $this->rateHolds();
+            return $this->rateHeldOrders();
         } catch (\Throwable $e) {
             report($e);
 
-            return 0;
+            return collect();
         }
     }
 }

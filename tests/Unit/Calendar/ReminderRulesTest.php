@@ -231,4 +231,24 @@ describe('.226: los comprobantes en «Tu día»', function () {
         expect(ReminderRules::RULES['ai_failures']['auto'])->toBeFalse()
             ->and(ReminderRules::RULES['receipts_reader']['auto'])->toBeTrue();
     });
+
+    // Revisión del plan .226 (15/12/2026)
+    it('con la revisión apagada no dice «solo avisa»; «Por qué importa» habla de «Frena la entrega», no de «enforce»', function () {
+        expect(ReminderRules::approvalsText(['receipts_blocking' => 2, 'receipts_notice' => 0, 'mode' => 'off']))
+            ->toBe('2 comprobantes frenarían una entrega (hoy la revisión está apagada).')
+            ->and(ReminderRules::approvalsText(['receipts_blocking' => 1, 'receipts_notice' => 0, 'mode' => 'observe']))
+            ->toBe('1 comprobante frenaría una entrega (hoy la revisión solo avisa).');
+        foreach (['ai_failures', 'receipts_reader'] as $key) {
+            expect(ReminderRules::RULES[$key]['help'])->not->toContain('enforce')->toContain('«Frena la entrega»');
+        }
+    });
+
+    it('los pedidos con la tasa rara salen con su número (en «Pedidos del formulario» solo están los últimos 30)', function () {
+        $facts = ['approvals' => ['receipts_blocking' => 0, 'receipts_notice' => 0, 'rate_holds' => 2, 'rate_hold_orders' => ['#1001', '#1002'], 'mode' => 'enforce']];
+        $o = ReminderRules::occurrence('approvals', '2026-12-15', '2026-12-15', $facts);
+        expect(array_column($o['lines'], 'label'))->toBe(['#1001', '#1002'])
+            ->and($o['lines'][0]['note'])->toBe('pagó con la tasa rara: no se entrega hasta que apruebes el pago')
+            ->and(array_column($o['actions'], 'link'))->toBe(['/por-aprobar', '/formulario-tienda']);
+        expect(ReminderRules::occurrence('approvals', '2026-12-15', '2026-12-15', ['approvals' => ['receipts' => 1]])['lines'])->toBe([]);
+    });
 });

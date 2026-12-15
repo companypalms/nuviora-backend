@@ -200,11 +200,12 @@ describe('lo que dice «No se puede entregar» en «enforce»', function () {
         expect(app(ReceiptChecker::class)->deliveryBlockMessage($n->fresh()))->toBeNull();
     });
 
-    it('«No cuadra»: «apruebe o lo borre»; si fue a otra cuenta, «Solo el Admin» (P4)', function () {
+    it('«No cuadra»: «que lo apruebe (borrarlo, solo el Admin)»; si fue a otra cuenta, «Solo el Admin» (P4)', function () {
         $order = CB::pedido();
         CB::revision($order, 'fail', [CB::aviso('amount', 'Monto insuficiente: el comprobante dice Bs. 700,00.', 'fail')]);
+        // revisión del plan .226: el Gerente y el Master lo aprueban, pero no lo borran
         expect(app(ReceiptChecker::class)->deliveryBlockMessage($order->fresh()))
-            ->toBe('No se puede entregar: Monto insuficiente: el comprobante dice Bs. 700,00. Pide a administración que lo apruebe o lo borre.');
+            ->toBe('No se puede entregar: Monto insuficiente: el comprobante dice Bs. 700,00. Pide a administración que lo apruebe (borrarlo, solo el Admin).');
 
         $other = CB::pedido();
         CB::revision($other, 'fail', [CB::aviso('destination', 'El pago móvil no fue a la cuenta de la empresa: el teléfono de destino es 04249998877.', 'fail')]);
@@ -314,4 +315,106 @@ it('la fila de «Revisar otra vez» tiene su lector de corta vida: cada minuto, 
         ->and($worker->expiresAt)->toBe(15)
         ->and($worker->runInBackground)->toBeTrue()
         ->and((string) $worker->command)->toContain('--tries=3')->toContain('--timeout=80')->toContain('--max-time=540');
+});
+
+// Revisión del plan .226 (15/12/2026): lo que encontró la revisión antes de cerrar la versión.
+describe('revisión del plan .226', function () {
+    it('el comprobante de un pedido ya «Entregado» sigue en la cola, pero no frena ni cuenta en «frenan una entrega»', function () {
+        $done = CB::revision(CB::pedido('Entregado'), 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')]);
+        $open = CB::revision(CB::pedido('En ruta'), 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')]);
+
+        $counts = app(ApprovalQueues::class)->counts();
+        expect([$counts['receipts'], $counts['receipts_blocking'], $counts['receipts_notice']])->toBe([2, 1, 1])
+            ->and(App\Services\Calendar\Rules\ReminderRules::approvalsText($counts))->toBe('1 comprobante frena una entrega y 1 comprobante solo avisa.')
+            ->and(ReceiptChecker::blocksDelivery(ReceiptCheck::with('order.status')->find($done->id)))->toBeFalse();
+
+        Sanctum::actingAs($this->admin);
+        $r = $this->getJson('/api/receipt-checks')->assertOk();
+        $rows = collect($r->json('checks'));
+        expect($r->json('blocking'))->toBe(1)
+            ->and($rows->first()['id'])->toBe($open->id)
+            ->and($rows->firstWhere('id', $open->id))->toMatchArray(['blocks' => true, 'blocks_now' => true])
+            ->and($rows->firstWhere('id', $done->id))->toMatchArray(['blocks' => false, 'blocks_now' => false])
+            ->and($rows->firstWhere('id', $done->id)['order']['status'])->toBe('Entregado');
+    });
+
+    it('uno de hace más de 14 días sigue en la cola si su pedido todavía no se entregó (en «enforce» lo frena); el entregado, no', function () {
+        $old = ['created_at' => now()->subDays(20), 'updated_at' => now()->subDays(20)];
+        $open = CB::revision(CB::pedido('En ruta'), 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')], $old);
+        CB::revision(CB::pedido('Entregado'), 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')], $old);
+        CB::revision(CB::pedido('Cancelado'), 'error', [], $old);
+
+        expect(app(ApprovalQueues::class)->receipts()->pluck('id')->all())->toBe([$open->id])
+            ->and(app(ApprovalQueues::class)->counts()['receipts_blocking'])->toBe(1)
+            ->and(app(ReceiptChecker::class)->deliveryBlockMessage(Order::find($open->order_id)))->toStartWith('No se puede entregar');
+    });
+
+    it('el pago con la tasa rara de hace más de 14 días que sigue sin entregar cuenta en «Tu día», con el número del pedido', function () {
+        $order = CB::pedido('En ruta', ['prepaid_at' => now()->subDays(20)]);
+        DB::table('storefront_orders')->insert(['order_id' => $order->id, 'payment' => 'pago_movil', 'rate' => 300, 'system_rate' => 400, 'total_usd' => 20,
+            'created_at' => now()->subDays(20), 'updated_at' => now()->subDays(20)]);
+        $delivered = CB::pedido('Entregado', ['prepaid_at' => now()->subDays(20)]);
+        DB::table('storefront_orders')->insert(['order_id' => $delivered->id, 'payment' => 'pago_movil', 'rate' => 300, 'system_rate' => 400, 'total_usd' => 20,
+            'created_at' => now()->subDays(20), 'updated_at' => now()->subDays(20)]);
+
+        $counts = app(ApprovalQueues::class)->counts();
+        expect($counts['rate_holds'])->toBe(1)
+            ->and($counts['rate_hold_orders'])->toBe([$order->name])
+            ->and(App\Services\Calendar\Rules\ReminderRules::approvalsText($counts))->toBe('1 pago del formulario con la tasa rara espera tu aprobación.');
+        $task = App\Services\Calendar\Rules\ReminderRules::occurrence('approvals', today()->toDateString(), today()->toDateString(), ['approvals' => $counts]);
+        expect(array_column($task['lines'], 'label'))->toBe([$order->name]);
+    });
+
+    it('al repartidor no se le dice «Borra ese comprobante» (no puede borrar, y otra foto nítida no suelta la borrosa)', function () {
+        $m = fn (Order $o, bool $retry) => app(ReceiptChecker::class)->deliveryBlockMessage($o->fresh(), $retry);
+        $unreadable = CB::pedido();
+        CB::revision($unreadable, 'unreadable', [CB::aviso('unreadable', 'No se lee bien el comprobante: la foto está borrosa.')], ['kind' => 'ilegible']);
+        CB::revision($unreadable, 'ok');
+        $doubt = CB::pedido();
+        CB::revision($doubt, 'warning', [CB::aviso('amount', 'Lectura dudosa (la imagen no se ve del todo bien): el monto podría ser Bs. 700,00.')]);
+        $unclear = CB::pedido();
+        CB::revision($unclear, 'warning', [CB::aviso('date', 'El comprobante es del 01/12/2026, de 14 días antes de subirlo.')], ['extracted' => json_encode(['confianza' => 'media'])]);
+        $other = CB::pedido();
+        CB::revision($other, 'warning', [CB::aviso('destination', 'Lectura dudosa (la imagen no se ve del todo bien): el pago móvil no fue a la cuenta de la empresa.')]);
+
+        foreach ([$unreadable, $doubt, $unclear] as $o) {
+            expect($m($o, false))->toStartWith('No se puede entregar')->not->toContain('Borra ese comprobante')->toEndWith('Pide a administración que lo apruebe o lo borre.')
+                ->and($m($o, true))->toContain('Borra ese comprobante');
+        }
+        expect($m($other, false))->toEndWith('Pide al Admin que lo apruebe o lo borre.')
+            ->and($m($other, true))->toEndWith('o pide al Admin que lo apruebe.');
+    });
+
+    it('el freno de la tasa rara le dice a cada uno qué hacer: al repartidor y a la agencia, sin tasas ni recuadros', function () {
+        $order = CB::pedido('En ruta', ['prepaid_at' => now(), 'deliverer_id' => 30]);
+        DB::table('storefront_orders')->insert(['order_id' => $order->id, 'payment' => 'pago_movil', 'rate' => 300, 'system_rate' => 400, 'total_usd' => 20,
+            'created_at' => now(), 'updated_at' => now()]);
+        CB::revision($order, 'ok');
+        $calle = 'No se puede entregar todavía: el cliente pagó por adelantado con otra tasa y ese pago lo tiene que aprobar el Admin. No entregues el producto:'
+            . ' avísale a la vendedora o al Admin y, cuando lo aprueben, vuelve a marcar «Entregado».';
+        $msg = fn (?string $role) => app(ReceiptChecker::class)->deliveryBlockMessage($order->fresh(), $role !== 'Repartidor', $role);
+
+        expect($msg('Agencia'))->toBe($calle)
+            ->and($msg('Vendedor'))->toEndWith('Ese pago lo tiene que aprobar el Admin: avísale y, cuando lo apruebe, vuelve a marcar «Entregado».')
+            ->and($msg('Vendedor'))->toContain('Bs 300,00')->not->toContain('YA PAGÓ POR ADELANTADO')
+            ->and($msg('Admin'))->toContain('«Aprobar el pago», en el recuadro «YA PAGÓ POR ADELANTADO» del pedido')
+            ->and($msg(null))->toBe($msg('Admin'));
+
+        $rider = PedidosBase::rol('Repartidor', 'Moto', 30);
+        Sanctum::actingAs($rider);
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado'])->assertStatus(422)
+            ->assertJson(['message' => $calle, 'receipt_check_block' => true]);
+
+        Sanctum::actingAs($this->gerente);
+        expect($this->getJson("/api/orders/{$order->id}/receipt-checks")->assertOk()->json('delivery_block'))
+            ->toEndWith('Ese pago lo tiene que aprobar el Admin: avísale y, cuando lo apruebe, vuelve a marcar «Entregado».');
+    });
+
+    it('sin la Binance del sistema, el «solo el Admin lo aprueba» no habla de «5 %»', function () {
+        $order = CB::pedido('En ruta', ['prepaid_at' => now()]);
+        DB::table('storefront_orders')->insert(['order_id' => $order->id, 'payment' => 'pago_movil', 'rate' => 300, 'system_rate' => 0, 'total_usd' => 20,
+            'created_at' => now(), 'updated_at' => now()]);
+        $check = ReceiptCheck::with('order')->find(CB::revision($order, 'ok')->id);
+        expect(ReceiptChecker::adminOnlyApproval($check))->toContain('solo el Admin lo aprueba')->not->toContain('5 %');
+    });
 });
