@@ -1062,11 +1062,23 @@ class MetaDecisions
             }
         };
         $byName = fn (string $name) => (string) (array_search($name, array_map(fn ($set) => (string) $set['name'], $sets), true) ?: '');
-        // (a) siempre: los que ya no muestran anuncios
+        // (a) siempre: los que ya no muestran anuncios. Revisión del botón Aprobar: liveSets también deja fuera los que solo tienen
+        // anuncios de creativos que pierden (o se apagan) en esta ciudad; esos siguen corriendo hasta que se apaguen, y el porqué
+        // lo dice así (no «no le quedan anuncios corriendo»)
         $live = self::liveSets($f, $out, $campaignId, false);
+        $running = [];
+        foreach ($f['ads'] ?? [] as $ad) {
+            if ((string) $ad['campaign_meta_id'] === $campaignId && ($ad['active'] ?? false)) {
+                $running[(string) $ad['adset_meta_id']] = true;
+            }
+        }
         foreach ($sets as $id => $set) {
             if (!isset($live[(string) $id])) {
-                $take((string) $id, ($set['active'] ?? false) ? 'no le quedan anuncios corriendo' : 'Meta no lo está mostrando');
+                $take((string) $id, match (true) {
+                    !($set['active'] ?? false) => 'Meta no lo está mostrando',
+                    isset($running[(string) $id]) => 'sus anuncios pierden aquí (se apagan hoy)',
+                    default => 'no le quedan anuncios corriendo',
+                });
             }
         }
         // (b) siempre: los que la regla 29 ya manda quitar

@@ -46,6 +46,7 @@ class ProductProfiles
 
         return is_array($d) && ($d['date'] ?? null) === $date ? array_values(array_map('intval', $d['ids'] ?? [])) : [];
     }
+
     /** @return array{profile: ?array, personas: list<array>} la ficha y sus buyer personas activos, en orden */
     public static function get(int $productId): array
     {

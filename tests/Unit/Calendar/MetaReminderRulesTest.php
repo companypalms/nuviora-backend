@@ -308,7 +308,7 @@ describe('La ficha obligatoria: «Completa la ficha de …»', function () use (
         $o = $ficha([$falta(['id' => 8, 'product' => 'Comprimax', 'campaigns' => 1, 'lack' => ['Para qué sirve']]), $falta(),
             $falta(['id' => 9, 'product' => 'Termafit', 'campaigns' => 0, 'testing' => true])]);
         expect($o['title'])->toBe('Completa la ficha de 3 productos')
-            ->and($o['details'])->toBe('3 productos se están anunciando y su ficha no está completa. Sin ficha, la IA no les escribe encargos ni landings.')
+            ->and($o['details'])->toBe('3 productos se están anunciando o están en testeo y su ficha no está completa. Sin ficha, la IA no les escribe encargos ni landings.')
             ->and(array_column($o['lines'], 'value', 'label'))->toBe(['Comprimax' => '1 campaña activa', 'DrainBlast' => '2 campañas activas', 'Termafit' => 'En testeo'])
             ->and($o['lines'][0]['note'])->toBe('Le falta: para qué sirve.')
             ->and($o['actions'])->toBe([
@@ -316,6 +316,17 @@ describe('La ficha obligatoria: «Completa la ficha de …»', function () use (
                 ['label' => 'Ficha de DrainBlast', 'link' => '/admin/integraciones?seccion=meta&tab=profile&producto=7'],
                 ['label' => 'Ficha de Termafit', 'link' => '/admin/integraciones?seccion=meta&tab=profile&producto=9'],
             ]);
+    });
+
+    it('el que está en testeo sin campañas prendidas no «se está anunciando»: el texto dice que está en testeo', function () use ($falta, $ficha) {
+        $termafit = $falta(['id' => 9, 'product' => 'Termafit', 'lack' => ['Para qué sirve'], 'campaigns' => 0, 'testing' => true]);
+        $o = $ficha([$termafit]);
+        expect($o['details'])->toBe('Termafit está en testeo y su ficha no está completa. Sin ficha, la IA no le escribe encargos ni landings.')
+            ->and($o['lines'][0]['value'])->toBe('En testeo');
+        $dos = $ficha([$termafit, $falta(['id' => 10, 'product' => 'Wake Easy', 'campaigns' => 0, 'testing' => true])]);
+        expect($dos['details'])->toStartWith('2 productos están en testeo y su ficha no está completa.');
+        // En testeo y ya con una campaña prendida: sí se está anunciando
+        expect($ficha([$falta(['campaigns' => 1, 'testing' => true])])['details'])->toStartWith('DrainBlast se está anunciando y su ficha no está completa.');
     });
 
     it('la ciudad que no puede pedir su batch urgente por la ficha: lo dice, y que no se pausa por eso (no cuenta para el tope)', function () use ($falta, $ficha) {

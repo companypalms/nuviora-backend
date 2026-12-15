@@ -190,6 +190,21 @@ describe('meta-ads-5: cuáles gastos mínimos se quitan al bajar a $25 (MetaDeci
         expect(pisoQuita(null, $f)['total'])->toBe(30.0);
     });
 
+    it('f. el conjunto cuyos anuncios pierden aquí no dice «no le quedan anuncios corriendo»: siguen corriendo hasta que se apaguen', function () {
+        $f = pisoMeta(pisoSets());
+        $d = pisoDecide();
+        // El creativo de B0095 FLEX pierde: su anuncio sigue prendido (active), pero liveSets ya no cuenta su conjunto
+        $d['creatives'][2]['verdict']['key'] = 'loser';
+        expect($f['ads']['12000000000022802']['active'])->toBeTrue();
+        $q = MetaDecisions::floorMins($f, $d, PISO_CCS, $d['campaigns'][PISO_CCS]['numbers']['mins'], 25.0);
+
+        expect(array_column($q['off'], 'why', 'adset'))->toMatchArray([
+            'B0091 FLEX' => 'no le quedan anuncios corriendo',             // de verdad sin anuncios prendidos
+            'B0095 FLEX' => 'sus anuncios pierden aquí (se apagan hoy)',
+        ])
+            ->and(array_column($q['off'], 'why'))->not->toContain('ya se probó (' . $d['adsets']['f2']['label'] . ')');
+    });
+
     it('la decisión de bajar al mínimo lleva los que no caben a los números de la ciudad (y solo esa)', function () {
         $d = pisoDecide();
         // Aquí la campaña gana: no baja, y no se calcula
@@ -518,7 +533,7 @@ describe('meta-ads-5: «Aprobar y cambiar en Meta» quita los mínimos y despué
         expect($plan['problems'])->toBe([])->and($plan['ready'])->toBeTrue()
             ->and($plan['mins'])->toBe([['id' => '160', 'name' => 'B0160', 'min' => 9.0, 'todo' => true, 'note' => null],
                 ['id' => '164', 'name' => 'B0164', 'min' => 9.0, 'todo' => true, 'note' => null]])
-            ->and($plan['mins_left'])->toBe(18.0)
+            ->and($plan['mins_left'])->toBe(18.0)->and($plan['mins_fit'])->toBeTrue()
             ->and($plan['checks'])->toContain('Que, quitando los gastos mínimos de la misión, los que quedan quepan en el presupuesto nuevo.');
         // El plan solo lee
         expect(MetaAction::count())->toBe(0);
@@ -528,7 +543,10 @@ describe('meta-ads-5: «Aprobar y cambiar en Meta» quita los mínimos y despué
         DB::table('meta_adsets')->whereIn('meta_id', ['170', '180'])->update(['meta' => json_encode(['daily_min_spend_target' => '1500'])]);
         $meta = metaPiso();
 
-        expect(planPiso($meta)['problems'])->toBe(['Aun quitando los gastos mínimos de la misión, los de sus otros conjuntos suman $30,00: con $25,00 no caben. Vuelve a analizar.'])
+        $plan = planPiso($meta);
+        expect($plan['problems'])->toBe(['Aun quitando los gastos mínimos de la misión, los de sus otros conjuntos suman $30,00: con $25,00 no caben. Vuelve a analizar.'])
+            // Revisión: la ventana no dice «caben» a la vez que el "no" (solo lo dice con mins_fit)
+            ->and($plan['mins_left'])->toBe(30.0)->and($plan['to'])->toBe(25.0)->and($plan['mins_fit'])->toBeFalse()->and($plan['ready'])->toBeFalse()
             ->and(fn () => aprobarPiso($meta))->toThrow(\Illuminate\Validation\ValidationException::class);
         expect(array_column($meta->calls, 0))->not->toContain('adsetMin')->not->toContain('campaignBudget')
             ->and(MetaAction::count())->toBe(0);

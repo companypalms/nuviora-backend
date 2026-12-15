@@ -256,7 +256,14 @@ final class MetaReminderRules
         $one = $n === 1;
         $cities = array_merge(...array_column($missing, 'blocked'));
         $out['title'] = 'Completa la ficha de ' . ($one ? $missing[0]['product'] : "{$n} productos");
-        $out['details'] = ($one ? "{$missing[0]['product']} se está anunciando" : "{$n} productos se están anunciando") . ' y su ficha no está completa. Sin ficha, la IA no '
+        // Revisión: el que está en testeo sin campañas prendidas todavía no se anuncia; el texto no lo dice como si ya estuviera en Meta
+        $advertised = count(array_filter($missing, fn ($m) => ($m['campaigns'] ?? 0) > 0));
+        $who = match (true) {
+            $advertised === $n => $one ? "{$missing[0]['product']} se está anunciando" : "{$n} productos se están anunciando",
+            $advertised === 0 => $one ? "{$missing[0]['product']} está en testeo" : "{$n} productos están en testeo",
+            default => "{$n} productos se están anunciando o están en testeo",
+        };
+        $out['details'] = $who . ' y su ficha no está completa. Sin ficha, la IA no '
             . ($one ? 'le' : 'les') . ' escribe encargos ni landings.'
             . ($cities === [] ? '' : (count($cities) === 1 ? ' Mientras falte, esa ciudad no se pausa por eso' : ' Mientras falte, esas ciudades no se pausan por eso')
                 . ': la ficha no cuenta para tu tope de «Reglas».');

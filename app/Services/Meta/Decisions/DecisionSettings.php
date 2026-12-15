@@ -110,8 +110,9 @@ class DecisionSettings
         // y se esperan estos días cerrados a que llegue
         'batch_wait_days' => [3, 1, 14],
         // .233, el tope (meta-ads-3; el dueño todavía no lo eligió: se deja como número de «Reglas»): una ciudad con el pedido urgente
-        // bloqueado (no se pudo pedir: producto Malo, sin ángulo, sin ficha ni creativo libre) que lleva estos días cerrados así y
-        // en esos días no dejó dinero (compras × BE − gasto ≤ 0, la cuenta de la .126) se pausa. 0 = nunca (sin tope)
+        // bloqueado (no se pudo pedir: producto Malo, sin ángulo, sin ciudad o batch descartado) que lleva estos días cerrados así
+        // y en esos días no dejó dinero (compras × BE − gasto ≤ 0, la cuenta de la .126) se pausa. 0 = nunca (sin tope). La ficha
+        // obligatoria (dueño, 15/12/2026): la ficha que falta no cuenta, ni los días ni la pausa (BatchAsks::isProfile)
         'batch_blocked_max_days' => [7, 0, 60],
         'chronic_min_cpa' => [5, 1, 500],         // .186: 10 → 5×C
         'drop_min_batches' => [1, 0, 20],         // .186: 2 → 1 batch nuevo

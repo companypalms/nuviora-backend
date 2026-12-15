@@ -72,6 +72,8 @@ class MetaApply
             // meta-ads-5: los gastos mínimos que se quitan antes de bajar (leídos en Meta ahora) y lo que suman los que quedan
             'mins' => array_map(fn ($m) => ['id' => $m['id'], 'name' => $m['name'], 'min' => $m['min'], 'todo' => $m['todo'], 'note' => $m['note']], $ctx['mins']),
             'mins_left' => $ctx['min_spend'],
+            // Revisión del botón Aprobar: si los que quedan caben (la ventana solo dice «caben» cuando es así; si no, sale el "no")
+            'mins_fit' => ApplyRules::minsFit($to, $ctx['min_spend']),
         ];
     }
 

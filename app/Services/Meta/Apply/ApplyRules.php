@@ -113,7 +113,7 @@ class ApplyRules
         if ($unread = array_values(array_filter($mins, fn ($m) => ($m['error'] ?? null) !== null))) {
             $out[] = 'No se pudo leer en Meta «' . ($unread[0]['name'] ?? $unread[0]['id']) . '»: ' . rtrim((string) $unread[0]['error'], '.') . '. Vuelve a intentarlo en unos minutos.';
         }
-        if (!$up && $c['min_spend'] > 0 && $c['to'] < $c['min_spend']) {
+        if (!$up && !self::minsFit($c['to'], $c['min_spend'])) {
             $out[] = $mins
                 ? 'Aun quitando los gastos mínimos de la misión, los de sus otros conjuntos suman ' . AdRules::money($c['min_spend']) . ': con '
                     . AdRules::money($c['to']) . ' no caben. Vuelve a analizar.'
@@ -168,6 +168,15 @@ class ApplyRules
         }
 
         return [];
+    }
+
+    /**
+     * Los gastos mínimos que quedan ($minSpend) caben en el presupuesto nuevo: Meta no deja que sumen más. Revisión del botón
+     * Aprobar: lo usan el "no" de arriba y la ventana de «Aprobar» (MetaApply::plan, mins_fit), para que nunca digan lo contrario.
+     */
+    public static function minsFit(float $to, float $minSpend): bool
+    {
+        return $minSpend <= 0 || $to >= $minSpend;
     }
 
     /** Cuánto cambia, en %. */
