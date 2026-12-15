@@ -850,3 +850,26 @@ describe('revisión: el teléfono que cambió', function () {
         expect(arbAlarmas('phone_changed')->map(fn ($a) => (int) $a->order_id)->all())->toBe([1453]);
     });
 });
+
+describe('revisión: la forma C con un capture que no deja ver la cuenta', function () {
+    it('2 o más entregas de un motorizado en la semana con un pago que no deja ver a qué cuenta fue', function () {
+        arbEncender();
+        $issues = [
+            'no_se_ve' => [['level' => 'warning', 'code' => 'destination', 'text' => 'No se ve a qué teléfono ni cédula se hizo el pago.']],
+            'dudosa' => [['level' => 'warning', 'code' => 'destination', 'text' => 'Lectura dudosa (la imagen no se ve del todo bien): el pago móvil no fue a la cuenta de la empresa: 04147776655.']],
+            'parecido' => [['level' => 'warning', 'code' => 'destination', 'text' => 'No se lee con seguridad a quién se hizo el pago: se leyó que 0414…, parecido al de la empresa. Revisa la foto.']],
+        ];
+        foreach ([[1361, 'Pedro', 'no_se_ve'], [1362, 'Pedro', 'dudosa'], [1363, 'Pedro', 'no_se_ve'], [1364, 'María', 'no_se_ve'], [1365, 'María', 'parecido'],
+            [1366, 'Luis', 'parecido'], [1367, 'Luis', 'parecido']] as $i => [$o, $rider, $kind]) {
+            arbPedido($o, 4, 5, ['delivered_at' => now()->subDays(2), 'rider_name' => $rider]);
+            DB::table('receipt_checks')->insert(['payment_receipt_id' => 100 + $i, 'order_id' => $o, 'status' => 'warning', 'issues' => json_encode($issues[$kind]),
+                'created_at' => now()->subDays(2), 'updated_at' => now()]);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('receipt_unclear');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP · Pedro: 3 entregas esta semana con un pago que no deja ver a qué cuenta fue')
+            ->and(arbLineas($a[0]))->toContain('#1361', '#1362', '#1363')
+            ->and($a[0]->evidence)->not->toContain('7776655');
+    });
+});

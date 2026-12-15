@@ -62,6 +62,7 @@ final class TheftAlarms
         'many_departures' => 'Un pedido que sale y sale sin entregarse',
         'fast_arrive' => '«Llegó» muy rápido o fuera de horario',
         'receipt_other_account' => 'Entregado con un pago a otra cuenta',
+        'receipt_unclear' => 'Entregas con un pago que no deja ver a qué cuenta fue', // revisión: el capture recortado
         'phone_changed' => 'El teléfono del cliente cambió después de salir',
     ];
 
@@ -156,7 +157,7 @@ final class TheftAlarms
         $cities = DB::table('warehouses')->whereNotNull('user_id')->whereIn('user_id', $agencies->keys()->all())->pluck('city_id', 'user_id');
         $n = 0;
         foreach (['riderReturns', 'riderUnreturned', 'staleAssign', 'noveltyNoDeparture', 'failAfterArrive', 'manyDepartures', 'fastArrive',
-            'receiptOtherAccount', 'phoneChanged'] as $signal) {
+            'receiptOtherAccount', 'receiptUnclear', 'phoneChanged'] as $signal) {
             try {
                 $n += $this->{$signal}($agencies, $cities);
             } catch (\Throwable $e) {
@@ -669,6 +670,58 @@ final class TheftAlarms
                     $group->contains(fn ($c) => $c->reviewed_at !== null) ? 'Alguien aprobó ese comprobante a mano.' : null,
                     'Mira el comprobante en el pedido y búscalo en la conciliación: si el dinero no llegó a la empresa, lo cobró otro.',
                 ]], 85, null, (int) $orderId);
+        }
+
+        return $n;
+    }
+
+    /**
+     * Revisión (las tres revisiones del 15/12/2026): la forma C se salta con un capture recortado: si no se ve a qué teléfono,
+     * cuenta o correo se pagó, la revisión de comprobantes solo da un aviso (no el fallo de receiptOtherAccount). Uno solo
+     * puede ser una foto mala; 2 o más entregas de un mismo motorizado en la semana (o de la agencia, sin motorizado anotado)
+     * es una alarma, con menos gravedad. Cuenta también la lectura dudosa de «no fue a la cuenta de la empresa»; no el número
+     * que se parece al de la empresa ni el de una cuenta que sí es de la empresa. No muestra lo que se leyó.
+     */
+    private function receiptUnclear(Collection $agencies): int
+    {
+        $orders = DB::table('orders')->where('status_id', $this->statusId(OrderStatus::ENTREGADO))->whereNotNull('agency_id')
+            ->where('delivered_at', '>=', now()->subDays(7))->get(['id', 'agency_id', 'rider_name'])->keyBy('id');
+        if ($orders->isEmpty()) {
+            return 0;
+        }
+        $issuesOf = fn ($c) => collect(json_decode((string) $c->issues, true) ?: [])->filter(fn ($i) => is_array($i) && ($i['code'] ?? null) === 'destination');
+        $checks = DB::table('receipt_checks')->whereIn('order_id', $orders->keys()->all())->get(['order_id', 'issues', 'reviewed_at'])->groupBy('order_id');
+        $groups = [];
+        foreach ($checks as $orderId => $group) {
+            $issues = $group->flatMap(fn ($c) => $issuesOf($c)->all());
+            $unclear = $issues->contains(fn ($i) => in_array($i['level'] ?? null, ['warning', 'warn'], true)
+                && (str_starts_with((string) ($i['text'] ?? ''), 'No se ve a qué') || str_starts_with((string) ($i['text'] ?? ''), 'Lectura dudosa')));
+            if (!$unclear || $issues->contains(fn ($i) => ($i['level'] ?? null) === 'fail')) {
+                continue; // un fallo claro ya es receiptOtherAccount
+            }
+            $o = $orders[$orderId];
+            $rider = AgencyRiders::clean($o->rider_name);
+            $k = (int) $o->agency_id . '|' . ($rider !== null ? AgencyRiders::key($rider) : '');
+            $groups[$k] ??= ['agency' => (int) $o->agency_id, 'rider' => $rider, 'orders' => [], 'approved' => 0];
+            $groups[$k]['orders'][] = (int) $orderId;
+            $groups[$k]['approved'] += $group->contains(fn ($c) => $c->reviewed_at !== null) ? 1 : 0;
+        }
+        $n = 0;
+        foreach ($groups as $k => $g) {
+            if (count($g['orders']) < 2) {
+                continue;
+            }
+            $agency = (string) ($agencies[$g['agency']] ?? 'Una agencia');
+            $labels = $this->orderLabels($g['orders']);
+            $count = count($g['orders']);
+            $lines = array_map(fn (int $id) => $labels[$id] ?? "#{$id}", array_slice($g['orders'], 0, 10));
+            $lines[] = 'La revisión de comprobantes no pudo leer a qué cuenta fue el pago (capture recortado o borroso).';
+            $lines[] = $g['approved'] ? "Alguien aprobó a mano {$g['approved']} de esos comprobantes." : null;
+            $lines[] = 'Búscalos en la conciliación: si el dinero no llegó a la empresa, lo cobró otro.';
+            $n += Watchman::raiseFor('receipt_unclear', 'receipt_unclear|' . mb_substr($k, 0, 70), $g['orders'], $g['agency'],
+                $agency . ($g['rider'] !== null ? " · {$g['rider']}" : ' (' . mb_strtolower(AgencyRiders::NONE) . ')')
+                . ": {$count} entregas esta semana con un pago que no deja ver a qué cuenta fue",
+                ['lines' => $lines] + ($g['rider'] !== null ? ['rider' => $g['rider']] : []), min(80, 55 + 5 * $count));
         }
 
         return $n;
