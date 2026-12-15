@@ -144,3 +144,47 @@ describe('lo que no cambia con la .229', function () {
         expect(menu222($this, $order)[0])->toEqualCanonicalizing(['Asignar a agencia', 'Asignado a repartidor', 'Novedades']);
     });
 });
+
+// .229 (pedidos-9; dueño, 14/12/2026: el menú del Admin no ofrece estados sin columna, y «Rechazado» tiene la suya). Los 20
+// estados con columna en el tablero del Admin, el Gerente y el Master (secciones/pedidos-y-reparto › regla 6), en su orden.
+const COLUMNAS229 = ['Novedades', 'Novedad Solucionada', 'Nuevo', 'Sin Stock', 'Reprogramado para hoy', 'Asignado a vendedor', 'Llamado 1',
+    'Llamado 2', 'Llamado 3', 'Esperando Ubicacion', 'Confirmado', 'Pendiente de asignación a agencia', 'Asignar a agencia',
+    'Asignado a repartidor', 'En ruta', 'Programado para mas tarde', 'Programado para otro dia', 'Entregado', 'Cancelado', 'Rechazado'];
+
+describe('el menú del Admin, el Gerente y el Master (.229, pedidos-9)', function () {
+    beforeEach(function () {
+        // los de la lista compartida con usuarios, tiendas y monedas (StatusSeeder): 28 en total
+        foreach ([26 => 'Activo', 27 => 'Inactivo', 28 => 'Por aprobar entrega'] as $id => $description) {
+            DB::table('statuses')->insert(['id' => $id, 'description' => $description]);
+        }
+    });
+
+    it('el Admin, en «Llamado 1» con el pago y el link: exactamente los 20 con columna, con «Rechazado»', function () {
+        Sanctum::actingAs(PedidosBase::rol('Admin'));
+        $order = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+
+        $statuses = menu222($this, $order)[0];
+        expect($statuses)->toEqualCanonicalizing(COLUMNAS229)
+            ->and($statuses)->not->toContain('Activo', 'Inactivo', 'Reprogramado', 'Por aprobar entrega', 'Por aprobar rechazo',
+                'Por aprobar cambio de ubicacion', 'Cambio de ubicacion', 'Asignar repartidor');
+    });
+
+    it('el Gerente y el Master, el mismo pedido: los mismos 20', function () {
+        $order = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+
+        foreach (['Gerente', 'Master'] as $rol) {
+            Sanctum::actingAs(PedidosBase::rol($rol));
+            expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS229);
+        }
+    });
+
+    it('un pedido que ya está en un estado viejo lo muestra (marcado) y los 20 de siempre', function () {
+        Sanctum::actingAs(PedidosBase::rol('Admin'));
+        $order = PedidosBase::pedidoEn('Reprogramado', ['agent_id' => 7, 'location' => MAPS222]);
+        pago222($order, 50);
+
+        expect(menu222($this, $order)[0])->toEqualCanonicalizing([...COLUMNAS229, 'Reprogramado']);
+    });
+});

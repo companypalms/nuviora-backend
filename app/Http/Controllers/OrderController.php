@@ -2696,7 +2696,13 @@ class OrderController extends Controller
         }
         
         $allowedByFlow = $transitions ? ($transitionsNormalized[strtolower(trim($currentStatus))] ?? []) : $allStatuses->pluck('description')->toArray();
-        
+        // .229 (pedidos-9; dueño, 14/12/2026): el Admin, el Gerente y el Master ven solo los estados que tienen columna en su
+        // tablero (con «Rechazado»): ya no Activo, Inactivo, Reprogramado, los «Por aprobar…» ni Cambio de ubicacion. El que
+        // tiene el pedido sale igual, marcado (abajo). Lo filtra el menú: el servidor no lo vuelve a revisar al guardar.
+        if (in_array($userRole, $superRoles, true)) {
+            $allowedByFlow = OrderStatus::SUPERVISOR_COLUMNS;
+        }
+
         // Business validations
         $totalPaid = $order->payments->sum('amount');
         $currentTotal = $order->current_total_price ?? 0;

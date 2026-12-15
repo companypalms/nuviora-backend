@@ -33,6 +33,35 @@ class OrderStatus
     public const PENDIENTE_AGENCIA           = 'Pendiente de asignación a agencia';
 
     /**
+     * .229 (pedidos-9; dueño, 14/12/2026: el menú de estados no ofrece estados sin columna, y «Rechazado» tiene la suya): los 20
+     * estados con columna en el tablero del Admin, el Gerente y el Master, en el orden de la pantalla. El menú de estados de esos
+     * tres ofrece solo estos (más el que ya tiene el pedido). TIENE QUE COINCIDIR con las columnas fijas de
+     * nuviora-frontend/src/pages/Orders.tsx (secciones/pedidos-y-reparto › regla 6).
+     */
+    public const SUPERVISOR_COLUMNS = [
+        self::NOVEDADES,
+        self::NOVEDAD_SOLUCIONADA,
+        self::NUEVO,
+        self::SIN_STOCK,
+        self::REPROGRAMADO_HOY,
+        self::ASIGNADO_VENDEDOR,
+        self::LLAMADO_1,
+        self::LLAMADO_2,
+        self::LLAMADO_3,
+        self::ESPERANDO_UBICACION,
+        'Confirmado',
+        self::PENDIENTE_AGENCIA,
+        self::ASIGNAR_A_AGENCIA,
+        self::ASIGNADO_A_REPARTIDOR,
+        self::EN_RUTA,
+        self::PROGRAMADO_MAS_TARDE,
+        self::PROGRAMADO_OTRO_DIA,
+        self::ENTREGADO,
+        self::CANCELADO,
+        self::RECHAZADO,
+    ];
+
+    /**
      * Terminating statuses where the order is considered "finished" or "stopped".
      */
     public const TERMINAL_STATUSES = [
