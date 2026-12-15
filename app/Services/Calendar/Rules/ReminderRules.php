@@ -135,6 +135,14 @@ final class ReminderRules
             'help' => 'Cada noche el vigilante revisa todo el inventario: el libro, lo que vuelve de la calle, los conteos, las recepciones y los mensajes de los clientes de los pedidos que volvieron. Te deja aquí lo sospechoso, con su prueba y qué hacer. Nunca mueve stock ni cobra: tú decides.',
             'link' => '/conteos-agencias',
         ],
+        // S8 (dueño, 15/12/2026: «los motorizados… dicen que el cliente no quiso recibir, cuando el cliente sí recibió»): las
+        // alarmas de robo, todas en una sola tarea (solo sale si hay alguna por decidir)
+        'inventory_security' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Seguridad del inventario',
+            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven o «Por confirmar» que no se confirman, un «Llegó» raro, lo que llega corto al recibir, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia.',
+            'link' => '/conteos-agencias',
+        ],
         // .208 (dueño, 05/12/2026): el conteo sorpresa de los miércoles, por aprobar (solo sale si hay alguno)
         'surprise_count' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
@@ -562,6 +570,21 @@ final class ReminderRules
                 $out['lines'] = array_map(fn (array $f) => ['label' => $f['titulo'], 'value' => ['alta' => 'Grave', 'media' => 'Revisar', 'baja' => 'Detalle'][$f['gravedad']] ?? '',
                     'note' => trim($f['prueba'] . ' → ' . $f['que_hacer'], ' →')], array_slice($report['findings'], 0, 20));
                 $out['actions'] = [['label' => 'Ir al vigilante', 'link' => $rule['link']]];
+                break;
+
+            case 'inventory_security':
+                // S8: las alarmas de robo que esperan «Es real» o «Falsa alarma». Si salió el reporte completo del vigilante (con el
+                // punto cero), ya las trae y esta no sale
+                $security = $isToday ? ($facts['inventory_security'] ?? null) : null;
+                if (!$security || (int) $security['count'] === 0 || !empty($facts['inventory_watch'])) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $out['title'] = "Seguridad del inventario: {$security['count']} por decidir";
+                $out['details'] = 'Cada una trae su prueba. Márcala «Es real» o «Falsa alarma» aquí mismo.';
+                $out['lines'] = array_map(fn (array $a) => ['label' => $a['title'], 'value' => $a['score'] >= 80 ? 'Grave' : 'Revisar', 'note' => $a['kind_label']],
+                    array_slice($security['items'], 0, 20));
+                $out['actions'] = [['label' => 'Decidir aquí', 'security' => true], ['label' => 'Ir al vigilante', 'link' => $rule['link']]];
                 break;
 
             case 'stock_counts':

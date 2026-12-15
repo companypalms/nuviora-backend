@@ -52,6 +52,7 @@ final class DayPlan
         'receipt_check' => ['priority' => 'alta', 'minutes' => 10],
         'stock_counts' => ['priority' => 'alta', 'minutes' => 15],
         'inventory_watch' => ['priority' => 'alta', 'minutes' => 10],
+        'inventory_security' => ['priority' => 'alta', 'minutes' => 10], // S8: las alarmas de robo
         'surprise_count' => ['priority' => 'media', 'minutes' => 2],
         'inventory_radiography' => ['priority' => 'media', 'minutes' => 5],
         'inventory' => ['priority' => 'normal', 'minutes' => 10],

@@ -230,3 +230,12 @@ it('con el vigilante apagado no aprende ni propone, y nunca cambia una regla', f
     app(Learner::class)->run();
     expect(DB::table('settings')->count())->toBe($settings);
 });
+
+it('S8: la radiografía le pasa a la IA lo que el dueño decidió de cada alerta, sin el nombre del motorizado', function () {
+    DB::table('custody_alerts')->insert(['kind' => 'rider_returns', 'fingerprint' => 'rider_returns|4|pedro', 'agency_id' => 4,
+        'title' => 'PYP · Pedro: 60 % de sus salidas no se entregaron esta semana', 'evidence' => json_encode(['lines' => [], 'riders' => ['Pedro']]),
+        'score' => 80, 'status' => 'real', 'note' => 'Lo hablé con PYP', 'created_at' => now()->subDays(2), 'updated_at' => now()]);
+    expect(app(Learner::class)->agencyFacts(4, 2, 'PYP')['alertas_de_8_semanas'])->toBe([[
+        'que' => 'PYP · [motorizado]: 60 % de sus salidas no se entregaron esta semana', 'decision_del_dueno' => 'es real', 'nota' => 'Lo hablé con PYP',
+    ]]);
+});

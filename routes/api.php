@@ -408,6 +408,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/inventory-watch', [\App\Http\Controllers\InventoryWatchController::class, 'index']);
         Route::post('/inventory-watch/alerts/{id}/decide', [\App\Http\Controllers\InventoryWatchController::class, 'decide']);
         Route::post('/inventory-watch/toggle', [\App\Http\Controllers\InventoryWatchController::class, 'toggle']);
+        // S8: las alarmas de robo, con su propio interruptor (sin el punto cero)
+        Route::get('/inventory-watch/alarms', [\App\Http\Controllers\InventoryWatchController::class, 'alarms']);
+        Route::post('/inventory-watch/alarms', [\App\Http\Controllers\InventoryWatchController::class, 'setAlarms']);
         // .208: el conteo sorpresa (lo aprueba el dueño)
         Route::post('/inventory-watch/proposals/{id}/approve', [\App\Http\Controllers\InventoryWatchController::class, 'approve']);
         Route::post('/inventory-watch/proposals/{id}/dismiss', [\App\Http\Controllers\InventoryWatchController::class, 'dismiss']);
