@@ -111,7 +111,7 @@ class ApplyRules
         // meta-ads-5: los gastos mínimos que la misión quita antes de bajar se tienen que poder leer en Meta
         $mins = $c['mins'] ?? [];
         if ($unread = array_values(array_filter($mins, fn ($m) => ($m['error'] ?? null) !== null))) {
-            $out[] = 'No se pudo leer en Meta «' . ($unread[0]['name'] ?? $unread[0]['id']) . "»: {$unread[0]['error']}. Vuelve a intentarlo en unos minutos.";
+            $out[] = 'No se pudo leer en Meta «' . ($unread[0]['name'] ?? $unread[0]['id']) . '»: ' . rtrim((string) $unread[0]['error'], '.') . '. Vuelve a intentarlo en unos minutos.';
         }
         if (!$up && $c['min_spend'] > 0 && $c['to'] < $c['min_spend']) {
             $out[] = $mins

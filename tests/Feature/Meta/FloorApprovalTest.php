@@ -35,8 +35,9 @@ function piso233Ventanas(float $spend, float $purchases): array
 /**
  * Las decisiones de hoy (14/12). Del 03 al 06/12 ganaba ($40 y 10 compras por día); desde el 07/12 gasta $106,80 y vende 13
  * ($8,22 por compra, encima del BE). El 10/12 entró B0187: ya tuvo sus 2 días cerrados y no se recuperó. Nada en la banca.
+ * $mins: el gasto mínimo de cada batch ("B0187 FLEX" => 10.0); sin él, ninguno tiene.
  */
-function piso233Decisiones(array $budgetEvents = []): array
+function piso233Decisiones(array $budgetEvents = [], array $mins = []): array
 {
     $daily = [];
     for ($d = '2026-12-03'; $d <= '2026-12-13'; $d = date('Y-m-d', strtotime("{$d} +1 day"))) {
@@ -54,7 +55,7 @@ function piso233Decisiones(array $budgetEvents = []): array
         $setId = "piso{$n}";
         $adId = '12022500000020' . $n;
         $meta['adsets'][$setId] = ['meta_id' => $setId, 'name' => $name, 'campaign_meta_id' => PISO233_CCS, 'active' => true, 'missing' => false, 'batch_code' => null,
-            'angle_code' => null, 'concept' => null, 'stage' => null, 'min_spend' => 0.0, 'created_time' => $created, 'windows' => []];
+            'angle_code' => null, 'concept' => null, 'stage' => null, 'min_spend' => (float) ($mins[$name] ?? 0.0), 'created_time' => $created, 'windows' => []];
         $meta['ads'][$adId] = ['id' => $n, 'meta_id' => $adId, 'name' => "C09{$n}0 FLEX", 'campaign_meta_id' => PISO233_CCS, 'adset_meta_id' => $setId, 'creative_id' => $n,
             'creative_type' => 'video', 'video_length' => null, 'angle_code' => null, 'batch_code' => null, 'active' => true, 'created_time' => $created,
             'windows' => piso233Ventanas(60.0, 10)];
@@ -210,6 +211,26 @@ describe('revisión de la .233: «Baja el presupuesto a $25» se aprueba de punt
             ->and((new FakeChangeGateway())->campaign(PISO233_CCS)['daily_budget'])->toBe(2500)
             ->and(MetaApply::present($action)['text'])->toBe('Hecho en Meta por el sistema: $106,80 → $25,00 por día.')
             ->and(MetaAnalysis::find($analysis->id)->marks[$key]['status'])->toBe('done');
+    });
+
+    // meta-ads-5 (la versión del botón Aprobar): con $10,00 de mínimo en cada batch ($30,00), en $25,00 no caben. Aquí los tres
+    // venden a $6,00 (los tres son «el mejor» de la regla 29): igual hay que quitar uno, y la misión guardada lo lleva a «Aprobar»
+    it('con gastos mínimos que no caben en $25, la decisión los lleva hasta la misión guardada y su «Aprobar»', function () {
+        $decisions = piso233Decisiones([], ['B0090 FLEX' => 10.0, 'B0126 FLEX' => 10.0, 'B0187 FLEX' => 10.0]);
+        $fm = $decisions[1146]['campaigns'][PISO233_CCS]['numbers']['floor_mins'];
+        expect($decisions[1146]['campaigns'][PISO233_CCS]['action']['floor'] ?? null)->toBeTrue()
+            ->and($fm['total'])->toBe(30.0)->and($fm['left'])->toBe(20.0)->and($fm['off'])->toHaveCount(1)
+            ->and($fm['off'][0]['why'])->toBe('es el mejor, pero con $25,00 no cabe')
+            ->and($fm['stay'])->toHaveCount(2);
+
+        $analysis = piso233Analisis($decisions);
+        $key = '1146:' . PISO233_CCS . ':decrease';
+        $urgent = collect(MetaAnalysis::find($analysis->id)->urgent);
+        $m = $urgent->firstWhere('key', $key);
+        expect($m['budget'])->toEqual(['campaign' => PISO233_CCS, 'from' => 106.8, 'to' => 25.0, 'floor' => true,
+                'mins' => [['id' => $fm['off'][0]['id'], 'adset' => $fm['off'][0]['adset'], 'min' => 10.0]]])
+            ->and($m['steps'][1])->toStartWith('Primero quita el gasto mínimo de «' . $fm['off'][0]['adset'] . '» ($10,00): en ese conjunto,')
+            ->and($urgent->where('kind', 'min_spend')->all())->toBe([]);
     });
 
     it('la marca es lo único que la deja pasar: la misma bajada sin ella sigue saliendo «El cambio es de más de 20 %»', function () {

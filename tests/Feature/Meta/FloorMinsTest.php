@@ -268,6 +268,8 @@ function metaPiso(array $mins = []): ChangeGateway
         public int $budget = 9000;
         /** @var list<string> los conjuntos a los que Meta no les deja quitar el mínimo */
         public array $fail = [];
+        /** @var list<string> los conjuntos que Meta no deja leer */
+        public array $unreadable = [];
 
         public function __construct(public array $mins)
         {
@@ -295,6 +297,9 @@ function metaPiso(array $mins = []): ChangeGateway
         public function read(string $objectId, string $fields): array
         {
             $this->calls[] = ['read', $objectId];
+            if (in_array($objectId, $this->unreadable, true)) {
+                throw new MetaApiException(MetaApiException::TIMEOUT, 'Meta no respondió a tiempo.');
+            }
 
             return ['id' => $objectId, 'name' => "B0{$objectId}", 'status' => 'ACTIVE', 'effective_status' => 'ACTIVE', 'daily_min_spend_target' => (string) $this->mins[$objectId]];
         }
@@ -527,6 +532,11 @@ describe('meta-ads-5: «Aprobar y cambiar en Meta» quita los mínimos y despué
             ->and(fn () => aprobarPiso($meta))->toThrow(\Illuminate\Validation\ValidationException::class);
         expect(array_column($meta->calls, 0))->not->toContain('adsetMin')->not->toContain('campaignBudget')
             ->and(MetaAction::count())->toBe(0);
+
+        DB::table('meta_adsets')->whereIn('meta_id', ['170', '180'])->update(['meta' => json_encode(['daily_min_spend_target' => '900'])]);
+        $meta = metaPiso();
+        $meta->unreadable = ['164'];
+        expect(planPiso($meta)['problems'])->toBe(['No se pudo leer en Meta «B0164»: Meta no respondió a tiempo. Vuelve a intentarlo en unos minutos.']);
     });
 
     it('un conjunto prendido que Meta todavía no muestra (en revisión) también cuenta, igual que en la misión', function () {
