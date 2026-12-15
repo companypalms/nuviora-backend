@@ -70,7 +70,7 @@ beforeEach(function () {
     Schema::create('receipt_checks', fn ($t) => [$t->id(), $t->unsignedBigInteger('payment_receipt_id'), $t->unsignedBigInteger('order_id'), $t->string('status', 16)->default('pending'),
         $t->string('kind', 16)->nullable(), $t->json('issues')->nullable(), $t->unsignedBigInteger('reviewed_by')->nullable(), $t->timestamp('reviewed_at')->nullable(), $t->timestamps()]);
     Schema::create('whatsapp_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('client_id')->nullable(), $t->unsignedBigInteger('order_id')->nullable(),
-        $t->text('body')->nullable(), $t->boolean('is_from_client')->default(true), $t->string('message_type')->nullable(), $t->timestamps()]);
+        $t->text('body')->nullable(), $t->json('media')->nullable(), $t->boolean('is_from_client')->default(true), $t->string('message_type')->nullable(), $t->timestamps()]);
     Schema::create('notifications', fn ($t) => [$t->uuid('id')->primary(), $t->string('type'), $t->morphs('notifiable'), $t->text('data'), $t->timestamp('read_at')->nullable(), $t->timestamps()]);
     Schema::create('stock_counts', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('agency_id')->nullable(), $t->string('kind', 10)->default('weekly'),
         $t->string('status', 12)->default('open'), $t->timestamp('submitted_at')->nullable(), $t->timestamps()]);
@@ -1008,5 +1008,63 @@ describe('revisión: muchos rechazos por agencia', function () {
         }
         app(Watchman::class)->run();
         expect(arbAlarmas('post_street_returns'))->toHaveCount(0);
+    });
+});
+
+describe('revisión: lo que la IA lee del cliente', function () {
+    /** Todo lo que se mandó a la IA (de mentira), en un texto. */
+    function arbLeido(): string
+    {
+        return collect(Http::recorded())->map(fn ($p) => json_encode($p[0]->data(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES))->implode("
+");
+    }
+
+    /** Un pedido que volvió ayer, con su cliente, su motorizado y lo que escribió el cliente. */
+    function arbConversacion(int $o, array $cliente, ?string $motorizado, array $mensajes): void
+    {
+        DB::table('clients')->insert(['id' => $o] + $cliente);
+        arbPedido($o, 4, 7, ['client_id' => $o]);
+        arbCaso($o, 4, ['rider_name' => $motorizado, 'created_at' => now()->subDay(), 'left_at' => now()->subDay()->subHours(2)]);
+        foreach ($mensajes as $i => $m) {
+            DB::table('whatsapp_messages')->insert(['client_id' => $o, 'order_id' => $o, 'is_from_client' => true, 'created_at' => now()->subHours(20)->addMinutes($i),
+                'updated_at' => now()] + (is_array($m) ? $m : ['body' => $m]));
+        }
+    }
+
+    it('el nombre del motorizado o del cliente nunca tapa las palabras que prueban la entrega', function () {
+        arbEncender();
+        arbIa();
+        arbConversacion(6001, ['first_name' => 'Ana', 'last_name' => 'Del Valle', 'address1' => 'Calle 5, recibe el vigilante después de las 5'], 'Llegó Gracias Recibí', [
+            'Ya me llegó el paquete del motorizado, gracias. Lo recibí',
+            'Ya lo recibió el vigilante del edificio, después le pago. Saludos, Ana del Valle',
+        ]);
+        app(Watchman::class)->run();
+        $sent = arbLeido();
+        expect($sent)->toContain('Ya me llegó el paquete del motorizado, gracias. Lo recibí')
+            ->toContain('Ya lo recibió el vigilante del edificio, después le pago. Saludos, [nombre]')
+            ->and(mb_strtolower($sent))->not->toContain('valle');
+    });
+
+    it('tapa sin importar los acentos, la ubicación entera, y un adjunto sin texto dice qué es', function () {
+        arbEncender();
+        arbIa();
+        arbConversacion(6002, ['first_name' => 'Carla', 'last_name' => 'Pérez', 'address1' => 'Av. Libertador 45'], 'José Ruiz', [
+            'soy carla perez, jose ruiz me lo dejó',
+            "📍 Ubicación: https://www.google.com/maps?q=10.4806,-66.9036
+Dir: Calle Real de Sabana Grande, Torre Lido piso 7, Caracas",
+            ['body' => '', 'media' => json_encode(['link' => 'https://x/wa.jpg', 'type' => 'image'])],
+        ]);
+        app(Watchman::class)->run();
+        $sent = mb_strtolower(arbLeido());
+        foreach (['carla', 'perez', 'jose', 'ruiz', '10.4806', '66.9036', 'sabana', 'lido'] as $dato) {
+            expect($sent)->not->toContain($dato);
+        }
+        expect($sent)->toContain('me lo dejó')->toContain('[ubicación]')->toContain('[foto]');
+    });
+
+    it('el nombre del motorizado no va a la IA en el título de una alerta (el reporte, si algún día hay punto cero)', function () {
+        $a = (object) ['title' => 'PYP · Pedro P. (también «Pedro»): 43 % de sus salidas no se entregaron esta semana',
+            'evidence' => json_encode(['riders' => ['Pedro', 'Pedro P.']])];
+        expect(Watchman::aiTitle($a))->toBe('PYP · [motorizado] (también «[motorizado]»): 43 % de sus salidas no se entregaron esta semana');
     });
 });

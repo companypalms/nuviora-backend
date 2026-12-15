@@ -844,7 +844,7 @@ final class TheftAlarms
             $n += Watchman::raiseFor('receipt_unclear', 'receipt_unclear|' . mb_substr($k, 0, 70), $g['orders'], $g['agency'],
                 $agency . ($g['rider'] !== null ? " · {$g['rider']}" : ' (' . mb_strtolower(AgencyRiders::NONE) . ')')
                 . ": {$count} entregas esta semana con un pago que no deja ver a qué cuenta fue",
-                ['lines' => $lines] + ($g['rider'] !== null ? ['rider' => $g['rider']] : []), min(80, 55 + 5 * $count));
+                ['lines' => $lines] + ($g['rider'] !== null ? ['riders' => [$g['rider']]] : []), min(80, 55 + 5 * $count));
         }
 
         return $n;
