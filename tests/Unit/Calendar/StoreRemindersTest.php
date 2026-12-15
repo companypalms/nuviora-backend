@@ -91,7 +91,7 @@ describe('«La landing de X no abre»', function () use ($occ, $down, $back, $wa
         $o = $occ('store_down', $watch([], [$back()]));
         expect($o['title'])->toBe('La landing de Comprimax volvió a abrir')
             ->and($o['auto_done'])->toBeTrue()
-            ->and($o['auto_note'])->toBe('Volvió a abrir a las 10:10 (estuvo 30 min sin abrir).');
+            ->and($o['auto_note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir).');
         $two = $occ('store_down', $watch([], [$back(), $back(['product' => 'BuniCare', 'to' => '2026-12-14 11:00:00', 'minutes' => 80])]));
         expect($two['title'])->toBe('Tus landings volvieron a abrir')
             ->and($two['auto_note'])->toBe('Volvieron a abrir; la última, a las 11:00.')
@@ -100,7 +100,7 @@ describe('«La landing de X no abre»', function () use ($occ, $down, $back, $wa
 
     it('en «Tu hora» de Portugal: las horas y el nombre de la zona', function () use ($occ, $down, $back, $watch) {
         expect($occ('store_down', $watch([$down()], [], 'Europe/Lisbon'))['details'])->toContain('desde las 13:40 (hora de Portugal)');
-        expect($occ('store_down', $watch([], [$back()], 'Europe/Lisbon'))['auto_note'])->toBe('Volvió a abrir a las 14:10 (estuvo 30 min sin abrir).');
+        expect($occ('store_down', $watch([], [$back()], 'Europe/Lisbon'))['auto_note'])->toBe('Volvió a abrir a las 14:10 (estuvo cerca de 30 min sin abrir).');
     });
 
     it('sin nada, u otro día, no sale', function () use ($occ, $down, $watch) {

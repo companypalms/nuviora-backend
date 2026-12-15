@@ -5,17 +5,19 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Cómo está una landing con campañas prendidas (tienda-11): «up» (abre), «down» (no abre: desde cuándo y por qué) u «off»
- * (sus anuncios se apagaron: ya no se revisa). La escribe el vigilante cada 10 minutos (Storefront\StoreWatch).
+ * Cómo está una landing con campañas prendidas (tienda-11): «up» (abre), «failing» (no abrió en una vuelta: todavía no se
+ * avisa), «down» (no abre en dos vueltas seguidas: desde cuándo y por qué) u «off» (sus anuncios se apagaron: ya no se
+ * revisa). La escribe el vigilante cada 10 minutos (Storefront\StoreWatch).
  */
 class LandingWatch extends Model
 {
     protected $table = 'landing_watch';
 
-    protected $fillable = ['landing_id', 'product_id', 'url', 'domain', 'state', 'down_since', 'recovered_at', 'last_checked_at', 'last_ok_at',
-        'notified_down_at', 'last_error'];
+    protected $fillable = ['landing_id', 'product_id', 'url', 'domain', 'state', 'failing_since', 'down_since', 'recovered_at', 'last_checked_at',
+        'last_ok_at', 'notified_down_at', 'last_error'];
 
     protected $casts = [
+        'failing_since' => 'datetime',
         'down_since' => 'datetime',
         'recovered_at' => 'datetime',
         'last_checked_at' => 'datetime',

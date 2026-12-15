@@ -798,6 +798,9 @@ class Calendar
                     'auto' => $rule['auto'],
                     // .219: lo que no frena nada (no cuenta para la racha ni para «Día completo»)
                     'optional' => $rule['optional'] ?? false,
+                    // Dueño, 15/12/2026: lo que no cuenta para la racha («La landing no abre»); la pantalla lo usa para «Día completo»,
+                    // como score
+                    'streak' => ReminderRules::countsForStreak("rule:{$key}"),
                     'auto_done' => $o['auto_done'],
                     'auto_note' => $o['auto_note'],
                     'link' => $o['link'],

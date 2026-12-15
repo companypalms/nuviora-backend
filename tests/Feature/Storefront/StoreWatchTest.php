@@ -22,8 +22,8 @@ use Illuminate\Support\Sleep;
 use Tests\Support\TiendaBase;
 
 // tienda-11 (dueño, 14/12/2026): cada 10 minutos el sistema abre la landing de cada producto con campañas prendidas; si no
-// abre, suena la campanita de los Admin y sale en «Tu día». Nada sale a internet (Http::fake). Diciembre de 2026: lunes 14,
-// domingo 20. Las horas, de Venezuela.
+// abre en dos vueltas seguidas, suena la campanita de los Admin y sale en «Tu día» (un tropiezo de un minuto no avisa). Nada
+// sale a internet (Http::fake). Diciembre de 2026: lunes 14, domingo 20. Las horas, de Venezuela.
 
 const VIGIA_COMPRIMAX = 'https://www.nuviora.shop/products/comprimax';
 const VIGIA_BUNICARE = 'https://www.nuviora.shop/products/bunicare';
@@ -84,8 +84,15 @@ function vigiaTarea(): ?array
     return collect($today['items'])->firstWhere('item_key', 'rule:store_down');
 }
 
+/** Dos vueltas seguidas sin abrir (la de $at y la de 10 minutos después): ahí se da por caída. */
+function vigiaCae($test, string $at): void
+{
+    vigiaVuelta($test, $at);
+    vigiaVuelta($test, CarbonImmutable::parse("2026-12-14 {$at}:00")->addMinutes(10)->format('H:i'));
+}
+
 describe('Abre y cae', function () {
-    it('abre: nada que decir; cae: la pide otra vez a los 10 segundos y avisa a cada Admin activo una sola vez', function () {
+    it('abre: nada que decir; no abre: la pide otra vez a los 10 segundos y, si en la vuelta siguiente sigue igual, avisa a cada Admin activo una sola vez', function () {
         vigiaVuelta($this, '09:30');
         Http::assertSentCount(1);
         Http::assertSent(fn (Request $r) => $r->url() === VIGIA_COMPRIMAX && str_contains($r->header('User-Agent')[0] ?? '', 'NuvioraVigilante'));
@@ -94,15 +101,27 @@ describe('Abre y cae', function () {
             ->and(vigiaTarea())->toBeNull();
         Sleep::assertNeverSlept();
 
+        // el primer fallo: todavía no avisa
         $this->web[VIGIA_COMPRIMAX] = [503];
         vigiaVuelta($this, '09:40');
         Http::assertSentCount(3); // la primera vuelta y dos pedidos de esta, sin la página de control
         Sleep::assertSleptTimes(1);
         Sleep::assertSlept(fn ($d) => (int) $d->totalSeconds === 10);
         $w = LandingWatch::sole();
+        expect($w->state)->toBe('failing')
+            ->and($w->failing_since->format('H:i'))->toBe('09:40')
+            ->and($w->down_since)->toBeNull()
+            ->and($w->last_error)->toBe('Respondió con error 503.')
+            ->and(vigiaAvisos($this->admin))->toBe([])
+            ->and(vigiaTarea())->toBeNull();
+
+        // 10 minutos después sigue sin abrir: caída desde el primer fallo
+        vigiaVuelta($this, '09:50');
+        $w = LandingWatch::sole();
         expect($w->state)->toBe('down')
             ->and($w->down_since->format('H:i'))->toBe('09:40')
-            ->and($w->last_error)->toBe('Respondió con error 503.');
+            ->and($w->failing_since)->toBeNull()
+            ->and($w->notified_down_at->format('H:i'))->toBe('09:50');
         $texto = 'La landing de Comprimax no abre desde las 9:40 (hora de Venezuela): Respondió con error 503. Sus anuncios siguen gastando: revisa la tienda.';
         expect(vigiaAvisos($this->admin))->toBe([$texto])
             ->and(vigiaAvisos($this->otroAdmin))->toBe([$texto])
@@ -111,7 +130,7 @@ describe('Abre y cae', function () {
         Notification::assertSentTo($this->admin, MetaWorkNotification::class, fn ($n) => $n->toDatabase($this->admin)['url'] === '/calendario');
 
         // sigue sin abrir: no hay campanita nueva
-        vigiaVuelta($this, '09:50');
+        vigiaVuelta($this, '10:00');
         expect(vigiaAvisos($this->admin))->toHaveCount(1);
         $t = vigiaTarea();
         expect($t['status'])->toBe('pending')
@@ -123,9 +142,42 @@ describe('Abre y cae', function () {
         expect(app(Calendar::class)->today(CarbonImmutable::now(), true)['counts']['pending'])->toBe(1);
     });
 
-    it('vuelve a abrir: la tarea se tilda sola con cuánto estuvo sin abrir', function () {
+    it('un tropiezo de un minuto no avisa: no abre dos veces y en la vuelta siguiente ya abre', function () {
+        $this->web[VIGIA_COMPRIMAX] = [503, 503, 'ok'];
+        vigiaVuelta($this, '09:40');
+        expect(LandingWatch::sole()->state)->toBe('failing')
+            ->and(vigiaAvisos($this->admin))->toBe([])
+            ->and(vigiaTarea())->toBeNull();
+
+        vigiaVuelta($this, '09:50');
+        $w = LandingWatch::sole();
+        expect($w->state)->toBe('up')
+            ->and($w->failing_since)->toBeNull()
+            ->and($w->down_since)->toBeNull()
+            ->and($w->recovered_at)->toBeNull()
+            ->and($w->last_error)->toBeNull()
+            ->and(vigiaAvisos($this->admin))->toBe([])
+            ->and(vigiaAvisos($this->otroAdmin))->toBe([])
+            ->and(vigiaTarea())->toBeNull();
+    });
+
+    it('un primer fallo viejo (el vigilante no corrió) no confirma nada: se cuenta otra vez desde el fallo nuevo', function () {
         $this->web[VIGIA_COMPRIMAX] = [503];
         vigiaVuelta($this, '09:40');
+        vigiaVuelta($this, '11:00');
+        expect(LandingWatch::sole()->state)->toBe('failing')
+            ->and(LandingWatch::sole()->failing_since->format('H:i'))->toBe('11:00')
+            ->and(vigiaAvisos($this->admin))->toBe([]);
+
+        vigiaVuelta($this, '11:10');
+        expect(LandingWatch::sole()->state)->toBe('down')
+            ->and(LandingWatch::sole()->down_since->format('H:i'))->toBe('11:00')
+            ->and(vigiaAvisos($this->admin)[0])->toStartWith('La landing de Comprimax no abre desde las 11:00');
+    });
+
+    it('vuelve a abrir: la tarea se tilda sola con cuánto estuvo sin abrir; un tropiezo después no la cambia', function () {
+        $this->web[VIGIA_COMPRIMAX] = [503];
+        vigiaCae($this, '09:40');
         $this->web[VIGIA_COMPRIMAX] = ['ok'];
         vigiaVuelta($this, '10:10');
         $w = LandingWatch::sole();
@@ -137,23 +189,35 @@ describe('Abre y cae', function () {
         $t = vigiaTarea();
         expect($t['status'])->toBe('done')
             ->and($t['title'])->toBe('La landing de Comprimax volvió a abrir')
-            ->and($t['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo 30 min sin abrir).');
+            ->and($t['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir).');
+
+        // un fallo suelto después: «Tu día» sigue igual (ni pendiente ni otra hora)
+        $this->web[VIGIA_COMPRIMAX] = [503];
+        vigiaVuelta($this, '11:00');
+        expect(LandingWatch::sole()->state)->toBe('failing')
+            ->and(vigiaTarea()['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir).');
+        $this->web[VIGIA_COMPRIMAX] = ['ok'];
+        vigiaVuelta($this, '11:10');
+        expect(LandingWatch::sole()->recovered_at->format('H:i'))->toBe('10:10')
+            ->and(LandingWatch::sole()->down_since->format('H:i'))->toBe('09:40')
+            ->and(vigiaTarea()['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir).')
+            ->and(vigiaAvisos($this->admin))->toHaveCount(1);
     });
 
     it('en «Tu hora» de Portugal, la campanita dice la hora de Portugal', function () {
         Setting::set('calendar', Setting::get('calendar') + ['timezone' => 'Europe/Lisbon']);
         $this->web[VIGIA_COMPRIMAX] = [503];
-        vigiaVuelta($this, '09:40');
+        vigiaCae($this, '09:40');
         expect(vigiaAvisos($this->admin)[0])->toStartWith('La landing de Comprimax no abre desde las 13:40 (hora de Portugal)');
         expect(vigiaTarea()['details'])->toContain('desde las 13:40 (hora de Portugal)');
     });
 });
 
 describe('Tildada a mano', function () {
-    it('si la tildaste y después cae otra, vuelve a quedar pendiente', function () {
+    it('si la tildaste y después cae otra, vuelve a quedar pendiente (cuando se confirma la caída)', function () {
         $buni = TiendaBase::anuncio('BuniCare', VIGIA_BUNICARE);
         $this->web[VIGIA_COMPRIMAX] = [503];
-        vigiaVuelta($this, '09:40');
+        vigiaCae($this, '09:40');
         $this->travelTo(CarbonImmutable::parse('2026-12-14 10:00:00'));
         app(Calendar::class)->mark('rule:store_down', '2026-12-14', 'done', null, $this->admin);
         expect(vigiaTarea()['status'])->toBe('done');
@@ -164,6 +228,8 @@ describe('Tildada a mano', function () {
 
         $this->web[VIGIA_BUNICARE] = [503];
         vigiaVuelta($this, '20:00');
+        expect(CalendarMark::count())->toBe(1); // el primer fallo todavía no la cambia
+        vigiaVuelta($this, '20:10');
         expect(CalendarMark::where('item_key', 'rule:store_down')->whereDate('occurs_on', '2026-12-14')->exists())->toBeFalse();
         $t = vigiaTarea();
         expect($t['status'])->toBe('pending')
@@ -172,17 +238,18 @@ describe('Tildada a mano', function () {
 
     it('lo mismo si la habías descartado hoy; con --dry-run la marca no se borra', function () {
         $this->web[VIGIA_COMPRIMAX] = [503];
-        vigiaVuelta($this, '09:40');
+        vigiaCae($this, '09:40');
         app(Calendar::class)->mark('rule:store_down', '2026-12-14', 'dismissed', null, $this->admin);
         $this->web[VIGIA_COMPRIMAX] = ['ok'];
         vigiaVuelta($this, '10:10');
 
         $this->web[VIGIA_COMPRIMAX] = [503];
         vigiaVuelta($this, '10:20', true);
+        vigiaVuelta($this, '10:30', true);
         expect(CalendarMark::count())->toBe(1)
             ->and(LandingWatch::sole()->state)->toBe('up');
 
-        vigiaVuelta($this, '10:30');
+        vigiaCae($this, '10:40');
         expect(CalendarMark::count())->toBe(0)
             ->and(vigiaTarea()['status'])->toBe('pending');
     });
@@ -191,13 +258,13 @@ describe('Tildada a mano', function () {
 describe('La campanita no se repite', function () {
     it('la misma landing que vuelve a caer antes de 60 minutos no suena otra vez (la tarea igual vuelve a pendiente)', function () {
         $this->web[VIGIA_COMPRIMAX] = [503];
-        vigiaVuelta($this, '09:40');
+        vigiaCae($this, '09:40'); // suena a las 9:50
         $this->web[VIGIA_COMPRIMAX] = ['ok'];
         vigiaVuelta($this, '10:10');
         app(Calendar::class)->mark('rule:store_down', '2026-12-14', 'done', null, $this->admin);
 
         $this->web[VIGIA_COMPRIMAX] = [503];
-        vigiaVuelta($this, '10:20'); // 40 minutos después del aviso
+        vigiaCae($this, '10:20'); // caída confirmada a las 10:30: 40 minutos después del aviso
         expect(LandingWatch::sole()->state)->toBe('down')
             ->and(vigiaAvisos($this->admin))->toHaveCount(1)
             ->and(CalendarMark::count())->toBe(0);
@@ -205,8 +272,9 @@ describe('La campanita no se repite', function () {
         $this->web[VIGIA_COMPRIMAX] = ['ok'];
         vigiaVuelta($this, '11:40');
         $this->web[VIGIA_COMPRIMAX] = [503];
-        vigiaVuelta($this, '11:50'); // 130 minutos después del último aviso
-        expect(vigiaAvisos($this->admin))->toHaveCount(2);
+        vigiaCae($this, '11:50'); // confirmada a las 12:00: 130 minutos después del último aviso
+        expect(vigiaAvisos($this->admin))->toHaveCount(2)
+            ->and(vigiaAvisos($this->admin)[1])->toStartWith('La landing de Comprimax no abre desde las 11:50');
     });
 });
 
@@ -215,6 +283,7 @@ describe('Reintento y página de control', function () {
         $this->web[VIGIA_COMPRIMAX] = [500, 'ok'];
         vigiaVuelta($this, '09:40');
         expect(LandingWatch::sole()->state)->toBe('up')
+            ->and(LandingWatch::sole()->failing_since)->toBeNull()
             ->and(vigiaAvisos($this->admin))->toBe([]);
         Sleep::assertSleptTimes(1);
     });
@@ -228,35 +297,52 @@ describe('Reintento y página de control', function () {
             ->and(LandingWatch::sole()->state)->toBe('up')
             ->and(vigiaAvisos($this->admin))->toBe([]);
         Http::assertSent(fn (Request $req) => $req->url() === VIGIA_CONTROL);
+        vigiaVuelta($this, '09:50');
+        expect(LandingWatch::sole()->state)->toBe('up')
+            ->and(vigiaAvisos($this->admin))->toBe([]);
     });
 
     it('falla la conexión pero el control responde: no abre, con su motivo; tardar más de 15 segundos también', function () {
         $this->web[VIGIA_COMPRIMAX] = ['connect'];
         vigiaVuelta($this, '09:40');
         expect(LandingWatch::sole()->last_error)->toBe('No se pudo conectar con la página (el dominio o el servidor no responden).')
+            ->and(vigiaAvisos($this->admin))->toBe([]);
+        vigiaVuelta($this, '09:50');
+        expect(LandingWatch::sole()->state)->toBe('down')
             ->and(vigiaAvisos($this->admin))->toHaveCount(1);
 
         LandingWatch::query()->delete();
         $this->web[VIGIA_COMPRIMAX] = ['timeout'];
-        vigiaVuelta($this, '09:50');
+        vigiaVuelta($this, '10:00');
         expect(LandingWatch::sole()->last_error)->toBe('Tardó más de 15 segundos en responder.');
 
         // si ni siquiera llegó a conectar en 10 segundos, es «no se pudo conectar», no «tardó»
         LandingWatch::query()->delete();
         $this->web[VIGIA_COMPRIMAX] = ['sin_conectar'];
-        vigiaVuelta($this, '10:00');
+        vigiaVuelta($this, '10:10');
         expect(LandingWatch::sole()->last_error)->toBe('No se pudo conectar con la página (el dominio o el servidor no responden).');
     });
 
-    it('una página que no es de Shopify no abre; un 429 no concluye nada', function () {
+    it('una página que no es de Shopify no abre; un 429 no concluye nada (ni siquiera corta la cuenta de las dos vueltas)', function () {
         $this->web[VIGIA_COMPRIMAX] = ['otra'];
         vigiaVuelta($this, '09:40');
         expect(LandingWatch::sole()->last_error)->toBe('Abre una página que no es tu tienda (puede ser la del dominio vencido).');
 
         $this->web[VIGIA_COMPRIMAX] = [429];
         vigiaVuelta($this, '09:50');
+        expect(LandingWatch::sole()->state)->toBe('failing')
+            ->and(LandingWatch::sole()->last_checked_at->format('H:i'))->toBe('09:50')
+            ->and(vigiaAvisos($this->admin))->toBe([]);
+
+        $this->web[VIGIA_COMPRIMAX] = ['otra'];
+        vigiaVuelta($this, '10:00');
         expect(LandingWatch::sole()->state)->toBe('down')
-            ->and(LandingWatch::sole()->last_checked_at->format('H:i'))->toBe('09:50');
+            ->and(LandingWatch::sole()->down_since->format('H:i'))->toBe('09:40');
+
+        $this->web[VIGIA_COMPRIMAX] = [429];
+        vigiaVuelta($this, '10:10');
+        expect(LandingWatch::sole()->state)->toBe('down')
+            ->and(LandingWatch::sole()->last_checked_at->format('H:i'))->toBe('10:10');
     });
 });
 
@@ -265,14 +351,14 @@ describe('Varias landings, anuncios apagados y el interruptor', function () {
         TiendaBase::anuncio('BuniCare', VIGIA_BUNICARE);
         $this->web[VIGIA_COMPRIMAX] = [503];
         $this->web[VIGIA_BUNICARE] = [404];
-        vigiaVuelta($this, '09:40');
+        vigiaCae($this, '09:40');
         expect(vigiaAvisos($this->admin))->toBe(['No abren 2 landings desde las 9:40 (hora de Venezuela): Comprimax y BuniCare. Sus anuncios siguen gastando: revisa la tienda.']);
         expect(vigiaTarea()['title'])->toBe('2 landings no abren');
     });
 
     it('con el anuncio, la campaña o la cuenta apagados no se revisa nada; la que estaba caída pasa a «off» y deja «Tu día»', function () {
         $this->web[VIGIA_COMPRIMAX] = [503];
-        vigiaVuelta($this, '09:40');
+        vigiaCae($this, '09:40');
         expect(vigiaTarea())->not->toBeNull();
 
         foreach ([
@@ -331,8 +417,12 @@ describe('El domingo y la racha (dueño, 15/12/2026: opción a)', function () {
         $this->web[VIGIA_COMPRIMAX] = [503];
         $this->travelTo(CarbonImmutable::parse('2026-12-20 09:40:00'));
         app(StoreWatch::class)->run(CarbonImmutable::now());
+        $this->travelTo(CarbonImmutable::parse('2026-12-20 09:50:00'));
+        app(StoreWatch::class)->run(CarbonImmutable::now());
+        expect(vigiaAvisos($this->admin))->toHaveCount(1);
         $today = app(Calendar::class)->today(CarbonImmutable::now(), true);
         expect(collect($today['items'])->pluck('item_key')->all())->toBe(['rule:store_down'])
+            ->and($today['items'][0]['streak'])->toBeFalse() // la pantalla tampoco la cuenta para «Día completo»
             ->and($today['counts']['pending'])->toBe(1)
             ->and(CalendarDay::whereDate('date', '2026-12-20')->value('all_done_at'))->toBeNull();
 
@@ -344,14 +434,16 @@ describe('El domingo y la racha (dueño, 15/12/2026: opción a)', function () {
 
     it('un día de trabajo con todo lo demás hecho queda completo aunque la landing siga sin abrir', function () {
         $this->web[VIGIA_COMPRIMAX] = [503];
-        vigiaVuelta($this, '09:40');
+        vigiaCae($this, '09:40');
         $note = app(Calendar::class)->createNote(['title' => 'Llamar al banco', 'date' => '2026-12-14', 'kind' => 'task', 'repeat' => 'none'], $this->admin);
         app(Calendar::class)->today(CarbonImmutable::now(), true);
         expect(CalendarDay::whereDate('date', '2026-12-14')->value('all_done_at'))->toBeNull();
 
         app(Calendar::class)->mark($note->itemKey(), '2026-12-14', 'done', null, $this->admin);
         $today = app(Calendar::class)->today(CarbonImmutable::now(), true);
-        expect(collect($today['items'])->firstWhere('item_key', 'rule:store_down')['status'])->toBe('pending')
+        $landing = collect($today['items'])->firstWhere('item_key', 'rule:store_down');
+        expect($landing['status'])->toBe('pending')
+            ->and($landing['streak'])->toBeFalse()
             ->and(CalendarDay::whereDate('date', '2026-12-14')->value('all_done_at'))->not->toBeNull();
     });
 });

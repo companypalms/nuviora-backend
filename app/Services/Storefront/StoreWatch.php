@@ -25,9 +25,11 @@ use Throwable;
  * landing de cada producto con campañas prendidas: la dirección de sus anuncios encendidos, sin los utm. No llena el formulario
  * ni corre JavaScript (no suma vistas ni manda eventos al píxel) y nunca cambia nada en Shopify ni en Meta: solo mira y avisa.
  *
- * - Si no abre (StoreWatchRules::verdict), la pide otra vez a los 10 segundos; si tampoco, la da por caída: suena la campanita
- *   de los Admin activos (una por vuelta, con todas las nuevas; la misma no repite antes de 60 minutos) y sale en «Tu día»
- *   («La landing no abre»). Si el dueño ya había tildado o descartado esa tarea hoy, la marca se borra: vuelve a pendiente.
+ * - Si no abre (StoreWatchRules::verdict), la pide otra vez a los 10 segundos; si tampoco, queda «failing» y todavía no avisa:
+ *   un tropiezo de un minuto no hace sonar nada. Si en la vuelta siguiente (10 minutos después) sigue sin abrir, la da por
+ *   caída desde el primer fallo: suena la campanita de los Admin activos (una por vuelta, con todas las nuevas; la misma no
+ *   repite antes de 60 minutos) y sale en «Tu día» («La landing no abre»). Si el dueño ya había tildado o descartado esa
+ *   tarea hoy, la marca se borra: vuelve a pendiente.
  * - Si fallan todas por conexión y la página de control tampoco responde, el problema es del servidor: no cambia nada.
  * - Una landing sin anuncios prendidos pasa a «off» y deja de revisarse.
  * - El interruptor es el recordatorio fijo «La landing no abre»: apagado, no se pide ninguna página.
@@ -150,14 +152,15 @@ class StoreWatch
         $today = $now->setTimezone($tz)->toDateString();
         $at = fn ($d) => $d->copy()->setTimezone($tz)->format('Y-m-d H:i:s');
         $out = ['down' => [], 'recovered' => []];
-        $rows = LandingWatch::with(['landing.product:id,title,showable_name', 'product:id,title,showable_name'])->whereIn('state', ['down', 'up'])->get();
+        $rows = LandingWatch::with(['landing.product:id,title,showable_name', 'product:id,title,showable_name'])->whereIn('state', ['down', 'up', 'failing'])->get();
         foreach ($rows as $w) {
             $product = $w->product ?? $w->landing?->product;
             $base = ['product' => (string) (($product ? ($product->showable_name ?: $product->title) : null) ?: $w->landing?->label() ?: $w->url),
                 'landing' => (string) ($w->landing?->label() ?? ''), 'url' => $w->url];
+            // «failing» (un primer fallo) todavía no se avisa: si hoy había vuelto a abrir, «Tu día» lo sigue diciendo
             if ($w->state === 'down' && $w->down_since !== null) {
                 $out['down'][] = $base + ['reason' => $w->last_error, 'since' => $at($w->down_since)];
-            } elseif ($w->state === 'up' && $w->recovered_at !== null && $w->down_since !== null && $w->recovered_at->copy()->setTimezone($tz)->toDateString() === $today) {
+            } elseif ($w->state !== 'down' && $w->recovered_at !== null && $w->down_since !== null && $w->recovered_at->copy()->setTimezone($tz)->toDateString() === $today) {
                 $out['recovered'][] = $base + ['from' => $at($w->down_since), 'to' => $at($w->recovered_at),
                     'minutes' => (int) round($w->down_since->diffInMinutes($w->recovered_at, true))];
             }
@@ -229,16 +232,21 @@ class StoreWatch
             $before = $row->state;
             $row->fill(['product_id' => $t['product_id'], 'url' => mb_substr($t['url'], 0, 1000), 'domain' => $t['domain'], 'last_checked_at' => $now]);
             $v = $verdicts[$id] ?? null;
+            $reason = mb_substr((string) ($v['reason'] ?? ''), 0, 255);
             if ($v === null) {
                 // 429: no concluye nada
             } elseif ($v['ok']) {
-                $row->fill(['state' => 'up', 'last_ok_at' => $now, 'last_error' => null] + ($before === 'down' ? ['recovered_at' => $now] : []));
+                $row->fill(['state' => 'up', 'failing_since' => null, 'last_ok_at' => $now, 'last_error' => null] + ($before === 'down' ? ['recovered_at' => $now] : []));
                 $changed = $changed || $before !== 'up';
             } elseif ($before === 'down') {
-                $row->last_error = mb_substr((string) $v['reason'], 0, 255);
+                $row->last_error = $reason;
+            } elseif (!StoreWatchRules::confirmsDown($before, $row->failing_since, $now)) {
+                // El primer fallo: todavía no avisa (un tropiezo de un minuto no hace sonar nada); en la vuelta siguiente se confirma
+                $row->fill(['state' => 'failing', 'failing_since' => $now, 'last_error' => $reason]);
             } else {
                 $quiet = $row->notified_down_at !== null && $row->notified_down_at->gt($now->subMinutes(StoreWatchRules::QUIET_MINUTES));
-                $row->fill(['state' => 'down', 'down_since' => $now, 'recovered_at' => null, 'last_error' => mb_substr((string) $v['reason'], 0, 255)]);
+                // Caída desde el primer fallo (así «Tu día» y la campanita dicen desde cuándo no abre)
+                $row->fill(['state' => 'down', 'down_since' => $row->failing_since, 'failing_since' => null, 'recovered_at' => null, 'last_error' => $reason]);
                 [$changed, $fell] = [true, true];
                 if (!$quiet) {
                     $bell[] = ['row' => $row, 'product' => $t['product'], 'reason' => $v['reason']];
@@ -269,11 +277,12 @@ class StoreWatch
         return $sent;
     }
 
-    /** La campanita: un solo aviso por vuelta a cada Admin activo, con la hora en «Tu hora». */
+    /** La campanita: un solo aviso por vuelta a cada Admin activo, con la hora del primer fallo en «Tu hora». */
     private function ring(array $bell, CarbonImmutable $now): int
     {
         $zone = app(CalendarSettings::class)->timezone();
-        $text = StoreWatchRules::downBell($bell, $now->setTimezone($zone)->format('G:i'), CalendarSettings::ZONES[$zone]);
+        $since = collect($bell)->map(fn (array $b) => $b['row']->down_since ?? $now)->min();
+        $text = StoreWatchRules::downBell($bell, CarbonImmutable::instance($since)->setTimezone($zone)->format('G:i'), CalendarSettings::ZONES[$zone]);
         $sent = 0;
         try {
             foreach (self::owners() as $owner) {

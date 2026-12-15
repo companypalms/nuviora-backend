@@ -16,6 +16,24 @@ describe('Qué dirección se abre', function () {
     });
 });
 
+describe('Cuándo se da por caída', function () {
+    it('en la segunda vuelta seguida sin abrir: el primer fallo todavía no avisa', function () {
+        $now = new DateTimeImmutable('2026-12-14 09:50:00');
+        expect(StoreWatchRules::confirmsDown('up', null, $now))->toBeFalse()
+            ->and(StoreWatchRules::confirmsDown('off', new DateTimeImmutable('2026-12-14 09:40:00'), $now))->toBeFalse()
+            ->and(StoreWatchRules::confirmsDown('failing', new DateTimeImmutable('2026-12-14 09:40:00'), $now))->toBeTrue()
+            // con un 429 en el medio (tres vueltas) todavía confirma
+            ->and(StoreWatchRules::confirmsDown('failing', new DateTimeImmutable('2026-12-14 09:20:00'), $now))->toBeTrue();
+    });
+
+    it('un primer fallo de hace más de 30 minutos (el vigilante no corrió) no confirma: se cuenta otra vez', function () {
+        $now = new DateTimeImmutable('2026-12-14 09:50:00');
+        expect(StoreWatchRules::confirmsDown('failing', new DateTimeImmutable('2026-12-14 09:19:00'), $now))->toBeFalse()
+            ->and(StoreWatchRules::confirmsDown('failing', null, $now))->toBeFalse()
+            ->and(StoreWatchRules::confirmsDown('failing', $now, $now))->toBeFalse();
+    });
+});
+
 describe('Cuándo una landing abre', function () {
     it('abre: 200 con Shopify en la página', function () {
         expect(StoreWatchRules::verdict(200, '<script src="https://cdn.shopify.com/s/x.js">', '/products/comprimax', null))

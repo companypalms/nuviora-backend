@@ -14,6 +14,7 @@ use Carbon\CarbonImmutable;
  *
  * - Una landing abre si responde en menos de TIMEOUT segundos, sin error, sin pedir contraseña y con una página de Shopify.
  *   Un 429 (Shopify frena las visitas seguidas) no concluye nada: no se cuenta como caída.
+ * - Se da por caída si no abre en dos vueltas seguidas (confirmsDown): un tropiezo de un minuto no avisa.
  * - El dominio que se compra es el de la dirección sin «www.» ni subdominios («tienda.nuviora.shop» → «nuviora.shop»); los
  *   *.myshopify.com son de Shopify y no se miran.
  * - El aviso del dominio sale 30, 7 y 1 día antes. El domingo no se trabaja: el sábado se calcula con un día menos, así el
@@ -27,6 +28,12 @@ final class StoreWatchRules
 
     /** Una que no abre se pide otra vez después de esto (segundos). */
     public const RETRY_SECONDS = 10;
+
+    /**
+     * Una que no abrió se da por caída si en la vuelta siguiente sigue sin abrir; si su primer fallo es más viejo que esto (el
+     * vigilante no corrió), se empieza a contar otra vez (minutos). Tres vueltas: deja pasar un 429 en el medio.
+     */
+    public const CONFIRM_MINUTES = 30;
 
     /** La misma landing que vuelve a caer antes de esto no hace sonar otra vez la campanita (minutos). */
     public const QUIET_MINUTES = 60;
@@ -122,6 +129,16 @@ final class StoreWatchRules
     }
 
     /**
+     * Si este fallo confirma la caída: la landing ya había fallado en una vuelta anterior («failing») hace como mucho
+     * CONFIRM_MINUTES. Si no, es su primer fallo y todavía no se avisa.
+     */
+    public static function confirmsDown(?string $state, ?\DateTimeInterface $failingSince, \DateTimeInterface $now): bool
+    {
+        return $state === 'failing' && $failingSince !== null && $failingSince < $now
+            && $now->getTimestamp() - $failingSince->getTimestamp() <= self::CONFIRM_MINUTES * 60;
+    }
+
+    /**
      * La campanita cuando una o varias landings dejan de abrir (en la hora de «Tu hora»).
      *
      * @param list<array{product: string, reason: ?string}> $rows
@@ -201,8 +218,9 @@ final class StoreWatchRules
         $out['title'] = $one ? "La landing de {$last['product']} volvió a abrir" : 'Tus landings volvieron a abrir';
         $out['details'] = $one ? 'Ya abre otra vez. El sistema la sigue revisando cada 10 minutos.' : 'Ya abren otra vez. El sistema las sigue revisando cada 10 minutos.';
         $out['auto_done'] = true;
+        // «cerca de»: las horas salen de una vuelta a la otra (cada 10 minutos)
         $out['auto_note'] = $one
-            ? 'Volvió a abrir a las ' . $local($last['to'])->format('G:i') . ' (estuvo ' . self::duration((int) $last['minutes']) . ' sin abrir).'
+            ? 'Volvió a abrir a las ' . $local($last['to'])->format('G:i') . ' (estuvo cerca de ' . self::duration((int) $last['minutes']) . ' sin abrir).'
             : 'Volvieron a abrir; la última, a las ' . $local($last['to'])->format('G:i') . '.';
         $out['lines'] = $one ? [] : $lines;
     }

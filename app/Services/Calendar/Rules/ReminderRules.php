@@ -25,13 +25,13 @@ use Carbon\CarbonImmutable;
  *   aprobar, las entregas que esperan al dueño, que los editores vayan al día y la banca; y cada semana, el trabajo de los
  *   editores (lunes) y lo que aprendimos (sábado). Lo que dicen lo arma MetaReminderRules.
  * - `.116`: el ángulo que propone la IA, solo cuando hay uno por decidir (hidden: los demás días no sale).
+ * - tienda-11 y tienda-12: la landing que no abre (todos los días, también el domingo, sin contar para la racha), el dominio
+ *   por vencer y volver a la landing anterior cuando su test perdió (solo si hay algo).
  * - `.153`: el 15 y el último, la comisión del líder de editores de esa quincena (Editors\Commissions); antes del 14/11 o
  *   sin líder, no sale.
  * - `.233`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
  * - La ficha obligatoria (.238; dueño, 15/12/2026): «Completa la ficha de …», solo cuando a un producto que se anuncia le falta (y
  *   tildada el día que completaste la última).
- * - tienda-11 y tienda-12: la landing que no abre (todos los días, también el domingo, sin contar para la racha), el dominio
- *   por vencer y volver a la landing anterior cuando su test perdió (solo si hay algo).
  */
 final class ReminderRules
 {
@@ -111,7 +111,7 @@ final class ReminderRules
         'store_down' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'all_days', 'accumulates' => false, 'auto' => true, 'streak' => false,
             'title' => 'La landing no abre',
-            'help' => 'Cada 10 minutos, de día y de noche, el sistema abre la landing de cada producto con campañas prendidas. Si no abre (no responde, da error, pide contraseña o muestra una página que no es tu tienda), te avisa aquí y en la campanita: mientras no abra, los anuncios gastan sin traer pedidos. Se tilda sola cuando vuelve a abrir y se va si apagas sus anuncios; si la tildas y después se cae otra, vuelve a salir. Sale también el domingo y no cuenta para tu racha: no es trabajo tuyo. Si lo apagas, el sistema deja de revisar tus landings.',
+            'help' => 'Cada 10 minutos, de día y de noche, el sistema abre la landing de cada producto con campañas prendidas. Si no abre en dos revisiones seguidas (no responde, da error, pide contraseña o muestra una página que no es tu tienda), te avisa aquí y en la campanita: mientras no abra, los anuncios gastan sin traer pedidos. Se tilda sola cuando vuelve a abrir y se va si apagas sus anuncios; si la tildas y después se cae otra, vuelve a salir. Sale también el domingo y no cuenta para tu racha: no es trabajo tuyo. Si lo apagas, el sistema deja de revisar tus landings.',
             'link' => '/meta-ads/landings',
         ],
         // tienda-11: el aviso 30, 7 y 1 día antes de que venza el dominio de la tienda, o una vez si en 7 días no se pudo leer la

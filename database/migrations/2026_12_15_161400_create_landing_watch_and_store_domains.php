@@ -7,7 +7,8 @@ use Illuminate\Support\Facades\Schema;
 /**
  * El vigilante de la tienda (tienda-11; dueño, 14/12/2026). Solo agrega dos tablas:
  * - landing_watch: cómo está cada landing con campañas prendidas (la abre tienda:vigilar cada 10 minutos): «up» (abre),
- *   «down» (no abre, desde cuándo y por qué) u «off» (sus anuncios se apagaron: ya no se revisa). Se borra con su landing.
+ *   «failing» (no abrió en una vuelta: todavía no se avisa), «down» (no abre en dos vueltas seguidas: desde cuándo y por qué)
+ *   u «off» (sus anuncios se apagaron: ya no se revisa). Se borra con su landing.
  * - store_domains: cada dominio de la tienda y cuándo vence (lo lee tienda:dominios cada mañana en el registro público,
  *   RDAP), con los avisos ya dados: {"2027-01-13": {"30": "2026-12-14"}} o {"unknown": "2026-12-21"}. created_at cuenta los
  *   7 días sin fecha.
@@ -24,7 +25,8 @@ return new class extends Migration
                 $table->foreignId('product_id')->nullable()->constrained('products')->nullOnDelete();
                 $table->string('url', 1000);                          // la que se abre (la de Meta, sin los parámetros)
                 $table->string('domain', 190)->nullable();             // el que se compra («nuviora.shop»)
-                $table->string('state', 8)->default('off');            // up, down u off
+                $table->string('state', 8)->default('off');            // up, failing, down u off
+                $table->timestamp('failing_since')->nullable();        // el primer fallo, todavía sin avisar
                 $table->timestamp('down_since')->nullable();
                 $table->timestamp('recovered_at')->nullable();
                 $table->timestamp('last_checked_at')->nullable();
@@ -43,7 +45,7 @@ return new class extends Migration
                 $table->date('expires_on')->nullable();                // la del registro, en hora de Venezuela
                 $table->timestamp('checked_at')->nullable();
                 $table->string('last_error', 255)->nullable();         // por qué no se pudo leer la fecha
-                $table->timestamp('last_seen_at')->nullable();         // la última vez que una landing revisada era de este dominio
+                $table->timestamp('last_seen_at')->nullable();         // la última vez que una landing con campañas prendidas era de este dominio
                 $table->json('reminded')->nullable();                  // los avisos ya dados, por fecha de vencimiento
                 $table->timestamps();
             });
