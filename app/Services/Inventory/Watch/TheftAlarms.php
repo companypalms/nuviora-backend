@@ -27,8 +27,9 @@ use Illuminate\Support\Facades\Log;
  * cliente no quiso recibir».
  *
  * - Su propio interruptor (`negocio-8`, diseñado en trabajo/plan-graves-medianas/plan-238.md): el vigilante (.207) esperaba el
- *   punto cero, que no se hará; las alarmas que no necesitan conteos corren cada noche a las 4:30 a. m. sin él. **Nacen
- *   apagadas** y las enciende el dueño (el ajuste guarda cuándo; vacío = apagadas).
+ *   punto cero, que no se hará; las alarmas que no necesitan conteos corren cada noche a las 4:30 a. m. sin él. El ajuste
+ *   guarda cuándo se encendieron (vacío = apagadas). Cierre: la migración 2026_12_15_091013 las enciende al publicar (dueño,
+ *   15/12/2026: «dame la versión ya con los interruptores encendidos»); el dueño las apaga o enciende en su interruptor.
  * - Del vigilante: muchos rechazos o cancelaciones después de salir por agencia (con menos de 2 semanas de «Por devolver»,
  *   contra las otras agencias de su ciudad), las devoluciones tarde o perdidas, un «Entregado» que cambió y la IA que lee al
  *   cliente («Posible entrega no reportada», con los datos personales tapados y su tope por día).
@@ -41,6 +42,9 @@ use Illuminate\Support\Facades\Log;
  *   alarma». **Nunca mueven stock, nunca cobran y nunca le dicen nada al cliente ni a la agencia.**
  * - Esperan la S4 («¿Te lo entregaron?»): «el cliente dice que se lo entregaron», «el motorizado no llegó» y el cliente que
  *   escribe después de cerrado el pedido (la IA ya lee lo que escribió desde la salida).
+ * - Cierre (15/12/2026): usan también las piezas «Por confirmar» de la S1 (lo que no vuelve y el «Llegó» de cada una), las
+ *   recepciones que la agencia contó corto (S10, también por la agencia que recibe) y la pregunta de un número (S10): un
+ *   «Llegó» que se comprobó contando no es raro.
  * - Revisión (las tres revisiones del 15/12/2026): solo una fecha las enciende; la alerta abierta se pone al día y lo ya
  *   decidido no vuelve (Watchman::raiseFor); los «Llegó» rápidos, las novedades sin salida y lo que falla después de un
  *   «Llegó» se miden contra lo normal o contra las otras agencias de su ciudad; «Asignar a agencia» no cuenta los días
@@ -90,8 +94,8 @@ final class TheftAlarms
 
     /**
      * Cuándo las encendió el dueño, o null si están apagadas. Revisión de la S8: solo una fecha las enciende (la que guarda su
-     * interruptor). «0», «off», «false», «1» o cualquier otra cosa = apagadas, y queda anotado en el registro: nacen apagadas
-     * y nada las enciende sin que el dueño toque su interruptor.
+     * interruptor). «0», «off», «false», «1» o cualquier otra cosa = apagadas, y queda anotado en el registro: nada las enciende
+     * sin su interruptor (o la migración que las enciende al publicar, con su fecha).
      */
     public static function since(): ?Carbon
     {

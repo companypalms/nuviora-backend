@@ -186,7 +186,7 @@ function arbIa(array $entrega = ['veredicto' => 'entregado_probable', 'frase' =>
 }
 
 describe('el interruptor propio', function () {
-    it('nace apagado: sin punto cero no corre nada aunque «Por devolver» esté encendido', function () {
+    it('sin su fecha está apagado: sin punto cero no corre nada aunque «Por devolver» esté encendido', function () {
         arbPedido(101, 4, 6);
         arbPaso(101, 5, 6, now()->subHour(), 4);                 // un «Entregado» que se cambió
         expect(TheftAlarms::on())->toBeFalse()
@@ -1315,5 +1315,74 @@ describe('cierre: las recepciones contadas y firmadas (S10)', function () {
         $a = arbAlarmas('fail_after_arrive');
         expect($a)->toHaveCount(1)
             ->and(arbLineas($a[0])[0])->toBe('«Llegó» de #3821 el 10/12 4:30 a. m. (en la pregunta de un número dijo «No puedo contar ahora») → #3822 salió el 10/12 6:30 a. m. y no se entregó (rechazado)');
+    });
+});
+
+describe('al publicar la .228: las alarmas de robo quedan encendidas (dueño, 15/12/2026)', function () {
+    /** La migración que las enciende al publicar. */
+    function arbMigracion(): object
+    {
+        return require database_path('migrations/2026_12_15_091013_theft_alarms_on_at_publish.php');
+    }
+
+    function arbAuditoria(): Collection
+    {
+        return DB::table('inventory_audit_logs')->where('action', 'theft_alarms_on')->orderBy('id')->get();
+    }
+
+    it('se encienden desde ese momento, sin tocar nada, y queda en la Auditoría', function () {
+        arbPedido(101, 4, 6);
+        arbPaso(101, 5, 6, now()->subHour(), 4);                  // un «Entregado» que se cambió
+        Setting::set(TheftAlarms::SETTING, 'off');                // un valor raro = apagadas: también las enciende
+        arbMigracion()->up();
+        expect(TheftAlarms::on())->toBeTrue()
+            ->and(TheftAlarms::since()->format('Y-m-d H:i:s'))->toBe('2026-12-15 04:30:00')
+            ->and(arbAuditoria())->toHaveCount(1);
+        $log = arbAuditoria()->first();
+        expect([$log->entity_type, $log->entity_id, $log->user_id])->toBe(['setting', null, null])
+            ->and($log->reason)->toStartWith('Encendida al publicar la v2026.10.30.228')
+            ->and(json_decode($log->before, true))->toBe(['on' => false, 'since' => null])
+            ->and(json_decode($log->after, true))->toBe(['on' => true, 'since' => '2026-12-15 04:30:00']);
+        $this->getJson('/api/inventory-watch/alarms')->assertOk()->assertJsonPath('data.state.on', true);
+        expect(app(Watchman::class)->run()['alerts'])->toBe(1)
+            ->and(DB::table('notifications')->count())->toBe(0);  // a la agencia no le llega nada
+    });
+
+    it('si se corre otra vez no cambia nada; si ya estaban encendidas, conservan su «desde» y no se anota', function () {
+        arbMigracion()->up();
+        Carbon::setTestNow('2026-12-15 06:00:00');
+        arbMigracion()->up();
+        expect(Setting::get(TheftAlarms::SETTING))->toBe('2026-12-15 04:30:00')->and(arbAuditoria())->toHaveCount(1);
+
+        DB::table('inventory_audit_logs')->delete();
+        Setting::set(TheftAlarms::SETTING, '2026-12-14 10:20:00');  // el dueño ya las había encendido
+        arbMigracion()->up();
+        expect(Setting::get(TheftAlarms::SETTING))->toBe('2026-12-14 10:20:00')->and(arbAuditoria())->toHaveCount(0);
+    });
+
+    it('volver atrás las apaga solo si siguen encendidas desde la migración', function () {
+        arbMigracion()->up();
+        arbMigracion()->down();
+        expect(TheftAlarms::on())->toBeFalse();
+
+        arbMigracion()->up();                                     // el dueño las apaga y las vuelve a encender después
+        Carbon::setTestNow('2026-12-15 08:00:00');
+        app(TheftAlarms::class)->set(false);
+        app(TheftAlarms::class)->set(true);
+        arbMigracion()->down();
+        expect(TheftAlarms::on())->toBeTrue()->and(TheftAlarms::since()->format('Y-m-d H:i:s'))->toBe('2026-12-15 08:00:00');
+
+        DB::table('inventory_audit_logs')->delete();
+        Setting::set(TheftAlarms::SETTING, '2026-12-14 10:20:00');  // las que ya estaban encendidas antes de publicar
+        arbMigracion()->up();
+        arbMigracion()->down();
+        expect(Setting::get(TheftAlarms::SETTING))->toBe('2026-12-14 10:20:00');
+    });
+
+    it('sin las tablas no hace nada', function () {
+        Schema::drop('inventory_audit_logs');
+        arbMigracion()->up();
+        arbMigracion()->down();
+        expect(TheftAlarms::on())->toBeFalse();
     });
 });
