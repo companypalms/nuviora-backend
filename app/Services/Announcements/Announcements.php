@@ -24,6 +24,8 @@ final class Announcements
     public const LIST = [
         // .225: lo de la .224 explicado a las agencias (el motorizado de cada salida, «Por recibir» y la barra de arriba)
         'novedades-224' => ['Agencia'],
+        // .226: lo de la S1 explicado a las agencias («Por confirmar», la pregunta antes de volver a salir y que una novedad no se pospone)
+        'novedades-226' => ['Agencia'],
     ];
 
     /** Las claves que le tocan a ese rol, en orden. */

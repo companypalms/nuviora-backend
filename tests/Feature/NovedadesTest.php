@@ -42,23 +42,23 @@ afterEach(fn () => Carbon::setTestNow());
 
 it('el aviso de la .224 es para las agencias', function () {
     expect(Announcements::LIST)->toHaveKey('novedades-224');
-    expect(Announcements::forRole('Agencia'))->toBe(['novedades-224']);
+    expect(Announcements::forRole('Agencia'))->toBe(['novedades-224', 'novedades-226']); // .226: el aviso de la S1, después
     expect(Announcements::forRole('Vendedor'))->toBe([]);
     expect(Announcements::forRole(null))->toBe([]);
 });
 
 it('a la agencia le sale una sola vez: después de «Entendido» ya no está pendiente', function () {
     Sanctum::actingAs($this->pyp);
-    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => ['novedades-224']]);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => ['novedades-224', 'novedades-226']]);
 
     $this->postJson('/api/announcements/novedades-224/read')->assertOk()
         ->assertJsonPath('data.key', 'novedades-224')
         ->assertJsonPath('data.read_at', Carbon::parse('2026-12-15 07:10:00')->toIso8601String());
 
-    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => []]);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => ['novedades-226']]);
     // la otra agencia todavía no lo leyó
     Sanctum::actingAs($this->zoom);
-    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-224']);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-224', 'novedades-226']);
 });
 
 it('tocar «Entendido» otra vez da lo mismo: una sola fila y queda la hora de la primera vez', function () {
@@ -77,7 +77,7 @@ it('cada quien marca solo lo suyo: no se puede marcar por otra persona', functio
     $this->postJson('/api/announcements/novedades-224/read', ['user_id' => $this->zoom->id])->assertOk();
 
     expect(DB::table('announcement_reads')->pluck('user_id')->all())->toBe([$this->pyp->id]);
-    expect(Announcements::pending($this->zoom->load('role')))->toBe(['novedades-224']);
+    expect(Announcements::pending($this->zoom->load('role')))->toBe(['novedades-224', 'novedades-226']);
 });
 
 it('a los otros roles no les sale y no pueden marcarlo', function () {
@@ -103,13 +103,13 @@ it('sin sesión no responde', function () {
 
 it('el dueño ve en «Usuarios» cuándo leyó cada agencia, y quién todavía no', function () {
     Sanctum::actingAs($this->pyp);
-    $this->postJson('/api/announcements/novedades-224/read')->assertOk();
+    $this->postJson('/api/announcements/novedades-226/read')->assertOk(); // la constancia es la del aviso más nuevo
 
     Sanctum::actingAs($this->admin);
     $rows = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
 
-    expect($rows['PYP']['announcement'])->toBe(['key' => 'novedades-224', 'read_at' => Carbon::parse('2026-12-15 07:10:00')->toIso8601String(), 'read_at_text' => '15/12 7:10']);
-    expect($rows['Zoom']['announcement'])->toBe(['key' => 'novedades-224', 'read_at' => null, 'read_at_text' => null]);
+    expect($rows['PYP']['announcement'])->toBe(['key' => 'novedades-226', 'read_at' => Carbon::parse('2026-12-15 07:10:00')->toIso8601String(), 'read_at_text' => '15/12 7:10']);
+    expect($rows['Zoom']['announcement'])->toBe(['key' => 'novedades-226', 'read_at' => null, 'read_at_text' => null]);
     expect($rows['Ana']['announcement'])->toBeNull(); // a la vendedora no le toca ningún aviso
 });
 
@@ -143,9 +143,9 @@ it('a la agencia con el chat bloqueado igual le sale el aviso primero y su «Ent
 
     Sanctum::actingAs($this->pyp);
     $this->getJson('/api/users')->assertStatus(423)->assertJsonPath('agency_chat_gate', true); // el resto sigue bloqueado
-    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-224']);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-224', 'novedades-226']);
     $this->postJson('/api/announcements/novedades-224/read')->assertOk();
-    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', []);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-226']);
     expect(DB::table('announcement_reads')->where('user_id', $this->pyp->id)->count())->toBe(1);
 });
 
@@ -156,7 +156,7 @@ it('una agencia desactivada no lleva la constancia en «Usuarios › Desactivada
     $active = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
     $off = collect($this->getJson('/api/users?estado=desactivados')->assertOk()->json('data.data'))->keyBy('names');
 
-    expect($active['PYP']['announcement'])->toBe(['key' => 'novedades-224', 'read_at' => null, 'read_at_text' => null]);
+    expect($active['PYP']['announcement'])->toBe(['key' => 'novedades-226', 'read_at' => null, 'read_at_text' => null]);
     expect($off->keys()->all())->toBe(['Zoom']);
     expect($off['Zoom']['announcement'])->toBeNull();
 });
