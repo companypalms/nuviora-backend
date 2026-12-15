@@ -23,8 +23,8 @@ use Carbon\Carbon;
  * - si no, solo si la regla 7 (la lista del rol) lo deja pasar de su estado a ese Programado.
  *
  * Un intento negado se corta antes de guardar nada: no deja fila en order_postponements ni en el historial, y n8n no se
- * entera. Ojo: un PUT /orders/{id}/status con un «Programado…» llamado directo no pasa por aquí (applyStatus revisa solo la
- * regla 7); el panel nunca lo hace, porque los dos «Programado…» siempre abren la ventana.
+ * entera. Un PUT /orders/{id}/status con un «Programado…» llamado directo (el panel nunca lo hace: los dos «Programado…»
+ * siempre abren la ventana) también pasa por aquí desde la revisión del 15/12/2026 (OrderController::applyStatus).
  */
 final class PostponeRules
 {

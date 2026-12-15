@@ -220,3 +220,42 @@ describe('quién reprograma desde dónde (.229)', function () {
             ->and($targets($sinLista, 'Cancelado'))->toBe([]);
     });
 });
+
+// Revisión de la .229 (15/12/2026): «un cancelado, solo el Admin lo reprograma» vale también por el PUT /status directo con un
+// «Programado…» (el panel nunca lo hace: los dos abren «Postponer Orden»). Antes el Gerente y el Master lo revivían así, sin
+// fecha y sin fila en el historial. Sacarlo de «Cancelado» a otro estado desde el menú sigue igual (la (a) del dueño, 15/12).
+describe('el PUT directo a un «Programado…» (revisión de la .229)', function () {
+    it('un cancelado: el Gerente y el Master no lo pasan a un Programado; el pedido sigue igual y n8n no se entera', function () {
+        $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
+
+        foreach (['Gerente', 'Master'] as $rol) {
+            Sanctum::actingAs(PedidosBase::rol($rol));
+            foreach (['Programado para otro dia', 'Programado para mas tarde'] as $estado) {
+                $this->putJson("/api/orders/{$order->id}/status", ['status' => $estado])->assertForbidden()
+                    ->assertJson(['status' => false, 'message' => 'Solo el Admin puede revivir un pedido cancelado.']);
+            }
+        }
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
+        Http::assertNothingSent();
+    });
+
+    it('lo que no cambia: el Gerente lo saca de «Cancelado» a «Llamado 1», y el Admin también a un Programado', function () {
+        $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
+        Sanctum::actingAs(PedidosBase::rol('Gerente'));
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertOk();
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Llamado 1'));
+
+        $otro = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
+        Sanctum::actingAs(PedidosBase::rol('Admin'));
+        $this->putJson("/api/orders/{$otro->id}/status", ['status' => 'Programado para otro dia'])->assertOk();
+        expect($otro->fresh()->status_id)->toBe(PedidosBase::estado('Programado para otro dia'));
+    });
+
+    it('el Gerente, en un pedido que no está cancelado, sí lo pasa a un Programado por el PUT', function () {
+        Sanctum::actingAs(PedidosBase::rol('Gerente'));
+        $order = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7]);
+
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Programado para mas tarde'])->assertOk();
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Programado para mas tarde'));
+    });
+});

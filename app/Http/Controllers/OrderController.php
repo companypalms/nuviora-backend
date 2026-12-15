@@ -419,6 +419,16 @@ class OrderController extends Controller
                 }
             }
 
+            // .229 (pedidos-4; revisión, 15/12/2026): un «Programado…» por este PUT directo (el panel nunca lo hace: los dos abren
+            // «Postponer Orden») sigue las mismas reglas que POST /postpone. Antes el Gerente y el Master revivían así un
+            // cancelado, sin fecha y sin fila en el historial. A los roles con lista de flujo no les cambia nada (la regla 7 ya
+            // los frenó arriba con lo mismo); sacar un cancelado a otro estado desde el menú sigue igual (la (a) del dueño, 15/12).
+            $currentForPostpone = $order->status?->description ?? OrderStatus::NUEVO;
+            if (in_array($newStatusRaw, PostponeRules::TARGETS, true) && $newStatusRaw !== $currentForPostpone
+                && ($problem = PostponeRules::problem(Auth::user(), $order, $newStatusRaw))) {
+                return response()->json(['status' => false, 'message' => $problem[0]], $problem[1]);
+            }
+
             // Dueño (2026-10-29): quien cancela escribe el motivo; se guarda para analizarlo (Orders\Cancellations)
             $isCancelling = $newStatusRaw === OrderStatus::CANCELADO && $order->status?->description !== OrderStatus::CANCELADO;
             $cancelReason = $isCancelling ? Cancellations::reason($request->input('cancel_reason')) : null;
