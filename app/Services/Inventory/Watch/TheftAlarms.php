@@ -198,7 +198,7 @@ final class TheftAlarms
      * no anuladas, con su nombre: .224) que no terminaron en «Entregado», contra los demás de su agencia; si no hay con
      * quién, contra los de su ciudad o contra todos. El 15 % o más, y el doble del grupo o 10 puntos más. Revisión: suma las
      * salidas que no pasaron por «En ruta» (departuresWithoutRoute) y junta el mismo motorizado escrito distinto
-     * (riderAliases: «Pedro» y «Pedro P.»). Revisión del arreglo de la .232: el de «Mis motorizados» va por su fila (riderGroups).
+     * (riderAliases: «Pedro» y «Pedro P.»). Revisión del arreglo de la .232 (.237): el de «Mis motorizados» va por su fila (riderGroups).
      */
     private function riderReturns(Collection $agencies, Collection $cities): int
     {
@@ -246,7 +246,7 @@ final class TheftAlarms
             $labels = ['agency' => "los demás de {$agency}", 'city' => 'los motorizados de su ciudad', 'all' => 'los demás motorizados'];
             $lines = ["Salió {$r['out']} veces con un pedido y {$r['fail']} no se entregaron: " . $this->breakdown($r['by']) . '.'];
             if ($also !== '' && $r['row'] !== null) {
-                // Revisión del arreglo de la .232: el de «Mis motorizados» salió con un nombre que la agencia después le corrigió
+                // Revisión del arreglo de la .232 (.237): el de «Mis motorizados» salió con un nombre que la agencia después le corrigió
                 $lines[] = "La agencia le corrigió el nombre en «Mis motorizados»{$also}: es el mismo motorizado.";
             } elseif ($also !== '') {
                 $lines[] = "La agencia lo escribió de " . count($r['names']) . ' formas (' . implode(', ', array_map(fn ($x) => "«{$x}»", array_keys($r['names']))) . '): se suman.';
@@ -280,7 +280,7 @@ final class TheftAlarms
      * Un motorizado con piezas que no vuelven (el estudio, S8 punto 4, con la S6 de la .224): de lo que quedó «Por devolver» a su
      * nombre en 30 días, lo vencido, lo perdido, lo que «la tiene el cliente», lo descontado y lo que «Falta». Dos piezas o más,
      * y el doble de los demás de su agencia (o de su ciudad, o de todos) o 10 puntos más. Una pieza nueva pone al día la
-     * abierta. Revisión: junta el mismo motorizado escrito distinto (riderAliases). Revisión del arreglo de la .232: el de «Mis
+     * abierta. Revisión: junta el mismo motorizado escrito distinto (riderAliases). Revisión del arreglo de la .232 (.237): el de «Mis
      * motorizados» va por su fila (riderGroups).
      *
      * Cierre de la S8 (con la S1, .226): también las piezas «Por confirmar» (CustodyCases::RIDER_KINDS, lo que el motorizado
@@ -382,7 +382,7 @@ final class TheftAlarms
 
             return (object) ['order_id' => (int) $l->order_id, 'agency_id' => (int) $l->agency_id, 'rider_name' => $rider,
                 'result' => $results[$statuses[$l->to_status_id] ?? ''] ?? 'otro',
-                'started_at' => $l->created_at]; // revisión del arreglo de la .232: cuándo salió (de quién era ese nombre entonces)
+                'started_at' => $l->created_at]; // revisión del arreglo de la .232 (.237): cuándo salió (de quién era ese nombre entonces)
         })->values();
     }
 
@@ -430,7 +430,7 @@ final class TheftAlarms
     }
 
     /**
-     * Revisión del arreglo de la .232 (hallazgo 6, motorizado renombrado; dueño, 15/12/2026: cada pieza tiene UN solo motorizado):
+     * Revisión del arreglo de la .232 (.237; hallazgo 6, motorizado renombrado; dueño, 15/12/2026: cada pieza tiene UN solo motorizado):
      * de qué motorizado es cada salida o pieza. La de una fila de «Mis motorizados» (Agencies\RiderOwners: la fila que guardó la
      * salida, o la que tenía ese nombre entonces) va con su fila: dos filas nunca se juntan. Antes «Pedro G.» (que se llamaba
      * «Pedro») y el «Pedro» nuevo que la agencia agregó después se sumaban por el nombre, y la alarma le cargaba al uno lo del
@@ -460,7 +460,7 @@ final class TheftAlarms
 
     /**
      * El nombre con que se muestra un motorizado (el que más se usó; si empatan, el más largo) y « (también «…»)» con las
-     * otras formas en que se escribió. Revisión del arreglo de la .232: el de «Mis motorizados» ($current), con su nombre de
+     * otras formas en que se escribió. Revisión del arreglo de la .232 (.237): el de «Mis motorizados» ($current), con su nombre de
      * hoy y « (antes «…»)» con los nombres que tenía cuando salió (su fila los tuvo: no son otra forma de escribirlo, y
      * «también «Pedro»» se leía como si sumara al «Pedro» nuevo).
      *

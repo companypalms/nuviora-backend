@@ -1682,10 +1682,10 @@ describe('revisión de la P1S2: la «Falta» que decide el dueño y la pieza da�
     });
 });
 
-// Revisión del arreglo de la .232 (motorizado renombrado; dueño, 15/12/2026: cada pieza tiene UN solo motorizado). La agencia
+// Revisión del arreglo de la .232 (.237; motorizado renombrado; dueño, 15/12/2026: cada pieza tiene UN solo motorizado). La agencia
 // corrigió «Pedro» a «Pedro G.» ayer y hoy agregó a otro «Pedro» (otra persona). Antes las alarmas juntaban por el nombre: lo de
 // Pedro G. (que salió como «Pedro») y lo del Pedro nuevo se sumaban, y la alarma le cargaba al uno lo del otro.
-describe('revisión del arreglo de la .232: el motorizado renombrado', function () {
+describe('revisión del arreglo de la .232 (.237): el motorizado renombrado', function () {
     beforeEach(function () {
         (require database_path('migrations/2026_12_15_090445_s7_agency_riders_brake_and_agreement.php'))->up(); // S6: «Mis motorizados»
         DB::table('agency_riders')->insert([

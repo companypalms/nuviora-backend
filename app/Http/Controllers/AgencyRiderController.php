@@ -65,7 +65,7 @@ class AgencyRiderController extends Controller
             $riders[] = ['id' => null, 'name' => $name, 'brake' => $this->brakeFor($eval['name:' . AgencyRiders::key($name)] ?? null)];
         }
 
-        // Revisión del arreglo de la .232 (hallazgo 1): el que ya lleva el pedido es su fila de «Mis motorizados» (RiderOwners), con
+        // Revisión del arreglo de la .232 (.237; hallazgo 1): el que ya lleva el pedido es su fila de «Mis motorizados» (RiderOwners), con
         // su nombre de HOY. Antes «current» era el nombre guardado en el pedido («Pedro», de cuando Pedro G. se llamaba así) y el
         // cuadro traía elegido al «Pedro» nuevo, que va antes en la lista: si la agencia confirmaba, el pedido pasaba a un inocente
         $current = $currentId = null;

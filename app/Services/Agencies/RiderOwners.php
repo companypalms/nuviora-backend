@@ -8,7 +8,7 @@ use App\Models\Order;
 use Illuminate\Support\Carbon;
 
 /**
- * De quién es cada salida o pieza (arreglo de la .232, motorizado sin teléfono, dueño 15/12/2026). La revisión en el navegador
+ * De quién es cada salida o pieza (arreglo de la .232 (.237), motorizado sin teléfono, dueño 15/12/2026). La revisión en el navegador
  * encontró que si la agencia corrige «Pedro» a «Pedro G.» y después agrega un «Pedro» nuevo (otra persona), la misma pieza
  * quedaba cargada a los dos, porque el freno reconocía al motorizado por su nombre y por sus nombres de antes: desde que el freno
  * empezara, pararía a un inocente. Ahora cada pieza tiene UN solo motorizado:
@@ -147,7 +147,7 @@ final class RiderOwners
     }
 
     /**
-     * Revisión del arreglo de la .232 (hallazgo 5): el motorizado que lleva el pedido, con su nombre de HOY, para la tarjeta del
+     * Revisión del arreglo de la .232 (.237; hallazgo 5): el motorizado que lleva el pedido, con su nombre de HOY, para la tarjeta del
      * Kanban de la agencia («Lo lleva: Pedro G.»). orders.rider_name guarda el nombre con que salió y corregir el nombre no lo
      * cambia. Null: el pedido no tiene motorizado anotado.
      */

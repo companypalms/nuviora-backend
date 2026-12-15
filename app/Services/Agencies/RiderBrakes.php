@@ -44,7 +44,7 @@ use Illuminate\Support\Facades\Schema;
  * salida, nunca a la agencia entera (recomendada de la pregunta 14: frenaría las ventas de todos los clientes).
  *
  * De quién es cada pieza, motorizado sin teléfono (dueño, 15/12/2026: «simplemente el nombre del motorizado para que ellos
- * puedan tener el orden»). Arreglo de la .232: cada pieza tiene UN solo motorizado (RiderOwners). Si la salida guardó la fila
+ * puedan tener el orden»). Arreglo de la .232 (.237): cada pieza tiene UN solo motorizado (RiderOwners). Si la salida guardó la fila
  * de «Mis motorizados», es de esa fila; si solo tiene el nombre (las de antes de la S6), de la fila que tenía ese nombre
  * entonces, o de la primera que lo tuvo. Antes se reconocía por el nombre y por los nombres de antes: si la agencia corregía
  * «Pedro» a «Pedro G.» y después agregaba otro «Pedro», la misma pieza frenaba a los dos (a un inocente). Corregirle el nombre
@@ -181,7 +181,7 @@ final class RiderBrakes
         $on = self::on();
         $state = self::state();
         $agencies = collect($subjects)->pluck('agency_id')->map(fn ($a) => (int) $a)->unique()->values()->all();
-        // Arreglo de la .232: de quién es cada pieza (una sola fila, o un nombre suelto), de una vez para estas agencias
+        // Arreglo de la .232 (.237): de quién es cada pieza (una sola fila, o un nombre suelto), de una vez para estas agencias
         $owners = (new RiderOwners())->load($agencies);
         $subjects = $this->ownSubjects($subjects, $owners);
 
@@ -234,7 +234,7 @@ final class RiderBrakes
     }
 
     /**
-     * Revisión del arreglo de la .232 (hallazgo 2): un nombre escrito que hoy no es de nadie de la lista pero que SÍ fue de una
+     * Revisión del arreglo de la .232 (.237; hallazgo 2): un nombre escrito que hoy no es de nadie de la lista pero que SÍ fue de una
      * fila (el nombre de antes de Pedro G., o el de uno que la agencia quitó) es de esa fila (RiderOwners): lo que salga con él
      * se le carga a ella, así que el freno también es el de ella. Antes, con «Anotar al motorizado nuevo en la lista» apagado,
      * la agencia corregía al Pedro frenado a «Pedro G.», escribía «Pedro» y salía: el sistema decía que era la misma persona,
@@ -405,7 +405,7 @@ final class RiderBrakes
             return collect();
         }
         $columns = ['order_id', 'agency_id', 'rider_name', 'decided_at'];
-        // Arreglo de la .232: cuándo salió con él (RiderOwners: el nombre suelto es de la fila que lo tenía entonces)
+        // Arreglo de la .232 (.237): cuándo salió con él (RiderOwners: el nombre suelto es de la fila que lo tenía entonces)
         foreach (['agency_rider_id', 'left_at', 'created_at'] as $column) {
             if (Schema::hasColumn('delivery_checks', $column)) {
                 $columns[] = $column;
@@ -416,7 +416,7 @@ final class RiderBrakes
             ->orderBy('id')->get($columns);
     }
 
-    /** Arreglo de la .232: el que ya lleva el pedido es el mismo motorizado (su fila; o el mismo nombre suelto), RiderOwners. */
+    /** Arreglo de la .232 (.237): el que ya lleva el pedido es el mismo motorizado (su fila; o el mismo nombre suelto), RiderOwners. */
     private function sameRider(Order $order, string $name, ?AgencyRider $row): bool
     {
         $currentName = $order->getOriginal('rider_name');
@@ -573,7 +573,7 @@ final class RiderBrakes
         $orders = Order::whereIn('id', $new->pluck('order_id')->filter()->unique()->all())->pluck('name', 'id');
         $agencies = User::whereIn('id', $new->pluck('agency_id')->unique()->all())->pluck('names', 'id');
         $lines = [];
-        // Revisión del arreglo de la .232 (hallazgo 3): el motorizado con su nombre de hoy («Pedro G.», no el «Pedro» con que salió)
+        // Revisión del arreglo de la .232 (.237; hallazgo 3): el motorizado con su nombre de hoy («Pedro G.», no el «Pedro» con que salió)
         $owners = (new RiderOwners())->load($new->pluck('agency_id')->all());
         foreach ($new as $c) {
             $who = $owners->label((int) $c->agency_id, $c->getAttribute('agency_rider_id'), (string) $c->rider_name, $c->left_at ?? $c->created_at) ?? $c->rider_name;

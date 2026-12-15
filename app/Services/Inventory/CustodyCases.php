@@ -179,7 +179,7 @@ class CustodyCases
     /** Sin horario, los recordatorios de cada hora salen entre estas horas. */
     public const REMIND_HOURS = ['08:00', '20:00'];
 
-    /** Arreglo de la .232: de quién es cada pieza y su nombre de hoy (se lee una vez por agencia en cada consulta). */
+    /** Arreglo de la .232 (.237): de quién es cada pieza y su nombre de hoy (se lee una vez por agencia en cada consulta). */
     private ?RiderOwners $owners = null;
 
     public function __construct(private DefectiveReview $review)
@@ -565,7 +565,7 @@ class CustodyCases
     private function mergeOwed(CustodyCase $into, Order $order): CustodyCase
     {
         // Solo la que se sabe de quién es (sin owed_note: la pieza sin motorizado anotado de antes de la .224 puede ser otra) y
-        // del mismo motorizado. Revisión del arreglo de la .232: el mismo motorizado es la misma fila de «Mis motorizados»
+        // del mismo motorizado. Revisión del arreglo de la .232 (.237): el mismo motorizado es la misma fila de «Mis motorizados»
         // (RiderOwners), no el mismo nombre. Antes, si la agencia corregía «Pedro» a «Pedro G.» y el pedido salía con él y
         // volvía, la pieza que debía («Pedro») y la nueva («Pedro G.») no se juntaban: la barra la contaba dos veces
         $owed = CustodyCase::where('order_id', $order->id)->where('id', '!=', $into->id)->where('owed_state', 'open')->whereNull('owed_note')
@@ -713,7 +713,7 @@ class CustodyCases
 
     /**
      * Revisión de la S1: la misma salida del mismo motorizado (salió hoy con él): es la misma pieza. holdQuestion no pregunta y
-     * settleHolds la quita sola. Arreglo de la .232: «el mismo» es la misma fila de «Mis motorizados» (RiderOwners), no el mismo
+     * settleHolds la quita sola. Arreglo de la .232 (.237): «el mismo» es la misma fila de «Mis motorizados» (RiderOwners), no el mismo
      * nombre: si la agencia corrigió «Pedro» a «Pedro G.» y agregó a otro «Pedro», salir con el «Pedro» nuevo no es la misma
      * salida, y con «Pedro G.», sí.
      */
@@ -726,14 +726,14 @@ class CustodyCases
             && $this->owners()->same((int) $case->agency_id, [$case->getAttribute('agency_rider_id'), (string) $case->rider_name, $case->left_at], [$riderId, $rider, now()]);
     }
 
-    /** Arreglo de la .232: de quién es cada pieza (RiderOwners), leído una vez por agencia. */
+    /** Arreglo de la .232 (.237): de quién es cada pieza (RiderOwners), leído una vez por agencia. */
     private function owners(): RiderOwners
     {
         return $this->owners ??= new RiderOwners();
     }
 
     /**
-     * Arreglo de la .232: quién tiene la pieza, con su nombre de HOY («Pedro G.» aunque salió como «Pedro»); la de un nombre
+     * Arreglo de la .232 (.237): quién tiene la pieza, con su nombre de HOY («Pedro G.» aunque salió como «Pedro»); la de un nombre
      * suelto (sin fila de «Mis motorizados»), con el nombre con que salió. Null: sin motorizado anotado.
      */
     private function riderLabel(CustodyCase $c): ?string
@@ -888,7 +888,7 @@ class CustodyCases
             'product' => $this->pieceLabel($c->product_id, null),
             'size' => $c->variant_id ? (string) ProductVariant::whereKey($c->variant_id)->value('title') : null,
             'quantity' => $c->remaining(),
-            'rider' => $this->riderLabel($c), // arreglo de la .232: su nombre de hoy
+            'rider' => $this->riderLabel($c), // arreglo de la .232 (.237): su nombre de hoy
             'left' => $c->left_at ? $this->near($c->left_at) : null,
             'said' => $c->no_reason ? self::REASONS[$c->no_reason] . ($c->no_note ? ": {$c->no_note}" : '') : null,
             'other_on_shelf' => $this->onShelf($c->warehouse_id, $c->product_id, $c->variant_id) >= $c->remaining(),
@@ -1201,7 +1201,7 @@ class CustodyCases
                 $since = $stint;
             }
             $fresh = $rider !== null && $riderAt !== null && $since !== null && $riderAt->gte($since);
-            // Arreglo de la .232: el mismo motorizado es la misma fila de «Mis motorizados» (RiderOwners), no el mismo nombre
+            // Arreglo de la .232 (.237): el mismo motorizado es la misma fila de «Mis motorizados» (RiderOwners), no el mismo nombre
             $sameRider = $fresh && $case->rider_name !== null && $case->no_reason !== 'lost_street'
                 && $this->owners()->same((int) $case->agency_id, [$case->getAttribute('agency_rider_id'), (string) $case->rider_name, $case->left_at ?? $case->created_at],
                     [$order->getAttribute('agency_rider_id'), $rider, $riderAt]);
@@ -1951,7 +1951,7 @@ class CustodyCases
 
         return ($name ? '#' . ltrim((string) $name, '#') : $this->sourceLabel($case))
             . ' · ' . $this->pieceLabel((int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null)
-            . ($case->rider_name ? " · lo tenía {$this->riderLabel($case)}" : ''); // revisión del arreglo de la .232 (hallazgo 3): su nombre de hoy
+            . ($case->rider_name ? " · lo tenía {$this->riderLabel($case)}" : ''); // revisión del arreglo de la .232 (.237; hallazgo 3): su nombre de hoy
     }
 
     /** P1S2 (S2): la campanita del dueño (el Admin), con el enlace a «Piezas en la calle». Si falla, no traba lo demás. */
@@ -2301,7 +2301,7 @@ class CustodyCases
             ->filter(fn ($o) => (int) Order::whereKey($o['id'])->value('agency_id') === $agencyId && $o['since_at'] < now()->startOfDay()->timestamp)
             ->values();
         // .224: con el motorizado anotado de cada pedido
-        // Arreglo de la .232: con su nombre de hoy
+        // Arreglo de la .232 (.237): con su nombre de hoy
         $riders = $street->isEmpty() ? collect() : Order::whereIn('id', $street->pluck('id')->all())->get()->mapWithKeys(fn (Order $o) => [$o->id => $this->orderRiderLabel($o)]);
         $street = $street->map(fn ($o) => $o + ['rider' => $riders[$o['id']] ?? null])->all();
 
@@ -2546,7 +2546,7 @@ class CustodyCases
             'client' => (string) ($order?->client?->first_name ?? ''),
             'agency_id' => (int) $c->agency_id,
             'agency' => (string) (User::whereKey($c->agency_id)->value('names') ?? ''),
-            // .224: quién tenía la pieza al abrirse (null: «Sin motorizado anotado»). Arreglo de la .232: con su nombre de hoy
+            // .224: quién tenía la pieza al abrirse (null: «Sin motorizado anotado»). Arreglo de la .232 (.237): con su nombre de hoy
             // («Pedro G.» si la agencia lo corrigió), el mismo que dicen la barra y «Mis motorizados»
             'rider' => $this->riderLabel($c),
             'product' => $this->pieceLabel($c->product_id, null),
@@ -2631,7 +2631,7 @@ class CustodyCases
         if ((int) $c->owed_qty <= 0 || $c->owed_state === null) {
             return null;
         }
-        $who = $this->riderLabel($c) ?? 'el motorizado'; // revisión del arreglo de la .232 (hallazgo 3): su nombre de hoy
+        $who = $this->riderLabel($c) ?? 'el motorizado'; // revisión del arreglo de la .232 (.237; hallazgo 3): su nombre de hoy
         $qty = (int) $c->owed_qty;
         // Segunda revisión de la .224: si se cerró una pieza que estaba en «Falta», el historial lo dice (y por qué faltaba)
         $wasMissing = $c->owed_missing_at !== null && $c->owed_note ? " (estaba en «Falta»: {$c->owed_note})" : '';
@@ -2696,7 +2696,7 @@ class CustodyCases
                 'order_id' => (int) $order->id,
                 'order' => $order->number_label,
                 'agency' => (string) ($names[$order->agency_id] ?? ''),
-                'rider' => $this->orderRiderLabel($order), // .224; arreglo de la .232: su nombre de hoy
+                'rider' => $this->orderRiderLabel($order), // .224; arreglo de la .232 (.237): su nombre de hoy
                 'status' => (string) $st[$order->status_id],
                 'pieces' => (int) $held->sum('quantity'),
                 'products' => $held->map(fn ($h) => $this->pieceLabel($h['product_id'], $h['variant_id']) . ($h['quantity'] > 1 ? " ×{$h['quantity']}" : ''))->implode(', '),

@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\PedidosBase;
 
-// Arreglo de la .232 (motorizado sin teléfono, decisión del dueño del 15/12/2026). La revisión en el navegador encontró que si
+// Arreglo de la .232 (.237; motorizado sin teléfono, decisión del dueño del 15/12/2026). La revisión en el navegador encontró que si
 // la agencia corrige «Pedro» a «Pedro G.» y DESPUÉS agrega un «Pedro» nuevo (otra persona), la misma pieza (#P222-60) quedaba
 // cargada a los dos: en «Mis motorizados», en el cuadro de despacho y en la pantalla del dueño (los dos «Se frenaría»), porque
 // el freno reconocía al motorizado por su nombre y por sus nombres de antes. Desde que el freno empezara, pararía a un

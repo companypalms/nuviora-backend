@@ -183,7 +183,7 @@ final class AgencyRiderList
     }
 
     /**
-     * Corrige el nombre (queda anotado cómo era). Arreglo de la .232: lo que salió solo con su nombre de antes sigue siendo suyo
+     * Corrige el nombre (queda anotado cómo era). Arreglo de la .232 (.237): lo que salió solo con su nombre de antes sigue siendo suyo
      * (RiderOwners), y si después la agencia agrega a otro con ese nombre, el nuevo no hereda lo de antes de existir.
      */
     public function edit(AgencyRider $rider, mixed $rawName, ?User $by): array
@@ -254,7 +254,7 @@ final class AgencyRiderList
     }
 
     /**
-     * Las piezas que el motorizado todavía tiene que traer a esta agencia (abiertas, también lo que «Falta»). Arreglo de la .232:
+     * Las piezas que el motorizado todavía tiene que traer a esta agencia (abiertas, también lo que «Falta»). Arreglo de la .232 (.237):
      * solo las suyas (RiderOwners: su fila, o lo que salió solo con su nombre cuando lo tenía), no las de otro con su mismo
      * nombre de hoy.
      */
@@ -272,7 +272,7 @@ final class AgencyRiderList
     }
 
     /**
-     * Los pedidos de la agencia que el motorizado lleva ahora («Asignado a repartidor» o «En ruta»). Arreglo de la .232: los que
+     * Los pedidos de la agencia que el motorizado lleva ahora («Asignado a repartidor» o «En ruta»). Arreglo de la .232 (.237): los que
      * salieron con su fila (o solo con su nombre cuando lo tenía); el pedido que salió con «Pedro» de la fila que hoy se llama
      * «Pedro G.» no es del «Pedro» nuevo.
      */

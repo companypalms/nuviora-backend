@@ -223,7 +223,7 @@ class Watchman
                                     $c->kind === CustodyCases::HOLD => '«Por confirmar» vencida',
                                     default => '«Por devolver» vencida',
                                 }
-                                // revisión del arreglo de la .232 (hallazgo 3): con su nombre de hoy («Pedro G.», no el «Pedro» con que salió)
+                                // revisión del arreglo de la .232 (.237; hallazgo 3): con su nombre de hoy («Pedro G.», no el «Pedro» con que salió)
                                 . ($c->rider_name ? ' · la tenía ' . $owners->label((int) $c->agency_id, $c->getAttribute('agency_rider_id'), (string) $c->rider_name,
                                     $c->left_at ?? $c->created_at) : ''))->all()], 60 + min(30, $late->count() * 5)); // S8: quién la tenía (.224)
                     }

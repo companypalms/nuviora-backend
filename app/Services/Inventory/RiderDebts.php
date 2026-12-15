@@ -36,7 +36,7 @@ use Illuminate\Support\Facades\DB;
  *    de un día anterior, o de hoy si la agencia ya cerró; el día libre de la agencia no sale, como en «Tu día» y en su
  *    tarjeta). Funciona aunque «Por devolver» esté apagado.
  *
- * Arreglo de la .232 (motorizado sin teléfono, dueño 15/12/2026): cada pieza es de UN solo motorizado (Agencies\RiderOwners) y
+ * Arreglo de la .232 (.237; motorizado sin teléfono, dueño 15/12/2026): cada pieza es de UN solo motorizado (Agencies\RiderOwners) y
  * la barra dice su nombre de HOY: si la agencia corrigió «Pedro» a «Pedro G.», dice «Pedro G. 1» (antes seguía diciendo
  * «Pedro 1»), y un «Pedro» nuevo no aparece debiendo lo de antes de existir. Lo que salió con un nombre suelto (sin fila de
  * «Mis motorizados», ni ahora ni antes) dice el nombre con que salió. Cada grupo trae rider_id (la fila, o null).
@@ -105,7 +105,7 @@ class RiderDebts
         $orders = Order::whereIn('id', $all->pluck('order_id')->filter()->unique()->all())->pluck('name', 'id');
         $this->loadNames($all->pluck('product_id')->all(), $all->pluck('variant_id')->filter()->all());
 
-        // Arreglo de la .232: por motorizado (su fila, con su nombre de hoy), no por el nombre con que salió
+        // Arreglo de la .232 (.237): por motorizado (su fila, con su nombre de hoy), no por el nombre con que salió
         $owners = (new RiderOwners())->load([$agencyId]);
         $groups = [];
         foreach ($cases->map(fn ($c) => [$c, false])->concat($owed->map(fn ($c) => [$c, true])) as [$case, $isOwed]) {
@@ -162,7 +162,7 @@ class RiderDebts
         $lines = DB::table('order_products')->whereIn('order_id', $orders->pluck('id')->all())->whereNotNull('product_id')->orderBy('id')
             ->get(['order_id', 'product_id', 'variant_id', 'quantity'])->groupBy('order_id');
         $this->loadNames($lines->flatten(1)->pluck('product_id')->all(), $lines->flatten(1)->pluck('variant_id')->filter()->all());
-        $owners = (new RiderOwners())->load([$agencyId]); // arreglo de la .232: el nombre de hoy de quien lo lleva
+        $owners = (new RiderOwners())->load([$agencyId]); // arreglo de la .232 (.237): el nombre de hoy de quien lo lleva
 
         $out = [];
         foreach ($orders as $order) {

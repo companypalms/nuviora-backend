@@ -33,7 +33,7 @@ class OrderUpdated implements ShouldBroadcast
     public function broadcastWith(): array
     {
         $orderArray = $this->order->toArray();
-        // Revisión del arreglo de la .232 (hallazgo 5): «Lo lleva» de la tarjeta con el nombre de hoy de su motorizado, como en
+        // Revisión del arreglo de la .232 (.237; hallazgo 5): «Lo lleva» de la tarjeta con el nombre de hoy de su motorizado, como en
         // las listas (si no, el tablero volvía a decir el nombre con que salió al llegar este aviso)
         try {
             $orderArray = (new \App\Services\Agencies\RiderOwners())->addLabel($this->order, $orderArray);

@@ -840,7 +840,7 @@ class OrderController extends Controller
         // solo si el pedido de verdad se guarda (B3: CustodyCases::queueAnswer, la aplica settleHolds al moverse el pedido).
         $custody = app(\App\Services\Inventory\CustodyCases::class);
         $holdRider = $departure['set'] ? $departure['name'] : $order->getAttribute('rider_name');
-        // Arreglo de la .232: «el mismo motorizado» es la misma fila de «Mis motorizados», no el mismo nombre
+        // Arreglo de la .232 (.237): «el mismo motorizado» es la misma fila de «Mis motorizados», no el mismo nombre
         $holdRiderId = $departure['set'] ? ($departure['rider_id'] ?? null) : $order->getAttribute('agency_rider_id');
         $holdAsk = $custody->holdQuestion($order, Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $holdRider, $holdRiderId);
         if ($holdAsk) {
@@ -1632,7 +1632,7 @@ class OrderController extends Controller
 
         // .197: el stock, los WhatsApp sin leer y las tasas de toda la página, de una vez
         app(\App\Services\Orders\OrderListData::class)->load($items);
-        // Revisión del arreglo de la .232 (hallazgo 5): «Lo lleva» de la tarjeta con el nombre de hoy de su motorizado
+        // Revisión del arreglo de la .232 (.237; hallazgo 5): «Lo lleva» de la tarjeta con el nombre de hoy de su motorizado
         $riderOwners = $this->riderOwnersFor($items);
 
         $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners) {
@@ -1695,7 +1695,7 @@ class OrderController extends Controller
     }
 
     /**
-     * Revisión del arreglo de la .232 (hallazgo 5, motorizado renombrado): de quién es cada pedido de la página que tiene
+     * Revisión del arreglo de la .232 (.237; hallazgo 5, motorizado renombrado): de quién es cada pedido de la página que tiene
      * motorizado (Agencies\RiderOwners), leído de una vez por agencia. La tarjeta de la agencia dice «Lo lleva:» con el nombre de
      * HOY de su fila (rider_label): si la agencia corrigió «Pedro» a «Pedro G.», ya no dice «Pedro» (que hoy es otro).
      */
@@ -1799,7 +1799,7 @@ class OrderController extends Controller
         $statusMap = \App\Models\Status::all()->keyBy('id');
         // .197: lo de cada columna se lee de una vez (los almacenes y las tasas, una vez para todo el tablero)
         $listData = app(\App\Services\Orders\OrderListData::class);
-        $riderOwners = new \App\Services\Agencies\RiderOwners(); // revisión del arreglo de la .232 (hallazgo 5): una vez por agencia
+        $riderOwners = new \App\Services\Agencies\RiderOwners(); // revisión del arreglo de la .232 (.237; hallazgo 5): una vez por agencia
 
         foreach ($statusMap as $statusId => $status) {
             $statusName = $status->description;
