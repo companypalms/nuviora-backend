@@ -455,6 +455,40 @@ class CustodyCases
         return $from->copy()->endOfDay();
     }
 
+    /**
+     * Cuándo una pieza sin respuesta («pending») pasa a «Vencida»: un día después de su plazo, para que la agencia tenga la
+     * ventana del día siguiente. Revisión de la n8n-6 (dueño, 15/12/2026: «No voy a trabajar ninguno de los 4 días de los
+     * feriados que tocan»): cada feriado de por medio suma un día. Antes, lo que vencía el 23/12 a las 19:00 pasaba a «Vencida»
+     * el 24 (feriado) y el 26 la agencia perdía el plazo extra, se le retenía la pieza y el motorizado amanecía frenado sin un
+     * solo día de trabajo para responder. El domingo no cambia (sigue contando, como siempre).
+     */
+    public static function lateAt(Carbon $due): Carbon
+    {
+        $at = $due->copy()->addDay();
+        $day = $due->copy()->startOfDay()->addDay();
+        for ($i = 0; $i < 31 && $day->lte($at); $i++, $day->addDay()) {
+            if (Holidays::isHoliday($day)) {
+                $at->addDay();
+            }
+        }
+
+        return $at;
+    }
+
+    /** El aviso del cierre: «Mañana» o, si mañana es feriado (n8n-6), el siguiente día que no lo es («El sábado 26/12»). */
+    private static function nextAskDay(Carbon $now): string
+    {
+        $day = $now->copy()->setTimezone(config('app.timezone'))->startOfDay()->addDay();
+        if (!Holidays::isHoliday($day)) {
+            return 'Mañana';
+        }
+        for ($i = 0; $i < 31 && Holidays::isHoliday($day); $i++) {
+            $day->addDay();
+        }
+
+        return 'El ' . ['', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'][$day->dayOfWeekIso] . ' ' . $day->format('j/n');
+    }
+
     /** Abre (o suma a) el caso de una pieza que vuelve a la agencia. Lo llama OrderStock con el movimiento ya hecho. */
     public function open(Order $order, int $warehouseId, int $productId, ?int $variantId, int $qty, string $why, string $kind = 'return'): ?CustodyCase
     {
@@ -2092,7 +2126,7 @@ class CustodyCases
             // S1: también las piezas «Por confirmar» (novedades y reprogramados que salieron con el motorizado)
             $this->notify((int) $agencyId, 'Piezas por devolver de hoy', 'Quedan ' . $cases->sum(fn ($c) => $c->remaining()) . ' pieza(s) por devolver'
                 . ($cases->contains('kind', self::HOLD) ? ' o por confirmar' : '') . ': '
-                . $this->list($cases) . '. Mañana, al abrir el sistema, te preguntamos por cada una.');
+                . $this->list($cases) . '. ' . self::nextAskDay($now) . ', al abrir el sistema, te preguntamos por cada una.');
             foreach ($cases as $case) {
                 $case->overdue_notified_at = $now;
                 $this->event($case, 'due', 'Llegó el cierre de la agencia y la pieza no había vuelto: se le avisó.');
@@ -2101,8 +2135,11 @@ class CustodyCases
             $out['due'] += $cases->count();
         }
 
+        // Revisión de la n8n-6: el día sin responder no cuenta los feriados (lateAt). La consulta trae lo de siempre (un día
+        // después del plazo, como mínimo) y lateAt quita lo que todavía tiene un feriado de por medio
         $late = CustodyCase::where(fn ($q) => $q->where('status', 'pending')->where('due_at', '<', $now->copy()->subDay()))
-            ->orWhere(fn ($q) => $q->where('status', 'extended')->where('extended_until', '<=', $now))->get();
+            ->orWhere(fn ($q) => $q->where('status', 'extended')->where('extended_until', '<=', $now))->get()
+            ->filter(fn (CustodyCase $c) => $c->status !== 'pending' || self::lateAt($c->due_at)->lt($now));
         foreach ($late as $case) {
             $text = $case->status === 'pending' ? 'Pasó un día sin que la agencia respondiera por la pieza.' : 'Venció el plazo extra y la pieza no llegó.';
             $case->status = 'late';

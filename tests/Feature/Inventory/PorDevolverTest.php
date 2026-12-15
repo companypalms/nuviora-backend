@@ -412,6 +412,49 @@ describe('n8n-6: un feriado no castiga a la agencia', function () {
         expect(app(CustodyCases::class)->tick()['reminded'])->toBe(1)->and(pdCaso(1)->reminders)->toBe(1);
     });
 
+    // Revisión de la n8n-6: el día sin responder (pending → «Vencida») no cuenta los feriados. Antes, lo que vencía el 23 a las
+    // 19:00 pasaba a «Vencida» el 24 a las 19:15 y el 26 la agencia perdía el plazo extra, se le retenía la pieza desde el 25
+    // y el motorizado amanecía frenado, sin un solo día de trabajo para responder
+    it('lo que vencía el 23 a las 19:00 no pasa a «Vencida» en los feriados: el 26 la agencia gana el plazo extra', function () {
+        Notification::fake();
+        Carbon::setTestNow('2026-12-23 10:00:00');
+        pdPedido(1, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta']);
+        Carbon::setTestNow('2026-12-23 15:00:00');
+        pdPasa(1, 'Cancelado');
+        expect(pdCaso(1)->due_at->format('Y-m-d H:i'))->toBe('2026-12-23 19:00');
+
+        Carbon::setTestNow('2026-12-23 19:05:00');
+        expect(app(CustodyCases::class)->tick()['due'])->toBe(1);
+        // el aviso del cierre no dice «Mañana» (es feriado): dice el día en que se le pregunta
+        Notification::assertSentTo(User::find(4), CustodyReminderNotification::class,
+            fn ($n) => str_contains($n->toArray(User::find(4))['message'], 'El sábado 26/12, al abrir el sistema, te preguntamos'));
+        foreach (['2026-12-24 19:15:00', '2026-12-25 05:00:00', '2026-12-25 19:15:00', '2026-12-26 05:00:00', '2026-12-26 09:00:00'] as $at) {
+            Carbon::setTestNow($at);
+            expect(app(CustodyCases::class)->tick()['late'])->toBe(0)
+                ->and(pdCaso(1)->status)->toBe('pending')
+                ->and(\App\Services\Inventory\AgencyHolds::isOverdue(pdCaso(1)))->toBeFalse(); // no se retiene
+        }
+
+        Carbon::setTestNow('2026-12-26 09:10:00');
+        expect(app(CustodyCases::class)->answer(pdCaso(1), false, false, 'rider_has', null, 4)['message'])->toBe('Anotado: tiene plazo hasta el cierre de hoy.')
+            ->and(pdCaso(1)->status)->toBe('extended')
+            ->and(pdCaso(1)->extended_until->format('Y-m-d H:i'))->toBe('2026-12-26 19:00');
+    });
+
+    it('sin respuesta, vence al pasar el día de trabajo que sigue al feriado (el 26 a las 19:00; el 30 → el 2/1)', function () {
+        Notification::fake();
+        Carbon::setTestNow('2026-12-23 15:00:00');
+        pdPedido(1, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Cancelado']);
+        Carbon::setTestNow('2026-12-26 19:00:00');
+        expect(app(CustodyCases::class)->tick()['late'])->toBe(0);
+        Carbon::setTestNow('2026-12-26 19:15:00');
+        expect(app(CustodyCases::class)->tick()['late'])->toBe(1)->and(pdCaso(1)->status)->toBe('late');
+
+        expect(CustodyCases::lateAt(Carbon::parse('2026-12-30 19:00:00'))->format('Y-m-d H:i'))->toBe('2027-01-02 19:00')
+            ->and(CustodyCases::lateAt(Carbon::parse('2026-12-14 19:00:00'))->format('Y-m-d H:i'))->toBe('2026-12-15 19:00') // un día normal: como siempre
+            ->and(CustodyCases::lateAt(Carbon::parse('2026-12-19 19:00:00'))->format('Y-m-d H:i'))->toBe('2026-12-20 19:00'); // el domingo no cambia
+    });
+
     it('«N pedidos siguen en la calle» no sale en «Tu día» un feriado; vuelve el siguiente día de trabajo', function () {
         Carbon::setTestNow('2026-12-23 10:00:00');
         pdPedido(1, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta']);

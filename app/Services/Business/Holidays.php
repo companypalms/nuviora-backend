@@ -14,8 +14,10 @@ use Carbon\CarbonInterface;
  * - la tienda no abre sola (Shop::opensOnDate: la apertura automática de CheckShopSchedule y «abierta» en Shop::is_open). Sin
  *   la jornada abierta no se reparte nada a las vendedoras, el cierre no cancela ni devuelve a «Nuevo» y «¿Te lo
  *   entregaron?» espera. A mano se puede abrir igual;
- * - «Por devolver»: el plazo y la última hora saltan el feriado (CustodyCases::dueAt y nextOpening), y no salen los
- *   recordatorios de cada hora a la agencia (CustodyCases y StockCounts, worksNow);
+ * - «Por devolver»: el plazo y la última hora saltan el feriado (CustodyCases::dueAt y nextOpening), el día sin responder
+ *   antes de pasar a «Vencida» no cuenta el feriado (CustodyCases::lateAt: sin retención, sin freno y con el plazo extra si
+ *   responde el siguiente día de trabajo), el aviso del cierre dice ese día en vez de «Mañana», y no salen los recordatorios
+ *   de cada hora a la agencia (CustodyCases y StockCounts, worksNow);
  * - el conteo del sábado vence al abrir el siguiente día de trabajo (StockCounts::weeklyWindow);
  * - «N pedidos siguen en la calle» de «Tu día» y la barra de la agencia: es el día libre de todas (HoldRelease::restToday);
  * - la alarma de «Asignar a agencia» no cuenta sus horas (TheftAlarms::hoursWithoutRestDays);
