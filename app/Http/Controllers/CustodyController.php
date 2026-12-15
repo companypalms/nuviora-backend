@@ -343,11 +343,12 @@ class CustodyController extends Controller
             return response()->json(['status' => false, 'message' => 'Ese justificante no es tuyo.'], 403);
         }
         if ($request->boolean('pdf')) {
-            return response($statement->pdf($case), 200, ['Content-Type' => 'application/pdf',
+            return response($statement->pdf($case, !$this->isAdmin()), 200, ['Content-Type' => 'application/pdf',
                 'Content-Disposition' => 'attachment; filename="justificante-' . $case->id . '.pdf"']);
         }
 
-        return response()->json(['status' => true, 'data' => $statement->forCase($case)]);
+        // Revisión de la P1S2 (fidelidad 5, trampa 6b): la agencia no ve lo que solo es del dueño en el historial
+        return response()->json(['status' => true, 'data' => $statement->forCase($case, !$this->isAdmin())]);
     }
 
     /** .206 GET /custody/charges: los descuentos de la agencia (la agencia: los suyos; el dueño: ?agency_id=). */
@@ -500,7 +501,10 @@ class CustodyController extends Controller
      */
     private function noMoney(array $pieces): array
     {
-        return $this->isAdmin() ? $pieces : array_map(fn (array $p) => array_diff_key($p, array_flip(['value', 'sale_value', 'unit_cost'])), $pieces);
+        // Revisión de la P1S2 (trampa 6c): tampoco lo que decide el dueño (sus decisiones, la que tomó, lo que debe el motorizado
+        // con lo apartado) ni la foto repetida: la agencia no lo usa y es información de más
+        return $this->isAdmin() ? $pieces : array_map(fn (array $p) => array_diff_key($p, array_flip(['value', 'sale_value', 'unit_cost',
+            'decisions', 'decision', 'owed', 'photo_repeated'])), $pieces);
     }
 
     /** La pieza, si es de la agencia que pregunta (el dueño, cualquiera). */

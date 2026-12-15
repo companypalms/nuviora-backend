@@ -98,7 +98,7 @@ class DailySnapshot
 
         // P1S2 (S2): la pieza que llegó dañada y espera la decisión del dueño está en el estante (en revisión): se cuenta
         $open = DB::table('custody_cases')->whereIn('status', CustodyCases::OPEN)->whereIn('kind', CustodyCases::IN_REVIEW_KINDS)
-            ->whereNull('damaged_at')
+            ->when(CustodyCases::p1s2Ready(), fn ($q) => $q->whereNull('damaged_at'))
             ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
             ->groupBy('warehouse_id', 'product_id', 'variant_id', 'kind')
             ->selectRaw('warehouse_id, product_id, variant_id, kind, SUM(quantity - quantity_back) AS n')->get();
@@ -111,7 +111,7 @@ class DailySnapshot
         }
         // P1S2 (P1, «el conteo del sábado no la cuenta dos veces»): lo apartado por una «Falta» está en revisión pero no en el
         // estante (la tiene el motorizado): no se cuenta. Si no, el conteo la daría por faltante además de estar en «Falta»
-        $short = DB::table('custody_cases')->where('owed_state', 'missing')->where('owed_held', '>', 0)
+        $short = !CustodyCases::p1s2Ready() ? collect() : DB::table('custody_cases')->where('owed_state', 'missing')->where('owed_held', '>', 0)
             ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
             ->groupBy('warehouse_id', 'product_id', 'variant_id')
             ->selectRaw('warehouse_id, product_id, variant_id, SUM(owed_held) AS n')->get();

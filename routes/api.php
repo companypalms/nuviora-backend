@@ -357,7 +357,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/custody/never-left', [\App\Http\Controllers\CustodyController::class, 'neverLeft']);
         Route::post('/custody/answer', [\App\Http\Controllers\CustodyController::class, 'answer']);
         // P1S2 (S2): la foto de la pieza que llegó dañada (o de la pieza de un cambio), antes de confirmarla
-        Route::post('/custody/cases/{case}/photo', [\App\Http\Controllers\CustodyController::class, 'photo']);
+        // Revisión de la P1S2 (trampa 5): hasta 20 fotos por minuto (una agencia no llena el disco ni el historial)
+        Route::post('/custody/cases/{case}/photo', [\App\Http\Controllers\CustodyController::class, 'photo'])->middleware('throttle:20,1');
         // .204: lo que llega a la agencia se cuenta y se firma
         Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);
         Route::post('/custody/receipts/count', [\App\Http\Controllers\CustodyController::class, 'count']);

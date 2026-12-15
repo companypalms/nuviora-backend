@@ -118,7 +118,7 @@ class Learner
     public function agencyRisk(int $agencyId, int $warehouseId, Carbon $from): array
     {
         $shorts = $this->shortages($agencyId, $from);
-        $value = round($shorts->sum(fn ($c) => (int) $c->quantity * AgencyCharges::salePrice($c)), 2);
+        $value = round($shorts->sum(fn ($c) => CustodyCases::shortPieces($c) * AgencyCharges::salePrice($c)), 2);
         // S1 (inventario-4): la misma regla de «a tiempo» que el tablero de la agencia (CustodyCases::onTime)
         $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RIDER_KINDS)->where('created_at', '>=', $from)
             ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at', 'owed_closed_how', 'damaged_at']); // P1S2: con la dañada
@@ -150,7 +150,8 @@ class Learner
             $out[$p]['parts'][] = $why;
         };
         foreach ($this->shortages($agencyId, $from)->groupBy('product_id') as $p => $group) {
-            $add((int) $p, (int) $group->sum('quantity') * 10, 'Faltaron ' . (int) $group->sum('quantity') . ' en 8 semanas');
+            $pieces = (int) $group->sum(fn ($c) => CustodyCases::shortPieces($c));
+            $add((int) $p, $pieces * 10, "Faltaron {$pieces} en 8 semanas");
         }
         foreach (DB::table('custody_alerts')->where('agency_id', $agencyId)->where('status', 'real')->whereNotNull('product_id')->where('created_at', '>=', $from)
             ->get(['product_id'])->groupBy('product_id') as $p => $group) {
@@ -313,7 +314,7 @@ class Learner
                 ->map(fn ($a) => ['que' => Watchman::aiTitle($a),
                     'decision_del_dueno' => ['open' => 'sin decidir', 'real' => 'es real', 'false_alarm' => 'falsa alarma'][$a->status] ?? $a->status,
                     'nota' => $a->note])->all(),
-            'faltantes' => $this->shortages($agencyId, now()->subWeeks(8))->map(fn ($c) => ['pieza' => $this->productName((int) $c->product_id), 'piezas' => (int) $c->quantity,
+            'faltantes' => $this->shortages($agencyId, now()->subWeeks(8))->map(fn ($c) => ['pieza' => $this->productName((int) $c->product_id), 'piezas' => CustodyCases::shortPieces($c),
                 'por_que' => (string) $c->why, 'decision' => $c->decision])->take(15)->values()->all(),
             'conteos' => StockCount::where('warehouse_id', $warehouseId)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->get(['kind', 'accuracy', 'accepted_at'])
                 ->map(fn ($c) => ['tipo' => $c->kind, 'cuadro' => $c->accuracy . ' %', 'fecha' => $c->accepted_at?->format('d/m')])->all(),
@@ -337,9 +338,11 @@ class Learner
     /** Lo que faltó en esa agencia desde $from: en conteos, en recepciones y lo que no volvió de la calle. */
     private function shortages(int $agencyId, Carbon $from): Collection
     {
+        // Revisión de la P1S2 (regresiones 3): también la «Falta» que el dueño dio por «Pérdida» o «Descontar»; la dañada no faltó
         return CustodyCase::where('agency_id', $agencyId)->where('created_at', '>=', $from)
-            ->where(fn ($q) => $q->whereIn('kind', ['count_short', 'transfer_short', 'purchase_short'])->orWhereIn('status', ['lost', 'charged']))
-            ->get();
+            ->where(fn ($q) => $q->whereIn('kind', ['count_short', 'transfer_short', 'purchase_short'])->orWhereIn('status', ['lost', 'charged'])
+                ->orWhereIn('owed_closed_how', ['lost', 'charged']))
+            ->get()->filter(fn (CustodyCase $c) => CustodyCases::shortPieces($c) > 0)->values();
     }
 
     private function saveRisk(string $week, int $agencyId, int $productId, int $score, array $parts): void

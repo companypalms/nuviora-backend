@@ -385,3 +385,153 @@ describe('S2: apagar «Por devolver» solo deja de abrir casos nuevos (inventari
         expect(app(CustodyCases::class)->needsOwner()->pluck('order_id')->all())->toBe([1]);
     });
 });
+
+// ── Revisión de la P1S2 (las tres revisiones del 15/12/2026) ────────────────────────────────────────────────────────────
+
+/** La pieza del pedido llega dañada, con su foto. */
+function pdDanadaS2($test, int $order): CustodyCase
+{
+    pdFotoS2($test, pdCasoS2($order)->id)->assertOk();
+    $test->postJson('/api/custody/arrive', ['lines' => [['case_id' => pdCasoS2($order)->id, 'qty' => 1, 'damaged' => true]]])->assertOk();
+
+    return pdCasoS2($order);
+}
+
+describe('revisión de la P1S2: lo dañado y lo perdido', function () {
+    it('si el pedido se vuelve a mandar, no usa la pieza dañada que espera al dueño: toma otra del estante (trampa 1, GRAVE)', function () {
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        $danada = pdDanadaS2($this, 1);
+        expect(pdStockS2())->toBe([20, 1]);
+
+        $st = DB::table('statuses')->pluck('id', 'description');
+        DB::table('orders')->where('id', 1)->update(['status_id' => $st['Asignar a agencia']]);
+        DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => 1, 'to_status_id' => $st['Asignar a agencia'], 'user_id' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        app(OrderStock::class)->sync(Order::find(1));
+
+        $danada->refresh();
+        expect(pdStockS2())->toBe([19, 1])                     // el pedido tomó otra; la dañada sigue en revisión
+            ->and($danada->status)->toBe('missing')->and($danada->damaged_at)->not->toBeNull()
+            ->and($danada->owed_state)->toBeNull()             // la barra no le pregunta a la agencia por una pieza que sí llegó
+            ->and(app(CustodyCases::class)->needsOwner()->pluck('id')->all())->toContain($danada->id);
+        Sanctum::actingAs(User::find(1));
+        $this->postJson("/api/custody/cases/{$danada->id}/decide", ['decision' => 'charge'])->assertOk();
+        expect(pdStockS2())->toBe([18, 0]);
+    });
+
+    it('la agencia no puede cerrar por su cuenta lo que dijo que se perdió en la calle; el dueño sí (trampa 2)', function () {
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        Carbon::setTestNow('2026-12-08 09:10:00');
+        $id = pdCasoS2(1)->id;
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $id, 'arrived' => false, 'reason' => 'lost_street']]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $id, 'qty' => 1]]])->assertStatus(422)
+            ->assertJson(['message' => 'Esa pieza la decide el dueño.']);
+        expect(pdCasoS2(1)->status)->toBe('missing')->and(pdStockS2())->toBe([20, 1]);
+
+        Sanctum::actingAs(User::find(1));
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $id, 'qty' => 1]], 'note' => 'la trajo el motorizado'])->assertOk();
+        expect(pdCasoS2(1)->status)->toBe('returned')->and(pdStockS2())->toBe([20, 0]);
+    });
+
+    it('«Por devolver» de «Piezas en la calle» no cuenta la dañada que el dueño dejó en «Esperar» (ya llegó), y la muestra con sus decisiones (trampa 11, fidelidad 4)', function () {
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        $danada = pdDanadaS2($this, 1);
+        Sanctum::actingAs(User::find(1));
+        $this->postJson("/api/custody/cases/{$danada->id}/decide", ['decision' => 'wait'])->assertOk();
+        $data = $this->getJson('/api/custody/overview')->assertOk()->json('data');
+        $row = collect($data['open'])->firstWhere('id', $danada->id);
+        expect($data['scoreboard']['to_return'])->toBe(0)
+            ->and($row)->toMatchArray(['damaged' => true])
+            ->and(array_column($row['decisions'], 'label'))->toBe(['Está buena, a la venta', 'Pérdida', 'Descontar a la agencia', 'Esperar']);
+    });
+
+    it('la agencia no recibe las decisiones del dueño ni lo que debe el motorizado en su columna (trampa 6c)', function () {
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        pdDanadaS2($this, 1);
+        $piece = pdColumnaS2($this)[0]['pieces'][0];
+        expect($piece)->not->toHaveKeys(['decisions', 'decision', 'owed', 'photo_repeated', 'value', 'sale_value']);
+    });
+
+    it('una foto nueva reemplaza la anterior también en el disco; la misma foto en otro pedido se le avisa al dueño (trampa 5)', function () {
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        pdPedidoS2(2, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        $a = pdCasoS2(1)->id;
+        $b = pdCasoS2(2)->id;
+        Sanctum::actingAs(User::find(4));
+        $foto = fn () => UploadedFile::fake()->image('pieza.jpg', 300, 200);
+        $this->post("/api/custody/cases/{$a}/photo", ['photo' => $foto()], ['Accept' => 'application/json'])->assertOk();
+        $primera = pdCasoS2(1)->photo_path;
+        $this->post("/api/custody/cases/{$a}/photo", ['photo' => UploadedFile::fake()->image('otra.jpg', 320, 240)], ['Accept' => 'application/json'])->assertOk();
+        expect(Storage::disk('local')->exists($primera))->toBeFalse()->and(Storage::disk('local')->exists(pdCasoS2(1)->photo_path))->toBeTrue()
+            ->and(count(Storage::disk('local')->allFiles("custody/{$a}")))->toBe(1);
+
+        // la misma foto que en el #1, en la pieza del #2
+        $this->post("/api/custody/cases/{$a}/photo", ['photo' => $foto()], ['Accept' => 'application/json'])->assertOk();
+        $this->post("/api/custody/cases/{$b}/photo", ['photo' => $foto()], ['Accept' => 'application/json'])->assertOk();
+        expect(collect(pdCasoS2(2)->events)->last()['kind'])->toBe('photo_repeated');
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $b, 'qty' => 1, 'damaged' => true]]])->assertOk();
+        Sanctum::actingAs(User::find(1));
+        $row = collect($this->getJson('/api/custody/overview')->json('data.to_decide'))->firstWhere('id', $b);
+        expect($row['photo_repeated'])->toBeTrue();
+        // la agencia no ve ese aviso en su justificante
+        Sanctum::actingAs(User::find(4));
+        expect(json_encode($this->getJson("/api/custody/cases/{$b}/statement")->json('data.history'), JSON_UNESCAPED_UNICODE))->not->toContain('misma foto');
+    });
+
+    it('la foto tiene un límite: 20 por minuto (trampa 5)', function () {
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        $id = pdCasoS2(1)->id;
+        Sanctum::actingAs(User::find(4));
+        foreach (range(1, 20) as $i) {
+            $this->post("/api/custody/cases/{$id}/photo", ['photo' => UploadedFile::fake()->image("p{$i}.jpg", 20 + $i, 20)], ['Accept' => 'application/json'])->assertOk();
+        }
+        $this->post("/api/custody/cases/{$id}/photo", ['photo' => UploadedFile::fake()->image('p21.jpg', 60, 20)], ['Accept' => 'application/json'])->assertStatus(429);
+    });
+
+    it('«Tu día» dice lo de cada pieza: la dañada con «Está buena, a la venta» (fidelidad 7, regresiones 7)', function () {
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        pdDanadaS2($this, 1);
+        $hoy = now()->toDateString();
+        $o = \App\Services\Calendar\Rules\ReminderRules::occurrence('custody_missing', $hoy, $hoy, ['custody_missing' => app(CustodyCases::class)->ownerFacts()]);
+        expect($o['details'])->toContain('La que llegó dañada: mira la foto y elige «Está buena, a la venta»')
+            ->not->toContain('Para cada una: «Apareció»')->not->toContain('apartada');
+    });
+});
+
+describe('revisión de la P1S2: la pieza de un cambio en la ventana del día siguiente (ALTA, las tres revisiones)', function () {
+    it('«Sí, está aquí» sin marcarla dañada pide la foto, y con la foto se confirma (la ventana ya no traba a la agencia)', function () {
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Entregado'], 'María');
+        DB::table('orders')->where('id', 1)->update(['is_exchange' => true]);
+        app(OrderStock::class)->intakeDefective(Order::find(1));
+        $cambio = CustodyCase::where('order_id', 1)->where('kind', 'exchange')->sole();
+
+        Carbon::setTestNow('2026-12-08 09:10:00');
+        Sanctum::actingAs(User::find(4));
+        expect(collect($this->getJson('/api/custody/morning')->assertOk()->json('data.pieces'))->pluck('id')->all())->toContain($cambio->id);
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $cambio->id, 'arrived' => true, 'damaged' => false]]])->assertStatus(422)
+            ->assertJsonPath("errors.{$cambio->id}", 'Toma una foto de la pieza que se retiró en el cambio antes de confirmarla.');
+        pdFotoS2($this, $cambio->id)->assertOk();
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $cambio->id, 'arrived' => true, 'damaged' => false]]])->assertOk();
+        expect($cambio->fresh()->status)->toBe('returned')->and($this->getJson('/api/custody/morning')->json('data.pieces'))->toBe([]);
+    });
+});
+
+describe('revisión de la P1S2: si el código llega antes que la migración (fidelidad 10)', function () {
+    it('sin las columnas nuevas los pedidos se mueven igual; la migración sube, baja y vuelve a subir', function () {
+        $migration = require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php');
+        $migration->down();
+        expect(Schema::hasColumn('custody_cases', 'owed_out_due'))->toBeFalse()->and(Schema::hasColumn('custody_cases', 'damaged_at'))->toBeFalse();
+
+        pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
+        $st = DB::table('statuses')->pluck('id', 'description');
+        DB::table('orders')->where('id', 1)->update(['status_id' => $st['Asignar a agencia'], 'rider_name' => 'María', 'rider_at' => now()]);
+        app(OrderStock::class)->sync(Order::find(1));
+        expect(pdStockS2())->toBe([19, 0]);
+        app(CustodyCases::class)->tick();
+        app(CustodyCases::class)->overview();
+
+        $migration->up();
+        $migration->up(); // dos veces: no pasa nada
+        expect(Schema::hasColumn('custody_cases', 'owed_out_due'))->toBeTrue()->and(Schema::hasColumn('custody_cases', 'photo_sha1'))->toBeTrue();
+    });
+});

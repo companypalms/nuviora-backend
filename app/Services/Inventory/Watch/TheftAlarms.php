@@ -779,7 +779,10 @@ final class TheftAlarms
     private function fastArrive(Collection $agencies, Collection $cities): int
     {
         // Cierre de la S8: también el «Llegó» de una pieza «Por confirmar» (S1); «Nunca salió» no es un «Llegó»
-        $cases = CustodyCase::whereIn('kind', CustodyCases::RIDER_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
+        // Revisión de la P1S2 (regresiones 8): y «Llegó dañada», que ya no se cierra como devuelta (espera al dueño o ya la
+        // decidió): un «Llegó dañada» muy rápido o con la agencia cerrada es igual de raro
+        $cases = CustodyCase::whereIn('kind', CustodyCases::RIDER_KINDS)
+            ->where(fn ($q) => $q->where('status', 'returned')->when(CustodyCases::p1s2Ready(), fn ($w) => $w->orWhereNotNull('damaged_at')))->whereNotNull('confirmed_at')
             ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get()
             // revisión del cierre (regresiones 1): «Sí, está aquí» se responde al despachar otra vez, no es un «Llegó»
             ->reject(fn (CustodyCase $c) => self::answeredHere($c))->values();
@@ -820,6 +823,7 @@ final class TheftAlarms
                 $per[$agencyId]['items'][] = [$c, $fast, $off, ($fast
                     ? "{$minutes} min después {$since}" . ($off ? ', fuera de su horario' : '')
                     : 'el ' . self::DAYS[$at->dayOfWeekIso] . ' ' . $at->format('d/m') . ' a las ' . self::clock($at) . ', fuera de su horario')
+                    . ($c->damaged_at !== null ? ' · «Llegó dañada»' : '') // revisión de la P1S2
                     . (isset(self::CHECK_TEXT[$check ?? '']) ? ' · ' . self::CHECK_TEXT[$check] : '')];
             }
         }
@@ -1082,11 +1086,20 @@ final class TheftAlarms
             ->mapWithKeys(fn ($v, $k) => [(int) $k => $v])->all();
     }
 
-    /** Cuántas piezas de un caso no volvieron (0 si volvió o todavía está en plazo). */
+    /**
+     * Cuántas piezas de un caso no volvieron (0 si volvió o todavía está en plazo).
+     * Revisión de la P1S2 (fidelidad 2, regresiones 2 y 3):
+     * - la «Falta» que el dueño dio por «Pérdida» o «Descontar» sigue contando (antes desaparecía al decidirla);
+     * - la que llegó dañada sí volvió: no cuenta mientras espera al dueño, ni si la dio por buena o por pérdida (merma). Solo
+     *   cuenta si el dueño se la descontó a la agencia (no le creyó), con su propio texto.
+     */
     private static function unreturned(CustodyCase $c): int
     {
-        if ($c->owed_state === 'missing') {
+        if ($c->owed_state === 'missing' || in_array($c->owed_closed_how, ['lost', 'charged'], true)) {
             return max(1, (int) $c->owed_qty);
+        }
+        if ($c->damaged_at !== null) {
+            return $c->status === 'charged' ? max(1, (int) $c->quantity - (int) $c->quantity_back) : 0;
         }
         $lost = in_array($c->status, ['late', 'missing', 'lost', 'charged'], true) || in_array($c->no_reason, ['lost_street', 'client_has'], true);
 
@@ -1097,6 +1110,10 @@ final class TheftAlarms
     {
         return match (true) {
             $c->owed_state === 'missing' => 'falta: ' . ($c->owed_note ?: 'volvió a salir sin la pieza'),
+            // Revisión de la P1S2: la «Falta» ya decidida y la que llegó dañada, con su texto
+            $c->owed_closed_how === 'charged' => 'falta: descontada a la agencia',
+            $c->owed_closed_how === 'lost' => 'falta: el dueño la dio por perdida',
+            $c->damaged_at !== null => 'llegó dañada: descontada a la agencia',
             (bool) $c->no_reason => 'la agencia dijo: ' . mb_strtolower(CustodyCases::REASONS[$c->no_reason] ?? $c->no_reason),
             $c->status === 'late' => $c->kind === CustodyCases::HOLD ? '«Por confirmar» vencida' : '«Por devolver» vencida', // revisión del cierre (fidelidad 5)
             $c->status === 'lost' => 'el dueño la dio por perdida',

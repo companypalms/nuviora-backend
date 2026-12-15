@@ -7,6 +7,7 @@ use App\Models\Order;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\Warehouse;
+use App\Notifications\CustodyReminderNotification;
 use App\Services\Calendar\Rules\ReminderRules;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\OrderStock;
@@ -14,6 +15,7 @@ use App\Services\Inventory\PuntoCero;
 use App\Services\Inventory\StockCounts;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 
@@ -363,5 +365,124 @@ describe('P1: «Tu día»', function () {
         expect($o['title'])->toStartWith('1 pieza no ha vuelto a su agencia')
             ->and($o['details'])->toContain('«Apareció», «Pérdida», «Descontar a la agencia» o «Esperar»')
             ->and($o['lines'][0]['note'])->toContain('Volvió a salir con María');
+    });
+});
+
+// ── Revisión de la P1S2 (las tres revisiones del 15/12/2026) ────────────────────────────────────────────────────────────
+
+describe('revisión de la P1S2: la «Falta»', function () {
+    it('«Sí, ya la trajo» de la agencia: lo apartado vuelve a la venta, el historial lo dice y al dueño le llega la campanita (trampa 4, fidelidad 3)', function () {
+        Notification::fake();
+        faFalta();
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/owed', ['case_ids' => [faCaso(1)->id]])->assertOk();
+        $case = faCaso(1);
+        expect(faStock())->toBe([19, 0])->and($case->owed_closed_how)->toBe('brought')
+            ->and(collect($case->events)->firstWhere('kind', 'owed_brought')['text'])->toContain('Lo apartado vuelve a la venta')->not->toContain('El stock no cambia');
+        Notification::assertSentTo(User::find(1), CustodyReminderNotification::class, fn ($x) => $x->toArray(User::find(1))['title'] === 'La agencia dice que ya trajo una pieza que faltaba'
+            && str_contains($x->toArray(User::find(1))['message'], 'conteo sorpresa'));
+        Notification::assertNotSentTo(User::find(4), CustodyReminderNotification::class);
+    });
+
+    it('si lo apartado no puede volver a la venta, ni «Apareció» ni «Sí, ya la trajo» dicen «listo»: la «Falta» sigue (trampa 10, fidelidad 6, regresiones 5)', function () {
+        faFalta();
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['defective_stock' => 0]); // alguien la sacó de revisión
+        Sanctum::actingAs(User::find(1));
+        $this->postJson('/api/custody/cases/' . faCaso(1)->id . '/decide', ['decision' => 'found', 'owed' => true])->assertStatus(422)
+            ->assertJsonPath('message', fn ($m) => str_starts_with($m, 'No se pudo devolver la pieza a la venta'));
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/owed', ['case_ids' => [faCaso(1)->id]])->assertStatus(422)->assertJsonPath('message', fn ($m) => str_contains($m, 'Avísale al dueño'));
+        $case = faCaso(1);
+        expect($case->owed_state)->toBe('missing')->and((int) $case->owed_held)->toBe(1);
+    });
+
+    it('con el estante vacío se aparta cuando entra stock (en la tarea de cada 15 minutos), sin llenar el historial mientras no hay (regresiones 4)', function () {
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 1]);
+        $case = faFalta();
+        expect(faStock())->toBe([0, 0])->and((int) $case->owed_held)->toBe(0);
+        $events = count(faCaso(1)->events);
+        app(CustodyCases::class)->tick();
+        expect(count(faCaso(1)->events))->toBe($events); // sigue sin haber: nada nuevo en el historial
+
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 5]); // entra una compra
+        app(CustodyCases::class)->tick();
+        $case = faCaso(1);
+        expect(faStock())->toBe([5, 1])->and((int) $case->owed_held)->toBe(1)
+            ->and(collect($case->events)->last()['text'])->toContain('Entró stock: se apartó 1');
+        app(CustodyCases::class)->tick();
+        expect(faStock())->toBe([5, 1]); // una sola vez
+    });
+
+    it('«Descontar» con el estante vacío: la pieza sale del stock sola cuando entra (no queda una pieza fantasma que el conteo cobraría otra vez)', function () {
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 1]);
+        $case = faFalta();
+        Sanctum::actingAs(User::find(1));
+        $this->postJson("/api/custody/cases/{$case->id}/decide", ['decision' => 'charge', 'owed' => true])->assertOk();
+        expect(faStock())->toBe([0, 0])->and((int) faCaso(1)->owed_out_due)->toBe(1)->and(AgencyCharge::count())->toBe(1);
+
+        app(CustodyCases::class)->tick();
+        expect(faStock())->toBe([0, 0]);
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 5]);
+        app(CustodyCases::class)->tick();
+        expect(faStock())->toBe([4, 0])->and((int) faCaso(1)->owed_out_due)->toBe(0)
+            ->and(DB::table('inventory_movements')->where('movement_type', 'out')->where('notes', 'like', '%no volvió%')->count())->toBe(1);
+        app(CustodyCases::class)->tick();
+        expect(faStock())->toBe([4, 0])->and(AgencyCharge::count())->toBe(1);
+    });
+
+    it('si antes de decidir entró stock, «Pérdida» aparta y da de baja lo que faltaba (regresiones 4)', function () {
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 1]);
+        $case = faFalta();
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 3]);
+        Sanctum::actingAs(User::find(1));
+        $this->postJson("/api/custody/cases/{$case->id}/decide", ['decision' => 'lost', 'owed' => true])->assertOk();
+        expect(faStock())->toBe([2, 0])->and((int) faCaso(1)->owed_out_due)->toBe(0)->and(faCaso(1)->owed_closed_how)->toBe('lost');
+    });
+
+    it('al publicar, una «Falta» que un conteo ya contó después no se aparta: el conteo ya la dio por faltante (trampa 8)', function () {
+        $case = faFalta();
+        // como si fuera de antes de la P1: sin apartar
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['defective_stock' => 0]);
+        DB::table('custody_cases')->where('id', $case->id)->update(['owed_held' => 0, 'owed_held_at' => null]);
+        // el conteo del sábado se firmó después de que empezó a faltar
+        $count = DB::table('stock_counts')->insertGetId(['warehouse_id' => 2, 'agency_id' => 4, 'kind' => 'weekly', 'status' => 'accepted',
+            'submitted_at' => now()->addHour(), 'accepted_at' => now()->addHours(2), 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('stock_count_lines')->insert(['count_id' => $count, 'product_id' => 50, 'variant_id' => null, 'expected' => 19, 'counted' => 18, 'final' => 18,
+            'diff' => -1, 'outcome' => 'short', 'created_at' => now(), 'updated_at' => now()]);
+        Carbon::setTestNow('2026-12-07 19:00:00');
+
+        app(CustodyCases::class)->tick();
+        $case = faCaso(1);
+        expect(faStock())->toBe([19, 0])->and((int) $case->owed_held)->toBe(0)
+            ->and(collect($case->events)->last()['kind'])->toBe('owed_short_counted')
+            ->and(collect($case->events)->last()['text'])->toContain("el conteo #{$count}");
+        app(CustodyCases::class)->tick();
+        expect(collect(faCaso(1)->events)->where('kind', 'owed_short_counted')->count())->toBe(1);
+
+        // «Descontar» cobra, pero no deja nada por sacar del stock (el conteo ya lo sacó)
+        Sanctum::actingAs(User::find(1));
+        $this->postJson("/api/custody/cases/{$case->id}/decide", ['decision' => 'charge', 'owed' => true])->assertOk();
+        expect(faStock())->toBe([19, 0])->and((int) faCaso(1)->owed_out_due)->toBe(0);
+    });
+
+    it('«Tu día» no dice «ya está apartada» si no se pudo apartar (fidelidad 7, regresiones 7)', function () {
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 1]);
+        faFalta();
+        $hoy = now()->toDateString();
+        $o = ReminderRules::occurrence('custody_missing', $hoy, $hoy, ['custody_missing' => app(CustodyCases::class)->ownerFacts()]);
+        expect($o['details'])->not->toContain('ya está apartada')->and($o['details'])->toContain('se apartan del estante en cuanto hay piezas');
+    });
+
+    it('la agencia no ve en el justificante lo apartado ni lo que había en el estante (fidelidad 5, trampa 6b)', function () {
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 1]);
+        $case = faFalta();
+        Sanctum::actingAs(User::find(1));
+        $this->postJson("/api/custody/cases/{$case->id}/decide", ['decision' => 'charge', 'owed' => true])->assertOk();
+        $dueno = json_encode($this->getJson("/api/custody/cases/{$case->id}/statement")->assertOk()->json('data.history'), JSON_UNESCAPED_UNICODE);
+        expect($dueno)->toContain('No se apartó nada');
+
+        Sanctum::actingAs(User::find(4));
+        $agencia = json_encode($this->getJson("/api/custody/cases/{$case->id}/statement")->assertOk()->json('data.history'), JSON_UNESCAPED_UNICODE);
+        expect($agencia)->not->toContain('apart')->not->toContain('estante')->and($agencia)->toContain('se le descuenta a la agencia');
     });
 });

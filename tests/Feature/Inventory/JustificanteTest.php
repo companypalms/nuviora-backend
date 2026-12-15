@@ -252,6 +252,23 @@ describe('P1S2: la «Falta» apartada en el conteo y en el justificante', functi
             ->and($s['balance']['qty'] + array_sum(array_column($s['lines'], 'qty')))->toBe(19)
             ->and($texts)->toContain('Falta: pedido #21')->and($texts)->not->toContain('sin un movimiento');
     });
+
+    it('de una pieza «Por confirmar» con algo apartado solo cuenta lo apartado: su «Llegó» no suma (revisión de la P1S2, trampa 7)', function () {
+        jsContar(20);                                                         // el saldo firmado: 20 Solo Brillo, ya cierto
+        DB::table('orders')->insert(['id' => 31, 'name' => '#31', 'status_id' => 1, 'agency_id' => 4]);
+        Carbon::setTestNow(now()->addMinutes(5));
+        // La «Por confirmar» del #31 (sigue apartada para su pedido): «Llegó» de una, y luego «No ha vuelto» con la otra (nada apartado)
+        CustodyCase::create(['kind' => CustodyCases::HOLD, 'order_id' => 31, 'warehouse_id' => 2, 'agency_id' => 4, 'product_id' => 50, 'quantity' => 2,
+            'quantity_back' => 1, 'status' => 'pending', 'why' => 'Volvió de la calle como «Novedades»', 'left_at' => now()->subHour(), 'due_at' => now()->addHours(5),
+            'owed_qty' => 1, 'owed_state' => 'missing', 'owed_note' => CustodyCases::NOT_BACK_NOTE, 'owed_missing_at' => now(), 'owed_held' => 0, 'owed_held_at' => now(),
+            'events' => [['at' => now()->subMinutes(2)->format('Y-m-d H:i:s'), 'kind' => 'arrived', 'text' => 'La agencia confirmó: llegaron 1 pieza(s).', 'qty' => 1, 'by' => 4],
+                ['at' => now()->format('Y-m-d H:i:s'), 'kind' => 'owed_short', 'text' => 'No se apartó nada.', 'qty' => 0]]]);
+        jsContar(19);                                                         // falta una (otra cosa): el justificante la explica sin el «Llegó»
+        $short = CustodyCase::where('kind', 'count_short')->sole();
+        $s = app(CustodyStatement::class)->forCase($short);
+        $texts = collect($s['lines'])->pluck('text')->implode(' ');
+        expect($texts)->not->toContain('Volvió: pedido #31')->and($s['balance']['qty'] + array_sum(array_column($s['lines'], 'qty')))->toBe($s['expected']);
+    });
 });
 
 /** El pedido #21 sigue pasando por estos estados (desde el último en que quedó). */

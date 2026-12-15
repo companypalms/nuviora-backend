@@ -108,7 +108,7 @@ final class ReminderRules
         'custody_missing' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Piezas que no han vuelto a las agencias',
-            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía ya están apartadas (no se venden) y tienen las mismas cuatro decisiones (la agencia también la puede cerrar desde su barra cuando la traiga). Las que llegaron dañadas traen la foto que tomó la agencia. Las «Por confirmar» (el pedido volvió de la calle como novedad o reprogramado y la sigue apartando) solo tienen «Ya volvió» y «Esperar»: «Pérdida» y «Descontar» moverían una pieza apartada para su pedido.',
+            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía se apartan del estante (no se venden; si no había piezas, en cuanto entren) y tienen las mismas cuatro decisiones (la agencia también la puede cerrar desde su barra cuando la traiga; te llega la campanita). Las que llegaron dañadas traen la foto que tomó la agencia: en ellas «Apareció» se llama «Está buena, a la venta» (en la pieza de un cambio, «Queda en revisión»). Las «Por confirmar» (el pedido volvió de la calle como novedad o reprogramado y la sigue apartando) solo tienen «Ya volvió» y «Esperar»: «Pérdida» y «Descontar» moverían una pieza apartada para su pedido.',
             'link' => '/piezas-en-la-calle',
         ],
         // .204 (dueño, 05/12/2026): lo que no cuadró al recibir un traslado o una compra en una agencia, y lo que lleva más
@@ -505,14 +505,34 @@ final class ReminderRules
                 $value = array_sum(array_column($missing, 'value'));
                 $out['title'] = ($n === 1 ? '1 pieza no ha vuelto a su agencia' : "{$n} piezas no han vuelto a sus agencias") . ' · ' . self::money($value);
                 // Segunda revisión de la .224: la que falta porque un pedido volvió a salir sin la pieza del motorizado la puede
-                // cerrar también la agencia desde su barra. P1S2 (P1): ya está apartada y tiene las cuatro decisiones
-                $owedN = count(array_filter($missing, fn (array $c) => ($c['status'] ?? '') === 'owed_missing'));
-                $four = '«Apareció», «Pérdida», «Descontar a la agencia» o «Esperar»';
-                $out['details'] = match (true) {
-                    $owedN === 0 => "La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle» ({$four}).",
-                    $owedN === $n => "Un pedido volvió a salir sin la pieza que el motorizado debía: ya está apartada (no se vende). Decide en «Piezas en la calle»: {$four}. La agencia también la puede cerrar desde su barra cuando la traiga.",
-                    default => "La agencia no puede cerrarlas, salvo las de un pedido que volvió a salir sin la pieza que el motorizado debía (esas ya están apartadas y la agencia las cierra desde su barra cuando las traiga). Lo decides tú en «Piezas en la calle»: {$four}.",
-                };
+                // cerrar también la agencia desde su barra. P1S2 (P1): se aparta y tiene las cuatro decisiones.
+                // Revisión de la P1S2 (fidelidad 7, regresiones 7): el texto dice lo de cada tipo de pieza que hay (las «Por
+                // confirmar» solo tienen «Ya volvió» y «Esperar»; la dañada, «Está buena, a la venta») y solo dice «apartada» si
+                // de verdad se apartó
+                $owed = array_values(array_filter($missing, fn (array $c) => ($c['status'] ?? '') === 'owed_missing'));
+                $owedN = count($owed);
+                $holdN = count(array_filter($missing, fn (array $c) => ($c['kind'] ?? '') === 'street_hold'));
+                $damagedN = count(array_filter($missing, fn (array $c) => !empty($c['damaged'])));
+                $restN = $n - $owedN - $holdN - $damagedN;
+                $allHeld = $owedN > 0 && count(array_filter($owed, fn (array $c) => (int) ($c['owed']['held'] ?? 0) >= (int) ($c['quantity'] ?? 1))) === $owedN;
+                $parts = [$owedN === 0 ? 'La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle».'
+                    : ($owedN === $n ? 'Lo decides tú en «Piezas en la calle»; la agencia también la puede cerrar desde su barra cuando la traiga.'
+                        : 'Lo decides tú en «Piezas en la calle»; la agencia solo puede cerrar, desde su barra, las de un pedido que volvió a salir sin la pieza que el motorizado debía.')];
+                if ($restN > 0) {
+                    $parts[] = ($restN === $n ? 'Para cada una' : 'Las que no volvieron') . ': «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar».';
+                }
+                if ($owedN > 0) {
+                    $parts[] = ($owedN === 1 ? 'La que falta porque un pedido volvió a salir sin la pieza del motorizado ' : 'Las que faltan porque un pedido volvió a salir sin la pieza del motorizado ')
+                        . ($allHeld ? ($owedN === 1 ? 'ya está apartada' : 'ya están apartadas') . ' (no se venden)' : 'se apartan del estante en cuanto hay piezas (no se venden)')
+                        . ': «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar».';
+                }
+                if ($damagedN > 0) {
+                    $parts[] = ($damagedN === 1 ? 'La que llegó dañada' : 'Las que llegaron dañadas') . ': mira la foto y elige «Está buena, a la venta» (en un cambio, «Queda en revisión»), «Pérdida», «Descontar a la agencia» o «Esperar».';
+                }
+                if ($holdN > 0) {
+                    $parts[] = ($holdN === 1 ? 'La «Por confirmar» solo tiene' : 'Las «Por confirmar» solo tienen') . ' «Ya volvió» y «Esperar» (siguen apartadas para su pedido).';
+                }
+                $out['details'] = implode(' ', $parts);
                 $out['lines'] = array_map(fn (array $c) => [
                     'label' => $c['order'] . ' · ' . $c['product'] . ($c['size'] ? " ({$c['size']})" : ''),
                     'value' => $c['agency'],
