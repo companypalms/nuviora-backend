@@ -47,6 +47,7 @@ beforeEach(function () {
             'otra' => Http::response('<html>Este dominio está a la venta</html>', 200),
             'connect' => Http::failedConnection()($request),
             'timeout' => Create::rejectionFor(new ConnectException('cURL error 28: Operation timed out after 15001 milliseconds', $request->toPsrRequest())),
+            'sin_conectar' => Create::rejectionFor(new ConnectException('cURL error 28: Connection timed out after 10001 milliseconds', $request->toPsrRequest())),
             default => Http::response('', (int) $answer),
         };
     });
@@ -239,6 +240,12 @@ describe('Reintento y página de control', function () {
         $this->web[VIGIA_COMPRIMAX] = ['timeout'];
         vigiaVuelta($this, '09:50');
         expect(LandingWatch::sole()->last_error)->toBe('Tardó más de 15 segundos en responder.');
+
+        // si ni siquiera llegó a conectar en 10 segundos, es «no se pudo conectar», no «tardó»
+        LandingWatch::query()->delete();
+        $this->web[VIGIA_COMPRIMAX] = ['sin_conectar'];
+        vigiaVuelta($this, '10:00');
+        expect(LandingWatch::sole()->last_error)->toBe('No se pudo conectar con la página (el dominio o el servidor no responden).');
     });
 
     it('una página que no es de Shopify no abre; un 429 no concluye nada', function () {

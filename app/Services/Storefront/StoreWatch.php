@@ -193,8 +193,10 @@ class StoreWatch
                 $final = $history !== '' ? (string) last(array_map('trim', explode(',', $history))) : (string) ($r->effectiveUri() ?? $t['url']);
                 $out[$id] = StoreWatchRules::verdict($r->status(), (string) $r->body(), parse_url($final, PHP_URL_PATH) ?: null, null);
             } else {
+                // cURL 28 es «tardó demasiado»; pero si ni siquiera conectó (o no encontró el dominio), es «no se pudo conectar»
                 $message = strtolower($r instanceof Throwable ? $r->getMessage() : '');
-                $timeout = str_contains($message, 'curl error 28') || str_contains($message, 'timed out');
+                $timeout = (str_contains($message, 'curl error 28') || str_contains($message, 'timed out'))
+                    && !str_contains($message, 'connection timed out') && !str_contains($message, 'resolving timed out');
                 $out[$id] = StoreWatchRules::verdict(null, '', null, $timeout ? 'timeout' : 'connect');
             }
         }
