@@ -834,3 +834,19 @@ describe('revisión: novedades sin marcar la salida', function () {
         expect(arbAlarmas('novelty_no_departure'))->toHaveCount(1);
     });
 });
+
+describe('revisión: el teléfono que cambió', function () {
+    it('no avisa si solo cambió la forma de escribirlo (los mismos últimos 10 dígitos)', function () {
+        arbEncender();
+        $cambio = fn (int $o, string $antes, string $despues) => DB::table('order_activity_logs')->insert(['order_id' => $o, 'action' => 'client_updated',
+            'description' => "Actualizó 'Nombre' del cliente de 'Ana' a 'Ana María' | Actualizó 'Teléfono' del cliente de '{$antes}' a '{$despues}'",
+            'properties' => json_encode(['first_name' => 'Ana María', 'phone' => $despues]), 'created_at' => now()->subHour(), 'updated_at' => now()]);
+        foreach ([1451 => ['04141234567', '+584141234567'], 1452 => ['0414-123.45.67', '584141234567'], 1453 => ['04141234567', '+584149990000']] as $o => [$antes, $despues]) {
+            arbPedido($o, 4, 8, ['client_id' => $o]);
+            arbPaso($o, 2, 3, now()->subHours(5), 4);
+            $cambio($o, $antes, $despues);
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('phone_changed')->map(fn ($a) => (int) $a->order_id)->all())->toBe([1453]);
+    });
+});

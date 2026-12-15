@@ -688,9 +688,9 @@ final class TheftAlarms
             return 0;
         }
         $changes = DB::table('order_activity_logs')->whereIn('order_id', $departures->keys()->all())->where('action', 'client_updated')
-            ->where('created_at', '>=', Carbon::parse($departures->min('at')))->orderBy('id')->get(['id', 'order_id', 'user_id', 'properties', 'created_at'])
+            ->where('created_at', '>=', Carbon::parse($departures->min('at')))->orderBy('id')->get(['id', 'order_id', 'user_id', 'description', 'properties', 'created_at'])
             ->filter(fn ($c) => array_key_exists('phone', (array) (json_decode((string) $c->properties, true) ?: []))
-                && Carbon::parse($c->created_at)->gt(Carbon::parse($departures[$c->order_id]->at)));
+                && Carbon::parse($c->created_at)->gt(Carbon::parse($departures[$c->order_id]->at)) && self::phoneReallyChanged($c));
         $users = $changes->isEmpty() ? collect() : User::whereIn('id', $changes->pluck('user_id')->filter()->unique()->all())->pluck('names', 'id');
         $labels = $this->orderLabels($changes->pluck('order_id')->map(fn ($id) => (int) $id)->all());
         $n = 0;
@@ -707,6 +707,24 @@ final class TheftAlarms
         }
 
         return $n;
+    }
+
+    /**
+     * Revisión (las tres revisiones del 15/12/2026): un pedido nuevo de Shopify encuentra al cliente por los últimos 10
+     * dígitos y guarda el teléfono como viene («04141234567» pasa a «+584141234567»): eso no es un cambio de número. Se
+     * comparan los últimos 10 dígitos de antes (en el texto del historial, ClientObserver) y de ahora. Si no se puede leer el
+     * de antes, cuenta como cambio; si antes no tenía teléfono, no (la pregunta de la S4 no tenía a dónde ir).
+     */
+    private static function phoneReallyChanged(object $change): bool
+    {
+        $now = (string) ((json_decode((string) $change->properties, true) ?: [])['phone'] ?? '');
+        if (!preg_match("/'Teléfono' del cliente de '([^']*)' a '([^']*)'/u", (string) $change->description, $m)) {
+            return true;
+        }
+        $digits = fn (string $phone) => substr((string) preg_replace('/\D/', '', $phone), -10);
+        $before = $digits($m[1]);
+
+        return $before === '' || strlen($before) < 7 ? false : $before !== $digits($now !== '' ? $now : $m[2]);
     }
 
     // ── Piezas sueltas ─────────────────────────────────────────────────────────────────────────────────────────────
