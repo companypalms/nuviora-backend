@@ -2997,8 +2997,9 @@ class OrderController extends Controller
         // Eliminar de BD
         $receipt->delete();
 
-        // Actualizar el campo payment_receipt si era el que se borró y quedan más
-        $remaining = $order->paymentReceipts()->latest()->first();
+        // Actualizar el campo payment_receipt si era el que se borró y quedan más. Plan «.234» (tienda-4): nunca con una foto que
+        // el cliente mandó al reenviar el formulario (no abre el candado de «Entregado»: la agencia sube la suya del cobro)
+        $remaining = $order->paymentReceipts()->whereNotIn('id', \App\Services\Storefront\StorefrontOrders::resentReceiptIds($order))->latest()->first();
         if ($remaining) {
             $order->payment_receipt = $remaining->path;
         } else {

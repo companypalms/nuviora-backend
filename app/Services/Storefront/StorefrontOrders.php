@@ -51,6 +51,9 @@ class StorefrontOrders
 
     public const LIMIT_DAY = 'No pudimos recibir tu pedido en este momento.';
 
+    /** Plan «.234» (tienda-4): la línea de la nota de un reenvío que trajo la foto de un pago (el recuadro de la vendedora la busca). */
+    public const RECEIPT_CHANGE = 'mandó la foto de un comprobante de pago (está en los comprobantes del pedido)';
+
     public function __construct(private OrderSources $sources, private OrderIntake $intake)
     {
     }
@@ -84,6 +87,14 @@ class StorefrontOrders
                         'description' => 'El cliente volvió a enviar el formulario de la tienda: es el mismo pedido.']);
 
                     return ['order' => $before->order, 'storefront' => $before, 'duplicate' => true, 'changed' => false];
+                }
+                // Lo mismo que su último reenvío, sin foto nueva: con mala señal el reenvío entró pero la respuesta no llegó y el
+                // cliente toca otra vez (o la página reintenta sola). Ya está anotado: no se repite la nota (y lee el mismo texto)
+                if ($receipt === null && $changes === $this->lastChanges($before->order)) {
+                    OrderActivityLog::create(['order_id' => $before->order_id, 'action' => 'storefront_repeat',
+                        'description' => 'El cliente volvió a enviar el formulario de la tienda con los mismos cambios de antes: es el mismo pedido.']);
+
+                    return ['order' => $before->order, 'storefront' => $before, 'duplicate' => true, 'changed' => true, 'payment' => $payment];
                 }
                 $this->keepChanges($before, $changes, $receipt, $payment);
 
@@ -207,7 +218,7 @@ class StorefrontOrders
             $row = $order->paymentReceipts()->create(['path' => $path, 'original_name' => "comprobante-{$order->name}-{$send}.{$receipt['ext']}"]);
             $row->forceFill(['file_sha256' => $receipt['sha']])->saveQuietly();
             AnalyzePaymentReceipt::forReceipt($row);
-            $changes[] = 'mandó la foto de un comprobante de pago (está en los comprobantes del pedido)';
+            $changes[] = self::RECEIPT_CHANGE;
         }
         $minutes = (int) floor(abs($before->created_at->diffInMinutes(now())));
         $when = match (true) { $minutes < 1 => 'enseguida', $minutes === 1 => 'al minuto', default => "a los {$minutes} minutos" };
@@ -218,6 +229,31 @@ class StorefrontOrders
                 . ($warning ? ' Ojo: es a domicilio y aquí no se puede marcar «Ya pagó» (si registras el pago móvil, la agencia y el repartidor ven los datos'
                     . ' para cobrarle): avísale a la agencia por el chat del pedido que no le cobre.' : ''),
             'properties' => ['minutes' => $minutes, 'changes' => $changes, 'receipt_id' => $row?->id, 'warning' => $warning]]);
+    }
+
+    /**
+     * Plan «.234» (tienda-4): lo que cambió en el último reenvío anotado del pedido, sin la línea de la foto (null si no hay
+     * ninguno), para no anotar dos veces el mismo reenvío.
+     *
+     * @return ?list<string>
+     */
+    private function lastChanges(Order $order): ?array
+    {
+        $last = OrderActivityLog::where('order_id', $order->id)->where('action', 'storefront_changed')->latest('id')->first(['properties']);
+
+        return $last ? array_values(array_diff(array_map('strval', (array) ($last->properties['changes'] ?? [])), [self::RECEIPT_CHANGE])) : null;
+    }
+
+    /**
+     * Plan «.234» (tienda-4): las fotos que el cliente mandó al reenviar el formulario. No abren el candado de «Entregado»: al
+     * borrar otro comprobante del pedido, orders.payment_receipt no pasa a una de ellas (OrderController::deletePaymentReceipt).
+     *
+     * @return list<int>
+     */
+    public static function resentReceiptIds(Order $order): array
+    {
+        return OrderActivityLog::where('order_id', $order->id)->where('action', 'storefront_changed')->get(['properties'])
+            ->map(fn ($l) => (int) ($l->properties['receipt_id'] ?? 0))->filter()->values()->all();
     }
 
     /**

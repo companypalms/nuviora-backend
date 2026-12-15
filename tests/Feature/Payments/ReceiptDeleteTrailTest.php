@@ -79,6 +79,40 @@ it('sin revisión de la IA, o todavía revisándose, también lo dice', function
     );
 });
 
+// Plan «.234» (tienda-4): la foto que el cliente mandó al reenviar el formulario queda en los comprobantes, pero no abre el
+// candado de «Entregado»: al borrar otro comprobante, orders.payment_receipt no pasa a ella
+function reenvio234($order, string $path = 'payment_receipts/reenvio.jpg'): int
+{
+    $id = DB::table('payment_receipts')->insertGetId(['order_id' => $order->id, 'path' => $path, 'original_name' => 'comprobante-WEB-1-2.jpg',
+        'created_at' => now()->addMinute(), 'updated_at' => now()->addMinute()]);
+    DB::table('order_activity_logs')->insert(['order_id' => $order->id, 'action' => 'storefront_changed', 'description' => 'El cliente volvió a enviar el formulario…',
+        'properties' => json_encode(['minutes' => 3, 'changes' => [App\Services\Storefront\StorefrontOrders::RECEIPT_CHANGE], 'receipt_id' => $id, 'warning' => true]),
+        'created_at' => now(), 'updated_at' => now()]);
+
+    return $id;
+}
+
+it('Plan «.234»: la agencia borra su foto del cobro y solo queda la del reenvío del formulario: el candado de «Entregado» queda cerrado', function () {
+    $cobro = CB::revision($this->order, 'ok');
+    $foto = reenvio234($this->order);
+    Sanctum::actingAs($this->gigi);
+    ($this->borrar)($cobro)->assertOk();
+
+    expect(DB::table('orders')->where('id', $this->order->id)->value('payment_receipt'))->toBeNull()
+        ->and(DB::table('payment_receipts')->pluck('id')->all())->toBe([$foto]);
+});
+
+it('Plan «.234»: si queda otro comprobante del pedido, el candado pasa a ese (como antes), no a la foto del reenvío', function () {
+    $uno = CB::revision($this->order, 'ok');
+    $otro = CB::revision($this->order, 'ok');
+    reenvio234($this->order);
+    Sanctum::actingAs($this->gigi);
+    ($this->borrar)($otro)->assertOk();
+
+    expect(DB::table('orders')->where('id', $this->order->id)->value('payment_receipt'))
+        ->toBe(DB::table('payment_receipts')->where('id', $uno->payment_receipt_id)->value('path'));
+});
+
 it('en una orden entregada, la vendedora no borra (como antes)', function () {
     $delivered = CB::pedido('Entregado', ['agent_id' => 7]);
     $check = CB::revision($delivered, 'warning', [CB::aviso('date', 'El comprobante es del…')]);

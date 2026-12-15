@@ -677,8 +677,12 @@
     }
     function paying() {
       if (kind() === 'courier') return state.payment === 'asesora' && pay.advisor ? 'asesora' : 'pago_movil';
-      return state.payment === 'pago_movil' && pay.prepaid && stocked() ? 'pago_movil' : 'cod';
+      return state.payment === 'pago_movil' && pay.prepaid && canPayNow() ? 'pago_movil' : 'cod';
     }
+    // Plan «.234» (negocio-1): «Pagar ahora» se ofrece donde hay stock. Si ya subió la foto de su pago móvil, se queda aunque
+    // después cambie a una oferta, talla o ciudad sin stock (producto en testeo): ya pagó, así que no se manda «al recibir» sin
+    // su foto (la agencia le cobraría otra vez); entra pagado y la vendedora ve que se agotó (ofrécele esperar o devuélvele el pago)
+    function canPayNow() { return stocked() || !!state.receipt; }
     // Plan «.234» (negocio-1): a domicilio, si la ciudad elegida tiene para la oferta y la talla. En un producto en testeo
     // (no_stock_ok) salen también las ciudades sin stock: ahí solo se paga al recibir (no se cobra antes lo que no tenemos)
     function stocked() {
@@ -745,7 +749,7 @@
       if (k === 'cod') codNotice.textContent = fill(t.cod_notice, { ciudad: state.where.name });
       if (k === 'courier') c.notice.textContent = fill(t.courier_notice, { estado: state.where.state, ciudades: list(codNames) });
       codPay.concat(courierPay).forEach(function (n) { n.node.classList.toggle('is-on', n.value === p); n.input.checked = n.value === p; });
-      if (codPay.box) codPay.box.hidden = !stocked();
+      if (codPay.box) codPay.box.hidden = !canPayNow();
       if (pm) {
         var show = p === 'pago_movil' && !!k;
         var slot = k === 'courier' ? courierPmSlot : codPmSlot;
@@ -856,7 +860,13 @@
           }
           // Plan «.234»: muchos pedidos desde su conexión (el servidor lo cuenta)
           if (r.status === 429 && r.j.busy) return prepaid ? stuck(t.send_busy, true) : fallback('send');
-          if (r.status === 429 && r.j.message) { msg.textContent = r.j.message; return; }
+          // el tope del día o el del teléfono (el servidor no guardó nada): quien ya pagó ve también el número para mandar su
+          // comprobante; al recibir, solo el mensaje, como antes
+          if (r.status === 429 && r.j.message) {
+            if (prepaid) return stuck(r.j.message, true);
+            msg.textContent = r.j.message;
+            return;
+          }
           // Plan «.234»: ahora no se puede recibir (el formulario se apagó, o la firma nueva tampoco sirvió)
           if (prepaid && (r.status === 404 || r.status === 422)) return stuck(r.j.message || t.send_failed, true);
           throw new Error('status ' + r.status);

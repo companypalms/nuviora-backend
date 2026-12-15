@@ -1871,6 +1871,29 @@ describe('Plan «.234»: el formulario no pierde pedidos', function () {
             ->and(DB::table('payment_receipts')->count())->toBe(1);
     });
 
+    it('tienda-4: repite el mismo reenvío (con mala señal no le llegó la respuesta): no se anota dos veces; si trae otro cambio, sí', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        enviar164($this)->assertOk();
+        $this->travel(5)->minutes();
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+
+        // lee el mismo texto («Guardamos lo que cambiaste…») y el WhatsApp con pago móvil, pero la vendedora no ve el cambio dos veces
+        expect($r->json())->toMatchArray(['duplicate' => true, 'changed' => true, 'payment' => 'pago_movil'])
+            ->and(($this->notas)('storefront_changed'))->toHaveCount(1)
+            ->and(($this->notas)('storefront_repeat'))->toBe(['El cliente volvió a enviar el formulario de la tienda con los mismos cambios de antes: es el mismo pedido.'])
+            ->and(DB::table('payment_receipts')->count())->toBe(1);
+
+        // con otra oferta además, eso sí es nuevo (la foto ya está: no se guarda otra vez)
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'offer' => 33])->assertOk();
+        $changes = App\Services\Storefront\StorefrontOrders::changesOf(Order::first());
+        expect($changes)->toHaveCount(2)
+            ->and($changes[1]['changes'])->toBe(['otra oferta: «LLEVA 1 GALÓN» (antes «LLEVA 2 GALONES CON 25% DE DESCUENTO»)',
+                'otra forma de pago: pago móvil (antes al recibir)'])
+            ->and(DB::table('payment_receipts')->count())->toBe(1);
+    });
+
     it('tienda-4: si la vendedora ya canceló el primero, el reenvío con la foto sigue siendo el mismo pedido (como hoy)', function () {
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish')->once();
