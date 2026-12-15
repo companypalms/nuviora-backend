@@ -2,6 +2,7 @@
 
 namespace App\Services\Inventory;
 
+use App\Constants\OrderStatus;
 use App\Models\CustodyCase;
 use App\Models\Inventory;
 use App\Models\InventoryMovement;
@@ -433,6 +434,7 @@ class StockCounts
     /** Para la pantalla del dueño. */
     public function overview(): array
     {
+        $weeklyOn = self::enabled(); // plan «.238»: el conteo de cada sábado (necesita el punto cero)
         $agencies = self::agencyWarehouses();
         $names = User::whereIn('id', array_values($agencies))->pluck('names', 'id');
         $receipts = Receipts::switches(); // S10
@@ -450,9 +452,14 @@ class StockCounts
             $productsTotal += $inv->count();
             $open = StockCount::where('warehouse_id', $w)->whereIn('status', ['open', 'recount'])->orderByDesc('id')->first();
             $last = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->first();
-            [$opens] = self::weeklyWindow(User::find($agencyId), self::nextWeekday());
-            if ($opens->isToday() && ($opens->lt(now()) || Carbon::parse((string) \App\Models\Setting::get(PuntoCero::SETTING))->isToday())) {
-                [$opens] = self::weeklyWindow(User::find($agencyId), self::nextWeekday()->addWeek());
+            // Plan «.238» (inventario-8): sin el punto cero el conteo del sábado no sale (tick): no hay «próximo conteo» que
+            // prometer (y no se lee la fecha vacía del punto cero, que daba «hoy»)
+            $opens = null;
+            if ($weeklyOn) {
+                [$opens] = self::weeklyWindow(User::find($agencyId), self::nextWeekday());
+                if ($opens->isToday() && ($opens->lt(now()) || Carbon::parse((string) \App\Models\Setting::get(PuntoCero::SETTING))->isToday())) {
+                    [$opens] = self::weeklyWindow(User::find($agencyId), self::nextWeekday()->addWeek());
+                }
             }
             $month = now()->startOfMonth();
             // S1 (inventario-4): también lo «Por confirmar»; «volvió a salir sin confirmar» ya no cuenta como a tiempo (CustodyCases::onTime)
@@ -497,7 +504,7 @@ class StockCounts
                 'agency' => (string) ($names[$agencyId] ?? ''),
                 'verified' => $verified,
                 'products' => $inv->count(),
-                'next' => self::when($opens),
+                'next' => $opens ? self::when($opens) : null, // plan «.238»: null sin el punto cero (el conteo del sábado está apagado)
                 'open' => $open ? ['id' => (int) $open->id, 'status' => $open->status, 'due' => self::near($open->due_at),
                     'overdue' => $open->due_at !== null && $open->due_at->lt(now()), 'kind' => $open->kind] : null,
                 'last' => $last ? ['when' => self::when($last->accepted_at), 'accuracy' => $last->accuracy] : null,
@@ -506,6 +513,7 @@ class StockCounts
         $monthShort = CustodyCase::where('kind', 'count_short')->where('created_at', '>=', now()->startOfMonth())->get();
 
         return [
+            'weekly_on' => $weeklyOn, // plan «.238»: si no, la pantalla dice «Apagado: esperaba el punto cero»
             'scoreboard' => [
                 'verified' => $verifiedTotal,
                 'products' => $productsTotal,
@@ -571,13 +579,58 @@ class StockCounts
             'short' => (int) $lines->filter(fn ($l) => $l->diff < 0 && $l->was_verified)->sum(fn ($l) => -$l->diff),
         ];
         if ($withLines) {
+            // Plan «.238» (inventario-8): el «debería haber» puede estar inflado por piezas que siguen apartadas por pedidos ya
+            // cerrados. Solo avisa (el número no cambia)
+            $inflated = $c->status === 'review' ? $this->closedHolds((int) $c->warehouse_id) : [];
             $out['lines'] = $lines->filter(fn ($l) => (int) $l->diff !== 0)->map(fn ($l) => [
                 'product' => $this->label((int) $l->product_id, null),
                 'size' => $l->variant_id ? (string) ProductVariant::whereKey($l->variant_id)->value('title') : null,
                 'expected' => $l->expected, 'counted' => $l->counted, 'recount' => $l->recount, 'final' => $l->final, 'diff' => $l->diff,
                 'verified' => $l->was_verified,
                 'effect' => $l->diff < 0 ? ($l->was_verified ? 'Faltante: lo decides tú' : 'Se corrige (era provisional)') : ($l->was_verified ? 'Sobran: se suman' : 'Se corrige (era provisional)'),
+                'inflated' => $l->diff < 0 ? ($inflated[(int) $l->product_id] ?? null) : null,
             ])->values()->all();
+        }
+
+        return $out;
+    }
+
+    /**
+     * Plan «.238» (inventario-8; secciones/inventario › regla 76): lo que siguen apartando en este almacén los pedidos que ya
+     * no apartan (cancelados, rechazados, devueltos o vueltos atrás: la misma regla que LedgerCheck::holdFindings, sin su fecha
+     * de corte, porque justo los viejos son los que inflan el «debería haber» de un conteo). Por producto: cuántas piezas y
+     * hasta 5 pedidos. Los que tiene un rider de la logística propia no cuentan (vuelven con el retorno).
+     *
+     * @return array<int, array{pieces: int, orders: list<string>}>
+     */
+    public function closedHolds(int $warehouseId): array
+    {
+        $returns = DB::table('statuses')->whereIn('description', OrderStatus::RETURN_STATUSES)->pluck('id')->map(fn ($id) => (int) $id)->all() ?: [0];
+        $net = "SUM(CASE WHEN m.movement_type = 'out' THEN m.quantity ELSE -m.quantity END)";
+        $rows = DB::table('inventory_movements as m')->join('orders as o', 'o.id', '=', 'm.reference_id')
+            ->where('m.reference_type', OrderStock::REFERENCE)->where('m.status', 'completed')->whereIn('m.movement_type', ['out', 'in'])
+            ->whereRaw('COALESCE(m.from_warehouse_id, m.to_warehouse_id) = ?', [$warehouseId])
+            ->where(fn ($q) => $q->where('o.is_return', true)->orWhereIn('o.status_id', $returns))
+            ->groupBy('m.reference_id', 'm.product_id', 'o.name')
+            ->havingRaw("{$net} > 0")
+            ->selectRaw("m.reference_id AS order_id, m.product_id, o.name, {$net} AS q")
+            ->orderBy('m.reference_id')
+            ->get();
+        if ($rows->isEmpty()) {
+            return [];
+        }
+        $withRider = array_flip($this->stock->withRiderMany($rows->pluck('order_id')->map(fn ($id) => (int) $id)->unique()->values()->all()));
+        $out = [];
+        foreach ($rows as $r) {
+            if (isset($withRider[(int) $r->order_id])) {
+                continue;
+            }
+            $p = (int) $r->product_id;
+            $out[$p] ??= ['pieces' => 0, 'orders' => []];
+            $out[$p]['pieces'] += (int) $r->q;
+            if (count($out[$p]['orders']) < 5) {
+                $out[$p]['orders'][] = '#' . ltrim((string) ($r->name ?? $r->order_id), '#');
+            }
         }
 
         return $out;
