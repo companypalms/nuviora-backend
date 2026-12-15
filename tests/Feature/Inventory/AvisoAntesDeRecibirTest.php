@@ -152,3 +152,26 @@ it('el pedido le dice al dueño y a la vendedora que el cliente recibió la cuen
     Sanctum::actingAs(\App\Models\User::find(4));
     $this->getJson('/api/orders/601/client-messages')->assertForbidden();
 });
+
+// Plan «.236» (dinero-17): «Pasar sus órdenes abiertas a otra cuenta» es lo mismo que cambiarla a mano, de una vez: si el cliente
+// ya había recibido la cuenta que se desactivó y el pedido va en camino, le sale otra vez con la nueva
+it('al pasar las órdenes abiertas de una cuenta desactivada, el cliente en camino recibe la nueva', function () {
+    Illuminate\Support\Facades\Schema::create('payment_receipts', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->timestamps()]);
+    Illuminate\Support\Facades\Schema::table('receipt_checks', function ($t) {
+        $t->unsignedBigInteger('payment_receipt_id')->nullable();
+        $t->string('kind')->nullable();
+    });
+    arPedido();
+    arEnRuta();
+    app(PayNotices::class)->run();
+    expect(arEnviados())->toHaveCount(1);
+
+    DB::table('company_accounts')->where('id', 1)->update(['is_active' => false]);
+    $result = app(PaymentAccounts::class)->moveOpenOrders(CompanyAccount::find(1), CompanyAccount::find(2), 1);
+    app(PayNotices::class)->run();
+
+    $sent = arEnviados();
+    expect($result['moved'])->toBe([601 => 2])
+        ->and($sent)->toHaveCount(2)
+        ->and(collect($sent[1]->data()['template']['components'])->firstWhere('type', 'body')['parameters'][2]['text'])->toBe('Bancamiga · 04249876543 · J-50000000');
+});
