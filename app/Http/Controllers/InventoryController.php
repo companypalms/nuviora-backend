@@ -74,7 +74,8 @@ class InventoryController extends Controller
             $processedProductIds = array_unique($processedProductIds);
             foreach ($allProducts as $p) {
                 if (!in_array($p->id, $processedProductIds)) {
-                    $flattened[] = [
+                    // S10: un producto que la agencia nunca tuvo y le viene en camino dice «Por contar», no «0»
+                    $flattened[] = $hide([
                         'product_id'   => $p->id,
                         'product'      => $p,
                         'warehouse_id' => 0,
@@ -84,7 +85,7 @@ class InventoryController extends Controller
                         ],
                         'quantity'     => 0,
                         'defective_stock' => 0,
-                    ] + $variantStock->present(0, $p->variants, null);
+                    ] + $variantStock->present(0, $p->variants, null));
                 }
             }
 

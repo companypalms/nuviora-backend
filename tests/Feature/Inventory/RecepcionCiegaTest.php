@@ -369,6 +369,13 @@ describe('a ciegas', function () {
         expect(s10Fila($this, 60))->toMatchArray(['blind' => false, 'quantity' => 20]);
     });
 
+    it('un producto que la agencia nunca tuvo y le viene en camino también dice «Por contar» (no «0»)', function () {
+        app(Receipts::class)->setSwitch(5, true);
+        s10Traslado(3, [[70, null, 4]]);
+
+        expect(s10Fila($this, 70, 5))->toMatchArray(['blind' => true, 'quantity' => 0]);
+    });
+
     it('en «En camino» la agencia no ve cuántas piezas vienen; el dueño sí', function () {
         Sanctum::actingAs(User::find(4));
         $fila = collect($this->getJson('/api/inventory-transfers?status=open')->assertOk()->json('transfers'))->firstWhere('id', $this->t->id);
