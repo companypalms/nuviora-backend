@@ -1557,6 +1557,20 @@ describe('.223: la tasa que se aleja', function () {
                 ->and(($this->codigos)(App\Models\ReceiptCheck::first()))->not->toContain('store_rate');
         });
 
+        it('uno que la agencia ya entregó sin aprobar (con la .223 no frenaba): el recuadro no dice «todavía no se puede entregar», pero sigue por aprobar', function () {
+            ($this->pagar)('300');
+            ($this->leido)(15450);
+            Order::first()->update(['status_id' => 2]);
+            Sanctum::actingAs(User::find(1));
+
+            expect(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('review')
+                ->and($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('pending')
+                // no cuenta en «Tu día» como un pago que frena (ya se entregó)
+                ->and(app(App\Services\Payments\ApprovalQueues::class)->counts()['rate_holds'])->toBe(0);
+            ($this->aprobar)(1)->assertOk();
+            expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('done');
+        });
+
         it('con 5,0 % no frena; en un cambio o una devolución, tampoco', function () {
             ($this->pagar)('380');
             expect(($this->freno)())->toBeNull();

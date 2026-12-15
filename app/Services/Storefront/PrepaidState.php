@@ -43,8 +43,10 @@ final class PrepaidState
         $delivered = $order->status?->description === OrderStatus::ENTREGADO;
         $state = match (true) {
             $front?->confirm_status === 'sent' => 'confirmed',  // ya se le avisó por WhatsApp
-            $hold && $receipt === 'manual' => 'rate_manual',    // .223: la tasa se alejó y la revisión automática está apagada
-            $hold => 'rate',                                    // .223: la tasa se alejó: la aprueba el Admin («Aprobar el pago»)
+            // .223: la tasa se alejó: la aprueba el Admin («Aprobar el pago»). Plan .226: «todavía no se puede marcar Entregado»
+            // no vale para uno que la agencia ya entregó antes de esta versión (la .223 no frenaba): ese sigue como «review»
+            $hold && !$delivered && $receipt === 'manual' => 'rate_manual', // con la revisión automática apagada
+            $hold && !$delivered => 'rate',
             // plan .226 (el punto 1 que dejó la .223): ya entregado y sin problema en el comprobante: no hace falta escribirle
             $delivered && in_array($receipt, ['ok', 'manual'], true) => 'delivered',
             $front?->confirm_status === 'seller', $receipt === 'manual' => 'seller', // validado sin poder avisarle, o sin revisión automática
