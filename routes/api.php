@@ -294,6 +294,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/inventory-transfers/{transfer}/send', [\App\Http\Controllers\InventoryTransferController::class, 'send']);
         Route::post('/inventory-transfers/{transfer}/receive', [\App\Http\Controllers\InventoryTransferController::class, 'receive']);
         Route::post('/inventory-transfers/{transfer}/cancel', [\App\Http\Controllers\InventoryTransferController::class, 'cancel']);
+        // plan «.238» (inventario-12): los traslados olvidados, para «Tu día»
+        Route::get('/inventory-transfers/forgotten', [\App\Http\Controllers\InventoryTransferController::class, 'forgotten']);
     });
 
     // ── Reparto de órdenes por grupos (fase 4) ────────────────────────────────

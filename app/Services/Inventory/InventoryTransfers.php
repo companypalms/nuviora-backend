@@ -7,6 +7,8 @@ use App\Models\InventoryPurchase;
 use App\Models\InventoryTransfer;
 use App\Models\Warehouse;
 use App\Services\InventoryService;
+use App\Services\Replenishment\PlanData;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -228,6 +230,105 @@ class InventoryTransfers
 
             return $this->fresh($transfer);
         });
+    }
+
+    /** Plan «.238» (inventario-12): un traslado «En tránsito» de más de estos días, sin que nadie lo marque «Recibido», avisa. */
+    public const FORGOTTEN_TRANSIT_DAYS = 2;
+
+    /** Plan «.238»: uno «Pendiente» o «Preparando» de más de estos días (desde que se creó o desde que llegó su compra), avisa. */
+    public const FORGOTTEN_PENDING_DAYS = 3;
+
+    /**
+     * Plan «.238» (inventario-12; dueño, 14/12/2026; secciones/inventario › regla 99): los traslados olvidados, para «Tu día»
+     * («N traslados olvidados», con «Resolver aquí»). Solo lee.
+     * - «En tránsito» desde hace más de 2 días (48 horas desde que salió), que no cuenta la agencia (esos salen en «Recepciones»).
+     * - «Pendiente» o «Preparando» desde hace más de 3 días (72 horas desde que se creó). Si reparte una compra, desde que esa
+     *   compra llegó; mientras la compra está por recibir no avisa (purchaseWait, la misma condición que el plan de compras). Si
+     *   la compra se canceló o lleva más de 7 días de atraso, avisa como cualquier pendiente, y no puede salir: solo «Cancelar».
+     * Lo que se puede hacer con cada uno: en tránsito, «Recibido» (entra al destino). Pendiente hacia una agencia, «Salió»
+     * (pregunta 2 del dueño, la recomendada: la agencia lo cuenta al llegar, si tiene encendida la recepción firmada); hacia
+     * otro almacén, «Recibido» de una vez (salió y llegó: InventoryTransferController::receive con dispatch_too). Y siempre
+     * «Cancelar» con un motivo (si ya salió, vuelve al origen, que tiene que estar encendido). Del más viejo al más nuevo.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function forgotten(): array
+    {
+        $now = now();
+        $rows = InventoryTransfer::with(['lines.product:id,title,showable_name', 'lines.variant:id,title', 'fromWarehouse:id,name,is_active', 'toWarehouse:id,name,is_active'])
+            ->where(fn ($q) => $q
+                ->where(fn ($t) => $t->where('status', InventoryTransfer::IN_TRANSIT)->where(fn ($c) => $c->whereNull('count_required')->orWhere('count_required', false))
+                    ->where('dispatched_at', '<', $now->copy()->subDays(self::FORGOTTEN_TRANSIT_DAYS)))
+                ->orWhere(fn ($t) => $t->whereIn('status', InventoryTransfer::NOT_DISPATCHED)
+                    ->where('created_at', '<', $now->copy()->subDays(self::FORGOTTEN_PENDING_DAYS))))
+            ->orderBy('id')->limit(200)->get();
+        $purchases = DB::table('inventory_purchases')->whereIn('id', $rows->pluck('purchase_id')->filter()->unique()->all())
+            ->get(['id', 'status', 'expected_at', 'received_at'])->keyBy('id');
+
+        $out = [];
+        foreach ($rows as $t) {
+            $from = (string) ($t->fromWarehouse?->name ?? "almacén {$t->from_warehouse_id}");
+            $to = (string) ($t->toWarehouse?->name ?? "almacén {$t->to_warehouse_id}");
+            $fromOn = (bool) ($t->fromWarehouse?->is_active ?? false);
+            $toOn = (bool) ($t->toWarehouse?->is_active ?? false);
+            $transit = $t->status === InventoryTransfer::IN_TRANSIT;
+            $purchase = $t->purchase_id ? ($purchases[$t->purchase_id] ?? null) : null;
+            $wait = $transit ? self::WAITS_NOTHING : self::purchaseWait($t->purchase_id ? (int) $t->purchase_id : null, $purchase?->status,
+                $purchase?->expected_at !== null ? (string) $purchase->expected_at : null, $now->toDateString());
+            if ($wait === self::WAITS_PURCHASE) {
+                continue; // espera de verdad su compra
+            }
+            // Desde cuándo: la salida; la llegada de su compra; o la creación
+            $since = match (true) {
+                $transit => $t->dispatched_at,
+                $purchase !== null && $purchase->status === InventoryPurchase::RECEIVED && $purchase->received_at !== null => Carbon::parse($purchase->received_at),
+                default => $t->created_at,
+            };
+            if (!$since || $since->gte($now->copy()->subDays($transit ? self::FORGOTTEN_TRANSIT_DAYS : self::FORGOTTEN_PENDING_DAYS))) {
+                continue;
+            }
+            $toAgency = !$transit && CustodyCases::agencyOf((int) $t->to_warehouse_id) !== null;
+            $off = fn (string $name) => "{$name} está apagado: enciéndelo o cancela el traslado.";
+            $why = match (true) {
+                !$toOn => $off($to),
+                $transit => null,
+                !$fromOn => $off($from),
+                $wait === self::PURCHASE_GONE && $purchase?->status === InventoryPurchase::CANCELLED
+                    => "La compra #{$t->purchase_id} se canceló: este traslado ya no puede salir. Cancélalo.",
+                $wait === self::PURCHASE_GONE => "La compra #{$t->purchase_id} lleva más de " . PlanData::OVERDUE_DAYS
+                    . ' días de atraso: este traslado no puede salir hasta que llegue. Cancélalo si ya no viene.',
+                default => null,
+            };
+            $out[] = [
+                'id' => (int) $t->id,
+                'status' => $t->status,
+                'status_label' => InventoryTransfer::STATUSES[$t->status] ?? $t->status,
+                'from' => $from,
+                'to' => $to,
+                'units' => (int) $t->lines->sum('quantity'),
+                'lines' => $t->lines->map(fn ($l) => ($l->product?->showable_name ?: $l->product?->title ?: "Producto {$l->product_id}")
+                    . ($l->variant ? " ({$l->variant->title})" : '') . " ×{$l->quantity}")->implode(' · '),
+                'since' => $since->format('d/m'),
+                'days' => (int) floor($since->diffInHours($now) / 24),
+                // «Recibido» (en tránsito, o pendiente hacia un almacén que no es de una agencia: sale y llega de una vez) o
+                // «Salió» (pendiente hacia una agencia: ella lo cuenta al llegar)
+                'action' => $toAgency ? 'dispatch' : 'receive',
+                'can_act' => $why === null,
+                'act_why' => $why,
+                'counts_on_arrival' => $toAgency && Receipts::needsCount((int) $t->to_warehouse_id),
+                'can_cancel' => !$transit || $fromOn,
+                'cancel_why' => !$transit || $fromOn ? null : "{$from} está apagado: la mercancía no puede volver ahí. Enciéndelo para cancelar.",
+                'purchase_id' => $t->purchase_id ? (int) $t->purchase_id : null,
+                '_since' => $since->timestamp,
+            ];
+        }
+        usort($out, fn ($a, $b) => [$a['_since'], $a['id']] <=> [$b['_since'], $b['id']]);
+
+        return array_map(function (array $r) {
+            unset($r['_since']);
+
+            return $r;
+        }, $out);
     }
 
     /**

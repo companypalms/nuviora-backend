@@ -222,6 +222,13 @@ final class ReminderRules
             'help' => 'El motorizado solo sale con lo que entrega ese día: lo que no entregó vuelve a la bodega antes del cierre de su agencia. Mientras la pieza esté con él, nadie más la puede vender. Estos pedidos siguen «Asignado a repartidor» o «En ruta» después del cierre.',
             'link' => '/ordenes',
         ],
+        // Plan «.238» (inventario-12; dueño, 14/12/2026): los traslados olvidados (solo sale si hay alguno)
+        'inventory_transfers' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Traslados olvidados',
+            'help' => 'Un traslado «En tránsito» que nadie marca «Recibido» deja la mercancía sin vender en el destino, y uno «Pendiente» que nadie hace el plan lo sigue contando como mercancía que viene. Aquí salen los que llevan más de 2 días en tránsito o más de 3 pendientes (también los de una compra que se canceló): resuélvelos ahí mismo con «Recibido», «Salió» (los que van a una agencia: ella lo cuenta al llegar) o «Cancelar».',
+            'link' => '/inventory/in-transit',
+        ],
         'inventory' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Revisar el inventario bajo',
@@ -410,7 +417,7 @@ final class ReminderRules
      *
      * Los pagos de la semana leen $facts['sellers'] y $facts['closures'] por el lunes de la semana que pagan.
      *
-     * @return array{title: string, details: string, link: ?string, actions: list<array{label: string, link?: string, mark?: string, angle?: int, review?: bool}>,
+     * @return array{title: string, details: string, link: ?string, actions: list<array{label: string, link?: string, mark?: string, angle?: int, review?: bool, security?: bool, transfers?: bool}>,
      *               lines: list<array{label: string, value: string, note: ?string}>, auto_done: bool, auto_note: ?string, hidden?: bool}
      */
     public static function occurrence(string $key, string $due, string $today, array $facts): array
@@ -859,6 +866,24 @@ final class ReminderRules
                     'note' => $o['status'] . ' desde el ' . $o['since'] . ($o['product'] !== '' ? ' · ' . $o['product'] : ''),
                 ], array_slice($street, 0, 30));
                 $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
+                break;
+
+            case 'inventory_transfers':
+                // Plan «.238»: los traslados olvidados, con «Resolver aquí» (abre la ventana sin salir de «Tu día»)
+                $forgotten = $isToday ? ($facts['inventory_transfers'] ?? []) : [];
+                if ($forgotten === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = count($forgotten);
+                $out['title'] = $n === 1 ? '1 traslado olvidado' : "{$n} traslados olvidados";
+                $out['details'] = 'Márcalo «Recibido» si ya llegó, «Salió» si va a una agencia y ya lo mandaste, o «Cancelar» si no se va a hacer: mientras tanto, esa mercancía no se vende en el destino.';
+                $out['lines'] = array_map(fn (array $t) => [
+                    'label' => "#{$t['id']} · {$t['from']} → {$t['to']}",
+                    'value' => "{$t['status_label']} {$t['days']} " . ((int) $t['days'] === 1 ? 'día' : 'días'),
+                    'note' => $t['lines'] !== '' ? $t['lines'] : null,
+                ], array_slice($forgotten, 0, 30));
+                $out['actions'] = [['label' => 'Resolver aquí', 'transfers' => true], ['label' => 'Ir a En camino', 'link' => $rule['link']]];
                 break;
 
             case 'sin_stock_paid':

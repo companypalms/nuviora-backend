@@ -5,10 +5,12 @@ namespace App\Http\Controllers;
 use App\Models\InventoryTransfer;
 use App\Models\ProductVariant;
 use App\Models\Warehouse;
+use App\Services\Calendar\Calendar;
 use App\Services\Inventory\InventoryTransfers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -116,12 +118,26 @@ class InventoryTransferController extends Controller
         return $this->step(fn () => $this->transfers->dispatch($transfer), 'El traslado salió: va en tránsito.');
     }
 
-    /** .204: hacia una agencia, solo «Recibir por la agencia», con su motivo (si no, la agencia lo recibe contando). */
+    /**
+     * .204: hacia una agencia, solo «Recibir por la agencia», con su motivo (si no, la agencia lo recibe contando).
+     * Plan «.238» (inventario-12): con dispatch_too, uno que todavía no salió se marca que salió y que llegó, de una vez (lo usa
+     * «Traslados olvidados» de «Tu día»). Si algo falla (la compra no llegó, el origen no tiene lo vendible), no se mueve nada.
+     */
     public function receive(Request $request, InventoryTransfer $transfer): JsonResponse
     {
-        $data = $request->validate(['reason' => 'nullable|string|max:500']);
+        $data = $request->validate(['reason' => 'nullable|string|max:500', 'dispatch_too' => 'nullable|boolean']);
+        if ($request->boolean('dispatch_too') && in_array($transfer->status, InventoryTransfer::NOT_DISPATCHED, true)) {
+            return $this->step(fn () => DB::transaction(fn () => $this->transfers->receive($this->transfers->dispatch($transfer), $data['reason'] ?? null)),
+                'Listo: el traslado salió y llegó; las unidades ya están en el destino.');
+        }
 
         return $this->step(fn () => $this->transfers->receive($transfer, $data['reason'] ?? null), 'Traslado recibido: las unidades ya están en el destino.');
+    }
+
+    /** Plan «.238» GET /inventory-transfers/forgotten (Admin): los traslados olvidados, para la ventana de «Tu día». */
+    public function forgotten(): JsonResponse
+    {
+        return response()->json(['status' => true, 'data' => $this->transfers->forgotten()]);
     }
 
     public function cancel(Request $request, InventoryTransfer $transfer): JsonResponse
@@ -140,6 +156,7 @@ class InventoryTransferController extends Controller
         } catch (\Exception $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 400);
         }
+        Calendar::forgetToday(); // plan «.238»: «Traslados olvidados» de «Tu día» baja al momento
 
         return response()->json(['success' => true, 'message' => $message, 'transfer' => $transfer->toPayload()]);
     }

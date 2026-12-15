@@ -264,6 +264,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // Plan «.238»: los traslados olvidados (más de 2 días en tránsito o más de 3 pendientes; si falla, el recordatorio no sale)
+        try {
+            $facts['inventory_transfers'] = app(\App\Services\Inventory\InventoryTransfers::class)->forgotten();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .198: los pedidos pagados que llevan más de 30 días en "Sin Stock" (si falla, el recordatorio no sale)
         try {
             $facts['sin_stock_paid'] = app(\App\Services\Orders\StaleSinStock::class)->paidWaiting();
