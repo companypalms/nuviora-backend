@@ -86,6 +86,12 @@ return [
         'video_transcribe_model' => env('OPENAI_VIDEO_TRANSCRIBE_MODEL', env('OPENAI_TRANSCRIBE_MODEL', 'gpt-transcribe')),
         // .158: el chat de la tienda (respuestas cortas a clientes, sin herramientas: uno de los económicos)
         'store_chat_model' => env('OPENAI_STORE_CHAT_MODEL', env('OPENAI_HELP_MODEL', env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna'))),
+        // El chat en las landings (ia-3, la parte del chat): el precio de cada modelo en dólares por millón de tokens, para
+        // «Gasto de hoy» y el costo de cada conversación en «Chat de la tienda». Nunca se inventa: se escribe con la fecha y
+        // de dónde salió (la página oficial de precios de OpenAI o la cuenta del dueño). Un modelo sin precio muestra sus
+        // tokens y «sin precio». La forma (los números NO son un precio real):
+        // 'nombre-del-modelo' => ['input' => 0.00, 'cached' => 0.00, 'output' => 0.00, 'date' => 'AAAA-MM-DD', 'source' => 'de dónde salió'],
+        'prices' => [],
     ],
     // El asistente del dueño (Etapa 4): se puede apagar sin publicar y tiene un límite de mensajes por día
     'assistant' => [

@@ -4,35 +4,48 @@ namespace App\Services\StoreChat;
 
 use App\Models\City;
 use App\Models\Product;
-use App\Models\ProductCityAvailability;
 use App\Models\ProductProfile;
 use App\Models\Setting;
+use App\Services\Storefront\StorefrontCatalog;
+use App\Services\Storefront\StorefrontRules;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * `.158`: lo que sabe el chat de la tienda de un producto, leído del sistema. Solo lee.
  * - la ficha (Meta Ads › Ficha del producto, `.64`); los buyer personas y "Lo que sabemos" no: son estrategia;
- * - el precio de hoy en bolívares: el precio del producto por la tasa Binance (la que usan las órdenes); `.162`: con la última
- *   tasa aunque tenga más de un día (el dueño: "debe responder el precio"); la página avisa si está vieja (price_issue);
- * - las ciudades donde ese producto se entrega (las que no están marcadas "no disponible" en Inventario);
  * - `.159`: los "Más detalles" de la ficha (solo para el chat) y el teléfono de atención al cliente de los ajustes.
+ *
+ * Desde el chat en las landings (dueño, 15/12/2026: el chat dice lo mismo que el formulario; hallazgo `tienda-8`):
+ * - el precio y las ofertas en bolívares con la tasa del formulario: la de la página; si no viene, la última que mandó la
+ *   landing; si no, la Binance del sistema (`secciones/tienda` › reglas 15 y 81). La tasa nunca se le dice al cliente;
+ * - «Cómo se pide hoy», con lo que el formulario ofrece hoy (StorefrontCatalog::chatFacts): dónde se paga al recibir (con
+ *   agencia o centro logístico activos y stock), las encomiendas, pagar antes o con una asesora, las ofertas y las tallas;
+ *   las demás ciudades, "por encomienda" o "hoy no llega";
+ * - lo que dice la landing (LandingText), si se sabe en qué página está el cliente.
  */
 class StoreChatFacts
 {
+    public function __construct(private StorefrontCatalog $catalog, private LandingText $landing)
+    {
+    }
+
     /**
+     * @param mixed $pageRate la tasa que manda la landing (como en el formulario)
+     * @param ?string $pageUrl la página donde pregunta el cliente (o la que eligió el dueño en «Pruébalo»)
      * @return array{product_id: int, name: string, ficha: array<string, ?string>, price_usd: float, price_bs: ?int, rate: ?float,
-     *               rate_at: ?string, rate_fresh: bool, cities: list<string>, other_cities: list<string>, details: ?string, support_phone: string, hours: string, price_issue: ?string, policies: string}
+     *               rate_source: ?string, rate_at: ?string, rate_fresh: bool, cities: list<string>, other_cities: list<string>,
+     *               courier: ?list<string>, prepaid: bool, advisor: bool, available: bool, form_on: bool, offers: list<array>,
+     *               sizes: array{on: list<string>, out: list<string>}, details: ?string, support_phone: string, hours: string,
+     *               price_issue: ?string, policies: string, landing: ?array}
      */
-    public function for(Product $product, CarbonImmutable $now): array
+    public function for(Product $product, CarbonImmutable $now, mixed $pageRate = null, ?string $pageUrl = null): array
     {
         $profile = ProductProfile::where('product_id', $product->id)->first();
-        $rate = Setting::get('rate_binance_usd');
-        $rate = is_numeric($rate) && (float) $rate > 0 ? (float) $rate : null;
-        $rateAt = Setting::get('rate_updated_at');
-        $rateAt = is_string($rateAt) && $rateAt !== '' ? $rateAt : null;
-        $fresh = StoreChatRules::rateFresh($rateAt, $now);
-        $off = ProductCityAvailability::where('product_id', $product->id)->where('is_available', false)->pluck('city_id')->all();
-        $cities = City::operational()->orderBy('name')->get(['id', 'name']); // .174: la zona no es una ciudad para el cliente
+        $rate = self::rate($pageRate, $now);
+        $form = $this->catalog->chatFacts($product, $rate['rate']);
+        // .174: la zona Resto de Venezuela no es una ciudad para el cliente
+        $other = City::operational()->orderBy('name')->pluck('name')->reject(fn ($c) => in_array($c, $form['cities'], true))->values()->all();
         $settings = StoreChatRules::settings(Setting::get(StoreChatRules::SETTING));
 
         return [
@@ -46,24 +59,60 @@ class StoreChatFacts
                 'key_info' => $profile?->key_info,
             ],
             'price_usd' => (float) $product->price,
-            'price_bs' => StoreChatRules::priceBs((float) $product->price, $rate),
+            'price_bs' => StoreChatRules::priceBs((float) $product->price, $rate['rate']),
             // .162: por qué no hay precio (o si la tasa está vieja), para la página del dueño
             'price_issue' => match (true) {
                 (float) $product->price <= 0 => 'no_price',
-                $rate === null => 'no_rate',
-                !$fresh => 'old_rate',
+                $rate['rate'] === null => 'no_rate',
+                !$rate['fresh'] => 'old_rate',
                 default => null,
             },
-            'rate' => $rate,
-            'rate_at' => $rateAt,
-            'rate_fresh' => $fresh,
-            'cities' => $cities->reject(fn ($c) => in_array($c->id, $off))->pluck('name')->values()->all(),
-            'other_cities' => $cities->filter(fn ($c) => in_array($c->id, $off))->pluck('name')->values()->all(),
+            'rate' => $rate['rate'],
+            'rate_source' => $rate['source'],
+            'rate_at' => $rate['at'],
+            'rate_fresh' => $rate['fresh'],
+            'cities' => $form['cities'],
+            'other_cities' => $other,
+            'courier' => $form['courier'],
+            'prepaid' => $form['prepaid'],
+            'advisor' => $form['advisor'],
+            'available' => $form['available'],
+            'form_on' => $form['form_on'],
+            'offers' => $form['offers'],
+            'sizes' => $form['sizes'],
             'details' => $profile?->chat_details,
             'support_phone' => $settings['support_phone'],
             'hours' => $settings['hours'],
             'policies' => $settings['policies'],
+            'landing' => $this->landing->read($pageUrl),
         ];
+    }
+
+    /**
+     * La tasa del precio en bolívares, como la del formulario: la de la página; si no viene, la última que mandó la landing
+     * (se guarda 2 días); si no, la Binance del sistema (que sirve si es de hoy o de ayer: `.162`).
+     *
+     * @return array{rate: ?float, source: ?string, at: ?string, fresh: bool}
+     */
+    public static function rate(mixed $pageRate, CarbonImmutable $now): array
+    {
+        if (StorefrontRules::rate($pageRate, 0.0) !== null) {
+            return ['rate' => StorefrontRules::rate($pageRate, 0.0), 'source' => 'page', 'at' => $now->toDateTimeString(), 'fresh' => true];
+        }
+        $saved = Cache::get(StorefrontCatalog::PAGE_RATE_KEY);
+        if (is_array($saved) && is_numeric($saved['rate'] ?? null) && (float) $saved['rate'] > 0) {
+            $at = is_string($saved['at'] ?? null) ? $saved['at'] : null;
+
+            return ['rate' => (float) $saved['rate'], 'source' => 'saved', 'at' => $at, 'fresh' => StoreChatRules::rateFresh($at, $now)];
+        }
+        $system = Setting::get('rate_binance_usd');
+        $at = Setting::get('rate_updated_at');
+        $at = is_string($at) && $at !== '' ? $at : null;
+        if (is_numeric($system) && (float) $system > 0) {
+            return ['rate' => (float) $system, 'source' => 'system', 'at' => $at, 'fresh' => StoreChatRules::rateFresh($at, $now)];
+        }
+
+        return ['rate' => null, 'source' => null, 'at' => null, 'fresh' => false];
     }
 
     public static function name(Product $product): string

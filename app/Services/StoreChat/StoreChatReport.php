@@ -12,6 +12,9 @@ use Carbon\CarbonImmutable;
 /**
  * `.158`: la página "Chat de la tienda" del dueño: los ajustes, la tasa, los productos que tienen ficha (con su último
  * examen), las preguntas del examen, las que no supo responder y las últimas conversaciones. Solo lee.
+ * Chat en las landings (15/12/2026): la tasa con que da los precios (la de la landing o la del sistema), lo que cuesta
+ * (hoy, cada conversación y el máximo de un día: `ia-3`), las landings de cada producto y, en «Lo que sabe el chat», «Cómo
+ * se pide hoy», las ofertas y lo que leyó de la landing.
  */
 class StoreChatReport
 {
@@ -21,7 +24,10 @@ class StoreChatReport
 
     private const CONVERSATIONS = 30;
 
-    public function __construct(private StoreChat $chat, private StoreChatFacts $facts, private StoreChatExam $exam)
+    /** Los días con que se calcula lo que cuesta, en promedio, una respuesta. */
+    private const COST_DAYS = 7;
+
+    public function __construct(private StoreChat $chat, private StoreChatFacts $facts, private StoreChatExam $exam, private LandingText $landing)
     {
     }
 
@@ -35,6 +41,7 @@ class StoreChatReport
             'mode' => $this->chat->mode(),
             'rate' => $this->rate($now),
             'today' => ['answers' => $this->chat->answeredToday(), 'cap' => $settings['daily_answers']],
+            'cost' => $this->cost($now, $settings['daily_answers']),
             // .161: los clientes que dejaron su WhatsApp
             'callbacks' => StoreChatCallbacks::pending(),
             'products' => $products,
@@ -60,7 +67,9 @@ class StoreChatReport
             }
             $facts = $this->facts->for($profile->product, $now);
             $out[] = ['id' => $profile->product->id, 'name' => $facts['name'], 'price_bs' => $facts['price_bs'], 'price_issue' => $facts['price_issue'],
-                'enabled' => in_array($profile->product->id, $enabled, true), 'last_exam' => $exams[$profile->product->id] ?? null];
+                'enabled' => in_array($profile->product->id, $enabled, true), 'last_exam' => $exams[$profile->product->id] ?? null,
+                // las landings del producto, la de más visitas primero (para «Pruébalo» y «Lo que sabe el chat»)
+                'landings' => $this->landing->options($profile->product)];
         }
         usort($out, fn ($a, $b) => [!$a['enabled'], $a['name']] <=> [!$b['enabled'], $b['name']]);
 
@@ -70,10 +79,13 @@ class StoreChatReport
     /**
      * `.159` "Lo que sabe el chat" de un producto: los campos de su ficha (se cambian en la ficha) y sus "Más detalles"
      * (se cambian aquí o en la ficha). Sin ficha guardada, no hay detalles que guardar.
+     * Chat en las landings: también lo que el chat sabe de cómo se pide hoy (las mismas líneas que lee la IA), las ofertas,
+     * las tallas y lo que leyó de la landing elegida (de entrada, la de más visitas).
      */
-    public function knowledge(Product $product, CarbonImmutable $now): array
+    public function knowledge(Product $product, CarbonImmutable $now, ?string $url = null): array
     {
-        $facts = $this->facts->for($product, $now);
+        $url = $url !== null && trim($url) !== '' ? trim($url) : $this->landing->defaultUrl($product);
+        $facts = $this->facts->for($product, $now, null, $url);
         $saved = ProductProfile::where('product_id', $product->id)->exists();
 
         return [
@@ -86,17 +98,82 @@ class StoreChatReport
                 'not_this' => 'Lo que NO es'],
             'details' => (string) ($facts['details'] ?? ''),
             'max' => StoreChatRules::DETAILS_MAX,
+            'price_bs' => $facts['price_bs'],
+            'form_on' => $facts['form_on'],
+            'how' => StoreChatRules::howLines($facts),
+            'offers' => StoreChatRules::offerLines($facts),
+            'sizes' => $facts['sizes'],
+            'landings' => $this->landing->options($product),
+            'landing' => $facts['landing'],
+            'landing_max' => LandingText::MAX,
+            'landing_hours' => LandingText::HOURS,
         ];
     }
 
-    /** @return array{binance: ?float, at: ?string, fresh: bool} */
+    /**
+     * Lo que cuesta el chat (`ia-3`, la parte del chat), con el precio de `config/services.php` (`openai.prices`): el gasto de
+     * hoy (todas las respuestas que llamaron a la IA, también las pruebas y los exámenes), lo que cuesta en promedio una
+     * respuesta en los últimos 7 días y, con eso, lo máximo que gastaría un día con el tope de respuestas. Sin el precio del
+     * modelo, solo los tokens.
+     */
+    private function cost(CarbonImmutable $now, int $cap): array
+    {
+        $model = (string) config('services.openai.store_chat_model', 'gpt-6-luna');
+        $rows = StoreChatMessage::whereNotNull('input_tokens')->whereNotNull('output_tokens')
+            ->where('created_at', '>=', $now->subDays(self::COST_DAYS)->startOfDay())->get(['model', 'input_tokens', 'cached_tokens', 'output_tokens', 'created_at']);
+        $today = $now->startOfDay();
+        $spent = null;
+        $unpriced = 0;
+        $answers = 0;
+        $weekUsd = 0.0;
+        $weekPriced = 0;
+        foreach ($rows as $m) {
+            $usd = StoreChatCost::usd($m->model, $m->input_tokens, $m->cached_tokens, $m->output_tokens);
+            if ($m->created_at !== null && $m->created_at->greaterThanOrEqualTo($today)) {
+                $answers++;
+                if ($usd === null) {
+                    $unpriced++;
+                } else {
+                    $spent = ($spent ?? 0.0) + $usd;
+                }
+            }
+            if ($usd !== null) {
+                $weekUsd += $usd;
+                $weekPriced++;
+            }
+        }
+        $avg = $weekPriced > 0 ? $weekUsd / $weekPriced : null;
+        $n = $rows->count();
+
+        return [
+            'model' => $model,
+            'price' => StoreChatCost::price($model),
+            'today_usd' => $spent,
+            'today_answers' => $answers,
+            'today_unpriced' => $unpriced,
+            'avg_answer_usd' => $avg,
+            'cap_usd' => $avg !== null ? $avg * $cap : null,
+            'tokens' => $n > 0 ? ['answers' => $n, 'in' => (int) round((float) $rows->avg('input_tokens')), 'cached' => (int) round((float) $rows->avg('cached_tokens')),
+                'out' => (int) round((float) $rows->avg('output_tokens'))] : null,
+            'days' => self::COST_DAYS,
+        ];
+    }
+
+    /**
+     * La Binance del sistema y la tasa con que el chat da los precios (`used`: page, saved, system o null): como el
+     * formulario, la de la landing; en «Pruébalo», la última que mandó la landing; si no, la del sistema.
+     *
+     * @return array{binance: ?float, at: ?string, fresh: bool, used: ?string, used_rate: ?float, used_at: ?string, used_fresh: bool}
+     */
     private function rate(CarbonImmutable $now): array
     {
         $rate = Setting::get('rate_binance_usd');
         $at = Setting::get('rate_updated_at');
         $at = is_string($at) && $at !== '' ? $at : null;
+        $used = StoreChatFacts::rate(null, $now);
 
-        return ['binance' => is_numeric($rate) && (float) $rate > 0 ? (float) $rate : null, 'at' => $at, 'fresh' => StoreChatRules::rateFresh($at, $now)];
+        return ['binance' => is_numeric($rate) && (float) $rate > 0 ? (float) $rate : null, 'at' => $at, 'fresh' => StoreChatRules::rateFresh($at, $now),
+            'used' => $used['source'], 'used_rate' => $used['rate'], 'used_at' => $used['at'], 'used_fresh' => $used['fresh']];
     }
 
     /** Las preguntas que no supo responder (o que la revisión paró) de los últimos 30 días, las más nuevas primero (sin los exámenes). */
@@ -131,7 +208,23 @@ class StoreChatReport
                 'questions' => $c->questions,
                 'unanswered' => $c->unanswered,
                 'at' => $c->updated_at?->toIso8601String(),
+                // lo que costó (solo lo ve el dueño; null si el modelo no tiene precio o no llamó a la IA)
+                'cost' => self::sumCost($c->messages),
                 'messages' => $c->messages->map(fn (StoreChatMessage $m) => StoreChat::toChat($m) + ['at' => $m->created_at?->toIso8601String()])->values()->all(),
             ])->values()->all();
+    }
+
+    /** Lo que costaron esos mensajes, en dólares (null si ninguno tiene precio). */
+    private static function sumCost(iterable $messages): ?float
+    {
+        $sum = null;
+        foreach ($messages as $m) {
+            $usd = StoreChatCost::usd($m->model, $m->input_tokens, $m->cached_tokens, $m->output_tokens);
+            if ($usd !== null) {
+                $sum = ($sum ?? 0.0) + $usd;
+            }
+        }
+
+        return $sum;
     }
 }

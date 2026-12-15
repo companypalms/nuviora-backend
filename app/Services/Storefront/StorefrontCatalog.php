@@ -157,6 +157,75 @@ class StorefrontCatalog
         ];
     }
 
+    /**
+     * Lo que el formulario ofrece hoy en la landing de un producto, para el chat de la tienda (dueño, 15/12/2026: el chat
+     * dice lo mismo que el formulario; hallazgo `tienda-8`). Solo lee, con las mismas piezas de config(): las ciudades con
+     * agencia o centro logístico activos y stock hoy (para la oferta más chica), si van las encomiendas y con qué empresas,
+     * si se puede pagar antes o con una asesora, las ofertas que se pueden despachar en alguna parte (en Bs con esa tasa) y
+     * las tallas (agotadas aparte). El Delivery Express no va: lo ofrece solo el formulario (dueño, `.164`: «no coloquemos
+     * nada del express en el sistema»).
+     *
+     * @return array{form_on: bool, available: bool, cities: list<string>, no_stock: list<string>, courier: ?list<string>, prepaid: bool,
+     *               advisor: bool, offers: list<array{units: int, title: string, badge: ?string, discount_pct: float, price_bs: ?int, saving_bs: ?int}>,
+     *               sizes: array{on: list<string>, out: list<string>}}
+     */
+    public function chatFacts(Product $product, ?float $rate): array
+    {
+        $s = self::settings();
+        $base = $this->base($product);
+        $origin = self::courierOn($s) ? (int) $s['courier_origin_city_id'] : null;
+        $units = array_column(array_filter($base['offers'], fn ($o) => $o['is_active']), 'units');
+        $min = $units ? min($units) : 1;
+        $stock = app(StorefrontStock::class)->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...($origin !== null ? [$origin] : [])]);
+        $cities = [];
+        $noStock = [];
+        foreach ($base['cities'] as $c) {
+            if (StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min)) {
+                $cities[] = $c['name'];
+            } else {
+                $noStock[] = $c['name'];
+            }
+        }
+        $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min) ? $s['courier_companies'] : null;
+        // los lugares donde se puede entregar hoy (las ciudades con delivery y la de las encomiendas), como el cargador
+        $places = array_values(array_filter([...array_map(fn ($c) => $stock[$c['id']] ?? null, $base['cities']), $courier !== null ? ($stock[$origin] ?? null) : null]));
+        $sellable = function (int $units, ?int $variantId = null) use ($places): bool {
+            foreach ($places as $p) {
+                if (StorefrontRules::canDeliver($p, $units, $variantId)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+        $offers = [];
+        // las mismas que filtra offers(), para que cada una conserve su % de descuento
+        $active = array_values(array_filter($base['offers'], fn ($o) => $o['is_active'] && (int) $o['units'] >= 1));
+        foreach (StorefrontRules::offers((float) $product->price, $active, $rate, mb_strtoupper($base['name'])) as $i => $o) {
+            if ($sellable($o['units'])) {
+                $offers[] = ['units' => $o['units'], 'title' => $o['title'], 'badge' => $o['badge'],
+                    'discount_pct' => (float) ($active[$i]['discount_pct'] ?? 0), 'price_bs' => $o['price_bs'], 'saving_bs' => $o['saving_bs']];
+            }
+        }
+        $sizes = ['on' => [], 'out' => []];
+        foreach ($base['variants'] as $v) {
+            $sizes[$sellable($min, (int) $v['id']) ? 'on' : 'out'][] = $v['title'];
+        }
+
+        return [
+            'form_on' => $this->enabledFor($product, $s),
+            // .172: sin stock en ninguna parte el formulario no sale
+            'available' => $cities !== [] || $courier !== null,
+            'cities' => $cities,
+            'no_stock' => $noStock,
+            'courier' => $courier,
+            'prepaid' => $s['prepaid_enabled'],
+            'advisor' => $s['advisor_enabled'],
+            'offers' => $offers,
+            'sizes' => $sizes,
+        ];
+    }
+
     /** Lo del producto que no depende de la tasa (30 segundos). */
     private function base(Product $product): array
     {

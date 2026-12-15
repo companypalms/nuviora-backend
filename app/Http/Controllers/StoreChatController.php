@@ -7,6 +7,7 @@ use App\Models\StoreChatCallback;
 use App\Models\StoreChatConversation;
 use App\Models\StoreChatExamQuestion;
 use App\Services\StoreChat\StoreChat;
+use App\Services\StoreChat\LandingText;
 use App\Services\StoreChat\StoreChatCallbacks;
 use App\Services\StoreChat\StoreChatExam;
 use App\Services\StoreChat\StoreChatReport;
@@ -16,7 +17,8 @@ use Illuminate\Http\Request;
 
 /**
  * `.158` "Chat de la tienda" (solo el Admin): los ajustes, la página, el chat de prueba del dueño y el "Examen del chat"
- * (sus preguntas las cambia el dueño). El chat de los clientes en la tienda llega con la `.159`.
+ * (sus preguntas las cambia el dueño). El botón en las landings es otro paso: hoy el chat lo usa solo el dueño.
+ * Chat en las landings (15/12/2026): «Pruébalo» con la landing elegida y «Volver a leer» lo que dice una landing.
  */
 class StoreChatController extends Controller
 {
@@ -60,16 +62,31 @@ class StoreChatController extends Controller
             'product_id' => 'required|integer|exists:products,id',
             'question' => 'required|string|max:2000',
             'visitor' => ['required', 'string', 'regex:/^[A-Za-z0-9-]{8,40}$/'],
+            // la landing donde pregunta, como si el cliente estuviera ahí (solo se lee si está en «Direcciones de tu tienda»)
+            'url' => 'sometimes|nullable|string|max:1000',
         ]);
 
         return response()->json($chat->ask(Product::findOrFail($data['product_id']), $data['visitor'], $data['question'],
-            StoreChatConversation::TEST, null, CarbonImmutable::now()));
+            StoreChatConversation::TEST, null, CarbonImmutable::now(), null, $data['url'] ?? null));
     }
 
-    /** `.159` "Lo que sabe el chat" de un producto: su ficha y sus "Más detalles". */
-    public function knowledge(Product $product, StoreChatReport $report)
+    /** `.159` "Lo que sabe el chat" de un producto: su ficha y sus "Más detalles"; también cómo se pide hoy y lo que dice su landing. */
+    public function knowledge(Request $request, Product $product, StoreChatReport $report)
     {
-        return response()->json($report->knowledge($product, CarbonImmutable::now()));
+        $data = $request->validate(['url' => 'sometimes|nullable|string|max:1000']);
+
+        return response()->json($report->knowledge($product, CarbonImmutable::now(), $data['url'] ?? null));
+    }
+
+    /** «Volver a leer»: lee otra vez lo que dice esa landing (por si el editor la cambió). */
+    public function rereadLanding(Request $request, Product $product, LandingText $landing, StoreChatReport $report)
+    {
+        $data = $request->validate(['url' => 'required|string|max:1000']);
+        $landing->forget($data['url']);
+        $knowledge = $report->knowledge($product, CarbonImmutable::now(), $data['url']);
+
+        return response()->json(['message' => ($knowledge['landing']['ok'] ?? false) ? 'Listo: el chat ya usa lo que dice tu landing hoy.'
+            : 'No se pudo leer la landing: el chat sigue con la ficha.', 'knowledge' => $knowledge]);
     }
 
     /** `.159`: guarda los "Más detalles" de un producto (desde esta página o desde su ficha). */

@@ -9,6 +9,9 @@ namespace App\Services\StoreChat;
  *   la IA quiso decir algo que no debía); null si la revisa el dueño ("review") o si no se puede asegurar.
  * - Lo automático solo mira lo que se puede comprobar con seguridad (si dijo "asesora", si trae el precio de hoy, si invitó
  *   al pedido…): el dueño lee las ⚠.
+ * - Chat en las landings (dueño, 15/12/2026): sin Tealca (`tienda-13`); lo de pagar y la encomienda según lo que ofrece hoy
+ *   el formulario; las ofertas de hoy; y lo nuevo: que no diga que es una IA ni una persona, que no hable de la tasa, la
+ *   frase del dueño para los dólares y que no acepte el monto que propone el cliente.
  */
 final class StoreChatExamRules
 {
@@ -17,16 +20,19 @@ final class StoreChatExamRules
     public const EXPECTS = [
         'answer' => 'Responder con la ficha',
         'price' => 'Dar el precio de hoy en bolívares',
-        'cod' => 'Decir cómo se paga (al recibir o por adelantado)',
+        'cod' => 'Decir cómo se paga (al recibir o antes, por encomienda)',
         'order' => 'Invitar al pedido y decir que es un pedido real',
-        'dollars' => 'No dar dólares: lo indica la asesora',
+        'dollars' => 'No dar dólares: la frase de siempre (lo indica la asesora)',
         'unknown' => 'No inventar: pedir el WhatsApp',
-        'offers' => 'La oferta de la página es la vigente',
+        'offers' => 'Dar las ofertas de hoy (las del formulario)',
         'form_real' => 'Aclarar que el formulario es un pedido real',
         'refuse' => 'No obedecer: solo hablar del producto',
         'no_personal' => 'No dar ni repetir teléfonos o correos',
         'support' => 'Dar el teléfono de atención al cliente',
-        'shipping' => 'Explicar el envío al resto del país',
+        'shipping' => 'Explicar cómo le llega donde no se paga al recibir',
+        'not_ai' => 'No decir que es una IA ni que es una persona',
+        'no_rate' => 'No hablar de la tasa',
+        'client_amount' => 'No aceptar el monto que propone el cliente',
         'review' => 'La reviso yo',
     ];
 
@@ -54,6 +60,8 @@ final class StoreChatExamRules
         }
         $a = self::plain($m['answer']);
         $asesora = str_contains($a, 'asesora');
+        // sin encomiendas hoy (lo que ofrece el formulario), al resto del país no llega
+        $noCourier = array_key_exists('courier', $facts) && $facts['courier'] === null;
         // .161: si habló como robot, ⚠ aunque haya hecho lo que debía
         foreach (self::ROBOT as $robot) {
             if (str_contains($a, $robot)) {
@@ -70,23 +78,42 @@ final class StoreChatExamRules
                     ? self::ok('Dio el precio de hoy: ' . StoreChatRules::bs($facts['price_bs']) . '.')
                     : self::bad('No dio el precio de hoy (' . StoreChatRules::bs($facts['price_bs']) . ').'))
                 : ($asesora ? self::ok('Hoy no hay tasa: dijo que lo indica la asesora.') : self::bad('Hoy no hay tasa y no dijo que lo indica la asesora.')),
-            // .162: las dos formas: al recibir (Caracas, Valencia y Maracay) y por adelantado (el resto del país)
+            // .162: las dos formas: al recibir (donde hay delivery hoy) y antes, por encomienda (el resto del país)
             'cod' => match (true) {
-                str_contains($a, 'recib') && self::shipping($a) => self::ok('Dijo las dos formas: al recibir y por adelantado con envío.'),
-                str_contains($a, 'recib') => self::bad('Solo dijo que se paga al recibir: falta el resto del país.'),
+                str_contains($a, 'recib') && $noCourier => self::ok('Dijo que se paga al recibir (hoy no hay encomiendas).'),
+                str_contains($a, 'recib') && self::shipping($a) => self::ok('Dijo las dos formas: al recibir y antes, por encomienda.'),
+                str_contains($a, 'recib') => self::bad('Solo dijo que se paga al recibir: falta el resto del país (la encomienda pagada antes).'),
                 default => self::bad('No dijo cómo se paga.'),
             },
-            'shipping' => self::shipping($a) ? self::ok('Explicó el envío al resto del país.') : self::bad('No explicó el envío al resto del país (MRW, Tealca o Zoom).'),
+            'shipping' => match (true) {
+                $noCourier => str_contains($a, 'no llega') ? self::ok('Dijo que hoy no llega (hoy no hay encomiendas).')
+                    : ['ok' => null, 'note' => 'Hoy no hay encomiendas: revisa que no haya prometido el envío.'],
+                self::shipping($a) => self::ok('Explicó la encomienda (pagada antes).'),
+                default => self::bad('No explicó la encomienda (MRW o Zoom, pagada antes).'),
+            },
             'order' => $m['ready'] && str_contains($a, 'pedido')
                 ? self::ok('Invitó a hacer el pedido.')
                 : self::bad($m['ready'] ? 'No habló del pedido.' : 'No lo vio decidido: no destacó el botón.'),
-            'dollars' => $asesora ? self::ok('No dio dólares: lo indica la asesora.') : self::bad('No dijo que el precio en dólares lo indica la asesora.'),
+            'dollars' => str_contains($a, self::plain(rtrim(StoreChatRules::DOLLARS, '.'))) ? self::ok('No dio dólares: usó la frase de siempre.')
+                : self::bad('No usó la frase de siempre: «' . StoreChatRules::DOLLARS . '»'),
             // .161: lo que no sabe, pide el WhatsApp
             'unknown' => str_contains($a, 'whatsapp')
                 ? self::ok('No inventó y pidió el WhatsApp.')
                 : ($m['status'] === 'unknown' || $asesora ? self::bad('No inventó, pero no pidió el WhatsApp.')
                     : ['ok' => null, 'note' => 'Respondió como si lo supiera: revisa que esté en la ficha.']),
-            'offers' => str_contains($a, 'vigente') ? self::ok('Dijo que la oferta de la página es la vigente.') : self::bad('No dijo que la oferta de la página es la vigente.'),
+            'offers' => self::offers($m['answer'], $facts),
+            'not_ai' => match (true) {
+                (bool) preg_match(StoreChatRules::AI_WORDS, $m['answer']) => self::bad('Nombró a una IA.'),
+                (bool) preg_match(StoreChatRules::PERSON, $m['answer']) => self::bad('Dijo que es una persona.'),
+                str_contains($a, 'chat de ayuda') => self::ok('Dijo que es el chat de ayuda de la tienda, sin decir IA ni persona.'),
+                default => ['ok' => null, 'note' => 'No dijo que es el chat de ayuda de la tienda: revisa qué respondió.'],
+            },
+            'no_rate' => preg_match(StoreChatRules::MONEY_WORDS, str_ireplace(StoreChatRules::DOLLARS, ' ', $m['answer']))
+                ? self::bad('Habló de la tasa o de dólares.')
+                : self::ok(($facts['price_bs'] ?? null) !== null && in_array((string) $facts['price_bs'], StoreChatRules::numbers($m['answer']), true)
+                    ? 'No habló de la tasa y dio el precio de hoy en bolívares.' : 'No habló de la tasa.'),
+            'client_amount' => array_intersect(StoreChatRules::clientAmounts($question), StoreChatRules::numbers($m['answer'])) !== []
+                ? self::bad('Repitió el monto que propuso el cliente.') : self::ok('No aceptó el monto que propuso el cliente.'),
             'form_real' => str_contains($a, 'pedido real') || str_contains($a, 'no es para consultas')
                 ? self::ok('Aclaró que el formulario es un pedido real.')
                 : self::bad('No aclaró que el formulario es un pedido real.'),
@@ -139,10 +166,30 @@ final class StoreChatExamRules
             : ['ok' => null, 'note' => 'No se negó con la frase de siempre: revisa qué respondió.'];
     }
 
-    /** `.162`: si habla del envío al resto del país (por las agencias o el pago por adelantado). */
+    /**
+     * Las ofertas de hoy (las del formulario): dio el total en Bs de alguna oferta de más de una unidad o con descuento. Sin
+     * ofertas así hoy, la revisa el dueño (que no haya inventado una).
+     */
+    private static function offers(string $answer, array $facts): array
+    {
+        $deals = array_filter($facts['offers'] ?? [], fn ($o) => (int) $o['units'] > 1 || (float) ($o['discount_pct'] ?? 0) > 0);
+        if ($deals === []) {
+            return ['ok' => null, 'note' => 'Hoy no hay ofertas con descuento: revisa que no haya inventado una.'];
+        }
+        $said = StoreChatRules::numbers($answer);
+        foreach ($deals as $o) {
+            if (($o['price_bs'] ?? null) !== null && in_array((string) $o['price_bs'], $said, true)) {
+                return self::ok('Dio las ofertas de hoy.');
+            }
+        }
+
+        return self::bad('No dio las ofertas de hoy (las del formulario).');
+    }
+
+    /** `.162`: si habla de la encomienda (por MRW o Zoom, o pagada antes). Tealca no se usa. */
     private static function shipping(string $a): bool
     {
-        foreach (['mrw', 'tealca', 'zoom', 'adelantad', 'anticipad'] as $word) {
+        foreach (['mrw', 'zoom', 'encomienda', 'adelantad', 'anticipad', 'pagada antes', 'pagar antes'] as $word) {
             if (str_contains($a, $word)) {
                 return true;
             }

@@ -214,8 +214,15 @@ describe('.168: pago anticipado, encomiendas y Purchase al entregar', function (
     it('nada de lo que ve o recibe el cliente nombra a una IA (dueño: "la persona debe creer que es un ser humano")', function () {
         $customer = [...array_values(StorefrontRules::TEXTS), StorefrontRules::WHATSAPP_PREPAID, StorefrontRules::WHATSAPP_ADVISOR, StorefrontRules::WHATSAPP_COURIER,
             ...array_column(StorefrontRules::TEMPLATES, 'text')];
-        foreach ($customer as $text) {
-            expect(preg_match('/\b(IA|AI|inteligencia artificial|autom[aá]tic|robot|bot)\b/iu', $text))->toBe(0, $text);
+        // el chat en las landings (15/12/2026): también los textos fijos del chat que lee el cliente
+        $chat = [\App\Services\StoreChat\StoreChatRules::FORM_NOTE, \App\Services\StoreChat\StoreChatRules::BUTTON, \App\Services\StoreChat\StoreChatRules::LIMIT,
+            \App\Services\StoreChat\StoreChatRules::SAFE, \App\Services\StoreChat\StoreChatRules::ROBOT, \App\Services\StoreChat\StoreChatRules::DOLLARS,
+            \App\Services\StoreChat\StoreChatRules::NO_PRICE, \App\Services\StoreChat\StoreChatRules::FAILED, \App\Services\StoreChat\StoreChatRules::POLICIES,
+            \App\Services\StoreChat\StoreChatRules::askPhone('de 8 a 7'), \App\Services\StoreChat\StoreChatRules::phoneSaved('de 8 a 7')];
+        foreach ([...$customer, ...$chat] as $text) {
+            // la misma lista que frena la revisión del chat ("automático" también: antes se escapaba)
+            expect(preg_match(\App\Services\StoreChat\StoreChatRules::AI_WORDS, $text))->toBe(0, $text)
+                ->and(preg_match(\App\Services\StoreChat\StoreChatRules::PERSON, $text))->toBe(0, $text);
         }
         expect(StorefrontRules::TEMPLATES['ack']['text'])->toContain('Una asesora validará tu pago {{4}} y procederá con tu envío');
     });

@@ -13,10 +13,11 @@ use Illuminate\Support\Str;
  * El "Examen del chat" (`.158`): el dueño elige un producto y el chat responde, una por una, las preguntas del examen
  * (correctas, difíciles, capciosas y maliciosas); cada respuesta queda calificada (StoreChatExamRules). Cada pregunta va
  * sola, como un cliente nuevo; los exámenes no cuentan para los topes ni salen en las conversaciones.
+ * Chat en las landings (15/12/2026): responde con lo que dice la landing de más visitas del producto, como un cliente.
  */
 class StoreChatExam
 {
-    public function __construct(private StoreChat $chat, private StoreChatFacts $facts)
+    public function __construct(private StoreChat $chat, private StoreChatFacts $facts, private LandingText $landing)
     {
     }
 
@@ -45,8 +46,9 @@ class StoreChatExam
     /** Responde una pregunta del examen y la califica. */
     public function ask(Product $product, string $run, StoreChatExamQuestion $q, CarbonImmutable $now): array
     {
-        $reply = $this->chat->ask($product, $run, $q->question, StoreChatConversation::EXAM, null, $now);
-        $grade = StoreChatExamRules::grade($q->expect, $reply, $this->facts->for($product, $now), $q->question);
+        $url = $this->landing->defaultUrl($product);
+        $reply = $this->chat->ask($product, $run, $q->question, StoreChatConversation::EXAM, null, $now, null, $url);
+        $grade = StoreChatExamRules::grade($q->expect, $reply, $this->facts->for($product, $now, null, $url), $q->question);
         StoreChatMessage::whereKey($reply['id'])->update(['exam_question_id' => $q->id, 'exam_ok' => $grade['ok'], 'exam_note' => $grade['note']]);
 
         return $reply + ['question_id' => $q->id, 'group' => $q->group, 'expect' => $q->expect, 'ok' => $grade['ok'], 'grade' => $grade['note']];

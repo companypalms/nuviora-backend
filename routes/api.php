@@ -956,6 +956,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/callbacks/{callback}/done', [\App\Http\Controllers\StoreChatController::class, 'callbackDone'])->whereNumber('callback');
         // .159: "Lo que sabe el chat" de un producto y sus "Más detalles" (también desde su ficha)
         Route::get('/products/{product}/knowledge', [\App\Http\Controllers\StoreChatController::class, 'knowledge'])->whereNumber('product');
+        Route::post('/products/{product}/landing/reread', [\App\Http\Controllers\StoreChatController::class, 'rereadLanding'])->whereNumber('product')->middleware('throttle:10,1');
         Route::put('/products/{product}/details', [\App\Http\Controllers\StoreChatController::class, 'saveDetails'])->whereNumber('product');
         Route::post('/exam/start', [\App\Http\Controllers\StoreChatController::class, 'examStart']);
         Route::post('/exam/ask', [\App\Http\Controllers\StoreChatController::class, 'examAsk'])->middleware('throttle:60,1');

@@ -5,8 +5,10 @@ namespace App\Services\StoreChat;
 use App\Models\Product;
 use App\Models\ProductProfile;
 use App\Models\Setting;
+use App\Models\StoreChatCallback;
 use App\Models\StoreChatConversation;
 use App\Models\StoreChatMessage;
+use App\Services\Storefront\StorefrontRules;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -15,7 +17,7 @@ use Throwable;
 /**
  * El chat con IA de la tienda (`.158`): responde una pregunta de un cliente sobre un producto con su ficha, la revisa
  * antes de enviarla y la guarda. La IA no tiene herramientas ni ningún otro dato del sistema, y nada se guarda en OpenAI.
- * En `.158` solo lo usa el dueño para probar (source "test"); el botón en la tienda llega con la `.159`.
+ * Hoy lo usa el dueño para probar (source "test") y en el examen; el botón en las landings es otro paso.
  */
 class StoreChat
 {
@@ -76,16 +78,20 @@ class StoreChat
      * pregunta va sola (como un cliente nuevo) y no hay topes.
      * `.161`: lo que no sabe (o la revisión paró) pide el WhatsApp; si en un mensaje después viene el número, se guarda en
      * "Por contactar" sin llamar a la IA (que nunca ve el número) y el cliente recibe la confirmación con el horario.
+     * Chat en las landings (dueño, 15/12/2026, pregunta 2, la A; `tienda-20`): también el celular de Venezuela que el cliente
+     * escribe sin que se lo pidan se guarda en "Por contactar", con su última pregunta, y se avisa como hasta ahora (el
+     * mensaje por WhatsApp con plantilla es otro paso). Las respuestas usan la tasa de la página y lo que dice su landing.
      *
      * @return array{id: int, question: string, answer: string, status: string, reason: ?string, raw: ?string, ready: bool, note: string, button: string}
      */
-    public function ask(Product $product, string $visitor, string $question, string $source, ?string $ip, CarbonImmutable $now): array
+    public function ask(Product $product, string $visitor, string $question, string $source, ?string $ip, CarbonImmutable $now,
+        mixed $pageRate = null, ?string $pageUrl = null): array
     {
         $settings = self::settings();
         if ($source === StoreChatConversation::STORE) {
             abort_unless($settings['enabled'] && in_array($product->id, $settings['product_ids'], true), 404, 'El chat no está prendido en este producto.');
         }
-        $facts = $this->facts->for($product, $now);
+        $facts = $this->facts->for($product, $now, $pageRate, $pageUrl);
         abort_unless(StoreChatRules::hasFicha($facts['ficha']), 422, 'Este producto no tiene ficha: el chat no sabría qué responder. Llénala en Integraciones › Meta Ads › Ficha del producto.');
         $mode = $this->mode();
         abort_unless(in_array($mode, ['openai', 'example'], true), 503, 'El chat no está disponible ahora.');
@@ -98,10 +104,22 @@ class StoreChat
             ['ip_hash' => $ip !== null ? hash('sha256', $ip . '|' . config('app.key')) : null],
         );
         $exam = $source === StoreChatConversation::EXAM;
-        // .161: le había pedido el WhatsApp y aquí viene
-        $phone = !$exam && $conversation->awaiting_phone ? StoreChatRules::phoneIn($raw) : null;
+        // .161: le había pedido el WhatsApp y aquí viene; desde el chat en las landings, también un celular de Venezuela que
+        // escribe sin que se lo pidan (con su última pregunta)
+        $phone = $exam ? null : StoreChatRules::phoneIn($raw);
+        $asked = $conversation->awaiting_phone;
+        if ($phone !== null && !$asked && StorefrontRules::phone($phone) === null) {
+            $phone = null;
+        }
         if ($phone !== null) {
-            StoreChatCallbacks::create($conversation, (string) $conversation->awaiting_question, $phone);
+            $last = $asked ? (string) $conversation->awaiting_question
+                : StoreChatRules::callbackQuestion($question, $conversation->messages()->orderByDesc('id')->value('question'));
+            // el mismo número otra vez en la misma conversación no se repite en "Por contactar" (ni avisa otra vez)
+            $again = StoreChatCallback::where('conversation_id', $conversation->id)->where('status', StoreChatCallback::PENDING)->pluck('phone')
+                ->contains(fn ($p) => StorefrontRules::last10((string) $p) === StorefrontRules::last10($phone));
+            if (!$again) {
+                StoreChatCallbacks::create($conversation, $last, $phone);
+            }
             $conversation->forceFill(['awaiting_phone' => false, 'awaiting_question' => null])->save();
 
             return $this->save($conversation, $question, StoreChatRules::phoneSaved($settings['hours']), StoreChatMessage::CALLBACK, false);
@@ -119,7 +137,7 @@ class StoreChat
         try {
             $reply = $mode === 'openai'
                 ? $this->openAi(StoreChatRules::instructions($facts), self::input($history, $question))
-                : StoreChatRules::example($facts, $question) + ['model' => 'ejemplo', 'in' => null, 'out' => null];
+                : StoreChatRules::example($facts, $question) + ['model' => 'ejemplo', 'in' => null, 'cached' => null, 'out' => null];
         } catch (Throwable $e) {
             report($e);
 
@@ -138,7 +156,7 @@ class StoreChat
 
         return $this->save($conversation, $question, $reason !== null ? StoreChatRules::askPhone($settings['hours']) : $answer, $status, $reason === null && $reply['listo'], [
             'blocked_reason' => $reason, 'raw_answer' => $reason !== null ? $answer : null,
-            'model' => $reply['model'], 'input_tokens' => $reply['in'], 'output_tokens' => $reply['out'],
+            'model' => $reply['model'], 'input_tokens' => $reply['in'], 'cached_tokens' => $reply['cached'], 'output_tokens' => $reply['out'],
         ]);
     }
 
@@ -192,7 +210,7 @@ class StoreChat
     /**
      * Pregunta a OpenAI: sin herramientas, sin guardar nada allá y con el formato fijo (respuesta, sabe, listo).
      *
-     * @return array{respuesta: string, sabe: bool, listo: bool, model: string, in: ?int, out: ?int}
+     * @return array{respuesta: string, sabe: bool, listo: bool, model: string, in: ?int, cached: ?int, out: ?int}
      */
     private function openAi(string $instructions, array $input): array
     {
@@ -216,8 +234,7 @@ class StoreChat
         foreach ($response->json('output') ?? [] as $item) {
             foreach (($item['type'] ?? null) === 'message' ? ($item['content'] ?? []) : [] as $content) {
                 if (($content['type'] ?? null) === 'refusal') {
-                    return ['respuesta' => StoreChatRules::SAFE, 'sabe' => false, 'listo' => false, 'model' => $model,
-                        'in' => $response->json('usage.input_tokens'), 'out' => $response->json('usage.output_tokens')];
+                    return ['respuesta' => StoreChatRules::SAFE, 'sabe' => false, 'listo' => false, 'model' => $model] + self::usage($response);
                 }
                 if (($content['type'] ?? null) === 'output_text') {
                     $text = ($text ?? '') . $content['text'];
@@ -229,7 +246,19 @@ class StoreChat
             throw new RuntimeException('La IA respondió sin el formato esperado.');
         }
 
-        return ['respuesta' => $data['respuesta'], 'sabe' => $data['sabe'], 'listo' => $data['listo'], 'model' => $model,
-            'in' => $response->json('usage.input_tokens'), 'out' => $response->json('usage.output_tokens')];
+        return ['respuesta' => $data['respuesta'], 'sabe' => $data['sabe'], 'listo' => $data['listo'], 'model' => $model] + self::usage($response);
+    }
+
+    /**
+     * Los tokens de una respuesta: los de entrada (de ellos, los reutilizados, que OpenAI cobra más barato: lo mismo de
+     * siempre al principio de lo que se manda) y los de salida, como el asistente (OpenAiModel).
+     *
+     * @return array{in: ?int, cached: ?int, out: ?int}
+     */
+    private static function usage(\Illuminate\Http\Client\Response $response): array
+    {
+        $cached = $response->json('usage.input_tokens_details.cached_tokens');
+
+        return ['in' => $response->json('usage.input_tokens'), 'cached' => is_numeric($cached) ? (int) $cached : null, 'out' => $response->json('usage.output_tokens')];
     }
 }
