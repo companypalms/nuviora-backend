@@ -390,8 +390,9 @@ it('la revisión antes de aprobar: los avisos con números siempre, y la IA (o s
 
 // .217 (dueño, 07/12/2026: "si el producto está en testeo y no le he comprado a nadie, no me debería frenar el plan")
 it('sin proveedor el plan se aprueba igual: queda «Por conseguir» y sus traslados no se crean hasta que se compre', function () {
-    $plan = pvPlan([['product_id' => 50, 'recommended_qty' => 12], ['product_id' => 60, 'variant_id' => 601, 'recommended_qty' => 8, 'supplier_id' => null],
-        ['product_id' => 60, 'variant_id' => 602, 'recommended_qty' => 4, 'supplier_id' => null]],
+    // sin proveedor y sin «Llega a», el plan no le pone almacén a la compra (PlanEngine: receiving null)
+    $plan = pvPlan([['product_id' => 50, 'recommended_qty' => 12], ['product_id' => 60, 'variant_id' => 601, 'recommended_qty' => 8, 'supplier_id' => null, 'receiving_warehouse_id' => null],
+        ['product_id' => 60, 'variant_id' => 602, 'recommended_qty' => 4, 'supplier_id' => null, 'receiving_warehouse_id' => null]],
         [['from_warehouse_id' => 1, 'to_warehouse_id' => 2, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 5, 'depends_on_purchase' => true]]);
     // lo que tarda según el plan (aquí, lo que tardó la última compra): 3 días
     DB::table('forecast_purchase_recommendations')->where('forecast_id', $plan)->where('product_id', 50)->update(['detail' => json_encode(['lead_time_days' => 3])]);
@@ -404,7 +405,7 @@ it('sin proveedor el plan se aprueba igual: queda «Por conseguir» y sus trasla
     $toGet = $this->getJson('/api/finance/replenishment/batches')->assertOk()->json('to_get');
     expect($toGet)->toHaveCount(1)
         ->and([$toGet[0]['product'], $toGet[0]['quantity'], $toGet[0]['sizes']])->toBe(['Comprimax', 12, 'S 8, M 4'])
-        ->and($toGet[0]['warehouse'])->toBe('Almacén Principal');                          // plan «.227»: dónde llega
+        ->and($toGet[0]['warehouse'])->toBeNull();          // plan «.227»: sin «Llega a», no dice dónde llega (con «Llega a»: la prueba de abajo)
 
     // El dueño la consigue y la registra en Compras: sale de «Por conseguir»
     Carbon::setTestNow(now()->addHour());
