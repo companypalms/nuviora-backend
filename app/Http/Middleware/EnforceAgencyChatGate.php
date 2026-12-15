@@ -23,6 +23,9 @@ class EnforceAgencyChatGate
         'api/custody/*',
         // .205: el conteo de la semana tampoco
         'api/stock-counts/*',
+        // .225: el aviso de «Novedades» tampoco (dueño: «apenas ellas entran el día de hoy, les aparezca un pop-up»): sale
+        // primero aunque tenga chats sin responder, y su «Entendido» siempre queda guardado
+        'api/announcements/*',
         'api/user/data',
         'api/logout',
     ];

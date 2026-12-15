@@ -126,9 +126,39 @@ it('si el código llega antes que la migración, nada se rompe: el aviso no sale
 
     Sanctum::actingAs($this->pyp);
     $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => []]);
+    // «Entendido» llamado directo, sin la tabla: no se guarda nada y no da error
+    $this->postJson('/api/announcements/novedades-224/read')->assertNotFound();
     Sanctum::actingAs($this->admin);
     $rows = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
     expect($rows['PYP']['announcement'])->toBeNull();
+});
+
+it('a la agencia con el chat bloqueado igual le sale el aviso primero y su «Entendido» queda guardado', function () {
+    // 5 chats cuyo último mensaje es de la vendedora: el candado del chat interno está puesto
+    foreach (range(1, 5) as $i) {
+        $orderId = DB::table('orders')->insertGetId(['agency_id' => $this->pyp->id]);
+        $chatId = DB::table('internal_conversations')->insertGetId(['order_id' => $orderId]);
+        DB::table('internal_messages')->insert(['conversation_id' => $chatId, 'sender_id' => $this->seller->id]);
+    }
+
+    Sanctum::actingAs($this->pyp);
+    $this->getJson('/api/users')->assertStatus(423)->assertJsonPath('agency_chat_gate', true); // el resto sigue bloqueado
+    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-224']);
+    $this->postJson('/api/announcements/novedades-224/read')->assertOk();
+    $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', []);
+    expect(DB::table('announcement_reads')->where('user_id', $this->pyp->id)->count())->toBe(1);
+});
+
+it('una agencia desactivada no lleva la constancia en «Usuarios › Desactivadas»', function () {
+    DB::table('users')->where('id', $this->zoom->id)->update(['deactivated_at' => '2026-12-10 10:00:00']);
+
+    Sanctum::actingAs($this->admin);
+    $active = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
+    $off = collect($this->getJson('/api/users?estado=desactivados')->assertOk()->json('data.data'))->keyBy('names');
+
+    expect($active['PYP']['announcement'])->toBe(['key' => 'novedades-224', 'read_at' => null, 'read_at_text' => null]);
+    expect($off->keys()->all())->toBe(['Zoom']);
+    expect($off['Zoom']['announcement'])->toBeNull();
 });
 
 it('la agencia no ve la lista de usuarios', function () {

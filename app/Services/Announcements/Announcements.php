@@ -15,6 +15,8 @@ use Illuminate\Support\Facades\Schema;
  * panel (src/components/announcements/announcements.ts), con la misma clave.
  *
  * Para un aviso nuevo: una línea en LIST (la clave y sus roles) y su contenido en el panel.
+ * Si es para el repartidor, el operador logístico o los editores: agregar también 'api/announcements/*' a COMMON en
+ * App\Http\Middleware\RestrictLimitedRoles (hoy les da 403 y el aviso no saldría).
  */
 final class Announcements
 {
@@ -48,8 +50,8 @@ final class Announcements
      */
     public static function markRead(User $user, string $key): ?Carbon
     {
-        if (!in_array($key, self::forRole($user->role?->description), true)) {
-            return null;
+        if (!in_array($key, self::forRole($user->role?->description), true) || !self::ready()) {
+            return null; // .225: sin la tabla (la migración todavía no corrió) tampoco se guarda, sin error
         }
         DB::table('announcement_reads')->insertOrIgnore(['user_id' => $user->id, 'key' => $key, 'read_at' => now()]);
         $at = DB::table('announcement_reads')->where('user_id', $user->id)->where('key', $key)->value('read_at');
@@ -59,7 +61,8 @@ final class Announcements
 
     /**
      * La constancia del dueño (Configuración › «Usuarios»): de cada persona a la que le toca algún aviso, el más nuevo y cuándo
-     * lo leyó («15/12 7:10», hora de Venezuela; null: todavía no). user_id => [key, read_at, read_at_text].
+     * lo leyó («15/12 7:10», hora de Venezuela; null: todavía no). user_id => [key, read_at, read_at_text]. Las cuentas
+     * desactivadas no la llevan: ya no entran, así que «Todavía no leyó» ahí sería ruido.
      *
      * @param  iterable<User>  $users  con su rol cargado
      */
@@ -68,7 +71,7 @@ final class Announcements
         $latest = [];
         foreach ($users as $user) {
             $keys = self::forRole($user->role?->description);
-            if ($keys !== []) {
+            if ($keys !== [] && $user->deactivated_at === null) {
                 $latest[$user->id] = end($keys);
             }
         }
