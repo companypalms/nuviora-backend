@@ -647,4 +647,19 @@ final class TheftAlarms
     {
         return Learner::rank(self::openQuery()->orderByDesc('id')->limit($limit)->get());
     }
+
+    /**
+     * Para «Tu día» («Seguridad del inventario: N por decidir»): cuántas esperan y las primeras 30, en orden. Sale aunque las
+     * alarmas se hayan apagado después, mientras quede alguna sin marcar.
+     *
+     * @return array{count: int, items: list<array{id: int, title: string, kind: string, kind_label: string, score: int, order_id: ?int}>}
+     */
+    public static function forDay(): array
+    {
+        return [
+            'count' => self::openQuery()->count(),
+            'items' => self::open(30)->map(fn ($a) => ['id' => (int) $a->id, 'title' => (string) $a->title, 'kind' => (string) $a->kind,
+                'kind_label' => Watchman::KINDS[$a->kind] ?? (string) $a->kind, 'score' => (int) $a->score, 'order_id' => $a->order_id ? (int) $a->order_id : null])->values()->all(),
+        ];
+    }
 }

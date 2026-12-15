@@ -515,3 +515,64 @@ describe('la IA que lee al cliente', function () {
         expect(arbAlarmas('delivered_unreported'))->toHaveCount(1);
     });
 });
+
+describe('«Tu día»: una sola tarea', function () {
+    beforeEach(function () {
+        $alerta = fn (string $kind, int $score, string $title, string $status = 'open', ?int $order = null) => DB::table('custody_alerts')->insertGetId([
+            'kind' => $kind, 'fingerprint' => "{$kind}|{$title}", 'agency_id' => 4, 'order_id' => $order, 'title' => $title,
+            'evidence' => json_encode(['lines' => ['La prueba.']]), 'score' => $score, 'status' => $status, 'created_at' => now(), 'updated_at' => now()]);
+        $this->cambio = $alerta('delivered_changed', 60, 'PYP: el pedido #1601 estaba «Entregado» y pasó a «Cancelado»', 'open', 1601);
+        $alerta('rider_returns', 95, 'PYP · Pedro: 60 % de sus salidas no se entregaron esta semana (los demás de PYP: 10 %)');
+        $alerta('fast_count', 70, 'PYP: firmó un conteo de 12 casillas en 12 segundos');            // del vigilante completo: no es de esta tarea
+        $alerta('rider_returns', 95, 'PYP · Pedro: la semana pasada', 'real');                       // ya decidida
+    });
+
+    it('«Seguridad del inventario: N por decidir», con «Decidir aquí», aunque las alarmas estén apagadas', function () {
+        $today = now()->toDateString();
+        $facts = ['inventory_security' => TheftAlarms::forDay()];
+        $o = ReminderRules::occurrence('inventory_security', $today, $today, $facts);
+        expect($o['title'])->toBe('Seguridad del inventario: 2 por decidir')
+            ->and($o['lines'][0]['label'])->toBe('PYP · Pedro: 60 % de sus salidas no se entregaron esta semana (los demás de PYP: 10 %)')
+            ->and($o['lines'][0]['value'])->toBe('Grave')
+            ->and($o['lines'][1]['note'])->toBe('Una entrega que se cambió')
+            ->and($o['actions'][0])->toBe(['label' => 'Decidir aquí', 'security' => true])
+            ->and($o['actions'][1]['link'])->toBe('/conteos-agencias')
+            ->and(DayPlan::RULE_DEFAULTS['inventory_security'])->toBe(['priority' => 'alta', 'minutes' => 10]);
+        expect(ReminderRules::occurrence('inventory_security', now()->addDay()->toDateString(), $today, $facts)['hidden'] ?? false)->toBeTrue()
+            ->and(ReminderRules::occurrence('inventory_security', $today, $today, ['inventory_security' => ['count' => 0, 'items' => []]])['hidden'] ?? false)->toBeTrue();
+    });
+
+    it('la ventana lee las que esperan y «Es real» / «Falsa alarma» baja la cuenta al momento', function () {
+        $r = $this->getJson('/api/inventory-watch/alarms')->assertOk();
+        expect($r->json('data.state.on'))->toBeFalse()
+            ->and(collect($r->json('data.open'))->pluck('kind')->all())->toBe(['rider_returns', 'delivered_changed'])
+            ->and($r->json('data.open.1.order_id'))->toBe(1601)
+            ->and($r->json('data.open.1.kind_label'))->toBe('Una entrega que se cambió');
+        $this->postJson("/api/inventory-watch/alerts/{$this->cambio}/decide", ['status' => 'false_alarm'])->assertOk()->assertJsonPath('message', 'Anotado: falsa alarma.');
+        $today = now()->toDateString();
+        expect(ReminderRules::occurrence('inventory_security', $today, $today, ['inventory_security' => TheftAlarms::forDay()])['title'])
+            ->toBe('Seguridad del inventario: 1 por decidir');
+        expect($this->getJson('/api/inventory-watch/alarms')->json('data.state.open'))->toBe(1);
+    });
+});
+
+it('nunca mueve stock, nunca cobra y nunca avisa a nadie', function () {
+    arbEncender();
+    $movimientos = DB::table('inventory_movements')->count();
+    arbPedido(1701, 4, 2);
+    arbPaso(1701, 1, 2, now()->subHours(30));
+    foreach ([1702, 1703] as $o) {
+        arbPedido($o, 4, 8);
+        arbPaso($o, 2, 8, now()->subDay(), 4);
+    }
+    arbPedido(1704, 4, 7);
+    foreach ([6, 4, 1] as $d) {
+        arbCarrera(1704, 4, 'Pedro', 'novedad', now()->subDays($d));
+    }
+    expect(app(Watchman::class)->run()['alerts'])->toBe(3)
+        ->and(DB::table('inventory_movements')->count())->toBe($movimientos)
+        ->and(DB::table('agency_charges')->count())->toBe(0)
+        ->and(DB::table('notifications')->count())->toBe(0)
+        ->and(DB::table('custody_cases')->count())->toBe(0);
+    Http::assertNothingSent();
+});
