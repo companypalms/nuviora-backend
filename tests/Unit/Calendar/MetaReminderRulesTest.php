@@ -380,6 +380,8 @@ describe('La ficha obligatoria: «Completa la ficha de …»', function () use (
             ->toBe(['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19']);
         expect(\App\Services\Calendar\Rules\DayPlan::RULE_DEFAULTS['meta_profile'])->toBe(['priority' => 'alta', 'minutes' => 15]);
         // calendario › regla 14: un recordatorio fijo más (main ya traía 35 con los dos de la .234: «La IA falló hoy» y «El lector de comprobantes no está corriendo»)
-        expect(ReminderRules::RULES)->toHaveCount(36);
+        // .243 (vigilante de la tienda, tienda-11 y tienda-12): 3 más, «La landing no abre», «Renovar el dominio» y «Volver a la
+        // landing anterior»: 36 de main + 3 = 39
+        expect(ReminderRules::RULES)->toHaveCount(39);
     });
 });
