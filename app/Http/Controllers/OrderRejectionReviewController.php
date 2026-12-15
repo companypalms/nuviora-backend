@@ -2,8 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Constants\OrderStatus;
+use App\Models\Order;
 use App\Models\OrderRejectionReview;
 use App\Models\Status;
+use App\Services\Orders\CancelledLock;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -15,6 +18,9 @@ class OrderRejectionReviewController extends Controller
 
         if ($review->status !== 'pending') {
             return response()->json(['status' => false, 'message' => 'Esta solicitud ya no está pendiente'], 422);
+        }
+        if ($stop = $this->cancelledStop($review, OrderStatus::RECHAZADO)) {
+            return $stop;
         }
 
         $review->status = 'approved';
@@ -44,6 +50,9 @@ class OrderRejectionReviewController extends Controller
         if ($review->status !== 'pending') {
             return response()->json(['status' => false, 'message' => 'Esta solicitud ya no está pendiente'], 422);
         }
+        if ($stop = $this->cancelledStop($review, 'Confirmado')) {
+            return $stop;
+        }
 
         $review->status = 'rejected';
         $review->response_note = $request->response_note;
@@ -71,6 +80,19 @@ class OrderRejectionReviewController extends Controller
             'message' => 'Solicitud de rechazo denegada ❌ Orden vuelve a Confirmado',
             'order' => $order->load(['status', 'rejectionReviews']),
         ]);
+    }
+
+    /**
+     * .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): aprobar o negar un rechazo mueve el pedido; si mientras tanto se
+     * canceló, solo el dueño lo saca de «Cancelado» (Orders\CancelledLock). Se corta antes de tocar la solicitud: sigue pendiente.
+     * El pedido se busca por su id: este modelo no tiene la relación order().
+     */
+    private function cancelledStop(OrderRejectionReview $review, string $target)
+    {
+        $order = Order::find($review->order_id);
+        $problem = $order ? CancelledLock::problem(Auth::user(), $order, $target) : null;
+
+        return $problem ? response()->json(['status' => false, 'message' => $problem], 403) : null;
     }
 
     private function ensureManagerOrAdmin()

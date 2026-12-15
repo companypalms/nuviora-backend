@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\OrderLocationReview;
 use App\Models\Status;
+use App\Services\Orders\CancelledLock;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -16,6 +18,14 @@ class OrderLocationReviewController extends Controller
 
         if ($review->status !== 'pending') {
             return response()->json(['status' => false, 'message' => 'Esta solicitud ya no está pendiente'], 422);
+        }
+        // .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): con una ubicación nueva, aprobar pasa el pedido a «Cambio de
+        // ubicacion»; si mientras tanto se canceló, solo el dueño lo saca de «Cancelado» (CancelledLock). Antes de tocar la
+        // solicitud: sigue pendiente.
+        $current = Order::find($review->order_id);
+        if ($review->new_location && $current
+            && ($problem = CancelledLock::problem(Auth::user(), $current, OrderStatus::CAMBIO_UBICACION))) {
+            return response()->json(['status' => false, 'message' => $problem], 403);
         }
 
         $review->status = 'approved';

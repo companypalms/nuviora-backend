@@ -16,7 +16,7 @@ use Carbon\Carbon;
  * En orden:
  * - una orden entregada, solo el Admin (regla 8; el texto de siempre);
  * - la agencia nunca: reporta una novedad (la .226 ya se lo negaba en el servidor, con su texto);
- * - un pedido cancelado, solo el Admin;
+ * - un pedido cancelado, solo el Admin (CancelledLock: la misma regla y el mismo mensaje que el menú de estados);
  * - Admin, Gerente y Master, desde cualquier otro estado;
  * - un rol sin lista de flujo (config/order_flow.php), sin límite, igual que al cambiar el estado (roles-y-permisos-1);
  * - cambiar solo la hora o el día del mismo Programado, siempre;
@@ -62,12 +62,10 @@ final class PostponeRules
         if ($role === 'Agencia') {
             return ['La agencia no pospone pedidos: si no se pudo entregar, márcalo en «Novedades».', 403];
         }
-        if ($current === OrderStatus::CANCELADO && $role !== 'Admin') {
-            // La única excepción (StillWantsReopen) no es reprogramar: es reabrirlo en «Llamado 1» desde el menú de estados
-            return [StillWantsReopen::allows($user, $order)
-                ? 'Solo el Admin puede revivir un pedido cancelado. Como el cliente tocó «Todavía lo quiero», tú lo puedes reabrir: pásalo a «'
-                    . StillWantsReopen::TARGET . '» en el menú de estados.'
-                : 'Solo el Admin puede revivir un pedido cancelado.', 403];
+        // Un cancelado, solo el dueño, igual que desde el menú de estados (CancelledLock, la (b) del dueño del 15/12/2026). La
+        // única excepción (StillWantsReopen) no es reprogramar: es reabrirlo en «Llamado 1», y el mensaje le dice cómo
+        if ($message = CancelledLock::problem($user, $order, $target)) {
+            return [$message, 403];
         }
         if (in_array($role, self::SUPER_ROLES, true) || self::flowAllows($user, $current, $target)) {
             return null;

@@ -816,9 +816,9 @@ class DeliveryQuestion
 
     /**
      * Para el pedido (el dueño y la vendedora; nunca la agencia): la última pregunta y lo que contestó. .229: con $viewer, si el
-     * cliente tocó «Todavía lo quiero» y quien lo mira puede reabrirlo (can_reopen: el Admin, el Gerente y el Master, sin plazo;
-     * la vendedora del pedido en las 72 horas de la pregunta, Orders\StillWantsReopen), y solo a ella, hasta cuándo
-     * (reopen_until).
+     * cliente tocó «Todavía lo quiero» y quien lo mira puede reabrirlo (can_reopen: el dueño, sin plazo; la vendedora del pedido
+     * en las 72 horas de la pregunta, Orders\StillWantsReopen), y solo a ella, hasta cuándo (reopen_until). El Gerente y el
+     * Master no lo sacan de «Cancelado» (Orders\CancelledLock, la (b) del dueño del 15/12/2026).
      */
     public function forOrder(Order $order, ?User $viewer = null): ?array
     {
@@ -846,11 +846,11 @@ class DeliveryQuestion
             'alarm' => $c->alarm_at !== null,
             'leader_finding_label' => $c->leader_finding ? self::FINDINGS[$c->leader_finding] ?? null : null,
             'decision' => $c->decision,
-            // .229: el plazo es solo de la vendedora (las 72 horas de la pregunta). Revisión (15/12/2026): al Admin, al Gerente y al
-            // Master les salía «hasta el …», un límite que para ellos no existe: lo sacan de «Cancelado» desde el menú cuando quieran
+            // .229: el plazo es solo de la vendedora (las 72 horas de la pregunta). Revisión (15/12/2026): al dueño le salía «hasta
+            // el …», un límite que para él no existe: lo saca de «Cancelado» desde el menú cuando quiera. Desde la (b) del dueño
+            // (15/12/2026), el Gerente y el Master ya no lo sacan: a ellos no se les dice cómo reabrirlo
             'reopen_until' => $sellerCan ? $at(StillWantsReopen::until($order)) : null,
-            'can_reopen' => $sellerCan || ($viewer && in_array($viewer->role?->description, ['Admin', 'Gerente', 'Master'], true)
-                && StillWantsReopen::wants($order) !== null),
+            'can_reopen' => $sellerCan || ($viewer && $viewer->role?->description === 'Admin' && StillWantsReopen::wants($order) !== null),
         ];
     }
 }

@@ -2,9 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Constants\OrderStatus;
+use App\Models\Order;
 use App\Models\OrderDeliveryReview;
 use App\Models\Status;
 use App\Services\CommissionService;
+use App\Services\Orders\CancelledLock;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -19,6 +22,9 @@ class OrderDeliveryReviewController extends Controller
 
         if ($review->status !== 'pending') {
             return response()->json(['status' => false, 'message' => 'Solicitud ya procesada'], 422);
+        }
+        if ($stop = self::cancelledStop($review, OrderStatus::ENTREGADO)) {
+            return $stop;
         }
 
         $request->validate(['response_note' => 'nullable|string|max:1000']);
@@ -58,6 +64,9 @@ class OrderDeliveryReviewController extends Controller
         if ($review->status !== 'pending') {
             return response()->json(['status' => false, 'message' => 'Solicitud ya procesada'], 422);
         }
+        if ($stop = self::cancelledStop($review, OrderStatus::ASIGNADO_A_REPARTIDOR)) {
+            return $stop;
+        }
 
         $request->validate(['response_note' => 'nullable|string|max:1000']);
 
@@ -84,5 +93,17 @@ class OrderDeliveryReviewController extends Controller
             'message' => 'Entrega rechazada',
             'order' => $review->order->fresh(['status', 'deliveryReviews'])
         ]);
+    }
+
+    /**
+     * .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): aprobar o negar una entrega mueve el pedido; si mientras tanto se
+     * canceló, solo el dueño lo saca de «Cancelado» (Orders\CancelledLock). Se corta antes de tocar la solicitud: sigue pendiente.
+     */
+    private static function cancelledStop(OrderDeliveryReview $review, string $target)
+    {
+        $order = Order::find($review->order_id);
+        $problem = $order ? CancelledLock::problem(Auth::user(), $order, $target) : null;
+
+        return $problem ? response()->json(['status' => false, 'message' => $problem], 403) : null;
     }
 }

@@ -29,6 +29,7 @@ use App\Constants\OrderStatus;
 use App\Services\Orders\ChangeRules;
 use App\Services\Orders\OrderRelocation;
 use App\Services\Orders\Cancellations;
+use App\Services\Orders\CancelledLock;
 use App\Services\Orders\PostponeRules;
 use App\Services\Orders\StillWantsReopen;
 
@@ -389,6 +390,14 @@ class OrderController extends Controller
             $newStatusId = $targetStatus->id;
             $newStatusRaw = $targetStatus->description;
 
+            // .229 (pedidos-4; el dueño, 15/12/2026: «De la 4 estoy de acuerdo con la A», la (b) del cruce): un pedido «Cancelado»
+            // lo saca solo el dueño (Admin), a cualquier estado. Antes del flujo, porque el Gerente y el Master no tienen lista y
+            // lo sacaban desde el menú. La excepción (la vendedora del pedido a «Llamado 1» con «Todavía lo quiero») la deja
+            // pasar CancelledLock y sigue abajo con su flujo. Se corta antes de guardar nada: sin historial y sin aviso a n8n.
+            if ($cancelledProblem = CancelledLock::problem(Auth::user(), $order, $newStatusRaw)) {
+                return response()->json(['status' => false, 'message' => $cancelledProblem], 403);
+            }
+
             // 🛡️ RESTRICCIÓN DE FLUJO POR ROL (Rule Enforcement)
             $userRole = Auth::user()->role?->description;
             // Roles exentos de validación de flujo
@@ -420,9 +429,9 @@ class OrderController extends Controller
             }
 
             // .229 (pedidos-4; revisión, 15/12/2026): un «Programado…» por este PUT directo (el panel nunca lo hace: los dos abren
-            // «Postponer Orden») sigue las mismas reglas que POST /postpone. Antes el Gerente y el Master revivían así un
-            // cancelado, sin fecha y sin fila en el historial. A los roles con lista de flujo no les cambia nada (la regla 7 ya
-            // los frenó arriba con lo mismo); sacar un cancelado a otro estado desde el menú sigue igual (la (a) del dueño, 15/12).
+            // «Postponer Orden») sigue las mismas reglas que POST /postpone (una entregada, solo el Admin; la agencia, nunca). Un
+            // cancelado ya lo frenó CancelledLock arriba. A los roles con lista de flujo no les cambia nada (la regla 7 ya los
+            // frenó arriba con lo mismo).
             $currentForPostpone = $order->status?->description ?? OrderStatus::NUEVO;
             if (in_array($newStatusRaw, PostponeRules::TARGETS, true) && $newStatusRaw !== $currentForPostpone
                 && ($problem = PostponeRules::problem(Auth::user(), $order, $newStatusRaw))) {
@@ -2721,9 +2730,12 @@ class OrderController extends Controller
         // tiene el pedido sale igual, marcado (abajo). Lo filtra el menú: el servidor no lo vuelve a revisar al guardar.
         if (in_array($userRole, $superRoles, true)) {
             $allowedByFlow = OrderStatus::SUPERVISOR_COLUMNS;
-        } elseif ($currentStatus === OrderStatus::CANCELADO && StillWantsReopen::allows($user, $order)) {
-            // .229: el cliente tocó «Todavía lo quiero» (las 72 horas de la pregunta): la vendedora lo reabre en «Llamado 1»
-            $allowedByFlow = [StillWantsReopen::TARGET];
+        }
+        // .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): un cancelado lo saca solo el dueño. A los demás (también al
+        // Gerente y al Master) el menú les trae solo el estado que tiene (abajo). La excepción: si el cliente tocó «Todavía lo
+        // quiero» en las 72 horas de la pregunta, la vendedora del pedido ve también «Llamado 1» (StillWantsReopen).
+        if (CancelledLock::locked($user, $order)) {
+            $allowedByFlow = StillWantsReopen::allows($user, $order) ? [StillWantsReopen::TARGET] : [];
         }
 
         // Business validations

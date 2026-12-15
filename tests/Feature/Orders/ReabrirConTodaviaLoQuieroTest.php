@@ -13,11 +13,10 @@ use Illuminate\Support\Facades\Notification;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\PedidosBase;
 
-// .229 (pedidos-4): la única excepción a «revivir un cancelado, solo el Admin» (pregunta 10 del estudio de la seguridad del
-// inventario y 58 de trabajo/PENDIENTES.md, con la opción recomendada mientras el dueño contesta, 15/12/2026). Si el cliente
-// tocó «Todavía lo quiero» en «¿Te lo entregaron?» y no pasaron las 72 horas de la pregunta, la vendedora del pedido lo reabre
-// en «Llamado 1» desde el menú de estados. Reprogramarlo directo sigue siendo solo del Admin. En una base en memoria; n8n es de
-// mentira.
+// .229 (pedidos-4): la única excepción a «un cancelado lo saca solo el dueño» (pregunta 10 del estudio de la seguridad del
+// inventario y 58 de trabajo/PENDIENTES.md; la (b) del dueño, 15/12/2026). Si el cliente tocó «Todavía lo quiero» en «¿Te lo
+// entregaron?» y no pasaron las 72 horas de la pregunta, la vendedora del pedido lo reabre en «Llamado 1» desde el menú de
+// estados. A otro estado, o reprogramarlo directo, sigue siendo solo del Admin (403). En una base en memoria; n8n es de mentira.
 
 beforeEach(function () {
     PedidosBase::esquema();
@@ -77,7 +76,7 @@ it('hasta las 72 horas de la pregunta, no después', function () {
         ->and(StillWantsReopen::until($justo)?->format('Y-m-d H:i'))->toBe('2026-12-15 15:06')
         ->and(menu229($this, $tarde))->toBe(['Cancelado'])
         ->and(StillWantsReopen::until($tarde))->toBeNull();
-    $this->putJson("/api/orders/{$tarde->id}/status", ['status' => 'Llamado 1'])->assertStatus(422);
+    $this->putJson("/api/orders/{$tarde->id}/status", ['status' => 'Llamado 1'])->assertForbidden();
     expect($tarde->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
 });
 
@@ -90,7 +89,7 @@ it('sin la pregunta, o con otra respuesta, sigue siendo solo del Admin', functio
             pregunta229($order, $answer === '' ? null : $answer);
         }
         expect(menu229($this, $order))->toBe(['Cancelado']);
-        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertStatus(422)
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertForbidden()
             ->assertJson(['status' => false]);
         expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
     }
@@ -103,10 +102,10 @@ it('solo a «Llamado 1»: ni un Programado ni «Asignar a agencia»; «Postponer
     pregunta229($order, 'wants');
 
     foreach (['Programado para otro dia', 'Programado para mas tarde', 'Asignar a agencia', 'Llamado 2'] as $estado) {
-        $this->putJson("/api/orders/{$order->id}/status", ['status' => $estado])->assertStatus(422);
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => $estado])->assertForbidden();
     }
     $this->postJson("/api/orders/{$order->id}/postpone", ['scheduled_for' => '2026-12-16T10:00'])->assertForbidden()
-        ->assertJson(['message' => 'Solo el Admin puede revivir un pedido cancelado. Como el cliente tocó «Todavía lo quiero», tú lo puedes reabrir: pásalo a «Llamado 1» en el menú de estados.']);
+        ->assertJson(['message' => 'Solo el dueño puede sacar un pedido de «Cancelado». Como el cliente tocó «Todavía lo quiero», tú lo puedes reabrir: pásalo a «Llamado 1» en el menú de estados.']);
     expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'))
         ->and(DB::table('order_postponements')->count())->toBe(0);
 });
@@ -119,7 +118,7 @@ it('solo la vendedora del pedido: la líder de su grupo no', function () {
 
     Sanctum::actingAs($lider);
     expect(menu229($this, $order))->toBe(['Cancelado']);
-    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertStatus(422);
+    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertForbidden();
     expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
 });
 
@@ -148,7 +147,7 @@ it('la «Todavía lo quiero» sirve para reabrirlo una vez: si se cancela otra v
     expect($o->status_id)->toBe(PedidosBase::estado('Cancelado'))
         ->and(menu229($this, $o))->toBe(['Cancelado'])
         ->and(StillWantsReopen::until($o))->toBeNull();
-    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertStatus(422);
+    $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertForbidden();
     expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
 });
 
@@ -192,9 +191,9 @@ it('el aviso a la vendedora le dice que lo puede reabrir y hasta cuándo', funct
         . 'Si lo quiere, pásalo a «Llamado 1» en el menú de estados: tienes hasta el 18/12 a las 13:00.');
 });
 
-it('el pedido le dice que lo puede reabrir a quien puede, y el plazo solo a la vendedora (el dueño no tiene plazo); a la líder, nada', function () {
-    // Revisión de la .229 (15/12/2026): al Admin, al Gerente y al Master les salía «hasta el …», un límite que para ellos no
-    // existe (lo sacan de «Cancelado» desde el menú cuando quieran)
+it('el pedido le dice que lo puede reabrir a quien puede, y el plazo solo a la vendedora (el dueño no tiene plazo); a la líder, al Gerente y al Master, nada', function () {
+    // Revisión de la .229 (15/12/2026): al Admin le salía «hasta el …», un límite que para él no existe (lo saca de «Cancelado»
+    // desde el menú cuando quiera). Desde la (b) del dueño (15/12/2026), el Gerente y el Master ya no lo sacan de «Cancelado»
     $lider = PedidosBase::rol('Vendedor', 'Lili', 8);
     PedidosBase::grupo($lider, [$this->gigi]);
     $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
@@ -204,8 +203,8 @@ it('el pedido le dice que lo puede reabrir a quien puede, y el plazo solo a la v
 
     expect($ve($this->gigi))->toBe(['reopen_until' => '18/12 05:00', 'can_reopen' => true])
         ->and($ve(PedidosBase::rol('Admin')))->toBe(['reopen_until' => null, 'can_reopen' => true])
-        ->and($ve(PedidosBase::rol('Gerente')))->toBe(['reopen_until' => null, 'can_reopen' => true])
-        ->and($ve(PedidosBase::rol('Master')))->toBe(['reopen_until' => null, 'can_reopen' => true])
+        ->and($ve(PedidosBase::rol('Gerente')))->toBe(['reopen_until' => null, 'can_reopen' => false])
+        ->and($ve(PedidosBase::rol('Master')))->toBe(['reopen_until' => null, 'can_reopen' => false])
         ->and($ve($lider))->toBe(['reopen_until' => null, 'can_reopen' => false])
         ->and($ve(null))->toBe(['reopen_until' => null, 'can_reopen' => false]);
 

@@ -2,11 +2,14 @@
 // app/Http/Controllers/OrderDelivererController.php
 namespace App\Http\Controllers;
 
+use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\User;
 use App\Models\Status;
 use App\Services\Agencies\AgencyRiders;
+use App\Services\Orders\CancelledLock;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 
 class OrderDelivererController extends Controller
 {
@@ -16,6 +19,11 @@ class OrderDelivererController extends Controller
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
+        }
+        // .229 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): esto pasa el pedido a «Asignado a repartidor», así que en un
+        // cancelado solo lo hace el dueño, como desde el menú de estados (Orders\CancelledLock). Antes de guardar nada.
+        if ($problem = CancelledLock::problem(Auth::user(), $order, OrderStatus::ASIGNADO_A_REPARTIDOR)) {
+            return response()->json(['status' => false, 'message' => $problem], 403);
         }
 
         $request->validate([

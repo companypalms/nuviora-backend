@@ -190,16 +190,16 @@ describe('el menú del Admin, el Gerente y el Master (.229, pedidos-9)', functio
 });
 
 // .229 (pedidos-4): los dos «Programado…» del menú abren «Postponer Orden», así que salen solo si ese rol puede reprogramar el
-// pedido (PostponeRules). Al Gerente y al Master no les salen en un cancelado ni en uno entregado; al Admin, sí.
+// pedido (PostponeRules). Al Gerente y al Master no les salen en uno entregado; al Admin, sí. Un cancelado, desde la (b) del
+// dueño (15/12/2026), solo lo saca el Admin: al Gerente y al Master el menú no les ofrece nada (SoloElDuenoSacaDeCanceladoTest).
 describe('los «Programado…» del menú (.229, pedidos-4)', function () {
-    it('un cancelado: el Gerente y el Master ven los 18 (sin los dos Programados); el Admin, los 20', function () {
+    it('un cancelado: el Gerente y el Master ven solo el estado que tiene; el Admin, los 20', function () {
         $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7, 'location' => MAPS222]);
         pago222($order, 50);
-        $sinProgramados = array_values(array_diff(COLUMNAS229, ['Programado para mas tarde', 'Programado para otro dia']));
 
         foreach (['Gerente', 'Master'] as $rol) {
             Sanctum::actingAs(PedidosBase::rol($rol));
-            expect(menu222($this, $order)[0])->toEqualCanonicalizing($sinProgramados);
+            expect(menu222($this, $order)[0])->toBe(['Cancelado']);
         }
         Sanctum::actingAs(PedidosBase::rol('Admin'));
         expect(menu222($this, $order)[0])->toEqualCanonicalizing(COLUMNAS229);

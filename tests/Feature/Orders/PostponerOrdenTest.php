@@ -144,7 +144,7 @@ describe('quién reprograma desde dónde (.229)', function () {
         $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
 
         postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertForbidden()
-            ->assertJson(['message' => 'Solo el Admin puede revivir un pedido cancelado.']);
+            ->assertJson(['message' => 'Solo el dueño puede sacar un pedido de «Cancelado».']);
         expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'))
             ->and(DB::table('order_postponements')->count())->toBe(0);
         Http::assertNothingSent();
@@ -180,7 +180,7 @@ describe('quién reprograma desde dónde (.229)', function () {
         foreach (['Gerente', 'Master'] as $rol) {
             Sanctum::actingAs(PedidosBase::rol($rol));
             postponer222($this, $order, ['scheduled_for' => '2026-12-15T10:00'])->assertForbidden()
-                ->assertJson(['message' => 'Solo el Admin puede revivir un pedido cancelado.']);
+                ->assertJson(['message' => 'Solo el dueño puede sacar un pedido de «Cancelado».']);
             expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
         }
 
@@ -223,7 +223,8 @@ describe('quién reprograma desde dónde (.229)', function () {
 
 // Revisión de la .229 (15/12/2026): «un cancelado, solo el Admin lo reprograma» vale también por el PUT /status directo con un
 // «Programado…» (el panel nunca lo hace: los dos abren «Postponer Orden»). Antes el Gerente y el Master lo revivían así, sin
-// fecha y sin fila en el historial. Sacarlo de «Cancelado» a otro estado desde el menú sigue igual (la (a) del dueño, 15/12).
+// fecha y sin fila en el historial. Desde la (b) del dueño (15/12/2026), sacarlo de «Cancelado» a cualquier estado también es
+// solo del Admin (SoloElDuenoSacaDeCanceladoTest).
 describe('el PUT directo a un «Programado…» (revisión de la .229)', function () {
     it('un cancelado: el Gerente y el Master no lo pasan a un Programado; el pedido sigue igual y n8n no se entera', function () {
         $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
@@ -232,18 +233,19 @@ describe('el PUT directo a un «Programado…» (revisión de la .229)', functio
             Sanctum::actingAs(PedidosBase::rol($rol));
             foreach (['Programado para otro dia', 'Programado para mas tarde'] as $estado) {
                 $this->putJson("/api/orders/{$order->id}/status", ['status' => $estado])->assertForbidden()
-                    ->assertJson(['status' => false, 'message' => 'Solo el Admin puede revivir un pedido cancelado.']);
+                    ->assertJson(['status' => false, 'message' => 'Solo el dueño puede sacar un pedido de «Cancelado».']);
             }
         }
         expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
         Http::assertNothingSent();
     });
 
-    it('lo que no cambia: el Gerente lo saca de «Cancelado» a «Llamado 1», y el Admin también a un Programado', function () {
+    it('la (b) del dueño: el Gerente tampoco lo saca a «Llamado 1»; el Admin sí, también a un Programado', function () {
         $order = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
         Sanctum::actingAs(PedidosBase::rol('Gerente'));
-        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertOk();
-        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Llamado 1'));
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Llamado 1'])->assertForbidden()
+            ->assertJson(['message' => 'Solo el dueño puede sacar un pedido de «Cancelado».']);
+        expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Cancelado'));
 
         $otro = PedidosBase::pedidoEn('Cancelado', ['agent_id' => 7]);
         Sanctum::actingAs(PedidosBase::rol('Admin'));
