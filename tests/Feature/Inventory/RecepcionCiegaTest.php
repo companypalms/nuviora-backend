@@ -904,3 +904,91 @@ describe('la pregunta de un número con «Por confirmar» (S1)', function () {
             ->and(StockCount::sole()->note)->toContain('#55600 en Novedades («Por confirmar»)');
     });
 });
+
+/** La migración de la .227 que enciende la recepción contada y firmada en todas las agencias activas. */
+function s10Publicar(): object
+{
+    return require database_path('migrations/2026_12_15_082903_receipts_on_for_all_agencies.php');
+}
+
+// .227 (dueño, 15/12/2026: «dame la versión ya con los interruptores encendidos para yo no tener que hacer mucho»)
+describe('al publicar la .227: encendida en todas las agencias activas', function () {
+    beforeEach(function () {
+        // Una agencia desactivada (no se enciende) y otra cuenta que no es agencia
+        DB::table('users')->insert([['id' => 6, 'names' => 'Vieja', 'email' => 'v@x', 'role_id' => 4, 'deactivated_at' => now()->subMonth()]]);
+    });
+
+    it('enciende PYP y Dalgo desde el momento de la migración, con su constancia en la auditoría; no la desactivada ni el dueño', function () {
+        s10Publicar()->up();
+
+        $desde = now()->format('Y-m-d H:i:s');
+        expect(Receipts::switches())->toBe([4 => $desde, 5 => $desde])
+            ->and(Receipts::switchOn(4))->toBeTrue()
+            ->and(Receipts::switchOn(5))->toBeTrue()
+            ->and(Receipts::switchOn(6))->toBeFalse()
+            ->and(Receipts::switchOn(1))->toBeFalse();
+        $logs = InventoryAuditLog::where('action', 'receipts_on')->orderBy('entity_id')->get();
+        expect($logs->pluck('entity_id')->all())->toBe([4, 5])
+            ->and($logs[0]->entity_type)->toBe('user')
+            ->and($logs[0]->user_id)->toBeNull()
+            ->and($logs[0]->reason)->toContain('Encendida al publicar la v2026.10.30.227')
+            ->and($logs[0]->after)->toBe(['agency_id' => 4, 'switch' => true, 'since' => $desde])
+            // sin campanita: lo explica el aviso «Novedades» de la .227
+            ->and(DB::table('notifications')->count())->toBe(0);
+
+        // Lo nuevo que les llega lo cuentan ellas
+        expect(s10Traslado(2)->count_required)->toBeTrue()
+            ->and(s10Traslado(3)->count_required)->toBeTrue()
+            ->and(s10Compra(3)->count_status)->toBe('awaiting');
+    });
+
+    it('si se corre otra vez no cambia nada; la que ya estaba encendida conserva su «desde»', function () {
+        app(Receipts::class)->setSwitch(4, true);
+        $antes = Receipts::switches()[4];
+        Carbon::setTestNow('2026-12-15 10:30:00');
+
+        s10Publicar()->up();
+        s10Publicar()->up();
+        expect(Receipts::switches())->toBe([4 => $antes, 5 => '2026-12-15 10:30:00'])
+            ->and(InventoryAuditLog::where('action', 'receipts_on')->where('entity_id', 4)->count())->toBe(1)
+            ->and(InventoryAuditLog::where('action', 'receipts_on')->where('entity_id', 5)->count())->toBe(1);
+    });
+
+    it('lo que ya venía en camino hacia ellas también lo cuentan y lo firman al recibirlo; lo que va al principal, no', function () {
+        $pyp = s10Traslado(2);
+        $alPrincipal = app(InventoryTransfers::class)->create(2, 1, [['product_id' => 50, 'variant_id' => null, 'quantity' => 2]], null, InventoryTransfer::IN_TRANSIT);
+        $sinSalir = s10Traslado(3, null, InventoryTransfer::PENDING);
+        expect($pyp->count_required)->toBeFalse()->and($alPrincipal->count_required)->toBeFalse();
+
+        s10Publicar()->up();
+
+        expect($pyp->fresh()->count_required)->toBeTrue()
+            ->and($alPrincipal->fresh()->count_required)->toBeFalse()
+            ->and(InventoryAuditLog::where('action', 'transfer_count_required')->pluck('entity_id')->all())->toBe([$pyp->id])
+            ->and(fn () => app(InventoryTransfers::class)->receive($pyp->fresh()))->toThrow(ValidationException::class)
+            // el que todavía no salía lo cuenta Dalgo al salir
+            ->and(app(InventoryTransfers::class)->dispatch($sinSalir)->count_required)->toBeTrue();
+
+        // PYP lo ve en «Por recibir» y lo cuenta y lo firma
+        Sanctum::actingAs(User::find(4));
+        expect(collect($this->getJson('/api/custody/receipts')->assertOk()->json('data'))->pluck('id')->all())->toContain($pyp->id);
+        $this->postJson('/api/custody/receipts/count', ['type' => 'transfer', 'id' => $pyp->id, 'signed' => true, 'pledge' => true,
+            'counts' => s10Conteo([[60, 601, 5], [60, 602, 5], [50, null, 3]])])->assertOk();
+        expect($pyp->fresh()->status)->toBe('received')
+            ->and($pyp->fresh()->counted_by)->toBe(4)
+            ->and(InventoryAuditLog::where('action', 'receipt_signed')->where('entity_id', $pyp->id)->count())->toBe(1);
+    });
+
+    it('volver atrás apaga solo lo que encendió la migración y desmarca lo que marcó sin contar', function () {
+        app(Receipts::class)->setSwitch(4, true);
+        $antes = Receipts::switches()[4];
+        $dalgo = s10Traslado(3);
+        Carbon::setTestNow('2026-12-15 10:30:00');
+        s10Publicar()->up();
+        expect($dalgo->fresh()->count_required)->toBeTrue();
+
+        s10Publicar()->down();
+        expect(Receipts::switches())->toBe([4 => $antes])
+            ->and($dalgo->fresh()->count_required)->toBeFalse();
+    });
+});
