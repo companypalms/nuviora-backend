@@ -1564,28 +1564,46 @@ class CustodyCases
     /** Para «Pagar a las agencias»: por agencia, lo que no volvió (sin decidir, o descontado en los últimos 7 días). */
     public function unreturnedByAgency(): array
     {
+        // CLIENTE (S5, `inventario-14`, aprobado con la pregunta 5 del estudio de la seguridad del inventario): todo al precio de
+        // venta, como se descuenta de verdad; «para descontar» es lo que de verdad falta por descontar (AgencyCharges, también
+        // las ventas no reportadas), no lo decidido en los últimos 7 días al costo. Y `overflow`: lo que no cupo en su cierre
+        // listo para pago (pasa a la semana siguiente: el estudio pide avisarlo en «Tu día»).
         // S1: también la pieza «Por confirmar» que no volvió (no se puede descontar: sigue apartada para su pedido)
-        $cases = CustodyCase::where(fn ($q) => $q->whereIn('status', ['late', 'missing'])
-            ->orWhere(fn ($w) => $w->where('status', 'charged')->where('decided_at', '>=', now()->subDays(7))))
-            ->whereIn('kind', [...self::IN_REVIEW_KINDS, self::HOLD])->get();
+        $cases = CustodyCase::whereIn('status', ['late', 'missing'])->whereIn('kind', [...self::IN_REVIEW_KINDS, self::HOLD])->get();
         $owed = $this->owedMissing(); // revisión de la .224: lo que falta porque el pedido volvió a salir sin la pieza del motorizado
-        $names = User::whereIn('id', $cases->pluck('agency_id')->concat($owed->pluck('agency_id'))->unique()->all())->pluck('names', 'id');
+        $charges = \App\Support\SchemaCheck::hasTable('agency_charges') ? \App\Models\AgencyCharge::where('status', 'pending')->get() : collect();
+        $isCharge = fn ($c) => ($c->kind ?? 'charge') === 'charge';
+        $ready = $charges->isEmpty() ? collect() : \App\Models\AgencyWeeklyClosure::where('status', \App\Models\AgencyWeeklyClosure::READY)
+            ->whereIn('agency_id', $charges->pluck('agency_id')->unique())->pluck('agency_id')->flip();
+        $names = User::whereIn('id', $cases->pluck('agency_id')->concat($owed->pluck('agency_id'))->concat($charges->pluck('agency_id'))->unique()->all())->pluck('names', 'id');
         $out = [];
-        foreach ($cases->groupBy('agency_id') as $agencyId => $group) {
-            $charged = $group->where('status', 'charged');
-            $open = $group->whereIn('status', ['late', 'missing']);
-            $out[(string) ($names[$agencyId] ?? $agencyId)] = [
-                'open' => $open->sum(fn ($c) => $c->remaining()),
-                'open_value' => round($open->sum(fn ($c) => $c->remaining() * (float) $c->unit_cost_usd), 2),
-                'charged' => $charged->sum(fn ($c) => $c->quantity - $c->quantity_back),
-                'charged_value' => round($charged->sum(fn ($c) => ($c->quantity - $c->quantity_back) * (float) $c->unit_cost_usd), 2),
-            ];
+        $row = function ($agencyId) use (&$out, $names) {
+            $key = (string) ($names[$agencyId] ?? $agencyId);
+            $out[$key] ??= ['open' => 0, 'open_value' => 0.0, 'charged' => 0, 'charged_value' => 0.0, 'overflow' => 0.0];
+
+            return $key;
+        };
+        foreach ($cases->groupBy('agency_id') as $agencyId => $open) {
+            $key = $row($agencyId);
+            $out[$key]['open'] += $open->sum(fn ($c) => $c->remaining());
+            $out[$key]['open_value'] = round($out[$key]['open_value'] + $open->sum(fn ($c) => $c->remaining() * AgencyCharges::salePrice($c)), 2);
         }
         foreach ($owed->groupBy('agency_id') as $agencyId => $group) {
-            $key = (string) ($names[$agencyId] ?? $agencyId);
-            $out[$key] ??= ['open' => 0, 'open_value' => 0.0, 'charged' => 0, 'charged_value' => 0.0];
+            $key = $row($agencyId);
             $out[$key]['open'] += (int) $group->sum('owed_qty');
-            $out[$key]['open_value'] = round($out[$key]['open_value'] + $group->sum(fn ($c) => (int) $c->owed_qty * (float) $c->unit_cost_usd), 2);
+            $out[$key]['open_value'] = round($out[$key]['open_value'] + $group->sum(fn ($c) => (int) $c->owed_qty * AgencyCharges::salePrice($c)), 2);
+        }
+        foreach ($charges->groupBy('agency_id') as $agencyId => $group) {
+            $own = $group->filter($isCharge);
+            // lo que no cupo en el cierre listo (los descuentos y lo retenido que quedaron sin reservar)
+            $overflow = isset($ready[$agencyId]) ? round($group->whereNull('closure_id')->filter(fn ($c) => (float) $c->amount_usd > 0)->sum('amount_usd'), 2) : 0.0;
+            if ($own->isEmpty() && $overflow <= 0) {
+                continue;
+            }
+            $key = $row($agencyId);
+            $out[$key]['charged'] += (int) $own->sum('quantity');
+            $out[$key]['charged_value'] = round($out[$key]['charged_value'] + $own->sum('amount_usd'), 2);
+            $out[$key]['overflow'] = $overflow;
         }
 
         return $out;

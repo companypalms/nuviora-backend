@@ -371,6 +371,14 @@ final class ReminderRules
                 // .202 (dueño: "que en los días del pago me recuerde todos los productos que no llegaron"): lo que no volvió
                 $custody = $facts['custody_by_agency'] ?? [];
                 foreach ($custody as $agency => $c) {
+                    // CLIENTE (S5): lo que hay que descontarle es más que su cierre listo: lo que no cabe pasa a la semana siguiente
+                    if (($c['overflow'] ?? 0) > 0) {
+                        $out['lines'][] = [
+                            'label' => "{$agency}: lo que hay que descontarle no cabe en su cierre",
+                            'value' => self::money($c['overflow']),
+                            'note' => 'Es más de lo que se le paga esta semana: esa parte se le descuenta en el próximo cierre.',
+                        ];
+                    }
                     if ($c['open'] + $c['charged'] === 0) {
                         continue;
                     }

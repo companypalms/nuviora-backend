@@ -30,3 +30,13 @@ it('no sale si no hay nada por decidir, ni en otro día que no sea hoy', functio
     expect(ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', ['inventory_security' => []])['hidden'] ?? false)->toBeTrue()
         ->and(ReminderRules::occurrence('inventory_security', '2026-12-16', '2026-12-15', ['inventory_security' => [['order' => '#1']]])['hidden'] ?? false)->toBeTrue();
 });
+
+// CLIENTE (revisión, S5 punto 4): «Si lo que se le debe descontar a una agencia es más que su próximo cierre, te avisa en «Tu día»»
+it('el día de pagar a las agencias avisa cuando lo que hay que descontarle no cabe en su cierre', function () {
+    $facts = ['custody_by_agency' => ['PYP' => ['open' => 0, 'open_value' => 0.0, 'charged' => 1, 'charged_value' => 120.0, 'overflow' => 120.0]]];
+
+    $o = ReminderRules::occurrence('agencies_pay', '2026-12-16', '2026-12-16', $facts);
+
+    $line = collect($o['lines'])->firstWhere('label', 'PYP: lo que hay que descontarle no cabe en su cierre');
+    expect($line)->not->toBeNull()->and($line['note'])->toContain('próximo cierre');
+});

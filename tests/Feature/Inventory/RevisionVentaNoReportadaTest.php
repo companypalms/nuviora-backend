@@ -204,3 +204,18 @@ it('la prueba de lo retenido (--dry-run --retener) dice cuánto se retendría po
     expect($output)->toContain('PYP')->and($output)->toContain('20,00')
         ->and(AgencyCharge::count())->toBe(0);
 });
+
+it('«Pagar a las agencias» (inventario-14): las piezas al precio de venta, lo pendiente de verdad y lo que no cabe en el cierre', function () {
+    ClienteBase::pedido(720, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Novedades', 'Cancelado']);
+    rvPieza(720, 'late', ['unit_cost_usd' => 5]);
+    $check = rvAlarma(701, ['leader_finding' => 'capture']);
+    rvCierre('2026-12-08', AgencyWeeklyClosure::READY, 10);
+    $this->postJson("/api/delivery-checks/{$check->id}/decide", ['decision' => 'charge'])->assertOk(); // 20: no cabe en un cierre de 10
+
+    $row = app(CustodyCases::class)->unreturnedByAgency()['PYP'];
+
+    expect($row['open'])->toBe(1)
+        ->and($row['open_value'])->toBe(20.0) // al precio de venta, no al costo (5)
+        ->and($row['charged_value'])->toBe(20.0) // la venta no reportada por descontar
+        ->and($row['overflow'])->toBe(20.0);
+});
