@@ -13,6 +13,7 @@ use App\Notifications\CustodyReminderNotification;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Agencies\WorkingHours;
 use App\Services\Finance\PurchaseCost;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -928,8 +929,10 @@ class CustodyCases
         $measured = $closed->filter(fn ($c) => !in_array($c->status, ['delivered', 'never_left'], true) && $c->owed_closed_how !== 'same_rider');
 
         return [
-            'on_time' => $measured->filter(fn ($c) => $c->status === 'returned'
-                && (!$c->due_at || ($c->confirmed_at && $c->confirmed_at->lte($c->due_at))))->count(),
+            'on_time' => $measured->filter(fn ($c) => ($c->status === 'returned'
+                && (!$c->due_at || ($c->confirmed_at && $c->confirmed_at->lte($c->due_at))))
+                // P1S2 (S2): la que llegó dañada a tiempo también llegó a tiempo (aunque después la decida el dueño)
+                || ($c->damaged_at !== null && (!$c->due_at || $c->damaged_at->lte($c->due_at))))->count(),
             'total' => $measured->count(),
             'never_left' => $closed->where('status', 'never_left')->count(),
         ];
@@ -1408,6 +1411,27 @@ class CustodyCases
         if ($case->kind === self::HOLD && $damaged) {
             return ['ok' => false, 'message' => 'Esta pieza sigue apartada para su pedido: confirma que llegó y, si vino dañada, avísale al dueño.'];
         }
+        // P1S2 (S2): la que ya llegó dañada la decide el dueño (la agencia no la vuelve a confirmar)
+        if ($case->damaged_at !== null) {
+            return ['ok' => false, 'message' => 'Esa pieza ya llegó dañada: la decide el dueño.'];
+        }
+        // P1S2 (S2, dueño 15/12/2026 con la recomendada): «Llegó dañada» pide una foto, y también el «Llegó» de la pieza que se
+        // retira en un cambio (en un cambio de talla está buena y se podría vender por fuera). La agencia la sube antes de
+        // confirmar (POST /custody/cases/{id}/photo); el dueño, cuando confirma por ella con su motivo, no
+        $rider = in_array($case->kind, self::RETURN_KINDS, true);
+        if ($rider && $note === null && ($damaged || $case->kind === 'exchange') && !$this->hasFreshPhoto($case)) {
+            return ['ok' => false, 'message' => $damaged ? 'Toma una foto de la pieza dañada antes de confirmarla.'
+                : 'Toma una foto de la pieza que se retiró en el cambio antes de confirmarla.'];
+        }
+        // P1S2 (S2): la dañada ya no se cierra como devuelta: queda en revisión, abierta, y la decide el dueño (con «Descontar a la
+        // agencia» posible). Se confirma toda su línea, como en la pantalla
+        if ($rider && $damaged) {
+            if ($qty < $case->remaining()) {
+                return ['ok' => false, 'message' => 'Una pieza dañada se confirma con toda su línea.'];
+            }
+
+            return $this->arriveDamaged($case, $qty, $by, $note);
+        }
         if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short', 'count_short'], true) && !$damaged) {
             $result = $this->review->resolve($case->warehouse_id, $case->product_id, $case->variant_id ? ProductVariant::find($case->variant_id) : null,
                 $qty, 'restock', 'Llegó a la agencia (' . $this->sourceLabel($case) . ').');
@@ -1484,7 +1508,12 @@ class CustodyCases
                 return ['ok' => false, 'message' => 'No se pudo deshacer. Avísale al dueño.'];
             }
         }
-        $case->quantity_back = max(0, $case->quantity_back - $qty);
+        // P1S2 (S2): la dañada que esperaba al dueño no se había sumado como devuelta
+        if (empty($last['held_for_owner'])) {
+            $case->quantity_back = max(0, $case->quantity_back - $qty);
+        } else {
+            $case->damaged_at = null;
+        }
         $case->quantity_damaged = max(0, $case->quantity_damaged - (!empty($last['damaged']) ? $qty : 0));
         $case->status = $last['prev_status'] ?? 'pending';
         $case->confirmed_at = null;
@@ -1518,17 +1547,113 @@ class CustodyCases
         $case->answered_at = now();
         $case->answered_by = $by;
         $said = 'La agencia respondió que no ha llegado: ' . mb_strtolower(self::REASONS[$reason]) . ($note !== '' ? " ({$note})" : '');
+        // P1S2 (S2 punto 4): el plazo extra solo se gana respondiendo a tiempo. Si la agencia dejó pasar un día sin responder
+        // (vencida), la respuesta queda anotada pero sigue vencida (los recordatorios y el dueño siguen)
+        $late = $case->status === 'late';
         if ($reason === 'lost_street') {
             $case->status = 'missing';
             $this->event($case, 'answered', "{$said}. Lo decide el dueño.", $by);
+        } elseif ($late) {
+            $this->event($case, 'answered', "{$said}. Ya había vencido sin respuesta: sin plazo extra.", $by);
         } else {
             $case->status = 'extended';
             $case->extended_until = self::dueAt(User::find($case->agency_id), now());
             $this->event($case, 'answered', "{$said}. Plazo extra hasta el " . $this->when($case->extended_until) . '.', $by);
         }
         $case->save();
+        // P1S2 (S2 punto 3): «Se perdió en la calle» y «La tiene el cliente» le llegan al dueño con la campanita, en el momento
+        if (in_array($reason, ['lost_street', 'client_has'], true)) {
+            $this->notifyOwner($reason === 'lost_street' ? 'Una pieza se perdió en la calle' : 'La agencia dice que la tiene el cliente',
+                $this->ownerLine($case) . ': ' . (User::whereKey($case->agency_id)->value('names') ?? 'la agencia') . ' dice que '
+                . ($reason === 'lost_street' ? 'se perdió o se dañó en la calle' : 'la tiene el cliente (puede ser una entrega sin marcar)')
+                . ($note !== '' ? " («{$note}»)" : '') . '. Decide en «Piezas en la calle».');
+        }
 
-        return ['ok' => true, 'message' => $reason === 'lost_street' ? 'Anotado: lo decide el dueño.' : 'Anotado: tiene plazo hasta el cierre de hoy.'];
+        return ['ok' => true, 'message' => match (true) {
+            $reason === 'lost_street' => 'Anotado: lo decide el dueño.',
+            $late => 'Anotado. Ya había vencido: no hay plazo extra.',
+            default => 'Anotado: tiene plazo hasta el cierre de hoy.',
+        }];
+    }
+
+    /**
+     * P1S2 (S2, dueño 15/12/2026 con la recomendada: «Llegó dañada» pide foto y lo decides tú): la pieza llegó dañada. Queda en
+     * revisión (no se vende) y el caso sigue abierto (missing, con damaged_at): sale en gris en «Por recibir» de la agencia
+     * («Lo decide el dueño») y en «Te toca decidir» del dueño, con la foto y la campanita. Antes se cerraba como devuelta y ya no
+     * se podía descontar: el motorizado podía vender la buena y traer una rota o una réplica. La barra de la agencia ya no la
+     * cuenta (sí volvió) y el conteo la cuenta (está en el estante).
+     */
+    private function arriveDamaged(CustodyCase $case, int $qty, ?int $by, ?string $note): array
+    {
+        $prev = $case->status;
+        $case->quantity_damaged = (int) $case->quantity_damaged + $qty;
+        $case->damaged_at = now();
+        $case->status = 'missing';
+        $case->confirmed_at = now();
+        $case->confirmed_by = $by;
+        $case->wait_until = null;
+        $who = $note !== null ? 'El dueño la confirmó por la agencia' : 'La agencia confirmó';
+        $this->event($case, 'arrived', "{$who}: llegaron {$qty} pieza(s), dañadas" . ($case->photo_path ? ' (con foto)' : '')
+            . '. Quedan en revisión: lo decide el dueño.' . ($note ? " Motivo: {$note}." : ''), $by,
+            ['qty' => $qty, 'damaged' => true, 'prev_status' => $prev, 'held_for_owner' => true]);
+        $case->save();
+        if ($note === null) {
+            $this->notifyOwner('Llegó una pieza dañada', $this->ownerLine($case) . ': llegó dañada a ' . (User::whereKey($case->agency_id)->value('names') ?? 'la agencia')
+                . '. Mira la foto y decide en «Piezas en la calle».');
+        }
+
+        return ['ok' => true, 'message' => 'Anotado: llegó dañada y queda en revisión. La decide el dueño.'];
+    }
+
+    /** P1S2 (S2): la agencia subió la foto de esta pieza hace poco (PHOTO_HOURS). */
+    private function hasFreshPhoto(CustodyCase $case): bool
+    {
+        return $case->photo_path !== null && $case->photo_at !== null && $case->photo_at->gte(now()->subHours(self::PHOTO_HOURS));
+    }
+
+    /**
+     * P1S2 (S2): la foto que sube la agencia de una pieza dañada o de la pieza de un cambio, antes de confirmarla. Se guarda en la
+     * carpeta privada (solo la ve el dueño) y queda en el historial. Una nueva reemplaza a la anterior en la pieza.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    public function setPhoto(CustodyCase $case, UploadedFile $file, int $by): array
+    {
+        if (!in_array($case->kind, self::RETURN_KINDS, true) || !in_array($case->status, self::IN_COLUMN, true)) {
+            return ['ok' => false, 'message' => 'Esa pieza ya no se puede confirmar.'];
+        }
+        $path = $file->store("custody/{$case->id}", self::PHOTO_DISK);
+        if (!$path) {
+            return ['ok' => false, 'message' => 'No se pudo guardar la foto. Inténtalo otra vez.'];
+        }
+        $case->photo_path = $path;
+        $case->photo_at = now();
+        $this->event($case, 'photo', 'La agencia subió una foto de la pieza.', $by);
+        $case->save();
+
+        return ['ok' => true, 'message' => 'Foto guardada.'];
+    }
+
+    /** P1S2 (S2): «#1240 · Wake Easy (talla M) · lo tenía Pedro», para la campanita del dueño. */
+    private function ownerLine(CustodyCase $case): string
+    {
+        $name = $case->order_id ? Order::whereKey($case->order_id)->value('name') : null;
+
+        return ($name ? '#' . ltrim((string) $name, '#') : $this->sourceLabel($case))
+            . ' · ' . $this->pieceLabel((int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null)
+            . ($case->rider_name ? " · lo tenía {$case->rider_name}" : '');
+    }
+
+    /** P1S2 (S2): la campanita del dueño (el Admin), con el enlace a «Piezas en la calle». Si falla, no traba lo demás. */
+    private function notifyOwner(string $title, string $message): void
+    {
+        try {
+            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->where('description', 'Admin'))->get() as $owner) {
+                $owner->notify(new CustodyReminderNotification($title, $message, '/piezas-en-la-calle'));
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /** La decisión del dueño sobre una pieza que no vuelve. */
@@ -1550,6 +1675,10 @@ class CustodyCases
         $note = trim((string) $note) ?: null;
         if (isset(Receipts::LABELS[$decision])) {
             return app(Receipts::class)->decide($case, $decision, $by, $note);
+        }
+        // P1S2 (S2): la que llegó dañada ya está en el estante, en revisión
+        if ($case->damaged_at !== null && $decision !== 'wait') {
+            return $this->decideDamaged($case, $decision, $by, $note, $amount);
         }
         if ($decision === 'found') {
             $result = $this->arrive($case, $case->remaining(), false, $by, $note ?? 'apareció', 'found');
@@ -1600,6 +1729,61 @@ class CustodyCases
         return ['ok' => true, 'message' => self::decisionLabel($case, $decision) . ': listo.'];
     }
 
+    /**
+     * P1S2 (S2): la decisión del dueño sobre una pieza que llegó dañada (con su foto). Ya está en la bodega, en revisión:
+     * «Está buena, a la venta» la devuelve a la venta (la de un cambio, «Queda en revisión»: se revisa en Inventario), «Pérdida»
+     * la da de baja y «Descontar a la agencia» la da de baja y se descuenta de su cierre al precio de venta (regla 79). La baja
+     * dice «llegó dañada» (no «no volvió»): estaba en el estante, y así el justificante la cuenta.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    private function decideDamaged(CustodyCase $case, string $decision, int $by, ?string $note, ?float $amount): array
+    {
+        $n = $case->remaining();
+        $variant = $case->variant_id ? ProductVariant::find($case->variant_id) : null;
+        $source = $this->sourceLabel($case);
+        if ($decision === 'found') {
+            if ($case->kind !== 'exchange') {
+                $result = $this->review->resolve($case->warehouse_id, $case->product_id, $variant, $n, 'restock', "Llegó dañada y el dueño la revisó: está buena ({$source}).");
+                if (!$result['ok']) {
+                    return ['ok' => false, 'message' => $result['message']];
+                }
+                try {
+                    app(\App\Services\InventoryService::class)->recheckStock($case->product_id, $case->warehouse_id, false);
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+            }
+            $case->quantity_back = (int) $case->quantity_back + $n;
+            $case->status = 'found';
+        } else {
+            $charge = $decision === 'charge';
+            $result = $this->review->resolve($case->warehouse_id, $case->product_id, $variant, $n, 'discard',
+                ($charge ? 'Se descuenta a la agencia' : 'Pérdida') . ": llegó dañada ({$source}).");
+            if (!$result['ok']) {
+                return ['ok' => false, 'message' => $result['message']];
+            }
+            $case->status = $charge ? 'charged' : 'lost';
+            if ($charge) {
+                $row = app(AgencyCharges::class)->create($case, $n, $amount, $by, "{$source} · llegó dañada");
+                $this->event($case, 'charged', 'Por descontar a la agencia: ' . $this->money((float) $row->amount_usd) . ' (precio de venta).', $by, ['charge_id' => $row->id]);
+            }
+        }
+        $case->decision = $decision;
+        $case->decided_at = now();
+        $case->decided_by = $by;
+        $case->decision_note = $note;
+        $label = self::decisionLabel($case, $decision);
+        $this->event($case, 'decided', match ($decision) {
+            'found' => $case->kind === 'exchange' ? 'El dueño: queda en revisión (se revisa en Inventario).' : 'El dueño: está buena, vuelve a la venta.',
+            'lost' => 'El dueño: pérdida (llegó dañada; sale del stock como merma).',
+            default => 'El dueño: llegó dañada, se le descuenta a la agencia en su cierre.',
+        } . ($note ? " {$note}" : ''), $by);
+        $case->save();
+
+        return ['ok' => true, 'message' => "{$label}: listo."];
+    }
+
     /** Lo que el dueño puede decidir de esta pieza (S1: la que sigue apartada para su pedido, sin mover el stock). */
     public static function decisionsFor(CustodyCase $case): array
     {
@@ -1611,6 +1795,10 @@ class CustodyCases
     {
         if ($case->kind === self::HOLD && $decision === 'found') {
             return 'Ya volvió';
+        }
+        // P1S2 (S2): la que llegó dañada ya está en la bodega
+        if ($case->damaged_at !== null && $decision === 'found') {
+            return $case->kind === 'exchange' ? 'Queda en revisión' : 'Está buena, a la venta';
         }
 
         return self::DECISIONS[$decision] ?? Receipts::LABELS[$decision] ?? $decision;
@@ -1688,10 +1876,16 @@ class CustodyCases
 
     // ── Lo que se lee ──────────────────────────────────────────────────────────────────────────────────────────────
 
-    /** La columna «Por devolver» del Kanban de una agencia: un pedido por tarjeta, con sus piezas. */
+    /**
+     * La columna «Por devolver» del Kanban de una agencia: un pedido por tarjeta, con sus piezas.
+     * P1S2 (S2, dueño 15/12/2026 con la recomendada): también lo que dijo que se perdió en la calle y lo que llegó dañado, en
+     * gris («Lo decide el dueño»), hasta que el dueño decide: ya no sale de su lista solo. Sin recordatorios (no está «vencida»).
+     */
     public function forAgency(int $agencyId): array
     {
-        return CustodyCase::where('agency_id', $agencyId)->whereIn('status', self::IN_COLUMN)->orderBy('due_at')->get()
+        return CustodyCase::where('agency_id', $agencyId)
+            ->where(fn ($q) => $q->whereIn('status', self::IN_COLUMN)->orWhere(fn ($w) => $w->where('status', 'missing')->whereIn('kind', self::RIDER_KINDS)))
+            ->orderBy('due_at')->get()
             ->map(fn (CustodyCase $c) => $this->present($c))->values()->all();
     }
 
@@ -1756,7 +1950,8 @@ class CustodyCases
         // las ventas no reportadas), no lo decidido en los últimos 7 días al costo. Y `overflow`: lo que no cupo en su cierre
         // listo para pago (pasa a la semana siguiente: el estudio pide avisarlo en «Tu día»).
         // S1: también la pieza «Por confirmar» que no volvió (no se puede descontar: sigue apartada para su pedido)
-        $cases = CustodyCase::whereIn('status', ['late', 'missing'])->whereIn('kind', [...self::IN_REVIEW_KINDS, self::HOLD])->get();
+        // P1S2 (S2): la que llegó dañada sí volvió (está en la bodega): no sale como «no volvió» mientras se decide
+        $cases = CustodyCase::whereIn('status', ['late', 'missing'])->whereNull('damaged_at')->whereIn('kind', [...self::IN_REVIEW_KINDS, self::HOLD])->get();
         $owed = $this->owedMissing(); // revisión de la .224: lo que falta porque el pedido volvió a salir sin la pieza del motorizado
         $charges = \App\Support\SchemaCheck::hasTable('agency_charges') ? \App\Models\AgencyCharge::where('status', 'pending')->get() : collect();
         $isCharge = fn ($c) => ($c->kind ?? 'charge') === 'charge';
@@ -1969,6 +2164,12 @@ class CustodyCases
             // S1: la novedad marcada sin salir a la calle se puede cerrar con «Nunca salió: está en el estante»
             // Revisión de la S1 (M3 de la trampa): solo mientras está «Por confirmar» y antes de su plazo
             'never_left' => self::neverLeftOpen($c),
+            // P1S2 (S2): lo decide el dueño (perdida en la calle o llegó dañada: en gris para la agencia), si llegó dañada y si
+            // tiene foto (la foto solo la ve el dueño: GET /custody/cases/{id}/photo)
+            'owner_decides' => $c->status === 'missing' && in_array($c->kind, self::RIDER_KINDS, true),
+            'damaged' => $c->damaged_at !== null,
+            'photo' => $c->photo_path !== null,
+            'photo_fresh' => $this->hasFreshPhoto($c),
         ];
     }
 

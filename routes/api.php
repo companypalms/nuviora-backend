@@ -356,6 +356,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // S1: «Nunca salió: está en el estante» (la novedad marcada sin salir a la calle)
         Route::post('/custody/never-left', [\App\Http\Controllers\CustodyController::class, 'neverLeft']);
         Route::post('/custody/answer', [\App\Http\Controllers\CustodyController::class, 'answer']);
+        // P1S2 (S2): la foto de la pieza que llegó dañada (o de la pieza de un cambio), antes de confirmarla
+        Route::post('/custody/cases/{case}/photo', [\App\Http\Controllers\CustodyController::class, 'photo']);
         // .204: lo que llega a la agencia se cuenta y se firma
         Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);
         Route::post('/custody/receipts/count', [\App\Http\Controllers\CustodyController::class, 'count']);
@@ -390,6 +392,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/custody/receipts/switch', [\App\Http\Controllers\CustodyController::class, 'receiptsSwitch']); // S10: la recepción a ciegas, agencia por agencia
         Route::get('/custody/cases/{case}', [\App\Http\Controllers\CustodyController::class, 'show']);
         Route::post('/custody/cases/{case}/decide', [\App\Http\Controllers\CustodyController::class, 'decide']);
+        Route::get('/custody/cases/{case}/photo', [\App\Http\Controllers\CustodyController::class, 'showPhoto']); // P1S2 (S2): la foto, solo el dueño
         Route::post('/custody/cases/{case}/swap', [\App\Http\Controllers\CustodyController::class, 'swap']);
         Route::post('/custody/charges/{charge}/cancel', [\App\Http\Controllers\CustodyController::class, 'cancelCharge']);
         // .205: «Conteos de las agencias»

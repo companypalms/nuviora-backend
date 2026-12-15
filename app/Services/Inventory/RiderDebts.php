@@ -88,8 +88,9 @@ class RiderDebts
     public function owed(int $agencyId): array
     {
         // S1: también las piezas «Por confirmar» (las novedades y los reprogramados que salieron con el motorizado)
+        // P1S2 (S2): la que llegó dañada sí volvió (la decide el dueño): no la debe el motorizado
         $cases = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RIDER_KINDS)->whereIn('status', CustodyCases::OPEN)
-            ->orderBy('created_at')->orderBy('id')->get()->filter(fn (CustodyCase $c) => $c->remaining() > 0);
+            ->whereNull('damaged_at')->orderBy('created_at')->orderBy('id')->get()->filter(fn (CustodyCase $c) => $c->remaining() > 0);
         // Revisión de la .224: también la pieza que el pedido volvió a usar sin que la agencia confirmara que llegó (sigue
         // hasta que la confirme, o se quita sola si el pedido vuelve a salir con el mismo motorizado: CustodyCases::settleOwed)
         $owed = CustodyCase::where('agency_id', $agencyId)->whereIn('owed_state', CustodyCases::OWED_OPEN)->where('owed_qty', '>', 0)

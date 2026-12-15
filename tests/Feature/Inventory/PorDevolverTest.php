@@ -195,7 +195,10 @@ describe('qué queda por devolver', function () {
         expect(app(OrderStock::class)->intakeDefective(Order::find(1)))->toBe(1);
         $c = CustodyCase::where('order_id', 1)->where('kind', 'exchange')->firstOrFail();
         expect($c->status)->toBe('pending');
-        app(CustodyCases::class)->arrive($c, 1, false, 4);
+        // P1S2 (S2): su «Llegó» pide la foto de la pieza (sus pruebas, en PerdidoYDanadoTest)
+        expect(app(CustodyCases::class)->arrive($c, 1, false, 4)['ok'])->toBeFalse();
+        DB::table('custody_cases')->where('id', $c->id)->update(['photo_path' => 'custody/x.jpg', 'photo_at' => now()]);
+        app(CustodyCases::class)->arrive($c->fresh(), 1, false, 4);
         expect($c->fresh()->status)->toBe('returned')->and(pdStock())->toBe([20, 1]); // sigue en revisión: es la defectuosa
     });
 });
@@ -206,10 +209,13 @@ describe('la agencia confirma', function () {
         Sanctum::actingAs(User::find(4));
         $brillo = pdCaso(1, 50);
         $chaleco = pdCaso(1, 60);
+        // P1S2 (S2): la dañada pide su foto (la agencia la sube antes; sus pruebas, en PerdidoYDanadoTest)
+        DB::table('custody_cases')->where('id', $chaleco->id)->update(['photo_path' => 'custody/x.jpg', 'photo_at' => now()]);
         $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $brillo->id, 'qty' => 1], ['case_id' => $chaleco->id, 'qty' => 1, 'damaged' => true]]])->assertOk();
 
         expect(pdStock(50))->toBe([20, 0])->and(pdStock(60))->toBe([10, 1])
-            ->and($brillo->fresh()->status)->toBe('returned')->and($chaleco->fresh()->quantity_damaged)->toBe(1);
+            ->and($brillo->fresh()->status)->toBe('returned')->and($chaleco->fresh()->quantity_damaged)->toBe(1)
+            ->and($chaleco->fresh()->status)->toBe('missing'); // P1S2 (S2): la dañada la decide el dueño
 
         $this->postJson('/api/custody/undo', ['case_ids' => [$brillo->id]])->assertOk();
         expect(pdStock(50))->toBe([20, 1])->and($brillo->fresh()->status)->toBe('pending');

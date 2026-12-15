@@ -453,7 +453,7 @@ class StockCounts
             $month = now()->startOfMonth();
             // S1 (inventario-4): también lo «Por confirmar»; «volvió a salir sin confirmar» ya no cuenta como a tiempo (CustodyCases::onTime)
             $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RIDER_KINDS)->where('created_at', '>=', $month)
-                ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at', 'owed_closed_how']);
+                ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at', 'owed_closed_how', 'damaged_at']); // P1S2: con la dañada
             ['on_time' => $onTime, 'total' => $measured, 'never_left' => $neverLeft] = CustodyCases::onTime($returns);
             $shorts = CustodyCase::where('agency_id', $agencyId)->where('created_at', '>=', $month)
                 ->where(fn ($q) => $q->whereIn('kind', ['count_short', 'transfer_short', 'purchase_short'])->orWhereIn('status', ['lost', 'charged']))->get();
