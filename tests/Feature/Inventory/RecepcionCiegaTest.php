@@ -11,6 +11,7 @@ use App\Models\StockCount;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Services\Finance\InventoryPurchases;
+use App\Services\Inventory\Blind;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\InventoryTransfers;
 use App\Services\Inventory\OrderStock;
@@ -518,7 +519,7 @@ describe('la pregunta de un número', function () {
         $agencia = $this->getJson('/api/stock-counts/agency')->assertOk();
         expect($agencia->json('data.0.label'))->toBe('Conteo corto')
             ->and(json_encode($agencia->json()))->not->toContain('debería')
-            ->and(collect(app(StockCounts::class)->overview()['agencies'])->firstWhere('agency_id', 4)['receipts']['checks'])->toBe(['asked' => 1, 'matched' => 0]);
+            ->and(collect(app(StockCounts::class)->overview()['agencies'])->firstWhere('agency_id', 4)['receipts']['checks'])->toBe(['asked' => 1, 'matched' => 0, 'unsure' => 0]);
     });
 
     it('«No puedo contar ahora» también abre el conteo corto', function () {
@@ -555,5 +556,260 @@ describe('la pregunta de un número', function () {
         $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", [])->assertStatus(422);
         $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => 5])->assertOk();
         $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => 5])->assertStatus(422);
+    });
+});
+
+/** Un pedido de PYP que salió con Pedro y volvió a «Novedades»: su pieza sigue apartada y nadie sabe si ya está en el estante. */
+function s10Novedad(int $id, int $product): Order
+{
+    $st = DB::table('statuses')->pluck('id', 'description');
+    DB::table('orders')->insert(['id' => $id, 'name' => "#{$id}", 'status_id' => $st['Nuevo'], 'agency_id' => 4, 'client_id' => 9,
+        'rider_name' => 'Pedro', 'rider_at' => now(), 'created_at' => now()->subDay(), 'updated_at' => now()->subDay()]);
+    DB::table('order_products')->insert(['order_id' => $id, 'product_id' => $product, 'quantity' => 1]);
+    foreach (['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Novedades'] as $estado) {
+        DB::table('orders')->where('id', $id)->update(['status_id' => $st[$estado], 'updated_at' => now()]);
+        DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => $id, 'to_status_id' => $st[$estado], 'user_id' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        app(OrderStock::class)->sync(Order::find($id));
+    }
+
+    return Order::find($id);
+}
+
+/** Lo que debería haber de un producto en el estante de PYP (todas sus tallas): lo que la agencia no ve. */
+function s10Debe(int $product): int
+{
+    return (int) collect(app(StockCounts::class)->expected(2))->filter(fn ($n, $key) => str_starts_with($key, "{$product}|"))->sum();
+}
+
+// Revisión de la S10 (los tres revisores, 15/12/2026): lo que encontraron, arreglado
+describe('revisión de la S10', function () {
+    beforeEach(fn () => app(Receipts::class)->setSwitch(4, true));
+
+    it('una pieza de un pedido en «Novedades» que salió con el motorizado puede seguir en la calle: no da un «no cuadra» falso', function () {
+        s10Novedad(55600, 70); // Pedro todavía puede tener esa Wake Easy
+        s10Llego($this, s10Rechazado(1240, 70));
+        $check = ShelfCheck::sole();
+        $debe = s10Debe(70);
+
+        // Sin contar la del #55600 (la ayuda dice «las que andan en la calle, no»): queda anotada como «sin poder saberlo»
+        $res = $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => $debe - 1])->assertOk();
+        expect($check->fresh()->status)->toBe('unsure')
+            ->and($check->fresh()->note)->toContain('#55600')
+            ->and($check->fresh()->note)->toContain('Novedades')
+            ->and(StockCount::count())->toBe(0)
+            ->and($res->json('message'))->toBe('Gracias: quedó anotado.')
+            ->and(collect(app(StockCounts::class)->overview()['agencies'])->firstWhere('agency_id', 4)['receipts']['checks'])
+            ->toBe(['asked' => 1, 'matched' => 0, 'unsure' => 1]);
+    });
+
+    it('si falta más de lo que puede andar en la calle, se abre el conteo corto y el dueño lee cuáles eran dudosas', function () {
+        s10Novedad(55600, 70);
+        s10Llego($this, s10Rechazado(1240, 70));
+        $check = ShelfCheck::sole();
+        $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => s10Debe(70) - 2])->assertOk();
+
+        expect($check->fresh()->status)->toBe('off')
+            ->and(StockCount::sole()->note)->toContain('#55600');
+    });
+
+    it('«Deshacer» el «Llegó» quita la pregunta y el producto deja de ir a ciegas', function () {
+        $caso = s10Rechazado(1240, 70);
+        s10Llego($this, $caso);
+        expect(ShelfCheck::sole()->status)->toBe('pending');
+
+        $this->postJson('/api/custody/undo', ['case_ids' => [$caso->id]])->assertOk();
+        expect(ShelfCheck::sole()->status)->toBe('cancelled')
+            ->and(app(RiderDebts::class)->forAgency(4)['shelf_check'])->toBeNull()
+            ->and(s10Fila($this, 70)['blind'])->toBeFalse();
+    });
+
+    it('si la agencia está contando otra vez otro conteo, el conteo corto sale aparte, después, y no se pierde', function () {
+        $antes = app(StockCounts::class)->requestSpot(2, [80]);
+        app(StockCounts::class)->submit($antes, s10Conteo([[80, null, 5]]), 4, null); // tenía 6: le toca contar otra vez
+        expect($antes->fresh()->status)->toBe('recount');
+
+        s10Llego($this, s10Rechazado(1240, 70));
+        $res = $this->postJson('/api/custody/shelf-checks/' . ShelfCheck::sole()->id . '/answer', ['quantity' => 9])->assertOk();
+        $corto = StockCount::where('kind', 'check')->sole();
+        expect($antes->fresh()->status)->toBe('recount')
+            ->and($corto->status)->toBe('open')
+            ->and($corto->lines()->pluck('product_id')->unique()->values()->all())->toBe([70])
+            ->and(ShelfCheck::sole()->count_id)->toBe($corto->id)
+            ->and($res->json('message'))->toContain('cuando termines')
+            ->and(s10Fila($this, 70)['blind'])->toBeTrue();
+
+        // La agencia ve primero el que está contando otra vez; al firmarlo, le sale el corto
+        expect($this->getJson('/api/stock-counts/agency')->json('data.0.id'))->toBe($antes->id);
+        app(StockCounts::class)->submit($antes->fresh(), s10Conteo([[80, null, 5]]), 4, null);
+        expect($this->getJson('/api/stock-counts/agency')->json('data.0.id'))->toBe($corto->id);
+    });
+
+    it('«Pedir un conteo» del dueño no borra el conteo corto: el nuevo lleva ese producto y su nota', function () {
+        s10Llego($this, s10Rechazado(1240, 70));
+        $this->postJson('/api/custody/shelf-checks/' . ShelfCheck::sole()->id . '/answer', ['quantity' => 99])->assertOk();
+        $corto = StockCount::sole();
+
+        $nuevo = app(StockCounts::class)->requestSpot(2, [50]);
+        expect($corto->fresh()->status)->toBe('cancelled')
+            ->and($nuevo->lines()->pluck('product_id')->unique()->sort()->values()->all())->toBe([50, 70])
+            ->and($nuevo->note)->toContain('debería haber')
+            ->and(ShelfCheck::sole()->count_id)->toBe($nuevo->id);
+    });
+
+    it('lo que el dueño anota por la agencia no cancela el conteo corto', function () {
+        s10Llego($this, s10Rechazado(1240, 70));
+        $this->postJson('/api/custody/shelf-checks/' . ShelfCheck::sole()->id . '/answer', ['skip' => true])->assertOk();
+        $corto = StockCount::sole();
+
+        app(StockCounts::class)->ownerEntry(2, s10Conteo([[50, null, 20]]), 'Me lo pasó por WhatsApp', 1);
+        expect($corto->fresh()->status)->toBe('open');
+    });
+
+    it('el aviso del interruptor dice la verdad: «ya le llegó el aviso» solo si de verdad se mandó', function () {
+        Sanctum::actingAs(User::find(1));
+        $ya = $this->postJson('/api/custody/receipts/switch', ['agency_id' => 4, 'on' => true])->assertOk();
+        expect($ya->json('message'))->not->toContain('Ya le llegó el aviso')
+            ->and($ya->json('message'))->toContain('ya estaba encendida')
+            ->and(DB::table('notifications')->where('notifiable_id', 4)->count())->toBe(1); // solo el del primer encendido
+
+        Schema::drop('notifications'); // el aviso no se puede guardar
+        $falla = $this->postJson('/api/custody/receipts/switch', ['agency_id' => 5, 'on' => true])->assertOk();
+        expect(Receipts::switchOn(5))->toBeTrue()
+            ->and($falla->json('message'))->not->toContain('Ya le llegó el aviso')
+            ->and($falla->json('message'))->toContain('avísale tú');
+    });
+
+    it('al encenderla, el aviso al dueño dice qué cuenta la agencia: lo que salga desde ahora y las compras por recibir', function () {
+        Sanctum::actingAs(User::find(1));
+        $res = $this->postJson('/api/custody/receipts/switch', ['agency_id' => 5, 'on' => true])->assertOk();
+        expect($res->json('message'))->toContain('Ya le llegó el aviso')
+            ->and($res->json('message'))->toContain('compras por recibir');
+    });
+
+    it('la firma queda en la auditoría en el mismo paso que el conteo, con la dirección y el navegador', function () {
+        $t = s10Traslado();
+        app(Receipts::class)->countTransfer($t, s10Conteo([[60, 601, 5], [60, 602, 5], [50, null, 3]]), 4, '10.0.0.7', 'Chrome de PYP');
+
+        $firma = InventoryAuditLog::where('action', 'receipt_signed')->sole();
+        expect($firma->reason)->toContain('10.0.0.7')->and($firma->reason)->toContain('Chrome de PYP');
+    });
+
+    it('en la ficha del pedido la agencia no ve cuántas hay de lo que tiene por contar; lo demás y el dueño, igual', function () {
+        s10Traslado(); // Comprimax y Solo Brillo por contar en PYP
+        $ciegos = Blind::forViewer(User::find(4));
+        $tapado = Blind::orderItem(['product_id' => 60, 'stock_available' => 9, 'has_stock' => true,
+            'variants' => [['id' => 601, 'title' => 'S', 'is_active' => true, 'available' => 4]]], $ciegos);
+
+        expect($tapado['stock_available'])->toBeNull()
+            ->and($tapado['stock_blind'])->toBeTrue()
+            ->and($tapado['has_stock'])->toBeTrue()
+            ->and($tapado['variants'][0]['available'])->toBeNull()
+            ->and($tapado['variants'][0]['blind'])->toBeTrue()
+            ->and($tapado['variants'][0]['title'])->toBe('S')
+            ->and(Blind::orderItem(['product_id' => 80, 'stock_available' => 6, 'variants' => []], $ciegos))
+            ->toMatchArray(['stock_available' => 6, 'stock_blind' => false])
+            ->and(Blind::forViewer(User::find(1)))->toBe([]);
+    });
+
+    it('no pregunta por un producto con una recepción sin firmar en esa agencia (la caja podría estar en el estante)', function () {
+        Lottery::alwaysWin();
+        s10Traslado(2, [[70, null, 4]]); // Wake Easy en camino a PYP, sin firmar
+        $res = s10Llego($this, s10Rechazado(1240, 70));
+
+        expect(ShelfCheck::count())->toBe(0)->and($res->json('data.shelf_check'))->toBeNull();
+    });
+
+    it('si mientras tanto le llegó una recepción de ese producto, una respuesta que no cuadra no abre el conteo', function () {
+        s10Llego($this, s10Rechazado(1240, 70));
+        $t = s10Traslado(2, [[70, null, 4]]);
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/shelf-checks/' . ShelfCheck::sole()->id . '/answer', ['quantity' => 99])->assertOk();
+
+        expect(ShelfCheck::sole()->status)->toBe('unsure')
+            ->and(ShelfCheck::sole()->note)->toContain("Traslado #{$t->id}")
+            ->and(StockCount::count())->toBe(0);
+    });
+
+    it('la ayuda de la pregunta dice que no se cuenta lo que llegó y no se ha firmado', function () {
+        s10Llego($this, s10Rechazado(1240, 70));
+        expect(app(RiderDebts::class)->forAgency(4)['shelf_check']['help'])->toContain('no has firmado');
+    });
+
+    it('una agencia no ve el inventario de las demás ni lo que va en tránsito (GET /inventory sin overview)', function () {
+        s10Traslado(); // hacia PYP
+        Sanctum::actingAs(User::find(5));
+        $bodegas = collect($this->getJson('/api/inventory')->assertOk()->json('data'))->pluck('warehouse_name')->unique()
+            ->reject(fn ($n) => $n === 'Sin Stock')->values()->all();
+
+        expect($bodegas)->toBe(['Bodega Agencia: Dalgo']);
+    });
+
+    it('el conteo corto vence y se le recuerda a la agencia aunque no haya punto cero', function () {
+        s10Llego($this, s10Rechazado(1240, 70));
+        $this->postJson('/api/custody/shelf-checks/' . ShelfCheck::sole()->id . '/answer', ['skip' => true])->assertOk();
+        app(StockCounts::class)->requestSpot(3, [50]); // Dalgo, apagada: como antes, sin recordatorios
+
+        Carbon::setTestNow(now()->addHours(StockCounts::SPOT_HOURS + 1)); // miércoles 11:00, las dos trabajando
+        $out = app(StockCounts::class)->tick();
+        expect($out)->toMatchArray(['opened' => 0, 'overdue' => 1, 'reminded' => 1, 'verified' => 0])
+            ->and(DB::table('notifications')->where('notifiable_id', 4)->where('data', 'like', '%Conteo vencido%')->count())->toBe(1)
+            ->and(DB::table('notifications')->where('notifiable_id', 5)->where('data', 'like', '%Conteo vencido%')->count())->toBe(0);
+    });
+
+    it('en «En camino» la nota del traslado tampoco se ve mientras va a ciegas; el dueño sí la ve', function () {
+        $t = app(InventoryTransfers::class)->create(1, 2, [['product_id' => 50, 'quantity' => 12]], 'Van 12 Solo Brillo', InventoryTransfer::IN_TRANSIT);
+
+        Sanctum::actingAs(User::find(4));
+        expect(collect($this->getJson('/api/inventory-transfers?status=open')->json('transfers'))->firstWhere('id', $t->id)['notes'])->toBeNull();
+        Sanctum::actingAs(User::find(1));
+        expect(collect($this->getJson('/api/inventory-transfers?status=open')->json('transfers'))->firstWhere('id', $t->id)['notes'])->toBe('Van 12 Solo Brillo');
+    });
+
+    it('el «1 de cada 5» se sortea por pieza: si confirma varias juntas, cada una tiene su oportunidad', function () {
+        $a = s10Rechazado(1240, 50);
+        $b = s10Rechazado(1241, 50);
+        Lottery::forceResultWithSequence([false, true]);
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $a->id, 'qty' => 1], ['case_id' => $b->id, 'qty' => 1]]])->assertOk();
+
+        expect(ShelfCheck::sole()->case_id)->toBe($b->id);
+    });
+
+    it('si la pregunta falla, el «Llegó» y la barra siguen funcionando', function () {
+        Schema::drop('shelf_checks');
+        Schema::create('shelf_checks', fn ($t) => $t->id()); // una tabla rota: cualquier consulta falla
+        $res = s10Llego($this, s10Rechazado(1240, 70));
+
+        expect($res->json('message'))->toBe('Listo: lo que llegó vuelve a la venta.')
+            ->and($res->json('data.shelf_check'))->toBeNull();
+        Sanctum::actingAs(User::find(4));
+        expect($this->getJson('/api/custody/rider-bar')->assertOk()->json('data.shelf_check'))->toBeNull();
+    });
+
+    it('al apagar la agencia, la pregunta sin responder se quita', function () {
+        s10Llego($this, s10Rechazado(1240, 70));
+        app(Receipts::class)->setSwitch(4, false);
+
+        expect(ShelfCheck::sole()->status)->toBe('cancelled')
+            ->and(app(RiderDebts::class)->forAgency(4)['shelf_check'])->toBeNull();
+    });
+
+    it('un panel viejo que no manda el compromiso recibe «recarga la página»', function () {
+        $t = s10Traslado();
+        Sanctum::actingAs(User::find(4));
+        $res = $this->postJson('/api/custody/receipts/count', ['type' => 'transfer', 'id' => $t->id, 'signed' => true,
+            'counts' => s10Conteo([[60, 601, 5], [60, 602, 5], [50, null, 3]])])->assertStatus(422);
+
+        expect($res->json('errors.pledge.0'))->toContain('recarga la página');
+    });
+
+    it('al dueño que manda un traslado a una agencia encendida le dice que entra cuando ella lo cuente y lo firme', function () {
+        Sanctum::actingAs(User::find(1));
+        $pyp = $this->postJson('/api/inventory-transfers', ['from_warehouse_id' => 1, 'to_warehouse_id' => 2, 'lines' => [['product_id' => 50, 'quantity' => 2]]])->assertCreated();
+        $dalgo = $this->postJson('/api/inventory-transfers', ['from_warehouse_id' => 1, 'to_warehouse_id' => 3, 'lines' => [['product_id' => 50, 'quantity' => 2]]])->assertCreated();
+
+        expect($pyp->json('message'))->toContain('lo cuente y lo firme')
+            ->and($pyp->json('message'))->not->toContain('Recibido')
+            ->and($dalgo->json('message'))->toContain('Recibido');
     });
 });

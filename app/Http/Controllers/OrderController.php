@@ -231,6 +231,9 @@ class OrderController extends Controller
                 'description'   => $op->description ?? ($op->product->description ?? null),
             ];
         });
+        // Revisión de la S10 (trampa 1, regresiones 1): la agencia no ve el número de lo que tiene por contar («Por contar»)
+        $blind = \App\Services\Inventory\Blind::forViewer($user);
+        $items = $items->map(fn (array $item) => \App\Services\Inventory\Blind::orderItem($item, $blind));
 
         // Total calculado desde los items (si quieres validar el current_total_price)
         $computedTotal = $items->sum('subtotal');
@@ -2040,15 +2043,20 @@ class OrderController extends Controller
             ? (int) \App\Models\Inventory::whereIn('warehouse_id', $warehouseIds)->where('product_id', $product->id)->get()->max('useful_stock')
             : 0;
 
+        $options = $variants->map(fn ($v) => [
+            'id'        => $v->id,
+            'title'     => $v->title,
+            'available' => $checked ? max(0, ($byVariant[$v->id] ?? 0) - $already($v->id)) : null,
+        ])->values()->all();
+        // Revisión de la S10 (trampa 1): la agencia no ve el número de lo que tiene por contar (null: no se limita en pantalla;
+        // al guardar, upsellStockProblem lo revisa igual)
+        $blind = in_array((int) $product->id, \App\Services\Inventory\Blind::forViewer(\Illuminate\Support\Facades\Auth::user()), true);
+
         return response()->json([
             'status'    => true,
             'checked'   => $checked,
-            'available' => $checked && $variants->isEmpty() ? max(0, $productStock - $already(null)) : null,
-            'variants'  => $variants->map(fn ($v) => [
-                'id'        => $v->id,
-                'title'     => $v->title,
-                'available' => $checked ? max(0, ($byVariant[$v->id] ?? 0) - $already($v->id)) : null,
-            ])->values(),
+            'available' => !$blind && $checked && $variants->isEmpty() ? max(0, $productStock - $already(null)) : null,
+            'variants'  => $blind ? \App\Services\Inventory\Blind::hideVariants($options) : $options,
         ]);
     }
 

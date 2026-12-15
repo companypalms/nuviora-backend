@@ -87,19 +87,40 @@ class StockCounts
     /**
      * Abre un conteo: con todos los productos del almacén (o solo los dados) y todas sus tallas. Lo de antes sin firmar se
      * cancela (vale el nuevo).
+     * Revisión de la S10 (regresiones 2, trampa 7): el conteo corto de la pregunta de un número no se pierde: el nuevo lleva sus
+     * productos y su nota (lo que debería haber, que solo ve el dueño). Lo que el dueño anota por la agencia (owner) se firma en
+     * el momento y no cancela el conteo corto.
      */
     public function open(int $warehouseId, string $kind, Carbon $opensAt, Carbon $dueAt, ?array $productIds = null, ?string $note = null): StockCount
     {
         return DB::transaction(function () use ($warehouseId, $kind, $opensAt, $dueAt, $productIds, $note) {
-            StockCount::where('warehouse_id', $warehouseId)->whereIn('status', ['open', 'recount'])->update(['status' => 'cancelled']);
-            $count = StockCount::create(['warehouse_id' => $warehouseId, 'agency_id' => CustodyCases::agencyOf($warehouseId), 'kind' => $kind,
-                'status' => 'open', 'opens_at' => $opensAt, 'due_at' => $dueAt, 'note' => $note ? mb_substr($note, 0, 500) : null]);
-            foreach ($this->linesFor($warehouseId, $productIds) as [$productId, $variantId]) {
-                $count->lines()->create(['product_id' => $productId, 'variant_id' => $variantId]);
-            }
+            $before = StockCount::where('warehouse_id', $warehouseId)->whereIn('status', ['open', 'recount'])
+                ->when($kind === 'owner', fn ($q) => $q->where('kind', '<>', 'check'))->lockForUpdate()->get();
+            StockCount::whereIn('id', $before->pluck('id')->all() ?: [0])->update(['status' => 'cancelled']);
+            $checks = $before->where('kind', 'check');
+            $carry = $checks->isEmpty() ? []
+                : StockCountLine::whereIn('count_id', $checks->pluck('id')->all())->pluck('product_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
+            $note = trim(implode(' · ', array_filter([$note, ...$checks->pluck('note')->filter()->all()])));
+            $count = $this->create($warehouseId, $kind, $opensAt, $dueAt, $productIds === null ? null : array_values(array_unique([...$productIds, ...$carry])),
+                $note !== '' ? $note : null, $productIds === null ? $carry : []);
+            ShelfChecks::moveCount($checks->pluck('id')->all(), (int) $count->id);
 
             return $count;
         });
+    }
+
+    /** Crea el conteo con sus líneas, sin tocar los demás. $also: productos que van aunque el almacén ya no los tenga. */
+    private function create(int $warehouseId, string $kind, Carbon $opensAt, Carbon $dueAt, ?array $productIds, ?string $note, array $also = []): StockCount
+    {
+        $count = StockCount::create(['warehouse_id' => $warehouseId, 'agency_id' => CustodyCases::agencyOf($warehouseId), 'kind' => $kind,
+            'status' => 'open', 'opens_at' => $opensAt, 'due_at' => $dueAt, 'note' => $note ? mb_substr($note, 0, 500) : null]);
+        $lines = $this->linesFor($warehouseId, $productIds);
+        $missing = array_values(array_diff($also, array_map(fn ($l) => $l[0], $lines)));
+        foreach ([...$lines, ...($missing ? $this->linesFor($warehouseId, $missing) : [])] as [$productId, $variantId]) {
+            $count->lines()->create(['product_id' => $productId, 'variant_id' => $variantId]);
+        }
+
+        return $count;
     }
 
     /** «Pedir un conteo»: la agencia cuenta esos productos ahora. */
@@ -113,15 +134,19 @@ class StockCounts
 
     /**
      * S10, la pregunta de un número: si no cuadró (o la agencia no pudo contar), un conteo corto de ese producto. Si la agencia
-     * ya tiene un conteo abierto, se le suma ese producto (no se cancela el otro); si está recontando, se deja como está y la
-     * nota queda en ese conteo. El porqué ($note, con lo que debería haber) lo ve solo el dueño.
+     * ya tiene un conteo abierto, se le suma ese producto (no se cancela el otro). El porqué ($note, con lo que debería haber)
+     * lo ve solo el dueño.
+     * Revisión de la S10 (fidelidad 6, trampa 7): si está contando otra vez otro conteo, el corto va aparte y no cancela nada:
+     * la agencia lo ve en «Por recibir» cuando firme el otro (forAgency muestra primero el más viejo). Mientras tanto, ese
+     * producto sigue a ciegas.
      */
     public function openCheck(int $warehouseId, int $productId, string $note): StockCount
     {
         return DB::transaction(function () use ($warehouseId, $productId, $note) {
-            $open = StockCount::where('warehouse_id', $warehouseId)->whereIn('status', ['open', 'recount'])->lockForUpdate()->orderByDesc('id')->first();
-            if ($open) {
-                if ($open->status === 'open' && !$open->lines()->where('product_id', $productId)->exists()) {
+            $open = StockCount::where('warehouse_id', $warehouseId)->whereIn('status', ['open', 'recount'])->where('opens_at', '<=', now())
+                ->lockForUpdate()->orderByDesc('id')->first();
+            if ($open && $open->status === 'open') {
+                if (!$open->lines()->where('product_id', $productId)->exists()) {
                     foreach ($this->linesFor($warehouseId, [$productId]) as [$p, $v]) {
                         $open->lines()->create(['product_id' => $p, 'variant_id' => $v]);
                     }
@@ -131,9 +156,9 @@ class StockCounts
 
                 return $open;
             }
-            $count = $this->open($warehouseId, 'check', now(), now()->addHours(self::SPOT_HOURS), [$productId], $note);
-            $this->notify($count->agency_id, 'Conteo corto', 'Cuenta ' . $this->label($productId, null) . ' de tu bodega y fírmalo en «Por recibir» antes del '
-                . self::when($count->due_at) . '.');
+            $count = $this->create($warehouseId, 'check', now(), now()->addHours(self::SPOT_HOURS), [$productId], $note);
+            $this->notify($count->agency_id, 'Conteo corto', 'Cuenta ' . $this->label($productId, null) . ' de tu bodega y fírmalo en «Por recibir»'
+                . ($open ? ' (te sale cuando termines el que estás contando otra vez)' : '') . ' antes del ' . self::when($count->due_at) . '.');
 
             return $count;
         });
@@ -326,13 +351,17 @@ class StockCounts
     public function tick(): array
     {
         $out = ['opened' => 0, 'overdue' => 0, 'reminded' => 0, 'verified' => 0];
-        if (!self::enabled()) {
+        // Revisión de la S10 (trampa 5, regresiones 7): sin punto cero, lo vencido de las agencias con la recepción a ciegas
+        // encendida (el conteo corto, el que pide el dueño) también se marca y se recuerda. Lo demás sigue esperando el punto cero.
+        $enabled = self::enabled();
+        $switched = Receipts::switches();
+        if (!$enabled && !$switched) {
             return $out;
         }
         $now = now();
         // El sábado del punto cero ya contaron por fuera: el primer conteo dentro del sistema es el sábado siguiente
-        $zero = Carbon::parse((string) \App\Models\Setting::get(PuntoCero::SETTING));
-        if ($now->dayOfWeekIso === self::WEEKDAY && !$zero->isSameDay($now)) {
+        $zero = $enabled ? Carbon::parse((string) \App\Models\Setting::get(PuntoCero::SETTING)) : null;
+        if ($zero && $now->dayOfWeekIso === self::WEEKDAY && !$zero->isSameDay($now)) {
             foreach (self::agencyWarehouses() as $w => $agencyId) {
                 [$opens, $due] = self::weeklyWindow(User::find($agencyId), $now);
                 if ($now->lt($opens) || StockCount::where('warehouse_id', $w)->where('kind', 'weekly')->where('opens_at', $opens)->exists()) {
@@ -344,6 +373,9 @@ class StockCounts
             }
         }
         foreach (StockCount::whereIn('status', ['open', 'recount'])->where('due_at', '<', $now)->get() as $count) {
+            if (!$enabled && !isset($switched[(int) $count->agency_id])) {
+                continue;
+            }
             if (!$count->overdue_notified_at) {
                 $count->overdue_notified_at = $now;
                 $count->save();
@@ -359,7 +391,7 @@ class StockCounts
                 $out['reminded']++;
             }
         }
-        $out['verified'] = $this->verifyEmpty();
+        $out['verified'] = $enabled ? $this->verifyEmpty() : 0;
 
         return $out;
     }
@@ -436,7 +468,9 @@ class StockCounts
                     'switch' => isset($receipts[$agencyId]),
                     'since' => isset($receipts[$agencyId]) ? self::when(Carbon::parse($receipts[$agencyId])) : null,
                     'waiting' => (int) ($waiting[$agencyId] ?? 0),
-                    'checks' => $checks[$agencyId] ?? ['asked' => 0, 'matched' => 0],
+                    // revisión de la S10: unsure = no se pudo saber (piezas que pueden andar en la calle o una caja sin firmar)
+                    'checks' => $checks[$agencyId]['checks'] ?? ['asked' => 0, 'matched' => 0, 'unsure' => 0],
+                    'unsure_notes' => $checks[$agencyId]['unsure_notes'] ?? [],
                 ],
                 // .206: el tablero de la agencia
                 'board' => [

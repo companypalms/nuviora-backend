@@ -95,7 +95,11 @@ class InventoryController extends Controller
             ]);
         }
 
-        $rawInventory = \App\Models\Inventory::with(['product.variants', 'warehouse'])->get();
+        // Revisión de la S10 (trampa 4; ya pasaba antes): la agencia, también aquí, solo lo de sus bodegas (si no, veía el stock de
+        // todas, y «En tránsito» decía cuántas piezas le vienen a otra)
+        $rawInventory = \App\Models\Inventory::with(['product.variants', 'warehouse'])
+            ->when($role === 'Agencia', fn ($q) => $q->whereHas('warehouse', fn ($w) => $w->where('user_id', '=', Auth::id())))
+            ->get();
         $allProducts = Product::with('variants')->get();
         $processedProductIds = [];
         $mappedInventory = [];

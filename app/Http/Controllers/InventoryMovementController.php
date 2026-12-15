@@ -174,7 +174,8 @@ class InventoryMovementController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => "Traslado en camino: entra a {$transfer->toWarehouse?->name} cuando lo marques \"Recibido\" (Inventario › Traslados).",
+                // Revisión de la S10 (fidelidad 2): hacia una agencia encendida, entra cuando ella lo cuenta y lo firma
+                'message' => 'Traslado en camino. ' . InventoryTransferController::arrivesWhen($transfer),
                 'transfer' => $transfer->toPayload(),
             ], 201);
         } catch (\Illuminate\Validation\ValidationException $e) {

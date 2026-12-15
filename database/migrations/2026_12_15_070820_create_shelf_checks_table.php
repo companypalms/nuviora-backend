@@ -30,13 +30,16 @@ return new class extends Migration
             $table->unsignedBigInteger('variant_id')->nullable();      // la talla de la pieza que llegó (sin talla: el producto entero)
             $table->unsignedBigInteger('case_id')->nullable();         // el «Llegó» que la hizo salir
             $table->string('reason', 10)->default('random');           // new (producto nuevo: siempre) o random (1 de cada 5)
-            $table->string('status', 10)->default('pending')->index(); // pending, ok (cuadró), off (no cuadró) o skipped («No puedo contar ahora»)
+            // pending, ok (cuadró), off (no cuadró), skipped («No puedo contar ahora»), unsure (cuadra si lo que puede andar en la calle
+            // o una recepción sin firmar no estaba: no se sabe) o cancelled (se deshizo el «Llegó» o se apagó la agencia)
+            $table->string('status', 10)->default('pending')->index();
             $table->integer('answer')->nullable();                     // lo que dijo la agencia
             $table->integer('expected')->nullable();                   // lo que debería haber en el estante al responder (la agencia no lo ve)
             $table->timestamp('answered_at')->nullable();
             $table->unsignedBigInteger('answered_by')->nullable();
             $table->string('answer_ip', 45)->nullable();
             $table->unsignedBigInteger('count_id')->nullable();        // el conteo corto que se abrió si no cuadró
+            $table->string('note', 500)->nullable();                   // lo que lee el dueño: las piezas dudosas («#55600 en Novedades»)
             $table->timestamps();
         });
     }

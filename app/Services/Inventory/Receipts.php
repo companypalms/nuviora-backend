@@ -41,8 +41,10 @@ use Illuminate\Validation\ValidationException;
  * recomendada: por agencia, empezando por PYP):
  * - Sin punto cero (dueño, 09/12/2026: «No vamos a tener limpieza ni punto cero»), cada agencia tiene su propio interruptor
  *   (SETTING_SWITCH). Nace apagado en todas; el dueño lo enciende en «Conteos de las agencias». Vale para lo NUEVO que llega:
- *   lo que ya venía en camino al encenderlo se recibe como siempre. Al apagarlo, lo que ya esperaba el conteo de la agencia
- *   sigue esperándolo (o el dueño lo recibe por ella con un motivo), como «Por devolver» (.218).
+ *   lo que ya salió hacia ella al encenderlo se recibe como siempre; un traslado que sale después y una compra por recibir que
+ *   se recibe después, los cuenta ella (revisión de la S10, regresiones 3: se decide al salir el traslado o al recibir la
+ *   compra). Al apagarlo, lo que ya esperaba el conteo de la agencia sigue esperándolo (o el dueño lo recibe por ella con un
+ *   motivo), como «Por devolver» (.218), y la pregunta de un número sin responder se quita.
  * - Al firmar, la agencia acepta el compromiso (PLEDGE): queda quién, cuándo, desde dónde y el texto que aceptó.
  * - Lo que llega por primera vez a una agencia (Wake Easy, la tabla Push Up) queda «cierto» al firmar: no tenía fila, así que
  *   StockCounts::verifyEmpty no lo veía.
@@ -140,8 +142,16 @@ class Receipts
      */
     public function setSwitch(int $agencyId, bool $on): array
     {
-        $before = self::switchState($agencyId);
-        if ($on !== $before['switch']) {
+        // Revisión de la S10 (trampa 8): dos interruptores tocados casi a la vez no se pisan (se lee y se escribe con candado)
+        $changed = DB::transaction(function () use ($agencyId, $on) {
+            if (!Setting::where('key', self::SETTING_SWITCH)->lockForUpdate()->first()) {
+                Setting::set(self::SETTING_SWITCH, (object) []);
+                Setting::where('key', self::SETTING_SWITCH)->lockForUpdate()->first();
+            }
+            $before = self::switchState($agencyId);
+            if ($on === $before['switch']) {
+                return false;
+            }
             $all = self::switches();
             if ($on) {
                 $all[$agencyId] = now()->format('Y-m-d H:i:s');
@@ -150,24 +160,33 @@ class Receipts
             }
             Setting::set(self::SETTING_SWITCH, (object) $all);
             InventoryAuditLog::record($on ? 'receipts_on' : 'receipts_off', 'user', $agencyId, $before, self::switchState($agencyId));
-            if ($on) {
-                try {
-                    User::find($agencyId)?->notify(new CustodyReminderNotification('Desde hoy cuentas lo que te llega',
-                        'Desde hoy, cada traslado o compra que te llegue entra a la venta cuando lo cuentes y lo firmes en «Por recibir». '
-                        . 'Se cuenta a ciegas: no vas a ver cuántas piezas vienen, cuéntalas una por una. Y a veces, al confirmar una '
-                        . 'devolución, te vamos a preguntar cuántas hay en el estante de ese producto.'));
-                } catch (\Throwable $e) {
-                    report($e);
-                }
+
+            return true;
+        });
+        $notified = false;
+        if ($changed && $on) {
+            try {
+                User::find($agencyId)?->notify(new CustodyReminderNotification('Desde hoy cuentas lo que te llega',
+                    'Desde hoy, cada traslado o compra que te llegue entra a la venta cuando lo cuentes y lo firmes en «Por recibir». '
+                    . 'Se cuenta a ciegas: no vas a ver cuántas piezas vienen, cuéntalas una por una. Y a veces, al confirmar una '
+                    . 'devolución, te vamos a preguntar cuántas hay en el estante de ese producto.'));
+                $notified = true;
+            } catch (\Throwable $e) {
+                report($e);
             }
         }
+        if ($changed && !$on) {
+            ShelfChecks::cancelForAgency($agencyId); // revisión de la S10 (regresiones 8): apagada, la pregunta sin responder se quita
+        }
 
-        return self::switchState($agencyId);
+        // Revisión de la S10 (fidelidad 7): changed/notified, para que el aviso al dueño diga la verdad
+        return self::switchState($agencyId) + ['changed' => $changed, 'notified' => $notified];
     }
 
     /**
      * S10: la firma con el compromiso, en la auditoría: quién (la sesión), cuándo, desde dónde (la dirección y el navegador) y
-     * el texto que aceptó.
+     * el texto que aceptó. Revisión de la S10 (fidelidad 8): se escribe dentro de la transacción del conteo (countTransfer,
+     * countPurchase): si no queda, no se recibe nada y la agencia puede volver a firmar.
      */
     public static function signed(string $type, int $id, ?string $ip, ?string $agent): void
     {
@@ -195,7 +214,7 @@ class Receipts
     // ── La agencia ────────────────────────────────────────────────────────────────────────────────────────────────
 
     /** Lo que viene hacia la agencia y espera su conteo: sin cantidades (los campos van vacíos). */
-    public function forAgency(int $agencyId): array
+    public function forAgency(int $agencyId, bool $withProducts = true): array
     {
         $warehouses = DB::table('warehouses')->where('user_id', $agencyId)->pluck('id')->all();
         if (!$warehouses) {
@@ -208,15 +227,15 @@ class Receipts
             $since = $t->dispatched_at ?? $t->created_at;
             $out[] = ['type' => 'transfer', 'id' => (int) $t->id, 'label' => "Traslado #{$t->id}", 'from' => (string) ($t->fromWarehouse?->name ?? ''),
                 'since' => self::near($since), 'since_at' => $since?->format('Y-m-d H:i:s'), 'pledge' => self::PLEDGE,
-                'products' => $this->toCount($t->lines->map(fn ($l) => [(int) $l->product_id, $l->variant_id ? (int) $l->variant_id : null])->all())];
+                'products' => $withProducts ? $this->toCount($t->lines->map(fn ($l) => [(int) $l->product_id, $l->variant_id ? (int) $l->variant_id : null])->all()) : []];
         }
         $purchases = InventoryPurchase::where('status', InventoryPurchase::PENDING)->where('count_status', 'awaiting')
             ->whereIn('warehouse_id', $warehouses)->orderBy('id')->get();
         foreach ($purchases as $p) {
-            $pairs = array_map(fn ($v) => [(int) $p->product_id, $v ?: null], array_keys($this->expected($p)));
+            $pairs = $withProducts ? array_map(fn ($v) => [(int) $p->product_id, $v ?: null], array_keys($this->expected($p))) : [];
             $out[] = ['type' => 'purchase', 'id' => (int) $p->id, 'label' => "Compra #{$p->id}", 'from' => 'Proveedor',
                 'since' => self::near($p->updated_at), 'since_at' => $p->updated_at?->format('Y-m-d H:i:s'), 'pledge' => self::PLEDGE,
-                'products' => $this->toCount($pairs)];
+                'products' => $withProducts ? $this->toCount($pairs) : []];
         }
 
         return $out;
@@ -228,10 +247,11 @@ class Receipts
      */
     public function barFor(int $agencyId): array
     {
+        // Revisión de la S10 (regresiones 9): la barra se pide cada minuto: sin armar la lista de productos a contar (no la usa)
         if (!Schema::hasTable('inventory_transfers') || !Schema::hasTable('inventory_purchases')) {
             return ['count' => 0, 'items' => []];
         }
-        $items = array_map(fn (array $r) => array_intersect_key($r, array_flip(['type', 'id', 'label', 'from', 'since', 'since_at'])), $this->forAgency($agencyId));
+        $items = array_map(fn (array $r) => array_intersect_key($r, array_flip(['type', 'id', 'label', 'from', 'since', 'since_at'])), $this->forAgency($agencyId, false));
 
         return ['count' => count($items), 'items' => $items];
     }
@@ -259,7 +279,7 @@ class Receipts
      *
      * @return array{ok: bool, message: string}
      */
-    public function countTransfer(InventoryTransfer $transfer, array $counts, int $by, ?string $ip): array
+    public function countTransfer(InventoryTransfer $transfer, array $counts, int $by, ?string $ip, ?string $agent = null): array
     {
         $counted = $this->countedMap($counts);
         // .205: lo que estaba en 0 en la agencia ya es cierto (desde ahí todo lo que entra se cuenta y se firma)
@@ -269,8 +289,10 @@ class Receipts
         // S10: lo que llega por primera vez a la agencia (no tenía fila) queda cierto con esta firma
         $first = $this->firstArrivals((int) $transfer->to_warehouse_id, $transfer->lines()->pluck('product_id')->unique()->all());
 
-        return DB::transaction(function () use ($transfer, $counted, $by, $ip, $first) {
+        return DB::transaction(function () use ($transfer, $counted, $by, $ip, $agent, $first) {
             ['transfer' => $t, 'extra' => $extra] = $this->transfers->receiveCounted($transfer, $counted, $by, $ip);
+            // S10: la firma con el compromiso, en el mismo paso (revisión de la S10, fidelidad 8: si no queda, no se recibe)
+            self::signed('transfer', (int) $t->id, $ip, $agent);
             $to = (int) $t->to_warehouse_id;
             $this->verifyFirst($to, $first, $by);
             $agencyId = CustodyCases::agencyOf($to);
@@ -312,16 +334,17 @@ class Receipts
      *
      * @return array{ok: bool, message: string}
      */
-    public function countPurchase(InventoryPurchase $purchase, array $counts, int $by, ?string $ip): array
+    public function countPurchase(InventoryPurchase $purchase, array $counts, int $by, ?string $ip, ?string $agent = null): array
     {
         app(StockCounts::class)->verifyEmpty((int) $purchase->warehouse_id, (int) $purchase->product_id); // .205
         $first = $this->firstArrivals((int) $purchase->warehouse_id, [(int) $purchase->product_id]); // S10
 
-        return DB::transaction(function () use ($purchase, $counts, $by, $ip, $first) {
+        return DB::transaction(function () use ($purchase, $counts, $by, $ip, $agent, $first) {
             $p = InventoryPurchase::lockForUpdate()->findOrFail($purchase->id);
             if ($p->status !== InventoryPurchase::PENDING || $p->count_status !== 'awaiting') {
                 throw ValidationException::withMessages(['purchase' => 'Esta compra no espera el conteo de la agencia.']);
             }
+            self::signed('purchase', (int) $p->id, $ip, $agent); // S10: la firma, en el mismo paso (revisión de la S10, fidelidad 8)
             // S10: la firma fija el punto de partida, aunque no cuadre con la factura (lo que falte queda como faltante suyo)
             $this->verifyFirst((int) $p->warehouse_id, $first, $by);
             $counted = [];

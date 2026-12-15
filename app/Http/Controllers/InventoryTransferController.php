@@ -50,6 +50,7 @@ class InventoryTransferController extends Controller
             }
             $row['units'] = null;
             $row['lines'] = array_map(fn (array $l) => array_merge($l, ['quantity' => null]), $row['lines']);
+            $row['notes'] = null; // revisión de la S10 (trampa 6): la nota del dueño puede decir cuántas van («Van 12 Wake Easy»)
 
             return $row + ['blind' => true];
         });
@@ -94,9 +95,20 @@ class InventoryTransferController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Traslado en camino: {$transfer->units()} unidades. Entran a {$transfer->toWarehouse?->name} cuando lo marques \"Recibido\".",
+            // Revisión de la S10 (fidelidad 2): hacia una agencia que cuenta lo que le llega, no se marca «Recibido»
+            'message' => "Traslado en camino: {$transfer->units()} unidades. " . self::arrivesWhen($transfer),
             'transfer' => $transfer->toPayload(),
         ], 201);
+    }
+
+    /** Cuándo entra al destino lo que se acaba de mandar (S10: la agencia encendida lo cuenta y lo firma). */
+    public static function arrivesWhen(InventoryTransfer $transfer): string
+    {
+        $name = (string) ($transfer->toWarehouse?->name ?? 'el destino');
+
+        return $transfer->count_required
+            ? "Entra a la venta en {$name} cuando la agencia lo cuente y lo firme en «Por recibir». Si no puede, en Inventario › Traslados usa «Recibir por la agencia», con un motivo."
+            : "Entran a {$name} cuando lo marques \"Recibido\" (Inventario › Traslados).";
     }
 
     public function send(InventoryTransfer $transfer): JsonResponse

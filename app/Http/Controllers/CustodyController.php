@@ -211,6 +211,12 @@ class CustodyController extends Controller
                 return response()->json(['status' => false, 'message' => $last['message']], 422);
             }
         }
+        // Revisión de la S10 (fidelidad 5): se deshizo el «Llegó»: su pregunta de un número sin responder se quita
+        try {
+            ShelfChecks::cancelForCases($data['case_ids']);
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         return response()->json(['status' => true, 'message' => $last['message'] ?? 'Deshecho.']);
     }
@@ -335,18 +341,18 @@ class CustodyController extends Controller
             'signed' => 'accepted',
             // S10: además de «Conté yo estas piezas», la agencia acepta el compromiso (Receipts::PLEDGE)
             'pledge' => 'accepted',
-        ], ['signed.accepted' => 'Marca «Conté yo estas piezas» para firmar.', 'pledge.accepted' => 'Lee el compromiso y acéptalo para firmar.']);
+            // revisión de la S10 (regresiones 11): un panel abierto desde antes no muestra el compromiso: que recargue
+        ], ['signed.accepted' => 'Marca «Conté yo estas piezas» para firmar.',
+            'pledge.accepted' => 'Lee el compromiso y acéptalo para firmar. Si no lo ves, recarga la página.']);
         $item = $data['type'] === 'transfer' ? InventoryTransfer::find($data['id']) : InventoryPurchase::find($data['id']);
         $warehouseId = (int) ($item?->to_warehouse_id ?? $item?->warehouse_id ?? 0);
         if (!$item || $this->isAdmin() || CustodyCases::agencyOf($warehouseId) !== (int) Auth::id()) {
             return response()->json(['status' => false, 'message' => 'Eso no es de tu bodega.'], 403);
         }
+        // S10: quién, cuándo, desde dónde y qué aceptó, en el mismo paso que el conteo (Receipts::signed)
         $result = $data['type'] === 'transfer'
-            ? $receipts->countTransfer($item, $data['counts'], (int) Auth::id(), $request->ip())
-            : $receipts->countPurchase($item, $data['counts'], (int) Auth::id(), $request->ip());
-        if ($result['ok']) {
-            Receipts::signed($data['type'], (int) $item->id, $request->ip(), $request->userAgent()); // S10: quién, cuándo, desde dónde y qué aceptó
-        }
+            ? $receipts->countTransfer($item, $data['counts'], (int) Auth::id(), $request->ip(), $request->userAgent())
+            : $receipts->countPurchase($item, $data['counts'], (int) Auth::id(), $request->ip(), $request->userAgent());
 
         return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
     }
@@ -363,10 +369,19 @@ class CustodyController extends Controller
             return response()->json(['status' => false, 'message' => 'Esa cuenta no es una agencia.'], 422);
         }
         $state = $receipts->setSwitch((int) $agency->id, (bool) $data['on']);
+        $name = $agency->names;
+        // Revisión de la S10 (fidelidad 7): «ya le llegó el aviso» solo si de verdad se mandó; (regresiones 3) qué cuenta ella
+        $message = match (true) {
+            $state['switch'] && !$state['changed'] => "La recepción a ciegas ya estaba encendida en {$name}: no cambió nada.",
+            $state['switch'] => "Recepción a ciegas encendida en {$name}: cuenta y firma los traslados que salgan hacia ella desde ahora y las compras por recibir. "
+                . 'Lo que ya salió hacia ella se recibe como siempre. '
+                . ($state['notified'] ? 'Ya le llegó el aviso.' : 'No le pude mandar el aviso: avísale tú.'),
+            !$state['changed'] => "La recepción a ciegas ya estaba apagada en {$name}: no cambió nada.",
+            default => "Recepción a ciegas apagada en {$name}: lo nuevo que le llegue lo recibes tú con «Recibido». Lo que ya esperaba su conteo sigue esperándolo; "
+                . 'la pregunta de un número que no había respondido se quitó.',
+        };
 
-        return response()->json(['status' => true, 'data' => $state, 'message' => $state['switch']
-            ? "Recepción a ciegas encendida en {$agency->names}: lo que le llegue desde ahora lo cuenta y lo firma ella. Ya le llegó el aviso."
-            : "Recepción a ciegas apagada en {$agency->names}: lo nuevo que le llegue lo recibes tú con «Recibido». Lo que ya esperaba su conteo sigue esperándolo."]);
+        return response()->json(['status' => true, 'data' => $state, 'message' => $message]);
     }
 
     /**
@@ -385,7 +400,9 @@ class CustodyController extends Controller
         }
         $result = $checks->answer($check, $skip ? null : (int) $data['quantity'], (int) Auth::id(), $request->ip());
 
-        return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
+        // Revisión de la S10 (trampa 9, regresiones 5): done = ya no hay nada que responder (el panel cierra la ventana)
+        return response()->json(['status' => $result['ok'], 'message' => $result['message'], 'data' => ['done' => $result['ok'] || ($result['done'] ?? false)]],
+            $result['ok'] ? 200 : 422);
     }
 
     /** .204 POST /custody/cases/{case}/swap { with }: «Corregir tallas» (lo que faltó y lo que sobró del mismo traslado). */
@@ -398,16 +415,25 @@ class CustodyController extends Controller
         return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
     }
 
-    /** S10: después de un «Llegó» de la agencia (no del dueño por ella), la pregunta de un número, si toca. */
+    /**
+     * S10: después de un «Llegó» de la agencia (no del dueño por ella), la pregunta de un número, si toca. Revisión de la S10
+     * (regresiones 4): el «Llegó» ya quedó guardado; si la pregunta falla, no se pregunta y se avisa en el registro de errores.
+     */
     private function shelfCheck(array $arrived): ?array
     {
         if ($this->isAdmin() || $arrived === []) {
             return null;
         }
-        $checks = app(ShelfChecks::class);
-        $check = $checks->afterArrival((int) Auth::id(), $arrived);
+        try {
+            $checks = app(ShelfChecks::class);
+            $check = $checks->afterArrival((int) Auth::id(), $arrived);
 
-        return $check ? $checks->present($check) : null;
+            return $check ? $checks->present($check) : null;
+        } catch (\Throwable $e) {
+            report($e);
+
+            return null;
+        }
     }
 
     private function isAdmin(): bool

@@ -13,7 +13,7 @@ class ShelfCheck extends Model
 {
     protected $fillable = [
         'agency_id', 'warehouse_id', 'product_id', 'variant_id', 'case_id', 'reason', 'status', 'answer', 'expected',
-        'answered_at', 'answered_by', 'answer_ip', 'count_id',
+        'answered_at', 'answered_by', 'answer_ip', 'count_id', 'note', // revisión de la S10: note = lo que lee el dueño (las dudosas)
     ];
 
     protected $casts = [

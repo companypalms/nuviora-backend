@@ -57,11 +57,23 @@ class RiderDebts
             'owed' => $this->owed($agencyId),
             'street' => $this->street($agencyId),
             // S10: lo que le llegó y espera que lo cuente («Mercancía por contar», sin cantidades) y la pregunta de un número que
-            // todavía no respondió
-            'receipts' => app(Receipts::class)->barFor($agencyId),
-            'shelf_check' => app(ShelfChecks::class)->pendingFor($agencyId),
+            // todavía no respondió. Revisión de la S10 (regresiones 4): si eso falla, la barra de la .224 sigue saliendo sin ello
+            'receipts' => $this->safely(fn () => app(Receipts::class)->barFor($agencyId), ['count' => 0, 'items' => []]),
+            'shelf_check' => $this->safely(fn () => app(ShelfChecks::class)->pendingFor($agencyId), null),
             'checked_at' => now()->toIso8601String(),
         ];
+    }
+
+    /** Revisión de la S10: lo nuevo de la barra no tumba lo que ya funcionaba (el error queda en el registro). */
+    private function safely(callable $read, mixed $fallback): mixed
+    {
+        try {
+            return $read();
+        } catch (\Throwable $e) {
+            report($e);
+
+            return $fallback;
+        }
     }
 
     /** Sin agencia (el dueño sin ?agency_id=): la barra vacía, con la misma forma. */
