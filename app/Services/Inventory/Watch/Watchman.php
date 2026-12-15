@@ -116,16 +116,18 @@ class Watchman
                 $from1 = $since && $since->gt($from) ? $since->copy() : $from;
                 $base1 = $since && $since->gt($base) ? $since->copy() : $base;
                 $young = $since !== null && abs($base1->diffInDays($from1)) < self::BASE_DAYS;
-                $departures = fn (int $agency, Carbon $a, Carbon $b) => DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
-                    ->where('o.agency_id', $agency)->whereIn('l.to_status_id', $street ?: [0])->whereBetween('l.created_at', [$a, $b])->distinct()->count('l.order_id');
+                // S8 (revisión): cada salida cuenta para la agencia de su carrera (C7 del estudio: el pedido puede haber pasado después
+                // a otra), y sin el punto cero solo vuelve lo que salió desde que se encendió «Por devolver» (left_at del caso)
+                $departures = self::departuresByAgency($street, $from1, now());
+                $baseDepartures = $base1->lt($from1) ? self::departuresByAgency($street, $base1, $from1) : [];
                 $returns = fn (int $agency, Carbon $a, Carbon $b) => CustodyCase::where('agency_id', $agency)->where('kind', 'return')->whereBetween('created_at', [$a, $b])
-                    ->distinct()->count('order_id');
+                    ->when($since, fn ($q) => $q->where('left_at', '>=', $since))->distinct()->count('order_id');
                 $all = ['out' => 0, 'back' => 0];
                 $perAgency = [];
                 foreach ($agencies as $id => $name) {
                     $hasBase = $base1->lt($from1);
-                    $perAgency[$id] = ['out' => $departures($id, $from1, now()), 'back' => $returns($id, $from1, now()),
-                        'base_out' => $hasBase ? $departures($id, $base1, $from1) : 0, 'base_back' => $hasBase ? $returns($id, $base1, $from1) : 0];
+                    $perAgency[$id] = ['out' => $departures[$id] ?? 0, 'back' => $returns($id, $from1, now()),
+                        'base_out' => $baseDepartures[$id] ?? 0, 'base_back' => $hasBase ? $returns($id, $base1, $from1) : 0];
                     $all['out'] += $perAgency[$id]['out'];
                     $all['back'] += $perAgency[$id]['back'];
                 }
@@ -162,7 +164,8 @@ class Watchman
                             $others !== null ? 'En las otras agencias, esta semana, el ' . round($others * 100) . ' %.' : null];
                         $score = min(95, 50 + (int) round(($rate - $baseRate) * 200));
                     }
-                    $back = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('created_at', '>=', $from1)->orderByDesc('id')->get(['order_id', 'why']);
+                    $back = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('created_at', '>=', $from1)
+                        ->when($since, fn ($q) => $q->where('left_at', '>=', $since))->orderByDesc('id')->get(['order_id', 'why']);
                     $orders = $back->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . " · {$c->why}")->unique()->values()->all();
                     // S8 (revisión): la abierta se pone al día y lo ya decidido no vuelve el lunes (raiseFor)
                     $n += self::raiseFor('post_street_returns', "post_street_returns|{$id}", $back->pluck('order_id')->all(), (int) $id, $title,
@@ -586,8 +589,11 @@ class Watchman
     /** S8: con menos de estos días de «Por devolver» no se sabe lo normal de una agencia (plan-238, negocio-8). */
     public const BASE_DAYS = 14;
 
-    /** S8: una ciudad sirve para comparar si sus otras agencias suman al menos estas salidas en la semana. */
-    public const CITY_MIN_OUT = 5;
+    /** S8: una ciudad sirve para comparar si sus otras agencias suman al menos estas salidas en la semana (revisión: eran 5). */
+    public const CITY_MIN_OUT = 10;
+
+    /** S8 (revisión): sin ciudad con qué comparar, todas las demás agencias sirven si suman al menos estas salidas. */
+    public const ALL_MIN_OUT = 20;
 
     /**
      * S8: desde cuándo hay casos «Por devolver» para contar: con el punto cero hecho, null (como siempre: 8 semanas); sin él,
@@ -620,7 +626,41 @@ class Watchman
         }
         $rest = $sum(fn () => true);
 
-        return $rest['out'] > 0 ? [$rest['back'] / $rest['out'], false] : [null, false];
+        return $rest['out'] >= self::ALL_MIN_OUT ? [$rest['back'] / $rest['out'], false] : [null, false];
+    }
+
+    /**
+     * S8 (revisión): los pedidos distintos que salieron con el motorizado entre $a y $b, por agencia: la de su carrera (la
+     * última de ese tiempo; C7 del estudio: el pedido puede haber pasado después a otra agencia) o, sin carrera (no pasó por
+     * «En ruta»), la que tiene el pedido.
+     *
+     * @return array<int, int>
+     */
+    private static function departuresByAgency(array $street, Carbon $a, Carbon $b): array
+    {
+        $logs = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')->whereIn('l.to_status_id', $street ?: [0])
+            ->whereBetween('l.created_at', [$a, $b])->get(['l.order_id', 'o.agency_id'])->unique('order_id');
+        // si no se pueden leer las carreras, como antes: la agencia que tiene el pedido (queda en el registro)
+        $tripAgency = rescue(function () use ($logs, $a, $b) {
+            $out = [];
+            foreach ($logs->pluck('order_id')->chunk(1000) as $ids) {
+                foreach (DB::table('agency_trips')->whereIn('order_id', $ids->all())->whereNull('voided_at')->whereBetween('started_at', [$a, $b])->orderBy('started_at')
+                    ->get(['order_id', 'agency_id']) as $t) {
+                    $out[(int) $t->order_id] = (int) $t->agency_id;
+                }
+            }
+
+            return $out;
+        }, []);
+        $out = [];
+        foreach ($logs as $l) {
+            $agency = $tripAgency[(int) $l->order_id] ?? (int) $l->agency_id;
+            if ($agency) {
+                $out[$agency] = ($out[$agency] ?? 0) + 1;
+            }
+        }
+
+        return $out;
     }
 
     /** Una alerta nueva (la misma no se repite). Devuelve 1 si es nueva. */

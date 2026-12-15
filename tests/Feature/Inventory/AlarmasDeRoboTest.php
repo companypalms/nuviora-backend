@@ -227,8 +227,10 @@ describe('las alarmas por agencia, sin el punto cero', function () {
         foreach (range(1, 6) as $i) {
             arbSalio(200 + $i, 4, now()->subDays(2), $i <= 3);   // PYP: 3 de 6
         }
+        foreach (range(1, 20) as $i) {
+            arbSalio(300 + $i, 5, now()->subDays(2), $i <= 2);   // Dalgo (su misma ciudad): 2 de 20
+        }
         foreach (range(1, 10) as $i) {
-            arbSalio(300 + $i, 5, now()->subDays(2), $i === 1);  // Dalgo (su misma ciudad): 1 de 10
             arbSalio(400 + $i, 6, now()->subDays(2), $i <= 8);   // Zeta (otra ciudad, sola): 8 de 10
         }
         app(Watchman::class)->run();
@@ -239,7 +241,7 @@ describe('las alarmas por agencia, sin el punto cero', function () {
                 'Desde el 10/12 (cuando se encendió «Por devolver») salieron 6 pedidos con el motorizado y 3 volvieron (rechazados o cancelados).',
                 'Todavía no hay 2 semanas de «Por devolver» (se encendió el 10/12) para saber lo normal suyo: se compara con las otras agencias de su ciudad.',
             ])
-            ->and($a[6]->title)->toBe('Zeta: 80 % de lo que salió con el motorizado volvió esta semana (en las otras agencias, el 25 %)');
+            ->and($a[6]->title)->toBe('Zeta: 80 % de lo que salió con el motorizado volvió esta semana (en las otras agencias, el 19 %)');
         expect(app(Watchman::class)->run()['alerts'])->toBe(0); // la misma no se repite
     });
 
@@ -955,5 +957,56 @@ describe('revisión: el mismo motorizado con otro nombre o sin «En ruta»', fun
         expect(arbLineas(arbAlarmas('many_departures')[0])[0])->toContain(' · sin motorizado anotado · ')
             ->and(arbLineas(arbAlarmas('rider_returns')->firstWhere('agency_id', 6)))
             ->toContain('Los demás motorizados de Zeta y de su ciudad tienen menos de 10 salidas esta semana: se compara con todos (15 % de 13 salidas).');
+    });
+});
+
+describe('revisión: muchos rechazos por agencia', function () {
+    it('sin 2 semanas de «Por devolver», no cuenta lo que volvió de pedidos que salieron antes de encenderlo', function () {
+        Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(2)->format('Y-m-d H:i:s'));
+        arbEncender();
+        foreach (range(1, 5) as $i) {
+            arbSalio(5000 + $i, 4, now()->subDay(), false);        // PYP: 5 salidas desde que se encendió, ninguna volvió
+        }
+        foreach (range(1, 3) as $i) {                              // 3 que salieron antes de encenderlo y volvieron después
+            arbPedido(5010 + $i, 4, 7);
+            arbCaso(5010 + $i, 4, ['status' => 'returned', 'quantity_back' => 1, 'left_at' => now()->subDays(4), 'created_at' => now()->subDay()]);
+        }
+        foreach (range(1, 10) as $i) {
+            arbSalio(5100 + $i, 5, now()->subDay(), $i === 1);     // Dalgo: 1 de 10
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('post_street_returns'))->toHaveCount(0);
+    });
+
+    it('cuenta la salida para la agencia de la carrera, aunque el pedido haya pasado después a otra', function () {
+        Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(5)->format('Y-m-d H:i:s'));
+        arbEncender();
+        foreach (range(1, 6) as $i) {
+            arbSalio(5200 + $i, 4, now()->subDays(2), $i <= 3);    // PYP: 3 de 6…
+            arbCarrera(5200 + $i, 4, 'Pedro', $i <= 3 ? 'novedad' : 'entregado', now()->subDays(2));
+            if ($i <= 3) {
+                DB::table('orders')->where('id', 5200 + $i)->update(['agency_id' => 5]); // …y esos 3 pasaron después a Dalgo
+            }
+        }
+        foreach (range(1, 10) as $i) {
+            arbSalio(5300 + $i, 5, now()->subDays(2), $i === 1);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('post_street_returns')->keyBy('agency_id');
+        expect($a->keys()->all())->toBe([4])
+            ->and(arbLineas($a[4])[0])->toBe('Desde el 10/12 (cuando se encendió «Por devolver») salieron 6 pedidos con el motorizado y 3 volvieron (rechazados o cancelados).');
+    });
+
+    it('con muy pocas salidas en las demás (menos de 20 en todas) no compara', function () {
+        Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(5)->format('Y-m-d H:i:s'));
+        arbEncender();
+        foreach (range(1, 10) as $i) {
+            arbSalio(5400 + $i, 6, now()->subDays(2), $i <= 8);    // Zeta, sola en su ciudad: 8 de 10
+        }
+        foreach (range(1, 6) as $i) {
+            arbSalio(5500 + $i, 4, now()->subDays(2), false);      // las demás: solo 6 salidas
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('post_street_returns'))->toHaveCount(0);
     });
 });
