@@ -33,7 +33,8 @@ beforeEach(function () {
     Schema::create('roles', fn ($t) => [$t->id(), $t->string('description'), $t->timestamps()]);
     Schema::create('users', fn ($t) => [$t->id(), $t->string('names'), $t->string('email')->nullable(), $t->string('password')->default('x'),
         $t->unsignedBigInteger('role_id')->nullable(), $t->timestamp('deactivated_at')->nullable(),
-        $t->time('agency_works_from')->nullable(), $t->time('agency_works_until')->nullable(), $t->json('agency_schedule')->nullable(), $t->timestamps()]);
+        $t->time('agency_works_from')->nullable(), $t->time('agency_works_until')->nullable(), $t->json('agency_schedule')->nullable(),
+        $t->boolean('is_lite_view')->default(false), $t->timestamps()]);
     Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
     Schema::create('products', fn ($t) => [$t->id(), $t->string('title')->nullable(), $t->string('name')->nullable(), $t->string('showable_name')->nullable(), $t->decimal('price', 10, 2)->default(0), $t->timestamps()]);
     Schema::create('product_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('title'), $t->string('key'), $t->timestamps()]);
@@ -375,17 +376,25 @@ describe('por agencia y producto', function () {
             ->and(arbAlarmas('stale_assign')->last()->title)->toBe('PYP: 3 pedidos llevan más de 24 horas en «Asignar a agencia» sin marcar la salida');
     });
 
-    it('novedades sin marcar la salida: 2 o más en la semana', function () {
+    it('novedades sin marcar la salida: 3 o más en la semana y muchas más que en las otras agencias de su ciudad', function () {
         arbEncender();
-        foreach ([901 => [4, 2, 1], 902 => [4, 2, 2], 903 => [4, 4, 1], 904 => [5, 2, 1], 905 => [4, 2, 10]] as $o => [$agency, $from, $days]) {
+        $novedad = function (int $o, int $agency, int $from, int $days) {
             arbPedido($o, $agency, 8);
             arbPaso($o, $from, 8, now()->subDays($days), $agency);
+        };
+        foreach (range(1, 5) as $i) {
+            $novedad(900 + $i, 4, $i <= 4 ? 2 : 4, $i);              // PYP: 4 de sus 5 novedades sin salir
+        }
+        $novedad(906, 4, 2, 10);                                     // hace 10 días: no cuenta
+        foreach (range(1, 10) as $i) {
+            $novedad(910 + $i, 5, $i === 1 ? 2 : 4, 1);              // Dalgo (su ciudad): 1 de 10
         }
         app(Watchman::class)->run();
         $a = arbAlarmas('novelty_no_departure');
         expect($a)->toHaveCount(1)
-            ->and($a[0]->title)->toBe('PYP: 2 pedidos pasaron a «Novedades» sin marcar la salida esta semana')
-            ->and(arbLineas($a[0])[0])->toStartWith('#902 · Wake Easy · lo marcó PYP el 13/12');
+            ->and($a[0]->title)->toBe('PYP: 4 de sus 5 pedidos que pasaron a «Novedades» esta semana no marcaron la salida')
+            ->and(arbLineas($a[0])[0])->toStartWith('#904 · Wake Easy · lo marcó PYP el 11/12')
+            ->and(arbLineas($a[0]))->toContain('En las otras agencias de su ciudad: 1 de 10.');
     });
 
     it('lo que no se entrega justo después de un «Llegó» del mismo producto y talla (la primera salida después de cada uno)', function () {
@@ -577,7 +586,7 @@ it('nunca mueve stock, nunca cobra y nunca avisa a nadie', function () {
     $movimientos = DB::table('inventory_movements')->count();
     arbPedido(1701, 4, 2);
     arbPaso(1701, 1, 2, now()->subHours(30));
-    foreach ([1702, 1703] as $o) {
+    foreach ([1702, 1703, 1705] as $o) {
         arbPedido($o, 4, 8);
         arbPaso($o, 2, 8, now()->subDay(), 4);
     }
@@ -786,5 +795,42 @@ describe('revisión: lo que no se entrega después de un «Llegó»', function (
         $a = arbAlarmas('fail_after_arrive');
         expect($a)->toHaveCount(1)
             ->and(arbLineas($a[0]))->toContain('«Llegó» de #1801 el 10/12 4:30 a. m. → #1802 pasó a «Novedades» sin salir el 10/12 7:30 a. m.');
+    });
+});
+
+describe('revisión: novedades sin marcar la salida', function () {
+    it('si todas las agencias de la ciudad llaman antes de despachar, no avisa', function () {
+        arbEncender();
+        foreach (range(1, 10) as $i) {
+            arbPedido(1900 + $i, 4, 8);
+            arbPaso(1900 + $i, $i <= 3 ? 2 : 4, 8, now()->subDay(), 4);   // PYP: 3 de 10
+            arbPedido(1920 + $i, 5, 8);
+            arbPaso(1920 + $i, $i <= 3 ? 2 : 4, 8, now()->subDay(), 5);   // Dalgo: 3 de 10
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('novelty_no_departure'))->toHaveCount(0);
+    });
+
+    it('con la «Vista Lite» lo dice (no puede marcar la salida) y, ya decidido, no vuelve cada semana', function () {
+        arbEncender();
+        DB::table('users')->where('id', 4)->update(['is_lite_view' => true]);
+        foreach (range(1, 3) as $i) {
+            arbPedido(1950 + $i, 4, 8);
+            arbPaso(1950 + $i, 2, 8, now()->subDays($i), 4);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('novelty_no_departure');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP tiene la «Vista Lite»: 3 de sus 3 novedades de esta semana no dicen si el pedido salió ni con qué motorizado')
+            ->and(arbLineas($a[0]))->toContain('Con la «Vista Lite» no tiene «Asignado a repartidor» ni «En ruta»: no puede marcar la salida. Apagarla es la pregunta 37 de tus pendientes.');
+        DB::table('custody_alerts')->update(['status' => 'real', 'decided_at' => now()]);
+
+        Carbon::setTestNow('2026-12-22 04:30:00');                 // otra semana, otras 3
+        foreach (range(4, 6) as $i) {
+            arbPedido(1950 + $i, 4, 8);
+            arbPaso(1950 + $i, 2, 8, now()->subDays(1), 4);
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('novelty_no_departure'))->toHaveCount(1);
     });
 });

@@ -349,29 +349,61 @@ final class TheftAlarms
         return $hours;
     }
 
-    /** Novedades sin marcar la salida: 2 o más pedidos en la semana que pasaron de «Asignar a agencia» a «Novedades» directo. */
-    private function noveltyNoDeparture(Collection $agencies): int
+    /**
+     * Novedades sin marcar la salida: pedidos que pasaron de «Asignar a agencia» a «Novedades» directo. Así no queda qué
+     * motorizado llevaba el pedido ni cuándo salió. Revisión (las tres revisiones del 15/12/2026):
+     * - Llamar al cliente antes de despachar es normal en algunas agencias: cuenta lo que pesan en sus novedades de la semana
+     *   (3 o más) contra las otras agencias de su ciudad con 10 novedades o más (o todas): el doble o 20 puntos más. Sin con
+     *   quién comparar, la mitad o más.
+     * - Una agencia con la «Vista Lite» no tiene «Asignado a repartidor» ni «En ruta»: no puede marcar la salida (pregunta 37
+     *   de trabajo/PENDIENTES.md). Avisa una vez que es por eso, y ya decidido no vuelve cada semana.
+     */
+    private function noveltyNoDeparture(Collection $agencies, Collection $cities): int
     {
+        $assign = $this->statusId(OrderStatus::ASIGNAR_A_AGENCIA);
         $logs = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
-            ->where('l.from_status_id', $this->statusId(OrderStatus::ASIGNAR_A_AGENCIA))->where('l.to_status_id', $this->statusId(OrderStatus::NOVEDADES))
-            ->where('l.created_at', '>=', now()->subDays(7))->whereNotNull('o.agency_id')->orderBy('l.created_at')
-            ->get(['l.order_id', 'l.user_id', 'l.created_at', 'o.agency_id']);
-        $users = $logs->isEmpty() ? collect() : User::whereIn('id', $logs->pluck('user_id')->filter()->unique()->all())->pluck('names', 'id');
-        $n = 0;
+            ->where('l.to_status_id', $this->statusId(OrderStatus::NOVEDADES))->where('l.created_at', '>=', now()->subDays(7))->whereNotNull('o.agency_id')
+            ->orderBy('l.created_at')->get(['l.order_id', 'l.from_status_id', 'l.user_id', 'l.created_at', 'o.agency_id']);
+        if ($logs->isEmpty()) {
+            return 0;
+        }
+        $lite = rescue(fn () => User::whereIn('id', $logs->pluck('agency_id')->unique()->all())->where('is_lite_view', true)->pluck('id')->map(fn ($id) => (int) $id)->all(), [], false);
+        $per = [];
         foreach ($logs->groupBy('agency_id') as $agencyId => $group) {
-            $group = $group->unique('order_id')->values();
-            if ($group->count() < 2) {
+            $none = $group->where('from_status_id', $assign)->unique('order_id')->values();
+            $per[(int) $agencyId] = ['total' => $group->unique('order_id')->count(), 'none' => $none->count(), 'logs' => $none, 'lite' => in_array((int) $agencyId, $lite, true)];
+        }
+        $compare = array_filter($per, fn ($r) => !$r['lite']); // las de la «Vista Lite» no cuentan para lo normal
+        $users = User::whereIn('id', $logs->pluck('user_id')->filter()->unique()->all())->pluck('names', 'id');
+        $n = 0;
+        foreach ($per as $agencyId => $r) {
+            if ($r['none'] < 3) {
                 continue;
             }
-            $ids = $group->pluck('order_id')->map(fn ($id) => (int) $id)->all();
+            $ref = $r['lite'] ? null : self::agencyRef($compare, $cities, $agencyId, 'total', 'none', 10);
+            $share = $r['none'] / $r['total'];
+            if (!$r['lite'] && $share < ($ref ? max(2 * $ref['rate'], $ref['rate'] + 0.20) : 0.5)) {
+                continue;
+            }
+            $agency = (string) ($agencies[$agencyId] ?? 'Una agencia');
+            $ids = $r['logs']->pluck('order_id')->map(fn ($id) => (int) $id)->all();
             $labels = $this->orderLabels($ids);
             $products = $this->productsOf($ids);
-            $lines = $group->take(10)->map(fn ($l) => ($labels[(int) $l->order_id] ?? "#{$l->order_id}") . ' · ' . ($products[(int) $l->order_id] ?? 'sin producto')
+            $lines = $r['logs']->take(10)->map(fn ($l) => ($labels[(int) $l->order_id] ?? "#{$l->order_id}") . ' · ' . ($products[(int) $l->order_id] ?? 'sin producto')
                 . ' · lo marcó ' . ($users[$l->user_id] ?? 'alguien') . ' el ' . self::at(Carbon::parse($l->created_at)))->all();
+            if ($r['lite']) {
+                $lines[] = 'Con la «Vista Lite» no tiene «Asignado a repartidor» ni «En ruta»: no puede marcar la salida. Apagarla es la pregunta 37 de tus pendientes.';
+                $n += Watchman::raiseFor('novelty_no_departure', "novelty_no_departure|{$agencyId}|lite", [], $agencyId,
+                    "{$agency} tiene la «Vista Lite»: {$r['none']} de sus {$r['total']} novedades de esta semana no dicen si el pedido salió ni con qué motorizado",
+                    ['lines' => $lines], 55);
+                continue;
+            }
+            $lines[] = $ref ? ($ref['key'] === 'city' ? 'En las otras agencias de su ciudad' : 'En las otras agencias') . ": {$ref['bad']} de {$ref['total']}."
+                : 'No hay otras agencias con suficientes novedades para comparar.';
             $lines[] = 'Así no queda qué motorizado llevaba el pedido ni cuándo salió: pregúntale a la agencia.';
-            $n += Watchman::raiseFor('novelty_no_departure', "novelty_no_departure|{$agencyId}", $ids, (int) $agencyId,
-                ($agencies[$agencyId] ?? 'Una agencia') . ": {$group->count()} pedidos pasaron a «Novedades» sin marcar la salida esta semana",
-                ['lines' => $lines], 60 + min(30, 5 * $group->count()));
+            $n += Watchman::raiseFor('novelty_no_departure', "novelty_no_departure|{$agencyId}", $ids, $agencyId,
+                "{$agency}: {$r['none']} de sus {$r['total']} pedidos que pasaron a «Novedades» esta semana no marcaron la salida",
+                ['lines' => $lines], min(90, 60 + (int) round(($share - ($ref['rate'] ?? 0)) * 50)));
         }
 
         return $n;
