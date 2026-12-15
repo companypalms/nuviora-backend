@@ -309,7 +309,9 @@ class Learner
             'riesgo' => ['nivel' => self::level($risk['score']), 'puntos' => $risk['score'], 'por_que' => $risk['parts']],
             'alertas_de_8_semanas' => DB::table('custody_alerts')->where('agency_id', $agencyId)->where('created_at', '>=', now()->subWeeks(8))
                 ->orderByDesc('id')->limit(15)->get(['title', 'status', 'note', 'evidence'])
-                ->map(fn ($a) => ['que' => Watchman::aiTitle($a), // S8 (revisión): sin el nombre del motorizado 'decision_del_dueno' => ['open' => 'sin decidir', 'real' => 'es real', 'false_alarm' => 'falsa alarma'][$a->status] ?? $a->status,
+                // S8 (revisión): sin el nombre del motorizado. Cierre de la S8: el comentario se había comido «decision_del_dueno»
+                ->map(fn ($a) => ['que' => Watchman::aiTitle($a),
+                    'decision_del_dueno' => ['open' => 'sin decidir', 'real' => 'es real', 'false_alarm' => 'falsa alarma'][$a->status] ?? $a->status,
                     'nota' => $a->note])->all(),
             'faltantes' => $this->shortages($agencyId, now()->subWeeks(8))->map(fn ($c) => ['pieza' => $this->productName((int) $c->product_id), 'piezas' => (int) $c->quantity,
                 'por_que' => (string) $c->why, 'decision' => $c->decision])->take(15)->values()->all(),
