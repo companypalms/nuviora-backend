@@ -438,10 +438,13 @@ describe('por agencia y producto', function () {
         $llego(1204, 4, '2026-12-10 10:00:00', '2026-12-10 11:00:00', 4);   // normal
         $llego(1205, 4, '2026-12-10 10:00:00', '2026-12-10 10:02:00', 1);   // lo confirmó el dueño
         $llego(1206, 5, '2026-12-10 10:00:00', '2026-12-10 10:01:00', 5);   // Dalgo: solo 1
+        foreach (range(1, 10) as $i) {                                       // revisión: Dalgo (su ciudad), 10 normales para comparar
+            $llego(1220 + $i, 5, '2026-12-11 10:00:00', '2026-12-11 11:00:00', 5);
+        }
         app(Watchman::class)->run();
         $a = arbAlarmas('fast_arrive');
         expect($a)->toHaveCount(1)
-            ->and($a[0]->title)->toBe('PYP: 3 «Llegó» muy rápidos o fuera de su horario esta semana')
+            ->and($a[0]->title)->toBe('PYP: 3 de sus 4 «Llegó» fueron muy rápidos o fuera de su horario esta semana')
             ->and(arbLineas($a[0]))->toContain('#1201 · Wake Easy · 3 min después de abrirse', '#1202 · Wake Easy · el sáb 12/12 a las 9:30 p. m., fuera de su horario',
                 '#1203 · Wake Easy · el dom 13/12 a las 11:00 a. m., fuera de su horario');
     });
@@ -677,5 +680,63 @@ describe('revisión: «Asignar a agencia»', function () {
             ->and($pyp->title)->toBe('PYP: 1 pedido lleva más de 24 horas en «Asignar a agencia» sin marcar la salida')
             ->and(arbLineas($pyp))->toContain('Sin contar los días que PYP no trabaja.', 'Está apartada para ese pedido: pregúntale a la agencia dónde está.')
             ->and(arbLineas($pyp))->not->toContain('La pieza ya salió de su estante para ese pedido: pregúntale a la agencia dónde está cada una.');
+    });
+});
+
+describe('revisión: «Llegó» muy rápido o fuera de horario', function () {
+    /** Un pedido que salió (En ruta), pasó a «Novedades» y lo canceló la vendedora: se abre su caso y la agencia toca «Llegó». */
+    function arbVuelta(int $o, int $agency, string $novedad, string $cancela, int $llegoMin): void
+    {
+        arbPedido($o, $agency, 6);
+        $salio = Carbon::parse($novedad)->subHour();
+        arbPaso($o, 3, 4, $salio, $agency);
+        arbPaso($o, 4, 8, Carbon::parse($novedad), $agency);
+        arbPaso($o, 8, 6, Carbon::parse($cancela), 1);
+        arbCaso($o, $agency, ['status' => 'returned', 'quantity_back' => 1, 'left_at' => $salio->copy()->subMinute(), 'created_at' => Carbon::parse($cancela),
+            'confirmed_at' => Carbon::parse($cancela)->addMinutes($llegoMin), 'confirmed_by' => $agency]);
+    }
+
+    it('se mide desde que el pedido salió de la calle, no desde que la vendedora lo canceló', function () {
+        arbEncender();
+        foreach ([1311 => '15:00', 1312 => '15:20', 1313 => '15:40'] as $o => $cancela) {
+            arbVuelta($o, 4, '2026-12-14 11:00:00', "2026-12-14 {$cancela}:00", 3);   // la novedad a las 11; «Llegó» 3 min después de cancelar
+        }
+        foreach (range(1, 10) as $i) {
+            arbVuelta(1320 + $i, 5, '2026-12-14 11:00:00', '2026-12-14 11:30:00', 60);
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fast_arrive'))->toHaveCount(0);
+    });
+
+    it('una agencia con mucho trabajo no avisa por 3 rápidos de 20', function () {
+        arbEncender();
+        foreach (range(1, 20) as $i) {
+            arbVuelta(1400 + $i, 4, '2026-12-14 12:00:00', '2026-12-14 12:00:00', $i <= 3 ? 2 : 60);
+        }
+        foreach (range(1, 10) as $i) {
+            arbVuelta(1440 + $i, 5, '2026-12-14 12:00:00', '2026-12-14 12:00:00', 60);
+        }
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fast_arrive'))->toHaveCount(0);
+    });
+
+    it('avisa si sus «Llegó» rápidos son muchos más que en las otras agencias de su ciudad; si todas lo hacen igual, no', function () {
+        arbEncender();
+        foreach (range(1, 4) as $i) {
+            arbVuelta(1500 + $i, 4, '2026-12-14 12:00:00', '2026-12-14 12:00:00', $i <= 3 ? 2 : 60);   // PYP: 3 de 4 a los 2 minutos
+        }
+        foreach (range(1, 10) as $i) {
+            arbVuelta(1520 + $i, 5, '2026-12-14 12:00:00', '2026-12-14 12:00:00', 60);                // Dalgo: ninguno
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('fast_arrive');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: 3 de sus 4 «Llegó» fueron muy rápidos o fuera de su horario esta semana')
+            ->and(arbLineas($a[0]))->toContain('#1501 · Wake Easy · 2 min después de pasar a «Novedades»', 'En las otras agencias de su ciudad: 0 de 10.');
+
+        DB::table('custody_alerts')->delete();
+        DB::table('custody_cases')->where('agency_id', 5)->update(['confirmed_at' => DB::raw('created_at')]);   // Dalgo también al momento
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fast_arrive'))->toHaveCount(0);
     });
 });

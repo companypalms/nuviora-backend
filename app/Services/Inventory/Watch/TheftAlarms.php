@@ -457,39 +457,108 @@ final class TheftAlarms
         return $n;
     }
 
-    /** Un «Llegó» muy rápido (menos de 10 minutos después de abrirse el caso) o fuera del horario de la agencia: 3 o más en la semana. */
-    private function fastArrive(Collection $agencies): int
+    /** «Llegó» raro: menos de estos minutos después de que el pedido salió de la calle. */
+    public const FAST_ARRIVE_MINUTES = 10;
+
+    /**
+     * Un «Llegó» muy rápido o fuera del horario de la agencia. Revisión (las tres revisiones del 15/12/2026):
+     * - Los minutos se cuentan desde que el pedido salió de la calle (el primer paso después de salir con el motorizado, casi
+     *   siempre «Novedades»), no desde que se abrió el caso: el caso se abre cuando la vendedora cancela, a veces horas
+     *   después, y la pieza ya estaba de vuelta. Sin ese paso, desde que se abrió el caso.
+     * - Cuenta lo que pesan en sus «Llegó» de la semana: 3 o más y el 30 % o más; y, si hay con quién comparar (las otras
+     *   agencias de su ciudad con 10 «Llegó» o más, o todas), el doble que ellas o 20 puntos más. Sin con quién comparar, los
+     *   rápidos no cuentan (puede ser su forma de trabajar: marcar la novedad cuando el motorizado ya volvió); solo los de
+     *   fuera de horario.
+     */
+    private function fastArrive(Collection $agencies, Collection $cities): int
     {
         $cases = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
             ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
+        if ($cases->isEmpty()) {
+            return 0;
+        }
+        $street = $this->streetIds();
+        $statuses = DB::table('statuses')->pluck('description', 'id');
+        $exits = DB::table('order_tracking_comprehensive_logs')->whereIn('order_id', $cases->pluck('order_id')->unique()->all())
+            ->whereNotIn('to_status_id', $street ?: [0])->where('created_at', '>=', $cases->min('left_at') ?? now()->subDays(30))
+            ->orderBy('created_at')->get(['order_id', 'to_status_id', 'created_at'])->groupBy('order_id');
+        $schedules = User::whereIn('id', $cases->pluck('agency_id')->unique()->all())->get()->mapWithKeys(fn (User $a) => [(int) $a->id => WorkingHours::weekSchedule($a)]);
+        $per = [];
+        foreach ($cases as $c) {
+            $agencyId = (int) $c->agency_id;
+            $exit = collect($exits[$c->order_id] ?? [])->first(fn ($l) => $c->left_at === null || Carbon::parse($l->created_at)->gte($c->left_at));
+            $exitAt = $exit ? Carbon::parse($exit->created_at) : null;
+            $fromExit = $exitAt !== null && $exitAt->lte($c->confirmed_at);
+            $fromAt = $fromExit ? $exitAt : $c->created_at;
+            $minutes = (int) round(abs($fromAt->diffInSeconds($c->confirmed_at)) / 60);
+            $at = $c->confirmed_at->copy()->setTimezone(config('app.timezone'));
+            $schedule = $schedules[$agencyId] ?? null;
+            $hours = $schedule[$at->dayOfWeekIso] ?? null;
+            $off = $schedule !== null && ($hours === null || !WorkingHours::inHours($at, $hours[0], $hours[1]));
+            $fast = $minutes < self::FAST_ARRIVE_MINUTES;
+            $per[$agencyId] ??= ['total' => 0, 'odd' => 0, 'items' => []];
+            $per[$agencyId]['total']++;
+            if ($fast || $off) {
+                $per[$agencyId]['odd']++;
+                $since = $fromExit ? 'de pasar a «' . ($statuses[$exit->to_status_id] ?? 'otro estado') . '»' : 'de abrirse';
+                $per[$agencyId]['items'][] = [$c, $fast, $off, $fast
+                    ? "{$minutes} min después {$since}" . ($off ? ', fuera de su horario' : '')
+                    : 'el ' . self::DAYS[$at->dayOfWeekIso] . ' ' . $at->format('d/m') . ' a las ' . self::clock($at) . ', fuera de su horario'];
+            }
+        }
         $custody = app(CustodyCases::class);
         $n = 0;
-        foreach ($cases->groupBy('agency_id') as $agencyId => $group) {
-            $agency = User::find($agencyId);
-            $schedule = $agency ? WorkingHours::weekSchedule($agency) : null;
-            $odd = [];
-            foreach ($group as $c) {
-                $minutes = (int) round(abs($c->created_at->diffInSeconds($c->confirmed_at)) / 60);
-                $at = $c->confirmed_at->copy()->setTimezone(config('app.timezone'));
-                $hours = $schedule[$at->dayOfWeekIso] ?? null;
-                $off = $schedule !== null && ($hours === null || !WorkingHours::inHours($at, $hours[0], $hours[1]));
-                if ($minutes < 10 || $off) {
-                    $odd[] = [$c, $minutes < 10 ? "{$minutes} min después de abrirse" . ($off ? ', fuera de su horario' : '')
-                        : 'el ' . self::DAYS[$at->dayOfWeekIso] . ' ' . $at->format('d/m') . ' a las ' . self::clock($at) . ', fuera de su horario'];
-                }
-            }
-            if (count($odd) < 3) {
+        foreach ($per as $agencyId => $r) {
+            $ref = self::agencyRef($per, $cities, $agencyId, 'total', 'odd', 10);
+            $items = $ref ? $r['items'] : array_values(array_filter($r['items'], fn ($i) => $i[2])); // sin con quién comparar, solo los de fuera de horario
+            $odd = count($items);
+            $share = $odd / $r['total'];
+            if ($odd < 3 || $share < 0.30 || ($ref && $share < max(2 * $ref['rate'], $ref['rate'] + 0.20))) {
                 continue;
             }
-            $labels = $this->orderLabels(array_map(fn ($o) => (int) $o[0]->order_id, $odd));
-            $lines = array_map(fn ($o) => ($labels[(int) $o[0]->order_id] ?? "#{$o[0]->order_id}") . ' · ' . $custody->pieceLabel((int) $o[0]->product_id, $o[0]->variant_id)
-                . " · {$o[1]}", array_slice($odd, 0, 10));
+            $agency = (string) ($agencies[$agencyId] ?? 'Una agencia');
+            $labels = $this->orderLabels(array_map(fn ($i) => (int) $i[0]->order_id, $items));
+            $lines = array_map(fn ($i) => ($labels[(int) $i[0]->order_id] ?? "#{$i[0]->order_id}") . ' · ' . $custody->pieceLabel((int) $i[0]->product_id, $i[0]->variant_id)
+                . " · {$i[3]}", array_slice($items, 0, 10));
+            $lines[] = $ref ? ($ref['key'] === 'city' ? 'En las otras agencias de su ciudad' : 'En las otras agencias') . ": {$ref['bad']} de {$ref['total']}."
+                : 'No hay otras agencias con suficientes «Llegó» para comparar: solo cuentan los de fuera de su horario.';
             $lines[] = 'Un «Llegó» de verdad necesita que el motorizado traiga la pieza: si fue muy rápido o con la agencia cerrada, pide un conteo corto.';
-            $n += Watchman::raiseFor('fast_arrive', "fast_arrive|{$agencyId}", array_map(fn ($o) => (int) $o[0]->id, $odd), (int) $agencyId,
-                ($agencies[$agencyId] ?? 'Una agencia') . ': ' . count($odd) . ' «Llegó» muy rápidos o fuera de su horario esta semana', ['lines' => $lines], 50);
+            $n += Watchman::raiseFor('fast_arrive', "fast_arrive|{$agencyId}", array_map(fn ($i) => (int) $i[0]->id, $items), (int) $agencyId,
+                "{$agency}: {$odd} de sus {$r['total']} «Llegó» fueron muy rápidos o fuera de su horario esta semana", ['lines' => $lines],
+                min(80, 50 + (int) round(($share - ($ref['rate'] ?? 0)) * 50)));
         }
 
         return $n;
+    }
+
+    /**
+     * Revisión: con quién se compara una agencia: las otras de su ciudad si suman al menos $min; si no, todas las demás si
+     * suman $min; si no, null. Cada una con su total, lo malo y la tasa.
+     *
+     * @param  array<int, array>  $per
+     * @return array{key: string, total: int, bad: int, rate: float}|null
+     */
+    private static function agencyRef(array $per, Collection $cities, int $id, string $totalKey, string $badKey, int $min): ?array
+    {
+        $city = $cities[$id] ?? null;
+        foreach (['city', 'all'] as $g) {
+            if ($g === 'city' && $city === null) {
+                continue;
+            }
+            $total = 0;
+            $bad = 0;
+            foreach ($per as $k => $r) {
+                if ((int) $k !== $id && ($g === 'all' || ($cities[$k] ?? null) === $city)) {
+                    $total += $r[$totalKey];
+                    $bad += $r[$badKey];
+                }
+            }
+            if ($total >= $min) {
+                return ['key' => $g, 'total' => $total, 'bad' => $bad, 'rate' => $bad / $total];
+            }
+        }
+
+        return null;
     }
 
     // ── La forma C y el teléfono del cliente (el estudio, S8 puntos 9 y 10) ─────────────────────────────────────────────
