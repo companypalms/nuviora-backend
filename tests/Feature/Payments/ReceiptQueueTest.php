@@ -302,3 +302,16 @@ describe('un «Revisando» que administración aprueba (dinero-2, regla 23)', fu
         $this->postJson("/api/orders/{$other->id}/receipt-checks/{$check->id}/approve")->assertOk();
     });
 });
+
+it('la fila de «Revisar otra vez» tiene su lector de corta vida: cada minuto, en segundo plano y con candado de 15 minutos', function () {
+    Illuminate\Support\Facades\Artisan::call('schedule:list');
+    $worker = collect(app(Illuminate\Console\Scheduling\Schedule::class)->events())
+        ->first(fn ($e) => str_contains((string) $e->command, 'queue:work --queue=receipts-retry --stop-when-empty'));
+
+    expect($worker)->not->toBeNull()
+        ->and($worker->expression)->toBe('* * * * *')
+        ->and($worker->withoutOverlapping)->toBeTrue()
+        ->and($worker->expiresAt)->toBe(15)
+        ->and($worker->runInBackground)->toBeTrue()
+        ->and((string) $worker->command)->toContain('--tries=3')->toContain('--timeout=80')->toContain('--max-time=540');
+});
