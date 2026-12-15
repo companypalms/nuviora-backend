@@ -299,6 +299,32 @@ class ReminderFacts
             report($e);
         }
 
+        return $facts + $this->storeFacts($now);
+    }
+
+    /**
+     * tienda-11 y tienda-12: la landing que no abre, el dominio por vencer y los tests de landing perdidos sin confirmar. Si una
+     * parte falla, esa tarea no sale y las demás sí.
+     */
+    public function storeFacts(CarbonImmutable $now): array
+    {
+        $facts = [];
+        try {
+            $facts['store_watch'] = app(\App\Services\Storefront\StoreWatch::class)->forCalendar($now);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        try {
+            $facts['store_domains'] = app(\App\Services\Storefront\StoreDomains::class)->forCalendar($now);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        try {
+            $facts['landing_reverts'] = app(\App\Services\Meta\Landings\LandingReverts::class)->forCalendar($now);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
         return $facts;
     }
 

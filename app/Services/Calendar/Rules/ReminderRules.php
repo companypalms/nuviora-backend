@@ -2,7 +2,9 @@
 
 namespace App\Services\Calendar\Rules;
 
+use App\Services\Calendar\CalendarSettings;
 use App\Services\Editors\CommissionRules;
+use App\Services\Storefront\StoreWatchRules;
 use Carbon\CarbonImmutable;
 
 /**
@@ -28,6 +30,8 @@ use Carbon\CarbonImmutable;
  * - `.233`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
  * - La ficha obligatoria (.238; dueño, 15/12/2026): «Completa la ficha de …», solo cuando a un producto que se anuncia le falta (y
  *   tildada el día que completaste la última).
+ * - tienda-11 y tienda-12: la landing que no abre (todos los días, también el domingo, sin contar para la racha), el dominio
+ *   por vencer y volver a la landing anterior cuando su test perdió (solo si hay algo).
  */
 final class ReminderRules
 {
@@ -99,6 +103,25 @@ final class ReminderRules
             'title' => 'Responder a los clientes del chat',
             'help' => 'El chat de la tienda no supo responderles y dejaron su WhatsApp: esperan que una asesora les escriba en el horario de atención.',
             'link' => '/chat-tienda',
+        ],
+        // tienda-11 (dueño, 14/12/2026: el vigilante de las landings): solo sale si una landing con campañas prendidas no abre
+        // (o si hoy volvió a abrir: tildada sola). Dueño, 15/12/2026 (los avisos del sistema el domingo, opción a): sale también
+        // el domingo ('all_days') y no cuenta para la racha ('streak' false), porque no es trabajo del dueño. Apagado,
+        // Storefront\StoreWatch no revisa las landings ni suena su campanita.
+        'store_down' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'all_days', 'accumulates' => false, 'auto' => true, 'streak' => false,
+            'title' => 'La landing no abre',
+            'help' => 'Cada 10 minutos, de día y de noche, el sistema abre la landing de cada producto con campañas prendidas. Si no abre (no responde, da error, pide contraseña o muestra una página que no es tu tienda), te avisa aquí y en la campanita: mientras no abra, los anuncios gastan sin traer pedidos. Se tilda sola cuando vuelve a abrir y se va si apagas sus anuncios; si la tildas y después se cae otra, vuelve a salir. Sale también el domingo y no cuenta para tu racha: no es trabajo tuyo. Si lo apagas, el sistema deja de revisar tus landings.',
+            'link' => '/meta-ads/landings',
+        ],
+        // tienda-11: el aviso 30, 7 y 1 día antes de que venza el dominio de la tienda, o una vez si en 7 días no se pudo leer la
+        // fecha (solo sale el día del aviso). Lo marca el dueño (auto false: no dice «se tilda solo»). Apagado,
+        // Storefront\StoreDomains no lee las fechas ni avisa.
+        'store_domain' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => false,
+            'title' => 'Renovar el dominio',
+            'help' => 'Si el dominio de tu tienda vence, la tienda deja de abrir y los anuncios siguen gastando (pasó el 05/12/2026). Cada mañana el sistema lee en el registro del dominio cuándo vence y te avisa 30, 7 y 1 día antes (si cae domingo, el sábado). Si en 7 días no logra leer la fecha, te avisa una vez para que la mires donde lo compraste. Si lo apagas, deja de avisar.',
+            'link' => null,
         ],
         // .198 (dueño, 04/12/2026): lo que lleva más de 30 días en "Sin Stock" se cancela solo, salvo lo que ya pagó (solo
         // sale si hay alguno)
@@ -243,6 +266,14 @@ final class ReminderRules
             'help' => 'Lo que solo tú puedes revisar: las entregas del editor líder (no puede aprobarse a sí mismo), las de los editores si no hay otro líder y las de landings; y las landings aprobadas que falta publicar. Mientras esperan, no llegan a la banca ni a Meta. Se tilda solo cuando no queda ninguna.',
             'link' => '/meta-ads/cola',
         ],
+        // tienda-12 (dueño, 14/12/2026: un test de landing perdido crea la tarea): los tests de landing que perdieron y que el dueño
+        // todavía no confirmó (Meta\Landings\LandingReverts). Marcarla es la confirmación: no se tilda sola (auto false)
+        'landing_revert' => [
+            'type' => 'task', 'group' => 'meta', 'repeat' => 'daily', 'accumulates' => false, 'auto' => false,
+            'title' => 'Volver a la landing anterior',
+            'help' => 'Cuando el test de una landing da «Perdió», la nueva vende menos con los mismos anuncios y sigue publicada hasta que vuelvas a la anterior. Cuando la hayas cambiado, toca «Ya la cambié» (o «Hecho»): eso le dice al sistema que ya volviste. «Descartar hoy» no: mañana sale otra vez.',
+            'link' => '/meta-ads/landings?tab=encargos',
+        ],
         // .219 (dueño, 11/12/2026: "en mi calendario se debe colocar una tarea… para revisar todos esos creativos… si yo por
         // casualidad no lo reviso, pues no pasa absolutamente nada"; eligió una sola tarea con todos): lo nuevo de la banca que
         // el dueño no miró. Se abre ahí mismo (la acción "review"), no frena nada y no cuenta para la racha ("optional")
@@ -339,6 +370,15 @@ final class ReminderRules
         }
 
         return $problems;
+    }
+
+    /**
+     * Si una cosa del calendario cuenta para la racha y para «Día completo» del resumen del día (Calendar::score). Dueño,
+     * 15/12/2026: «La landing no abre» no es trabajo del dueño y no cuenta (tampoco el domingo, cuando es lo único que sale).
+     */
+    public static function countsForStreak(string $itemKey): bool
+    {
+        return !str_starts_with($itemKey, 'rule:') || (self::RULES[substr($itemKey, 5)]['streak'] ?? true) !== false;
     }
 
     /** El patrón de fechas de un recordatorio, para Schedule. */
@@ -563,6 +603,24 @@ final class ReminderRules
                         . ($c['at'] ? ' · ' . CarbonImmutable::parse($c['at'])->setTimezone(config('app.timezone'))->format('d/m H:i') : '') . ($c['test'] ? ' (prueba)' : ''),
                 ], $callbacks['pending']);
                 $out['actions'] = [['label' => 'Ir a Por contactar', 'link' => $rule['link']]];
+                break;
+
+            // tienda-11: la landing que no abre (StoreWatch::forCalendar) y el dominio por vencer (StoreDomains::forCalendar), solo hoy
+            case 'store_down':
+                if (!$isToday) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                StoreWatchRules::fillDown($out, $facts['store_watch'] ?? null, $today, $facts['zone'] ?? CalendarSettings::BUSINESS_ZONE,
+                    $facts['business_zone'] ?? CalendarSettings::BUSINESS_ZONE);
+                break;
+
+            case 'store_domain':
+                if (!$isToday) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                StoreWatchRules::fillDomain($out, $facts['store_domains'] ?? null);
                 break;
 
             case 'inventory_ledger':
@@ -856,6 +914,7 @@ final class ReminderRules
             case 'meta_queue':
             case 'meta_angles':
             case 'meta_deliveries':
+            case 'landing_revert': // tienda-12
             case 'meta_owner_review':
             case 'meta_flow':
             case 'meta_bank':

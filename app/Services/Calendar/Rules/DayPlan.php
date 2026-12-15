@@ -46,6 +46,8 @@ final class DayPlan
         'ai_failures' => ['priority' => 'alta', 'minutes' => 5], // .234: la IA falló hoy
         'receipts_reader' => ['priority' => 'alta', 'minutes' => 5], // .234: el lector de comprobantes no está corriendo
         'store_chat_callbacks' => ['priority' => 'alta', 'minutes' => 10],
+        'store_down' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: la landing que no abre
+        'store_domain' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: el dominio por vencer
         'sin_stock_paid' => ['priority' => 'alta', 'minutes' => 10],
         'nuevo_con_vendedora' => ['priority' => 'alta', 'minutes' => 5], // .222
         'inventory_ledger' => ['priority' => 'alta', 'minutes' => 10],
@@ -63,6 +65,7 @@ final class DayPlan
         'meta_profile' => ['priority' => 'alta', 'minutes' => 15], // la ficha obligatoria: solo sale si a un producto que se anuncia le falta
         'meta_queue' => ['priority' => 'normal', 'minutes' => 10],
         'meta_deliveries' => ['priority' => 'normal', 'minutes' => 15],
+        'landing_revert' => ['priority' => 'alta', 'minutes' => 10], // tienda-12: volver a la landing anterior
         'meta_flow' => ['priority' => 'normal', 'minutes' => 5],
         'meta_bank' => ['priority' => 'normal', 'minutes' => 10],
         'meta_angles' => ['priority' => 'alta', 'minutes' => 5],

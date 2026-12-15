@@ -57,6 +57,8 @@ final class MetaReminderRules
             'meta_queue' => self::queue($out, $work),
             'meta_angles' => self::angles($out, $work),
             'meta_deliveries' => self::deliveries($out, $work),
+            // tienda-12: los tests de landing perdidos sin confirmar (Meta\Landings\LandingReverts, leído en ReminderFacts::now)
+            'landing_revert' => self::landingRevert($out, $due === $today ? ($facts['landing_reverts'] ?? null) : null),
             'meta_owner_review' => self::ownerReview($out, $work),
             'meta_flow' => self::flow($out, $work),
             'meta_bank' => self::bank($out, $work, $today),
@@ -174,6 +176,47 @@ final class MetaReminderRules
         $out['lines'] = array_map(fn ($b) => ['label' => trim($b['code'] . ' · ' . ($b['product'] ?? '')), 'value' => $b['pieces'] === 1 ? '1 pieza' : "{$b['pieces']} piezas",
             'note' => $b['kind']], $list);
         $out['actions'] = [['label' => $n === 1 ? 'Revisar' : "Revisar los {$n}", 'review' => true]];
+    }
+
+    /**
+     * tienda-12 (dueño, 14/12/2026: un test de landing perdido crea la tarea): «Vuelve a la landing anterior de X (L0105)», con
+     * los números del test y cómo volver. Con varios, una sola tarea con una línea por test. Lo confirmado hoy sigue en la
+     * lista (la marca de hoy la muestra hecha); un test que perdió después de que el dueño marcó la tarea lo dice: hoy la
+     * marca gana y ese test sale mañana.
+     *
+     * @param ?array{pending: list<array>, confirmed_today: list<array>} $reverts
+     */
+    private static function landingRevert(array &$out, ?array $reverts): void
+    {
+        $pending = $reverts['pending'] ?? [];
+        $confirmed = $reverts['confirmed_today'] ?? [];
+        if ($pending === [] && $confirmed === []) {
+            $out['hidden'] = true;
+
+            return;
+        }
+        $all = [...array_map(fn ($t) => $t + ['state' => 'pending'], $pending), ...array_map(fn ($t) => $t + ['state' => 'confirmed', 'after_mark' => false], $confirmed)];
+        usort($all, fn ($a, $b) => [$a['tested_at'], $a['code']] <=> [$b['tested_at'], $b['code']]);
+        $afterMark = fn (array $t) => 'Perdió a las ' . self::hour($t['tested_at']) . ', después de que marcaste la tarea: sale otra vez mañana.';
+        $out['link'] = self::LANDINGS_LINK;
+        $many = count($all) > 1;
+        $out['actions'] = [['label' => $many ? 'Ya las cambié' : 'Ya la cambié', 'mark' => 'done'], ['label' => 'Ir a encargos de landing', 'link' => self::LANDINGS_LINK]];
+        if (!$many) {
+            $t = $all[0];
+            $out['title'] = "Vuelve a la landing anterior de {$t['product']} ({$t['code']})";
+            $out['details'] = trim('El test perdió: ' . trim((string) $t['numbers']) . ' La nueva vende menos con los mismos anuncios. ' . trim((string) $t['how'])
+                . ' Cuando la hayas cambiado, toca «Ya la cambié».' . (!empty($t['after_mark']) ? ' ' . $afterMark($t) : ''));
+
+            return;
+        }
+        $n = count($all);
+        $out['title'] = "Vuelve a las landings anteriores ({$n})";
+        $out['details'] = "{$n} tests de landing perdieron: la nueva vende menos. Cuando las hayas cambiado todas, toca «Ya las cambié».";
+        $out['lines'] = array_map(fn (array $t) => [
+            'label' => $t['code'] . ' · ' . $t['product'],
+            'value' => $t['state'] === 'confirmed' ? 'Ya volviste' : 'Perdió',
+            'note' => !empty($t['after_mark']) ? $afterMark($t) : $t['how'],
+        ], $all);
     }
 
     /** .233: cómo se dice cada estado de una relectura en el título y en su línea. */
@@ -557,6 +600,12 @@ final class MetaReminderRules
         $d = self::$zones ? CarbonImmutable::parse($at, self::$zones[0])->setTimezone(self::$zones[1]) : CarbonImmutable::parse($at);
 
         return Schedule::dayName($d->toDateString()) . ' a las ' . $d->format('G:i');
+    }
+
+    /** "10:00" (en la hora del dueño, como when()). */
+    private static function hour(string $at): string
+    {
+        return (self::$zones ? CarbonImmutable::parse($at, self::$zones[0])->setTimezone(self::$zones[1]) : CarbonImmutable::parse($at))->format('G:i');
     }
 
     private static function join(array $parts, string $and = ' y '): string

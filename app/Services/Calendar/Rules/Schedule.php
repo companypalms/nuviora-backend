@@ -40,7 +40,8 @@ final class Schedule
 
     public const WEEKDAYS = [1 => 'lunes', 2 => 'martes', 3 => 'miércoles', 4 => 'jueves', 5 => 'viernes', 6 => 'sábado', 7 => 'domingo'];
 
-    private const SYSTEM_REPEATS = ['daily', 'last_workday'];
+    /** Los que solo usan los recordatorios del sistema. 'all_days' (tienda-11): todos los días, también el domingo, sin correrse. */
+    private const SYSTEM_REPEATS = ['daily', 'last_workday', 'all_days'];
 
     /**
      * Las apariciones de un patrón que se muestran entre dos días (incluidos), ya corridas por la regla del domingo.
@@ -151,6 +152,7 @@ final class Schedule
             'monthly' => self::monthlyLabel((int) ($pattern['day'] ?? $start->day)),
             'twice_monthly' => 'El 15 y el último de cada mes',
             'daily' => 'De lunes a sábado',
+            'all_days' => 'Todos los días, también el domingo',
             'last_workday' => 'El último día hábil de cada mes',
             default => '',
         };
@@ -213,6 +215,11 @@ final class Schedule
                     if (!$d->isSunday()) {
                         $days[] = $d;
                     }
+                }
+                break;
+            case 'all_days':
+                for ($d = $lo; $d->lte($hi); $d = $d->addDay()) {
+                    $days[] = $d;
                 }
                 break;
             case 'monthly':

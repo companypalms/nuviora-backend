@@ -129,7 +129,7 @@ class Calendar
         // .108: el reloj de cada tarea; la que se dejó "Más tarde" va al final de su etapa
         $timers = $this->timersOf(array_merge($items, $overdue, $resolved));
         $later = fn (array $i) => $i + ['later' => $timers[self::planKeyOf($i)]['later_at'] ?? null];
-        $score = $this->score($items, $overdue, $pending, $now);
+        $score = $this->score($items, $overdue, $now);
 
         return [
             'date' => $today->toDateString(),
@@ -499,12 +499,15 @@ class Calendar
      * .108: lo de hoy en números de verdad (hechas a tiempo con el reloj y la racha), y el resumen del día guardado (de ahí
      * sale la racha de mañana). El día queda completo cuando no falta nada, ni de hoy ni atrasado.
      */
-    private function score(array $items, array $overdue, int $pending, CarbonImmutable $now): array
+    private function score(array $items, array $overdue, CarbonImmutable $now): array
     {
         $today = $now->toDateString();
         $finished = CalendarTimer::whereBetween('finished_at', [$now->startOfDay(), $now->endOfDay()])->get(['on_time']);
         $onTime = $finished->where('on_time', true)->count();
-        $allDone = $items !== [] && $pending === 0 && $overdue === [];
+        // Dueño, 15/12/2026: «La landing no abre» no cuenta para la racha: no frena el día completo y, sola (un domingo), no
+        // lo hace completo (ReminderRules::countsForStreak)
+        $counted = array_filter($items, fn ($i) => ReminderRules::countsForStreak($i['item_key']));
+        $allDone = $counted !== [] && $overdue === [] && !array_filter($counted, fn ($i) => $i['status'] === 'pending' && !($i['optional'] ?? false));
         $day = CalendarDay::whereDate('date', $today)->first() ?? new CalendarDay(['date' => $today]);
         $day->fill([
             'total' => count($items),

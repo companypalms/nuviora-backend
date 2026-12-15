@@ -4,6 +4,7 @@ namespace App\Services\Meta\Landings;
 
 use App\Models\LandingTask;
 use App\Models\MetaAdLandingChange;
+use App\Services\Calendar\Calendar;
 use App\Services\Meta\Decisions\DecisionSettings;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -28,10 +29,20 @@ class LandingTestTracker
     {
         $now ??= now();
         $done = 0;
+        $lost = 0;
         foreach (LandingTask::where('status', 'testing')->whereNotNull('published_at')->whereNotNull('test_landing_id')->get() as $task) {
             $result = $this->evaluate($task, $now);
+            // tienda-12 (dueño, 14/12/2026: un test de landing perdido crea la tarea): el que pierde lleva la marca de volver a la
+            // anterior, y «Tu día» lo muestra (LandingReverts). Los que perdieron antes no la tienen: no salen
+            if ($result['done'] && $result['state'] === 'lost') {
+                $result['revert'] = true;
+                $lost++;
+            }
             $task->forceFill(['result' => $result] + ($result['done'] ? ['status' => 'tested', 'tested_at' => $now, 'status_at' => $now, 'status_by' => null] : []))->save();
             $done += $result['done'] ? 1 : 0;
+        }
+        if ($lost > 0) {
+            Calendar::forgetToday();
         }
 
         return $done;
