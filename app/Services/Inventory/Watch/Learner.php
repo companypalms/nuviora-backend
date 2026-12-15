@@ -119,9 +119,11 @@ class Learner
     {
         $shorts = $this->shortages($agencyId, $from);
         $value = round($shorts->sum(fn ($c) => (int) $c->quantity * AgencyCharges::salePrice($c)), 2);
-        $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RETURN_KINDS)->where('created_at', '>=', $from)
+        // S1 (inventario-4): la misma regla de «a tiempo» que el tablero de la agencia (CustodyCases::onTime)
+        $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RIDER_KINDS)->where('created_at', '>=', $from)
             ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at']);
-        $onTime = $returns->count() ? 100 * $returns->filter(fn ($c) => in_array($c->status, ['returned', 'reclaimed'], true) && (!$c->due_at || ($c->confirmed_at && $c->confirmed_at->lte($c->due_at))))->count() / $returns->count() : 100;
+        $rate = CustodyCases::onTime($returns);
+        $onTime = $rate['total'] ? 100 * $rate['on_time'] / $rate['total'] : 100;
         $receipts = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', Receipts::KINDS)->where('created_at', '>=', $from)->count();
         $real = DB::table('custody_alerts')->where('agency_id', $agencyId)->where('status', 'real')->where('created_at', '>=', $from)->count();
         $accuracy = StockCount::where('warehouse_id', $warehouseId)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
@@ -129,7 +131,7 @@ class Learner
 
         $points = [
             [min(40, $value / 10), $value > 0 ? 'Faltantes de 8 semanas: $' . number_format($value, 2, ',', '.') . ' (' . (int) $shorts->sum('quantity') . ' piezas)' : null],
-            [(100 - $onTime) * 0.2, $returns->count() ? 'Devoluciones a tiempo: ' . (int) round($onTime) . ' %' : null],
+            [(100 - $onTime) * 0.2, $rate['total'] ? 'Devoluciones a tiempo: ' . (int) round($onTime) . ' %' : null],
             [min(15, $receipts * 5), $receipts ? "Recepciones con diferencias: {$receipts}" : null],
             [min(20, $real * 10), $real ? "Alertas que resultaron reales: {$real}" : null],
             [(100 - $acc) * 0.15, $accuracy->isNotEmpty() ? 'Cuadra en sus conteos: ' . (int) round($acc) . ' %' : null],

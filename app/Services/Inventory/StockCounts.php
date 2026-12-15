@@ -388,9 +388,10 @@ class StockCounts
                 [$opens] = self::weeklyWindow(User::find($agencyId), self::nextWeekday()->addWeek());
             }
             $month = now()->startOfMonth();
-            $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RETURN_KINDS)->where('created_at', '>=', $month)
+            // S1 (inventario-4): también lo «Por confirmar»; «volvió a salir sin confirmar» ya no cuenta como a tiempo (CustodyCases::onTime)
+            $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RIDER_KINDS)->where('created_at', '>=', $month)
                 ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at']);
-            $onTime = $returns->filter(fn ($c) => in_array($c->status, ['returned', 'reclaimed'], true) && (!$c->due_at || ($c->confirmed_at && $c->confirmed_at->lte($c->due_at))))->count();
+            ['on_time' => $onTime, 'total' => $measured] = CustodyCases::onTime($returns);
             $shorts = CustodyCase::where('agency_id', $agencyId)->where('created_at', '>=', $month)
                 ->where(fn ($q) => $q->whereIn('kind', ['count_short', 'transfer_short', 'purchase_short'])->orWhereIn('status', ['lost', 'charged']))->get();
             $accepted = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
@@ -400,8 +401,8 @@ class StockCounts
                 // .206: el tablero de la agencia
                 'board' => [
                     'accuracy' => $accepted->isNotEmpty() ? (int) round((float) $accepted->avg()) : null,
-                    'returns_on_time' => $returns->count() ? (int) round(100 * $onTime / $returns->count()) : null,
-                    'returns' => $returns->count(),
+                    'returns_on_time' => $measured ? (int) round(100 * $onTime / $measured) : null,
+                    'returns' => $measured,
                     'receipt_issues' => CustodyCase::where('agency_id', $agencyId)->where('created_at', '>=', $month)->whereIn('kind', Receipts::KINDS)->count(),
                     'short_value' => round($shorts->sum(fn ($c) => (int) $c->quantity * AgencyCharges::salePrice($c)), 2),
                     'short_pieces' => (int) $shorts->sum('quantity'),
