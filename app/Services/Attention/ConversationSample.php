@@ -1,0 +1,114 @@
+<?php
+
+namespace App\Services\Attention;
+
+use App\Constants\OrderStatus;
+use App\Models\AttentionManualRun;
+use App\Models\WhatsappMessage;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * El «Manual de atención» (proyecto 4, etapa A): qué conversaciones lee la IA. Solo lee.
+ *
+ * - Pedidos de los últimos 60 días (nunca antes del 14/04/2026, cuando el sistema empezó a separar lo que escribe una
+ *   persona de lo automático) que terminaron en «Entregado» o «Cancelado», con vendedora y cliente.
+ * - De cada cliente, una sola conversación: la de su pedido más nuevo que sirva. Sirve si en esa conversación (ConversationText::
+ *   window) el cliente escribió algo y una persona le contestó (`outgoing_agent_message`).
+ * - Hasta 20 entregadas y 10 canceladas; como mucho 4 por vendedora y 8 por producto, para que el manual no sea el de una
+ *   sola vendedora o un solo producto. Las más nuevas primero.
+ * - Nunca un cliente que ya leyó otra lectura (las que no fallaron y no fueron de ejemplo), ni los de prueba («Prueba n8n…»,
+ *   los pedidos «#P…» de la copia local).
+ */
+final class ConversationSample
+{
+    public const DELIVERED = 20;
+    public const CANCELLED = 10;
+    public const PER_SELLER = 4;
+    public const PER_PRODUCT = 8;
+    public const DAYS = 60;
+    /** Desde este día el sistema guarda qué escribió una persona (`outgoing_agent_message`); antes, todo era «de la vendedora». */
+    public const SINCE = '2026-04-14';
+    /** Cuántos pedidos mira como mucho para encontrar las 30 (los más nuevos). */
+    private const SCAN = 3000;
+
+    /**
+     * @param  list<int>  $exclude  clientes que no se leen
+     * @return list<array{client_id: int, order_id: int, outcome: string, product_id: ?int, seller_id: int}>
+     */
+    public function pick(array $exclude = []): array
+    {
+        $statuses = DB::table('statuses')->whereIn('description', [OrderStatus::ENTREGADO, OrderStatus::CANCELADO])->pluck('description', 'id');
+        if ($statuses->isEmpty()) {
+            return [];
+        }
+        $since = now()->subDays(self::DAYS);
+        $floor = Carbon::parse(self::SINCE, config('app.timezone'));
+        if ($since->lt($floor)) {
+            $since = $floor;
+        }
+        $orders = DB::table('orders')->whereIn('status_id', $statuses->keys()->all())->whereNotNull('agent_id')->whereNotNull('client_id')
+            ->where('created_at', '>=', $since)
+            ->when($exclude !== [], fn ($q) => $q->whereNotIn('client_id', $exclude))
+            ->where(fn ($q) => $q->whereNull('name')->orWhere('name', 'not like', '#P%'))
+            ->orderByDesc('created_at')->orderByDesc('id')->limit(self::SCAN)
+            ->get(['id', 'client_id', 'agent_id', 'status_id', 'created_at', 'updated_at']);
+        if ($orders->isEmpty()) {
+            return [];
+        }
+        $testClients = DB::table('clients')->whereIn('id', $orders->pluck('client_id')->unique()->all())
+            ->where(fn ($q) => $q->where('first_name', 'like', 'Prueba%')->orWhere('last_name', 'like', 'Prueba%'))->pluck('id')->flip();
+        $products = DB::table('order_products')->whereIn('order_id', $orders->pluck('id')->all())->orderBy('id')->get(['order_id', 'product_id'])
+            ->groupBy('order_id')->map(fn ($rows) => (int) $rows->first()->product_id);
+
+        $caps = ['delivered' => self::DELIVERED, 'cancelled' => self::CANCELLED];
+        $count = ['delivered' => 0, 'cancelled' => 0];
+        $perSeller = [];
+        $perProduct = [];
+        $taken = [];
+        $out = [];
+        foreach ($orders as $o) {
+            if ($count['delivered'] >= $caps['delivered'] && $count['cancelled'] >= $caps['cancelled']) {
+                break;
+            }
+            $outcome = $statuses[$o->status_id] === OrderStatus::ENTREGADO ? 'delivered' : 'cancelled';
+            $product = $products[$o->id] ?? null;
+            if (isset($taken[$o->client_id]) || isset($testClients[$o->client_id]) || $count[$outcome] >= $caps[$outcome]
+                || ($perSeller[$o->agent_id] ?? 0) >= self::PER_SELLER || ($product && ($perProduct[$product] ?? 0) >= self::PER_PRODUCT)
+                || !$this->answered($o)) {
+                continue;
+            }
+            $taken[$o->client_id] = true;
+            $count[$outcome]++;
+            $perSeller[$o->agent_id] = ($perSeller[$o->agent_id] ?? 0) + 1;
+            if ($product) {
+                $perProduct[$product] = ($perProduct[$product] ?? 0) + 1;
+            }
+            $out[] = ['client_id' => (int) $o->client_id, 'order_id' => (int) $o->id, 'outcome' => $outcome, 'product_id' => $product, 'seller_id' => (int) $o->agent_id];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Los clientes que ya leyó una lectura que cuenta: las de verdad que terminaron o siguen leyendo. Las de ejemplo (la PC
+     * de pruebas) y las que fallaron no cuentan: esas conversaciones se pueden volver a leer.
+     *
+     * @return list<int>
+     */
+    public static function alreadyRead(): array
+    {
+        return AttentionManualRun::where('example', false)->where('status', '!=', AttentionManualRun::FAILED)->pluck('client_ids')
+            ->flatten()->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+    }
+
+    /** En la conversación de ese pedido, el cliente escribió y una persona le contestó. */
+    private function answered(object $order): bool
+    {
+        [$from, $to] = ConversationText::window($order);
+        $base = fn () => DB::table('whatsapp_messages')->whereBetween('created_at', [$from, $to])
+            ->where(fn ($q) => $q->where('client_id', $order->client_id)->orWhere('order_id', $order->id));
+
+        return $base()->where('message_type', WhatsappMessage::TYPE_AGENT)->exists() && $base()->where('is_from_client', true)->exists();
+    }
+}

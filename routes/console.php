@@ -89,6 +89,10 @@ try {
     Schedule::command('delivery:closures')->hourly()->withoutOverlapping(30); // .233: candado de 30 min
     Schedule::command('queue:work --queue=closures --stop-when-empty --tries=1 --timeout=420 --max-time=500')
         ->everyMinute()->withoutOverlapping(15)->runInBackground();
+    // El «Manual de atención» (la IA lee conversaciones de las vendedoras cuando el dueño lo pide): su propia fila, un trabajo
+    // por conversación (cada uno hasta 2 minutos). Termina cuando no hay nada; nunca corre solo de noche
+    Schedule::command('queue:work --queue=attention --stop-when-empty --tries=1 --timeout=120 --max-time=600')
+        ->everyMinute()->withoutOverlapping(15)->runInBackground();
     // Finanzas (Módulo 4 de Fran): la economía de cada orden se recalcula al minuto de cualquier cambio, y cada noche
     // se marcan todas por si algún cambio no pasó por los observers
     Schedule::command('finance:rebuild')->everyMinute()->withoutOverlapping(10)->runInBackground();

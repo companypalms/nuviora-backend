@@ -965,6 +965,14 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::delete('/exam/questions/{question}', [\App\Http\Controllers\StoreChatController::class, 'examDelete'])->whereNumber('question');
     });
 
+    // «IA en WhatsApp» › «Manual de atención» (proyecto 4, etapa A): la IA lee conversaciones de las vendedoras (tapadas) y el dueño
+    // aprueba cada tema. Solo el Admin. Leer: como mucho 3 por día y una a la vez (lo cuenta el controlador)
+    Route::middleware('role:Admin')->prefix('attention/manual')->group(function () {
+        Route::get('/', [\App\Http\Controllers\AttentionManualController::class, 'index']);
+        Route::post('/read', [\App\Http\Controllers\AttentionManualController::class, 'read'])->middleware('throttle:10,1');
+        Route::put('/items/{item}', [\App\Http\Controllers\AttentionManualController::class, 'update'])->whereNumber('item');
+    });
+
     // .164: nuestro formulario de pedido en la landing de la tienda (lo público va en routes/tienda.php). Solo el Admin
     Route::middleware('role:Admin')->prefix('store-form')->group(function () {
         Route::get('/', [\App\Http\Controllers\StoreFormController::class, 'index']);

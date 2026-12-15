@@ -47,6 +47,8 @@ final class AiHealth
         'reporte_inventario' => 'inventario',
         'radiografia_agencia' => 'inventario',
         'revision_plan' => 'plan de compras',
+        'conversacion_atencion' => 'manual de atención',
+        'manual_atencion' => 'manual de atención',
     ];
 
     private const HOST = 'api.openai.com';
