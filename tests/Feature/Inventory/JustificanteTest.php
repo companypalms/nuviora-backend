@@ -340,3 +340,42 @@ it('el tablero de cada agencia en «Conteos de las agencias»', function () {
     $board = collect(app(StockCounts::class)->overview()['agencies'])->firstWhere('agency_id', 4)['board'];
     expect($board['accuracy'])->toBe(100)->and($board['to_charge'])->toBe(0);
 });
+
+// Ajuste del dueño (15/12/2026): si el motorizado que tenía la pieza cambió de nombre después en «Mis motorizados», el
+// justificante (en pantalla y en PDF) dice el nombre con que salió y, entre paréntesis, el de hoy: «Pedro (hoy: Pedro G.)».
+describe('el justificante con el motorizado renombrado', function () {
+    beforeEach(function () {
+        (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
+        (require database_path('migrations/2026_12_15_090445_s7_agency_riders_brake_and_agreement.php'))->up();
+        jsPedido(12, ['Asignar a agencia', 'Asignado a repartidor', 'Cancelado']); // salió con el motorizado y volvió: «Por devolver»
+        DB::table('agency_riders')->insert(['id' => 31, 'agency_id' => 4, 'name' => 'Pedro', 'phone' => '0414-1234567', 'phone_key' => '4141234567',
+            'created_at' => now()->subDays(5), 'updated_at' => now()->subDays(5)]);
+        $this->vuelta = CustodyCase::where('order_id', 12)->firstOrFail();
+        $this->vuelta->forceFill(['rider_name' => 'Pedro', 'agency_rider_id' => 31])->save();
+    });
+
+    it('sin cambio de nombre dice el nombre con que salió', function () {
+        $s = app(CustodyStatement::class)->forCase($this->vuelta->fresh());
+        expect($s['kind'])->toBe('history')->and($s['rider'])->toBe('Pedro');
+    });
+
+    it('si después le corrigieron el nombre, dice el de entonces y el de hoy', function () {
+        DB::table('agency_riders')->where('id', 31)->update(['name' => 'Pedro G.']);
+        $s = app(CustodyStatement::class)->forCase($this->vuelta->fresh());
+        expect($s['rider'])->toBe('Pedro (hoy: Pedro G.)');
+        // lo mismo para la agencia y en el PDF
+        expect(app(CustodyStatement::class)->forCase($this->vuelta->fresh(), true)['rider'])->toBe('Pedro (hoy: Pedro G.)');
+        $html = view('custody.statement-pdf', ['s' => $s, 'today' => '15/12/2026'])->render();
+        expect($html)->toContain('Lo tenía el motorizado: Pedro (hoy: Pedro G.)');
+    });
+
+    it('solo mayúsculas o espacios distintos no es otro nombre; y sin la fila de «Mis motorizados», el nombre con que salió', function () {
+        DB::table('agency_riders')->where('id', 31)->update(['name' => 'pedro ']);
+        expect(app(CustodyStatement::class)->forCase($this->vuelta->fresh())['rider'])->toBe('Pedro');
+        DB::table('agency_riders')->where('id', 31)->update(['name' => 'Pedro G.']);
+        $this->vuelta->forceFill(['agency_rider_id' => null])->save();
+        expect(app(CustodyStatement::class)->forCase($this->vuelta->fresh())['rider'])->toBe('Pedro');
+        $this->vuelta->forceFill(['agency_rider_id' => 999])->save(); // una fila que ya no existe
+        expect(app(CustodyStatement::class)->forCase($this->vuelta->fresh())['rider'])->toBe('Pedro');
+    });
+});

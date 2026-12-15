@@ -2,6 +2,7 @@
 
 namespace App\Services\Inventory;
 
+use App\Models\AgencyRider;
 use App\Models\CustodyCase;
 use App\Models\InventoryTransfer;
 use App\Models\Order;
@@ -9,6 +10,8 @@ use App\Models\ProductVariant;
 use App\Models\StockCount;
 use App\Models\StockCountLine;
 use App\Models\User;
+use App\Services\Agencies\AgencyRiderList;
+use App\Services\Agencies\AgencyRiders;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Illuminate\Support\Carbon;
@@ -40,7 +43,8 @@ class CustodyStatement
             'agency' => $agency,
             'piece' => $piece,
             'why' => (string) $case->why,
-            'rider' => $case->rider_name, // .224: quién tenía la pieza (null: sin motorizado anotado)
+            // .224: quién tenía la pieza (null: sin motorizado anotado); ajuste del 15/12/2026: con su nombre de hoy si cambió
+            'rider' => $this->riderText($case),
             'missing' => $missing,
             'price' => round($price, 2),
             'value' => round($missing * $price, 2),
@@ -233,7 +237,7 @@ class CustodyStatement
                     $e['kind'] === 'undone' && $qty > 0 => [-$qty, "Se deshizo la confirmación: {$source}"],
                     $e['kind'] === 'reclaimed' && $qty > 0 => [$qty, "Volvió y salió otra vez con su pedido: {$source}"],
                     // P1S2 (P1): la pieza en «Falta» (la tiene el motorizado) no cuenta en el estante, y vuelve si aparece
-                    $e['kind'] === 'owed_short' && $qty > 0 => [-$qty, "Falta: {$source} (la tiene " . ($case->rider_name ?? 'el motorizado') . '): no está en el estante'],
+                    $e['kind'] === 'owed_short' && $qty > 0 => [-$qty, "Falta: {$source} (la tiene " . ($this->riderText($case) ?? 'el motorizado') . '): no está en el estante'],
                     $e['kind'] === 'owed_short_back' && $qty > 0 => [$qty, "Volvió la pieza que faltaba: {$source}"],
                     $e['kind'] === 'decided' && ($e['decision'] ?? null) === 'origin' && $qty > 0 => [$qty, "Se quedó en el origen: {$source}"],
                     $e['kind'] === 'opened' && $case->kind === 'count_short' && (int) $case->count_id !== (int) $excludeCount
@@ -276,6 +280,31 @@ class CustodyStatement
             'adjustment' => preg_match('/Old:\s*(-?\d+),\s*New:\s*(-?\d+)/', (string) $m->notes, $hit) ? (int) $hit[2] - (int) $hit[1] : 0,
             default => 0,
         };
+    }
+
+    /**
+     * Ajuste del dueño (15/12/2026): quién tenía la pieza, como se lee en el justificante. El nombre con que salió
+     * (custody_cases.rider_name) y, si después la agencia le corrigió el nombre en «Mis motorizados», entre paréntesis el de
+     * hoy: «Pedro (hoy: Pedro G.)». El de hoy sale de la fila que la pieza copió del pedido al abrirse (agency_rider_id, S6).
+     * Solo mayúsculas o espacios distintos no es otro nombre. Sin fila (piezas de antes de la lista, o la lista apagada) o con
+     * una fila que ya no existe: solo el nombre con que salió. Null: sin motorizado anotado.
+     * Lo mínimo a propósito: la regla de quién tiene cada pieza (Agencies\RiderOwners) llega con la rama del motorizado
+     * renombrado; cuando esté en main, este nombre de hoy puede salir de RiderOwners::label (que también resuelve las piezas
+     * guardadas solo con el nombre).
+     */
+    private function riderText(CustodyCase $case): ?string
+    {
+        $then = $case->rider_name !== null ? AgencyRiders::clean((string) $case->rider_name) : null;
+        $rowId = (int) ($case->getAttribute('agency_rider_id') ?? 0);
+        if ($then === null || $rowId <= 0 || !AgencyRiderList::ready()) {
+            return $then;
+        }
+        $today = AgencyRiders::clean(AgencyRider::whereKey($rowId)->value('name'));
+        if ($today === null || AgencyRiders::key($today) === AgencyRiders::key($then)) {
+            return $then;
+        }
+
+        return "{$then} (hoy: {$today})";
     }
 
     private function piece(int $productId, ?int $variantId): string
