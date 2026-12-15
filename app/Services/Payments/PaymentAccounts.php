@@ -172,9 +172,9 @@ class PaymentAccounts
 
     /**
      * Las órdenes abiertas de esas cuentas: tienen un pago por pago móvil, no están entregadas, canceladas ni rechazadas, no
-     * pagaron por adelantado y no tienen un comprobante en Bs aceptado (el mismo «aceptado» de la conciliación,
-     * DayBuilder::accepted). Las que ya le pagaron a la cuenta se quedan con ella: si se movieran, la conciliación buscaría su
-     * pago en el extracto de la otra cuenta.
+     * pagaron por adelantado y no tienen un comprobante en Bs aceptado (acceptedBs). Las que ya le pagaron a la cuenta se quedan
+     * con ella: si se movieran, la conciliación buscaría su pago en el extracto de la otra cuenta y el cliente que ya pagó
+     * recibiría la cuenta nueva en «Antes de recibir».
      */
     public function openOrders(array $accountIds): Builder
     {
@@ -267,11 +267,18 @@ class PaymentAccounts
             ->whereDoesntHave('status', fn ($q) => $q->whereIn('description', self::CLOSED));
     }
 
-    /** Un comprobante en Bs que el sistema da por recibido: cuadra, cuadra con advertencia o lo aprobó administración. */
+    /**
+     * Un comprobante en Bs que el sistema da por recibido: cuadra, cuadra con advertencia o lo aprobó administración (el mismo
+     * «aceptado» de la conciliación, DayBuilder::accepted). Plan «.236» (revisión): también el que administración aprobó sin que
+     * la IA dijera qué era («Sin revisar» o «No se lee»): en una orden que paga por pago móvil, ese es el pago a su cuenta (la
+     * conciliación lo cuenta como pago sin datos). Una foto aprobada de efectivo, Zelle u otra cosa no es un pago a la cuenta.
+     */
     private static function acceptedBs($query): void
     {
-        $query->whereIn('kind', ['pago_movil', 'transferencia'])
-            ->where(fn ($q) => $q->whereIn('status', [ReceiptCheck::OK, ReceiptCheck::WARNING])->orWhereNotNull('reviewed_at'));
+        $query->where(fn ($q) => $q
+            ->where(fn ($read) => $read->whereIn('kind', ['pago_movil', 'transferencia'])
+                ->where(fn ($s) => $s->whereIn('status', [ReceiptCheck::OK, ReceiptCheck::WARNING])->orWhereNotNull('reviewed_at')))
+            ->orWhere(fn ($unread) => $unread->whereNotNull('reviewed_at')->where(fn ($k) => $k->whereNull('kind')->orWhere('kind', 'ilegible'))));
     }
 
     private function assign(Order $order, CompanyAccount $account, ?int $userId, ?CompanyAccount $from = null): void

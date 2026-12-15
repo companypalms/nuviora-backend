@@ -87,6 +87,28 @@ describe('«Pasar sus órdenes abiertas a otra cuenta» (dinero-17)', function (
         ($this->mover)($this->c)->assertOk()->assertJson(['moved' => 0, 'message' => 'No le quedan órdenes abiertas.']);
     });
 
+    it('la que administración aprobó a mano sin que la IA la leyera también ya pagó y se queda (revisión)', function () {
+        // #1 quedó «Sin revisar» (OpenAI caído) y #6 «No se lee»; las dos las aprobó administración. #2 tiene aprobada una foto de
+        // efectivo: eso no es un pago a la cuenta, así que sigue abierta
+        CB::revision(Order::find($this->o[1]), 'error', [], ['kind' => null, 'reviewed_by' => 1, 'reviewed_at' => '2026-12-11 09:00:00']);
+        CB::revision(Order::find($this->o[6]), 'unreadable', [], ['kind' => 'ilegible', 'reviewed_by' => 1, 'reviewed_at' => '2026-12-11 09:00:00']);
+        CB::revision(Order::find($this->o[2]), 'fail', [], ['kind' => 'efectivo', 'reviewed_by' => 1, 'reviewed_at' => '2026-12-11 09:00:00']);
+        expect(app(PaymentAccounts::class)->paidToAccount($this->a))->toBe(3);
+
+        Sanctum::actingAs($this->admin);
+        ($this->mover)($this->c)->assertOk()->assertJson(['moved' => 1, 'kept' => 3]);
+        expect(($this->cuentaDe)(2))->toBe($this->c)
+            ->and(($this->cuentaDe)(1))->toBe($this->a)
+            ->and(($this->cuentaDe)(6))->toBe($this->a);
+    });
+
+    it('una sin aprobar que la IA no leyó sigue abierta y pasa', function () {
+        CB::revision(Order::find($this->o[1]), 'error', [], ['kind' => null]);
+        Sanctum::actingAs($this->admin);
+        ($this->mover)($this->c)->assertOk()->assertJson(['moved' => 3, 'kept' => 1]);
+        expect(($this->cuentaDe)(1))->toBe($this->c);
+    });
+
     it('repartidas entre las que reciben: cada una a la que menos Bs lleva hoy', function () {
         Sanctum::actingAs($this->admin);
         ($this->mover)(null)->assertOk()->assertJson(['moved' => 3, 'kept' => 1])
