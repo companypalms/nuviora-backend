@@ -19,6 +19,11 @@
  * botón de pedir por WhatsApp). Una página abierta más de un día pide una firma nueva y vuelve a enviar. Un reenvío con
  * cambios lo dice ("Guardamos lo que cambiaste"). Un producto "En testeo" (no_stock_ok) sale en todas sus ciudades: donde no
  * hay stock solo se paga al recibir, sin decirle nada distinto al cliente.
+ * Ofertas por ciudad (dueño, 15/12/2026, «apruebo todo»): manda la ciudad del cliente (offers_by_city). Su lugar sale si
+ * alcanza para la oferta más chica, y la lista ya no cambia con la oferta ni con la talla. Al elegirlo, quedan solo las ofertas
+ * y tallas que ese almacén puede despachar hoy (las demás, en gris); si la suya no alcanza, se la cambiamos por la más grande
+ * que sí hay y se lo decimos en una línea debajo de su lugar. Nunca cuánto stock hay. Un producto en testeo no pone nada en
+ * gris. Si algo de esto falla después de dibujarse, esa página sigue como antes (sin gris), nunca a medias.
  */
 (function () {
   'use strict';
@@ -209,6 +214,9 @@
       '#nuviora-pedido .nvf-badge{display:inline-block;margin-top:6px;background:var(--nvf-badge);color:var(--nvf-badge-text);font-size:12px;font-weight:700;padding:3px 8px;border-radius:4px}' +
       '#nuviora-pedido .nvf-price{text-align:right;font-weight:800;font-size:16px;white-space:nowrap}' +
       '#nuviora-pedido .nvf-saving{display:block;font-size:11.5px;font-weight:600;color:var(--nvf-on)}' +
+      /* Ofertas por ciudad: la oferta que en su lugar no hay, en gris (no se puede elegir) */
+      '#nuviora-pedido .nvf-offer.is-off{opacity:.5;cursor:not-allowed}' +
+      '#nuviora-pedido .nvf-offer-off{display:block;font-size:12px;color:var(--nvf-label);margin-top:4px}' +
       '#nuviora-pedido .nvf-label{color:var(--nvf-label);font-weight:600;font-size:15px;margin:4px 0 8px}' +
       '#nuviora-pedido .nvf-ship{display:flex;align-items:center;gap:12px;border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);padding:14px 16px;margin-bottom:18px}' +
       '#nuviora-pedido .nvf-dot{width:18px;height:18px;border-radius:50%;border:5px solid var(--nvf-text);flex:none}' +
@@ -325,8 +333,10 @@
     var pay = cfg.pay || {};
     var courierCfg = cfg.courier && cfg.courier.companies && cfg.courier.companies.length ? cfg.courier : null;
     // where = { kind: 'cod', id, name } (delivery) o { kind: 'courier', state } (encomienda); payment = cod, pago_movil o asesora
-    var state = { offer: 0, express: false, where: null, payment: 'cod', company: null, receipt: null, account: null };
+    // wanted: la última oferta que tocó el cliente (si en su lugar no alcanza, offer es otra; si cambia de lugar, vuelve a esta)
+    var state = { offer: 0, wanted: 0, express: false, where: null, payment: 'cod', company: null, receipt: null, account: null };
     cfg.offers.forEach(function (o, i) { if (o.is_default) state.offer = i; });
+    state.wanted = state.offer;
     if (cfg.font) document.head.appendChild(el('link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(cfg.font) + ':wght@400;600;700;800&display=swap' }));
     document.head.appendChild(el('style', { id: 'nvf-style', text: css(cfg) }));
 
@@ -343,15 +353,19 @@
     var offers = el('div', { class: 'nvf-offers', role: 'radiogroup', 'aria-label': t.step_offer });
     var offerNodes = cfg.offers.map(function (o, i) {
       var input = el('input', { type: 'radio', name: 'nvf-offer', value: String(i), 'aria-label': o.title });
+      var off = el('small', { class: 'nvf-offer-off', hidden: true }); // «No disponible en {lugar}»
       var node = el('label', { class: 'nvf-offer' }, [
         input,
         cfg.product.image ? el('img', { src: cfg.product.image, alt: '', loading: 'lazy' }) : null,
-        el('div', { class: 'nvf-offer-main' }, [el('div', { class: 'nvf-offer-title', text: o.title }), o.badge ? el('span', { class: 'nvf-badge', text: o.badge }) : null]),
+        el('div', { class: 'nvf-offer-main' }, [el('div', { class: 'nvf-offer-title', text: o.title }), o.badge ? el('span', { class: 'nvf-badge', text: o.badge }) : null, off]),
         el('div', { class: 'nvf-price' }, [bs(o.price_bs), o.saving_bs ? el('span', { class: 'nvf-saving', text: fill(t.saving, { ahorro: bs(o.saving_bs) }) }) : null])
       ]);
-      input.addEventListener('change', function () { state.offer = i; touched('offer'); refreshStock(); update(); });
+      var pickOffer = function () { state.offer = i; state.wanted = i; touched('offer'); refreshStock(); update(); };
+      input.addEventListener('change', function () { if (state.offer !== i || state.wanted !== i) pickOffer(); });
+      // Ofertas por ciudad: tocar la que el formulario ya le eligió (no hay «change»: ya estaba marcada) también la hace suya
+      input.addEventListener('click', function () { if (byCity() && state.wanted !== i && !input.disabled) pickOffer(); });
       offers.appendChild(node);
-      return { node: node, input: input };
+      return { node: node, input: input, off: off };
     });
     var size = null;
     if (cfg.variants.length) {
@@ -385,6 +399,8 @@
     form.appendChild(row('name', t.name_label, 'name', f.name, true));
     form.appendChild(row('phone', t.phone_label, 'phone', f.phone, true));
     form.appendChild(row('where', t.where_label, 'pin', f.where, true));
+    // Ofertas por ciudad: si su oferta no alcanza en su lugar, aquí, debajo de lo último que tocó, le decimos cuál quedó
+    var offerNote = form.appendChild(el('div', { class: 'nvf-notice nvf-offer-note', role: 'status', hidden: true }));
     var hp = el('input', { name: 'website', tabindex: '-1', autocomplete: 'off' });
     form.appendChild(el('div', { class: 'nvf-hp', 'aria-hidden': 'true' }, [hp]));
 
@@ -609,6 +625,7 @@
       if (state.where && state.where.kind === 'cod' && state.payment === 'asesora') state.payment = 'cod';
       if (state.where && state.where.kind === 'courier' && state.payment === 'cod') state.payment = 'pago_movil';
       if (state.where && state.where.kind === 'courier' && state.company) { c.showAll = false; fillOffices(c.offices[state.company] || []); }
+      if (byCity()) refreshStock(); // Ofertas por ciudad: las ofertas y las tallas siguen el lugar elegido
       update();
     });
 
@@ -721,7 +738,100 @@
       f.where.value = keep;
       if (f.where.value !== keep) { f.where.value = ''; state.where = null; } // ya no se puede: que vuelva a elegir
     }
+    // Ofertas por ciudad (dueño, 15/12/2026, «apruebo todo»: «si en su ciudad no alcanza la oferta marcada, se la cambia sola
+    // por la más grande que sí hay, se lo dice en una línea y las demás quedan en gris»). Con offers_by_city, menos en un
+    // producto en testeo (no_stock_ok: se pide igual, nada en gris) y menos si ya falló en esta página (byCityBroken).
+    var byCityBroken = false;
+    function byCity() { return !!(cfg.offers_by_city && !cfg.no_stock_ok && !byCityBroken); }
+    // La oferta activa más chica (la manda el servidor; si no, la de menos unidades)
+    function minUnits() {
+      var m = Number(cfg.min_units);
+      return m >= 1 ? m : Math.min.apply(null, cfg.offers.map(function (o) { return o.units; }));
+    }
+    // El lugar elegido, con lo que puede despachar hoy y su nombre para los avisos (null: sin lugar)
+    function here() {
+      var w = state.where;
+      if (!w) return null;
+      if (w.kind === 'courier') return courierCfg ? { stock: courierCfg.stock, name: t.place_courier } : null;
+      var city = cfg.cities.filter(function (x) { return x.id === w.id; })[0];
+      return city ? { stock: city.stock, name: city.name } : null;
+    }
+    // La oferta que queda: la que tocó, si alcanza; si no, la más grande que sí alcanza (por debajo de la suya); si no hay, la
+    // más chica que alcance. -1 si ninguna.
+    function choose(ok) {
+      var w = state.wanted;
+      if (ok[w]) return w;
+      var wu = cfg.offers[w] ? cfg.offers[w].units : Infinity;
+      var best = -1;
+      ok.forEach(function (yes, i) {
+        if (yes && cfg.offers[i].units < wu && (best < 0 || cfg.offers[i].units > cfg.offers[best].units)) best = i;
+      });
+      if (best < 0) ok.forEach(function (yes, i) { if (yes && (best < 0 || cfg.offers[i].units < cfg.offers[best].units)) best = i; });
+      return best;
+    }
+    function refreshHere() {
+      // lo que no se puede entregar en ninguna parte sigue sin salir (como antes)
+      offerNodes.forEach(function (n, i) { n.node.hidden = !canSell(cfg.offers[i].units, null); });
+      var min = minUnits();
+      // la lista de lugares, con la oferta más chica: ya no cambia con la oferta ni con la talla
+      fillWhere(places(min, null));
+      var h = here();
+      var vid = size && size.value ? Number(size.value) : null;
+      // la talla manda sobre la oferta: si con su talla no alcanza ni la más chica en su lugar, se borra y se lo decimos
+      if (h && vid && !enough(h.stock, min, vid)) {
+        var gone = cfg.variants.filter(function (v) { return v.id === vid; })[0];
+        var sizeText = fill(t.size_not_here, { talla: gone ? gone.title : '', lugar: h.name });
+        size.value = '';
+        vid = null;
+        setTimeout(function () { bad('size', sizeText); }, 0); // el change de la fila de la talla lo limpiaría antes
+      }
+      // cada oferta: en gris la que en su lugar no alcanza (con su talla)
+      var ok = offerNodes.map(function (n, i) { return !n.node.hidden && (!h || enough(h.stock, cfg.offers[i].units, vid)); });
+      offerNodes.forEach(function (n, i) {
+        var off = !!h && !n.node.hidden && !ok[i];
+        n.node.classList.toggle('is-off', off);
+        n.input.disabled = off;
+        n.off.textContent = off ? fill(t.offer_not_here, { lugar: h.name }) : '';
+        n.off.hidden = !off;
+      });
+      var pick = choose(ok);
+      if (pick < 0) { // ninguna alcanza (no debería pasar: su lugar sale si alcanza la más chica): como antes, la primera que sale
+        pick = state.offer;
+        for (var j = 0; offerNodes[pick].node.hidden && j < offerNodes.length; j++) { if (!offerNodes[j].node.hidden) pick = j; }
+      }
+      state.offer = pick;
+      // el aviso: solo si la que tocó se puede pedir en otra parte, pero no en su lugar
+      var changed = !!h && pick !== state.wanted && !offerNodes[state.wanted].node.hidden && !ok[state.wanted];
+      if (changed) offerNote.textContent = fill(t.offer_changed, { lugar: h.name, oferta: cfg.offers[pick].title });
+      offerNote.hidden = !changed;
+      // las tallas: «Agotada» la que no alcanza ni para la más chica (en su lugar o, sin lugar, en ninguna parte)
+      if (size) {
+        cfg.variants.forEach(function (v, i) {
+          var can = h ? enough(h.stock, min, v.id) : canSell(min, v.id);
+          var opt = size.options[i + 1];
+          opt.disabled = !can;
+          opt.textContent = can ? v.title : v.title + ' · ' + t.size_sold_out;
+        });
+        if (size.value && size.options[size.selectedIndex].disabled) size.value = '';
+      }
+    }
+    // Si lo nuevo falló: nada en gris ni apagado, y esa página sigue como antes
+    function clearHere() {
+      offerNodes.forEach(function (n) {
+        try { n.node.classList.remove('is-off'); n.input.disabled = false; n.off.hidden = true; } catch (e) { /* nada */ }
+      });
+      try { offerNote.hidden = true; } catch (e) { /* nada */ }
+    }
     function refreshStock() {
+      if (byCity()) {
+        try {
+          refreshHere();
+          return;
+        } catch (e) {
+          byCityBroken = true;
+          clearHere();
+        }
+      }
       offerNodes.forEach(function (n, i) { n.node.hidden = !canSell(cfg.offers[i].units, null); });
       if (offerNodes[state.offer].node.hidden) {
         for (var i = 0; i < offerNodes.length; i++) { if (!offerNodes[i].node.hidden) { state.offer = i; break; } }
@@ -838,9 +948,16 @@
             var units = cfg.offers[state.offer].units;
             var vid = size && size.value ? Number(size.value) : null;
             var where = r.j.courier ? courierCfg : cfg.cities.filter(function (x) { return state.where && x.id === state.where.id; })[0];
-            if (where && where.stock) {
-              if (vid) where.stock.sizes[vid] = Math.min(where.stock.sizes[vid] || 0, units - 1);
-              else where.stock.all = Math.min(where.stock.all, units - 1);
+            var lower = function (p) {
+              if (!p || !p.stock) return;
+              if (vid) p.stock.sizes[vid] = Math.min(p.stock.sizes[vid] || 0, units - 1);
+              else p.stock.all = Math.min(p.stock.all, units - 1);
+            };
+            lower(where);
+            // Ofertas por ciudad: las encomiendas salen de una ciudad con delivery; si se agotó en una, también en la otra
+            if (byCity() && courierCfg && courierCfg.city_id) {
+              if (r.j.courier) lower(cfg.cities.filter(function (x) { return x.id === courierCfg.city_id; })[0]);
+              else if (where && where.id === courierCfg.city_id) lower(courierCfg);
             }
             refreshStock();
             update();
