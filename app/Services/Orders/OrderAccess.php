@@ -56,4 +56,27 @@ final class OrderAccess
 
         return true;
     }
+
+    /**
+     * Quién escucha en vivo el chat de WhatsApp de un pedido (el canal orders.{id}): el Admin, el Gerente y el Master y la
+     * vendedora del pedido. CLIENTE (S4, el estudio de la seguridad del inventario: «la agencia nunca se entera de lo que
+     * respondió el cliente»): la agencia ya no, porque no usa el chat de WhatsApp (no tiene esa pestaña ni puede leer esos
+     * mensajes) y por ese canal le llegaba la respuesta a «¿Te lo entregaron?». Revisión: el repartidor de la logística propia
+     * tampoco (es el motorizado; su app no usa este canal y por REST no lee el chat).
+     */
+    public static function canListenToOrder(?User $user, int $orderId): bool
+    {
+        if (!$user) {
+            return false;
+        }
+        if (in_array($user->role?->description, ['Admin', 'Gerente', 'Master'], true)) {
+            return true;
+        }
+        $order = Order::find($orderId);
+        if (!$order) {
+            return false;
+        }
+
+        return (int) $order->agent_id === (int) $user->id;
+    }
 }

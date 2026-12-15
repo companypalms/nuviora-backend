@@ -123,6 +123,12 @@ class PaymentAccounts
     public function change(Order $order, CompanyAccount $account, ?int $userId): void
     {
         $this->assign($order, $account, $userId, $order->payment_account_id ? CompanyAccount::find($order->payment_account_id) : null);
+        // CLIENTE (S9): si el cliente ya recibió la cuenta de la tienda, le sale otra vez con la nueva
+        try {
+            app(\App\Services\Clients\PayNotices::class)->onAccountChanged($order->fresh());
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /**

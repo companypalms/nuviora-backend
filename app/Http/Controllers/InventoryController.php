@@ -52,7 +52,8 @@ class InventoryController extends Controller
             $flattened = [];
             $processedProductIds = [];
             // .202: lo «Por devolver» de cada almacén (está en revisión hasta que la agencia confirme que llegó)
-            $toReturn = \App\Services\Inventory\CustodyCases::openByStock();
+            // Revisión de la P1S2 (trampa 6a): la agencia, sin lo apartado por una «Falta» (eso es del dueño)
+            $toReturn = \App\Services\Inventory\CustodyCases::openByStock($role !== 'Agencia');
 
             // 1. Process existing inventories
             foreach ($rawInventory as $inv) {

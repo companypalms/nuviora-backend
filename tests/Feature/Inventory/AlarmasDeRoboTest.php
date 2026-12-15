@@ -82,6 +82,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();              // revisión de la .224: «Falta»
     Schema::table('custody_cases', fn ($t) => [$t->unsignedBigInteger('count_id')->nullable(), $t->unsignedBigInteger('transfer_id')->nullable(),
         $t->unsignedBigInteger('purchase_id')->nullable()]);
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado
     (require database_path('migrations/2026_12_05_235800_create_custody_watch.php'))->up();                    // .207: el vigilante
     (require database_path('migrations/2026_12_05_235900_create_custody_learning.php'))->up();                 // .208: lo que aprende
     Schema::create('agency_weekly_closures', fn ($t) => [$t->id(), $t->unsignedBigInteger('agency_id'), $t->date('period_start'), $t->date('period_end'),
@@ -1604,5 +1605,79 @@ describe('revisión del cierre: las demás', function () {
             ->and(preg_match_all("/'inventory_security'\\s*=>/", $src('Rules/ReminderRules.php')))->toBe(1, $aviso)
             ->and(preg_match_all("/'inventory_security'\\s*=>/", $src('Rules/DayPlan.php')))->toBe(1, $aviso)
             ->and(substr_count($src('Readers/ReminderFacts.php'), "\$facts['inventory_security'] ="))->toBe(1, $aviso);
+    });
+});
+
+// ── Revisión de la P1S2 (fidelidad 2, regresiones 2, 3 y 8): la «Falta» decidida y la pieza que llegó dañada ─────────────
+
+describe('revisión de la P1S2: la «Falta» que decide el dueño y la pieza dañada', function () {
+    it('piezas que no vuelven: la «Falta» que el dueño descontó sigue contando; la dañada que espera al dueño, no (sí volvió)', function () {
+        arbEncender();
+        foreach (range(3501, 3504) as $o) {
+            arbPedido($o, 4, 8);
+        }
+        $p = ['rider_name' => 'Pedro'];
+        arbCaso(3501, 4, $p + ['status' => 'reclaimed', 'quantity_back' => 1, 'owed_qty' => 1, 'owed_state' => 'closed', 'owed_closed_how' => 'charged',
+            'owed_note' => 'Volvió a salir con María']);
+        arbCaso(3502, 4, $p + ['status' => 'late']);
+        arbCaso(3503, 4, $p + ['status' => 'missing', 'quantity_damaged' => 1, 'damaged_at' => now()->subHour(), 'confirmed_at' => now()->subHour()]);
+        arbCaso(3504, 4, $p + ['status' => 'returned', 'quantity_back' => 1]);
+        foreach (range(1, 5) as $i) {
+            arbPedido(3510 + $i, 4, 8);
+            arbCaso(3510 + $i, 4, ['rider_name' => 'María', 'status' => 'returned', 'quantity_back' => 1]);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('rider_unreturned');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP · Pedro: 2 de 4 piezas no volvieron en 30 días (los demás de PYP: 0 de 5)')
+            ->and(arbLineas($a[0]))->toBe(['#3501 · Wake Easy · falta: descontada a la agencia', '#3502 · Wake Easy · «Por devolver» vencida']);
+    });
+
+    it('la dañada solo cuenta si el dueño se la descontó a la agencia, con su texto', function () {
+        arbEncender();
+        foreach (range(3521, 3523) as $o) {
+            arbPedido($o, 4, 8);
+        }
+        $p = ['rider_name' => 'Pedro'];
+        arbCaso(3521, 4, $p + ['status' => 'charged', 'decision' => 'charge', 'quantity_damaged' => 1, 'damaged_at' => now()->subHour()]);
+        arbCaso(3522, 4, $p + ['status' => 'lost', 'decision' => 'lost', 'quantity_damaged' => 1, 'damaged_at' => now()->subHour()]); // merma: no cuenta
+        arbCaso(3523, 4, $p + ['status' => 'late']);
+        foreach (range(1, 5) as $i) {
+            arbPedido(3530 + $i, 4, 8);
+            arbCaso(3530 + $i, 4, ['rider_name' => 'María', 'status' => 'returned', 'quantity_back' => 1]);
+        }
+        app(Watchman::class)->run();
+        expect(arbLineas(arbAlarmas('rider_unreturned')[0]))->toBe(['#3521 · Wake Easy · llegó dañada: descontada a la agencia', '#3523 · Wake Easy · «Por devolver» vencida']);
+        expect(arbLineas(arbAlarmas('late_returns')->first()))->toBe(['#3521 · llegó dañada: descontada a la agencia · la tenía Pedro', '#3523 · «Por devolver» vencida · la tenía Pedro']);
+    });
+
+    it('devoluciones tarde o perdidas: la «Falta» que el dueño dio por pérdida sigue contando; la dañada que espera al dueño, no', function () {
+        arbEncender();
+        foreach (range(3601, 3603) as $o) {
+            arbPedido($o, 4, 8);
+        }
+        arbCaso(3601, 4, ['status' => 'reclaimed', 'quantity_back' => 1, 'owed_qty' => 1, 'owed_state' => 'closed', 'owed_closed_how' => 'lost', 'rider_name' => 'Pedro']);
+        arbCaso(3602, 4, ['status' => 'late', 'rider_name' => 'Pedro']);
+        arbCaso(3603, 4, ['status' => 'missing', 'quantity_damaged' => 1, 'damaged_at' => now()->subHour(), 'rider_name' => 'Pedro']);
+        app(Watchman::class)->run();
+        $a = arbAlarmas('late_returns')->first();
+        expect($a->title)->toBe('PYP: 2 piezas que no volvieron a tiempo o se perdieron esta semana')
+            ->and(arbLineas($a))->toBe(['#3601 · falta: el dueño la dio por perdida · la tenía Pedro', '#3602 · «Por devolver» vencida · la tenía Pedro']);
+    });
+
+    it('un «Llegó dañada» muy rápido cuenta como un «Llegó» rápido (ya no se cierra como devuelta)', function () {
+        arbEncender();
+        $danada = ['kind' => 'return', 'status' => 'missing', 'quantity_back' => 0, 'quantity_damaged' => 1, 'damaged_at' => '2026-12-14 12:02:00'];
+        foreach (range(1, 4) as $i) {
+            arbPorConfirmar(3700 + $i, 4, '2026-12-14 12:00:00', $i <= 3 ? 2 : 60, $i <= 3 ? $danada : []); // PYP: 3 de 4, dañadas, a los 2 minutos
+        }
+        foreach (range(1, 10) as $i) {
+            arbPorConfirmar(3720 + $i, 5, '2026-12-14 12:00:00', 60);                                       // Dalgo (su ciudad): ninguno
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('fast_arrive');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: 3 de sus 4 «Llegó» fueron muy rápidos o fuera de su horario esta semana')
+            ->and(arbLineas($a[0]))->toContain('#3701 · Wake Easy · 2 min después de pasar a «Novedades» · «Llegó dañada»');
     });
 });

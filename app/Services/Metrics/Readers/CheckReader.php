@@ -60,12 +60,16 @@ class CheckReader
         $total = 'ROUND(COALESCE(o.current_total_price, 0), 2)';
         $returned = 'EXISTS (SELECT 1 FROM orders r WHERE r.parent_order_id = o.id AND r.is_return = 1 AND r.status_id = ?)';
         $revenue = "({$total} - ROUND(LEAST({$total}, CASE WHEN {$returned} THEN {$total} ELSE COALESCE(o.refunded_usd, 0) END), 2))";
+        // CLIENTE (revisión 2): la venta no reportada que se cobró a la agencia cuenta como entregada, igual que en el panel
+        // (OrderEconomics::outcome); si no, la comprobación marcaba «no cuadra» desde la primera venta cobrada
+        $delivered = $this->deliveredSql();
+        $sale = $this->hasUnreportedSales() ? ' AND o.unreported_sale_at IS NULL' : '';
         $r = $this->orders($period)->selectRaw(
             "SUM({$normal}) AS created,
-             SUM({$normal} AND o.status_id = ?) AS delivered,
-             SUM({$normal} AND o.status_id IN (?, ?)) AS not_delivered,
-             SUM(CASE WHEN o.status_id = ? AND {$normal} THEN {$revenue} ELSE 0 END) AS revenue_normal,
-             SUM(CASE WHEN o.status_id = ? THEN {$revenue} ELSE 0 END) AS revenue_all",
+             SUM({$normal} AND {$delivered}) AS delivered,
+             SUM({$normal} AND o.status_id IN (?, ?){$sale}) AS not_delivered,
+             SUM(CASE WHEN {$delivered} AND {$normal} THEN {$revenue} ELSE 0 END) AS revenue_normal,
+             SUM(CASE WHEN {$delivered} THEN {$revenue} ELSE 0 END) AS revenue_all",
             [$st['delivered'], $st['cancelled'], $st['rejected'], $st['delivered'], $st['delivered'], $st['delivered'], $st['delivered']]
         )->first();
 
@@ -88,14 +92,14 @@ class CheckReader
         $delivered = $this->statusIds()['delivered'];
         $earnings = DB::query()->fromSub(
             DB::table('earnings as e')->join('orders as o', 'o.id', '=', 'e.order_id')
-                ->whereBetween('o.created_at', $this->bounds($period))->where('o.status_id', $delivered)
+                ->whereBetween('o.created_at', $this->bounds($period))->whereRaw($this->deliveredSql(), [$delivered])
                 ->whereNotIn('e.role_type', ['repartidor', 'agencia'])
                 ->groupBy('e.order_id', 'e.role_type')->selectRaw('ROUND(SUM(e.amount_usd), 2) AS amount'),
             'x'
         )->sum('amount');
         $leader = DB::query()->fromSub(
             DB::table('leader_commissions as l')->join('orders as o', 'o.id', '=', 'l.order_id')
-                ->whereBetween('o.created_at', $this->bounds($period))->where('o.status_id', $delivered)
+                ->whereBetween('o.created_at', $this->bounds($period))->whereRaw($this->deliveredSql(), [$delivered])
                 ->groupBy('l.order_id')->selectRaw('ROUND(SUM(l.amount_usd), 2) AS amount'),
             'x'
         )->sum('amount');
@@ -134,7 +138,7 @@ class CheckReader
                 ->whereColumn('t2.earning_id', 'e.id')->whereNull('t2.voided_at'))
             ->groupBy('e.order_id')->selectRaw('e.order_id, SUM(e.amount_usd) AS amount')->pluck('amount', 'order_id');
         $rider = DB::table('earnings as e')->join('orders as o', 'o.id', '=', 'e.order_id')
-            ->whereIn('e.order_id', (clone $orders))->where('e.role_type', 'repartidor')->where('o.status_id', $delivered)
+            ->whereIn('e.order_id', (clone $orders))->where('e.role_type', 'repartidor')->whereRaw($this->deliveredSql(), [$delivered])
             ->groupBy('e.order_id')->selectRaw('e.order_id, SUM(e.amount_usd) AS amount')->pluck('amount', 'order_id');
 
         $total = 0.0;
@@ -171,7 +175,7 @@ class CheckReader
 
         // Productos vendidos que nunca tuvieron una compra registrada (sin costo)
         $sold = DB::table('order_products as op')->join('orders as o', 'o.id', '=', 'op.order_id')
-            ->whereBetween('o.created_at', $this->bounds($period))->where('o.status_id', $st['delivered'])
+            ->whereBetween('o.created_at', $this->bounds($period))->whereRaw($this->deliveredSql(), [$st['delivered']])
             ->whereRaw('COALESCE(o.is_return, 0) = 0')
             ->whereNotNull('op.product_id')->groupBy('op.product_id')->selectRaw('op.product_id, COUNT(DISTINCT op.order_id) AS orders')
             ->pluck('orders', 'product_id');
@@ -213,6 +217,7 @@ class CheckReader
         // agencia de antes de las carreras no: se le pagaba por pedido que salía, se entregara o no
         $notDelivered = DB::table('earnings as e')->join('orders as o', 'o.id', '=', 'e.order_id')
             ->whereBetween('o.created_at', $this->bounds($period))->where('o.status_id', '<>', $st['delivered'])
+            ->when($this->hasUnreportedSales(), fn ($q) => $q->whereNull('o.unreported_sale_at')) // CLIENTE: la venta cobrada cuenta como entregada
             ->where('e.role_type', '<>', 'agencia')->where('e.amount_usd', '<>', 0)
             ->selectRaw('e.role_type, COUNT(DISTINCT e.order_id) AS orders, SUM(e.amount_usd) AS amount')->groupBy('e.role_type')->get();
         $out['earnings_not_delivered'] = ['count' => (int) $notDelivered->sum('orders'), 'amount' => (float) $notDelivered->sum('amount'),
@@ -226,6 +231,21 @@ class CheckReader
         $out['zero_price'] = ['count' => count($zero), 'examples' => $zero];
 
         return $out;
+    }
+
+    /**
+     * CLIENTE (S5, revisión 2): «entregado» en el segundo camino, como en order_financials (OrderEconomics::outcome): el estado
+     * «Entregado» o la venta no reportada que el dueño le cobró a la agencia (orders.unreported_sale_at). Un «?»: el id de
+     * «Entregado». Sin la columna (la migración todavía no corrió), solo el estado.
+     */
+    private function deliveredSql(): string
+    {
+        return $this->hasUnreportedSales() ? '(o.status_id = ? OR o.unreported_sale_at IS NOT NULL)' : 'o.status_id = ?';
+    }
+
+    private function hasUnreportedSales(): bool
+    {
+        return \App\Support\SchemaCheck::hasColumn('orders', 'unreported_sale_at');
     }
 
     /** Los pedidos creados en el período, a la hora exacta (el panel corta "hoy" en este momento). */

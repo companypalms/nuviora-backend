@@ -109,6 +109,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_05_235900_create_custody_learning.php'))->up();    // .208 («Conteos de las agencias» lee el riesgo)
     (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up(); // .224
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();  // revisión de la .224
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
     (require database_path('migrations/2026_12_15_070820_create_shelf_checks_table.php'))->up();  // S10: la pregunta de un número
 
     foreach (['Nuevo', 'Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Entregado', 'Cancelado', 'Rechazado', 'Programado para otro dia',

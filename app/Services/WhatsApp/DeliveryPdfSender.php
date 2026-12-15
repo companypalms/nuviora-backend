@@ -91,6 +91,42 @@ class DeliveryPdfSender
     }
 
     /**
+     * CLIENTE (S4 del estudio de la seguridad del inventario, la tabla de respuestas: «Al cliente le manda gracias_por_avisarnos
+     * y, si el producto tiene guía, la guía en PDF: decir la verdad le conviene»): cuando el cliente toca «Sí, me lo entregaron»
+     * en «¿Te lo entregaron?», le llega la guía de cada producto del pedido que tenga PDF. Como la `.106`: una sola vez por
+     * cliente y producto (si ya la recibió, no se repite) y, con la ventana cerrada, la plantilla de la `.195` si Meta la tiene
+     * aprobada (si no, no sale). El botón le abre la ventana de 24 horas: casi siempre sale como PDF suelto, gratis.
+     * @return int cuántas guías salieron
+     */
+    public function sendForConfirmedDelivery(\App\Models\Order $order): int
+    {
+        if (!$order->client_id || !\App\Support\SchemaCheck::hasTable('delivery_pdf_sends')
+            || !\App\Support\SchemaCheck::hasColumn('products', 'delivery_pdf_path')) {
+            return 0;
+        }
+        $client = Client::find($order->client_id);
+        $products = DB::table('order_products as op')->join('products as p', 'p.id', '=', 'op.product_id')
+            ->where('op.order_id', $order->id)->whereNotNull('p.delivery_pdf_path')->distinct()->pluck('p.id');
+        $sent = 0;
+        foreach ($products as $productId) {
+            if (DeliveryPdfSend::where('client_id', $order->client_id)->where('product_id', $productId)->where('status', DeliveryPdfSend::SENT)->exists()) {
+                continue; // ya le llegó esa guía (con una entrega anterior)
+            }
+            $viaTemplate = false;
+            if (!$client?->isWhatsappWindowOpen()) {
+                if (!$this->templateStatus()['active']) {
+                    continue;
+                }
+                $viaTemplate = true;
+            }
+            $error = $this->send((object) ['order_id' => $order->id, 'client_id' => (int) $order->client_id, 'product_id' => (int) $productId], $viaTemplate);
+            $sent += $error === null ? 1 : 0;
+        }
+
+        return $sent;
+    }
+
+    /**
      * Manda los que tocan (o, con $dryRun, solo dice cuáles). Los de ventana cerrada esperan: no gastan intentos.
      * @return array{sent: int, failed: int, waiting: int, items: array<int, array{order_id: int, product_id: int, result: string}>}
      */

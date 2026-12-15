@@ -91,6 +91,7 @@ beforeEach(function () {
         $t->string('actor_role')->nullable(), $t->string('action'), $t->text('description')->nullable(), $t->text('properties')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up(); // .202
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up(); // revisión de la .224: lo que el motorizado todavía debe
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
     (require database_path('migrations/2026_12_05_230000_add_signed_receipts.php'))->up();         // .204
     (require database_path('migrations/2026_12_05_235000_create_stock_counts.php'))->up();         // .205
     Schema::create('agency_weekly_closures', fn ($t) => [$t->id(), $t->unsignedBigInteger('agency_id'), $t->date('period_start'), $t->date('period_end'),
@@ -232,6 +233,58 @@ describe('el justificante de un faltante de conteo', function () {
         expect($this->getJson("/api/custody/cases/{$this->caso->id}/statement")->assertOk()->json('data.expected'))->toBe(22);
     });
 });
+
+// P1S2 (P1, «el conteo del sábado no la cuenta dos veces»): la pieza en «Falta» se aparta y el justificante lo explica
+describe('P1S2: la «Falta» apartada en el conteo y en el justificante', function () {
+    it('el conteo no la pide dos veces y el justificante dice que se apartó', function () {
+        jsContar(20);                                                         // el saldo firmado: 20 Solo Brillo, ya cierto
+        jsPedido(21, ['Asignar a agencia', 'Asignado a repartidor', 'Cancelado']); // salió y volvió «Por devolver»
+        jsPedido21Otra(['Asignar a agencia', 'Cancelado']);                   // se volvió a mandar y la soltó sin salir: falta
+        $falta = CustodyCase::where('order_id', 21)->firstOrFail();
+        expect($falta->owed_state)->toBe('missing')->and((int) $falta->owed_held)->toBe(1)
+            ->and(app(StockCounts::class)->expected(2)['50|0'])->toBe(19);   // 20 en el almacén, 1 apartada (la tiene el motorizado)
+
+        jsContar(18);                                                         // falta otra más: el faltante del conteo es solo esa
+        $short = CustodyCase::where('kind', 'count_short')->sole();
+        $s = app(CustodyStatement::class)->forCase($short);
+        $texts = collect($s['lines'])->pluck('text')->implode(' ');
+        expect((int) $short->quantity)->toBe(1)->and($s['balance']['qty'])->toBe(20)->and($s['expected'])->toBe(19)
+            ->and($s['balance']['qty'] + array_sum(array_column($s['lines'], 'qty')))->toBe(19)
+            ->and($texts)->toContain('Falta: pedido #21')->and($texts)->not->toContain('sin un movimiento');
+    });
+
+    it('de una pieza «Por confirmar» con algo apartado solo cuenta lo apartado: su «Llegó» no suma (revisión de la P1S2, trampa 7)', function () {
+        jsContar(20);                                                         // el saldo firmado: 20 Solo Brillo, ya cierto
+        DB::table('orders')->insert(['id' => 31, 'name' => '#31', 'status_id' => 1, 'agency_id' => 4]);
+        Carbon::setTestNow(now()->addMinutes(5));
+        // La «Por confirmar» del #31 (sigue apartada para su pedido): «Llegó» de una, y luego «No ha vuelto» con la otra (nada apartado)
+        CustodyCase::create(['kind' => CustodyCases::HOLD, 'order_id' => 31, 'warehouse_id' => 2, 'agency_id' => 4, 'product_id' => 50, 'quantity' => 2,
+            'quantity_back' => 1, 'status' => 'pending', 'why' => 'Volvió de la calle como «Novedades»', 'left_at' => now()->subHour(), 'due_at' => now()->addHours(5),
+            'owed_qty' => 1, 'owed_state' => 'missing', 'owed_note' => CustodyCases::NOT_BACK_NOTE, 'owed_missing_at' => now(), 'owed_held' => 0, 'owed_held_at' => now(),
+            'events' => [['at' => now()->subMinutes(2)->format('Y-m-d H:i:s'), 'kind' => 'arrived', 'text' => 'La agencia confirmó: llegaron 1 pieza(s).', 'qty' => 1, 'by' => 4],
+                ['at' => now()->format('Y-m-d H:i:s'), 'kind' => 'owed_short', 'text' => 'No se apartó nada.', 'qty' => 0]]]);
+        jsContar(19);                                                         // falta una (otra cosa): el justificante la explica sin el «Llegó»
+        $short = CustodyCase::where('kind', 'count_short')->sole();
+        $s = app(CustodyStatement::class)->forCase($short);
+        $texts = collect($s['lines'])->pluck('text')->implode(' ');
+        expect($texts)->not->toContain('Volvió: pedido #31')->and($s['balance']['qty'] + array_sum(array_column($s['lines'], 'qty')))->toBe($s['expected']);
+    });
+});
+
+/** El pedido #21 sigue pasando por estos estados (desde el último en que quedó). */
+function jsPedido21Otra(array $estados): void
+{
+    $st = DB::table('statuses')->pluck('id', 'description');
+    $from = (int) DB::table('orders')->where('id', 21)->value('status_id');
+    foreach ($estados as $estado) {
+        Carbon::setTestNow(now()->addMinutes(5));
+        DB::table('orders')->where('id', 21)->update(['status_id' => $st[$estado]]);
+        DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => 21, 'from_status_id' => $from, 'to_status_id' => $st[$estado], 'user_id' => 1,
+            'created_at' => now(), 'updated_at' => now()]);
+        app(OrderStock::class)->sync(Order::find(21));
+        $from = $st[$estado];
+    }
+}
 
 describe('el descuento en el cierre', function () {
     beforeEach(function () {

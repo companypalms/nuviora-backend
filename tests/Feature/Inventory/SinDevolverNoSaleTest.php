@@ -159,6 +159,23 @@ it('la primera pérdida en la calle no frena; la segunda en 30 días sí, hasta 
     s7Sale($this, s7Pedido(), $this->pedro->id)->assertOk();
 });
 
+// Cierre de la .231 (con la P1S2, S2: «la dañada sí volvió»): la pieza que la agencia dio por perdida y después llegó dañada
+// (el dueño la confirmó por la agencia) no cuenta como pérdida en la calle
+it('la que llegó dañada no cuenta como pérdida en la calle: con una sola pérdida de verdad, sale', function () {
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up();
+    Sanctum::actingAs($this->agencia);
+    s7Pieza(['rider_name' => 'Pedro', 'agency_rider_id' => $this->pedro->id, 'status' => 'missing', 'no_reason' => 'lost_street', 'answered_at' => '2026-12-20 12:00:00']);
+    $danada = s7Pieza(['rider_name' => 'Pedro', 'agency_rider_id' => $this->pedro->id, 'status' => 'missing', 'no_reason' => 'lost_street',
+        'answered_at' => '2026-12-22 12:00:00', 'confirmed_at' => '2026-12-23 09:00:00', 'quantity_damaged' => 1]);
+    $danada->forceFill(['damaged_at' => '2026-12-23 09:00:00'])->save();
+
+    s7Sale($this, s7Pedido(), $this->pedro->id)->assertOk();
+
+    // Si no hubiera llegado (sin damaged_at), serían dos pérdidas en 30 días y frenaría
+    $danada->forceFill(['damaged_at' => null])->save();
+    s7Sale($this, s7Pedido(), $this->pedro->id)->assertStatus(422)->assertJsonPath('rider_blocked.short', '2 perdidas en la calle');
+});
+
 it('una venta no reportada cobrada en 30 días frena (sin decir cómo se comprobó); la S5 sin publicar no rompe nada', function () {
     Sanctum::actingAs($this->agencia);
     s7Sale($this, s7Pedido(), $this->pedro->id)->assertOk(); // sin la tabla de la S5

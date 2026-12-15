@@ -211,6 +211,7 @@ it('revisión de la .224: si el pedido cuya pieza tiene Pedro vuelve a salir con
     (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up();
     (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
     Setting::set(CustodyCases::SETTING_SWITCH, now()->subDay()->format('Y-m-d H:i:s'));
     $stock = fn () => (int) DB::table('inventories')->where('product_id', 50)->value('quantity');
 
@@ -248,6 +249,7 @@ it('revisión de la .224: si la agencia lo asigna a Pedro y lo saca «En ruta» 
     (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up();
     (require database_path('migrations/2026_12_14_154704_add_rider_name_to_orders_trips_and_custody.php'))->up();
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up();
+    (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
     Setting::set(CustodyCases::SETTING_SWITCH, now()->subDay()->format('Y-m-d H:i:s'));
 
     Sanctum::actingAs($this->agencia);

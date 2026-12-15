@@ -303,6 +303,12 @@ class Order extends Model
 
     public function getWhatsappUnreadCountAttribute()
     {
+        // CLIENTE (revisión 2 de la S4): la agencia y el repartidor no usan el chat (su pantalla no lo muestra): no les llega
+        // cuántos mensajes del cliente hay sin leer. En un pedido rechazado o cancelado delataba que el cliente contestó la
+        // pregunta «¿Te lo entregaron?». Solo en lo que piden ellos; el aviso en vivo a todos (OrderUpdated) sigue igual
+        if (in_array(auth()->user()?->role?->description, ['Agencia', 'Repartidor'], true)) {
+            return 0;
+        }
         if (isset($this->listData['unread'])) {
             return $this->listData['unread'];
         }

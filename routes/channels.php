@@ -22,22 +22,8 @@ Broadcast::channel('orders.deliverer.{id}', function ($user, $id) {
     return (int) $user->id === (int) $id && $user->role?->description === 'Repartidor';
 });
 
-Broadcast::channel('orders.{id}', function ($user, $id) {
-    if (!$user) return false;
-    
-    // Admins always get access
-    if (in_array($user->role?->description, ['Admin', 'Gerente', 'Master'])) {
-        return true;
-    }
-    
-    // Verify Order ownership
-    $order = \App\Models\Order::find($id);
-    if (!$order) return false;
-
-    return (int) $order->agent_id === (int) $user->id || 
-           (int) $order->agency_id === (int) $user->id || 
-           (int) $order->deliverer_id === (int) $user->id;
-});
+// El canal del chat de WhatsApp de un pedido (CLIENTE, S4: la agencia ya no lo escucha; las reglas, en OrderAccess)
+Broadcast::channel('orders.{id}', fn ($user, $id) => \App\Services\Orders\OrderAccess::canListenToOrder($user, (int) $id));
 Broadcast::channel('whatsapp', function ($user) {
     return in_array($user->role?->description, ['Admin', 'Gerente', 'Master', 'SuperAdmin', 'Vendedor']);
 });

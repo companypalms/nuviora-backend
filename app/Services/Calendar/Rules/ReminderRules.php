@@ -108,7 +108,7 @@ final class ReminderRules
         'custody_missing' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Piezas que no han vuelto a las agencias',
-            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía solo tienen «Ya la trajo» (la agencia también la puede cerrar desde su barra). Las «Por confirmar» (el pedido volvió de la calle como novedad o reprogramado y la sigue apartando) solo tienen «Ya volvió» y «Esperar»: «Pérdida» y «Descontar» moverían una pieza apartada para su pedido.',
+            'help' => 'Todo lo que sale con un motorizado y no se entrega tiene que volver a la agencia. Estas piezas no volvieron ni con el plazo extra, o la agencia dijo que se perdieron o que las tiene el cliente. Decide qué hacer con cada una: «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar». Las que faltan porque un pedido volvió a salir sin la pieza que el motorizado debía se apartan del estante (no se venden; si no había piezas, en cuanto entren) y tienen las mismas cuatro decisiones (la agencia también la puede cerrar desde su barra cuando la traiga; te llega la campanita). Las que llegaron dañadas traen la foto que tomó la agencia: en ellas «Apareció» se llama «Está buena, a la venta» (en la pieza de un cambio, «Queda en revisión»). Las «Por confirmar» (el pedido volvió de la calle como novedad o reprogramado y la sigue apartando) solo tienen «Ya volvió» y «Esperar»: «Pérdida» y «Descontar» moverían una pieza apartada para su pedido.',
             'link' => '/piezas-en-la-calle',
         ],
         // .204 (dueño, 05/12/2026): lo que no cuadró al recibir un traslado o una compra en una agencia, y lo que lleva más
@@ -136,11 +136,16 @@ final class ReminderRules
             'link' => '/conteos-agencias',
         ],
         // S8 (dueño, 15/12/2026: «los motorizados… dicen que el cliente no quiso recibir, cuando el cliente sí recibió»): las
-        // alarmas de robo, todas en una sola tarea (solo sale si hay alguna por decidir)
+        // alarmas de robo, todas en una sola tarea (solo sale si hay alguna por decidir). CLIENTE · S5 (estudio de la seguridad
+        // del inventario: «Todo va en una sola tarea de "Tu día": "Seguridad del inventario: N por decidir"»): la misma tarea
+        // suma las posibles ventas no reportadas (el cliente tocó «Sí, me lo entregaron»). S7: y los permisos que piden hoy las
+        // agencias para que un motorizado frenado salga («Sin devolver, no sale»)
         'inventory_security' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Seguridad del inventario',
-            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven o «Por confirmar» que no se confirman, un «Llegó» raro, lo que llega corto al recibir, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia. También los permisos que piden hoy las agencias para que un motorizado frenado salga («Sin devolver, no sale»): se deciden en «Piezas en la calle» con «Dejar salir hoy».',
+            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven o «Por confirmar» que no se confirman, un «Llegó» raro, lo que llega corto al recibir, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia. '
+                . 'También las posibles ventas no reportadas: el cliente de un pedido que se canceló (o se rechazó) después de salir con el motorizado tocó «Sí, me lo entregaron». Puede ser una venta que el motorizado cobró en su cuenta. La líder de vendedoras lo revisa; tú decides en «Piezas en la calle»: «Cobrar la venta a la agencia» (con dos señales), «Marcar entregado», «Falsa alarma» o «Esperar». Mientras no decidas, su precio queda retenido en el cierre de la agencia. '
+                . 'Y los permisos que piden hoy las agencias para que un motorizado frenado salga («Sin devolver, no sale»): se deciden en «Piezas en la calle» con «Dejar salir hoy».',
             'link' => '/conteos-agencias',
         ],
         // .208 (dueño, 05/12/2026): el conteo sorpresa de los miércoles, por aprobar (solo sale si hay alguno)
@@ -362,6 +367,24 @@ final class ReminderRules
                 // .202 (dueño: "que en los días del pago me recuerde todos los productos que no llegaron"): lo que no volvió
                 $custody = $facts['custody_by_agency'] ?? [];
                 foreach ($custody as $agency => $c) {
+                    // CLIENTE (S5): lo que hay que descontarle es más que su cierre listo: lo que no cabe pasa a la semana siguiente
+                    if (($c['overflow'] ?? 0) > 0) {
+                        // CLIENTE (revisión 2): son descuentos y lo retenido (que no es un descuento); se reservan en orden, del
+                        // más viejo al más nuevo, y en el primero que no cabe se para (.206): lo demás espera al próximo cierre
+                        $out['lines'][] = [
+                            'label' => "{$agency}: descuentos y retenido que no caben en su cierre",
+                            'value' => self::money($c['overflow']),
+                            'note' => 'Se reservan del más viejo al más nuevo hasta que uno no cabe: esa parte pasa al próximo cierre.',
+                        ];
+                    }
+                    // CLIENTE (revisión 2): las ventas no reportadas por descontar, en su propio renglón (no son piezas)
+                    if (($c['sales'] ?? 0) > 0) {
+                        $out['lines'][] = [
+                            'label' => "{$agency}: ventas no reportadas por descontar",
+                            'value' => self::money($c['sales_value'] ?? 0),
+                            'note' => $c['sales'] === 1 ? '1 venta' : "{$c['sales']} ventas",
+                        ];
+                    }
                     if ($c['open'] + $c['charged'] === 0) {
                         continue;
                     }
@@ -373,7 +396,7 @@ final class ReminderRules
                     ];
                 }
                 $out['actions'] = [['label' => 'Ir a cierres', 'link' => $rule['link']]];
-                if (array_filter($custody, fn ($c) => $c['open'] + $c['charged'] > 0)) {
+                if (array_filter($custody, fn ($c) => $c['open'] + $c['charged'] + ($c['sales'] ?? 0) > 0)) {
                     $out['actions'][] = ['label' => 'Ver piezas que no volvieron', 'link' => '/piezas-en-la-calle'];
                 }
                 break;
@@ -483,21 +506,43 @@ final class ReminderRules
                 $n = count($missing);
                 $value = array_sum(array_column($missing, 'value'));
                 $out['title'] = ($n === 1 ? '1 pieza no ha vuelto a su agencia' : "{$n} piezas no han vuelto a sus agencias") . ' · ' . self::money($value);
-                // Segunda revisión de la .224: la que falta porque un pedido volvió a salir sin la pieza del motorizado solo tiene
-                // «Ya la trajo», y la agencia también la puede cerrar desde su barra
-                $owedN = count(array_filter($missing, fn (array $c) => ($c['status'] ?? '') === 'owed_missing'));
-                $out['details'] = match (true) {
-                    $owedN === 0 => 'La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle».',
-                    $owedN === $n => 'Un pedido volvió a salir sin la pieza que el motorizado debía: se cierra con «Ya la trajo» cuando la traiga (la agencia también puede, desde su barra). Míralo en «Piezas en la calle».',
-                    default => 'La agencia no puede cerrarlas, salvo las de un pedido que volvió a salir sin la pieza que el motorizado debía: esas se cierran con «Ya la trajo» cuando la traiga (también la agencia, desde su barra). Lo decides tú en «Piezas en la calle».',
-                };
+                // Segunda revisión de la .224: la que falta porque un pedido volvió a salir sin la pieza del motorizado la puede
+                // cerrar también la agencia desde su barra. P1S2 (P1): se aparta y tiene las cuatro decisiones.
+                // Revisión de la P1S2 (fidelidad 7, regresiones 7): el texto dice lo de cada tipo de pieza que hay (las «Por
+                // confirmar» solo tienen «Ya volvió» y «Esperar»; la dañada, «Está buena, a la venta») y solo dice «apartada» si
+                // de verdad se apartó
+                $owed = array_values(array_filter($missing, fn (array $c) => ($c['status'] ?? '') === 'owed_missing'));
+                $owedN = count($owed);
+                $holdN = count(array_filter($missing, fn (array $c) => ($c['kind'] ?? '') === 'street_hold'));
+                $damagedN = count(array_filter($missing, fn (array $c) => !empty($c['damaged'])));
+                $restN = $n - $owedN - $holdN - $damagedN;
+                $allHeld = $owedN > 0 && count(array_filter($owed, fn (array $c) => (int) ($c['owed']['held'] ?? 0) >= (int) ($c['quantity'] ?? 1))) === $owedN;
+                $parts = [$owedN === 0 ? 'La agencia no puede cerrarlas: lo decides tú en «Piezas en la calle».'
+                    : ($owedN === $n ? 'Lo decides tú en «Piezas en la calle»; la agencia también la puede cerrar desde su barra cuando la traiga.'
+                        : 'Lo decides tú en «Piezas en la calle»; la agencia solo puede cerrar, desde su barra, las de un pedido que volvió a salir sin la pieza que el motorizado debía.')];
+                if ($restN > 0) {
+                    $parts[] = ($restN === $n ? 'Para cada una' : 'Las que no volvieron') . ': «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar».';
+                }
+                if ($owedN > 0) {
+                    $parts[] = ($owedN === 1 ? 'La que falta porque un pedido volvió a salir sin la pieza del motorizado ' : 'Las que faltan porque un pedido volvió a salir sin la pieza del motorizado ')
+                        . ($allHeld ? ($owedN === 1 ? 'ya está apartada' : 'ya están apartadas') . ' (no se venden)' : 'se apartan del estante en cuanto hay piezas (no se venden)')
+                        . ': «Apareció», «Pérdida», «Descontar a la agencia» o «Esperar».';
+                }
+                if ($damagedN > 0) {
+                    $parts[] = ($damagedN === 1 ? 'La que llegó dañada' : 'Las que llegaron dañadas') . ': mira la foto y elige «Está buena, a la venta» (en un cambio, «Queda en revisión»), «Pérdida», «Descontar a la agencia» o «Esperar».';
+                }
+                if ($holdN > 0) {
+                    $parts[] = ($holdN === 1 ? 'La «Por confirmar» solo tiene' : 'Las «Por confirmar» solo tienen') . ' «Ya volvió» y «Esperar» (siguen apartadas para su pedido).';
+                }
+                $out['details'] = implode(' ', $parts);
                 $out['lines'] = array_map(fn (array $c) => [
                     'label' => $c['order'] . ' · ' . $c['product'] . ($c['size'] ? " ({$c['size']})" : ''),
                     'value' => $c['agency'],
                     // Revisión de la .224: la que falta porque el pedido volvió a salir sin la pieza que el motorizado debía
                     'note' => (($c['status'] ?? '') === 'owed_missing' && !empty($c['owed']['note'])
                         ? $c['owed']['note'] . ': ' . ($c['rider'] ?? 'el motorizado') . ' todavía tiene la suya'
-                        : ($c['no_reason_label'] ? 'La agencia dijo: ' . mb_strtolower($c['no_reason_label']) . ($c['no_note'] ? " ({$c['no_note']})" : '') : 'Vencida sin respuesta'))
+                        : (!empty($c['damaged']) ? 'Llegó dañada: mira la foto' // P1S2 (S2)
+                        : ($c['no_reason_label'] ? 'La agencia dijo: ' . mb_strtolower($c['no_reason_label']) . ($c['no_note'] ? " ({$c['no_note']})" : '') : 'Vencida sin respuesta')))
                         . ' · salió ' . $c['left'],
                 ], array_slice($missing, 0, 30));
                 $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
@@ -573,34 +618,56 @@ final class ReminderRules
                 break;
 
             case 'inventory_security':
-                // S8: las alarmas de robo que esperan «Es real» o «Falsa alarma». Si salió el reporte completo del vigilante (con el
-                // punto cero), ya las trae y esta no sale
+                // S8 + CLIENTE (S5): una sola tarea que suma las alarmas de robo que esperan «Es real» o «Falsa alarma» y las
+                // posibles ventas no reportadas (el cliente tocó «Sí, me lo entregaron»). Si salió el reporte completo del vigilante
+                // (con el punto cero), ese ya trae las alarmas: aquí quedan solo las ventas no reportadas, que el vigilante no trae.
+                // Cierre de la .231: la misma tarea suma también los permisos de la S7 (un solo caso, como exige la prueba de la S8)
                 $security = $isToday ? ($facts['inventory_security'] ?? null) : null;
-                $alarms = $security && empty($facts['inventory_watch']) ? (int) $security['count'] : 0;
+                $alarms = $security && empty($facts['inventory_watch']) ? (int) ($security['count'] ?? 0) : 0;
+                $sales = $security ? array_values($security['sales'] ?? []) : [];
                 // S7 (revisión, fidelidad 5): también los permisos que piden hoy las agencias por un motorizado frenado («Dejar
                 // salir hoy» en «Piezas en la calle»). No los trae el reporte del vigilante: salen aunque él salga
                 $permits = $isToday ? ($facts['rider_permits'] ?? null) : null;
                 $asks = $permits ? (int) $permits['count'] : 0;
-                if ($alarms + $asks === 0) {
+                $total = $alarms + count($sales) + $asks;
+                if ($total === 0) {
                     $out['hidden'] = true;
                     break;
                 }
-                $out['title'] = 'Seguridad del inventario: ' . ($alarms + $asks) . ' por decidir';
+                $out['title'] = "Seguridad del inventario: {$total} por decidir";
+                $salesText = count($sales) === 1
+                    ? 'Un cliente dice que sí recibió su pedido, pero se canceló: puede ser una venta que no se reportó. Decide en «Piezas en la calle».'
+                    : count($sales) . ' clientes dicen que sí recibieron su pedido, pero se cancelaron: pueden ser ventas que no se reportaron. Decide en «Piezas en la calle».';
+                // Cierre de la .231: con solo las alarmas, la frase corta; con algo más, cuántas son (el número de arriba lo suma todo)
+                $alarmsText = $sales === [] && $asks === 0 ? 'Cada una trae su prueba. Márcala «Es real» o «Falsa alarma» aquí mismo.'
+                    : ($alarms === 1 ? '1 alarma de robo: trae su prueba; márcala «Es real» o «Falsa alarma» aquí mismo.'
+                        : "{$alarms} alarmas de robo: cada una trae su prueba; márcalas «Es real» o «Falsa alarma» aquí mismo.");
                 $out['details'] = implode(' ', array_filter([
-                    $alarms ? 'Cada una trae su prueba. Márcala «Es real» o «Falsa alarma» aquí mismo.' : null,
+                    $alarms ? $alarmsText : null,
+                    $sales ? $salesText : null,
                     $asks ? ($asks === 1 ? 'Una agencia pide' : 'Las agencias piden') . ' permiso para que un motorizado frenado salga hoy: «Dejar salir hoy» en «Piezas en la calle».' : null,
                 ]));
-                $out['lines'] = array_slice([
-                    ...array_map(fn (array $p) => ['label' => "{$p['rider']} · {$p['agency']}", 'value' => 'Pide permiso',
-                        'note' => '«' . $p['reason'] . '»' . ($p['short'] ? " · {$p['short']}" : '')], $asks ? $permits['items'] : []),
-                    ...array_map(fn (array $a) => ['label' => $a['title'], 'value' => $a['score'] >= 80 ? 'Grave' : 'Revisar', 'note' => $a['kind_label']],
-                        $alarms ? $security['items'] : []),
-                ], 0, 20);
-                $out['actions'] = array_values(array_filter([
-                    $alarms ? ['label' => 'Decidir aquí', 'security' => true] : null,
-                    $asks ? ['label' => 'Ver los permisos', 'link' => '/piezas-en-la-calle'] : null,
-                    $alarms ? ['label' => 'Ir al vigilante', 'link' => $rule['link']] : null,
-                ]));
+                // Primero los permisos de hoy (S7), después las alarmas (S8) y al final las ventas no reportadas (CLIENTE)
+                $out['lines'] = [
+                    ...($asks ? array_map(fn (array $p) => ['label' => "{$p['rider']} · {$p['agency']}", 'value' => 'Pide permiso',
+                        'note' => '«' . $p['reason'] . '»' . ($p['short'] ? " · {$p['short']}" : '')], array_slice($permits['items'], 0, 20)) : []),
+                    ...($alarms ? array_map(fn (array $a) => ['label' => $a['title'], 'value' => $a['score'] >= 80 ? 'Grave' : 'Revisar', 'note' => $a['kind_label']],
+                        array_slice($security['items'] ?? [], 0, 20)) : []),
+                    ...array_map(fn (array $c) => [
+                        'label' => ($c['order'] ?? '') . (!empty($c['products']) ? ' · ' . $c['products'] : ''),
+                        'value' => (string) ($c['agency'] ?? ''),
+                        'note' => 'El cliente tocó «Sí, me lo entregaron»' . (!empty($c['answered_at']) ? ' el ' . $c['answered_at'] : '')
+                            . (!empty($c['rider']) ? ' · lo llevaba ' . $c['rider'] : '')
+                            . (!empty($c['leader']) ? ' · la líder: ' . mb_strtolower($c['leader']) : ' · la líder todavía no lo revisa'),
+                    ], array_slice($sales, 0, 30)),
+                ];
+                $out['actions'] = [
+                    ...($alarms ? [['label' => 'Decidir aquí', 'security' => true]] : []),
+                    ...($asks ? [['label' => 'Ver los permisos', 'link' => '/piezas-en-la-calle']] : []),
+                    ...($sales ? [['label' => 'Ir a Piezas en la calle', 'link' => '/piezas-en-la-calle']] : []),
+                    ...($alarms ? [['label' => 'Ir al vigilante', 'link' => $rule['link']]] : []),
+                ];
+                $out['link'] = $alarms ? $rule['link'] : '/piezas-en-la-calle';
                 break;
 
             case 'stock_counts':

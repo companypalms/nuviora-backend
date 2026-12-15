@@ -78,25 +78,37 @@ class CustodyController extends Controller
         $done = 0;
         $messages = [];
         $onlyHolds = true; // S1: las piezas «Por confirmar» no vuelven a la venta: siguen apartadas para su pedido
+        $toOwner = 0;      // P1S2 (S2): lo que llegó dañado y la pieza de un cambio quedan en revisión para el dueño
         $arrived = [];
         foreach ($data['lines'] as $line) {
             $case = $this->mine((int) $line['case_id']);
             if (!$case) {
                 return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
             }
-            $onlyHolds = $onlyHolds && $case->kind === CustodyCases::HOLD;
-            $result = DB::transaction(fn () => $this->custody->arrive($case, (int) $line['qty'], (bool) ($line['damaged'] ?? false), (int) Auth::id(),
+            $damaged = (bool) ($line['damaged'] ?? false);
+            $result = DB::transaction(fn () => $this->custody->arrive($case, (int) $line['qty'], $damaged, (int) Auth::id(),
                 $this->isAdmin() ? $note : null));
             $done += $result['ok'] ? 1 : 0;
             if (!$result['ok']) {
                 $messages[] = $result['message'];
             } else {
                 $arrived[] = $case;
+                $onlyHolds = $onlyHolds && $case->kind === CustodyCases::HOLD;
+                $toOwner += $damaged || $case->kind === 'exchange' ? 1 : 0;
             }
         }
-        $ok = $onlyHolds ? 'Listo: la pieza está en la bodega, apartada para su pedido.' : 'Listo: lo que llegó vuelve a la venta.';
+        // P1S2 (inventario-21): la pieza de un cambio y la dañada no vuelven a la venta: el mensaje lo dice
+        $ok = match (true) {
+            $onlyHolds => 'Listo: la pieza está en la bodega, apartada para su pedido.',
+            $toOwner === $done && $done === 1 && $arrived[0]->fresh()?->damaged_at === null => 'Llegó: queda en revisión para el dueño.',
+            $toOwner === $done => 'Anotado: queda en revisión. Lo decide el dueño.',
+            $toOwner > 0 => 'Listo: lo que llegó bien vuelve a la venta; lo dañado y lo del cambio quedan en revisión para el dueño.',
+            default => 'Listo: lo que llegó vuelve a la venta.',
+        };
+        // P1S2: si una pieza no se pudo confirmar (por ejemplo, le falta la foto), se dice aunque las demás sí
+        $ok .= $messages ? ' ' . implode(' ', array_unique($messages)) : '';
 
-        return response()->json(['status' => $done > 0, 'message' => $done > 0 ? $ok : implode(' ', $messages),
+        return response()->json(['status' => $done > 0, 'message' => $done > 0 ? $ok : implode(' ', array_unique($messages)),
             'data' => ['shelf_check' => $this->shelfCheck($arrived)]], $done > 0 ? 200 : 422);
     }
 
@@ -225,6 +237,34 @@ class CustodyController extends Controller
             'data' => ['shelf_check' => $this->shelfCheck($arrived)]], $errors === [] ? 200 : 422);
     }
 
+    /**
+     * P1S2 (S2) POST /custody/cases/{case}/photo { photo }: la agencia sube la foto de una pieza que llegó dañada o de la pieza
+     * que se retiró en un cambio, antes de confirmarla (sin foto no se confirma). Solo la agencia de la pieza. Una imagen de
+     * hasta 10 MB; se guarda en la carpeta privada del servidor.
+     */
+    public function photo(Request $request, CustodyCase $case): JsonResponse
+    {
+        if ($this->isAdmin() || (int) $case->agency_id !== (int) Auth::id()) {
+            return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
+        }
+        $request->validate(['photo' => 'required|image|max:10240'], ['photo.image' => 'Tiene que ser una foto.', 'photo.max' => 'La foto pesa demasiado (hasta 10 MB).',
+            'photo.required' => 'Toma una foto de la pieza.']);
+        $result = DB::transaction(fn () => $this->custody->setPhoto($case, $request->file('photo'), (int) Auth::id()));
+
+        return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
+    }
+
+    /** P1S2 (S2) GET /custody/cases/{case}/photo (el dueño): la foto que subió la agencia. */
+    public function showPhoto(CustodyCase $case)
+    {
+        $disk = \Illuminate\Support\Facades\Storage::disk(CustodyCases::PHOTO_DISK);
+        abort_unless($case->photo_path && $disk->exists($case->photo_path), 404, 'Esta pieza no tiene foto.');
+
+        return $disk->response($case->photo_path, "pieza-{$case->id}." . pathinfo($case->photo_path, PATHINFO_EXTENSION), [
+            'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'private, max-age=3600',
+        ]);
+    }
+
     /** GET /custody/overview (el dueño): «Piezas en la calle». */
     public function overview(Request $request): JsonResponse
     {
@@ -253,12 +293,18 @@ class CustodyController extends Controller
         return response()->json(['status' => true, 'data' => $this->custody->present($case) + ['history' => $this->custody->history($case)]]);
     }
 
-    /** POST /custody/cases/{case}/decide { decision: found|lost|charge|wait, note } (el dueño). */
+    /**
+     * POST /custody/cases/{case}/decide { decision: found|lost|charge|wait, note, amount, owed } (el dueño). P1S2 (P1): con
+     * owed, la decisión es sobre la pieza en «Falta» de ese caso (lo que el motorizado todavía debe), no sobre el caso.
+     */
     public function decide(Request $request, CustodyCase $case): JsonResponse
     {
-        $data = $request->validate(['decision' => 'required|string', 'note' => 'nullable|string|max:300', 'amount' => 'nullable|numeric|min:0|max:100000']);
-        $result = DB::transaction(fn () => $this->custody->decide($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null,
-            isset($data['amount']) ? (float) $data['amount'] : null));
+        $data = $request->validate(['decision' => 'required|string', 'note' => 'nullable|string|max:300', 'amount' => 'nullable|numeric|min:0|max:100000',
+            'owed' => 'boolean']);
+        $amount = isset($data['amount']) ? (float) $data['amount'] : null;
+        $result = DB::transaction(fn () => !empty($data['owed'])
+            ? $this->custody->decideOwed($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null, $amount)
+            : $this->custody->decide($case, $data['decision'], (int) Auth::id(), $data['note'] ?? null, $amount));
 
         return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
     }
@@ -270,19 +316,25 @@ class CustodyController extends Controller
             return response()->json(['status' => false, 'message' => 'Ese justificante no es tuyo.'], 403);
         }
         if ($request->boolean('pdf')) {
-            return response($statement->pdf($case), 200, ['Content-Type' => 'application/pdf',
+            return response($statement->pdf($case, !$this->isAdmin()), 200, ['Content-Type' => 'application/pdf',
                 'Content-Disposition' => 'attachment; filename="justificante-' . $case->id . '.pdf"']);
         }
 
-        return response()->json(['status' => true, 'data' => $statement->forCase($case)]);
+        // Revisión de la P1S2 (fidelidad 5, trampa 6b): la agencia no ve lo que solo es del dueño en el historial
+        return response()->json(['status' => true, 'data' => $statement->forCase($case, !$this->isAdmin())]);
     }
 
     /** .206 GET /custody/charges: los descuentos de la agencia (la agencia: los suyos; el dueño: ?agency_id=). */
     public function charges(Request $request, \App\Services\Inventory\AgencyCharges $charges): JsonResponse
     {
-        $agencyId = $this->isAdmin() ? (int) $request->query('agency_id') : (int) Auth::id();
+        if ($this->isAdmin()) {
+            $agencyId = (int) $request->query('agency_id');
 
-        return response()->json(['status' => true, 'data' => $agencyId ? $charges->forAgency($agencyId) : []]);
+            return response()->json(['status' => true, 'data' => $agencyId ? $charges->forAgency($agencyId) : []]);
+        }
+
+        // CLIENTE (revisión): la agencia ve lo retenido en una sola línea por cierre (sin fecha ni pedido), nunca una por una
+        return response()->json(['status' => true, 'data' => $charges->forAgencyView((int) Auth::id())]);
     }
 
     /** .206 POST /custody/charges/{charge}/cancel { reason }: deshacer un descuento que todavía no se pagó. */
@@ -422,7 +474,10 @@ class CustodyController extends Controller
      */
     private function noMoney(array $pieces): array
     {
-        return $this->isAdmin() ? $pieces : array_map(fn (array $p) => array_diff_key($p, array_flip(['value', 'sale_value', 'unit_cost'])), $pieces);
+        // Revisión de la P1S2 (trampa 6c): tampoco lo que decide el dueño (sus decisiones, la que tomó, lo que debe el motorizado
+        // con lo apartado) ni la foto repetida: la agencia no lo usa y es información de más
+        return $this->isAdmin() ? $pieces : array_map(fn (array $p) => array_diff_key($p, array_flip(['value', 'sale_value', 'unit_cost',
+            'decisions', 'decision', 'owed', 'photo_repeated'])), $pieces);
     }
 
     /** La pieza, si es de la agencia que pregunta (el dueño, cualquiera). */
@@ -436,26 +491,31 @@ class CustodyController extends Controller
     /**
      * Las piezas de la columna, una tarjeta por pedido. S1: las «Por confirmar» (la pieza sigue apartada para su pedido) van en
      * su propia tarjeta (kind street_hold), con «Llegó» y, si se marcó la novedad sin salir, «Nunca salió».
+     * P1S2 (S2): lo que decide el dueño (perdido en la calle o llegó dañado) va en su propia tarjeta gris (kind owner), sin
+     * plazo ni botones, al final.
      */
     private function byOrder(array $cases): array
     {
-        return collect($cases)->groupBy(fn ($c) => $c['order_id'] . ($c['kind'] === CustodyCases::HOLD ? '|hold' : '|return'))->map(function ($group) {
+        $kind = fn ($c) => !empty($c['owner_decides']) ? 'owner' : ($c['kind'] === CustodyCases::HOLD ? CustodyCases::HOLD : 'return');
+
+        return collect($cases)->groupBy(fn ($c) => $c['order_id'] . '|' . $kind($c))->map(function ($group) use ($kind) {
             $first = $group->first();
             $deadline = $group->sortBy('deadline_at')->first();
+            $owner = $kind($first) === 'owner';
 
             return [
-                'kind' => $first['kind'] === CustodyCases::HOLD ? CustodyCases::HOLD : 'return',
+                'kind' => $kind($first),
                 'order_id' => $first['order_id'],
                 'order' => $first['order'],
                 'client' => $first['client'],
                 'why' => $first['why'],
                 'left' => $first['left'],
-                'deadline' => $deadline['deadline'],
-                'deadline_at' => $deadline['deadline_at'],
-                'overdue' => $group->contains('overdue', true),
-                'status' => $group->contains('status', 'late') ? 'late' : ($group->contains('status', 'extended') ? 'extended' : 'pending'),
+                'deadline' => $owner ? null : $deadline['deadline'],
+                'deadline_at' => $owner ? null : $deadline['deadline_at'],
+                'overdue' => !$owner && $group->contains('overdue', true),
+                'status' => $owner ? 'missing' : ($group->contains('status', 'late') ? 'late' : ($group->contains('status', 'extended') ? 'extended' : 'pending')),
                 'pieces' => $group->values()->all(),
             ];
-        })->sortBy([['overdue', 'desc'], ['deadline_at', 'asc']])->values()->all();
+        })->sortBy([fn ($a, $b) => ($a['kind'] === 'owner') <=> ($b['kind'] === 'owner'), ['overdue', 'desc'], ['deadline_at', 'asc']])->values()->all();
     }
 }

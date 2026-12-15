@@ -86,6 +86,8 @@ class OrderStock
             if (CustodyCases::enabled() && in_array($status, [...HoldRelease::STREET, OrderStatus::ENTREGADO], true)) {
                 app(CustodyCases::class)->settleOwed($order, $status);
             }
+            // P1S2 (P1): la pieza que quedó en «Falta» se aparta del estante (no se vende) hasta que decida el dueño
+            app(CustodyCases::class)->holdShorts($order);
 
             return [];
         }
@@ -122,6 +124,9 @@ class OrderStock
         app(CustodyCases::class)->settleHolds($order, $status);
         // Revisión de la .224: lo que el motorizado todavía debe de este pedido (la marca de reclaim): sigue, se quita o falta
         $custody?->settleOwed($order, $status);
+        // P1S2 (P1): lo que quedó en «Falta» se aparta, ya con el pedido movido (la pieza que la agencia dio por perdida y el
+        // pedido vuelve a usar nace antes de que el pedido tome la suya)
+        app(CustodyCases::class)->holdShorts($order);
 
         return $ops;
     }
@@ -254,6 +259,7 @@ class OrderStock
         });
         // Revisión de la .224: si el pedido tenía una pieza que el motorizado todavía debía y la suelta sin volver a salir, falta
         $custody?->settleOwed($order, $status);
+        app(CustodyCases::class)->holdShorts($order); // P1S2 (P1): y se aparta
         $total = array_sum(array_column($held, 'quantity'));
         $this->activity($order, $toCustody > 0
             ? "Stock: {$toCustody} pieza(s) quedan «Por devolver» porque {$why}: el motorizado tiene que traerlas a la agencia. Cuando el pedido vuelva a salir, usa la misma."

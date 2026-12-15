@@ -199,15 +199,22 @@ class Watchman
                 foreach ($agencies as $id => $name) {
                     // S8: también lo que «Falta» (revisión de la .224: el pedido volvió a salir sin la pieza que el motorizado debía).
                     // Cierre de la S8: y las piezas «Por confirmar» (S1) vencidas o que «No ha vuelto» (CustodyCases::RIDER_KINDS)
+                    // Revisión de la P1S2 (fidelidad 2, regresiones 3): también la «Falta» que el dueño ya dio por «Pérdida» o
+                    // «Descontar» (antes desaparecía al decidirla). La que llegó dañada sí volvió: solo cuenta si se la descontó
                     $late = CustodyCase::where('agency_id', $id)->whereIn('kind', CustodyCases::RIDER_KINDS)->where('updated_at', '>=', $from)
                         ->where(fn ($q) => $q->where('status', 'late')->orWhereIn('no_reason', ['lost_street', 'client_has'])->orWhereIn('decision', ['lost', 'charge'])
-                            ->orWhere('owed_state', 'missing'))->orderBy('id')->get();
+                            ->orWhere('owed_state', 'missing')->orWhereIn('owed_closed_how', ['lost', 'charged']))->orderBy('id')->get()
+                        ->reject(fn (CustodyCase $c) => $c->damaged_at !== null && $c->decision !== 'charge')->values();
                     if ($late->count() >= 2) {
                         $n += self::raiseFor('late_returns', "late_returns|{$id}", $late->pluck('id')->all(), (int) $id, // S8 (revisión): sin repetir
                             "{$name}: {$late->count()} piezas que no volvieron a tiempo o se perdieron esta semana",
                             ['lines' => $late->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . ' · '
                                 . match (true) {
                                     $c->owed_state === 'missing' => 'falta: ' . ($c->owed_note ?: 'volvió a salir sin la pieza'),
+                                    // revisión de la P1S2: la «Falta» ya decidida y la que llegó dañada
+                                    $c->owed_closed_how === 'charged' => 'falta: descontada a la agencia',
+                                    $c->owed_closed_how === 'lost' => 'falta: el dueño la dio por perdida',
+                                    $c->damaged_at !== null => 'llegó dañada: descontada a la agencia',
                                     (bool) $c->no_reason => CustodyCases::REASONS[$c->no_reason] ?? $c->no_reason,
                                     // revisión del cierre de la S8: en palabras («decidida: pérdida», no «lost») y cuál de las dos venció
                                     (bool) $c->decision => 'decidida: ' . mb_strtolower(CustodyCases::DECISIONS[$c->decision] ?? $c->decision),

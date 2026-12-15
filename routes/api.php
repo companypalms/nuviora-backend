@@ -359,6 +359,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // S1: «Nunca salió: está en el estante» (la novedad marcada sin salir a la calle)
         Route::post('/custody/never-left', [\App\Http\Controllers\CustodyController::class, 'neverLeft']);
         Route::post('/custody/answer', [\App\Http\Controllers\CustodyController::class, 'answer']);
+        // P1S2 (S2): la foto de la pieza que llegó dañada (o de la pieza de un cambio), antes de confirmarla
+        // Revisión de la P1S2 (trampa 5): hasta 20 fotos por minuto (una agencia no llena el disco ni el historial)
+        Route::post('/custody/cases/{case}/photo', [\App\Http\Controllers\CustodyController::class, 'photo'])->middleware('throttle:20,1');
         // .204: lo que llega a la agencia se cuenta y se firma
         Route::get('/custody/receipts', [\App\Http\Controllers\CustodyController::class, 'receipts']);
         Route::post('/custody/receipts/count', [\App\Http\Controllers\CustodyController::class, 'count']);
@@ -371,6 +374,19 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/stock-counts/agency', [\App\Http\Controllers\StockCountController::class, 'agency']);
         Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
         Route::post('/stock-counts/{count}/start', [\App\Http\Controllers\StockCountController::class, 'start']); // .207
+    });
+    // CLIENTE (S4 + S5 + S9): «¿Te lo entregaron?», la venta no reportada y «Antes de recibir». La líder ve sus alarmas en el
+    // Kanban (el controlador revisa que sea líder); el dueño, los interruptores y lo que decide; el pedido, lo que contestó el
+    // cliente (nunca la agencia)
+    Route::get('/delivery-checks/leader', [\App\Http\Controllers\ClientMessagesController::class, 'leader'])->middleware('role:Admin,Gerente,Master,Vendedor');
+    Route::post('/delivery-checks/{check}/leader-done', [\App\Http\Controllers\ClientMessagesController::class, 'leaderDone'])->middleware('role:Admin,Gerente,Master,Vendedor');
+    Route::get('/orders/{order}/client-messages', [\App\Http\Controllers\ClientMessagesController::class, 'forOrder'])->middleware('order.access');
+    Route::middleware('role:Admin')->group(function () {
+        Route::get('/clients/switches', [\App\Http\Controllers\ClientMessagesController::class, 'switches']);
+        Route::post('/clients/switches', [\App\Http\Controllers\ClientMessagesController::class, 'toggle']);
+        Route::get('/delivery-checks/owner', [\App\Http\Controllers\ClientMessagesController::class, 'owner']);
+        Route::post('/delivery-checks/{check}/decide', [\App\Http\Controllers\ClientMessagesController::class, 'decide']);
+        Route::post('/agency-holds/{charge}/release', [\App\Http\Controllers\ClientMessagesController::class, 'release']);
     });
     // .224: los motorizados que la agencia ya usó, para el cuadro «¿Qué motorizado lo lleva?» (la agencia, solo los suyos). S6:
     // con la lista «Mis motorizados» (nombre y teléfono) y, S7, lo que frena a cada uno
@@ -395,6 +411,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/custody/receipts/switch', [\App\Http\Controllers\CustodyController::class, 'receiptsSwitch']); // S10: la recepción a ciegas, agencia por agencia
         Route::get('/custody/cases/{case}', [\App\Http\Controllers\CustodyController::class, 'show']);
         Route::post('/custody/cases/{case}/decide', [\App\Http\Controllers\CustodyController::class, 'decide']);
+        Route::get('/custody/cases/{case}/photo', [\App\Http\Controllers\CustodyController::class, 'showPhoto']); // P1S2 (S2): la foto, solo el dueño
         Route::post('/custody/cases/{case}/swap', [\App\Http\Controllers\CustodyController::class, 'swap']);
         Route::post('/custody/charges/{charge}/cancel', [\App\Http\Controllers\CustodyController::class, 'cancelCharge']);
         // .205: «Conteos de las agencias»

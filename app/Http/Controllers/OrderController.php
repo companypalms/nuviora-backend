@@ -94,6 +94,13 @@ class OrderController extends Controller
         } catch (\Throwable $e) {
             report($e);
         }
+        // CLIENTE (revisión 2 de la S9): lo que guarda la vendedora (no la agencia ni el repartidor) es la base del aviso «Antes de
+        // recibir» (si paga por pago móvil y cuánto). Si falla, los pagos igual quedan guardados
+        try {
+            \App\Services\Clients\PayNotices::rememberBasis($order, \Illuminate\Support\Facades\Auth::user());
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // Los comprobantes ya leídos se comparan otra vez con los pagos nuevos (sin volver a llamar a la IA)
         app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
 

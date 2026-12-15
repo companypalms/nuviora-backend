@@ -453,10 +453,14 @@ class StockCounts
             $month = now()->startOfMonth();
             // S1 (inventario-4): también lo «Por confirmar»; «volvió a salir sin confirmar» ya no cuenta como a tiempo (CustodyCases::onTime)
             $returns = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', CustodyCases::RIDER_KINDS)->where('created_at', '>=', $month)
-                ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at', 'owed_closed_how']);
+                ->whereNotIn('status', CustodyCases::OPEN)->get(['status', 'confirmed_at', 'due_at', 'owed_closed_how', 'damaged_at']); // P1S2: con la dañada
             ['on_time' => $onTime, 'total' => $measured, 'never_left' => $neverLeft] = CustodyCases::onTime($returns);
+            // Revisión de la P1S2 (regresiones 3): también la «Falta» que el dueño dio por «Pérdida» o «Descontar» (sus piezas son
+            // owed_qty); la que llegó dañada no faltó (CustodyCases::shortPieces)
             $shorts = CustodyCase::where('agency_id', $agencyId)->where('created_at', '>=', $month)
-                ->where(fn ($q) => $q->whereIn('kind', ['count_short', 'transfer_short', 'purchase_short'])->orWhereIn('status', ['lost', 'charged']))->get();
+                ->where(fn ($q) => $q->whereIn('kind', ['count_short', 'transfer_short', 'purchase_short'])->orWhereIn('status', ['lost', 'charged'])
+                    ->orWhereIn('owed_closed_how', ['lost', 'charged']))->get()
+                ->filter(fn (CustodyCase $c) => CustodyCases::shortPieces($c) > 0)->values();
             $accepted = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
             $pending = $pendingCharges[$agencyId] ?? ['total' => 0, 'count' => 0];
             $rows[] = [
@@ -480,8 +484,8 @@ class StockCounts
                     // Revisión de la S1 (M4 de la trampa): «Nunca salió» no se mide como «a tiempo»; se cuenta aparte
                     'never_left' => $neverLeft,
                     'receipt_issues' => CustodyCase::where('agency_id', $agencyId)->where('created_at', '>=', $month)->whereIn('kind', Receipts::KINDS)->count(),
-                    'short_value' => round($shorts->sum(fn ($c) => (int) $c->quantity * AgencyCharges::salePrice($c)), 2),
-                    'short_pieces' => (int) $shorts->sum('quantity'),
+                    'short_value' => round($shorts->sum(fn ($c) => CustodyCases::shortPieces($c) * AgencyCharges::salePrice($c)), 2),
+                    'short_pieces' => (int) $shorts->sum(fn ($c) => CustodyCases::shortPieces($c)),
                     'to_charge' => $pending['total'],
                 ],
                 'agency_id' => (int) $agencyId,

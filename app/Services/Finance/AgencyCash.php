@@ -43,6 +43,13 @@ class AgencyCash
     {
         $payable = AccountPayable::where('source_type', self::SOURCE_CLOSURE)->where('source_id', $closure->id)->first();
         $approved = in_array($closure->status, [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID], true) && $closure->final_approved_total !== null;
+        // CLIENTE (S5): antes, lo retenido de la agencia al día: lo decidido se suelta (lo nuevo en duda se retiene una vez al
+        // día, `clientes:mensajes --retener`, para que la agencia no vea en vivo cuándo habló un cliente)
+        try {
+            app(\App\Services\Inventory\AgencyHolds::class)->sync((int) $closure->agency_id, false);
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .206: lo que se le descuenta a la agencia por faltantes (reservado en este cierre) baja la deuda
         $charges = app(\App\Services\Inventory\AgencyCharges::class)->assign($closure);
         if ($approved) {

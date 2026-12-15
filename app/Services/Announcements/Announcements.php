@@ -29,6 +29,11 @@ final class Announcements
         'novedades-226' => ['Agencia'],
         // .227: lo de la S10 explicado a las agencias (lo que llega se cuenta y se firma en «Por recibir», y la pregunta del estante)
         'novedades-227' => ['Agencia'],
+        // .229: lo de la S5 y la S9 explicado a las agencias (lo que cambia en su cierre: lo retenido hasta que se aclara, la venta
+        // no reportada que se descuenta, sin decir cómo se comprueba; y que el cliente de pago móvil recibe la cuenta de la tienda)
+        'novedades-229' => ['Agencia'],
+        // .230: lo de la S2 explicado a las agencias (la foto de la pieza dañada o del cambio, y lo que decide el dueño, en gris)
+        'novedades-230' => ['Agencia'],
         // S7: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su teléfono y «Sin devolver, no sale»)
         'novedades-s7' => ['Agencia'],
     ];

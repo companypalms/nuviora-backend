@@ -371,9 +371,11 @@ final class RiderBrakes
                     . $orders . ', ' . Carbon::parse($last->decided_at)->format('d/m') . ').'];
         }
 
-        // 3. La segunda pérdida en la calle en 30 días (la primera no frena)
+        // 3. La segunda pérdida en la calle en 30 días (la primera no frena). Cierre de la .231 (con la P1S2, S2): la que después
+        // llegó dañada (damaged_at) sí volvió: no es una pérdida en la calle, aunque la agencia la hubiera dado por perdida
         $lost = $cases->filter(fn (CustodyCase $c) => $c->no_reason === 'lost_street' && $c->answered_at !== null
-            && $c->answered_at->gte(now()->subDays(self::DAYS)) && $c->decision !== 'found' && !in_array($c->status, ['returned', 'found'], true))
+            && $c->answered_at->gte(now()->subDays(self::DAYS)) && $c->decision !== 'found' && !in_array($c->status, ['returned', 'found'], true)
+            && $c->getAttribute('damaged_at') === null)
             ->sortByDesc('answered_at')->values();
         if ($lost->count() >= self::LOSSES) {
             $until = $lost[self::LOSSES - 1]->answered_at->copy()->addDays(self::DAYS);

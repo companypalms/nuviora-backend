@@ -7,13 +7,14 @@ use Illuminate\Notifications\Notification;
 
 /**
  * .202: el aviso a la agencia de lo que tiene por devolver (al cierre, y cada hora lo que venció). Lo manda
- * Inventory\CustodyCases::tick.
+ * Inventory\CustodyCases::tick. P1S2 (S2): también la campanita del dueño («Se perdió en la calle», «La tiene el cliente» y
+ * «Llegó dañada»), con su enlace a «Piezas en la calle» ($url).
  */
 class CustodyReminderNotification extends Notification
 {
     use Queueable;
 
-    public function __construct(private string $title, private string $message)
+    public function __construct(private string $title, private string $message, private string $url = '/orders')
     {
     }
 
@@ -28,7 +29,7 @@ class CustodyReminderNotification extends Notification
             'title' => $this->title,
             'message' => $this->message,
             'type' => 'warning',
-            'action_url' => '/orders',
+            'action_url' => $this->url,
             'sound' => 'waiting_sound',
         ];
     }
