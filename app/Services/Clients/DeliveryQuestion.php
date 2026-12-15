@@ -289,6 +289,9 @@ class DeliveryQuestion
     {
         $answer = ClientTemplates::ANSWERS[$code];
         $before = $check->answer;
+        if ($before === 'yes') {
+            return; // «Sí, me lo entregaron» ya quedó: otro botón después no lo borra (el motorizado le pudo pedir que la cambiara)
+        }
         $check->update(['answer' => $answer, 'answered_at' => now(), 'answer_message_id' => $message->id]);
         if ($answer === 'yes') {
             $this->alarm($check);

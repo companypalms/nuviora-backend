@@ -214,6 +214,14 @@ describe('lo que contesta el cliente', function () {
         Notification::assertSentToTimes($this->lider, DeliveryAlarmNotification::class, 1);
     });
 
+    it('después de «Sí, me lo entregaron», otro botón no lo borra (el motorizado le pudo pedir que cambiara la respuesta)', function () {
+        $check = pcPreguntado();
+        $this->postJson('/api/whatsapp/webhook', ClienteBase::webhook('wamid.C11', ClienteBase::boton('wamid.1', 'Sí, me lo entregaron', "ENTREGA|{$check->id}|SI")))->assertOk();
+        $this->postJson('/api/whatsapp/webhook', ClienteBase::webhook('wamid.C12', ClienteBase::boton('wamid.1', 'No me lo entregaron', "ENTREGA|{$check->id}|NO")))->assertOk();
+
+        expect($check->fresh()->answer)->toBe('yes')->and($check->fresh()->alarm_at)->not->toBeNull();
+    });
+
     it('un texto libre («ya me lo entregaron») no dispara nada automático: queda en su pedido para que lo lea una persona', function () {
         pcPreguntado();
 
