@@ -25,7 +25,7 @@ use Carbon\CarbonImmutable;
  *   aprobar, las entregas que esperan al dueño, que los editores vayan al día y la banca; y cada semana, el trabajo de los
  *   editores (lunes) y lo que aprendimos (sábado). Lo que dicen lo arma MetaReminderRules.
  * - `.116`: el ángulo que propone la IA, solo cuando hay uno por decidir (hidden: los demás días no sale).
- * - tienda-11 y tienda-12: la landing que no abre (todos los días, también el domingo, sin contar para la racha), el dominio
+ * - `.243` (tienda-11 y tienda-12): la landing que no abre (todos los días, también el domingo, sin contar para la racha), el dominio
  *   por vencer y volver a la landing anterior cuando su test perdió (solo si hay algo).
  * - `.153`: el 15 y el último, la comisión del líder de editores de esa quincena (Editors\Commissions); antes del 14/11 o
  *   sin líder, no sale.

@@ -15,7 +15,7 @@ beforeEach(function () {
         $t->text('reason')->nullable(), $t->timestamps()]);
 });
 
-$migrate = fn () => (require database_path('migrations/2026_12_15_161500_store_watch_switches_on_at_publish.php'))->up();
+$migrate = fn () => (require database_path('migrations/2026_12_15_180010_store_watch_switches_on_at_publish.php'))->up();
 
 it('los enciende, cada uno con su línea en la auditoría, y conserva lo demás del calendario', function () use ($migrate) {
     Setting::set('calendar', ['started_on' => '2026-11-01', 'timezone' => 'Europe/Lisbon', 'rules' => ['rate' => ['on' => false]]]);

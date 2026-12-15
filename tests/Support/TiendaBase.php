@@ -72,7 +72,7 @@ final class TiendaBase
         (require database_path('migrations/2026_11_06_200000_create_calendar_timers_and_days_tables.php'))->up();
         (require database_path('migrations/2026_10_30_900000_create_landings_tables.php'))->up();
         (require database_path('migrations/2026_10_30_910000_create_landing_tasks_tables.php'))->up();
-        (require database_path('migrations/2026_12_15_161400_create_landing_watch_and_store_domains.php'))->up();
+        (require database_path('migrations/2026_12_15_180000_create_landing_watch_and_store_domains.php'))->up();
 
         DB::table('meta_ad_accounts')->insert(['id' => 1, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
         self::calendario();
