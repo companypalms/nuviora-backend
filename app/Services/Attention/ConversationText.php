@@ -6,6 +6,7 @@ use App\Models\WhatsappMessage;
 use App\Services\Ai\PersonalMask;
 use App\Services\Clients\ClientTemplates;
 use App\Services\Clients\DeliveryQuestion;
+use App\Services\Orders\DeliveryCase;
 use App\Support\SchemaCheck;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -20,15 +21,24 @@ use Illuminate\Support\Facades\DB;
  *   del pedido: el sistema no guarda quién escribió cada mensaje), «[plantilla: nombre]» (lo automático: el chat guarda
  *   «Hola {{1}}…» y no el texto real, hallazgo n8n-8) y «Sistema: Orden Entregado».
  * - Fotos, notas de voz y documentos van como «[foto]», «[nota de voz]», «[documento]» (las notas de voz no se transcriben).
- * - El tapado de PersonalMask: el nombre y la dirección del cliente, el motorizado, el nombre de cada vendedora («[vendedora
- *   A]»), los teléfonos, los correos, la ubicación y los enlaces.
+ * - El tapado de PersonalMask: el nombre y la dirección del cliente, el motorizado, quien recibe la encomienda, el nombre de
+ *   cada vendedora («[vendedora A]»), la cédula, los teléfonos, los correos, la ubicación y los enlaces.
  * - Se corta en 6.000 letras: lo último se queda (es donde se cierra o se pierde la venta).
- * - Al final, cómo terminó según el sistema, nunca lo que adivine la IA.
+ * - Al final, cómo recibe (a domicilio o por encomienda, si ya pagó) y cómo terminó según el sistema, nunca lo que adivine
+ *   la IA.
  */
 final class ConversationText
 {
     public const MAX = 6000;
     public const BEFORE_MINUTES = 60;
+
+    /** Cómo recibe el cliente, en palabras (el caso de DeliveryCase): la encomienda y el que ya pagó se atienden distinto. */
+    public const CASES = [
+        DeliveryCase::HOME_COD => 'a domicilio, paga al recibir',
+        DeliveryCase::HOME_PAID => 'a domicilio, ya pagó',
+        DeliveryCase::COURIER_PAID => 'por encomienda, ya pagó',
+        DeliveryCase::COURIER_UNPAID => 'por encomienda, por pagar',
+    ];
 
     /**
      * Desde cuándo y hasta cuándo se lee la conversación de un pedido: desde 1 hora antes de crearse hasta la última vez que
@@ -105,17 +115,21 @@ final class ConversationText
         }
         $status = (string) DB::table('statuses')->where('id', $order->status_id)->value('description');
 
-        return ['text' => $text . "\nTerminó: {$status} (lo dice el sistema)", 'client_lines' => $clientLines, 'seller_lines' => $sellerLines];
+        $case = self::CASES[ConversationSample::caseOf($order)];
+
+        return ['text' => $text . "\nCómo recibe: {$case} (lo dice el sistema)\nTerminó: {$status} (lo dice el sistema)",
+            'client_lines' => $clientLines, 'seller_lines' => $sellerLines];
     }
 
     /**
-     * Los nombres que se tapan además del cliente: el motorizado del pedido y cada vendedora de la lectura con su letra.
+     * Los nombres que se tapan además del cliente: el motorizado del pedido, quien recibe la encomienda (su nombre completo;
+     * su cédula la tapa PersonalMask::apply como cualquier cédula) y cada vendedora de la lectura con su letra.
      *
      * @return list<array{0: ?string, 1: string}>
      */
     private function others(object $order, array $sellers): array
     {
-        $others = [[$order->rider_name ?? null, '[motorizado]']];
+        $others = [[$order->rider_name ?? null, '[motorizado]'], [$order->courier_recipient_name ?? null, '[nombre]']];
         if (!empty($order->deliverer_id)) {
             $others[] = [(string) DB::table('users')->where('id', $order->deliverer_id)->value('names'), '[motorizado]'];
         }

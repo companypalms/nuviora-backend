@@ -99,3 +99,19 @@ it('nunca antes del 14/04/2026, cuando el sistema empezó a separar lo que escri
 it('sin conversaciones, nada', function () use ($pick) {
     expect($pick())->toBe([]);
 });
+
+it('la mayor parte sale de «a domicilio, paga al recibir»: las encomiendas y las que ya pagaron son como mucho 5, y cada una dice su caso', function () use ($pick) {
+    // 12 encomiendas o ya pagadas, las más nuevas, y después 12 a domicilio por pagar (de 8 vendedoras y 4 productos)
+    foreach (range(1, 12) as $i) {
+        mdaConversacion(800 + $i, 10 + ($i % 8), 1 + ($i % 4), 'Entregado', $i / 10, null, [],
+            $i % 2 ? ['courier_shipment' => true] : ['prepaid_at' => now()->subDays(2)]);
+    }
+    foreach (range(1, 12) as $i) {
+        mdaConversacion(900 + $i, 10 + ($i % 8), 1 + ($i % 4), 'Entregado', 2 + $i / 10);
+    }
+    $out = collect($pick());
+
+    expect($out->where('case', '!=', 'domicilio_al_recibir'))->toHaveCount(ConversationSample::OTHER_CASES)
+        ->and($out->where('case', 'domicilio_al_recibir'))->toHaveCount(12)
+        ->and($out->pluck('case')->unique()->sort()->values()->all())->toBe(['domicilio_al_recibir', 'domicilio_pagado', 'encomienda_por_pagar']);
+});

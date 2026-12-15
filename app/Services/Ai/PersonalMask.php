@@ -117,14 +117,67 @@ final class PersonalMask
     }
 
     /**
-     * Todo junto, para un texto que va a la IA: los teléfonos y los correos (como el vigilante, antes que lo demás), lo
-     * personal y, al final, cualquier otro enlace como «[enlace]» (un enlace puede llevar el número del pedido o el teléfono).
+     * La cédula (o el RIF): de 6 a 8 cifras, con o sin V/E/J/G delante y con o sin puntos («V-7654321», «C.I. 6543210»,
+     * «12.345.678»). No es cédula: una parte de un número más largo o de un teléfono («0414 1234567»: lo tapa el teléfono),
+     * un monto («1.250.000,00», «Bs. 450.000», «450.000 Bs», «$1.250.000»), un porcentaje, el número de un pedido («#100234»)
+     * ni la latitud de una ubicación («10.480612,-66.903645»).
+     */
+    private const ID_NUMBER = '/(?:(?<![\p{L}\p{N}])[VEJG]\s?[-.]?\s?|(?<![\p{L}\p{N}.,\/#-])(?<!\d\s)(?<!\d\))(?<!bs\s)(?<!bs\.)(?<!bs\.\s)(?<!\$)(?<!\$\s))'
+        . '(?:\d{1,2}\.?)?\d{3}\.?\d{3}(?:-\d)?'
+        . '(?![\p{N}]|[.,]\d|\s?%|,\s*-?\d{1,3}\.\d)(?!\s*(?:bs\b|bs\.|bol[ií]v|\$|usd|d[oó]lar))/iu';
+
+    /**
+     * Las palabras que suelen ir pegadas a un nombre y no son parte de él («Hola Carla Buenas tardes», «Querida Carla»), además
+     * de NEVER_MASK, PARTICLES y COMMON3: nunca se toman por el segundo nombre o el segundo apellido. Sin acentos.
+     */
+    private const NEXT_TO_NAME = ['soy', 'tal', 'buen', 'buena', 'buenas', 'buenos', 'dias', 'tardes', 'noches', 'bienvenido', 'bienvenida',
+        'bienvenidos', 'feliz', 'disculpa', 'disculpe', 'disculpen', 'querido', 'querida', 'estimado', 'estimada', 'muchas', 'como', 'estas',
+        'esta', 'este', 'esto', 'para', 'pero', 'cuanto', 'cuando', 'dale', 'vale', 'okey', 'okay', 'mira', 'sigues', 'necesito', 'queria',
+        'quisiera', 'puedes', 'puede', 'tienes', 'senorita', 'doctor', 'doctora', 'licenciado', 'licenciada', 'prima', 'primo', 'reina', 'amor',
+        'corazon', 'cielo', 'linda', 'lindo', 'vecina', 'vecino', 'confirmo', 'confirmar', 'confirmado', 'quedo', 'atenta', 'atento',
+        'pendiente', 'vendedora', 'asesora', 'nuviora'];
+
+    /**
+     * Todo junto, para un texto que va a la IA: la cédula, los teléfonos y los correos (antes que lo demás, como el
+     * vigilante), lo personal, el segundo nombre o el segundo apellido que el sistema no tiene guardado y, al final, cualquier
+     * otro enlace como «[enlace]» (un enlace puede llevar el número del pedido o el teléfono). Lo usa el «Manual de atención»;
+     * el vigilante arma lo suyo con for() y CancellationInsights::mask (no cambia).
      *
      * @param  \Closure(string): string  $personal  lo que devuelve for()
      */
     public static function apply(string $text, \Closure $personal): string
     {
-        return trim((string) preg_replace('~https?://\S+|www\.\S+~iu', '[enlace]', $personal(CancellationInsights::mask($text))));
+        $text = (string) preg_replace(self::ID_NUMBER, '[cédula]', $text);
+        $text = self::nameNeighbors($personal(CancellationInsights::mask($text)));
+
+        return trim((string) preg_replace('~https?://\S+|www\.\S+~iu', '[enlace]', $text));
+    }
+
+    /**
+     * El sistema solo sabe el nombre y el apellido guardados: si el cliente escribe «Carla Andreina Pérez Rodríguez», se
+     * tapan «Carla» y «Pérez», y «Andreina» y «Rodríguez» quedarían a la vista. Una palabra con mayúscula pegada a un
+     * «[nombre]» (justo antes o justo después, con un espacio) también se tapa, salvo las de todos los días («Hola [nombre]
+     * Buenas tardes», «Gracias [nombre]»). Si se escribe todo en minúsculas, no se puede saber: queda.
+     */
+    private static function nameNeighbors(string $text): string
+    {
+        $isName = function (string $word): bool {
+            $w = TheftAlarms::fold($word);
+
+            return !in_array($w, self::NEVER_MASK, true) && !in_array($w, self::PARTICLES, true) && !in_array($w, self::COMMON3, true)
+                && !in_array($w, self::NEXT_TO_NAME, true) && !in_array($w, self::ADDRESS_COMMON, true);
+        };
+        $word = "\p{Lu}[\p{L}'’]{2,}";
+        for ($i = 0; $i < 4; $i++) {
+            $next = (string) preg_replace_callback("/(?<=\[nombre\] )({$word})(?![\p{L}\p{N}])|(?<![\p{L}\p{N}\[])({$word})(?= \[nombre\])/u",
+                fn ($m) => $isName($m[0]) ? '[nombre]' : $m[0], $text);
+            if ($next === $text) {
+                break;
+            }
+            $text = $next;
+        }
+
+        return $text;
     }
 
     /**

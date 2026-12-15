@@ -5,6 +5,8 @@ namespace App\Services\Attention;
 use App\Constants\OrderStatus;
 use App\Models\AttentionManualRun;
 use App\Models\WhatsappMessage;
+use App\Services\Orders\DeliveryCase;
+use App\Support\SchemaCheck;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -17,6 +19,9 @@ use Illuminate\Support\Facades\DB;
  *   window) el cliente escribió algo y una persona le contestó (`outgoing_agent_message`).
  * - Hasta 20 entregadas y 10 canceladas; como mucho 4 por vendedora y 8 por producto, para que el manual no sea el de una
  *   sola vendedora o un solo producto. Las más nuevas primero.
+ * - La mayor parte, de «a domicilio, paga al recibir», que es donde las vendedoras confirman: las encomiendas y las que ya
+ *   pagaron (las atiende otro flujo, `secciones/whatsapp-y-n8n` › regla 20) son como mucho 5 de las 30, y cada conversación
+ *   dice su caso.
  * - Nunca un cliente que ya leyó otra lectura (las que no fallaron y no fueron de ejemplo), ni los de prueba («Prueba n8n…»,
  *   los pedidos «#P…» de la copia local).
  */
@@ -26,6 +31,8 @@ final class ConversationSample
     public const CANCELLED = 10;
     public const PER_SELLER = 4;
     public const PER_PRODUCT = 8;
+    /** Como mucho tantas por encomienda o ya pagadas (la ficha: «la muestra los separa, y la mayor parte sale de a domicilio»). */
+    public const OTHER_CASES = 5;
     public const DAYS = 60;
     /** Desde este día el sistema guarda qué escribió una persona (`outgoing_agent_message`); antes, todo era «de la vendedora». */
     public const SINCE = '2026-04-14';
@@ -34,7 +41,7 @@ final class ConversationSample
 
     /**
      * @param  list<int>  $exclude  clientes que no se leen
-     * @return list<array{client_id: int, order_id: int, outcome: string, product_id: ?int, seller_id: int}>
+     * @return list<array{client_id: int, order_id: int, outcome: string, product_id: ?int, seller_id: int, case: string}>
      */
     public function pick(array $exclude = []): array
     {
@@ -52,7 +59,8 @@ final class ConversationSample
             ->when($exclude !== [], fn ($q) => $q->whereNotIn('client_id', $exclude))
             ->where(fn ($q) => $q->whereNull('name')->orWhere('name', 'not like', '#P%'))
             ->orderByDesc('created_at')->orderByDesc('id')->limit(self::SCAN)
-            ->get(['id', 'client_id', 'agent_id', 'status_id', 'created_at', 'updated_at']);
+            ->get(array_merge(['id', 'client_id', 'agent_id', 'status_id', 'created_at', 'updated_at'],
+                array_values(array_filter(['courier_shipment', 'prepaid_at'], fn (string $column) => SchemaCheck::hasColumn('orders', $column)))));
         if ($orders->isEmpty()) {
             return [];
         }
@@ -72,6 +80,7 @@ final class ConversationSample
         $count = ['delivered' => 0, 'cancelled' => 0];
         $perSeller = [];
         $perProduct = [];
+        $others = 0;
         $taken = [];
         $out = [];
         foreach ($orders as $o) {
@@ -80,7 +89,9 @@ final class ConversationSample
             }
             $outcome = $statuses[$o->status_id] === OrderStatus::ENTREGADO ? 'delivered' : 'cancelled';
             $product = $products[$o->id] ?? null;
+            $case = self::caseOf($o);
             if (isset($taken[$o->client_id]) || isset($testClients[$o->client_id]) || $count[$outcome] >= $caps[$outcome]
+                || ($case !== DeliveryCase::HOME_COD && $others >= self::OTHER_CASES)
                 || ($perSeller[$o->agent_id] ?? 0) >= self::PER_SELLER || ($product && ($perProduct[$product] ?? 0) >= self::PER_PRODUCT)
                 || (!isset($repliedClients[$o->client_id]) && !isset($repliedOrders[$o->id])) || !$this->answered($o)) {
                 continue;
@@ -88,13 +99,21 @@ final class ConversationSample
             $taken[$o->client_id] = true;
             $count[$outcome]++;
             $perSeller[$o->agent_id] = ($perSeller[$o->agent_id] ?? 0) + 1;
+            $others += $case !== DeliveryCase::HOME_COD ? 1 : 0;
             if ($product) {
                 $perProduct[$product] = ($perProduct[$product] ?? 0) + 1;
             }
-            $out[] = ['client_id' => (int) $o->client_id, 'order_id' => (int) $o->id, 'outcome' => $outcome, 'product_id' => $product, 'seller_id' => (int) $o->agent_id];
+            $out[] = ['client_id' => (int) $o->client_id, 'order_id' => (int) $o->id, 'outcome' => $outcome, 'product_id' => $product, 'seller_id' => (int) $o->agent_id,
+                'case' => $case];
         }
 
         return $out;
+    }
+
+    /** El caso del pedido (DeliveryCase): a domicilio o por encomienda, y si ya pagó. */
+    public static function caseOf(object $order): string
+    {
+        return DeliveryCase::of((bool) ($order->courier_shipment ?? false), ($order->prepaid_at ?? null) !== null);
     }
 
     /**

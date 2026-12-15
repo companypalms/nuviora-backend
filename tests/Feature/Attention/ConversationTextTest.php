@@ -44,6 +44,7 @@ it('cada línea dice quién habla; lo automático, la nota de voz y la foto van 
         'Cliente: [foto] esta es mi casa',
         'Cliente: Sí, confirmar pedido',
         'Sistema: Orden Entregado',
+        'Cómo recibe: a domicilio, paga al recibir (lo dice el sistema)',
         'Terminó: Entregado (lo dice el sistema)',
     ]));
 });
@@ -63,6 +64,23 @@ it('ningún teléfono, correo, nombre ni dirección del cliente queda a la vista
     }
     expect($text)->toContain('vendedora b: hola [nombre], soy [vendedora b]')->toContain('[motorizado]')->toContain('[dirección]')
         ->toContain('[teléfono]')->toContain('[correo]')->toContain('[ubicación]')->toContain('[enlace]');
+});
+
+it('la encomienda: quien la recibe (su nombre completo) y su cédula se tapan, y dice cómo recibe', function () use ($build) {
+    mdaConversacion(808, 10, 1, 'Entregado', 1, [
+        ['c', 'Mándalo por MRW Chacao. Lo retira mi hermano Luis Alberto Mora, C.I. 6543210, 0412-9876543', 0],
+        ['v', 'Listo, a nombre de Luis Alberto Mora, cédula 6.543.210. ¿Y la tuya? Necesito la de Carla Andreina Pérez Rodríguez', 10],
+        ['c', 'V-9876543', 12],
+    ], [], ['courier_shipment' => true, 'courier_recipient_name' => 'Luis Alberto Mora', 'courier_recipient_id_number' => 'V-6543210',
+        'courier_recipient_phone' => '04129876543', 'prepaid_at' => now()->subDay()]);
+    $text = $build(808)['text'];
+
+    foreach (['Luis', 'Alberto', 'Mora', '6543210', '6.543.210', '9876543', 'Andreina', 'Rodríguez', 'Carla', 'Pérez'] as $dato) {
+        expect($text)->not->toContain($dato);
+    }
+    expect($text)->toContain('Lo retira mi hermano [nombre], C.I. [cédula], [teléfono]')
+        ->toContain('Cliente: [cédula]')
+        ->toContain('Cómo recibe: por encomienda, ya pagó (lo dice el sistema)');
 });
 
 it('lo privado de «¿Te lo entregaron?» (.229) no aparece', function () use ($build) {

@@ -21,7 +21,9 @@ function mdaBase(): void
         $t->string('address1')->nullable(), $t->string('address2')->nullable(), $t->timestamps()]);
     Schema::create('orders', fn ($t) => [$t->id(), $t->string('name')->nullable(), $t->unsignedBigInteger('status_id')->nullable(),
         $t->unsignedBigInteger('client_id')->nullable(), $t->unsignedBigInteger('agent_id')->nullable(), $t->unsignedBigInteger('deliverer_id')->nullable(),
-        $t->string('rider_name')->nullable(), $t->decimal('current_total_price', 10, 2)->default(0), $t->timestamps()]);
+        $t->string('rider_name')->nullable(), $t->decimal('current_total_price', 10, 2)->default(0), $t->boolean('courier_shipment')->default(false),
+        $t->string('courier_recipient_name', 150)->nullable(), $t->string('courier_recipient_id_number', 30)->nullable(),
+        $t->string('courier_recipient_phone', 40)->nullable(), $t->timestamp('prepaid_at')->nullable(), $t->timestamps()]);
     Schema::create('order_products', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('product_id'), $t->integer('quantity')->default(1), $t->timestamps()]);
     Schema::create('products', fn ($t) => [$t->id(), $t->string('title')->nullable(), $t->string('name')->nullable(), $t->string('showable_name')->nullable(),
         $t->decimal('price', 10, 2)->default(0), $t->timestamps()]);
