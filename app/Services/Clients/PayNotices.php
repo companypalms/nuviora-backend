@@ -17,8 +17,11 @@ use Illuminate\Support\Carbon;
  * - Cuando un pedido que paga por pago móvil pasa a «En ruta», el cliente recibe `antes_de_recibir_pago_movil`: la cuenta de la
  *   tienda en una línea (banco · teléfono · cédula) y el monto en bolívares, calculado por el sistema al mandarlo («Nunca» el
  *   monto en dólares, la tasa del día ni el BCV). La guía del producto no va (es el delivery normal contra entrega).
- * - Uno por pedido y cuenta: si el Admin le cambia la cuenta, sale otra vez con la nueva. No va a encomiendas ni a quien ya
- *   pagó por adelantado. Si el pedido ya se entregó, se canceló o se rechazó cuando le toca, no sale.
+ * - Uno por pedido y cuenta: si el Admin le cambia la cuenta mientras va en camino, sale otra vez con la nueva (si está en
+ *   «Novedades» o programado, sale en la próxima «En ruta»). No va a encomiendas ni a quien ya pagó por adelantado. Si cuando
+ *   le toca el pedido ya no va en camino (se entregó, se canceló, volvió con una novedad…), no sale.
+ * - La cuenta tiene que estar activa: si el dueño la desactivó, el pedido recibe otra activa (como al repartir las cuentas) y
+ *   queda en su historial. Con --dry-run no se le da ninguna: solo se dice cuál le tocaría.
  * - Con «Avisar al cliente antes de recibir» apagado (nace apagado), o sin la plantilla «Activa» en Meta, no se manda nada y
  *   queda dicho por qué.
  * Sale en el minuto siguiente (el comando `clientes:mensajes`), a cualquier hora: el pedido ya va en camino.
@@ -38,7 +41,13 @@ class PayNotices
         return $this->queue($order);
     }
 
-    /** El Admin le cambió la cuenta a un pedido que ya recibió el aviso y sigue abierto: sale otra vez, con la nueva. */
+    /** Mientras va en camino («ya va en camino» es verdad). */
+    public const ON_THE_WAY = [OrderStatus::EN_RUTA, OrderStatus::ASIGNADO_A_REPARTIDOR];
+
+    /**
+     * El Admin le cambió la cuenta a un pedido que ya recibió el aviso: si va en camino, sale otra vez con la nueva. Si no
+     * (Novedades, programado…), no: «ya va en camino» sería mentira; sale con la nueva en su próxima «En ruta».
+     */
     public function onAccountChanged(Order $order): ?PayNotice
     {
         if (!SchemaCheck::hasTable('pay_notices') || !ClientTemplates::on('pay')
@@ -47,7 +56,7 @@ class PayNotices
         }
         $order->loadMissing('status');
 
-        return in_array($order->status?->description, PaymentAccounts::CLOSED, true) ? null : $this->queue($order);
+        return in_array($order->status?->description, self::ON_THE_WAY, true) ? $this->queue($order) : null;
     }
 
     private function queue(Order $order): ?PayNotice
@@ -62,6 +71,30 @@ class PayNotices
         }
 
         return PayNotice::create(['order_id' => $order->id, 'payment_account_id' => $order->payment_account_id, 'status' => 'pending']);
+    }
+
+    /**
+     * La cuenta que se le manda: la del pedido si está activa. Si no tiene, o la desactivaron, le da una activa (la que le toca
+     * por el reparto, y queda en su historial). Con $dryRun no le da nada: solo dice cuál le tocaría.
+     */
+    private function account(Order $order, bool $dryRun): ?CompanyAccount
+    {
+        $current = $order->payment_account_id ? CompanyAccount::find($order->payment_account_id) : null;
+        if ($current && $current->is_active) {
+            return $current;
+        }
+        if ($dryRun) {
+            return $this->accounts->suggest();
+        }
+        if (!$current) {
+            return $this->accounts->ensure($order);
+        }
+        $new = $this->accounts->suggest();
+        if ($new) {
+            $this->accounts->change($order, $new, null);
+        }
+
+        return $new;
     }
 
     /** Si el cliente le paga al recibir por pago móvil (no la encomienda ni lo que ya pagó por adelantado). */
@@ -85,14 +118,20 @@ class PayNotices
                 !$order => 'El pedido ya no existe.',
                 !ClientTemplates::on('pay') => 'Se apagó «Avisar al cliente antes de recibir» antes de que saliera.',
                 in_array($status, PaymentAccounts::CLOSED, true) => "El pedido ya está en «{$status}».",
+                !in_array($status, self::ON_THE_WAY, true) => "El pedido ya no va en camino (está en «{$status}»): sale en su próxima «En ruta».",
                 !self::paysByPagoMovil($order) => 'El pedido ya no se paga por pago móvil al recibir.',
                 $notice->created_at && $notice->created_at->lt(now()->subDay()) => 'Pasó más de un día sin poder mandarlo.',
                 default => null,
             };
             if ($why === null && !($template = $this->templates->status(ClientTemplates::PAY))['active']) {
+                if (!empty($template['unreachable'])) {
+                    // CLIENTE (revisión): Meta no contestó un momento: espera al minuto siguiente (vence al día, como siempre)
+                    $out['items'][] = "{$order->name}: esperando a que Meta conteste";
+                    continue;
+                }
                 $why = 'La plantilla «' . ClientTemplates::PAY . "» no está «Activa» en Meta ({$template['status']}): no se mandó nada.";
             }
-            $account = $why === null ? $this->accounts->ensure($order) : null;
+            $account = $why === null ? $this->account($order, $dryRun) : null;
             if ($why === null && !$account) {
                 $why = 'No hay una cuenta de pago móvil activa para darle al pedido.';
             }
@@ -126,22 +165,35 @@ class PayNotices
      */
     public static function amountBs(Order $order): float
     {
+        // la misma cuenta de la conciliación (PaymentAccountRules::orderBs); el pago sin ninguna tasa guardada, con la de ahora
         $today = (float) (Setting::get('rate_binance_usd') ?? 0);
-        $bs = 0.0;
-        foreach ($order->payments()->where('method', PaymentAccounts::METHOD)->get() as $p) {
-            $bs += (float) $p->amount * ((float) $p->rate ?: ((float) $p->binance_usd_rate ?: $today));
-        }
+        $payments = $order->payments()->where('method', PaymentAccounts::METHOD)->get()
+            ->map(fn ($p) => ['method' => $p->method, 'amount' => (float) $p->amount, 'rate' => (float) $p->rate ?: ((float) $p->binance_usd_rate ?: $today)]);
 
-        return round($bs, 2);
+        return \App\Services\Payments\PaymentAccountRules::orderBs($payments);
     }
 
-    /** La cuenta en una sola línea, como está en «Tasa y pagos › Cuentas»: «Banesco · 04141234567 · V-12345678». */
+    /**
+     * La cuenta en una sola línea, como la pidió el dueño: «banco · teléfono · cédula» («Banesco · 04141234567 · V-12345678»).
+     * Se toman por el nombre de cada dato (Banco; Teléfono; Cédula, RIF o C.I.); el titular y lo demás no van. Si la cuenta no
+     * tiene ninguno de esos nombres, van todos sus datos menos el titular.
+     */
     public static function accountLine(CompanyAccount $account): string
     {
-        $values = collect((array) $account->details)->filter(fn ($d) => is_array($d) && trim((string) ($d['value'] ?? '')) !== '')
-            ->map(fn ($d) => trim((string) $d['value']))->values();
+        $details = collect((array) $account->details)->filter(fn ($d) => is_array($d) && trim((string) ($d['value'] ?? '')) !== '')->values();
+        $label = fn ($d) => mb_strtolower(\Illuminate\Support\Str::ascii((string) ($d['label'] ?? '')));
+        $parts = [];
+        foreach (['/banco|bank/', '/tel|celular|movil|phone/', '/cedula|rif|\bc\.?\s?i\b|documento/'] as $pattern) {
+            $hit = $details->first(fn ($d) => preg_match($pattern, $label($d)) && !in_array(trim((string) $d['value']), $parts, true));
+            if ($hit) {
+                $parts[] = trim((string) $hit['value']);
+            }
+        }
+        if ($parts === []) {
+            $parts = $details->reject(fn ($d) => str_contains($label($d), 'titular'))->map(fn ($d) => trim((string) $d['value']))->all();
+        }
 
-        return mb_substr($values->isEmpty() ? (string) $account->name : $values->implode(' · '), 0, 200);
+        return mb_substr($parts === [] ? (string) $account->name : implode(' · ', $parts), 0, 200);
     }
 
     /** 4000 → «4.000,00» (el formato de Venezuela). */
