@@ -515,17 +515,281 @@ describe('S1: inventario-4, lo vencido nunca se da por recuperado solo', functio
         expect(s1Caso(1)->owed_state)->toBe('missing');
     });
 
-    it('«a tiempo»: lo confirmado antes del plazo; «volvió a salir sin confirmar» ya no cuenta, y lo entregado no se mide', function () {
+    it('«a tiempo»: lo confirmado antes del plazo; «volvió a salir sin confirmar» ya no cuenta, y lo entregado y «Nunca salió» no se miden', function () {
         $mk = fn (string $kind, string $status, ?string $confirmed) => new CustodyCase(['kind' => $kind, 'status' => $status,
             'due_at' => Carbon::parse('2026-12-07 19:00:00'), 'confirmed_at' => $confirmed ? Carbon::parse($confirmed) : null]);
         $cases = collect([
             $mk('return', 'returned', '2026-12-07 18:00:00'),     // a tiempo
             $mk('street_hold', 'returned', '2026-12-07 16:00:00'), // a tiempo
-            $mk('street_hold', 'never_left', '2026-12-07 10:30:00'), // a tiempo
+            $mk('street_hold', 'never_left', '2026-12-07 10:30:00'), // nunca salió: no se mide, se cuenta aparte (revisión de la S1)
             $mk('return', 'reclaimed', '2026-12-07 12:00:00'),    // volvió a salir sin confirmar: no
             $mk('return', 'returned', '2026-12-08 10:00:00'),     // tarde
             $mk('street_hold', 'delivered', '2026-12-07 12:00:00'), // se entregó: no es una devolución
         ]);
-        expect(CustodyCases::onTime($cases))->toBe(['on_time' => 3, 'total' => 5]);
+        expect(CustodyCases::onTime($cases))->toBe(['on_time' => 2, 'total' => 4, 'never_left' => 1]);
+    });
+});
+
+// Revisión de la S1 (15/12/2026): lo que encontraron los tres revisores (casos, trampa y regresiones) y se arregló. Cada caso
+// falló antes del arreglo.
+describe('Revisión de la S1: lo que encontraron los revisores', function () {
+    it('G1: «No ha vuelto» no se borra solo aunque el pedido salga con el mismo motorizado dentro del plazo', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta'], 'Pedro');
+        s1Hora('2026-12-07 18:20:00');
+        s1Pasa(1, 'Novedades');                  // vence el martes a las 11:00
+        s1Pasa(1, 'Programado para otro dia');
+        s1Hora('2026-12-08 09:30:00');
+        s1Pasa(1, 'Reprogramado para hoy');
+        s1Pasa(1, 'Asignar a agencia');
+        $custody = app(CustodyCases::class);
+        $ask = $custody->holdQuestion(Order::find(1), 'Asignar a agencia', 'Asignado a repartidor', 'Pedro');
+        $custody->answerHold($ask['cases'], 'not_back', 4, 'Pedro');
+        s1Sale(1, 'Asignado a repartidor', 'Pedro');
+        s1Sale(1, 'En ruta', 'Pedro');
+        $c = s1Caso(1);
+        expect($c->owed_state)->toBe('missing')->and($c->owed_note)->toBe(CustodyCases::NOT_BACK_NOTE)
+            ->and($custody->owedMissing()->pluck('id')->all())->toBe([$c->id]);
+    });
+
+    it('G1: tampoco si en la ventana de la mañana respondió «El motorizado todavía la tiene»', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta', 'Novedades', 'Programado para otro dia'], 'Pedro'); // vence el lunes 19:00
+        s1Hora('2026-12-08 09:10:00');
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => s1Caso(1)->id, 'arrived' => false, 'reason' => 'rider_has']]])->assertOk();
+        expect(s1Caso(1)->status)->toBe('extended');                      // plazo extra hasta el martes 19:00
+        s1Pasa(1, 'Reprogramado para hoy');
+        s1Pasa(1, 'Asignar a agencia');
+        $custody = app(CustodyCases::class);
+        $ask = $custody->holdQuestion(Order::find(1), 'Asignar a agencia', 'Asignado a repartidor', 'Pedro');
+        expect($ask['pieces'][0]['said'])->toBe('El motorizado todavía la tiene');
+        $custody->answerHold($ask['cases'], 'not_back', 4, 'Pedro');
+        s1Sale(1, 'Asignado a repartidor', 'Pedro');
+        expect(s1Caso(1)->owed_state)->toBe('missing')->and($custody->owedMissing())->toHaveCount(1);
+    });
+
+    it('G2: re-entregar desde «Novedad Solucionada» otro día pide confirmar; sin respuesta, lo vencido no se da por entregado', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta', 'Novedades'], 'Pedro'); // lunes 10:00: vence a las 19:00
+        s1Pedido(2, ['Asignar a agencia', 'En ruta', 'Novedades'], 'Pedro');
+        $custody = app(CustodyCases::class);
+        // El mismo día y con el mismo motorizado: sin preguntas, se cierra entregada
+        s1Hora('2026-12-07 12:00:00');
+        s1Pasa(1, 'Novedad Solucionada');
+        expect($custody->holdQuestion(Order::find(1), 'Novedad Solucionada', 'Entregado', 'Pedro'))->toBeNull();
+        s1Pasa(1, 'Entregado');
+        expect(s1Caso(1)->status)->toBe('delivered');
+
+        // Otro día: antes de marcarlo entregado, pregunta si la pieza volvió
+        s1Hora('2026-12-08 10:00:00');
+        s1Pasa(2, 'Novedad Solucionada');
+        $ask = $custody->holdQuestion(Order::find(2), 'Novedad Solucionada', 'Entregado', 'Pedro');
+        expect($ask)->not->toBeNull()->and($ask['delivering'])->toBeTrue()
+            ->and($ask['message'])->toBe('Antes de marcarlo entregado: ¿volvió a la bodega la Wake Easy del #2?');
+        // Sin respuesta (el dueño o el Gerente): vencida, no se da por entregada; le llega al dueño como pieza que falta
+        s1Pasa(2, 'Entregado');
+        $c = s1Caso(2);
+        expect($c->status)->not->toBe('delivered')->and($c->owed_state)->toBe('missing')
+            ->and($custody->owedMissing()->pluck('order_id')->all())->toBe([2]);
+    });
+
+    it('A1 y trampa M1: después de un «Llegó» honesto, la re-entrega desde «Novedad Solucionada» que no se entrega cuenta como salida (sin «Nunca salió»)', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta'], 'Pedro');
+        s1Pedido(2, ['Asignar a agencia', 'En ruta'], 'Pedro');
+        s1Hora('2026-12-07 14:00:00');
+        s1Pasa(1, 'Novedades');
+        s1Pasa(2, 'Novedades');
+        s1Hora('2026-12-07 14:30:00');
+        foreach ([1, 2] as $id) {
+            app(CustodyCases::class)->arrive(s1Caso($id), 1, false, 4); // es verdad: llegó
+        }
+        s1Hora('2026-12-07 15:00:00');
+        s1Pasa(1, 'Novedad Solucionada');
+        s1Pasa(2, 'Novedad Solucionada');
+
+        // El 1: Pedro sale otra vez con la pieza (sin estado de calle), dice «no lo quiso» y la vendedora cancela: «Por devolver»
+        s1Hora('2026-12-07 16:30:00');
+        s1Pasa(1, 'Cancelado');
+        $r = CustodyCase::where('order_id', 1)->where('kind', 'return')->sole();
+        expect($r->status)->toBe('pending')->and($r->rider_name)->toBeNull()->and(s1Stock())->toBe([19, 1]);
+
+        // El 2: la agencia marca la novedad otra vez: «Por confirmar» de la re-entrega, sin «Nunca salió»
+        s1Pasa(2, 'Novedades');
+        $h = CustodyCase::where('order_id', 2)->where('status', 'pending')->sole();
+        expect($h->kind)->toBe('street_hold')->and(CustodyCases::skipped($h))->toBeFalse()->and($h->rider_name)->toBeNull()
+            ->and($h->why)->toBe('La re-entrega volvió como «Novedades»');
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/never-left', ['case_ids' => [$h->id]])->assertStatus(422);
+    });
+
+    it('A2 y M5: lo ya confirmado de un pedido vuelve a la venta y solo lo que falta queda «Por devolver»', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta'], 'Pedro', [[50, null], [60, 601]]);
+        s1Pedido(2, ['Asignar a agencia', 'En ruta'], 'Pedro', [[50, null], [50, null]]);
+        s1Hora('2026-12-07 14:00:00');
+        s1Pasa(1, 'Novedades');
+        s1Pasa(2, 'Novedades');
+        $custody = app(CustodyCases::class);
+        $custody->arrive(s1Caso(1, 50), 1, false, 4); // del #1, solo la Wake Easy
+        $custody->arrive(s1Caso(2, 50), 1, false, 4); // del #2, una de las dos
+        s1Hora('2026-12-07 15:00:00');
+        s1Pasa(1, 'Cancelado');
+        s1Pasa(2, 'Cancelado');
+
+        // #1: la Comprimax queda en revisión «Por devolver», con su plazo; ninguna «Por confirmar» abierta en un pedido cancelado
+        $comp = s1Caso(1, 60);
+        expect($comp->kind)->toBe('return')->and($comp->status)->toBe('pending')->and($comp->due_at->format('H:i'))->toBe('19:00')
+            ->and(s1Stock(60))->toBe([10, 1])
+            ->and(CustodyCase::where('kind', 'street_hold')->whereIn('status', CustodyCases::OPEN)->exists())->toBeFalse();
+        // #2: la confirmada no se confirma dos veces
+        $two = s1Caso(2, 50);
+        expect($two->kind)->toBe('return')->and((int) $two->quantity)->toBe(2)->and((int) $two->quantity_back)->toBe(1)->and($two->remaining())->toBe(1);
+        // Wake Easy: vuelven las 3; en revisión, solo la del #2 que no ha llegado
+        expect(s1Stock(50))->toBe([20, 1]);
+    });
+
+    it('M1: una novedad o un rechazo después del cierre, el mismo día de la salida, vence 2 horas después de abrir; de un día para otro, nace vencida', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta'], 'Pedro');
+        s1Pedido(2, ['Asignar a agencia', 'En ruta'], 'Pedro');
+        s1Pedido(3, ['Asignar a agencia', 'En ruta'], 'Pedro');
+        s1Hora('2026-12-07 19:30:00');
+        s1Pasa(1, 'Novedades');
+        s1Pasa(2, 'Rechazado');
+        expect(s1Caso(1)->due_at->format('Y-m-d H:i'))->toBe('2026-12-08 11:00')
+            ->and(s1Caso(2)->due_at->format('Y-m-d H:i'))->toBe('2026-12-08 11:00');
+        // El martes a las 8:30, antes de abrir: se quedó «En ruta» de un día para otro
+        s1Hora('2026-12-08 08:30:00');
+        s1Pasa(3, 'Novedades');
+        expect(s1Caso(3)->due_at->format('Y-m-d H:i'))->toBe('2026-12-07 19:00');
+    });
+
+    it('M2 y m1: apagado no abre nada nuevo, pero lo que ya estaba «Por confirmar» se cierra; y la novedad sin salida no sale en la barra', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta', 'Novedades'], 'Pedro');
+        s1Pedido(2, ['Asignar a agencia', 'En ruta', 'Novedades'], 'Pedro');
+        Setting::set(CustodyCases::SETTING_SWITCH, '');
+        s1Hora('2026-12-07 12:00:00');
+        s1Pasa(1, 'Novedad Solucionada');
+        s1Pasa(1, 'Entregado');
+        s1Pasa(2, 'Cancelado');
+        // La del #2 vuelve sola a la venta (apagado), pero nadie confirmó que Pedro la trajo: lo decide el dueño
+        expect(s1Caso(1)->status)->toBe('delivered')
+            ->and(s1Caso(2)->status)->toBe('released')->and(s1Caso(2)->owed_state)->toBe('missing')
+            ->and(s1Stock())->toBe([19, 0])
+            ->and(s1Barra($this)['owed']['to_confirm'])->toBe(0);
+
+        // La novedad marcada sin salir no sale en la barra como si estuviera con el motorizado
+        s1Hora('2026-12-07 19:30:00');
+        s1Pedido(3, ['Asignar a agencia', 'Novedades'], 'Pedro');
+        expect(CustodyCase::where('order_id', 3)->exists())->toBeFalse()
+            ->and(collect(s1Barra($this)['street']['orders'])->pluck('order_id')->all())->not->toContain(3);
+    });
+
+    it('M3: la pieza que el motorizado ya debía no se cuenta dos veces si el pedido vuelve como novedad o se rechaza otra vez', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta', 'Rechazado'], 'Pedro'); // «Por devolver», vence el lunes 19:00
+        s1Hora('2026-12-08 10:00:00');
+        s1Pasa(1, 'Asignar a agencia');                                        // usa la misma pieza: «¿ya te la trajo?» (vencida)
+        s1Sale(1, 'Asignado a repartidor', 'Pedro');
+        s1Hora('2026-12-08 12:00:00');
+        s1Pasa(1, 'Novedades');
+        $owed = s1Barra($this)['owed'];
+        expect($owed['pieces'])->toBe(1)->and($owed['summary'])->toBe('Pedro tiene 1 pieza por confirmar')->and($owed['overdue_pieces'])->toBe(1);
+
+        // Y si se rechaza otra vez: una sola pieza «Por devolver», vencida, y nada de «El pedido la soltó sin volver a salir»
+        s1Pasa(1, 'Rechazado');
+        expect(s1Barra($this)['owed']['pieces'])->toBe(1)->and(app(CustodyCases::class)->owedMissing())->toHaveCount(0)
+            ->and(CustodyCase::where('order_id', 1)->whereIn('status', CustodyCases::OPEN)->sole()->due_at->format('Y-m-d H:i'))->toBe('2026-12-07 19:00')
+            ->and(s1Stock())->toBe([20, 1]);
+    });
+
+    it('M4: «a tiempo» no mide «Nunca salió» ni lo que volvió a salir con el mismo motorizado; «Nunca salió» se cuenta aparte', function () {
+        $mk = fn (string $kind, string $status, ?string $confirmed, ?string $how = null) => new CustodyCase(['kind' => $kind, 'status' => $status,
+            'due_at' => Carbon::parse('2026-12-07 19:00:00'), 'confirmed_at' => $confirmed ? Carbon::parse($confirmed) : null, 'owed_closed_how' => $how]);
+        expect(CustodyCases::onTime(collect([
+            $mk('street_hold', 'returned', '2026-12-07 16:00:00'),                // a tiempo
+            $mk('street_hold', 'never_left', '2026-12-07 10:30:00'),              // nunca salió: no es una devolución
+            $mk('street_hold', 'reclaimed', '2026-12-07 13:00:00', 'same_rider'), // salió otra vez con Pedro y la misma pieza: no se mide
+            $mk('return', 'reclaimed', '2026-12-07 12:00:00'),                    // volvió a salir sin confirmar: no
+        ])))->toBe(['on_time' => 1, 'total' => 2, 'never_left' => 1]);
+    });
+
+    it('trampa M2 y M3: lo que la agencia dio por perdido no se pregunta (al salir le llega al dueño), y «Nunca salió» solo vale antes del plazo', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta', 'Novedades', 'Programado para otro dia'], 'Pedro');
+        s1Pedido(2, ['Asignar a agencia', 'Novedades']);
+        s1Hora('2026-12-08 09:10:00');
+        Sanctum::actingAs(User::find(4));
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => s1Caso(1)->id, 'arrived' => false, 'reason' => 'lost_street']]])->assertOk();
+        expect(s1Caso(1)->status)->toBe('missing');
+        s1Pasa(1, 'Reprogramado para hoy');
+        s1Pasa(1, 'Asignar a agencia');
+        expect(app(CustodyCases::class)->holdQuestion(Order::find(1), 'Asignar a agencia', 'Asignado a repartidor', 'Pedro'))->toBeNull();
+        s1Sale(1, 'Asignado a repartidor', 'Pedro');
+        expect(s1Caso(1)->owed_state)->toBe('missing');
+
+        // «Nunca salió» pasado el plazo ya no se acepta (queda «Llegó»)
+        $this->postJson('/api/custody/never-left', ['case_ids' => [s1Caso(2)->id]])->assertStatus(422);
+        expect(s1Caso(2)->status)->toBe('pending');
+    });
+
+    it('regresiones 2: si el Gerente lo reenvía el mismo día sin escribir el motorizado, no queda una «Falta» falsa', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta'], 'Pedro');
+        s1Hora('2026-12-07 14:00:00');
+        s1Pasa(1, 'Novedades');
+        s1Hora('2026-12-07 14:30:00');
+        s1Pasa(1, 'Novedad Solucionada');
+        s1Hora('2026-12-07 15:00:00');
+        s1Pasa(1, 'En ruta'); // el nombre sigue siendo el de la salida de las 10:00
+        $c = s1Caso(1);
+        expect($c->owed_state)->toBe('closed')->and($c->owed_closed_how)->toBe('same_rider')
+            ->and(app(CustodyCases::class)->owedMissing())->toHaveCount(0);
+    });
+
+    it('m2: sin otra pieza en el estante no se ofrece «No ha vuelto»', function () {
+        DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->update(['quantity' => 1]);
+        s1Pedido(1, ['Asignar a agencia', 'En ruta', 'Novedades', 'Programado para otro dia'], 'Pedro');
+        s1Hora('2026-12-08 09:30:00');
+        s1Pasa(1, 'Reprogramado para hoy');
+        s1Pasa(1, 'Asignar a agencia');
+        $ask = app(CustodyCases::class)->holdQuestion(Order::find(1), 'Asignar a agencia', 'Asignado a repartidor', 'Pedro');
+        expect($ask['pieces'][0]['other_on_shelf'])->toBeFalse()->and($ask['not_back'])->toBeFalse();
+    });
+
+    it('regresiones 1: lo que nace vencido hoy no abre la ventana de la mañana hasta mañana', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta'], 'Pedro');
+        s1Hora('2026-12-08 10:00:00');
+        s1Pasa(1, 'Rechazado'); // nace vencido: salió ayer
+        expect(app(CustodyCases::class)->morning(4)['pieces'])->toBe([]);
+        s1Hora('2026-12-09 09:05:00');
+        expect(app(CustodyCases::class)->morning(4)['pieces'])->toHaveCount(1);
+    });
+
+    it('B2: lo que salió antes de publicar la S1 cuenta su plazo desde que se abre', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta'], 'Pedro'); // lunes 10:00, antes de publicar
+        s1Hora('2026-12-08 08:00:00');
+        (require database_path('migrations/2026_12_15_072248_s1_publish_marker.php'))->up(); // se publica el martes a las 8:00
+        expect(Setting::get(CustodyCases::SETTING_SINCE))->toBe('2026-12-08 08:00:00');
+        s1Hora('2026-12-08 09:05:00');
+        s1Pasa(1, 'Reprogramado para hoy');
+        expect(s1Caso(1)->due_at->format('Y-m-d H:i'))->toBe('2026-12-08 19:00')
+            ->and(s1Caso(1)->left_at->format('Y-m-d H:i'))->toBe('2026-12-07 10:00');
+    });
+
+    it('textos: deshacer «Llegó» dice «Por confirmar»; el motivo de la novedad sin salida; el historial del dueño sin lo entregado y con quién confirmó', function () {
+        s1Pedido(1, ['Asignar a agencia', 'En ruta', 'Novedades'], 'Pedro');
+        $custody = app(CustodyCases::class);
+        $custody->arrive(s1Caso(1), 1, false, 4);
+        expect($custody->undo(s1Caso(1), 4)['message'])->toBe('Deshecho: vuelve a «Por confirmar».');
+
+        // Una novedad sin salida con «Por devolver» apagado: al encenderlo, se abre al reprogramarla y el motivo es la novedad
+        Setting::set(CustodyCases::SETTING_SWITCH, '');
+        s1Pedido(2, ['Asignar a agencia', 'Novedades']);
+        Setting::set(CustodyCases::SETTING_SWITCH, now()->format('Y-m-d H:i:s'));
+        s1Pasa(2, 'Reprogramado para hoy');
+        expect(s1Caso(2)->why)->toBe('Pasó a «Novedades» sin marcar la salida');
+
+        // «Piezas en la calle»: lo entregado no llena el historial; lo confirmado dice quién y a cuánto de abrirse
+        s1Pedido(3, ['Asignar a agencia', 'En ruta', 'Novedades', 'Novedad Solucionada', 'Entregado'], 'Pedro');
+        s1Hora('2026-12-07 10:03:00');
+        $custody->arrive(s1Caso(1), 1, false, 4);
+        Sanctum::actingAs(User::find(1));
+        $history = collect($this->getJson('/api/custody/overview')->json('data.history'));
+        expect($history->pluck('order_id')->all())->not->toContain(3)
+            ->and($history->firstWhere('order_id', 1))->toMatchArray(['confirmed_by' => 'PYP', 'confirmed_after' => '3 min']);
     });
 });

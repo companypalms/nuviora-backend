@@ -76,16 +76,15 @@ class OrderStock
             }
         }
         if (!$ops) {
-            if (CustodyCases::enabled()) {
-                // S1 (dueño, 15/12/2026): volvió de la calle como novedad o reprogramado con su pieza apartada: «Por confirmar»
-                // (sin moverla); al volver a salir o entregarse, se cierra o queda lo que el motorizado todavía debe
-                app(CustodyCases::class)->settleHolds($order, $status);
-                // Revisión de la .224 («que nunca pase por alto eso»): sale a la calle o se entrega con su pieza ya apartada. Si
-                // es una pieza que el motorizado todavía debía (el pedido la volvió a usar sin que la agencia la confirmara), se
-                // mira si sale con el mismo motorizado (se quita sola) o con otro (falta una pieza). No mueve el stock.
-                if (in_array($status, [...HoldRelease::STREET, OrderStatus::ENTREGADO], true)) {
-                    app(CustodyCases::class)->settleOwed($order, $status);
-                }
+            // S1 (dueño, 15/12/2026): volvió de la calle como novedad o reprogramado con su pieza apartada: «Por confirmar» (sin
+            // moverla); al volver a salir o entregarse, se cierra o queda lo que el motorizado todavía debe. Revisión de la S1
+            // (M2): lo que cierra corre aunque «Por devolver» esté apagado (abrir tarjetas nuevas, no: lo mira settleHolds)
+            app(CustodyCases::class)->settleHolds($order, $status);
+            // Revisión de la .224 («que nunca pase por alto eso»): sale a la calle o se entrega con su pieza ya apartada. Si es
+            // una pieza que el motorizado todavía debía (el pedido la volvió a usar sin que la agencia la confirmara), se mira si
+            // sale con el mismo motorizado (se quita sola) o con otro (falta una pieza). No mueve el stock.
+            if (CustodyCases::enabled() && in_array($status, [...HoldRelease::STREET, OrderStatus::ENTREGADO], true)) {
+                app(CustodyCases::class)->settleOwed($order, $status);
             }
 
             return [];
@@ -96,23 +95,31 @@ class OrderStock
         // .202: lo que salió con el motorizado no vuelve a la venta solo: queda «Por devolver» en su agencia hasta que ella
         // confirme que llegó. Y si el pedido vuelve a salir, usa su misma pieza
         $custody = CustodyCases::enabled() ? app(CustodyCases::class) : null;
-        $left = $custody && in_array('in', array_column($ops, 'type'), true) && $custody->leftWithRider($order) !== null;
+        $departure = $custody && in_array('in', array_column($ops, 'type'), true) ? $custody->departure($order) : null;
+        $left = $departure !== null;
         $why = $left ? $this->custodyWhy($order, $status) : '';
-        DB::transaction(function () use ($order, $ops, $status, $custody, $left, $why) {
+        DB::transaction(function () use ($order, $ops, $status, $custody, $left, $departure, $why) {
             foreach ($ops as $op) {
                 if ($custody && $op['type'] === 'out') {
                     $custody->reclaim($order, $op['warehouse_id'], $op['product_id'], $op['variant_id'], $op['quantity']);
                 }
                 $this->move($order, $op, $status);
                 if ($left && $op['type'] === 'in' && CustodyCases::agencyOf($op['warehouse_id'])) {
-                    $this->intoReview($op['warehouse_id'], $op['product_id'], $op['variant_id'], $op['quantity'], "Por devolver: {$why} (pedido {$order->number_label}).");
-                    $custody->open($order, $op['warehouse_id'], $op['product_id'], $op['variant_id'], $op['quantity'], $why);
+                    // Revisión de la S1 (A2 y M5): lo que la agencia ya confirmó en la bodega desde esta salida (su «Llegó» de
+                    // «Por confirmar») vuelve directo a la venta; solo lo demás queda «Por devolver»
+                    $back = min($op['quantity'], $custody->confirmedBack($order, $op['warehouse_id'], $op['product_id'], $op['variant_id'], $departure['at']));
+                    $toReview = $op['quantity'] - $back;
+                    if ($toReview > 0) {
+                        $this->intoReview($op['warehouse_id'], $op['product_id'], $op['variant_id'], $toReview, "Por devolver: {$why} (pedido {$order->number_label}).");
+                        $custody->open($order, $op['warehouse_id'], $op['product_id'], $op['variant_id'], $toReview, $why);
+                    }
                 }
             }
         });
         $this->log($order, $ops, $status);
-        // S1: «Por confirmar» (se abre, se cierra o queda lo que el motorizado todavía debe)
-        $custody?->settleHolds($order, $status);
+        // S1: «Por confirmar» (se abre, se cierra o queda lo que el motorizado todavía debe). Revisión de la S1 (M2): también
+        // con «Por devolver» apagado, para cerrar lo que ya estaba abierto
+        app(CustodyCases::class)->settleHolds($order, $status);
         // Revisión de la .224: lo que el motorizado todavía debe de este pedido (la marca de reclaim): sigue, se quita o falta
         $custody?->settleOwed($order, $status);
 

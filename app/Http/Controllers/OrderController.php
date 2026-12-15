@@ -816,21 +816,35 @@ class OrderController extends Controller
         // «Llegó», antes de salir otra vez la agencia responde «¿Está aquí la Wake Easy del #55600?» (street_hold_answer: here
         // o not_back). El mismo día con el mismo motorizado es la misma pieza: sale sin preguntas. Admin, Gerente y Master no
         // tienen que responder (como el motorizado). Va antes de la carrera y del stock (los observers, al guardar).
+        // Revisión de la S1 (15/12/2026): también antes de «Entregado» si el pedido no viene de la calle (G2: la re-entrega desde
+        // «Novedad Solucionada»); responde todo rol que no sea Admin, Gerente ni Master (B1; el repartidor de la logística
+        // propia no tiene «Por confirmar»); «No ha vuelto» solo si hay otra pieza en el estante (m2); y la respuesta se anota
+        // solo si el pedido de verdad se guarda (B3: CustodyCases::queueAnswer, la aplica settleHolds al moverse el pedido).
         $custody = app(\App\Services\Inventory\CustodyCases::class);
-        $holdAsk = $custody->holdQuestion($order, Status::whereKey($oldStatusId)->value('description'), $newStatusRaw,
-            $departure['set'] ? $departure['name'] : $order->getAttribute('rider_name'));
+        $holdRider = $departure['set'] ? $departure['name'] : $order->getAttribute('rider_name');
+        $holdAsk = $custody->holdQuestion($order, Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $holdRider);
         if ($holdAsk) {
             $answer = $request->input('street_hold_answer');
+            if ($answer === 'not_back' && ($problem = $custody->notBackProblem($holdAsk))) {
+                return response()->json(['status' => false, 'message' => $problem], 422);
+            }
             if (in_array($answer, ['here', 'not_back'], true)) {
-                $custody->answerHold($holdAsk['cases'], $answer, Auth::id(), $departure['set'] ? $departure['name'] : $order->getAttribute('rider_name'));
-            } elseif (Auth::user()?->role?->description === 'Agencia' || $answer !== null) {
+                \App\Services\Inventory\CustodyCases::queueAnswer($order, $holdAsk['cases'], $answer, Auth::id(), $holdRider);
+            } elseif (!in_array(Auth::user()?->role?->description, ['Admin', 'Gerente', 'Master', 'Repartidor'], true) || $answer !== null) {
                 return response()->json(['status' => false, 'message' => $holdAsk['message'], 'street_hold_required' => true,
-                    'pieces' => $holdAsk['pieces']], 422);
+                    'delivering' => $holdAsk['delivering'], 'not_back' => $holdAsk['not_back'], 'pieces' => $holdAsk['pieces']], 422);
             }
         }
         \App\Services\Agencies\AgencyRiders::apply($order, $departure);
 
-        $order->save();
+        try {
+            $order->save();
+        } catch (\Throwable $e) {
+            \App\Services\Inventory\CustodyCases::dropAnswer($order); // B3: el pedido no salió: la respuesta no se anota
+            throw $e;
+        }
+        // B3: si el stock no llegó a aplicarla (por ejemplo, falló y quedó en el historial del pedido), se anota ahora
+        $custody->applyQueuedAnswer($order);
 
         if ($isCancelling) {
             // La orden ya quedó cancelada: si guardar el motivo falla, no se devuelve error (queda en el log)

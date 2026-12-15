@@ -95,6 +95,21 @@ class CustodyCases
     public const NOT_BACK_NOTE = 'La agencia respondió «No ha vuelto» antes de que el pedido saliera otra vez';
 
     /**
+     * Revisión de la S1 (M2 de los casos): la pieza «Por confirmar» que el pedido soltó sin que nadie la confirmara (por
+     * ejemplo, se canceló con «Por devolver» apagado): el sistema la cuenta en el estante, pero la tiene el motorizado.
+     */
+    public const RELEASED = 'released';
+
+    /**
+     * Revisión de la S1 (B2 y regresiones 1): cuándo se publicó la S1 (lo guarda su migración). Lo que salió antes no estaba
+     * bajo estas reglas: su plazo se cuenta desde que se abre su tarjeta, no desde la salida (si no, nacería vencido).
+     */
+    public const SETTING_SINCE = 'custody.holds_since';
+
+    /** Revisión de la S1 (B3): la respuesta «¿Está aquí?» de la agencia, hasta que el pedido de verdad sale (OrderController). */
+    private static array $answers = [];
+
+    /**
      * Revisión de la .224: la marca de lo que el motorizado todavía debe (owed_state) mientras no se cierra: open (el pedido
      * volvió a usar la pieza y la agencia no confirmó que llegó) o missing (además falta una pieza: la decide el dueño).
      */
@@ -193,8 +208,19 @@ class CustodyCases
      * salida de esa vez (la última que empezó: de un estado que no es la calle a la calle). Un cambio de vendedora (el registro
      * repite el mismo estado) no es una salida.
      *
+     * Revisión de la S1 (15/12/2026):
+     * - A1 (la trampa): la re-entrega desde «Novedad Solucionada» sale sin estado de calle (la agencia solo puede marcar
+     *   «Entregado»). Si el pedido deja «Novedad Solucionada» sin entregarse (vuelve a «Novedades», se cancela, se reprograma),
+     *   esa re-entrega cuenta como salida (resent), desde ese momento y sin motorizado anotado. Antes, un «Llegó» honesto
+     *   borraba la primera salida y la pieza de la re-entrega volvía a la venta sin pasar por «Por devolver».
+     * - M1 de la trampa: por eso la novedad que viene de «Novedad Solucionada» no es una novedad «sin salida» (no tiene «Nunca
+     *   salió»): solo la que viene de un estado que no es la calle (casi siempre «Asignar a agencia»).
+     * - A2: lo confirmado de su «Por confirmar» solo mueve el punto de partida si el pedido ya no tiene ninguna abierta (en un
+     *   pedido de dos piezas, confirmar una no da por vuelta la otra). Lo ya confirmado de cada pieza se mira en confirmedBack.
+     * - m1 de los casos: con «Por devolver» apagado, la novedad sin salida no cuenta como salida (como antes de la S1).
+     *
      * @param  list<int>  $orderIds
-     * @return array<int, ?array{at: Carbon, skipped: bool}>
+     * @return array<int, ?array{at: Carbon, skipped: bool, resent: bool}>
      */
     public function departuresMany(array $orderIds): array
     {
@@ -209,19 +235,26 @@ class CustodyCases
             return $out;
         }
         // S1: lo que ya se cerró de su «Por confirmar». Confirmada en la bodega: desde ese momento. Volvió a salir o se
-        // entregó: desde un minuto antes (se cierra en el mismo cambio que la saca a la calle)
-        foreach (CustodyCase::whereIn('order_id', $floor->keys()->all())->where('kind', self::HOLD)->whereNotIn('status', self::OPEN)
-            ->whereNotNull('confirmed_at')->get(['order_id', 'status', 'confirmed_at']) as $c) {
-            $at = in_array($c->status, self::HOLD_BACK, true) ? $c->confirmed_at->copy() : $c->confirmed_at->copy()->subMinute();
+        // entregó: desde un minuto antes (se cierra en el mismo cambio que la saca a la calle). Revisión de la S1 (A2): solo si
+        // el pedido ya no tiene ninguna «Por confirmar» abierta
+        $holds = CustodyCase::whereIn('order_id', $floor->keys()->all())->where('kind', self::HOLD)->get(['order_id', 'status', 'confirmed_at']);
+        $stillOpen = $holds->whereIn('status', self::OPEN)->pluck('order_id')->map(fn ($id) => (int) $id)->flip();
+        foreach ($holds->whereNotIn('status', self::OPEN)->filter(fn ($c) => $c->confirmed_at !== null) as $c) {
+            if (isset($stillOpen[(int) $c->order_id])) {
+                continue;
+            }
+            $at = in_array($c->status, self::HOLD_BACK, true) ? $c->confirmed_at->copy()->addSecond() : $c->confirmed_at->copy()->subMinute();
             if ($at->gt($floor[(int) $c->order_id])) {
                 $floor[(int) $c->order_id] = $at;
             }
         }
 
         $st = DB::table('statuses')->pluck('description', 'id');
+        $solved = $st->search(OrderStatus::NOVEDAD_SOLUCIONADA);
+        $skips = self::enabled();
         $logs = DB::table('order_tracking_comprehensive_logs')->whereIn('order_id', $floor->keys()->all())
             ->where(fn ($q) => $q->whereNull('from_status_id')->orWhereColumn('from_status_id', '!=', 'to_status_id'))
-            ->where('created_at', '>=', $floor->min())->orderBy('created_at')->orderBy('id')->get(['order_id', 'to_status_id', 'created_at']);
+            ->where('created_at', '>=', $floor->min())->orderBy('created_at')->orderBy('id')->get(['order_id', 'from_status_id', 'to_status_id', 'created_at']);
         $inStreet = [];
         $novedad = [];
         foreach ($logs as $log) {
@@ -231,20 +264,37 @@ class CustodyCases
                 continue;
             }
             $status = $st[$log->to_status_id] ?? null;
+            $from = $log->from_status_id !== null ? ($st[$log->from_status_id] ?? null) : null;
             $street = in_array($status, HoldRelease::STREET, true);
             if ($street && empty($inStreet[$id])) {
-                $out[$id] = ['at' => $at, 'skipped' => false]; // empieza una salida (van en orden: queda la última)
+                $out[$id] = ['at' => $at, 'skipped' => false, 'resent' => false]; // empieza una salida (van en orden: queda la última)
+            } elseif ($solved !== false && (int) $log->from_status_id === (int) $solved && !$street && $status !== OrderStatus::ENTREGADO) {
+                $out[$id] = ['at' => $at, 'skipped' => false, 'resent' => true]; // A1: la re-entrega que no se entregó
             }
-            if ($status === OrderStatus::NOVEDADES && !isset($novedad[$id])) {
+            if ($skips && $status === OrderStatus::NOVEDADES && !isset($novedad[$id]) && !in_array($from, [...HoldRelease::STREET, OrderStatus::NOVEDAD_SOLUCIONADA], true)) {
                 $novedad[$id] = $at;
             }
             $inStreet[$id] = $street;
         }
         foreach ($novedad as $id => $at) {
-            $out[$id] ??= ['at' => $at, 'skipped' => true]; // la agencia se saltó la calle: la novedad cuenta como salida
+            $out[$id] ??= ['at' => $at, 'skipped' => true, 'resent' => false]; // la agencia se saltó la calle: la novedad cuenta como salida
         }
 
         return $out;
+    }
+
+    /**
+     * Revisión de la S1 (A2 y M5): cuántas piezas de esta bodega, producto y talla ya confirmó la agencia (o el dueño) en la
+     * bodega desde esta salida: lo confirmado de sus «Por confirmar» cerradas y lo que ya llegó de la que sigue abierta. Esas
+     * vuelven a la venta directo si el pedido las suelta; las demás quedan «Por devolver».
+     */
+    public function confirmedBack(Order $order, int $warehouseId, int $productId, ?int $variantId, Carbon $since): int
+    {
+        return (int) CustodyCase::where('order_id', $order->id)->where('kind', self::HOLD)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
+            ->when($variantId, fn ($q) => $q->where('variant_id', $variantId), fn ($q) => $q->whereNull('variant_id'))
+            ->where(fn ($q) => $q->whereIn('status', self::OPEN)
+                ->orWhere(fn ($w) => $w->whereIn('status', self::HOLD_BACK)->where('confirmed_at', '>=', $since)))
+            ->sum('quantity_back');
     }
 
     /**
@@ -259,6 +309,14 @@ class CustodyCases
         $now ??= now();
         $close = self::dueAt($agency, $leftAt);
         if ($now->gte($close)) {
+            // Revisión de la S1 (M1 de los casos): después del cierre, pero el mismo día de ese cierre (una novedad a las 19:30
+            // de un pedido que salió a las 10:00), es «menos de 2 horas para el cierre»: 2 horas después de abrir. Nace vencido
+            // solo lo que pasó de un día para otro
+            $tz = config('app.timezone');
+            if ($now->copy()->setTimezone($tz)->toDateString() === $close->copy()->setTimezone($tz)->toDateString()) {
+                return self::nextOpening($agency, $close)->addHours(self::LAST_HOURS);
+            }
+
             return $close; // nace vencido
         }
         if ($now->copy()->addHours(self::LAST_HOURS)->gt($close)) {
@@ -266,6 +324,21 @@ class CustodyCases
         }
 
         return $close;
+    }
+
+    /**
+     * Revisión de la S1 (B2): desde cuándo se cuenta el plazo. Lo que salió antes de publicar la S1 (SETTING_SINCE, que guarda
+     * su migración) no estaba bajo estas reglas: se cuenta desde que se abre su tarjeta. Lo demás, desde la salida.
+     */
+    private static function plazoFrom(Carbon $leftAt): Carbon
+    {
+        $since = (string) (Setting::get(self::SETTING_SINCE) ?? '');
+        if ($since === '') {
+            return $leftAt;
+        }
+        $since = Carbon::parse($since);
+
+        return $leftAt->lt($since) && $since->lte(now()) ? now() : $leftAt;
     }
 
     /** S1: cuándo abre la agencia el siguiente día que trabaja después de ese cierre (sin hora de abrir: las 8:00). */
@@ -319,7 +392,7 @@ class CustodyCases
         // S1: si la pieza estaba «Por confirmar» (volvió de la calle como novedad o reprogramada), ese mismo caso pasa a ser el
         // «Por devolver» de hoy, con el plazo que ya tenía
         if ($kind === 'return' && ($held = $this->holdBecomesReturn($order, $warehouseId, $productId, $variantId, $qty, $why))) {
-            return $held;
+            return $this->mergeOwed($held, $order);
         }
         $existing = CustodyCase::where('order_id', $order->id)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
             ->where('kind', $kind)->whereIn('status', self::IN_COLUMN)
@@ -330,16 +403,20 @@ class CustodyCases
             $this->event($existing, 'opened', "{$why}: vuelve {$qty} pieza(s) más de {$what}.");
             $existing->save();
 
-            return $existing;
+            return $kind === 'return' ? $this->mergeOwed($existing, $order) : $existing;
         }
 
         $agency = User::find($agencyId);
         // S1: el plazo se cuenta desde la salida, con la regla de la última hora (antes: el cierre del día en que volvió)
-        $leftAt = $this->leftWithRider($order) ?? now();
-        $due = self::returnDue($agency, $leftAt);
+        $departure = $this->departure($order);
+        $leftAt = $departure['at'] ?? now();
+        $due = self::returnDue($agency, self::plazoFrom($leftAt));
         // .224: quién tenía la pieza al abrirse (una copia: si después lo despacha otro, la pieza sigue siendo del primero). Si
         // el caso se abre porque el pedido pasó a otra agencia, el nombre ya se borró del pedido: vale el de antes.
-        $rider = $order->getAttribute('rider_name') ?? $order->getOriginal('rider_name');
+        // Revisión de la S1 (A1): si salió sin marcarlo (la novedad sin salida o la re-entrega desde «Novedad Solucionada»), el
+        // nombre del pedido es de una salida vieja: no se le carga a nadie
+        $rider = !empty($departure['skipped']) || !empty($departure['resent']) ? null
+            : ($order->getAttribute('rider_name') ?? $order->getOriginal('rider_name'));
         $case = new CustodyCase([
             'kind' => $kind,
             'order_id' => $order->id,
@@ -361,7 +438,42 @@ class CustodyCases
             . ': hay que traerlas antes del ' . $this->when($due) . '.' . ($rider !== null ? " Lo tiene: {$rider}." : ''));
         $case->save();
 
-        return $case;
+        return $kind === 'return' ? $this->mergeOwed($case, $order) : $case;
+    }
+
+    /**
+     * Revisión de la S1 (M3 de los casos, el caso 11): el pedido volvió a usar una pieza que el motorizado todavía debía
+     * («¿ya te la trajo?», owed open), salió otra vez y ahora vuelve como novedad o se rechaza: es la MISMA pieza física. Antes
+     * la barra la contaba dos veces («Pedro no ha devuelto 2 piezas (1 por confirmar)») y, si se rechazaba, además le llegaba al
+     * dueño como «Falta» con un texto falso («El pedido la soltó sin volver a salir»). Ahora queda una sola tarjeta: la nueva
+     * («Por confirmar» o «Por devolver») toma lo que se debía, con el plazo más viejo de los dos, y confirmarla cierra todo. Lo
+     * que ya faltaba (owed missing) es otra pieza y no se toca.
+     */
+    private function mergeOwed(CustodyCase $into, Order $order): CustodyCase
+    {
+        // Solo la que se sabe de quién es (sin owed_note: la pieza sin motorizado anotado de antes de la .224 puede ser otra) y
+        // del mismo motorizado
+        $owed = CustodyCase::where('order_id', $order->id)->where('id', '!=', $into->id)->where('owed_state', 'open')->whereNull('owed_note')
+            ->where('warehouse_id', $into->warehouse_id)->where('product_id', $into->product_id)
+            ->when($into->variant_id, fn ($q) => $q->where('variant_id', $into->variant_id), fn ($q) => $q->whereNull('variant_id'))
+            ->orderBy('id')->get()
+            ->filter(fn (CustodyCase $o) => $into->rider_name === null || $o->rider_name === null
+                || AgencyRiders::key((string) $into->rider_name) === AgencyRiders::key((string) $o->rider_name));
+        foreach ($owed as $o) {
+            $deadline = $this->owedDeadline($o);
+            $card = $into->kind === self::HOLD ? '«Por confirmar»' : '«Por devolver»';
+            $this->closeOwed($o, 'merged', null, "El pedido volvió otra vez con esta pieza: sigue en su tarjeta {$card} (una sola pieza).");
+            $o->save();
+            if ($deadline !== null && ($into->due_at === null || $deadline->lt($into->due_at))) {
+                $into->due_at = $deadline;
+            }
+            $into->rider_name ??= $o->rider_name;
+            $this->event($into, 'merged', "Es la misma pieza que " . ($o->rider_name ?? 'el motorizado') . ' todavía debía desde el ' . $this->when($o->owed_at)
+                . ($deadline ? ': conserva el plazo de entonces (' . $this->when($deadline) . ').' : '.'));
+            $into->save();
+        }
+
+        return $into;
     }
 
     /**
@@ -401,39 +513,93 @@ class CustodyCases
     // ── S1: «Por confirmar» ────────────────────────────────────────────────────────────────────────────────────────
 
     /**
-     * S1: lo que pasa con las piezas «Por confirmar» del pedido cada vez que cambia (lo llama OrderStock::sync, con «Por
-     * devolver» encendido). No mueve el stock.
+     * S1: lo que pasa con las piezas «Por confirmar» del pedido cada vez que cambia (lo llama OrderStock::sync). No mueve el
+     * stock.
      * - Una novedad, un «Programado…» o «Reprogramado para hoy» de un pedido que salió con el motorizado: abre «Por confirmar»
-     *   (una por producto y talla, con la pieza que el pedido aparta), si no tiene una abierta.
+     *   (una por producto y talla, con la pieza que el pedido aparta), si no tiene una abierta. Solo con «Por devolver» encendido.
      * - «Entregado»: se cierra (la pieza llegó al cliente).
      * - Vuelve a salir sin que nadie la confirmara (sin la pregunta: el dueño, el Gerente, o el mismo día con el mismo
      *   motorizado): queda lo que el motorizado todavía debe, como en la .224 (settleOwed decide: el mismo motorizado en plazo
      *   la quita; otro, falta; vencida, sigue preguntando «¿ya te la trajo?»).
+     *
+     * Revisión de la S1 (15/12/2026):
+     * - B3: primero, la respuesta «¿Está aquí?» de la agencia, ahora que el pedido de verdad salió (OrderController la guarda
+     *   hasta que el pedido se guarda: si no sale, no queda anotada).
+     * - M2 de los casos: lo que cierra funciona aunque «Por devolver» esté apagado; solo abrir tarjetas nuevas depende del
+     *   interruptor (si no, lo abierto se quedaba para siempre).
+     * - G2: «Entregado» cierra solo lo que estaba en plazo. Una pieza vencida o que la agencia dio por perdida nunca se da por
+     *   entregada sola (inventario-4): queda lo que el motorizado debe (la re-entrega desde «Novedad Solucionada» no pasa por
+     *   la calle; la pregunta antes de entregar la hace OrderController con holdQuestion).
+     * - Regresiones 2: si sale otra vez el mismo día, en plazo y con el mismo motorizado (Admin o Gerente sin escribir el
+     *   nombre), es la misma pieza: se quita sola, como cuando la agencia lo escribe.
+     * - A2 (red de seguridad): si el pedido suelta la pieza sin que se abra su «Por devolver» (con el interruptor apagado),
+     *   ninguna «Por confirmar» queda abierta: se cierra y le llega al dueño como pieza que falta (la tiene el motorizado).
      */
     public function settleHolds(Order $order, ?string $status): void
     {
+        $this->applyQueuedAnswer($order);
         if (in_array($status, self::HOLD_STATUSES, true)) {
-            $this->openHolds($order, (string) $status);
+            if (self::enabled()) {
+                $this->openHolds($order, (string) $status);
+            }
 
             return;
         }
         $open = CustodyCase::where('order_id', $order->id)->where('kind', self::HOLD)->whereIn('status', self::OPEN)->orderBy('id')->get();
+        if ($open->isEmpty()) {
+            return;
+        }
+        $street = in_array($status, HoldRelease::STREET, true);
+        $out = $street || $status === OrderStatus::ENTREGADO;
+        $rider = AgencyRiders::clean($order->getAttribute('rider_name'));
+        $held = [];
+        if (!$out) {
+            foreach (app(OrderStock::class)->held($order) as $h) {
+                $key = "{$h['warehouse_id']}|{$h['product_id']}|" . ($h['variant_id'] ?? 0);
+                $held[$key] = ($held[$key] ?? 0) + max(0, (int) $h['quantity']);
+            }
+        }
         foreach ($open as $case) {
-            if ($status === OrderStatus::ENTREGADO) {
+            $n = $case->remaining();
+            $lost = $case->status === 'missing' && $case->no_reason === 'lost_street';
+            $deadline = $this->owedDeadline($case);
+            $overdue = in_array($case->status, ['late', 'missing'], true) || ($deadline !== null && $deadline->lt(now()));
+            if ($status === OrderStatus::ENTREGADO && !$overdue) {
                 $this->closeHold($case, 'delivered', null, 'Se entregó: la pieza llegó al cliente. Ya no hay que confirmarla.');
-            } elseif (in_array($status, HoldRelease::STREET, true)) {
-                $n = $case->remaining();
-                $lost = $case->status === 'missing' && $case->no_reason === 'lost_street';
-                $this->closeHold($case, 'reclaimed', null, 'El pedido volvió a salir sin que la agencia confirmara que la pieza llegó.');
+            } elseif ($out) {
+                $this->closeHold($case, 'reclaimed', null, $street ? 'El pedido volvió a salir sin que la agencia confirmara que la pieza llegó.'
+                    : 'Se entregó sin que la agencia confirmara que la pieza había vuelto, y ya estaba ' . ($lost ? 'dada por perdida' : 'vencida')
+                        . ': no se da por entregada sola.');
                 $this->markOwed($case, $n);
                 if ($lost && $case->owed_state === 'open') {
                     $this->markOwedMissing($case, 'La agencia había dicho que se perdió en la calle', null, true);
+                } elseif ($street && !$overdue && $this->sameOuting($case, $rider)) {
+                    $this->closeOwed($case, 'same_rider', null, "Volvió a salir el mismo día con {$rider}: es la misma pieza. Se quita sola.");
                 }
             } else {
-                continue;
+                $key = "{$case->warehouse_id}|{$case->product_id}|" . ($case->variant_id ? (int) $case->variant_id : 0);
+                if (($held[$key] ?? 0) >= $n) {
+                    continue; // el pedido la sigue apartando
+                }
+                $this->closeHold($case, self::RELEASED, null, 'El pedido soltó la pieza (volvió a la venta) sin que la agencia confirmara que el motorizado la trajo.');
+                $case->owed_qty = $n;
+                $case->owed_at = now();
+                $this->markOwedMissing($case, 'El pedido soltó la pieza «Por confirmar» sin que la agencia confirmara que volvió');
             }
             $case->save();
         }
+    }
+
+    /**
+     * Revisión de la S1: la misma salida del mismo motorizado (salió hoy con él): es la misma pieza. holdQuestion no pregunta y
+     * settleHolds la quita sola.
+     */
+    private function sameOuting(CustodyCase $case, ?string $rider): bool
+    {
+        $tz = config('app.timezone');
+
+        return $case->left_at !== null && $case->left_at->copy()->setTimezone($tz)->toDateString() === now()->setTimezone($tz)->toDateString()
+            && $case->rider_name !== null && $rider !== null && AgencyRiders::key((string) $case->rider_name) === AgencyRiders::key($rider);
     }
 
     /** S1: abre «Por confirmar» con las piezas que el pedido aparta, si salió con el motorizado y no tiene una abierta. */
@@ -447,16 +613,24 @@ class CustodyCases
             return; // nunca salió de la bodega (o la agencia ya confirmó que volvió)
         }
         $skipped = $departure['skipped'];
-        // Si se saltó la calle, el nombre del pedido es de una salida vieja: la pieza no se le carga a nadie
-        $rider = $skipped ? null : AgencyRiders::clean($order->getAttribute('rider_name'));
-        $why = $skipped ? "Pasó a «{$status}» sin marcar la salida" : "Volvió de la calle como «{$status}»";
+        $resent = $departure['resent'] ?? false;
+        // Si se saltó la calle (o es la re-entrega desde «Novedad Solucionada», que sale sin marcarlo), el nombre del pedido es
+        // de una salida vieja: la pieza no se le carga a nadie
+        $rider = $skipped || $resent ? null : AgencyRiders::clean($order->getAttribute('rider_name'));
+        // Revisión de la S1 (regresiones 5): la novedad sin salida dice «Novedades» aunque la tarjeta se abra después (al
+        // reprogramarla); la re-entrega lo dice (A1)
+        $why = match (true) {
+            $skipped => 'Pasó a «' . OrderStatus::NOVEDADES . '» sin marcar la salida',
+            $resent => "La re-entrega volvió como «{$status}»",
+            default => "Volvió de la calle como «{$status}»",
+        };
         foreach (app(OrderStock::class)->held($order)->filter(fn ($h) => $h['quantity'] > 0) as $h) {
             $agencyId = self::agencyOf((int) $h['warehouse_id']);
             if (!$agencyId) {
                 continue;
             }
             $agency = User::find($agencyId);
-            $due = self::returnDue($agency, $departure['at']);
+            $due = self::returnDue($agency, self::plazoFrom($departure['at']));
             $case = new CustodyCase([
                 'kind' => self::HOLD,
                 'order_id' => $order->id,
@@ -477,8 +651,13 @@ class CustodyCases
             $this->event($case, 'opened', "{$why}. " . (int) $h['quantity'] . ' pieza(s) de ' . $this->pieceLabel((int) $h['product_id'], $h['variant_id'])
                 . ' quedan «Por confirmar» en ' . ($agency?->names ?? 'la agencia') . ': el pedido la sigue apartando, y la agencia confirma que llegó antes del '
                 . $this->when($due) . '.' . ($rider !== null ? " Lo tiene: {$rider}." : '')
-                . ($skipped ? ' Si de verdad no salió, la agencia toca «Nunca salió: está en el estante».' : ''), null, ['skipped' => $skipped]);
+                . ($skipped ? ' Si de verdad no salió, la agencia toca «Nunca salió: está en el estante».' : ''), null, ['skipped' => $skipped, 'resent' => $resent]);
             $case->save();
+            // Revisión de la S1 (M3): la pieza que el motorizado ya debía de este pedido es la misma: una sola tarjeta. La
+            // novedad sin salida no la toma («Nunca salió» no puede borrar lo que el motorizado debía)
+            if (!$skipped) {
+                $this->mergeOwed($case, $order);
+            }
         }
     }
 
@@ -523,39 +702,103 @@ class CustodyCases
      * las que salieron otro día, por las que no tienen motorizado anotado y por las que salen con otro motorizado: el mismo
      * día con el mismo motorizado es la misma pieza y sale sin preguntas. Devuelve null si no hay que preguntar, o los casos,
      * el texto («Antes de salir: ¿está aquí la Wake Easy del #55600?») y las piezas (sin montos).
+     *
+     * Revisión de la S1 (15/12/2026):
+     * - G2: también antes de «Entregado» si el pedido no viene de la calle (la re-entrega desde «Novedad Solucionada» sale sin
+     *   marcarlo): «Antes de marcarlo entregado: ¿volvió a la bodega la Wake Easy del #55600?» (delivering).
+     * - M2 de la trampa: no se pregunta por lo que la agencia dio por perdido en la calle (ya lo decide el dueño): al salir
+     *   pasa a «Falta» (settleHolds). Y cada pieza dice lo que la agencia respondió antes (said: «La tiene el cliente»).
+     * - m2 de los casos: si no hay otra pieza de esa talla en el estante, no se puede responder «No ha vuelto» (not_back):
+     *   el pedido sale cuando el motorizado traiga la suya.
+     * - Regresiones 6: primero se mira si el pedido sale (barato) y después el interruptor.
      */
     public function holdQuestion(Order $order, ?string $from, ?string $to, ?string $rider): ?array
     {
-        if (!self::enabled() || !in_array($to, HoldRelease::STREET, true) || in_array($from, HoldRelease::STREET, true)) {
+        $delivering = $to === OrderStatus::ENTREGADO;
+        if ((!$delivering && !in_array($to, HoldRelease::STREET, true)) || in_array($from, HoldRelease::STREET, true) || !self::enabled()) {
             return null;
         }
         $rider = AgencyRiders::clean($rider);
-        $today = now()->setTimezone(config('app.timezone'))->toDateString();
-        $cases = CustodyCase::where('order_id', $order->id)->where('kind', self::HOLD)->whereIn('status', self::OPEN)->orderBy('id')->get()
-            ->filter(fn (CustodyCase $c) => $c->left_at === null || $c->left_at->copy()->setTimezone(config('app.timezone'))->toDateString() !== $today
-                || $c->rider_name === null || $rider === null || AgencyRiders::key((string) $c->rider_name) !== AgencyRiders::key($rider))
-            ->values();
+        $cases = CustodyCase::where('order_id', $order->id)->where('kind', self::HOLD)->whereIn('status', self::OPEN)->where('status', '!=', 'missing')
+            ->orderBy('id')->get()->filter(fn (CustodyCase $c) => !$this->sameOuting($c, $rider))->values();
         if ($cases->isEmpty()) {
             return null;
         }
         $label = $order->number_label;
         $first = $cases->first();
-        $message = $cases->count() === 1 && $first->remaining() === 1
-            ? "Antes de salir: ¿está aquí la {$this->pieceLabel($first->product_id, $first->variant_id)} del {$label}?"
-            : "Antes de salir: ¿están aquí las piezas del {$label}?";
+        $one = $cases->count() === 1 && $first->remaining() === 1;
+        $message = match (true) {
+            $delivering && $one => "Antes de marcarlo entregado: ¿volvió a la bodega la {$this->pieceLabel($first->product_id, $first->variant_id)} del {$label}?",
+            $delivering => "Antes de marcarlo entregado: ¿volvieron a la bodega las piezas del {$label}?",
+            $one => "Antes de salir: ¿está aquí la {$this->pieceLabel($first->product_id, $first->variant_id)} del {$label}?",
+            default => "Antes de salir: ¿están aquí las piezas del {$label}?",
+        };
+        $pieces = $cases->map(fn (CustodyCase $c) => [
+            'case_id' => (int) $c->id,
+            'product' => $this->pieceLabel($c->product_id, null),
+            'size' => $c->variant_id ? (string) ProductVariant::whereKey($c->variant_id)->value('title') : null,
+            'quantity' => $c->remaining(),
+            'rider' => $c->rider_name,
+            'left' => $c->left_at ? $this->near($c->left_at) : null,
+            'said' => $c->no_reason ? self::REASONS[$c->no_reason] . ($c->no_note ? ": {$c->no_note}" : '') : null,
+            'other_on_shelf' => $this->onShelf($c->warehouse_id, $c->product_id, $c->variant_id) >= $c->remaining(),
+        ])->all();
 
         return [
             'cases' => $cases,
             'message' => $message,
-            'pieces' => $cases->map(fn (CustodyCase $c) => [
-                'case_id' => (int) $c->id,
-                'product' => $this->pieceLabel($c->product_id, null),
-                'size' => $c->variant_id ? (string) ProductVariant::whereKey($c->variant_id)->value('title') : null,
-                'quantity' => $c->remaining(),
-                'rider' => $c->rider_name,
-                'left' => $c->left_at ? $this->near($c->left_at) : null,
-            ])->all(),
+            'delivering' => $delivering,
+            'not_back' => !in_array(false, array_column($pieces, 'other_on_shelf'), true),
+            'pieces' => $pieces,
         ];
+    }
+
+    /** Revisión de la S1 (m2): cuántas piezas de esa talla hay en el estante de esa bodega (lo que se vende: sin lo que está en revisión). */
+    private function onShelf(int $warehouseId, int $productId, ?int $variantId): int
+    {
+        $row = $variantId
+            ? DB::table('inventory_variants')->where('warehouse_id', $warehouseId)->where('product_id', $productId)->where('variant_id', $variantId)->first(['quantity', 'defective_stock'])
+            : DB::table('inventories')->where('warehouse_id', $warehouseId)->where('product_id', $productId)->first(['quantity', 'defective_stock']);
+
+        return $row ? max(0, (int) $row->quantity - (int) $row->defective_stock) : 0;
+    }
+
+    /** Revisión de la S1 (m2): por qué no se puede responder «No ha vuelto» (null si se puede). */
+    public function notBackProblem(array $ask): ?string
+    {
+        foreach ($ask['cases'] as $i => $c) {
+            if (empty($ask['pieces'][$i]['other_on_shelf'])) {
+                return "No hay otra {$this->pieceLabel($c->product_id, $c->variant_id)} en el estante: el pedido sale cuando el motorizado traiga la suya. Cuando llegue, responde «Sí, está aquí».";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Revisión de la S1 (B3): la respuesta de la agencia se guarda aquí hasta que el pedido de verdad sale (settleHolds la
+     * aplica cuando se mueve el pedido, o OrderController justo después de guardarlo). Si el pedido no se guarda, se descarta:
+     * un «No ha vuelto» no deja una «Falta» de un pedido que nunca salió.
+     */
+    public static function queueAnswer(Order $order, Collection $cases, string $answer, ?int $by, ?string $rider): void
+    {
+        self::$answers[(int) $order->id] = ['ids' => $cases->pluck('id')->map(fn ($id) => (int) $id)->all(), 'answer' => $answer, 'by' => $by, 'rider' => $rider];
+    }
+
+    public static function dropAnswer(Order $order): void
+    {
+        unset(self::$answers[(int) $order->id]);
+    }
+
+    /** Revisión de la S1 (B3): aplica la respuesta guardada de este pedido, si queda alguna. */
+    public function applyQueuedAnswer(Order $order): void
+    {
+        $a = self::$answers[(int) $order->id] ?? null;
+        if ($a === null) {
+            return;
+        }
+        unset(self::$answers[(int) $order->id]);
+        $this->answerHold(CustodyCase::whereIn('id', $a['ids'])->orderBy('id')->get(), $a['answer'], $a['by'], $a['rider']);
     }
 
     /**
@@ -596,6 +839,8 @@ class CustodyCases
     /**
      * S1 punto 2: «Nunca salió: está en el estante». Solo para la novedad marcada sin salida («Asignar a agencia» →
      * «Novedades»), que el sistema cuenta como salida. Queda quién y cuándo; se deshace dentro del minuto. No mueve el stock.
+     * Revisión de la S1 (M3 de la trampa): solo mientras está «Por confirmar» y antes de su plazo. Pasado el plazo, o si la
+     * agencia ya respondió otra cosa en la ventana de la mañana, queda «Llegó» (que cuenta como tarde).
      *
      * @return array{ok: bool, message: string}
      */
@@ -607,12 +852,21 @@ class CustodyCases
         if (!self::skipped($case)) {
             return ['ok' => false, 'message' => 'Ese pedido salió con el motorizado: confirma la pieza con «Llegó» cuando vuelva.'];
         }
+        if (!self::neverLeftOpen($case)) {
+            return ['ok' => false, 'message' => 'Pasó el plazo: si la pieza está en la bodega, toca «Llegó».'];
+        }
         $prev = $case->status;
         $this->closeHold($case, 'never_left', $by, ($note !== null ? 'El dueño anotó por la agencia' : 'La agencia confirmó') . ' que el pedido nunca salió: la pieza está en el estante'
             . ($note !== null ? ". Motivo: {$note}" : '') . '.', ['prev_status' => $prev, 'qty' => $case->quantity, 'undo' => 'never_left']);
         $case->save();
 
         return ['ok' => true, 'message' => 'Listo: nunca salió.'];
+    }
+
+    /** Revisión de la S1 (M3 de la trampa): «Nunca salió» se puede tocar (la novedad sin salida, sin responder y en plazo). */
+    public static function neverLeftOpen(CustodyCase $case): bool
+    {
+        return $case->kind === self::HOLD && $case->status === 'pending' && self::skipped($case) && ($case->due_at === null || $case->due_at->gte(now()));
     }
 
     /** S1: la novedad se marcó sin salir a la calle (se puede responder «Nunca salió»). */
@@ -633,19 +887,23 @@ class CustodyCases
 
     /**
      * S1 (y la regla 80): cuántas devoluciones de la agencia volvieron a tiempo: las que la agencia (o el dueño) confirmó en la
-     * bodega antes de su plazo, también «Nunca salió». «Volvió a salir sin confirmar» (reclaimed) ya no cuenta como a tiempo
-     * (inventario-4), y lo que se entregó no es una devolución (no se mide).
+     * bodega antes de su plazo. «Volvió a salir sin confirmar» (reclaimed) ya no cuenta como a tiempo (inventario-4), y lo que
+     * se entregó no es una devolución (no se mide).
+     * Revisión de la S1 (M4 de los casos y de la trampa, regresiones 3): tampoco se mide lo que salió otra vez con el mismo
+     * motorizado en la misma salida (era la misma pieza: reenviar rápido no es llegar tarde) ni «Nunca salió» (no es una
+     * devolución, y nadie lo comprueba: abusar de él no puede subir el número). «Nunca salió» se cuenta aparte (never_left).
      *
-     * @return array{on_time: int, total: int}
+     * @return array{on_time: int, total: int, never_left: int}
      */
     public static function onTime(Collection $closed): array
     {
-        $measured = $closed->filter(fn ($c) => $c->status !== 'delivered');
+        $measured = $closed->filter(fn ($c) => !in_array($c->status, ['delivered', 'never_left'], true) && $c->owed_closed_how !== 'same_rider');
 
         return [
-            'on_time' => $measured->filter(fn ($c) => in_array($c->status, ['returned', 'never_left'], true)
+            'on_time' => $measured->filter(fn ($c) => $c->status === 'returned'
                 && (!$c->due_at || ($c->confirmed_at && $c->confirmed_at->lte($c->due_at))))->count(),
             'total' => $measured->count(),
+            'never_left' => $closed->where('status', 'never_left')->count(),
         ];
     }
 
@@ -816,6 +1074,8 @@ class CustodyCases
                 // Se quitó al asignarlo a Pedro, pero en esta misma salida lo sacan con otro: ya no es la misma pieza
                 $this->event($case, 'owed_rider_changed', "En la misma salida se cambió el motorizado de {$case->rider_name} a {$rider}: ya no es la misma pieza.");
                 $this->markOwedMissing($case, $went, $rider);
+            } elseif ($case->owed_note === self::NOT_BACK_NOTE) {
+                continue; // revisión de la S1 (G1): la agencia respondió «No ha vuelto»: le llega al dueño, nunca se quita sola
             } elseif ($case->owed_state === 'missing' && $case->owed_rider !== null && $inStint($case->owed_missing_at) && $same && $holds) {
                 // La agencia corrigió el nombre en esta misma salida (María por Pedro) y el pedido lleva esa misma pieza
                 $this->closeOwed($case, 'same_rider', null, "Se corrigió el motorizado en la misma salida: salió con {$rider}. Es la misma pieza que debía. Se quita sola.");
@@ -869,7 +1129,8 @@ class CustodyCases
         $out = [];
         foreach ($cases as $case) {
             $needs = ($case->owed_state === 'open' && $case->owed_note === null)
-                || ($case->owed_state === 'missing' && $case->owed_rider !== null && $stint !== null && $case->owed_missing_at?->gte($stint));
+                || ($case->owed_state === 'missing' && $case->owed_rider !== null && $case->owed_note !== self::NOT_BACK_NOTE // revisión de la S1 (G1)
+                    && $stint !== null && $case->owed_missing_at?->gte($stint));
             if (!$needs) {
                 continue;
             }
@@ -937,7 +1198,8 @@ class CustodyCases
         $case->owed_closed_at = now();
         $case->owed_closed_by = $by;
         $case->owed_closed_how = $how;
-        $this->event($case, $how === 'same_rider' ? 'owed_same_rider' : 'owed_brought', $text, $by, ['prev_state' => $prev, 'qty' => (int) $case->owed_qty]);
+        $this->event($case, match ($how) { 'same_rider' => 'owed_same_rider', 'merged' => 'owed_merged', default => 'owed_brought' }, $text, $by,
+            ['prev_state' => $prev, 'qty' => (int) $case->owed_qty]);
     }
 
     private function markOwedMissing(CustodyCase $case, string $why, ?string $otherRider = null, bool $lost = false): void
@@ -1055,10 +1317,12 @@ class CustodyCases
         $case->status = $last['prev_status'] ?? 'pending';
         $case->confirmed_at = null;
         $case->confirmed_by = null;
-        $this->event($case, 'undone', "Se deshizo: {$qty} pieza(s) vuelven a «Por devolver».", $by, ['qty' => $qty]);
+        // Revisión de la S1 (m6): la pieza «Por confirmar» vuelve a «Por confirmar»
+        $where = $case->kind === self::HOLD ? '«Por confirmar»' : '«Por devolver»';
+        $this->event($case, 'undone', "Se deshizo: {$qty} pieza(s) vuelven a {$where}.", $by, ['qty' => $qty]);
         $case->save();
 
-        return ['ok' => true, 'message' => 'Deshecho: vuelve a «Por devolver».'];
+        return ['ok' => true, 'message' => "Deshecho: vuelve a {$where}."];
     }
 
     /** La respuesta de la ventana del día siguiente. */
@@ -1233,10 +1497,14 @@ class CustodyCases
             ->map(fn (CustodyCase $c) => $this->present($c))->values()->all();
     }
 
-    /** La ventana del día siguiente: lo que venció ayer (o antes) y todavía no tiene respuesta. */
+    /**
+     * La ventana del día siguiente: lo que venció ayer (o antes) y todavía no tiene respuesta. Revisión de la S1 (regresiones
+     * 1): solo lo que se abrió antes de hoy. Lo que nace vencido hoy (un rechazo de un pedido que salió ayer) ya sale en rojo en
+     * la barra; la ventana, que no se cierra, no aparece a media jornada: pregunta por ella mañana al abrir.
+     */
     public function morning(int $agencyId): array
     {
-        $cases = CustodyCase::where('agency_id', $agencyId)->where('due_at', '<', now()->startOfDay())
+        $cases = CustodyCase::where('agency_id', $agencyId)->where('due_at', '<', now()->startOfDay())->where('created_at', '<', now()->startOfDay())
             ->where(fn ($q) => $q->where('status', 'pending')->orWhere(fn ($w) => $w->where('status', 'late')->whereNull('no_reason')))
             ->orderBy('due_at')->get();
         $street = collect(app(HoldRelease::class)->streetOverdue())
@@ -1338,6 +1606,7 @@ class CustodyCases
         $owedOpen = $owed->where('owed_state', 'open');
         $owedMissing = $owed->where('owed_state', 'missing');
         $history = CustodyCase::whereNotIn('status', self::OPEN)->where('updated_at', '>=', now()->subDays(30))
+            ->where(fn ($q) => $q->where('kind', '!=', self::HOLD)->orWhere('status', '!=', 'delivered')) // revisión de la S1 (M5 de la trampa)
             ->where(fn ($q) => $q->whereNull('owed_state')->orWhereNotIn('owed_state', self::OWED_OPEN)) // revisión de la .224: lo que sigue debiendo, arriba
             ->when($agencyId, fn ($q) => $q->where('agency_id', $agencyId))
             ->when($search, fn ($q) => $q->whereIn('order_id', Order::where('name', 'like', '%' . ltrim($search, '#') . '%')->pluck('id')))
@@ -1428,10 +1697,17 @@ class CustodyCases
             'sale_value' => round(max(1, $c->remaining()) * AgencyCharges::salePrice($c), 2),
             'unit_cost' => $c->unit_cost_usd,
             'confirmed' => $c->confirmed_at ? $this->when($c->confirmed_at) : null,
+            // Revisión de la S1 (M5 de la trampa): quién la confirmó y a cuánto de abrirse la tarjeta («confirmó PYP · a los 3 min»)
+            'confirmed_by' => $c->confirmed_by ? (string) (User::whereKey($c->confirmed_by)->value('names') ?? '') : null,
+            'confirmed_after' => $c->confirmed_at && $c->created_at ? self::after($c->created_at, $c->confirmed_at) : null,
+            // Revisión de la S1 (B4 y regresiones 5): cuándo volvió (la novedad), y si se marcó sin la salida
+            'opened' => $c->created_at ? $this->near($c->created_at) : null,
+            'skipped' => $c->kind === self::HOLD && self::skipped($c),
             'can_undo' => $c->confirmed_at !== null && $c->confirmed_at->gte(now()->subSeconds(self::UNDO_SECONDS)),
             'owed' => $this->owedInfo($c), // revisión de la .224: lo que el motorizado todavía debe (null si nada)
             // S1: la novedad marcada sin salir a la calle se puede cerrar con «Nunca salió: está en el estante»
-            'never_left' => $c->kind === self::HOLD && in_array($c->status, self::OPEN, true) && self::skipped($c),
+            // Revisión de la S1 (M3 de la trampa): solo mientras está «Por confirmar» y antes de su plazo
+            'never_left' => self::neverLeftOpen($c),
         ];
     }
 
@@ -1481,6 +1757,8 @@ class CustodyCases
                 'brought' => "La agencia confirmó que {$who} la trajo ({$this->when($c->owed_closed_at)}){$wasMissing}.",
                 'same_rider' => "Volvió a salir con {$who}: era la misma pieza ({$this->when($c->owed_closed_at)}).",
                 'owner' => "El dueño confirmó que {$who} la trajo ({$this->when($c->owed_closed_at)}){$wasMissing}.",
+                // Revisión de la S1 (M3): el pedido volvió otra vez con esta pieza: sigue en su tarjeta nueva (una sola pieza)
+                'merged' => "El pedido volvió otra vez con esta pieza ({$this->when($c->owed_closed_at)}): sigue en la tarjeta nueva de este pedido.",
                 default => null,
             },
         };
@@ -1611,6 +1889,18 @@ class CustodyCases
             $at->isYesterday() => "ayer {$time}",
             $at->isTomorrow() => "mañana {$time}",
             default => $at->format('d/m') . " {$time}",
+        };
+    }
+
+    /** Revisión de la S1: «3 min», «2 h 10 min», «1 día»: cuánto pasó entre dos momentos. */
+    public static function after(Carbon $from, Carbon $to): string
+    {
+        $m = max(0, (int) floor($from->diffInMinutes($to, true)));
+
+        return match (true) {
+            $m < 60 => "{$m} min",
+            $m < 1440 => intdiv($m, 60) . ' h' . ($m % 60 ? ' ' . ($m % 60) . ' min' : ''),
+            default => ($d = intdiv($m, 1440)) . ($d === 1 ? ' día' : ' días'),
         };
     }
 

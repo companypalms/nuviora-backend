@@ -117,3 +117,62 @@ it('«Postponer Orden» de un pedido que salió también abre «Por confirmar»'
     $case = CustodyCase::where('order_id', $order->id)->sole();
     expect($case->kind)->toBe('street_hold')->and($case->why)->toBe('Volvió de la calle como «Programado para otro dia»')->and(s1Stock50())->toBe(19);
 });
+
+// Revisión de la S1 (15/12/2026): lo que encontraron los revisores, con el flujo de verdad
+it('A3 (pedidos-4, decidido el 14/12): la agencia no puede «Postponer Orden»; marca «Novedades»', function () {
+    Sanctum::actingAs($this->agencia);
+    $order = PedidosBase::pedidoEn('Asignar a agencia', ['agency_id' => 10]);
+    PedidosBase::linea($order, 50);
+    $this->postJson("/api/orders/{$order->id}/postpone", ['scheduled_for' => now()->addDay()->format('Y-m-d H:i:s'), 'reason' => 'mañana'])
+        ->assertForbidden()->assertJson(['message' => 'La agencia no pospone pedidos: si no se pudo entregar, márcalo en «Novedades».']);
+    expect($order->fresh()->status_id)->toBe(PedidosBase::estado('Asignar a agencia'))
+        ->and(DB::table('order_postponements')->count())->toBe(0);
+});
+
+it('B3: si el pedido no llega a guardarse, la respuesta «No ha vuelto» no queda anotada', function () {
+    $order = s1Vuelto($this);
+    $case = CustodyCase::where('order_id', $order->id)->sole();
+    Order::updating(function () {
+        throw new RuntimeException('falla al guardar');
+    });
+
+    Sanctum::actingAs($this->agencia);
+    s1Estado($this, $order, 'Asignado a repartidor', ['rider_name' => 'María', 'street_hold_answer' => 'not_back'])->assertStatus(500);
+    expect($case->fresh())->status->toBe('pending')->owed_state->toBeNull();
+});
+
+it('m2: sin otra pieza en el estante, «No ha vuelto» no se acepta (el pedido sale cuando el motorizado la traiga)', function () {
+    DB::table('inventories')->where('product_id', 50)->update(['quantity' => 1]);
+    $order = s1Vuelto($this);
+    $case = CustodyCase::where('order_id', $order->id)->sole();
+
+    Sanctum::actingAs($this->agencia);
+    $res = s1Estado($this, $order, 'Asignado a repartidor', ['rider_name' => 'Pedro'])->assertStatus(422)->assertJson(['street_hold_required' => true, 'not_back' => false]);
+    expect($res->json('pieces.0.other_on_shelf'))->toBeFalse();
+    s1Estado($this, $order, 'Asignado a repartidor', ['rider_name' => 'Pedro', 'street_hold_answer' => 'not_back'])->assertStatus(422)
+        ->assertJsonMissing(['street_hold_required' => true])
+        ->assertJson(['message' => 'No hay otra Producto 50 en el estante: el pedido sale cuando el motorizado traiga la suya. Cuando llegue, responde «Sí, está aquí».']);
+    expect($case->fresh()->status)->toBe('pending')->and($order->fresh()->status_id)->toBe(PedidosBase::estado('Asignar a agencia'));
+});
+
+it('regresiones 7: el mismo día con Pedro sale sin preguntas y se quita sola; si en esa misma salida la sacan con María, falta', function () {
+    \Illuminate\Support\Carbon::setTestNow('2026-12-15 10:00:00');
+    Sanctum::actingAs($this->agencia);
+    $order = PedidosBase::pedidoEn('Asignar a agencia', ['agency_id' => 10]);
+    PedidosBase::linea($order, 50);
+    s1Estado($this, $order, 'Asignado a repartidor', ['rider_name' => 'Pedro'])->assertOk();
+    s1Estado($this, $order->fresh(), 'En ruta', ['rider_name' => 'Pedro'])->assertOk();
+    $this->travel(1)->hours();
+    s1Estado($this, $order->fresh(), 'Novedades', ['novedad_type' => 'No atendió', 'novedad_description' => 'no contestó'])->assertOk();
+    $case = CustodyCase::where('order_id', $order->id)->sole();
+    $order->refresh()->update(['status_id' => PedidosBase::estado('Asignar a agencia')]);
+
+    $this->travel(10)->minutes();
+    s1Estado($this, $order->fresh(), 'Asignado a repartidor', ['rider_name' => 'Pedro'])->assertOk(); // la misma pieza: sin preguntas
+    expect($case->fresh())->owed_state->toBe('closed')->owed_closed_how->toBe('same_rider');
+
+    $this->travel(5)->minutes();
+    s1Estado($this, $order->fresh(), 'En ruta', ['rider_name' => 'María'])->assertOk();
+    expect($case->fresh())->owed_state->toBe('missing')->owed_rider->toBe('María');
+    \Illuminate\Support\Carbon::setTestNow();
+});

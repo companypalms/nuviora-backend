@@ -277,8 +277,9 @@ class RiderDebts
             'client_has' => 'Respondiste: la tiene el cliente.',
             'other' => 'Respondiste: ' . ($c->no_note ?: 'otro') . '.',
             // S1: el pedido la sigue apartando (no cae en «Sin Stock»), pero la pieza tiene que volver a la bodega
+            // Revisión de la S1 (M3 de la trampa): «Nunca salió» solo antes del plazo; después, «Llegó»
             default => $c->kind === CustodyCases::HOLD
-                ? (CustodyCases::skipped($c) ? 'Se marcó la novedad sin la salida: si de verdad no salió, toca «Nunca salió» en «Por recibir».'
+                ? (CustodyCases::neverLeftOpen($c) ? 'Se marcó la novedad sin la salida: si de verdad no salió, toca «Nunca salió» en «Por recibir».'
                     : 'El pedido la sigue apartando: confírmala en «Por recibir» cuando el motorizado la traiga.')
                 : null,
         };
