@@ -21,6 +21,18 @@ class ReceiptReader
     /** Los datos con su propia confianza (Fran, 2026-10-09: "nivel de confianza de los campos"). */
     public const CONFIDENCE_FIELDS = ['monto', 'referencia', 'fecha', 'banco'];
 
+    /** Cuánto espera cada llamada a OpenAI. Plan .226: la lectura del repartidor al momento espera menos (withTimeout). */
+    private int $timeout = 60;
+
+    /** Plan .226 (dinero-1): una copia que espera como mucho $seconds cada llamada (la lectura al momento del repartidor). */
+    public function withTimeout(int $seconds): static
+    {
+        $copy = clone $this;
+        $copy->timeout = max(1, $seconds);
+
+        return $copy;
+    }
+
     private const INSTRUCTIONS = <<<'TXT'
 Eres un lector de comprobantes de pago de una tienda en Venezuela. Recibes UNA imagen que una vendedora o una agencia de reparto subió como comprobante del pago de un pedido. Describe solo lo que se ve en la imagen. No adivines: si un dato no se ve o no se lee con seguridad, devuélvelo como null.
 
@@ -150,7 +162,7 @@ TXT;
 
         $response = Http::withToken($key)
             ->acceptJson()
-            ->timeout(60)
+            ->timeout($this->timeout)
             ->post('https://api.openai.com/v1/responses', [
                 'model' => $model,
                 'store' => false, // las fotos traen datos bancarios de los clientes

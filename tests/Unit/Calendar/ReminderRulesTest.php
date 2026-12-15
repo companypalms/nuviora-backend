@@ -183,3 +183,52 @@ describe('Ajustes', function () {
         expect(ReminderRules::settingsProblems(['rate' => ['on' => false], 'review_week' => ['weekday' => 5]]))->toBe([]);
     });
 });
+
+// Plan .226 (dueño, 14/12/2026): «Comprobantes y vueltos por aprobar» cuenta aparte lo que frena y lo que solo avisa
+// (dinero-16), y dos avisos nuevos que solo salen si algo anda mal: «La IA falló N veces hoy» (dinero-3, nunca se tilda solo)
+// y «El lector de comprobantes no está corriendo» (dinero-2, se va solo).
+describe('.226: los comprobantes en «Tu día»', function () {
+    it('lo que frena y lo que solo avisa, por separado (en «observe», lo que frenaría); las cuentas viejas siguen igual', function () {
+        $c = ['receipts' => 5, 'receipts_blocking' => 2, 'receipts_notice' => 3, 'to_validate' => 1, 'to_pay' => 0, 'mode' => 'enforce'];
+        expect(ReminderRules::approvalsText($c))->toBe('2 comprobantes frenan una entrega, 3 comprobantes solo avisan y 1 vuelto por validar.')
+            ->and(ReminderRules::approvalsText(['receipts_blocking' => 1, 'receipts_notice' => 1, 'mode' => 'enforce']))->toBe('1 comprobante frena una entrega y 1 comprobante solo avisa.')
+            ->and(ReminderRules::approvalsText(['mode' => 'observe'] + $c))->toStartWith('2 comprobantes frenarían una entrega (hoy la revisión solo avisa)')
+            ->and(ReminderRules::approvalsText(['receipts' => 3, 'to_validate' => 1, 'to_pay' => 1]))->toBe('3 comprobantes por revisar, 1 vuelto por validar y 1 vuelto por pagar.')
+            ->and(ReminderRules::approvalsText(['receipts_blocking' => 0, 'receipts_notice' => 0, 'rate_holds' => 2, 'mode' => 'off']))
+            ->toBe('2 pagos del formulario con la tasa rara esperan tu aprobación.');
+    });
+
+    it('«La IA falló N veces hoy»: cada parte, lo último y «Revisar otra vez todos» si hay «Sin revisar»; nunca se tilda solo', function () {
+        $facts = ['ai_failures' => ['total' => 7, 'by_area' => ['comprobantes' => 5, 'análisis de campañas' => 1, 'reportes' => 1], 'last_at' => '10:42',
+            'last_message' => 'OpenAI respondió 429: Rate limit', 'receipts_unreviewed' => 3], 'approvals' => ['receipts_retryable' => 3]];
+        $o = ReminderRules::occurrence('ai_failures', '2026-12-15', '2026-12-15', $facts);
+        expect($o['title'])->toBe('La IA falló 7 veces hoy')
+            ->and($o['lines'])->toHaveCount(4)
+            ->and($o['lines'][0])->toBe(['label' => 'Comprobantes', 'value' => '5 veces', 'note' => '3 quedaron «Sin revisar»'])
+            ->and($o['lines'][1]['label'])->toBe('Análisis de campañas')
+            ->and($o['lines'][3])->toBe(['label' => 'Lo último', 'value' => '10:42', 'note' => 'OpenAI respondió 429: Rate limit'])
+            ->and($o['actions'])->toBe([['label' => 'Revisar otra vez todos', 'retry' => 'receipts'], ['label' => 'Ir a Por aprobar', 'link' => '/por-aprobar']])
+            ->and($o['auto_done'])->toBeFalse();
+
+        $one = ['ai_failures' => ['total' => 1] + $facts['ai_failures'], 'approvals' => ['receipts_retryable' => 0]];
+        $o = ReminderRules::occurrence('ai_failures', '2026-12-15', '2026-12-15', $one);
+        expect($o['title'])->toBe('La IA falló 1 vez hoy')
+            ->and(array_column($o['actions'], 'label'))->toBe(['Ir a Por aprobar']);
+        expect(ReminderRules::occurrence('ai_failures', '2026-12-15', '2026-12-15', ['ai_failures' => ['total' => 0]])['hidden'] ?? false)->toBeTrue()
+            ->and(ReminderRules::occurrence('ai_failures', '2026-12-16', '2026-12-15', $facts)['hidden'] ?? false)->toBeTrue();
+    });
+
+    it('«El lector de comprobantes no está corriendo»: cada pedido y desde qué hora; sin atascados, no sale', function () {
+        $o = ReminderRules::occurrence('receipts_reader', '2026-12-15', '2026-12-15', ['receipts_reader' => [['order' => '#1001', 'since' => '10:05'], ['order' => '#1002', 'since' => '10:20']]]);
+        expect($o['title'])->toBe('El lector de comprobantes no está corriendo')
+            ->and($o['details'])->toBe('2 comprobantes llevan más de 10 minutos en «Revisando».')
+            ->and($o['lines'])->toHaveCount(2)
+            ->and($o['lines'][0]['note'])->toBe('desde las 10:05');
+        expect(ReminderRules::occurrence('receipts_reader', '2026-12-15', '2026-12-15', ['receipts_reader' => []])['hidden'] ?? false)->toBeTrue();
+    });
+
+    it('«La IA falló» nunca dice «se tilda solo»; «El lector…» sí', function () {
+        expect(ReminderRules::RULES['ai_failures']['auto'])->toBeFalse()
+            ->and(ReminderRules::RULES['receipts_reader']['auto'])->toBeTrue();
+    });
+});

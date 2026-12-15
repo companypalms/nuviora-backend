@@ -1237,9 +1237,13 @@ describe('.223: la tasa que se aleja', function () {
         expect($this->sent)->toBe([])
             ->and(StorefrontOrder::first()->confirm_status)->toBeNull();
 
-        // no frena la entrega: el pedido sigue «Ya pagó» (lo decide el arreglo (c))
-        config(['services.receipt_checks.mode' => 'enforce']);
-        expect(app(App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage(Order::first()))->toBeNull();
+        // plan .226 (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»): frena la entrega, en cualquier modo, hasta que
+        // se apruebe el pago (antes decía «no frena la entrega»)
+        foreach (['enforce', 'observe', 'off'] as $mode) {
+            config(['services.receipt_checks.mode' => $mode]);
+            expect(app(App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage(Order::first()))
+                ->toStartWith('No se puede entregar todavía: el cliente pagó con la tasa de la tienda (Bs 300,00), un 25 % lejos de la Binance del sistema (Bs 400,00).');
+        }
         config(['services.receipt_checks.mode' => 'observe']);
 
         // administración lo aprueba: ahora sí le llega solo el «ya confirmamos»
@@ -1273,7 +1277,8 @@ describe('.223: la tasa que se aleja', function () {
     it('aprobado con el pedido ya entregado: no le sale el «ya confirmamos»; sin entregar, sí', function (bool $entregado) {
         ($this->pagar)('300');
         ($this->leido)(15450);
-        // la tasa no frena la entrega: la agencia lo entrega antes de que administración apruebe el pago
+        // un pedido que la agencia entregó antes de que se aprobara el pago (con la .223 la tasa no frenaba; desde la .226 sí,
+        // así que aquí se pasa a «Entregado» directo en la base)
         $entregado && Order::first()->update(['status_id' => 2]);
         ($this->correr)();
         DB::table('receipt_checks')->update(['reviewed_at' => now()]);
@@ -1287,8 +1292,9 @@ describe('.223: la tasa que se aleja', function () {
             expect($this->sent)->toBe([])
                 ->and(DB::table('whatsapp_messages')->count())->toBe(0)
                 ->and(StorefrontOrder::first()->confirm_status)->toBeNull()
-                // no «Pago validado. En unos minutos le llega…»: no le va a llegar
-                ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('seller');
+                // no «Pago validado. En unos minutos le llega…»: no le va a llegar. Plan .226 (el punto 1 de la .223): ya se
+                // entregó, así que tampoco «Escríbele…»: «El pedido ya se entregó: no hace falta escribirle»
+                ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('delivered');
         } else {
             expect($this->sent)->toBe(['pago_confirmado_domicilio'])
                 ->and(StorefrontOrder::first()->confirm_status)->toBe('sent')
@@ -1453,6 +1459,145 @@ describe('.223: la tasa que se aleja', function () {
 
         DB::table('receipt_checks')->update(['reviewed_at' => now()]);
         expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('done');
+    });
+
+    // Plan .226, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»), con sus respuestas del 15/12/2026:
+    // P1 (b) «Solo yo… soy el único que tiene ese poder» (solo el Admin aprueba ese pago) y P2 (a) «no se puede marcar
+    // entregado si no está bien el comprobante» (se frena solo «Entregado», en los tres modos de la revisión)
+    describe('.226: la tasa rara no se entrega sin que el Admin apruebe el pago', function () {
+        beforeEach(function () {
+            (require database_path('migrations/2026_12_15_131325_add_rate_approval_to_storefront_orders.php'))->up();
+            Schema::create('order_updates', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id')->nullable(),
+                $t->text('message')->nullable(), $t->string('image_path')->nullable(), $t->timestamps()]);
+            DB::table('roles')->insert([['id' => 4, 'description' => 'Gerente'], ['id' => 5, 'description' => 'Master']]);
+            DB::table('users')->insert([['id' => 30, 'names' => 'Geri', 'role_id' => 4], ['id' => 31, 'names' => 'Mati', 'role_id' => 5]]);
+            $this->freno = fn () => app(App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage(Order::first()->fresh());
+            $this->texto = 'No se puede entregar todavía: el cliente pagó con la tasa de la tienda (Bs 300,00), un 25 % lejos de la Binance del sistema (Bs 400,00).'
+                . ' Solo el Admin aprueba ese pago («Aprobar el pago», en el recuadro «YA PAGÓ POR ADELANTADO» del pedido).';
+            $this->aprobar = fn (int $user, array $body = []) => $this->actingAs(User::find($user), 'sanctum')
+                ->postJson('/api/orders/' . Order::first()->id . '/prepaid-rate/approve', $body);
+        });
+
+        it('«Entregado» da 422 en «off», «observe» y «enforce», también para el Admin', function (string $mode) {
+            config(['services.receipt_checks.mode' => $mode]);
+            ($this->pagar)('300');
+            $mode === 'off' || ($this->leido)(15450);
+            Sanctum::actingAs(User::find(1));
+
+            $r = $this->putJson('/api/orders/' . Order::first()->id . '/status', ['status' => 'Entregado'])->assertStatus(422);
+            expect($r->json('message'))->toBe($this->texto)
+                ->and($r->json('receipt_check_block'))->toBeTrue()
+                ->and(Order::first()->status_id)->toBe(1);
+        })->with(['off', 'observe', 'enforce']);
+
+        it('volver a guardar los pagos con la Binance de hoy no lo suelta (el aviso de la tasa se va, el freno no)', function () {
+            ($this->pagar)('300');
+            ($this->leido)(15450);
+            Sanctum::actingAs(User::find(1));
+            $this->putJson('/api/orders/' . Order::first()->id . '/payment', ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 51.5, 'rate' => 400]]])->assertOk();
+
+            expect(App\Services\Storefront\PrepaidState::rateHold(Order::first()->id))->toBeNull()
+                ->and(($this->freno)())->toBe($this->texto)
+                ->and(App\Services\Storefront\PrepaidMessages::state(Order::first()->id))->toBe('review');
+        });
+
+        it('solo el Admin aprueba el pago (P1): la vendedora, el Gerente y el Master, 403', function () {
+            ($this->pagar)('300');
+            // (la agencia también, por la misma ruta role:Admin; aquí no se prueba porque su filtro del chat interno pide tablas
+            // que esta base en memoria no tiene)
+            foreach ([2, 30, 31] as $user) {
+                ($this->aprobar)($user)->assertForbidden();
+            }
+            expect(StorefrontOrder::first()->rate_approved_at)->toBeNull()
+                ->and(($this->freno)())->toBe($this->texto);
+        });
+
+        it('el Admin lo aprueba: queda en el historial, el aviso de la tasa se va, sale solo el «ya confirmamos» y ya se entrega', function () {
+            ($this->pagar)('300');
+            $check = ($this->leido)(15450);
+            expect(($this->codigos)($check))->toContain('store_rate');
+
+            $r = ($this->aprobar)(1, ['note' => 'Lo vi en Banesco'])->assertOk();
+            expect($r->json('message'))->toBe('Pago aprobado: ya se puede entregar.')
+                ->and($r->json('prepaid.state'))->toBe('validated')
+                ->and(StorefrontOrder::first()->rate_approved_by)->toBe(1)
+                ->and(DB::table('order_updates')->value('message'))->toContain('El Admin aprobó el pago con la tasa rara')->toContain('Bs 300,00')->toContain('Nota: Lo vi en Banesco')
+                // se revisa otra vez sin la tasa: el comprobante (que cuadra con la tasa con que pagó) queda «Verificado»
+                ->and(($this->codigos)(App\Models\ReceiptCheck::first()))->not->toContain('store_rate')
+                ->and(App\Models\ReceiptCheck::first()->status)->toBe('ok')
+                ->and(App\Services\Storefront\PrepaidMessages::state(Order::first()->id))->toBe('ok')
+                ->and(($this->freno)())->toBeNull();
+            foreach (['enforce', 'off'] as $mode) {
+                config(['services.receipt_checks.mode' => $mode]);
+                expect(($this->freno)())->toBeNull();
+            }
+            config(['services.receipt_checks.mode' => 'observe']);
+            ($this->correr)();
+            $this->travel(16)->minutes();
+            ($this->correr)();
+            expect($this->sent)->toBe(['pago_confirmado_domicilio']);
+
+            // otra vez: ya no hay nada por aprobar
+            ($this->aprobar)(1)->assertStatus(422);
+        });
+
+        it('el «Aprobar» de un comprobante de ese pedido también es solo del Admin (P1); el del Admin suelta el freno', function () {
+            ($this->pagar)('300');
+            $check = ($this->leido)(15450);
+            $url = '/api/orders/' . Order::first()->id . "/receipt-checks/{$check->id}/approve";
+            Sanctum::actingAs(User::find(30));
+            expect($this->postJson($url)->assertForbidden()->json('message'))->toContain('solo el Admin lo aprueba');
+            Sanctum::actingAs(User::find(31));
+            $this->postJson($url)->assertForbidden();
+            expect(($this->freno)())->toBe($this->texto);
+
+            Sanctum::actingAs(User::find(1));
+            $this->postJson($url, ['note' => 'Revisado'])->assertOk();
+            expect(($this->freno)())->toBeNull()
+                ->and(($this->codigos)(App\Models\ReceiptCheck::first()))->not->toContain('store_rate');
+        });
+
+        it('con 5,0 % no frena; en un cambio o una devolución, tampoco', function () {
+            ($this->pagar)('380');
+            expect(($this->freno)())->toBeNull();
+            StorefrontOrder::query()->update(['rate' => 300]);
+            expect(($this->freno)())->toBe($this->texto);
+            Order::query()->update(['is_exchange' => true]);
+            expect(($this->freno)())->toBeNull();
+            Order::query()->update(['is_exchange' => false, 'is_return' => true]);
+            expect(($this->freno)())->toBeNull();
+        });
+
+        it('con la revisión apagada: «Pedidos del formulario» lo marca hasta aprobar, y la vendedora recibe el aviso de que solo el Admin lo aprueba', function () {
+            config(['services.receipt_checks.mode' => 'off']);
+            ($this->pagar)('300');
+            ($this->correr)();
+            Sanctum::actingAs(User::find(1));
+            expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('pending')
+                ->and(DB::table('order_activity_logs')->where('action', 'storefront_confirm_seller')->value('description'))
+                ->toContain('solo el Admin lo aprueba («Aprobar el pago»)');
+
+            ($this->aprobar)(1)->assertOk();
+            expect($this->getJson('/api/store-form')->json('orders.0.rate_review'))->toBe('done')
+                ->and(App\Services\Storefront\PrepaidState::of(Order::first())['state'])->toBe('seller')
+                ->and(($this->freno)())->toBeNull();
+        });
+
+        it('«Tu día» lo cuenta aparte («1 pago del formulario con la tasa rara espera tu aprobación») hasta que se aprueba', function () {
+            ($this->pagar)('300');
+            ($this->leido)(15450);
+            $counts = app(App\Services\Payments\ApprovalQueues::class)->counts();
+            expect($counts['rate_holds'])->toBe(1)
+                // su comprobante no se cuenta otra vez como «frena» ni como «solo avisa»
+                ->and($counts['receipts_blocking'] + $counts['receipts_notice'])->toBe(0)
+                ->and(App\Services\Calendar\Rules\ReminderRules::approvalsText($counts))->toBe('1 pago del formulario con la tasa rara espera tu aprobación.');
+            $task = App\Services\Calendar\Rules\ReminderRules::occurrence('approvals', today()->toDateString(), today()->toDateString(), ['approvals' => $counts]);
+            expect(array_column($task['actions'], 'link'))->toContain('/formulario-tienda')
+                ->and($task['auto_done'])->toBeFalse();
+
+            ($this->aprobar)(1)->assertOk();
+            expect(app(App\Services\Payments\ApprovalQueues::class)->counts()['rate_holds'])->toBe(0);
+        });
     });
 });
 

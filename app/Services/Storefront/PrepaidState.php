@@ -5,6 +5,7 @@ namespace App\Services\Storefront;
 use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\OrderPayment;
+use App\Models\ReceiptCheck;
 use App\Models\StorefrontOrder;
 
 /**
@@ -16,6 +17,10 @@ use App\Models\StorefrontOrder;
  * revisión automática apagada), también antes de "escríbele que ya confirmamos". Y si se valida cuando ya pasaron los 3 días
  * en que el sistema le escribe (por ejemplo, aprobado tarde), "escríbele que ya confirmamos" en vez de "en unos minutos le llega".
  * Lo mismo si se valida con el pedido ya entregado (dueño, 14/12): el sistema ya no le manda el "ya confirmamos".
+ *
+ * Plan `.226` (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»; 15/12/2026: «Solo yo… soy el único que tiene ese
+ * poder»): con la tasa rara, el pedido no se marca «Entregado» hasta que el Admin apruebe el pago (needsRateApproval,
+ * deliveryHold). Ya entregado y sin problema en el comprobante: «delivered» («no hace falta escribirle»).
  */
 final class PrepaidState
 {
@@ -32,23 +37,93 @@ final class PrepaidState
             return ['at' => $order->prepaid_at->toDateTimeString(), 'state' => $receipt === 'review' ? 'review' : 'registered',
                 'confirm_sent_at' => null, 'source' => 'seller'];
         }
-        $hold = self::rateHold($order->id) !== null; // .223
+        // .223; plan .226: mientras el Admin no apruebe el pago (volver a guardar los pagos ya no lo suelta)
+        $holdFront = self::needsRateApproval((int) $order->id);
+        $hold = $holdFront !== null;
+        $delivered = $order->status?->description === OrderStatus::ENTREGADO;
         $state = match (true) {
             $front?->confirm_status === 'sent' => 'confirmed',  // ya se le avisó por WhatsApp
             $hold && $receipt === 'manual' => 'rate_manual',    // .223: la tasa se alejó y la revisión automática está apagada
-            $hold && $receipt !== 'ok' => 'rate',               // .223: la tasa se alejó: lo revisa administración en «Por aprobar»
+            $hold => 'rate',                                    // .223: la tasa se alejó: la aprueba el Admin («Aprobar el pago»)
+            // plan .226 (el punto 1 que dejó la .223): ya entregado y sin problema en el comprobante: no hace falta escribirle
+            $delivered && in_array($receipt, ['ok', 'manual'], true) => 'delivered',
             $front?->confirm_status === 'seller', $receipt === 'manual' => 'seller', // validado sin poder avisarle, o sin revisión automática
             $receipt === 'review' => 'review',                  // el comprobante tiene un problema
-            // .223: validado (p. ej., aprobado tarde) cuando ya pasaron los días en que el sistema le escribe, o con el pedido ya
-            // entregado (dueño, 14/12: ahí el sistema no le escribe, "ya tiene su producto"): se lo confirma ella
-            $receipt === 'ok' && ($front?->created_at?->lt(now()->subDays(PrepaidMessages::DAYS))
-                || $order->status?->description === OrderStatus::ENTREGADO) => 'seller',
+            // .223: validado (p. ej., aprobado tarde) cuando ya pasaron los días en que el sistema le escribe: se lo confirma ella
+            $receipt === 'ok' && $front?->created_at?->lt(now()->subDays(PrepaidMessages::DAYS)) => 'seller',
             $receipt === 'ok' => 'validated',                   // validado: el aviso sale en unos minutos
             default => 'validating',
         };
 
         return ['at' => $order->prepaid_at->toDateTimeString(), 'state' => $state, 'confirm_sent_at' => $front?->confirm_sent_at?->toDateTimeString(),
-            'source' => 'form', 'location_missing' => PrepaidMessages::locationMissing($order)]; // .182
+            'source' => 'form', 'location_missing' => PrepaidMessages::locationMissing($order), // .182
+            // plan .226: las dos tasas, para «Aprobar el pago» (solo el Admin lo ve)
+            'rate_hold' => $holdFront ? ['rate' => $holdFront->rate, 'system_rate' => $holdFront->system_rate,
+                'gap_pct' => StorefrontRules::rateGap($holdFront->rate, $holdFront->system_rate), 'text' => self::rateText($holdFront)] : null];
+    }
+
+    /**
+     * Plan `.226`, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»): el pedido del formulario que pagó
+     * por adelantado con una tasa que se aleja más de 5 % de la Binance del sistema (o sin ella), mientras el Admin no apruebe
+     * su pago. Mira las tasas que guardó el formulario (storefront_orders), no las de los pagos: volver a guardar los pagos con
+     * la tasa de hoy no lo suelta. Los pedidos de antes de la `.223` no se comparan.
+     */
+    public static function needsRateApproval(int $orderId): ?StorefrontOrder
+    {
+        $front = StorefrontOrder::where('order_id', $orderId)->where('payment', StorefrontOrder::PREPAID)->first();
+        if (!$front || !StorefrontRules::rateOff($front->rate, $front->system_rate) || self::rateApproved($orderId, $front)) {
+            return null;
+        }
+
+        return $front;
+    }
+
+    /**
+     * Plan `.226`: el pago con la tasa rara ya se aprobó: el Admin tocó «Aprobar el pago» (rate_approved_at), o alguien aprobó a
+     * mano un comprobante del pedido (lo que ya valía en la `.223`; desde esta versión, con la tasa rara, solo el Admin puede).
+     */
+    public static function rateApproved(int $orderId, ?StorefrontOrder $front = null): bool
+    {
+        $front ??= StorefrontOrder::where('order_id', $orderId)->first();
+        if ($front?->rate_approved_at) {
+            return true;
+        }
+
+        return ReceiptCheck::where('order_id', $orderId)->whereNotNull('reviewed_at')->exists();
+    }
+
+    /**
+     * Plan `.226`: lo que frena «Entregado» por la tasa rara, en los tres modos de la revisión y para todos los roles (también
+     * el Admin), o null. P2 (dueño, 15/12/2026: «no se puede marcar entregado si no está bien el comprobante»): solo
+     * «Entregado»; «Asignar a agencia» sigue. Un cambio o una devolución nunca.
+     */
+    public static function deliveryHold(Order $order): ?string
+    {
+        if ($order->is_return || $order->is_exchange || !$order->prepaid_at) {
+            return null;
+        }
+        $front = self::needsRateApproval((int) $order->id);
+
+        return $front ? 'No se puede entregar todavía: ' . self::rateText($front)
+            . ' Solo el Admin aprueba ese pago («Aprobar el pago», en el recuadro «YA PAGÓ POR ADELANTADO» del pedido).' : null;
+    }
+
+    /** «el cliente pagó con la tasa de la tienda (Bs 300,00), un 25 % lejos de la Binance del sistema (Bs 400,00).» */
+    public static function rateText(StorefrontOrder $front): string
+    {
+        $bs = fn (float $n) => 'Bs ' . number_format($n, 2, ',', '.');
+        if ($front->system_rate === null || $front->system_rate <= 0) {
+            return $front->rate === null || $front->rate <= 0
+                ? 'el sistema no tenía la tasa Binance del día y la tienda no mandó la suya: no se sabe cuántos Bs tenía que pagar el cliente.'
+                : 'el sistema no tenía la tasa Binance del día, así que no se pudo comparar la tasa de la tienda (' . $bs($front->rate) . ').';
+        }
+        if ($front->rate === null) {
+            return 'la tienda no mandó su tasa, así que no se pudo comparar con la Binance del sistema (' . $bs($front->system_rate) . ').';
+        }
+        $gap = abs((float) StorefrontRules::rateGap($front->rate, $front->system_rate));
+
+        return 'el cliente pagó con la tasa de la tienda (' . $bs($front->rate) . '), un ' . str_replace(',0', '', number_format($gap, 1, ',', '.'))
+            . ' % lejos de la Binance del sistema (' . $bs($front->system_rate) . ').';
     }
 
     /**

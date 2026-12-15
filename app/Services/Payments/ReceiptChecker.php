@@ -32,7 +32,16 @@ use Illuminate\Support\Facades\DB;
  * o si el pago puede estar en otra orden (deliveryBlockMessage).
  * `.223`: el pago por adelantado del formulario de la tienda con una tasa que se aleja más de 5 % de la Binance del sistema
  * (PrepaidState::rateHold) lleva el aviso 'store_rate' en todos sus comprobantes leídos: queda en "Revisar" (y en "Por
- * aprobar") y el "ya confirmamos tu pago" espera a que se apruebe. No frena la entrega ni hace releer a la IA.
+ * aprobar") y el "ya confirmamos tu pago" espera a que se apruebe. No hace releer a la IA.
+ *
+ * Plan `.226` (dueño, 14/12/2026 y 15/12/2026):
+ * - La tasa rara frena «Entregado» en los tres modos hasta que el Admin apruebe el pago («Que no se entregue sin mi
+ *   aprobación»; «Solo yo… soy el único que tiene ese poder»): PrepaidState::deliveryHold, antes del corte del modo.
+ * - El modo lo elige el ajuste ReceiptMode (manda sobre el .env; al publicar queda en «enforce», P3).
+ * - En pago móvil, la cédula de la empresa con otro teléfono (o al revés) frena hasta que administración lo apruebe (dinero-7).
+ * - blocksDelivery (qué frena, para «Por aprobar» y «Tu día»), stuck (un «Revisando» atascado), adminOnlyDelete (el «No
+ *   cuadra» y la copia de otro pago solo los borra el Admin), adminOnlyApproval (el pago a otra cuenta y el de la tasa rara solo
+ *   los aprueba el Admin, P1 y P4) y verdictText (lo que dijo la IA, para el rastro al borrar).
  */
 class ReceiptChecker
 {
@@ -70,6 +79,28 @@ class ReceiptChecker
     /** Lo que se antepone a una falla de monto o destino cuando la IA dice que no ve bien la imagen (ver evaluate). */
     private const DOUBTFUL_READING = 'Lectura dudosa (la imagen no se ve del todo bien): ';
 
+    /**
+     * Plan `.226` (dinero-7): el aviso de un dato del destino igual al de la empresa y el otro distinto (compareDestination). En
+     * pago móvil frena la entrega (blockingDoubt); se busca por el texto, como DOUBTFUL_READING, así frenan también las
+     * revisiones ya guardadas.
+     */
+    private const MIXED_DESTINATION = 'Revisa la foto: ';
+
+    /** Plan `.226` (P4): lo que dice un «No cuadra» porque el pago no fue a ninguna cuenta de la empresa (compareDestination). */
+    private const OTHER_ACCOUNT = 'no fue a la cuenta de la empresa';
+
+    /** Plan `.226` (dinero-2): un «Revisando» de la fila de siempre está atascado a los 5 minutos… */
+    public const STUCK_MINUTES = 5;
+
+    /** …«El lector de comprobantes no está corriendo» sale a los 10… */
+    public const READER_ALERT_MINUTES = 10;
+
+    /** …y uno de la fila de «Revisar otra vez» (AnalyzePaymentReceipt::RETRY_QUEUE) está atascado a los 30. */
+    public const RETRY_LINE_MINUTES = 30;
+
+    /** Un comprobante recién subido que todavía se lee: «Intenta de nuevo en unos segundos». */
+    private const FRESH_MINUTES = 3;
+
     /** Con dos lecturas de un dato de destino vale la mejor (que una coincida exacto con la empresa no es casualidad). */
     private const GRADE_RANK = ['different' => 0, 'unknown' => 1, 'near' => 2, 'exact' => 3];
 
@@ -93,9 +124,10 @@ class ReceiptChecker
         return $gotCents * 100 <= $expectedCents * (100 + self::OVER_PERCENT) ? 'ok' : 'over';
     }
 
+    /** Plan `.226` (P3): lo elige el ajuste de ReceiptMode (si no hay, el .env); sin la clave de OpenAI, siempre «off». */
     public static function mode(): string
     {
-        $mode = config('services.receipt_checks.mode', 'off');
+        $mode = ReceiptMode::configured();
 
         return in_array($mode, ['observe', 'enforce'], true) && config('services.openai.key') ? $mode : 'off';
     }
@@ -219,8 +251,9 @@ class ReceiptChecker
         $others = []; // órdenes con el mismo comprobante: también se marcan
         $payments = $order->payments()->get(['method', 'amount', 'rate']);
         // .223: pagó por adelantado en el formulario con una tasa que se aleja más de 5 % de la Binance del sistema: el aviso va
-        // en todos los comprobantes leídos del pedido (no frena la entrega ni vuelve a llamar a la IA)
-        $hold = $order->prepaid_at ? PrepaidState::rateHold($order->id) : null;
+        // en todos los comprobantes leídos del pedido (no vuelve a llamar a la IA). Plan .226: si el Admin ya aprobó el pago, no
+        // (el comprobante queda «Verificado» y sale solo el «ya confirmamos»)
+        $hold = $order->prepaid_at && !PrepaidState::rateApproved((int) $order->id) ? PrepaidState::rateHold($order->id) : null;
         $rateIssue = $hold ? $this->warn(StorefrontRules::rateIssue($hold->rate, $hold->system_rate, (float) $this->familyPayments($payments, 'pago_movil')->sum('amount')), 'store_rate') : null;
         $accounts = $this->accounts();
         $methodsText = $payments->isEmpty() ? 'nada (no hay pagos registrados)'
@@ -577,18 +610,29 @@ class ReceiptChecker
     }
 
     /**
-     * Si la orden no se puede marcar entregada por los comprobantes (solo en modo "enforce"). Null si puede.
-     * Lo que Fran aprobó a mano cuenta como bueno. Si la IA no pudo revisar (caída, error), no se bloquea.
+     * Si la orden no se puede marcar entregada por los comprobantes. Null si puede. Lo que se aprobó a mano cuenta como bueno.
+     * - Plan `.226`, la decisión del dueño (14/12/2026: «Que no se entregue sin mi aprobación»): el pedido del formulario con la
+     *   tasa rara frena en los tres modos de la revisión y para todos los roles, hasta que el Admin apruebe el pago
+     *   (PrepaidState::deliveryHold). P2 (15/12/2026): solo aquí, en «Entregado»; «Asignar a agencia» no se frena.
+     * - Lo demás, solo en «enforce». Si la IA no pudo revisar (caída, error), también frena (dueño, 14/12/2026: las entregas
+     *   siguen frenadas; «Tu día» avisa que la IA falló, Ai\AiHealth).
+     * $canRetry: false para el repartidor, que no tiene «Revisar otra vez» (el mensaje solo le dice que pida la aprobación).
      */
-    public function deliveryBlockMessage(Order $order): ?string
+    public function deliveryBlockMessage(Order $order, bool $canRetry = true): ?string
     {
-        if (self::mode() !== 'enforce' || $order->is_return || $order->is_exchange) {
+        if ($order->is_return || $order->is_exchange) {
+            return null;
+        }
+        if ($hold = PrepaidState::deliveryHold($order)) {
+            return $hold;
+        }
+        if (self::mode() !== 'enforce') {
             return null;
         }
         $receipts = $order->paymentReceipts()->with('check')->get();
         $checks = $receipts->pluck('check')->filter();
 
-        $fresh = $checks->first(fn ($c) => $c->status === ReceiptCheck::PENDING && $c->created_at > now()->subMinutes(3));
+        $fresh = $checks->first(fn ($c) => $c->status === ReceiptCheck::PENDING && !$c->isApproved() && $c->created_at > now()->subMinutes(self::FRESH_MINUTES));
         if ($fresh) {
             return 'Todavía se está revisando el comprobante. Intenta de nuevo en unos segundos.';
         }
@@ -596,6 +640,11 @@ class ReceiptChecker
         $bad = $checks->first(fn ($c) => in_array($c->status, [ReceiptCheck::FAIL, ReceiptCheck::UNREADABLE], true) && !$c->isApproved());
         if ($bad) {
             $reason = collect($bad->issues ?? [])->firstWhere('level', 'fail')['text'] ?? ($bad->issues[0]['text'] ?? 'El comprobante no cuadra con el pago.');
+            if ($bad->status === ReceiptCheck::FAIL) {
+                // Plan .226 (datos-3): un «No cuadra» ya no lo borra la vendedora ni la agencia, solo el Admin. Y si el pago fue a
+                // otra cuenta, solo el Admin lo aprueba (P4, dueño 15/12/2026)
+                return "No se puede entregar: {$reason} " . (self::adminOnlyApproval($bad) ? 'Solo el Admin lo puede aprobar o borrar.' : 'Pide a administración que lo apruebe o lo borre.');
+            }
 
             return "No se puede entregar: {$reason} Borra ese comprobante y sube el correcto, o pide a administración que lo apruebe.";
         }
@@ -603,10 +652,17 @@ class ReceiptChecker
         // Fran (2026-10-16, #8885 de Meloon): con una lectura dudosa la revisión dice "Revisar", pero si el monto no se
         // confirma (lo leído no alcanza, dos lecturas que no cuadran o no se lee) o el pago fue a otra cuenta, tampoco
         // se entrega. Pasó con un pago móvil de Bs. 34.510 y un comprobante de Bs. 23.345 en una foto poco nítida.
-        $doubt = $checks->filter(fn ($c) => $c->status === ReceiptCheck::WARNING && !$c->isApproved())
-            ->map(fn ($c) => self::blockingDoubt($c))->filter()->first();
-        if ($doubt) {
-            return "No se puede entregar: {$doubt['text']} Borra ese comprobante y sube una foto clara, o pide a administración que lo apruebe.";
+        $doubtful = $checks->first(fn ($c) => $c->status === ReceiptCheck::WARNING && !$c->isApproved() && self::blockingDoubt($c));
+        if ($doubtful) {
+            $doubt = self::blockingDoubt($doubtful);
+            // Plan .226 (dinero-7): el pago móvil con la cédula de la empresa y otro teléfono (o al revés) no se arregla con
+            // otra foto: puede ser un capture editado. Lo libera administración
+            if (str_starts_with($doubt['text'] ?? '', self::MIXED_DESTINATION)) {
+                return "No se puede entregar: {$doubt['text']} Pide a administración que lo apruebe.";
+            }
+
+            return "No se puede entregar: {$doubt['text']} Borra ese comprobante y sube una foto clara, o pide "
+                . (self::adminOnlyApproval($doubtful) ? 'al Admin' : 'a administración') . ' que lo apruebe.';
         }
 
         // Fran (2026-10-17, "por nada del mundo"): tampoco se entrega si un comprobante no se ve bien, aunque el monto
@@ -620,9 +676,19 @@ class ReceiptChecker
         if ($possibleDuplicate) {
             return "No se puede entregar: {$possibleDuplicate['text']} Un pago no puede servir para dos órdenes: si es otro pago, pide a administración que lo apruebe.";
         }
-        // Un comprobante que no se pudo revisar tampoco: no se sabe si se ve bien (se puede revisar otra vez o aprobar)
-        if ($checks->contains(fn ($c) => !$c->isApproved() && in_array($c->status, [ReceiptCheck::PENDING, ReceiptCheck::ERROR], true))) {
-            return 'No se puede entregar: el comprobante no se pudo revisar. Vuelve a revisarlo o pide a administración que lo apruebe.';
+        // Un comprobante que no se pudo revisar tampoco: no se sabe si se ve bien (se puede revisar otra vez o aprobar). Plan
+        // .226 (dinero-2): el que sigue «Revisando» tiene su propio mensaje, y el atascado ya tiene «Revisar otra vez»
+        $waiting = $checks->filter(fn ($c) => !$c->isApproved() && in_array($c->status, [ReceiptCheck::PENDING, ReceiptCheck::ERROR], true));
+        if ($waiting->isNotEmpty()) {
+            $ask = 'Pide a administración que lo apruebe.';
+            if ($waiting->contains(fn ($c) => $c->status === ReceiptCheck::ERROR)) {
+                return 'No se puede entregar: el comprobante no se pudo revisar. ' . ($canRetry ? 'Vuelve a revisarlo o pide a administración que lo apruebe.' : $ask);
+            }
+            if ($waiting->contains(fn ($c) => self::stuck($c))) {
+                return 'No se puede entregar: el comprobante lleva mucho rato revisándose. ' . ($canRetry ? 'Toca «Revisar otra vez» o pide a administración que lo apruebe.' : $ask);
+            }
+
+            return 'No se puede entregar: el comprobante todavía se está revisando. Espera unos minutos o pide a administración que lo apruebe.';
         }
 
         // Cada método digital tiene que tener al menos un comprobante de ese tipo (o uno aprobado a mano, ver
@@ -669,14 +735,140 @@ class ReceiptChecker
     /**
      * El aviso de monto o destino por el que un comprobante en "Revisar" no deja entregar (ver deliveryBlockMessage):
      * cualquier duda del monto (código amount) y un pago a otra cuenta leído con dudas. Desde el 2026-10-17 tampoco
-     * entregan la imagen que no se ve bien ni el posible duplicado (unclear y deliveryBlockMessage). Siguen sin
-     * bloquear: el destino que no se ve o se parece al de la empresa con la imagen nítida, el banco, la fecha y el
-     * pago de más (§8).
+     * entregan la imagen que no se ve bien ni el posible duplicado (unclear y deliveryBlockMessage). Plan `.226` (dinero-7,
+     * dueño 14/12/2026): tampoco el pago móvil con la cédula de la empresa y el teléfono de otra persona (o al revés), aunque
+     * la foto sea nítida; en una transferencia sigue siendo solo un aviso (por decidir). Siguen sin bloquear: el destino que
+     * no se ve o se parece al de la empresa con la imagen nítida, el banco, la fecha y el pago de más (§8).
      */
     private static function blockingDoubt(ReceiptCheck $check): ?array
     {
         return collect($check->issues ?? [])->first(fn ($i) => ($i['code'] ?? null) === 'amount'
-            || (($i['code'] ?? null) === 'destination' && str_starts_with($i['text'] ?? '', self::DOUBTFUL_READING)));
+            || (($i['code'] ?? null) === 'destination' && str_starts_with($i['text'] ?? '', self::DOUBTFUL_READING))
+            || (($i['code'] ?? null) === 'destination' && $check->kind === 'pago_movil' && str_starts_with($i['text'] ?? '', self::MIXED_DESTINATION)));
+    }
+
+    // --- Plan .226: qué frena, qué está atascado, quién borra y quién aprueba ---
+
+    /**
+     * Si este comprobante frena (o frenaría, en «observe») la entrega de su orden: lo mismo que deliveryBlockMessage para una
+     * orden de un solo comprobante, sin mirar el modo (dinero-16). La orden tiene que venir cargada (is_return, is_exchange y
+     * prepaid_at). $withRate = false deja fuera el freno de la tasa rara, que «Tu día» cuenta aparte (rate_holds).
+     */
+    public static function blocksDelivery(ReceiptCheck $check, bool $withRate = true): bool
+    {
+        $order = $check->order;
+        if ($order && ($order->is_return || $order->is_exchange)) {
+            return false; // un cambio o una devolución nunca frena
+        }
+        if ($withRate && $order?->prepaid_at && PrepaidState::needsRateApproval((int) $check->order_id) !== null) {
+            return true; // la decisión del dueño (14/12/2026), en cualquier modo
+        }
+        if ($check->isApproved()) {
+            return false;
+        }
+        if (in_array($check->status, [ReceiptCheck::PENDING, ReceiptCheck::ERROR, ReceiptCheck::FAIL, ReceiptCheck::UNREADABLE], true)) {
+            return true;
+        }
+        if ($check->status === ReceiptCheck::WARNING && self::blockingDoubt($check)) {
+            return true;
+        }
+
+        return self::unclear($check) || collect($check->issues ?? [])
+            ->contains(fn ($i) => ($i['code'] ?? null) === 'duplicate' && str_starts_with($i['text'] ?? '', 'Posible duplicado'));
+    }
+
+    /**
+     * Un «Revisando» atascado (dinero-2): más de 5 minutos en la fila de siempre (desde updated_at) o, si ya está en la fila de
+     * «Revisar otra vez», más de 30 (desde retry_queued_at). Entonces tiene «Aprobar» y «Revisar otra vez» y entra en «Por
+     * aprobar».
+     */
+    public static function stuck(ReceiptCheck $check): bool
+    {
+        if ($check->status !== ReceiptCheck::PENDING) {
+            return false;
+        }
+        if ($check->retry_queued_at) {
+            return $check->retry_queued_at->lte(now()->subMinutes(self::RETRY_LINE_MINUTES));
+        }
+
+        return $check->updated_at !== null && $check->updated_at->lte(now()->subMinutes(self::STUCK_MINUTES));
+    }
+
+    /**
+     * Solo el Admin lo borra (datos-3, dueño 14/12/2026): un «No cuadra» o una copia de otro pago (el mismo archivo o pago en
+     * otra orden, o un «Posible duplicado»), aprobado o no. El repetido dentro de la misma orden no: no frena, cuenta una sola
+     * vez, y borrarlo es la limpieza normal.
+     */
+    public static function adminOnlyDelete(ReceiptCheck $check): bool
+    {
+        return $check->status === ReceiptCheck::FAIL || $check->duplicate_reason !== null;
+    }
+
+    /**
+     * Por qué solo el Admin lo aprueba (null: lo aprueban el Admin, el Gerente y el Master):
+     * - P1 (dueño, 15/12/2026: «Solo yo, más nadie aprueba nada con comprobantes de pago de tasas raras»): es de un pedido del
+     *   formulario con la tasa rara sin aprobar;
+     * - P4 (15/12/2026: «Si el cliente pagó otra cuenta, lo aprueba solo el admin»): el pago no fue a ninguna cuenta de la
+     *   empresa («No cuadra»), o eso se leyó con dudas.
+     */
+    public static function adminOnlyApproval(ReceiptCheck $check): ?string
+    {
+        $order = $check->order;
+        if ($order?->prepaid_at && !$order->is_return && !$order->is_exchange && PrepaidState::needsRateApproval((int) $check->order_id) !== null) {
+            return 'Es el pago de un pedido del formulario con una tasa que se alejó más de 5 % de la Binance: solo el Admin lo aprueba.';
+        }
+        $otherAccount = collect($check->issues ?? [])->contains(fn ($i) => ($i['code'] ?? null) === 'destination'
+            && str_contains(mb_strtolower($i['text'] ?? ''), self::OTHER_ACCOUNT));
+
+        return $otherAccount ? 'El pago fue a otra cuenta (no a la de la empresa): solo el Admin lo aprueba.' : null;
+    }
+
+    /** Lo que había dicho la IA de un comprobante, en una frase (datos-3: el rastro en el historial al borrarlo). */
+    public static function verdictText(?ReceiptCheck $check): string
+    {
+        if ($check === null) {
+            return 'No tenía revisión de la IA.';
+        }
+        if ($check->status === ReceiptCheck::PENDING) {
+            return 'La IA todavía lo estaba revisando.';
+        }
+        if ($check->status === ReceiptCheck::ERROR) {
+            return 'La IA no lo pudo revisar.';
+        }
+        $issues = $check->issues ?? [];
+        $label = match ($check->status) {
+            ReceiptCheck::OK => $check->kind === 'efectivo' ? 'Foto de billetes' : 'Verificado',
+            ReceiptCheck::WARNING => $issues && collect($issues)->every(fn ($i) => ($i['code'] ?? null) === 'overpaid') ? 'Validado con advertencia' : 'Verificado con dudas',
+            ReceiptCheck::FAIL => 'No cuadra con el pago',
+            ReceiptCheck::UNREADABLE => 'No se lee bien',
+            default => (string) $check->status,
+        };
+        $kind = $check->kind ? ' (' . (self::KIND_LABEL[$check->kind] ?? $check->kind) . ')' : '';
+        $texts = trim(implode(' ', array_map(fn ($i) => rtrim((string) ($i['text'] ?? ''), '.') . '.', array_filter($issues, fn ($i) => ($i['text'] ?? '') !== ''))));
+        $d = $check->extracted ?? [];
+        $read = array_filter([
+            // de una foto de billetes no se dice cuánto contó la IA (los cuenta mal)
+            $check->kind !== 'efectivo' && $check->amount !== null ? self::money((float) $check->amount, $check->currency) : null,
+            $d['banco_origen'] ?? null,
+            !empty($d['referencia']) ? 'Ref. ' . $d['referencia'] : null,
+            !empty($d['fecha']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $d['fecha']) ? Carbon::parse($d['fecha'])->format('d/m/Y') : null,
+        ], fn ($v) => $v !== null && $v !== '');
+        $out = "La IA había dicho: {$label}{$kind}." . ($texts !== '' ? " {$texts}" : '') . ($read ? ' Leído: ' . implode(' · ', $read) . '.' : '');
+        if ($check->isApproved()) {
+            $who = $check->reviewer ? trim($check->reviewer->names . ' ' . ($check->reviewer->surnames === '-' ? '' : (string) $check->reviewer->surnames)) : 'administración';
+            $out .= " Lo aprobó a mano {$who} el " . $check->reviewed_at->format('d/m/Y H:i') . '.';
+        }
+
+        return $out;
+    }
+
+    private static function money(float $amount, ?string $currency): string
+    {
+        return match ($currency) {
+            'VES', null => 'Bs. ' . number_format($amount, 2, ',', '.'),
+            'EUR' => '€' . number_format($amount, 2, '.', ','),
+            default => '$' . number_format($amount, 2, '.', ','),
+        };
     }
 
     // --- Revisiones ---
@@ -777,14 +969,16 @@ class ReceiptChecker
                 // coincide exacto con la empresa, el pago llegó a la empresa y una diferencia de 1 o 2 dígitos en el
                 // otro es de lectura (2026-10-03: la IA leía 0412-244948 por un teléfono con tres "4" seguidos).
                 // Si el otro es otro número del todo, el banco no lo habría aceptado: puede ser un capture editado.
+                // Plan .226 (dinero-7): en pago móvil este aviso frena la entrega (blockingDoubt busca este mismo comienzo)
                 if (in_array('different', $levels, true)) {
                     $okName = array_key_first(array_filter($grades, fn ($g) => $g[0] === 'exact'));
-                    $list[] = $this->warn('Revisa la foto: ' . $read('different') . ', aunque ' . $okName . ' sí es ' . (str_starts_with($okName, 'la ') ? 'la' : 'el') . ' de la empresa (el banco no acepta un pago así).', 'destination');
+                    $list[] = $this->warn(self::MIXED_DESTINATION . $read('different') . ', aunque ' . $okName . ' sí es ' . (str_starts_with($okName, 'la ') ? 'la' : 'el') . ' de la empresa (el banco no acepta un pago así).', 'destination');
                 }
             } elseif (in_array('different', $levels, true)) {
                 $rank = 0;
                 $wrong = true;
-                $list[] = $this->fail(($kind === 'pago_movil' ? 'El pago móvil' : 'La transferencia') . ' no fue a la cuenta de la empresa: ' . $read('different') . '.', 'destination');
+                // Plan .226 (P4): este «No cuadra» solo lo aprueba el Admin (adminOnlyApproval busca OTHER_ACCOUNT)
+                $list[] = $this->fail(($kind === 'pago_movil' ? 'El pago móvil' : 'La transferencia') . ' ' . self::OTHER_ACCOUNT . ': ' . $read('different') . '.', 'destination');
             } elseif (in_array('near', $levels, true)) {
                 $rank = 2;
                 $list[] = $this->warn('No se lee con seguridad a quién se hizo el pago: se leyó que ' . $read('near') . ', parecido al de la empresa. Revisa la foto.', 'destination');
@@ -801,7 +995,7 @@ class ReceiptChecker
             $rank = $same === true ? 3 : ($same === null ? 1 : 0);
             $score = 0;
             if ($same === false) {
-                $list[] = $this->fail("El pago por {$label} no fue a la cuenta de la empresa: el correo de destino es {$d['receptor_correo']}.", 'destination');
+                $list[] = $this->fail("El pago por {$label} " . self::OTHER_ACCOUNT . ": el correo de destino es {$d['receptor_correo']}.", 'destination');
             } elseif ($same === null) {
                 $list[] = $this->warn("No se ve a qué correo se hizo el pago por {$label}.", 'destination');
             }

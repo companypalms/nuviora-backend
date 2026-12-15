@@ -5,13 +5,20 @@ namespace App\Services\Payments;
 use App\Models\Order;
 use App\Models\ReceiptCheck;
 use App\Models\SalesGroup;
+use App\Models\StorefrontOrder;
 use App\Services\Orders\ChangeRules;
+use App\Services\Storefront\PrepaidState;
+use App\Services\Storefront\StorefrontRules;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
  * Las tres colas de "Por aprobar" en un solo lugar: comprobantes que la IA no pudo confirmar, vueltos de agencia por
  * validar y vueltos por pagar. Las usan sus páginas y el calendario del dueño (cuántos hay hoy), así los números son
  * siempre los mismos.
+ *
+ * Plan `.226` (dueño, 14/12/2026): entran también los «Revisando» atascados (dinero-2); counts() separa lo que frena una entrega
+ * de lo que solo avisa (dinero-16), cuántos «Sin revisar» manda «Revisar otra vez todos» (dinero-3) y los pedidos del
+ * formulario con la tasa rara que esperan que el Admin apruebe su pago (rate_holds; la decisión del dueño).
  */
 class ApprovalQueues
 {
@@ -21,13 +28,61 @@ class ApprovalQueues
     /** Un vuelto por validar deja de esperar cuando la orden se cierra. */
     public const CHANGE_CLOSED = ['Entregado', 'Cancelado', 'Rechazado'];
 
+    /** Lo más que lista «Por aprobar» › «Comprobantes» y lo más que manda «Revisar otra vez todos». */
+    public const MAX_RECEIPTS = 200;
+
     /** Comprobantes sin revisar de las últimas 2 semanas, de órdenes que no se cancelaron ni se rechazaron. */
     public function receipts(): Builder
     {
-        return ReceiptCheck::whereIn('status', self::RECEIPT_STATUSES)
+        return ReceiptCheck::query()
+            // plan .226 (dinero-2): también los «Revisando» atascados (5 minutos en la fila de siempre; 30 en la de «Revisar otra vez»)
+            ->where(fn ($q) => $q->whereIn('status', self::RECEIPT_STATUSES)
+                ->orWhere(fn ($p) => $p->where('status', ReceiptCheck::PENDING)->where(fn ($s) => $s
+                    ->where(fn ($d) => $d->whereNull('retry_queued_at')->where('updated_at', '<=', now()->subMinutes(ReceiptChecker::STUCK_MINUTES)))
+                    ->orWhere('retry_queued_at', '<=', now()->subMinutes(ReceiptChecker::RETRY_LINE_MINUTES)))))
             ->whereNull('reviewed_at')
             ->where('created_at', '>=', now()->subDays(14))
             ->whereHas('order', fn ($q) => $q->whereDoesntHave('status', fn ($s) => $s->whereIn('description', ['Cancelado', 'Rechazado'])));
+    }
+
+    /**
+     * Plan .226 (dinero-2): los comprobantes que llevan más de $minutes minutos «Revisando» en la fila de siempre (sin
+     * aprobar, de los últimos 14 días): «El lector de comprobantes no está corriendo». Los de la fila de «Revisar otra vez» no
+     * cuentan: el aviso habla del lector de siempre.
+     *
+     * @return list<array{order: string, since: string}>
+     */
+    public function stuckReceipts(int $minutes): array
+    {
+        return ReceiptCheck::query()
+            ->where('status', ReceiptCheck::PENDING)
+            ->whereNull('retry_queued_at')
+            ->where('updated_at', '<=', now()->subMinutes($minutes))
+            ->whereNull('reviewed_at')
+            ->where('created_at', '>=', now()->subDays(14))
+            ->whereHas('order', fn ($q) => $q->whereDoesntHave('status', fn ($s) => $s->whereIn('description', ['Cancelado', 'Rechazado'])))
+            ->with('order:id,name')
+            ->orderBy('updated_at')
+            ->limit(50)
+            ->get()
+            ->map(fn (ReceiptCheck $c) => ['order' => $c->order?->name ?? "#{$c->order_id}", 'since' => $c->updated_at->setTimezone(config('app.timezone'))->format('H:i')])
+            ->all();
+    }
+
+    /**
+     * Plan .226, la decisión del dueño (14/12/2026): los pedidos del formulario con la tasa rara cuyo pago todavía no aprobó el
+     * Admin, de los últimos 14 días, que no se entregaron, cancelaron ni rechazaron.
+     */
+    public function rateHolds(): int
+    {
+        return StorefrontOrder::query()
+            ->where('payment', StorefrontOrder::PREPAID)->whereNotNull('order_id')->whereNotNull('system_rate')
+            ->where('created_at', '>=', now()->subDays(14))
+            ->whereHas('order', fn ($q) => $q->whereNotNull('prepaid_at')
+                ->whereDoesntHave('status', fn ($s) => $s->whereIn('description', ['Entregado', 'Cancelado', 'Rechazado'])))
+            ->get()
+            ->filter(fn (StorefrontOrder $f) => StorefrontRules::rateOff($f->rate, $f->system_rate) && !PrepaidState::rateApproved((int) $f->order_id, $f))
+            ->count();
     }
 
     /**
@@ -61,13 +116,53 @@ class ApprovalQueues
             ->when($group, fn ($q) => $q->whereIn('agent_id', $group->openMembers()->pluck('user_id')));
     }
 
-    /** Cuántos hay en cada cola ahora (lo que ve administración). */
+    /**
+     * Cuántos hay en cada cola ahora (lo que ve administración). Plan .226: los comprobantes, también separados en los que
+     * frenan una entrega y los que solo avisan (sin los de un pedido con la tasa rara, que van en rate_holds para no contarlos
+     * dos veces), los «Sin revisar» que manda «Revisar otra vez todos» y el modo de la revisión.
+     */
     public function counts(): array
     {
+        $queue = $this->receipts()->with('order.status')->get();
+        $rated = $queue->filter(fn (ReceiptCheck $c) => self::rateHeld($c));
+        $rest = $queue->diffKeys($rated);
+        $blocking = $rest->filter(fn (ReceiptCheck $c) => ReceiptChecker::blocksDelivery($c, false))->count();
+
         return [
-            'receipts' => $this->receipts()->count(),
+            'receipts' => $queue->count(),
+            'receipts_blocking' => $blocking,
+            'receipts_notice' => $rest->count() - $blocking,
+            'receipts_retryable' => $queue->where('status', ReceiptCheck::ERROR)->count(),
+            'mode' => ReceiptChecker::mode(),
+            'rate_holds' => $this->safeRateHolds(),
             'to_validate' => $this->changesToValidate()->get()->filter(fn (Order $o) => ChangeRules::needsApproval($o))->count(),
             'to_pay' => $this->vueltosToPay()->count(),
         ];
+    }
+
+    /**
+     * Plan .226: el comprobante es de un pedido del formulario con la tasa rara que todavía frena «Entregado» (sin entregar y
+     * sin que el Admin apruebe el pago). Uno ya entregado antes de esta versión (la .223 lo dejaba) ya no frena nada: cuenta como
+     * cualquier otro. La orden tiene que venir con su estado.
+     */
+    public static function rateHeld(ReceiptCheck $check): bool
+    {
+        $order = $check->order;
+
+        return $order && $order->prepaid_at && !$order->is_return && !$order->is_exchange
+            && $order->status?->description !== 'Entregado'
+            && PrepaidState::needsRateApproval((int) $check->order_id) !== null;
+    }
+
+    /** Sin las tablas del formulario (una base a medias en una prueba), ninguno. */
+    private function safeRateHolds(): int
+    {
+        try {
+            return $this->rateHolds();
+        } catch (\Throwable $e) {
+            report($e);
+
+            return 0;
+        }
     }
 }

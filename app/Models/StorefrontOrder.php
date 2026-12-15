@@ -12,6 +12,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  *
  * `.223`: también la Binance del sistema del momento del pedido (system_rate), para compararla con la tasa de la landing; y
  * por qué Meta no recibió el "pedido hecho" (placed_capi_error).
+ *
+ * Plan `.226` (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»; 15/12/2026: «Solo yo… soy el único que tiene ese
+ * poder»): rate_approved_at y rate_approved_by, cuándo y quién aprobó el pago con la tasa que se alejó (Storefront\PrepaidState).
  */
 class StorefrontOrder extends Model
 {
@@ -22,7 +25,9 @@ class StorefrontOrder extends Model
 
     protected $casts = ['total_usd' => 'float', 'total_bs' => 'integer', 'rate' => 'float', 'express_fee' => 'float', 'units' => 'integer',
         'whatsapp_opened_at' => 'datetime', 'purchase_sent_at' => 'datetime', 'after_hours' => 'boolean', 'ack_sent_at' => 'datetime',
-        'confirm_due_at' => 'datetime', 'confirm_sent_at' => 'datetime', 'system_rate' => 'float'];
+        'confirm_due_at' => 'datetime', 'confirm_sent_at' => 'datetime', 'system_rate' => 'float',
+        // Plan .226 (dueño, 14/12 y 15/12/2026): cuándo el Admin aprobó el pago con la tasa que se alejó («Aprobar el pago»)
+        'rate_approved_at' => 'datetime', 'rate_approved_by' => 'integer'];
 
     /** `.168`: las formas de pago del formulario. */
     public const COD = 'cod';

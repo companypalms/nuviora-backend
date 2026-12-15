@@ -19,7 +19,7 @@ class ReceiptCheck extends Model
     protected $fillable = [
         'payment_receipt_id', 'order_id', 'status', 'kind', 'extracted', 'issues', 'reference', 'amount', 'currency',
         'company_account_id', 'model', 'response_id', 'input_tokens', 'output_tokens', 'error', 'reviewed_by',
-        'reviewed_at', 'review_note',
+        'reviewed_at', 'review_note', 'retry_queued_at',
     ];
 
     protected $casts = [
@@ -27,6 +27,8 @@ class ReceiptCheck extends Model
         'issues' => 'array',
         'amount' => 'float',
         'reviewed_at' => 'datetime',
+        // Plan .226 (dinero-2): desde cuándo está en la fila de «Revisar otra vez» (null: en la de siempre)
+        'retry_queued_at' => 'datetime',
     ];
 
     protected $hidden = ['response_id', 'input_tokens', 'output_tokens'];

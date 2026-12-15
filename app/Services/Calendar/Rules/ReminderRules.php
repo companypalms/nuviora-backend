@@ -71,7 +71,24 @@ final class ReminderRules
         'approvals' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Comprobantes y vueltos por aprobar',
-            'help' => 'Mientras un comprobante o un vuelto espera tu revisión, esa orden no avanza o la agencia no recibe su vuelto.',
+            // plan .226 (dinero-16): lo que frena y lo que solo avisa, por separado
+            'help' => 'Los comprobantes que frenan la entrega no dejan entregar esa orden hasta que los apruebes o se revisen otra vez; los que solo avisan (fecha vieja, otro banco, pagó un poco de más, foto repetida) no frenan nada. Un vuelto por validar frena la orden; uno por pagar espera que se le devuelva al cliente.',
+            'link' => '/por-aprobar',
+        ],
+        // Plan .226 (dinero-3 = ia-2; dueño, 14/12/2026): si OpenAI falla, las entregas siguen frenadas, pero aquí se dice (solo
+        // sale si hoy falló alguna vez). Nunca se tilda solo: lo marca el dueño ('auto' false: no dice «se tilda solo»)
+        'ai_failures' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => false,
+            'title' => 'La IA falló hoy',
+            'help' => 'OpenAI no contestó: puede ser la clave, el saldo o que OpenAI está caído. Mientras falle, los comprobantes quedan «Sin revisar» y, en «enforce», esas entregas siguen frenadas hasta que los revises otra vez o los apruebes; los encargos, el análisis y los reportes salen con plantilla o con los números.',
+            'link' => '/por-aprobar',
+        ],
+        // Plan .226 (dinero-2): el trabajador de la cola que lee los comprobantes está parado o muy atrasado (solo sale si algún
+        // comprobante lleva más de 10 minutos «Revisando» en la fila de siempre; se va solo)
+        'receipts_reader' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'El lector de comprobantes no está corriendo',
+            'help' => 'El programa del servidor que lee los comprobantes con la IA está parado o muy atrasado. Mientras tanto, en «enforce», esas entregas siguen frenadas: «Revisar otra vez» en el pedido los lee por otra fila, o apruébalos en «Por aprobar» › «Comprobantes» si el pago está bien. Hay que volver a prenderlo en el servidor: avísale a Claude.',
             'link' => '/por-aprobar',
         ],
         // .161: los clientes del chat de la tienda que dejaron su WhatsApp (solo sale si hay alguno esperando)
@@ -464,6 +481,46 @@ final class ReminderRules
                 } else {
                     $out['details'] = 'Revisa los comprobantes, los vueltos por validar y los vueltos por pagar.';
                 }
+                $out['actions'] = [['label' => 'Ir a Por aprobar', 'link' => $rule['link']]];
+                // plan .226 (la decisión del dueño): el pago del formulario con la tasa rara se aprueba en el pedido o ahí
+                if ($isToday && (int) ($facts['approvals']['rate_holds'] ?? 0) > 0) {
+                    $out['actions'][] = ['label' => 'Ir a Formulario de la tienda', 'link' => '/formulario-tienda'];
+                }
+                break;
+
+            case 'ai_failures':
+                $ai = $isToday ? ($facts['ai_failures'] ?? null) : null;
+                if (!$ai || (int) ($ai['total'] ?? 0) === 0) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = (int) $ai['total'];
+                $out['title'] = $n === 1 ? 'La IA falló 1 vez hoy' : "La IA falló {$n} veces hoy";
+                $out['details'] = 'OpenAI no contestó (un error o sin conexión). Revisa la clave o el saldo de OpenAI.';
+                $unreviewed = (int) ($ai['receipts_unreviewed'] ?? 0);
+                $out['lines'] = array_values(array_map(fn (string $area, int $count) => [
+                    'label' => mb_strtoupper(mb_substr($area, 0, 1)) . mb_substr($area, 1),
+                    'value' => $count === 1 ? '1 vez' : "{$count} veces",
+                    'note' => $area === 'comprobantes' && $unreviewed > 0 ? ($unreviewed === 1 ? '1 quedó «Sin revisar»' : "{$unreviewed} quedaron «Sin revisar»") : null,
+                ], array_keys($ai['by_area'] ?? []), array_values($ai['by_area'] ?? [])));
+                if (!empty($ai['last_message'])) {
+                    $out['lines'][] = ['label' => 'Lo último', 'value' => (string) ($ai['last_at'] ?? ''), 'note' => (string) $ai['last_message']];
+                }
+                $out['actions'] = [
+                    ...((int) ($facts['approvals']['receipts_retryable'] ?? 0) > 0 ? [['label' => 'Revisar otra vez todos', 'retry' => 'receipts']] : []),
+                    ['label' => 'Ir a Por aprobar', 'link' => $rule['link']],
+                ];
+                break;
+
+            case 'receipts_reader':
+                $stuck = $isToday ? ($facts['receipts_reader'] ?? []) : [];
+                if ($stuck === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $n = count($stuck);
+                $out['details'] = $n === 1 ? '1 comprobante lleva más de 10 minutos en «Revisando».' : "{$n} comprobantes llevan más de 10 minutos en «Revisando».";
+                $out['lines'] = array_map(fn (array $s) => ['label' => (string) $s['order'], 'value' => '', 'note' => 'desde las ' . $s['since']], array_slice($stuck, 0, 20));
                 $out['actions'] = [['label' => 'Ir a Por aprobar', 'link' => $rule['link']]];
                 break;
 
@@ -888,8 +945,24 @@ final class ReminderRules
     public static function approvalsText(array $counts): ?string
     {
         $parts = [];
-        if (($counts['receipts'] ?? 0) > 0) {
+        if (array_key_exists('receipts_blocking', $counts)) {
+            // plan .226 (dinero-16): lo que frena una entrega y lo que solo avisa, por separado (en «observe», lo que frenaría)
+            $blocking = (int) $counts['receipts_blocking'];
+            $notice = (int) ($counts['receipts_notice'] ?? 0);
+            if ($blocking > 0) {
+                $parts[] = ($counts['mode'] ?? 'enforce') === 'enforce'
+                    ? ($blocking === 1 ? '1 comprobante frena una entrega' : "{$blocking} comprobantes frenan una entrega")
+                    : ($blocking === 1 ? '1 comprobante frenaría una entrega (hoy la revisión solo avisa)' : "{$blocking} comprobantes frenarían una entrega (hoy la revisión solo avisa)");
+            }
+            if ($notice > 0) {
+                $parts[] = $notice === 1 ? '1 comprobante solo avisa' : "{$notice} comprobantes solo avisan";
+            }
+        } elseif (($counts['receipts'] ?? 0) > 0) {
             $parts[] = $counts['receipts'] === 1 ? '1 comprobante por revisar' : "{$counts['receipts']} comprobantes por revisar";
+        }
+        // plan .226, la decisión del dueño (14/12/2026): el pago del formulario con la tasa rara no se entrega sin su aprobación
+        if (($holds = (int) ($counts['rate_holds'] ?? 0)) > 0) {
+            $parts[] = $holds === 1 ? '1 pago del formulario con la tasa rara espera tu aprobación' : "{$holds} pagos del formulario con la tasa rara esperan tu aprobación";
         }
         if (($counts['to_validate'] ?? 0) > 0) {
             $parts[] = $counts['to_validate'] === 1 ? '1 vuelto por validar' : "{$counts['to_validate']} vueltos por validar";

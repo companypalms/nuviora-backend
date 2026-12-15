@@ -67,6 +67,11 @@ try {
     // workers de siempre (que leen los comprobantes de pago). Termina cuando la cola queda vacía.
     Schedule::command('queue:work --queue=meta --stop-when-empty --tries=1 --timeout=85 --max-time=540')
         ->everyMinute()->withoutOverlapping(15)->runInBackground();
+    // Plan .226 (dinero-2, dueño 14/12/2026): «Revisar otra vez» (uno por uno o «Revisar otra vez todos») va por su propia fila.
+    // La lee este worker de corta vida, uno a la vez: no atrasa los avisos en vivo de la cola de siempre y funciona aunque el
+    // worker fijo esté parado. No hay que reiniciarlo al publicar
+    Schedule::command('queue:work --queue=receipts-retry --stop-when-empty --tries=3 --timeout=80 --max-time=540')
+        ->everyMinute()->withoutOverlapping(15)->runInBackground();
     // Tarifas de delivery (Módulo 3 de Fran): las rutas de Google Routes y los enlaces de Maps van por su propia cola,
     // con un worker de corta vida como el de Meta. Cada hora se reintenta lo que Google no pudo responder (§42).
     Schedule::command('queue:work --queue=delivery --stop-when-empty --tries=3 --timeout=40 --max-time=300')

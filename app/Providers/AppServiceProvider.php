@@ -31,6 +31,9 @@ class AppServiceProvider extends ServiceProvider
         \App\Models\Order::observe(\App\Observers\ClientMessagesObserver::class);
         // Módulo 4 de Fran: la fecha de entrega y la economía de cada orden (order_financials) al día
         \App\Services\Finance\FinanceTriggers::register();
+        // Plan .226 (dinero-3, dueño 14/12/2026): cada llamada a OpenAI que vuelve con error o sin conexión se anota, y «Tu día»
+        // dice «La IA falló N veces hoy» (las entregas siguen frenadas como eligió el dueño)
+        \App\Services\Ai\AiHealth::listen();
         // Paso 6: una cuenta desactivada no entra con ninguna sesión vieja (además, al desactivarla se borran sus sesiones)
         \Laravel\Sanctum\Sanctum::authenticateAccessTokensUsing(fn ($token, bool $isValid) => $isValid && $token->tokenable?->deactivated_at === null);
         // .164: los topes del formulario de la tienda (público), por IP. Generosos: en Venezuela muchos teléfonos comparten la IP

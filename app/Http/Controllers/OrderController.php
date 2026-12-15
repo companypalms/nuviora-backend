@@ -514,8 +514,10 @@ class OrderController extends Controller
                 ], 422);
             }
 
-            // Fran (2026-10-03): el comprobante tiene que cuadrar con el pago (revisión con IA, modo "enforce")
-            if ($blocked = app(\App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order)) {
+            // Fran (2026-10-03): el comprobante tiene que cuadrar con el pago (revisión con IA, modo "enforce"). Plan .226: y el
+            // pago del formulario con la tasa rara, aprobado por el Admin (en cualquier modo); el repartidor no tiene «Revisar
+            // otra vez», así que su mensaje solo le pide la aprobación
+            if ($blocked = app(\App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order, Auth::user()?->role?->description !== 'Repartidor')) {
                 return response()->json(['status' => false, 'message' => $blocked, 'receipt_check_block' => true], 422);
             }
 
@@ -2800,20 +2802,49 @@ class OrderController extends Controller
              return response()->json(['status' => false, 'message' => 'No se recibió ninguna imagen'], 400);
         }
 
+        // Plan .226 (dinero-1): la foto del repartidor se lee en el momento, solo si la revisión frena («enforce»): así el
+        // «Entregado» que su app pide enseguida ya la encuentra leída. El interruptor es receipt_checks.rider_wait_seconds (0 la
+        // apaga y todo vuelve a la cola de siempre, al instante)
+        $started = microtime(true);
+        $riderWait = Auth::user()?->role?->description === 'Repartidor' && \App\Services\Payments\ReceiptChecker::mode() === 'enforce'
+            ? max(0, (int) rescue(fn () => \App\Models\Setting::get('receipt_checks.rider_wait_seconds', 30), 30, false)) : 0;
+
+        // Plan .226 (dinero-1): la misma foto no se guarda dos veces en la misma orden (también con la revisión apagada): un
+        // segundo toque de «Marcar entregado» no crea otra foto, ni otra lectura, ni otra copia en «Por aprobar». Se compara la
+        // huella SHA-256 del archivo; los comprobantes viejos sin huella la calculan aquí. En otra orden sí se sube (regla 11)
+        $fingerprints = app(\App\Services\Payments\ReceiptFingerprint::class);
+        $seen = $order->paymentReceipts()->get()->map(fn ($r) => $fingerprints->ensure($r)->file_sha256)->filter()->flip()->all();
+        $created = [];
+        $repeated = 0;
         foreach ($files as $file) {
+            $sha = hash_file('sha256', $file->getRealPath());
+            if (isset($seen[$sha])) {
+                $repeated++;
+                continue;
+            }
+            $seen[$sha] = true;
             $path = $file->store('payment_receipts', 'public');
             $originalName = $file->getClientOriginalName();
-            
+
             $receipt = $order->paymentReceipts()->create([
                 'path' => $path,
                 'original_name' => $originalName
             ]);
+            $receipt->forceFill(['file_sha256' => $sha])->saveQuietly();
+            $created[] = $receipt;
             // Fran (2026-10-03): la IA lee el comprobante y lo compara con el pago, en segundo plano
-            \App\Jobs\AnalyzePaymentReceipt::forReceipt($receipt);
-            
+            if ($riderWait === 0) {
+                \App\Jobs\AnalyzePaymentReceipt::forReceipt($receipt);
+            }
+
             // Backward compatibility (store the latest one)
             $order->payment_receipt = $path;
             $order->save();
+        }
+        // El repartidor: la lectura en el momento, después de guardar la orden (lo que no alcanza sigue en la cola de siempre)
+        foreach ($created as $receipt) {
+            $left = $riderWait - (int) ceil(microtime(true) - $started);
+            $left > 0 ? \App\Jobs\AnalyzePaymentReceipt::readNow($receipt, $left) : ($riderWait > 0 ? \App\Jobs\AnalyzePaymentReceipt::forReceipt($receipt) : null);
         }
 
         // URL para el preview inmediato en frontend (de la última)
@@ -2823,9 +2854,17 @@ class OrderController extends Controller
     $orderArray = $freshOrder->toArray();
     $orderArray['receipts_gallery'] = $freshOrder->paymentReceipts->toArray();
 
+    $message = match (true) {
+        $repeated === 0 => 'Comprobante(s) subido(s) exitosamente',
+        $created === [] => 'Ese comprobante ya estaba en esta orden: no se subió otra vez.',
+        default => 'Se ' . (count($created) === 1 ? 'subió 1 comprobante' : 'subieron ' . count($created) . ' comprobantes') . '; '
+            . ($repeated === 1 ? '1 ya estaba en esta orden y no se subió otra vez.' : "{$repeated} ya estaban en esta orden y no se subieron otra vez."),
+    };
+
     return response()->json([
         'status' => true,
-        'message' => 'Comprobante(s) subido(s) exitosamente',
+        'message' => $message,
+        'repeated' => $repeated,
         'payment_receipt_url' => $url,
         'order' => $orderArray
     ]);
@@ -2843,6 +2882,33 @@ class OrderController extends Controller
         if (!$receipt) {
             return response()->json(['status' => false, 'message' => 'Recibo no encontrado'], 404);
         }
+
+        // Plan .226 (datos-3, dueño 14/12/2026): un «No cuadra» o una copia de otro pago solo lo borra el Admin (los demás ven un
+        // candado en la pantalla). El repetido dentro de la misma orden sí lo borra quien ve la orden
+        $check = $receipt->check;
+        if ($check && \App\Services\Payments\ReceiptChecker::adminOnlyDelete($check) && Auth::user()?->role?->description !== 'Admin') {
+            return response()->json(['status' => false, 'message' => 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. Si el pago está bien, pide que lo aprueben.'], 403);
+        }
+        // …y cada borrado deja rastro en el historial del pedido: quién, cuándo y qué había dicho la IA (antes se perdía con él)
+        $d = $check?->extracted ?? [];
+        \App\Models\OrderActivityLog::create([
+            'order_id' => $order->id,
+            'user_id' => Auth::id(),
+            'action' => 'receipt_deleted',
+            'description' => 'Borró el comprobante «' . ($receipt->original_name ?: 'sin nombre') . '» (subido el '
+                . $receipt->created_at?->setTimezone(config('app.timezone'))->format('d/m/Y H:i') . '). ' . \App\Services\Payments\ReceiptChecker::verdictText($check),
+            'properties' => [
+                'receipt' => ['id' => $receipt->id, 'original_name' => $receipt->original_name, 'path' => $receipt->path,
+                    'file_sha256' => $receipt->file_sha256, 'uploaded_at' => $receipt->created_at?->toDateTimeString()],
+                'check' => $check ? [
+                    'status' => $check->status, 'kind' => $check->kind, 'issues' => $check->issues, 'amount' => $check->amount, 'currency' => $check->currency,
+                    'date' => $d['fecha'] ?? null, 'bank_from' => $d['banco_origen'] ?? null, 'bank_to' => $d['banco_destino'] ?? null,
+                    'reference' => $check->reference, 'duplicate_reason' => $check->duplicate_reason, 'duplicate_of_check_id' => $check->duplicate_of_check_id,
+                    'reviewed_by' => $check->reviewed_by, 'reviewed_at' => $check->reviewed_at?->toDateTimeString(), 'review_note' => $check->review_note,
+                    'model' => $check->model,
+                ] : null,
+            ],
+        ]);
 
         // Las otras órdenes que este comprobante dejó marcadas como duplicado se vuelven a revisar al borrarlo; si no, la
         // marca queda pegada (2026-10-16: #8333 y otras 5 entregadas seguían en "No cuadra" por una copia ya borrada)
