@@ -60,6 +60,13 @@ final class ConversationSample
             ->where(fn ($q) => $q->where('first_name', 'like', 'Prueba%')->orWhere('last_name', 'like', 'Prueba%'))->pluck('id')->flip();
         $products = DB::table('order_products')->whereIn('order_id', $orders->pluck('id')->all())->orderBy('id')->get(['order_id', 'product_id'])
             ->groupBy('order_id')->map(fn ($rows) => (int) $rows->first()->product_id);
+        // una sola consulta para descartar de entrada a quien ninguna persona le escribió en esos días (en el sistema real son
+        // miles de pedidos); a los demás se les mira su conversación uno por uno (answered)
+        $replied = DB::table('whatsapp_messages')->where('message_type', WhatsappMessage::TYPE_AGENT)
+            ->where('created_at', '>=', $since->copy()->subMinutes(ConversationText::BEFORE_MINUTES))
+            ->get(['client_id', 'order_id']);
+        $repliedClients = $replied->pluck('client_id')->filter()->flip();
+        $repliedOrders = $replied->pluck('order_id')->filter()->flip();
 
         $caps = ['delivered' => self::DELIVERED, 'cancelled' => self::CANCELLED];
         $count = ['delivered' => 0, 'cancelled' => 0];
@@ -75,7 +82,7 @@ final class ConversationSample
             $product = $products[$o->id] ?? null;
             if (isset($taken[$o->client_id]) || isset($testClients[$o->client_id]) || $count[$outcome] >= $caps[$outcome]
                 || ($perSeller[$o->agent_id] ?? 0) >= self::PER_SELLER || ($product && ($perProduct[$product] ?? 0) >= self::PER_PRODUCT)
-                || !$this->answered($o)) {
+                || (!isset($repliedClients[$o->client_id]) && !isset($repliedOrders[$o->id])) || !$this->answered($o)) {
                 continue;
             }
             $taken[$o->client_id] = true;
