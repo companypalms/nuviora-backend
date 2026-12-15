@@ -218,3 +218,55 @@ describe('el interruptor propio', function () {
         $this->postJson('/api/inventory-watch/alarms', ['on' => true])->assertForbidden();
     });
 });
+
+describe('las alarmas por agencia, sin el punto cero', function () {
+    it('muchos rechazos: con menos de 2 semanas de «Por devolver», compara con las otras agencias de su ciudad', function () {
+        Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(5)->format('Y-m-d H:i:s')); // se encendió el 10/12
+        arbEncender();
+        foreach (range(1, 6) as $i) {
+            arbSalio(200 + $i, 4, now()->subDays(2), $i <= 3);   // PYP: 3 de 6
+        }
+        foreach (range(1, 10) as $i) {
+            arbSalio(300 + $i, 5, now()->subDays(2), $i === 1);  // Dalgo (su misma ciudad): 1 de 10
+            arbSalio(400 + $i, 6, now()->subDays(2), $i <= 8);   // Zeta (otra ciudad, sola): 8 de 10
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('post_street_returns')->keyBy('agency_id');
+        expect($a->keys()->sort()->values()->all())->toBe([4, 6])
+            ->and($a[4]->title)->toBe('PYP: 50 % de lo que salió con el motorizado volvió esta semana (en las otras agencias de su ciudad, el 10 %)')
+            ->and(array_slice(arbLineas($a[4]), 0, 2))->toBe([
+                'Desde el 10/12 (cuando se encendió «Por devolver») salieron 6 pedidos con el motorizado y 3 volvieron (rechazados o cancelados).',
+                'Todavía no hay 2 semanas de «Por devolver» (se encendió el 10/12) para saber lo normal suyo: se compara con las otras agencias de su ciudad.',
+            ])
+            ->and($a[6]->title)->toBe('Zeta: 80 % de lo que salió con el motorizado volvió esta semana (en las otras agencias, el 25 %)');
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0); // la misma no se repite
+    });
+
+    it('con 2 semanas o más, lo normal suyo se cuenta solo desde que se encendió «Por devolver»', function () {
+        arbEncender();                                            // «Por devolver» encendido el 05/11
+        foreach (range(1, 10) as $i) {
+            arbSalio(500 + $i, 4, now()->subDays(50), false);     // antes de encenderlo no había casos: no cuenta
+            arbSalio(600 + $i, 4, now()->subDays(30), $i === 1);  // después: volvía 1 de 10
+        }
+        foreach (range(1, 6) as $i) {
+            arbSalio(700 + $i, 4, now()->subDays(2), $i <= 3);    // esta semana: 3 de 6
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('post_street_returns')->first();
+        expect($a->title)->toBe('PYP: 50 % de lo que salió con el motorizado volvió esta semana (lo normal suyo es 10 %)')
+            ->and(arbLineas($a)[1])->toBe('Desde que se encendió «Por devolver» (05/11) volvía el 10 %.');
+    });
+
+    it('las devoluciones tarde o perdidas cuentan también lo que «Falta» (.224) y dicen quién la tenía', function () {
+        arbEncender();
+        arbPedido(901, 4, 6);
+        arbPedido(902, 4, 4);
+        arbCaso(901, 4, ['status' => 'late', 'rider_name' => 'Pedro']);
+        arbCaso(902, 4, ['status' => 'reclaimed', 'quantity_back' => 1, 'owed_qty' => 1, 'owed_state' => 'missing', 'owed_note' => 'Volvió a salir con María',
+            'rider_name' => 'Pedro']);
+        app(Watchman::class)->run();
+        $a = arbAlarmas('late_returns')->first();
+        expect($a->title)->toBe('PYP: 2 piezas que no volvieron a tiempo o se perdieron esta semana')
+            ->and(arbLineas($a))->toBe(['#901 · vencida · la tenía Pedro', '#902 · falta: Volvió a salir con María · la tenía Pedro']);
+    });
+});
