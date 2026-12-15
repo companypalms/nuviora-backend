@@ -557,6 +557,19 @@ describe('meta-ads-5: «Aprobar y cambiar en Meta» quita los mínimos y despué
         expect(planPiso($meta)['problems'])->toBe(['No se pudo leer en Meta «B0164»: Meta no respondió a tiempo. Vuelve a intentarlo en unos minutos.']);
     });
 
+    it('si los que quedan suman justo $25,00, caben: los decimales no inventan un "no" (medio centavo, como floorMins)', function () {
+        // $0,01 + $16,03 + $8,96 = $25,00, pero sumados con decimales dan 25,000000000000004
+        DB::table('meta_adsets')->where('meta_id', '170')->update(['meta' => json_encode(['daily_min_spend_target' => '1'])]);
+        DB::table('meta_adsets')->where('meta_id', '180')->update(['meta' => json_encode(['daily_min_spend_target' => '1603'])]);
+        DB::table('meta_adsets')->insert(['meta_ad_account_id' => 5, 'campaign_meta_id' => '120300000000001', 'meta_id' => '190', 'name' => 'B0190',
+            'status' => 'ACTIVE', 'effective_status' => 'ACTIVE', 'meta' => json_encode(['daily_min_spend_target' => '896'])]);
+        $plan = planPiso(metaPiso());
+
+        expect($plan['problems'])->toBe([])->and($plan['mins_fit'])->toBeTrue()->and($plan['ready'])->toBeTrue()
+            ->and(\App\Services\Meta\Apply\ApplyRules::minsFit(25.0, 25.01))->toBeFalse()
+            ->and(\App\Services\Meta\Apply\ApplyRules::minsFit(25.0, 0.0))->toBeTrue();
+    });
+
     it('un conjunto prendido que Meta todavía no muestra (en revisión) también cuenta, igual que en la misión', function () {
         DB::table('meta_adsets')->insert(['meta_ad_account_id' => 5, 'campaign_meta_id' => '120300000000001', 'meta_id' => '190', 'name' => 'B0190',
             'status' => 'ACTIVE', 'effective_status' => 'IN_PROCESS', 'meta' => json_encode(['daily_min_spend_target' => '900'])]);

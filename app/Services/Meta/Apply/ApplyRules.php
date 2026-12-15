@@ -173,10 +173,11 @@ class ApplyRules
     /**
      * Los gastos mínimos que quedan ($minSpend) caben en el presupuesto nuevo: Meta no deja que sumen más. Revisión del botón
      * Aprobar: lo usan el "no" de arriba y la ventana de «Aprobar» (MetaApply::plan, mins_fit), para que nunca digan lo contrario.
+     * Con medio centavo de margen, como MetaDecisions::floorMins: $0,01 + $16,03 + $8,96 sumados con decimales dan un poco más de $25.
      */
     public static function minsFit(float $to, float $minSpend): bool
     {
-        return $minSpend <= 0 || $to >= $minSpend;
+        return $minSpend <= 0 || $minSpend <= $to + 0.005;
     }
 
     /** Cuánto cambia, en %. */
