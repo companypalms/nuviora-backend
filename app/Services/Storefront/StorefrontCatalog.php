@@ -109,15 +109,19 @@ class StorefrontCatalog
             }
         }
         $name = $base['name'];
-        // .172: solo donde hay stock: cada ciudad con delivery, y la de las encomiendas (dueño: "no debería ofrecer si no hay stock")
+        // .172: solo donde hay stock: cada ciudad con delivery, y la de las encomiendas (dueño: "no debería ofrecer si no hay stock").
+        // Plan «.234» (negocio-1): un producto «En testeo» sale en todas sus ciudades con delivery, cada una con su stock real
+        // (la página ofrece pagar ahora solo donde alcanza; donde no, al recibir, y el pedido entra a «Sin Stock»). La
+        // encomienda sigue pidiendo stock en su ciudad de origen
         $origin = self::courierOn($s) ? (int) $s['courier_origin_city_id'] : null;
         $units = array_column(array_filter($base['offers'], fn ($o) => $o['is_active']), 'units');
         [$min, $cap] = $units ? [min($units), max($units)] : [1, 1];
         $stock = app(StorefrontStock::class)->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...($origin !== null ? [$origin] : [])]);
+        $open = self::sellsWithoutStock((int) $product->id, $s);
         $cities = [];
         foreach ($base['cities'] as $c) {
-            if (StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min)) {
-                $cities[] = $c + ['stock' => StorefrontRules::stockShown($stock[$c['id']], $cap)];
+            if ($open || StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min)) {
+                $cities[] = $c + ['stock' => StorefrontRules::stockShown($stock[$c['id']] ?? ['all' => 0, 'sizes' => []], $cap)];
             }
         }
         $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min)
@@ -131,8 +135,10 @@ class StorefrontCatalog
             'offers' => StorefrontRules::offers($price, $base['offers'], $rate, mb_strtoupper($name)),
             'variants' => $base['variants'],
             'cities' => $cities,
-            // .172: sin stock en ninguna parte, el formulario no sale (y Releasit sigue escondido: nadie puede pedir)
+            // .172: sin stock en ninguna parte, el formulario no sale (y Releasit sigue escondido: nadie puede pedir). Plan «.234»:
+            // salvo un producto «En testeo» (no_stock_ok: todas sus ciudades salen, aunque no tengan stock)
             'available' => $cities !== [] || $courier !== null,
+            'no_stock_ok' => $open,
             'express' => $express,
             'texts' => $base['texts'],
             'colors' => $base['colors'],
@@ -144,6 +150,8 @@ class StorefrontCatalog
             'releasit' => $s['releasit_selector'],
             'pay' => ['prepaid' => $s['prepaid_enabled'], 'advisor' => $s['advisor_enabled']],
             'courier' => $courier,
+            // Plan «.234» (tienda-5): «Tu WhatsApp», para quien ya pagó con pago móvil y no puede enviar el formulario
+            'contact' => ($text = StorefrontRules::localPhone($s['whatsapp_number'])) !== null ? ['number' => $s['whatsapp_number'], 'text' => $text] : null,
             'ts' => $ts = now()->timestamp,
             'sig' => StorefrontRules::sign($ts, (string) config('app.key')),
         ];
@@ -183,6 +191,21 @@ class StorefrontCatalog
 
         return StorefrontRules::codCities(City::orderBy('name')->get(['id', 'name'])->map(fn ($c) => ['id' => $c->id, 'name' => $c->name])->all(),
             $withAgency, $withCenter, $unavailable);
+    }
+
+    /**
+     * Plan «.234» (negocio-1; NEGOCIO.md, principio 7: se testea sin mercancía): con «Productos en testeo sin stock: dejar pedir
+     * igual» prendido y la ficha del producto «En testeo» (product_profiles.phase, la misma que mira el plan de compras), se
+     * pide aunque no haya stock: al recibir, y el pedido entra a «Sin Stock» como uno de Releasit. La fase se guarda 30 segundos.
+     */
+    public static function sellsWithoutStock(int $productId, ?array $settings = null): bool
+    {
+        if (!($settings ?? self::settings())['testing_no_stock']) {
+            return false;
+        }
+
+        return Cache::remember("storefront:testing:{$productId}:" . (Cache::get('storefront:version') ?? 0), self::CACHE_SECONDS,
+            fn () => DB::table('product_profiles')->where('product_id', $productId)->value('phase') === 'testing');
     }
 
     /** `.168`: las encomiendas van si el dueño las prendió y eligió de qué ciudad salen. */

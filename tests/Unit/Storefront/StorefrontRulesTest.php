@@ -373,3 +373,70 @@ describe('.223: la tasa del pago por adelantado', function () {
             ->and(StorefrontRules::rateCheck(['rate' => 0.0, 'at' => '2026-12-14 10:42:00'], 400)['off'])->toBeFalse();
     });
 });
+
+// Plan «.234» (dueño, 14/12/2026: el formulario no pierde pedidos): lo que cambió en un reenvío (tienda-4), el número de
+// contacto para quien pagó y no pudo enviar (tienda-5) y los dos ajustes nuevos (negocio-1 y el tope por conexión).
+describe('Plan «.234»: el formulario no pierde pedidos', function () {
+    $antes = ['units' => 2, 'offer' => 'LLEVA 2 GALONES CON 25% DE DESCUENTO', 'size' => 'S', 'place' => 'Distrito Capital', 'address' => 'Urb. Las Acacias', 'payment' => 'cod'];
+
+    it('los ajustes nuevos: en testeo sin stock se pide igual (prendido) y el tope por hora de una conexión, de 10 a 200', function () {
+        expect(StorefrontRules::settings([])['testing_no_stock'])->toBeTrue()
+            ->and(StorefrontRules::settings([])['ip_hour_max'])->toBe(20)
+            ->and(StorefrontRules::settings(['ip_hour_max' => 5])['ip_hour_max'])->toBe(10)
+            ->and(StorefrontRules::settings(['ip_hour_max' => 500])['ip_hour_max'])->toBe(200)
+            ->and(StorefrontRules::settings(['ip_hour_max' => '35'])['ip_hour_max'])->toBe(35)
+            ->and(StorefrontRules::settings(['testing_no_stock' => false])['testing_no_stock'])->toBeFalse()
+            ->and(StorefrontRules::SIGN_MAX_SECONDS)->toBe(86400);
+    });
+
+    it('lo que cambió en el reenvío: oferta, talla, lugar y forma de pago; lo mismo no es un cambio', function () use ($antes) {
+        expect(StorefrontRules::changes($antes, $antes))->toBe([])
+            // la misma oferta con otro número (el dueño volvió a guardar las ofertas): mismas unidades y título
+            ->and(StorefrontRules::changes($antes, ['offer' => 'lleva 2 galones con 25% de descuento'] + $antes))->toBe([])
+            // la dirección sola no es otro lugar
+            ->and(StorefrontRules::changes($antes, ['address' => 'Otra calle'] + $antes))->toBe([])
+            ->and(StorefrontRules::changes($antes, ['payment' => 'pago_movil'] + $antes))->toBe(['otra forma de pago: pago móvil (antes al recibir)'])
+            ->and(StorefrontRules::changes($antes, ['size' => 'M'] + $antes))->toBe(['otra talla: M (antes S)'])
+            ->and(StorefrontRules::changes($antes, ['place' => 'Carabobo', 'address' => 'Av. Bolívar 10'] + $antes))
+            ->toBe(['otro lugar: Carabobo, «Av. Bolívar 10» (antes Distrito Capital)'])
+            ->and(StorefrontRules::changes($antes, ['units' => 1, 'offer' => 'LLEVA 1 GALÓN'] + $antes))
+            ->toBe(['otra oferta: «LLEVA 1 GALÓN» (antes «LLEVA 2 GALONES CON 25% DE DESCUENTO»)'])
+            // una encomienda no tiene dirección: el lugar es la oficina; con una asesora
+            ->and(StorefrontRules::changes($antes, ['place' => 'encomienda MRW: retira en MRW Alto Barinas', 'address' => null, 'payment' => 'asesora'] + $antes))
+            ->toBe(['otro lugar: encomienda MRW: retira en MRW Alto Barinas (antes Distrito Capital)', 'otra forma de pago: con una asesora (antes al recibir)'])
+            // si no se sabe cuál era (una oferta que ya no existe), no se inventa un cambio
+            ->and(StorefrontRules::changes(['units' => null, 'offer' => null] + $antes, ['units' => 1, 'offer' => 'LLEVA 1 GALÓN'] + $antes))->toBe([]);
+    });
+
+    it('el número de contacto como lo escribe la gente en Venezuela', function () {
+        expect(StorefrontRules::localPhone('+584221792891'))->toBe('0422-1792891')
+            ->and(StorefrontRules::localPhone('04141234567'))->toBe('0414-1234567')
+            ->and(StorefrontRules::localPhone('+351912345678'))->toBe('+351912345678')
+            ->and(StorefrontRules::localPhone(''))->toBeNull();
+    });
+
+    it('los textos nuevos del formulario: el reenvío con cambios y quien no pudo enviar (sin USD ni la tasa)', function () {
+        foreach (['repeat_changed_text', 'send_failed', 'send_busy', 'send_contact', 'send_contact_button', 'send_contact_message'] as $k) {
+            expect(StorefrontRules::TEXTS)->toHaveKey($k)
+                ->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300) // lo que se puede guardar en «Diseño de X»
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/USD|\$|tasa|d[oó]lar/iu');
+        }
+        expect(StorefrontRules::TEXTS['repeat_changed_text'])->toBe('Ya tenemos tu pedido {pedido}. Guardamos lo que cambiaste y una asesora lo confirma contigo por WhatsApp.')
+            ->and(StorefrontRules::TEXTS['send_contact'])->toContain('{numero}')
+            ->and(StorefrontRules::TEXTS['send_contact_message'])->toContain('{nombre}')->toContain('{telefono}')->toContain('{oferta}')->toContain('{entrega}')->toContain('{monto}');
+    });
+
+    it('«Técnico»: el valor no cambia (Releasit y lo que no llegó a Meta); la nota suma los envíos fallidos, el contacto y los frenados', function () {
+        $web = ['orders' => 100, 'visits' => 2000.0, 'meta_purchases' => 97.0, 'capi_sent' => 100, 'capi_failed' => 1, 'placed_failed' => 0, 'attributed' => 80,
+            'delivered' => 50, 'closed' => 80, 'duplicates' => 2, 'express' => 25, 'fallback' => 2, 'days' => 14, 'send_failed' => 1, 'contact' => 1, 'ip_limit' => 3,
+            'funnel' => ['view' => 900, 'start' => 300, 'submit' => 110, 'whatsapp' => 90], 'fields' => []];
+        $base = ['orders' => 900, 'visits' => 20000.0, 'attributed' => 650, 'delivered' => 450, 'closed' => 760, 'duplicates' => 30, 'express' => 220, 'products' => 6];
+        $technical = fn (array $x) => array_column(StorefrontKpis::evaluate($x + $web, $base)['kpis'], null, 'key')['technical'];
+
+        expect($technical([])['value'])->toBe(3.0)
+            ->and($technical([])['note'])->toContain('Envíos con pago móvil que fallaron (el cliente se quedó en el formulario; muchos tocan otra vez y entra, así que no siempre es un pedido perdido): 1')
+            ->toContain('Vieron el número para mandar su comprobante: 1')
+            ->toContain('Frenados por muchos pedidos desde una misma conexión: 3')
+            ->and($technical(['fallback' => 0, 'capi_failed' => 0, 'send_failed' => 2])['state'])->toBe('ok');
+    });
+});

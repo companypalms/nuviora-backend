@@ -105,6 +105,9 @@ class StoreFormController extends Controller
             'whatsapp_message_prepaid' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_advisor' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_courier' => 'sometimes|nullable|string|max:1000',
+            // Plan «.234»: un producto «En testeo» sin stock se pide igual (negocio-1) y el tope por hora de una conexión (tienda-5)
+            'testing_no_stock' => 'sometimes|boolean',
+            'ip_hour_max' => 'sometimes|integer|min:10|max:200',
         ]);
         abort_if($data['enabled'] && empty($data['shop_id']), 422, 'Elige tu tienda antes de prender el formulario.');
         abort_if($data['enabled'] && $data['product_ids'] === [], 422, 'Elige el producto donde va el formulario.');
@@ -119,8 +122,16 @@ class StoreFormController extends Controller
         }
         $noShopify = Product::whereIn('id', $data['product_ids'])->whereNull('product_id')->exists();
         abort_if($noShopify, 422, 'Ese producto no está unido a Shopify todavía: pásale su link a tu asistente.');
+        $before = StorefrontCatalog::settings();
         $saved = StorefrontCatalog::saveSettings($data + ['releasit_selector' => '', 'pixel_id' => '', 'capi_test_code' => '']);
         Cache::forget('storefront:kpis:' . implode(',', $saved['product_ids']));
+        // Plan «.234»: el interruptor del testeo sin stock y el tope por conexión quedan en la auditoría, como los demás
+        // interruptores que se encienden al publicar
+        foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max'] as $key => $action) {
+            if ($before[$key] !== $saved[$key]) {
+                \App\Models\InventoryAuditLog::record($action, 'setting', null, [$key => $before[$key]], [$key => $saved[$key]], 'Cambiado en «Formulario de la tienda» › «Ajustes».');
+            }
+        }
 
         return response()->json(['message' => $saved['enabled'] ? 'Guardado. El formulario está prendido.' : 'Guardado. El formulario está apagado.',
             'settings' => array_diff_key($saved, ['capi_token' => 1]) + ['capi_set' => $saved['capi_token'] !== null]]);
@@ -291,7 +302,9 @@ class StoreFormController extends Controller
             'units' => ($x = $stock[$id] ?? null) === null ? 0 : ($x['sizes'] === [] ? $x['all'] : max(0, ...array_values($x['sizes'])))];
 
         return ['cities' => array_map(fn ($c) => $line($c['id'], $c['name']), $cities),
-            'courier' => $origin !== null ? $line($origin, (string) City::whereKey($origin)->value('name')) : null];
+            'courier' => $origin !== null ? $line($origin, (string) City::whereKey($origin)->value('name')) : null,
+            // Plan «.234» (negocio-1): está «En testeo» con el ajuste prendido: donde no hay stock se pide igual (al recibir)
+            'testing' => StorefrontCatalog::sellsWithoutStock($p->id, $s)];
     }
 
     /** Los últimos 30 pedidos del formulario. */

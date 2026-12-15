@@ -37,7 +37,7 @@ class StorefrontKpis
      * Los KPIs con su meta y cómo van (PHP puro).
      *
      * @param array{orders: int, visits: float, meta_purchases: float, capi_sent: int, capi_failed: int, placed_failed?: int, attributed: int, delivered: int, closed: int,
-     *     duplicates: int, express: int, fallback: int, days: int, funnel: array<string, int>, fields: array<string, int>} $w el formulario
+     *     duplicates: int, express: int, fallback: int, send_failed?: int, contact?: int, ip_limit?: int, days: int, funnel: array<string, int>, fields: array<string, int>} $w el formulario
      * @param array{orders: int, visits: float, attributed: int, delivered: int, closed: int, duplicates: int, express: int, products: int} $b Releasit
      * @return array{kpis: list<array{key: string, label: string, value: ?float, base: ?float, goal: string, state: string, unit: string, note: ?string}>, verdict: array{key: string, text: string}, window: array{days: int, orders: int}}
      */
@@ -77,11 +77,16 @@ class StorefrontKpis
                     . ' · pasaron a WhatsApp ' . ($w['funnel']['whatsapp'] ?? 0) . '.'],
             ['key' => 'express', 'label' => 'Delivery Express', 'value' => $exp, 'base' => $expBase, 'unit' => '% de los pedidos', 'goal' => 'Hoy, 1 de cada 4', 'state' => 'info',
                 'note' => 'Pedidos que agregaron el Delivery Express.'],
-            // .223: también los "pedido hecho" que no llegaron a la API de Meta (después de sus 3 intentos)
+            // .223: también los "pedido hecho" que no llegaron a la API de Meta (después de sus 3 intentos). Plan «.234» (tienda-5):
+            // el valor no cambia; la nota suma los envíos con pago móvil que fallaron (no siempre son pedidos perdidos: muchos tocan
+            // otra vez y entra), cuántos vieron el número de contacto y los frenados por muchos pedidos desde una misma conexión
             ['key' => 'technical', 'label' => 'Técnico', 'value' => (float) ($w['fallback'] + $w['capi_failed'] + ($w['placed_failed'] ?? 0)), 'base' => null, 'unit' => 'fallas',
                 'goal' => '0 pedidos perdidos', 'state' => $w['fallback'] + $w['capi_failed'] + ($w['placed_failed'] ?? 0) === 0 ? 'ok' : 'bad',
                 'note' => "Veces que se mostró Releasit de respaldo: {$w['fallback']}. Compras que no llegaron a la API de Meta: {$w['capi_failed']}. "
-                    . '«Pedido hecho» que no llegó a la API de Meta: ' . ($w['placed_failed'] ?? 0) . '.'],
+                    . '«Pedido hecho» que no llegó a la API de Meta: ' . ($w['placed_failed'] ?? 0) . '. '
+                    . 'Envíos con pago móvil que fallaron (el cliente se quedó en el formulario; muchos tocan otra vez y entra, así que no siempre es un pedido perdido): '
+                    . ($w['send_failed'] ?? 0) . '. Vieron el número para mandar su comprobante: ' . ($w['contact'] ?? 0) . '. '
+                    . 'Frenados por muchos pedidos desde una misma conexión: ' . ($w['ip_limit'] ?? 0) . '.'],
         ];
         $by = array_column($kpis, 'state', 'key');
         $core = [$by['conversion'], $by['meta'], $by['attribution'], $by['effectiveness']];
@@ -123,6 +128,8 @@ class StorefrontKpis
             'attributed' => DB::table('order_sources')->whereIn('order_id', $ids ?: [0])->whereNotNull('ad_meta_id')->count(),
             ...$this->closed($ids),
             'fallback' => $events['fallback'] ?? 0,
+            // Plan «.234» (tienda-5): los dos primeros los manda la página; los frenados por conexión los cuenta el servidor
+            'send_failed' => $events['send_failed'] ?? 0, 'contact' => $events['contact'] ?? 0, 'ip_limit' => $events['ip_limit'] ?? 0,
             'days' => (int) $start->diffInDays(today()) + 1,
             'funnel' => array_intersect_key($events, array_flip(['view', 'start', 'submit', 'error', 'whatsapp', 'fallback'])),
             'fields' => collect($events)->filter(fn ($n, $k) => str_starts_with($k, 'field:'))->mapWithKeys(fn ($n, $k) => [substr($k, 6) => $n])->all()];

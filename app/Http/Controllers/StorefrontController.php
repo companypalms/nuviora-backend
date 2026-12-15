@@ -23,8 +23,12 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class StorefrontController extends Controller
 {
-    /** Los pasos del embudo que se cuentan (sin datos personales). */
-    private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp'];
+    /**
+     * Los pasos del embudo que se cuentan (sin datos personales). Plan «.234» (tienda-5): send_failed (un envío con pago móvil
+     * que no salió: el cliente se queda en el formulario) y contact (vio el número para mandar su comprobante). Los frenados por
+     * muchos pedidos desde una conexión (ip_limit) los cuenta solo el servidor (busy).
+     */
+    private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp', 'send_failed', 'contact'];
 
     private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where'];
 
@@ -53,7 +57,7 @@ class StorefrontController extends Controller
     {
         $product = $this->catalog->product($shopifyId);
         // La vista previa de "Formulario de la tienda" (desde el panel) se ve aunque el formulario esté apagado
-        $preview = $product !== null && $request->query('prueba') === '1' && $this->panel((string) $request->headers->get('Origin'));
+        $preview = $product !== null && $request->query('prueba') === '1' && self::panel((string) $request->headers->get('Origin'));
         if (!$preview && !$this->catalog->enabledFor($product)) {
             return $this->json($request, ['enabled' => false], 200);
         }
@@ -64,16 +68,22 @@ class StorefrontController extends Controller
 
     public function order(Request $request, StorefrontOrders $orders): Response
     {
-        $in = $this->body($request);
+        $in = self::body($request);
         $product = $this->catalog->product((string) ($in['p'] ?? ''));
         if (!$this->catalog->enabledFor($product)) {
             return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 404);
         }
         // Un robot: llena el campo escondido o lo manda antes de que una persona pueda llenarlo
         $ts = (int) ($in['ts'] ?? 0);
+        $age = now()->timestamp - $ts;
         if (!empty($in['hp']) || !hash_equals(StorefrontRules::sign($ts, (string) config('app.key')), (string) ($in['sig'] ?? ''))
-            || now()->timestamp - $ts < StorefrontRules::MIN_SECONDS || now()->timestamp - $ts > 86400) {
+            || $age < StorefrontRules::MIN_SECONDS) {
             return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 422);
+        }
+        // Plan «.234» (tienda-5): con la firma buena y de hace más de un día no es un robot: la página quedó abierta. El cargador
+        // pide una firma nueva y vuelve a enviar (uno viejo en caché lo sigue tratando como una falla, sin romperse)
+        if ($age > StorefrontRules::SIGN_MAX_SECONDS) {
+            return $this->json($request, ['ok' => false, 'expired' => true], 422);
         }
         $s = StorefrontCatalog::settings();
         $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
@@ -131,13 +141,16 @@ class StorefrontController extends Controller
             return $this->json($request, ['ok' => false, 'fields' => ['offer']], 422);
         }
         $front = $r['storefront'];
-        $wa = StorefrontOrders::whatsapp($r['order'], $s, (string) $front->payment);
+        // Plan «.234» (tienda-4): en un reenvío con cambios, el WhatsApp y la respuesta van con la forma de pago que eligió esta
+        // vez (el pedido no cambia: lo confirma la vendedora)
+        $payment = (string) ($r['payment'] ?? $front->payment);
+        $wa = StorefrontOrders::whatsapp($r['order'], $s, $payment);
         $value = ['value' => round((float) $front->total_usd, 2), 'currency' => 'USD', 'num_items' => (int) $front->units];
         $purchase = StorefrontRules::purchaseNow((string) $front->purchase_mode, (string) $front->payment);
         $hours = $front->after_hours ? StorefrontCatalog::hours($s['shop_id']) : null;
 
         return $this->json($request, [
-            'ok' => true, 'duplicate' => $r['duplicate'], 'order' => $r['order']->name, 'id' => $front->id,
+            'ok' => true, 'duplicate' => $r['duplicate'], 'changed' => (bool) ($r['changed'] ?? false), 'order' => $r['order']->name, 'id' => $front->id,
             'whatsapp' => $wa['link'],
             // .168: el Purchase solo si sale al pedir (un cargador viejo en caché solo mira este); el "pedido hecho" siempre
             'event' => $purchase ? ['id' => $front->event_id] + $value : null,
@@ -145,7 +158,7 @@ class StorefrontController extends Controller
                 ['name' => 'AddPaymentInfo', 'id' => StorefrontRules::placedEventId((int) $front->id)] + $value,
                 $purchase ? ['name' => 'Purchase', 'id' => $front->event_id] + $value : null,
             ])),
-            'payment' => $front->payment, 'after_hours' => (bool) $front->after_hours, 'hours' => $hours['text'] ?? null, 'when' => $hours['when'] ?? null,
+            'payment' => $payment, 'after_hours' => (bool) $front->after_hours, 'hours' => $hours['text'] ?? null, 'when' => $hours['when'] ?? null,
         ]);
     }
 
@@ -226,7 +239,7 @@ class StorefrontController extends Controller
     /** El embudo del formulario: cuántas veces se vio, se empezó, se tocó cada campo, se mandó, falló o pasó a WhatsApp. */
     public function events(Request $request): Response
     {
-        $in = $this->body($request);
+        $in = self::body($request);
         $product = $this->catalog->product((string) ($in['p'] ?? ''));
         if ($product === null) {
             return response('', 204);
@@ -245,8 +258,29 @@ class StorefrontController extends Controller
         return $this->json($request, ['ok' => true]);
     }
 
+    /**
+     * Plan «.234» (tienda-5): la respuesta de los topes por conexión (5 pedidos por minuto y «Pedidos por hora desde una misma
+     * conexión (tope)»), que la tienda ahora puede leer: sale de aquí con su permiso para la tienda, y el manejador de
+     * bootstrap/app.php no lo quita. Quien ya pagó con pago móvil lee «Estamos recibiendo muchos pedidos desde tu conexión…» y
+     * el número de contacto; quien paga al recibir pasa a Releasit. Sin 'message' a propósito: un cargador viejo en caché cae
+     * a Releasit como antes. Cada frenado se cuenta (ip_limit) para la nota de «Técnico».
+     *
+     * @param array<string, mixed> $headers los del tope (Retry-After…)
+     */
+    public static function busy(Request $request, array $headers): Response
+    {
+        $p = (string) (self::body($request)['p'] ?? '');
+        $productId = ctype_digit($p) ? \App\Models\Product::where('product_id', $p)->value('id') : null;
+        if ($productId) {
+            rescue(fn () => DB::table('storefront_events')->upsert([['product_id' => $productId, 'date' => now()->toDateString(), 'kind' => 'ip_limit', 'count' => 1]],
+                ['product_id', 'date', 'kind'], ['count' => DB::raw('count + 1')]), null, true);
+        }
+
+        return response()->json(['ok' => false, 'busy' => true], 429, self::cors($request, $headers));
+    }
+
     /** El formulario manda texto (así el navegador no pregunta antes por CORS): es un JSON. */
-    private function body(Request $request): array
+    private static function body(Request $request): array
     {
         $data = json_decode((string) $request->getContent(), true);
 
@@ -256,16 +290,21 @@ class StorefrontController extends Controller
     /** Solo la tienda (los dominios de Ajustes) puede leer la respuesta. */
     private function json(Request $request, array $data, int $status = 200): Response
     {
-        $headers = ['Cache-Control' => 'no-store', 'Vary' => 'Origin'];
+        return response()->json($data, $status, self::cors($request));
+    }
+
+    private static function cors(Request $request, array $headers = []): array
+    {
+        $headers += ['Cache-Control' => 'no-store', 'Vary' => 'Origin'];
         $origin = (string) $request->headers->get('Origin');
-        if ($origin !== '' && $this->allowed($origin)) {
+        if ($origin !== '' && self::allowed($origin)) {
             $headers['Access-Control-Allow-Origin'] = $origin;
         }
 
-        return response()->json($data, $status, $headers);
+        return $headers;
     }
 
-    private function allowed(string $origin): bool
+    private static function allowed(string $origin): bool
     {
         $clean = StorefrontRules::origin($origin);
         if ($clean === null) {
@@ -276,11 +315,11 @@ class StorefrontController extends Controller
             $list = [...$list, 'http://127.0.0.1:8090', 'http://localhost:8090'];
         }
 
-        return in_array($clean, $list, true) || $this->panel($origin);
+        return in_array($clean, $list, true) || self::panel($origin);
     }
 
     /** El panel de Nuviora (la vista previa del formulario en "Formulario de la tienda"). */
-    private function panel(string $origin): bool
+    private static function panel(string $origin): bool
     {
         return $origin !== '' && in_array(rtrim($origin, '/'), array_map(fn ($o) => rtrim((string) $o, '/'), (array) config('cors.allowed_origins', [])), true);
     }

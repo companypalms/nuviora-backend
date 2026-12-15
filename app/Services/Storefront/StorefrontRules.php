@@ -80,7 +80,10 @@ final class StorefrontRules
         'capi_test_code' => '', 'content_id_format' => 'shopify', 'content_region' => 'VE', 'send_initiate' => true, 'send_pageview' => false,
         'daily_max' => 500, 'prepaid_enabled' => false, 'advisor_enabled' => false, 'courier_enabled' => false, 'courier_companies' => self::COURIERS,
         'courier_origin_city_id' => null, 'courier_dropoff' => ['MRW' => '', 'Zoom' => ''], 'whatsapp_message_prepaid' => self::WHATSAPP_PREPAID,
-        'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null];
+        'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null,
+        // Plan «.234» (negocio-1): un producto «En testeo» sin stock se pide igual (al recibir), prendido de entrada; y el tope por
+        // hora de una misma conexión (tienda-5), para subirlo sin versión nueva si «Técnico» muestra frenados
+        'testing_no_stock' => true, 'ip_hour_max' => 20];
 
     /** Los celulares de Venezuela (Movilnet, Movistar y Digitel). */
     public const MOBILE = ['412', '414', '416', '422', '424', '426'];
@@ -93,6 +96,15 @@ final class StorefrontRules
 
     /** Lo mínimo que tarda una persona en llenar el formulario (los robots lo mandan al instante). */
     public const MIN_SECONDS = 3;
+
+    /**
+     * Plan «.234» (tienda-5): la firma del formulario vale un día. Después no es un robot: es una página que quedó abierta, y el
+     * cargador pide una firma nueva y vuelve a enviar (el servidor responde «expired»).
+     */
+    public const SIGN_MAX_SECONDS = 86400;
+
+    /** Plan «.234» (tienda-4): cómo se dice cada forma de pago en la nota del reenvío. */
+    public const PAYMENT_WORDS = ['cod' => 'al recibir', 'pago_movil' => 'pago móvil', 'asesora' => 'con una asesora'];
 
     /** Para que nunca choque con un número de Shopify (un id de pedido de Shopify tiene 13 dígitos). */
     public const ORDER_ID_BASE = 9_000_000_000_000_000;
@@ -180,6 +192,15 @@ final class StorefrontRules
         'thanks_go_whatsapp' => 'Ahora te llevamos a WhatsApp: envía el mensaje para que podamos escribirte.',
         'thanks_button' => 'Enviar mensaje por WhatsApp',
         'repeat_text' => 'Ya tenemos tu pedido {pedido}: no hace falta enviarlo otra vez.',
+        // Plan «.234» (tienda-4): lo volvió a enviar con algo distinto (la foto de su pago, otra oferta, otro lugar…)
+        'repeat_changed_text' => 'Ya tenemos tu pedido {pedido}. Guardamos lo que cambiaste y una asesora lo confirma contigo por WhatsApp.',
+        // Plan «.234» (tienda-5): quien ya pagó con pago móvil nunca pasa a Releasit: el formulario se queda con sus datos y su
+        // foto y, si sigue sin enviarse, le da el número de «Tu WhatsApp» con sus datos ya escritos
+        'send_failed' => 'No se pudo enviar: revisa tu conexión y toca otra vez.',
+        'send_busy' => 'Estamos recibiendo muchos pedidos desde tu conexión. Espera unos minutos y toca otra vez.',
+        'send_contact' => '¿No se envía? Escríbenos por WhatsApp al {numero} y mándanos la foto de tu comprobante con los datos de tu pedido.',
+        'send_contact_button' => 'Enviar mis datos por WhatsApp',
+        'send_contact_message' => '*Mi pedido no se pudo enviar desde la página* Hola, soy {nombre} ({telefono}). Quiero {oferta}{talla}. Entrega: {entrega}. Ya hice el pago móvil de {monto}: te envío la foto del comprobante.',
         'error_required' => 'Completa este dato',
         'error_phone' => 'Escribe un número de WhatsApp de Venezuela (0414, 0424, 0412, 0416, 0426 o 0422)',
         'error_where' => 'Elige tu estado o ciudad',
@@ -231,7 +252,66 @@ final class StorefrontRules
             ...array_combine(['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'],
                 array_map(fn ($k) => mb_substr(trim((string) ($raw[$k] ?? '')) ?: $d[$k], 0, 1000),
                     ['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'])),
+            // Plan «.234»
+            'testing_no_stock' => (bool) ($raw['testing_no_stock'] ?? $d['testing_no_stock']),
+            'ip_hour_max' => min(200, max(10, (int) ($raw['ip_hour_max'] ?? $d['ip_hour_max']))),
         ];
+    }
+
+    /**
+     * Plan «.234» (tienda-4; dueño, 14/12/2026): lo que trae distinto un segundo envío del mismo pedido (el mismo teléfono y
+     * producto en 30 minutos), en las palabras de la nota para la vendedora. Cuatro datos: la oferta (por unidades y título, no
+     * por su número: las ofertas cambian de número cuando el dueño las vuelve a guardar), la talla, el lugar (la ciudad o la
+     * oficina de la encomienda; si cambió, con la dirección nueva) y la forma de pago. Lo que no se sabe (una oferta que ya no
+     * existe) no cuenta como cambio. La foto del comprobante la agrega StorefrontOrders.
+     *
+     * @param array{units: ?int, offer: ?string, size: ?string, place: ?string, address: ?string, payment: string} $before
+     * @param array{units: ?int, offer: ?string, size: ?string, place: ?string, address: ?string, payment: string} $now
+     * @return list<string>
+     */
+    public static function changes(array $before, array $now): array
+    {
+        $same = fn (?string $a, ?string $b) => mb_strtolower(trim((string) $a)) === mb_strtolower(trim((string) $b));
+        $out = [];
+        if ($before['units'] !== null && $now['units'] !== null && ($before['units'] !== $now['units'] || !$same($before['offer'], $now['offer']))) {
+            $out[] = "otra oferta: «{$now['offer']}» (antes «{$before['offer']}»)";
+        }
+        if (!$same($before['size'], $now['size'])) {
+            $out[] = 'otra talla: ' . ($now['size'] ?: 'sin talla') . ' (antes ' . ($before['size'] ?: 'sin talla') . ')';
+        }
+        if ($before['place'] !== null && $now['place'] !== null && !$same($before['place'], $now['place'])) {
+            $address = trim((string) ($now['address'] ?? ''));
+            $out[] = "otro lugar: {$now['place']}" . ($address !== '' ? ", «{$address}»" : '') . " (antes {$before['place']})";
+        }
+        if ($before['payment'] !== $now['payment']) {
+            $word = fn (string $p) => self::PAYMENT_WORDS[$p] ?? $p;
+            $out[] = "otra forma de pago: {$word($now['payment'])} (antes {$word($before['payment'])})";
+        }
+
+        return $out;
+    }
+
+    /** Plan «.234» (tienda-4): el título de una oferta como lo ve el cliente (sin título, «LLEVA 2 SOLO BRILLO»), igual que offers(). */
+    public static function offerTitle(?string $title, int $units, string $name): string
+    {
+        return trim((string) $title) ?: ($units === 1 ? "LLEVA 1 {$name}" : "LLEVA {$units} {$name}");
+    }
+
+    /**
+     * Plan «.234» (tienda-5): el número de la tienda como lo escribe la gente en Venezuela, para el cliente que no pudo enviar:
+     * "+584221792891" → "0422-1792891". Uno de otro país queda con su código; sin número, null.
+     */
+    public static function localPhone(?string $number): ?string
+    {
+        $d = self::waDigits((string) $number);
+        if (strlen($d) === 12 && str_starts_with($d, '58')) {
+            $d = '0' . substr($d, 2);
+        }
+        if (strlen($d) === 11 && $d[0] === '0') {
+            return substr($d, 0, 4) . '-' . substr($d, 4);
+        }
+
+        return $d === '' ? null : "+{$d}";
     }
 
     /** La cédula de quien retira una encomienda: "v 12.345.678" → "V-12345678"; sin letra, V. Algo raro → null. */
@@ -543,7 +623,7 @@ final class StorefrontRules
             $full = round($price * (int) $o['units'], 2);
 
             return ['id' => $o['id'] !== null ? (int) $o['id'] : null, 'units' => (int) $o['units'],
-                'title' => trim((string) ($o['title'] ?? '')) ?: ((int) $o['units'] === 1 ? "LLEVA 1 {$name}" : 'LLEVA ' . (int) $o['units'] . " {$name}"),
+                'title' => self::offerTitle($o['title'] ?? null, (int) $o['units'], $name),
                 'badge' => trim((string) ($o['badge'] ?? '')) ?: null, 'is_default' => (bool) ($o['is_default'] ?? false), 'price_usd' => $usd,
                 'price_bs' => $rate !== null ? self::bs($usd, $rate) : null,
                 'saving_bs' => $rate !== null && $full > $usd ? self::bs($full, $rate) - self::bs($usd, $rate) : null];

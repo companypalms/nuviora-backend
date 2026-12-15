@@ -36,9 +36,17 @@ class AppServiceProvider extends ServiceProvider
         \App\Services\Ai\AiHealth::listen();
         // Paso 6: una cuenta desactivada no entra con ninguna sesión vieja (además, al desactivarla se borran sus sesiones)
         \Laravel\Sanctum\Sanctum::authenticateAccessTokensUsing(fn ($token, bool $isValid) => $isValid && $token->tokenable?->deactivated_at === null);
-        // .164: los topes del formulario de la tienda (público), por IP. Generosos: en Venezuela muchos teléfonos comparten la IP
+        // .164: los topes del formulario de la tienda (público), por IP. Generosos: en Venezuela muchos teléfonos comparten la IP.
+        // Plan «.234» (tienda-5): el de la hora sale de «Ajustes» (ip_hour_max, 20 de entrada) y la respuesta la puede leer la
+        // tienda (StorefrontController::busy: quien ya pagó no cae a Releasit y cada frenado se cuenta)
         \Illuminate\Support\Facades\RateLimiter::for('tienda-ver', fn (\Illuminate\Http\Request $r) => \Illuminate\Cache\RateLimiting\Limit::perMinute(120)->by($r->ip()));
-        \Illuminate\Support\Facades\RateLimiter::for('tienda-pedidos', fn (\Illuminate\Http\Request $r) => [
-            \Illuminate\Cache\RateLimiting\Limit::perMinute(5)->by('m' . $r->ip()), \Illuminate\Cache\RateLimiting\Limit::perHour(20)->by('h' . $r->ip())]);
+        \Illuminate\Support\Facades\RateLimiter::for('tienda-pedidos', function (\Illuminate\Http\Request $r) {
+            $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::busy($request, $headers);
+
+            return [
+                \Illuminate\Cache\RateLimiting\Limit::perMinute(5)->by('m' . $r->ip())->response($busy),
+                \Illuminate\Cache\RateLimiting\Limit::perHour(\App\Services\Storefront\StorefrontCatalog::settings()['ip_hour_max'])->by('h' . $r->ip())->response($busy),
+            ];
+        });
     }
 }

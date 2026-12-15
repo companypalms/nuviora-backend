@@ -24,6 +24,7 @@ use App\Services\Assignment\AssignOrderService;
 use App\Services\Orders\OrderIntake;
 use App\Services\Orders\OrderSources;
 use App\Services\Payments\PaymentAccounts;
+use App\Services\Payments\ReceiptFingerprint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -60,7 +61,7 @@ class StorefrontOrders
      *     payment?: string, account?: ?int, receipt?: ?array{bytes: string, ext: string},
      *     courier?: ?array{company: string, office_id: ?int, office_text: ?string, state: string, recipient_name: string, recipient_id: string, recipient_phone: string}} $in
      * @param array{ip: ?string, ua: ?string} $meta
-     * @return array{order: Order, storefront: StorefrontOrder, duplicate: bool}
+     * @return array{order: Order, storefront: StorefrontOrder, duplicate: bool, changed?: bool, payment?: string}
      */
     public function place(Product $product, array $in, array $meta): array
     {
@@ -69,14 +70,24 @@ class StorefrontOrders
         $last10 = StorefrontRules::last10($phone);
 
         return Cache::lock("tienda-pedido:{$last10}:{$product->id}", 20)->block(8, function () use ($product, $in, $meta, $s, $phone, $last10) {
-            // El mismo pedido: un doble toque o el cliente que lo vuelve a mandar
+            // El mismo pedido: un doble toque o el cliente que lo vuelve a mandar (también si el primero ya se canceló)
             $before = StorefrontOrder::with('order')->where('phone_last10', $last10)->where('product_id', $product->id)->whereNotNull('order_id')
                 ->where('created_at', '>=', now()->subMinutes(StorefrontRules::SAME_ORDER_MINUTES))->latest('id')->first();
             if ($before && $before->order) {
-                OrderActivityLog::create(['order_id' => $before->order_id, 'action' => 'storefront_repeat',
-                    'description' => 'El cliente volvió a enviar el formulario de la tienda: es el mismo pedido.']);
+                // Plan «.234» (tienda-4; dueño, 14/12/2026): si trae algo distinto (la foto de su pago, otra oferta, otro lugar u
+                // otra forma de pago), lo nuevo no se pierde: la foto queda en el pedido y la vendedora ve qué cambió
+                $payment = (string) ($in['payment'] ?? (!empty($in['courier']) ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
+                $changes = StorefrontRules::changes($this->asItWas($product, $before), $this->asItIs($product, $in, $payment));
+                $receipt = $this->newReceipt($before->order, $in['receipt'] ?? null);
+                if ($changes === [] && $receipt === null) {
+                    OrderActivityLog::create(['order_id' => $before->order_id, 'action' => 'storefront_repeat',
+                        'description' => 'El cliente volvió a enviar el formulario de la tienda: es el mismo pedido.']);
 
-                return ['order' => $before->order, 'storefront' => $before, 'duplicate' => true];
+                    return ['order' => $before->order, 'storefront' => $before, 'duplicate' => true, 'changed' => false];
+                }
+                $this->keepChanges($before, $changes, $receipt, $payment);
+
+                return ['order' => $before->order, 'storefront' => $before, 'duplicate' => true, 'changed' => true, 'payment' => $payment];
             }
             if (StorefrontOrder::where('phone_last10', $last10)->where('created_at', '>=', now()->subDay())->count() >= StorefrontRules::PHONE_DAY_MAX) {
                 throw new StorefrontLimit(self::LIMIT_PHONE);
@@ -85,12 +96,17 @@ class StorefrontOrders
                 throw new StorefrontLimit(self::LIMIT_DAY);
             }
             // .172: ¿todavía hay? Otro cliente pudo llevarse lo último mientras este llenaba el formulario. Si no ha pagado, no
-            // entra; si ya pagó, entra igual con el aviso para la vendedora
+            // entra; si ya pagó, entra igual con el aviso para la vendedora. Plan «.234» (negocio-1): un producto «En testeo» que
+            // se paga al recibir (a domicilio) entra igual, sin aviso: OrderIntake::finish lo pasa a «Sin Stock», como uno de Releasit
             if (($short = $this->soldOut($product, $in, $s)) !== null) {
-                if (($in['payment'] ?? null) !== StorefrontOrder::PREPAID) {
+                $testing = empty($in['courier']) && ($in['payment'] ?? StorefrontOrder::COD) === StorefrontOrder::COD
+                    && StorefrontCatalog::sellsWithoutStock((int) $product->id, $s);
+                if (!$testing && ($in['payment'] ?? null) !== StorefrontOrder::PREPAID) {
                     throw new StorefrontNoStock($short);
                 }
-                $in['sold_out'] = $short;
+                if (!$testing) {
+                    $in['sold_out'] = $short;
+                }
             }
 
             // .168/.171: su producto (o su campaña) dice cuándo sale su Purchase; y si la tienda está cerrada, el cliente lo sabe
@@ -113,6 +129,109 @@ class StorefrontOrders
         $stock = app(StorefrontStock::class)->byCity((int) $product->id, [(int) $cityId], true)[(int) $cityId] ?? null;
 
         return StorefrontRules::canDeliver($stock, $offer?->units ?? 1, $in['variant'] ?? null) ? null : (string) City::whereKey($cityId)->value('name');
+    }
+
+    /**
+     * Plan «.234» (tienda-4): los cuatro datos del primer envío, para StorefrontRules::changes. Si el dueño volvió a guardar las
+     * ofertas, la de antes ya no tiene su número: se busca la de las mismas unidades.
+     */
+    private function asItWas(Product $product, StorefrontOrder $before): array
+    {
+        $order = $before->order;
+        $offer = $before->offer_id ? ProductOffer::where('product_id', $product->id)->find($before->offer_id) : null;
+        $offer ??= ProductOffer::where('product_id', $product->id)->where('units', (int) $before->units)->orderByDesc('is_active')->orderBy('position')->first();
+        $size = $before->variant_id ? (ProductVariant::whereKey($before->variant_id)->value('title') ?? OrderProduct::where('order_id', $order->id)->value('size'))
+            : OrderProduct::where('order_id', $order->id)->value('size');
+        $place = $order->courier_shipment ? "encomienda {$order->courier_company}: retira en {$order->courier_office}" : City::whereKey($before->city_id)->value('name');
+
+        return ['units' => (int) $before->units, 'offer' => StorefrontRules::offerTitle($offer?->title, (int) $before->units, $this->upperName($product)),
+            'size' => $size ?: null, 'place' => $place, 'address' => null, 'payment' => (string) $before->payment];
+    }
+
+    /** Plan «.234» (tienda-4): los mismos cuatro datos del envío de ahora (una oferta que ya no existe no se compara). */
+    private function asItIs(Product $product, array $in, string $payment): array
+    {
+        $offer = !empty($in['offer']) ? ProductOffer::where('product_id', $product->id)->find($in['offer']) : null;
+        $units = $offer ? (int) $offer->units : (empty($in['offer']) ? 1 : null);
+        $courier = $in['courier'] ?? null;
+        $place = $courier ? "encomienda {$courier['company']}: retira en {$this->office($courier)}" : City::whereKey($in['city'])->value('name');
+
+        return ['units' => $units, 'offer' => $units !== null ? StorefrontRules::offerTitle($offer?->title, $units, $this->upperName($product)) : null,
+            'size' => !empty($in['variant']) ? ProductVariant::whereKey($in['variant'])->value('title') : null, 'place' => $place,
+            'address' => $courier ? null : ($in['address'] ?? null), 'payment' => $payment];
+    }
+
+    private function upperName(Product $product): string
+    {
+        return mb_strtoupper((string) ($product->showable_name ?: $product->title));
+    }
+
+    /**
+     * Plan «.234» (tienda-4): la foto del comprobante del reenvío, si es otra (la misma foto no se guarda dos veces en el pedido;
+     * los comprobantes viejos sin huella la calculan aquí, como al subir uno en el pedido).
+     *
+     * @param ?array{bytes: string, ext: string} $receipt
+     * @return ?array{bytes: string, ext: string, sha: string}
+     */
+    private function newReceipt(Order $order, ?array $receipt): ?array
+    {
+        if (!$receipt) {
+            return null;
+        }
+        $sha = hash('sha256', $receipt['bytes']);
+        $fingerprints = app(ReceiptFingerprint::class);
+        $seen = $order->paymentReceipts()->get()->contains(fn ($r) => $fingerprints->ensure($r)->file_sha256 === $sha);
+
+        return $seen ? null : $receipt + ['sha' => $sha];
+    }
+
+    /**
+     * Plan «.234» (tienda-4; dueño, 14/12/2026): lo nuevo de un reenvío se guarda sin cambiar el pedido. La foto va solo a los
+     * comprobantes del pedido (y se revisa como cualquiera): no llena orders.payment_receipt, el candado de «Entregado» (la agencia
+     * sigue subiendo su foto del cobro), ni registra el pago, ni pone «Ya pagó». La nota dice qué cambió y la vendedora la ve
+     * arriba del pedido (changesOf). Nada a Meta ni a n8n, y no se revisa el stock. En un pedido a domicilio que en el reenvío
+     * pagó por pago móvil, la nota le pide a la vendedora avisarle a la agencia que no cobre: a domicilio no hay «Ya pagó»
+     * (dinero › regla 22) y, si registra el pago móvil, la agencia y el repartidor ven los datos para cobrarle.
+     *
+     * @param list<string> $changes
+     * @param ?array{bytes: string, ext: string, sha: string} $receipt
+     */
+    private function keepChanges(StorefrontOrder $before, array $changes, ?array $receipt, string $payment): void
+    {
+        $order = $before->order;
+        $send = OrderActivityLog::where('order_id', $order->id)->where('action', 'storefront_changed')->count() + 2;
+        $row = null;
+        if ($receipt) {
+            $path = 'payment_receipts/' . Str::random(40) . '.' . $receipt['ext'];
+            Storage::disk('public')->put($path, $receipt['bytes']);
+            $row = $order->paymentReceipts()->create(['path' => $path, 'original_name' => "comprobante-{$order->name}-{$send}.{$receipt['ext']}"]);
+            $row->forceFill(['file_sha256' => $receipt['sha']])->saveQuietly();
+            AnalyzePaymentReceipt::forReceipt($row);
+            $changes[] = 'mandó la foto de un comprobante de pago (está en los comprobantes del pedido)';
+        }
+        $minutes = (int) floor(abs($before->created_at->diffInMinutes(now())));
+        $when = match (true) { $minutes < 1 => 'enseguida', $minutes === 1 => 'al minuto', default => "a los {$minutes} minutos" };
+        $warning = !$order->courier_shipment && !$order->prepaid_at && $payment === StorefrontOrder::PREPAID;
+        OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_changed',
+            'description' => "El cliente volvió a enviar el formulario {$when} con cambios: " . implode('; ', $changes) . '. '
+                . 'El pedido no se cambió solo: confírmalo con el cliente por WhatsApp y corrígelo si hace falta.'
+                . ($warning ? ' Ojo: es a domicilio y aquí no se puede marcar «Ya pagó» (si registras el pago móvil, la agencia y el repartidor ven los datos'
+                    . ' para cobrarle): avísale a la agencia por el chat del pedido que no le cobre.' : ''),
+            'properties' => ['minutes' => $minutes, 'changes' => $changes, 'receipt_id' => $row?->id, 'warning' => $warning]]);
+    }
+
+    /**
+     * Plan «.234» (tienda-4): los reenvíos con cambios de un pedido, para el recuadro «El cliente volvió a enviar el formulario»
+     * (vendedora, gerente, admin y master; la agencia no).
+     *
+     * @return list<array{at: ?string, minutes: int, changes: list<string>, warning: bool}>
+     */
+    public static function changesOf(Order $order): array
+    {
+        return OrderActivityLog::where('order_id', $order->id)->where('action', 'storefront_changed')->orderBy('id')->get(['created_at', 'properties'])
+            ->map(fn ($l) => ['at' => $l->created_at?->toDateTimeString(), 'minutes' => (int) ($l->properties['minutes'] ?? 0),
+                'changes' => array_values(array_map('strval', (array) ($l->properties['changes'] ?? []))), 'warning' => (bool) ($l->properties['warning'] ?? false)])
+            ->all();
     }
 
     private function create(Product $product, array $in, array $meta, array $s, string $phone, string $last10, string $mode, bool $closed): array

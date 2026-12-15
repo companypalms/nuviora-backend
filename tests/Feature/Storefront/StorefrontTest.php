@@ -139,6 +139,9 @@ beforeEach(function () {
     (require database_path('migrations/2026_11_22_100000_purchase_mode_by_product.php'))->up();
     // .223: la tasa del sistema en cada pedido (y por qué Meta no recibió el "pedido hecho")
     (require database_path('migrations/2026_12_14_100000_storefront_rate_check_and_placed_error.php'))->up();
+    // Plan «.234» (negocio-1): la fase de cada producto (ficha): «En testeo» sin stock se pide igual con el ajuste prendido,
+    // que viene así; la configuración, el pedido y el panel la leen
+    Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('phase')->nullable()->default('iterate'), $t->timestamps()]);
 
     Event::fake(); // también los observers del pedido (agencia, almacén, logística): aquí solo importa lo que guarda el formulario
     DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Vendedor'], ['id' => 3, 'description' => 'Agencia']]);
@@ -1749,5 +1752,266 @@ describe('.223: los avisos a Meta del formulario van por la cola y se reintentan
         expect($r->json('orders.0.recent'))->toBeTrue();
         $this->travel(11)->minutes();
         expect($this->getJson('/api/store-form')->json('orders.0.recent'))->toBeFalse();
+    });
+});
+
+// Plan «.234» (dueño, 14/12/2026): el formulario no pierde pedidos.
+// - tienda-4: si el cliente vuelve a enviar en 30 minutos con algo distinto (la foto de su pago, otra oferta, otro lugar u
+//   otra forma de pago), es el mismo pedido, pero lo nuevo queda: la foto en los comprobantes y una nota que la vendedora ve.
+// - tienda-5: la página de más de un día pide una firma nueva (no es un robot); el tope por conexión se lee, se cuenta y su
+//   número por hora está en «Ajustes»; el número de contacto para quien pagó y no pudo enviar.
+// - negocio-1: un producto «En testeo» sin stock se pide igual (al recibir) y el pedido entra a «Sin Stock».
+function auditoria234(): void
+{
+    Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action', 40), $t->string('entity_type', 40),
+        $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(),
+        $t->timestamp('created_at')->nullable()]);
+}
+
+describe('Plan «.234»: el formulario no pierde pedidos', function () {
+    beforeEach(function () {
+        tablas168();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake(); // con la cola 'sync' de las pruebas, AnalyzePaymentReceipt llamaría a OpenAI
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->notas = fn (string $action) => DB::table('order_activity_logs')->where('action', $action)->pluck('description')->all();
+        $this->sinStock = function () {
+            foreach ([120, 121, 130] as $w) {
+                stock172($w, 0);
+            }
+            Illuminate\Support\Facades\Cache::flush();
+        };
+        $this->enTesteo = function (string $phase = 'testing') {
+            DB::table('product_profiles')->updateOrInsert(['product_id' => 7], ['phase' => $phase]);
+            Illuminate\Support\Facades\Cache::flush();
+        };
+    });
+
+    it('tienda-4: pidió al recibir a domicilio y a los 12 minutos vuelve con pago móvil y su foto: el mismo pedido, con la foto y la nota', function () {
+        $this->sources->shouldReceive('record')->once();
+        $this->intake->shouldReceive('finish')->once();
+        enviar164($this)->assertOk();
+        $this->travel(12)->minutes();
+
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        $order = Order::first();
+        $receipt = DB::table('payment_receipts')->where('order_id', $order->id)->first();
+        $nota = ($this->notas)('storefront_changed');
+
+        expect($r->json())->toMatchArray(['duplicate' => true, 'changed' => true, 'order' => 'WEB-1', 'payment' => 'pago_movil'])
+            ->and(urldecode($r->json('whatsapp')))->toContain('Ya lo pagué por pago móvil')
+            ->and(Order::count())->toBe(1)
+            ->and(DB::table('payment_receipts')->count())->toBe(1)
+            ->and($receipt->original_name)->toBe('comprobante-WEB-1-2.png')
+            ->and(Illuminate\Support\Facades\Storage::disk('public')->exists($receipt->path))->toBeTrue()
+            // el pedido no se cambia solo: ni el candado de «Entregado», ni el pago, ni «Ya pagó», ni cómo pagó en el formulario
+            ->and($order->payment_receipt)->toBeNull()
+            ->and(DB::table('order_payments')->count())->toBe(0)
+            ->and($order->prepaid_at)->toBeNull()
+            ->and(StorefrontOrder::first()->payment)->toBe('cod')
+            ->and($nota)->toHaveCount(1)
+            ->and($nota[0])->toContain('El cliente volvió a enviar el formulario a los 12 minutos con cambios:')
+            ->toContain('otra forma de pago: pago móvil (antes al recibir)')
+            ->toContain('mandó la foto de un comprobante de pago (está en los comprobantes del pedido)')
+            ->toContain('El pedido no se cambió solo: confírmalo con el cliente por WhatsApp y corrígelo si hace falta.')
+            ->toContain('Ojo: es a domicilio y aquí no se puede marcar «Ya pagó»')
+            ->toContain('avísale a la agencia por el chat del pedido que no le cobre')
+            ->and(($this->notas)('storefront_repeat'))->toBe([]);
+
+        $changes = App\Services\Storefront\StorefrontOrders::changesOf($order);
+        expect($changes)->toHaveCount(1)
+            ->and($changes[0]['minutes'])->toBe(12)
+            ->and($changes[0]['changes'])->toHaveCount(2)
+            ->and($changes[0]['warning'])->toBeTrue();
+    });
+
+    it('tienda-4: con la revisión de comprobantes en «enforce», la foto del reenvío se revisa y frena «Entregado» hasta que alguien la mire', function () {
+        config(['services.receipt_checks.mode' => 'enforce', 'services.openai.key' => 'sk-prueba']);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this)->assertOk();
+        $this->travel(12)->minutes();
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+
+        expect(DB::table('receipt_checks')->where('status', 'pending')->count())->toBe(1)
+            ->and(DB::table('receipt_checks')->value('payment_receipt_id'))->toBe(DB::table('payment_receipts')->value('id'))
+            ->and(app(App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage(Order::first()->fresh()))
+            ->toBe('Todavía se está revisando el comprobante. Intenta de nuevo en unos segundos.');
+        Illuminate\Support\Facades\Bus::assertDispatched(App\Jobs\AnalyzePaymentReceipt::class);
+    });
+
+    it('tienda-4: otra oferta y otra ciudad van en una sola nota (sin el «Ojo»: no pagó); el pedido sigue igual', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        enviar164($this)->assertOk();
+        $r = enviar164($this, ['offer' => 33, 'city' => 2, 'address' => 'Av. Bolívar 10, Valencia'])->assertOk();
+        $nota = ($this->notas)('storefront_changed');
+        $order = Order::first();
+
+        expect($r->json('changed'))->toBeTrue()->and($r->json('payment'))->toBe('cod')
+            ->and($nota)->toHaveCount(1)
+            ->and($nota[0])->toContain('otra oferta: «LLEVA 1 GALÓN» (antes «LLEVA 2 GALONES CON 25% DE DESCUENTO»)')
+            ->toContain('otro lugar: Carabobo, «Av. Bolívar 10, Valencia» (antes Distrito Capital)')
+            ->not->toContain('Ojo')
+            ->and($order->city_id)->toBe(1)
+            ->and((float) $order->current_total_price)->toBe(51.5)
+            ->and(DB::table('order_products')->value('quantity'))->toBe(2)
+            ->and(DB::table('payment_receipts')->count())->toBe(0);
+    });
+
+    it('tienda-4: reenviado igual, con la misma foto: «no hace falta enviarlo otra vez», sin nota de cambios ni otra foto', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+
+        expect($r->json('duplicate'))->toBeTrue()->and($r->json('changed'))->toBeFalse()
+            ->and(($this->notas)('storefront_repeat'))->toHaveCount(1)
+            ->and(($this->notas)('storefront_changed'))->toBe([])
+            ->and(DB::table('payment_receipts')->count())->toBe(1);
+    });
+
+    it('tienda-4: si la vendedora ya canceló el primero, el reenvío con la foto sigue siendo el mismo pedido (como hoy)', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        enviar164($this)->assertOk();
+        Order::query()->update(['status_id' => 3]);
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+
+        expect(Order::count())->toBe(1)
+            ->and(DB::table('payment_receipts')->where('order_id', Order::first()->id)->count())->toBe(1)
+            ->and(($this->notas)('storefront_changed'))->toHaveCount(1);
+    });
+
+    it('tienda-5: una página abierta más de un día no es un robot: «expired» (pide una firma nueva); el campo escondido sigue frenando', function () {
+        $old = now()->subSeconds(86401)->timestamp;
+        $sig = StorefrontRules::sign($old, (string) config('app.key'));
+
+        expect(enviar164($this, ['ts' => $old, 'sig' => $sig])->assertStatus(422)->json())->toBe(['ok' => false, 'expired' => true])
+            ->and(enviar164($this, ['ts' => $old, 'sig' => $sig, 'hp' => 'http://spam'])->assertStatus(422)->json())
+            ->toBe(['ok' => false, 'message' => App\Services\Storefront\StorefrontOrders::LIMIT_DAY])
+            ->and(Order::count())->toBe(0);
+    });
+
+    it('tienda-5: el 6.º pedido del minuto desde la misma conexión: «busy» que la tienda puede leer, y se cuenta', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        foreach (range(1, 5) as $i) {
+            enviar164($this, ['phone' => sprintf('0414%07d', $i)])->assertOk();
+        }
+        $r = enviar164($this, ['phone' => '04140000006'])->assertStatus(429);
+
+        expect($r->json())->toBe(['ok' => false, 'busy' => true])
+            ->and($r->headers->get('Access-Control-Allow-Origin'))->toBe('https://solobrillo.com')
+            ->and(DB::table('storefront_events')->where('product_id', 7)->where('kind', 'ip_limit')->value('count'))->toBe(1)
+            ->and(Order::count())->toBe(5);
+    });
+
+    it('tienda-5: el tope de la hora sale de «Ajustes»: con 10, el pedido 11 de la hora se frena; con 20, entra', function (int $max, int $status) {
+        StorefrontCatalog::saveSettings(['ip_hour_max' => $max]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        foreach (range(1, 10) as $i) {
+            enviar164($this, ['phone' => sprintf('0414%07d', $i)])->assertOk();
+            if ($i % 5 === 0) {
+                $this->travel(2)->minutes(); // otro minuto: no lo frena el tope de 5 por minuto
+            }
+        }
+
+        enviar164($this, ['phone' => '04140000011'])->assertStatus($status);
+        expect(Order::count())->toBe($status === 200 ? 11 : 10);
+    })->with([[10, 429], [20, 200]]);
+
+    it('tienda-5: la configuración trae el número de contacto (el de «Tu WhatsApp»)', function () {
+        expect($this->get('/tienda/productos/7558816', ['Origin' => 'https://solobrillo.com'])->json('contact'))
+            ->toBe(['number' => '+584221792891', 'text' => '0422-1792891']);
+    });
+
+    it('tienda-5: la página cuenta los envíos con pago móvil que fallaron y quién vio el número; los frenados los cuenta solo el servidor', function () {
+        $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'], json_encode(['p' => '7558816', 'kinds' => ['send_failed', 'contact', 'ip_limit']]));
+
+        expect(DB::table('storefront_events')->pluck('count', 'kind')->all())->toBe(['send_failed' => 1, 'contact' => 1])
+            ->and((new StorefrontKpis())->web([7]))->toMatchArray(['send_failed' => 1, 'contact' => 1, 'ip_limit' => 0]);
+    });
+
+    it('negocio-1: un producto en testeo sin stock sale en todas sus ciudades con delivery, con todas sus ofertas', function () {
+        ($this->enTesteo)();
+        ($this->sinStock)();
+        $c = $this->get('/tienda/productos/7558816')->assertOk()->json();
+
+        expect($c['available'])->toBeTrue()
+            ->and($c['no_stock_ok'])->toBeTrue()
+            ->and(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Carabobo', 'Distrito Capital'])
+            ->and(array_column(array_column($c['cities'], 'stock'), 'all'))->toBe([0, 0, 0])
+            ->and($c['offers'])->toHaveCount(3);
+    });
+
+    it('negocio-1: pedido al recibir de un producto en testeo sin stock: entra (y el alta lo pasa a «Sin Stock»), sin la nota de agotado', function () {
+        ($this->enTesteo)();
+        ($this->sinStock)();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+
+        enviar164($this)->assertOk();
+        expect(Order::count())->toBe(1)->and(($this->notas)('storefront_sold_out'))->toBe([]);
+    });
+
+    it('negocio-1: con el ajuste apagado, o si el producto no está en testeo, sin stock no sale nada (como antes)', function (string $phase, bool $on) {
+        ($this->enTesteo)($phase);
+        StorefrontCatalog::saveSettings(['testing_no_stock' => $on]);
+        ($this->sinStock)();
+
+        $c = $this->get('/tienda/productos/7558816')->json();
+        expect($c['available'])->toBeFalse()->and($c['no_stock_ok'])->toBeFalse()->and($c['cities'])->toBe([]);
+        enviar164($this)->assertStatus(422)->assertJson(['stock' => true, 'city' => 'Distrito Capital']);
+        expect(Order::count())->toBe(0);
+    })->with([['testing', false], ['iterate', true]]);
+
+    it('negocio-1: en testeo, el que ya pagó con pago móvil sin stock entra con el aviso de agotado, como siempre', function () {
+        ($this->enTesteo)();
+        ($this->sinStock)();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        expect(($this->notas)('storefront_sold_out'))->toHaveCount(1);
+    });
+
+    it('negocio-1 y tienda-5: en el panel, «Hoy sale en» sabe que está en testeo; los dos ajustes se guardan y quedan en la auditoría', function () {
+        auditoria234();
+        ($this->enTesteo)();
+        Sanctum::actingAs(User::find(1));
+        $r = $this->getJson('/api/store-form')->assertOk();
+        expect($r->json('selected.0.stock.testing'))->toBeTrue()
+            ->and($r->json('settings.testing_no_stock'))->toBeTrue()
+            ->and($r->json('settings.ip_hour_max'))->toBe(20);
+
+        $saved = $this->putJson('/api/store-form/settings', ['testing_no_stock' => false, 'ip_hour_max' => 50] + $r->json('settings'))->assertOk()->json('settings');
+        expect($saved['testing_no_stock'])->toBeFalse()->and($saved['ip_hour_max'])->toBe(50)
+            ->and(DB::table('inventory_audit_logs')->orderBy('id')->pluck('action')->all())->toBe(['storefront_testing_no_stock', 'storefront_ip_hour_max'])
+            ->and($this->getJson('/api/store-form')->json('selected.0.stock.testing'))->toBeFalse();
+        $this->putJson('/api/store-form/settings', ['ip_hour_max' => 5] + $saved)->assertStatus(422);
+        expect(DB::table('inventory_audit_logs')->count())->toBe(2);
+    });
+
+    it('negocio-1: la migración lo enciende al publicar, una sola vez y sin pisar lo que eligió el dueño', function () {
+        auditoria234();
+        $migration = fn () => require database_path('migrations/2026_12_15_170000_storefront_testing_no_stock_on_at_publish.php');
+        // los ajustes como estaban antes de esta versión (sin la clave nueva)
+        $read = fn () => json_decode((string) DB::table('settings')->where('key', 'storefront_form')->value('value'), true);
+        DB::table('settings')->where('key', 'storefront_form')->update(['value' => json_encode(array_diff_key($read(), ['testing_no_stock' => 1]))]);
+
+        $migration()->up();
+        $migration()->up();
+        expect($read()['testing_no_stock'])->toBeTrue()
+            ->and($read()['enabled'])->toBeTrue()->and($read()['product_ids'])->toBe([7])
+            ->and(DB::table('inventory_audit_logs')->where('action', 'storefront_testing_no_stock')->count())->toBe(1);
+
+        // volver atrás lo quita solo si nadie lo cambió después; si el dueño lo apagó, correrla otra vez no lo prende
+        $migration()->down();
+        expect($read())->not->toHaveKey('testing_no_stock');
+        StorefrontCatalog::saveSettings(['testing_no_stock' => false]);
+        $migration()->up();
+        expect(StorefrontCatalog::settings()['testing_no_stock'])->toBeFalse();
     });
 });
