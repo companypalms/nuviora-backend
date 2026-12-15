@@ -2,7 +2,6 @@
 
 namespace App\Services\Inventory;
 
-use App\Models\AgencyRider;
 use App\Models\CustodyCase;
 use App\Models\InventoryTransfer;
 use App\Models\Order;
@@ -10,8 +9,8 @@ use App\Models\ProductVariant;
 use App\Models\StockCount;
 use App\Models\StockCountLine;
 use App\Models\User;
-use App\Services\Agencies\AgencyRiderList;
 use App\Services\Agencies\AgencyRiders;
+use App\Services\Agencies\RiderOwners;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Illuminate\Support\Carbon;
@@ -34,6 +33,7 @@ class CustodyStatement
     /** Revisión de la P1S2: con $forAgency, el historial sin lo que solo ve el dueño (CustodyCases::OWNER_ONLY_EVENTS). */
     public function forCase(CustodyCase $case, bool $forAgency = false): array
     {
+        $this->owners = null; // el nombre de hoy, leído de nuevo en cada justificante
         $agency = (string) (User::whereKey($case->agency_id)->value('names') ?? '');
         $piece = $this->piece((int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null);
         $price = AgencyCharges::salePrice($case);
@@ -285,27 +285,30 @@ class CustodyStatement
     /**
      * Ajuste del dueño (15/12/2026): quién tenía la pieza, como se lee en el justificante. El nombre con que salió
      * (custody_cases.rider_name) y, si después la agencia le corrigió el nombre en «Mis motorizados», entre paréntesis el de
-     * hoy: «Pedro (hoy: Pedro G.)». El de hoy sale de la fila que la pieza copió del pedido al abrirse (agency_rider_id, S6).
-     * Solo mayúsculas o espacios distintos no es otro nombre. Sin fila (piezas de antes de la lista, o la lista apagada) o con
-     * una fila que ya no existe: solo el nombre con que salió. Null: sin motorizado anotado.
-     * Lo mínimo a propósito: la regla de quién tiene cada pieza (Agencies\RiderOwners) llega con la rama del motorizado
-     * renombrado; cuando esté en main, este nombre de hoy puede salir de RiderOwners::label (que también resuelve las piezas
-     * guardadas solo con el nombre).
+     * hoy: «Pedro (hoy: Pedro G.)». Solo mayúsculas o espacios distintos no es otro nombre. Null: sin motorizado anotado.
+     * Revisión (15/12/2026, ya con la rama del motorizado renombrado en main, .237): el de hoy sale de la regla de quién tiene
+     * cada pieza (Agencies\RiderOwners::label), la misma de «Piezas en la calle» (CustodyCases): la fila que la pieza copió del
+     * pedido (agency_rider_id, S6) o, si solo guardó el nombre (antes de la lista, o con la lista apagada), la fila que tenía ese
+     * nombre cuando salió. Un nombre que ninguna fila tuvo nunca, o una fila que ya no existe: solo el nombre con que salió.
      */
     private function riderText(CustodyCase $case): ?string
     {
         $then = $case->rider_name !== null ? AgencyRiders::clean((string) $case->rider_name) : null;
-        $rowId = (int) ($case->getAttribute('agency_rider_id') ?? 0);
-        if ($then === null || $rowId <= 0 || !AgencyRiderList::ready()) {
+        if ($then === null || !$case->agency_id) {
             return $then;
         }
-        $today = AgencyRiders::clean(AgencyRider::whereKey($rowId)->value('name'));
+        $this->owners ??= new RiderOwners();
+        $today = AgencyRiders::clean($this->owners->label((int) $case->agency_id, $case->getAttribute('agency_rider_id'), (string) $case->rider_name,
+            $case->left_at ?? $case->created_at));
         if ($today === null || AgencyRiders::key($today) === AgencyRiders::key($then)) {
             return $then;
         }
 
         return "{$then} (hoy: {$today})";
     }
+
+    /** Revisión (15/12/2026): de quién es cada pieza (RiderOwners), leído una vez por agencia en cada justificante. */
+    private ?RiderOwners $owners = null;
 
     private function piece(int $productId, ?int $variantId): string
     {
