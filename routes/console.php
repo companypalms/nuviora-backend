@@ -41,6 +41,9 @@ try {
     Schedule::command('whatsapp:delivery-pdfs')->everyMinute()->withoutOverlapping(10)->runInBackground();
     // .168 (dueño, 2026-11-21): a quien pagó por adelantado en el formulario, el aviso de fuera de horario y "ya confirmamos tu pago"
     Schedule::command('tienda:confirmar-pagos')->everyMinute()->withoutOverlapping(10)->runInBackground();
+    // CLIENTE (S4 + S5 + S9): «¿Te lo entregaron?» (1 a 3 horas después de cancelar lo que salió), «Antes de recibir» (al pasar
+    // a «En ruta», pago móvil) y lo retenido en los cierres de las agencias. Con los interruptores apagados no manda nada
+    Schedule::command('clientes:mensajes')->everyMinute()->withoutOverlapping(10)->runInBackground();
     // Conciliación de pagos digitales: cada mañana, la del día anterior (documento de Fran del 2026-10-06, §12)
     Schedule::command('reconciliation:prepare')->dailyAt('06:00');
     // Meta Ads, solo lectura (documento de Fran del 2026-10-08, Módulo 2): cada 30 minutos (§7), y los días recientes

@@ -57,6 +57,8 @@ class WhatsAppWebhookController extends Controller
             $buttonId    = null;
             $buttonText  = null;
             $location    = null; // .182: [lat, lng] si mandó su ubicación
+            // CLIENTE (S4): el mensaje nuestro al que contesta (el botón de una plantilla lo trae siempre)
+            $contextId   = $messageData['context']['id'] ?? null;
 
             // 1. Extraer contenido según el tipo
             if (isset($messageData['text'])) {
@@ -234,6 +236,21 @@ class WhatsAppWebhookController extends Controller
                 ->orderBy('created_at', 'desc')->first();
 
             $orderId = $order ? $order->id : null;
+
+            // CLIENTE (S4 «¿Te lo entregaron?»): lo que contesta a la pregunta va a ESE pedido aunque esté cancelado; y lo que
+            // escribe en las 72 horas siguientes, si no tiene otro pedido abierto, también (para que lo lea su vendedora)
+            $question = app(\App\Services\Clients\DeliveryQuestion::class);
+            $deliveryCheck = null;
+            try {
+                $deliveryCheck = $question->checkFor($contextId, (int) $client->id);
+                if ($deliveryCheck) {
+                    $orderId = (int) $deliveryCheck->order_id;
+                } elseif (!$orderId && ($recent = $question->recentCheck((int) $client->id))) {
+                    $orderId = (int) $recent->order_id;
+                }
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('WA_HOOK_DELIVERY_CHECK_ERROR: ' . $e->getMessage());
+            }
             
             // Save Message — always mark as incoming_message (activates requires_attention)
             $msg = WhatsappMessage::updateOrCreate(['message_id' => $messageId], [
@@ -259,6 +276,14 @@ class WhatsAppWebhookController extends Controller
                 } catch (\Throwable $e) {
                     \Illuminate\Support\Facades\Log::error('WA_HOOK_LOCATION_ERROR: ' . $e->getMessage());
                 }
+            }
+
+            // CLIENTE (S4): el botón de la pregunta se anota («Sí, me lo entregaron»: las gracias y la alarma, una vez por pedido);
+            // un texto queda para que lo lea una persona. Antes del aviso en vivo, para que no le llegue a la agencia
+            try {
+                $question->onIncoming($msg, $deliveryCheck, $buttonId, $buttonText);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('WA_HOOK_DELIVERY_ANSWER_ERROR: ' . $e->getMessage());
             }
 
             event(new \App\Events\WhatsappMessageReceived($msg));

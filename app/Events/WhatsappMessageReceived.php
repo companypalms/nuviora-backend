@@ -71,13 +71,21 @@ class WhatsappMessageReceived implements ShouldBroadcast
             new PrivateChannel('whatsapp')
         ];
 
-        if ($order && $order->agency_id) {
+        // CLIENTE (S4): la agencia (y el repartidor) nunca se enteran de lo que respondió el cliente a «¿Te lo entregaron?»: ni la
+        // pregunta, ni las gracias, ni lo que escribe después van a su canal (el motorizado sabe dónde vive)
+        $private = false;
+        try {
+            $private = \App\Services\Clients\DeliveryQuestion::isPrivate($this->message);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        if ($order && $order->agency_id && !$private) {
             $channels[] = new PrivateChannel('orders.agency.' . $order->agency_id);
         }
         if ($order && $order->agent_id) {
             $channels[] = new PrivateChannel('orders.agent.' . $order->agent_id);
         }
-        if ($order && $order->deliverer_id) {
+        if ($order && $order->deliverer_id && !$private) {
             $channels[] = new PrivateChannel('orders.deliverer.' . $order->deliverer_id);
         }
         if ($order) {

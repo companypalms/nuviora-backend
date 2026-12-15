@@ -27,6 +27,8 @@ class AppServiceProvider extends ServiceProvider
         \App\Models\Order::observe(\App\Observers\LogisticsOrderObserver::class);
         // .222: las reglas del estado en cada guardado (la marca «Día anterior» se borra al confirmarse)
         \App\Models\Order::observe(\App\Observers\OrderStateObserver::class);
+        // CLIENTE (S4 y S9): «¿Te lo entregaron?» al cancelar o rechazar lo que salió, y «Antes de recibir» al pasar a «En ruta»
+        \App\Models\Order::observe(\App\Observers\ClientMessagesObserver::class);
         // Módulo 4 de Fran: la fecha de entrega y la economía de cada orden (order_financials) al día
         \App\Services\Finance\FinanceTriggers::register();
         // Paso 6: una cuenta desactivada no entra con ninguna sesión vieja (además, al desactivarla se borran sus sesiones)

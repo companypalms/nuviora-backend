@@ -571,6 +571,10 @@ class ExternalWhatsAppController extends Controller
                 'store_is_open' => $order->is_store_open,
                 // Las plantillas que ya se le mandaron a esta orden: n8n no repite "Sin Stock" (dueño, 2026-11-02)
                 'sent_templates' => WhatsappMessage::templatesSentToOrder($order->id),
+                // CLIENTE (S4, pregunta 9 del estudio de la seguridad del inventario: «un solo mensaje»): este pedido cancelado lleva
+                // la pregunta «¿Te lo entregaron?» del sistema, así que n8n no le manda también `cancelado_basico` (el generador
+                // lo lee cuando el dueño importe el flujo nuevo)
+                'pregunta_entrega' => rescue(fn () => \App\Services\Clients\DeliveryQuestion::forN8n($order), false, false),
                 // .173: su caso (domicilio_al_recibir, domicilio_pagado, encomienda_pagada, encomienda_por_pagar), si se le
                 // cobra al entregar y la encomienda (empresa, oficina donde retira, quien retira y la foto de la guía)
             ] + DeliveryCase::forOrder($order) : null,

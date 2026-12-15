@@ -369,6 +369,19 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
         Route::post('/stock-counts/{count}/start', [\App\Http\Controllers\StockCountController::class, 'start']); // .207
     });
+    // CLIENTE (S4 + S5 + S9): «¿Te lo entregaron?», la venta no reportada y «Antes de recibir». La líder ve sus alarmas en el
+    // Kanban (el controlador revisa que sea líder); el dueño, los interruptores y lo que decide; el pedido, lo que contestó el
+    // cliente (nunca la agencia)
+    Route::get('/delivery-checks/leader', [\App\Http\Controllers\ClientMessagesController::class, 'leader'])->middleware('role:Admin,Gerente,Master,Vendedor');
+    Route::post('/delivery-checks/{check}/leader-done', [\App\Http\Controllers\ClientMessagesController::class, 'leaderDone'])->middleware('role:Admin,Gerente,Master,Vendedor');
+    Route::get('/orders/{order}/client-messages', [\App\Http\Controllers\ClientMessagesController::class, 'forOrder'])->middleware('order.access');
+    Route::middleware('role:Admin')->group(function () {
+        Route::get('/clients/switches', [\App\Http\Controllers\ClientMessagesController::class, 'switches']);
+        Route::post('/clients/switches', [\App\Http\Controllers\ClientMessagesController::class, 'toggle']);
+        Route::get('/delivery-checks/owner', [\App\Http\Controllers\ClientMessagesController::class, 'owner']);
+        Route::post('/delivery-checks/{check}/decide', [\App\Http\Controllers\ClientMessagesController::class, 'decide']);
+        Route::post('/agency-holds/{charge}/release', [\App\Http\Controllers\ClientMessagesController::class, 'release']);
+    });
     // .224: los motorizados que la agencia ya usó, para el cuadro «¿Qué motorizado lo lleva?» (la agencia, solo los suyos)
     Route::get('/custody/riders', [\App\Http\Controllers\CustodyController::class, 'riders'])->middleware('role:Admin,Gerente,Master,Agencia');
     Route::middleware('role:Admin')->group(function () {
