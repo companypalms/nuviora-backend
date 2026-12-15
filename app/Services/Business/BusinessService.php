@@ -386,7 +386,8 @@ class BusinessService
         try {
             foreach ($logs as $log) {
                 try {
-                    [$outcome, $wasCancelled] = $this->restoreOne($log, $st, $closedAt, $userId);
+                    // Cada pedido en su propio punto de guardado: si uno falla a mitad, no queda a medias y los demás siguen
+                    [$outcome, $wasCancelled] = DB::transaction(fn () => $this->restoreOne($log, $st, $closedAt, $userId));
                 } catch (\Throwable $e) {
                     report($e);
                     [$outcome, $wasCancelled] = ['skipped', false];
