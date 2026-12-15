@@ -1197,3 +1197,123 @@ describe('cierre: las piezas «Por confirmar» (S1) cuentan como lo que el motor
             ->and(arbAlarmas('delivered_unreported'))->toHaveCount(1);
     });
 });
+
+/** S10: un traslado que la agencia contó y firmó con $falta piezas de menos (transfer_short). */
+function arbCorto(int $transfer, int $from, int $agency, int $falta, array $extra = [], int $product = 50): int
+{
+    $to = [4 => 2, 5 => 3, 6 => 4][$agency];
+    DB::table('inventory_transfers')->insertOrIgnore(['id' => $transfer, 'from_warehouse_id' => $from, 'to_warehouse_id' => $to]);
+    $origen = DB::table('warehouses')->where('id', $from)->value('name');
+
+    return DB::table('custody_cases')->insertGetId(array_merge(['kind' => 'transfer_short', 'transfer_id' => $transfer, 'warehouse_id' => $to, 'agency_id' => $agency,
+        'product_id' => $product, 'quantity' => $falta, 'status' => 'missing', 'why' => "Traslado #{$transfer} desde {$origen}: la agencia contó 3 de " . (3 + $falta),
+        'left_at' => now()->subDays(3), 'created_at' => now()->subDays(2), 'updated_at' => now()], $extra));
+}
+
+describe('cierre: las recepciones contadas y firmadas (S10)', function () {
+    beforeEach(function () {
+        Schema::create('inventory_transfers', fn ($t) => [$t->id(), $t->unsignedBigInteger('from_warehouse_id'), $t->unsignedBigInteger('to_warehouse_id'), $t->timestamps()]);
+        Schema::create('suppliers', fn ($t) => [$t->id(), $t->string('name'), $t->timestamps()]);
+        Schema::create('inventory_purchases', fn ($t) => [$t->id(), $t->unsignedBigInteger('supplier_id'), $t->unsignedBigInteger('warehouse_id'), $t->timestamps()]);
+        DB::table('suppliers')->insert(['id' => 1, 'name' => 'Proveedor Uno']);
+        Schema::table('custody_cases', fn ($t) => $t->unsignedBigInteger('order_id')->nullable()->change()); // como la .204: un traslado no tiene pedido
+    });
+
+    it('lo que una agencia cuenta corto 2 veces o más en 30 días (de cualquier origen) es una alarma de esa agencia', function () {
+        arbEncender();
+        arbCorto(11, 1, 4, 2);                                             // del Almacén Principal
+        arbCorto(12, 3, 4, 1, [], 60);                                     // de la bodega de Dalgo
+        arbCorto(13, 1, 4, 1, ['status' => 'origin', 'decision' => 'origin']); // el dueño: «Se quedó en el origen» (no es de PYP)
+        arbCorto(14, 1, 4, 1, ['created_at' => now()->subDays(40)]);      // hace más de 30 días
+        app(Watchman::class)->run();
+        $a = arbAlarmas('short_receipts');
+        expect($a)->toHaveCount(1)                                         // el Principal solo le manda corto a PYP: es la de PYP
+            ->and((int) $a[0]->agency_id)->toBe(4)
+            ->and($a[0]->title)->toBe('PYP: 2 recepciones llegaron cortas en 30 días (3 piezas)')
+            ->and(arbLineas($a[0]))->toBe([
+                'Traslado #11 desde Almacén Principal: la agencia contó 3 de 5 · Wake Easy',
+                'Traslado #12 desde Bodega Agencia: Dalgo: la agencia contó 3 de 4 · Tabla Push Up',
+                'Lo contó y lo firmó PYP al recibir. Si salió completo, pídele un conteo corto de esos productos.',
+            ]);
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);           // no se repite
+
+        DB::table('inventory_purchases')->insert(['id' => 7, 'supplier_id' => 1, 'warehouse_id' => 2]);
+        DB::table('custody_cases')->insert(['kind' => 'purchase_short', 'purchase_id' => 7, 'warehouse_id' => 2, 'agency_id' => 4, 'product_id' => 50, 'quantity' => 1,
+            'status' => 'missing', 'why' => 'Compra #7: la factura dice 5 y la agencia contó 4', 'left_at' => now()->subDays(2), 'created_at' => now()->subDay(), 'updated_at' => now()]);
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);           // la abierta se pone al día
+        expect(arbAlarmas('short_receipts'))->toHaveCount(1)
+            ->and(arbAlarmas('short_receipts')->first()->title)->toBe('PYP: 3 recepciones llegaron cortas en 30 días (4 piezas)');
+    });
+
+    it('el mismo origen corto con 2 agencias o más es una alarma del origen; las compras, por proveedor', function () {
+        arbEncender();
+        arbCorto(21, 1, 4, 1);
+        arbCorto(22, 1, 6, 2);
+        DB::table('inventory_purchases')->insert([['id' => 8, 'supplier_id' => 1, 'warehouse_id' => 2], ['id' => 9, 'supplier_id' => 1, 'warehouse_id' => 4]]);
+        foreach ([[8, 2, 4], [9, 4, 6]] as [$p, $w, $agency]) {
+            DB::table('custody_cases')->insert(['kind' => 'purchase_diff', 'purchase_id' => $p, 'warehouse_id' => $w, 'agency_id' => $agency, 'product_id' => 50,
+                'quantity' => 2, 'status' => 'missing', 'why' => "Compra #{$p}: la factura dice 5 y la agencia contó 3", 'left_at' => now()->subDays(2),
+                'created_at' => now()->subDay(), 'updated_at' => now()]);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('short_receipts');
+        expect($a->pluck('title')->all())->toBe([
+            'Los traslados desde Almacén Principal llegan cortos: 2 traslados en 30 días (3 piezas)',
+            'Las compras a Proveedor Uno no cuadran con la factura: 2 compras en 30 días',
+        ])
+            ->and($a[0]->agency_id)->toBeNull()
+            ->and(arbLineas($a[0]))->toBe(['Traslado #21 a PYP: faltaron 1', 'Traslado #22 a Zeta: faltaron 2',
+                'Llegan cortos a 2 agencias distintas: puede faltar al preparar o en el camino.']);
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);
+    });
+
+    it('un «Llegó» rápido con la pregunta de un número que cuadró está comprobado; si no cuadró, lo dice', function () {
+        (require database_path('migrations/2026_12_15_070820_create_shelf_checks_table.php'))->up();
+        arbEncender();
+        $casos = [];
+        foreach (range(1, 4) as $i) {
+            $casos[$i] = arbPorConfirmar(3700 + $i, 4, '2026-12-14 12:00:00', $i <= 3 ? 2 : 60);   // PYP: 3 de 4 a los 2 minutos
+        }
+        foreach (range(1, 10) as $i) {
+            arbPorConfirmar(3720 + $i, 5, '2026-12-14 12:00:00', 60);
+        }
+        $pregunta = DB::table('shelf_checks')->insertGetId(['agency_id' => 4, 'warehouse_id' => 2, 'product_id' => 50, 'case_id' => $casos[1], 'reason' => 'new',
+            'status' => 'ok', 'answer' => 20, 'expected' => 20, 'answered_at' => '2026-12-14 12:03:00', 'answered_by' => 4, 'created_at' => '2026-12-14 12:02:00',
+            'updated_at' => '2026-12-14 12:03:00']);
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fast_arrive'))->toHaveCount(0);                // contó a ciegas y cuadró: la pieza estaba (quedan 2 de 4)
+
+        DB::table('shelf_checks')->where('id', $pregunta)->update(['status' => 'off', 'answer' => 19]);
+        app(Watchman::class)->run();
+        $a = arbAlarmas('fast_arrive');
+        expect($a)->toHaveCount(1)
+            ->and(arbLineas($a[0]))->toContain('#3701 · Wake Easy · 2 min después de pasar a «Novedades» · la pregunta de un número no cuadró');
+    });
+
+    it('lo que no se entrega después de un «Llegó» comprobado con la pregunta de un número no cuenta', function () {
+        (require database_path('migrations/2026_12_15_070820_create_shelf_checks_table.php'))->up();
+        arbEncender();
+        foreach (range(1, 10) as $i) {
+            arbPedido(3800 + $i, 4, $i === 1 ? 7 : 5);
+            arbCarrera(3800 + $i, 4, 'María', $i === 1 ? 'rechazado' : 'entregado', now()->subDays(20));
+        }
+        $casos = [];
+        foreach ([[3821, 3822, 5], [3831, 3832, 2]] as [$llego, $sale, $dias]) {
+            arbPedido($llego, 4, 7);
+            $casos[] = arbCaso($llego, 4, ['status' => 'returned', 'quantity_back' => 1, 'confirmed_at' => now()->subDays($dias), 'confirmed_by' => 4,
+                'created_at' => now()->subDays($dias)->subHour()]);
+            arbPedido($sale, 4, 7);
+            arbCarrera($sale, 4, 'Pedro', 'rechazado', now()->subDays($dias)->addHours(2));
+        }
+        $pregunta = DB::table('shelf_checks')->insertGetId(['agency_id' => 4, 'warehouse_id' => 2, 'product_id' => 50, 'case_id' => $casos[0], 'reason' => 'random',
+            'status' => 'ok', 'answer' => 20, 'expected' => 20, 'answered_at' => now()->subDays(5), 'answered_by' => 4, 'created_at' => now()->subDays(5), 'updated_at' => now()]);
+        app(Watchman::class)->run();
+        expect(arbAlarmas('fail_after_arrive'))->toHaveCount(0);          // la primera se comprobó contando: queda 1 de 1
+
+        DB::table('shelf_checks')->where('id', $pregunta)->update(['status' => 'skipped', 'answer' => null]);
+        app(Watchman::class)->run();
+        $a = arbAlarmas('fail_after_arrive');
+        expect($a)->toHaveCount(1)
+            ->and(arbLineas($a[0])[0])->toBe('«Llegó» de #3821 el 10/12 4:30 a. m. (en la pregunta de un número dijo «No puedo contar ahora») → #3822 salió el 10/12 6:30 a. m. y no se entregó (rechazado)');
+    });
+});

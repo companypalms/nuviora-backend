@@ -223,28 +223,11 @@ class Watchman
             }
         }
 
-        // 4. Recepciones que llegan cortas del mismo origen o del mismo proveedor
+        // 4. Recepciones que llegan cortas. Cierre de la S8 (con la S10, .227: cada agencia cuenta y firma lo que le llega, sin el
+        //    punto cero): también por la agencia que recibe, y corre con las alarmas de robo (TheftAlarms::FROM_WATCH)
         if ($runs('short_receipts')) {
             try { // S8 (revisión): cada señal va aparte: si una falla, las demás (y la IA) corren igual
-                $month = now()->format('Y-m');
-                $shortTransfers = CustodyCase::where('kind', 'transfer_short')->where('created_at', '>=', now()->subDays(30))->get(['transfer_id', 'quantity', 'agency_id']);
-                foreach ($shortTransfers->groupBy(fn ($c) => (int) DB::table('inventory_transfers')->where('id', $c->transfer_id)->value('from_warehouse_id')) as $origin => $group) {
-                    if ($group->pluck('transfer_id')->unique()->count() >= 2) {
-                        $name = (string) DB::table('warehouses')->where('id', $origin)->value('name');
-                        $n += $this->alert('short_receipts', "short_receipts|w{$origin}|{$month}|" . $group->pluck('transfer_id')->unique()->count(), null,
-                            "Los traslados desde {$name} llegan cortos: " . $group->pluck('transfer_id')->unique()->count() . ' traslados en 30 días (' . $group->sum('quantity') . ' piezas)',
-                            ['lines' => $group->map(fn ($c) => "Traslado #{$c->transfer_id}: faltaron {$c->quantity}")->all()], 65);
-                    }
-                }
-                $shortPurchases = CustodyCase::whereIn('kind', ['purchase_short', 'purchase_diff'])->where('created_at', '>=', now()->subDays(30))->get(['purchase_id', 'quantity']);
-                foreach ($shortPurchases->groupBy(fn ($c) => (int) DB::table('inventory_purchases')->where('id', $c->purchase_id)->value('supplier_id')) as $supplier => $group) {
-                    if ($group->pluck('purchase_id')->unique()->count() >= 2) {
-                        $name = (string) DB::table('suppliers')->where('id', $supplier)->value('name');
-                        $n += $this->alert('short_receipts', "short_receipts|s{$supplier}|{$month}|" . $group->pluck('purchase_id')->unique()->count(), null,
-                            "Las compras a {$name} no cuadran con la factura: " . $group->pluck('purchase_id')->unique()->count() . ' compras en 30 días',
-                            ['lines' => $group->map(fn ($c) => "Compra #{$c->purchase_id}: {$c->quantity} piezas de diferencia")->all()], 60);
-                    }
-                }
+                $n += $this->shortReceipts($agencies);
             } catch (\Throwable $e) {
                 report($e);
             }
@@ -286,6 +269,72 @@ class Watchman
             } catch (\Throwable $e) {
                 report($e);
             }
+        }
+
+        return $n;
+    }
+
+    /**
+     * .207: lo que llega corto al recibir, en 30 días. Cierre de la S8 (con la S10; el estudio, S10, «Para quien programa»: «La
+     * alarma de recepciones cortas agrupa por origen, no por la agencia que recibe: conviene sumarla en la S8»):
+     * - Por la agencia que recibe: 2 recepciones o más (traslados o compras) que ella contó y firmó con menos, sin las que el
+     *   dueño ya dio como de otro («Se quedó en el origen», «Apareció» o tallas cambiadas).
+     * - Por el almacén de origen: 2 traslados o más que llegan cortos a 2 agencias o más. Si es siempre la misma agencia, es la
+     *   alarma de esa agencia (antes salía como del origen).
+     * - Por proveedor: 2 compras o más que no cuadran con la factura (como antes).
+     * La abierta se pone al día y lo ya decidido no vuelve (raiseFor; antes salía otra cada vez que sumaba una).
+     */
+    private function shortReceipts(Collection $agencies): int
+    {
+        $n = 0;
+        $from = now()->subDays(30);
+        $custody = app(CustodyCases::class);
+        $transfers = CustodyCase::where('kind', 'transfer_short')->whereNotNull('transfer_id')->where('created_at', '>=', $from)->orderBy('id')->get();
+
+        // Por la agencia que recibe
+        $theirs = $transfers->concat(CustodyCase::where('kind', 'purchase_short')->where('created_at', '>=', $from)->orderBy('id')->get())
+            ->filter(fn (CustodyCase $c) => $c->agency_id && !in_array($c->status, ['origin', 'found'], true) && $c->decision !== 'swap');
+        foreach ($theirs->groupBy('agency_id') as $agencyId => $group) {
+            $receptions = $group->map(fn (CustodyCase $c) => $c->transfer_id ? "t{$c->transfer_id}" : "p{$c->purchase_id}")->unique()->count();
+            if ($receptions < 2) {
+                continue;
+            }
+            $agency = (string) ($agencies[$agencyId] ?? 'Una agencia');
+            $lines = $group->take(10)->map(fn (CustodyCase $c) => "{$c->why} · " . $custody->pieceLabel((int) $c->product_id, $c->variant_id ? (int) $c->variant_id : null))->values()->all();
+            $lines[] = "Lo contó y lo firmó {$agency} al recibir. Si salió completo, pídele un conteo corto de esos productos.";
+            $n += self::raiseFor('short_receipts', "short_receipts|a{$agencyId}", $group->pluck('id')->all(), (int) $agencyId,
+                "{$agency}: {$receptions} recepciones llegaron cortas en 30 días (" . self::pl((int) $group->sum('quantity'), 'pieza', 'piezas') . ')', ['lines' => $lines], 70);
+        }
+
+        // Por el almacén de origen, si llegan cortos a 2 agencias o más
+        $origins = $transfers->isEmpty() ? collect()
+            : DB::table('inventory_transfers')->whereIn('id', $transfers->pluck('transfer_id')->unique()->all())->pluck('from_warehouse_id', 'id');
+        foreach ($transfers->groupBy(fn (CustodyCase $c) => (int) ($origins[$c->transfer_id] ?? 0)) as $origin => $group) {
+            $count = $group->pluck('transfer_id')->unique()->count();
+            $to = $group->pluck('agency_id')->filter()->unique()->count();
+            if (!$origin || $count < 2 || $to < 2) {
+                continue;
+            }
+            $name = (string) DB::table('warehouses')->where('id', $origin)->value('name');
+            $n += self::raiseFor('short_receipts', "short_receipts|w{$origin}", $group->pluck('transfer_id')->all(), null,
+                "Los traslados desde {$name} llegan cortos: {$count} traslados en 30 días (" . self::pl((int) $group->sum('quantity'), 'pieza', 'piezas') . ')',
+                ['lines' => [...$group->take(10)->map(fn (CustodyCase $c) => "Traslado #{$c->transfer_id} a " . ($agencies[$c->agency_id] ?? 'una agencia') . ": faltaron {$c->quantity}")->all(),
+                    "Llegan cortos a {$to} agencias distintas: puede faltar al preparar o en el camino."]], 65);
+        }
+
+        // Por proveedor
+        $purchases = CustodyCase::whereIn('kind', ['purchase_short', 'purchase_diff'])->whereNotNull('purchase_id')->where('created_at', '>=', $from)->orderBy('id')->get();
+        $suppliers = $purchases->isEmpty() ? collect()
+            : DB::table('inventory_purchases')->whereIn('id', $purchases->pluck('purchase_id')->unique()->all())->pluck('supplier_id', 'id');
+        foreach ($purchases->groupBy(fn (CustodyCase $c) => (int) ($suppliers[$c->purchase_id] ?? 0)) as $supplier => $group) {
+            $count = $group->pluck('purchase_id')->unique()->count();
+            if (!$supplier || $count < 2) {
+                continue;
+            }
+            $name = (string) DB::table('suppliers')->where('id', $supplier)->value('name');
+            $n += self::raiseFor('short_receipts', "short_receipts|s{$supplier}", $group->pluck('purchase_id')->all(), null,
+                "Las compras a {$name} no cuadran con la factura: {$count} compras en 30 días",
+                ['lines' => $group->take(10)->map(fn (CustodyCase $c) => "Compra #{$c->purchase_id}: {$c->quantity} piezas de diferencia")->values()->all()], 60);
         }
 
         return $n;

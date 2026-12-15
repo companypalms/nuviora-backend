@@ -140,7 +140,7 @@ final class ReminderRules
         'inventory_security' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Seguridad del inventario',
-            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven, un «Llegó» raro, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia.',
+            'help' => 'Las alarmas de robo: lo que un motorizado o una agencia hace distinto de los demás (muchos pedidos sin entregar, piezas que no vuelven o «Por confirmar» que no se confirman, un «Llegó» raro, lo que llega corto al recibir, un pago a otra cuenta o que no deja ver a dónde fue, el teléfono del cliente que cambió) y el cliente que escribió que sí lo recibió. Cada una trae su prueba: márcala «Es real» o «Falsa alarma». Nunca mueven stock, ni cobran, ni le dicen nada al cliente ni a la agencia.',
             'link' => '/conteos-agencias',
         ],
         // .208 (dueño, 05/12/2026): el conteo sorpresa de los miércoles, por aprobar (solo sale si hay alguno)

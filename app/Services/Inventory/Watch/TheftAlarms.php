@@ -13,6 +13,7 @@ use App\Services\Calendar\Calendar;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\HoldRelease;
 use App\Services\Inventory\PuntoCero;
+use App\Services\Inventory\ShelfChecks;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -51,8 +52,11 @@ final class TheftAlarms
     /** Vacío (o sin fila) = apagadas; si no, cuándo las encendió el dueño. */
     public const SETTING = 'inventory.theft_alarms';
 
-    /** Las señales del vigilante (.207) que no necesitan conteos: Watchman::signals las corre sin el punto cero. */
-    public const FROM_WATCH = ['post_street_returns', 'late_returns', 'delivered_changed'];
+    /**
+     * Las señales del vigilante (.207) que no necesitan conteos: Watchman::signals las corre sin el punto cero. Cierre de la S8:
+     * también las recepciones que llegan cortas (con la S10, cada agencia cuenta y firma lo que le llega sin el punto cero).
+     */
+    public const FROM_WATCH = ['post_street_returns', 'late_returns', 'delivered_changed', 'short_receipts'];
 
     /** La IA que lee al cliente (Watchman::conversations). */
     public const FROM_AI = 'delivered_unreported';
@@ -556,6 +560,9 @@ final class TheftAlarms
         // Cierre de la S8: también el «Llegó» de una pieza «Por confirmar» (S1): es el mismo botón
         $arrived = CustodyCase::whereIn('kind', CustodyCases::RIDER_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
             ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
+        // Cierre de la S8 (con la S10): un «Llegó» con la pregunta de un número que cuadró está comprobado: la pieza volvió
+        $checks = $this->shelfChecks($arrived);
+        $arrived = $arrived->reject(fn (CustodyCase $c) => ($checks[(int) $c->id] ?? null) === 'ok')->values();
         if ($arrived->isEmpty()) {
             return 0;
         }
@@ -629,6 +636,7 @@ final class TheftAlarms
             $orderIds = array_map(fn ($f) => $f['attempt']['order'], $g['failed']);
             $labels = $this->orderLabels([...$orderIds, ...array_map(fn ($f) => (int) $f['case']->order_id, $g['failed'])]);
             $lines = array_map(fn ($f) => '«Llegó» de ' . ($labels[(int) $f['case']->order_id] ?? '#' . $f['case']->order_id) . ' el ' . self::at($f['case']->confirmed_at)
+                . (isset(self::CHECK_TEXT[$checks[(int) $f['case']->id] ?? '']) ? ' (' . self::CHECK_TEXT[$checks[(int) $f['case']->id]] . ')' : '') // con la S10
                 . ' → ' . ($labels[$f['attempt']['order']] ?? '#' . $f['attempt']['order']) . ' ' . sprintf($f['attempt']['text'], self::at($f['attempt']['at'])),
                 array_slice($g['failed'], 0, 8));
             $lines[] = $base !== null ? "Lo normal de {$normalOf} en {$agency}: " . round($base * 100) . " % sin entregar ({$normal->count()} salidas en 30 días)."
@@ -699,6 +707,7 @@ final class TheftAlarms
             ->whereNotIn('to_status_id', $street ?: [0])->where('created_at', '>=', $cases->min('left_at') ?? now()->subDays(30))
             ->orderBy('created_at')->get(['order_id', 'to_status_id', 'created_at'])->groupBy('order_id');
         $schedules = User::whereIn('id', $cases->pluck('agency_id')->unique()->all())->get()->mapWithKeys(fn (User $a) => [(int) $a->id => WorkingHours::weekSchedule($a)]);
+        $checks = $this->shelfChecks($cases); // cierre de la S8 (con la S10): la pregunta de un número de cada «Llegó»
         $per = [];
         foreach ($cases as $c) {
             $agencyId = (int) $c->agency_id;
@@ -712,14 +721,19 @@ final class TheftAlarms
             $hours = $schedule[$at->dayOfWeekIso] ?? null;
             $off = $schedule !== null && ($hours === null || !WorkingHours::inHours($at, $hours[0], $hours[1]));
             $fast = $minutes < self::FAST_ARRIVE_MINUTES;
+            $check = $checks[(int) $c->id] ?? null;
+            if ($check === 'ok') {
+                $off = $fast = false; // contó a ciegas y cuadró: la pieza estaba
+            }
             $per[$agencyId] ??= ['total' => 0, 'odd' => 0, 'items' => []];
             $per[$agencyId]['total']++;
             if ($fast || $off) {
                 $per[$agencyId]['odd']++;
                 $since = $fromExit ? 'de pasar a «' . ($statuses[$exit->to_status_id] ?? 'otro estado') . '»' : 'de abrirse';
-                $per[$agencyId]['items'][] = [$c, $fast, $off, $fast
+                $per[$agencyId]['items'][] = [$c, $fast, $off, ($fast
                     ? "{$minutes} min después {$since}" . ($off ? ', fuera de su horario' : '')
-                    : 'el ' . self::DAYS[$at->dayOfWeekIso] . ' ' . $at->format('d/m') . ' a las ' . self::clock($at) . ', fuera de su horario'];
+                    : 'el ' . self::DAYS[$at->dayOfWeekIso] . ' ' . $at->format('d/m') . ' a las ' . self::clock($at) . ', fuera de su horario')
+                    . (isset(self::CHECK_TEXT[$check ?? '']) ? ' · ' . self::CHECK_TEXT[$check] : '')];
             }
         }
         $custody = app(CustodyCases::class);
@@ -745,6 +759,33 @@ final class TheftAlarms
         }
 
         return $n;
+    }
+
+    /** Cierre de la S8 (con la S10): lo que dice la pregunta de un número que no cuadró, junto a su «Llegó». */
+    private const CHECK_TEXT = ['off' => 'la pregunta de un número no cuadró', 'skipped' => 'en la pregunta de un número dijo «No puedo contar ahora»'];
+
+    /**
+     * Cierre de la S8 (con la S10, .227): la pregunta de un número que salió con cada «Llegó» (Inventory\ShelfChecks), ya
+     * respondida: id del caso => ok (contó a ciegas y cuadró: la pieza estaba), off (no cuadró), skipped («No puedo contar
+     * ahora») o unsure (no se sabe: puede andar en la calle o hay una recepción sin firmar). Sin la tabla, nada.
+     *
+     * @param  Collection<int, CustodyCase>  $cases
+     * @return array<int, string>
+     */
+    private function shelfChecks(Collection $cases): array
+    {
+        if ($cases->isEmpty() || !ShelfChecks::ready()) {
+            return [];
+        }
+        $out = [];
+        foreach ($cases->pluck('id')->chunk(1000) as $ids) {
+            foreach (DB::table('shelf_checks')->whereIn('case_id', $ids->all())->whereIn('status', ['ok', 'off', 'skipped', 'unsure'])->orderBy('id')
+                ->get(['case_id', 'status']) as $row) {
+                $out[(int) $row->case_id] = (string) $row->status;
+            }
+        }
+
+        return $out;
     }
 
     /**
