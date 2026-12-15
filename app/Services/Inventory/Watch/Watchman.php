@@ -103,7 +103,6 @@ class Watchman
         $runs = fn (string $kind) => $only === null || in_array($kind, $only, true);
         $agencies = User::whereHas('role', fn ($q) => $q->where('description', 'Agencia'))->pluck('names', 'id');
         $street = DB::table('statuses')->whereIn('description', HoldRelease::STREET)->pluck('id')->all();
-        $week = now()->format('o-W');
         $from = now()->subDays(7);
         $base = now()->subDays(63);
 
@@ -163,9 +162,11 @@ class Watchman
                             $others !== null ? 'En las otras agencias, esta semana, el ' . round($others * 100) . ' %.' : null];
                         $score = min(95, 50 + (int) round(($rate - $baseRate) * 200));
                     }
-                    $orders = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('created_at', '>=', $from1)->orderByDesc('id')->limit(10)
-                        ->get(['order_id', 'why'])->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . " · {$c->why}")->unique()->values()->all();
-                    $n += $this->alert('post_street_returns', "post_street_returns|{$id}|{$week}", $id, $title, ['lines' => array_merge($lines, $orders)], $score);
+                    $back = CustodyCase::where('agency_id', $id)->where('kind', 'return')->where('created_at', '>=', $from1)->orderByDesc('id')->get(['order_id', 'why']);
+                    $orders = $back->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . " · {$c->why}")->unique()->values()->all();
+                    // S8 (revisión): la abierta se pone al día y lo ya decidido no vuelve el lunes (raiseFor)
+                    $n += self::raiseFor('post_street_returns', "post_street_returns|{$id}", $back->pluck('order_id')->all(), (int) $id, $title,
+                        ['lines' => array_merge($lines, $orders)], $score);
                 }
             } catch (\Throwable $e) {
                 report($e);
@@ -181,7 +182,7 @@ class Watchman
                         ->where(fn ($q) => $q->where('status', 'late')->orWhereIn('no_reason', ['lost_street', 'client_has'])->orWhereIn('decision', ['lost', 'charge'])
                             ->orWhere('owed_state', 'missing'))->orderBy('id')->get();
                     if ($late->count() >= 2) {
-                        $n += $this->alert('late_returns', "late_returns|{$id}|{$week}", $id,
+                        $n += self::raiseFor('late_returns', "late_returns|{$id}", $late->pluck('id')->all(), (int) $id, // S8 (revisión): sin repetir
                             "{$name}: {$late->count()} piezas que no volvieron a tiempo o se perdieron esta semana",
                             ['lines' => $late->take(10)->map(fn ($c) => (Order::find($c->order_id)?->number_label ?? "#{$c->order_id}") . ' · '
                                 . match (true) {
@@ -640,6 +641,49 @@ class Watchman
             'title' => mb_substr($title, 0, 250), 'evidence' => json_encode(array_merge(['lines' => []], $evidence), JSON_UNESCAPED_UNICODE),
             'score' => max(1, min(100, $score)), 'status' => 'open', 'created_at' => now(), 'updated_at' => now(),
         ]);
+
+        return 1;
+    }
+
+    /**
+     * S8 (revisión: «el dueño decide dos veces lo mismo»): una alerta que sigue a un asunto (una agencia, un motorizado, un
+     * producto) con sus pedidos o piezas ($items):
+     * - si hay una abierta de ese asunto, se pone al día (título, prueba, gravedad) y no cuenta como nueva;
+     * - si el dueño ya decidió las de ese asunto y no hay ningún pedido o pieza que no estuviera en ellas, no sale otra (una
+     *   semana nueva, el lunes, no repite lo mismo);
+     * - si hay algo nuevo, sale una nueva.
+     * Devuelve 1 si es nueva.
+     *
+     * @param  list<int>  $items
+     */
+    public static function raiseFor(string $kind, string $subject, array $items, ?int $agencyId, string $title, array $evidence, int $score,
+        ?int $productId = null, ?int $orderId = null): int
+    {
+        $items = array_values(array_unique(array_map('intval', $items)));
+        sort($items);
+        $evidence = array_merge(['lines' => []], $evidence, ['subject' => $subject, 'items' => $items]);
+        $evidence['lines'] = array_values(array_filter($evidence['lines'], fn ($l) => $l !== null && $l !== ''));
+        $same = DB::table('custody_alerts')->where('kind', $kind)
+            ->when($agencyId !== null, fn ($q) => $q->where('agency_id', $agencyId), fn ($q) => $q->whereNull('agency_id'))
+            ->orderBy('id')->get(['id', 'status', 'evidence'])
+            ->filter(fn ($a) => (json_decode((string) $a->evidence, true)['subject'] ?? null) === $subject);
+        $row = ['title' => mb_substr($title, 0, 250), 'evidence' => json_encode($evidence, JSON_UNESCAPED_UNICODE), 'score' => max(1, min(100, $score)),
+            'product_id' => $productId, 'order_id' => $orderId, 'updated_at' => now()];
+        $open = $same->firstWhere('status', 'open');
+        if ($open) {
+            DB::table('custody_alerts')->where('id', $open->id)->update($row);
+
+            return 0;
+        }
+        $decided = $same->flatMap(fn ($a) => json_decode((string) $a->evidence, true)['items'] ?? [])->map(fn ($i) => (int) $i)->unique()->all();
+        if ($same->isNotEmpty() && array_diff($items, $decided) === []) {
+            return 0;
+        }
+        $fingerprint = mb_substr($subject, 0, 90) . '|' . ($same->count() + 1) . '|' . substr(md5(implode(',', $items)), 0, 12);
+        if (DB::table('custody_alerts')->where('fingerprint', $fingerprint)->exists()) {
+            return 0;
+        }
+        DB::table('custody_alerts')->insert($row + ['kind' => $kind, 'fingerprint' => $fingerprint, 'agency_id' => $agencyId, 'status' => 'open', 'created_at' => now()]);
 
         return 1;
     }

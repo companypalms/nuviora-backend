@@ -308,7 +308,7 @@ describe('por motorizado (la .224 guarda quién llevaba cada salida)', function 
         expect(app(Watchman::class)->run()['alerts'])->toBe(0);   // la misma no se repite
     });
 
-    it('piezas que no vuelven: 2 o más en 30 días, contra los demás de su agencia; una nueva vuelve a avisar', function () {
+    it('piezas que no vuelven: 2 o más en 30 días, contra los demás de su agencia; una nueva pone al día la abierta o, ya decidida, avisa otra vez', function () {
         arbEncender();
         foreach ([3001, 3002, 3003, 3009] as $o) {
             arbPedido($o, 4, 7);
@@ -331,16 +331,24 @@ describe('por motorizado (la .224 guarda quién llevaba cada salida)', function 
         arbPedido(3004, 4, 4);
         arbCaso(3004, 4, ['rider_name' => 'Pedro', 'status' => 'reclaimed', 'quantity_back' => 1, 'owed_qty' => 1, 'owed_state' => 'missing',
             'owed_note' => 'Volvió a salir con María']);
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);  // revisión: la abierta se pone al día (no otra con las mismas piezas)
+        $a = arbAlarmas('rider_unreturned');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP · Pedro: 3 de 4 piezas no volvieron en 30 días (los demás de PYP: 0 de 5)')
+            ->and(arbLineas($a[0])[2])->toBe('#3004 · Wake Easy · falta: Volvió a salir con María');
+
+        DB::table('custody_alerts')->where('id', $a[0]->id)->update(['status' => 'real', 'decided_at' => now()]);
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);  // ya decidida: las mismas piezas no vuelven
+        arbPedido(3005, 4, 7);
+        arbCaso(3005, 4, ['rider_name' => 'Pedro', 'status' => 'late']);
         app(Watchman::class)->run();
         $a = arbAlarmas('rider_unreturned');
-        expect($a)->toHaveCount(2)
-            ->and($a[1]->title)->toBe('PYP · Pedro: 3 de 4 piezas no volvieron en 30 días (los demás de PYP: 0 de 5)')
-            ->and(arbLineas($a[1])[2])->toBe('#3004 · Wake Easy · falta: Volvió a salir con María');
+        expect($a)->toHaveCount(2)->and($a[1]->title)->toBe('PYP · Pedro: 4 de 5 piezas no volvieron en 30 días (los demás de PYP: 0 de 5)');
     });
 });
 
 describe('por agencia y producto', function () {
-    it('pedidos con más de 24 horas en «Asignar a agencia» sin marcar la salida (sin encomiendas); uno nuevo vuelve a avisar', function () {
+    it('pedidos con más de 24 horas en «Asignar a agencia» sin marcar la salida (sin encomiendas); uno nuevo pone al día la misma alerta', function () {
         arbEncender();
         foreach ([801 => 30, 802 => 26, 803 => 2] as $o => $hours) {
             arbPedido($o, 4, 2);
@@ -362,8 +370,9 @@ describe('por agencia y producto', function () {
         expect(app(Watchman::class)->run()['alerts'])->toBe(0);
         arbPedido(807, 4, 2);
         arbPaso(807, 1, 2, now()->subHours(25));
-        app(Watchman::class)->run();
-        expect(arbAlarmas('stale_assign')->last()->title)->toBe('PYP: 3 pedidos llevan más de 24 horas en «Asignar a agencia» sin marcar la salida');
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);  // revisión: no es otra alerta, se pone al día la abierta
+        expect(arbAlarmas('stale_assign'))->toHaveCount(1)
+            ->and(arbAlarmas('stale_assign')->last()->title)->toBe('PYP: 3 pedidos llevan más de 24 horas en «Asignar a agencia» sin marcar la salida');
     });
 
     it('novedades sin marcar la salida: 2 o más en la semana', function () {
@@ -597,5 +606,55 @@ describe('revisión: el interruptor y las señales viejas', function () {
         arbPaso(101, 5, 6, now()->subHour(), 4);                  // un «Entregado» que se cambió
         expect(app(Watchman::class)->run()['alerts'])->toBe(1)
             ->and(arbAlarmas('delivered_changed'))->toHaveCount(1);
+    });
+});
+
+describe('revisión: no repetir lo que ya está', function () {
+    it('«Asignar a agencia»: la abierta se pone al día cada noche; ya decidida, solo vuelve con un pedido nuevo', function () {
+        arbEncender();
+        arbPedido(801, 4, 2);
+        arbPaso(801, 1, 2, now()->subHours(30));
+        expect(app(Watchman::class)->run()['alerts'])->toBe(1);
+        Carbon::setTestNow('2026-12-16 04:30:00');                 // la noche siguiente: sigue 801 y se suma 802
+        arbPedido(802, 4, 2);
+        arbPaso(802, 1, 2, now()->subHours(26));
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);
+        $a = arbAlarmas('stale_assign');
+        expect($a)->toHaveCount(1)->and($a[0]->title)->toStartWith('PYP: 2 pedidos llevan más de 24 horas');
+
+        DB::table('custody_alerts')->where('id', $a[0]->id)->update(['status' => 'false_alarm', 'decided_at' => now()]);
+        Carbon::setTestNow('2026-12-17 04:30:00');
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);   // los mismos dos: ya lo decidiste
+        arbPedido(803, 4, 2);
+        arbPaso(803, 1, 2, now()->subHours(25));
+        expect(app(Watchman::class)->run()['alerts'])->toBe(1);
+        $a = arbAlarmas('stale_assign');
+        expect($a)->toHaveCount(2)->and($a[1]->title)->toStartWith('PYP: 3 pedidos llevan más de 24 horas');
+    });
+
+    it('una semana nueva (el lunes) no repite lo que ya decidiste; un pedido nuevo sí avisa', function () {
+        Carbon::setTestNow('2026-12-13 04:30:00');                 // domingo
+        arbEncender();
+        $id = 3200;
+        foreach ([...array_fill(0, 4, 'entregado'), ...array_fill(0, 6, 'rechazado')] as $r) {
+            $id++;
+            arbPedido($id, 5, $r === 'entregado' ? 5 : 7);
+            arbCarrera($id, 5, 'Pedro', $r, now()->subDay());
+        }
+        foreach (range(1, 10) as $i) {
+            $id++;
+            arbPedido($id, 5, 5);
+            arbCarrera($id, 5, 'Luis', 'entregado', now()->subDay());
+        }
+        expect(app(Watchman::class)->run()['alerts'])->toBe(1);
+        DB::table('custody_alerts')->update(['status' => 'false_alarm', 'decided_at' => now()]);
+
+        Carbon::setTestNow('2026-12-14 04:30:00');                 // lunes: otra semana, los mismos pedidos
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);
+        $id++;
+        arbPedido($id, 5, 7);
+        arbCarrera($id, 5, 'Pedro', 'rechazado', now()->subHours(3));
+        expect(app(Watchman::class)->run()['alerts'])->toBe(1)
+            ->and(arbAlarmas('rider_returns'))->toHaveCount(2);
     });
 });

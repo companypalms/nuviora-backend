@@ -197,7 +197,6 @@ final class TheftAlarms
             }
         }
         $n = 0;
-        $week = now()->format('o-W');
         foreach ($riders as $k => $r) {
             if ($r['out'] < self::RIDER_MIN_TRIPS) {
                 continue;
@@ -225,7 +224,9 @@ final class TheftAlarms
             foreach (array_slice($r['orders'], 0, 8) as [$orderId, $result]) {
                 $lines[] = ($labelsOf[$orderId] ?? "#{$orderId}") . ' · ' . self::RESULTS[$result][0];
             }
-            $n += Watchman::raise('rider_returns', 'rider_returns|' . $r['agency'] . '|' . mb_substr(AgencyRiders::key($r['name']), 0, 60) . "|{$week}", $r['agency'],
+            // revisión: la abierta se pone al día y lo ya decidido no vuelve el lunes (Watchman::raiseFor)
+            $n += Watchman::raiseFor('rider_returns', 'rider_returns|' . $r['agency'] . '|' . mb_substr(AgencyRiders::key($r['name']), 0, 60),
+                array_column($r['orders'], 0), $r['agency'],
                 "{$agency} · {$r['name']}: " . round($rate * 100) . ' % de sus salidas no se entregaron esta semana (' . $labels[$ref['key']] . ': ' . round($ref['rate'] * 100) . ' %)',
                 ['lines' => $lines], min(95, 50 + (int) round(($rate - $ref['rate']) * 200)));
         }
@@ -275,8 +276,9 @@ final class TheftAlarms
             $labelsOf = $this->orderLabels(array_map(fn ($c) => (int) $c->order_id, $r['cases']));
             $lines = array_map(fn (CustodyCase $c) => ($labelsOf[(int) $c->order_id] ?? "#{$c->order_id}") . ' · ' . $custody->pieceLabel((int) $c->product_id, $c->variant_id)
                 . ' · ' . self::unreturnedText($c), array_slice($r['cases'], 0, 10));
-            $last = (int) collect($r['cases'])->max('id');
-            $n += Watchman::raise('rider_unreturned', 'rider_unreturned|' . $r['agency'] . '|' . mb_substr(AgencyRiders::key($r['name']), 0, 60) . "|{$last}", $r['agency'],
+            // revisión: una pieza nueva pone al día la alerta abierta (antes abría otra con las mismas piezas)
+            $n += Watchman::raiseFor('rider_unreturned', 'rider_unreturned|' . $r['agency'] . '|' . mb_substr(AgencyRiders::key($r['name']), 0, 60),
+                array_map(fn (CustodyCase $c) => (int) $c->id, $r['cases']), $r['agency'],
                 "{$agency} · {$r['name']}: {$r['lost']} de {$r['pieces']} piezas no volvieron en 30 días"
                 . ($ref ? ' (' . $labels[$ref['key']] . ": {$ref['bad']} de {$ref['total']})" : ''),
                 ['lines' => $lines], min(95, 60 + 10 * $r['lost']));
@@ -311,7 +313,7 @@ final class TheftAlarms
             $count = count($ids);
             $lines = array_map(fn (int $id) => ($labels[$id] ?? "#{$id}") . ' · ' . ($products[$id] ?? 'sin producto') . ' · desde el ' . self::at($entered[$id]), array_slice($ids, 0, 10));
             $lines[] = 'La pieza ya salió de su estante para ese pedido: pregúntale a la agencia dónde está cada una.';
-            $n += Watchman::raise('stale_assign', "stale_assign|{$agencyId}|" . max($ids), (int) $agencyId,
+            $n += Watchman::raiseFor('stale_assign', "stale_assign|{$agencyId}", $ids, (int) $agencyId, // revisión: sin repetir los mismos pedidos
                 ($agencies[$agencyId] ?? 'Una agencia') . ': ' . ($count === 1 ? '1 pedido lleva' : "{$count} pedidos llevan") . ' más de 24 horas en «Asignar a agencia» sin marcar la salida',
                 ['lines' => $lines], 55 + min(30, 5 * $count));
         }
@@ -327,7 +329,6 @@ final class TheftAlarms
             ->where('l.created_at', '>=', now()->subDays(7))->whereNotNull('o.agency_id')->orderBy('l.created_at')
             ->get(['l.order_id', 'l.user_id', 'l.created_at', 'o.agency_id']);
         $users = $logs->isEmpty() ? collect() : User::whereIn('id', $logs->pluck('user_id')->filter()->unique()->all())->pluck('names', 'id');
-        $week = now()->format('o-W');
         $n = 0;
         foreach ($logs->groupBy('agency_id') as $agencyId => $group) {
             $group = $group->unique('order_id')->values();
@@ -340,7 +341,7 @@ final class TheftAlarms
             $lines = $group->take(10)->map(fn ($l) => ($labels[(int) $l->order_id] ?? "#{$l->order_id}") . ' · ' . ($products[(int) $l->order_id] ?? 'sin producto')
                 . ' · lo marcó ' . ($users[$l->user_id] ?? 'alguien') . ' el ' . self::at(Carbon::parse($l->created_at)))->all();
             $lines[] = 'Así no queda qué motorizado llevaba el pedido ni cuándo salió: pregúntale a la agencia.';
-            $n += Watchman::raise('novelty_no_departure', "novelty_no_departure|{$agencyId}|{$week}", (int) $agencyId,
+            $n += Watchman::raiseFor('novelty_no_departure', "novelty_no_departure|{$agencyId}", $ids, (int) $agencyId,
                 ($agencies[$agencyId] ?? 'Una agencia') . ": {$group->count()} pedidos pasaron a «Novedades» sin marcar la salida esta semana",
                 ['lines' => $lines], 60 + min(30, 5 * $group->count()));
         }
@@ -377,7 +378,6 @@ final class TheftAlarms
             }
         }
         $custody = app(CustodyCases::class);
-        $week = now()->format('o-W');
         $n = 0;
         foreach ($pairs as $key => $group) {
             if (count($group) < 2) {
@@ -391,7 +391,7 @@ final class TheftAlarms
                 . ' → ' . ($labels[$p['order']] ?? "#{$p['order']}") . ' salió el ' . self::at($p['at']) . ' y no se entregó (' . (self::RESULTS[$p['result']][0] ?? $p['result']) . ')',
                 array_slice(array_values($group), 0, 8));
             $lines[] = "Puede que la pieza nunca haya vuelto: pídele a {$agency} un conteo corto de {$product}.";
-            $n += Watchman::raise('fail_after_arrive', "fail_after_arrive|{$agencyId}|{$productId}|{$week}", $agencyId,
+            $n += Watchman::raiseFor('fail_after_arrive', "fail_after_arrive|{$agencyId}|{$productId}", array_keys($group), $agencyId,
                 "{$agency} · {$product}: " . count($group) . ' pedidos no se entregaron justo después de un «Llegó» del mismo producto',
                 ['lines' => $lines], 70, $productId);
         }
@@ -435,7 +435,6 @@ final class TheftAlarms
         $cases = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
             ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
         $custody = app(CustodyCases::class);
-        $week = now()->format('o-W');
         $n = 0;
         foreach ($cases->groupBy('agency_id') as $agencyId => $group) {
             $agency = User::find($agencyId);
@@ -458,7 +457,7 @@ final class TheftAlarms
             $lines = array_map(fn ($o) => ($labels[(int) $o[0]->order_id] ?? "#{$o[0]->order_id}") . ' · ' . $custody->pieceLabel((int) $o[0]->product_id, $o[0]->variant_id)
                 . " · {$o[1]}", array_slice($odd, 0, 10));
             $lines[] = 'Un «Llegó» de verdad necesita que el motorizado traiga la pieza: si fue muy rápido o con la agencia cerrada, pide un conteo corto.';
-            $n += Watchman::raise('fast_arrive', "fast_arrive|{$agencyId}|{$week}", (int) $agencyId,
+            $n += Watchman::raiseFor('fast_arrive', "fast_arrive|{$agencyId}", array_map(fn ($o) => (int) $o[0]->id, $odd), (int) $agencyId,
                 ($agencies[$agencyId] ?? 'Una agencia') . ': ' . count($odd) . ' «Llegó» muy rápidos o fuera de su horario esta semana', ['lines' => $lines], 50);
         }
 
