@@ -1,0 +1,32 @@
+<?php
+
+use App\Services\Calendar\Rules\DayPlan;
+use App\Services\Calendar\Rules\ReminderRules;
+
+// CLIENTE · S5 (estudio de la seguridad del inventario: «Todo va en una sola tarea de "Tu día": "Seguridad del inventario: N
+// por decidir"»): cada posible venta no reportada (el cliente tocó «Sí, me lo entregaron») le sale al dueño en «Tu día», arriba
+// (prioridad alta), con lo que hace falta para decidir y el botón a «Piezas en la calle». Solo sale si hay alguna.
+
+it('dice cuántas hay por decidir, con el pedido, la agencia, el motorizado y lo que encontró la líder', function () {
+    $facts = ['inventory_security' => [
+        ['order' => '#701', 'products' => 'Solo Brillo', 'agency' => 'PYP', 'rider' => 'Pedro', 'answered_at' => '15/12 09:30', 'leader' => null, 'sale_price' => 20.0],
+        ['order' => '#702', 'products' => 'Wake Easy', 'agency' => 'PYP', 'rider' => null, 'answered_at' => '15/12 11:00',
+            'leader' => 'El cliente mandó el capture de un pago a otra cuenta', 'sale_price' => 35.0],
+    ]];
+
+    $o = ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', $facts);
+
+    expect($o['title'])->toBe('Seguridad del inventario: 2 por decidir')
+        ->and($o['lines'][0]['label'])->toBe('#701 · Solo Brillo')
+        ->and($o['lines'][0]['value'])->toBe('PYP')
+        ->and($o['lines'][0]['note'])->toBe('El cliente tocó «Sí, me lo entregaron» el 15/12 09:30 · lo llevaba Pedro · la líder todavía no lo revisa')
+        ->and($o['lines'][1]['note'])->toContain('la líder: el cliente mandó el capture de un pago a otra cuenta')
+        ->and($o['actions'][0]['link'])->toBe('/piezas-en-la-calle')
+        ->and($o['auto_done'])->toBeFalse()
+        ->and(DayPlan::RULE_DEFAULTS['inventory_security']['priority'])->toBe('alta');
+});
+
+it('no sale si no hay nada por decidir, ni en otro día que no sea hoy', function () {
+    expect(ReminderRules::occurrence('inventory_security', '2026-12-15', '2026-12-15', ['inventory_security' => []])['hidden'] ?? false)->toBeTrue()
+        ->and(ReminderRules::occurrence('inventory_security', '2026-12-16', '2026-12-15', ['inventory_security' => [['order' => '#1']]])['hidden'] ?? false)->toBeTrue();
+});

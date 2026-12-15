@@ -54,6 +54,15 @@ final class ReminderRules
             'help' => 'La ganancia neta de los productos de su grupo en la quincena (la de Reportes del negocio), menos el 10 %, por el 1 % (se cambian en Finanzas › Configuración). Se congela la madrugada del día de pago: lo que esa quincena suma después (los pedidos que se entregan más tarde) se le suma a la siguiente. Él solo ve su comisión; cuando la tildas, le sale "¡Cobrada!".',
             'link' => null,
         ],
+        // CLIENTE · S5 (estudio de la seguridad del inventario: «Todo va en una sola tarea de "Tu día": "Seguridad del
+        // inventario: N por decidir"»): las posibles ventas no reportadas (el cliente tocó «Sí, me lo entregaron»). Solo sale si
+        // hay alguna
+        'inventory_security' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Seguridad del inventario',
+            'help' => 'El cliente de un pedido que se canceló (o se rechazó) después de salir con el motorizado tocó «Sí, me lo entregaron». Puede ser una venta que el motorizado cobró en su cuenta. La líder de vendedoras lo revisa; tú decides: «Cobrar la venta a la agencia» (con dos señales), «Marcar entregado», «Falsa alarma» o «Esperar». Mientras no decidas, su precio queda retenido en el cierre de la agencia.',
+            'link' => '/piezas-en-la-calle',
+        ],
         'rate' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Revisar la tasa del día',
@@ -472,6 +481,26 @@ final class ReminderRules
                     'size_negative' => 'tallas', 'size_review' => 'tallas', 'city' => 'ciudad', 'hold_closed' => 'apartado', 'hold_negative' => 'devolvió de más'];
                 $out['lines'] = array_map(fn (array $f) => ['label' => $f['where'], 'value' => $kinds[strtok($f['key'], '|')] ?? '', 'note' => $f['text']], array_slice($found, 0, 20));
                 $out['actions'] = [['label' => 'Ir a Inventario', 'link' => $rule['link']]];
+                break;
+
+            case 'inventory_security':
+                $sales = $isToday ? ($facts['inventory_security'] ?? []) : [];
+                if ($sales === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $out['title'] = 'Seguridad del inventario: ' . count($sales) . ' por decidir';
+                $out['details'] = count($sales) === 1
+                    ? 'Un cliente dice que sí recibió su pedido, pero se canceló: puede ser una venta que no se reportó. Decide en «Piezas en la calle».'
+                    : count($sales) . ' clientes dicen que sí recibieron su pedido, pero se cancelaron: pueden ser ventas que no se reportaron. Decide en «Piezas en la calle».';
+                $out['lines'] = array_map(fn (array $c) => [
+                    'label' => ($c['order'] ?? '') . (!empty($c['products']) ? ' · ' . $c['products'] : ''),
+                    'value' => (string) ($c['agency'] ?? ''),
+                    'note' => 'El cliente tocó «Sí, me lo entregaron»' . (!empty($c['answered_at']) ? ' el ' . $c['answered_at'] : '')
+                        . (!empty($c['rider']) ? ' · lo llevaba ' . $c['rider'] : '')
+                        . (!empty($c['leader']) ? ' · la líder: ' . mb_strtolower($c['leader']) : ' · la líder todavía no lo revisa'),
+                ], array_slice($sales, 0, 30));
+                $out['actions'] = [['label' => 'Ir a Piezas en la calle', 'link' => $rule['link']]];
                 break;
 
             case 'custody_missing':
