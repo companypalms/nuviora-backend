@@ -7,6 +7,7 @@ use App\Models\CustodyCase;
 use App\Models\Order;
 use App\Models\User;
 use App\Services\Agencies\AgencyRiders;
+use App\Services\Agencies\RiderOwners;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -34,6 +35,11 @@ use Illuminate\Support\Facades\DB;
  *    en «Novedades» si salieron con el motorizado (CustodyCases::leftWithRider), con la regla 60 (HoldRelease::afterClose:
  *    de un día anterior, o de hoy si la agencia ya cerró; el día libre de la agencia no sale, como en «Tu día» y en su
  *    tarjeta). Funciona aunque «Por devolver» esté apagado.
+ *
+ * Arreglo de la .232 (motorizado sin teléfono, dueño 15/12/2026): cada pieza es de UN solo motorizado (Agencies\RiderOwners) y
+ * la barra dice su nombre de HOY: si la agencia corrigió «Pedro» a «Pedro G.», dice «Pedro G. 1» (antes seguía diciendo
+ * «Pedro 1»), y un «Pedro» nuevo no aparece debiendo lo de antes de existir. Lo que salió con un nombre suelto (sin fila de
+ * «Mis motorizados», ni ahora ni antes) dice el nombre con que salió. Cada grupo trae rider_id (la fila, o null).
  */
 class RiderDebts
 {
@@ -99,11 +105,15 @@ class RiderDebts
         $orders = Order::whereIn('id', $all->pluck('order_id')->filter()->unique()->all())->pluck('name', 'id');
         $this->loadNames($all->pluck('product_id')->all(), $all->pluck('variant_id')->filter()->all());
 
+        // Arreglo de la .232: por motorizado (su fila, con su nombre de hoy), no por el nombre con que salió
+        $owners = (new RiderOwners())->load([$agencyId]);
         $groups = [];
         foreach ($cases->map(fn ($c) => [$c, false])->concat($owed->map(fn ($c) => [$c, true])) as [$case, $isOwed]) {
-            $rider = $case->rider_name !== null ? AgencyRiders::clean($case->rider_name) : null;
-            $key = $rider !== null ? AgencyRiders::key($rider) : '';
-            $groups[$key] ??= ['rider' => $rider, 'label' => $rider ?? AgencyRiders::NONE, 'pieces' => 0, 'to_confirm' => 0, 'overdue_pieces' => 0, 'overdue' => false, 'items' => []];
+            $riderId = $owners->owner((int) $case->agency_id, $case->getAttribute('agency_rider_id'), $case->rider_name, $case->left_at ?? $case->created_at);
+            $rider = $owners->label((int) $case->agency_id, $riderId, $case->rider_name);
+            $key = $riderId !== null ? "id:{$riderId}" : ($rider !== null ? 'name:' . AgencyRiders::key($rider) : '');
+            $groups[$key] ??= ['rider' => $rider, 'rider_id' => $riderId, 'label' => $rider ?? AgencyRiders::NONE, 'pieces' => 0, 'to_confirm' => 0, 'overdue_pieces' => 0,
+                'overdue' => false, 'items' => []];
             $item = $isOwed ? $this->owedItem($case, $orders[$case->order_id] ?? null, $rider) : $this->item($case, $orders[$case->order_id] ?? null);
             $groups[$key]['items'][] = $item;
             $groups[$key]['pieces'] += $item['quantity'];
@@ -152,6 +162,7 @@ class RiderDebts
         $lines = DB::table('order_products')->whereIn('order_id', $orders->pluck('id')->all())->whereNotNull('product_id')->orderBy('id')
             ->get(['order_id', 'product_id', 'variant_id', 'quantity'])->groupBy('order_id');
         $this->loadNames($lines->flatten(1)->pluck('product_id')->all(), $lines->flatten(1)->pluck('variant_id')->filter()->all());
+        $owners = (new RiderOwners())->load([$agencyId]); // arreglo de la .232: el nombre de hoy de quien lo lleva
 
         $out = [];
         foreach ($orders as $order) {
@@ -167,7 +178,7 @@ class RiderDebts
             if (isset($ownRider[(int) $order->id])) {
                 continue; // la logística propia tiene sus propios plazos de retorno (Logistics\Returns)
             }
-            $rider = $order->getAttribute('rider_name');
+            $rider = $owners->label($agencyId, $order->getAttribute('agency_rider_id'), $order->getAttribute('rider_name'), $order->getAttribute('rider_at'));
             $out[] = [
                 'order_id' => (int) $order->id,
                 'order' => $order->number_label,

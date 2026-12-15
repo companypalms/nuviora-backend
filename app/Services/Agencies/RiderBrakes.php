@@ -43,11 +43,14 @@ use Illuminate\Support\Facades\Schema;
  * motivo que le llega al dueño. Solo frena a la agencia (Admin, Gerente y Master no eligen motorizados de la lista). Frena una
  * salida, nunca a la agencia entera (recomendada de la pregunta 14: frenaría las ventas de todos los clientes).
  *
- * Quién es «el mismo» (identities), motorizado sin teléfono (dueño, 15/12/2026: «simplemente el nombre del motorizado para
- * que ellos puedan tener el orden»): el de la lista; los de su agencia con su mismo nombre, también los quitados (quitarlo y
- * volverlo a agregar no lo esquiva); y sus nombres de antes de corregirlos. Las piezas de antes de la S6 no tienen el
- * motorizado de la lista: se reconocen por la agencia y el nombre. El freno es de cada agencia: el mismo nombre en otra
- * agencia es otro motorizado (hay muchos «Pedro»), así que lo de otra agencia ya no se cruza.
+ * De quién es cada pieza, motorizado sin teléfono (dueño, 15/12/2026: «simplemente el nombre del motorizado para que ellos
+ * puedan tener el orden»). Arreglo de la .232: cada pieza tiene UN solo motorizado (RiderOwners). Si la salida guardó la fila
+ * de «Mis motorizados», es de esa fila; si solo tiene el nombre (las de antes de la S6), de la fila que tenía ese nombre
+ * entonces, o de la primera que lo tuvo. Antes se reconocía por el nombre y por los nombres de antes: si la agencia corregía
+ * «Pedro» a «Pedro G.» y después agregaba otro «Pedro», la misma pieza frenaba a los dos (a un inocente). Corregirle el nombre
+ * no lo destraba (lo suyo sigue siendo suyo) y quitarlo y volverlo a agregar tampoco (vuelve la misma fila,
+ * AgencyRiderList::add). El freno es de cada agencia: el mismo nombre en otra agencia es otro motorizado (hay muchos «Pedro»),
+ * así que lo de otra agencia ya no se cruza.
  * Revisión de la S7 (fidelidad 2, trampa 4 y regresiones 2): si un día lo de otra agencia llegara a contar, a esta agencia no
  * se le diría qué pedido, ni de cuándo, ni de qué agencia («tiene algo pendiente que tiene que resolver con el dueño»). Esa
  * rama (result, $foreign) queda, pero sin el cruce por teléfono ya no se activa. El dueño ve todo, con la agencia de cada
@@ -177,8 +180,9 @@ final class RiderBrakes
         }
         $on = self::on();
         $state = self::state();
-        $identities = $this->identities($subjects);
-        $agencies = collect($identities)->flatMap(fn ($i) => array_map(fn ($p) => (int) strstr($p, '|', true), array_keys($i['pairs'])))->unique()->values()->all();
+        $agencies = collect($subjects)->pluck('agency_id')->map(fn ($a) => (int) $a)->unique()->values()->all();
+        // Arreglo de la .232: de quién es cada pieza (una sola fila, o un nombre suelto), de una vez para estas agencias
+        $owners = (new RiderOwners())->load($agencies);
 
         // Las piezas que pueden frenar: vencidas, lo que «Falta» y las perdidas en la calle de los últimos 30 días
         $since = now()->subDays(self::DAYS);
@@ -192,78 +196,37 @@ final class RiderBrakes
 
         // El permiso de hoy del dueño y lo que pidió la agencia hoy
         $today = now()->toDateString();
-        $rowIds = collect($identities)->flatMap(fn ($i) => array_map(fn ($k) => (int) substr($k, 3), array_keys($i['ids'])))->unique()->values()->all();
+        $rowIds = collect($subjects)->pluck('row')->filter()->map(fn ($r) => (int) $r->id)->unique()->values()->all();
         $events = AgencyRiderList::ready() && $rowIds ? AgencyRiderEvent::whereIn('agency_rider_id', $rowIds)->whereIn('kind', ['ask', 'pass'])
             ->where(fn ($q) => $q->where('pass_date', $today)->orWhere(fn ($w) => $w->where('kind', 'ask')->where('created_at', '>=', now()->startOfDay())))
             ->orderBy('id')->get() : collect();
 
         $out = [];
         foreach ($subjects as $s) {
-            $identity = $identities[$s['key']];
             $self = (int) $s['agency_id'];
-            $mine = fn ($riderId, $agencyId, $riderName) => $riderId !== null ? isset($identity['ids']['id:' . $riderId])
-                : ($riderName !== null && isset($identity['pairs'][$agencyId . '|' . AgencyRiders::key((string) $riderName)]));
-            $myCases = $cases->filter(fn (CustodyCase $c) => $mine($c->getAttribute('agency_rider_id'), $c->agency_id, $c->rider_name)
+            $rowId = $s['row'] ? (int) $s['row']->id : null;
+            $key = AgencyRiders::key($s['name']);
+            // La pieza es de la fila de la lista que la tiene (RiderOwners); a un nombre de antes (sin fila) solo le toca lo suelto
+            // con ese nombre en su agencia
+            $mine = function ($riderId, $agencyId, $riderName, $at) use ($owners, $rowId, $key, $self) {
+                $owner = $owners->owner((int) $agencyId, $riderId, $riderName !== null ? (string) $riderName : null, $at);
+                if ($rowId !== null) {
+                    return $owner === $rowId;
+                }
+
+                return $owner === null && (int) $agencyId === $self && $riderName !== null && AgencyRiders::key((string) $riderName) === $key;
+            };
+            $myCases = $cases->filter(fn (CustodyCase $c) => $mine($c->getAttribute('agency_rider_id'), $c->agency_id, $c->rider_name, $c->left_at ?? $c->created_at)
                 && ($exceptOrderId === null || (int) $c->order_id !== $exceptOrderId));
-            $mySales = $sales->filter(fn ($x) => $mine($x->agency_rider_id ?? null, $x->agency_id, $x->rider_name));
+            $mySales = $sales->filter(fn ($x) => $mine($x->agency_rider_id ?? null, $x->agency_id, $x->rider_name, $x->left_at ?? $x->created_at ?? null));
             // Todo (para el dueño, con la agencia de cada pedido) y lo de esta agencia (lo que ella puede ver)
             $all = $this->reasons($s['name'], $myCases, $mySales, $orderNames, $agencyNames, $self);
             $own = $this->reasons($s['name'], $myCases->filter(fn (CustodyCase $c) => (int) $c->agency_id === $self),
                 $mySales->filter(fn ($x) => (int) $x->agency_id === $self), $orderNames, $agencyNames, $self);
             $foreign = collect($all)->contains(fn (array $r) => collect($r['agencies'])->contains(fn ($a) => $a !== $self));
-            $myIds = array_map(fn ($k) => (int) substr($k, 3), array_keys($identity['ids']));
-            $pass = $events->where('kind', 'pass')->last(fn ($e) => in_array((int) $e->agency_rider_id, $myIds, true) && (string) $e->pass_date === $today);
+            $pass = $events->where('kind', 'pass')->last(fn ($e) => $rowId !== null && (int) $e->agency_rider_id === $rowId && (string) $e->pass_date === $today);
             $ask = $events->where('kind', 'ask')->last(fn ($e) => $s['row'] && (int) $e->agency_rider_id === (int) $s['row']->id);
             $out[$s['key']] = $this->result($s, $all, $own, $foreign, $on, $state, $pass, $ask);
-        }
-
-        return $out;
-    }
-
-    /**
-     * Quién es «el mismo» motorizado de cada uno: los ids de la lista (ids) y los pares «agencia|nombre» (pairs) con que se
-     * reconocen las piezas de antes de la S6 (y los nombres de antes de corregirlos). Motorizado sin teléfono (dueño,
-     * 15/12/2026): todo dentro de su agencia, por su nombre; el cruce por teléfono entre agencias se fue con el teléfono.
-     *
-     * @return array<string, array{ids: array<string, true>, pairs: array<string, true>}>
-     */
-    private function identities(array $subjects): array
-    {
-        $out = [];
-        $rows = collect($subjects)->pluck('row')->filter();
-        if (!AgencyRiderList::ready() || $rows->isEmpty()) {
-            foreach ($subjects as $s) {
-                $out[$s['key']] = ['ids' => [], 'pairs' => [$s['agency_id'] . '|' . AgencyRiders::key($s['name']) => true]];
-            }
-
-            return $out;
-        }
-
-        // Los de su agencia con su mismo nombre (también los quitados), con sus nombres de antes de corregirlos
-        $agencyRows = AgencyRider::whereIn('agency_id', $rows->pluck('agency_id')->unique()->all())->get();
-        $edits = $agencyRows->isEmpty() ? collect() : AgencyRiderEvent::whereIn('agency_rider_id', $agencyRows->pluck('id')->all())->where('kind', 'edit')
-            ->get(['agency_rider_id', 'data'])->groupBy('agency_rider_id');
-        foreach ($subjects as $s) {
-            $pairs = [$s['agency_id'] . '|' . AgencyRiders::key($s['name']) => true];
-            $ids = [];
-            if ($s['row']) {
-                $key = AgencyRiders::key($s['row']->name);
-                $members = $agencyRows->filter(fn (AgencyRider $r) => (int) $r->agency_id === (int) $s['row']->agency_id
-                    && ((int) $r->id === (int) $s['row']->id || AgencyRiders::key($r->name) === $key))->values();
-                if (!$members->contains(fn (AgencyRider $r) => (int) $r->id === (int) $s['row']->id)) {
-                    $members->push($s['row']);
-                }
-                foreach ($members as $r) {
-                    $ids['id:' . $r->id] = true;
-                    $pairs[$r->agency_id . '|' . AgencyRiders::key($r->name)] = true;
-                    foreach ($edits[$r->id] ?? [] as $e) {
-                        if (!empty($e->data['name'])) {
-                            $pairs[$r->agency_id . '|' . AgencyRiders::key((string) $e->data['name'])] = true;
-                        }
-                    }
-                }
-            }
-            $out[$s['key']] = ['ids' => $ids, 'pairs' => $pairs];
         }
 
         return $out;
@@ -401,23 +364,24 @@ final class RiderBrakes
             return collect();
         }
         $columns = ['order_id', 'agency_id', 'rider_name', 'decided_at'];
-        if (Schema::hasColumn('delivery_checks', 'agency_rider_id')) {
-            $columns[] = 'agency_rider_id';
+        // Arreglo de la .232: cuándo salió con él (RiderOwners: el nombre suelto es de la fila que lo tenía entonces)
+        foreach (['agency_rider_id', 'left_at', 'created_at'] as $column) {
+            if (Schema::hasColumn('delivery_checks', $column)) {
+                $columns[] = $column;
+            }
         }
 
         return DB::table('delivery_checks')->whereIn('agency_id', $agencies)->where('decision', 'charge')->where('decided_at', '>=', $since)
             ->orderBy('id')->get($columns);
     }
 
+    /** Arreglo de la .232: el que ya lleva el pedido es el mismo motorizado (su fila; o el mismo nombre suelto), RiderOwners. */
     private function sameRider(Order $order, string $name, ?AgencyRider $row): bool
     {
-        $current = $order->getOriginal('agency_rider_id');
-        if ($row && $current !== null) {
-            return (int) $current === (int) $row->id;
-        }
         $currentName = $order->getOriginal('rider_name');
 
-        return $currentName !== null && AgencyRiders::key((string) $currentName) === AgencyRiders::key($name);
+        return $currentName !== null && (new RiderOwners())->same((int) $order->agency_id,
+            [$order->getOriginal('agency_rider_id'), (string) $currentName, $order->getOriginal('rider_at')], [$row?->id, $name, now()]);
     }
 
     /** Revisión de la S7: el motorizado se anotó en este pedido hoy (hora de Venezuela). */

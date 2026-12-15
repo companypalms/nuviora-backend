@@ -182,7 +182,10 @@ final class AgencyRiderList
         });
     }
 
-    /** Corrige el nombre (queda anotado cómo era: el freno lo sigue reconociendo por su nombre de antes). */
+    /**
+     * Corrige el nombre (queda anotado cómo era). Arreglo de la .232: lo que salió solo con su nombre de antes sigue siendo suyo
+     * (RiderOwners), y si después la agencia agrega a otro con ese nombre, el nuevo no hereda lo de antes de existir.
+     */
     public function edit(AgencyRider $rider, mixed $rawName, ?User $by): array
     {
         $name = AgencyRiders::clean($rawName);
@@ -250,12 +253,16 @@ final class AgencyRiderList
         return ['id' => (int) $r->id, 'name' => $r->name];
     }
 
-    /** Las piezas que el motorizado todavía tiene que traer a esta agencia (abiertas, también lo que «Falta»). */
+    /**
+     * Las piezas que el motorizado todavía tiene que traer a esta agencia (abiertas, también lo que «Falta»). Arreglo de la .232:
+     * solo las suyas (RiderOwners: su fila, o lo que salió solo con su nombre cuando lo tenía), no las de otro con su mismo
+     * nombre de hoy.
+     */
     public function piecesOut(AgencyRider $rider): int
     {
-        $key = AgencyRiders::key($rider->name);
-        $mine = fn (CustodyCase $c) => ($c->getAttribute('agency_rider_id') !== null && (int) $c->getAttribute('agency_rider_id') === (int) $rider->id)
-            || ($c->getAttribute('agency_rider_id') === null && $c->rider_name !== null && AgencyRiders::key((string) $c->rider_name) === $key);
+        $owners = (new RiderOwners())->load([(int) $rider->agency_id]);
+        $mine = fn (CustodyCase $c) => $owners->owner((int) $c->agency_id, $c->getAttribute('agency_rider_id'), $c->rider_name, $c->left_at ?? $c->created_at)
+            === (int) $rider->id;
         $open = CustodyCase::where('agency_id', $rider->agency_id)->whereIn('kind', CustodyCases::RIDER_KINDS)->whereIn('status', CustodyCases::OPEN)->get()
             ->filter($mine)->sum(fn (CustodyCase $c) => $c->remaining());
         $owed = CustodyCase::where('agency_id', $rider->agency_id)->whereIn('owed_state', CustodyCases::OWED_OPEN)->where('owed_qty', '>', 0)->get()
@@ -264,18 +271,22 @@ final class AgencyRiderList
         return (int) ($open + $owed);
     }
 
-    /** Los pedidos de la agencia que el motorizado lleva ahora («Asignado a repartidor» o «En ruta»). */
+    /**
+     * Los pedidos de la agencia que el motorizado lleva ahora («Asignado a repartidor» o «En ruta»). Arreglo de la .232: los que
+     * salieron con su fila (o solo con su nombre cuando lo tenía); el pedido que salió con «Pedro» de la fila que hoy se llama
+     * «Pedro G.» no es del «Pedro» nuevo.
+     */
     private function ordersOut(AgencyRider $rider): array
     {
         $statuses = DB::table('statuses')->whereIn('description', HoldRelease::STREET)->pluck('id')->all();
         if ($statuses === []) {
             return [];
         }
-        $key = AgencyRiders::key($rider->name);
+        $owners = (new RiderOwners())->load([(int) $rider->agency_id]);
 
         return Order::where('agency_id', $rider->agency_id)->whereIn('status_id', $statuses)->whereNotNull('rider_name')->get()
-            ->filter(fn (Order $o) => ($o->getAttribute('agency_rider_id') !== null && (int) $o->getAttribute('agency_rider_id') === (int) $rider->id)
-                || AgencyRiders::key((string) $o->rider_name) === $key)
+            ->filter(fn (Order $o) => $owners->owner((int) $o->agency_id, $o->getAttribute('agency_rider_id'), $o->rider_name, $o->getAttribute('rider_at'))
+                === (int) $rider->id)
             ->map(fn (Order $o) => $o->number_label)->values()->all();
     }
 

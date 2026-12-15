@@ -11,6 +11,7 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Notifications\CustodyReminderNotification;
 use App\Services\Agencies\AgencyRiders;
+use App\Services\Agencies\RiderOwners;
 use App\Services\Agencies\WorkingHours;
 use App\Services\Business\Holidays;
 use App\Services\Finance\PurchaseCost;
@@ -177,6 +178,9 @@ class CustodyCases
 
     /** Sin horario, los recordatorios de cada hora salen entre estas horas. */
     public const REMIND_HOURS = ['08:00', '20:00'];
+
+    /** Arreglo de la .232: de quién es cada pieza y su nombre de hoy (se lee una vez por agencia en cada consulta). */
+    private ?RiderOwners $owners = null;
 
     public function __construct(private DefectiveReview $review)
     {
@@ -687,7 +691,7 @@ class CustodyCases
                 $this->markOwed($case, $n);
                 if ($lost && $case->owed_state === 'open') {
                     $this->markOwedMissing($case, 'La agencia había dicho que se perdió en la calle', null, true);
-                } elseif ($street && !$overdue && $this->sameOuting($case, $rider)) {
+                } elseif ($street && !$overdue && $this->sameOuting($case, $rider, $order->getAttribute('agency_rider_id'))) {
                     $this->closeOwed($case, 'same_rider', null, "Volvió a salir el mismo día con {$rider}: es la misma pieza. Se quita sola.");
                 }
             } else {
@@ -706,14 +710,42 @@ class CustodyCases
 
     /**
      * Revisión de la S1: la misma salida del mismo motorizado (salió hoy con él): es la misma pieza. holdQuestion no pregunta y
-     * settleHolds la quita sola.
+     * settleHolds la quita sola. Arreglo de la .232: «el mismo» es la misma fila de «Mis motorizados» (RiderOwners), no el mismo
+     * nombre: si la agencia corrigió «Pedro» a «Pedro G.» y agregó a otro «Pedro», salir con el «Pedro» nuevo no es la misma
+     * salida, y con «Pedro G.», sí.
      */
-    private function sameOuting(CustodyCase $case, ?string $rider): bool
+    private function sameOuting(CustodyCase $case, ?string $rider, mixed $riderId = null): bool
     {
         $tz = config('app.timezone');
 
         return $case->left_at !== null && $case->left_at->copy()->setTimezone($tz)->toDateString() === now()->setTimezone($tz)->toDateString()
-            && $case->rider_name !== null && $rider !== null && AgencyRiders::key((string) $case->rider_name) === AgencyRiders::key($rider);
+            && $case->rider_name !== null && $rider !== null
+            && $this->owners()->same((int) $case->agency_id, [$case->getAttribute('agency_rider_id'), (string) $case->rider_name, $case->left_at], [$riderId, $rider, now()]);
+    }
+
+    /** Arreglo de la .232: de quién es cada pieza (RiderOwners), leído una vez por agencia. */
+    private function owners(): RiderOwners
+    {
+        return $this->owners ??= new RiderOwners();
+    }
+
+    /**
+     * Arreglo de la .232: quién tiene la pieza, con su nombre de HOY («Pedro G.» aunque salió como «Pedro»); la de un nombre
+     * suelto (sin fila de «Mis motorizados»), con el nombre con que salió. Null: sin motorizado anotado.
+     */
+    private function riderLabel(CustodyCase $c): ?string
+    {
+        return $c->rider_name === null ? null
+            : $this->owners()->label((int) $c->agency_id, $c->getAttribute('agency_rider_id'), (string) $c->rider_name, $c->left_at ?? $c->created_at);
+    }
+
+    /** Lo mismo para el motorizado que lleva un pedido ahora. */
+    private function orderRiderLabel(Order $order): ?string
+    {
+        $name = $order->getAttribute('rider_name');
+
+        return $name === null || !$order->agency_id ? $name
+            : $this->owners()->label((int) $order->agency_id, $order->getAttribute('agency_rider_id'), (string) $name, $order->getAttribute('rider_at'));
     }
 
     /** S1: abre «Por confirmar» con las piezas que el pedido aparta, si salió con el motorizado y no tiene una abierta. */
@@ -827,7 +859,7 @@ class CustodyCases
      *   el pedido sale cuando el motorizado traiga la suya.
      * - Regresiones 6: primero se mira si el pedido sale (barato) y después el interruptor.
      */
-    public function holdQuestion(Order $order, ?string $from, ?string $to, ?string $rider): ?array
+    public function holdQuestion(Order $order, ?string $from, ?string $to, ?string $rider, mixed $riderId = null): ?array
     {
         $delivering = $to === OrderStatus::ENTREGADO;
         if ((!$delivering && !in_array($to, HoldRelease::STREET, true)) || in_array($from, HoldRelease::STREET, true) || !self::enabled()) {
@@ -835,7 +867,7 @@ class CustodyCases
         }
         $rider = AgencyRiders::clean($rider);
         $cases = CustodyCase::where('order_id', $order->id)->where('kind', self::HOLD)->whereIn('status', self::OPEN)->where('status', '!=', 'missing')
-            ->orderBy('id')->get()->filter(fn (CustodyCase $c) => !$this->sameOuting($c, $rider))->values();
+            ->orderBy('id')->get()->filter(fn (CustodyCase $c) => !$this->sameOuting($c, $rider, $riderId))->values();
         if ($cases->isEmpty()) {
             return null;
         }
@@ -853,7 +885,7 @@ class CustodyCases
             'product' => $this->pieceLabel($c->product_id, null),
             'size' => $c->variant_id ? (string) ProductVariant::whereKey($c->variant_id)->value('title') : null,
             'quantity' => $c->remaining(),
-            'rider' => $c->rider_name,
+            'rider' => $this->riderLabel($c), // arreglo de la .232: su nombre de hoy
             'left' => $c->left_at ? $this->near($c->left_at) : null,
             'said' => $c->no_reason ? self::REASONS[$c->no_reason] . ($c->no_note ? ": {$c->no_note}" : '') : null,
             'other_on_shelf' => $this->onShelf($c->warehouse_id, $c->product_id, $c->variant_id) >= $c->remaining(),
@@ -1166,8 +1198,10 @@ class CustodyCases
                 $since = $stint;
             }
             $fresh = $rider !== null && $riderAt !== null && $since !== null && $riderAt->gte($since);
+            // Arreglo de la .232: el mismo motorizado es la misma fila de «Mis motorizados» (RiderOwners), no el mismo nombre
             $sameRider = $fresh && $case->rider_name !== null && $case->no_reason !== 'lost_street'
-                && AgencyRiders::key($rider) === AgencyRiders::key((string) $case->rider_name);
+                && $this->owners()->same((int) $case->agency_id, [$case->getAttribute('agency_rider_id'), (string) $case->rider_name, $case->left_at ?? $case->created_at],
+                    [$order->getAttribute('agency_rider_id'), $rider, $riderAt]);
             // S1 (inventario-4, adelantado con el «sí» del dueño del 15/12/2026): una pieza vencida nunca se da por recuperada
             // sola. Si el pedido la volvió a usar después de su plazo, salir con el mismo motorizado no la quita: sigue
             // preguntando «¿ya te la trajo?» hasta que la agencia (o el dueño) la confirme
@@ -2264,7 +2298,8 @@ class CustodyCases
             ->filter(fn ($o) => (int) Order::whereKey($o['id'])->value('agency_id') === $agencyId && $o['since_at'] < now()->startOfDay()->timestamp)
             ->values();
         // .224: con el motorizado anotado de cada pedido
-        $riders = $street->isEmpty() ? collect() : Order::whereIn('id', $street->pluck('id')->all())->get()->pluck('rider_name', 'id');
+        // Arreglo de la .232: con su nombre de hoy
+        $riders = $street->isEmpty() ? collect() : Order::whereIn('id', $street->pluck('id')->all())->get()->mapWithKeys(fn (Order $o) => [$o->id => $this->orderRiderLabel($o)]);
         $street = $street->map(fn ($o) => $o + ['rider' => $riders[$o['id']] ?? null])->all();
 
         return ['pieces' => $cases->map(fn (CustodyCase $c) => $this->present($c))->values()->all(), 'street' => $street];
@@ -2508,7 +2543,9 @@ class CustodyCases
             'client' => (string) ($order?->client?->first_name ?? ''),
             'agency_id' => (int) $c->agency_id,
             'agency' => (string) (User::whereKey($c->agency_id)->value('names') ?? ''),
-            'rider' => $c->rider_name, // .224: quién tenía la pieza al abrirse (null: «Sin motorizado anotado»)
+            // .224: quién tenía la pieza al abrirse (null: «Sin motorizado anotado»). Arreglo de la .232: con su nombre de hoy
+            // («Pedro G.» si la agencia lo corrigió), el mismo que dicen la barra y «Mis motorizados»
+            'rider' => $this->riderLabel($c),
             'product' => $this->pieceLabel($c->product_id, null),
             'size' => $c->variant_id ? (string) ProductVariant::whereKey($c->variant_id)->value('title') : null,
             'remaining' => $c->remaining(),
@@ -2656,7 +2693,7 @@ class CustodyCases
                 'order_id' => (int) $order->id,
                 'order' => $order->number_label,
                 'agency' => (string) ($names[$order->agency_id] ?? ''),
-                'rider' => $order->getAttribute('rider_name'), // .224
+                'rider' => $this->orderRiderLabel($order), // .224; arreglo de la .232: su nombre de hoy
                 'status' => (string) $st[$order->status_id],
                 'pieces' => (int) $held->sum('quantity'),
                 'products' => $held->map(fn ($h) => $this->pieceLabel($h['product_id'], $h['variant_id']) . ($h['quantity'] > 1 ? " ×{$h['quantity']}" : ''))->implode(', '),

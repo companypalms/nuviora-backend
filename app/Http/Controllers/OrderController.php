@@ -840,7 +840,9 @@ class OrderController extends Controller
         // solo si el pedido de verdad se guarda (B3: CustodyCases::queueAnswer, la aplica settleHolds al moverse el pedido).
         $custody = app(\App\Services\Inventory\CustodyCases::class);
         $holdRider = $departure['set'] ? $departure['name'] : $order->getAttribute('rider_name');
-        $holdAsk = $custody->holdQuestion($order, Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $holdRider);
+        // Arreglo de la .232: «el mismo motorizado» es la misma fila de «Mis motorizados», no el mismo nombre
+        $holdRiderId = $departure['set'] ? ($departure['rider_id'] ?? null) : $order->getAttribute('agency_rider_id');
+        $holdAsk = $custody->holdQuestion($order, Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $holdRider, $holdRiderId);
         if ($holdAsk) {
             $answer = $request->input('street_hold_answer');
             if ($answer === 'not_back' && ($problem = $custody->notBackProblem($holdAsk))) {
