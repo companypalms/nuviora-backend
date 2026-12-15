@@ -56,6 +56,12 @@ class AgencyHolds
         if (!in_array($c->status, CustodyCases::OPEN, true)) {
             return false;
         }
+        // Cierre de la .230 (con la P1S2, S2): la que llegó dañada sí volvió (está en la bodega, en revisión, con su foto) y la
+        // decide el dueño aparte. Sigue abierta («missing», con damaged_at), pero no es una pieza que no volvió: no se retiene,
+        // no es la segunda señal de una venta no reportada y el cobro de esa venta no la cierra
+        if ($c->damaged_at !== null) {
+            return false;
+        }
 
         return $c->status === 'missing' || $c->no_reason === 'client_has'
             || ($c->status === 'late' && $c->late_at && Carbon::parse($c->late_at)->lt(now()->startOfDay()));

@@ -705,7 +705,8 @@ class DeliveryQuestion
             return null;
         }
 
-        return $cases->every(fn (CustodyCase $k) => !in_array($k->status, CustodyCases::OPEN, true));
+        // Cierre de la .230 (con la P1S2, S2): la que llegó dañada sí volvió, aunque siga abierta hasta que decida el dueño
+        return $cases->every(fn (CustodyCase $k) => !in_array($k->status, CustodyCases::OPEN, true) || $k->damaged_at !== null);
     }
 
     /**

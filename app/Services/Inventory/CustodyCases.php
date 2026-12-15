@@ -1891,7 +1891,7 @@ class CustodyCases
         }
         // P1S2 (S2): la que llegó dañada ya está en el estante, en revisión
         if ($case->damaged_at !== null && $decision !== 'wait') {
-            return $this->decideDamaged($case, $decision, $by, $note, $amount);
+            return $this->decideDamaged($case, $decision, $by, $note, $amount, $coveredBy);
         }
         if ($decision === 'found') {
             $result = $this->arrive($case, $case->remaining(), false, $by, $note ?? 'apareció', 'found');
@@ -1950,7 +1950,7 @@ class CustodyCases
      *
      * @return array{ok: bool, message: string}
      */
-    private function decideDamaged(CustodyCase $case, string $decision, int $by, ?string $note, ?float $amount): array
+    private function decideDamaged(CustodyCase $case, string $decision, int $by, ?string $note, ?float $amount, ?int $coveredBy = null): array
     {
         $n = $case->remaining();
         $variant = $case->variant_id ? ProductVariant::find($case->variant_id) : null;
@@ -1977,7 +1977,14 @@ class CustodyCases
                 return ['ok' => false, 'message' => $result['message']];
             }
             $case->status = $charge ? 'charged' : 'lost';
-            if ($charge) {
+            // Cierre de la .230 (con la CLIENTE de la .229): si la venta no reportada de ese pedido ya se cobró, la dañada va con
+            // ese mismo cobro, como cualquier pieza del pedido (un solo descuento por pedido: UnreportedSales::saleChargeFor)
+            if ($charge && !$coveredBy) {
+                $coveredBy = \App\Services\Clients\UnreportedSales::saleChargeFor($case);
+            }
+            if ($charge && $coveredBy) {
+                $this->event($case, 'charged', 'Se cobra con la venta no reportada de este pedido (un solo descuento).', $by, ['charge_id' => $coveredBy]);
+            } elseif ($charge) {
                 $row = app(AgencyCharges::class)->create($case, $n, $amount, $by, "{$source} · llegó dañada");
                 $this->event($case, 'charged', 'Por descontar a la agencia: ' . $this->money((float) $row->amount_usd) . ' (precio de venta).', $by, ['charge_id' => $row->id]);
             }
@@ -1993,6 +2000,11 @@ class CustodyCases
             default => 'El dueño: llegó dañada, se le descuenta a la agencia en su cierre.',
         } . ($note ? " {$note}" : ''), $by);
         $case->save();
+        // Cierre de la .230 (con la CLIENTE de la .229): como en decide(), lo retenido de la agencia se pone al día en el momento
+        // (si esta pieza se retuvo cuando estaba vencida, antes de llegar dañada, se suelta ahora)
+        if (AgencyHolds::enabled()) {
+            app(AgencyHolds::class)->syncAgency((int) $case->agency_id);
+        }
 
         return ['ok' => true, 'message' => "{$label}: listo."];
     }
@@ -2282,15 +2294,9 @@ class CustodyCases
             $out[$key]['sales_value'] = round($out[$key]['sales_value'] + $sales->sum('amount_usd'), 2);
             $out[$key]['overflow'] = $overflow;
         }
-        // P1S2 (P1): lo que faltaba y el dueño descontó a la agencia en los últimos 7 días
-        $owedCharged = CustodyCase::where('owed_closed_how', 'charged')->where('owed_closed_at', '>=', now()->subDays(7))->get();
-        $names = $names->union(User::whereIn('id', $owedCharged->pluck('agency_id')->unique()->all())->pluck('names', 'id'));
-        foreach ($owedCharged->groupBy('agency_id') as $agencyId => $group) {
-            $key = (string) ($names[$agencyId] ?? $agencyId);
-            $out[$key] ??= ['open' => 0, 'open_value' => 0.0, 'charged' => 0, 'charged_value' => 0.0];
-            $out[$key]['charged'] += (int) $group->sum('owed_qty');
-            $out[$key]['charged_value'] = round($out[$key]['charged_value'] + $group->sum(fn ($c) => (int) $c->owed_qty * (float) $c->unit_cost_usd), 2);
-        }
+        // P1S2 (P1): la «Falta» que el dueño descontó a la agencia ya está arriba, en sus descuentos pendientes (AgencyCharges, al
+        // precio de venta). Cierre de la .230: antes se sumaba aparte (los últimos 7 días, al costo) y, con la CLIENTE de la .229,
+        // se contaba dos veces
 
         return $out;
     }
