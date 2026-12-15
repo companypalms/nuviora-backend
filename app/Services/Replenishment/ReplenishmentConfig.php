@@ -42,6 +42,9 @@ class ReplenishmentConfig
         'score_ranges' => ['critical' => 90, 'high' => 70, 'monitor' => 40],     // §82
         'reliability_weights' => ['accuracy' => 60, 'stockout' => 25, 'excess' => 15], // §102
         'auto_plan_before_route' => 0,  // §66, §107: generar el plan solo la noche antes de un día de ruta; apagado
+        // Ajuste del dueño 1 (15/12/2026): los traslados de «Por conseguir» se crean solos al registrar la compra
+        // (ToGetTransfers). Apagado de partida; la migración 2026_12_15_160000 lo enciende al publicar
+        'to_get_transfers' => 0,
         // R8: propuestos a Fran (infra/modulo5/mensaje-para-fran-punto-8.txt) y aprobados por él ("Perfecto")
         'paused_demand_pct' => 50,    // §13: Pausado = forecast conservador
         'excess_multiplier' => 2,     // §73, §78: Exceso = más de N veces la cobertura objetivo
@@ -278,6 +281,7 @@ class ReplenishmentConfig
             'dead_stock_days' => [1, 365, 'Stock muerto'],
             'trend_stable_pct' => [1, 100, 'Tendencia estable'],
             'auto_plan_before_route' => [0, 1, 'Plan automático'],
+            'to_get_transfers' => [0, 1, 'Traslados de «Por conseguir»'],
         ];
         foreach ($ranges as $key => [$min, $max, $label]) {
             if ($s[$key] < $min || $s[$key] > $max) {

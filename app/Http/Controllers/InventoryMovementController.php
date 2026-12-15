@@ -432,8 +432,9 @@ class InventoryMovementController extends Controller
             \App\Services\Finance\InventoryPurchases::MESSAGES + ['total_amount.required' => 'Escribe cuánto costó la compra en total.'],
         )->validate();
 
+        $purchases = app(\App\Services\Finance\InventoryPurchases::class);
         try {
-            $created = app(\App\Services\Finance\InventoryPurchases::class)->create($purchase + [
+            $created = $purchases->create($purchase + [
                 'product_id' => (int) $request->product_id,
                 'warehouse_id' => (int) $request->to_warehouse_id,
                 'quantity' => (int) $request->quantity,
@@ -448,7 +449,8 @@ class InventoryMovementController extends Controller
         }
         return response()->json([
             'success' => true,
-            'message' => \App\Services\Finance\InventoryPurchases::receivedMessage($created, 'registrada'),
+            // ajuste del dueño 1 (15/12/2026): y lo que pasó con los traslados de «Por conseguir»
+            'message' => \App\Services\Finance\InventoryPurchases::receivedMessage($created, 'registrada') . (($note = $purchases->toGetNote()) ? " {$note}" : ''),
             'purchase' => $created->toPayload(),
         ], 201);
     }

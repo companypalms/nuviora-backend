@@ -79,6 +79,9 @@ namespace App\Services\Replenishment;
  *   programa con la (A) de la pregunta 1 mientras contesta). Los arma un plan cuando la compra ya llegó: un almacén solo
  *   presta lo que tiene hoy (.211), así que mientras esa compra esté por recibir el plan vuelve a pedir lo de los otros
  *   almacenes (revisión del 15/12/2026; la pantalla y «Por conseguir» lo avisan).
+ *   Ajuste del dueño 1 (15/12/2026: eligió la (B)): con el interruptor encendido ('to_get_transfers' en el input, de
+ *   ToGetTransfers::on()), esos traslados quedan «por armar» al aprobar y se crean solos cuando el dueño registra la compra
+ *   (Replenishment\ToGetTransfers); el aviso lo dice. Las cuentas del plan no cambian.
  */
 class PlanEngine
 {
@@ -990,7 +993,9 @@ class PlanEngine
                 $override = $this->in['products'][$pr['product_id']]['receiving_override'] ?? null; // .235: «Llega a» sin proveedor
                 $out[] = ['level' => 'orange', 'title' => $this->in['products'][$pr['product_id']]['name'],
                     'text' => $override !== null && isset($wh[$override])
-                        ? 'Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a ' . $wh[$override]['name'] . ' y el plan la reparte desde ahí cuando llegue.'
+                        ? 'Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a ' . $wh[$override]['name']
+                            // ajuste del dueño 1 (15/12/2026): con el interruptor (ToGetTransfers), sus traslados se crean al registrarla
+                            . (!empty($this->in['to_get_transfers']) ? ' y sus traslados se crean solos cuando registres la compra.' : ' y el plan la reparte desde ahí cuando llegue.')
                         : 'Falta configurar su proveedor y el almacén donde llega (Reabastecimiento › Proveedores): la compra se cuenta en cada almacén que la necesita.'];
             }
         }

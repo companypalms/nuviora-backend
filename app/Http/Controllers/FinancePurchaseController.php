@@ -44,7 +44,8 @@ class FinancePurchaseController extends Controller
         }
 
         return response()->json([
-            'message' => "Compra por recibir: {$purchase->quantity} unidades, llega el {$purchase->expected_at?->format('d/m')}. No suma stock hasta que la recibas.",
+            'message' => "Compra por recibir: {$purchase->quantity} unidades, llega el {$purchase->expected_at?->format('d/m')}. No suma stock hasta que la recibas."
+                . (($note = $this->purchases->toGetNote()) ? " {$note}" : ''), // ajuste del dueño 1 (15/12/2026): los traslados de «Por conseguir»
             'purchase' => $purchase->toPayload(),
         ], 201);
     }

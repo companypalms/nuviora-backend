@@ -12,6 +12,7 @@ use App\Models\Product;
 use App\Models\Supplier;
 use App\Services\Inventory\Receipts;
 use App\Services\InventoryService;
+use App\Services\Replenishment\ToGetTransfers;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -53,8 +54,44 @@ class InventoryPurchases
         'due_date.after_or_equal' => 'El vencimiento no puede ser anterior a hoy.',
     ];
 
-    public function __construct(private InventoryService $inventory, private Payables $payables)
+    /**
+     * Ajuste del dueño 1 (15/12/2026): la marca que pone el plan al crear sus compras (PlanApproval). Esas compras no arman los
+     * traslados de «Por conseguir» (ToGetTransfers): el plan que se está aprobando ya calcula los suyos.
+     */
+    public const FROM_PLAN = 'from_plan';
+
+    public function __construct(private InventoryService $inventory, private Payables $payables, private ToGetTransfers $toGet)
     {
+    }
+
+    /**
+     * Ajuste del dueño 1 (15/12/2026): lo que pasó con los traslados de «Por conseguir» al registrar la última compra
+     * («Se crearon solos 2 traslados…», o el aviso si llega a otro almacén). Null: no había nada que hacer.
+     */
+    public function toGetNote(): ?string
+    {
+        return $this->toGet->lastNote();
+    }
+
+    /**
+     * Ajuste del dueño 1: después de registrar una compra (en su misma transacción), si su producto estaba «Por conseguir»
+     * con traslados «por armar», se crean (ToGetTransfers). $split: lo de cada talla (variant_id => piezas); lo que no tiene
+     * talla va con la clave 0.
+     */
+    private function afterRegister(InventoryPurchase $purchase, array $data, array $split, int $quantity): void
+    {
+        if ($data[self::FROM_PLAN] ?? false) {
+            return;
+        }
+        $bought = [];
+        foreach ($split as $variantId => $n) {
+            $bought[(int) $variantId] = (int) $n;
+        }
+        $rest = $quantity - array_sum($bought);
+        if ($rest > 0) {
+            $bought[0] = ($bought[0] ?? 0) + $rest;
+        }
+        $this->toGet->afterPurchase($purchase, $bought);
     }
 
     /**
@@ -101,6 +138,7 @@ class InventoryPurchases
 
             $this->stockAndDebt($purchase, $supplier, $product, $data, $total, $usd, $credit);
             FinancialAuditLog::record('inventory_purchase_created', 'inventory_purchase', $purchase->id, null, $purchase->fresh()->snapshot());
+            $this->afterRegister($purchase, $data, $this->inventory->variantSplit((int) $product->id, $data['variants'] ?? null, $quantity), $quantity);
 
             return $purchase->fresh(['supplier', 'product', 'warehouse']);
         });
@@ -145,6 +183,7 @@ class InventoryPurchases
             $after = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
             FinancialAuditLog::record('inventory_purchase_ordered', 'inventory_purchase', $purchase->id, null, $after);
             InventoryAuditLog::record('purchase_ordered', 'inventory_purchase', $purchase->id, null, $after);
+            $this->afterRegister($purchase, $data, $variants, $quantity);
 
             return $purchase->fresh(['supplier', 'product', 'warehouse']);
         });
@@ -284,6 +323,7 @@ class InventoryPurchases
             FinancialAuditLog::record('inventory_purchase_ordered', 'inventory_purchase', $purchase->id, null, $after);
             InventoryAuditLog::record('purchase_awaiting_count', 'inventory_purchase', $purchase->id, null, $after);
             Receipts::announce((int) $data['warehouse_id'], "Compra #{$purchase->id}");
+            $this->afterRegister($purchase, $data, $variants, $quantity);
 
             return $purchase->fresh(['supplier', 'product', 'warehouse']);
         });

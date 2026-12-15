@@ -70,6 +70,7 @@ class ReplenishmentConfigController extends Controller
             'dead_stock_days' => 'sometimes|integer',
             'trend_stable_pct' => 'sometimes|numeric',
             'auto_plan_before_route' => 'sometimes|boolean',
+            'to_get_transfers' => 'sometimes|boolean', // ajuste del dueño 1 (15/12/2026): su «apagar»
             'confirm_proposed' => 'sometimes|boolean',
             'reason' => 'nullable|string|max:500',
         ]);

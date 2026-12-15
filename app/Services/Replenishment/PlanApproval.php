@@ -28,6 +28,9 @@ use Illuminate\Validation\ValidationException;
  *   .235, sin los que esperan una compra que todavía no llegó: esas piezas salen de la compra). Si el dueño baja una
  *   compra, los traslados que la reparten bajan en la misma proporción (cada destino, también el que recibe, pierde su
  *   parte).
+ * - Ajuste del dueño 1 (15/12/2026, la (B) de la pregunta 1): sin proveedor, los traslados que reparten la compra desde su
+ *   «Llega a» no bajan a 0: quedan «por armar» (to_build_qty) y se crean solos cuando el dueño registra la compra
+ *   (ToGetTransfers). Con el interruptor apagado, como antes (.217).
  */
 class PlanApproval
 {
@@ -64,6 +67,7 @@ class PlanApproval
             // ---- Compras (§90). .212: una compra por recibir por producto, con todas sus tallas, y un pedido por proveedor ----
             $createdBySku = []; // "producto|variante" => [purchase_id, receiving]
             $wanted = [];       // "proveedor|producto|almacén|fecha" => lo aprobado de cada talla
+            $toGetBySku = [];   // ajuste del dueño (15/12/2026): "producto|variante" => lo aprobado sin proveedor y dónde llega
             foreach ($recPurchases as $rec) {
                 $in = $purchaseIn->get($rec->id);
                 $qty = max(0, (int) ($in['qty'] ?? 0));
@@ -75,6 +79,7 @@ class PlanApproval
                     // .217 (dueño, 07/12/2026): sin proveedor no se frena el plan: queda «Por conseguir» (en «Pedidos») hasta que el
                     // dueño registre la compra; los traslados que la reparten bajan a 0 (abajo) y los calcula el próximo plan
                     $summary['to_get'][] = ['product_id' => (int) $rec->product_id, 'variant_id' => $rec->variant_id ? (int) $rec->variant_id : null, 'qty' => $qty];
+                    $toGetBySku["{$rec->product_id}|" . (int) $rec->variant_id] = ['qty' => $qty, 'recommended' => (int) $rec->recommended_qty, 'receiving' => $receiving];
                 } elseif ($qty > 0) {
                     $label = DB::table('products')->where('id', $rec->product_id)->value('title');
                     if (!Supplier::whereKey($supplierId)->exists()) {
@@ -114,6 +119,8 @@ class PlanApproval
                 $purchase = $this->purchases->createPending([
                     'supplier_id' => (int) $supplierId, 'product_id' => (int) $productId, 'warehouse_id' => (int) $receiving, 'quantity' => $qty,
                     'variants' => $variants ?: null, 'total_amount' => round($total, 2), 'currency' => 'USD', 'expected_at' => $expected, 'notes' => $note,
+                    // ajuste del 15/12/2026: la compra que nace del plan no arma los traslados de «Por conseguir» de otro plan
+                    InventoryPurchases::FROM_PLAN => true,
                 ]);
                 DB::table('inventory_purchases')->where('id', $purchase->id)->update(['purchase_batch_id' => $batches[$supplierId]['id']]);
                 DB::table('forecast_purchase_recommendations')->whereIn('id', array_map(fn ($it) => $it['rec']->id, $items))->update(['inventory_purchase_id' => $purchase->id]);
@@ -135,9 +142,35 @@ class PlanApproval
             $problems = [];
             $used = [];
             $summary['adjusted'] = [];
+            $toBuildOn = ToGetTransfers::on();
             foreach ($recTransfers as $rec) {
                 $in = $transferIn->get($rec->id);
                 $qty = max(0, (int) ($in['qty'] ?? 0));
+                // Ajuste del dueño 1 (15/12/2026): el traslado que reparte una compra «Por conseguir» desde su «Llega a» no se
+                // crea ahora (no hay compra todavía): queda «por armar» con lo aprobado (bajado como en la .209 si se aprobó
+                // comprar menos de lo recomendado) y se crea solo al registrar la compra (ToGetTransfers). Apagado: baja a 0 (.217)
+                $toBuild = null;
+                $toGet = $toGetBySku["{$rec->product_id}|" . (int) $rec->variant_id] ?? null;
+                if ($rec->depends_on_purchase && $qty > 0 && $toGet !== null && $toBuildOn) {
+                    $from = (int) ($in['from_warehouse_id'] ?? $rec->from_warehouse_id);
+                    $to = (int) ($in['to_warehouse_id'] ?? $rec->to_warehouse_id);
+                    $build = $toGet['recommended'] > 0 && $toGet['qty'] < $toGet['recommended']
+                        ? min($qty, intdiv((int) $rec->quantity * $toGet['qty'], $toGet['recommended'])) : $qty;
+                    // Lo que no podría salir (el mismo almacén, uno inactivo o una ciudad donde no se vende) no frena el plan
+                    // (.217: «Por conseguir» nunca frena): queda como antes, en 0
+                    $cityTo = $active[$to] ?? null;
+                    $valid = $toGet['receiving'] && $from === (int) $toGet['receiving'] && $from !== $to && $active->has($from) && $active->has($to)
+                        && !($cityTo !== null && ProductCityAvailability::where('product_id', $rec->product_id)->where('city_id', $cityTo)->where('is_available', false)->exists());
+                    if ($valid && $build > 0) {
+                        if ($build !== $qty) {
+                            $summary['adjusted'][] = ['transfer_rec' => (int) $rec->id, 'from' => $qty, 'to' => $build];
+                        }
+                        $toBuild = $build;
+                        $summary['to_build'][] = ['transfer_rec' => (int) $rec->id, 'product_id' => (int) $rec->product_id,
+                            'variant_id' => $rec->variant_id ? (int) $rec->variant_id : null, 'from' => $from, 'to' => $to, 'qty' => $build];
+                        $qty = 0; // no se crea ahora
+                    }
+                }
                 // .209: si se bajó la compra que reparte, el traslado baja en la misma proporción
                 if ($rec->depends_on_purchase && $qty > 0) {
                     $sku = "{$rec->product_id}|" . (int) $rec->variant_id;
@@ -184,7 +217,7 @@ class PlanApproval
                 }
                 DB::table('forecast_transfer_recommendations')->where('id', $rec->id)->update([
                     'approved_qty' => $qty, 'approved_from_warehouse_id' => $from, 'approved_to_warehouse_id' => $to, 'updated_at' => now(),
-                ]);
+                ] + (ToGetTransfers::ready() ? ['to_build_qty' => $toBuild] : []));
                 $summary['transfers'][] = ['product_id' => $rec->product_id, 'variant_id' => $rec->variant_id, 'from' => $from, 'to' => $to,
                     'recommended' => $rec->quantity, 'approved' => $qty];
             }

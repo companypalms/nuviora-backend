@@ -121,7 +121,7 @@ class PurchaseTool extends ChangeTool
         $purchase = self::guard(fn () => $this->purchases->create($payload['data']));
 
         return new Outcome(
-            InventoryPurchases::receivedMessage($purchase, 'registrada'),
+            InventoryPurchases::receivedMessage($purchase, 'registrada') . (($note = $this->purchases->toGetNote()) ? " {$note}" : ''), // ajuste del dueño 1 (15/12/2026)
             ['label' => 'Ver el inventario', 'to' => '/inventory'],
         );
     }

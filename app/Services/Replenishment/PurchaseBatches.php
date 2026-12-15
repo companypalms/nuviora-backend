@@ -63,13 +63,20 @@ class PurchaseBatches
         $bought = DB::table('inventory_purchases')->whereIn('product_id', $rows->pluck('product_id')->unique())
             ->where('status', '<>', InventoryPurchase::CANCELLED)->where('created_at', '>=', $plan->approved_at)->pluck('product_id')->flip();
         $sizes = DB::table('product_variants')->whereIn('product_id', $rows->pluck('product_id')->unique())->pluck('title', 'id');
-        $warehouses = DB::table('warehouses')->whereIn('id', $rows->pluck('approved_receiving_warehouse_id')->filter()->unique())->pluck('name', 'id');
+        // Ajuste del dueño 1 (15/12/2026): los traslados «por armar» de cada producto, que se crean solos al registrar la compra
+        $toBuild = ToGetTransfers::on() ? DB::table('forecast_transfer_recommendations')->where('forecast_id', $plan->id)->whereIn('product_id', $rows->pluck('product_id')->unique())
+            ->where('to_build_qty', '>', 0)->whereNull('built_at')->get(['product_id', 'approved_to_warehouse_id', 'to_build_qty'])->groupBy('product_id') : collect();
+        $warehouses = DB::table('warehouses')->whereIn('id', $rows->pluck('approved_receiving_warehouse_id')->filter()
+            ->merge($toBuild->flatten()->pluck('approved_to_warehouse_id'))->unique())->pluck('name', 'id');
 
         return $rows->reject(fn ($r) => isset($bought[$r->product_id]))->groupBy('product_id')->map(fn ($g) => [
             'product_id' => (int) $g->first()->product_id, 'product' => $g->first()->showable_name ?: $g->first()->title,
             'quantity' => (int) $g->sum('approved_qty'), 'forecast_id' => (int) $plan->id, 'approved_at' => substr((string) $plan->approved_at, 0, 16),
             'sizes' => $this->sizes($g->filter(fn ($r) => $r->variant_id)->mapWithKeys(fn ($r) => [(int) $r->variant_id => (int) $r->approved_qty])->all(), $sizes),
             'warehouse' => ($wid = $g->pluck('approved_receiving_warehouse_id')->filter()->first()) ? ($warehouses[$wid] ?? null) : null, // .235
+            // ajuste del dueño 1: a dónde va cada parte («10 a Bodega Agencia: PYP»), que se crea sola al registrar la compra
+            'transfers' => ($toBuild->get($g->first()->product_id) ?? collect())->groupBy('approved_to_warehouse_id')
+                ->map(fn ($t, $to) => ['to' => $warehouses[$to] ?? null, 'quantity' => (int) $t->sum('to_build_qty')])->values()->all(),
         ])->values()->all();
     }
 

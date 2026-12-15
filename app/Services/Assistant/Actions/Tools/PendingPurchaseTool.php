@@ -90,7 +90,8 @@ class PendingPurchaseTool extends ChangeTool
         $purchase = PurchaseTool::guard(fn () => $this->purchases->createPending($payload['data']));
 
         return new Outcome(
-            "Compra por recibir anotada: {$purchase->quantity} unidades, llega el " . $purchase->expected_at?->format('d/m') . '. No suma stock hasta que la recibas.',
+            "Compra por recibir anotada: {$purchase->quantity} unidades, llega el " . $purchase->expected_at?->format('d/m') . '. No suma stock hasta que la recibas.'
+                . (($note = $this->purchases->toGetNote()) ? " {$note}" : ''), // ajuste del dueño 1 (15/12/2026): los traslados de «Por conseguir»
             ['label' => 'Ver el inventario', 'to' => '/inventory'],
         );
     }

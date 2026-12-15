@@ -69,8 +69,9 @@ class PlanService
     {
         $row = DB::table('inventory_forecasts')->where('id', $id)->first(['id', 'input']);
         abort_if(!$row, 404);
-        $plan = $this->decorate($this->engine->compute($this->inputOf($row) + ['constraints' => $constraints]));
+        $plan = $this->decorate($this->engine->compute($this->inputOf($row) + ['constraints' => $constraints, 'to_get_transfers' => ToGetTransfers::on()]));
         $plan['free'] = app(PlanApproval::class)->freeMap($plan['transfers']);
+        $plan['to_get_transfers'] = ToGetTransfers::on(); // ajuste del dueño 1 (15/12/2026): «Se crea solo cuando registres la compra»
 
         return $plan;
     }
@@ -88,7 +89,7 @@ class PlanService
             throw ValidationException::withMessages(['plan' => 'Este plan ya no vale (' . mb_strtolower(self::STATE_TEXT[$state]) . '): genera uno nuevo.']);
         }
         $input = $this->inputOf($row);
-        $plan = $this->decorate($this->engine->compute($input + ['constraints' => $constraints]));
+        $plan = $this->decorate($this->engine->compute($input + ['constraints' => $constraints, 'to_get_transfers' => ToGetTransfers::on()]));
         $parent = json_decode((string) $row->result, true) ?: [];
         $plan['pending_settings'] = $parent['pending_settings'] ?? [];
         $plan['overdue_purchases'] = $parent['overdue_purchases'] ?? [];
@@ -240,7 +241,9 @@ class PlanService
             'state' => self::state($row), 'state_text' => self::STATE_TEXT[self::state($row)],
             // .213: la versión del dueño (de qué plan nace y qué cambió) y si se puede cambiar (los de antes no guardaron sus datos)
             'parent_id' => $row->parent_id ? (int) $row->parent_id : null, 'constraints' => $row->constraints ? json_decode($row->constraints, true) : null,
-            'editable' => (bool) $row->editable] + $plan;
+            'editable' => (bool) $row->editable,
+            // ajuste del dueño 1 (15/12/2026): los traslados de una compra sin proveedor se crean solos al registrarla
+            'to_get_transfers' => ToGetTransfers::on()] + $plan;
     }
 
     /** La lista de planes generados, el más nuevo primero. */
