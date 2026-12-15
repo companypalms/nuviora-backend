@@ -87,7 +87,7 @@ class AttentionManualController extends Controller
             return response()->json(['message' => 'Escribe la respuesta corregida.', 'errors' => ['text' => ['Escribe la respuesta corregida.']]], 422);
         }
         // las reglas que no tienen excepción valen también para lo que escribe el dueño: al cliente nunca dólares ni la tasa, y
-        // nunca se le dice que es una IA (ni que es una persona)
+        // nunca se le dice que es una IA (ni que es una persona); «automático», los médicos o las garantías solo avisan
         $broken = $data['action'] === 'correct' ? array_values(array_intersect(ManualWriter::checks($text), [ManualWriter::WARN_DOLLARS, ManualWriter::WARN_AI])) : [];
         if ($broken !== []) {
             $message = in_array(ManualWriter::WARN_DOLLARS, $broken, true)
@@ -169,8 +169,17 @@ class AttentionManualController extends Controller
         ];
     }
 
+    /**
+     * Un tema para la pantalla. Los «Ojo» son de lo que escribió la IA; si el dueño lo corrigió, se miran sobre su texto (lo
+     * que la IA proponía sigue en «La IA proponía…»): solo un precio escrito, porque los dólares y «soy una IA» ya no se
+     * pueden guardar, y lo que el dueño promete es suyo.
+     */
     private static function itemJson(AttentionManualItem $i, array $names): array
     {
+        $corrected = $i->status === AttentionManualItem::CORRECTED;
+        $warnings = $corrected ? array_values(array_intersect(ManualWriter::checks((string) $i->owner_text), [ManualWriter::WARN_PRICE]))
+            : ($i->warning ? array_values(array_filter(explode("\n", $i->warning))) : []);
+
         return [
             'id' => $i->id,
             'kind' => $i->kind,
@@ -183,8 +192,8 @@ class AttentionManualController extends Controller
             'seen' => (int) $i->seen,
             'seen_delivered' => (int) $i->seen_delivered,
             'seen_cancelled' => (int) $i->seen_cancelled,
-            'warnings' => $i->warning ? array_values(array_filter(explode("\n", $i->warning))) : [],
-            'unknown_numbers' => $i->unknown_numbers ?? [],
+            'warnings' => $warnings,
+            'unknown_numbers' => $corrected ? [] : ($i->unknown_numbers ?? []),
             'status' => $i->status,
             'removed_reason' => $i->removed_reason,
             'example' => (bool) ($i->run?->example),

@@ -175,3 +175,66 @@ it('nada sale ni cambia: ningún WhatsApp, los mensajes y los pedidos quedan igu
     Http::assertNotSent(fn (HttpRequest $r) => !str_contains($r->url(), 'api.openai.com'));   // ni Meta, ni n8n, ni nada que no sea la IA
     expect(AttentionManualRun::first()->status)->toBe('done');
 });
+
+it('lo que inventó la primera lectura no pasa por dato: un número que no está en la conversación ni en la ficha deja su aviso', function () {
+    mdaConversacion(971, 10, 1, 'Entregado', 1, [
+        ['c', 'Está caro', 0],
+        ['v', 'Hoy tiene 10 % de descuento y lo pagas al recibir', 5],
+    ]);
+    // la primera lectura inventa un «50 %» y un «$25»; la que junta los da por buenos (ya están en lo que recibe)
+    mdaIa(['preguntas' => [], 'objeciones' => [['tema' => 'Está caro', 'como_lo_dice' => 'está caro',
+        'respuesta' => 'Hoy tiene 10 % de descuento, y si compras dos, 50 % en el segundo por $25', 'en_ficha' => true]], 'cierre' => '', 'llamada' => ''],
+        ['temas' => [
+            ['tipo' => 'objecion', 'general' => true, 'tema' => 'Está caro', 'como_lo_dice' => '«está caro»',
+                'respuesta' => 'Hoy tiene 10 % de descuento, y el segundo va con 50 % por $25.', 'fuera_de_ficha' => false, 'conversaciones' => ['C1']],
+            ['tipo' => 'objecion', 'general' => true, 'tema' => 'Lo voy a pensar', 'como_lo_dice' => '',
+                'respuesta' => 'Hoy tiene 10 % de descuento.', 'fuera_de_ficha' => false, 'conversaciones' => ['C1']],
+        ]]);
+    mdaLeer();
+    $items = AttentionManualItem::orderBy('id')->get()->keyBy('topic');
+
+    expect($items['Está caro']->unknown_numbers)->toBe(['$25', '50 %'])
+        ->and($items['Lo voy a pensar']->unknown_numbers)->toBeNull();                        // el 10 % sí estaba en la conversación
+    $sent = collect(Http::recorded())->map(fn ($p) => $p[0]->data())->firstWhere('text.format.name', 'manual_atencion');
+    expect(json_encode($sent, JSON_UNESCAPED_UNICODE))->not->toContain('invented')               // lo inventado es del código, no va a la IA
+        ->toContain('a domicilio, paga al recibir');                                           // y cada conversación dice cómo recibe
+});
+
+it('lo que la primera lectura marcó fuera de la ficha queda marcado aunque la que junta no lo marque (solo en su tema)', function () {
+    mdaConversacion(972, 10, 1, 'Entregado', 1);
+    mdaIa(['preguntas' => [
+        ['tema' => '¿Sirve para la espalda?', 'como_lo_dice' => '¿sirve para la espalda?', 'respuesta' => 'Sí, corrige la postura en 3 días', 'en_ficha' => false],
+        ['tema' => '¿Cuándo llega?', 'como_lo_dice' => '¿para cuándo?', 'respuesta' => 'Hoy mismo', 'en_ficha' => true],
+    ], 'objeciones' => [], 'cierre' => '', 'llamada' => ''], ['temas' => [
+        ['tipo' => 'pregunta', 'general' => true, 'tema' => '¿Sirve para la espalda?', 'como_lo_dice' => '', 'respuesta' => 'Sí, te corrige la postura.',
+            'fuera_de_ficha' => false, 'conversaciones' => ['C1']],
+        ['tipo' => 'pregunta', 'general' => true, 'tema' => '¿Cuándo llega?', 'como_lo_dice' => '', 'respuesta' => 'Te llega hoy mismo.',
+            'fuera_de_ficha' => false, 'conversaciones' => ['C1']],
+    ]]);
+    mdaLeer();
+    $items = AttentionManualItem::orderBy('id')->get()->keyBy('topic');
+
+    expect($items['¿Sirve para la espalda?']->warning)->toBe(ManualWriter::WARN_FICHA)
+        ->and($items['¿Cuándo llega?']->warning)->toBeNull();
+});
+
+it('las revisiones del código: «asesora virtual», «una persona real», «automático», y médicos o estudios que la ficha no dice', function () {
+    $ficha = 'Lo que NO es: No es una faja médica. Políticas de la tienda: cambio de talla con garantía de 7 días';
+    $cases = [
+        'Soy la asesora virtual de la tienda' => [ManualWriter::WARN_AI],
+        'Te atiende una persona real de nuestro equipo' => [ManualWriter::WARN_AI],
+        'Somos personas de verdad, con atención humana' => [ManualWriter::WARN_AI],
+        'Te llega un mensaje automático con la hora de entrega' => [ManualWriter::WARN_AUTO],
+        'Lo recomiendan los médicos' => [ManualWriter::WARN_CLAIMS],
+        'Un estudio demostró que funciona' => [ManualWriter::WARN_CLAIMS],
+        'Miles de testimonios lo confirman' => [ManualWriter::WARN_CLAIMS],
+        'No es una faja médica, y el cambio de talla tiene garantía' => [],                   // lo dice la ficha, tal cual
+        'Compra cuando quieras en nuestra tienda virtual; la asesora te confirma la hora' => [],
+        'Somos una tienda virtual: no tenemos local, te lo llevamos a tu casa' => [],
+        'Somos un equipo virtual' => [ManualWriter::WARN_AI],
+    ];
+    foreach ($cases as $answer => $warnings) {
+        expect(ManualWriter::checks($answer, $ficha))->toBe($warnings);
+    }
+    expect(ManualWriter::checks('Lo recomiendan los médicos'))->toBe([ManualWriter::WARN_CLAIMS]);    // sin ficha, avisa
+});

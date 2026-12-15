@@ -4,6 +4,7 @@ use App\Http\Middleware\EnforceAgencyChatGate;
 use App\Models\AttentionManualItem;
 use App\Models\AttentionManualRun;
 use App\Models\User;
+use App\Services\Attention\ManualWriter;
 use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Carbon;
@@ -136,4 +137,28 @@ it('el lector de la fila «attention» corre cada minuto con candado de 15, como
         ->and($worker->expression)->toBe('* * * * *')
         ->and($worker->withoutOverlapping)->toBeTrue()
         ->and($worker->expiresAt)->toBe(15);
+});
+
+it('la corrección del dueño: «asesora virtual» o «una persona real» no se guardan; «automático» sí; y los avisos son los de su texto', function () {
+    $run = AttentionManualRun::create(['status' => 'done', 'example' => false, 'wanted' => 1, 'read_count' => 1, 'delivered' => 1]);
+    $item = AttentionManualItem::create(['run_id' => $run->id, 'kind' => 'question', 'topic' => '¿Cuánto cuesta?', 'answer' => 'Cuesta 9.040 Bs, son $25.',
+        'warning' => ManualWriter::WARN_DOLLARS . "\n" . ManualWriter::WARN_PRICE, 'unknown_numbers' => ['$25']]);
+    $put = fn (array $body) => $this->putJson("/api/attention/manual/items/{$item->id}", $body);
+
+    $this->getJson('/api/attention/manual')->assertJsonPath('items.0.warnings', [ManualWriter::WARN_DOLLARS, ManualWriter::WARN_PRICE])
+        ->assertJsonPath('items.0.unknown_numbers', ['$25']);
+    foreach (['Soy la asesora virtual de la tienda', 'Te atiende una persona real de nuestro equipo'] as $text) {
+        $put(['action' => 'correct', 'text' => $text])->assertStatus(422)->assertJsonPath('message', fn ($m) => str_contains($m, 'una IA, un robot o una persona'));
+    }
+    expect($item->fresh()->status)->toBe('pending');
+
+    // ya no dice dólares: los avisos de la IA no se quedan debajo del texto del dueño (lo que proponía sigue en «answer»)
+    $put(['action' => 'correct', 'text' => 'Hoy está en [precio de hoy en Bs]. Te llega un mensaje automático con la hora de entrega.'])->assertOk()
+        ->assertJsonPath('item.status', 'corrected')->assertJsonPath('item.warnings', [])->assertJsonPath('item.unknown_numbers', [])
+        ->assertJsonPath('item.answer', 'Cuesta 9.040 Bs, son $25.');
+    // si el dueño escribe un precio, se le recuerda (no se frena)
+    $put(['action' => 'correct', 'text' => 'Hoy está en 9.040 Bs y lo pagas al recibir.'])->assertOk()->assertJsonPath('item.warnings', [ManualWriter::WARN_PRICE]);
+    // al deshacer, vuelven los avisos de lo que escribió la IA
+    $put(['action' => 'undo'])->assertOk()->assertJsonPath('item.warnings', [ManualWriter::WARN_DOLLARS, ManualWriter::WARN_PRICE])
+        ->assertJsonPath('item.unknown_numbers', ['$25']);
 });
