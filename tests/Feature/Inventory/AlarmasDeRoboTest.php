@@ -658,3 +658,24 @@ describe('revisión: no repetir lo que ya está', function () {
             ->and(arbAlarmas('rider_returns'))->toHaveCount(2);
     });
 });
+
+describe('revisión: «Asignar a agencia»', function () {
+    it('no cuenta los días que la agencia no trabaja: el lunes no avisa lo del sábado; el texto dice que la pieza está apartada', function () {
+        Carbon::setTestNow('2026-12-14 04:30:00');                // lunes
+        arbEncender();
+        arbPedido(811, 4, 2);
+        arbPaso(811, 1, 2, Carbon::parse('2026-12-12 15:00:00')); // PYP, el sábado a las 3 p. m.; el domingo no trabaja
+        arbPedido(812, 5, 2);
+        arbPaso(812, 1, 2, Carbon::parse('2026-12-12 15:00:00')); // Dalgo no tiene días libres: sí avisa
+        app(Watchman::class)->run();
+        expect(arbAlarmas('stale_assign')->map(fn ($a) => (int) $a->agency_id)->all())->toBe([5]);
+
+        Carbon::setTestNow('2026-12-15 04:30:00');                // martes: ya pasó un día entero de trabajo
+        app(Watchman::class)->run();
+        $pyp = arbAlarmas('stale_assign')->firstWhere('agency_id', 4);
+        expect($pyp)->not->toBeNull()
+            ->and($pyp->title)->toBe('PYP: 1 pedido lleva más de 24 horas en «Asignar a agencia» sin marcar la salida')
+            ->and(arbLineas($pyp))->toContain('Sin contar los días que PYP no trabaja.', 'Está apartada para ese pedido: pregúntale a la agencia dónde está.')
+            ->and(arbLineas($pyp))->not->toContain('La pieza ya salió de su estante para ese pedido: pregúntale a la agencia dónde está cada una.');
+    });
+});

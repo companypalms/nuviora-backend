@@ -290,8 +290,10 @@ final class TheftAlarms
     // ── Por agencia y producto (el estudio, S8 punto 8) ───────────────────────────────────────────────────────────────
 
     /**
-     * Pedidos con más de 24 horas en «Asignar a agencia» sin marcar la salida (sin las encomiendas): la pieza ya salió del
-     * estante para ese pedido y nadie dice dónde está (el estudio, parte 3, paso 13). Uno nuevo vuelve a avisar.
+     * Pedidos con más de 24 horas en «Asignar a agencia» sin marcar la salida (sin las encomiendas): la pieza está apartada
+     * para ese pedido y nadie dice dónde está (el estudio, parte 3, paso 13). Revisión: las 24 horas no cuentan los días que
+     * la agencia no trabaja según su horario por día (lo del sábado no avisa el lunes si el domingo descansa); los feriados el
+     * sistema no los conoce. Uno nuevo pone al día la alerta abierta.
      */
     private function staleAssign(Collection $agencies): int
     {
@@ -303,22 +305,48 @@ final class TheftAlarms
         }
         $entered = DB::table('order_tracking_comprehensive_logs')->whereIn('order_id', $orders->pluck('id')->all())->where('to_status_id', $assign)
             ->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id')->map(fn ($at) => Carbon::parse($at));
-        $limit = now()->subHours(24);
-        $stale = $orders->filter(fn ($o) => isset($entered[$o->id]) && $entered[$o->id]->lt($limit))->sortBy(fn ($o) => $entered[$o->id]->timestamp);
+        $weeks = User::whereIn('id', $orders->pluck('agency_id')->unique()->all())->get()->mapWithKeys(fn (User $a) => [(int) $a->id => WorkingHours::weekSchedule($a)]);
+        $stale = $orders->filter(fn ($o) => isset($entered[$o->id]) && self::hoursWithoutRestDays($entered[$o->id], $weeks[(int) $o->agency_id] ?? null) > 24)
+            ->sortBy(fn ($o) => $entered[$o->id]->timestamp);
         $n = 0;
         foreach ($stale->groupBy('agency_id') as $agencyId => $group) {
             $ids = $group->pluck('id')->map(fn ($id) => (int) $id)->all();
             $labels = $this->orderLabels($ids);
             $products = $this->productsOf($ids);
             $count = count($ids);
+            $agency = (string) ($agencies[$agencyId] ?? 'Una agencia');
             $lines = array_map(fn (int $id) => ($labels[$id] ?? "#{$id}") . ' · ' . ($products[$id] ?? 'sin producto') . ' · desde el ' . self::at($entered[$id]), array_slice($ids, 0, 10));
-            $lines[] = 'La pieza ya salió de su estante para ese pedido: pregúntale a la agencia dónde está cada una.';
+            $week = $weeks[(int) $agencyId] ?? null;
+            $lines[] = is_array($week) && in_array(null, $week, true) ? "Sin contar los días que {$agency} no trabaja." : null;
+            $lines[] = 'Está apartada para ese pedido: pregúntale a la agencia dónde está.';
             $n += Watchman::raiseFor('stale_assign', "stale_assign|{$agencyId}", $ids, (int) $agencyId, // revisión: sin repetir los mismos pedidos
-                ($agencies[$agencyId] ?? 'Una agencia') . ': ' . ($count === 1 ? '1 pedido lleva' : "{$count} pedidos llevan") . ' más de 24 horas en «Asignar a agencia» sin marcar la salida',
+                "{$agency}: " . ($count === 1 ? '1 pedido lleva' : "{$count} pedidos llevan") . ' más de 24 horas en «Asignar a agencia» sin marcar la salida',
                 ['lines' => $lines], 55 + min(30, 5 * $count));
         }
 
         return $n;
+    }
+
+    /**
+     * Revisión: las horas desde $from hasta ahora sin contar los días que la agencia no trabaja según su horario por día ($week
+     * de WorkingHours::weekSchedule; null = trabaja todos los días). En la hora de Venezuela.
+     */
+    private static function hoursWithoutRestDays(Carbon $from, ?array $week): float
+    {
+        $tz = config('app.timezone');
+        $cursor = $from->copy()->setTimezone($tz);
+        $end = now()->setTimezone($tz);
+        $hours = 0.0;
+        while ($cursor->lt($end)) {
+            $next = $cursor->copy()->addDay()->startOfDay();
+            $next = $next->gt($end) ? $end->copy() : $next;
+            if ($week === null || ($week[$cursor->dayOfWeekIso] ?? null) !== null) {
+                $hours += abs($cursor->diffInSeconds($next)) / 3600;
+            }
+            $cursor = $next;
+        }
+
+        return $hours;
     }
 
     /** Novedades sin marcar la salida: 2 o más pedidos en la semana que pasaron de «Asignar a agencia» a «Novedades» directo. */
