@@ -46,6 +46,19 @@ describe('WhatsappTemplate::sendComponents', function () {
         ]);
     });
 
+    // Revisión de la .232 (15/12/2026): lo que todavía NO se arregla, para que la guía no lo prometa. Un encabezado de foto no
+    // tiene {{n}}, así que no se manda (ni la foto ni la primera variable, como hacía antes el chat del pedido). Meta pide la foto
+    // al enviar: esa plantilla sigue sin salir desde los dos chats, como ya pasaba en «WhatsApp CRM». Si algún día se manda la foto,
+    // esta prueba se cambia junto con la regla 50 de whatsapp-y-n8n.
+    it('un encabezado de foto todavía no se manda: solo el cuerpo (limitación conocida)', function () {
+        $tpl = WhatsappTemplate::forceCreate(['name' => 'promo_foto', 'label' => 'promo_foto', 'body' => 'Hola {{1}}', 'is_official' => true,
+            'meta_components' => [['type' => 'HEADER', 'format' => 'IMAGE'], ['type' => 'BODY', 'text' => 'Hola {{1}}']]]);
+
+        expect(WhatsappTemplate::sendComponents($tpl, ['Ana']))->toBe([
+            ['type' => 'body', 'parameters' => [['type' => 'text', 'text' => 'Ana']]],
+        ]);
+    });
+
     it('sin la plantilla guardada, las variables van al cuerpo; sin variables, nada', function () {
         expect(WhatsappTemplate::sendComponents(null, ['Ana']))->toBe([['type' => 'body', 'parameters' => [['type' => 'text', 'text' => 'Ana']]]])
             ->and(WhatsappTemplate::sendComponents(null, null))->toBe([])

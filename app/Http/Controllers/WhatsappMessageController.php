@@ -102,7 +102,8 @@ class WhatsappMessageController extends Controller
         if (!$message->is_from_client) {
             if ($request->filled('template_name')) {
                 // .232 (whatsapp-14): la plantilla se arma igual que en «WhatsApp CRM» (WhatsappTemplate::sendComponents). Antes
-                // aquí se le ponía vars[0] a un encabezado sin {{n}} (de texto fijo o de foto) y Meta la rechazaba
+                // aquí se le ponía vars[0] a un encabezado de texto fijo (sin {{n}}) y Meta la rechazaba. Una plantilla con foto en
+                // el encabezado sigue sin salir, como en el CRM (ver sendComponents)
                 $components = \App\Models\WhatsappTemplate::sendComponents($tpl, is_array($vars) ? $vars : []);
                 $result = $service->sendTemplate($order->client->phone, $request->template_name, 'es', $components);
             } else {
