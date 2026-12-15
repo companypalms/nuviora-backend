@@ -24,6 +24,12 @@ use Illuminate\Support\Facades\DB;
  *
  * `.168`: también si se puede pagar por adelantado, hablar con una asesora o pedir por encomienda (MRW y Zoom, con sus
  * oficinas), la cuenta de pago móvil que le toca al cliente y el horario de atención (para el mensaje de fuera de horario).
+ *
+ * Ofertas por ciudad (dueño, 15/12/2026, «apruebo todo»): manda la ciudad del cliente. La página recibe el interruptor
+ * (offers_by_city), la oferta activa más chica (min_units: con ella arma la lista de lugares, que ya no cambia con la oferta ni
+ * con la talla) y de qué ciudad salen las encomiendas (courier.city_id: si se agota ahí, baja las dos). Al elegir su lugar, la
+ * página deja solo las ofertas y tallas que ese almacén puede despachar hoy, con lo mismo que ya recibe (cuánto alcanza en cada
+ * lugar, hasta la oferta más grande). El pedido se sigue revisando sin caché al confirmar (StorefrontOrders), sin cambios.
  */
 class StorefrontCatalog
 {
@@ -125,7 +131,7 @@ class StorefrontCatalog
             }
         }
         $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min)
-            ? ['companies' => $s['courier_companies'], 'stock' => StorefrontRules::stockShown($stock[$origin], $cap)] : null;
+            ? ['companies' => $s['courier_companies'], 'stock' => StorefrontRules::stockShown($stock[$origin], $cap), 'city_id' => $origin] : null;
         $express = $s['express_usd'] > 0 ? ['usd' => $s['express_usd'], 'bs' => $rate !== null ? StorefrontRules::bs($s['express_usd'], $rate) : null] : null;
 
         return [
@@ -139,6 +145,9 @@ class StorefrontCatalog
             // salvo un producto «En testeo» (no_stock_ok: todas sus ciudades salen, aunque no tengan stock)
             'available' => $cities !== [] || $courier !== null,
             'no_stock_ok' => $open,
+            // Ofertas por ciudad: la página no pone nada en gris si no_stock_ok (un producto en testeo se pide igual)
+            'offers_by_city' => $s['offers_by_city'],
+            'min_units' => $min,
             'express' => $express,
             'texts' => $base['texts'],
             'colors' => $base['colors'],

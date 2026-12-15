@@ -447,3 +447,30 @@ describe('.242: el formulario no pierde pedidos', function () {
             ->and($technical(['fallback' => 0, 'capi_failed' => 0, 'send_failed' => 2])['state'])->toBe('ok');
     });
 });
+
+// Ofertas por ciudad (dueño, 15/12/2026, «apruebo todo»: si en su ciudad no alcanza la oferta marcada, se la cambiamos sola
+// por la más grande que sí hay y se lo decimos en una línea; las demás, en gris): manda la ciudad del cliente.
+describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
+    it('el interruptor «Las ofertas siguen la ciudad del cliente» viene prendido y se puede apagar', function () {
+        expect(StorefrontRules::DEFAULTS['offers_by_city'])->toBeTrue()
+            ->and(StorefrontRules::settings([])['offers_by_city'])->toBeTrue()
+            ->and(StorefrontRules::settings(['offers_by_city' => false])['offers_by_city'])->toBeFalse()
+            ->and(StorefrontRules::settings(['offers_by_city' => '0'])['offers_by_city'])->toBeFalse()
+            ->and(StorefrontRules::settings(['offers_by_city' => true])['offers_by_city'])->toBeTrue();
+    });
+
+    it('los 4 textos nuevos: la oferta en gris, el aviso del cambio, la talla y el nombre de la encomienda (sin USD ni la tasa)', function () {
+        foreach (['offer_not_here', 'offer_changed', 'size_not_here', 'place_courier'] as $k) {
+            expect(StorefrontRules::TEXTS)->toHaveKey($k)
+                ->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300) // lo que se puede guardar en «Diseño de X»
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/USD|\$|tasa|d[oó]lar/iu');
+        }
+        expect(StorefrontRules::TEXTS['offer_not_here'])->toBe('No disponible en {lugar}')
+            ->and(StorefrontRules::TEXTS['offer_changed'])->toBe('En {lugar} hoy tenemos «{oferta}»: ya la elegimos por ti.')
+            ->and(StorefrontRules::TEXTS['size_not_here'])->toBe('La talla {talla} se agotó en {lugar}: elige otra.')
+            ->and(StorefrontRules::TEXTS['place_courier'])->toBe('envío por MRW o Zoom')
+            // el dueño los cambia en «Diseño de X»; vacío vuelve al de siempre
+            ->and(StorefrontRules::texts(['offer_changed' => ' Ya te pusimos «{oferta}» '])['offer_changed'])->toBe('Ya te pusimos «{oferta}»')
+            ->and(StorefrontRules::texts(['place_courier' => '  '])['place_courier'])->toBe('envío por MRW o Zoom');
+    });
+});

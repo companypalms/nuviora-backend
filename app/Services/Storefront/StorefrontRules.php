@@ -83,7 +83,9 @@ final class StorefrontRules
         'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null,
         // .242 (negocio-1): un producto «En testeo» sin stock se pide igual (al recibir), prendido de entrada; y el tope por
         // hora de una misma conexión (tienda-5), para subirlo sin versión nueva si «Técnico» muestra frenados
-        'testing_no_stock' => true, 'ip_hour_max' => 20];
+        'testing_no_stock' => true, 'ip_hour_max' => 20,
+        // Ofertas por ciudad (dueño, 15/12/2026): manda la ciudad del cliente; prendido de entrada (apagado, como antes)
+        'offers_by_city' => true];
 
     /** Los celulares de Venezuela (Movilnet, Movistar y Digitel). */
     public const MOBILE = ['412', '414', '416', '422', '424', '426'];
@@ -123,6 +125,12 @@ final class StorefrontRules
         'step_confirm' => 'Confirma tu pedido',
         'size_label' => 'Talla',
         'size_sold_out' => 'Agotada',
+        // Ofertas por ciudad (dueño, 15/12/2026): al elegir su lugar, lo que ahí no hay sale en gris y, si su oferta no alcanza,
+        // se la cambiamos por la más grande que sí hay y se lo decimos (nunca cuánto stock hay)
+        'offer_not_here' => 'No disponible en {lugar}',
+        'offer_changed' => 'En {lugar} hoy tenemos «{oferta}»: ya la elegimos por ti.',
+        'size_not_here' => 'La talla {talla} se agotó en {lugar}: elige otra.',
+        'place_courier' => 'envío por MRW o Zoom',
         'name_label' => 'Nombre y apellido',
         'name_placeholder' => 'Nombre completo',
         'phone_label' => 'Numero de contacto',
@@ -255,6 +263,8 @@ final class StorefrontRules
             // .242
             'testing_no_stock' => (bool) ($raw['testing_no_stock'] ?? $d['testing_no_stock']),
             'ip_hour_max' => min(200, max(10, (int) ($raw['ip_hour_max'] ?? $d['ip_hour_max']))),
+            // Ofertas por ciudad: «Las ofertas siguen la ciudad del cliente»
+            'offers_by_city' => (bool) ($raw['offers_by_city'] ?? $d['offers_by_city']),
         ];
     }
 

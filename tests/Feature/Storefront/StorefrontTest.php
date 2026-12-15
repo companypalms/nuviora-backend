@@ -559,7 +559,8 @@ describe('.168: la encomienda a otra ciudad del país (MRW y Zoom)', function ()
     });
 
     it('la configuración la ofrece y la lista trae solo las oficinas activas de esa empresa', function () {
-        expect($this->get('/tienda/productos/7558816')->json('courier'))->toBe(['companies' => ['MRW', 'Zoom'], 'stock' => ['all' => 3, 'sizes' => []]]);
+        // desde las ofertas por ciudad, también de qué ciudad salen (Carabobo)
+        expect($this->get('/tienda/productos/7558816')->json('courier'))->toBe(['companies' => ['MRW', 'Zoom'], 'stock' => ['all' => 3, 'sizes' => []], 'city_id' => 2]);
         $r = $this->get('/tienda/oficinas?empresa=MRW')->assertOk();
 
         expect(array_column($r->json('offices'), 'name'))->toBe(['Alto Barinas'])
@@ -2036,5 +2037,96 @@ describe('.242: el formulario no pierde pedidos', function () {
         StorefrontCatalog::saveSettings(['testing_no_stock' => false]);
         $migration()->up();
         expect(StorefrontCatalog::settings()['testing_no_stock'])->toBeFalse();
+    });
+});
+
+// ───────────────────────────── Ofertas por ciudad ─────────────────────────────
+// Dueño (15/12/2026, «apruebo todo»): manda la ciudad del cliente. Su ciudad sale si hay para la oferta más chica; al elegirla,
+// la página deja solo las ofertas y tallas que esa agencia puede despachar hoy (las demás, en gris) y, si la marcada no alcanza,
+// la cambia sola por la más grande que sí hay y lo dice en una línea (eso lo hace cargador.js). Aquí, lo que le manda el
+// servidor: el interruptor, la oferta más chica y de qué ciudad salen las encomiendas. Al confirmar, el servidor revisa igual.
+describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
+    beforeEach(function () {
+        // «LLEVA 2» sale marcada, como en la ficha
+        DB::table('product_offers')->update(['is_default' => false]);
+        DB::table('product_offers')->where('id', 32)->update(['is_default' => true]);
+    });
+
+    it('con «LLEVA 2» marcada y Carabobo con 1, Carabobo sale (alcanza la más chica) y la página sabe que manda la ciudad', function () {
+        stock172(121, 1);
+        stock172(130, 0); // Aragua sin nada: no sale
+        $c = $this->get('/tienda/productos/7558816')->assertOk()->json();
+
+        expect(array_column($c['cities'], 'name'))->toBe(['Carabobo', 'Distrito Capital'])
+            ->and(array_column($c['cities'], 'stock', 'name'))->toBe(['Carabobo' => ['all' => 1, 'sizes' => []], 'Distrito Capital' => ['all' => 3, 'sizes' => []]])
+            ->and($c['offers_by_city'])->toBeTrue()
+            ->and($c['min_units'])->toBe(1)
+            ->and(array_column($c['offers'], 'is_default', 'units'))->toBe([3 => false, 2 => true, 1 => false])
+            ->and($c['courier'])->toBeNull();
+    });
+
+    it('la oferta más chica es la más chica de las activas: sin «LLEVA 1», Carabobo con 1 no sale', function () {
+        DB::table('product_offers')->where('id', 33)->update(['is_active' => false]);
+        stock172(121, 1);
+        $c = $this->get('/tienda/productos/7558816')->json();
+
+        expect($c['min_units'])->toBe(2)->and(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Distrito Capital']);
+    });
+
+    it('las encomiendas dicen de qué ciudad salen (si se agota ahí, la página baja las dos)', function () {
+        StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
+        stock172(121, 1);
+
+        expect($this->get('/tienda/productos/7558816')->json('courier'))
+            ->toBe(['companies' => ['MRW', 'Zoom'], 'stock' => ['all' => 1, 'sizes' => []], 'city_id' => 2]);
+    });
+
+    it('apagado, la página lo sabe y hace como antes (las ciudades del servidor no cambian)', function () {
+        stock172(121, 1);
+        StorefrontCatalog::saveSettings(['offers_by_city' => false]);
+        $c = $this->get('/tienda/productos/7558816')->json();
+
+        expect($c['offers_by_city'])->toBeFalse()
+            ->and($c['min_units'])->toBe(1)
+            ->and(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Carabobo', 'Distrito Capital']);
+    });
+
+    it('un producto en testeo sin stock: el servidor manda las dos cosas y la página no pone nada en gris (no_stock_ok manda)', function () {
+        foreach ([120, 121, 130] as $w) {
+            stock172($w, 0);
+        }
+        DB::table('product_profiles')->insert(['product_id' => 7, 'phase' => 'testing']);
+        $c = $this->get('/tienda/productos/7558816')->json();
+
+        expect($c['no_stock_ok'])->toBeTrue()->and($c['offers_by_city'])->toBeTrue()
+            ->and(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Carabobo', 'Distrito Capital']);
+    });
+
+    it('al confirmar, el servidor revisa igual: «LLEVA 2» en Carabobo con 1 no entra (dice la ciudad); «LLEVA 1» sí', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        stock172(121, 1);
+
+        enviar164($this, ['city' => 2])->assertStatus(422)->assertJson(['fields' => ['where'], 'stock' => true, 'city' => 'Carabobo']);
+        enviar164($this, ['city' => 2, 'offer' => 33])->assertOk();
+        expect(Order::count())->toBe(1)->and(StorefrontOrder::first()->units)->toBe(1);
+    });
+
+    it('en «Ajustes»: viene prendido, se apaga, queda en la auditoría y la página lo lee; sin la clave (un panel viejo) no cambia', function () {
+        tablas168();
+        auditoria234();
+        Sanctum::actingAs(User::find(1));
+        $r = $this->getJson('/api/store-form')->assertOk();
+        expect($r->json('settings.offers_by_city'))->toBeTrue();
+
+        $saved = $this->putJson('/api/store-form/settings', ['offers_by_city' => false] + $r->json('settings'))->assertOk()->json('settings');
+        expect($saved['offers_by_city'])->toBeFalse()
+            ->and(DB::table('inventory_audit_logs')->pluck('action')->all())->toBe(['storefront_offers_by_city'])
+            ->and(json_decode((string) DB::table('inventory_audit_logs')->value('after'), true))->toBe(['offers_by_city' => false])
+            ->and($this->get('/tienda/productos/7558816')->json('offers_by_city'))->toBeFalse();
+
+        $this->putJson('/api/store-form/settings', ['offers_by_city' => 'quizás'] + $saved)->assertStatus(422);
+        $again = $this->putJson('/api/store-form/settings', array_diff_key($saved, ['offers_by_city' => 1]))->assertOk()->json('settings');
+        expect($again['offers_by_city'])->toBeFalse()->and(DB::table('inventory_audit_logs')->count())->toBe(1);
     });
 });

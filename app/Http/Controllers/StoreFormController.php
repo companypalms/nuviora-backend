@@ -108,6 +108,8 @@ class StoreFormController extends Controller
             // .242: un producto «En testeo» sin stock se pide igual (negocio-1) y el tope por hora de una conexión (tienda-5)
             'testing_no_stock' => 'sometimes|boolean',
             'ip_hour_max' => 'sometimes|integer|min:10|max:200',
+            // Ofertas por ciudad: «Las ofertas siguen la ciudad del cliente»
+            'offers_by_city' => 'sometimes|boolean',
         ]);
         abort_if($data['enabled'] && empty($data['shop_id']), 422, 'Elige tu tienda antes de prender el formulario.');
         abort_if($data['enabled'] && $data['product_ids'] === [], 422, 'Elige el producto donde va el formulario.');
@@ -126,8 +128,9 @@ class StoreFormController extends Controller
         $saved = StorefrontCatalog::saveSettings($data + ['releasit_selector' => '', 'pixel_id' => '', 'capi_test_code' => '']);
         Cache::forget('storefront:kpis:' . implode(',', $saved['product_ids']));
         // .242: el interruptor del testeo sin stock y el tope por conexión quedan en la auditoría, como los demás
-        // interruptores que se encienden al publicar
-        foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max'] as $key => $action) {
+        // interruptores que se encienden al publicar; desde las ofertas por ciudad, también el suyo
+        foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max',
+            'offers_by_city' => 'storefront_offers_by_city'] as $key => $action) {
             if ($before[$key] !== $saved[$key]) {
                 \App\Models\InventoryAuditLog::record($action, 'setting', null, [$key => $before[$key]], [$key => $saved[$key]], 'Cambiado en «Formulario de la tienda» › «Ajustes».');
             }
