@@ -26,7 +26,8 @@ class BusinessController extends Controller
             $day = \App\Models\BusinessDay::where('date', $today)->where('shop_id', $shopId)->first();
 
             // pedidos-8: con la jornada de hoy cerrada, «Tiendas» dice a qué hora se cerró y qué hizo el cierre; al Admin le
-            // ofrece «Reabrir jornada», salvo que la tienda automática ya haya pasado su hora de cierre (reopen_blocked)
+            // ofrece «Reabrir jornada», salvo que la tienda automática ya haya pasado su hora de cierre (reopen_blocked), y
+            // le cuenta cuántos salen de «Sin Stock» al reabrir (waiting_open: esos sí avisan al cliente, como cada mañana)
             $service = app(\App\Services\Business\BusinessService::class);
             $closed = $day && $day->open_at && $day->close_at;
             $blocked = $closed ? $service->reopenBlocked((int) $shopId) : null;
@@ -45,6 +46,7 @@ class BusinessController extends Controller
                     'can_reopen'     => $closed && $blocked === null && $this->isAdmin(),
                     'reopen_blocked' => $blocked,
                     'closed_summary' => $closed ? $service->closedSummary((int) $shopId, $day->close_at) : null,
+                    'waiting_open'   => $closed ? $service->waitingForOpening((int) $shopId) : 0,
                 ]
             ]);
         }
@@ -165,12 +167,17 @@ class BusinessController extends Controller
         return Auth::user()?->role?->description === 'Admin';
     }
 
-    /** «Jornada cerrada: 2 pedidos volvieron a «Nuevo», 1 se canceló y 1 «Reprogramado para hoy» pasó a mañana.» */
+    /**
+     * «Jornada cerrada: 2 pedidos volvieron a «Nuevo», 1 se canceló, 1 «Reprogramado para hoy» pasó a mañana y 1 programado
+     * para otro día quedó sin vendedora hasta su día.» (los cuatro grupos de closingGroups: la revisión del 15/12/2026 pidió
+     * nombrar también el último, que antes no salía y el cierre igual movía)
+     */
     private function closeMessage(array $r): string
     {
         $new = (int) ($r['to_new'] ?? 0);
         $cancel = (int) ($r['to_cancel'] ?? 0);
         $tomorrow = (int) ($r['to_tomorrow'] ?? 0);
+        $released = (int) ($r['released'] ?? 0);
         $parts = [];
         if ($new > 0) {
             $parts[] = $new === 1 ? '1 pedido volvió a «Nuevo»' : "{$new} pedidos volvieron a «Nuevo»";
@@ -180,6 +187,10 @@ class BusinessController extends Controller
         }
         if ($tomorrow > 0) {
             $parts[] = $tomorrow === 1 ? '1 «Reprogramado para hoy» pasó a mañana' : "{$tomorrow} «Reprogramado para hoy» pasaron a mañana";
+        }
+        if ($released > 0) {
+            $parts[] = ($released === 1 ? ($parts ? '1 programado' : '1 pedido programado') . ' para otro día quedó'
+                : ($parts ? "{$released} programados" : "{$released} pedidos programados") . ' para otro día quedaron') . ' sin vendedora hasta su día';
         }
         if (!$parts) {
             return 'Jornada cerrada: ningún pedido cambió de estado.';

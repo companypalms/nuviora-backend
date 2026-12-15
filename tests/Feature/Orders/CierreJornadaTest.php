@@ -238,7 +238,8 @@ it('pedidos-8: antes de cerrar, el aviso cuenta cuántos vuelven a «Nuevo» y c
 
     Sanctum::actingAs(PedidosBase::rol('Gerente'));
     $this->getJson('/api/business/close-preview?shop_id=1')->assertOk()
-        ->assertJsonPath('data.to_new', 2)->assertJsonPath('data.to_cancel', 1)->assertJsonPath('data.to_tomorrow', 1);
+        ->assertJsonPath('data.to_new', 2)->assertJsonPath('data.to_cancel', 1)->assertJsonPath('data.to_tomorrow', 1)
+        ->assertJsonPath('data.released', 1);
 
     expect(DB::table('orders')->orderBy('id')->get()->toJson())->toBe($antes)
         ->and(DB::table('business_days')->where('shop_id', 1)->value('close_at'))->toBeNull()
@@ -253,8 +254,8 @@ it('pedidos-8: al cerrar, el mensaje dice lo que pasó, queda la foto del roster
 
     Sanctum::actingAs(PedidosBase::rol('Admin'));
     $this->postJson('/api/business/close?shop_id=1')->assertOk()
-        ->assertJsonPath('message', 'Jornada cerrada: 2 pedidos volvieron a «Nuevo», 1 se canceló y 1 «Reprogramado para hoy» pasó a mañana.')
-        ->assertJsonPath('data.to_new', 2)->assertJsonPath('data.to_cancel', 1);
+        ->assertJsonPath('message', 'Jornada cerrada: 2 pedidos volvieron a «Nuevo», 1 se canceló, 1 «Reprogramado para hoy» pasó a mañana y 1 programado para otro día quedó sin vendedora hasta su día.')
+        ->assertJsonPath('data.to_new', 2)->assertJsonPath('data.to_cancel', 1)->assertJsonPath('data.released', 1);
 
     $props = json_decode(DB::table('order_activity_logs')->where('order_id', $p['D']->id)->where('action', 'closing_rescheduled')->value('properties'), true);
     expect(BusinessDay::where('shop_id', 1)->first()->roster_at_close)->toBe([7, 8])
@@ -264,6 +265,27 @@ it('pedidos-8: al cerrar, el mensaje dice lo que pasó, queda la foto del roster
     DB::table('shops')->insert(['id' => 3, 'name' => 'Tienda 3']);
     DB::table('business_days')->insert(['shop_id' => 3, 'date' => '2026-12-14', 'open_at' => '2026-12-14 08:00:00']);
     $this->postJson('/api/business/close?shop_id=3')->assertOk()->assertJsonPath('message', 'Jornada cerrada: ningún pedido cambió de estado.');
+});
+
+it('pedidos-8: si solo hay programados para otro día con vendedora, el aviso y el mensaje dicen que se quedan sin ella', function () {
+    // La revisión del 15/12: el aviso decía «Ningún pedido cambia de estado al cerrar.» y después «Tiendas» decía «Ese cierre
+    // movió 1 pedido.». El panel lo muestra con data.released (CloseDayDialog).
+    $e = PedidosBase::pedidoEn('Programado para otro dia', ['agent_id' => 7, 'scheduled_for' => '2026-12-17 10:00:00']);
+
+    Sanctum::actingAs(PedidosBase::rol('Admin'));
+    $this->getJson('/api/business/close-preview?shop_id=1')->assertOk()
+        ->assertJsonPath('data', ['to_new' => 0, 'to_cancel' => 0, 'to_tomorrow' => 0, 'released' => 1]);
+    $this->postJson('/api/business/close?shop_id=1')->assertOk()
+        ->assertJsonPath('message', 'Jornada cerrada: 1 pedido programado para otro día quedó sin vendedora hasta su día.');
+    $this->getJson('/api/business/today?shop_id=1')->assertOk()->assertJsonPath('data.closed_summary', ['moved' => 1, 'cancelled' => 0]);
+    expect(marca222($e))->toMatchArray(['status' => 'Programado para otro dia', 'agent_id' => null]);
+
+    // dos en la tienda 2, después de un «Nuevo»: en plural y sin repetir «pedidos»
+    PedidosBase::pedidoEn('Programado para otro dia', ['agent_id' => 7, 'shop_id' => 2, 'scheduled_for' => '2026-12-17 10:00:00']);
+    PedidosBase::pedidoEn('Reprogramado', ['agent_id' => 7, 'shop_id' => 2, 'scheduled_for' => '2026-12-18 10:00:00']);
+    PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'shop_id' => 2]);
+    $this->postJson('/api/business/close?shop_id=2')->assertOk()
+        ->assertJsonPath('message', 'Jornada cerrada: 1 pedido volvió a «Nuevo» y 2 programados para otro día quedaron sin vendedora hasta su día.');
 });
 
 it('pedidos-8: «Reabrir jornada» es solo del Admin y devuelve cada pedido a su estado y a su vendedora, sin avisar a n8n', function () {
@@ -408,11 +430,22 @@ it('pedidos-8: al reabrir, sale de «Sin Stock» lo que recuperó stock con la t
     // llegó stock con la tienda cerrada: queda anotado para salir al abrir (InventoryService::waitForOpening)
     Setting::set(InventoryService::SETTING_WAITING_OPEN, [$h->id]);
 
+    // La revisión del 15/12: «Tiendas» decía «Al cliente no le llega ningún mensaje.», pero el que sale de «Sin Stock» sí
+    // avisa a n8n, como cada mañana. Ahora lo cuenta antes (waiting_open) y ReopenDayBox lo dice.
+    Sanctum::actingAs(PedidosBase::rol('Admin', 'Dueño'));
+    $this->getJson('/api/business/today?shop_id=1')->assertOk()->assertJsonPath('data.waiting_open', 1);
+    $this->getJson('/api/business/today?shop_id=2')->assertOk()->assertJsonPath('data.waiting_open', 0);
+
     reabrirP8($this)->assertOk()->assertJsonPath('data.released_sin_stock', 1)
         ->assertJsonPath('message', 'Jornada reabierta: 5 pedidos volvieron como estaban. 1 salió de «Sin Stock».');
 
     expect(marca222($h))->toMatchArray(['status' => 'Llamado 1', 'agent_id' => 7])
         ->and(Setting::get(InventoryService::SETTING_WAITING_OPEN))->toBe([]);
+    $this->getJson('/api/business/today?shop_id=1')->assertOk()->assertJsonPath('data.waiting_open', 0);
+
+    // n8n: el que salió de «Sin Stock», sí; los que deshizo la reapertura, no
+    Http::assertSent(fn ($req) => $req->url() === PedidosBase::N8N && $req['data']['id'] === $h->id);
+    Http::assertNotSent(fn ($req) => $req->url() === PedidosBase::N8N && $req['data']['id'] !== $h->id);
 });
 
 it('pedidos-8: si la vendedora se desactivó después del cierre, su pedido vuelve sin ella y se reparte en la misma reapertura', function () {

@@ -302,6 +302,23 @@ class BusinessService
         return 'Esta tienda se cierra sola ' . self::atClock($close) . ' y esa hora ya pasó: si la reabres, se vuelve a cerrar en un minuto.';
     }
 
+    /**
+     * pedidos-8: cuántos pedidos de la tienda recuperaron stock con la tienda cerrada y siguen en «Sin Stock» esperando la
+     * apertura (InventoryService::waitForOpening). Al reabrir salen, como cada mañana, y ese cambio de estado sí avisa a n8n:
+     * «Tiendas» se lo dice al Admin antes de «Reabrir jornada» (la revisión del 15/12/2026: decía que al cliente no le llegaba
+     * ningún mensaje).
+     */
+    public function waitingForOpening(int $shopId): int
+    {
+        $ids = Setting::get(\App\Services\InventoryService::SETTING_WAITING_OPEN, []);
+        $sinStock = Status::where('description', 'Sin Stock')->value('id');
+        if (!is_array($ids) || !$ids || !$sinStock) {
+            return 0;
+        }
+
+        return Order::whereIn('id', $ids)->where('shop_id', $shopId)->where('status_id', $sinStock)->count();
+    }
+
     /** pedidos-8: lo que hizo el último cierre de la tienda (para «Tiendas»): cuántos pedidos movió y cuántos canceló. */
     public function closedSummary(int $shopId, Carbon $closedAt): array
     {
