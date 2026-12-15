@@ -30,6 +30,7 @@ use App\Services\Orders\ChangeRules;
 use App\Services\Orders\OrderRelocation;
 use App\Services\Orders\Cancellations;
 use App\Services\Orders\PostponeRules;
+use App\Services\Orders\StillWantsReopen;
 
 class OrderController extends Controller
 {
@@ -401,6 +402,12 @@ class OrderController extends Controller
                     
                     if ($currentStatusRaw && $newStatusRaw) {
                         $allowedNext = $transitions[$currentStatusRaw] ?? [];
+                        // .229 (pedidos-4, la única excepción a «revivir un cancelado, solo el Admin»; recomendada mientras
+                        // el dueño contesta, 15/12/2026): si el cliente tocó «Todavía lo quiero» en las 72 horas de la
+                        // pregunta «¿Te lo entregaron?», la vendedora del pedido lo reabre en «Llamado 1»
+                        if ($currentStatusRaw === OrderStatus::CANCELADO && StillWantsReopen::allows(Auth::user(), $order)) {
+                            $allowedNext = [StillWantsReopen::TARGET];
+                        }
 
                         if (!in_array($newStatusRaw, $allowedNext)) {
                             return response()->json([
@@ -2704,6 +2711,9 @@ class OrderController extends Controller
         // tiene el pedido sale igual, marcado (abajo). Lo filtra el menú: el servidor no lo vuelve a revisar al guardar.
         if (in_array($userRole, $superRoles, true)) {
             $allowedByFlow = OrderStatus::SUPERVISOR_COLUMNS;
+        } elseif ($currentStatus === OrderStatus::CANCELADO && StillWantsReopen::allows($user, $order)) {
+            // .229: el cliente tocó «Todavía lo quiero» (las 72 horas de la pregunta): la vendedora lo reabre en «Llamado 1»
+            $allowedByFlow = [StillWantsReopen::TARGET];
         }
 
         // Business validations

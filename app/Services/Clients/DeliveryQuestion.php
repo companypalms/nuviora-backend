@@ -15,6 +15,7 @@ use App\Services\Assignment\AssignOrderService;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\HoldRelease;
 use App\Services\Inventory\OrderStock;
+use App\Services\Orders\StillWantsReopen;
 use App\Support\SchemaCheck;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -550,8 +551,12 @@ class DeliveryQuestion
         $order = Order::find($check->order_id);
         $seller = User::find($order?->agent_id ?: $check->agent_id);
         if ($order && $seller && !$seller->isDeactivated()) {
+            // .229 (pedidos-4, la excepción a «revivir un cancelado, solo el Admin»): ella lo puede reabrir en «Llamado 1» en las
+            // 72 horas de la pregunta (Orders\StillWantsReopen); el aviso le dice cómo y hasta cuándo
+            $until = StillWantsReopen::allows($seller, $order) ? StillWantsReopen::until($order)?->setTimezone(config('app.timezone')) : null;
             $this->notify($seller, new ClientStillWantsNotification($order->id,
-                "El cliente de {$order->name} tocó «Todavía lo quiero» después de que se canceló. Escríbele por WhatsApp para ver cómo lo quiere."));
+                "El cliente de {$order->name} tocó «Todavía lo quiero» después de que se canceló. Escríbele por WhatsApp para ver cómo lo quiere."
+                . ($until ? ' Si lo quiere, pásalo a «Llamado 1» en el menú de estados: tienes hasta el ' . $until->format('d/m') . ' a las ' . $until->format('H:i') . '.' : '')));
         }
     }
 
@@ -809,8 +814,12 @@ class DeliveryQuestion
         return $window !== null && $hour < $opens && $at->isSameDay($now) ? 'hoy, al abrir' : 'al abrir el próximo día de trabajo';
     }
 
-    /** Para el pedido (el dueño y la vendedora; nunca la agencia): la última pregunta y lo que contestó. */
-    public function forOrder(Order $order): ?array
+    /**
+     * Para el pedido (el dueño y la vendedora; nunca la agencia): la última pregunta y lo que contestó. .229: con $viewer, si el
+     * cliente tocó «Todavía lo quiero» y quien lo mira puede reabrirlo (el Admin, el Gerente y el Master; la vendedora del
+     * pedido en las 72 horas de la pregunta, Orders\StillWantsReopen), hasta cuándo puede pasarlo a «Llamado 1».
+     */
+    public function forOrder(Order $order, ?User $viewer = null): ?array
     {
         if (!SchemaCheck::hasTable('delivery_checks')) {
             return null;
@@ -835,6 +844,8 @@ class DeliveryQuestion
             'alarm' => $c->alarm_at !== null,
             'leader_finding_label' => $c->leader_finding ? self::FINDINGS[$c->leader_finding] ?? null : null,
             'decision' => $c->decision,
+            'reopen_until' => $viewer && (in_array($viewer->role?->description, ['Admin', 'Gerente', 'Master'], true) || StillWantsReopen::allows($viewer, $order))
+                ? $at(StillWantsReopen::until($order)) : null,
         ];
     }
 }
