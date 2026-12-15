@@ -16,6 +16,7 @@ use App\Services\Inventory\PuntoCero;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 /**
  * S8 · Las alarmas de robo (estudios/ESTUDIO-SEGURIDAD-INVENTARIO-MOTORIZADOS-14-12-2026.md, parte 4, S8). El dueño lo aprobó
@@ -77,18 +78,27 @@ final class TheftAlarms
         return self::since() !== null;
     }
 
-    /** Cuándo las encendió el dueño, o null si están apagadas. */
+    /**
+     * Cuándo las encendió el dueño, o null si están apagadas. Revisión de la S8: solo una fecha las enciende (la que guarda su
+     * interruptor). «0», «off», «false», «1» o cualquier otra cosa = apagadas, y queda anotado en el registro: nacen apagadas
+     * y nada las enciende sin que el dueño toque su interruptor.
+     */
     public static function since(): ?Carbon
     {
-        $v = trim((string) (Setting::get(self::SETTING) ?? ''));
-        if ($v === '') {
-            return null;
+        $raw = Setting::get(self::SETTING);
+        $v = is_string($raw) ? trim($raw) : '';
+        if ($v !== '' && preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/', $v)) {
+            try {
+                return Carbon::parse($v);
+            } catch (\Throwable) {
+                // una fecha imposible («2026-13-45»): apagadas, como cualquier otro valor raro
+            }
         }
-        try {
-            return Carbon::parse($v);
-        } catch (\Throwable) {
-            return now(); // un valor raro cuenta como encendidas (lo apaga el dueño con su interruptor)
+        if ($raw !== null && $raw !== '' && $raw !== false) {
+            Log::warning('Alarmas de robo: el ajuste ' . self::SETTING . ' no es una fecha (' . json_encode($raw) . '): quedan apagadas.');
         }
+
+        return null;
     }
 
     /** Cómo están, para «Conteos de las agencias» y «Piezas en la calle». */

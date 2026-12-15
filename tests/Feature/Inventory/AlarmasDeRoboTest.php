@@ -576,3 +576,26 @@ it('nunca mueve stock, nunca cobra y nunca avisa a nadie', function () {
         ->and(DB::table('custody_cases')->count())->toBe(0);
     Http::assertNothingSent();
 });
+
+// ── Revisión de la S8 (las tres revisiones del 15/12/2026) ─────────────────────────────────────────────────────────────
+
+describe('revisión: el interruptor y las señales viejas', function () {
+    it('solo una fecha las enciende: «0», «off», «false», «1» o cualquier otra cosa = apagadas', function () {
+        foreach (['0', 'off', 'false', 'no', '1', 'true', 'sí', 'encendidas'] as $v) {
+            Setting::set(TheftAlarms::SETTING, $v);
+            expect(TheftAlarms::on())->toBeFalse()
+                ->and(app(Watchman::class)->run()['alerts'])->toBe(0);
+        }
+        Setting::set(TheftAlarms::SETTING, '2026-12-14 10:20:00');
+        expect(TheftAlarms::on())->toBeTrue()->and(TheftAlarms::since()->format('d/m H:i'))->toBe('14/12 10:20');
+    });
+
+    it('si una señal vieja falla, las demás corren igual', function () {
+        arbEncender();
+        Setting::set(CustodyCases::SETTING_SWITCH, 'encendido');  // un valor que «muchos rechazos» no puede leer como fecha
+        arbPedido(101, 4, 6);
+        arbPaso(101, 5, 6, now()->subHour(), 4);                  // un «Entregado» que se cambió
+        expect(app(Watchman::class)->run()['alerts'])->toBe(1)
+            ->and(arbAlarmas('delivered_changed'))->toHaveCount(1);
+    });
+});
