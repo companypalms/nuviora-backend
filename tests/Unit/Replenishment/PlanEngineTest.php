@@ -345,7 +345,17 @@ it('«Llega a» vale sin proveedor: la compra llega ahí y de ahí se reparte (p
     $f->in['constraints'] = ['receiving' => [50 => 1]];
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 36, 36]], 'traslados' => [[1, 2, 50, 27, true]]]);
     $alerts = array_column((new PlanEngine())->compute($f->in)['alerts'], 'text');
-    expect($alerts)->toContain('Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a Almacén 1 y de ahí se reparte.');
+    expect($alerts)->toContain('Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a Almacén 1 y el plan la reparte desde ahí cuando llegue.');
+});
+
+it('sin proveedor, el traslado a otro almacén lo arma el plan cuando llega la compra; mientras esté por recibir, lo vuelve a pedir (plan «.227», revisión del 15/12/2026)', function () {
+    // lo que dicen la pantalla («Lo arma el plan cuando llegue la compra») y «Por conseguir»: un almacén solo presta lo que
+    // tiene hoy (.211). El día 1 se aprueba con «Llega a» 1 (36, de las que 27 son del 2) y el dueño la registra en el 1.
+    $dia2 = fn () => (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 3);
+    // por recibir: lo que viene al 1 solo cuenta para el 1, así que lo del 2 se pide de nuevo (33, que salen cuando llegue esa otra compra)
+    expect(peResumen($dia2()->stock(1, 50, 0)->incoming(1, 50, 36, 2)))->toBe(['compras' => [[50, 1, 33, 33]], 'traslados' => [[1, 2, 50, 33, true]]]);
+    // recibida: el plan arma el traslado con lo que ya está en el 1 (25) y compra lo que falta (8)
+    expect(peResumen($dia2()->stock(1, 50, 36)))->toBe(['compras' => [[50, 1, 8, 8]], 'traslados' => [[1, 2, 50, 25, false], [1, 2, 50, 8, true]]]);
 });
 
 it('un plan de antes (sin las opciones de proveedor) no cambia al elegir otro proveedor: se usa al aprobar (plan «.227»)', function () {

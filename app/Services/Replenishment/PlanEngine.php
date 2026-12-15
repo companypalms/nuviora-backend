@@ -75,8 +75,10 @@ namespace App\Services\Replenishment;
  * - inventario-11: el proveedor que elige el dueño (constraints.supplier) rehace las cuentas con su bulto, su mínimo, lo que
  *   tarda, dónde llega y su costo (supplierFor, con 'supplier_catalog', 'supplier_options', 'took_days' y 'last_warehouse'
  *   de PlanData); «Llega a» vale también sin proveedor (receiving_override): la compra llega ahí y de ahí se reparte. Al
- *   aprobar, sin proveedor sigue quedando «Por conseguir» y esos traslados los arma el plan siguiente (.217; dueño,
- *   15/12/2026: se programa con la (A) de la pregunta 1 mientras contesta).
+ *   aprobar, sin proveedor sigue quedando «Por conseguir» y esos traslados no se crean (.217; dueño, 15/12/2026: se
+ *   programa con la (A) de la pregunta 1 mientras contesta). Los arma un plan cuando la compra ya llegó: un almacén solo
+ *   presta lo que tiene hoy (.211), así que mientras esa compra esté por recibir el plan vuelve a pedir lo de los otros
+ *   almacenes (revisión del 15/12/2026; la pantalla y «Por conseguir» lo avisan).
  */
 class PlanEngine
 {
@@ -985,7 +987,7 @@ class PlanEngine
                 $override = $this->in['products'][$pr['product_id']]['receiving_override'] ?? null; // plan «.227»: «Llega a» sin proveedor
                 $out[] = ['level' => 'orange', 'title' => $this->in['products'][$pr['product_id']]['name'],
                     'text' => $override !== null && isset($wh[$override])
-                        ? 'Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a ' . $wh[$override]['name'] . ' y de ahí se reparte.'
+                        ? 'Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a ' . $wh[$override]['name'] . ' y el plan la reparte desde ahí cuando llegue.'
                         : 'Falta configurar su proveedor y el almacén donde llega (Reabastecimiento › Proveedores): la compra se cuenta en cada almacén que la necesita.'];
             }
         }
