@@ -11,6 +11,7 @@ use App\Services\Finance\CashDashboard;
 use App\Services\Finance\FinancialCpa;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Finance\PurchaseCost;
+use App\Services\Inventory\InventoryTransfers;
 use App\Services\Inventory\StockStatus;
 use App\Services\Meta\MetaAdsData;
 use Illuminate\Support\Facades\DB;
@@ -80,6 +81,7 @@ class PlanData
         }
         // .210: una compra con más de 7 días de atraso ya no se cuenta como si fuera a llegar (sale aparte, con aviso)
         $overdue = [];
+        $pendingAt = []; // plan «.227»: las compras que sí se cuentan => el día que llegan (null = hoy)
         $lateLimit = date('Y-m-d', strtotime("{$today} -" . self::OVERDUE_DAYS . ' days'));
         foreach (InventoryPurchase::where('status', InventoryPurchase::PENDING)->get(['id', 'warehouse_id', 'product_id', 'quantity', 'expected_variants', 'expected_at']) as $pp) {
             if ($pp->expected_at !== null && $pp->expected_at->format('Y-m-d') < $lateLimit) {
@@ -87,6 +89,7 @@ class PlanData
                     'quantity' => (int) $pp->quantity, 'expected_at' => $pp->expected_at->format('Y-m-d')];
                 continue;
             }
+            $pendingAt[(int) $pp->id] = $pp->expected_at?->format('Y-m-d');
             $split = array_map('intval', (array) ($pp->expected_variants ?? []));
             $rest = (int) $pp->quantity - array_sum($split);
             if ($rest > 0) {
@@ -99,11 +102,34 @@ class PlanData
             }
         }
 
-        // .210: los traslados aprobados que todavía no salen: ya no están libres en el origen y ya vienen al destino
+        // .210: los traslados aprobados que todavía no salen: ya no están libres en el origen y ya vienen al destino.
+        // Plan «.227» (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la
+        // compra llega»): el que reparte una compra que todavía no llegó no cuenta hoy ni en el origen ni en el destino. Cuenta
+        // el día que llega la compra (sin fecha, hoy, como la compra): sale de lo que le llega al origen (va en negativo) y llega
+        // al destino ese día (PlanEngine le suma lo que tarda la ruta). Si no, el plan volvería a comprar para el destino lo que
+        // ya le va a llegar. Con la compra cancelada o con más de 7 días de atraso, no cuenta. Recibida, como cualquiera.
         foreach (DB::table('inventory_transfer_lines as l')->join('inventory_transfers as t', 't.id', '=', 'l.transfer_id')
+            ->leftJoin('inventory_purchases as pu', 'pu.id', '=', 't.purchase_id')
             ->whereIn('t.status', InventoryTransfer::NOT_DISPATCHED)
-            ->get(['t.from_warehouse_id', 't.to_warehouse_id', 'l.product_id', 'l.variant_id', 'l.quantity']) as $pt) {
+            ->get(['t.from_warehouse_id', 't.to_warehouse_id', 't.purchase_id', 'pu.status as pu_status', 'pu.expected_at as pu_expected_at',
+                'l.product_id', 'l.variant_id', 'l.quantity']) as $pt) {
             $v = (int) $pt->variant_id;
+            $wait = InventoryTransfers::purchaseWait($pt->purchase_id ? (int) $pt->purchase_id : null, $pt->pu_status,
+                $pt->pu_expected_at !== null ? (string) $pt->pu_expected_at : null, $today);
+            if ($wait !== InventoryTransfers::WAITS_NOTHING) {
+                if ($wait === InventoryTransfers::WAITS_PURCHASE && array_key_exists((int) $pt->purchase_id, $pendingAt)) {
+                    $at = $pendingAt[(int) $pt->purchase_id];
+                    foreach ([[(int) $pt->from_warehouse_id, -(int) $pt->quantity, []], [(int) $pt->to_warehouse_id, (int) $pt->quantity, ['from_warehouse_id' => (int) $pt->from_warehouse_id]]] as [$w, $qty, $extra]) {
+                        if (!isset($warehouses[$w])) {
+                            continue;
+                        }
+                        $k = "{$w}|{$pt->product_id}|{$v}";
+                        $stock[$k] ??= ['available' => 0, 'reserved' => 0, 'physical' => 0, 'review' => 0, 'in_transit' => 0, 'incoming' => []];
+                        $stock[$k]['incoming'][] = ['qty' => $qty, 'expected_at' => $at] + $extra;
+                    }
+                }
+                continue;
+            }
             foreach ([[(int) $pt->from_warehouse_id, -1], [(int) $pt->to_warehouse_id, 1]] as [$w, $sign]) {
                 if (!isset($warehouses[$w])) {
                     continue;

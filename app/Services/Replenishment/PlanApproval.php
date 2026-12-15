@@ -24,9 +24,10 @@ use Illuminate\Validation\ValidationException;
  *   comprado quedan atados a su compra y no pueden salir hasta que se reciba (§58, §59).
  * - Un plan se aprueba una sola vez.
  * - .209 (dueño, 05/12/2026, «apruebo»): solo el último plan y solo dentro de las 24 horas (PlanService::state). Al aprobar
- *   se revisa que cada origen tenga las piezas (lo disponible menos lo que ya está en traslados que no salen). Si el dueño
- *   baja una compra, los traslados que la reparten bajan en la misma proporción (cada destino, también el que recibe,
- *   pierde su parte).
+ *   se revisa que cada origen tenga las piezas (lo disponible menos lo que ya está en traslados que no salen; desde el plan
+ *   «.227», sin los que esperan una compra que todavía no llegó: esas piezas salen de la compra). Si el dueño baja una
+ *   compra, los traslados que la reparten bajan en la misma proporción (cada destino, también el que recibe, pierde su
+ *   parte).
  */
 class PlanApproval
 {
@@ -243,7 +244,8 @@ class PlanApproval
 
     /**
      * .209: antes de aprobar, si el plan todavía vale y cuánto tiene libre el origen de cada traslado que no sale de una
-     * compra (lo disponible menos lo que ya va en traslados que no salen). id de la recomendación => piezas.
+     * compra (lo disponible menos lo que ya va en traslados que no salen, sin los que esperan una compra que todavía no
+     * llegó: plan «.227»). id de la recomendación => piezas.
      */
     public function check(int $forecastId): array
     {
@@ -258,16 +260,27 @@ class PlanApproval
         return ['state' => $state, 'state_text' => PlanService::STATE_TEXT[$state], 'free' => $free];
     }
 
-    /** Lo que un almacén puede mandar de un producto y talla: lo disponible menos lo que ya está en traslados que no salen. */
+    /**
+     * Lo que un almacén puede mandar de un producto y talla: lo disponible menos lo que ya está en traslados que no salen.
+     * Plan «.227» (inventario-10; dueño, 14/12/2026): sin los que esperan una compra que todavía no llegó (ni los de una
+     * compra cancelada o atrasada, que tampoco pueden salir): esas piezas salen de la compra, no de lo que hay hoy. Es el
+     * mismo número que «En X hay N libres» (check y freeMap) y que la revisión al aprobar.
+     */
     private function free(int $warehouseId, int $productId, ?int $variantId): int
     {
         $this->stockRows[$warehouseId . '|' . $productId] ??= app(StockStatus::class)->rows($warehouseId, $productId);
         $row = $this->stockRows[$warehouseId . '|' . $productId]->first(fn ($r) => (int) $r['variant_id'] === (int) $variantId);
-        $pending = (int) DB::table('inventory_transfer_lines as l')->join('inventory_transfers as t', 't.id', '=', 'l.transfer_id')
+        $today = today()->toDateString();
+        $pending = DB::table('inventory_transfer_lines as l')->join('inventory_transfers as t', 't.id', '=', 'l.transfer_id')
+            ->leftJoin('inventory_purchases as pu', 'pu.id', '=', 't.purchase_id')
             ->where('t.from_warehouse_id', $warehouseId)->whereIn('t.status', InventoryTransfer::NOT_DISPATCHED)->where('l.product_id', $productId)
-            ->where(fn ($q) => $variantId ? $q->where('l.variant_id', $variantId) : $q->whereNull('l.variant_id'))->sum('l.quantity');
+            ->where(fn ($q) => $variantId ? $q->where('l.variant_id', $variantId) : $q->whereNull('l.variant_id'))
+            ->get(['l.quantity', 't.purchase_id', 'pu.status as pu_status', 'pu.expected_at as pu_expected_at'])
+            ->filter(fn ($r) => InventoryTransfers::purchaseWait($r->purchase_id ? (int) $r->purchase_id : null, $r->pu_status,
+                $r->pu_expected_at !== null ? (string) $r->pu_expected_at : null, $today) === InventoryTransfers::WAITS_NOTHING)
+            ->sum('quantity');
 
-        return max(0, (int) ($row['available'] ?? 0) - $pending);
+        return max(0, (int) ($row['available'] ?? 0) - (int) $pending);
     }
 
     private array $stockRows = [];

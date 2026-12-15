@@ -105,10 +105,14 @@ class PlanFixture
         return $this;
     }
 
-    /** .211: una compra por recibir que llega en $inDays días. */
-    public function incoming(int $w, int $p, int $qty, int $inDays): self
+    /**
+     * .211: una compra por recibir que llega en $inDays días. Plan «.227» (inventario-10): con $from, es lo que le llega por un
+     * traslado que reparte esa compra (sale de $from el día que llega la compra); en el origen, ese traslado va en negativo.
+     */
+    public function incoming(int $w, int $p, int $qty, int $inDays, ?int $from = null): self
     {
-        $this->in['stock']["{$w}|{$p}|0"]['incoming'][] = ['qty' => $qty, 'expected_at' => date('Y-m-d', strtotime($this->in['today'] . " +{$inDays} days"))];
+        $this->in['stock']["{$w}|{$p}|0"]['incoming'][] = ['qty' => $qty, 'expected_at' => date('Y-m-d', strtotime($this->in['today'] . " +{$inDays} days"))]
+            + ($from !== null ? ['from_warehouse_id' => $from] : []);
 
         return $this;
     }

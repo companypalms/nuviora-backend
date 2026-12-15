@@ -70,10 +70,12 @@ namespace App\Services\Replenishment;
  * Plan «.227», «Plan de compras más exacto» (dueño, 14/12/2026, decisiones de los hallazgos; 15/12/2026, respuestas):
  * - inventario-1: los días sin stock van talla por talla ('stockout_by_size', stockoutOf): si se agotó la 3XL y quedan otras
  *   tallas, para la 3XL esos días no cuentan como «no se vendió».
+ * - inventario-10: el traslado que reparte una compra que todavía no llegó viene en 'incoming' (PlanData): en el origen, en
+ *   negativo, y en el destino con 'from_warehouse_id', el día que llega la compra más lo que tarda la ruta.
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-9'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal; 9: plan «.227» los días sin stock por talla
+    public const VERSION = 'm5-plan-9'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal; 9: plan «.227» los días sin stock por talla y lo que viene de un traslado que espera una compra
 
     /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
     public const RECENT_STOCK_DAYS = 14;
@@ -281,6 +283,11 @@ class PlanEngine
             $incomingLater = 0;
             foreach ($l['stock']['incoming'] as $inc) {
                 $day = $inc['expected_at'] === null ? 0 : max(0, (int) round((strtotime($inc['expected_at']) - strtotime($in['today'])) / 86400));
+                // plan «.227» (inventario-10): lo que llega por un traslado que reparte una compra sale del origen el día que
+                // llega la compra y tarda además lo de la ruta
+                if (!empty($inc['from_warehouse_id']) && (int) $inc['from_warehouse_id'] !== $l['warehouse_id']) {
+                    $day += (int) ceil($this->routeLead((int) $inc['from_warehouse_id'], $l['warehouse_id']));
+                }
                 if ($day <= ($lead ?? 1.0) + $cover) {
                     $arrivals[] = [$day, (int) $inc['qty']];
                     $incomingUseful += (int) $inc['qty'];

@@ -143,6 +143,31 @@ it('lo que ya viene cuenta el día que llega: si llega después del plazo no cue
     expect(peResumen($dia6)['compras'])->toBe([[50, 1, 4, 4]]);
 });
 
+// Plan «.227» (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra llega»)
+it('lo que viene de una compra por un traslado se cuenta donde va a quedar (plan «.227»)', function () {
+    // llegan 20 al 1 en 2 días y de ahí salen 8 al 2 (la misma ciudad)
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 0)->stock(2, 50, 0)
+        ->incoming(1, 50, 20, 2)->incoming(1, 50, -8, 2)->incoming(2, 50, 8, 2, 1);
+    $lines = collect((new PlanEngine())->compute($f->in)['lines'])->keyBy('warehouse_id');
+    expect([$lines[1]['incoming'], $lines[2]['incoming']])->toBe([12, 8]);
+});
+
+it('lo que llega al destino de un traslado que espera una compra suma lo que tarda la ruta (plan «.227»)', function () {
+    // el 1 y el 2 en dos ciudades, con una ruta de 2 días; el proveedor tarda 3 y llega al 1
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 2)->product(50)->stock(1, 50, 0)->stock(2, 50, 0)
+        ->incoming(1, 50, 20, 11)->incoming(1, 50, -8, 11)->incoming(2, 50, 8, 11, 1);
+    $f->in['routes'] = [['id' => 1, 'name' => 'Centro', 'lead_time_days' => 2, 'stops' => [1, 2]]];
+    $lines = collect((new PlanEngine())->compute($f->in)['lines'])->keyBy('warehouse_id');
+    // al 2 le llega el día 13 (11 + 2 de ruta): pasa su plazo (3 + 2 + 7 = 12); sin sumar la ruta habría contado 8
+    expect([$lines[2]['incoming'], $lines[2]['incoming_later']])->toBe([0, 8])
+        ->and([$lines[1]['incoming'], $lines[1]['incoming_later']])->toBe([0, 12]);   // 11 pasa el plazo del 1 (3 + 7 = 10)
+    $g = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 2)->product(50)->stock(1, 50, 0)->stock(2, 50, 0)
+        ->incoming(1, 50, 20, 9)->incoming(1, 50, -8, 9)->incoming(2, 50, 8, 9, 1);
+    $g->in['routes'] = $f->in['routes'];
+    $lines = collect((new PlanEngine())->compute($g->in)['lines'])->keyBy('warehouse_id');
+    expect([$lines[1]['incoming'], $lines[2]['incoming']])->toBe([12, 8]);              // llega a tiempo a los dos
+});
+
 it('un almacén solo presta lo que le sobra hoy, no lo que le va a llegar', function () {
     // Valencia tiene 30, vende 2 por día y le llegan 40 en 5 días: presta 18 (antes, 30)
     $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 30)->sells(1, 50, 2)->incoming(1, 50, 40, 5)

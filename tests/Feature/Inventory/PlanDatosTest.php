@@ -7,6 +7,7 @@ use App\Services\Finance\CashDashboard;
 use App\Services\Finance\FinancialCpa;
 use App\Services\Inventory\InventoryTransfers;
 use App\Services\Meta\MetaAdsData;
+use App\Services\Replenishment\PlanApproval;
 use App\Services\Replenishment\PlanData;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -233,6 +234,74 @@ it('lo que ya viene: un traslado aprobado que no sale; y una compra atrasada má
         ->and($in['stock']['2|50|0']['in_transit'])->toBe(4)
         ->and(array_column($in['stock']['1|60|0']['incoming'], 'qty'))->toBe([7])
         ->and(array_column($in['overdue_purchases'], 'quantity'))->toBe([10]);
+});
+
+// Plan «.227» (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra llega»)
+
+/** Una compra por recibir (o en otro estado) de 20 Solo Brillo al almacén principal, y su traslado de 8 a PYP que la espera. */
+function pdCompraConTraslado(string $status = 'pending', ?string $expected = '2026-12-13'): array
+{
+    $id = DB::table('inventory_purchases')->insertGetId(['supplier_id' => 1, 'product_id' => 50, 'warehouse_id' => 1, 'quantity' => 20, 'total_amount' => 100,
+        'currency' => 'USD', 'total_usd' => 100, 'unit_cost_usd' => 5, 'status' => $status, 'expected_at' => $expected]);
+    $transfer = app(InventoryTransfers::class)->create(1, 2, [['product_id' => 50, 'quantity' => 8]], null, 'pending', $id);
+
+    return [$id, $transfer];
+}
+
+it('un traslado que espera una compra que no llegó cuenta el día que llega la compra (plan «.227»)', function () {
+    [$id] = pdCompraConTraslado();
+    $in = app(PlanData::class)->build(7);
+    expect($in['stock']['1|50|0']['available'])->toBe(30)                       // no 22: esas 8 salen de la compra
+        ->and($in['stock']['1|50|0']['incoming'])->toBe([['qty' => 20, 'expected_at' => '2026-12-13'], ['qty' => -8, 'expected_at' => '2026-12-13']])
+        ->and($in['stock']['2|50|0']['in_transit'])->toBe(0)                    // PYP no está cubierto antes de tiempo
+        ->and($in['stock']['2|50|0']['incoming'])->toBe([['qty' => 8, 'expected_at' => '2026-12-13', 'from_warehouse_id' => 1]]);
+
+    // la compra sin fecha cuenta como que llega hoy, y su traslado también
+    DB::table('inventory_purchases')->where('id', $id)->update(['expected_at' => null]);
+    $in = app(PlanData::class)->build(7);
+    expect($in['stock']['1|50|0']['available'])->toBe(30)
+        ->and($in['stock']['1|50|0']['incoming'])->toBe([['qty' => 20, 'expected_at' => null], ['qty' => -8, 'expected_at' => null]])
+        ->and($in['stock']['2|50|0']['incoming'])->toBe([['qty' => 8, 'expected_at' => null, 'from_warehouse_id' => 1]]);
+
+    // recibida: es un traslado pendiente como cualquiera
+    DB::table('inventory_purchases')->where('id', $id)->update(['status' => 'received', 'expected_at' => '2026-12-13']);
+    $in = app(PlanData::class)->build(7);
+    expect([$in['stock']['1|50|0']['available'], $in['stock']['2|50|0']['in_transit']])->toBe([22, 8])
+        ->and($in['stock']['1|50|0']['incoming'])->toBe([]);
+
+    // cancelada, o con más de 7 días de atraso: su traslado no cuenta ni en el origen ni en el destino
+    foreach ([['cancelled', '2026-12-13'], ['pending', '2026-12-02']] as [$status, $at]) {
+        DB::table('inventory_purchases')->where('id', $id)->update(['status' => $status, 'expected_at' => $at]);
+        $in = app(PlanData::class)->build(7);
+        expect($in['stock']['1|50|0']['available'])->toBe(30)
+            ->and($in['stock']['1|50|0']['incoming'])->toBe([])
+            ->and($in['stock']['2|50|0'] ?? null)->toBeNull();
+    }
+});
+
+it('«En X hay N libres» no resta lo que espera una compra que no llegó (plan «.227»)', function () {
+    [$id] = pdCompraConTraslado();
+    $libre = fn () => app(PlanApproval::class)->freeMap([['depends_on_purchase' => false, 'from_warehouse_id' => 1, 'product_id' => 50, 'variant_id' => null]]);
+    expect($libre())->toBe(['1|50|0' => 30]);
+    DB::table('inventory_purchases')->where('id', $id)->update(['status' => 'received']);
+    expect($libre())->toBe(['1|50|0' => 22]);
+});
+
+it('un traslado pendiente: normal, espera una compra, o su compra ya no cuenta (plan «.227»)', function () {
+    [$id, $transfer] = pdCompraConTraslado();
+    $estado = fn () => InventoryTransfers::waitOf($transfer->fresh(), '2026-12-10');
+    expect($estado())->toBe(InventoryTransfers::WAITS_PURCHASE);
+    DB::table('inventory_purchases')->where('id', $id)->update(['expected_at' => '2026-12-03']);   // 7 días de atraso: todavía espera
+    expect($estado())->toBe(InventoryTransfers::WAITS_PURCHASE);
+    DB::table('inventory_purchases')->where('id', $id)->update(['expected_at' => '2026-12-02']);   // más de 7: ya no cuenta
+    expect($estado())->toBe(InventoryTransfers::PURCHASE_GONE);
+    DB::table('inventory_purchases')->where('id', $id)->update(['status' => 'cancelled', 'expected_at' => '2026-12-13']);
+    expect($estado())->toBe(InventoryTransfers::PURCHASE_GONE);
+    DB::table('inventory_purchases')->where('id', $id)->update(['status' => 'received']);
+    expect($estado())->toBe(InventoryTransfers::WAITS_NOTHING);
+    $sinCompra = app(InventoryTransfers::class)->create(1, 3, [['product_id' => 50, 'quantity' => 1]], null, 'pending');
+    expect(InventoryTransfers::waitOf($sinCompra, '2026-12-10'))->toBe(InventoryTransfers::WAITS_NOTHING)
+        ->and(InventoryTransfers::purchaseWait(99, null, null, '2026-12-10'))->toBe(InventoryTransfers::WAITS_NOTHING);  // la compra ya no existe
 });
 
 // .211 (dueño, 05/12/2026, «apruebo»)

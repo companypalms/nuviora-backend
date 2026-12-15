@@ -25,8 +25,45 @@ use Illuminate\Validation\ValidationException;
  */
 class InventoryTransfers
 {
+    /** Plan «.227» (inventario-10): un traslado que no salió y no espera nada (o su compra ya llegó o ya no existe) */
+    public const WAITS_NOTHING = 'normal';
+    /** …que espera una compra por recibir (que todavía cuenta como que va a llegar) */
+    public const WAITS_PURCHASE = 'waiting';
+    /** …atado a una compra cancelada o con más de 7 días de atraso (PlanData::OVERDUE_DAYS) */
+    public const PURCHASE_GONE = 'gone';
+
     public function __construct(private InventoryService $inventory)
     {
+    }
+
+    /**
+     * Plan «.227» (inventario-10; dueño, 14/12/2026: «los traslados que esperan una compra se cuentan recién cuando la compra
+     * llega»): de un traslado que todavía no salió, si espera una compra. Solo lee. Es lo mismo que mira dispatch() para
+     * dejarlo salir (la compra existe y no está recibida), más el atraso de PlanData (una compra con más de 7 días de atraso
+     * ya no cuenta como que va a llegar). WAITS_NOTHING: sin compra, con la compra recibida o borrada. WAITS_PURCHASE: la
+     * compra está por recibir y cuenta. PURCHASE_GONE: cancelada o con más de 7 días de atraso. Lo usan el plan
+     * (PlanData::build y PlanApproval::free) y, después, el aviso de los traslados olvidados (plan «.238»).
+     */
+    public static function purchaseWait(?int $purchaseId, ?string $purchaseStatus, ?string $expectedAt, ?string $today = null): string
+    {
+        if (!$purchaseId || $purchaseStatus === null || $purchaseStatus === InventoryPurchase::RECEIVED) {
+            return self::WAITS_NOTHING;
+        }
+        $today ??= today()->toDateString();
+        $lateLimit = date('Y-m-d', strtotime("{$today} -" . \App\Services\Replenishment\PlanData::OVERDUE_DAYS . ' days'));
+        if ($purchaseStatus === InventoryPurchase::CANCELLED || ($expectedAt !== null && substr($expectedAt, 0, 10) < $lateLimit)) {
+            return self::PURCHASE_GONE;
+        }
+
+        return self::WAITS_PURCHASE;
+    }
+
+    /** Plan «.227»: purchaseWait de un traslado, con su compra leída de la base en este momento. */
+    public static function waitOf(InventoryTransfer $transfer, ?string $today = null): string
+    {
+        $purchase = $transfer->purchase_id ? DB::table('inventory_purchases')->where('id', $transfer->purchase_id)->first(['status', 'expected_at']) : null;
+
+        return self::purchaseWait($transfer->purchase_id ? (int) $transfer->purchase_id : null, $purchase?->status, $purchase?->expected_at !== null ? (string) $purchase->expected_at : null, $today);
     }
 
     /**
