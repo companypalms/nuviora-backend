@@ -6,6 +6,8 @@ use App\Jobs\SyncMetaConnection;
 use App\Models\MetaConnection;
 use App\Models\MetaSyncLog;
 use App\Models\Setting;
+use App\Services\Business\Holidays;
+use App\Services\Calendar\Rules\Schedule;
 use Carbon\CarbonImmutable;
 
 /**
@@ -22,6 +24,11 @@ use Carbon\CarbonImmutable;
  *
  * No mira los días antes de meta.recheck_watch_from: la primera vez lo guarda con mañana, para no avisar el día de
  * publicar (esa madrugada todavía corría el código viejo).
+ *
+ * Revisión del ajuste del dueño (15/12/2026, «Tu día» no sale los feriados): un feriado (Business\Holidays) es como el
+ * domingo también aquí. Ese día «Tu día» no sale, así que su relectura de 7 días se mira, todo el día, el siguiente día de
+ * trabajo (el sábado 26/12 mira la del 24 y la del 25; el sábado 2/1, la del 31/12 y la del 1/1), como el lunes mira la del
+ * domingo. Sin feriados, todo es como antes.
  */
 final class RecheckWatch
 {
@@ -48,7 +55,7 @@ final class RecheckWatch
 
             return [];
         }
-        $due = array_values(array_filter(self::due($now), fn ($d) => $d['date'] >= $from));
+        $due = array_values(array_filter(self::due($now, Holidays::dates()), fn ($d) => $d['date'] >= $from));
         if ($due === []) {
             return [];
         }
@@ -81,18 +88,21 @@ final class RecheckWatch
     }
 
     /**
-     * Las relecturas que tocaban a esta hora, sin repetir, por fecha y días.
+     * Las relecturas que tocaban a esta hora, sin repetir, por fecha y días. $holidays: los feriados «AAAA-MM-DD».
      *
      * @return list<array{date: string, days: int}>
      */
-    public static function due(CarbonImmutable $now): array
+    public static function due(CarbonImmutable $now, array $holidays = []): array
     {
         $now = $now->setTimezone(self::ZONE);
         $list = [['date' => $now->format('H:i') >= self::DUE_7 ? $now->toDateString() : $now->subDay()->toDateString(), 'days' => 7]];
-        if ($now->isMonday()) {
-            $sunday = $now->subDay()->toDateString();
-            $list[] = ['date' => $sunday, 'days' => 7];
-            $list[] = ['date' => $sunday, 'days' => 30];
+        // Lo de los días de antes en que no se trabaja (el domingo y, revisión del 15/12/2026, los feriados), todo el día: el
+        // lunes mira la de 7 y la de 30 del domingo; el día después de uno o varios feriados, la de 7 de cada uno
+        for ($d = $now->subDay(), $i = 0; $i < 7 && !Schedule::isWorkday($d, $holidays); $d = $d->subDay(), $i++) {
+            $list[] = ['date' => $d->toDateString(), 'days' => 7];
+            if ($d->isSunday()) {
+                $list[] = ['date' => $d->toDateString(), 'days' => 30];
+            }
         }
         $unique = [];
         foreach ($list as $d) {

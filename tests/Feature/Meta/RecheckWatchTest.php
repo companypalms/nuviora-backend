@@ -130,6 +130,28 @@ it('el lunes mira también todo el día lo del domingo: la de 7 días (antes se 
     ]);
 });
 
+it('revisión del 15/12/2026: el día después de uno o varios feriados mira también, todo el día, la de cada feriado (como el lunes la del domingo)', function () {
+    $feriados = ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01'];
+    Setting::set(\App\Services\Business\Holidays::SETTING, $feriados);
+    \App\Services\Business\Holidays::forget();
+    watchRow('2026-12-26 04:10', 7, 'ok');
+    watchRow('2026-12-25 04:10', 7, 'ok');
+    // la del 24 falló: «Tu día» no sale el 24 ni el 25, así que lo dice el sábado 26 (antes no salía nunca)
+    watchRow('2026-12-24 04:10', 7, 'error', 'El token venció.');
+    expect(watchAt('2026-12-26 08:00'))->toBe([
+        ['connection' => 'BM 1', 'date' => '2026-12-24', 'days' => 7, 'state' => 'error', 'error' => 'El token venció.'],
+    ]);
+    // el sábado 2/1 mira la del 31/12 y la del 1/1 (y la suya)
+    expect(array_column(watchAt('2027-01-02 08:00'), 'date'))->toBe(['2026-12-31', '2027-01-01', '2027-01-02'])
+        // el lunes 28, como siempre: la del domingo 27 (de 7 y de 30), no la del sábado 26 (se trabaja)
+        ->and(RecheckWatch::due(CarbonImmutable::parse('2026-12-28 08:00', 'America/Caracas'), $feriados))->toBe([
+            ['date' => '2026-12-27', 'days' => 7], ['date' => '2026-12-27', 'days' => 30], ['date' => '2026-12-28', 'days' => 7],
+        ])
+        // sin feriados, el sábado 26 solo mira la suya
+        ->and(RecheckWatch::due(CarbonImmutable::parse('2026-12-26 08:00', 'America/Caracas')))->toBe([['date' => '2026-12-26', 'days' => 7]]);
+    \App\Services\Business\Holidays::forget();
+});
+
 it('no mira los días antes de publicar ni las conexiones sin cuentas activas', function () {
     Setting::set(RecheckWatch::SETTING, '2026-12-16');
     expect(watchAt('2026-12-15 09:00'))->toBe([]);
