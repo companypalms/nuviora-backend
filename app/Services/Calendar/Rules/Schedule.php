@@ -217,7 +217,11 @@ final class Schedule
         return 'El ' . $d->format('j/n') . ($d->isSunday() ? ' cae domingo: ' : ' es feriado: ') . ($to->lt($d) ? 'se adelantó al ' : 'pasó al ') . self::dayName($date) . '.';
     }
 
-    private static function reach(array $holidays): int
+    /**
+     * Cuántos días se mira de más a cada lado para encontrar lo que se corrió: 1 por el domingo; con feriados, HOLIDAY_REACH.
+     * La usan Calendar\Calendar y el asistente al tildar (CalendarMarkTool).
+     */
+    public static function reach(array $holidays): int
     {
         return $holidays === [] ? 1 : self::HOLIDAY_REACH;
     }

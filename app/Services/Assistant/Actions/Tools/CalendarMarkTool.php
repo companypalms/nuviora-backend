@@ -8,6 +8,7 @@ use App\Services\Assistant\Actions\Outcome;
 use App\Services\Assistant\Actions\Proposal;
 use App\Services\Assistant\Lookup;
 use App\Services\Assistant\Tools\ToolProblem;
+use App\Services\Business\Holidays;
 use App\Services\Calendar\Calendar;
 use App\Services\Calendar\Rules\Schedule;
 use Carbon\CarbonImmutable;
@@ -17,6 +18,8 @@ use Carbon\CarbonImmutable;
  * "calendario") o por el texto, en la fecha que le toca.
  * .109 (dueño, 2026-11-06: "arregla lo del asistente con los domingos"): lo que cae domingo se muestra el sábado (un pago)
  * o el lunes (una tarea); se encuentra por el día que le tocaba o por el que se muestra, y se marca en el que le tocaba.
+ * Revisión del ajuste del dueño (15/12/2026, «Tu día» no sale los feriados): un feriado corre las cosas hasta 3 días (el pago
+ * del 25/12 sale el 23/12, el del 1/1 el 30/12, una tarea del jueves 24 el sábado 26): se mira lo mismo que el calendario.
  */
 class CalendarMarkTool extends ChangeTool
 {
@@ -45,7 +48,7 @@ class CalendarMarkTool extends ChangeTool
             'properties' => [
                 'clave' => ['type' => ['string', 'null'], 'description' => 'La clave que trae la herramienta calendario ("rule:rate", "note:12", "expense:5"), o null.'],
                 'texto' => ['type' => ['string', 'null'], 'description' => 'Si no hay clave: unas palabras de lo que hay que marcar ("tasa", "pagar a las vendedoras").'],
-                'fecha' => ['type' => 'string', 'description' => 'AAAA-MM-DD: el día que le tocaba (para lo atrasado, el día original). Si se corrió por un domingo, sirve también el día en que se muestra.'],
+                'fecha' => ['type' => 'string', 'description' => 'AAAA-MM-DD: el día que le tocaba (para lo atrasado, el día original). Si se corrió por un domingo o un feriado, sirve también el día en que se muestra.'],
                 'estado' => ['type' => 'string', 'enum' => array_keys(self::STATUS), 'description' => 'hecho o descartado.'],
                 'nota' => ['type' => ['string', 'null'], 'description' => 'Un comentario corto, o null.'],
             ],
@@ -97,6 +100,7 @@ class CalendarMarkTool extends ChangeTool
     /**
      * .109: lo de ese día, por el día que le tocaba (due_date) o por el que se muestra (date): un domingo se corre como mucho
      * un día (al sábado o al lunes), así que alcanza con mirar los días de al lado. Primero lo que le tocaba ese día.
+     * Revisión del 15/12/2026: con feriados se corre hasta 3 días, así que se mira lo mismo que el calendario (Schedule::reach).
      *
      * @return list<array>
      */
@@ -104,7 +108,8 @@ class CalendarMarkTool extends ChangeTool
     {
         $date = $day->toDateString();
         $hits = [];
-        foreach ($this->calendar->range($day->subDay(), $day->addDay(), $now)['days'] as $items) {
+        $reach = Schedule::reach(Holidays::dates());
+        foreach ($this->calendar->range($day->subDays($reach), $day->addDays($reach), $now)['days'] as $items) {
             foreach ($items as $item) {
                 if ($item['due_date'] === $date || $item['date'] === $date) {
                     $hits[$item['item_key'] . '|' . $item['due_date']] = $item;

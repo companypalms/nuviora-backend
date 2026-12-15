@@ -548,7 +548,7 @@ class Calendar
     /** Cuántos días se leen de más a cada lado (lo que se corre por un domingo o un feriado puede caer adentro). */
     private static function reach(array $holidays): int
     {
-        return $holidays === [] ? 1 : 4;
+        return Schedule::reach($holidays);
     }
 
     /** Ajuste del 15/12/2026: los feriados de la lista que caen entre dos días (para que la pantalla diga «Es feriado»). */

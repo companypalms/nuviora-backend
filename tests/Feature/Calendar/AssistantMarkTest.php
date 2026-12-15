@@ -116,3 +116,40 @@ describe('El asistente marca lo que se corrió por un domingo', function () use 
             ->toThrow(ToolProblem::class, 'Ese día no hay nada en el calendario.');
     });
 });
+
+// Revisión del ajuste del dueño (15/12/2026, «Tu día» no sale los feriados): un feriado corre las cosas hasta 3 días (el pago
+// del 25/12 sale el 23/12, el del 1/1 el 30/12, la tarea del jueves 24 el sábado 26). El asistente las encuentra igual, por el
+// día que les tocaba o por el que se muestran, y las marca en el que les tocaba.
+describe('El asistente marca lo que se corrió por un feriado', function () use ($args) {
+    beforeEach(function () {
+        Setting::set(\App\Services\Business\Holidays::SETTING, ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01']);
+        \App\Services\Business\Holidays::forget();
+        $calendar = app(Calendar::class);
+        $this->alquiler = 'note:' . $calendar->createNote(['title' => 'Pagar el alquiler', 'date' => '2026-11-25', 'kind' => 'payment', 'repeat' => 'monthly'], $this->admin)->id;
+        $this->luz = 'note:' . $calendar->createNote(['title' => 'Pagar la luz', 'date' => '2026-12-01', 'kind' => 'payment', 'repeat' => 'monthly'], $this->admin)->id;
+        $this->jueves = 'note:' . $calendar->createNote(['title' => 'Contar la caja', 'date' => '2026-12-03', 'kind' => 'task', 'repeat' => 'weekly'], $this->admin)->id;
+        $this->travelTo(CarbonImmutable::parse('2026-12-21 09:00:00'));
+        Calendar::forgetToday();
+        $this->ctx = new ActionContext($this->admin, null, [], CarbonImmutable::now());
+    });
+
+    afterEach(fn () => \App\Services\Business\Holidays::forget());
+
+    it('el pago del 25/12 (sale el 23/12) y el del 1/1 (sale el 30/12): por su día y por el día en que se muestran', function () use ($args) {
+        foreach (['2026-12-25', '2026-12-23'] as $fecha) {
+            expect($this->tool->propose($args(['clave' => $this->alquiler, 'fecha' => $fecha]), $this->ctx)->payload)->toMatchArray(['item_key' => $this->alquiler, 'due' => '2026-12-25']);
+        }
+        foreach (['2027-01-01', '2026-12-30'] as $fecha) {
+            expect($this->tool->propose($args(['clave' => $this->luz, 'fecha' => $fecha]), $this->ctx)->payload)->toMatchArray(['item_key' => $this->luz, 'due' => '2027-01-01']);
+        }
+    });
+
+    it('la tarea del jueves 24 (pasa al sábado 26): la encuentra y la marca en el día que le tocaba', function () use ($args) {
+        foreach (['2026-12-24', '2026-12-26'] as $fecha) {
+            expect($this->tool->propose($args(['clave' => $this->jueves, 'fecha' => $fecha]), $this->ctx)->payload)->toMatchArray(['item_key' => $this->jueves, 'due' => '2026-12-24']);
+        }
+        $p = $this->tool->propose($args(['texto' => 'contar caja', 'fecha' => '2026-12-26']), $this->ctx);
+        $this->tool->execute($p->payload, $this->ctx);
+        expect(substr(DB::table('calendar_marks')->where('item_key', $this->jueves)->value('occurs_on'), 0, 10))->toBe('2026-12-24');
+    });
+});
