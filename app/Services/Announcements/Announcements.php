@@ -34,8 +34,8 @@ final class Announcements
         'novedades-229' => ['Agencia'],
         // .230: lo de la S2 explicado a las agencias (la foto de la pieza dañada o del cambio, y lo que decide el dueño, en gris)
         'novedades-230' => ['Agencia'],
-        // S7: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su teléfono y «Sin devolver, no sale»)
-        'novedades-s7' => ['Agencia'],
+        // .231: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su teléfono y «Sin devolver, no sale»)
+        'novedades-231' => ['Agencia'],
     ];
 
     /** Las claves que le tocan a ese rol, en orden. */

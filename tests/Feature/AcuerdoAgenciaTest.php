@@ -50,9 +50,9 @@ beforeEach(function () {
 afterEach(fn () => Carbon::setTestNow());
 
 it('a la agencia le sale el acuerdo al final de sus avisos; a los otros roles, no', function () {
-    DB::table('announcement_reads')->where('user_id', $this->pyp->id)->where('key', 'novedades-s7')->delete();
+    DB::table('announcement_reads')->where('user_id', $this->pyp->id)->where('key', 'novedades-231')->delete();
     Sanctum::actingAs($this->pyp);
-    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => ['novedades-s7', ACUERDO]]);
+    $this->getJson('/api/announcements/pending')->assertOk()->assertExactJson(['status' => true, 'data' => ['novedades-231', ACUERDO]]);
 
     foreach ([$this->admin, $this->seller] as $user) {
         Sanctum::actingAs($user);
