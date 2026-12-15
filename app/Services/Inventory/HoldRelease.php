@@ -6,6 +6,7 @@ use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\User;
 use App\Services\Agencies\WorkingHours;
+use App\Services\Business\Holidays;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -177,9 +178,15 @@ class HoldRelease
         return $since->lt(now()->startOfDay()) || $closed;
     }
 
-    /** .215: hoy es el día libre de la agencia según su horario por día (una agencia sin horario por día no descansa). */
+    /**
+     * .215: hoy es el día libre de la agencia según su horario por día (una agencia sin horario por día no descansa). n8n-6
+     * (dueño, 15/12/2026: «No voy a trabajar ninguno de los 4 días de los feriados que tocan»): un feriado descansan todas.
+     */
     public static function restToday(?User $agency): bool
     {
+        if (Holidays::isHoliday(now())) {
+            return true;
+        }
         $week = $agency ? WorkingHours::weekSchedule($agency) : null;
 
         return is_array($week) && $week[now()->dayOfWeekIso] === null;

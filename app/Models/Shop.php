@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Services\Business\Holidays;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
@@ -33,6 +35,16 @@ class Shop extends Model
     public function opensOn(int $dayOfWeekIso): bool
     {
         return !is_array($this->auto_open_days) || in_array($dayOfWeekIso, array_map('intval', $this->auto_open_days), true);
+    }
+
+    /**
+     * Si la tienda abre sola ese día: su día de la semana está elegido y no es feriado. n8n-6 (dueño, 15/12/2026: «No voy a
+     * trabajar ninguno de los 4 días de los feriados que tocan, es decir, ni 24, ni 25, ni 31, ni primero»): un feriado
+     * (Business\Holidays) no abre sola, como un domingo desmarcado. Abrir a mano sigue pudiéndose.
+     */
+    public function opensOnDate(CarbonInterface $day): bool
+    {
+        return $this->opensOn($day->dayOfWeekIso) && !Holidays::isHoliday($day);
     }
 
     /**
@@ -71,10 +83,10 @@ class Shop extends Model
 
         if ($open < $close) {
             // Horario normal (ej: 08:00 a 20:00)
-            return $this->opensOn($at->dayOfWeekIso) && $now >= $open && $now <= $close;
+            return $now >= $open && $now <= $close && $this->opensOnDate($at);
         } else {
             // Horario cruzando medianoche (ej: 22:00 a 06:00): la madrugada es del día que abrió
-            return $now >= $open ? $this->opensOn($at->dayOfWeekIso) : ($now <= $close && $this->opensOn($at->copy()->subDay()->dayOfWeekIso));
+            return $now >= $open ? $this->opensOnDate($at) : ($now <= $close && $this->opensOnDate($at->copy()->subDay()));
         }
     }
 

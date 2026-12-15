@@ -282,11 +282,15 @@ class DeliveryQuestion
     /**
      * Las horas de hoy en que se trabaja (regla 18, como `ventanaDelDia` de flujos-n8n/generador/libreria.js): las del equipo
      * cruzadas con las de la agencia, [abre, cierra] en horas (9.5 = 9:30) o null si hoy no. Si la agencia no tiene horario, o
-     * su horario nunca coincide con el del equipo, vale solo el del equipo.
+     * su horario nunca coincide con el del equipo, vale solo el del equipo. n8n-6 (dueño, 15/12/2026: «No voy a trabajar ninguno
+     * de los 4 días de los feriados que tocan»): un feriado no se trabaja, como en n8n (FERIADOS).
      * @return array{0: float, 1: float}|null
      */
     public static function windowToday(?User $agency, Carbon $now): ?array
     {
+        if (\App\Services\Business\Holidays::isHoliday($now)) {
+            return null;
+        }
         $week = $agency ? \App\Services\Agencies\WorkingHours::weekSchedule($agency) : null;
         if ($week !== null && !collect(range(1, 6))->contains(fn (int $day) => self::crossDay($day, $week) !== null)) {
             $week = null; // no coincide nunca con el del equipo: solo el del equipo

@@ -69,18 +69,21 @@ final class TimerRules
     /**
      * La racha: los días de trabajo seguidos (de lunes a sábado; el domingo no corta) con todo hecho, contando hacia atrás
      * desde ayer, y hoy si ya está todo hecho (si hoy todavía no, no corta). Un día de trabajo sin terminar, o en que no se
-     * abrió el calendario, la corta.
+     * abrió el calendario, la corta. n8n-6 (dueño, 15/12/2026: «No voy a trabajar ninguno de los 4 días de los feriados que
+     * tocan»): un feriado ($holidays, de Business\Holidays) tampoco la corta; si ese día igual quedó todo hecho, suma.
      *
      * @param array<string, bool> $days "Y-m-d" => si quedó todo hecho
+     * @param list<string> $holidays "Y-m-d"
      */
-    public static function streak(array $days, string $today): int
+    public static function streak(array $days, string $today, array $holidays = []): int
     {
         $n = ($days[$today] ?? false) ? 1 : 0;
         $d = CarbonImmutable::parse($today)->subDay();
         $oldest = $days === [] ? $today : min(array_keys($days));
         while ($d->toDateString() >= $oldest) {
-            if ($d->dayOfWeekIso !== 7) {
-                if (!($days[$d->toDateString()] ?? false)) {
+            $done = $days[$d->toDateString()] ?? false;
+            if ($d->dayOfWeekIso !== 7 && ($done || !in_array($d->toDateString(), $holidays, true))) {
+                if (!$done) {
                     break;
                 }
                 $n++;
@@ -92,11 +95,12 @@ final class TimerRules
     }
 
     /**
-     * La mejor racha que hubo (la de días seguidos más larga; el domingo no corta).
+     * La mejor racha que hubo (la de días seguidos más larga; el domingo no corta, ni un feriado sin terminar: n8n-6).
      *
      * @param array<string, bool> $days
+     * @param list<string> $holidays "Y-m-d"
      */
-    public static function best(array $days): int
+    public static function best(array $days, array $holidays = []): int
     {
         if ($days === []) {
             return 0;
@@ -106,10 +110,11 @@ final class TimerRules
         $d = CarbonImmutable::parse(array_key_first($days));
         $last = array_key_last($days);
         for (; $d->toDateString() <= $last; $d = $d->addDay()) {
-            if ($d->dayOfWeekIso === 7) {
+            $done = $days[$d->toDateString()] ?? false;
+            if ($d->dayOfWeekIso === 7 || (!$done && in_array($d->toDateString(), $holidays, true))) {
                 continue;
             }
-            $run = ($days[$d->toDateString()] ?? false) ? $run + 1 : 0;
+            $run = $done ? $run + 1 : 0;
             $best = max($best, $run);
         }
 

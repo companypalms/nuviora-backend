@@ -9,6 +9,7 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Agencies\WorkingHours;
+use App\Services\Business\Holidays;
 use App\Services\Calendar\Calendar;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\HoldRelease;
@@ -482,18 +483,20 @@ final class TheftAlarms
 
     /**
      * Revisión: las horas desde $from hasta ahora sin contar los días que la agencia no trabaja según su horario por día ($week
-     * de WorkingHours::weekSchedule; null = trabaja todos los días). En la hora de Venezuela.
+     * de WorkingHours::weekSchedule; null = trabaja todos los días). En la hora de Venezuela. n8n-6 (dueño, 15/12/2026: «No voy
+     * a trabajar ninguno de los 4 días de los feriados que tocan»): los feriados tampoco cuentan (inventario, pregunta 49).
      */
     private static function hoursWithoutRestDays(Carbon $from, ?array $week): float
     {
         $tz = config('app.timezone');
         $cursor = $from->copy()->setTimezone($tz);
         $end = now()->setTimezone($tz);
+        $holidays = Holidays::dates();
         $hours = 0.0;
         while ($cursor->lt($end)) {
             $next = $cursor->copy()->addDay()->startOfDay();
             $next = $next->gt($end) ? $end->copy() : $next;
-            if ($week === null || ($week[$cursor->dayOfWeekIso] ?? null) !== null) {
+            if (($week === null || ($week[$cursor->dayOfWeekIso] ?? null) !== null) && !in_array($cursor->toDateString(), $holidays, true)) {
                 $hours += abs($cursor->diffInSeconds($next)) / 3600;
             }
             $cursor = $next;

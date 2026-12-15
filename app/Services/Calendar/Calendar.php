@@ -517,7 +517,10 @@ class Calendar
         $days = CalendarDay::where('date', '>=', $now->subDays(400)->toDateString())->get(['date', 'all_done_at'])
             ->mapWithKeys(fn (CalendarDay $d) => [$d->date->toDateString() => $d->all_done_at !== null])->all();
 
-        return ['on_time' => $onTime, 'timed' => $finished->count(), 'streak' => TimerRules::streak($days, $today), 'best' => TimerRules::best($days)];
+        // n8n-6 (dueño, 15/12/2026: «No voy a trabajar ninguno de los 4 días de los feriados que tocan»): un feriado no corta la racha
+        $holidays = \App\Services\Business\Holidays::dates();
+
+        return ['on_time' => $onTime, 'timed' => $finished->count(), 'streak' => TimerRules::streak($days, $today, $holidays), 'best' => TimerRules::best($days, $holidays)];
     }
 
     private static function planKeyOf(array $item): string

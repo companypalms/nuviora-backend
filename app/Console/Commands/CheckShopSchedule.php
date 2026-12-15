@@ -45,7 +45,8 @@ class CheckShopSchedule extends Command
         if (!$shop->auto_open_at) return;
 
         // Dueño (2026-11-01): solo los días elegidos (por ejemplo, el domingo no). A mano se puede abrir igual.
-        if (!$shop->opensOn(now()->dayOfWeekIso)) return;
+        // n8n-6 (dueño, 15/12/2026: «No voy a trabajar ninguno de los 4 días de los feriados que tocan»): un feriado tampoco.
+        if (!$shop->opensOnDate(now())) return;
 
         // Trim seconds from DB time if present "08:00:00" -> "08:00"
         $openTime  = substr($shop->auto_open_at, 0, 5);

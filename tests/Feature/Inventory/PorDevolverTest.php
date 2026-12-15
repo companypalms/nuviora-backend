@@ -378,3 +378,47 @@ describe('el interruptor de «Por devolver» sin el punto cero', function () {
         expect($aviso())->toBe(2);                               // con el punto cero se avisan todos, como antes
     });
 });
+
+// n8n-6 · Feriados (dueño, 15/12/2026: «No voy a trabajar ninguno de los 4 días de los feriados que tocan, es decir, ni 24, ni
+// 25, ni 31, ni primero»): ni las vendedoras ni las agencias trabajan. Para «Por devolver» un feriado es como un domingo: no
+// cuenta para el plazo, no se le recuerda nada a la agencia y «Tu día» no avisa lo que sigue en la calle.
+describe('n8n-6: un feriado no castiga a la agencia', function () {
+    beforeEach(function () {
+        Setting::set(\App\Services\Business\Holidays::SETTING, ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01']);
+        \App\Services\Business\Holidays::forget();
+    });
+
+    it('lo que vuelve el 23 de noche vence el sábado 26 al cierre (no el 24)', function () {
+        Carbon::setTestNow('2026-12-23 20:00:00');
+        pdPedido(1, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Cancelado']);
+        expect(pdCaso(1)->due_at->format('Y-m-d H:i'))->toBe('2026-12-26 19:00');
+    });
+
+    it('vencido el plazo extra: los feriados no se le recuerda cada hora; el sábado 26 sí', function () {
+        Notification::fake();
+        Carbon::setTestNow('2026-12-22 15:00:00');
+        pdPedido(1, ['Asignar a agencia', 'En ruta', 'Cancelado']);
+        Carbon::setTestNow('2026-12-23 09:10:00');
+        app(CustodyCases::class)->answer(pdCaso(1), false, false, 'rider_has', null, 4);
+        expect(pdCaso(1)->extended_until->format('Y-m-d H:i'))->toBe('2026-12-23 19:00');
+
+        Carbon::setTestNow('2026-12-23 19:05:00');
+        expect(app(CustodyCases::class)->tick()['late'])->toBe(1);
+        foreach (['2026-12-24 09:00:00', '2026-12-24 15:00:00', '2026-12-25 10:00:00'] as $at) {
+            Carbon::setTestNow($at);
+            expect(app(CustodyCases::class)->tick()['reminded'])->toBe(0);
+        }
+        Carbon::setTestNow('2026-12-26 09:00:00');
+        expect(app(CustodyCases::class)->tick()['reminded'])->toBe(1)->and(pdCaso(1)->reminders)->toBe(1);
+    });
+
+    it('«N pedidos siguen en la calle» no sale en «Tu día» un feriado; vuelve el siguiente día de trabajo', function () {
+        Carbon::setTestNow('2026-12-23 10:00:00');
+        pdPedido(1, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta']);
+        Carbon::setTestNow('2026-12-24 10:00:00');
+        expect(array_column(app(HoldRelease::class)->streetOverdue(), 'id'))->toBe([1])
+            ->and(app(HoldRelease::class)->streetToRemind())->toBe([]);
+        Carbon::setTestNow('2026-12-26 10:00:00');
+        expect(array_column(app(HoldRelease::class)->streetToRemind(), 'id'))->toBe([1]);
+    });
+});

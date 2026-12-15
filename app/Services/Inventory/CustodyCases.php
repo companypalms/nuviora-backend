@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Notifications\CustodyReminderNotification;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Agencies\WorkingHours;
+use App\Services\Business\Holidays;
 use App\Services\Finance\PurchaseCost;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -414,8 +415,8 @@ class CustodyCases
         for ($i = 1; $i <= 8; $i++) {
             $day = $close->copy()->startOfDay()->addDays($i);
             $hours = $schedule === null ? [null, null] : ($schedule[$day->dayOfWeekIso] ?? null);
-            if ($hours === null) {
-                continue; // ese día no trabaja
+            if ($hours === null || Holidays::isHoliday($day)) {
+                continue; // ese día no trabaja (n8n-6: un feriado no trabaja nadie, tenga horario o no)
             }
 
             return $day->setTimeFromTimeString($hours[0] ?: self::REMIND_HOURS[0]);
@@ -424,12 +425,19 @@ class CustodyCases
         return $close->copy()->addDay()->startOfDay()->setTimeFromTimeString(self::REMIND_HOURS[0]);
     }
 
-    /** El plazo: el cierre de la agencia ese día; si ya cerró (o no trabaja), el cierre del siguiente día que trabaja. */
+    /**
+     * El plazo: el cierre de la agencia ese día; si ya cerró (o no trabaja), el cierre del siguiente día que trabaja. n8n-6
+     * (dueño, 15/12/2026: «No voy a trabajar ninguno de los 4 días de los feriados que tocan»): un feriado no cuenta, como un
+     * día que no trabaja (también para la agencia sin horario).
+     */
     public static function dueAt(?User $agency, Carbon $from): Carbon
     {
         $schedule = $agency ? WorkingHours::weekSchedule($agency) : null;
         for ($i = 0; $i < 8; $i++) {
             $day = $from->copy()->startOfDay()->addDays($i);
+            if (Holidays::isHoliday($day)) {
+                continue;
+            }
             if ($schedule === null) {
                 $end = $day->copy()->endOfDay();
             } else {
@@ -2627,6 +2635,9 @@ class CustodyCases
 
     private function worksNow(User $agency, Carbon $now): bool
     {
+        if (Holidays::isHoliday($now)) {
+            return false; // n8n-6: un feriado no se le recuerda nada a la agencia (no trabaja nadie)
+        }
         $schedule = WorkingHours::weekSchedule($agency);
         if ($schedule === null) {
             return WorkingHours::inHours($now, self::REMIND_HOURS[0], self::REMIND_HOURS[1]);

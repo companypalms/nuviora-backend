@@ -12,6 +12,7 @@ use App\Models\StockCountLine;
 use App\Models\User;
 use App\Notifications\CustodyReminderNotification;
 use App\Services\Agencies\WorkingHours;
+use App\Services\Business\Holidays;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -64,7 +65,10 @@ class StockCounts
             ->mapWithKeys(fn ($r) => [(int) $r->warehouse_id => (int) $r->agency_id])->all();
     }
 
-    /** Cuándo se abre el conteo del sábado $day y cuándo vence (la apertura de su siguiente día de trabajo). */
+    /**
+     * Cuándo se abre el conteo del sábado $day y cuándo vence (la apertura de su siguiente día de trabajo). n8n-6 (dueño,
+     * 15/12/2026: «No voy a trabajar ninguno de los 4 días de los feriados que tocan»): un feriado no es día de trabajo.
+     */
     public static function weeklyWindow(?User $agency, Carbon $day): array
     {
         $schedule = $agency ? WorkingHours::weekSchedule($agency) : null;
@@ -74,7 +78,7 @@ class StockCounts
         for ($i = 1; $i <= 7; $i++) {
             $next = $saturday->copy()->addDays($i);
             $hours = $schedule === null ? [self::DEFAULT_OPEN, null] : ($schedule[$next->dayOfWeekIso] ?? null);
-            if ($hours !== null) {
+            if ($hours !== null && !Holidays::isHoliday($next)) {
                 return [$opens, $next->setTimeFromTimeString($hours[0] ?? self::DEFAULT_OPEN)];
             }
         }
@@ -687,6 +691,9 @@ class StockCounts
 
     private function worksNow(User $agency, Carbon $now): bool
     {
+        if (Holidays::isHoliday($now)) {
+            return false; // n8n-6: un feriado no se le recuerda nada a la agencia (no trabaja nadie)
+        }
         $schedule = WorkingHours::weekSchedule($agency);
         if ($schedule === null) {
             return WorkingHours::inHours($now, CustodyCases::REMIND_HOURS[0], CustodyCases::REMIND_HOURS[1]);

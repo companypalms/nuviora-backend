@@ -60,6 +60,28 @@ describe('La racha', function () {
         expect(TimerRules::best($days))->toBe(4);
         expect(TimerRules::best([]))->toBe(0);
     });
+
+    // n8n-6 (dueño, 15/12/2026: «No voy a trabajar ninguno de los 4 días de los feriados que tocan, es decir, ni 24, ni 25, ni 31,
+    // ni primero»): un feriado no corta la racha, como el domingo; si ese día igual se hizo todo, suma.
+    it('un feriado no corta la racha; si ese día se hizo todo, suma', function () {
+        $feriados = ['2026-12-24', '2026-12-25'];
+        // miércoles 23 hecho, jueves 24 y viernes 25 sin abrir el calendario, sábado 26 hecho
+        $days = ['2026-12-22' => true, '2026-12-23' => true, '2026-12-26' => true];
+        expect(TimerRules::streak($days, '2026-12-26'))->toBe(1) // sin la lista, como antes: el 25 la corta
+            ->and(TimerRules::streak($days, '2026-12-26', $feriados))->toBe(3)
+            ->and(TimerRules::streak($days + ['2026-12-24' => false], '2026-12-26', $feriados))->toBe(3)
+            ->and(TimerRules::streak($days + ['2026-12-24' => true], '2026-12-26', $feriados))->toBe(4)
+            ->and(TimerRules::streak($days + ['2026-12-28' => false], '2026-12-28', $feriados))->toBe(3); // el lunes 28, hasta ayer
+        // un día de trabajo sin terminar sigue cortando
+        expect(TimerRules::streak(['2026-12-22' => true, '2026-12-23' => false, '2026-12-26' => true], '2026-12-26', $feriados))->toBe(1);
+    });
+
+    it('la mejor racha tampoco se corta en un feriado', function () {
+        $days = ['2026-12-21' => true, '2026-12-22' => true, '2026-12-23' => true, '2026-12-26' => true, '2026-12-28' => true];
+        expect(TimerRules::best($days))->toBe(3)
+            ->and(TimerRules::best($days, ['2026-12-24', '2026-12-25']))->toBe(5)
+            ->and(TimerRules::best($days + ['2026-12-24' => true], ['2026-12-24', '2026-12-25']))->toBe(6);
+    });
 });
 
 describe('Más tarde', function () {
