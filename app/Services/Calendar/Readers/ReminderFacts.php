@@ -278,7 +278,7 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // Plan «.236» (dinero-17): las cuentas de pago móvil desactivadas que todavía tienen órdenes abiertas (si falla, el
+        // .244 (dinero-17): las cuentas de pago móvil desactivadas que todavía tienen órdenes abiertas (si falla, el
         // recordatorio no sale)
         try {
             $facts['payment_accounts_off'] = app(\App\Services\Payments\PaymentAccounts::class)->inactiveWithOpenOrders();

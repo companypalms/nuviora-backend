@@ -50,7 +50,7 @@ final class DayPlan
         'store_domain' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: el dominio por vencer
         'sin_stock_paid' => ['priority' => 'alta', 'minutes' => 10],
         'nuevo_con_vendedora' => ['priority' => 'alta', 'minutes' => 5], // .222
-        'payment_accounts_off' => ['priority' => 'alta', 'minutes' => 5], // plan «.236»: órdenes con una cuenta desactivada
+        'payment_accounts_off' => ['priority' => 'alta', 'minutes' => 5], // .244: órdenes con una cuenta desactivada
         'inventory_ledger' => ['priority' => 'alta', 'minutes' => 10],
         'inventory_street' => ['priority' => 'alta', 'minutes' => 10],
         'custody_missing' => ['priority' => 'alta', 'minutes' => 10],

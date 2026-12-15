@@ -95,7 +95,7 @@ class CurrencyController extends Controller
      * Guarda las tasas del día (la pantalla "Tasa y pagos › Tasa del dólar"). Solo el Admin (por la ruta, desde el paso 5
      * del asistente: antes la API dejaba también a Gerente, Vendedor y Agencia). La lógica está en
      * Services\Finance\ExchangeRates, que comparte con el asistente.
-     * Plan «.236» (dinero-5 = n8n-10, dueño 14/12/2026): ninguna tasa en 0 ('La tasa tiene que ser mayor que 0.'); si una cambia
+     * .244 (dinero-5 = n8n-10, dueño 14/12/2026): ninguna tasa en 0 ('La tasa tiene que ser mayor que 0.'); si una cambia
      * más de un 5 %, responde 422 con code big_change y la pregunta de cada una (changes), y se guarda al reenviar con confirm=1
      * («Sí, guardar»).
      */

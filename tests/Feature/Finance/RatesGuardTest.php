@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\PedidosBase;
 
-// Plan .236 (dinero-5 = n8n-10, dueño 14/12/2026): la tasa del día ya no se guarda en 0 y, si una salta más de un 5 % contra la
+// .244 (dinero-5 = n8n-10, dueño 14/12/2026): la tasa del día ya no se guarda en 0 y, si una salta más de un 5 % contra la
 // guardada, pregunta «¿Seguro? Ayer era Bs X…» antes de guardar (la pantalla y la tarjeta del asistente). En la base en memoria.
 
 beforeEach(function () {

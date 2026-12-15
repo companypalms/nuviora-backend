@@ -153,7 +153,7 @@ it('el pedido le dice al dueño y a la vendedora que el cliente recibió la cuen
     $this->getJson('/api/orders/601/client-messages')->assertForbidden();
 });
 
-// Plan «.236» (dinero-17): «Pasar sus órdenes abiertas a otra cuenta» es lo mismo que cambiarla a mano, de una vez: si el cliente
+// .244 (dinero-17): «Pasar sus órdenes abiertas a otra cuenta» es lo mismo que cambiarla a mano, de una vez: si el cliente
 // ya había recibido la cuenta que se desactivó y el pedido va en camino, le sale otra vez con la nueva
 it('al pasar las órdenes abiertas de una cuenta desactivada, el cliente en camino recibe la nueva', function () {
     Illuminate\Support\Facades\Schema::create('payment_receipts', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->timestamps()]);

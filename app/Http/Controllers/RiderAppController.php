@@ -288,7 +288,7 @@ class RiderAppController extends Controller
                         // `.61`: si se paga por pago móvil, los datos de la cuenta de ESTA orden para dárselos al cliente
                         // (los mismos de la plantilla de la agencia) y lo que paga en Bs. En un retorno, no
                         // .168: si ya pagó por adelantado (formulario de la tienda), no se le muestran datos para cobrarle
-                        // Plan «.236» (dinero-17): una cuenta desactivada ya no se da (la app no muestra el recuadro, ni su monto en Bs)
+                        // .244 (dinero-17): una cuenta desactivada ya no se da (la app no muestra el recuadro, ni su monto en Bs)
                     'prepaid' => $order?->prepaid_at !== null,
                     'payment_account' => !$returning && !$order?->prepaid_at && $order?->paymentAccount?->is_active && $order->payments->contains('method', PaymentAccounts::METHOD)
                             ? PaymentAccounts::present($order->paymentAccount) + ['amount_bs' => PaymentAccountRules::orderBs($order->payments)]

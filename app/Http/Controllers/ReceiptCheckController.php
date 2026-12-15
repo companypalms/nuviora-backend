@@ -96,7 +96,7 @@ class ReceiptCheckController extends Controller
     /**
      * Fran lo da por bueno: ya no bloquea la entrega. Queda una nota en la orden. .234: el pago con la tasa rara y el que
      * fue a otra cuenta solo los aprueba el Admin (P1 y P4, dueño 15/12/2026). Si el pedido tenía el freno de la tasa, se
-     * revisa otra vez (el aviso de la tasa se va y sale solo el «ya confirmamos»). Plan «.236» (dinero-8): si el comprobante es
+     * revisa otra vez (el aviso de la tasa se va y sale solo el «ya confirmamos»). .244 (dinero-8): si el comprobante es
      * de un día pasado, su pago entra a la conciliación de ese día, y el mensaje lo dice.
      */
     public function approve(Request $request, Order $order, ReceiptCheck $check)
@@ -119,7 +119,7 @@ class ReceiptCheckController extends Controller
         }
         rescue(fn () => Calendar::forgetToday(), null, false);
         $message = 'Comprobante aprobado.';
-        // Plan «.236» (dinero-8): si es de un día pasado, su pago entra a la conciliación de ese día (si falla, el comprobante
+        // .244 (dinero-8): si es de un día pasado, su pago entra a la conciliación de ese día (si falla, el comprobante
         // igual queda aprobado: el día se pone al día al abrirlo)
         try {
             $day = app(DayBuilder::class)->refreshForReceipt($check->receipt);

@@ -5,7 +5,7 @@ use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\PedidosBase;
 
-// Plan .236 (datos-2, dueño 14/12/2026): borrar una cuenta de cobro ya no le quita la cuenta a todos sus pedidos. Solo el
+// .244 (datos-2, dueño 14/12/2026): borrar una cuenta de cobro ya no le quita la cuenta a todos sus pedidos. Solo el
 // Admin borra, y solo una cuenta que nunca se usó (ningún pedido, comprobante, conciliación, pago ni aviso al cliente la
 // tiene); una que ya recibió pagos solo se apaga. En la base en memoria.
 

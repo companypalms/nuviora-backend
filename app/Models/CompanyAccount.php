@@ -34,7 +34,7 @@ class CompanyAccount extends Model
     public const CURRENCIES = ['VES', 'USD', 'USDT', 'EUR'];
 
     /**
-     * Plan «.236» (datos-2, dueño 14/12/2026): dónde queda anotado que una cuenta recibió pagos (tabla => columna). Las cinco
+     * .244 (datos-2, dueño 14/12/2026): dónde queda anotado que una cuenta recibió pagos (tabla => columna). Las cinco
      * primeras tienen la llave con nullOnDelete: borrar la cuenta les quitaba a qué cuenta se pagó. pay_notices (el aviso
      * «Antes de recibir» de la .229) guarda la cuenta que se le mandó al cliente. Una cuenta que aparece en alguna ya no se
      * borra: solo se apaga.
@@ -48,7 +48,7 @@ class CompanyAccount extends Model
         'pay_notices' => 'payment_account_id',
     ];
 
-    /** Plan «.236»: de estas cuentas, las que ya se usaron (una consulta por tabla). @return list<int> */
+    /** .244: de estas cuentas, las que ya se usaron (una consulta por tabla). @return list<int> */
     public static function usedIds(array $ids): array
     {
         $ids = array_values(array_unique(array_map('intval', $ids)));
@@ -69,7 +69,7 @@ class CompanyAccount extends Model
         return array_values(array_filter($ids, fn ($id) => isset($used[$id])));
     }
 
-    /** Plan «.236»: si algún pedido, comprobante, conciliación, pago o aviso al cliente tiene esta cuenta. */
+    /** .244: si algún pedido, comprobante, conciliación, pago o aviso al cliente tiene esta cuenta. */
     public function isUsed(): bool
     {
         return self::usedIds([$this->id]) !== [];

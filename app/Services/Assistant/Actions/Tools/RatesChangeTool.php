@@ -12,7 +12,7 @@ use App\Services\Finance\ExchangeRates;
 /**
  * Cambiar las tasas del día (lo mismo que "Tasa y pagos › Tasa del dólar": ExchangeRates::set). Las que no se dicen
  * quedan como están. Si una cambia más de un 5 %, la tarjeta avisa con la misma pregunta de la pantalla («¿Seguro? Ayer era
- * Bs X…», ExchangeRates::BIG_CHANGE_PCT y confirmText; plan «.236», dinero-5: hasta entonces avisaba desde el 20 %).
+ * Bs X…», ExchangeRates::BIG_CHANGE_PCT y confirmText; .244, dinero-5: hasta entonces avisaba desde el 20 %).
  */
 class RatesChangeTool extends ChangeTool
 {
@@ -50,7 +50,7 @@ class RatesChangeTool extends ChangeTool
     public function propose(array $args, ActionContext $context): Proposal
     {
         $current = $this->rates->current();
-        // Plan «.236»: cuándo se guardó cada tasa (para «Ayer era…»)
+        // .244: cuándo se guardó cada tasa (para «Ayer era…»)
         $at = $this->rates->savedOn();
         $new = [];
         $lines = [];

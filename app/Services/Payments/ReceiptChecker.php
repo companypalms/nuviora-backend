@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\DB;
  * - Un pago digital tiene que ir a la cuenta de la empresa (teléfono, cédula, número de cuenta o correo).
  * - Los comprobantes de un método tienen que sumar lo registrado (los bolívares, con la tasa del pago), con la regla
  *   del monto del documento de Fran del 2026-10-06 (amountVerdict). La venta y lo recibido se guardan en la orden.
- *   Plan «.236» (dinero-5): un pago en bolívares sin tasa no se puede comparar; queda «Revisar» con «No se pudo comparar el
+ *   .244 (dinero-5): un pago en bolívares sin tasa no se puede comparar; queda «Revisar» con «No se pudo comparar el
  *   monto» (AMOUNT_UNKNOWN), que en «enforce» frena la entrega hasta que administración lo apruebe.
  * - Un pago no puede servir para dos órdenes. El duplicado lo decide el código, por capas (pedido de Fran del
  *   2026-10-09, después de un falso positivo): el mismo archivo exacto (SHA-256) o el mismo pago (referencia, monto,
@@ -89,7 +89,7 @@ class ReceiptChecker
     private const MIXED_DESTINATION = 'Revisa la foto: ';
 
     /**
-     * Plan «.236» (dinero-5): el código del aviso «No se pudo comparar el monto» (un pago en bolívares sin tasa). Es una duda del
+     * .244 (dinero-5): el código del aviso «No se pudo comparar el monto» (un pago en bolívares sin tasa). Es una duda del
      * monto: frena la entrega en «enforce» (blockingDoubt), pero no pide otra lectura a la IA (needsReread solo mira 'amount').
      */
     public const AMOUNT_UNKNOWN = 'amount_unknown';
@@ -674,7 +674,7 @@ class ReceiptChecker
             if (str_starts_with($doubt['text'] ?? '', self::MIXED_DESTINATION)) {
                 return "No se puede entregar: {$doubt['text']} Pide a administración que lo apruebe.";
             }
-            // Plan «.236» (dinero-5): sin tasa no se puede comparar; otra foto no lo arregla. Lo revisa y lo aprueba administración
+            // .244 (dinero-5): sin tasa no se puede comparar; otra foto no lo arregla. Lo revisa y lo aprueba administración
             if (($doubt['code'] ?? null) === self::AMOUNT_UNKNOWN) {
                 return "No se puede entregar: {$doubt['text']} Pide a administración que revise el monto y lo apruebe.";
             }
@@ -757,7 +757,7 @@ class ReceiptChecker
      * cualquier duda del monto (código amount) y un pago a otra cuenta leído con dudas. Desde el 2026-10-17 tampoco
      * entregan la imagen que no se ve bien ni el posible duplicado (unclear y deliveryBlockMessage). `.234` (dinero-7,
      * dueño 14/12/2026): tampoco el pago móvil con la cédula de la empresa y el teléfono de otra persona (o al revés), aunque
-     * la foto sea nítida; en una transferencia sigue siendo solo un aviso (por decidir). Plan «.236» (dinero-5): tampoco
+     * la foto sea nítida; en una transferencia sigue siendo solo un aviso (por decidir). .244 (dinero-5): tampoco
      * «No se pudo comparar el monto» (el pago en bolívares sin tasa, AMOUNT_UNKNOWN), que también es una duda del monto. Siguen
      * sin bloquear: el destino que no se ve o se parece al de la empresa con la imagen nítida, el banco, la fecha y el pago de
      * más (§8).
@@ -1068,7 +1068,7 @@ class ReceiptChecker
         $kind = self::METHOD_KIND[$kindPayments->first()->method]; // el nombre, como está registrado el pago
         $out = [];
         if ($ves && $kindPayments->contains(fn ($p) => !(float) $p->rate)) {
-            // Sin tasa guardada no se puede pasar a bolívares. Plan «.236» (dinero-5 = n8n-10, dueño 14/12/2026): ya no pasa
+            // Sin tasa guardada no se puede pasar a bolívares. .244 (dinero-5 = n8n-10, dueño 14/12/2026): ya no pasa
             // callado; queda el aviso, con su propio código (no 'amount': así no se le pide otra lectura a la IA, que no
             // ayudaría y costaría). No se guarda la venta: no se sabe cuántos Bs eran
             $text = 'No se pudo comparar el monto: el pago por ' . self::KIND_LABEL[$kind] . ' no tiene tasa guardada. Revisa a mano que el comprobante cubra los $'
@@ -1325,7 +1325,7 @@ class ReceiptChecker
      * $code: kind, destination, account, bank, amount, overpaid, currency, duplicate, state, date, cash, unreadable
      * (para decidir qué se suaviza y qué se relee: destination, amount y overpaid). overpaid es el "Validado con
      * advertencia" del documento de Fran (§8): la ficha lo muestra con ese nombre. `.223`: store_rate, la tasa del
-     * formulario que se alejó (no frena la entrega ni se relee). Plan «.236»: amount_unknown, el pago en bolívares sin tasa
+     * formulario que se alejó (no frena la entrega ni se relee). .244: amount_unknown, el pago en bolívares sin tasa
      * (frena la entrega en «enforce», pero no se relee).
      */
     private function fail(string $text, string $code = 'other'): array

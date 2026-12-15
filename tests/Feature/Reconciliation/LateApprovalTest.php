@@ -17,7 +17,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\ComprobantesBase as CB;
 use Tests\Support\PedidosBase;
 
-// Plan .236 (dinero-8, dueño 14/12/2026): un comprobante de un día pasado que se aprueba a mano o se vuelve a leer entra solo a
+// .244 (dinero-8, dueño 14/12/2026): un comprobante de un día pasado que se aprueba a mano o se vuelve a leer entra solo a
 // la conciliación de ese día (si no existía, se crea; si estaba «Completada» y el pago queda sin conciliar, vuelve a
 // «Pendientes»). No para hoy (lo arma el comando de mañana a las 06:00) ni antes del primer día de conciliación. En la base en
 // memoria, sin OpenAI (la lectura es de mentira).
@@ -53,7 +53,7 @@ beforeEach(function () {
 afterEach(fn () => Carbon::setTestNow());
 
 /** Un pedido de $10 por pago móvil a 360 y su comprobante del $dia: «No cuadra» (lo que leyó: Bs 3.600, ref. 00123456, a Banesco). */
-function tarde236(string $dia, string $status = 'fail', array $pagos = [['PAGOMOVIL', 10]], array $extra = []): ReceiptCheck
+function tarde244(string $dia, string $status = 'fail', array $pagos = [['PAGOMOVIL', 10]], array $extra = []): ReceiptCheck
 {
     $order = PedidosBase::pedidoEn('En ruta', ['current_total_price' => 10]);
     foreach ($pagos as [$method, $amount]) {
@@ -67,7 +67,7 @@ function tarde236(string $dia, string $status = 'fail', array $pagos = [['PAGOMO
 }
 
 /** El día $dia «Completada», con un pago ya conciliado y el extracto de Banesco con esas filas [referencia, monto]. */
-function diaCompleto236(object $t, string $dia, array $filas = []): ReconciliationDay
+function diaCompleto244(object $t, string $dia, array $filas = []): ReconciliationDay
 {
     $day = ReconciliationDay::create(['date' => $dia, 'status' => ReconciliationDay::COMPLETED, 'completed_at' => "{$dia} 18:00:00"]);
     $statement = BankStatement::forceCreate(['reconciliation_day_id' => $day->id, 'statement_source_id' => $t->banesco, 'path' => 'x',
@@ -88,8 +88,8 @@ $aprobar = fn (ReceiptCheck $c) => test()->postJson("/api/orders/{$c->order_id}/
 
 describe('aprobar a mano un comprobante de un día pasado (dinero-8)', function () use ($aprobar) {
     it('entra a la conciliación de ese día, que vuelve a «Pendientes» si el extracto no lo tiene', function () use ($aprobar) {
-        $day = diaCompleto236($this, '2026-12-10');
-        $check = tarde236('2026-12-10');
+        $day = diaCompleto244($this, '2026-12-10');
+        $check = tarde244('2026-12-10');
 
         $aprobar($check)->assertOk()->assertJsonPath('message', fn ($m) => str_contains($m, 'conciliación del 10/12'));
         $day->refresh();
@@ -101,8 +101,8 @@ describe('aprobar a mano un comprobante de un día pasado (dinero-8)', function 
     });
 
     it('si el extracto ya subido lo tiene, queda conciliado y el día sigue «Completada»', function () use ($aprobar) {
-        $day = diaCompleto236($this, '2026-12-10', [['00123456', 3600]]);
-        $check = tarde236('2026-12-10');
+        $day = diaCompleto244($this, '2026-12-10', [['00123456', 3600]]);
+        $check = tarde244('2026-12-10');
 
         $aprobar($check)->assertOk()->assertJsonPath('message', fn ($m) => str_contains($m, 'conciliado'));
         expect($day->items()->where('receipt_check_id', $check->id)->value('status'))->toBe(ReconciliationItem::MATCHED)
@@ -110,7 +110,7 @@ describe('aprobar a mano un comprobante de un día pasado (dinero-8)', function 
     });
 
     it('si el día no existía, se crea con ese pago, pendiente', function () use ($aprobar) {
-        $check = tarde236('2026-12-11');
+        $check = tarde244('2026-12-11');
         $aprobar($check)->assertOk();
         $day = ReconciliationDay::whereDate('date', '2026-12-11')->first();
         expect($day)->not->toBeNull()
@@ -120,21 +120,21 @@ describe('aprobar a mano un comprobante de un día pasado (dinero-8)', function 
     });
 
     it('uno subido hoy espera al comando de mañana: no crea el día de hoy', function () use ($aprobar) {
-        $aprobar(tarde236('2026-12-14'))->assertOk()->assertJsonPath('message', 'Comprobante aprobado.');
+        $aprobar(tarde244('2026-12-14'))->assertOk()->assertJsonPath('message', 'Comprobante aprobado.');
         expect(ReconciliationDay::whereDate('date', '2026-12-14')->exists())->toBeFalse();
     });
 
     it('un pedido que solo paga en efectivo no cambia la conciliación', function () use ($aprobar) {
-        $day = diaCompleto236($this, '2026-12-10');
-        $check = tarde236('2026-12-10', 'fail', [['DOLARES_EFECTIVO', 10]], ['kind' => 'efectivo']);
+        $day = diaCompleto244($this, '2026-12-10');
+        $check = tarde244('2026-12-10', 'fail', [['DOLARES_EFECTIVO', 10]], ['kind' => 'efectivo']);
         $aprobar($check)->assertOk()->assertJsonPath('message', 'Comprobante aprobado.');
         expect($day->items()->count())->toBe(1)
             ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
     });
 
     it('efectivo aprobado en un pedido que también paga por pago móvil: entra el pago sin datos', function () use ($aprobar) {
-        $day = diaCompleto236($this, '2026-12-10');
-        $check = tarde236('2026-12-10', 'fail', [['DOLARES_EFECTIVO', 5], ['PAGOMOVIL', 5]], ['kind' => 'efectivo']);
+        $day = diaCompleto244($this, '2026-12-10');
+        $check = tarde244('2026-12-10', 'fail', [['DOLARES_EFECTIVO', 5], ['PAGOMOVIL', 5]], ['kind' => 'efectivo']);
         $aprobar($check)->assertOk()->assertJsonPath('message', fn ($m) => str_contains($m, 'conciliación del 10/12'));
         $sinDatos = $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->first();
         expect($sinDatos)->not->toBeNull()
@@ -145,14 +145,14 @@ describe('aprobar a mano un comprobante de un día pasado (dinero-8)', function 
     });
 
     it('antes del primer día de conciliación no crea ningún día', function () use ($aprobar) {
-        $aprobar(tarde236('2026-11-20'))->assertOk()->assertJsonPath('message', 'Comprobante aprobado.');
+        $aprobar(tarde244('2026-11-20'))->assertOk()->assertJsonPath('message', 'Comprobante aprobado.');
         expect(ReconciliationDay::whereDate('date', '2026-11-20')->exists())->toBeFalse();
     });
 });
 
 describe('releer un comprobante de un día pasado (dinero-8)', function () {
     it('al terminar la lectura, su pago entra a la conciliación de ese día', function () {
-        $check = tarde236('2026-12-12', 'error', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
+        $check = tarde244('2026-12-12', 'error', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
         $reader = Mockery::mock(ReceiptReader::class);
         $reader->shouldReceive('read')->once()->andReturn(['data' => CB::leido(['monto' => 3600, 'referencia' => '00123456', 'fecha' => '2026-12-12']),
             'model' => 'gpt-6-luna', 'input_tokens' => 10, 'output_tokens' => 5]);
@@ -166,7 +166,7 @@ describe('releer un comprobante de un día pasado (dinero-8)', function () {
     });
 
     it('si la lectura falla del todo, el pago entra sin datos', function () {
-        $check = tarde236('2026-12-12', 'pending', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
+        $check = tarde244('2026-12-12', 'pending', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
         (new AnalyzePaymentReceipt($check->payment_receipt_id))->failed(new RuntimeException('OpenAI no contestó'));
         expect($check->fresh()->status)->toBe(ReceiptCheck::ERROR);
         $day = ReconciliationDay::whereDate('date', '2026-12-12')->first();
@@ -175,7 +175,7 @@ describe('releer un comprobante de un día pasado (dinero-8)', function () {
 });
 
 /** La lectura de mentira de un comprobante que sale bien: Bs 3.600, ref. 00123456, del $dia. */
-function lecturaBien236(string $dia): ReceiptReader
+function lecturaBien244(string $dia): ReceiptReader
 {
     $reader = Mockery::mock(ReceiptReader::class);
     $reader->shouldReceive('read')->once()->andReturn(['data' => CB::leido(['monto' => 3600, 'referencia' => '00123456', 'fecha' => $dia]),
@@ -184,12 +184,12 @@ function lecturaBien236(string $dia): ReceiptReader
     return $reader;
 }
 
-// Revisión del plan .236: cada pago queda una sola vez en el día aunque su comprobante cambie de estado después de buscarlo. Si
+// Revisión de la .244: cada pago queda una sola vez en el día aunque su comprobante cambie de estado después de buscarlo. Si
 // no, el mismo pago sale conciliado y además «Pago no encontrado», el día vuelve a «Requiere revisión» y la caja lo cuenta.
 describe('el mismo pago no queda dos veces en el día (revisión)', function () {
     it('«Revisar otra vez» de uno ya conciliado: mientras se lee y si la lectura falla, el día sigue «Completada» con una sola fila', function () {
-        $day = diaCompleto236($this, '2026-12-10', [['00123456', 3600]]);
-        $check = tarde236('2026-12-10', 'ok');
+        $day = diaCompleto244($this, '2026-12-10', [['00123456', 3600]]);
+        $check = tarde244('2026-12-10', 'ok');
         app(DayBuilder::class)->build(Carbon::parse('2026-12-10'));
         expect($day->items()->where('receipt_check_id', $check->id)->value('status'))->toBe(ReconciliationItem::MATCHED)
             ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
@@ -207,22 +207,22 @@ describe('el mismo pago no queda dos veces en el día (revisión)', function () 
             ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
 
         // Después la lectura sale bien: igual, una sola fila
-        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien236('2026-12-10'), app(ReceiptChecker::class));
+        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien244('2026-12-10'), app(ReceiptChecker::class));
         expect($check->fresh()->status)->toBe(ReceiptCheck::OK)
             ->and($day->items()->where('payment_receipt_id', $check->payment_receipt_id)->pluck('status')->all())->toBe([ReconciliationItem::MATCHED])
             ->and($day->fresh()->status)->toBe(ReconciliationDay::COMPLETED);
     });
 
     it('uno que se buscó sin datos (no encontrado): al leerlo bien, su pago queda una vez, con los datos, y se concilia', function () {
-        $day = diaCompleto236($this, '2026-12-10', [['00123456', 3600]]);
-        $check = tarde236('2026-12-10', 'error', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
+        $day = diaCompleto244($this, '2026-12-10', [['00123456', 3600]]);
+        $check = tarde244('2026-12-10', 'error', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
         app(DayBuilder::class)->build(Carbon::parse('2026-12-10'));
         $sinDatos = $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->first();
         expect($sinDatos->receipt_check_id)->toBeNull()
             ->and($sinDatos->status)->toBe(ReconciliationItem::NOT_FOUND)
             ->and($day->fresh()->status)->toBe(ReconciliationDay::REVIEW);
 
-        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien236('2026-12-10'), app(ReceiptChecker::class));
+        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien244('2026-12-10'), app(ReceiptChecker::class));
 
         $rows = $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->get();
         expect($check->fresh()->status)->toBe(ReceiptCheck::OK)
@@ -233,13 +233,13 @@ describe('el mismo pago no queda dos veces en el día (revisión)', function () 
     });
 
     it('si administración ya resolvió a mano el pago sin datos, leerlo bien después no lo suma otra vez', function () {
-        $day = diaCompleto236($this, '2026-12-10', [['00123456', 3600]]);
-        $check = tarde236('2026-12-10', 'error', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
+        $day = diaCompleto244($this, '2026-12-10', [['00123456', 3600]]);
+        $check = tarde244('2026-12-10', 'error', [['PAGOMOVIL', 10]], ['kind' => null, 'amount' => null, 'reference' => null, 'extracted' => null]);
         app(DayBuilder::class)->build(Carbon::parse('2026-12-10'));
         $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->first()
             ->forceFill(['status' => ReconciliationItem::CONFIRMED])->save();
 
-        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien236('2026-12-10'), app(ReceiptChecker::class));
+        (new AnalyzePaymentReceipt($check->payment_receipt_id))->handle(lecturaBien244('2026-12-10'), app(ReceiptChecker::class));
 
         $rows = $day->items()->where('payment_receipt_id', $check->payment_receipt_id)->get();
         expect($check->fresh()->status)->toBe(ReceiptCheck::OK)

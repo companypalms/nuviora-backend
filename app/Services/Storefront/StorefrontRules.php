@@ -533,7 +533,7 @@ final class StorefrontRules
 
     /**
      * `.223`: si la tasa de la landing se aleja más de este % de la Binance del sistema, el pago por adelantado queda en «Revisar».
-     * Plan «.236»: es el mismo 5 % de «¿Seguro?» al guardar la tasa del día (ExchangeRates::BIG_CHANGE_PCT), en un solo lugar.
+     * .244: es el mismo 5 % de «¿Seguro?» al guardar la tasa del día (ExchangeRates::BIG_CHANGE_PCT), en un solo lugar.
      */
     public const RATE_GAP_MAX_PCT = \App\Services\Finance\ExchangeRates::BIG_CHANGE_PCT;
 

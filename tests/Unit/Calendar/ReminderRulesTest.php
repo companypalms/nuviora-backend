@@ -253,9 +253,9 @@ describe('.234: los comprobantes en «Tu día»', function () {
     });
 });
 
-// Plan .236 (dinero-17, dueño 14/12/2026): mientras alguna orden abierta siga con una cuenta de pago móvil desactivada, el Admin
+// .244 (dinero-17, dueño 14/12/2026): mientras alguna orden abierta siga con una cuenta de pago móvil desactivada, el Admin
 // lo ve en «Tu día» (también si la desactivó el Gerente), con cada cuenta y cuántas tiene. Se va sola cuando no queda ninguna.
-describe('Órdenes con una cuenta desactivada (.236)', function () {
+describe('Órdenes con una cuenta desactivada (.244)', function () {
     it('dice cuántas órdenes, cada cuenta y adónde ir', function () {
         $facts = ['payment_accounts_off' => [['id' => 1, 'name' => 'Banesco Juan', 'open' => 3], ['id' => 2, 'name' => 'Mercantil', 'open' => 1]]];
         $o = ReminderRules::occurrence('payment_accounts_off', '2026-12-14', '2026-12-14', $facts);

@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\DB;
  * entra a una sola cuenta). Cuando la vendedora registra un pago por Pago Móvil, la orden recibe su cuenta
  * (PaymentAccountRules: la que menos Bs lleva hoy) y se queda con ella; el Admin la puede cambiar a mano. La plantilla
  * que copia la agencia y el cuadro de cuentas de la orden muestran esa.
- * Plan «.236» (dinero-17, dueño 14/12/2026): una cuenta desactivada ya no se da; el Admin pasa todas sus órdenes abiertas a
+ * .244 (dinero-17, dueño 14/12/2026): una cuenta desactivada ya no se da; el Admin pasa todas sus órdenes abiertas a
  * otra cuenta de una vez (moveOpenOrders) y, mientras quede alguna, lo ve en «Tu día» (inactiveWithOpenOrders).
  */
 class PaymentAccounts
@@ -168,7 +168,7 @@ class PaymentAccounts
         return $out;
     }
 
-    // --- Plan «.236» (dinero-17, dueño 14/12/2026): «Pasar sus órdenes abiertas a otra cuenta» ---
+    // --- .244 (dinero-17, dueño 14/12/2026): «Pasar sus órdenes abiertas a otra cuenta» ---
 
     /**
      * Las órdenes abiertas de esas cuentas: tienen un pago por pago móvil, no están entregadas, canceladas ni rechazadas, no
@@ -269,7 +269,7 @@ class PaymentAccounts
 
     /**
      * Un comprobante en Bs que el sistema da por recibido: cuadra, cuadra con advertencia o lo aprobó administración (el mismo
-     * «aceptado» de la conciliación, DayBuilder::accepted). Plan «.236» (revisión): también el que administración aprobó sin que
+     * «aceptado» de la conciliación, DayBuilder::accepted). .244 (revisión): también el que administración aprobó sin que
      * la IA dijera qué era («Sin revisar» o «No se lee»): en una orden que paga por pago móvil, ese es el pago a su cuenta (la
      * conciliación lo cuenta como pago sin datos). Una foto aprobada de efectivo, Zelle u otra cosa no es un pago a la cuenta.
      */

@@ -19,13 +19,13 @@ class CompanyAccountController extends Controller
         // .60: lo que lleva hoy cada cuenta de pago móvil (órdenes y Bs), para ver cómo se reparte. Solo administración
         if (in_array(Auth::user()?->role?->description, ['Admin', 'Gerente', 'Master'], true)) {
             $today = $payments->today();
-            // Plan «.236» (dinero-17): y cuántas órdenes abiertas la tienen (en una desactivada, las que hay que pasar a otra)
+            // .244 (dinero-17): y cuántas órdenes abiertas la tienen (en una desactivada, las que hay que pasar a otra)
             $open = $payments->openCounts($accounts->where('method', PaymentAccounts::KIND)->pluck('id')->all());
             foreach ($accounts->where('method', PaymentAccounts::KIND) as $a) {
                 $a->setAttribute('today', $today[$a->id] ?? ['orders' => 0, 'bs' => 0.0]);
                 $a->setAttribute('open_orders', $open[$a->id] ?? 0);
             }
-            // Plan «.236» (datos-2): si ya recibió pagos (entonces no tiene el basurero: solo se apaga)
+            // .244 (datos-2): si ya recibió pagos (entonces no tiene el basurero: solo se apaga)
             $used = array_flip(CompanyAccount::usedIds($accounts->pluck('id')->all()));
             foreach ($accounts as $a) {
                 $a->setAttribute('used', isset($used[$a->id]));
@@ -63,7 +63,7 @@ class CompanyAccountController extends Controller
     }
 
     /**
-     * Plan «.236» (dinero-17): la respuesta de una cuenta de pago móvil trae cuántas órdenes abiertas la tienen (al desactivarla,
+     * .244 (dinero-17): la respuesta de una cuenta de pago móvil trae cuántas órdenes abiertas la tienen (al desactivarla,
      * la pantalla ofrece pasarlas a otra cuenta), y «Tu día» se entera si se prendió o se apagó.
      */
     public function update(Request $request, CompanyAccount $companyAccount, CashAccounts $accounts, PaymentAccounts $payments)
@@ -82,7 +82,7 @@ class CompanyAccountController extends Controller
     }
 
     /**
-     * Plan «.236» (dinero-17, dueño 14/12/2026: «al desactivar una cuenta, botón «Pasar sus órdenes abiertas a otra cuenta»»).
+     * .244 (dinero-17, dueño 14/12/2026: «al desactivar una cuenta, botón «Pasar sus órdenes abiertas a otra cuenta»»).
      * Solo el Admin (la ruta: cambiar la cuenta de una orden es suyo, `secciones/dinero` › regla 16). Desde una cuenta de pago
      * móvil desactivada, a otra activa (to) o, sin to, repartidas entre las que reciben órdenes. Las que ya le pagaron a la
      * cuenta se quedan con ella.
@@ -130,7 +130,7 @@ class CompanyAccountController extends Controller
     }
 
     /**
-     * Plan «.236» (datos-2, dueño 14/12/2026): solo el Admin (la ruta) y solo una cuenta que nunca se usó. Borrar una que ya
+     * .244 (datos-2, dueño 14/12/2026): solo el Admin (la ruta) y solo una cuenta que nunca se usó. Borrar una que ya
      * recibió pagos les quitaba la cuenta a sus pedidos, comprobantes, conciliaciones y pagos (las llaves con nullOnDelete).
      */
     public function destroy(CompanyAccount $companyAccount)

@@ -24,7 +24,7 @@ use Illuminate\Support\Facades\Cache;
  * - §12 y §13: de ellos sale qué extractos hacen falta: los de las cuentas que recibieron pagos, y ninguno más.
  * - §14: cada fecha es una conciliación aparte, que queda hasta completarse.
  * - §3 y §11: cada pago guarda una copia de sus datos, que queda aunque después se borre el comprobante.
- * - Plan «.236» (dinero-8): un comprobante de un día pasado que se aprueba a mano o se lee otra vez pone al día su día
+ * - .244 (dinero-8): un comprobante de un día pasado que se aprueba a mano o se lee otra vez pone al día su día
  *   (refreshForReceipt), además del comando de las 06:00 y de abrir el día. Cada pago de la orden queda una sola vez en el día,
  *   aunque su comprobante cambie de estado después de buscarlo (oncePerPayment).
  */
@@ -79,7 +79,7 @@ class DayBuilder
     }
 
     /**
-     * Plan «.236» (dinero-8, dueño 14/12/2026): pone al día la conciliación del día de un comprobante que se acaba de aprobar a
+     * .244 (dinero-8, dueño 14/12/2026): pone al día la conciliación del día de un comprobante que se acaba de aprobar a
      * mano o de leer otra vez, para que un pago aceptado tarde no quede nunca fuera de la conciliación ni de la caja. Solo si
      * el comprobante es de un día ya pasado (el de hoy lo arma el comando de mañana a las 06:00) y no es de antes del primer
      * día de conciliación que existe (no crea días viejos que pidan extractos de hace meses). build() hace lo demás: crea el
@@ -183,7 +183,7 @@ class DayBuilder
     }
 
     /**
-     * Plan «.236» (revisión): cada pago de la orden queda una sola vez en el día, aunque su comprobante cambie de estado después
+     * .244 (revisión): cada pago de la orden queda una sola vez en el día, aunque su comprobante cambie de estado después
      * de buscarlo. Pasa con «Revisar otra vez» de uno ya conciliado: mientras se lee, o si la lectura falla, ya no está aceptado
      * y paymentsOf() pide su pago «sin datos»; sin esto, el mismo pago saldría conciliado y además «Pago no encontrado», el día
      * volvería a «Requiere revisión» y la caja lo contaría dos veces. Lo que ya está en el día no se toca. No se suma:
@@ -199,7 +199,7 @@ class DayBuilder
             || !$this->samePayment($a['receipt_check_id'] === null ? $searched : $manualWithoutData, $a), ARRAY_FILTER_USE_BOTH);
     }
 
-    /** Plan «.236» (revisión): un pago sin datos que el sistema buscó y ahora llega con sus datos (un pago con datos de su orden). */
+    /** .244 (revisión): un pago sin datos que el sistema buscó y ahora llega con sus datos (un pago con datos de su orden). */
     private function nowWithData(ReconciliationItem $item, array $wanted): bool
     {
         return $item->receipt_check_id === null && !in_array($item->status, ReconciliationItem::MANUAL, true)

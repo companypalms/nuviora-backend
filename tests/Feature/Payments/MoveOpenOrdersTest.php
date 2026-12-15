@@ -9,7 +9,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\ComprobantesBase as CB;
 use Tests\Support\PedidosBase;
 
-// Plan .236 (dinero-17, dueño 14/12/2026): una cuenta de pago móvil desactivada ya no se da. El Admin pasa sus órdenes abiertas
+// .244 (dinero-17, dueño 14/12/2026): una cuenta de pago móvil desactivada ya no se da. El Admin pasa sus órdenes abiertas
 // a otra cuenta («Pasar sus órdenes abiertas a otra cuenta»): a una que elige o repartidas entre las que reciben órdenes (la
 // que menos Bs lleva hoy). Las que ya le pagaron a esa cuenta se quedan con ella; las entregadas, canceladas, las que pagaron
 // por adelantado y las que no pagan por pago móvil, también. Mientras quede alguna, «Tu día» lo dice. En la base en memoria.

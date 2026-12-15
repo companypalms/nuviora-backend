@@ -32,7 +32,7 @@ use Carbon\CarbonImmutable;
  * - `.233`: la relectura de madrugada de Meta, solo el día que no corrió bien (hidden los demás días).
  * - La ficha obligatoria (.238; dueño, 15/12/2026): «Completa la ficha de …», solo cuando a un producto que se anuncia le falta (y
  *   tildada el día que completaste la última).
- * - Plan «.236»: las órdenes abiertas que siguen con una cuenta de pago móvil desactivada, solo si hay alguna.
+ * - .244: las órdenes abiertas que siguen con una cuenta de pago móvil desactivada, solo si hay alguna.
  */
 final class ReminderRules
 {
@@ -140,7 +140,7 @@ final class ReminderRules
             'help' => 'Un pedido en «Nuevo» con una vendedora puesta no lo ve nadie: ella no tiene esa columna y el reparto lo salta porque ya tiene vendedora.',
             'link' => '/ordenes',
         ],
-        // Plan «.236» (dinero-17, dueño 14/12/2026): una cuenta de pago móvil desactivada que todavía tienen órdenes abiertas (solo
+        // .244 (dinero-17, dueño 14/12/2026): una cuenta de pago móvil desactivada que todavía tienen órdenes abiertas (solo
         // sale si hay alguna; también si la desactivó el Gerente, que no puede pasarlas)
         'payment_accounts_off' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,

@@ -6,7 +6,7 @@ use Carbon\CarbonImmutable;
 use RuntimeException;
 
 /**
- * Plan «.236» (dinero-5 = n8n-10, dueño 14/12/2026): una tasa cambia más de un 5 % contra la guardada y no se confirmó. La
+ * .244 (dinero-5 = n8n-10, dueño 14/12/2026): una tasa cambia más de un 5 % contra la guardada y no se confirmó. La
  * pantalla «Tasa del dólar» lo recibe como 422 (code big_change) y pregunta «¿Seguro?» antes de guardar. $changes: lo de
  * ExchangeRates::bigChangesBetween, cada uno con su pregunta (message).
  */

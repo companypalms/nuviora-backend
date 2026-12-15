@@ -3,7 +3,7 @@
 use App\Services\Finance\ExchangeRates;
 use Carbon\CarbonImmutable;
 
-// Plan .236 (dinero-5 = n8n-10, dueño 14/12/2026): una tasa que cambia más de un 5 % pregunta «¿Seguro?» antes de guardarse.
+// .244 (dinero-5 = n8n-10, dueño 14/12/2026): una tasa que cambia más de un 5 % pregunta «¿Seguro?» antes de guardarse.
 // Lo puro, sin base ni Laravel: qué cambio es grande y qué dice la pregunta.
 
 $antes = ['bcv_usd' => 300.0, 'bcv_eur' => 320.0, 'binance_usd' => 360.0];

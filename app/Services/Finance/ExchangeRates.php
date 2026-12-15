@@ -19,7 +19,7 @@ use InvalidArgumentException;
  * - Se copian a los settings rate_* y rate_updated_at, que leen las órdenes, la caja y las comisiones.
  * - Desde el paso 5 del asistente: todo junto o nada (transacción), queda en el historial de Finanzas y el "Hoy" del
  *   calendario se entera enseguida (la tarea "Revisar la tasa" se tilda sola).
- * - Plan «.236» (dinero-5 = n8n-10, dueño 14/12/2026): ninguna tasa puede ser 0, y si una cambia más de un 5 % contra la
+ * - .244 (dinero-5 = n8n-10, dueño 14/12/2026): ninguna tasa puede ser 0, y si una cambia más de un 5 % contra la
  *   guardada, no se guarda sin confirmar («¿Seguro? Ayer era Bs X…»): la pantalla pregunta y la tarjeta del asistente avisa.
  */
 class ExchangeRates
@@ -29,7 +29,7 @@ class ExchangeRates
     public const LABELS = ['bcv_usd' => 'BCV dólar', 'bcv_eur' => 'BCV euro', 'binance_usd' => 'Binance'];
 
     /**
-     * Plan «.236»: desde cuánto cambio (en %, contra la tasa guardada) se pregunta «¿Seguro?» antes de guardar. El mismo 5 % de
+     * .244: desde cuánto cambio (en %, contra la tasa guardada) se pregunta «¿Seguro?» antes de guardar. El mismo 5 % de
      * la tasa del formulario de la tienda (StorefrontRules::RATE_GAP_MAX_PCT la toma de aquí).
      */
     public const BIG_CHANGE_PCT = 5;
@@ -38,7 +38,7 @@ class ExchangeRates
     private const IN_TEXT = ['bcv_usd' => 'el BCV del dólar', 'bcv_eur' => 'el BCV del euro', 'binance_usd' => 'la Binance'];
 
     /**
-     * Plan «.236»: las tasas que cambian más de un 5 % (estricto: justo 5 % no pregunta). PHP puro. Solo compara las que tenían
+     * .244: las tasas que cambian más de un 5 % (estricto: justo 5 % no pregunta). PHP puro. Solo compara las que tenían
      * una tasa guardada mayor que 0 (la primera vez no pregunta). $beforeAt: la fecha (Y-m-d) en que se guardó cada una.
      *
      * @return list<array{key: string, label: string, before: float, after: float, pct: float, before_at: ?string}>
@@ -64,7 +64,7 @@ class ExchangeRates
     }
 
     /**
-     * Plan «.236»: la pregunta de un cambio grande, por ejemplo «¿Seguro? Ayer era Bs 360,00 la Binance y ahora pones Bs 36,00
+     * .244: la pregunta de un cambio grande, por ejemplo «¿Seguro? Ayer era Bs 360,00 la Binance y ahora pones Bs 36,00
      * (cambia 90 %).». Cuándo era la de antes: el mismo día «Hace un rato», el día anterior «Ayer», otro día «El 10/12» y, si no
      * se sabe, «Antes». El % sin decimales desde el 10 %; por debajo, con uno («5,1 %»). PHP puro.
      */
@@ -88,13 +88,13 @@ class ExchangeRates
             . " (cambia {$pctText} %).";
     }
 
-    /** Plan «.236»: las tasas de $values que cambian más de un 5 % contra las guardadas. */
+    /** .244: las tasas de $values que cambian más de un 5 % contra las guardadas. */
     public function bigChanges(array $values): array
     {
         return self::bigChangesBetween($this->current(), $values, $this->savedOn());
     }
 
-    /** Plan «.236»: el día (Y-m-d, en hora de Caracas) en que se guardó cada tasa activa; las que no tienen fila, no están. */
+    /** .244: el día (Y-m-d, en hora de Caracas) en que se guardó cada tasa activa; las que no tienen fila, no están. */
     public function savedOn(): array
     {
         return array_filter(array_map(fn (?Currency $row) => $row?->created_at?->copy()->timezone(config('app.timezone'))->toDateString(), $this->active()));
@@ -130,7 +130,7 @@ class ExchangeRates
 
     /**
      * Guarda las 3 tasas. $values: bcv_usd, bcv_eur y binance_usd (como llegaron: texto o número).
-     * Plan «.236»: cada una tiene que ser un número mayor que 0 (si no, InvalidArgumentException y no se guarda nada); si una
+     * .244: cada una tiene que ser un número mayor que 0 (si no, InvalidArgumentException y no se guarda nada); si una
      * cambia más de un 5 % y no viene $confirmed, RateChangeNeedsConfirmation (con la pregunta) y tampoco se guarda nada.
      * @return array{bcv_usd: Currency, bcv_eur: Currency, binance_usd: Currency} las filas nuevas
      */
