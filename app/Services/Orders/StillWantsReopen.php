@@ -12,9 +12,9 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * .229 (pedidos-4, la única excepción a «revivir un cancelado, solo el Admin»; pregunta 10 del estudio de la seguridad del
- * inventario y pregunta 58 de trabajo/PENDIENTES.md, con la opción recomendada mientras el dueño contesta, 15/12/2026): la
- * vendedora del pedido puede reabrir un pedido cancelado cuando el cliente tocó «Todavía lo quiero» en la pregunta «¿Te lo
+ * .229 (pedidos-4, la única excepción a «un cancelado lo saca solo el dueño»; pregunta 10 del estudio de la seguridad del
+ * inventario y pregunta 58 de trabajo/PENDIENTES.md; decisión del dueño del 15/12/2026, por el chat: «De la 4 estoy de acuerdo
+ * con la A», es decir la (b) del cruce con esta única excepción, ver CancelledLock): la vendedora del pedido puede reabrir un pedido cancelado cuando el cliente tocó «Todavía lo quiero» en la pregunta «¿Te lo
  * entregaron?» (Clients\DeliveryQuestion) y no pasaron las 72 horas desde que se le mandó la pregunta. Lo pasa a «Llamado 1»
  * desde el menú de estados, y desde ahí sigue su flujo (regla 7). Reprogramarlo directo («Postponer Orden» o un «Programado…»)
  * sigue siendo solo del Admin.

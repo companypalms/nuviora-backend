@@ -411,9 +411,9 @@ class OrderController extends Controller
                     
                     if ($currentStatusRaw && $newStatusRaw) {
                         $allowedNext = $transitions[$currentStatusRaw] ?? [];
-                        // .229 (pedidos-4, la única excepción a «revivir un cancelado, solo el Admin»; recomendada mientras
-                        // el dueño contesta, 15/12/2026): si el cliente tocó «Todavía lo quiero» en las 72 horas de la
-                        // pregunta «¿Te lo entregaron?», la vendedora del pedido lo reabre en «Llamado 1»
+                        // .229 (pedidos-4, la única excepción a «un cancelado lo saca solo el dueño»; decisión del dueño
+                        // del 15/12/2026, la (b) del cruce, ver CancelledLock): si el cliente tocó «Todavía lo quiero» en
+                        // las 72 horas de la pregunta «¿Te lo entregaron?», la vendedora del pedido lo reabre en «Llamado 1»
                         if ($currentStatusRaw === OrderStatus::CANCELADO && StillWantsReopen::allows(Auth::user(), $order)) {
                             $allowedNext = [StillWantsReopen::TARGET];
                         }
