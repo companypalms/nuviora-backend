@@ -139,6 +139,19 @@ class PlanFixture
         return $this;
     }
 
+    /**
+     * Plan «.227» (inventario-11): un proveedor que el dueño puede elegir en el plan, como lo arma PlanData: en el catálogo
+     * (nombre y mínimo) y, para ese producto, lo de «Reabastecimiento» › «Proveedores» (lo que tarda, dónde llega, el bulto).
+     */
+    public function supplierOption(int $p, int $sid, string $name, float $lead, ?int $receiving, ?int $pack = null, ?int $minUnits = null): self
+    {
+        $this->in['supplier_catalog'][$sid] = ['name' => $name, 'min_units' => $minUnits, 'min_usd' => null];
+        $this->in['supplier_options'][$p][$sid] = ['lead_time_days' => $lead, 'receiving_warehouse_id' => $receiving, 'city_id' => null,
+            'expected_unit_cost_usd' => null, 'pack_size' => $pack, 'pack_mix' => []];
+
+        return $this;
+    }
+
     /** .212: una talla del producto en un almacén: cuántas tiene y cuántas entregó cada día de los últimos 30. */
     public function size(int $w, int $p, int $v, string $title, int $available, float $perDay): self
     {

@@ -237,9 +237,10 @@ class PlanData
         // .217 (dueño, 07/12/2026: "el proveedor del producto… es el último que le compré"; «el de la última compra manda»): el
         // proveedor es el de la última compra no cancelada (de un proveedor activo), con su configuración en «Proveedores» si la
         // tiene; si no, llega donde llegó esa compra y tarda lo que tardó la última que llegó. Sin compras, el configurado.
-        $lastBuy = DB::table('inventory_purchases as ip')->join('suppliers as s', 's.id', '=', 'ip.supplier_id')
+        $buys = DB::table('inventory_purchases as ip')->join('suppliers as s', 's.id', '=', 'ip.supplier_id')
             ->where('ip.status', '<>', InventoryPurchase::CANCELLED)->where('s.is_active', true)->orderBy('ip.purchased_at')->orderBy('ip.id')
-            ->get(['ip.product_id', 'ip.supplier_id', 'ip.warehouse_id', 's.name', 's.min_order_units', 's.min_order_usd'])->keyBy('product_id');
+            ->get(['ip.product_id', 'ip.supplier_id', 'ip.warehouse_id', 's.name', 's.min_order_units', 's.min_order_usd']);
+        $lastBuy = $buys->keyBy('product_id');
         $tookDays = DB::table('inventory_purchases')->where('status', InventoryPurchase::RECEIVED)->whereNotNull('received_at')
             ->orderBy('received_at')->orderBy('id')->get(['product_id', 'supplier_id', 'purchased_at', 'received_at'])
             ->keyBy(fn ($r) => "{$r->product_id}|{$r->supplier_id}")
@@ -292,6 +293,28 @@ class PlanData
                     'min_usd' => $sup->min_order_usd ? (float) $sup->min_order_usd : null] : null,
             ];
         }
+
+        // Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del
+        // nuevo»): el motor es puro y el plan guardado se recalcula con sus datos, así que van todas las opciones: cada
+        // proveedor activo (nombre y mínimo), lo de «Proveedores» de cada producto con cada proveedor, lo que tardó la última
+        // compra recibida de ese producto a ese proveedor y dónde llegó la última (no cancelada). PlanEngine::supplierFor las usa.
+        $supplierCatalog = [];
+        foreach (DB::table('suppliers')->where('is_active', true)->orderBy('id')->get(['id', 'name', 'min_order_units', 'min_order_usd']) as $s) {
+            $supplierCatalog[(int) $s->id] = ['name' => $s->name, 'min_units' => $s->min_order_units ? (int) $s->min_order_units : null,
+                'min_usd' => $s->min_order_usd ? (float) $s->min_order_usd : null];
+        }
+        $supplierOptions = [];
+        foreach ($suppliers as $pid => $rows) {
+            foreach ($rows as $o) {
+                $supplierOptions[(int) $pid][(int) $o->supplier_id] ??= ['lead_time_days' => (float) $o->lead_time_days,
+                    'receiving_warehouse_id' => $o->receiving_warehouse_id ? (int) $o->receiving_warehouse_id : null,
+                    'city_id' => $o->city_id ? (int) $o->city_id : null,
+                    'expected_unit_cost_usd' => $o->expected_unit_cost_usd !== null ? (float) $o->expected_unit_cost_usd : null,
+                    'pack_size' => $o->pack_size ? (int) $o->pack_size : null,
+                    'pack_mix' => array_map('intval', (array) json_decode((string) $o->pack_mix, true))];
+            }
+        }
+        $lastWarehouse = $buys->keyBy(fn ($r) => "{$r->product_id}|{$r->supplier_id}")->map(fn ($r) => (int) $r->warehouse_id)->all();
 
         // ---- Meta (Módulo 2) por producto + ciudad (§36–§39) ----
         $meta = [];
@@ -360,6 +383,11 @@ class PlanData
             'stockout_by_size' => $stockoutBySize, // plan «.227» (inventario-1)
             'last_stock' => $lastStock,        // .211
             'overdue_purchases' => $overdue,   // .210
+            // plan «.227» (inventario-11): para rehacer las cuentas con el proveedor que elija el dueño
+            'supplier_catalog' => $supplierCatalog,
+            'supplier_options' => $supplierOptions,
+            'took_days' => $tookDays->all(),
+            'last_warehouse' => $lastWarehouse,
         ];
     }
 

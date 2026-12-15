@@ -340,3 +340,30 @@ it('el proveedor es el de la última compra, con su almacén y lo que tardó; si
     DB::table('supplier_products')->insert(['supplier_id' => 2, 'product_id' => 50, 'lead_time_days' => 2, 'receiving_warehouse_id' => 1, 'is_active' => true]);
     expect($proveedor())->toBe([2, 'Cristóbal', 1, 2.0]);
 });
+
+// Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo»)
+it('el plan lleva las opciones de cada proveedor, para rehacer las cuentas si el dueño elige otro (plan «.227»)', function () {
+    DB::table('suppliers')->insert([['id' => 2, 'name' => 'Cristóbal', 'min_order_units' => 40], ['id' => 3, 'name' => 'Configurado', 'min_order_units' => null]]);
+    DB::table('suppliers')->insert(['id' => 4, 'name' => 'Inactivo', 'is_active' => false]);
+    DB::table('supplier_products')->insert([
+        ['supplier_id' => 3, 'product_id' => 50, 'lead_time_days' => 5, 'receiving_warehouse_id' => 1, 'pack_size' => 12, 'is_active' => true],
+        ['supplier_id' => 4, 'product_id' => 50, 'lead_time_days' => 1, 'receiving_warehouse_id' => 1, 'pack_size' => null, 'is_active' => true],
+    ]);
+    $compra = fn (int $sup, int $wh, string $bought, ?string $got, string $status = 'received') => DB::table('inventory_purchases')->insert(['supplier_id' => $sup,
+        'product_id' => 50, 'warehouse_id' => $wh, 'quantity' => 10, 'total_amount' => 80, 'currency' => 'USD', 'total_usd' => 80, 'unit_cost_usd' => 8,
+        'status' => $status, 'purchased_at' => $bought, 'received_at' => $got]);
+    $compra(1, 1, '2026-11-01 10:00:00', '2026-11-03 09:00:00');
+    $compra(2, 2, '2026-11-20 10:00:00', '2026-11-23 12:00:00');            // Cristóbal: llegó a PYP en 3 días y 2 horas
+    $compra(2, 1, '2026-12-01 10:00:00', null, 'cancelled');                 // una cancelada no cuenta para dónde llega
+    $in = app(PlanData::class)->build(7);
+
+    expect($in['supplier_options'][50][3]['lead_time_days'])->toBe(5.0)
+        ->and($in['supplier_options'][50][3]['pack_size'])->toBe(12)
+        ->and($in['supplier_options'][50][3]['receiving_warehouse_id'])->toBe(1)
+        ->and(isset($in['supplier_options'][50][4]))->toBeFalse()             // de un proveedor inactivo, no
+        ->and($in['supplier_catalog'][2])->toBe(['name' => 'Cristóbal', 'min_units' => 40, 'min_usd' => null])
+        ->and(isset($in['supplier_catalog'][4]))->toBeFalse()
+        ->and($in['took_days']['50|2'] ?? null)->toBe(4)
+        ->and($in['last_warehouse']['50|2'] ?? null)->toBe(2)
+        ->and($in['last_warehouse']['50|1'] ?? null)->toBe(1);
+});

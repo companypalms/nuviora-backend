@@ -48,6 +48,8 @@ class PurchaseBatches
     /**
      * .217 (dueño, 07/12/2026): «Por conseguir», lo que el último plan aprobado quería comprar y no tenía proveedor, por
      * producto y con sus tallas. Un producto sale de aquí cuando el dueño registra una compra suya después de aprobar el plan.
+     * Plan «.227» (inventario-11; dueño, 14/12/2026: «respeta «Llega a» sin proveedor»): también dónde llega ('warehouse',
+     * el almacén que quedó al aprobar), para que el «Llega a» que eligió no se pierda.
      */
     public function toGet(): array
     {
@@ -57,15 +59,17 @@ class PurchaseBatches
         }
         $rows = DB::table('forecast_purchase_recommendations as r')->join('products as pr', 'pr.id', '=', 'r.product_id')
             ->where('r.forecast_id', $plan->id)->where('r.approved_qty', '>', 0)->whereNull('r.approved_supplier_id')->whereNull('r.inventory_purchase_id')
-            ->orderBy('r.id')->get(['r.product_id', 'r.variant_id', 'r.approved_qty', 'pr.title', 'pr.showable_name']);
+            ->orderBy('r.id')->get(['r.product_id', 'r.variant_id', 'r.approved_qty', 'r.approved_receiving_warehouse_id', 'pr.title', 'pr.showable_name']);
         $bought = DB::table('inventory_purchases')->whereIn('product_id', $rows->pluck('product_id')->unique())
             ->where('status', '<>', InventoryPurchase::CANCELLED)->where('created_at', '>=', $plan->approved_at)->pluck('product_id')->flip();
         $sizes = DB::table('product_variants')->whereIn('product_id', $rows->pluck('product_id')->unique())->pluck('title', 'id');
+        $warehouses = DB::table('warehouses')->whereIn('id', $rows->pluck('approved_receiving_warehouse_id')->filter()->unique())->pluck('name', 'id');
 
         return $rows->reject(fn ($r) => isset($bought[$r->product_id]))->groupBy('product_id')->map(fn ($g) => [
             'product_id' => (int) $g->first()->product_id, 'product' => $g->first()->showable_name ?: $g->first()->title,
             'quantity' => (int) $g->sum('approved_qty'), 'forecast_id' => (int) $plan->id, 'approved_at' => substr((string) $plan->approved_at, 0, 16),
             'sizes' => $this->sizes($g->filter(fn ($r) => $r->variant_id)->mapWithKeys(fn ($r) => [(int) $r->variant_id => (int) $r->approved_qty])->all(), $sizes),
+            'warehouse' => ($wid = $g->pluck('approved_receiving_warehouse_id')->filter()->first()) ? ($warehouses[$wid] ?? null) : null, // plan «.227»
         ])->values()->all();
     }
 

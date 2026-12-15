@@ -72,10 +72,15 @@ namespace App\Services\Replenishment;
  *   tallas, para la 3XL esos días no cuentan como «no se vendió».
  * - inventario-10: el traslado que reparte una compra que todavía no llegó viene en 'incoming' (PlanData): en el origen, en
  *   negativo, y en el destino con 'from_warehouse_id', el día que llega la compra más lo que tarda la ruta.
+ * - inventario-11: el proveedor que elige el dueño (constraints.supplier) rehace las cuentas con su bulto, su mínimo, lo que
+ *   tarda, dónde llega y su costo (supplierFor, con 'supplier_catalog', 'supplier_options', 'took_days' y 'last_warehouse'
+ *   de PlanData); «Llega a» vale también sin proveedor (receiving_override): la compra llega ahí y de ahí se reparte. Al
+ *   aprobar, sin proveedor sigue quedando «Por conseguir» y esos traslados los arma el plan siguiente (.217; dueño,
+ *   15/12/2026: se programa con la (A) de la pregunta 1 mientras contesta).
  */
 class PlanEngine
 {
-    public const VERSION = 'm5-plan-9'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal; 9: plan «.227» los días sin stock por talla y lo que viene de un traslado que espera una compra
+    public const VERSION = 'm5-plan-9'; // 2: azul contra la cobertura pedida, sin seguridad (R8 aprobado); 3: .210 días sin stock y primera compra; 4: .211 el tiempo; 5: .212 bultos y mínimo; 6: .213 los cambios del dueño; 7: .214 el rango; 8: .216 la primera compra con el ideal; 9: plan «.227» los días sin stock por talla, lo que viene de un traslado que espera una compra y el proveedor elegido
 
     /** .211: "se quedó sin stock recientemente" = tuvo stock en esa ciudad hace estos días o menos */
     public const RECENT_STOCK_DAYS = 14;
@@ -85,16 +90,35 @@ class PlanEngine
 
     public function compute(array $in): array
     {
-        // .213: lo que cambió el dueño en cada producto: dónde llega la compra y cuánto cuesta
+        // .213: lo que cambió el dueño en cada producto: dónde llega la compra y cuánto cuesta.
+        // Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del
+        // nuevo; respeta «Llega a» sin proveedor»): primero el proveedor que eligió (con su costo de «Proveedores», si lo
+        // tiene), después el costo que escribió (manda) y por último «Llega a», que vale también sin proveedor.
         $cons = (array) ($in['constraints'] ?? []);
-        foreach ((array) ($cons['receiving'] ?? []) as $cp => $cw) {
-            if (!empty($in['products'][$cp]['supplier']) && isset($in['warehouses'][(int) $cw])) {
-                $in['products'][$cp]['supplier']['receiving_warehouse_id'] = (int) $cw;
+        foreach ((array) ($cons['supplier'] ?? []) as $cp => $sid) {
+            $opt = isset($in['products'][$cp]) ? $this->supplierFor($in, (int) $cp, (int) $sid) : null;
+            if ($opt !== null) {
+                $cost = $opt['expected_unit_cost_usd'];
+                unset($opt['expected_unit_cost_usd']);
+                $in['products'][$cp]['supplier'] = $opt;
+                if ($cost !== null && $cost > 0) {
+                    $in['products'][$cp]['unit_cost'] = $cost;
+                }
             }
         }
         foreach ((array) ($cons['cost'] ?? []) as $cp => $usd) {
             if (isset($in['products'][$cp]) && (float) $usd > 0) {
                 $in['products'][$cp]['unit_cost'] = (float) $usd;
+            }
+        }
+        foreach ((array) ($cons['receiving'] ?? []) as $cp => $cw) {
+            if (!isset($in['products'][$cp], $in['warehouses'][(int) $cw])) {
+                continue;
+            }
+            if (!empty($in['products'][$cp]['supplier'])) {
+                $in['products'][$cp]['supplier']['receiving_warehouse_id'] = (int) $cw;
+            } else {
+                $in['products'][$cp]['receiving_override'] = (int) $cw; // plan «.227»: sin proveedor, la compra llega ahí y de ahí se reparte
             }
         }
         $forbidden = array_flip(array_map('strval', (array) ($cons['forbidden_transfers'] ?? [])));
@@ -445,7 +469,8 @@ class PlanEngine
                 $notes['status'] = "Producto en liquidación: no se compra (§13); lo ideal serían {$ideal}, por si consigues más";
             }
             $supplier = $prod['supplier'] ?? null;
-            $receiving = $supplier['receiving_warehouse_id'] ?? null;
+            // plan «.227»: sin proveedor, «Llega a» del dueño (receiving_override)
+            $receiving = $supplier['receiving_warehouse_id'] ?? ($prod['receiving_override'] ?? null);
             if ($receiving !== null && !isset($warehouses[$receiving])) {
                 $receiving = null;
             }
@@ -957,8 +982,11 @@ class PlanEngine
         }
         foreach ($purchases as $pr) {
             if ($pr['recommended'] > 0 && empty($pr['supplier'])) {
+                $override = $this->in['products'][$pr['product_id']]['receiving_override'] ?? null; // plan «.227»: «Llega a» sin proveedor
                 $out[] = ['level' => 'orange', 'title' => $this->in['products'][$pr['product_id']]['name'],
-                    'text' => 'Falta configurar su proveedor y el almacén donde llega (Reabastecimiento › Proveedores): la compra se cuenta en cada almacén que la necesita.'];
+                    'text' => $override !== null && isset($wh[$override])
+                        ? 'Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a ' . $wh[$override]['name'] . ' y de ahí se reparte.'
+                        : 'Falta configurar su proveedor y el almacén donde llega (Reabastecimiento › Proveedores): la compra se cuenta en cada almacén que la necesita.'];
             }
         }
         foreach ($transfers as $t) {
@@ -1205,6 +1233,42 @@ class PlanEngine
         $center = $l['forecast'] * 7;
 
         return [(int) max(0, floor($center - $spread + 1e-9)), (int) ceil($center + $spread - 1e-9)];
+    }
+
+    /**
+     * Plan «.227» (inventario-11): el proveedor $sid que eligió el dueño para el producto $p, como lo usa el plan (con
+     * 'expected_unit_cost_usd', que compute() pasa al costo). null = no cambia nada: el proveedor no está en el catálogo
+     * (inactivo, o un plan de antes de ese plan, que no guardó las opciones: entonces se usa solo al aprobar) o es el mismo.
+     * - lo de «Reabastecimiento» › «Proveedores» para ese producto: lo que tarda, el bulto y su costo;
+     * - si ahí no está: sin bulto, lo que tardó su última compra recibida de ese producto (o 1 día) y sin costo propio;
+     * - el mínimo, el de su ficha (Finanzas);
+     * - dónde llega, en el mismo orden que PlanData para el proveedor del plan (secciones/inventario › regla 41): el almacén
+     *   de «Proveedores», el de su última compra de ese producto, uno de la ciudad de «Proveedores» y, si no, el del plan.
+     */
+    private function supplierFor(array $in, int $p, int $sid): ?array
+    {
+        $catalog = $in['supplier_catalog'][$sid] ?? null;
+        $current = $in['products'][$p]['supplier'] ?? null;
+        if ($catalog === null || ($current !== null && (int) $current['id'] === $sid)) {
+            return null;
+        }
+        $opt = $in['supplier_options'][$p][$sid] ?? null;
+        $inPlan = fn ($w) => $w !== null && isset($in['warehouses'][(int) $w]) ? (int) $w : null;
+        $receiving = $inPlan($opt['receiving_warehouse_id'] ?? null) ?? $inPlan($in['last_warehouse']["{$p}|{$sid}"] ?? null);
+        if ($receiving === null && !empty($opt['city_id'])) {
+            $receiving = collect($in['warehouses'])->firstWhere('city_id', (int) $opt['city_id'])['id'] ?? null;
+        }
+        $receiving ??= $inPlan($current['receiving_warehouse_id'] ?? null);
+
+        return [
+            'id' => $sid, 'name' => $catalog['name'],
+            'lead_time_days' => (float) ($opt !== null ? $opt['lead_time_days'] : ($in['took_days']["{$p}|{$sid}"] ?? 1)),
+            'receiving_warehouse_id' => $receiving,
+            'pack_size' => !empty($opt['pack_size']) ? (int) $opt['pack_size'] : null,
+            'pack_mix' => array_map('intval', (array) ($opt['pack_mix'] ?? [])),
+            'min_units' => $catalog['min_units'] ?? null, 'min_usd' => $catalog['min_usd'] ?? null,
+            'expected_unit_cost_usd' => isset($opt['expected_unit_cost_usd']) ? (float) $opt['expected_unit_cost_usd'] : null,
+        ];
     }
 
     /**

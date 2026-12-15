@@ -249,10 +249,16 @@ it('el bulto con tallas fijas: las tallas tienen que ser del producto y el bulto
 
 // .213 (dueño, 05/12/2026, «apruebo»): tú corriges y el plan se adapta.
 
-/** Un plan generado de verdad (con sus datos guardados): 10 disponibles, 2 por día, el proveedor tarda 3 días: se compran 12. */
-function pvGenerado(): array
+/**
+ * Un plan generado de verdad (con sus datos guardados): 10 disponibles, 2 por día, el proveedor tarda 3 días: se compran 12.
+ * Plan «.227»: $tweak cambia los datos antes de generarlo (PlanData está simulado: los proveedores van en los datos).
+ */
+function pvGenerado(?callable $tweak = null): array
 {
     $fixture = (new PlanFixture())->warehouse(1, 1)->product(50)->stock(1, 50, 10)->sells(1, 50, 2);
+    if ($tweak) {
+        $tweak($fixture);
+    }
     $data = Mockery::mock(PlanData::class);
     $data->shouldReceive('build')->andReturn($fixture->in);
     app()->instance(PlanData::class, $data);
@@ -384,11 +390,41 @@ it('sin proveedor el plan se aprueba igual: queda «Por conseguir» y sus trasla
         ->and(DB::table('inventory_transfers')->count())->toBe(0);                           // el traslado de lo que no se compró espera
     $toGet = $this->getJson('/api/finance/replenishment/batches')->assertOk()->json('to_get');
     expect($toGet)->toHaveCount(1)
-        ->and([$toGet[0]['product'], $toGet[0]['quantity'], $toGet[0]['sizes']])->toBe(['Comprimax', 12, 'S 8, M 4']);
+        ->and([$toGet[0]['product'], $toGet[0]['quantity'], $toGet[0]['sizes']])->toBe(['Comprimax', 12, 'S 8, M 4'])
+        ->and($toGet[0]['warehouse'])->toBe('Almacén Principal');                          // plan «.227»: dónde llega
 
     // El dueño la consigue y la registra en Compras: sale de «Por conseguir»
     Carbon::setTestNow(now()->addHour());
     DB::table('inventory_purchases')->insert(['supplier_id' => 1, 'product_id' => 60, 'warehouse_id' => 1, 'quantity' => 12, 'total_amount' => 60, 'currency' => 'USD',
         'total_usd' => 60, 'unit_cost_usd' => 5, 'status' => 'pending', 'purchased_at' => now(), 'created_at' => now()]);
     expect($this->getJson('/api/finance/replenishment/batches')->json('to_get'))->toBe([]);
+});
+
+// Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo;
+// respeta «Llega a» sin proveedor»)
+it('aprobar con otro proveedor usa su plazo: el pedido dice cuándo llega con lo que tarda él (plan «.227»)', function () {
+    DB::table('suppliers')->insert(['id' => 2, 'name' => 'Cristóbal']);
+    $plan = pvGenerado(fn (PlanFixture $f) => $f->supplierOption(50, 2, 'Cristóbal', 10, 1));
+    $r = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/approve-version", ['constraints' => ['supplier' => [50 => 2]]])->assertOk();
+    $child = $r->json('summary.forecast_id');
+    $buy = DB::table('inventory_purchases')->first();
+    expect([(int) $buy->supplier_id, (int) $buy->warehouse_id, (int) $buy->quantity])->toBe([2, 1, 26])   // 2 × (10 + 7 + 1) − 10
+        ->and(substr((string) $buy->expected_at, 0, 10))->toBe(now()->addDays(10)->toDateString());
+    $rec = DB::table('forecast_purchase_recommendations')->where('forecast_id', $child)->first();
+    expect((int) $rec->supplier_id)->toBe(2)
+        ->and((float) json_decode((string) $rec->detail, true)['lead_time_days'])->toBe(10.0);
+});
+
+it('«Llega a» sin proveedor: el plan reparte desde ahí, pero al aprobar queda «Por conseguir», dice dónde llega y sus traslados esperan (plan «.227»)', function () {
+    // sin proveedor; el 1 vende 1 por día y el 2 (la misma ciudad) 3
+    $plan = pvGenerado(fn (PlanFixture $f) => $f->warehouse(2, 1)->product(50, [], null)->stock(1, 50, 0)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 3));
+    $sim = $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/simulate", ['constraints' => ['receiving' => [50 => 1]]])->assertOk()->json('plan');
+    expect([$sim['purchases'][0]['receiving_warehouse_id'], $sim['purchases'][0]['recommended']])->toBe([1, 36])
+        ->and(array_map(fn ($t) => [$t['from_warehouse_id'], $t['to_warehouse_id'], $t['quantity'], $t['depends_on_purchase']], $sim['transfers']))->toBe([[1, 2, 27, true]]);
+
+    $this->postJson("/api/finance/replenishment/plans/{$plan['id']}/approve-version", ['constraints' => ['receiving' => [50 => 1]]])->assertOk();
+    expect(DB::table('inventory_purchases')->count())->toBe(0)
+        ->and(DB::table('inventory_transfers')->count())->toBe(0);                          // los arma el plan siguiente (.217)
+    $toGet = $this->getJson('/api/finance/replenishment/batches')->json('to_get');
+    expect([$toGet[0]['product'], $toGet[0]['quantity'], $toGet[0]['warehouse']])->toBe(['Solo Brillo', 36, 'Almacén Principal']);
 });

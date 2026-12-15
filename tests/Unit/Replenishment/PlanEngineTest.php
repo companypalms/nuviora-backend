@@ -283,6 +283,77 @@ it('quitar el traslado del stock no quita el de la compra (y al revés): van del
     expect(peResumen($f))->toBe(['compras' => [[50, 1, 16, 0]], 'traslados' => [[1, 2, 50, 8, false]]]);
 });
 
+// Plan «.227» (inventario-11; dueño, 14/12/2026: «cambiar el proveedor rehace el plan con bulto, mínimo y plazo del nuevo;
+// respeta «Llega a» sin proveedor»)
+
+/** 10 en el almacén 1, vende 2 por día; el proveedor de siempre (1) tarda 3 y llega al 1; el 2 está en la misma ciudad. */
+function peCristobal(): PlanFixture
+{
+    return (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50)->stock(1, 50, 10)->sells(1, 50, 2);
+}
+
+it('cambiar el proveedor rehace las cuentas con su bulto, su plazo, dónde llega y su costo (plan «.227»)', function () {
+    $f = peCristobal();
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);
+    $f->supplierOption(50, 2, 'Cristóbal', 10, 2, 12);       // tarda 10, llega al 2, bulto de 12
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);   // sin elegirlo, nada cambia
+    $f->in['constraints'] = ['supplier' => [50 => 2]];
+    // 2 × (10 + 7 + 1) − 10 = 26: 2 bultos (24), que llegan al 2 y se mandan al 1
+    expect(peResumen($f))->toBe(['compras' => [[50, 2, 26, 24]], 'traslados' => [[2, 1, 50, 24, true]]]);
+    $plan = (new PlanEngine())->compute($f->in);
+    expect([$plan['purchases'][0]['supplier_id'], $plan['purchases'][0]['supplier'], $plan['purchases'][0]['lead_time_days']])->toBe([2, 'Cristóbal', 10.0])
+        ->and($plan['purchases'][0]['unit_cost_usd'])->toBe(5.0)
+        ->and($plan['suppliers'][0]['supplier'])->toBe('Cristóbal')
+        ->and($plan['purchases'][0]['explanation'])->toContain('Tarda en llegar: 10 días.');
+    // con su costo en «Proveedores», toma ese; el que escribe el dueño manda
+    $f->in['supplier_options'][50][2]['expected_unit_cost_usd'] = 7.5;
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['unit_cost_usd'])->toBe(7.5);
+    $f->in['constraints']['cost'] = [50 => 6];
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['unit_cost_usd'])->toBe(6.0);
+    // «Llega a» manda sobre el almacén del proveedor
+    $f->in['constraints'] = ['supplier' => [50 => 2], 'receiving' => [50 => 1]];
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 26, 24]], 'traslados' => []]);
+    // volver al de antes deja el plan como estaba
+    $f->in['constraints'] = ['supplier' => [50 => 1]];
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);
+});
+
+it('el mínimo del proveedor nuevo se completa (plan «.227»)', function () {
+    $f = peCristobal()->supplierOption(50, 2, 'Cristóbal', 10, 2, 12, 50);
+    $f->in['constraints'] = ['supplier' => [50 => 2]];
+    $p = (new PlanEngine())->compute($f->in)['purchases'][0];
+    expect([$p['recommended'], $p['min_fill']])->toBe([60, 36]);   // de a bultos de 12 hasta pasar las 50
+});
+
+it('un proveedor que no está en «Proveedores» llega donde llegó su última compra y tarda lo que tardó (plan «.227»)', function () {
+    $f = peCristobal();
+    $f->in['supplier_catalog'][2] = ['name' => 'Cristóbal', 'min_units' => null, 'min_usd' => null];
+    $f->in['took_days']['50|2'] = 4;
+    $f->in['last_warehouse']['50|2'] = 2;
+    $f->in['constraints'] = ['supplier' => [50 => 2]];
+    expect(peResumen($f))->toBe(['compras' => [[50, 2, 14, 14]], 'traslados' => [[2, 1, 50, 14, true]]]);  // 2 × (4 + 7 + 1) − 10, pieza por pieza
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['lead_time_days'])->toBe(4.0);
+    unset($f->in['last_warehouse']);                          // nunca se le compró: llega al almacén del plan
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 14, 14]], 'traslados' => []]);
+    unset($f->in['took_days']);                               // y si nunca entregó nada, 1 día
+    expect((new PlanEngine())->compute($f->in)['purchases'][0]['lead_time_days'])->toBe(1.0);
+});
+
+it('«Llega a» vale sin proveedor: la compra llega ahí y de ahí se reparte (plan «.227»)', function () {
+    $f = (new PlanFixture())->warehouse(1, 1)->warehouse(2, 1)->product(50, [], null)->stock(1, 50, 0)->sells(1, 50, 1)->stock(2, 50, 0)->sells(2, 50, 3);
+    expect(peResumen($f))->toBe(['compras' => [[50, null, 36, 36]], 'traslados' => []]);
+    $f->in['constraints'] = ['receiving' => [50 => 1]];
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 36, 36]], 'traslados' => [[1, 2, 50, 27, true]]]);
+    $alerts = array_column((new PlanEngine())->compute($f->in)['alerts'], 'text');
+    expect($alerts)->toContain('Falta su proveedor (Reabastecimiento › Proveedores): la compra llega a Almacén 1 y de ahí se reparte.');
+});
+
+it('un plan de antes (sin las opciones de proveedor) no cambia al elegir otro proveedor: se usa al aprobar (plan «.227»)', function () {
+    $f = peCristobal();
+    $f->in['constraints'] = ['supplier' => [50 => 2]];
+    expect(peResumen($f))->toBe(['compras' => [[50, 1, 12, 12]], 'traslados' => []]);
+});
+
 it('la primera compra la decides tú: si le pones cantidad, se compra eso', function () {
     $f = (new PlanFixture())->warehouse(1, 1)->product(50, ['first_purchase' => true])->stock(1, 50, 10)->sells(1, 50, 2);
     $f->in['constraints'] = ['purchases' => ['50|0' => 20]];
