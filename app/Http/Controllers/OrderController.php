@@ -3786,8 +3786,8 @@ class OrderController extends Controller
     {
         $original = $order->products()->get()->keyBy('id');
         $requested = $lines === null
-            ? $original->map(fn (OrderProduct $op) => ['order_product_id' => $op->id, 'returned_variant_id' => $op->variant_id,
-                'variant_id' => $op->variant_id, 'quantity' => (int) $op->quantity])->values()->all()
+            ? $original->filter(fn (OrderProduct $op) => (int) $op->quantity > 0)->map(fn (OrderProduct $op) => ['order_product_id' => $op->id,
+                'returned_variant_id' => $op->variant_id, 'variant_id' => $op->variant_id, 'quantity' => (int) $op->quantity])->values()->all()
             : $lines;
         $productIds = $original->pluck('product_id')->unique()->all();
         $variants = ProductVariant::whereIn('product_id', $productIds)->get()->keyBy('id');
