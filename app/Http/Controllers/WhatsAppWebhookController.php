@@ -242,10 +242,11 @@ class WhatsAppWebhookController extends Controller
             $question = app(\App\Services\Clients\DeliveryQuestion::class);
             $deliveryCheck = null;
             try {
-                $deliveryCheck = $question->checkFor($contextId, (int) $client->id);
+                // por el teléfono que escribe (no por el registro del cliente: puede estar repetido)
+                $deliveryCheck = $question->checkFor($contextId, $from);
                 if ($deliveryCheck) {
                     $orderId = (int) $deliveryCheck->order_id;
-                } elseif (!$orderId && ($recent = $question->recentCheck((int) $client->id))) {
+                } elseif (!$orderId && ($recent = $question->recentCheck($from))) {
                     $orderId = (int) $recent->order_id;
                 }
             } catch (\Throwable $e) {

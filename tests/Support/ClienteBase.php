@@ -24,6 +24,11 @@ final class ClienteBase
     /** Cuántos mensajes «salieron» por Meta. */
     public static int $enviados = 0;
 
+    /** Revisión: los botones como los tiene Meta (null: los del sistema, en su orden), su idioma y si Meta no contesta. */
+    public static ?array $botones = null;
+    public static string $idioma = 'es';
+    public static bool $metaCaida = false;
+
     public static function esquema(): void
     {
         PedidosBase::esquema();
@@ -86,9 +91,15 @@ final class ClienteBase
     {
         self::$plantillas = $plantillas;
         self::$enviados = 0;
+        self::$botones = null;
+        self::$idioma = 'es';
+        self::$metaCaida = false;
         config(['services.whatsapp.access_token' => 'token-de-prueba', 'services.whatsapp.phone_number_id' => 'P1', 'services.whatsapp.waba_id' => 'W1']);
         Http::fake([
             'graph.facebook.com/v21.0/W1/message_templates*' => function ($request) {
+                if (self::$metaCaida) {
+                    return Http::response(['error' => ['message' => 'Meta no contesta']], 503);
+                }
                 parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $q);
                 $name = $q['name'] ?? '';
                 $status = self::$plantillas[$name] ?? null;
@@ -106,10 +117,10 @@ final class ClienteBase
     {
         $components = [['type' => 'BODY', 'text' => ClientTemplates::TEXTS[$name]]];
         if ($name === ClientTemplates::QUESTION) {
-            $components[] = ['type' => 'BUTTONS', 'buttons' => array_map(fn ($text) => ['type' => 'QUICK_REPLY', 'text' => $text], array_values(ClientTemplates::BUTTONS))];
+            $components[] = ['type' => 'BUTTONS', 'buttons' => array_map(fn ($text) => ['type' => 'QUICK_REPLY', 'text' => $text], self::$botones ?? array_values(ClientTemplates::BUTTONS))];
         }
 
-        return ['name' => $name, 'status' => $status, 'language' => 'es', 'category' => 'UTILITY', 'components' => $components, 'id' => "T-{$name}"];
+        return ['name' => $name, 'status' => $status, 'language' => self::$idioma, 'category' => 'UTILITY', 'components' => $components, 'id' => "T-{$name}"];
     }
 
     /** La tienda 1 con la jornada abierta hoy (lo que el sistema manda solo, sale con la tienda abierta). */

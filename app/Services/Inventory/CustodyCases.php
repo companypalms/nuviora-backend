@@ -1396,6 +1396,10 @@ class CustodyCases
                 return ['ok' => false, 'message' => $result['message']];
             }
             $case->status = $decision === 'charge' ? 'charged' : 'lost';
+            // CLIENTE (revisión): si la venta no reportada de ese pedido ya se cobró, la pieza va con ese mismo cobro (no dos veces)
+            if ($decision === 'charge' && !$coveredBy) {
+                $coveredBy = \App\Services\Clients\UnreportedSales::saleChargeFor($case);
+            }
             if ($decision === 'charge' && $coveredBy) {
                 $this->event($case, 'charged', 'Se cobra con la venta no reportada de este pedido (un solo descuento).', $by, ['charge_id' => $coveredBy]);
             } elseif ($decision === 'charge') {

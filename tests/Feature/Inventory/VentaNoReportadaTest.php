@@ -173,7 +173,7 @@ describe('lo retenido en el cierre', function () {
         vnrAlarma();
         $closure = vnrCierre('2026-12-08', AgencyWeeklyClosure::READY);
 
-        app(AgencyHolds::class)->syncAgency(4);
+        app(AgencyHolds::class)->syncAgency(4, true);
 
         $row = app(ClosureList::class)->present($closure->fresh(), \App\Models\AgencyClosureSetting::make(['agency_id' => 4]));
         $hold = AgencyCharge::where('kind', 'hold')->sole();
@@ -182,7 +182,7 @@ describe('lo retenido en el cierre', function () {
             ->and($hold->description)->toBe(AgencyHolds::DESCRIPTION); // la agencia no ve el pedido ni de dónde salió la duda
 
         $this->postJson("/api/agency-holds/{$hold->id}/release")->assertOk();
-        app(AgencyHolds::class)->syncAgency(4);
+        app(AgencyHolds::class)->syncAgency(4, true);
 
         $row = app(ClosureList::class)->present($closure->fresh(), \App\Models\AgencyClosureSetting::make(['agency_id' => 4]));
         expect($row['to_pay'])->toBe(100.0)->and(AgencyCharge::where('kind', 'hold')->whereIn('status', ['pending', 'applied'])->count())->toBe(0);
@@ -191,13 +191,13 @@ describe('lo retenido en el cierre', function () {
     it('si el cierre se pagó con eso retenido y después es falsa alarma, se le devuelve en el próximo cierre', function () {
         $check = vnrAlarma();
         $paid = vnrCierre('2026-12-08', AgencyWeeklyClosure::READY);
-        app(AgencyHolds::class)->syncAgency(4);
+        app(AgencyHolds::class)->syncAgency(4, true);
         app(AgencyCharges::class)->applyOnPay($paid);
         $paid->update(['status' => AgencyWeeklyClosure::PAID]);
 
         vnrDecide($this, $check, 'false_alarm')->assertOk();
         $next = vnrCierre('2026-12-15', AgencyWeeklyClosure::READY, 50);
-        app(AgencyHolds::class)->syncAgency(4);
+        app(AgencyHolds::class)->syncAgency(4, true);
 
         $release = AgencyCharge::where('kind', 'release')->sole();
         expect((float) $release->amount_usd)->toBe(-20.0)
@@ -209,13 +209,13 @@ describe('lo retenido en el cierre', function () {
         $check = vnrAlarma();
         $check->update(['leader_finding' => 'called']);
         $paid = vnrCierre('2026-12-08', AgencyWeeklyClosure::READY);
-        app(AgencyHolds::class)->syncAgency(4);
+        app(AgencyHolds::class)->syncAgency(4, true);
         app(AgencyCharges::class)->applyOnPay($paid);
         $paid->update(['status' => AgencyWeeklyClosure::PAID]);
 
         vnrDecide($this, $check, 'charge')->assertOk();
         $next = vnrCierre('2026-12-15', AgencyWeeklyClosure::READY, 50);
-        app(AgencyHolds::class)->syncAgency(4);
+        app(AgencyHolds::class)->syncAgency(4, true);
 
         // ya se le retuvieron 20: el cobro (20) y la devolución de lo retenido (−20) se cancelan entre sí en el cierre siguiente
         expect(app(ClosureList::class)->present($next->fresh(), \App\Models\AgencyClosureSetting::make(['agency_id' => 4]))['to_pay'])->toBe(50.0);
@@ -227,7 +227,7 @@ describe('lo retenido en el cierre', function () {
             'status' => 'late', 'why' => 'Cancelado', 'left_at' => '2026-12-12 10:00:00', 'due_at' => '2026-12-12 19:00:00', 'late_at' => '2026-12-13 20:00:00']);
         vnrCierre('2026-12-08', AgencyWeeklyClosure::READY);
 
-        app(AgencyHolds::class)->syncAgency(4);
+        app(AgencyHolds::class)->syncAgency(4, true);
 
         expect(AgencyCharge::where('kind', 'hold')->pluck('hold_key')->all())->toBe(['check:' . DeliveryCheck::sole()->id]);
     });
@@ -238,7 +238,7 @@ describe('lo retenido en el cierre', function () {
             'status' => 'late', 'why' => 'Cancelado', 'left_at' => '2026-12-12 10:00:00', 'due_at' => '2026-12-12 19:00:00', 'late_at' => '2026-12-13 20:00:00']);
         vnrCierre('2026-12-08', AgencyWeeklyClosure::READY);
 
-        app(AgencyHolds::class)->syncAgency(4);
+        app(AgencyHolds::class)->syncAgency(4, true);
 
         expect(AgencyCharge::where('kind', 'hold')->sole()->hold_key)->toStartWith('case:');
     });

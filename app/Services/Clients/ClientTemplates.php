@@ -61,6 +61,12 @@ class ClientTemplates
     /** Cada cuánto se le vuelve a preguntar a Meta si la plantilla está aprobada (el comando corre cada minuto). */
     public const CHECK_MINUTES = 10;
 
+    /**
+     * CLIENTE (revisión): si Meta no contestó, se vuelve a preguntar al minuto siguiente. Un fallo de un momento no salta para
+     * siempre la pregunta, el aviso ni las gracias: esperan (`unreachable`) hasta que Meta conteste.
+     */
+    public const RETRY_MINUTES = 1;
+
     public function __construct(private WhatsAppService $whatsapp)
     {
     }
@@ -109,39 +115,60 @@ class ClientTemplates
     }
 
     /**
-     * Si Meta tiene aprobada la plantilla, con sus variables (y, la pregunta, con sus 3 botones). Se guarda unos minutos.
-     * @return array{active: bool, status: string, text?: string}
+     * Si Meta tiene aprobada la plantilla, con sus variables (y, la pregunta, con sus 3 botones en su orden). Se guarda unos
+     * minutos; si Meta no contestó, solo un minuto y con `unreachable` (quien la usa espera en vez de saltarla).
+     * @return array{active: bool, status: string, text?: string, language?: string, unreachable?: bool}
      */
     public function status(string $name): array
     {
-        return Cache::remember("client_template_status:{$name}", now()->addMinutes(self::CHECK_MINUTES), function () use ($name) {
-            $list = $this->whatsapp->getMetaTemplates($name);
-            if (!isset($list['data'])) {
-                return ['active' => false, 'status' => 'No se pudo preguntar a Meta si la plantilla está activa.'];
-            }
-            $template = collect($list['data'])->first(fn ($t) => ($t['name'] ?? null) === $name && str_starts_with((string) ($t['language'] ?? ''), 'es'));
-            if (!$template) {
-                return ['active' => false, 'status' => 'La plantilla todavía no existe en Meta.'];
-            }
-            if (($template['status'] ?? '') !== 'APPROVED') {
-                return ['active' => false, 'status' => 'Meta todavía no la aprueba (' . ($template['status'] ?? 'sin estado') . ').'];
-            }
-            $components = collect($template['components'] ?? []);
-            $body = (string) ($components->firstWhere('type', 'BODY')['text'] ?? '');
-            preg_match_all('/\{\{\s*(\d+)\s*\}\}/', $body, $m);
-            $vars = count(array_unique($m[1]));
-            if ($vars !== self::VARIABLES[$name]) {
-                return ['active' => false, 'status' => "La plantilla en Meta tiene {$vars} variables y el sistema le manda " . self::VARIABLES[$name] . ': revísala.'];
-            }
-            if ($name === self::QUESTION) {
-                $buttons = collect($components->firstWhere('type', 'BUTTONS')['buttons'] ?? [])->where('type', 'QUICK_REPLY')->pluck('text')->all();
-                if (count($buttons) !== 3) {
-                    return ['active' => false, 'status' => 'La plantilla en Meta no tiene los 3 botones de respuesta rápida.'];
-                }
-            }
+        $key = "client_template_status:{$name}";
+        $cached = Cache::get($key);
+        if (is_array($cached)) {
+            return $cached;
+        }
+        $status = $this->askMeta($name);
+        Cache::put($key, $status, now()->addMinutes(!empty($status['unreachable']) ? self::RETRY_MINUTES : self::CHECK_MINUTES));
 
-            return ['active' => true, 'status' => 'Activa en Meta.', 'text' => $body];
-        });
+        return $status;
+    }
+
+    private function askMeta(string $name): array
+    {
+        $list = $this->whatsapp->getMetaTemplates($name);
+        if (!isset($list['data'])) {
+            return ['active' => false, 'unreachable' => true, 'status' => 'No se pudo preguntar a Meta si la plantilla está activa (se vuelve a intentar al minuto).'];
+        }
+        // El español que tenga en Meta (se manda con ese mismo idioma); si tiene varios, el «es» a secas
+        $templates = collect($list['data'])->filter(fn ($t) => ($t['name'] ?? null) === $name && str_starts_with((string) ($t['language'] ?? ''), 'es'));
+        $template = $templates->firstWhere('language', 'es') ?? $templates->first();
+        if (!$template) {
+            return ['active' => false, 'status' => 'La plantilla todavía no existe en Meta.'];
+        }
+        if (($template['status'] ?? '') !== 'APPROVED') {
+            return ['active' => false, 'status' => 'Meta todavía no la aprueba (' . ($template['status'] ?? 'sin estado') . ').'];
+        }
+        $components = collect($template['components'] ?? []);
+        $body = (string) ($components->firstWhere('type', 'BODY')['text'] ?? '');
+        preg_match_all('/\{\{\s*(\d+)\s*\}\}/', $body, $m);
+        $vars = count(array_unique($m[1]));
+        if ($vars !== self::VARIABLES[$name]) {
+            return ['active' => false, 'status' => "La plantilla en Meta tiene {$vars} variables y el sistema le manda " . self::VARIABLES[$name] . ': revísala.'];
+        }
+        if ($name === self::QUESTION) {
+            $buttons = collect($components->firstWhere('type', 'BUTTONS')['buttons'] ?? [])->where('type', 'QUICK_REPLY')->pluck('text')
+                ->map(fn ($t) => trim((string) $t))->values()->all();
+            if (count($buttons) !== 3) {
+                return ['active' => false, 'status' => 'La plantilla en Meta no tiene los 3 botones de respuesta rápida.'];
+            }
+            // CLIENTE (revisión): el código de cada botón va por su lugar (el primero es «Sí»). Si en Meta están en otro orden o
+            // con otro texto, tocar «No» mandaría el código del «Sí»: no se usa hasta que estén como los aprobó el dueño
+            if ($buttons !== array_values(self::BUTTONS)) {
+                return ['active' => false, 'status' => 'Los botones en Meta están en otro orden o con otro texto: deben ser «'
+                    . implode('», «', self::BUTTONS) . '», en ese orden.'];
+            }
+        }
+
+        return ['active' => true, 'status' => 'Activa en Meta.', 'text' => $body, 'language' => (string) ($template['language'] ?? 'es')];
     }
 
     /** El texto que le llegó, con las variables puestas (el de Meta si se pudo leer; si no, el aprobado). */
@@ -186,7 +213,8 @@ class ClientTemplates
             'order_id' => $order->id, 'client_id' => $order->client_id, 'body' => $this->render($name, $params), 'is_from_client' => false,
             'message_type' => \App\Models\WhatsappMessage::TYPE_AUTOMATED, 'template_name' => $name, 'status' => 'sending', 'sent_at' => now(),
         ]);
-        $result = $this->whatsapp->sendTemplate($phone, $name, 'es',
+        // Con el idioma que tiene en Meta (si se manda con otro, Meta no la encuentra)
+        $result = $this->whatsapp->sendTemplate($phone, $name, (string) ($this->status($name)['language'] ?? 'es'),
             array_merge([['type' => 'body', 'parameters' => array_map(fn ($p) => ['type' => 'text', 'text' => $p], $params)]], $buttons));
         $waId = $result['messages'][0]['id'] ?? null;
         if (!$waId) {

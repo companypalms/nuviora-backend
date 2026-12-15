@@ -307,9 +307,14 @@ class CustodyController extends Controller
     /** .206 GET /custody/charges: los descuentos de la agencia (la agencia: los suyos; el dueño: ?agency_id=). */
     public function charges(Request $request, \App\Services\Inventory\AgencyCharges $charges): JsonResponse
     {
-        $agencyId = $this->isAdmin() ? (int) $request->query('agency_id') : (int) Auth::id();
+        if ($this->isAdmin()) {
+            $agencyId = (int) $request->query('agency_id');
 
-        return response()->json(['status' => true, 'data' => $agencyId ? $charges->forAgency($agencyId) : []]);
+            return response()->json(['status' => true, 'data' => $agencyId ? $charges->forAgency($agencyId) : []]);
+        }
+
+        // CLIENTE (revisión): la agencia ve lo retenido en una sola línea por cierre (sin fecha ni pedido), nunca una por una
+        return response()->json(['status' => true, 'data' => $charges->forAgencyView((int) Auth::id())]);
     }
 
     /** .206 POST /custody/charges/{charge}/cancel { reason }: deshacer un descuento que todavía no se pagó. */
