@@ -182,10 +182,28 @@ describe('Casos raros', function () {
         expect(StoreDomain::pluck('domain')->all())->toBe(['nuviora.shop']);
     });
 
-    it('un dominio que el vigilante no ve hace más de 60 días ya no se mira', function () {
+    it('un dominio sin anuncios prendidos hace más de 60 días ya no se mira', function () {
         StoreDomain::query()->update(['last_seen_at' => now()->subDays(61)]);
         dominiosCorrida($this, '2026-12-14');
         Http::assertNothingSent();
+    });
+
+    it('no depende del vigilante: con «La landing no abre» apagado, mira el dominio de los anuncios prendidos (sin abrir la landing)', function () {
+        TiendaBase::calendario(['store_domain']);
+        TiendaBase::anuncio('Comprimax', 'https://www.nuviora.shop/products/comprimax?utm_source=fb');
+        StoreDomain::query()->update(['last_seen_at' => now()->subDays(61)]);
+        $this->rdap['nuviora.shop']['events'][1]['eventDate'] = '2026-12-21T23:59:59Z';
+
+        dominiosCorrida($this, '2026-12-14');
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/products/'));
+        expect(StoreDomain::sole()->last_seen_at->toDateString())->toBe('2026-12-14')
+            ->and(StoreDomain::sole()->expires_on->toDateString())->toBe('2026-12-21')
+            ->and(dominiosAvisos($this->admin))->toBe(['Tu dominio nuviora.shop vence en 7 días (el lunes 21/12). Renuévalo donde lo compraste para que la tienda no se caiga.']);
+
+        // con --dry-run lo mira igual, pero no lo anota
+        StoreDomain::query()->delete();
+        expect(dominiosCorrida($this, '2026-12-15', true)['lines'])->toBe(['nuviora.shop · vence el 21/12/2026 (6 días)'])
+            ->and(StoreDomain::count())->toBe(0);
     });
 
     it('con «Renovar el dominio» apagado no lee nada; con --dry-run lee pero no guarda ni avisa', function () {

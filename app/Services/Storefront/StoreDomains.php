@@ -14,8 +14,9 @@ use Throwable;
 /**
  * El aviso antes de que venza el dominio de la tienda (tienda-11; dueño, 14/12/2026: el de nuviora.shop venció el 05/12/2026).
  * Cada mañana a las 6:10 (tienda:dominios) lee en el registro público del dominio (RDAP: el servidor sale de la lista de IANA,
- * sin claves ni datos personales) cuándo vence cada dominio de la tienda: los de las landings que el vigilante revisó en los
- * últimos 60 días y los de «Direcciones de tu tienda» (los *.myshopify.com no, son de Shopify).
+ * sin claves ni datos personales) cuándo vence cada dominio de la tienda: los de las landings con campañas prendidas (las de
+ * ahora y las de los últimos 60 días) y los de «Direcciones de tu tienda» (los *.myshopify.com no, son de Shopify). No depende
+ * del vigilante: con «La landing no abre» apagado, saca las landings de los anuncios prendidos sin abrir ninguna página.
  *
  * - 30, 7 y 1 día antes (StoreWatchRules::stage; el sábado, el que caería domingo) suena en ámbar la campanita de los Admin
  *   activos y sale ese día en «Tu día» «Renueva tu dominio X». Una vez por aviso; el domingo lee pero no avisa.
@@ -38,13 +39,27 @@ class StoreDomains
     }
 
     /**
-     * Los dominios que se miran hoy. Los de «Direcciones de tu tienda» que todavía no estaban se anotan (con $dry, no).
+     * Los dominios que se miran hoy. Los de las landings con campañas prendidas ahora quedan vistos hoy (last_seen_at) y los de
+     * «Direcciones de tu tienda» que todavía no estaban se anotan (con $dry, no se guarda nada).
      *
      * @return list<StoreDomain>
      */
     public function domains(CarbonImmutable $now, bool $dry = false): array
     {
+        // Los de los anuncios prendidos de ahora (StoreWatch::targets solo lee la base): así no depende de que el vigilante corra
+        $live = [];
+        try {
+            $live = array_values(array_unique(array_filter(array_column(app(StoreWatch::class)->targets(), 'domain'))));
+        } catch (Throwable $e) {
+            report($e);
+        }
+        if (!$dry) {
+            foreach ($live as $domain) {
+                StoreDomain::updateOrCreate(['domain' => $domain], ['last_seen_at' => $now]);
+            }
+        }
         $names = StoreDomain::where('last_seen_at', '>=', $now->subDays(StoreWatchRules::SEEN_DAYS))->orderBy('domain')->pluck('domain')->all();
+        array_push($names, ...$live);
         foreach (StorefrontCatalog::settings()['allowed_origins'] as $origin) {
             $domain = StoreWatchRules::domainOf(parse_url((string) $origin, PHP_URL_HOST));
             if ($domain !== null) {
