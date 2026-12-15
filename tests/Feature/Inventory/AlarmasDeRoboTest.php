@@ -338,3 +338,102 @@ describe('por motorizado (la .224 guarda quién llevaba cada salida)', function 
             ->and(arbLineas($a[1])[2])->toBe('#3004 · Wake Easy · falta: Volvió a salir con María');
     });
 });
+
+describe('por agencia y producto', function () {
+    it('pedidos con más de 24 horas en «Asignar a agencia» sin marcar la salida (sin encomiendas); uno nuevo vuelve a avisar', function () {
+        arbEncender();
+        foreach ([801 => 30, 802 => 26, 803 => 2] as $o => $hours) {
+            arbPedido($o, 4, 2);
+            arbPaso($o, 1, 2, now()->subHours($hours));
+        }
+        arbPedido(804, 4, 2, ['courier_shipment' => true]);    // encomienda: espera la agencia de envíos
+        arbPaso(804, 1, 2, now()->subHours(40));
+        arbPedido(805, 4, 2);                                  // volvió a «Asignar a agencia» hace 1 hora
+        arbPaso(805, 1, 2, now()->subHours(30));
+        arbPaso(805, 8, 2, now()->subHour());
+        arbPedido(806, 4, 3);                                  // ya salió
+        arbPaso(806, 1, 2, now()->subHours(30));
+        app(Watchman::class)->run();
+        $a = arbAlarmas('stale_assign');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: 2 pedidos llevan más de 24 horas en «Asignar a agencia» sin marcar la salida')
+            ->and(arbLineas($a[0])[0])->toStartWith('#801 · Wake Easy · desde el 13/12')
+            ->and(arbLineas($a[0])[1])->toStartWith('#802 · Wake Easy · desde el 14/12');
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);
+        arbPedido(807, 4, 2);
+        arbPaso(807, 1, 2, now()->subHours(25));
+        app(Watchman::class)->run();
+        expect(arbAlarmas('stale_assign')->last()->title)->toBe('PYP: 3 pedidos llevan más de 24 horas en «Asignar a agencia» sin marcar la salida');
+    });
+
+    it('novedades sin marcar la salida: 2 o más en la semana', function () {
+        arbEncender();
+        foreach ([901 => [4, 2, 1], 902 => [4, 2, 2], 903 => [4, 4, 1], 904 => [5, 2, 1], 905 => [4, 2, 10]] as $o => [$agency, $from, $days]) {
+            arbPedido($o, $agency, 8);
+            arbPaso($o, $from, 8, now()->subDays($days), $agency);
+        }
+        app(Watchman::class)->run();
+        $a = arbAlarmas('novelty_no_departure');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: 2 pedidos pasaron a «Novedades» sin marcar la salida esta semana')
+            ->and(arbLineas($a[0])[0])->toStartWith('#902 · Wake Easy · lo marcó PYP el 13/12');
+    });
+
+    it('lo que no se entrega justo después de un «Llegó» del mismo producto', function () {
+        arbEncender();
+        arbPedido(1001, 4, 7);
+        arbCaso(1001, 4, ['status' => 'returned', 'quantity_back' => 1, 'confirmed_at' => now()->subDays(3), 'confirmed_by' => 4, 'created_at' => now()->subDays(3)->subHour()]);
+        $llego = now()->subDays(3);
+        arbPedido(1002, 4, 7);
+        arbCarrera(1002, 4, 'Pedro', 'rechazado', $llego->copy()->addHours(5));
+        arbPedido(1003, 4, 8);
+        arbCarrera(1003, 4, 'Pedro', 'novedad', $llego->copy()->addDay());
+        arbPedido(1004, 4, 5);
+        arbCarrera(1004, 4, 'Pedro', 'entregado', $llego->copy()->addHours(3));  // se entregó
+        arbPedido(1005, 4, 7, [], 60);
+        arbCarrera(1005, 4, 'Pedro', 'rechazado', $llego->copy()->addHours(2));  // otro producto
+        arbCarrera(1001, 4, 'Pedro', 'rechazado', $llego->copy()->addHour());    // el mismo pedido del «Llegó»
+        arbPedido(1006, 4, 7);
+        arbCarrera(1006, 4, 'Pedro', 'rechazado', $llego->copy()->subHours(2));  // antes del «Llegó»
+        app(Watchman::class)->run();
+        $a = arbAlarmas('fail_after_arrive');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP · Wake Easy: 2 pedidos no se entregaron justo después de un «Llegó» del mismo producto')
+            ->and((int) $a[0]->product_id)->toBe(50)
+            ->and(arbLineas($a[0]))->toContain('Puede que la pieza nunca haya vuelto: pídele a PYP un conteo corto de Wake Easy.');
+    });
+
+    it('un pedido que salió 3 veces o más sin entregarse', function () {
+        arbEncender();
+        $carreras = fn (int $o, int $status, array $trips) => [arbPedido($o, 4, $status), ...array_map(fn ($t) => arbCarrera($o, 4, 'Pedro', $t[0], now()->subDays($t[1]), $t[2] ?? false), $trips)];
+        $carreras(1101, 7, [['novedad', 6], ['novedad', 4], ['rechazado', 1]]);
+        $carreras(1102, 8, [['novedad', 5], ['novedad', 3, true], ['novedad', 1]]);   // una anulada: 2
+        $carreras(1103, 5, [['novedad', 5], ['novedad', 3], ['entregado', 1]]);       // se entregó
+        $carreras(1104, 8, [['novedad', 20], ['novedad', 15], ['novedad', 10]]);      // nada esta semana
+        app(Watchman::class)->run();
+        $a = arbAlarmas('many_departures');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: el pedido #1101 salió 3 veces sin entregarse')
+            ->and((int) $a[0]->order_id)->toBe(1101)
+            ->and(arbLineas($a[0]))->toContain('A la agencia se le paga cada salida.');
+        expect(app(Watchman::class)->run()['alerts'])->toBe(0);
+    });
+
+    it('«Llegó» muy rápido o fuera del horario de la agencia: 3 o más en la semana', function () {
+        arbEncender();
+        $llego = fn (int $o, int $agency, string $abrio, string $toco, int $by) => [arbPedido($o, $agency, 7),
+            arbCaso($o, $agency, ['status' => 'returned', 'quantity_back' => 1, 'created_at' => $abrio, 'confirmed_at' => $toco, 'confirmed_by' => $by])];
+        $llego(1201, 4, '2026-12-11 10:00:00', '2026-12-11 10:03:00', 4);   // viernes: 3 minutos después de abrirse
+        $llego(1202, 4, '2026-12-12 12:00:00', '2026-12-12 21:30:00', 4);   // sábado a las 9:30 p. m. (cierra a las 7)
+        $llego(1203, 4, '2026-12-13 08:00:00', '2026-12-13 11:00:00', 4);   // domingo: no trabaja
+        $llego(1204, 4, '2026-12-10 10:00:00', '2026-12-10 11:00:00', 4);   // normal
+        $llego(1205, 4, '2026-12-10 10:00:00', '2026-12-10 10:02:00', 1);   // lo confirmó el dueño
+        $llego(1206, 5, '2026-12-10 10:00:00', '2026-12-10 10:01:00', 5);   // Dalgo: solo 1
+        app(Watchman::class)->run();
+        $a = arbAlarmas('fast_arrive');
+        expect($a)->toHaveCount(1)
+            ->and($a[0]->title)->toBe('PYP: 3 «Llegó» muy rápidos o fuera de su horario esta semana')
+            ->and(arbLineas($a[0]))->toContain('#1201 · Wake Easy · 3 min después de abrirse', '#1202 · Wake Easy · el sáb 12/12 a las 9:30 p. m., fuera de su horario',
+                '#1203 · Wake Easy · el dom 13/12 a las 11:00 a. m., fuera de su horario');
+    });
+});

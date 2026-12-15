@@ -2,11 +2,13 @@
 
 namespace App\Services\Inventory\Watch;
 
+use App\Constants\OrderStatus;
 use App\Models\CustodyCase;
 use App\Models\InventoryAuditLog;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\Agencies\AgencyRiders;
+use App\Services\Agencies\WorkingHours;
 use App\Services\Calendar\Calendar;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\PuntoCero;
@@ -142,7 +144,7 @@ final class TheftAlarms
         $agencies = User::whereHas('role', fn ($q) => $q->where('description', 'Agencia'))->pluck('names', 'id');
         $cities = DB::table('warehouses')->whereNotNull('user_id')->whereIn('user_id', $agencies->keys()->all())->pluck('city_id', 'user_id');
         $n = 0;
-        foreach (['riderReturns', 'riderUnreturned'] as $signal) {
+        foreach (['riderReturns', 'riderUnreturned', 'staleAssign', 'noveltyNoDeparture', 'failAfterArrive', 'manyDepartures', 'fastArrive'] as $signal) {
             try {
                 $n += $this->{$signal}($agencies, $cities);
             } catch (\Throwable $e) {
@@ -269,6 +271,219 @@ final class TheftAlarms
         }
 
         return $n;
+    }
+
+    // ── Por agencia y producto (el estudio, S8 punto 8) ───────────────────────────────────────────────────────────────
+
+    /**
+     * Pedidos con más de 24 horas en «Asignar a agencia» sin marcar la salida (sin las encomiendas): la pieza ya salió del
+     * estante para ese pedido y nadie dice dónde está (el estudio, parte 3, paso 13). Uno nuevo vuelve a avisar.
+     */
+    private function staleAssign(Collection $agencies): int
+    {
+        $assign = $this->statusId(OrderStatus::ASIGNAR_A_AGENCIA);
+        $orders = DB::table('orders')->where('status_id', $assign)->whereNotNull('agency_id')
+            ->where(fn ($q) => $q->whereNull('courier_shipment')->orWhere('courier_shipment', false))->get(['id', 'agency_id']);
+        if ($orders->isEmpty()) {
+            return 0;
+        }
+        $entered = DB::table('order_tracking_comprehensive_logs')->whereIn('order_id', $orders->pluck('id')->all())->where('to_status_id', $assign)
+            ->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id')->map(fn ($at) => Carbon::parse($at));
+        $limit = now()->subHours(24);
+        $stale = $orders->filter(fn ($o) => isset($entered[$o->id]) && $entered[$o->id]->lt($limit))->sortBy(fn ($o) => $entered[$o->id]->timestamp);
+        $n = 0;
+        foreach ($stale->groupBy('agency_id') as $agencyId => $group) {
+            $ids = $group->pluck('id')->map(fn ($id) => (int) $id)->all();
+            $labels = $this->orderLabels($ids);
+            $products = $this->productsOf($ids);
+            $count = count($ids);
+            $lines = array_map(fn (int $id) => ($labels[$id] ?? "#{$id}") . ' · ' . ($products[$id] ?? 'sin producto') . ' · desde el ' . self::at($entered[$id]), array_slice($ids, 0, 10));
+            $lines[] = 'La pieza ya salió de su estante para ese pedido: pregúntale a la agencia dónde está cada una.';
+            $n += Watchman::raise('stale_assign', "stale_assign|{$agencyId}|" . max($ids), (int) $agencyId,
+                ($agencies[$agencyId] ?? 'Una agencia') . ': ' . ($count === 1 ? '1 pedido lleva' : "{$count} pedidos llevan") . ' más de 24 horas en «Asignar a agencia» sin marcar la salida',
+                ['lines' => $lines], 55 + min(30, 5 * $count));
+        }
+
+        return $n;
+    }
+
+    /** Novedades sin marcar la salida: 2 o más pedidos en la semana que pasaron de «Asignar a agencia» a «Novedades» directo. */
+    private function noveltyNoDeparture(Collection $agencies): int
+    {
+        $logs = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
+            ->where('l.from_status_id', $this->statusId(OrderStatus::ASIGNAR_A_AGENCIA))->where('l.to_status_id', $this->statusId(OrderStatus::NOVEDADES))
+            ->where('l.created_at', '>=', now()->subDays(7))->whereNotNull('o.agency_id')->orderBy('l.created_at')
+            ->get(['l.order_id', 'l.user_id', 'l.created_at', 'o.agency_id']);
+        $users = $logs->isEmpty() ? collect() : User::whereIn('id', $logs->pluck('user_id')->filter()->unique()->all())->pluck('names', 'id');
+        $week = now()->format('o-W');
+        $n = 0;
+        foreach ($logs->groupBy('agency_id') as $agencyId => $group) {
+            $group = $group->unique('order_id')->values();
+            if ($group->count() < 2) {
+                continue;
+            }
+            $ids = $group->pluck('order_id')->map(fn ($id) => (int) $id)->all();
+            $labels = $this->orderLabels($ids);
+            $products = $this->productsOf($ids);
+            $lines = $group->take(10)->map(fn ($l) => ($labels[(int) $l->order_id] ?? "#{$l->order_id}") . ' · ' . ($products[(int) $l->order_id] ?? 'sin producto')
+                . ' · lo marcó ' . ($users[$l->user_id] ?? 'alguien') . ' el ' . self::at(Carbon::parse($l->created_at)))->all();
+            $lines[] = 'Así no queda qué motorizado llevaba el pedido ni cuándo salió: pregúntale a la agencia.';
+            $n += Watchman::raise('novelty_no_departure', "novelty_no_departure|{$agencyId}|{$week}", (int) $agencyId,
+                ($agencies[$agencyId] ?? 'Una agencia') . ": {$group->count()} pedidos pasaron a «Novedades» sin marcar la salida esta semana",
+                ['lines' => $lines], 60 + min(30, 5 * $group->count()));
+        }
+
+        return $n;
+    }
+
+    /**
+     * Lo que no se entrega justo después de un «Llegó» del mismo producto (el estudio: «la agencia cómplice que toca «Llegó» sin
+     * la pieza»): en las 48 horas después de que la agencia confirmó una pieza, 2 o más pedidos de ese producto salieron y no
+     * se entregaron.
+     */
+    private function failAfterArrive(Collection $agencies): int
+    {
+        $arrived = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
+            ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
+        if ($arrived->isEmpty()) {
+            return 0;
+        }
+        $trips = DB::table('agency_trips')->whereNull('voided_at')->whereNotNull('closed_at')->where('result', '<>', 'entregado')
+            ->where('started_at', '>=', $arrived->min('confirmed_at'))->whereIn('agency_id', $arrived->pluck('agency_id')->unique()->all())
+            ->orderBy('started_at')->get(['order_id', 'agency_id', 'started_at', 'result']);
+        $productsOf = DB::table('order_products')->whereIn('order_id', $trips->pluck('order_id')->unique()->all() ?: [0])->get(['order_id', 'product_id'])
+            ->groupBy('order_id')->map(fn ($rows) => $rows->pluck('product_id')->map(fn ($p) => (int) $p)->all());
+        $pairs = [];
+        foreach ($arrived as $case) {
+            $until = $case->confirmed_at->copy()->addHours(48);
+            foreach ($trips as $t) {
+                $at = Carbon::parse($t->started_at);
+                if ((int) $t->agency_id === (int) $case->agency_id && (int) $t->order_id !== (int) $case->order_id && $at->gt($case->confirmed_at) && $at->lte($until)
+                    && in_array((int) $case->product_id, $productsOf[$t->order_id] ?? [], true)) {
+                    $pairs["{$case->agency_id}|{$case->product_id}"][(int) $t->order_id] ??= ['case' => $case, 'order' => (int) $t->order_id, 'at' => $at, 'result' => $t->result];
+                }
+            }
+        }
+        $custody = app(CustodyCases::class);
+        $week = now()->format('o-W');
+        $n = 0;
+        foreach ($pairs as $key => $group) {
+            if (count($group) < 2) {
+                continue;
+            }
+            [$agencyId, $productId] = array_map('intval', explode('|', $key));
+            $agency = (string) ($agencies[$agencyId] ?? 'Una agencia');
+            $product = $custody->pieceLabel($productId, null);
+            $labels = $this->orderLabels([...array_keys($group), ...array_map(fn ($p) => (int) $p['case']->order_id, $group)]);
+            $lines = array_map(fn ($p) => '«Llegó» de ' . ($labels[(int) $p['case']->order_id] ?? '#' . $p['case']->order_id) . ' el ' . self::at($p['case']->confirmed_at)
+                . ' → ' . ($labels[$p['order']] ?? "#{$p['order']}") . ' salió el ' . self::at($p['at']) . ' y no se entregó (' . (self::RESULTS[$p['result']][0] ?? $p['result']) . ')',
+                array_slice(array_values($group), 0, 8));
+            $lines[] = "Puede que la pieza nunca haya vuelto: pídele a {$agency} un conteo corto de {$product}.";
+            $n += Watchman::raise('fail_after_arrive', "fail_after_arrive|{$agencyId}|{$productId}|{$week}", $agencyId,
+                "{$agency} · {$product}: " . count($group) . ' pedidos no se entregaron justo después de un «Llegó» del mismo producto',
+                ['lines' => $lines], 70, $productId);
+        }
+
+        return $n;
+    }
+
+    /** Un pedido que salió 3 veces o más (en 30 días, con una esta semana) sin entregarse: cada salida se le paga a la agencia. */
+    private function manyDepartures(Collection $agencies): int
+    {
+        $recent = DB::table('agency_trips')->whereNull('voided_at')->where('started_at', '>=', now()->subDays(7))->distinct()->pluck('order_id')->all();
+        if ($recent === []) {
+            return 0;
+        }
+        $trips = DB::table('agency_trips')->whereIn('order_id', $recent)->whereNull('voided_at')->whereNotNull('closed_at')->where('started_at', '>=', now()->subDays(30))
+            ->orderBy('started_at')->get(['order_id', 'agency_id', 'rider_name', 'result', 'started_at'])->groupBy('order_id');
+        $delivered = $this->statusId(OrderStatus::ENTREGADO);
+        $status = DB::table('orders')->whereIn('id', $recent)->pluck('status_id', 'id');
+        $labels = $this->orderLabels($recent);
+        $n = 0;
+        foreach ($trips as $orderId => $group) {
+            if ($group->count() < 3 || $group->contains('result', 'entregado') || (int) ($status[$orderId] ?? 0) === $delivered) {
+                continue;
+            }
+            $agencyId = (int) $group->last()->agency_id;
+            $label = $labels[(int) $orderId] ?? "#{$orderId}";
+            $lines = $group->map(fn ($t) => self::at(Carbon::parse($t->started_at)) . ' · con ' . ($t->rider_name ?: AgencyRiders::NONE) . ' · '
+                . (self::RESULTS[$t->result][0] ?? $t->result))->values()->all();
+            $lines[] = 'A la agencia se le paga cada salida.';
+            $n += Watchman::raise('many_departures', "many_departures|{$orderId}", $agencyId,
+                ($agencies[$agencyId] ?? 'Una agencia') . ": el pedido {$label} salió {$group->count()} veces sin entregarse",
+                ['lines' => $lines], min(90, 60 + 5 * ($group->count() - 3)), null, (int) $orderId);
+        }
+
+        return $n;
+    }
+
+    /** Un «Llegó» muy rápido (menos de 10 minutos después de abrirse el caso) o fuera del horario de la agencia: 3 o más en la semana. */
+    private function fastArrive(Collection $agencies): int
+    {
+        $cases = CustodyCase::whereIn('kind', CustodyCases::RETURN_KINDS)->where('status', 'returned')->whereNotNull('confirmed_at')
+            ->where('confirmed_at', '>=', now()->subDays(7))->whereColumn('confirmed_by', 'agency_id')->orderBy('confirmed_at')->get();
+        $custody = app(CustodyCases::class);
+        $week = now()->format('o-W');
+        $n = 0;
+        foreach ($cases->groupBy('agency_id') as $agencyId => $group) {
+            $agency = User::find($agencyId);
+            $schedule = $agency ? WorkingHours::weekSchedule($agency) : null;
+            $odd = [];
+            foreach ($group as $c) {
+                $minutes = (int) round(abs($c->created_at->diffInSeconds($c->confirmed_at)) / 60);
+                $at = $c->confirmed_at->copy()->setTimezone(config('app.timezone'));
+                $hours = $schedule[$at->dayOfWeekIso] ?? null;
+                $off = $schedule !== null && ($hours === null || !WorkingHours::inHours($at, $hours[0], $hours[1]));
+                if ($minutes < 10 || $off) {
+                    $odd[] = [$c, $minutes < 10 ? "{$minutes} min después de abrirse" . ($off ? ', fuera de su horario' : '')
+                        : 'el ' . self::DAYS[$at->dayOfWeekIso] . ' ' . $at->format('d/m') . ' a las ' . self::clock($at) . ', fuera de su horario'];
+                }
+            }
+            if (count($odd) < 3) {
+                continue;
+            }
+            $labels = $this->orderLabels(array_map(fn ($o) => (int) $o[0]->order_id, $odd));
+            $lines = array_map(fn ($o) => ($labels[(int) $o[0]->order_id] ?? "#{$o[0]->order_id}") . ' · ' . $custody->pieceLabel((int) $o[0]->product_id, $o[0]->variant_id)
+                . " · {$o[1]}", array_slice($odd, 0, 10));
+            $lines[] = 'Un «Llegó» de verdad necesita que el motorizado traiga la pieza: si fue muy rápido o con la agencia cerrada, pide un conteo corto.';
+            $n += Watchman::raise('fast_arrive', "fast_arrive|{$agencyId}|{$week}", (int) $agencyId,
+                ($agencies[$agencyId] ?? 'Una agencia') . ': ' . count($odd) . ' «Llegó» muy rápidos o fuera de su horario esta semana', ['lines' => $lines], 50);
+        }
+
+        return $n;
+    }
+
+    // ── Piezas sueltas ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    private const DAYS = [1 => 'lun', 2 => 'mar', 3 => 'mié', 4 => 'jue', 5 => 'vie', 6 => 'sáb', 7 => 'dom'];
+
+    /** «13/12 10:30 p. m.» (hora de Venezuela). */
+    private static function at(Carbon $at): string
+    {
+        $at = $at->copy()->setTimezone(config('app.timezone'));
+
+        return $at->format('d/m') . ' ' . self::clock($at);
+    }
+
+    /** «9:30 p. m.» */
+    private static function clock(Carbon $at): string
+    {
+        return $at->format('g:i') . ($at->format('A') === 'AM' ? ' a. m.' : ' p. m.');
+    }
+
+    private function statusId(string $description): int
+    {
+        return (int) DB::table('statuses')->where('description', $description)->value('id');
+    }
+
+    /** Lo que lleva cada pedido, en palabras («Wake Easy, Comprimax (talla M)»). */
+    private function productsOf(array $ids): array
+    {
+        $custody = app(CustodyCases::class);
+
+        return DB::table('order_products')->whereIn('order_id', $ids ?: [0])->orderBy('id')->get(['order_id', 'product_id', 'variant_id'])->groupBy('order_id')
+            ->map(fn ($rows) => $rows->map(fn ($r) => $custody->pieceLabel((int) $r->product_id, $r->variant_id ? (int) $r->variant_id : null))->unique()->implode(', '))
+            ->mapWithKeys(fn ($v, $k) => [(int) $k => $v])->all();
     }
 
     /** Cuántas piezas de un caso no volvieron (0 si volvió o todavía está en plazo). */
