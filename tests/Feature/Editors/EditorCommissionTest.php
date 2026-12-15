@@ -224,6 +224,56 @@ describe('Lo que ve el líder', function () {
     });
 });
 
+// Revisión del ajuste del dueño (15/12/2026, «Tu día» no sale los feriados): el recordatorio «Pagar la comisión del líder» del
+// 31/12 (feriado) sale el 30/12; el día de pago y el congelado también, así el dueño paga lo congelado y nada se pierde.
+describe('El día de pago que cae feriado', function () {
+    beforeEach(function () {
+        \App\Models\Setting::set(\App\Services\Business\Holidays::SETTING, ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01']);
+        \App\Services\Business\Holidays::forget();
+        $this->facts->profits[$this->nov] = [1 => 1000.0];
+        $this->facts->profits[$this->dec] = [1 => 1000.0];
+        $this->dec2 = '2026-12-16|2026-12-31';
+    });
+
+    afterEach(fn () => \App\Services\Business\Holidays::forget());
+
+    it('el líder ve que cobra el 30/12, y la quincena se congela esa madrugada (no el 31)', function () {
+        $this->facts->profits[$this->dec2] = [1 => 2000.0];
+        $this->travelTo(CarbonImmutable::parse('2026-12-20 10:00:00'));
+        $r = app(Commissions::class)->current($this->leader, CarbonImmutable::now());
+        expect([$r['payday'], $r['payday_label']])->toBe(['2026-12-30', 'mié 30/12']);
+
+        $this->travelTo(CarbonImmutable::parse('2026-12-30 00:50:00'));
+        Artisan::call('editors:comision');
+        $frozen = EditorCommission::whereDate('period_start', '2026-12-16')->firstOrFail();
+        expect($frozen->payday->toDateString())->toBe('2026-12-30')
+            ->and($frozen->amount_usd)->toBe(18.0); // 2000 × 0,9 × 1 %
+
+        // el recordatorio de ese día dice lo congelado: es lo que le paga
+        $facts = app(ReminderFacts::class)->editorCommissions(['2026-12-31'], CarbonImmutable::now());
+        $o = ReminderRules::occurrence('editor_leader_pay', '2026-12-31', '2026-12-30', $facts);
+        expect($o['details'])->toBe('Del 16/12 al 31/12: ya está congelada; es lo que le pagas.')
+            ->and($o['lines'][0])->toBe(['label' => 'Leo', 'value' => '$18,00', 'note' => null])
+            ->and(app(Commissions::class)->current($this->leader, CarbonImmutable::now())['notice'])->toBe(['tone' => 'green', 'text' => 'Hoy cobras $18,00']);
+    });
+
+    it('lo que esa quincena suma el 30 y el 31 (después de pagarla) pasa a la primera de enero: no se pierde', function () {
+        $this->facts->profits[$this->dec2] = [1 => 2000.0];
+        $this->travelTo(CarbonImmutable::parse('2026-12-30 00:50:00'));
+        app(Commissions::class)->freeze(CarbonImmutable::now());
+        // el dueño la paga y la tilda el 30 (la marca va con el último día de la quincena, como siempre)
+        DB::table('calendar_marks')->insert(['item_key' => 'rule:editor_leader_pay', 'occurs_on' => '2026-12-31', 'status' => 'done', 'source' => 'owner']);
+        // el 30 y el 31 se entregan más pedidos de esa quincena
+        $this->facts->profits[$this->dec2] = [1 => 2500.0];
+        $this->facts->profits['2027-01-01|2027-01-15'] = [1 => 1000.0];
+        $this->travelTo(CarbonImmutable::parse('2027-01-02 08:00:00'));
+        Cache::flush();
+        $r = app(Commissions::class)->current($this->leader, CarbonImmutable::now());
+        expect($r['notice'])->toBe(['tone' => 'green', 'text' => '¡Cobrada! $18,00']) // lo que se le pagó de verdad
+            ->and($r['amount'])->toBe(13.5); // 1000 × 0,9 × 1 % = 9 + lo que creció diciembre: (2500 − 2000) × 0,9 × 1 % = 4,50
+    });
+});
+
 describe('El recordatorio del dueño', function () {
     it('el 30/11 dice cuánto le paga a cada líder, del 14 al 30; el 15/11 no sale (.157)', function () {
         $this->facts->profits[$this->nov] = [1 => 2500.0];

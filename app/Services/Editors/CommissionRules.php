@@ -22,6 +22,12 @@ use Carbon\CarbonImmutable;
  * El día de pago, de madrugada, la quincena se congela: lo que se paga ya no se mueve. Lo que esa quincena todavía suma
  * después (los pedidos que se entregan más tarde, lo del mismo día de pago) se le suma a la siguiente ("carry").
  *
+ * Revisión del ajuste del dueño (15/12/2026, «Tu día» no sale los feriados): un feriado (Business\Holidays) es como un
+ * domingo también aquí: el pago se adelanta al día de trabajo anterior (el del 31/12 al miércoles 30/12) y la quincena se
+ * congela esa madrugada. Así el recordatorio del calendario y el congelado caen el MISMO día, como con el domingo; si no, el
+ * dueño pagaba el 30 «lo de hasta ahora», la quincena se congelaba el 31 con más, y la diferencia no pasaba a la siguiente.
+ * La lista llega como parámetro ($holidays, «AAAA-MM-DD», la pone Commissions): sin ella, todo es como antes.
+ *
  * `.157` (dueño, 2026-11-18: "yo al editor ya le pagué su comisión hasta el 13 de este mes. Para el último me toca pagarle
  * desde el 14 hasta el último"): se cuenta desde un día cualquiera ("since"). Si cae a mitad de una quincena, esos días se
  * suman a la quincena siguiente: el primer pago (30/11) cubre del 14 al 30.
@@ -58,11 +64,11 @@ final class CommissionRules
      *
      * @return array{start: string, end: string, payday: string}
      */
-    public static function first(string $since): array
+    public static function first(string $since, array $holidays = []): array
     {
-        $q = self::quincena($since);
+        $q = self::quincena($since, $holidays);
 
-        return $q['start'] === $since ? $q : ['start' => $since] + self::next($q);
+        return $q['start'] === $since ? $q : ['start' => $since] + self::next($q, $holidays);
     }
 
     /**
@@ -71,10 +77,10 @@ final class CommissionRules
      *
      * @return ?array{start: string, end: string, payday: string}
      */
-    public static function period(string $date, string $since): ?array
+    public static function period(string $date, string $since, array $holidays = []): ?array
     {
-        $q = self::quincena($date);
-        $first = self::first($since);
+        $q = self::quincena($date, $holidays);
+        $first = self::first($since, $holidays);
 
         return match (true) {
             $q['end'] < $first['end'] => null,
@@ -85,11 +91,13 @@ final class CommissionRules
 
     /**
      * La quincena de un día: del 1 al 15 o del 16 al último. "payday" es el día que se paga (el 15 o el último; un
-     * domingo pasa al sábado). El calendario marca el pago con el último día de la quincena ("end").
+     * domingo pasa al sábado; un feriado de $holidays, al día de trabajo anterior). El calendario marca el pago con el último
+     * día de la quincena ("end").
      *
+     * @param list<string> $holidays los feriados «AAAA-MM-DD» (revisión del 15/12/2026)
      * @return array{start: string, end: string, payday: string}
      */
-    public static function quincena(string $date): array
+    public static function quincena(string $date, array $holidays = []): array
     {
         $d = CarbonImmutable::parse($date)->startOfDay();
         $month = $d->startOfMonth();
@@ -100,20 +108,21 @@ final class CommissionRules
         return [
             'start' => $start->toDateString(),
             'end' => $end->toDateString(),
-            'payday' => Schedule::shift($end, 'twice_monthly', 'payment')->toDateString(),
+            // el mismo corrimiento que el recordatorio del calendario (Calendar\Rules\Schedule), con los mismos feriados
+            'payday' => Schedule::shift($end, 'twice_monthly', 'payment', $holidays)->toDateString(),
         ];
     }
 
     /** @return array{start: string, end: string, payday: string} */
-    public static function next(array $q): array
+    public static function next(array $q, array $holidays = []): array
     {
-        return self::quincena(CarbonImmutable::parse($q['end'])->addDay()->toDateString());
+        return self::quincena(CarbonImmutable::parse($q['end'])->addDay()->toDateString(), $holidays);
     }
 
     /** @return array{start: string, end: string, payday: string} */
-    public static function previous(array $q): array
+    public static function previous(array $q, array $holidays = []): array
     {
-        return self::quincena(CarbonImmutable::parse($q['start'])->subDay()->toDateString());
+        return self::quincena(CarbonImmutable::parse($q['start'])->subDay()->toDateString(), $holidays);
     }
 
     /** La comisión de una ganancia: − el descuento, × el %. Negativa, $0. */

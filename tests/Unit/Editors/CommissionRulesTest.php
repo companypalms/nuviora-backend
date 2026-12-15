@@ -27,6 +27,19 @@ describe('Las quincenas', function () {
             ->and(CommissionRules::quincena('2027-01-20')['payday'])->toBe('2027-01-30');
     });
 
+    it('revisión del 15/12/2026: un feriado corre el día de pago como el domingo (el del 31/12 al 30/12), igual que el calendario', function () {
+        $feriados = ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01'];
+        expect(CommissionRules::quincena('2026-12-20', $feriados))->toBe(['start' => '2026-12-16', 'end' => '2026-12-31', 'payday' => '2026-12-30'])
+            ->and(CommissionRules::quincena('2026-12-20', $feriados)['payday'])
+            ->toBe(\App\Services\Calendar\Rules\Schedule::shift(\Carbon\CarbonImmutable::parse('2026-12-31'), 'twice_monthly', 'payment', $feriados)->toDateString())
+            // la siguiente y la primera también los usan; sin la lista, como antes
+            ->and(CommissionRules::next(CommissionRules::quincena('2026-12-10'), $feriados)['payday'])->toBe('2026-12-30')
+            ->and(CommissionRules::period('2026-12-31', '2026-11-14', $feriados)['payday'])->toBe('2026-12-30')
+            ->and(CommissionRules::first('2026-12-16', $feriados)['payday'])->toBe('2026-12-30')
+            ->and(CommissionRules::quincena('2027-01-05', $feriados)['payday'])->toBe('2027-01-15')
+            ->and(CommissionRules::quincena('2026-12-20')['payday'])->toBe('2026-12-31');
+    });
+
     it('la siguiente y la anterior', function () {
         $q = CommissionRules::quincena('2026-11-20');
         expect(CommissionRules::next($q)['start'])->toBe('2026-12-01')

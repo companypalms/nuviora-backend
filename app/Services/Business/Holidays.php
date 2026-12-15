@@ -25,11 +25,13 @@ use Carbon\CarbonInterface;
  * - «¿Te lo entregaron?» no sale, como n8n (DeliveryQuestion::windowToday).
  * - «Tu día» del dueño (ajuste del dueño del 15/12/2026, por el chat): el feriado es como un domingo: no salen la rutina, el
  *   bloque de Meta Ads ni los pagos; lo que se repite se corre (un pago al día de trabajo anterior, una tarea al siguiente) y
- *   «el último día hábil» no es un feriado (Calendar\Rules\Schedule, con la lista desde Calendar\Calendar::holidays).
+ *   «el último día hábil» no es un feriado (Calendar\Rules\Schedule, con la lista desde Calendar\Calendar::holidays);
+ * - el día de pago de la comisión del líder de editores (revisión del 15/12/2026): se adelanta como el recordatorio (el del
+ *   31/12 al 30/12) y la quincena se congela esa madrugada (Editors\CommissionRules, con la lista desde Editors\Commissions);
+ * - el asistente encuentra lo que un feriado corrió hasta 3 días (Assistant\Actions\Tools\CalendarMarkTool);
+ * - «La relectura de Meta no corrió» de un feriado sale el siguiente día de trabajo, como la del domingo (Meta\RecheckWatch).
  * Lo demás no cambia: el reparto a las agencias (si alguien vende un feriado, el pedido se reparte como siempre), lo que sale
- * con la entrega («Antes de recibir», al pasar a «En ruta»), el día de pago de la comisión del líder de editores
- * (Editors\CommissionRules: el calendario lo muestra antes, pero la quincena se cierra el día de siempre) y los horarios de los
- * editores.
+ * con la entrega («Antes de recibir», al pasar a «En ruta») y los horarios de los editores.
  *
  * La lista es UNA: el ajuste «business.holidays», fechas «AAAA-MM-DD» de Venezuela, que sembró la migración
  * 2026_12_15_140000_seed_business_holidays con esas 4 fechas. Para los años siguientes (dueño, 14/12/2026: «a mano, sin marcar

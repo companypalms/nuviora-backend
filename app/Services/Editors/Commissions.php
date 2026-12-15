@@ -7,6 +7,7 @@ use App\Models\EditorCommission;
 use App\Models\Product;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Business\Holidays;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Metrics\PersonName;
 use Carbon\CarbonImmutable;
@@ -19,6 +20,7 @@ use Illuminate\Support\Facades\Schema;
  * del día de pago y lo que lee el recordatorio "Pagar la comisión del líder de editores" del calendario del dueño.
  *
  * Pagada = el dueño tildó ese recordatorio (CalendarMark "hecho" del último día de la quincena).
+ * Revisión del 15/12/2026: el día de pago se corre por los feriados como el recordatorio (CommissionRules, con holidays()).
  */
 class Commissions
 {
@@ -84,8 +86,8 @@ class Commissions
         $n = 0;
         foreach (self::leaders() as $leader) {
             $last = $this->lastFrozen($leader->id);
-            $q = $last ? CommissionRules::next(self::range($last)) : CommissionRules::first($s['since']);
-            for (; $q['payday'] <= $today; $q = CommissionRules::next($q)) {
+            $q = $last ? CommissionRules::next(self::range($last), self::holidays()) : CommissionRules::first($s['since'], self::holidays());
+            for (; $q['payday'] <= $today; $q = CommissionRules::next($q, self::holidays())) {
                 $this->freezeOne($leader->id, $q, $s, $now);
                 $n++;
             }
@@ -103,7 +105,7 @@ class Commissions
         $this->freeze($now);
         $today = $now->toDateString();
         $last = $this->lastFrozen($leader->id);
-        $q = $last ? CommissionRules::next(self::range($last)) : CommissionRules::first(self::settings()['since']);
+        $q = $last ? CommissionRules::next(self::range($last), self::holidays()) : CommissionRules::first(self::settings()['since'], self::holidays());
         $amount = $q['start'] > $today ? 0.0 : $this->live($leader->id, $q, $last, $now);
         $previous = $last?->amount_usd;
         $bar = CommissionRules::bar($amount, $previous, $q, $today);
@@ -130,7 +132,7 @@ class Commissions
     public function forReminder(string $due, CarbonImmutable $now): ?array
     {
         $since = self::settings()['since'];
-        $q = CommissionRules::period($due, $since);
+        $q = CommissionRules::period($due, $since, self::holidays());
         if ($q === null) {
             return null;
         }
@@ -144,7 +146,7 @@ class Commissions
                 continue;
             }
             $last = $this->lastFrozen($leader->id);
-            $isNext = $last ? CommissionRules::next(self::range($last))['start'] === $q['start'] : $q['start'] === CommissionRules::first($since)['start'];
+            $isNext = $last ? CommissionRules::next(self::range($last), self::holidays())['start'] === $q['start'] : $q['start'] === CommissionRules::first($since, self::holidays())['start'];
             $amount = $q['start'] <= $now->toDateString() && $isNext ? $this->live($leader->id, $q, $last, $now) : null;
             $rows[] = ['id' => $leader->id, 'name' => $name, 'amount' => $amount, 'frozen' => false, 'start' => $q['start'], 'end' => $q['end']];
         }
@@ -204,6 +206,17 @@ class Commissions
         $this->profits[$key] ??= $this->facts->profitByProduct($q['start'], $q['end'], $now);
 
         return round(array_sum(array_intersect_key($this->profits[$key], array_flip($ids))), 2);
+    }
+
+    /**
+     * Revisión del ajuste del dueño (15/12/2026): los feriados del sistema (Business\Holidays). El día de pago se corre con
+     * ellos igual que el recordatorio del calendario (el del 31/12 al 30/12), y la quincena se congela esa madrugada.
+     *
+     * @return list<string>
+     */
+    private static function holidays(): array
+    {
+        return Holidays::dates();
     }
 
     private function lastFrozen(int $leaderId): ?EditorCommission
