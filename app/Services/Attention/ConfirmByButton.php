@@ -335,6 +335,8 @@ class ConfirmByButton
             DeliveryCase::forOrder($order)['case'] !== DeliveryCase::HOME_COD => 'No es un pedido a domicilio que paga al recibir.',
             !in_array($status, self::TAKE_FROM, true) => "Ya está en «{$status}»: lo trabaja la vendedora.",
             trim((string) $order->client?->phone) === '' => 'El pedido no tiene teléfono.',
+            // «Guardar Pagos» borra los de antes: lo que ya está anotado lo revisa la vendedora
+            $order->payments()->exists() => 'Ya tiene pagos anotados: los revisa la vendedora.',
             $anchor !== null && WhatsappMessage::where('client_id', $order->client_id)->where('message_type', WhatsappMessage::TYPE_AGENT)
                 ->where('sent_at', '>=', $anchor)->exists() => 'La vendedora ya le escribió.',
             $anchor !== null && WhatsappMessage::where('client_id', $order->client_id)->where('is_from_client', true)
@@ -456,6 +458,18 @@ class ConfirmByButton
 
             return;
         }
+        // Contestó con todo cerrado (de noche): la ubicación se le pide al abrir (run), nunca fuera de horario
+        if (!$this->openNow($order)) {
+            $row->update(['status' => ButtonConfirmation::WAITING_LOCATION, 'location_asked_at' => null, 'due_at' => null]);
+
+            return;
+        }
+        $this->askLocation($row, $order);
+    }
+
+    /** Le pide la ubicación con `recordatorio_ubicacion` y espera 1 hora de trabajo. */
+    private function askLocation(ButtonConfirmation $row, Order $order): void
+    {
         // Las mismas variables que la del pago por adelantado (.182): el nombre y el número del pedido
         [, $waId, $error] = $this->templates->send($order, ConfirmTemplates::LOCATION,
             [ClientTemplates::firstName($order), trim((string) $order->name) ?: 'tu pedido']);
@@ -619,6 +633,8 @@ class ConfirmByButton
                 $order === null || !AutoAccount::is($order->agent_id) || !in_array((string) $order->status?->description, self::TAKE_FROM, true) => 'reconcile',
                 !$this->allEnabled($this->productIds($order), self::products()) => 'Le quitaste «Confirmar con el botón» a su producto.',
                 $row->status === ButtonConfirmation::READY => 'ready',
+                $row->status === ButtonConfirmation::WAITING_LOCATION && $row->location_asked_at === null
+                    => trim((string) $order->location) !== '' ? 'ready' : ($this->openNow($order) ? 'ask' : null),
                 $row->due_at !== null && $row->due_at->lte(now()) => $row->status === ButtonConfirmation::WAITING_PAY
                     ? 'No contestó cómo va a pagar en 1 hora de trabajo: llámalo.'
                     : 'No mandó su ubicación en 1 hora de trabajo: llámalo o pídesela.',
@@ -631,6 +647,7 @@ class ConfirmByButton
             $out['items'][] = "{$label}: " . match ($why) {
                 'reconcile' => 'ya no es de «Atención automática»',
                 'ready' => 'listo para la agencia',
+                'ask' => 'se le pide la ubicación (abrió el horario)',
                 default => $why,
             };
             if ($dryRun) {
@@ -644,6 +661,9 @@ class ConfirmByButton
                 if ($why === 'reconcile') {
                     $this->reconcile($row);
                     $out['seller']++;
+                } elseif ($why === 'ask') {
+                    $this->askLocation($row, $order);
+                    $out[$row->fresh()->status === ButtonConfirmation::SELLER ? 'seller' : 'waiting']++;
                 } elseif ($why === 'ready') {
                     $this->toAgency($row, $order);
                     $row->refresh();

@@ -318,6 +318,10 @@ describe('no lo confirma solo (sigue con la vendedora, y el pedido dice por qué
             WhatsappMessage::create(['order_id' => 701, 'client_id' => 9, 'body' => '¿Cuánto tarda?', 'is_from_client' => true,
                 'message_type' => WhatsappMessage::TYPE_INCOMING, 'sent_at' => now()->subMinutes(2)]);
         }, 'El cliente escribió antes de tocar el botón'],
+        'ya tiene pagos anotados' => [function () {
+            BotonBase::pedido();
+            DB::table('order_payments')->insert(['order_id' => 701, 'method' => 'ZELLE', 'amount' => 10]);
+        }, 'Ya tiene pagos anotados: los revisa la vendedora.'],
         'le falta la talla' => [function () {
             BotonBase::pedido();
             DB::table('product_variants')->insert(['product_id' => 50, 'title' => 'M', 'is_active' => true]);
@@ -561,5 +565,34 @@ describe('después de confirmar solo', function () {
             ->and(DB::table('whatsapp_chat_handoffs')->sole())->toMatchObject(['client_id' => 9, 'from_agent_id' => $cuenta->id, 'to_agent_id' => 7, 'reason' => 'auto_attention'])
             ->and(bbLog())->toContain('El cliente escribió después de que el sistema confirmó su pedido: el chat pasó a Gigi.');
         Notification::assertSentTo($this->gigi, OrderAssignedNotification::class, fn ($n) => str_contains($n->message, 'te escribió por WhatsApp'));
+    });
+});
+
+describe('nunca le escribe fuera de horario', function () {
+    it('si contesta cómo paga de noche, la ubicación se le pide al abrir (y la hora de espera empieza ahí)', function () {
+        BotonBase::encender();
+        Carbon::setTestNow('2026-12-15 18:50:00');
+        BotonBase::pedido();
+        bbSi();
+
+        Carbon::setTestNow('2026-12-15 19:20:00');
+        bbPago('PAGOMOVIL');
+        $row = ButtonConfirmation::sole();
+        expect($row->status)->toBe(ButtonConfirmation::WAITING_LOCATION)
+            ->and($row->location_asked_at)->toBeNull()
+            ->and(BotonBase::enviadas(ConfirmTemplates::LOCATION))->toBe([])
+            ->and(DB::table('order_payments')->where('order_id', 701)->value('method'))->toBe('PAGOMOVIL');
+
+        Carbon::setTestNow('2026-12-15 22:00:00');
+        Artisan::call('atencion:confirmar');
+        expect(BotonBase::enviadas(ConfirmTemplates::LOCATION))->toBe([]);
+
+        Carbon::setTestNow('2026-12-16 08:01:00');
+        DB::table('business_days')->insert(['shop_id' => 1, 'date' => '2026-12-16', 'open_at' => '2026-12-16 08:00:00']);
+        Artisan::call('atencion:confirmar');
+        $row->refresh();
+        expect(BotonBase::enviadas(ConfirmTemplates::LOCATION))->toHaveCount(1)
+            ->and($row->location_asked_at->format('Y-m-d H:i'))->toBe('2026-12-16 08:01')
+            ->and($row->due_at->format('Y-m-d H:i'))->toBe('2026-12-16 09:01');
     });
 });
