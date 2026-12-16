@@ -55,6 +55,7 @@ beforeEach(function () {
         foreach (['what_it_is', 'benefits', 'mechanism', 'not_this', 'key_info'] as $k) {
             $t->text($k)->nullable();
         }
+        $t->string('phase')->nullable(); // .242: «En testeo» se pide sin stock (StorefrontCatalog::sellsWithoutStock)
         $t->timestamps();
     });
     Schema::create('cities', fn ($t) => [$t->id(), $t->string('name'), $t->timestamps()]);
@@ -666,6 +667,45 @@ describe('El chat en las landings, paso 1: lo mismo que el formulario (15/12/202
             && str_contains($request->data()['instructions'], '- Resto del país: por encomienda con MRW o Zoom, pagada antes con pago móvil. Se retira en la oficina y el envío es gratis.')
             && str_contains($request->data()['instructions'], '- Hoy no hay delivery con pago al recibir en: Barquisimeto y Maracay.')
             && !str_contains(mb_strtolower($request->data()['instructions']), 'express'));
+    });
+
+    it('.242: un producto «En testeo» sin stock sale en todas sus ciudades al recibir, como en el formulario; pagar ahora solo donde hay stock', function () {
+        Setting::set('storefront_form', ['prepaid_enabled' => true]);
+        // Caracas con 1 (no alcanza para la oferta de 2) y Valencia sin stock
+        DB::table('inventories')->where('warehouse_id', 100)->update(['quantity' => 1]);
+        DB::table('inventories')->where('warehouse_id', 110)->update(['quantity' => 0]);
+        $form = fn () => array_column(app(\App\Services\Storefront\StorefrontCatalog::class)->config(Product::find(1), 520, null, false)['cities'], 'name');
+
+        // a la venta (no en testeo): solo donde hay stock, como antes
+        $facts = ($this->facts)();
+        expect($facts)->cities->toBe(['Caracas'])->other_cities->toBe(['Barquisimeto', 'Maracay', 'Valencia'])
+            ->and($facts['cities'])->toBe($form())
+            ->and(array_column($facts['offers'], 'units'))->toBe([1]);
+
+        // en testeo: todas sus ciudades con delivery, todas las ofertas y pagar ahora solo en Caracas (sin decir que en Valencia no hay)
+        DB::table('product_profiles')->where('product_id', 1)->update(['phase' => 'testing']);
+        \Illuminate\Support\Facades\Cache::flush();
+        $facts = ($this->facts)();
+        expect($facts)->cities->toBe(['Caracas', 'Valencia'])->prepaid_cities->toBe(['Caracas'])->available->toBeTrue()
+            ->and($facts['cities'])->toBe($form())
+            ->and(array_column($facts['offers'], 'units'))->toBe([1, 2])
+            ->and(StoreChatRules::howLines($facts)[0])->toBe('Delivery a domicilio con pago al recibir en: Caracas y Valencia. En Caracas también se puede pagar ahora con pago móvil.')
+            ->and(implode(' ', StoreChatRules::howLines($facts)))->not->toContain('stock')->not->toContain('agotad');
+
+        // sin stock en ninguna parte: se pide igual al recibir (no «Hoy no hay unidades») y no se ofrece pagar ahora
+        DB::table('inventories')->where('warehouse_id', 100)->update(['quantity' => 0]);
+        \Illuminate\Support\Facades\Cache::flush();
+        $facts = ($this->facts)();
+        expect(StoreChatRules::howLines($facts)[0])->toBe('Delivery a domicilio con pago al recibir en: Caracas y Valencia.')
+            ->and($facts['cities'])->toBe($form());
+
+        // con «Productos en testeo sin stock: dejar pedir igual» apagado, como el formulario: hoy no se puede pedir
+        Setting::set('storefront_form', ['prepaid_enabled' => true, 'testing_no_stock' => false]);
+        \Illuminate\Support\Facades\Cache::flush();
+        $facts = ($this->facts)();
+        expect($facts)->cities->toBe([])->available->toBeFalse()
+            ->and($facts['cities'])->toBe($form())
+            ->and(StoreChatRules::howLines($facts)[0])->toStartWith('Hoy no hay unidades para pedirlo en la página');
     });
 
     it('el precio con la tasa de la página; si no viene, la última que mandó la landing; si no, la del sistema (nunca la tasa a la IA)', function () {

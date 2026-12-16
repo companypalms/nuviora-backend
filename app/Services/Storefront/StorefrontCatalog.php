@@ -165,8 +165,14 @@ class StorefrontCatalog
      * las tallas (agotadas aparte). El Delivery Express no va: lo ofrece solo el formulario (dueño, `.164`: «no coloquemos
      * nada del express en el sistema»).
      *
-     * @return array{form_on: bool, available: bool, cities: list<string>, no_stock: list<string>, courier: ?list<string>, prepaid: bool,
-     *               advisor: bool, offers: list<array{units: int, title: string, badge: ?string, discount_pct: float, price_bs: ?int, saving_bs: ?int}>,
+     * `.242` (negocio-1), igual que config() y el cargador: un producto «En testeo» con «Productos en testeo sin stock: dejar
+     * pedir igual» sale en todas sus ciudades con delivery (al recibir), con todas sus ofertas y tallas (sin «Agotada»), sin
+     * decirle al cliente que no hay stock; pagar ahora con pago móvil, solo en las ciudades con stock (prepaid_cities). La
+     * encomienda sigue pidiendo stock en su ciudad de origen.
+     *
+     * @return array{form_on: bool, available: bool, cities: list<string>, no_stock: list<string>, no_stock_ok: bool, courier: ?list<string>,
+     *               prepaid: bool, prepaid_cities: list<string>, advisor: bool,
+     *               offers: list<array{units: int, title: string, badge: ?string, discount_pct: float, price_bs: ?int, saving_bs: ?int}>,
      *               sizes: array{on: list<string>, out: list<string>}}
      */
     public function chatFacts(Product $product, ?float $rate): array
@@ -177,10 +183,17 @@ class StorefrontCatalog
         $units = array_column(array_filter($base['offers'], fn ($o) => $o['is_active']), 'units');
         $min = $units ? min($units) : 1;
         $stock = app(StorefrontStock::class)->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...($origin !== null ? [$origin] : [])]);
+        $open = self::sellsWithoutStock((int) $product->id, $s);
         $cities = [];
         $noStock = [];
+        $stocked = [];
         foreach ($base['cities'] as $c) {
-            if (StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min)) {
+            $has = StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min);
+            if ($has) {
+                $stocked[] = $c['name'];
+            }
+            // .242: en testeo sin stock, la ciudad sale igual (al recibir), como en el formulario
+            if ($has || $open) {
                 $cities[] = $c['name'];
             } else {
                 $noStock[] = $c['name'];
@@ -189,7 +202,11 @@ class StorefrontCatalog
         $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min) ? $s['courier_companies'] : null;
         // los lugares donde se puede entregar hoy (las ciudades con delivery y la de las encomiendas), como el cargador
         $places = array_values(array_filter([...array_map(fn ($c) => $stock[$c['id']] ?? null, $base['cities']), $courier !== null ? ($stock[$origin] ?? null) : null]));
-        $sellable = function (int $units, ?int $variantId = null) use ($places): bool {
+        $sellable = function (int $units, ?int $variantId = null) use ($places, $open, $cities): bool {
+            // .242: en testeo sin stock, con alguna ciudad con delivery salen todas las ofertas y tallas (canSell del cargador)
+            if ($open && $cities !== []) {
+                return true;
+            }
             foreach ($places as $p) {
                 if (StorefrontRules::canDeliver($p, $units, $variantId)) {
                     return true;
@@ -218,8 +235,11 @@ class StorefrontCatalog
             'available' => $cities !== [] || $courier !== null,
             'cities' => $cities,
             'no_stock' => $noStock,
+            'no_stock_ok' => $open,
             'courier' => $courier,
             'prepaid' => $s['prepaid_enabled'],
+            // .242: «Pagar ahora» sale solo donde hay stock (en testeo sin stock, el resto de las ciudades paga al recibir)
+            'prepaid_cities' => $s['prepaid_enabled'] ? $stocked : [],
             'advisor' => $s['advisor_enabled'],
             'offers' => $offers,
             'sizes' => $sizes,

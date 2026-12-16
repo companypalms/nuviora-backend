@@ -21,7 +21,8 @@ use Illuminate\Support\Facades\Cache;
  *   landing; si no, la Binance del sistema (`secciones/tienda` › reglas 15 y 81). La tasa nunca se le dice al cliente;
  * - «Cómo se pide hoy», con lo que el formulario ofrece hoy (StorefrontCatalog::chatFacts): dónde se paga al recibir (con
  *   agencia o centro logístico activos y stock), las encomiendas, pagar antes o con una asesora, las ofertas y las tallas;
- *   las demás ciudades, "por encomienda" o "hoy no llega";
+ *   las demás ciudades, "por encomienda" o "hoy no llega". `.242`: un producto «En testeo» sin stock sale igual en todas sus
+ *   ciudades (al recibir) y pagar ahora solo donde hay stock, como en el formulario;
  * - lo que dice la landing (LandingText), si se sabe en qué página está el cliente y «Leer lo que dice tu landing» está
  *   prendido;
  * - el «Precio de hoy» es el de 1 unidad que cobra el formulario: si la oferta de 1 unidad tiene descuento, con el descuento.
@@ -37,7 +38,7 @@ class StoreChatFacts
      * @param ?string $pageUrl la página donde pregunta el cliente (o la que eligió el dueño en «Pruébalo»)
      * @return array{product_id: int, name: string, ficha: array<string, ?string>, price_usd: float, price_bs: ?int, rate: ?float,
      *               rate_source: ?string, rate_at: ?string, rate_fresh: bool, cities: list<string>, other_cities: list<string>,
-     *               courier: ?list<string>, prepaid: bool, advisor: bool, available: bool, form_on: bool, offers: list<array>,
+     *               courier: ?list<string>, prepaid: bool, prepaid_cities: list<string>, advisor: bool, available: bool, form_on: bool, offers: list<array>,
      *               sizes: array{on: list<string>, out: list<string>}, details: ?string, support_phone: string, hours: string,
      *               price_issue: ?string, policies: string, landing: ?array}
      */
@@ -78,6 +79,7 @@ class StoreChatFacts
             'other_cities' => $other,
             'courier' => $form['courier'],
             'prepaid' => $form['prepaid'],
+            'prepaid_cities' => $form['prepaid_cities'],
             'advisor' => $form['advisor'],
             'available' => $form['available'],
             'form_on' => $form['form_on'],

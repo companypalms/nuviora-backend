@@ -418,8 +418,14 @@ final class StoreChatRules
         }
         $lines = [];
         if ($cities !== []) {
+            // .242: en un producto «En testeo» sin stock, pagar ahora solo donde hay stock (sin decir que en las otras no hay)
+            $prepaid = ($facts['prepaid'] ?? false) ? array_values(array_intersect($facts['prepaid_cities'] ?? $cities, $cities)) : [];
             $lines[] = 'Delivery a domicilio con pago al recibir en: ' . self::join($cities) . '.'
-                . (($facts['prepaid'] ?? false) ? ' Ahí también se puede pagar ahora con pago móvil.' : '');
+                . match (true) {
+                    $prepaid === [] => '',
+                    count($prepaid) === count($cities) => ' Ahí también se puede pagar ahora con pago móvil.',
+                    default => ' En ' . self::join($prepaid) . ' también se puede pagar ahora con pago móvil.',
+                };
         }
         if ($courier !== null) {
             $lines[] = ($cities !== [] ? 'Resto del país' : 'Todo el país') . ': por encomienda con ' . self::join($courier, 'o') . ', pagada antes con pago móvil'
