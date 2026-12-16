@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\WhatsappMessage;
 use App\Models\Order;
+use App\Services\Attention\ReplySuggester;
 use App\Services\WhatsAppService;
 use App\Services\WhatsApp\ChatOwner;
 
@@ -118,6 +119,10 @@ class WhatsappMessageController extends Controller
         }
 
         $message->refresh();
+        // La IA en WhatsApp, etapa C: lo que hizo la vendedora con la sugerencia (la usó tal cual, la cambió o la ignoró)
+        if (!$message->is_from_client) {
+            ReplySuggester::resolve($message, $request->integer('suggestion_id') ?: null, (int) $user->id);
+        }
         $bucket = \App\Services\ConversationBucketService::recalculate($order->client_id);
         // .240 (whatsapp-12): contestar desde el chat del pedido también deja leído el chat para todas, con el aviso en vivo
         if (!$message->is_from_client && $order->client) {
@@ -181,6 +186,8 @@ class WhatsappMessageController extends Controller
                     'message_id' => $result['messages'][0]['id'],
                     'sent_at' => now(),
                 ]);
+                // un archivo también es contestar: la sugerencia de la IA, si había una, quedó ignorada
+                ReplySuggester::resolve($msg, null, (int) $user->id);
                 $bucket = \App\Services\ConversationBucketService::recalculate($order->client_id);
                 // .240 (whatsapp-12): mandar un archivo también es contestar: el chat queda leído para todas
                 if ($order->client) {
@@ -192,6 +199,44 @@ class WhatsappMessageController extends Controller
         }
         $error = $service->lastError ? "WhatsApp rechazó el archivo: {$service->lastError}" : 'Error al enviar el archivo.';
         return response()->json(['error' => $error, 'message' => $error], 500);
+    }
+
+    /**
+     * La IA en WhatsApp, etapa C: la respuesta que sugiere la IA para el último mensaje del cliente, la misma que en «WhatsApp
+     * CRM» (una sola por mensaje). La piden quienes usan este chat (las mismas reglas que ver los mensajes): nunca la agencia
+     * ni el repartidor. La IA no manda nada.
+     */
+    public function suggestion($orderId)
+    {
+        $order = Order::with('client')->findOrFail($orderId);
+        $user = auth()->user();
+        if (!$this->canUseChat($order, $user)) {
+            return response()->json(['message' => 'No tienes permiso para ver los mensajes de esta orden.'], 403);
+        }
+        if (!$order->client) {
+            return response()->json(['state' => 'nothing', 'message_id' => null, 'suggestion' => null]);
+        }
+
+        return response()->json(app(ReplySuggester::class)->forClient($order->client, $order, $user));
+    }
+
+    /** Quién usa el chat del pedido: el Admin, el Gerente y el Master; la vendedora del pedido o la del cliente (como index). */
+    private function canUseChat(Order $order, $user): bool
+    {
+        if (!$user->relationLoaded('role')) {
+            $user->load('role');
+        }
+        if (in_array($user->role->description ?? '', ['Admin', 'Manager', 'Gerente', 'Master'], true)) {
+            return true;
+        }
+        if ((int) $order->agent_id === (int) $user->id) {
+            return true;
+        }
+
+        return \App\Models\Client::where('id', $order->client_id)
+            ->where(fn ($q) => $q->where('agent_id', $user->id)
+                ->orWhereHas('whatsappConversations', fn ($cq) => $cq->where('agent_id', $user->id)->where('status', 'open')))
+            ->exists();
     }
 
     public function markAsRead($orderId)

@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\WhatsappConversation;
 use App\Models\WhatsappMessage;
 use App\Models\WhatsappChatHandoff;
+use App\Services\Attention\ReplySuggester;
 use App\Services\ConversationBucketService;
 use App\Services\WhatsApp\ChatOwner;
 use Illuminate\Support\Facades\Auth;
@@ -515,6 +516,8 @@ class WhatsappCrmController extends Controller
 
         $client->update(['last_interaction_at' => now()]);
         $message->refresh();
+        // La IA en WhatsApp, etapa C: lo que hizo la vendedora con la sugerencia (la usó tal cual, la cambió o la ignoró)
+        ReplySuggester::resolve($message, $request->integer('suggestion_id') ?: null, (int) $user->id);
 
         $bucket = ConversationBucketService::recalculate($client->id);
         // .240 (whatsapp-12): contestar deja leído el chat para todas, y se avisa en vivo (la lista y el botón verde de «Órdenes»)
@@ -522,6 +525,25 @@ class WhatsappCrmController extends Controller
         event(new \App\Events\WhatsappMessageReceived($message));
 
         return response()->json($message, 201);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // POST /whatsapp-crm/conversations/{client}/suggestion
+    // ─────────────────────────────────────────────────────────────────────────
+    /**
+     * La IA en WhatsApp, etapa C: la respuesta que sugiere la IA para el último mensaje del cliente (una sola por mensaje).
+     * La pide quien puede contestar este chat; la IA no manda nada: «Usar» la manda la vendedora como un mensaje suyo.
+     * Apagada, sin nada que sugerir o en lo privado de «¿Te lo entregaron?», no trae sugerencia (state dice por qué).
+     */
+    public function suggestion(int $clientId)
+    {
+        $user = Auth::user();
+
+        if (!$this->hasAccessToClient($clientId, $user)) {
+            return response()->json(['message' => 'Acceso denegado a este chat.'], 403);
+        }
+
+        return response()->json(app(ReplySuggester::class)->forClient(Client::findOrFail($clientId), null, $user));
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -571,6 +593,8 @@ class WhatsappCrmController extends Controller
                     'media'          => asset('storage/' . $path),
                 ]);
 
+                // un archivo también es contestar: la sugerencia de la IA, si había una, quedó ignorada
+                ReplySuggester::resolve($msg, null, (int) $user->id);
                 // .240 (whatsapp-12): contestar deja leído el chat para todas, con el aviso en vivo
                 $bucket = ConversationBucketService::recalculate($client->id);
                 ChatOwner::readOnReply($client, $bucket);
