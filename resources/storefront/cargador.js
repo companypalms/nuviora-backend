@@ -377,8 +377,9 @@
     var state = { offer: 0, wanted: 0, express: false, extra: false, where: null, payment: 'cod', company: null, receipt: null, account: null };
     cfg.offers.forEach(function (o, i) { if (o.is_default) state.offer = i; });
     state.wanted = state.offer;
-    // El formulario sin terminar (5A): el borrador (lo que ya tiene el servidor, cuándo salió, el que espera, el motivo del bloqueo)
-    var draft = { on: !PREVIEW && !!(cfg.abandoned && cfg.abandoned.on), last: '', at: 0, timer: null, blocked: null, done: false };
+    // El formulario sin terminar (5A): el borrador (lo que ya tiene el servidor, cuándo salió, el que espera, el motivo del bloqueo
+    // y si el pedido va en camino)
+    var draft = { on: !PREVIEW && !!(cfg.abandoned && cfg.abandoned.on), last: '', at: 0, timer: null, blocked: null, done: false, sending: false };
     if (cfg.font) document.head.appendChild(el('link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(cfg.font) + ':wght@400;600;700;800&display=swap' }));
     document.head.appendChild(el('style', { id: 'nvf-style', text: css(cfg) }));
 
@@ -1045,6 +1046,7 @@
         // el formulario sin terminar: el código con el que volvió (el servidor revisa que sea suyo)
         recover: recoverCode
       };
+      draftHold(true);
       if (Date.now() - cfgAt > 23 * 3600 * 1000) { renew(payload); return; }
       send(payload, 0, false);
     });
@@ -1062,6 +1064,7 @@
           if (timer) clearTimeout(timer);
           if (r.status === 200 && r.j.ok) return done(r.j, false);
           btn.disabled = false;
+          draftHold(false);
           // la página llevaba más de un día abierta: firma nueva y otra vez (una sola)
           if (r.status === 422 && r.j.expired && !renewed) return renew(payload);
           // La venta extra se agotó (o se apagó) mientras llenaba: se la quitamos, lo decimos y vuelve a tocar el botón. Su lugar y
@@ -1134,7 +1137,8 @@
         .catch(function () {
           if (timer) clearTimeout(timer);
           if (prepaid && timedOut) return stuck(t.send_failed, false);
-          if (attempt < 1) { setTimeout(function () { send(payload, attempt + 1, renewed); }, 1500); return; }
+          // otra vez el mismo pedido: el borrador sigue esperando (un error del servidor ya lo había soltado)
+          if (attempt < 1) { draftHold(true); setTimeout(function () { send(payload, attempt + 1, renewed); }, 1500); return; }
           if (prepaid) return stuck(t.send_failed, false);
           giveUp();
         });
@@ -1144,11 +1148,13 @@
     function renew(payload) {
       var prepaid = payload.payment === 'pago_movil';
       btn.disabled = true;
+      draftHold(true);
       var url = BASE + '/tienda/productos/' + encodeURIComponent(P) + '?tasa=' + encodeURIComponent(RATE) + '&precio=' + encodeURIComponent(PAGE_PRICE);
       fetch(url).then(function (r) { if (!r.ok) throw new Error('status ' + r.status); return r.json(); })
         .then(function (n) {
           if (!n || !n.enabled || !n.ts || !n.sig) {
             btn.disabled = false;
+            draftHold(false);
             return prepaid ? stuck(t.send_failed, true) : giveUp();
           }
           cfg.ts = n.ts;
@@ -1161,6 +1167,7 @@
         })
         .catch(function () {
           btn.disabled = false;
+          draftHold(false);
           if (prepaid) return stuck(t.send_failed, false);
           giveUp();
         });
@@ -1170,6 +1177,7 @@
     var fails = 0;
     function stuck(text, contactNow) {
       btn.disabled = false;
+      draftHold(false);
       msg.textContent = text;
       fails++;
       draftBlock(contactNow || fails >= 2 ? 'contact' : 'send_failed');
@@ -1262,7 +1270,7 @@
     }
     // beacon: al salir de la página; blocked: tocó «CONFIRMAR» y no entró (se manda aunque no haya cambiado nada)
     function draftSend(beacon, blocked) {
-      if (!draft.on || draft.done) return;
+      if (!draft.on || draft.done || (draft.sending && !blocked)) return;
       try {
         clearTimeout(draft.timer);
         draft.timer = null;
@@ -1281,7 +1289,7 @@
     }
     // Cada 8 segundos como mucho mientras escribe (la primera vez, enseguida)
     function draftLater() {
-      if (!draft.on || draft.done || draft.timer) return;
+      if (!draft.on || draft.done || draft.sending || draft.timer) return;
       try {
         draft.timer = setTimeout(function () { draft.timer = null; draftSend(false); }, Math.max(0, 8000 - (Date.now() - draft.at)));
       } catch (e) { /* nada */ }
@@ -1293,6 +1301,13 @@
       draftSend(false, reason);
     }
     function draftStop() { draft.done = true; clearTimeout(draft.timer); draft.timer = null; }
+    // Tocó «CONFIRMAR PEDIDO»: mientras el pedido va en camino no sale ningún borrador (si corrigió algo justo antes, ese borrador
+    // llegaría con el pedido ya hecho y quedaría como otro formulario sin terminar). Si el pedido no entra, vuelve y sale lo que
+    // haya cambiado mientras
+    function draftHold(on) {
+      draft.sending = on;
+      if (on) { clearTimeout(draft.timer); draft.timer = null; } else draftLater();
+    }
     // Releasit de respaldo: antes de quitar el formulario, el borrador queda «bloqueado»
     function giveUp() { draftBlock('fallback'); fallback('send'); }
     document.addEventListener('visibilitychange', function () {
