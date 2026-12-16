@@ -105,7 +105,8 @@ class PrepaidMessages
                 continue;
             }
             if (!$f->confirm_due_at) {
-                $dryRun ?: $f->forceFill(['confirm_due_at' => now()->setTimestamp(StorefrontRules::confirmDue(time(), mt_rand() / mt_getrandmax()))])->save();
+                // la hora de now() (la misma que time() en el servidor), para que las pruebas con la hora fija la vean
+                $dryRun ?: $f->forceFill(['confirm_due_at' => now()->setTimestamp(StorefrontRules::confirmDue(now()->getTimestamp(), mt_rand() / mt_getrandmax()))])->save();
                 $out['waiting']++;
                 continue;
             }

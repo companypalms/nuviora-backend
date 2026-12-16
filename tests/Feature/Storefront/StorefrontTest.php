@@ -441,6 +441,16 @@ describe('.164: la compra por la API de conversiones de Meta', function () {
 // el evento purchase se enviaría a facebook cuando el pedido esté entregado en el sistema". Más las encomiendas (MRW y Zoom,
 // envío incluido, salen de la ciudad que elige el dueño) y el mensaje de fuera de horario.
 
+/**
+ * Las pruebas que abren la tienda «hoy» (business_days) y avanzan unos minutos van a una hora de trabajo fija: un martes a
+ * las 10:00, hora de Venezuela. Con la hora real de la PC, desde las 23:30 más o menos el avance caía en el día siguiente,
+ * que no tiene la tienda abierta, y fallaban de noche sin que nada estuviera mal.
+ */
+function horaDeTrabajo168(): void
+{
+    Illuminate\Support\Carbon::setTestNow(Illuminate\Support\Carbon::parse('2026-12-15 10:00:00', 'America/Caracas'));
+}
+
 /** Una foto de comprobante de verdad (un PNG de 1×1), como la manda el formulario. */
 const RECIBO168 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
@@ -1010,6 +1020,7 @@ describe('.171: Purchase según cómo paga, por producto', function () {
 
 describe('.168: lo que le escribe el sistema al que pagó por adelantado', function () {
     beforeEach(function () {
+        horaDeTrabajo168();
         tablas168();
         Illuminate\Support\Facades\Storage::fake('public');
         StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
@@ -1163,6 +1174,7 @@ describe('.168: lo que le escribe el sistema al que pagó por adelantado', funct
 
 describe('.223: la tasa que se aleja', function () {
     beforeEach(function () {
+        horaDeTrabajo168();
         tablas168();
         // lo que lee y guarda la revisión de comprobantes (ReceiptChecker), y el resumen y el vuelto de la orden
         Schema::table('receipt_checks', function ($t) {
