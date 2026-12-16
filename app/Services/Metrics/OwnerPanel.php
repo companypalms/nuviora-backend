@@ -280,8 +280,9 @@ class OwnerPanel
         $previous = $period->previous();
         $maturityDays = (int) Setting::get(OrderEconomics::SETTING_MATURITY_LAG, 4);
         $maturing = $period->isMaturing($now, $maturityDays);
-        $byShop = $filters->shopId !== null;
-        $filtered = $byShop || $filters->cityId !== null || $filters->productId !== null;
+        // panel-y-reportes-11: con tienda, origen o pago la publicidad se reparte según los pedidos de cada anuncio
+        $byShop = $filters->byOrders();
+        $filtered = $filters->any();
 
         $current = MoneyRules::compute(
             $this->orders->facts($period, $filters), $period, $filters, $this->money->adSpend($period),
@@ -449,7 +450,7 @@ class OwnerPanel
 
         // La publicidad del período, con lo que se espera entregar de lo que sigue en camino
         if ($a['ad_cost']['on'] && $a['ad_cost']['yellow'] !== null) {
-            $cells = $filters->shopId !== null ? $this->orders->ordersByCell($period) : [];
+            $cells = $filters->byOrders() ? $this->orders->ordersByCell($period) : [];
             $t = MoneyRules::compute($this->orders->facts($period, $filters), $period, $filters, $this->money->adSpend($period), [], $cells)['totals'];
             [$estimate] = $this->estimate($filters, $now, $maturityDays);
             $alerts[] = AlertRules::adCost($a['ad_cost'], (float) $t['ads'], (int) $t['delivered'], (int) $t['open'], $estimate['rate'], $during);

@@ -171,13 +171,13 @@ class WhatsappReader
     }
 
     /**
-     * Los filtros de tienda, ciudad y producto: solo los mensajes unidos a un pedido así (como TeamReader::orders). Los de
-     * origen y forma de pago (hallazgo panel-y-reportes-11), cuando existan en Filters, se suman aquí y en la condición de
-     * arriba: es el único lugar de este lector que aplica filtros (el cuadro de personas no los usa).
+     * Los filtros de tienda, ciudad y producto, y desde panel-y-reportes-11 los de origen y forma de pago: solo los mensajes
+     * unidos a un pedido así (como TeamReader::orders). Es el único lugar de este lector que aplica filtros (el cuadro de
+     * personas no los usa).
      */
     private function filtered(Builder $query, Filters $filters, string $orderColumn): Builder
     {
-        if ($filters->shopId === null && $filters->cityId === null && $filters->productId === null) {
+        if (!$filters->any()) {
             return $query;
         }
 
@@ -185,7 +185,8 @@ class WhatsappReader
             ->join('order_financials as ff', 'ff.order_id', '=', $orderColumn)
             ->when($filters->shopId, fn ($q, $id) => $q->where('fo.shop_id', $id))
             ->when($filters->cityId, fn ($q, $id) => $q->where('ff.city_id', $id))
-            ->when($filters->productId, fn ($q, $id) => $q->where('ff.product_id', $id));
+            ->when($filters->productId, fn ($q, $id) => $q->where('ff.product_id', $id))
+            ->tap(fn ($q) => OrderFactsReader::ordersScope($q, $filters, 'fo'));
     }
 
     /** Los mensajes que escribió una persona (el cliente o alguien nuestro a mano), en una subconsulta sobre la tabla sin alias. */

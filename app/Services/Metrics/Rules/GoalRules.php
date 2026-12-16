@@ -37,7 +37,7 @@ final class GoalRules
             'better' => 'higher',
             'card' => 'revenue',
             'monthly' => true,
-            'help' => 'Cuánto quieres vender en el mes, en dólares: el "Monto vendido" de Ventas (pedidos entregados, por el día en que se crearon). Para otros períodos se reparte por día: un día de un mes de 30 días es 1/30 de la meta. Es del negocio entero: con filtros de tienda, ciudad o producto no se muestra.',
+            'help' => 'Cuánto quieres vender en el mes, en dólares: el "Monto vendido" de Ventas (pedidos entregados, por el día en que se crearon). Para otros períodos se reparte por día: un día de un mes de 30 días es 1/30 de la meta. Es del negocio entero: con filtros (tienda, ciudad, producto, origen o pago) no se muestra.',
         ],
         'profit' => [
             'label' => 'Ganancia neta del mes',

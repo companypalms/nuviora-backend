@@ -144,6 +144,9 @@ class OwnerPanelController extends Controller
             'shop_id' => 'nullable|integer',
             'city_id' => 'nullable|integer',
             'product_id' => 'nullable|integer',
+            // panel-y-reportes-11: el origen del pedido y cómo paga
+            'origin' => ['nullable', Rule::in(array_keys(Filters::ORIGINS))],
+            'payment' => ['nullable', Rule::in(array_keys(Filters::PAYMENTS))],
         ]);
         try {
             $period = Period::fromPreset($data['preset'], $data['from'] ?? null, $data['to'] ?? null, CarbonImmutable::now());
@@ -155,6 +158,8 @@ class OwnerPanelController extends Controller
             isset($data['shop_id']) ? (int) $data['shop_id'] : null,
             isset($data['city_id']) ? (int) $data['city_id'] : null,
             isset($data['product_id']) ? (int) $data['product_id'] : null,
+            $data['origin'] ?? null,
+            $data['payment'] ?? null,
         )];
     }
 }

@@ -142,7 +142,7 @@ final class EditorKpis extends TeamRole
 
     public function filtersNote(): ?string
     {
-        return 'Los filtros de tienda, ciudad y vendedora no se aplican aquí: cada editor se mide con todos sus encargos.';
+        return 'Los filtros de tienda, ciudad, vendedora, origen y pago no se aplican aquí: cada editor se mide con todos sus encargos.';
     }
 
     public function metrics(): array

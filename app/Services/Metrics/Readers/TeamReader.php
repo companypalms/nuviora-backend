@@ -383,7 +383,9 @@ class TeamReader
             ->whereNotNull('f.computed_at')->where('f.kind', 'normal')
             ->when($filters->shopId, fn ($q, $id) => $q->where('o.shop_id', $id))
             ->when($filters->cityId, fn ($q, $id) => $q->where('f.city_id', $id))
-            ->when($filters->productId, fn ($q, $id) => $q->where('f.product_id', $id));
+            ->when($filters->productId, fn ($q, $id) => $q->where('f.product_id', $id))
+            // panel-y-reportes-11: el origen y el pago, como en el resto del Panel
+            ->tap(fn ($q) => OrderFactsReader::ordersScope($q, $filters));
     }
 
     /**

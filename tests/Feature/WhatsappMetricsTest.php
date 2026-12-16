@@ -39,8 +39,11 @@ beforeEach(function () {
         $t->unsignedBigInteger('city_id')->nullable();
         $t->boolean('is_return')->default(false);
         $t->boolean('is_exchange')->default(false);
+        $t->timestamp('prepaid_at')->nullable(); // panel-y-reportes-11: «Pago adelantado»
         $t->timestamps();
     });
+    // panel-y-reportes-11: «Formulario propio» = el pedido tiene su fila aquí
+    Schema::create('storefront_orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->timestamps()]);
     Schema::create('order_financials', function ($t) {
         $t->id();
         $t->unsignedBigInteger('order_id');
@@ -303,6 +306,14 @@ describe('Mensajes automáticos', function () {
 
         expect(wamRows($reader->templates(wamPeriod(), new Filters(shopId: 99))))->toBe([]);
         expect(count(wamRows($reader->templates(wamPeriod(), new Filters(shopId: 1)))))->toBe(2);
+
+        // panel-y-reportes-11: el origen y el pago del pedido de cada mensaje (el 10 es de Shopify y se paga al recibir)
+        expect(count(wamRows($reader->templates(wamPeriod(), new Filters(origin: 'shopify', payment: 'cod')))))->toBe(2)
+            ->and(wamRows($reader->templates(wamPeriod(), new Filters(origin: 'form'))))->toBe([])
+            ->and(wamRows($reader->templates(wamPeriod(), new Filters(payment: 'prepaid'))))->toBe([]);
+        DB::table('storefront_orders')->insert(['order_id' => 10]);
+        DB::table('orders')->where('id', 10)->update(['prepaid_at' => '2026-12-06 09:30:00']);
+        expect(count(wamRows($reader->templates(wamPeriod(), new Filters(origin: 'form', payment: 'prepaid')))))->toBe(2);
     });
 
     it('en el mismo segundo manda el orden en que se guardaron: «Sí, me lo entregaron» cuenta aunque las gracias salgan ese segundo', function () {

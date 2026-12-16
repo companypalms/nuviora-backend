@@ -19,8 +19,9 @@ use App\Services\Metrics\Period;
  * - "En camino" = ganancia esperada de los pendientes: pendientes × % que normalmente se entrega × lo que deja en
  *   promedio cada entrega (respuesta del dueño, 2026-10-29).
  * - Con filtros no se restan los gastos generales: no son de una tienda, ciudad ni producto. Sí los cargados a ese
- *   producto o ciudad. Con el filtro de tienda, la publicidad de cada producto y ciudad se reparte según cuántos de
- *   sus pedidos de ese día son de la tienda, o de todo el período si ese día no hubo (Meta no sabe de tiendas).
+ *   producto o ciudad. Con el filtro de tienda (y desde panel-y-reportes-11, de origen o de pago: Filters::byOrders), la
+ *   publicidad de cada producto y ciudad se reparte según cuántos de sus pedidos de ese día son de ese grupo, o de todo el
+ *   período si ese día no hubo (Meta no sabe de tiendas ni de cómo paga cada cliente), y no se resta ningún gasto.
  */
 final class MoneyRules
 {
@@ -63,7 +64,7 @@ final class MoneyRules
     /** Con filtros, la ganancia no resta los gastos generales. */
     public const PROFIT_FILTERED = [
         'label' => 'Ganancia antes de gastos generales',
-        'help' => 'Lo que te dejaron los pedidos creados en este período con estos filtros: lo vendido menos el producto, las comisiones, el envío (también el de las entregas que fallaron), su publicidad y los gastos cargados a ese producto o ciudad. No resta los gastos generales del negocio (alquiler, sueldos…), porque no son de una tienda, ciudad ni producto.',
+        'help' => 'Lo que te dejaron los pedidos creados en este período con estos filtros: lo vendido menos el producto, las comisiones, el envío (también el de las entregas que fallaron), su publicidad y los gastos cargados a ese producto o ciudad. No resta los gastos generales del negocio (alquiler, sueldos…), porque no son de una tienda, ciudad, producto, origen ni forma de pago.',
     ];
 
     /** panel-y-reportes-2: lo que se suma a la ayuda de las tarjetas que dependen de la publicidad con «Hoy». */
@@ -72,7 +73,8 @@ final class MoneyRules
     /** Las tarjetas que dependen de la publicidad: con «Hoy» no se comparan (panel-y-reportes-2). */
     public const TODAY_NO_COMPARE = ['profit', 'cost_per_order', 'cost_per_sale'];
 
-    public const SHOP_ADS_NOTE = ' Con el filtro de tienda, la publicidad de cada anuncio se reparte según cuántos de sus pedidos son de esta tienda: los de ese día, o los de todo el período si ese día no trajo pedidos (Meta no sabe de tiendas).';
+    /** panel-y-reportes-11: lo mismo con el origen y el pago (Filters::byOrders). */
+    public const SHOP_ADS_NOTE = ' Con el filtro de tienda, origen o pago, la publicidad de cada anuncio se reparte según cuántos de sus pedidos son de ese grupo: los de ese día, o los de todo el período si ese día no trajo pedidos (Meta no sabe de tiendas ni de cómo paga cada cliente).';
 
     /** Los pasos de la cascada "¿a dónde se fue el dinero?". */
     public const STEPS = [
@@ -87,7 +89,7 @@ final class MoneyRules
 
     public const EXPENSES_FILTERED_HELP = 'Solo los gastos cargados a ese producto o ciudad y la mercancía de ese producto o ciudad dada de baja. Los generales del negocio no se restan con filtros.';
 
-    public const EXPENSES_SHOP_HELP = 'Con el filtro de tienda no se resta ningún gasto: los gastos y la mercancía dada de baja no son de una tienda.';
+    public const EXPENSES_SHOP_HELP = 'Con el filtro de tienda, origen o pago no se resta ningún gasto: los gastos y la mercancía dada de baja no son de una tienda ni de una forma de pago.';
 
     public const SERIES_HELP = 'Por cada día, lo que ya ganaste con los pedidos creados ese día (verde, o rojo si ese día vas perdiendo) y lo que todavía pueden sumar sus pedidos pendientes (claro). Los últimos días suelen empezar en rojo: la publicidad ya se gastó y los pedidos todavía se están entregando.';
 
@@ -100,7 +102,7 @@ final class MoneyRules
     /**
      * Los números de dinero del período, en una sola pasada por los pedidos.
      *
-     * @param iterable<array|object> $facts pedidos (OrderFactsReader::facts), ya filtrados por tienda, ciudad y producto
+     * @param iterable<array|object> $facts pedidos (OrderFactsReader::facts), ya filtrados por tienda, ciudad, producto, origen y pago
      * @param array<int, array{date: string, product_id: ?int, city_id: ?int, spend: float}> $ads por día
      * @param array<int, array{date: string, kind: string, product_id: ?int, city_id: ?int, amount: float}> $expenses por grupo de días
      * @param array<int, array{date: string, product_id: ?int, city_id: ?int, orders: int}> $cells pedidos de todas las tiendas (solo con filtro de tienda)
@@ -184,19 +186,20 @@ final class MoneyRules
             $shopPeriod[$any] = ($shopPeriod[$any] ?? 0) + $n;
         }
         $byProductOrCity = $filters->productId !== null || $filters->cityId !== null;
+        $byOrders = $filters->byOrders(); // tienda, origen o pago: lo que Meta no sabe (panel-y-reportes-11)
         foreach ($ads as $a) {
             if (!isset($dates[$a['date']])) {
                 continue;
             }
             $classified = $a['product_id'] !== null && $a['city_id'] !== null;
-            if (($filters->shopId !== null || $byProductOrCity) && !$classified) {
+            if (($byOrders || $byProductOrCity) && !$classified) {
                 continue; // la publicidad sin producto ni ciudad solo cuenta para todo el negocio
             }
             if (($filters->productId !== null && $a['product_id'] !== $filters->productId) || ($filters->cityId !== null && $a['city_id'] !== $filters->cityId)) {
                 continue;
             }
             $spend = (float) $a['spend'];
-            if ($filters->shopId !== null) {
+            if ($byOrders) {
                 $cell = self::cell($a['date'], $a['product_id'], $a['city_id']);
                 $any = self::cell('*', $a['product_id'], $a['city_id']);
                 $spend = ($allOrders[$cell] ?? 0) > 0 ? $spend * ($shopOrders[$cell] ?? 0) / $allOrders[$cell]
@@ -213,7 +216,7 @@ final class MoneyRules
             }
         }
 
-        // Los gastos de esos días: todos sin filtros; con filtros, solo los de ese producto o ciudad; con tienda, ninguno
+        // Los gastos de esos días: todos sin filtros; con filtros, solo los de ese producto o ciudad; con tienda, origen o pago, ninguno
         foreach ($expenses as $e) {
             if (!self::expenseCounts($e, $filters)) {
                 continue;
@@ -299,8 +302,8 @@ final class MoneyRules
      */
     public static function cards(array $now, array $before, array $estimate, array $receivables, bool $maturing, Filters $filters, ?string $estimateText = null, bool $today = false): array
     {
-        $filtered = $filters->shopId !== null || $filters->cityId !== null || $filters->productId !== null;
-        $shopNote = $filters->shopId !== null ? self::SHOP_ADS_NOTE : '';
+        $filtered = $filters->any();
+        $shopNote = $filters->byOrders() ? self::SHOP_ADS_NOTE : '';
         $pending = self::pending($now['open'], $estimate);
         $receivable = round(array_sum(array_column($receivables, 'usd')), 2);
         $withCash = count(array_filter($receivables, fn ($r) => $r['usd'] > 0.005));
@@ -308,7 +311,7 @@ final class MoneyRules
         $defs = self::METRICS;
         if ($filtered) {
             $defs['profit'] = self::PROFIT_FILTERED + $defs['profit'];
-            if ($filters->shopId !== null) {
+            if ($filters->byOrders()) {
                 $defs['profit']['help'] .= ' ' . self::EXPENSES_SHOP_HELP . self::SHOP_ADS_NOTE;
             }
         }
@@ -362,18 +365,18 @@ final class MoneyRules
     /** La cascada: de lo vendido a la ganancia, paso por paso. */
     public static function waterfall(array $t, Filters $filters): array
     {
-        $filtered = $filters->shopId !== null || $filters->cityId !== null || $filters->productId !== null;
+        $filtered = $filters->any();
         $steps = [];
         foreach (self::STEPS as $key => $s) {
             $amount = $key === 'profit' ? $t['profit'] : $t[$key];
             $help = $s['help'];
             $label = $s['label'];
-            if ($key === 'expenses' && $filters->shopId !== null) {
+            if ($key === 'expenses' && $filters->byOrders()) {
                 $help = self::EXPENSES_SHOP_HELP;
             } elseif ($key === 'expenses' && $filtered) {
                 $help = self::EXPENSES_FILTERED_HELP;
                 $label = 'Gastos de ese producto o ciudad';
-            } elseif ($key === 'ads' && $filters->shopId !== null) {
+            } elseif ($key === 'ads' && $filters->byOrders()) {
                 $help .= self::SHOP_ADS_NOTE;
             }
             $steps[] = [
@@ -417,7 +420,7 @@ final class MoneyRules
 
     private static function expenseCounts(array $e, Filters $f): bool
     {
-        if ($f->shopId !== null) {
+        if ($f->byOrders()) {
             return false;
         }
         if ($f->productId === null && $f->cityId === null) {

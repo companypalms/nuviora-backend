@@ -141,6 +141,8 @@ class OrderFactsReader
             ->when($filters->shopId, fn ($q, $id) => $q->where('o.shop_id', $id))
             ->when($filters->cityId, fn ($q, $id) => $q->where('f.city_id', $id))
             ->when($filters->productId, fn ($q, $id) => $q->where('f.product_id', $id))
+            // panel-y-reportes-11: también el origen y el pago del pedido original
+            ->tap(fn ($q) => self::ordersScope($q, $filters))
             ->select('r.reason', 'p.title as product_title', 'p.showable_name as product_name')
             ->get()->map($name)->all();
 
@@ -148,8 +150,9 @@ class OrderFactsReader
     }
 
     /**
-     * Pedidos normales creados cada día por producto y ciudad, de todas las tiendas. Con el filtro de tienda, la
-     * publicidad de cada producto y ciudad se reparte según cuántos de esos pedidos son de la tienda.
+     * Pedidos normales creados cada día por producto y ciudad, de todas las tiendas. Con el filtro de tienda, origen o pago
+     * (Filters::byOrders), la publicidad de cada producto y ciudad se reparte según cuántos de esos pedidos son de ese grupo:
+     * por eso este total va siempre sin filtros.
      *
      * @return array<int, array{date: string, product_id: ?int, city_id: ?int, orders: int}>
      */
@@ -181,7 +184,25 @@ class OrderFactsReader
             ->where(fn ($q) => $q->whereNotNull('f.stale_at')->orWhereNull('f.computed_at'))
             ->when($filters->shopId, fn ($q, $id) => $q->where('o.shop_id', $id))
             ->when($filters->cityId, fn ($q, $id) => $q->where('o.city_id', $id))
+            ->tap(fn ($q) => self::ordersScope($q, $filters))
             ->count();
+    }
+
+    /**
+     * panel-y-reportes-11 (dueño, 14/12/2026): el origen y la forma de pago de los pedidos (alias «o» de orders). «Formulario
+     * propio» = tiene su fila en storefront_orders (WEB-…; StorefrontOrders); «Shopify» = los demás, también los cargados a mano y
+     * los cambios. «Pago adelantado» = tiene «Ya pagó» (orders.prepaid_at: el pago móvil del formulario o una encomienda pagada
+     * completa, DeliveryCase::syncPrepaid); «Pago al recibir» = los demás. Lo usan este lector, TeamReader y WhatsappReader.
+     */
+    public static function ordersScope(Builder $q, Filters $filters, string $orders = 'o'): Builder
+    {
+        $form = fn ($sub) => $sub->select(DB::raw(1))->from('storefront_orders as so')->whereColumn('so.order_id', "{$orders}.id");
+
+        return $q
+            ->when($filters->origin === 'form', fn ($w) => $w->whereExists($form))
+            ->when($filters->origin === 'shopify', fn ($w) => $w->whereNotExists($form))
+            ->when($filters->payment === 'prepaid', fn ($w) => $w->whereNotNull("{$orders}.prepaid_at"))
+            ->when($filters->payment === 'cod', fn ($w) => $w->whereNull("{$orders}.prepaid_at"));
     }
 
     private function base(Period $period, Filters $filters): Builder
@@ -193,6 +214,7 @@ class OrderFactsReader
             ->whereBetween('o.created_at', [$period->start->format('Y-m-d H:i:s'), $period->end->format('Y-m-d H:i:s')])
             ->when($filters->shopId, fn ($q, $id) => $q->where('o.shop_id', $id))
             ->when($filters->cityId, fn ($q, $id) => $q->where('f.city_id', $id))
-            ->when($filters->productId, fn ($q, $id) => $q->where('f.product_id', $id));
+            ->when($filters->productId, fn ($q, $id) => $q->where('f.product_id', $id))
+            ->tap(fn ($q) => self::ordersScope($q, $filters));
     }
 }

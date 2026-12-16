@@ -103,6 +103,32 @@ describe('Ganancia (ya ganado)', function () use ($week, $monday, $order, $ad, $
         );
         expect($r['totals']['ads'])->toBe(10.0); // el martes no hubo pedidos: en la semana, 1 de los 2 pedidos de ese anuncio es de la tienda
     });
+
+    it('panel-y-reportes-11: con origen o pago la publicidad se reparte como con la tienda y no se resta ningún gasto', function () use ($monday, $order, $ad, $expense) {
+        $cells = [['date' => '2026-10-19', 'product_id' => 1, 'city_id' => 10, 'orders' => 4]];
+        foreach ([new Filters(null, null, null, 'form'), new Filters(null, null, null, null, 'prepaid')] as $f) {
+            $r = MoneyRules::compute([$order('2026-10-19 09:00:00', 'open')], $monday, $f, [$ad('2026-10-19', 40), $ad('2026-10-19', 9, null, null)],
+                [$expense('2026-10-19', 25, 1, null, 'assigned'), $expense('2026-10-19', 50)], $cells);
+            expect($r['totals']['ads'])->toBe(10.0)         // 1 de los 4 pedidos de ese anuncio ese día; sin la publicidad sin clasificar
+                ->and($r['totals']['expenses'])->toBe(0.0)  // ni el gasto cargado al producto 1 ni los generales
+                ->and($r['totals']['profit'])->toBe(-10.0);
+        }
+    });
+
+    it('panel-y-reportes-11: con solo origen o solo pago, la ganancia es «antes de gastos generales» y lo dice', function () use ($week, $order, $none) {
+        $t = MoneyRules::compute([$order('2026-10-19 09:00:00', 'delivered', 50)], $week, $none, [], [])['totals'];
+        $byOrigin = array_column(MoneyRules::cards($t, $t, ['rate' => null, 'margin' => null], [], false, new Filters(null, null, null, 'form')), null, 'key');
+        expect($byOrigin['profit']['label'])->toBe('Ganancia antes de gastos generales')
+            ->and($byOrigin['profit']['help'])->toContain('tienda, origen o pago')
+            ->and($byOrigin['cost_per_order']['help'])->toEndWith(MoneyRules::SHOP_ADS_NOTE);
+
+        $steps = array_column(MoneyRules::waterfall($t, new Filters(null, null, null, null, 'prepaid')), null, 'key');
+        expect($steps['expenses']['help'])->toBe(MoneyRules::EXPENSES_SHOP_HELP)
+            ->and($steps['ads']['help'])->toEndWith(MoneyRules::SHOP_ADS_NOTE);
+
+        $plain = array_column(MoneyRules::cards($t, $t, ['rate' => null, 'margin' => null], [], false, $none), null, 'key');
+        expect($plain['profit']['label'])->toBe('Ganancia neta (ya ganado)');
+    });
 });
 
 describe('Publicidad, en camino y por cobrar', function () use ($week, $order, $ad, $none) {

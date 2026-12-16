@@ -32,9 +32,9 @@ final class WhatsappRules
 
     public const PERSONS_HELP = 'Todas las personas que nos escribieron por WhatsApp en estas fechas: clientes con pedido, clientes de antes y personas nuevas. Cada una cuenta una vez, el día de su primer mensaje de estas fechas. «Nuevas» son las que nunca habían hecho un pedido.';
 
-    public const PERSONS_FILTERS_NOTE = 'Este cuadro no usa los filtros de tienda, ciudad ni producto: muchas personas escriben antes de tener un pedido.';
+    public const PERSONS_FILTERS_NOTE = 'Este cuadro no usa los filtros de tienda, ciudad, producto, origen ni pago: muchas personas escriben antes de tener un pedido.';
 
-    public const TEMPLATES_HELP = 'Cada mensaje automático que mandaron n8n y el sistema en estas fechas, con su nombre en Meta. Desde el 02/11/2026 el sistema guarda el nombre de cada plantilla: antes de esa fecha este cuadro sale vacío. El PDF del producto que sale suelto (sin plantilla) no está. Con los filtros de tienda, ciudad o producto, solo los mensajes de esos pedidos.';
+    public const TEMPLATES_HELP = 'Cada mensaje automático que mandaron n8n y el sistema en estas fechas, con su nombre en Meta. Desde el 02/11/2026 el sistema guarda el nombre de cada plantilla: antes de esa fecha este cuadro sale vacío. El PDF del producto que sale suelto (sin plantilla) no está. Con los filtros de tienda, ciudad, producto, origen o pago, solo los mensajes de esos pedidos.';
 
     /** Lo que explica cada columna del cuadro de mensajes automáticos, al pasar el cursor. */
     public const TEMPLATE_COLUMNS = [

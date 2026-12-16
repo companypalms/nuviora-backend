@@ -135,7 +135,7 @@ final class OperatorKpis extends TeamRole
 
     public function filtersNote(): ?string
     {
-        return 'Los filtros de tienda y producto no se aplican aquí: la operadora trabaja con todos los pedidos de su centro. El de ciudad, sí (la ciudad del centro).';
+        return 'Los filtros de tienda, producto, origen y pago no se aplican aquí: la operadora trabaja con todos los pedidos de su centro. El de ciudad, sí (la ciudad del centro).';
     }
 
     public function metrics(): array
