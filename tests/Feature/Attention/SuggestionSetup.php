@@ -25,7 +25,7 @@ function sugBase(): void
         $t->string('entity_type')->nullable(), $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(),
         $t->text('reason')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_15_070853_create_delivery_checks_and_pay_notices.php'))->up();
-    (require database_path('migrations/2026_12_15_230000_create_attention_suggestions_table.php'))->up();
+    (require database_path('migrations/2026_12_15_235100_create_attention_suggestions_table.php'))->up();
 }
 
 /** El interruptor «Sugerencias de la IA» (nace apagado), con su tope por día. */

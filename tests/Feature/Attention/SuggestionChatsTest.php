@@ -55,7 +55,7 @@ beforeEach(function () {
     PedidosBase::fingir(true);
     ClienteBase::meta();
     foreach (['2026_12_15_131323_create_ai_failures_table.php', '2026_12_15_221000_create_attention_manual_runs_table.php',
-        '2026_12_15_221001_create_attention_manual_items_table.php', '2026_12_15_230000_create_attention_suggestions_table.php'] as $file) {
+        '2026_12_15_221001_create_attention_manual_items_table.php', '2026_12_15_235100_create_attention_suggestions_table.php'] as $file) {
         (require database_path("migrations/{$file}"))->up();
     }
     sugFichaFija();
