@@ -3,6 +3,9 @@
 namespace App\Services\Metrics\Reports;
 
 use App\Models\BusinessReport;
+use App\Models\Setting;
+use App\Services\Finance\FinancialCpa;
+use App\Services\Finance\OrderEconomics;
 use App\Services\Calendar\CalendarSettings;
 use App\Services\Metrics\Filters;
 use App\Services\Metrics\NumbersCheck;
@@ -49,7 +52,8 @@ class BusinessReporter
             'agencies' => $this->panel->team($period, $all, 'agencies', light: true),
             'alerts' => $this->panel->alerts($period, $all),
         ];
-        $facts = ReportFacts::build($type, $from->toDateString(), $to->toDateString(), ReportPeriods::label($from, $to), $panel, $this->check->run($period));
+        $facts = ReportFacts::build($type, $from->toDateString(), $to->toDateString(), ReportPeriods::label($from, $to), $panel, $this->check->run($period),
+            $type === 'daily' ? $this->settled($day, $now, $all) : null);
         $input = ReportFacts::input($facts);
 
         $row = ['status' => 'ok', 'text' => null, 'model' => null, 'tokens_in' => null, 'tokens_out' => null, 'error' => null, 'warnings' => []];
@@ -80,6 +84,22 @@ class BusinessReporter
                 'version' => ((int) $previous) + 1, 'facts' => $facts, 'requested_by' => $userId,
             ]);
         });
+    }
+
+    /**
+     * panel-y-reportes-6 (dueño, 14/12/2026): «Ya cerrados» del diario. Los pedidos creados hace «Ignorar los últimos» + 1 a
+     * «Ignorar los últimos» + «Analizar los anteriores» días (la ventana corta del C y el BE): ya terminaron de entregarse, así
+     * que sus números ya no cambian. Ventas y Dinero del Panel de esos días (dos cálculos más), sin filtros.
+     */
+    private function settled(CarbonImmutable $day, CarbonImmutable $now, Filters $all): array
+    {
+        $lag = max(0, (int) Setting::get(OrderEconomics::SETTING_MATURITY_LAG, 4));
+        $window = FinancialCpa::shortDays();
+        [$from, $to] = ReportPeriods::settled($day, $lag, $window);
+        $period = Period::fromPreset('custom', $from->toDateString(), $to->toDateString(), $now);
+
+        return ['from' => $from->toDateString(), 'to' => $to->toDateString(), 'lag' => $lag, 'window' => $window,
+            'sales' => $this->panel->sales($period, $all), 'money' => $this->panel->money($period, $all)];
     }
 
     /** Los reportes que salen solos hoy, según las revisiones del calendario. */

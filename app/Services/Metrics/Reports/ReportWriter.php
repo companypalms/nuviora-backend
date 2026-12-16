@@ -22,6 +22,7 @@ Reglas que no puedes romper:
 - No inventes causas. Si algo subió o bajó y los datos no dicen por qué, dilo así o di lo que muestran los datos (por ejemplo, qué producto o qué motivo de cancelación pesó más).
 - Si dice que los pedidos todavía se están entregando, recuerda que esos números pueden subir y no los trates como malos.
 - Si la calidad de los números tiene algo GRAVE, dilo en el resumen: qué número está afectado y qué hay que hacer.
+- Si hay YA CERRADOS, esos números ya no cambian: úsalos para decir si el negocio va mejor o peor. Si los PRODUCTOS o los «Bajó» dicen que todavía pueden subir, no digas que un producto, una vendedora o una agencia empeoró solo por ellos.
 - Nada de órdenes ni promesas: el dueño decide. Puedes decir qué conviene mirar primero.
 Escribe:
 - resumen: 4 a 6 frases con lo más importante del período: cómo fue, qué cambió contra el período anterior y lo que más pesó.
@@ -102,6 +103,10 @@ TXT;
             $line($card('money', 'profit')) ? $line($card('money', 'profit')) . '.' : null,
             $line($card('sales', 'delivered')) ? $line($card('sales', 'delivered')) . '.' : null,
             $f['maturing'] ? 'Los pedidos de los últimos días todavía se están entregando: estos números pueden subir.' : null,
+            // panel-y-reportes-6: lo que ya no cambia
+            !empty($f['settled']) ? 'Ya cerrados (' . ReportFacts::lower($f['settled']['period']['label']) . '): '
+                . implode('; ', array_filter([$line(collect($f['settled']['cards'])->firstWhere('key', 'effectiveness')),
+                    $line(collect($f['settled']['cards'])->firstWhere('key', 'profit'))])) . '.' : null,
             $f['check']['ok'] ? 'Los números están comprobados.' : 'Ojo con la calidad de los números: ' . $f['check']['text'],
         ]);
         $best = $f['products']['best'][0] ?? null;

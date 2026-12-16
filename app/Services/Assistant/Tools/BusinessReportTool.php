@@ -26,7 +26,7 @@ class BusinessReportTool implements Tool
 
     public function description(): string
     {
-        return 'El reporte del negocio que ya está hecho: diario (los últimos 3 días, sale de lunes a sábado a las 12:45 a. m., hora de Venezuela), semanal (la semana pasada de lunes a domingo, sale el jueves) o mensual (el mes pasado, sale el día 8). Trae el resumen, qué mirar primero, los números principales de ventas, dinero y pérdidas con su comparación, los productos que más dejaron y los que perdieron, el equipo, las metas, las alertas y si los números están comprobados. Úsala para "dame el reporte", "cómo fue la semana", "cómo va el negocio", "el reporte del mes". Para unas fechas que no son las de un reporte, usa ventas o dinero.';
+        return 'El reporte del negocio que ya está hecho: diario (los últimos 3 días, sale de lunes a sábado a las 12:45 a. m., hora de Venezuela), semanal (la semana pasada de lunes a domingo, sale el jueves) o mensual (el mes pasado, sale el día 8). Trae el resumen, qué mirar primero, los números principales de ventas, dinero y pérdidas con su comparación (el diario, además, «Ya cerrados»: los pedidos de días que ya terminaron de entregarse), los productos que más dejaron y los que perdieron, el equipo, las metas, las alertas y si los números están comprobados. Úsala para "dame el reporte", "cómo fue la semana", "cómo va el negocio", "el reporte del mes". Para unas fechas que no son las de un reporte, usa ventas o dinero.';
     }
 
     public function parameters(): array
@@ -78,6 +78,16 @@ class BusinessReportTool implements Tool
             'resumen' => $text['resumen'] ?? null,
             'que_mirar_primero' => $text['que_mirar'] ?? null,
             'numeros' => $numbers,
+            // panel-y-reportes-6: en el diario, los días que ya terminaron de entregarse (ya no cambian) y el aviso de que los
+            // productos y los «Bajó» todavía pueden subir
+            'ya_cerrados' => !empty($f['settled']) ? [
+                'fechas' => $f['settled']['period']['label'],
+                'comparado_con' => $f['settled']['compare_label'],
+                'que_es' => $f['settled']['note'],
+                'numeros' => array_map(fn ($c) => rtrim(ReportFacts::cardLine($c), '.'), $f['settled']['cards']),
+            ] : null,
+            'productos_y_bajo_pueden_subir' => !empty($f['gray'])
+                ? 'Los productos y las personas que «bajaron» son de días que todavía se están entregando: pueden subir. Para decidir, mira «Ya cerrados».' : null,
             'productos_que_mas_dejaron' => array_map(fn ($p) => $p['name'], $f['products']['best']) ?: null,
             'productos_que_perdieron' => array_map(fn ($p) => $p['name'], $f['products']['losing']) ?: null,
             'alertas' => array_map(fn ($a) => $a['title'] . ': ' . implode(' ', $a['items']), $f['alerts']) ?: null,

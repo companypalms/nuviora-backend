@@ -55,6 +55,20 @@ final class ReportPeriods
         return $out;
     }
 
+    /**
+     * panel-y-reportes-6 (dueño, 14/12/2026): «Ya cerrados» del diario, los días cuyos pedidos ya terminaron de entregarse. La
+     * misma cuenta de la ventana corta del C y el BE (FinancialCpa::window): hasta = día − (lag + 1), desde = hasta − (ventana − 1).
+     * Con los ajustes de fábrica (4 y 7), los pedidos creados hace 5 a 11 días.
+     *
+     * @return array{0: CarbonImmutable, 1: CarbonImmutable}
+     */
+    public static function settled(CarbonImmutable $day, int $lagDays, int $windowDays): array
+    {
+        $to = $day->startOfDay()->subDays(max(0, $lagDays) + 1);
+
+        return [$to->subDays(max(1, $windowDays) - 1), $to];
+    }
+
     /** "Del lunes 26/10 al domingo 1/11". */
     public static function label(CarbonImmutable $from, CarbonImmutable $to): string
     {
