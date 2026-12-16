@@ -223,7 +223,7 @@ final class PedidosBase
         // pedidos-8: la foto del roster al cerrar y quién reabrió la jornada
         (require database_path('migrations/2026_12_15_162300_add_reopen_to_business_days.php'))->up();
         // panel-y-reportes-12: el motivo del rechazo (en el pedido y en la solicitud del Master)
-        (require database_path('migrations/2026_12_16_140000_add_rejection_reason.php'))->up();
+        (require database_path('migrations/2026_12_16_150000_add_rejection_reason.php'))->up();
 
         foreach (self::ESTADOS as $id => $description) {
             DB::table('statuses')->insert(['id' => $id, 'description' => $description]);

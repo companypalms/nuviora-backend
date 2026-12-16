@@ -31,7 +31,7 @@ beforeEach(function () {
     Schema::create('financial_audit_logs', fn ($t) => [$t->id(), $t->string('action', 40), $t->string('subject_type', 40), $t->unsignedBigInteger('subject_id')->nullable(),
         $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(), $t->unsignedBigInteger('user_id')->nullable(),
         $t->timestamp('created_at')->nullable()]);
-    $this->migration = require database_path('migrations/2026_12_16_140100_cpa_spread_on_at_publish.php');
+    $this->migration = require database_path('migrations/2026_12_16_150100_cpa_spread_on_at_publish.php');
 });
 
 it('al publicar lo enciende y lo anota; correrla otra vez no cambia nada; volver atrás lo apaga', function () {
