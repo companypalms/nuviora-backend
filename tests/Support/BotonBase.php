@@ -90,7 +90,7 @@ final class BotonBase
         // .240: la dueña de cada chat y sus traspasos (después de confirmar solo, lo que escribe el cliente vuelve a su vendedora)
         (require database_path('migrations/2026_12_15_163000_add_chat_agent_to_clients_table.php'))->up();
         (require database_path('migrations/2026_12_15_163010_create_whatsapp_chat_handoffs_table.php'))->up();
-        (require database_path('migrations/2026_12_15_200000_create_button_confirmations_table.php'))->up();
+        (require database_path('migrations/2026_12_15_235000_create_button_confirmations_table.php'))->up();
         AutoAccount::forget();
     }
 
