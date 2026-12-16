@@ -93,6 +93,13 @@ final class NightAttendant
     /** Como mucho tantos clientes por vuelta (cada uno puede esperar a la IA hasta 30 segundos). */
     public const PER_RUN = 15;
 
+    /**
+     * Una conversación larga no es lo simple: a un mismo cliente, como mucho tantas respuestas solas en MAX_PER_CLIENT_HOURS
+     * horas (una noche); lo que siga escribiendo lo atiende la vendedora al abrir.
+     */
+    public const MAX_PER_CLIENT = 3;
+    public const MAX_PER_CLIENT_HOURS = 12;
+
     /** Lo que mira el marcador. */
     public const DAYS = 30;
 
@@ -417,6 +424,10 @@ final class NightAttendant
         if (($simple = $this->notSimple($order)) !== null) {
             return $person('not_simple', $simple);
         }
+        if (AttentionAutoReply::where('client_id', $client->id)->where('status', AttentionAutoReply::SENT)
+            ->where('sent_at', '>=', now()->subHours(self::MAX_PER_CLIENT_HOURS))->count() >= self::MAX_PER_CLIENT) {
+            return $person('not_simple', 'Ya le contestó sola ' . self::MAX_PER_CLIENT . ' veces esta noche: una conversación larga la sigue la vendedora.');
+        }
         $facts = $this->facts->for($product, CarbonImmutable::now());
         if (!StoreChatRules::hasFicha($facts['ficha'])) {
             return $person('no_order', 'El producto no tiene ficha: la IA no sabe qué decir de él.');
@@ -540,6 +551,13 @@ final class NightAttendant
         $closed = DB::table('statuses')->whereIn('description', self::CLOSED)->pluck('id');
         if (Order::where('client_id', $order->client_id)->where('id', '!=', $order->id)->whereNotIn('status_id', $closed)->exists()) {
             return 'Tiene otro pedido abierto: lo revisa la vendedora.';
+        }
+        // lo empezó «Confirmar con el botón» (etapa B) y volvió a la vendedora, o ya tiene pagos anotados: va a medias, lo sigue ella
+        if (SchemaCheck::hasTable('button_confirmations') && \App\Models\ButtonConfirmation::where('order_id', $order->id)->exists()) {
+            return 'Lo empezó a confirmar el botón: lo sigue la vendedora.';
+        }
+        if (SchemaCheck::hasTable('order_payments') && $order->payments()->exists()) {
+            return 'Ya tiene pagos anotados: lo sigue la vendedora.';
         }
 
         return null;

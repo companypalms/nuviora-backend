@@ -317,6 +317,40 @@ describe('lo que siempre pasa a una persona (sin llamar a la IA)', function () {
             ->and(solaLlamadasIa())->toBe(0)->and(solaEnviados())->toBe([]);
     });
 
+    it('lo que empezó el botón (etapa B) o un pedido con pagos anotados va a medias: lo sigue la vendedora', function () {
+        \Illuminate\Support\Facades\Schema::create('order_payments', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('method')->nullable(),
+            $t->decimal('amount', 10, 2)->default(0), $t->timestamps()]);
+        sugChat(679, [], [], ['phone' => '+584140000679']);
+        ButtonConfirmation::create(['order_id' => 679, 'client_id' => 679, 'status' => ButtonConfirmation::SELLER, 'from_agent_id' => 10, 'reason' => 'Escribió en el chat.']);
+        $boton = sugMensaje(679, 'c', '¿Cuándo llega?', 1);
+        solaLlega($boton);
+        sugChat(687, [], [], ['phone' => '+584140000687']);
+        DB::table('order_payments')->insert(['order_id' => 687, 'method' => 'PAGOMOVIL', 'amount' => 30]);
+        $pagos = sugMensaje(687, 'c', '¿Cuándo llega?', 1);
+        solaLlega($pagos);
+        solaCorrer();
+
+        expect(solaFila($boton)->reason)->toContain('Lo empezó a confirmar el botón')
+            ->and(solaFila($pagos)->reason)->toContain('Ya tiene pagos anotados')
+            ->and(solaLlamadasIa())->toBe(0);
+    });
+
+    it('una conversación larga no es lo simple: como mucho 3 respuestas solas por cliente en una noche', function () {
+        $tema = $this->tema;
+        sugIa('Te llega mañana mismo, dentro de nuestro horario.', true, [$tema->id]);
+        sugChat(688, []);
+        foreach (range(1, 4) as $i) {
+            $m = sugMensaje(688, 'c', '¿Cuándo llega?', 1);
+            solaLlega($m);
+            solaCorrer();
+            $this->travel(5)->minutes();
+        }
+
+        expect(AttentionAutoReply::where('client_id', 688)->orderBy('id')->pluck('status')->all())->toBe(['sent', 'sent', 'sent', 'person'])
+            ->and(solaFila($m)->reason)->toContain('3 veces esta noche')
+            ->and(solaEnviados())->toHaveCount(3);
+    });
+
     it('sin pedido (un lead), o con un producto sin ficha', function () {
         sugChat(677, [], [], ['phone' => '+584140000677'], 10, null);
         $lead = sugMensaje(677, 'c', '¿Cuándo llega?', 1);
