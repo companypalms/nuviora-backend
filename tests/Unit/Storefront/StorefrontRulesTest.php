@@ -615,3 +615,21 @@ describe('Lo agotado se ve y se cuenta', function () {
         }
     });
 });
+
+// Revisión en pantalla (16/12/2026): los textos de fábrica con sus tildes, y el aviso de la oferta cuando lo que falta es la talla
+describe('Revisión en pantalla: textos del formulario', function () {
+    it('los de fábrica llevan sus tildes', function () {
+        expect(StorefrontRules::TEXTS['phone_label'])->toBe('Número de contacto')
+            ->and(StorefrontRules::TEXTS['address_placeholder'])->toBe('Urbanización, residencia, calle, etc.')
+            ->and(StorefrontRules::TEXTS['express_note'])->toBe('TU PEDIDO SE ENVIARÁ PRIMERO QUE TODOS LOS DEMÁS');
+    });
+
+    it('la oferta que no alcanza por la talla tiene sus dos textos (sin montos), y el dueño los puede cambiar', function () {
+        foreach (['offer_not_here_size', 'offer_changed_size'] as $k) {
+            expect(StorefrontRules::TEXTS[$k])->toContain('{talla}')
+                ->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/USD|\$|tasa|d[oó]lar/iu');
+        }
+        expect(StorefrontRules::texts(['offer_not_here_size' => 'No hay en {talla}'])['offer_not_here_size'])->toBe('No hay en {talla}');
+    });
+});

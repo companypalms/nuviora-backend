@@ -176,11 +176,15 @@ final class StorefrontRules
         // se la cambiamos por la más grande que sí hay y se lo decimos (nunca cuánto stock hay)
         'offer_not_here' => 'No disponible en {lugar}',
         'offer_changed' => 'En {lugar} hoy tenemos «{oferta}»: ya la elegimos por ti.',
+        // Revisión en pantalla (16/12/2026): cuando lo que no alcanza es su talla (en su lugar otra talla sí alcanza), se le dice la
+        // talla y no la ciudad: antes leía «No disponible en Caracas» aunque en Caracas, con otra talla, sí había
+        'offer_not_here_size' => 'No disponible en talla {talla}',
+        'offer_changed_size' => 'En talla {talla} hoy tenemos «{oferta}»: ya la elegimos por ti. Con otra talla puede haber más.',
         'size_not_here' => 'La talla {talla} se agotó en {lugar}: elige otra.',
         'place_courier' => 'envío por MRW o Zoom',
         'name_label' => 'Nombre y apellido',
         'name_placeholder' => 'Nombre completo',
-        'phone_label' => 'Numero de contacto',
+        'phone_label' => 'Número de contacto',
         'phone_placeholder' => 'Ingrese su WhatsApp',
         'where_label' => 'Estado o ciudad donde lo recibes',
         'where_placeholder' => 'Elige tu estado o ciudad',
@@ -189,7 +193,7 @@ final class StorefrontRules
         'delivery_wait' => 'Elige tu estado o ciudad para ver cómo te llega tu pedido.',
         'cod_notice' => '🚚 Te lo llevamos gratis a tu dirección en {ciudad}.',
         'address_label' => 'Dirección de entrega (sea detallado)',
-        'address_placeholder' => 'Urbanizacion, residencia, calle, etc',
+        'address_placeholder' => 'Urbanización, residencia, calle, etc.',
         'reference_placeholder' => 'Puntos de referencia',
         'pay_label' => '¿Cómo quieres pagar?',
         'pay_cod' => 'Pagar al recibir',
@@ -231,7 +235,7 @@ final class StorefrontRules
         'shipping_price' => 'Gratis',
         'total' => 'Total',
         'express_title' => '(OPCIONAL) Añade Delivery Express por solo {precio}',
-        'express_note' => 'TU PEDIDO SE ENVIARA PRIMERO QUE TODOS LOS DEMAS',
+        'express_note' => 'TU PEDIDO SE ENVIARÁ PRIMERO QUE TODOS LOS DEMÁS',
         // La venta extra (dueño, 15/12/2026): la casilla antes del resumen (solo en Bs) y su fila en el resumen
         'extra_box' => '(OPCIONAL) {titulo} por solo {precio}',
         'extra_sum' => 'Agregado',

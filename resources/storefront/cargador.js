@@ -678,7 +678,8 @@
       size = el('select', { name: 'size', 'aria-label': t.size_label }, [el('option', { value: '', text: t.size_label })].concat(cfg.variants.map(function (v) {
         return el('option', { value: String(v.id), text: v.title });
       })));
-      size.addEventListener('change', function () { if (!soldSize()) { refreshStock(); update(); } });
+      // Revisión en pantalla (16/12/2026): la talla que eligió el cliente (sizeWanted) vuelve sola si cambia a un lugar donde sí hay
+      size.addEventListener('change', function () { if (!soldSize()) { state.sizeWanted = size.value ? Number(size.value) : null; refreshStock(); update(); } });
     }
     var manyOffers = cfg.offers.length > 1;
     if (manyOffers) {
@@ -997,6 +998,7 @@
       var h = byCity() ? here() : null;
       var text = h ? fill(t.size_not_here, { talla: v ? v.title : '', lugar: h.name }) : t.size_sold_out_msg;
       want(vid, cityNow());
+      state.sizeWanted = h ? vid : null; // la quiere: si cambia a un lugar donde sí hay, vuelve sola
       size.value = '';
       refreshStock();
       update();
@@ -1036,6 +1038,14 @@
       return r;
     }
     function clearErr(box, err) { box.classList.remove('is-bad'); err.classList.remove('is-on'); }
+    // Revisión en pantalla (16/12/2026): borra el aviso de un campo (el de la talla agotada en el lugar de antes)
+    function clearBad(key) {
+      var r = form.querySelector('[data-field="' + key + '"]');
+      if (!r || !r._box) return;
+      clearErr(r._box, r._err);
+      var input = r.querySelector('input,select');
+      if (input) input.removeAttribute('aria-invalid');
+    }
     // .242: dice si lo pudo marcar (un campo que el formulario no tiene, como la oferta, no se puede)
     function bad(key, text) {
       if (key === 'receipt' && pm) {
@@ -1219,6 +1229,15 @@
       fillWhere(places(min, null), null);
       var h = here();
       var vid = size && size.value ? Number(size.value) : null;
+      // Revisión en pantalla (16/12/2026): la talla que el cliente eligió y se borró porque en el lugar de antes no había vuelve
+      // (como la oferta), y el aviso de ese lugar se quita; si en el lugar nuevo tampoco hay, abajo se borra con el aviso de aquí
+      if (size && !vid && state.sizeWanted) {
+        clearBad('size');
+        if (h || canSell(min, state.sizeWanted)) {
+          size.value = String(state.sizeWanted);
+          vid = size.value ? state.sizeWanted : null;
+        }
+      }
       // la talla manda sobre la oferta: si con su talla no alcanza ni la más chica en su lugar, se borra y se lo decimos
       if (h && vid && !enough(h.stock, min, vid)) {
         var gone = cfg.variants.filter(function (v) { return v.id === vid; })[0];
@@ -1230,11 +1249,16 @@
       }
       // cada oferta: en gris la que en su lugar no alcanza (con su talla)
       var ok = offerNodes.map(function (n, i) { return !n.node.hidden && (!h || enough(h.stock, cfg.offers[i].units, vid)); });
+      // Revisión en pantalla (16/12/2026): si en su lugar esa oferta sí alcanza con otra talla, lo que falta es su talla: se dice
+      // la talla, no la ciudad (un servidor de antes no manda los textos nuevos: queda el de la ciudad)
+      var gone2 = vid ? cfg.variants.filter(function (v) { return v.id === vid; })[0] : null;
+      var bySize = function (i) { return !!h && !!gone2 && enough(h.stock, cfg.offers[i].units, null); };
       offerNodes.forEach(function (n, i) {
         var off = !!h && !n.node.hidden && !ok[i];
         n.node.classList.toggle('is-off', off);
         n.input.disabled = off;
-        n.off.textContent = off ? fill(t.offer_not_here, { lugar: h.name }) : '';
+        n.off.textContent = !off ? '' : bySize(i) && t.offer_not_here_size ? fill(t.offer_not_here_size, { talla: gone2.title, lugar: h.name })
+          : fill(t.offer_not_here, { lugar: h.name });
         n.off.hidden = !off;
       });
       var pick = choose(ok);
@@ -1250,7 +1274,11 @@
       var shown = offerNodes.map(function (n) { return !n.node.hidden; });
       var his = shown[state.wanted] ? state.wanted : choose(shown);
       var changed = !!h && !none && (pick !== his || (pick !== before && !shown[before]));
-      if (changed) offerNote.textContent = fill(t.offer_changed, { lugar: h.name, oferta: cfg.offers[pick].title });
+      if (changed) {
+        offerNote.textContent = bySize(his >= 0 ? his : pick) && t.offer_changed_size
+          ? fill(t.offer_changed_size, { talla: gone2.title, lugar: h.name, oferta: cfg.offers[pick].title })
+          : fill(t.offer_changed, { lugar: h.name, oferta: cfg.offers[pick].title });
+      }
       offerNote.hidden = !changed;
       // las tallas: «Agotada» la que no alcanza ni para la más chica (en su lugar o, sin lugar, en ninguna parte). Lo agotado: con
       // show_sold_out se puede tocar (se cuenta y no queda elegida)
@@ -1700,6 +1728,9 @@
         if (size && j.variant) {
           size.value = String(j.variant);
           if (size.selectedIndex < 1 || sizeOff()) size.value = '';
+          // Revisión en pantalla (16/12/2026): su talla cuenta como elegida por él; si un lugar sin ella la borra, vuelve sola
+          // al cambiar a uno donde sí hay (como cuando la elige a mano)
+          else state.sizeWanted = Number(j.variant);
         }
         refreshStock();
         // su lugar, si sigue en la lista (con la 2A, la oferta sigue a su lugar y se lo dice)
