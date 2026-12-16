@@ -16,9 +16,12 @@ class AttentionManualItem extends Model
     public const KINDS = ['question', 'objection', 'closing', 'call'];
 
     protected $fillable = ['run_id', 'kind', 'product_id', 'topic', 'client_says', 'answer', 'seen', 'seen_delivered', 'seen_cancelled', 'warning',
-        'unknown_numbers', 'status', 'owner_text', 'removed_reason', 'decided_by', 'decided_at'];
+        'unknown_numbers', 'status', 'owner_text', 'removed_reason', 'decided_by', 'decided_at', 'auto_reply', 'auto_reply_by', 'auto_reply_at'];
 
-    protected $casts = ['unknown_numbers' => 'array', 'decided_at' => 'datetime'];
+    /** Etapa D: solo estos grupos traen una respuesta para el cliente (los otros dos son consejos para la vendedora). */
+    public const AUTO_KINDS = ['question', 'objection'];
+
+    protected $casts = ['unknown_numbers' => 'array', 'decided_at' => 'datetime', 'auto_reply' => 'boolean', 'auto_reply_at' => 'datetime'];
 
     public function run()
     {

@@ -35,6 +35,9 @@ class WhatsAppWebhookController extends Controller
         try {
             $payload = $request->all();
             \Illuminate\Support\Facades\Log::info('WhatsApp Webhook Payload Received: ' . json_encode($payload));
+            // La IA en WhatsApp, etapa D: si el aviso trae la firma de Meta (solo se mira; la entrada acepta todo como hoy, hasta
+            // el plan «.231»). La IA solo le contesta sola a un mensaje con la firma buena
+            $signature = \App\Services\WhatsApp\WebhookSignature::check($request);
 
             // Lo que Meta contesta de los mensajes que salen: entregado, leído o rechazado con su motivo (15/10/2026)
             try {
@@ -322,6 +325,22 @@ class WhatsAppWebhookController extends Controller
                 $msg->load('client', 'order');
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::error('WA_HOOK_BUTTON_CONFIRM_ERROR: ' . $e->getMessage());
+            }
+
+            // La IA en WhatsApp, etapa D («La IA atiende sola», de noche y en lo simple): solo anota el mensaje; decide y contesta
+            // atencion:responder-sola, cada minuto (nunca desde aquí). Apagada, en horario o sin la clave de la firma, nada.
+            // Cuántos mensajes traía el aviso: de cada aviso se guarda solo el primero (whatsapp-7) y no se contesta a medias
+            try {
+                $batch = 0;
+                foreach ((array) ($payload['entry'] ?? []) as $entry) {
+                    foreach ((array) ($entry['changes'] ?? []) as $change) {
+                        $batch += count((array) ($change['value']['messages'] ?? []));
+                    }
+                }
+                $tapped = trim((string) $buttonId) !== '' || trim((string) $buttonText) !== '' || isset($messageData['interactive']);
+                app(\App\Services\Attention\NightAttendant::class)->onIncoming($msg, $signature, $tapped, $batch);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('WA_HOOK_NIGHT_ATTENDANT_ERROR: ' . $e->getMessage());
             }
 
             event(new \App\Events\WhatsappMessageReceived($msg));

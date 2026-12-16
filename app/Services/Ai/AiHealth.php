@@ -50,6 +50,7 @@ final class AiHealth
         'conversacion_atencion' => 'manual de atención',
         'manual_atencion' => 'manual de atención',
         'sugerencia_respuesta' => 'sugerencias a las vendedoras',
+        'respuesta_sola' => 'la IA que atiende sola de noche',
     ];
 
     private const HOST = 'api.openai.com';

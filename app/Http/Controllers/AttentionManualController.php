@@ -106,6 +106,10 @@ class AttentionManualController extends Controller
         $item->decided_by = $undo ? null : $request->user()?->id;
         $item->decided_at = $undo ? null : now();
         $item->save();
+        // etapa D: un tema que deja de estar aprobado pierde «La IA puede contestar sola» (si se vuelve a aprobar, se vuelve a marcar)
+        if (in_array($data['action'], ['remove', 'undo'], true)) {
+            \App\Services\Attention\NightAttendant::unapproved($item);
+        }
 
         return response()->json(['item' => self::itemJson($item->fresh(['run']), self::productNames([$item->product_id])), 'score' => self::score()]);
     }
@@ -198,6 +202,8 @@ class AttentionManualController extends Controller
             'removed_reason' => $i->removed_reason,
             'example' => (bool) ($i->run?->example),
             'decided_at' => $i->decided_at?->toIso8601String(),
+            // etapa D: «La IA puede contestar sola» (se marca en la pestaña «Atiende sola»)
+            'auto_reply' => (bool) ($i->auto_reply ?? false),
         ];
     }
 

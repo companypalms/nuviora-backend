@@ -46,14 +46,17 @@ class WhatsappMessage extends Model
         'error_code',
         'error_reason',
         'media',
-        'sent_at'
+        'sent_at',
+        // La IA en WhatsApp, etapa D: lo escribió la IA sola, de noche (el chat lo muestra como «Respondida sola»)
+        'auto_reply',
     ];
 
     protected $casts = [
         'is_from_client' => 'boolean',
         'error_code' => 'integer',
         'media' => 'array',
-        'sent_at' => 'datetime'
+        'sent_at' => 'datetime',
+        'auto_reply' => 'boolean',
     ];
 
     /**

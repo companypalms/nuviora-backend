@@ -155,10 +155,13 @@ class ConfirmTemplates
         return $this->finish($message, $result);
     }
 
-    /** La respuesta corta en texto libre (solo con la ventana de 24 horas abierta: quien llama lo revisa). */
-    public function sendText(Order $order, string $body): array
+    /**
+     * La respuesta corta en texto libre (solo con la ventana de 24 horas abierta: quien llama lo revisa). $extra: lo que se le
+     * suma al mensaje del chat (la etapa D lo marca «Respondida sola» con auto_reply).
+     */
+    public function sendText(Order $order, string $body, array $extra = []): array
     {
-        $message = WhatsappMessage::create([
+        $message = WhatsappMessage::create($extra + [
             'order_id' => $order->id, 'client_id' => $order->client_id, 'body' => $body, 'is_from_client' => false,
             'message_type' => WhatsappMessage::TYPE_AUTOMATED, 'status' => 'sending', 'sent_at' => now(),
         ]);

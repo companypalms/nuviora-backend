@@ -60,6 +60,9 @@ return [
         'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID'),
         'waba_id'         => env('WHATSAPP_WABA_ID'),
         'verify_token'    => env('WHATSAPP_VERIFY_TOKEN'),
+        // La clave secreta de la app de Meta, para comprobar la firma de cada aviso (WhatsApp\WebhookSignature). Va solo en el
+        // .env del servidor y la pone el dueño. Sin ella, la IA no contesta nada sola (etapa D); la entrada acepta todo como hoy
+        'app_secret'      => env('WHATSAPP_APP_SECRET'),
     ],
 
     // Revisión de comprobantes de pago con IA (Fran, 2026-10-03). Modo: off (no revisa), observe (revisa y

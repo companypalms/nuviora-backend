@@ -61,6 +61,10 @@ try {
     // La IA como primera línea, etapa B («Confirmar con el botón», dueño 15/12/2026): lo listo pasa a «Asignar a agencia» al
     // abrir y lo que espera más de 1 hora de trabajo pasa a su vendedora. Con el interruptor apagado no hay nada que hacer
     Schedule::command('atencion:confirmar')->everyMinute()->withoutOverlapping(10)->runInBackground();
+    // La IA en WhatsApp, etapa D («La IA atiende sola», de noche y en lo simple; dueño 15/12/2026): contesta sola lo que marcó el
+    // dueño y deja lo demás para la vendedora al abrir; la que no tuvo contestación en 1 hora de trabajo pasa a su vendedora.
+    // Cada respuesta puede esperar a la IA hasta 30 segundos: su propio candado. Con el interruptor apagado no hay nada que hacer
+    Schedule::command('atencion:responder-sola')->everyMinute()->withoutOverlapping(15)->runInBackground();
     // CLIENTE (S5): lo retenido en los cierres de las agencias, una vez al día (no en vivo: la agencia no debe saber cuándo
     // habló un cliente). Lo decidido se suelta en el momento
     Schedule::command('clientes:mensajes --retener')->dailyAt('05:00')->withoutOverlapping(30);
