@@ -373,7 +373,15 @@ describe('el freno por tema', function () {
         $base = AlwaysAttendant::baseline($tema);
 
         expect($base['complaints'])->toMatchArray(['rate' => 20.0, 'source' => 'general'])
-            ->and($base['lost'])->toMatchArray(['closed' => 10, 'lost' => 0, 'rate' => 0.0, 'source' => 'sellers']);
+            ->and($base['lost'])->toMatchArray(['closed' => 10, 'lost' => 0, 'rate' => 0.0, 'source' => 'answers']);
+
+        // sin respuestas medidas: los pedidos de las vendedoras (los que tuvieron vendedora); sin nada, «sin medida»
+        $solo = sugTema('¿Qué talla?', 'Dime tu talla.');
+        DB::table('attention_suggestions')->delete();
+        expect(AlwaysAttendant::baseline($solo)['lost'])->toMatchArray(['closed' => 10, 'source' => 'sellers']);
+        DB::table('orders')->update(['agent_id' => null]);
+        expect(AlwaysAttendant::baseline($solo)['lost'])->toMatchArray(['rate' => null, 'source' => 'none'])
+            ->and(AlwaysAttendant::baseline($solo)['complaints'])->toMatchArray(['rate' => 5.0, 'source' => 'default']);
     });
 
     it('MÁS QUEJAS: con 20 respuestas, 3 quejas y 5 puntos más que antes, se apaga solo ese tema y sale en «Tu día»', function () {

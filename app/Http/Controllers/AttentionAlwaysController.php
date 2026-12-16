@@ -104,7 +104,7 @@ class AttentionAlwaysController extends Controller
             ->whereIn('kind', AttentionManualItem::AUTO_KINDS)->orderByDesc('seen')->orderBy('id')->get()
             ->filter(fn (AttentionManualItem $i) => ReplySuggester::answerOf($i) !== '')->values();
         $byTopic = SchemaCheck::hasTable('attention_suggestions') ? AttentionSuggestionController::measure()['by_topic'] : [];
-        $general = AlwaysAttendant::generalLost();
+        $general = AlwaysAttendant::referenceLost();
         $sent = [];
         if (SchemaCheck::hasTable('attention_auto_replies')) {
             $rows = AttentionAutoReply::where('status', AttentionAutoReply::SENT)->where('created_at', '>=', now()->subDays(AlwaysAttendant::DAYS));

@@ -233,7 +233,7 @@ final class AlwaysAttendant
      * - measuring: todavía no llega a la meta de la etapa C.
      *
      * @param  array|null  $c  lo de la etapa C para este tema (used, edited, ignored); null: se mide aquí
-     * @param  array|null  $general  los pedidos de las vendedoras (generalLost); null: se mide aquí
+     * @param  array|null  $general  con qué se compara lo de noche (referenceLost); null: se mide aquí
      * @return array{state: string, suggestions: array, night: array}
      */
     public static function readiness(AttentionManualItem $item, ?array $c = null, ?array $general = null): array
@@ -242,7 +242,7 @@ final class AlwaysAttendant
             ?? ['used' => 0, 'edited' => 0, 'ignored' => 0];
         $c = ['used' => (int) ($c['used'] ?? 0), 'edited' => (int) ($c['edited'] ?? 0), 'ignored' => (int) ($c['ignored'] ?? 0)];
         $night = self::nightOf((int) $item->id);
-        $general ??= self::generalLost();
+        $general ??= self::referenceLost();
         $worse = $night['closed'] >= self::NIGHT_MIN_CLOSED && $general['rate'] !== null && self::rate($night['lost'], $night['closed']) >= $general['rate'] + self::LOST_POINTS;
         $readyC = AttentionSuggestionController::ready($c);
         $state = match (true) {
@@ -277,14 +277,34 @@ final class AlwaysAttendant
     }
 
     /**
-     * Los pedidos de las vendedoras: de los que se hicieron en los últimos DAYS días (y tienen al menos SETTLE_DAYS), cuántos ya
-     * cerraron y cuántos se cancelaron o rechazaron. Es «lo de antes» cuando un tema todavía no tiene suficiente medido.
+     * «Lo de las vendedoras»: con qué se comparan los pedidos de un tema que solo tiene poco medido (y lo que la IA contestó de
+     * noche): los pedidos de lo que respondieron las vendedoras con la sugerencia en los últimos DAYS días, de cualquier tema
+     * (pedidos parecidos: todavía no los trabajaba nadie cuando el cliente preguntó); si no hay BASE_MIN cerrados, todos los
+     * pedidos que tuvieron vendedora (generalLost).
+     *
+     * @return array{closed: int, lost: int, rate: ?float, source: string}
+     */
+    public static function referenceLost(): array
+    {
+        $all = self::lostOf(self::beforeAnswers(null, false));
+        if ($all['closed'] >= self::BASE_MIN) {
+            return $all + ['rate' => self::rate($all['lost'], $all['closed']), 'source' => 'answers'];
+        }
+        $g = self::generalLost();
+
+        return $g + ['source' => $g['rate'] !== null ? 'sellers' : 'none'];
+    }
+
+    /**
+     * Los pedidos de las vendedoras: de los que se hicieron en los últimos DAYS días (y tienen al menos SETTLE_DAYS) y tuvieron
+     * vendedora, cuántos ya cerraron y cuántos se cancelaron o rechazaron. Es «lo de antes» cuando no hay nada más medido.
      *
      * @return array{closed: int, lost: int, rate: ?float}
      */
     public static function generalLost(): array
     {
         $byStatus = Order::query()->where('orders.created_at', '>=', now()->subDays(self::DAYS + self::SETTLE_DAYS))->where('orders.created_at', '<=', now()->subDays(self::SETTLE_DAYS))
+            ->whereNotNull('orders.agent_id')
             ->join('statuses', 'statuses.id', '=', 'orders.status_id')
             ->whereIn('statuses.description', [OrderStatus::ENTREGADO, OrderStatus::CANCELADO, OrderStatus::RECHAZADO])
             ->selectRaw('statuses.description AS s, COUNT(*) AS n')->groupBy('statuses.description')->pluck('n', 's');
@@ -300,7 +320,8 @@ final class AlwaysAttendant
      * Lo medido ANTES de prender un tema (se guarda en always_baseline y no cambia hasta que se vuelva a prender): después de
      * responder ese tema (lo que respondieron las vendedoras con su sugerencia en la etapa C, y la IA de noche en la etapa D, en
      * los últimos DAYS días):
-     * - lost: de esos pedidos ya cerrados, cuántos se cancelaron o rechazaron (con pocos, los de todas las vendedoras);
+     * - lost: de esos pedidos ya cerrados, cuántos se cancelaron o rechazaron (con pocos, referenceLost: los de todas las
+     *   respuestas o, si tampoco, los de las vendedoras);
      * - complaints: en cuántas respuestas el cliente se quejó después, en 24 horas;
      * - handoffs: en cuántas el cliente pidió después algo que siempre atiende una persona (un robot, una llamada, un pago, un
      *   cambio…: ReplySuggester::asksForPerson), en 24 horas.
@@ -312,12 +333,9 @@ final class AlwaysAttendant
         $all = null;
         $general = fn () => $all ??= self::measure(self::beforeAnswers(null));
 
-        if ($topic['closed'] >= self::BASE_MIN) {
-            $lost = ['closed' => $topic['closed'], 'lost' => $topic['lost'], 'rate' => self::rate($topic['lost'], $topic['closed']), 'source' => 'topic'];
-        } else {
-            $g = self::generalLost();
-            $lost = ['closed' => $g['closed'], 'lost' => $g['lost'], 'rate' => $g['rate'], 'source' => $g['rate'] !== null ? 'sellers' : 'none'];
-        }
+        $lost = $topic['closed'] >= self::BASE_MIN
+            ? ['closed' => $topic['closed'], 'lost' => $topic['lost'], 'rate' => self::rate($topic['lost'], $topic['closed']), 'source' => 'topic']
+            : self::referenceLost();
         $pick = function (string $key, int $default) use ($topic, $general) {
             if ($topic['answers'] >= self::BASE_MIN) {
                 return ['answers' => $topic['answers'], 'n' => $topic[$key], 'rate' => self::rate($topic[$key], $topic['answers']), 'source' => 'topic'];
@@ -394,6 +412,7 @@ final class AlwaysAttendant
             'topic' => 'con este tema',
             'sellers' => 'de todos los pedidos de las vendedoras',
             'general' => 'con todos los temas',
+            'answers' => 'de lo que respondieron las vendedoras, con todos los temas',
             default => 'el número de entrada, sin nada medido',
         };
 
@@ -468,11 +487,11 @@ final class AlwaysAttendant
     /**
      * Las respuestas a un tema ANTES de la etapa E (en los últimos DAYS días): las de las vendedoras con la sugerencia del tema
      * (etapa C: la usaron, la cambiaron o la ignoraron y contestaron otra cosa: igual contestó una persona) y las de la IA de noche
-     * (etapa D). $itemId null: de todos los temas (y las sugerencias sin tema).
+     * (etapa D; sin $night, solo las de las vendedoras). $itemId null: de todos los temas (y las sugerencias sin tema).
      *
      * @return Collection<int, array{client_id: int, order_id: ?int, reply_id: int, at: \Carbon\CarbonInterface}>
      */
-    private static function beforeAnswers(?int $itemId): Collection
+    private static function beforeAnswers(?int $itemId, bool $night = true): Collection
     {
         $since = now()->subDays(self::DAYS);
         $out = collect();
@@ -487,7 +506,7 @@ final class AlwaysAttendant
                 }
             }
         }
-        if (SchemaCheck::hasTable('attention_auto_replies')) {
+        if ($night && SchemaCheck::hasTable('attention_auto_replies')) {
             $rows = NightAttendant::ofScope(AttentionAutoReply::where('status', AttentionAutoReply::SENT)->where('sent_at', '>=', $since), NightAttendant::NIGHT)
                 ->whereNotNull('reply_message_id')->get(['id', 'client_id', 'order_id', 'item_ids', 'reply_message_id', 'sent_at']);
             foreach ($rows as $r) {
@@ -511,9 +530,9 @@ final class AlwaysAttendant
      */
     private static function measure(Collection $answers): array
     {
-        $out = ['answers' => $answers->count(), 'complaints' => 0, 'handoffs' => 0, 'closed' => 0, 'lost' => 0];
+        $out = ['answers' => $answers->count(), 'complaints' => 0, 'handoffs' => 0];
         if ($answers->isEmpty()) {
-            return $out;
+            return $out + ['closed' => 0, 'lost' => 0];
         }
         $after = WhatsappMessage::whereIn('client_id', $answers->pluck('client_id')->unique()->values()->all())->where('is_from_client', true)
             ->where('id', '>', (int) $answers->min('reply_id'))->where('created_at', '>=', Carbon::parse($answers->min('at')))
@@ -533,12 +552,21 @@ final class AlwaysAttendant
             $out['complaints'] += (int) $complaint;
             $out['handoffs'] += (int) $handoff;
         }
+
+        return $out + self::lostOf($answers);
+    }
+
+    /**
+     * De los pedidos de unas respuestas que ya tienen SETTLE_DAYS días, cuántos cerraron y cuántos se cayeron (cada pedido una vez).
+     *
+     * @return array{closed: int, lost: int}
+     */
+    private static function lostOf(Collection $answers): array
+    {
         $settled = $answers->filter(fn ($a) => Carbon::parse($a['at'])->lte(now()->subDays(self::SETTLE_DAYS)))->pluck('order_id')->filter()->unique()->values()->all();
         $o = NightAttendant::outcomes($settled);
-        $out['closed'] = $o['delivered'] + $o['lost'];
-        $out['lost'] = $o['lost'];
 
-        return $out;
+        return ['closed' => $o['delivered'] + $o['lost'], 'lost' => $o['lost']];
     }
 
     /** ¿La fila cita ese tema? (item_ids, una lista de números) */
