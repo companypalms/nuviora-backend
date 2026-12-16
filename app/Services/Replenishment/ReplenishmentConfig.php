@@ -43,7 +43,7 @@ class ReplenishmentConfig
         'reliability_weights' => ['accuracy' => 60, 'stockout' => 25, 'excess' => 15], // §102
         'auto_plan_before_route' => 0,  // §66, §107: generar el plan solo la noche antes de un día de ruta; apagado
         // Ajuste del dueño 1 (15/12/2026): los traslados de «Por conseguir» se crean solos al registrar la compra
-        // (ToGetTransfers). Apagado de partida; la migración 2026_12_15_170000 lo enciende al publicar
+        // (ToGetTransfers). Apagado de partida; la migración 2026_12_15_190000 lo enciende al publicar
         'to_get_transfers' => 0,
         // R8: propuestos a Fran (infra/modulo5/mensaje-para-fran-punto-8.txt) y aprobados por él ("Perfecto")
         'paused_demand_pct' => 50,    // §13: Pausado = forecast conservador
