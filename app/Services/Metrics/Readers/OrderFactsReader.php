@@ -119,7 +119,7 @@ class OrderFactsReader
     }
 
     /**
-     * Plan «.238» (negocio-6; secciones/panel-y-reportes › regla 80): ¿por qué cambian o devuelven? Los cambios creados en el
+     * .249 (negocio-6; secciones/panel-y-reportes › regla 80): ¿por qué cambian o devuelven? Los cambios creados en el
      * período (por la fecha del cambio, con los filtros de siempre) y los reembolsos registrados en el período (por la fecha
      * del reembolso; tienda, ciudad y producto de la orden original). De cada uno, el producto principal del pedido y el
      * motivo (null: de antes, sin motivo).

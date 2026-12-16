@@ -264,7 +264,7 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // Plan «.238»: los traslados olvidados (más de 2 días en tránsito o más de 3 pendientes; si falla, el recordatorio no sale)
+        // .249: los traslados olvidados (más de 2 días en tránsito o más de 3 pendientes; si falla, el recordatorio no sale)
         try {
             $facts['inventory_transfers'] = app(\App\Services\Inventory\InventoryTransfers::class)->forgotten();
         } catch (\Throwable $e) {

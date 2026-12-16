@@ -231,8 +231,8 @@ class Order extends Model
         'courier_office',
         'courier_guide_photo',
         'courier_guide_at',
-        'exchange_reason',      // plan «.238»: por qué cambia el cliente (App\Constants\ReturnReasons); solo en una orden de cambio
-        'exchange_reason_note', // plan «.238»: lo que se escribió con «Otro»
+        'exchange_reason',      // .249: por qué cambia el cliente (App\Constants\ReturnReasons); solo en una orden de cambio
+        'exchange_reason_note', // .249: lo que se escribió con «Otro»
     ];
 
     /**

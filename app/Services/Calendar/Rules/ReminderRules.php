@@ -33,6 +33,7 @@ use Carbon\CarbonImmutable;
  * - La ficha obligatoria (.238; dueño, 15/12/2026): «Completa la ficha de …», solo cuando a un producto que se anuncia le falta (y
  *   tildada el día que completaste la última).
  * - .244: las órdenes abiertas que siguen con una cuenta de pago móvil desactivada, solo si hay alguna.
+ * - .249 (inventario-12): los traslados olvidados (más de 2 días en tránsito o más de 3 pendientes), solo si hay alguno.
  */
 final class ReminderRules
 {
@@ -222,7 +223,7 @@ final class ReminderRules
             'help' => 'El motorizado solo sale con lo que entrega ese día: lo que no entregó vuelve a la bodega antes del cierre de su agencia. Mientras la pieza esté con él, nadie más la puede vender. Estos pedidos siguen «Asignado a repartidor» o «En ruta» después del cierre.',
             'link' => '/ordenes',
         ],
-        // Plan «.238» (inventario-12; dueño, 14/12/2026): los traslados olvidados (solo sale si hay alguno)
+        // .249 (inventario-12; dueño, 14/12/2026): los traslados olvidados (solo sale si hay alguno)
         'inventory_transfers' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Traslados olvidados',
@@ -869,7 +870,7 @@ final class ReminderRules
                 break;
 
             case 'inventory_transfers':
-                // Plan «.238»: los traslados olvidados, con «Resolver aquí» (abre la ventana sin salir de «Tu día»)
+                // .249: los traslados olvidados, con «Resolver aquí» (abre la ventana sin salir de «Tu día»)
                 $forgotten = $isToday ? ($facts['inventory_transfers'] ?? []) : [];
                 if ($forgotten === []) {
                     $out['hidden'] = true;

@@ -19,7 +19,7 @@ use Illuminate\Validation\Rule;
  * Devolución = reembolso (tarea 3b, Fran §7). Se le transfiere el dinero al cliente y el producto se
  * queda con él: no hay orden hija, carrera ni movimiento de stock, y la vendedora conserva su comisión.
  * La orden queda marcada con orders.refunded_usd. El acceso a la orden lo cuida el middleware order.access.
- * Plan «.238» (negocio-6; dueño, 14/12/2026): cada reembolso dice por qué devuelve el cliente (reason: Talla, Defecto, No era lo
+ * .249 (negocio-6; dueño, 14/12/2026): cada reembolso dice por qué devuelve el cliente (reason: Talla, Defecto, No era lo
  * que esperaba u Otro, App\Constants\ReturnReasons); con «Otro», la nota es obligatoria. Se ve en la tarjeta «Devoluciones» y en
  * «Pérdidas» (secciones/panel-y-reportes › regla 80). Los de antes no tienen motivo.
  */
@@ -59,7 +59,7 @@ class OrderRefundController extends Controller
             'refunded_at' => ['nullable', 'date', 'before_or_equal:today'],
             'notes' => ['nullable', 'string', 'max:1000', 'required_if:reason,' . ReturnReasons::OTHER],
             'receipt' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
-            'reason' => ['required', Rule::in(array_keys(ReturnReasons::LABELS))], // plan «.238»
+            'reason' => ['required', Rule::in(array_keys(ReturnReasons::LABELS))], // .249
         ], [
             'amount_usd.max' => 'El reembolso no puede superar lo que queda por devolver ($' . number_format($refundable, 2) . ').',
             'refunded_at.before_or_equal' => 'La fecha del reembolso no puede ser futura.',

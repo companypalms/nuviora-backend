@@ -5,7 +5,7 @@ use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\PedidosBase;
 
-// Plan «.238» (negocio-6; secciones/dinero › regla 30): «Registrar devolución» (el reembolso) pide por qué devuelve el
+// .249 (negocio-6; secciones/dinero › regla 30): «Registrar devolución» (el reembolso) pide por qué devuelve el
 // cliente: Talla, Defecto, No era lo que esperaba u Otro (con Otro, la nota es obligatoria). La tarjeta «Devoluciones» lo
 // muestra. En una base en memoria (no toca la base local).
 

@@ -226,7 +226,7 @@ class OrderController extends Controller
                 'product_id' => $op->product_id,
                 'variant_id' => $op->variant_id,
                 'variant_title' => $op->variant_id ? $op->size : null,
-                // plan «.238»: en una orden de cambio, la talla que devuelve el cliente (variant_id es la que se lleva)
+                // .249: en una orden de cambio, la talla que devuelve el cliente (variant_id es la que se lleva)
                 'returned_variant_id' => $op->returned_variant_id,
                 'returned_size' => $op->returned_variant_id ? $op->returnedVariant?->title : null,
                 'variants'  => $variantOptions[$op->product_id] ?? [], // para cambiar la talla, con lo que hay de cada una
@@ -329,7 +329,7 @@ class OrderController extends Controller
                 'postpone_targets'      => PostponeRules::allowedTargets($user, $order),
                 'is_return'             => $order->is_return,
                 'is_exchange'           => $order->is_exchange,
-                // plan «.238»: por qué cambia el cliente (null en los cambios de antes)
+                // .249: por qué cambia el cliente (null en los cambios de antes)
                 'exchange_reason'       => $order->exchange_reason,
                 'exchange_reason_label' => \App\Constants\ReturnReasons::label($order->exchange_reason),
                 'exchange_reason_note'  => $order->exchange_reason_note,
@@ -3565,7 +3565,7 @@ class OrderController extends Controller
      * - is_exchange = true, el nombre termina en "(CAMBIO)" y el total es 0 (el cliente no paga).
      * - Misma vendedora; la agencia es la de la orden original o, si no tenía, la de su ciudad.
      * - Es una sola carrera, de tipo cambio (AgencyTrips). Una por orden.
-     * Plan «.238» (inventario-3 y negocio-6; dueño, 14/12/2026):
+     * .249 (inventario-3 y negocio-6; dueño, 14/12/2026):
      * - Pide el motivo (reason: App\Constants\ReturnReasons; con «Otro», reason_note) y qué productos se cambian (lines: de
      *   cada línea de la orden, la talla que devuelve el cliente y la que se lleva, y cuántas). Sin lines, todas con su talla.
      *   Por talla, cada producto elegido tiene que cambiar de talla (los demás se desmarcan). Ni líneas en 0 ni más piezas de
@@ -3624,7 +3624,7 @@ class OrderController extends Controller
             return response()->json(['status' => false, 'message' => 'Esta orden ya tiene un cambio creado.'], 422);
         }
 
-        // Plan «.238»: el motivo y qué se cambia
+        // .249: el motivo y qué se cambia
         $data = $request->validate([
             'reason' => 'required|in:' . implode(',', array_keys(\App\Constants\ReturnReasons::LABELS)),
             'reason_note' => 'nullable|required_if:reason,' . \App\Constants\ReturnReasons::OTHER . '|string|max:300',
@@ -3778,7 +3778,7 @@ class OrderController extends Controller
     }
 
     /**
-     * Plan «.238»: las líneas del cambio. Sin $lines, todas las de la orden con su misma talla. Cada una: la línea original,
+     * .249: las líneas del cambio. Sin $lines, todas las de la orden con su misma talla. Cada una: la línea original,
      * el producto, la talla que se lleva y la que devuelve (con sus nombres) y cuántas. Devuelve el texto del problema si algo
      * no cuadra.
      *
@@ -3858,7 +3858,7 @@ class OrderController extends Controller
     }
 
     /**
-     * Plan «.238» (regla 92): el cambio no nace sin stock. Dice qué falta, cuánto hay para vender y cuántas están en revisión
+     * .249 (regla 92): el cambio no nace sin stock. Dice qué falta, cuánto hay para vender y cuántas están en revisión
      * en ese almacén, para que se elija otra talla, se revisen las piezas o se mande mercancía.
      */
     private function exchangeStockProblem(int $warehouseId, array $planned, array $check): string
@@ -3881,7 +3881,7 @@ class OrderController extends Controller
             . '. Elige otra talla, revisa las piezas en revisión o mándale mercancía a esa agencia.';
     }
 
-    /** Plan «.238»: el motivo para el historial: «Motivo: Talla (devuelve 2XL, se lleva L).» */
+    /** .249: el motivo para el historial: «Motivo: Talla (devuelve 2XL, se lleva L).» */
     private function exchangeReasonText(string $reason, ?string $note, array $planned): string
     {
         $label = \App\Constants\ReturnReasons::label($reason) ?? $reason;

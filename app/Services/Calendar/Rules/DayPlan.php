@@ -53,7 +53,7 @@ final class DayPlan
         'payment_accounts_off' => ['priority' => 'alta', 'minutes' => 5], // .244: órdenes con una cuenta desactivada
         'inventory_ledger' => ['priority' => 'alta', 'minutes' => 10],
         'inventory_street' => ['priority' => 'alta', 'minutes' => 10],
-        'inventory_transfers' => ['priority' => 'alta', 'minutes' => 5], // plan «.238»: los traslados olvidados
+        'inventory_transfers' => ['priority' => 'alta', 'minutes' => 5], // .249: los traslados olvidados
         'custody_missing' => ['priority' => 'alta', 'minutes' => 10],
         'receipt_check' => ['priority' => 'alta', 'minutes' => 10],
         'stock_counts' => ['priority' => 'alta', 'minutes' => 15],

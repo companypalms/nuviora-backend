@@ -87,7 +87,7 @@ describe('Pérdidas', function () use ($week, $order, $cancel) {
     });
 });
 
-// Plan «.238» (negocio-6; secciones/panel-y-reportes › regla 80): ¿por qué cambian o devuelven? Por motivo, en el orden fijo de
+// .249 (negocio-6; secciones/panel-y-reportes › regla 80): ¿por qué cambian o devuelven? Por motivo, en el orden fijo de
 // la lista, y por producto, del que más tiene al que menos. Cuenta pedidos, no dinero.
 describe('¿Por qué cambian o devuelven?', function () {
     it('cuenta los cambios y los reembolsos por motivo y por producto; lo de antes sale «Sin motivo (de antes)»', function () {

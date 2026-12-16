@@ -434,7 +434,7 @@ class StockCounts
     /** Para la pantalla del dueño. */
     public function overview(): array
     {
-        $weeklyOn = self::enabled(); // plan «.238»: el conteo de cada sábado (necesita el punto cero)
+        $weeklyOn = self::enabled(); // .249: el conteo de cada sábado (necesita el punto cero)
         $agencies = self::agencyWarehouses();
         $names = User::whereIn('id', array_values($agencies))->pluck('names', 'id');
         $receipts = Receipts::switches(); // S10
@@ -452,7 +452,7 @@ class StockCounts
             $productsTotal += $inv->count();
             $open = StockCount::where('warehouse_id', $w)->whereIn('status', ['open', 'recount'])->orderByDesc('id')->first();
             $last = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->first();
-            // Plan «.238» (inventario-8): sin el punto cero el conteo del sábado no sale (tick): no hay «próximo conteo» que
+            // .249 (inventario-8): sin el punto cero el conteo del sábado no sale (tick): no hay «próximo conteo» que
             // prometer (y no se lee la fecha vacía del punto cero, que daba «hoy»)
             $opens = null;
             if ($weeklyOn) {
@@ -504,7 +504,7 @@ class StockCounts
                 'agency' => (string) ($names[$agencyId] ?? ''),
                 'verified' => $verified,
                 'products' => $inv->count(),
-                'next' => $opens ? self::when($opens) : null, // plan «.238»: null sin el punto cero (el conteo del sábado está apagado)
+                'next' => $opens ? self::when($opens) : null, // .249: null sin el punto cero (el conteo del sábado está apagado)
                 'open' => $open ? ['id' => (int) $open->id, 'status' => $open->status, 'due' => self::near($open->due_at),
                     'overdue' => $open->due_at !== null && $open->due_at->lt(now()), 'kind' => $open->kind] : null,
                 'last' => $last ? ['when' => self::when($last->accepted_at), 'accuracy' => $last->accuracy] : null,
@@ -513,7 +513,7 @@ class StockCounts
         $monthShort = CustodyCase::where('kind', 'count_short')->where('created_at', '>=', now()->startOfMonth())->get();
 
         return [
-            'weekly_on' => $weeklyOn, // plan «.238»: si no, la pantalla dice «Apagado: esperaba el punto cero»
+            'weekly_on' => $weeklyOn, // .249: si no, la pantalla dice «Apagado: esperaba el punto cero»
             'scoreboard' => [
                 'verified' => $verifiedTotal,
                 'products' => $productsTotal,
@@ -579,7 +579,7 @@ class StockCounts
             'short' => (int) $lines->filter(fn ($l) => $l->diff < 0 && $l->was_verified)->sum(fn ($l) => -$l->diff),
         ];
         if ($withLines) {
-            // Plan «.238» (inventario-8): el «debería haber» puede estar inflado por piezas que siguen apartadas por pedidos ya
+            // .249 (inventario-8): el «debería haber» puede estar inflado por piezas que siguen apartadas por pedidos ya
             // cerrados. Solo avisa (el número no cambia)
             $inflated = $c->status === 'review' ? $this->closedHolds((int) $c->warehouse_id) : [];
             $out['lines'] = $lines->filter(fn ($l) => (int) $l->diff !== 0)->map(fn ($l) => [
@@ -596,7 +596,7 @@ class StockCounts
     }
 
     /**
-     * Plan «.238» (inventario-8; secciones/inventario › regla 76): lo que siguen apartando en este almacén los pedidos que ya
+     * .249 (inventario-8; secciones/inventario › regla 76): lo que siguen apartando en este almacén los pedidos que ya
      * no apartan (cancelados, rechazados, devueltos o vueltos atrás: la misma regla que LedgerCheck::holdFindings, sin su fecha
      * de corte, porque justo los viejos son los que inflan el «debería haber» de un conteo). Por producto y talla, como las
      * líneas del conteo ("producto|talla", 0 sin talla): cuántas piezas y hasta 5 pedidos. La talla la da OrderStock::held, la
@@ -646,7 +646,7 @@ class StockCounts
     }
 
     /**
-     * Plan «.238»: lo apartado que puede inflar una línea del conteo: lo de su talla y, en un producto con tallas, lo que quedó
+     * .249: lo apartado que puede inflar una línea del conteo: lo de su talla y, en un producto con tallas, lo que quedó
      * sin talla conocida (puede ser esta). Lo de otra talla, no: no explica este faltante.
      *
      * @param array<string, array{pieces: int, orders: list<string>}> $inflated

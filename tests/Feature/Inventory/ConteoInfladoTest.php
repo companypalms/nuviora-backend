@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 
-// Plan «.238» (inventario-8; secciones/inventario › reglas 76 y 77): sin el punto cero, «Conteos de las agencias» dice que el
+// .249 (inventario-8; secciones/inventario › reglas 76 y 77): sin el punto cero, «Conteos de las agencias» dice que el
 // conteo del sábado está apagado (no promete un «Próximo conteo» que no va a pasar), y antes de aceptar un conteo avisa si el
 // «debería haber» puede estar inflado por piezas que siguen apartadas por pedidos ya cerrados. Solo avisa: ningún número
 // cambia. En una base en memoria (no toca la base local).
@@ -200,7 +200,7 @@ it('un producto sin pedidos cerrados que apartan no avisa', function () {
 });
 
 it('el aviso va por talla: lo apartado de una talla no explica el faltante de otra', function () {
-    // Revisión del plan «.238»: el pedido #701 (cancelado) sigue apartando 1 Comprimax S; en la M falta una de verdad
+    // Revisión de la .249: el pedido #701 (cancelado) sigue apartando 1 Comprimax S; en la M falta una de verdad
     $cancelado = DB::table('statuses')->where('description', 'Cancelado')->value('id');
     DB::table('orders')->insert(['id' => 701, 'name' => '#701', 'status_id' => $cancelado, 'agency_id' => 4,
         'created_at' => now()->subDays(10), 'updated_at' => now()->subDays(9)]);

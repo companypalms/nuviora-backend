@@ -46,7 +46,7 @@ class InventoryTransfers
      * dejarlo salir (la compra existe y no está recibida), más el atraso de PlanData (una compra con más de 7 días de atraso
      * ya no cuenta como que va a llegar). WAITS_NOTHING: sin compra, con la compra recibida o borrada. WAITS_PURCHASE: la
      * compra está por recibir y cuenta. PURCHASE_GONE: cancelada o con más de 7 días de atraso. Lo usan el plan
-     * (PlanData::build y PlanApproval::free) y, después, el aviso de los traslados olvidados (plan «.238»).
+     * (PlanData::build y PlanApproval::free) y, después, el aviso de los traslados olvidados (.249).
      */
     public static function purchaseWait(?int $purchaseId, ?string $purchaseStatus, ?string $expectedAt, ?string $today = null): string
     {
@@ -232,14 +232,14 @@ class InventoryTransfers
         });
     }
 
-    /** Plan «.238» (inventario-12): un traslado «En tránsito» de más de estos días, sin que nadie lo marque «Recibido», avisa. */
+    /** .249 (inventario-12): un traslado «En tránsito» de más de estos días, sin que nadie lo marque «Recibido», avisa. */
     public const FORGOTTEN_TRANSIT_DAYS = 2;
 
-    /** Plan «.238»: uno «Pendiente» o «Preparando» de más de estos días (desde que se creó o desde que llegó su compra), avisa. */
+    /** .249: uno «Pendiente» o «Preparando» de más de estos días (desde que se creó o desde que llegó su compra), avisa. */
     public const FORGOTTEN_PENDING_DAYS = 3;
 
     /**
-     * Plan «.238» (inventario-12; dueño, 14/12/2026; secciones/inventario › regla 99): los traslados olvidados, para «Tu día»
+     * .249 (inventario-12; dueño, 14/12/2026; secciones/inventario › regla 99): los traslados olvidados, para «Tu día»
      * («N traslados olvidados», con «Resolver aquí»). Solo lee.
      * - «En tránsito» desde hace más de 2 días (48 horas desde que salió), que no cuenta la agencia (esos salen en «Recepciones»).
      * - «Pendiente» o «Preparando» desde hace más de 3 días (72 horas desde que se creó). Si reparte una compra, desde que esa

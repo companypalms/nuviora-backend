@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 
-// Plan «.238» (inventario-12; dueño, 14/12/2026; secciones/inventario › regla 99): los traslados olvidados avisan en «Tu día»
+// .249 (inventario-12; dueño, 14/12/2026; secciones/inventario › regla 99): los traslados olvidados avisan en «Tu día»
 // (más de 2 días «En tránsito» o más de 3 «Pendiente», también los de una compra cancelada o muy atrasada) y se resuelven ahí
 // mismo. Pregunta 2 (la recomendada): el pendiente que va a una agencia sale con «Salió» (ella lo cuenta al llegar); el que va
 // a otro almacén, con «Recibido» de una vez. Sin el punto cero. En una base en memoria (no toca la base local).

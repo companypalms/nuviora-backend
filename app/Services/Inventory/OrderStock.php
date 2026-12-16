@@ -135,7 +135,7 @@ class OrderStock
     /**
      * Al entregarse un cambio, la agencia se queda con la pieza que retiró. Entra a su almacén como
      * defectuosa (defective_stock): existe físicamente, pero no se puede vender hasta revisarla.
-     * Plan «.238» (inventario-3 y negocio-6; dueño, 14/12/2026): entra con la talla que devolvió el cliente
+     * .249 (inventario-3 y negocio-6; dueño, 14/12/2026): entra con la talla que devolvió el cliente
      * (returned_variant_id). Los cambios de antes no la tienen: ahí la vendedora creaba el cambio y después le cambiaba la
      * talla a la línea, así que entra con la que compró el cliente (la de ese producto en la orden original, si tiene una sola;
      * si no, la de la línea). Si el cambio fue por talla y ESA línea cambió de talla, la pieza está buena: vuelve a la venta en
@@ -210,7 +210,7 @@ class OrderStock
                         $qty, $lineBySize ? 'Pieza que el cliente devolvió por talla' : 'Pieza defectuosa que se retiró en el cambio', 'exchange');
                     $toCustody += $qty;
                 } elseif ($lineBySize) {
-                    // Plan «.238»: por talla está buena: vuelve a la venta ya, como con «Revisar» (en los lotes vuelve la pieza en
+                    // .249: por talla está buena: vuelve a la venta ya, como con «Revisar» (en los lotes vuelve la pieza en
                     // revisión más vieja de esa talla, como siempre)
                     $result = app(DefectiveReview::class)->resolve((int) $warehouseId, (int) $line->product_id,
                         $variantId ? ProductVariant::find($variantId) : null, $qty, 'restock', '',
@@ -251,7 +251,7 @@ class OrderStock
     }
 
     /**
-     * Plan «.238» (revisión): la talla que compró el cliente de ese producto, para un cambio de antes (sin returned_variant_id).
+     * .249 (revisión): la talla que compró el cliente de ese producto, para un cambio de antes (sin returned_variant_id).
      * Antes, para cambiar la talla, la vendedora creaba el cambio con la talla de la orden y después se la cambiaba a la línea:
      * la línea dice la talla nueva, pero lo que vuelve es lo que el cliente compró. Es la talla de ese producto en la orden
      * original si tiene una sola; si tiene varias (o ninguna), null y se usa la de la línea, como antes.

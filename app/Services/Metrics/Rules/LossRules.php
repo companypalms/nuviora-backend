@@ -98,14 +98,14 @@ final class LossRules
     /** Cuántos motivos escritos se muestran en la lista. */
     public const LATEST = 15;
 
-    /** Plan «.238» (regla 80 de panel-y-reportes): la caja «¿Por qué cambian o devuelven?». */
+    /** .249 (regla 80 de panel-y-reportes): la caja «¿Por qué cambian o devuelven?». */
     public const RETURNS_WHY_HELP = 'Los cambios creados y los reembolsos registrados en este período, por qué fueron y de qué producto. El motivo se elige al crearlos; lo de antes de que se pidiera sale «Sin motivo (de antes)». Los reembolsos van por la fecha en que se registraron.';
 
     /** La clave de «Sin motivo (de antes)» en returnsWhy. */
     public const NO_REASON = 'none';
 
     /**
-     * Plan «.238»: ¿por qué cambian o devuelven? Cada hecho es ['product' => nombre, 'reason' => clave de ReturnReasons o
+     * .249: ¿por qué cambian o devuelven? Cada hecho es ['product' => nombre, 'reason' => clave de ReturnReasons o
      * null]. by_reason, en el orden fijo de la lista (y «Sin motivo (de antes)» al final), solo los que tienen algo, con
      * cuántos cambios y cuántos reembolsos; by_product, de cada producto cuántos de cada motivo y el total, del que más tiene
      * al que menos. Cuenta pedidos, no dinero (el dinero devuelto sigue en su tarjeta).

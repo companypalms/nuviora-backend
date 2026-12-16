@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan «.238» (inventario-3 y negocio-6; dueño, 14/12/2026): por qué cambia o devuelve el cliente, y la talla que devuelve en
+ * .249 (inventario-3 y negocio-6; dueño, 14/12/2026): por qué cambia o devuelve el cliente, y la talla que devuelve en
  * un cambio. Solo agrega columnas que aceptan vacío, al final, sin índices ni claves foráneas (en MariaDB 11.8 es instantáneo
  * y no traba orders ni order_products). Lo de antes queda sin motivo y se trata como hoy (defecto). Se puede correr dos veces:
  * cada columna se agrega solo si falta (y las pruebas con la base en memoria la usan aunque falte alguna tabla).

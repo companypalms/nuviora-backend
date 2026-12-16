@@ -13,7 +13,7 @@ beforeEach(function () {
     PedidosBase::esquema();
     PedidosBase::fingir(); // ningún observer: lo que se prueba es la respuesta del servidor
     (require database_path('migrations/2026_09_28_120000_create_order_refunds_table.php'))->up();
-    (require database_path('migrations/2026_12_15_230000_add_return_reasons.php'))->up(); // plan «.238»: el motivo del reembolso
+    (require database_path('migrations/2026_12_15_230000_add_return_reasons.php'))->up(); // .249: el motivo del reembolso
 
     $this->vendedora = PedidosBase::rol('Vendedor', 'Vendedora 31', 31);
     $this->agencia = PedidosBase::rol('Agencia', 'Agencia 20', 20);

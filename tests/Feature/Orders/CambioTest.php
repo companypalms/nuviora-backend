@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\PedidosBase;
 
-// Plan «.238» (inventario-3 y negocio-6; dueño, 14/12/2026): la orden de cambio pide el motivo, revisa el stock como cualquier
+// .249 (inventario-3 y negocio-6; dueño, 14/12/2026): la orden de cambio pide el motivo, revisa el stock como cualquier
 // pedido (lo que está en revisión no cuenta) y anota la talla que devuelve el cliente; la pieza que devuelve entra con esa
 // talla y, si fue por talla, vuelve a la venta. Pregunta 1 (la recomendada): con «Por devolver», la agencia igual sube la foto
 // de la pieza antes de confirmarla. En una base en memoria (no toca la base local); n8n es de mentira.
@@ -288,7 +288,7 @@ it('(j) el Gerente crea cambios; la agencia y el Master no (como hoy)', function
     cbCambio($this, 55532, ['reason' => 'defecto'])->assertForbidden()->assertJsonPath('message', 'No autorizado');
 });
 
-// Revisión del plan «.238»
+// Revisión de la .249
 
 it('(k) por talla, cada producto elegido tiene que cambiar de talla: el Releev sin cambiar no pasa', function () {
     Sanctum::actingAs($this->vendedora);

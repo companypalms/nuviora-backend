@@ -24,7 +24,7 @@ class DefectiveReview
     }
 
     /**
-     * Plan «.238»: $headline reemplaza, al volver a la venta, el «Pieza defectuosa revisada: {qty} de {what} vuelve a la
+     * .249: $headline reemplaza, al volver a la venta, el «Pieza defectuosa revisada: {qty} de {what} vuelve a la
      * venta.» de la nota (con «{qty}» y «{what}» adentro), para no llamar defectuosa a una pieza buena (la que el cliente
      * devolvió por talla en un cambio). El « (Old: X, New: Y)» queda siempre: lo leen LotLedger, CustodyStatement,
      * DailySnapshot y LedgerCheck.

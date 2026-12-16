@@ -3,7 +3,7 @@
 namespace App\Constants;
 
 /**
- * Plan «.238» (negocio-6 e inventario-3; dueño, 14/12/2026): por qué cambia o devuelve el cliente. Se elige al «Generar
+ * .249 (negocio-6 e inventario-3; dueño, 14/12/2026): por qué cambia o devuelve el cliente. Se elige al «Generar
  * Cambio» (orders.exchange_reason, con la nota de «Otro» en exchange_reason_note) y al «Registrar devolución»
  * (order_refunds.reason, con la nota en notes). Lo de antes no tiene motivo: se trata como defecto y en «Pérdidas» sale
  * «Sin motivo (de antes)». La misma lista está en el panel (src/common/returnReasons.ts).

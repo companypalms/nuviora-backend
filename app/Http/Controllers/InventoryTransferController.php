@@ -120,7 +120,7 @@ class InventoryTransferController extends Controller
 
     /**
      * .204: hacia una agencia, solo «Recibir por la agencia», con su motivo (si no, la agencia lo recibe contando).
-     * Plan «.238» (inventario-12): con dispatch_too, uno que todavía no salió se marca que salió y que llegó, de una vez (lo usa
+     * .249 (inventario-12): con dispatch_too, uno que todavía no salió se marca que salió y que llegó, de una vez (lo usa
      * «Traslados olvidados» de «Tu día»). Si algo falla (la compra no llegó, el origen no tiene lo vendible), no se mueve nada.
      */
     public function receive(Request $request, InventoryTransfer $transfer): JsonResponse
@@ -134,7 +134,7 @@ class InventoryTransferController extends Controller
         return $this->step(fn () => $this->transfers->receive($transfer, $data['reason'] ?? null), 'Traslado recibido: las unidades ya están en el destino.');
     }
 
-    /** Plan «.238» GET /inventory-transfers/forgotten (Admin): los traslados olvidados, para la ventana de «Tu día». */
+    /** .249 GET /inventory-transfers/forgotten (Admin): los traslados olvidados, para la ventana de «Tu día». */
     public function forgotten(): JsonResponse
     {
         return response()->json(['status' => true, 'data' => $this->transfers->forgotten()]);
@@ -156,7 +156,7 @@ class InventoryTransferController extends Controller
         } catch (\Exception $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 400);
         }
-        Calendar::forgetToday(); // plan «.238»: «Traslados olvidados» de «Tu día» baja al momento
+        Calendar::forgetToday(); // .249: «Traslados olvidados» de «Tu día» baja al momento
 
         return response()->json(['success' => true, 'message' => $message, 'transfer' => $transfer->toPayload()]);
     }

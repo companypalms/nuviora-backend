@@ -24,7 +24,7 @@ class OrderProduct extends Model // 👈 mejor singular
         'size',
         'is_upsell',
         'upsell_user_id',
-        'returned_variant_id', // plan «.238»: en una orden de cambio, la talla que devuelve el cliente (variant_id es la que se lleva)
+        'returned_variant_id', // .249: en una orden de cambio, la talla que devuelve el cliente (variant_id es la que se lleva)
     ];
 
     protected static function booted()
@@ -57,7 +57,7 @@ class OrderProduct extends Model // 👈 mejor singular
         return $this->belongsTo(ProductVariant::class, 'variant_id');
     }
 
-    /** Plan «.238»: en una orden de cambio, la talla que devuelve el cliente. */
+    /** .249: en una orden de cambio, la talla que devuelve el cliente. */
     public function returnedVariant()
     {
         return $this->belongsTo(ProductVariant::class, 'returned_variant_id');
