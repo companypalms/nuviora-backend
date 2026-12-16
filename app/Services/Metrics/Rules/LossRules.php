@@ -6,6 +6,8 @@ use App\Constants\OrderStatus;
 use App\Constants\ReturnReasons;
 use App\Services\Metrics\Period;
 use App\Services\Orders\Cancellations;
+use App\Services\Orders\Rejections;
+use Illuminate\Support\Str;
 
 /**
  * Pérdidas del panel del dueño (diccionario de métricas, §4 y §8): cancelaciones y sus motivos, rechazos en puerta,
@@ -17,7 +19,9 @@ use App\Services\Orders\Cancellations;
  *   devoluciones, que se cuentan aparte).
  * - El motivo, el momento y quién canceló salen de la última cancelación del pedido (order_cancellations). Las de antes
  *   del 29/10/2026 no tienen motivo de la lista; las más viejas pueden no tener ni el registro.
- * - El rechazo en puerta no pide motivo: se agrupa por la última novedad que tuvo el pedido.
+ * - El rechazo en puerta se agrupa por la última novedad que tuvo el pedido, con los nombres de las tres ventanas de
+ *   novedades juntos, y desde panel-y-reportes-12 también por el motivo de la lista que se eligió al marcarlo «Rechazado» o al
+ *   cancelarlo después de salir (Orders\Rejections: una sola lista para las dos).
  */
 final class LossRules
 {
@@ -86,13 +90,37 @@ final class LossRules
         'unknown' => 'Sin dato',
     ];
 
-    /** El tipo de la última novedad de un rechazo (ReportNovedadDialog). */
-    public const NOVELTIES = ['No atendió', 'Cambió ubicación', 'Cambió método de pago', 'Otro'];
+    /**
+     * panel-y-reportes-12: los nombres de las tres ventanas de novedades (la del pedido, ReportNovedadDialog; la del tablero,
+     * NoveltyDialog; y la de la logística propia, LogisticsNovelty::TYPES), en minúsculas y sin acentos, con el nombre con que
+     * se cuentan. Los otros tipos de la logística propia y «Rechazado» del tablero van con su nombre tal cual; cualquier otro
+     * texto, «Otro». Las dos listas de las ventanas siguen siendo distintas (hallazgo pedidos-11).
+     */
+    public const NOVELTIES = [
+        'no atendio' => 'No atendió',
+        'cliente no atendio' => 'No atendió',
+        'cliente no responde' => 'No atendió',
+        'cambio ubicacion' => 'Cambió ubicación',
+        'cambio de ubicacion' => 'Cambió ubicación',
+        'cambio de ubicacion o direccion' => 'Cambió ubicación',
+        'cambio metodo de pago' => 'Cambió método de pago',
+        'cambio de metodo de pago' => 'Cambió método de pago',
+        'otro' => 'Otro',
+    ];
+
+    /** Los tipos que se cuentan con su nombre tal cual. */
+    public const NOVELTIES_AS_IS = ['Rechazado', 'Cliente tarda en bajar', 'Referencia o acceso al edificio', 'Cambio de producto o cantidad',
+        'Descuento, precio o negociación', 'El cliente cancela', 'Problema de pago o vuelto'];
+
+    public const NO_NOVELTY = 'Sin novedad registrada';
 
     public const REASONS_HELP = 'Por qué se cancelaron los pedidos de este período: el motivo de la lista que eligió quien canceló. Desde el 29/10/2026 se elige al cancelar; las de antes salen aparte.';
     public const STAGES_HELP = 'En qué momento se cancelaron: el estado que tenía el pedido justo antes. Si muchos se cancelan después de confirmar o ya en la calle, ya costaron trabajo y envío.';
     public const WHO_HELP = 'Quién canceló: la vendedora, administración (Admin, Gerente o Master) o el cierre automático de la jornada (pedidos que llegaron dos veces al cierre sin resolverse).';
-    public const REJECTED_HELP = 'Los rechazos en puerta, según la última novedad que tuvo el pedido antes de rechazarse. El sistema no pide un motivo al rechazar.';
+    public const REJECTED_HELP = 'Los rechazos en puerta, según la última novedad que tuvo el pedido, con los nombres de las tres ventanas de novedades juntos (la del pedido, la del tablero y la de la logística propia).';
+
+    /** panel-y-reportes-12: la caja «¿Por qué no lo recibieron?». */
+    public const DOOR_HELP = 'Por qué el cliente no recibió el pedido: el motivo de la lista que se eligió al marcarlo «Rechazado» o al cancelarlo después de salir con el motorizado (la misma lista para los dos). Los rechazos de antes de que se pidiera salen «Sin motivo elegido».';
     public const LATEST_HELP = 'Los últimos motivos escritos por quien canceló, tal cual. Son los que lee la IA para su análisis.';
 
     /** Cuántos motivos escritos se muestran en la lista. */
@@ -161,6 +189,7 @@ final class LossRules
         $stages = array_fill_keys(array_keys(self::STAGES), 0);
         $who = array_fill_keys(array_keys(self::WHO), 0);
         $novelties = [];
+        $door = array_fill_keys([...array_keys(Rejections::REASONS), Rejections::NONE], ['rejected' => 0, 'cancelled' => 0]);
         $latest = [];
         $stageOf = [];
         foreach (self::STAGES as $key => $s) {
@@ -189,8 +218,9 @@ final class LossRules
             }
             if ($f['status'] === OrderStatus::RECHAZADO) {
                 $t['rejected']++;
-                $n = in_array($f['novedad_type'], self::NOVELTIES, true) ? $f['novedad_type'] : 'Sin novedad registrada';
+                $n = self::novelty($f['novedad_type'] ?? null);
                 $novelties[$n] = ($novelties[$n] ?? 0) + 1;
+                $door[Rejections::reason($f['rejection_reason'] ?? null) ?? Rejections::NONE]['rejected']++;
                 continue;
             }
             if ($f['status'] !== OrderStatus::CANCELADO) {
@@ -201,6 +231,10 @@ final class LossRules
             $reason = $f['source'] === null && $f['category'] === null && $f['reason'] === null ? 'sin_registro'
                 : ($f['category'] ?? ($f['source'] === 'system' ? Cancellations::SYSTEM_CATEGORY : 'sin_lista'));
             $reasons[$reason] = ($reasons[$reason] ?? 0) + 1;
+            // panel-y-reportes-12: cancelado después de salir, con el motivo de la lista de la puerta
+            if ($f['source'] !== 'system' && Rejections::reason($f['category']) !== null) {
+                $door[$f['category']]['cancelled']++;
+            }
             $stages[$stageOf[$f['previous_status'] ?? ''] ?? 'unknown']++;
             $who[self::who($f)]++;
             if ($f['source'] === 'user' && !empty($f['reason'])) {
@@ -228,6 +262,7 @@ final class LossRules
             'stages' => array_values(array_filter(array_map(fn ($k, $n) => ['key' => $k, 'label' => self::STAGES[$k]['label'], 'count' => $n], array_keys($stages), $stages), fn ($s) => $s['count'] > 0)),
             'who' => array_values(array_filter(array_map(fn ($k, $n) => ['key' => $k, 'label' => self::WHO[$k], 'count' => $n], array_keys($who), $who), fn ($w) => $w['count'] > 0)),
             'novelties' => array_map(fn ($k, $n) => ['label' => $k, 'count' => $n], array_keys($novelties), $novelties),
+            'door' => self::doorRows($door),
             'latest' => array_slice($latest, 0, self::LATEST),
         ];
     }
@@ -252,7 +287,40 @@ final class LossRules
 
     public static function reasonLabel(string $key): string
     {
-        return Cancellations::CATEGORIES[$key] ?? self::EXTRA_REASONS[$key] ?? $key;
+        // panel-y-reportes-12: el «Otro» de la lista de la puerta, distinto del «Otro» de siempre
+        return $key === Rejections::OTHER ? 'Otro (ya había salido)' : (Cancellations::label($key) ?? self::EXTRA_REASONS[$key] ?? $key);
+    }
+
+    /** panel-y-reportes-12: el nombre con que se cuenta la última novedad de un rechazo (las tres ventanas juntas). */
+    public static function novelty(?string $type): string
+    {
+        $type = trim((string) $type);
+        if ($type === '') {
+            return self::NO_NOVELTY;
+        }
+        if (in_array($type, self::NOVELTIES_AS_IS, true)) {
+            return $type;
+        }
+
+        return self::NOVELTIES[mb_strtolower(Str::ascii($type))] ?? 'Otro';
+    }
+
+    /**
+     * «¿Por qué no lo recibieron?», en el orden de la lista y «Sin motivo elegido» al final, solo los que tienen algo.
+     *
+     * @return list<array{key: string, label: string, rejected: int, cancelled: int, total: int}>
+     */
+    private static function doorRows(array $door): array
+    {
+        $rows = [];
+        foreach ($door as $key => $n) {
+            if ($n['rejected'] + $n['cancelled'] > 0) {
+                $rows[] = ['key' => $key, 'label' => Rejections::label($key) ?? Rejections::NONE_LABEL, 'rejected' => $n['rejected'],
+                    'cancelled' => $n['cancelled'], 'total' => $n['rejected'] + $n['cancelled']];
+            }
+        }
+
+        return $rows;
     }
 
     private static function who(array $f): string

@@ -41,15 +41,25 @@ class Cancellations
     /** Lo que cancela el sistema por su cuenta y no le cuenta a la vendedora en sus cancelaciones. */
     public const NOT_THE_SELLERS = [self::STALE_STOCK_CATEGORY, self::FORGOTTEN_CATEGORY];
 
-    /** El motivo de la lista, o null si no es uno de la lista. */
-    public static function category(?string $key): ?string
+    /**
+     * El motivo de la lista, o null si no es uno de la lista. panel-y-reportes-12 (la pregunta 59, «UNA lista que junte las
+     * dos»): si el pedido ya salió con el motorizado ($door, Rejections::wentOut), la lista es la de la puerta (Rejections::REASONS),
+     * la misma de «Rechazado»; si no, la de siempre.
+     */
+    public static function category(?string $key, bool $door = false): ?string
     {
-        return $key !== null && array_key_exists($key, self::CATEGORIES) ? $key : null;
+        return $door ? Rejections::reason($key) : ($key !== null && array_key_exists($key, self::CATEGORIES) ? $key : null);
     }
 
-    public static function missingCategoryMessage(): string
+    public static function missingCategoryMessage(bool $door = false): string
     {
-        return 'Elige el motivo de la cancelación de la lista.';
+        return $door ? 'Este pedido ya salió con el motorizado: elige por qué no lo recibió.' : 'Elige el motivo de la cancelación de la lista.';
+    }
+
+    /** El motivo de una cancelación en palabras, de cualquiera de las dos listas; null si no es de ninguna. */
+    public static function label(?string $key): ?string
+    {
+        return $key !== null ? (self::CATEGORIES[$key] ?? Rejections::label($key)) : null;
     }
 
     /** El motivo escrito, o null si no llega al mínimo. */

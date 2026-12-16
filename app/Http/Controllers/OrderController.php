@@ -31,6 +31,7 @@ use App\Services\Orders\OrderRelocation;
 use App\Services\Orders\Cancellations;
 use App\Services\Orders\CancelledLock;
 use App\Services\Orders\PostponeRules;
+use App\Services\Orders\Rejections;
 use App\Services\Orders\StillWantsReopen;
 
 class OrderController extends Controller
@@ -349,6 +350,25 @@ class OrderController extends Controller
      * una orden se atienden de a uno; si mientras esperaba otra solicitud ya dejó la orden en ese estado, esta no repite
      * nada y responde lo mismo.
      */
+    /**
+     * panel-y-reportes-12 (la pregunta 59, «UNA lista que junte las dos»): qué lista de motivos pide el panel. went_out: el pedido
+     * ya salió con el motorizado (al cancelarlo, la lista de la puerta; Orders\Rejections::wentOut). suggested: el motivo que
+     * eligió el Master en su solicitud pendiente, para ofrecerlo ya marcado al pasarlo a «Rechazado». Solo lee.
+     */
+    public function doorReasons(Order $order)
+    {
+        $order->loadMissing('status');
+        $pending = \App\Support\SchemaCheck::hasColumn('order_rejection_reviews', 'reason')
+            ? $order->rejectionReviews()->where('status', 'pending')->latest('id')->first(['id', 'reason', 'request_note']) : null;
+
+        return response()->json([
+            'went_out' => Rejections::wentOut($order),
+            'suggested' => Rejections::reason($pending?->reason),
+            'suggested_note' => $pending && Rejections::reason($pending->reason) ? Rejections::note($pending->request_note) : null,
+            'reasons' => Rejections::forScreen(),
+        ]);
+    }
+
     public function updateStatus(Request $request, Order $order, CommissionService $commissionService)
     {
         $statusBefore = (int) $order->status_id;
@@ -452,14 +472,36 @@ class OrderController extends Controller
 
             // Dueño (2026-10-29): quien cancela escribe el motivo; se guarda para analizarlo (Orders\Cancellations)
             $isCancelling = $newStatusRaw === OrderStatus::CANCELADO && $order->status?->description !== OrderStatus::CANCELADO;
+            // panel-y-reportes-12 (la pregunta 59, «UNA lista que junte las dos»): un pedido que ya salió con el motorizado se
+            // cancela con la lista de la puerta, la misma de «Rechazado» (Orders\Rejections)
+            $door = $isCancelling && Rejections::wentOut($order);
             $cancelReason = $isCancelling ? Cancellations::reason($request->input('cancel_reason')) : null;
-            $cancelCategory = $isCancelling ? Cancellations::category($request->input('cancel_category')) : null;
+            $cancelCategory = $isCancelling ? Cancellations::category($request->input('cancel_category'), $door) : null;
             if ($isCancelling && !$cancelReason) {
-                return response()->json(['status' => false, 'message' => Cancellations::missingReasonMessage(), 'cancel_reason_required' => true], 422);
+                return response()->json(['status' => false, 'message' => Cancellations::missingReasonMessage(), 'cancel_reason_required' => true,
+                    'door_reasons' => $door], 422);
             }
             // Y el motivo de la lista (dueño, 2026-10-29), para agruparlos en el panel del dueño
             if ($isCancelling && !$cancelCategory) {
-                return response()->json(['status' => false, 'message' => Cancellations::missingCategoryMessage(), 'cancel_reason_required' => true], 422);
+                return response()->json(['status' => false, 'message' => Cancellations::missingCategoryMessage($door), 'cancel_reason_required' => true,
+                    'door_reasons' => $door], 422);
+            }
+
+            // panel-y-reportes-12 = negocio-5 (dueño, 14/12/2026): «Rechazado» pide por qué no lo recibió, de la lista (con «Otro»,
+            // la nota). El Admin y el Gerente lo ponen directo: si el pedido tenía la solicitud del Master pendiente y no eligieron
+            // otro, vale el motivo del Master, y la solicitud se cierra sola como aprobada. El Master lo pide (abajo, su solicitud).
+            $isRejecting = $newStatusRaw === OrderStatus::RECHAZADO && $order->status?->description !== OrderStatus::RECHAZADO;
+            $pendingReview = $isRejecting ? $order->rejectionReviews()->where('status', 'pending')->latest('id')->first() : null;
+            $rejectReason = $isRejecting ? Rejections::reason($request->input('reject_reason')) : null;
+            $rejectNote = $isRejecting ? Rejections::note($request->input('reject_note')) : null;
+            if ($isRejecting && $rejectReason === null && $pendingReview && Rejections::reason($pendingReview->reason ?? null) !== null
+                && in_array($userRole, ['Gerente', 'Admin', 'Agencia'], true)) {
+                $rejectReason = $pendingReview->reason;
+                $rejectNote = Rejections::note($pendingReview->request_note);
+            }
+            if ($isRejecting && ($rejectProblem = Rejections::problem($rejectReason, $rejectNote))) {
+                return response()->json(['status' => false, 'message' => $rejectProblem, 'reject_reason_required' => true,
+                    'suggested' => Rejections::reason($pendingReview?->reason ?? null)], 422);
             }
 
             // Actualizar request con el ID resuelto para compatibilidad con código legacy abajo
@@ -709,12 +751,12 @@ class OrderController extends Controller
                 $order->status_id = $statusPorAprobar->id;
                 $order->save();
 
-                // Crear Review
+                // Crear Review (panel-y-reportes-12: con el motivo que eligió y su nota; pasan al pedido al aprobarse)
                 \App\Models\OrderRejectionReview::create([
                     'order_id' => $order->id,
                     'user_id' => Auth::id(),
                     'status' => 'pending',
-                ]);
+                ] + (\App\Support\SchemaCheck::hasColumn('order_rejection_reviews', 'reason') ? ['reason' => $rejectReason, 'request_note' => $rejectNote] : []));
 
                 return response()->json([
                     'status' => true,
@@ -897,6 +939,10 @@ class OrderController extends Controller
             }
         }
         \App\Services\Agencies\AgencyRiders::apply($order, $departure);
+        // panel-y-reportes-12: el motivo del rechazo va en el mismo guardado (OrderObserver no lo anota: tiene su propia línea)
+        if ($isRejecting && \App\Support\SchemaCheck::hasColumn('orders', 'rejection_reason')) {
+            $order->forceFill(['rejection_reason' => $rejectReason, 'rejection_note' => $rejectNote]);
+        }
 
         try {
             $order->save();
@@ -913,6 +959,23 @@ class OrderController extends Controller
                 Cancellations::recordByUser($order, (int) $oldStatusId, $cancelReason, (int) Auth::id(), $cancelCategory);
             } catch (\Throwable $e) {
                 \Log::error("No se guardó el motivo de cancelación de la orden {$order->id} ({$cancelReason}): " . $e->getMessage());
+            }
+        }
+
+        // panel-y-reportes-12: «Rechazado en la puerta: …» en el historial y, si había una solicitud del Master pendiente, se cierra
+        // aprobada (ya no cuenta en «Validaciones»). El pedido ya quedó rechazado: si esto falla, no se devuelve error
+        if ($isRejecting) {
+            try {
+                \App\Models\OrderActivityLog::create([
+                    'order_id' => $order->id,
+                    'user_id' => Auth::id(),
+                    'action' => 'rejected_at_door',
+                    'description' => Rejections::logLine($rejectReason, $rejectNote),
+                    'properties' => ['reason' => $rejectReason, 'note' => $rejectNote],
+                ]);
+                $pendingReview?->update(['status' => 'approved', 'response_note' => 'Se marcó «Rechazado» directamente.']);
+            } catch (\Throwable $e) {
+                report($e);
             }
         }
 

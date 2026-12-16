@@ -14,7 +14,7 @@ class LossesTool extends PanelTool
 
     public function description(): string
     {
-        return 'Pérdidas de un período: pedidos cancelados (por motivo de la lista, en qué momento y quién canceló), rechazados en la puerta, devoluciones, cambios, envíos fallidos y reembolsos. Úsala para "cancelaciones", "por qué se cancela", "rechazos".';
+        return 'Pérdidas de un período: pedidos cancelados (por motivo de la lista, en qué momento y quién canceló), rechazados en la puerta (y por qué no lo recibieron: el motivo de la lista al rechazarlo o al cancelarlo después de salir), devoluciones, cambios, envíos fallidos y reembolsos. Úsala para "cancelaciones", "por qué se cancela", "rechazos", "por qué rechazan".';
     }
 
     public function parameters(): array
@@ -39,6 +39,9 @@ class LossesTool extends PanelTool
             'cancelados_por_momento' => $rows($d['stages']['rows'], 'momento'),
             'cancelados_por_quien' => $rows($d['who']['rows'], 'quien'),
             'rechazos_por_ultima_novedad' => $rows($d['novelties']['rows'], 'novedad'),
+            // panel-y-reportes-12: por qué no lo recibieron (rechazados en la puerta y cancelados después de salir, la misma lista)
+            'no_lo_recibieron_por_motivo' => array_map(fn ($r) => ['motivo' => $r['label'], 'rechazados' => $r['rejected'],
+                'cancelados_despues_de_salir' => $r['cancelled']], $d['door']['rows'] ?? []),
         ];
 
         $display = [Present::cardsBlock(self::title('Pérdidas', $period), $d['period']['compare_label'], $d['cards'])];

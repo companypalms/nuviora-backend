@@ -103,6 +103,10 @@ class OrderObserver
         ];
 
         foreach ($changes as $key => $newValue) {
+            // panel-y-reportes-12: el motivo del rechazo ya tiene su propia línea («Rechazado en la puerta: …»), sin la clave técnica
+            if ($key === 'rejection_reason' || $key === 'rejection_note') {
+                continue;
+            }
             $oldValue = $order->getOriginal($key);
             $fieldName = $fieldNames[$key] ?? $key;
 

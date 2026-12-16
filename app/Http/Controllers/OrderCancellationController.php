@@ -8,6 +8,7 @@ use App\Models\OrderCancellation;
 use App\Models\Status;
 use App\Services\CommissionService;
 use App\Services\Orders\Cancellations;
+use App\Services\Orders\Rejections;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -47,9 +48,11 @@ class OrderCancellationController extends Controller
         if (!$reason) {
             return response()->json(['status' => false, 'message' => Cancellations::missingReasonMessage()], 422);
         }
-        $category = Cancellations::category($request->input('category'));
+        // panel-y-reportes-12: un pedido que ya salió con el motorizado se cancela con la lista de la puerta (Orders\Rejections)
+        $door = Rejections::wentOut($order);
+        $category = Cancellations::category($request->input('category'), $door);
         if (!$category) {
-            return response()->json(['status' => false, 'message' => Cancellations::missingCategoryMessage()], 422);
+            return response()->json(['status' => false, 'message' => Cancellations::missingCategoryMessage($door), 'door_reasons' => $door], 422);
         }
 
         $change = Request::create($request->url(), 'PUT', ['status' => OrderStatus::CANCELADO, 'cancel_reason' => $reason, 'cancel_category' => $category]);

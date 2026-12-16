@@ -4,9 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Constants\OrderStatus;
 use App\Models\Order;
+use App\Models\OrderActivityLog;
 use App\Models\OrderRejectionReview;
 use App\Models\Status;
 use App\Services\Orders\CancelledLock;
+use App\Services\Orders\Rejections;
+use App\Support\SchemaCheck;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -27,13 +30,21 @@ class OrderRejectionReviewController extends Controller
         $review->response_note = $request->response_note;
         $review->save();
 
-        // Aplicar status "Rechazado"
+        // Aplicar status "Rechazado". panel-y-reportes-12: con la relación order() (antes faltaba y esto fallaba), y con el motivo
+        // y la nota que eligió el Master; si su solicitud no tiene motivo (las de antes), el pedido queda «Sin motivo elegido»
         $statusRechazado = Status::where('description', 'Rechazado')->first();
         $order = $review->order;
-        
+
         if ($statusRechazado) {
             $order->status_id = $statusRechazado->id;
+            $reason = Rejections::reason($review->reason ?? null);
+            $note = Rejections::note($review->request_note);
+            if (SchemaCheck::hasColumn('orders', 'rejection_reason')) {
+                $order->forceFill(['rejection_reason' => $reason, 'rejection_note' => $reason !== null ? $note : null]);
+            }
             $order->save();
+            OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'rejected_at_door',
+                'description' => Rejections::logLine($reason, $reason !== null ? $note : null), 'properties' => ['reason' => $reason, 'review_id' => $review->id]]);
         }
 
         return response()->json([
@@ -85,7 +96,7 @@ class OrderRejectionReviewController extends Controller
     /**
      * .241 (pedidos-4; el dueño, 15/12/2026, la (b) del cruce): aprobar o negar un rechazo mueve el pedido; si mientras tanto se
      * canceló, solo el dueño lo saca de «Cancelado» (Orders\CancelledLock). Se corta antes de tocar la solicitud: sigue pendiente.
-     * El pedido se busca por su id: este modelo no tiene la relación order().
+     * El pedido se busca por su id (desde panel-y-reportes-12 el modelo también tiene la relación order()).
      */
     private function cancelledStop(OrderRejectionReview $review, string $target)
     {

@@ -6,6 +6,7 @@ use App\Models\StatusChangeLog;
 use App\Services\Finance\TripCostAverage;
 use App\Services\Metrics\Filters;
 use App\Services\Metrics\Period;
+use App\Support\SchemaCheck;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\LazyCollection;
@@ -92,8 +93,8 @@ class OrderFactsReader
 
     /**
      * Cada pedido creado en el período con lo que hace falta para las pérdidas: su estado de hoy, la última novedad, el
-     * envío, lo devuelto al cliente y su última cancelación (order_cancellations, solo las aplicadas): el motivo de la
-     * lista y el escrito, el estado de antes y quién canceló.
+     * envío, lo devuelto al cliente, el motivo del rechazo (panel-y-reportes-12) y su última cancelación (order_cancellations,
+     * solo las aplicadas): el motivo de la lista y el escrito, el estado de antes y quién canceló.
      *
      * @return LazyCollection<int, object>
      */
@@ -115,6 +116,8 @@ class OrderFactsReader
                 'c.category', 'c.source', 'c.reason', 'c.created_at as cancelled_at', 'ps.description as previous_status',
                 'u.names as user_name', 'r.description as user_role', 'f.revenue_refunded as refunded', 'f.city_id', 'f.delivery_missing_trips')
             ->selectRaw('(f.delivery_cost + f.commission_deliverer) AS shipping')
+            // panel-y-reportes-12: por qué no lo recibió (el motivo de la lista al marcarlo «Rechazado»)
+            ->selectRaw(SchemaCheck::hasColumn('orders', 'rejection_reason') ? 'o.rejection_reason' : 'NULL AS rejection_reason')
             ->cursor());
     }
 

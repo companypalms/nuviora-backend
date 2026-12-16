@@ -652,7 +652,8 @@ class ExternalWhatsAppController extends Controller
         }
         $key = $category->category !== null && $category->category !== '' ? (string) $category->category : null;
 
-        return ['category' => $key, 'label' => $key !== null ? (\App\Services\Orders\Cancellations::CATEGORIES[$key] ?? null) : null];
+        // panel-y-reportes-12: un pedido cancelado después de salir trae un motivo de la lista de la puerta (Orders\Rejections)
+        return ['category' => $key, 'label' => \App\Services\Orders\Cancellations::label($key)];
     }
 
     /**

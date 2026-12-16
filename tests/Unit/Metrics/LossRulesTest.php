@@ -87,6 +87,49 @@ describe('Pérdidas', function () use ($week, $order, $cancel) {
     });
 });
 
+// panel-y-reportes-12 = negocio-5 (dueño, 14/12/2026): por qué no lo recibieron. El motivo de la lista que se eligió al
+// marcar «Rechazado» o al cancelar un pedido que salió (la misma lista), y aparte los rechazos por su última novedad, con los
+// nombres de las tres ventanas de novedades juntos.
+describe('¿Por qué no lo recibieron?', function () use ($week, $order, $cancel) {
+    it('los rechazos por su última novedad juntan los nombres de las tres ventanas', function () use ($week, $order) {
+        $types = ['Cliente no atendio', 'Cliente no responde', 'No atendió', 'Cambio de ubicacion', 'Cambio de ubicación o dirección', 'Rechazado', null,
+            'Cambio de metodo de pago', 'Cliente tarda en bajar', 'algo que nadie escribe así'];
+        $r = LossRules::compute(array_map(fn ($t) => $order('Rechazado', ['novedad_type' => $t]), $types), $week);
+
+        expect(array_column($r['novelties'], 'count', 'label'))->toBe([
+            'No atendió' => 3, 'Cambió ubicación' => 2, 'Rechazado' => 1, 'Sin novedad registrada' => 1, 'Cambió método de pago' => 1,
+            'Cliente tarda en bajar' => 1, 'Otro' => 1,
+        ]);
+        expect($r['totals']['rejected'])->toBe(10);
+    });
+
+    it('el motivo de la lista: los rechazos y los cancelados después de salir; los rechazos de antes, «Sin motivo elegido»', function () use ($week, $order, $cancel) {
+        $r = LossRules::compute([
+            $order('Rechazado', ['rejection_reason' => 'sin_dinero']),
+            $order('Rechazado', ['rejection_reason' => 'sin_dinero']),
+            $order('Rechazado', ['rejection_reason' => 'no_estaba']),
+            ...array_fill(0, 4, $order('Rechazado')),
+            $cancel('dice_entregado', 'Novedades'),
+            $cancel('no_contesta', 'Llamado 1'), // de la lista de siempre: no salió, no va aquí
+        ], $week);
+
+        expect(array_map(fn ($x) => [$x['label'], $x['rejected'], $x['cancelled']], $r['door']))->toBe([
+            ['No tenía el dinero', 2, 0],
+            ['No contesta o no estaba', 1, 0],
+            ['Dice que sí se lo entregaron', 0, 1],
+            ['Sin motivo elegido', 4, 0],
+        ]);
+        expect($r['totals']['rejected'])->toBe(7)
+            ->and(array_column($r['reasons'], 'label', 'key')['dice_entregado'])->toBe('Dice que sí se lo entregaron')
+            ->and(LossRules::reasonLabel('otro_puerta'))->toBe('Otro (ya había salido)')
+            ->and(LossRules::reasonLabel('otro'))->toBe('Otro');
+    });
+
+    it('sin rechazos ni cancelados después de salir, la lista vacía', function () use ($week, $order) {
+        expect(LossRules::compute([$order('Entregado')], $week)['door'])->toBe([]);
+    });
+});
+
 // .249 (negocio-6; secciones/panel-y-reportes › regla 80): ¿por qué cambian o devuelven? Por motivo, en el orden fijo de
 // la lista, y por producto, del que más tiene al que menos. Cuenta pedidos, no dinero.
 describe('¿Por qué cambian o devuelven?', function () {

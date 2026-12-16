@@ -233,6 +233,8 @@ class Order extends Model
         'courier_guide_at',
         'exchange_reason',      // .249: por qué cambia el cliente (App\Constants\ReturnReasons); solo en una orden de cambio
         'exchange_reason_note', // .249: lo que se escribió con «Otro»
+        'rejection_reason',     // panel-y-reportes-12: por qué no lo recibió en la puerta (App\Services\Orders\Rejections)
+        'rejection_note',       // panel-y-reportes-12: su nota (obligatoria con «Otro»)
     ];
 
     /**

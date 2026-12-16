@@ -223,6 +223,8 @@ class OwnerPanel
             'stages' => ['rows' => $current['stages'], 'help' => LossRules::STAGES_HELP],
             'who' => ['rows' => $current['who'], 'help' => LossRules::WHO_HELP],
             'novelties' => ['rows' => $current['novelties'], 'help' => LossRules::REJECTED_HELP],
+            // panel-y-reportes-12: ¿por qué no lo recibieron? (los rechazos y los cancelados después de salir, con la misma lista)
+            'door' => ['rows' => $current['door'], 'help' => LossRules::DOOR_HELP],
             'latest' => ['rows' => $current['latest'], 'help' => LossRules::LATEST_HELP],
             // .249: ¿por qué cambian o devuelven? (por motivo y por producto)
             'returns_why' => LossRules::returnsWhy(...array_values($this->orders->returnsWhy($period, $filters)))

@@ -54,8 +54,9 @@ function sigueCancelado241b(Order $order): void
 /** Una solicitud pendiente de ese tipo para el pedido; devuelve su id. */
 function solicitud241b(string $table, Order $order): int
 {
-    return DB::table($table)->insertGetId(['order_id' => $order->id, 'user_id' => 7, 'new_location' => MAPS_241, 'status' => 'pending',
-        'created_at' => now(), 'updated_at' => now()]);
+    // la solicitud de rechazo no lleva ubicación (su tabla la arma PedidosBase)
+    return DB::table($table)->insertGetId(['order_id' => $order->id, 'user_id' => 7, 'status' => 'pending', 'created_at' => now(), 'updated_at' => now()]
+        + ($table === 'order_rejection_reviews' ? [] : ['new_location' => MAPS_241]));
 }
 
 /** Un pedido cancelado que tenía una novedad abierta del rider en la torre; devuelve el id de la novedad. */
@@ -240,7 +241,8 @@ describe('«Asignar Repartidor»: PUT /orders/{id}/assign-deliverer', function (
 
 describe('las aprobaciones viejas (entrega, ubicación, rechazo)', function () {
     beforeEach(function () {
-        foreach (['order_delivery_reviews', 'order_location_reviews', 'order_rejection_reviews'] as $table) {
+        // panel-y-reportes-12: la de los rechazos ya la arma PedidosBase (con el motivo); aquí, las otras dos
+        foreach (['order_delivery_reviews', 'order_location_reviews'] as $table) {
             Schema::create($table, fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id')->nullable(),
                 $t->string('new_location')->nullable(), $t->string('status')->default('pending'), $t->unsignedBigInteger('reviewed_by')->nullable(),
                 $t->timestamp('reviewed_at')->nullable(), $t->text('request_note')->nullable(), $t->text('response_note')->nullable(), $t->timestamps()]);

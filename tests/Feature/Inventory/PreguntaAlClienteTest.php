@@ -112,7 +112,10 @@ describe('cuándo sale la pregunta', function () {
         ClienteBase::pedido(507, ['Asignar a agencia', 'Asignado a repartidor', 'En ruta', 'Novedades']);
         Sanctum::actingAs($this->vendedora);
 
-        $this->putJson('/api/orders/507/status', ['status' => 'Cancelado', 'cancel_reason' => 'Dice que no lo quiere', 'cancel_category' => 'no_lo_quiere'])->assertOk();
+        // panel-y-reportes-12 (la pregunta 59): un pedido que salió se cancela con la lista de la puerta, no con la de siempre
+        $this->putJson('/api/orders/507/status', ['status' => 'Cancelado', 'cancel_reason' => 'Dice que no lo quiere', 'cancel_category' => 'no_lo_quiere'])
+            ->assertStatus(422)->assertJson(['door_reasons' => true]);
+        $this->putJson('/api/orders/507/status', ['status' => 'Cancelado', 'cancel_reason' => 'Dice que no lo quiere', 'cancel_category' => 'no_esperaba'])->assertOk();
 
         expect(DeliveryCheck::where('order_id', 507)->value('status'))->toBe('scheduled');
     });
