@@ -55,6 +55,8 @@ use Illuminate\Support\Str;
  * Pasa a una vendedora (la que lo tenía; si ya no trabaja, la siguiente del turno), con el motivo en el pedido y su campanita:
  * si el cliente escribe cualquier cosa (también «Modificar datos», una nota de voz o «¿eres un robot?»: nunca se le contesta
  * eso), si no contesta en 1 hora de trabajo, si algo falla, o si el dueño apaga el interruptor o le quita el producto.
+ * Después de confirmado, lo que necesita una persona (una novedad que reporta la agencia, un pedido que volvió atrás) pasa solo a
+ * la vendedora que lo tenía, cada minuto (rescue): «Atención automática» solo se queda con lo que está con la agencia o terminó.
  * Nada lo decide una IA: lo decide el botón del cliente y estas reglas. Nunca le escribe fuera de horario.
  */
 class ConfirmByButton
@@ -176,6 +178,8 @@ class ConfirmByButton
         }
         $row = $this->activeRowFor($message);
         if (!$row) {
+            $this->chatToSeller($message);
+
             return;
         }
         if ($location !== null) {
@@ -187,6 +191,36 @@ class ConfirmByButton
             return; // otra vez «Sí»: ya se está confirmando
         }
         $this->handOff($row, self::wroteReason($message, $isButton ? (string) ($buttonText ?: $buttonId) : null));
+    }
+
+    /**
+     * El cliente escribe después de que el sistema confirmó su pedido (por ejemplo, «¿a qué hora llega?»): el chat es de «Atención
+     * automática» y nadie lo leería. Pasa a la vendedora que tenía el pedido (o a la siguiente del turno), solo el chat: el
+     * pedido sigue de «Atención automática» (sin comisión) y con la agencia. Si no hay nadie en el turno, lo ve el dueño en
+     * «WhatsApp CRM».
+     */
+    private function chatToSeller(WhatsappMessage $message): void
+    {
+        $client = $message->client;
+        $auto = AutoAccount::id();
+        if (!$client || !$message->is_from_client || !$auto || \App\Services\WhatsApp\ChatOwner::of($client) !== $auto) {
+            return;
+        }
+        $row = ButtonConfirmation::where('client_id', $client->id)->orderByDesc('id')->first();
+        $to = $this->sellerFrom($row?->from_agent_id ? (int) $row->from_agent_id : null);
+        if (!$to) {
+            return;
+        }
+        CrmAssignmentService::giveChat($client, $to, \App\Models\WhatsappChatHandoff::AUTO, $auto);
+        $order = $row ? Order::find($row->order_id) : null;
+        if ($order) {
+            $this->log($order, 'auto_confirm_chat', "El cliente escribió después de que el sistema confirmó su pedido: el chat pasó a {$to->names}.");
+            try {
+                $to->notify(new OrderAssignedNotification($order, "El cliente de {$order->name} te escribió por WhatsApp: el pedido lo confirmó la atención automática y sigue con la agencia. Contéstale en «WhatsApp CRM»."));
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
     }
 
     /** «Sí, confirmar pedido», «Si, confirmar pedido», «Si, Confirmar datos» (los botones de la confirmación y de los recordatorios). */
@@ -509,33 +543,45 @@ class ConfirmByButton
         $order = Order::with(['status', 'client'])->find($row->order_id);
         $to = null;
         if ($order && AutoAccount::is($order->agent_id)) {
-            $to = $this->sellerFor($row);
-            $missing = $this->missingText($row, $order);
-            if ($to) {
-                $order->agent_id = $to->id;
-                $order->save();
-                OrderAssignmentLog::create(['order_id' => $order->id, 'agent_id' => $to->id, 'strategy' => 'auto_attention', 'assigned_by' => null,
-                    'meta' => ['reason' => 'button_confirm_handoff', 'why' => $reason]]);
-                try {
-                    $to->notify(new OrderAssignedNotification($order, "Te lo pasó la atención automática ({$order->name}): {$reason} {$missing}"));
-                } catch (\Throwable $e) {
-                    report($e);
-                }
-            } else {
-                $order->agent_id = null;
-                if (($new = Status::where('description', OrderStatus::NUEVO)->value('id')) && $order->status?->description === OrderStatus::ASIGNADO_VENDEDOR) {
-                    $order->status_id = $new;
-                }
-                $order->save();
-            }
-            $this->log($order, 'auto_confirm_handoff', 'La atención automática se lo pasó a ' . ($to ? $to->names : 'la siguiente vendedora del reparto') . ": {$reason} {$missing}");
+            $to = $this->giveToSeller($order, $row->from_agent_id, $reason, $this->missingText($row, $order));
         }
         $row->update(['status' => ButtonConfirmation::SELLER, 'reason' => mb_substr($reason, 0, 500), 'to_agent_id' => $to?->id, 'handed_at' => now(), 'due_at' => null]);
     }
 
-    private function sellerFor(ButtonConfirmation $row): ?User
+    /**
+     * El pedido de «Atención automática» pasa a una persona: la vendedora que lo tenía (si ya no trabaja, la siguiente del turno);
+     * si no hay nadie, queda sin vendedora para el reparto (de «Asignado a vendedor» vuelve a «Nuevo»). Con su campanita y el
+     * motivo en el historial. Devuelve a quién pasó.
+     */
+    private function giveToSeller(Order $order, ?int $from, string $reason, string $extra = ''): ?User
     {
-        $before = $row->from_agent_id ? User::find($row->from_agent_id) : null;
+        $to = $this->sellerFrom($from);
+        $text = trim("{$reason} {$extra}");
+        if ($to) {
+            $order->agent_id = $to->id;
+            $order->save();
+            OrderAssignmentLog::create(['order_id' => $order->id, 'agent_id' => $to->id, 'strategy' => 'auto_attention', 'assigned_by' => null,
+                'meta' => ['reason' => 'button_confirm_handoff', 'why' => $reason]]);
+            try {
+                $to->notify(new OrderAssignedNotification($order, "Te lo pasó la atención automática ({$order->name}): {$text}"));
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        } else {
+            $order->agent_id = null;
+            if (($new = Status::where('description', OrderStatus::NUEVO)->value('id')) && $order->status?->description === OrderStatus::ASIGNADO_VENDEDOR) {
+                $order->status_id = $new;
+            }
+            $order->save();
+        }
+        $this->log($order, 'auto_confirm_handoff', 'La atención automática se lo pasó a ' . ($to ? $to->names : 'la siguiente vendedora del reparto') . ": {$text}");
+
+        return $to;
+    }
+
+    private function sellerFrom(?int $from): ?User
+    {
+        $before = $from ? User::find($from) : null;
         if ($before && !$before->isDeactivated() && !AutoAccount::is($before->id)) {
             return $before;
         }
@@ -608,8 +654,49 @@ class ConfirmByButton
                 }
             });
         }
+        $this->rescue($dryRun, $out);
 
         return $out;
+    }
+
+    /**
+     * Lo que «Atención automática» puede tener sin que nadie lo mire: lo que ya está con la agencia o terminado. Lo demás (una
+     * novedad que reportó la agencia, un pedido que volvió atrás al reabrir la jornada, uno que alguien le pasó a mano) necesita
+     * una persona.
+     */
+    public const KEEP = [OrderStatus::ASIGNAR_A_AGENCIA, OrderStatus::ASIGNAR_REPARTIDOR, OrderStatus::ASIGNADO_A_REPARTIDOR, OrderStatus::EN_RUTA,
+        OrderStatus::ENTREGADO, OrderStatus::CANCELADO, OrderStatus::RECHAZADO, OrderStatus::PENDIENTE_AGENCIA];
+
+    /** Cada minuto: ningún pedido de «Atención automática» que necesite una persona se queda sin vendedora. */
+    private function rescue(bool $dryRun, array &$out): void
+    {
+        $auto = AutoAccount::id();
+        if (!$auto) {
+            return;
+        }
+        $keep = Status::whereIn('description', self::KEEP)->pluck('id');
+        $active = ButtonConfirmation::whereIn('status', ButtonConfirmation::ACTIVE)->pluck('order_id');
+        $orders = Order::with(['status', 'client'])->where('agent_id', $auto)->whereNotIn('status_id', $keep)->whereNotIn('id', $active)
+            ->orderBy('id')->limit(100)->get();
+        foreach ($orders as $order) {
+            $status = (string) $order->status?->description;
+            $out['items'][] = "{$order->name}: está en «{$status}» y necesita una vendedora";
+            if ($dryRun) {
+                continue;
+            }
+            Cache::lock("button-confirm:{$order->id}", 30)->block(10, function () use ($order, &$out) {
+                $order->refresh()->load(['status', 'client']);
+                if (!AutoAccount::is($order->agent_id) || ButtonConfirmation::where('order_id', $order->id)->whereIn('status', ButtonConfirmation::ACTIVE)->exists()) {
+                    return;
+                }
+                $status = (string) $order->status?->description;
+                $from = ButtonConfirmation::where('order_id', $order->id)->value('from_agent_id');
+                $this->giveToSeller($order, $from ? (int) $from : null, $status === OrderStatus::NOVEDADES
+                    ? 'La agencia reportó una novedad: resuélvela con el cliente.'
+                    : "Está en «{$status}»: necesita una vendedora.");
+                $out['seller']++;
+            });
+        }
     }
 
     /** Los estados de antes de confirmar: si alguien lo pasó a uno de estos a mano, el pedido igual necesita una vendedora. */

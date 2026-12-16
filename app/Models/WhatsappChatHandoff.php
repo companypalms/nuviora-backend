@@ -14,6 +14,8 @@ class WhatsappChatHandoff extends Model
     public const OPENING = 'opening';
     public const DEACTIVATED = 'deactivated';
     public const MANUAL = 'manual';
+    /** La IA como primera línea, etapa B: el cliente escribió en un pedido que confirmó solo con el botón; el chat vuelve a su vendedora. */
+    public const AUTO = 'auto_attention';
 
     protected $fillable = ['client_id', 'from_agent_id', 'to_agent_id', 'reason', 'by_user_id'];
 

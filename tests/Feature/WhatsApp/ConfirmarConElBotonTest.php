@@ -508,3 +508,58 @@ describe('fuera de horario', function () {
             ->and(Order::find(701)->status_id)->toBe(PedidosBase::estado('Asignar a agencia'));
     });
 });
+
+describe('nunca queda un pedido de «Atención automática» sin una persona', function () {
+    it('si la agencia reporta una novedad de un pedido que cerró solo, pasa a la vendedora que lo tenía, con su campanita', function () {
+        BotonBase::encender();
+        BotonBase::pedido(701, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        bbPago('EFECTIVO');
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::DONE);
+
+        DB::table('orders')->where('id', 701)->update(['status_id' => PedidosBase::estado('Novedades')]);
+        Artisan::call('atencion:confirmar');
+
+        expect((int) Order::find(701)->agent_id)->toBe(7)
+            ->and(Order::find(701)->status_id)->toBe(PedidosBase::estado('Novedades'))
+            ->and(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::DONE)
+            ->and(bbLog())->toContain('La atención automática se lo pasó a Gigi: La agencia reportó una novedad: resuélvela con el cliente.');
+        Notification::assertSentTo($this->gigi, OrderAssignedNotification::class, fn ($n) => str_contains($n->message, 'novedad'));
+    });
+
+    it('lo que sigue con la agencia o ya terminó se queda en «Atención automática»; lo que volvió atrás sin fila (reabrir la jornada) pasa a una vendedora', function () {
+        $cuenta = AutoAccount::get();
+        DB::table('daily_agent_rosters')->insert(['date' => now()->toDateString(), 'agent_id' => 7, 'shop_id' => 1, 'is_active' => true]);
+        $enRuta = PedidosBase::pedidoEn('En ruta', ['agent_id' => $cuenta->id]);
+        $entregado = PedidosBase::pedidoEn('Entregado', ['agent_id' => $cuenta->id]);
+        $volvio = PedidosBase::pedidoEn('Asignado a vendedor', ['agent_id' => $cuenta->id]);
+
+        Artisan::call('atencion:confirmar --dry-run');
+        expect((int) $volvio->fresh()->agent_id)->toBe($cuenta->id);
+        Artisan::call('atencion:confirmar');
+
+        expect((int) $enRuta->fresh()->agent_id)->toBe($cuenta->id)
+            ->and((int) $entregado->fresh()->agent_id)->toBe($cuenta->id)
+            ->and((int) $volvio->fresh()->agent_id)->toBe(7);
+    });
+});
+
+describe('después de confirmar solo', function () {
+    it('si el cliente escribe («¿a qué hora llega?»), el chat vuelve a Gigi (el pedido sigue de «Atención automática», con la agencia)', function () {
+        BotonBase::encender();
+        BotonBase::pedido(701, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        bbPago('PAGOMOVIL');
+        $cuenta = BotonBase::cuenta();
+        expect(\App\Services\WhatsApp\ChatOwner::of(\App\Models\Client::find(9)))->toBe($cuenta->id);
+
+        test()->postJson('/api/whatsapp/webhook', ClienteBase::webhook('wamid.T9', ClienteBase::texto('¿A qué hora llega?')))->assertOk();
+
+        expect(\App\Services\WhatsApp\ChatOwner::of(\App\Models\Client::find(9)))->toBe(7)
+            ->and((int) Order::find(701)->agent_id)->toBe($cuenta->id)
+            ->and(Order::find(701)->status_id)->toBe(PedidosBase::estado('Asignar a agencia'))
+            ->and(DB::table('whatsapp_chat_handoffs')->sole())->toMatchObject(['client_id' => 9, 'from_agent_id' => $cuenta->id, 'to_agent_id' => 7, 'reason' => 'auto_attention'])
+            ->and(bbLog())->toContain('El cliente escribió después de que el sistema confirmó su pedido: el chat pasó a Gigi.');
+        Notification::assertSentTo($this->gigi, OrderAssignedNotification::class, fn ($n) => str_contains($n->message, 'te escribió por WhatsApp'));
+    });
+});

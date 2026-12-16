@@ -8,7 +8,8 @@ use Illuminate\Console\Command;
 /**
  * La IA como primera línea, etapa B («Confirmar con el botón»): cada minuto, lo que espera de los pedidos que el cliente
  * confirmó con el botón. Pasa a «Asignar a agencia» lo que quedó listo fuera de horario (al abrir); pasa a su vendedora lo que
- * no contestó en 1 hora de trabajo, lo que alguien tocó a mano o todo, si el dueño apagó el interruptor. Con --dry-run solo
+ * no contestó en 1 hora de trabajo, lo que alguien tocó a mano o todo, si el dueño apagó el interruptor; y lo de «Atención
+ * automática» que necesita una persona (por ejemplo, una novedad que reportó la agencia) pasa a su vendedora. Con --dry-run solo
  * dice qué haría. No muestra nombres ni teléfonos de clientes (solo el número del pedido).
  */
 class AttentionConfirm extends Command
