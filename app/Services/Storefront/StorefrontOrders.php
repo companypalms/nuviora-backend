@@ -46,8 +46,9 @@ use RuntimeException;
  * los avisos a Meta del pedido van por la cola (hasta 3 intentos, siempre con el mismo event_id: Meta cuenta uno solo).
  *
  * La venta extra (dueño, 15/12/2026, «apruebo todo»): si el cliente la sumó, se revisa sin caché que siga prendida, que sea la
- * que vio y que el mismo almacén tenga las dos cosas. Sin pagar, si no, no entra (se la quitamos y vuelve a tocar el botón); ya
- * pagado entra igual con el aviso para la vendedora. Va como una segunda línea de upsell sin vendedora (upsell_user_id null):
+ * que vio (el producto, las unidades y el precio) y que el mismo almacén tenga las dos cosas. Sin pagar, si no, no entra (se la
+ * quitamos y vuelve a tocar el botón); ya pagado entra igual, con un aviso para la vendedora que dice por qué (se agotó, o se
+ * dejó de ofrecer), o sin ella si ya no es la que vio. Va como una segunda línea de upsell sin vendedora (upsell_user_id null):
  * no da el $1 de upsell (CommissionService solo paga uno con quien lo agregó) ni le cuenta a la vendedora en «con upsell».
  */
 class StorefrontOrders
@@ -69,7 +70,7 @@ class StorefrontOrders
      *     rate: mixed, visitor: ?string, landing: ?string, referrer: ?string, page: ?string, fbp: ?string, fbc: ?string,
      *     payment?: string, account?: ?int, receipt?: ?array{bytes: string, ext: string},
      *     courier?: ?array{company: string, office_id: ?int, office_text: ?string, state: string, recipient_name: string, recipient_id: string, recipient_phone: string},
-     *     extra?: bool, extra_id?: ?int} $in
+     *     extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float} $in
      * @param array{ip: ?string, ua: ?string} $meta
      * @return array{order: Order, storefront: StorefrontOrder, duplicate: bool, changed?: bool, payment?: string}
      */
@@ -154,38 +155,42 @@ class StorefrontOrders
     }
 
     /**
-     * La venta extra que sumó el cliente, revisada sin caché: prendida, la misma que vio (extra_id; el dueño pudo cambiarla por
-     * otro producto mientras llenaba), todavía sin quedar por debajo del costo, vendida en esa ciudad y en un mismo almacén con
-     * la oferta y la talla elegidas. Si va, $in lleva la fila y el producto. Si no: sin pagar, no entra (StorefrontNoStock con
-     * su nombre); ya pagado entra igual, con el aviso de que se agotó (salvo si ya se agotó el principal: ese aviso basta), o sin
-     * ella si ya no es la que vio (no se sabe a qué precio la vio).
+     * La venta extra que sumó el cliente, revisada sin caché: la misma que vio (el producto, extra_id, y sus unidades y su precio,
+     * extra_units y extra_usd: el dueño pudo cambiar cualquiera mientras llenaba), prendida y todavía sin quedar por debajo del
+     * costo (se ofrece), y vendida en esa ciudad y en un mismo almacén con la oferta y la talla elegidas (hay). Si va, $in lleva
+     * la fila y el producto. Si no: sin pagar, no entra (StorefrontNoStock con su nombre). Ya pagado: sin ella si ya no es la que
+     * vio (no se sabe a qué precio la pagó); si no, entra igual con el aviso de por qué: que se agotó (salvo si ya se agotó el
+     * principal: ese aviso basta) o, si había, que se dejó de ofrecer.
      */
     private function checkExtra(Product $product, array $in, array $s): array
     {
         $cityId = (int) (!empty($in['courier']) ? $s['courier_origin_city_id'] : $in['city']);
         $row = StorefrontExtra::where('product_id', $product->id)->first();
         $extra = $row ? Product::find($row->extra_product_id) : null;
-        $seen = $extra !== null && (empty($in['extra_id']) || (int) $in['extra_id'] === (int) $extra->id);
+        $same = $extra !== null && (empty($in['extra_id']) || (int) $in['extra_id'] === (int) $extra->id);
+        $seen = $same && StorefrontRules::sameExtra($in['extra_units'] ?? null, $in['extra_usd'] ?? null, $row->units,
+            StorefrontRules::offerUsd((float) $extra->price, $row->units, $row->discount_pct));
         $offer = $in['offer'] ? ProductOffer::where('product_id', $product->id)->where('is_active', true)->find($in['offer']) : null;
-        $ok = $seen && $row->is_active && StorefrontCatalog::extraProblem($product, $extra, $row->discount_pct) === null
-            && !in_array($cityId, StorefrontCatalog::notSoldIn((int) $extra->id), true)
+        $offered = $seen && $row->is_active && StorefrontCatalog::extraProblem($product, $extra, $row->discount_pct) === null;
+        $stocked = $seen && !in_array($cityId, StorefrontCatalog::notSoldIn((int) $extra->id), true)
             && StorefrontRules::canDeliver(app(StorefrontStock::class)->byCityWith((int) $product->id, (int) $extra->id, $row->units, [$cityId], true)[$cityId] ?? null,
                 $offer?->units ?? 1, $in['variant'] ?? null);
-        if ($ok) {
+        if ($offered && $stocked) {
             return ['extra_row' => $row, 'extra_product' => $extra] + $in;
         }
         $city = (string) City::whereKey($cityId)->value('name');
-        // el nombre solo de la que es hoy su venta extra (la página tiene el de la que vio): esta respuesta es pública
+        // el nombre solo si es el producto que vio (la página tiene el suyo): esta respuesta es pública
         if (($in['payment'] ?? null) !== StorefrontOrder::PREPAID) {
-            throw new StorefrontNoStock($city, $seen ? StorefrontCatalog::nameOf($extra) : '');
+            throw new StorefrontNoStock($city, $same ? StorefrontCatalog::nameOf($extra) : '');
         }
         if (!$seen) {
             $was = !empty($in['extra_id']) ? Product::find((int) $in['extra_id']) : null;
 
             return ['extra_changed' => $was ? StorefrontCatalog::nameOf($was) : 'la que vio'] + $in;
         }
+        $why = !$stocked ? (empty($in['sold_out']) ? ['extra_sold_out' => $city] : []) : ['extra_off' => true];
 
-        return ['extra_row' => $row, 'extra_product' => $extra] + (empty($in['sold_out']) ? ['extra_sold_out' => $city] : []) + $in;
+        return ['extra_row' => $row, 'extra_product' => $extra] + $why + $in;
     }
 
     /**
@@ -443,6 +448,11 @@ class StorefrontOrders
         if (!empty($in['extra_sold_out']) && $extraRow) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_sold_out',
                 'description' => 'Se agotó ' . StorefrontCatalog::nameOf($extraProduct) . " en {$in['extra_sold_out']} mientras el cliente pagaba: ofrécele esperar o devuélvele esa parte."]);
+        }
+        if (!empty($in['extra_off']) && $extraRow) {
+            OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_extra_off',
+                'description' => 'El cliente pagó también ' . StorefrontCatalog::nameOf($extraProduct) . " ×{$extraRow->units}, pero esa venta extra se dejó de ofrecer"
+                    . ' mientras pagaba (se apagó o quedó por debajo del costo). Entra igual porque ya la pagó.']);
         }
         if (!empty($in['extra_changed'])) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_extra_changed',

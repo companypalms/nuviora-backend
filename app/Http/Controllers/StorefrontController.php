@@ -21,8 +21,9 @@ use Symfony\Component\HttpFoundation\Response;
  * `.168`: la cuenta de pago móvil para pagar por adelantado, las oficinas de MRW y Zoom, y el pedido con su forma de pago,
  * la foto del comprobante y la encomienda.
  *
- * La venta extra (dueño, 15/12/2026): el pedido trae si el cliente la sumó (extra) y cuál vio (extra_id); si ya no se puede,
- * responde con su nombre (extra_stock) para que la página se la quite. A Meta, todas las unidades. El embudo cuenta la casilla.
+ * La venta extra (dueño, 15/12/2026): el pedido trae si el cliente la sumó (extra) y cuál vio (extra_id, y sus unidades y su
+ * precio: extra_units y extra_usd); si ya no se puede, responde con su nombre (extra_stock) para que la página se la quite. A
+ * Meta, todas las unidades. El embudo cuenta la casilla.
  */
 class StorefrontController extends Controller
 {
@@ -136,6 +137,9 @@ class StorefrontController extends Controller
                 'fbp' => $in['fbp'] ?? null, 'fbc' => $in['fbc'] ?? null,
                 'payment' => $payment, 'account' => StorefrontCatalog::accountId($in['account'] ?? null), 'receipt' => $receipt, 'courier' => $courier,
                 'extra' => (bool) ($in['extra'] ?? false), 'extra_id' => !empty($in['extra_id']) ? (int) $in['extra_id'] : null,
+                // lo que vio de la venta extra (una página de antes no lo manda: no se compara)
+                'extra_units' => is_numeric($in['extra_units'] ?? null) ? (int) $in['extra_units'] : null,
+                'extra_usd' => is_numeric($in['extra_usd'] ?? null) ? (float) $in['extra_usd'] : null,
             ], ['ip' => $request->ip(), 'ua' => $request->userAgent()]);
         } catch (StorefrontLimit $e) {
             return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);

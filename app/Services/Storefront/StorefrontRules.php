@@ -690,6 +690,19 @@ final class StorefrontRules
     }
 
     /**
+     * La venta extra: si lo que el cliente vio (sus unidades y su precio en dólares, que manda la página) es lo de hoy. El dueño
+     * pudo cambiarle las unidades, el % o el precio mientras llenaba. Al centavo; un dato que la página no manda no se compara.
+     */
+    public static function sameExtra(mixed $seenUnits, mixed $seenUsd, int $units, float $usd): bool
+    {
+        if ($seenUnits !== null && $seenUnits !== '' && (int) $seenUnits !== $units) {
+            return false;
+        }
+
+        return $seenUsd === null || $seenUsd === '' || abs(round((float) $seenUsd, 2) - round($usd, 2)) < 0.005;
+    }
+
+    /**
      * La venta extra nunca por debajo de lo que costó (NEGOCIO.md, principios 1 y 14): cuánto se pierde por unidad con ese
      * descuento contra el costo de su última compra, al centavo; null si no se pierde (igual al costo no es perder).
      */

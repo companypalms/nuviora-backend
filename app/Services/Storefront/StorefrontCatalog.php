@@ -324,10 +324,11 @@ class StorefrontCatalog
 
     /**
      * La venta extra: por qué ese producto no se puede ofrecer (el mensaje para el dueño), o null si se puede. Tiene que ser
-     * otro producto, con precio y sin tallas; y, si se va a ofrecer ($withCost), con una compra registrada y sin quedar por
-     * debajo de lo que costó la última (NEGOCIO.md, principios 1 y 14). Apagada, se guarda igual: apagar siempre se puede.
+     * otro producto; y, si se va a ofrecer ($offering), con precio, sin tallas, con una compra registrada y sin quedar por debajo
+     * de lo que costó la última (NEGOCIO.md, principios 1 y 14). Apagada, se guarda igual aunque después le hayan puesto tallas
+     * o quitado el precio: apagar siempre se puede (y no vuelve a salir sola cuando se corrige).
      */
-    public static function extraProblem(Product $main, ?Product $extra, float $pct, bool $withCost = true): ?string
+    public static function extraProblem(Product $main, ?Product $extra, float $pct, bool $offering = true): ?string
     {
         if ($extra === null) {
             return 'Ese producto ya no está en el sistema: elige otro.';
@@ -335,14 +336,14 @@ class StorefrontCatalog
         if ((int) $extra->id === (int) $main->id) {
             return 'La venta extra tiene que ser otro producto.';
         }
+        if (!$offering) {
+            return null;
+        }
         if ((float) $extra->price <= 0) {
             return 'Ese producto no tiene precio en el sistema: ponle el precio primero.';
         }
         if (ProductVariant::where('product_id', $extra->id)->where('is_active', true)->exists()) {
             return 'Ese producto tiene tallas: por ahora la venta extra va sin tallas.';
-        }
-        if (!$withCost) {
-            return null;
         }
         $cost = PurchaseCost::for([(int) $extra->id])->at((int) $extra->id);
         if ($cost === null) {

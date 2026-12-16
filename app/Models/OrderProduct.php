@@ -28,12 +28,15 @@ class OrderProduct extends Model // 👈 mejor singular
     ];
 
     /**
-     * La venta extra (dueño, 15/12/2026, «apruebo todo»): un upsell de la vendedora es uno que agregó alguien (upsell_user_id).
-     * La venta extra que el cliente sumó en el formulario no tiene quién: no da el $1 de upsell (CommissionService) ni le cuenta
-     * a la vendedora en «con upsell» de Equipo ni en «Upsells por vendedora» de «Mi grupo». Va dentro de una consulta con
+     * La venta extra (dueño, 15/12/2026, «apruebo todo»): la venta extra que el cliente sumó en el formulario no le cuenta a la
+     * vendedora en «con upsell» de Equipo ni en «Upsells por vendedora» de «Mi grupo» (tampoco da el $1 de upsell:
+     * CommissionService solo paga uno con quien lo agregó). Se descuenta solo esa línea exacta, la misma que dice «La sumó el
+     * cliente en el formulario» (StorefrontOrders::addedByClient: upsell sin quién y del producto que guardó su pedido del
+     * formulario). Un upsell de antes sin quién lo agregó sigue contando como siempre. Va dentro de una consulta con
      * order_products como op.
      */
-    public const SELLER_UPSELL_SQL = 'op.is_upsell = 1 AND op.upsell_user_id IS NOT NULL';
+    public const SELLER_UPSELL_SQL = 'op.is_upsell = 1 AND NOT (op.upsell_user_id IS NULL AND EXISTS (SELECT 1 FROM storefront_orders sx'
+        . ' WHERE sx.order_id = op.order_id AND sx.extra_product_id = op.product_id))';
 
     protected static function booted()
     {

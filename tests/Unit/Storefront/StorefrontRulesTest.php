@@ -510,6 +510,20 @@ describe('La venta extra (2B)', function () {
             ->and(StorefrontRules::TEXTS['error_extra'])->toBe('Se nos acaba de agotar {extra}. Lo quitamos de tu pedido: toca otra vez «CONFIRMAR PEDIDO».');
     });
 
+    it('sameExtra(): es la que vio si coinciden las unidades y el precio (al centavo); una página que no lo manda, como antes', function () {
+        expect(StorefrontRules::sameExtra(1, 8, 1, 8.0))->toBeTrue()
+            ->and(StorefrontRules::sameExtra('1', '8.00', 1, 8.0))->toBeTrue()
+            ->and(StorefrontRules::sameExtra(1, 8.004, 1, 8.0))->toBeTrue()
+            // el dueño la pasó a 3 unidades, o le cambió el % (o el precio) mientras el cliente llenaba
+            ->and(StorefrontRules::sameExtra(1, 8, 3, 24.0))->toBeFalse()
+            ->and(StorefrontRules::sameExtra(1, 8, 1, 9.0))->toBeFalse()
+            ->and(StorefrontRules::sameExtra(1, 8.01, 1, 8.0))->toBeFalse()
+            // sin el dato no se compara (lo que sí mandó, sí)
+            ->and(StorefrontRules::sameExtra(null, null, 3, 24.0))->toBeTrue()
+            ->and(StorefrontRules::sameExtra(null, 8, 3, 24.0))->toBeFalse()
+            ->and(StorefrontRules::sameExtra(3, null, 3, 24.0))->toBeTrue();
+    });
+
     it('el reenvío dice si sumó o quitó la venta extra (el quinto dato del plan «.234»); sin el dato, como antes', function () {
         $antes = ['units' => 1, 'offer' => 'LLEVA 1 GALÓN', 'size' => null, 'place' => 'Distrito Capital', 'address' => 'Urb. Las Acacias', 'payment' => 'cod'];
 

@@ -2374,6 +2374,87 @@ describe('La venta extra (2B)', function () {
             ->toBe(['El cliente marcó también la venta extra (Esponja), pero cambió mientras pagaba y no se agregó: revisa su comprobante y devuélvele esa parte si la pagó.']);
     });
 
+    it('si el dueño le cambia las unidades o el % con la página abierta: sin pagar, el mismo 422; pagado, entra sin ella y con el aviso', function () {
+        tablas168();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        // lo que vio el cliente: 1 toalla por $8 (Bs 2.035)
+        $seen = $this->get('/tienda/productos/7558816?tasa=254.37')->json('extra');
+        $vio = ['extra' => true, 'extra_id' => 8, 'extra_units' => $seen['units'], 'extra_usd' => $seen['price_usd']];
+
+        extra2b(['units' => 3]); // el dueño la pasa a 3 unidades
+        expect(enviar164($this, $vio)->assertStatus(422)->json())->toMatchArray(['extra_stock' => true, 'extra' => 'Toalla Microfibra'])
+            ->and(Order::count())->toBe(0);
+        extra2b(['units' => 1, 'discount_pct' => 10]); // o le cambia el %: $9
+        enviar164($this, $vio)->assertStatus(422)->assertJson(['extra_stock' => true]);
+        expect(Order::count())->toBe(0);
+
+        // ya pagó lo que vio: entra sin la venta extra (no se sabe a qué precio la pagó) y la vendedora lo lee
+        enviar164($this, $vio + ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        expect(DB::table('order_products')->count())->toBe(1)
+            ->and(StorefrontOrder::first()->extra_product_id)->toBeNull()
+            ->and((float) DB::table('order_payments')->value('amount'))->toBe(51.5)
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_extra_changed')->pluck('description')->all())
+            ->toBe(['El cliente marcó también la venta extra (Toalla Microfibra), pero cambió mientras pagaba y no se agregó: revisa su comprobante y devuélvele esa parte si la pagó.']);
+
+        // si lo que vio es lo de hoy, entra con ella
+        enviar164($this, ['phone' => '0424-765.43.21', 'extra' => true, 'extra_id' => 8, 'extra_units' => 1, 'extra_usd' => 9])->assertOk();
+        expect(DB::table('order_products')->where('order_id', 2)->count())->toBe(2)
+            ->and((float) StorefrontOrder::where('order_id', 2)->value('extra_usd'))->toBe(9.0);
+    });
+
+    it('pagado, con la venta extra apagada o por debajo del costo pero con stock: entra con ella y el aviso no dice que se agotó', function () {
+        tablas168();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        $pagado = ['extra' => true, 'extra_id' => 8, 'payment' => 'pago_movil', 'receipt' => RECIBO168];
+        $off = 'El cliente pagó también Toalla Microfibra ×1, pero esa venta extra se dejó de ofrecer mientras pagaba (se apagó o quedó por debajo del costo). Entra igual porque ya la pagó.';
+
+        extra2b(['is_active' => false]); // la apagaste con la página abierta (hay 10 toallas en la agencia)
+        enviar164($this, $pagado)->assertOk();
+        costo2b(8, 9.0, '2026-12-10 10:00:00'); // prendida, pero una compra nueva la dejó por debajo del costo
+        extra2b(['is_active' => true]);
+        enviar164($this, $pagado + ['phone' => '0424-765.43.21'])->assertOk();
+
+        expect(DB::table('order_products')->where('product_id', 8)->pluck('order_id')->map(fn ($v) => (int) $v)->all())->toBe([1, 2])
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_sold_out')->count())->toBe(0)
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_extra_off')->pluck('description')->all())->toBe([$off, $off]);
+
+        // sin stock de la toalla, el aviso es el de que se agotó (aunque además esté apagada)
+        DB::table('inventories')->where('warehouse_id', 120)->where('product_id', 8)->update(['quantity' => 0]);
+        extra2b(['is_active' => false]);
+        enviar164($this, $pagado + ['phone' => '0412-111.22.33'])->assertOk();
+        expect(DB::table('order_activity_logs')->where('order_id', 3)->whereIn('action', ['storefront_sold_out', 'storefront_extra_off'])->pluck('description')->all())
+            ->toBe(['Se agotó Toalla Microfibra en Distrito Capital mientras el cliente pagaba: ofrécele esperar o devuélvele esa parte.']);
+    });
+
+    it('apagarla siempre se puede: aunque al producto de la venta extra le pongan tallas o le quiten el precio; prenderla pide todo', function () {
+        auditoria234();
+        Sanctum::actingAs(User::find(1));
+        $put = fn (array $x) => $this->putJson('/api/store-form/products/7/extra', $x + ['extra_product_id' => 8, 'units' => 1, 'discount_pct' => 20, 'title' => '', 'is_active' => false]);
+        DB::table('product_variants')->insert(['product_id' => 8, 'title' => 'Azul', 'is_active' => true]);
+
+        expect($put([])->assertOk()->json('product.extra.is_active'))->toBeFalse()
+            ->and((bool) DB::table('storefront_extras')->value('is_active'))->toBeFalse()
+            ->and(DB::table('inventory_audit_logs')->pluck('action')->all())->toBe(['storefront_extra']);
+        // al quitarle las tallas no vuelve a salir sola
+        DB::table('product_variants')->delete();
+        StorefrontCatalog::refresh();
+        expect($this->get('/tienda/productos/7558816')->json('extra'))->toBeNull();
+
+        // sin precio: apagada se guarda igual (también si cambia el %); prenderla no
+        DB::table('products')->where('id', 8)->update(['price' => 0]);
+        expect($put(['discount_pct' => 30])->assertOk()->json('product.extra.discount_pct'))->toEqual(30)
+            ->and($put(['is_active' => true])->assertStatus(422)->json('message'))->toBe('Ese producto no tiene precio en el sistema: ponle el precio primero.')
+            ->and((bool) DB::table('storefront_extras')->value('is_active'))->toBeFalse();
+    });
+
     it('al entregar no nace ninguna comisión de upsell por la venta extra; por un upsell que agregó la vendedora, sí', function () {
         kpis2b();
         $this->sources->shouldReceive('record');
@@ -2398,8 +2479,14 @@ describe('La venta extra (2B)', function () {
         enviar164($this, ['phone' => '0424-765.43.21'])->assertOk();     // WEB-2: sin nada
         enviar164($this, ['phone' => '0412-111.22.33'])->assertOk();     // WEB-3: la vendedora le agrega un upsell
         DB::table('order_products')->insert(['order_id' => 3, 'product_id' => 8, 'price' => 10, 'quantity' => 1, 'is_upsell' => true, 'upsell_user_id' => 2]);
+        // un upsell de antes sin quién lo agregó (como los pedidos de prueba de la copia local) sigue contando como hoy: solo
+        // se descuenta la línea exacta que sumó el cliente en el formulario
+        enviar164($this, ['phone' => '0416-555.44.33'])->assertOk();     // WEB-4: un upsell viejo, sin quién
+        DB::table('order_products')->insert(['order_id' => 4, 'product_id' => 8, 'price' => 10, 'quantity' => 1, 'is_upsell' => true, 'upsell_user_id' => null]);
+        enviar164($this, ['phone' => '0426-555.44.33', 'extra' => true])->assertOk(); // WEB-5: la venta extra y otro upsell viejo, sin quién
+        DB::table('order_products')->insert(['order_id' => 5, 'product_id' => 7, 'price' => 10, 'quantity' => 1, 'is_upsell' => true, 'upsell_user_id' => null]);
         DB::table('orders')->update(['agent_id' => 2, 'status_id' => 2]);
-        foreach ([1, 2, 3] as $id) {
+        foreach ([1, 2, 3, 4, 5] as $id) {
             DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => $id, 'from_status_id' => 1, 'to_status_id' => 2, 'seller_id' => 2,
                 'created_at' => now()->subMinute(), 'updated_at' => now()->subMinute()]);
             DB::table('order_financials')->insert(['order_id' => $id, 'computed_at' => now()]);
@@ -2408,10 +2495,10 @@ describe('La venta extra (2B)', function () {
         $period = App\Services\Metrics\Period::fromPreset('today', null, null, Carbon\CarbonImmutable::now());
         $team = app(App\Services\Metrics\Readers\TeamReader::class)->sellerJourneys($period, new App\Services\Metrics\Filters(), ['Entregado'], [])
             ->mapWithKeys(fn ($j) => [$j['order_id'] => $j['has_upsell']])->all();
-        expect($team)->toBe([1 => false, 2 => false, 3 => true]);
+        expect($team)->toBe([1 => false, 2 => false, 3 => true, 4 => true, 5 => true]);
 
         $group = app(App\Services\SalesGroups\GroupMetrics::class)->period([2], today()->toDateString(), today()->toDateString());
-        expect($group['rows'][2])->toMatchArray(['delivered' => 3, 'delivered_with_upsell' => 1]);
+        expect($group['rows'][2])->toMatchArray(['delivered' => 5, 'delivered_with_upsell' => 3]);
     });
 
     it('al entregar, también sale la guía en PDF de la venta extra (si tiene), como con cualquier upsell', function () {

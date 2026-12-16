@@ -177,9 +177,10 @@ class StoreFormController extends Controller
     }
 
     /**
-     * La venta extra de este producto (dueño, 15/12/2026): otro producto (con precio, sin tallas), de 1 a 3 unidades y su %
-     * de descuento. Prendida («Activa»), además con una compra registrada y sin quedar por debajo de su costo; apagarla siempre se
-     * puede. Una por producto. Cuando se prende o se apaga, queda en la auditoría, como los otros interruptores.
+     * La venta extra de este producto (dueño, 15/12/2026): otro producto, de 1 a 3 unidades y su % de descuento. Prendida
+     * («Activa»), además con precio, sin tallas, con una compra registrada y sin quedar por debajo de su costo. Apagarla siempre se
+     * puede, aunque al producto le hayan puesto tallas o quitado el precio. Una por producto. Cuando se prende o se apaga, queda en
+     * la auditoría, como los otros interruptores.
      */
     public function saveExtra(Request $request, Product $product)
     {
