@@ -2,8 +2,10 @@
 
 use App\Models\AiFailure;
 use App\Models\AttentionSuggestion;
+use App\Models\ButtonConfirmation;
 use App\Models\WhatsappMessage;
 use App\Services\Ai\AiHealth;
+use App\Services\Attention\AutoAccount;
 use App\Services\Attention\ReplySuggester;
 use App\Services\Clients\ClientTemplates;
 use Illuminate\Http\Client\Request as HttpRequest;
@@ -11,6 +13,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 
 require_once __DIR__ . '/SuggestionSetup.php';
 
@@ -465,4 +468,63 @@ it('si Meta rechazó el mensaje («fallido»), no cuenta como usada ni como cont
     ReplySuggester::resolve($sent, $first['id'], 10);
     expect(AttentionSuggestion::find($first['id'])->outcome)->toBe('used')
         ->and(sugPedir(995)['state'])->toBe('nothing');
+});
+
+// ── Lo que comparte con la etapa B («Confirmar con el botón», cuenta «Atención automática», .255) ─────────────────────────
+
+/** La cuenta «Atención automática» de la etapa B (del rol Vendedor; el modelo de usuarios le llena el teléfono y la dirección). */
+function sugCuentaAutomatica(): int
+{
+    Schema::table('users', fn ($t) => [$t->string('phone')->nullable(), $t->string('address')->nullable()]);
+
+    return AutoAccount::get()->id;
+}
+
+it('lo que atiende «Atención automática» no tiene sugerencia ni llama a la IA; cuando el chat pasa a una vendedora, sí', function () {
+    sugEncender();
+    Schema::table('clients', fn ($t) => $t->unsignedBigInteger('chat_agent_id')->nullable());
+    $auto = sugCuentaAutomatica();
+    // el sistema le confirmó el pedido con los botones y ya le contestó solo (lo suyo queda como mensaje automático)
+    sugChat(611, [['auto', null, 30, ['template_name' => 'pedido_confirmado_como_pagas']], ['c', 'Efectivo', 20],
+        ['auto', 'Listo, Carla: tu pedido ya va a la agencia.', 19]], seller: $auto);
+    sugIa('¡Perfecto! Te lo llevamos hoy 😊');
+
+    expect(sugPedir(611, 1))->toMatchArray(['state' => 'auto', 'suggestion' => null])   // quien mira: el dueño
+        ->and(AttentionSuggestion::count())->toBe(0);
+    Http::assertNothingSent();
+
+    // escribe algo que el botón no maneja: ConfirmByButton le pasa el chat a la vendedora 10 y desde ahí sí hay sugerencia
+    DB::table('clients')->where('id', 611)->update(['chat_agent_id' => 10]);
+    sugMensaje(611, 'c', '¿A qué hora me llega?', 1);
+
+    expect(sugPedir(611)['state'])->toBe('ready');
+    Http::assertSentCount(1);
+});
+
+it('con una confirmación con el botón en marcha tampoco: el sistema está esperando cómo paga', function () {
+    sugEncender();
+    (require database_path('migrations/2026_12_15_235000_create_button_confirmations_table.php'))->up();
+    sugChat(612, [['c', 'Sí, confirmar pedido', 5]]);
+    DB::table('button_confirmations')->insert(['order_id' => 612, 'client_id' => 612, 'status' => ButtonConfirmation::WAITING_PAY,
+        'from_agent_id' => 10, 'created_at' => now(), 'updated_at' => now()]);
+    sugIa('¡Listo! Tu pedido quedó confirmado 😊');
+
+    expect(sugPedir(612)['state'])->toBe('auto');
+    Http::assertNothingSent();
+
+    // ya pasó a la vendedora: no está en marcha
+    DB::table('button_confirmations')->where('order_id', 612)->update(['status' => ButtonConfirmation::SELLER]);
+    sugMensaje(612, 'c', '¿Me llega hoy?', 1);
+
+    expect(sugPedir(612)['state'])->toBe('ready');
+});
+
+it('la cuenta «Atención automática» no es una persona y no se tapa: «atención» llega tal cual a la IA', function () {
+    sugEncender();
+    sugCuentaAutomatica();
+    sugChat(613, [['c', 'Gracias por la atención tan rápida. ¿Me llega hoy?', 1]]);
+    sugIa('Sí, hoy mismo.');
+
+    expect(sugPedir(613)['state'])->toBe('ready')
+        ->and(mdaEnviado())->toContain('Gracias por la atención tan rápida')->not->toContain('por la [asesora]');
 });

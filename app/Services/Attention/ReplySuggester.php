@@ -4,6 +4,7 @@ namespace App\Services\Attention;
 
 use App\Models\AttentionManualItem;
 use App\Models\AttentionSuggestion;
+use App\Models\ButtonConfirmation;
 use App\Models\City;
 use App\Models\Client;
 use App\Models\InventoryAuditLog;
@@ -60,6 +61,8 @@ use Illuminate\Support\Facades\DB;
  * - si el cliente pregunta si es un robot, se queja, pide una persona o una llamada, un cambio, una devolución, o habla de un
  *   pago, no hay sugerencia y no se llama a la IA: lo frena el código antes (needsPerson) y lo atiende la vendedora (pregunta
  *   4 del proyecto, la A);
+ * - lo que atiende la etapa B («Confirmar con el botón», ConfirmByButton) no recibe sugerencia: mientras el chat es de
+ *   «Atención automática» o hay una confirmación en marcha, lo que el cliente toca lo contesta el sistema (byAutoAttention);
  * - como mucho PARALLEL sugerencias se escriben a la vez en todo el servidor (cada una ocupa un trabajador de PHP mientras
  *   espera): si no hay turno, «busy» y la pantalla vuelve a preguntar en unos segundos;
  * - sin clave: en la PC de pruebas, un ejemplo con el manual y la ficha («Ejemplo»); en el servidor, nada.
@@ -216,7 +219,8 @@ final class ReplySuggester
      * La sugerencia para el último mensaje del cliente, si hace falta y se puede: la que ya existe, o una nueva (una sola vez
      * por mensaje). Solo se ve con state = ready. Los demás estados dicen por qué no hay (la pantalla no muestra nada):
      * off, nothing (ya se le contestó o no escribió), window_closed, not_text (una foto, una nota de voz, una ubicación),
-     * private, person (lo que siempre atiende una persona: un robot, una queja, un pago…), no_product (sin pedido, sin producto
+     * private, person (lo que siempre atiende una persona: un robot, una queja, un pago…), auto (lo atiende «Atención
+     * automática», la etapa B), no_product (sin pedido, sin producto
      * o sin ficha), unavailable (sin clave en el servidor), limit (el tope del día), busy (otra pantalla la está pidiendo o ya
      * hay PARALLEL escribiéndose: la pantalla vuelve a preguntar), y los de una sugerencia que no se muestra: none, blocked y
      * failed.
@@ -231,6 +235,9 @@ final class ReplySuggester
         $last = WhatsappMessage::where('client_id', $client->id)->where('is_from_client', true)->orderByDesc('id')->first();
         if (!$last || self::answered($last)) {
             return self::reply('nothing');
+        }
+        if (self::byAutoAttention($client)) {
+            return self::reply('auto', $last);
         }
         $existing = AttentionSuggestion::where('message_id', $last->id)->first();
         if ($existing) {
@@ -530,6 +537,29 @@ final class ReplySuggester
             ->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'failed'))->exists();
     }
 
+    /**
+     * ¿Lo atiende la etapa B («Confirmar con el botón»)? Sí, si el chat es de «Atención automática» (el sistema le está
+     * confirmando el pedido con botones, o ya le contestó solo: sus mensajes quedan como automáticos y no cuentan como
+     * «contestado») o si hay una confirmación en marcha para este cliente. Ahí no se sugiere: una persona que escribiera en
+     * medio se cruzaría con los botones. Si el cliente escribe algo que el botón no maneja, ConfirmByButton le pasa el chat a
+     * una vendedora y desde ese momento sí hay sugerencia.
+     */
+    private static function byAutoAttention(Client $client): bool
+    {
+        $auto = AutoAccount::id();
+        if ($auto !== null && ChatOwner::of($client) === $auto) {
+            return true;
+        }
+        try {
+            return SchemaCheck::hasTable('button_confirmations')
+                && ButtonConfirmation::where('client_id', $client->id)->whereIn('status', ButtonConfirmation::ACTIVE)->exists();
+        } catch (\Throwable $e) {
+            report($e);
+
+            return false;
+        }
+    }
+
     /** Un texto que la IA puede leer: sin foto, nota de voz, documento ni ubicación (no sabe qué dicen). */
     private static function isText(WhatsappMessage $m): bool
     {
@@ -650,7 +680,8 @@ final class ReplySuggester
      * Lo que se tapa: el cliente, sus direcciones, el motorizado, quien recibe la encomienda y, como «[asesora]», todo el
      * equipo que pudo escribir en el chat (la historia es de 72 horas: la líder del grupo, la vendedora de antes si el chat
      * cambió de dueña, el Admin…). No se guarda quién escribió cada mensaje: se tapan todas las del equipo, nunca la agencia
-     * ni el repartidor.
+     * ni el repartidor. La cuenta «Atención automática» (etapa B) no es una persona y nadie firma con su nombre: no se tapa
+     * (si no, «atención» y «automática» saldrían como «[asesora]» en todo lo que lee la IA).
      */
     private function personal(Client $client, Order $order): \Closure
     {
@@ -658,8 +689,10 @@ final class ReplySuggester
         if (!empty($order->deliverer_id)) {
             $others[] = [(string) User::whereKey($order->deliverer_id)->value('names'), '[motorizado]'];
         }
-        $sellers = array_values(array_unique(array_filter([(int) $order->agent_id, (int) ChatOwner::of($client)])));
+        $auto = AutoAccount::id();
+        $sellers = array_values(array_unique(array_filter([(int) $order->agent_id, (int) ChatOwner::of($client)], fn (int $id) => $id > 0 && $id !== $auto)));
         $team = User::where(fn ($q) => $q->whereIn('id', $sellers ?: [0])->orWhereHas('role', fn ($r) => $r->whereIn('description', self::TEAM)))
+            ->when($auto, fn ($q, $id) => $q->whereKeyNot($id))
             ->get(['id', 'names', 'surnames']);
         foreach ($team as $u) {
             $others[] = [trim(($u->names ?? '') . ' ' . ($u->surnames ?? '')), '[asesora]'];
