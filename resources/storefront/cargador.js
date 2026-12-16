@@ -753,11 +753,17 @@
       var vid = size && size.value ? Number(size.value) : 0;
       var city = (cfg.cities_out || []).concat(cfg.cities).filter(function (x) { return x.id === id; })[0];
       var text = courier ? t.courier_sold_out_msg : fill(t.where_sold_out_msg, { ciudad: city ? city.name : '' })
-        + (courierGroup.parentNode === f.where ? ' ' + t.where_sold_out_courier : '');
+        + (courierHelps(vid) ? ' ' + t.where_sold_out_courier : '');
       want(vid, id);
       f.where.value = '';
       pickWhere();
       bad('where', text);
+    }
+    // Lo agotado: ¿le sirve pedirlo por encomienda? Solo si «Resto del país» está en la lista y las encomiendas tienen la talla
+    // que eligió (sin talla, alguna) para la oferta más chica. Con las ofertas por ciudad, la lista se arma sin talla: si no, el
+    // aviso le ofrecería la encomienda y, al elegir su estado, la página le borraría la talla porque ahí se agotó
+    function courierHelps(vid) {
+      return courierGroup.parentNode === f.where && !!courierCfg && enough(courierCfg.stock, minUnits(), vid || null);
     }
     // Lo agotado: tocó una talla «Agotada» (de verdad: ni la oferta más chica alcanza, en su lugar o en ninguna parte). No queda
     // elegida, se le dice y se cuenta con su lugar. El aviso va después: el change de la fila de la talla corre después y lo

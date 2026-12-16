@@ -2645,6 +2645,28 @@ describe('Lo agotado se ve y se cuenta', function () {
             ->and(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Distrito Capital']);
     });
 
+    it('recién publicado, con los textos que guardó el código de antes (30 segundos), la página no recibe lo agotado: se ve como antes', function () {
+        // Revisión (16/12/2026): sin los textos nuevos, la página diría «Carabobo · undefined» y un aviso vacío
+        StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
+        $this->get('/tienda/productos/7558816')->assertOk(); // lo del producto queda guardado 30 segundos
+        $key = 'storefront:base:7:' . (Illuminate\Support\Facades\Cache::get('storefront:version') ?? 0);
+        $base = Illuminate\Support\Facades\Cache::get($key);
+        expect($base)->toBeArray();
+        foreach (['size_sold_out_msg', 'where_sold_out', 'where_sold_out_msg', 'where_sold_out_courier', 'courier_sold_out', 'courier_sold_out_msg'] as $k) {
+            unset($base['texts'][$k]);
+        }
+        Illuminate\Support\Facades\Cache::put($key, $base, 30);
+
+        $c = $this->get('/tienda/productos/7558816')->assertOk()->json();
+        expect([$c['show_sold_out'], $c['cities_out'], $c['courier_out']])->toBe([false, [], null])
+            ->and(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Distrito Capital']);
+
+        // pasados los 30 segundos (lo guarda el código de ahora), sí
+        Illuminate\Support\Facades\Cache::forget($key);
+        $c = $this->get('/tienda/productos/7558816')->json();
+        expect([$c['show_sold_out'], $c['cities_out'], $c['courier_out']])->toBe([true, [['id' => 2, 'name' => 'Carabobo']], ['city_id' => 2]]);
+    });
+
     it('quien toca una ciudad agotada se cuenta (una fila por producto, talla, ciudad y día); lo que no está agotado o no es de aquí, no', function () {
         agotadoEventos($this, [['v' => 0, 'c' => 2]])->assertOk();
         agotadoEventos($this, [['v' => 0, 'c' => 2]], '10.0.0.2')->assertOk();

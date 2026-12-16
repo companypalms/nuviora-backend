@@ -148,8 +148,9 @@ class StorefrontCatalog
         $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min)
             ? ['companies' => $s['courier_companies'], 'stock' => StorefrontRules::stockShown($stock[$origin], $cap), 'city_id' => $origin] : null;
         // Lo agotado (dueño, 14/12/2026): lo que no alcanza ni para la oferta más chica sale «Agotado» y se cuenta si lo tocan.
-        // Un producto en testeo sin stock se pide igual: ahí no hay nada agotado
-        $soldOut = $s['show_sold_out'] && !$open;
+        // Un producto en testeo sin stock se pide igual: ahí no hay nada agotado. Recién publicado, lo que guardó el código de antes
+        // (30 segundos) no trae sus textos: sin ellos, como antes (la página diría «Carabobo · undefined»)
+        $soldOut = $s['show_sold_out'] && !$open && array_diff(StorefrontRules::SOLD_OUT_TEXTS, array_keys((array) ($base['texts'] ?? []))) === [];
         $inList = array_column($cities, 'id');
         $citiesOut = $soldOut ? array_values(array_map(fn ($c) => ['id' => (int) $c['id'], 'name' => $c['name']],
             array_filter($base['cities'], fn ($c) => !in_array($c['id'], $inList, true)))) : [];

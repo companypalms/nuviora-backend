@@ -145,6 +145,12 @@ final class StorefrontRules
     public const ORDER_ID_BASE = 9_000_000_000_000_000;
 
     /**
+     * Lo agotado: los textos que la página necesita para mostrarlo. Revisión (16/12/2026): recién publicado, lo del producto que
+     * guardó el código de antes (30 segundos) no los trae; sin ellos, la página no recibe lo agotado (se ve como antes).
+     */
+    public const SOLD_OUT_TEXTS = ['size_sold_out_msg', 'where_sold_out', 'where_sold_out_msg', 'where_sold_out_courier', 'courier_sold_out', 'courier_sold_out_msg'];
+
+    /**
      * Los textos del formulario de Releasit del dueño (captura del 19/11); cada producto puede cambiar los suyos.
      * `.169` (dueño, 2026-11-21): en pasos numerados (la oferta solo si hay varias); primero sus datos y su estado o ciudad,
      * y según eso la entrega y el pago: en las ciudades con delivery, pagar al recibir o ahora; en el resto del país, por
