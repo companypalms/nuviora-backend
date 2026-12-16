@@ -16,7 +16,8 @@ use Illuminate\Support\Str;
  *
  * Las reglas:
  * - Cuenta los pedidos CREADOS en el período (§1). Cancelados y rechazados = los que hoy están así (sin cambios ni
- *   devoluciones, que se cuentan aparte).
+ *   devoluciones, que se cuentan aparte), salvo la venta no reportada que el dueño le cobró a la agencia (.229): cuenta como
+ *   entregada, como en el resto del Panel.
  * - El motivo, el momento y quién canceló salen de la última cancelación del pedido (order_cancellations). Las de antes
  *   del 29/10/2026 no tienen motivo de la lista; las más viejas pueden no tener ni el registro.
  * - El rechazo en puerta se agrupa por la última novedad que tuvo el pedido, con los nombres de las tres ventanas de
@@ -215,6 +216,11 @@ final class LossRules
             if ((float) $f['refunded'] > 0) {
                 $t['refunded'] += (float) $f['refunded'];
                 $t['refunded_orders']++;
+            }
+            // La venta no reportada que el dueño le cobró a la agencia (.229) sigue «Rechazado» o «Cancelado», pero el cliente sí
+            // lo recibió: el Panel la cuenta como entregada (Ventas, Dinero), así que aquí no es un rechazo ni una cancelación
+            if ($f['outcome'] === SalesRules::DELIVERED) {
+                continue;
             }
             if ($f['status'] === OrderStatus::RECHAZADO) {
                 $t['rejected']++;

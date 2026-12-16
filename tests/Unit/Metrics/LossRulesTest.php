@@ -128,6 +128,26 @@ describe('¿Por qué no lo recibieron?', function () use ($week, $order, $cancel
     it('sin rechazos ni cancelados después de salir, la lista vacía', function () use ($week, $order) {
         expect(LossRules::compute([$order('Entregado')], $week)['door'])->toBe([]);
     });
+
+    // Revisión: la venta no reportada que el dueño le cobró a la agencia (.229: orders.unreported_sale_at) queda «Rechazado» o
+    // «Cancelado», pero el Panel la cuenta como entregada (outcome delivered: Ventas, Dinero y el historial del cliente). Pérdidas
+    // la contaba además como que el cliente no lo recibió: justo el caso «Dice que sí se lo entregaron».
+    it('la venta no reportada cobrada no es un rechazo ni una cancelación', function () use ($week, $order, $cancel) {
+        $sold = ['outcome' => 'delivered', 'shipping' => 3];
+        $r = LossRules::compute([
+            $order('Rechazado', $sold + ['rejection_reason' => 'dice_entregado', 'novedad_type' => 'No atendió']),
+            $cancel('dice_entregado', 'Novedades', 'Vendedor', 'user', $sold),
+            $order('Rechazado', ['rejection_reason' => 'sin_dinero', 'shipping' => 3]),
+            $cancel('no_estaba', 'Novedades', 'Vendedor', 'user', ['shipping' => 3]),
+        ], $week);
+
+        expect($r['totals'])->toMatchArray(['created' => 4, 'rejected' => 1, 'cancelled' => 1, 'failed_orders' => 2, 'failed_shipping' => 6.0])
+            ->and(array_map(fn ($x) => [$x['key'], $x['rejected'], $x['cancelled']], $r['door']))->toBe([['sin_dinero', 1, 0], ['no_estaba', 0, 1]])
+            ->and(array_column($r['reasons'], 'count', 'key'))->toBe(['no_estaba' => 1])
+            ->and(array_column($r['novelties'], 'count', 'label'))->toBe(['Sin novedad registrada' => 1])
+            ->and(array_column($r['who'], 'count', 'key'))->toBe(['seller' => 1])
+            ->and(array_column($r['latest'], 'category'))->toBe(['No contesta o no estaba']);
+    });
 });
 
 // .249 (negocio-6; secciones/panel-y-reportes › regla 80): ¿por qué cambian o devuelven? Por motivo, en el orden fijo de
