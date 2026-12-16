@@ -9,8 +9,9 @@ use Illuminate\Support\Facades\Schema;
  * borrador de quien escribió su nombre y un WhatsApp válido en el formulario de la tienda y no lo envió. Guarda su nombre, su
  * WhatsApp, su oferta (y sus unidades: las ofertas cambian de número cuando el dueño las vuelve a guardar), su talla y su lugar,
  * de qué anuncio vino y un código corto para volver. **Nunca la dirección, los puntos de referencia, la cédula ni un pago: no
- * hay columnas para eso.** A los 7 días se borran sus datos personales y la fila queda para los números. Lo de los mensajes
- * (notified_at, sent) lo usa la 5B. Cada pedido del formulario guarda el borrador con el que volvió (draft_id).
+ * hay columnas para eso.** A los 7 días se borran sus datos personales (su nombre, su WhatsApp, las cookies de Meta, la visita y
+ * el clic del anuncio que va en sus direcciones) y la fila queda para los números. Lo de los mensajes (notified_at, sent) lo usa
+ * la 5B. Cada pedido del formulario guarda el borrador con el que volvió (draft_id).
  * Solo agrega: al volver atrás el código, la tabla y la columna se quedan sin uso.
  */
 return new class extends Migration
@@ -22,7 +23,7 @@ return new class extends Migration
                 $table->id();
                 $table->foreignId('product_id')->constrained('products')->cascadeOnDelete();
                 $table->string('code', 12)->unique();                       // para volver: 10 letras y números al azar
-                $table->string('visitor_id', 40)->nullable();
+                $table->string('visitor_id', 40)->nullable();               // null a los 7 días
                 $table->string('phone_last10', 10)->nullable()->index();    // null a los 7 días
                 $table->string('phone', 20)->nullable();                    // +584141234567; null a los 7 días
                 $table->string('name', 80)->nullable();                     // null a los 7 días
@@ -31,9 +32,9 @@ return new class extends Migration
                 $table->unsignedBigInteger('variant_id')->nullable();
                 $table->unsignedBigInteger('city_id')->nullable();          // a domicilio
                 $table->string('state', 60)->nullable();                    // por encomienda (el resto del país)
-                $table->string('landing_url', 500)->nullable();             // la primera página que vio, con las marcas del anuncio
-                $table->string('referrer', 500)->nullable();
-                $table->string('page_url', 500)->nullable();                // la página donde se fue
+                $table->string('landing_url', 500)->nullable();             // la primera página que vio, con las marcas del anuncio (sin el fbclid a los 7 días)
+                $table->string('referrer', 500)->nullable();                // solo el sitio a los 7 días
+                $table->string('page_url', 500)->nullable();                // la página donde se fue (sin el fbclid a los 7 días)
                 $table->string('fbp', 120)->nullable();                     // null a los 7 días
                 $table->string('fbc', 255)->nullable();                     // null a los 7 días
                 $table->timestamp('last_activity_at')->nullable();

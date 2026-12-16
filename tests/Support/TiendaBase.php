@@ -312,6 +312,6 @@ final class TiendaBase
         Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action', 40), $t->string('entity_type', 40),
             $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(),
             $t->timestamp('created_at')->nullable()]);
-        (require database_path('migrations/2026_12_15_232000_create_storefront_drafts.php'))->up();
+        (require database_path('migrations/2026_12_15_235000_create_storefront_drafts.php'))->up();
     }
 }
