@@ -56,6 +56,47 @@ class AttentionSuggestionController extends Controller
     /** Todo lo de la pantalla. */
     private function board(): array
     {
+        ['score' => $score, 'by_topic' => $byTopic, 'no_topic' => $noTopic] = self::measure();
+        $empty = ['used' => 0, 'edited' => 0, 'ignored' => 0];
+
+        $items = AttentionManualItem::query()
+            ->where(fn ($q) => $q->whereIn('status', [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED])->orWhereIn('id', array_keys($byTopic) ?: [0]))
+            ->get(['id', 'kind', 'topic', 'product_id', 'status']);
+        $names = $this->productNames($items->pluck('product_id')->filter()->unique()->all());
+        $topics = $items->map(fn (AttentionManualItem $i) => ['id' => (int) $i->id, 'topic' => (string) $i->topic, 'kind' => (string) $i->kind,
+            'product' => $i->product_id ? ($names[$i->product_id] ?? null) : null] + ($byTopic[$i->id] ?? $empty) + ['ready' => self::ready($byTopic[$i->id] ?? $empty)])
+            ->sort(fn ($a, $b) => ($b['used'] + $b['edited'] + $b['ignored']) <=> ($a['used'] + $a['edited'] + $a['ignored']) ?: $a['id'] <=> $b['id'])
+            ->values()->all();
+
+        $settings = ReplySuggester::settings();
+
+        return [
+            'mode' => ReplySuggester::mode(),
+            'settings' => $settings,
+            'daily_range' => [ReplySuggester::DAILY_MIN, ReplySuggester::DAILY_MAX],
+            'switched' => $this->switched(),
+            'approved_topics' => AttentionManualItem::whereIn('status', [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED])->count(),
+            'today' => $this->today() + ['daily' => $settings['daily']],
+            'days' => self::DAYS,
+            'goal' => ['uses' => self::READY_USES, 'rate' => self::READY_RATE],
+            'score' => $score,
+            'topics' => $topics,
+            'no_topic' => $noTopic,
+            'blocked' => AttentionSuggestion::where('status', AttentionSuggestion::BLOCKED)->orderByDesc('id')->limit(5)->get()
+                ->map(fn (AttentionSuggestion $s) => ['id' => (int) $s->id, 'at' => $s->created_at?->toIso8601String(), 'reason' => $s->reason, 'text' => $s->raw_text])
+                ->values()->all(),
+        ];
+    }
+
+    /**
+     * Lo que hicieron las vendedoras con las sugerencias de los últimos DAYS días: en total (tal cual, cambiadas, ignoradas y
+     * aparte las pendientes, frenadas, sin respuesta y fallidas), por tema del manual y sin tema. Lo usa también la pestaña
+     * «Atiende sola» (etapa D) como guía para elegir qué temas suelta.
+     *
+     * @return array{score: array<string, int>, by_topic: array<int, array{used: int, edited: int, ignored: int}>, no_topic: array{used: int, edited: int, ignored: int}}
+     */
+    public static function measure(): array
+    {
         $rows = AttentionSuggestion::where('created_at', '>=', now()->subDays(self::DAYS))->get(['id', 'status', 'outcome', 'item_ids']);
         $score = ['used' => 0, 'edited' => 0, 'ignored' => 0, 'pending' => 0, 'blocked' => 0, 'none' => 0, 'failed' => 0];
         $empty = ['used' => 0, 'edited' => 0, 'ignored' => 0];
@@ -86,33 +127,7 @@ class AttentionSuggestionController extends Controller
             }
         }
 
-        $items = AttentionManualItem::query()
-            ->where(fn ($q) => $q->whereIn('status', [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED])->orWhereIn('id', array_keys($byTopic) ?: [0]))
-            ->get(['id', 'kind', 'topic', 'product_id', 'status']);
-        $names = $this->productNames($items->pluck('product_id')->filter()->unique()->all());
-        $topics = $items->map(fn (AttentionManualItem $i) => ['id' => (int) $i->id, 'topic' => (string) $i->topic, 'kind' => (string) $i->kind,
-            'product' => $i->product_id ? ($names[$i->product_id] ?? null) : null] + ($byTopic[$i->id] ?? $empty) + ['ready' => self::ready($byTopic[$i->id] ?? $empty)])
-            ->sort(fn ($a, $b) => ($b['used'] + $b['edited'] + $b['ignored']) <=> ($a['used'] + $a['edited'] + $a['ignored']) ?: $a['id'] <=> $b['id'])
-            ->values()->all();
-
-        $settings = ReplySuggester::settings();
-
-        return [
-            'mode' => ReplySuggester::mode(),
-            'settings' => $settings,
-            'daily_range' => [ReplySuggester::DAILY_MIN, ReplySuggester::DAILY_MAX],
-            'switched' => $this->switched(),
-            'approved_topics' => AttentionManualItem::whereIn('status', [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED])->count(),
-            'today' => $this->today() + ['daily' => $settings['daily']],
-            'days' => self::DAYS,
-            'goal' => ['uses' => self::READY_USES, 'rate' => self::READY_RATE],
-            'score' => $score,
-            'topics' => $topics,
-            'no_topic' => $noTopic,
-            'blocked' => AttentionSuggestion::where('status', AttentionSuggestion::BLOCKED)->orderByDesc('id')->limit(5)->get()
-                ->map(fn (AttentionSuggestion $s) => ['id' => (int) $s->id, 'at' => $s->created_at?->toIso8601String(), 'reason' => $s->reason, 'text' => $s->raw_text])
-                ->values()->all(),
-        ];
+        return ['score' => $score, 'by_topic' => $byTopic, 'no_topic' => $noTopic];
     }
 
     /**
