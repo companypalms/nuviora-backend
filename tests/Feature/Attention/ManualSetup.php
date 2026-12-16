@@ -55,6 +55,10 @@ function mdaBase(): void
         $t->boolean('is_active')->default(true), $t->timestamps()]);
     Schema::create('storefront_designs', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->json('texts')->nullable(), $t->json('colors')->nullable(),
         $t->string('font')->nullable(), $t->unsignedTinyInteger('radius')->nullable(), $t->text('custom_css')->nullable(), $t->timestamps()]);
+    // La venta extra (2B): la configuración del formulario la lee (StorefrontCatalog::extraFor); aquí no hay ninguna
+    Schema::create('storefront_extras', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('extra_product_id'),
+        $t->unsignedTinyInteger('units')->default(1), $t->decimal('discount_pct', 5, 2)->default(0), $t->string('title', 120)->nullable(),
+        $t->boolean('is_active')->default(false), $t->timestamps()]);
     Schema::create('whatsapp_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('client_id')->nullable(),
         $t->string('message_id')->nullable(), $t->text('body')->nullable(), $t->boolean('is_from_client')->default(false), $t->string('message_type')->nullable(),
         $t->string('template_name')->nullable(), $t->string('status')->nullable(), $t->integer('error_code')->nullable(), $t->string('error_reason')->nullable(),

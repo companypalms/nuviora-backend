@@ -81,6 +81,10 @@ beforeEach(function () {
         $t->boolean('is_active')->default(true), $t->timestamps()]);
     Schema::create('storefront_designs', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->json('texts')->nullable(), $t->json('colors')->nullable(),
         $t->string('font')->nullable(), $t->unsignedTinyInteger('radius')->nullable(), $t->text('custom_css')->nullable(), $t->timestamps()]);
+    // La venta extra (2B): la configuración del formulario la lee (StorefrontCatalog::extraFor); aquí no hay ninguna
+    Schema::create('storefront_extras', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('extra_product_id'),
+        $t->unsignedTinyInteger('units')->default(1), $t->decimal('discount_pct', 5, 2)->default(0), $t->string('title', 120)->nullable(),
+        $t->boolean('is_active')->default(false), $t->timestamps()]);
     Schema::create('landings', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id')->nullable(), $t->char('url_hash', 40), $t->string('url', 1000), $t->string('name')->nullable(),
         $t->string('angle_code')->nullable(), $t->text('notes')->nullable(), $t->timestamp('first_seen_at')->nullable(), $t->unsignedBigInteger('updated_by')->nullable(), $t->timestamps()]);
     Schema::create('meta_ads', fn ($t) => [$t->id(), $t->string('meta_id'), $t->string('campaign_meta_id')->nullable(), $t->timestamps()]);

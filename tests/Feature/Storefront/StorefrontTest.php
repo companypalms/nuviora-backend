@@ -2435,7 +2435,7 @@ describe('La venta extra (2B)', function () {
     });
 
     it('apagarla siempre se puede: aunque al producto de la venta extra le pongan tallas o le quiten el precio; prenderla pide todo', function () {
-        auditoria234();
+        auditoria242();
         Sanctum::actingAs(User::find(1));
         $put = fn (array $x) => $this->putJson('/api/store-form/products/7/extra', $x + ['extra_product_id' => 8, 'units' => 1, 'discount_pct' => 20, 'title' => '', 'is_active' => false]);
         DB::table('product_variants')->insert(['product_id' => 8, 'title' => 'Azul', 'is_active' => true]);
@@ -2538,7 +2538,7 @@ describe('La venta extra (2B)', function () {
     });
 
     it('en tu panel: se guarda con su producto, unidades, % y «Activa»; lo que no se puede elegir dice por qué; apagarla siempre se puede', function () {
-        auditoria234();
+        auditoria242();
         Sanctum::actingAs(User::find(1));
         DB::table('storefront_extras')->delete();
         DB::table('products')->insert([['id' => 9, 'title' => 'CAMISA', 'showable_name' => 'Camisa', 'product_id' => 7558901, 'price' => 12],
