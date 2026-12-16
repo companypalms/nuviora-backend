@@ -2114,7 +2114,7 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
 
     it('en «Ajustes»: viene prendido, se apaga, queda en la auditoría y la página lo lee; sin la clave (un panel viejo) no cambia', function () {
         tablas168();
-        auditoria234();
+        auditoria242();
         Sanctum::actingAs(User::find(1));
         $r = $this->getJson('/api/store-form')->assertOk();
         expect($r->json('settings.offers_by_city'))->toBeTrue();
