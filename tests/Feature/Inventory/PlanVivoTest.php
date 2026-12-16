@@ -675,6 +675,34 @@ describe('los traslados de «Por conseguir» se crean al registrar la compra', f
             ->and($r->json('message'))->toContain('10 piezas no dicen su talla: los traslados de M no se crearon.')
             ->and(DB::table('forecast_transfer_recommendations')->where('forecast_id', $this->plan)->orderBy('id')->get()->map(fn ($x) => $x->built_at !== null)->all())->toBe([true, true, false]);
     });
+
+    it('.249: mientras su compra está por llegar no salen como «traslados olvidados»; 3 días después de recibirla, sí, con «Salió»', function () {
+        $compra = pcCompra($this, [601 => 20, 602 => 10])->json('purchase.id');
+        Carbon::setTestNow(now()->addDays(6)); // llegaba en 2 días: 4 de atraso, todavía se espera (el tope es 7)
+        expect(app(InventoryTransfers::class)->forgotten())->toBe([]);
+
+        $this->postJson("/api/finance/purchases/{$compra}/receive", ['quantity' => 30, 'variants' => [601 => 20, 602 => 10], 'total_amount' => 150,
+            'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30'])->assertOk();
+        Carbon::setTestNow(now()->addDays(3)->subHour());
+        expect(app(InventoryTransfers::class)->forgotten())->toBe([]); // recibida hace menos de 3 días
+
+        Carbon::setTestNow(now()->addHours(2));
+        $rows = collect(app(InventoryTransfers::class)->forgotten());
+        expect($rows->map(fn ($r) => [$r['to'], $r['units'], $r['purchase_id'], $r['action'], $r['can_act'], $r['days']])->all())->toBe([
+            ['Bodega Agencia: PYP', 18, $compra, 'dispatch', true, 3],   // van a agencias: «Salió» (ellas los cuentan al llegar)
+            ['Bodega Agencia: Dalgo', 4, $compra, 'dispatch', true, 3],
+        ]);
+    });
+
+    it('.249: si se cancela su compra, sus traslados salen como olvidados y solo se pueden cancelar', function () {
+        $compra = pcCompra($this, [601 => 20, 602 => 10])->json('purchase.id');
+        app(\App\Services\Finance\InventoryPurchases::class)->cancel(\App\Models\InventoryPurchase::findOrFail($compra), 'No la vendieron');
+        Carbon::setTestNow(now()->addDays(3)->addHour()); // 3 días desde que se crearon
+        $rows = collect(app(InventoryTransfers::class)->forgotten());
+        expect($rows->pluck('can_act')->all())->toBe([false, false])
+            ->and($rows->pluck('can_cancel')->all())->toBe([true, true])
+            ->and($rows->first()['act_why'])->toBe("La compra #{$compra} se canceló: este traslado ya no puede salir. Cancélalo.");
+    });
 });
 
 it('«Llega a» sin proveedor con el interruptor encendido: el aviso del plan dice que sus traslados se crean solos (ajuste del dueño 1)', function () {
