@@ -101,6 +101,15 @@ class WhatsAppDeliveryStatus
             if ($live) {
                 event(new WhatsappMessageStatus($message));
             }
+            // El formulario sin terminar (5B): Meta avisa después si el cliente no quiere marketing de empresas (131050: como un
+            // «No, gracias») o si el número no tiene WhatsApp (131026: la tanda termina)
+            if ($message->status === 'failed' && \App\Services\Storefront\AbandonedMessages::isTemplate($message->template_name)) {
+                try {
+                    app(\App\Services\Storefront\AbandonedMessages::class)->onFailedStatus($message);
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+            }
         }
 
         return $changed;

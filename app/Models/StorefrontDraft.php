@@ -32,8 +32,23 @@ class StorefrontDraft extends Model
     /** Quedó abierto más de 7 días (no debería pasar: el comando lo cierra a los 15 minutos). */
     public const VENCIDO = 'vencido';
 
+    /**
+     * 5B: se fue y le tocó el grupo que no recibe mensajes (1 de cada 5, hasta juntar 50), para saber cuántos vuelven solos. Si
+     * pide, sigue «control» (con su pedido): así se cuenta en su grupo.
+     */
+    public const CONTROL = 'control';
+
+    /** 5B: se le escribió y contestó por WhatsApp (lo atiende una persona; los mensajes se paran). Si pide, «recuperado». */
+    public const CONTESTO = 'contesto';
+
+    /** 5B: tocó «No, gracias» (o tiene el marketing bloqueado en WhatsApp): nunca más estos mensajes a ese teléfono. */
+    public const NO_QUIERE = 'no_quiere';
+
     /** Por qué quedó bloqueado (lo manda la página: el primero que pasó). */
     public const BLOCKED_REASONS = ['send_failed', 'contact', 'fallback', 'limite', 'stock'];
+
+    /** 5B: el número no tiene WhatsApp (Meta lo avisa con el error 131026): la tanda termina. */
+    public const NO_WHATSAPP = 'sin_whatsapp';
 
     protected $fillable = ['product_id', 'code', 'visitor_id', 'phone_last10', 'phone', 'name', 'offer_id', 'units', 'variant_id', 'city_id', 'state',
         'landing_url', 'referrer', 'page_url', 'fbp', 'fbc', 'last_activity_at', 'status', 'blocked_reason', 'abandoned_at', 'order_id', 'ordered_at',
@@ -57,5 +72,17 @@ class StorefrontDraft extends Model
     public function messaged(): bool
     {
         return is_array($this->sent) && $this->sent !== [];
+    }
+
+    /** 5B: el mensaje n que ya salió ({n, template, message_id, wa_id, at}), o null. */
+    public function sentMessage(int $n): ?array
+    {
+        foreach (is_array($this->sent) ? $this->sent : [] as $m) {
+            if ((int) ($m['n'] ?? 0) === $n) {
+                return $m;
+            }
+        }
+
+        return null;
     }
 }

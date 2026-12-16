@@ -47,7 +47,19 @@ class ExternalWhatsAppController extends Controller
             // message_type allows n8n to override. Default: outgoing_automated_message
             // Use 'outgoing_agent_message' only when a human is manually triggering via n8n
             'message_type'  => 'nullable|string|in:outgoing_agent_message,outgoing_automated_message',
+            // El formulario sin terminar (5B): el código del formulario; el sistema decide si sale y arma él la plantilla
+            'borrador'      => 'nullable|string|max:12',
         ]);
+
+        // El formulario sin terminar (5B): el sistema tiene la última palabra (también el horario, los domingos y los feriados)
+        // y nunca crea «Cliente Externo». Si no puede, 409 con el motivo y no sale nada
+        if ($request->filled('borrador')) {
+            $template = $request->input('template_name') ?? (is_array($request->input('template')) ? ($request->input('template')['name'] ?? null) : null);
+            [$code, $payload] = app(\App\Services\Storefront\AbandonedMessages::class)
+                ->send((string) $request->input('borrador'), is_string($template) ? $template : null, $request->input('phone') ?? $request->input('to'));
+
+            return response()->json($payload, $code);
+        }
 
         // Resolve message_type — default is automated (templates/n8n automations)
         $messageType = $request->input('message_type', WhatsappMessage::TYPE_AUTOMATED);
@@ -634,6 +646,24 @@ class ExternalWhatsAppController extends Controller
         $key = $category->category !== null && $category->category !== '' ? (string) $category->category : null;
 
         return ['category' => $key, 'label' => $key !== null ? (\App\Services\Orders\Cancellations::CATEGORIES[$key] ?? null) : null];
+    }
+
+    /**
+     * El formulario sin terminar (5B): lo que n8n pregunta antes de cada mensaje. GET /sin-terminar?codigo=K7P2QX9MHA&mensaje=1:
+     * si puede salir ese mensaje (y si no, por qué), cuál sigue, lo que ya salió, cuándo se fue, su primer nombre, su WhatsApp,
+     * el producto y el horario de la agencia de su ciudad (las llaves client y agency, como check-window). Nada más del cliente.
+     */
+    public function abandoned(Request $request)
+    {
+        $request->validate(['codigo' => 'required|string|max:12', 'mensaje' => 'nullable|integer|min:1|max:5']);
+        $draft = \App\Services\Storefront\AbandonedMessages::find($request->input('codigo'));
+        if ($draft === null) {
+            return response()->json(['success' => false, 'puede' => false, 'motivo' => 'no_existe',
+                'motivo_texto' => \App\Services\Storefront\AbandonedMessages::REASONS['no_existe']], 404);
+        }
+
+        return response()->json(app(\App\Services\Storefront\AbandonedMessages::class)
+            ->forN8n($draft, $request->filled('mensaje') ? (int) $request->input('mensaje') : null));
     }
 
     /**

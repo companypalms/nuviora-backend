@@ -46,6 +46,7 @@ final class DayPlan
         'cash_without_account' => ['priority' => 'normal', 'minutes' => 10], // .250
         'ai_failures' => ['priority' => 'alta', 'minutes' => 5], // .234: la IA falló hoy
         'receipts_reader' => ['priority' => 'alta', 'minutes' => 5], // .234: el lector de comprobantes no está corriendo
+        'abandoned_messages' => ['priority' => 'alta', 'minutes' => 5], // el formulario sin terminar (5B): solo el día que hay algo
         'store_chat_callbacks' => ['priority' => 'alta', 'minutes' => 10],
         'store_down' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: la landing que no abre
         'store_domain' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: el dominio por vencer

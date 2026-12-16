@@ -196,6 +196,19 @@ class WhatsAppWebhookController extends Controller
                 ]);
             }
 
+            // El formulario sin terminar (5B): «No, gracias» para todo. Se anota ANTES del reparto y sin anotar que escribió
+            // (last_whatsapp_received_at): no se le busca vendedora, ni ahora ni con «Repartir al abrir», y el chat no va a
+            // «Atención» (no hay nada que hacer). Si algo de esto falla, el mensaje sigue el camino de siempre
+            try {
+                if (\App\Services\Storefront\AbandonedMessages::isNoThanks($buttonId, $buttonText, $contextId)) {
+                    app(\App\Services\Storefront\AbandonedMessages::class)->noThanks($client, $from, $buttonId, $messageId, $body);
+
+                    return response()->json(['status' => 'success']);
+                }
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('WA_HOOK_ABANDONED_NO_THANKS_ERROR: ' . $e->getMessage());
+            }
+
             // REGLA DE ASIGNACIÓN POR NÚMERO DE ORDEN EN EL MENSAJE
             // 🛑 Solo reasignar si hay alguna tienda abierta ahora mismo.
             // .182: una ubicación ("📍 Ubicación: …maps?q=10.4806,…") no trae un número de pedido: sus cifras no reasignan el chat
@@ -259,6 +272,14 @@ class WhatsAppWebhookController extends Controller
                 \Illuminate\Support\Facades\Log::error('WA_HOOK_DELIVERY_CHECK_ERROR: ' . $e->getMessage());
             }
             
+            // El formulario sin terminar (5B): si le escribimos por un formulario sin terminar, la tanda se para y, una vez, una
+            // línea gris del sistema antes de su mensaje dice qué dejó (que toque «Terminar mi pedido»)
+            try {
+                app(\App\Services\Storefront\AbandonedMessages::class)->onReply($client, $from);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('WA_HOOK_ABANDONED_REPLY_ERROR: ' . $e->getMessage());
+            }
+
             // Save Message — always mark as incoming_message (activates requires_attention)
             $msg = WhatsappMessage::updateOrCreate(['message_id' => $messageId], [
                 'order_id'       => $orderId,

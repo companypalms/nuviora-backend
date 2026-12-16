@@ -41,8 +41,15 @@ final class StorefrontDrafts
     /** El último pedido (orders.id) que ya se miró para cerrar borradores. */
     public const CURSOR_KEY = 'storefront:drafts:orders_cursor';
 
-    /** Los que todavía esperan su pedido. */
-    private const WAITING = [StorefrontDraft::ABIERTO, StorefrontDraft::SIN_TERMINAR, StorefrontDraft::BLOQUEADO];
+    /**
+     * Los que todavía esperan su pedido. 5B: también el grupo sin mensajes, el que contestó y el que dijo «No, gracias» (si
+     * piden, su pedido queda unido para los números).
+     */
+    private const WAITING = [StorefrontDraft::ABIERTO, StorefrontDraft::SIN_TERMINAR, StorefrontDraft::BLOQUEADO,
+        StorefrontDraft::CONTROL, StorefrontDraft::CONTESTO, StorefrontDraft::NO_QUIERE];
+
+    /** 5B: los que ya se fueron (el que vuelve a escribir sin el código sigue en el suyo: no cuenta dos veces ni cambia de grupo). */
+    private const LEFT = [StorefrontDraft::SIN_TERMINAR, StorefrontDraft::CONTROL, StorefrontDraft::CONTESTO, StorefrontDraft::NO_QUIERE];
 
     /**
      * Lo que el cliente va escribiendo (la página ya pasó la firma y el campo escondido). Devuelve el borrador, o null si no
@@ -83,7 +90,7 @@ final class StorefrontDrafts
                         ->where('created_at', '>=', now()->subDays(StorefrontRules::DRAFT_DAYS))
                         ->where(fn ($q) => $q->where(fn ($q) => $q->whereIn('status', [StorefrontDraft::ABIERTO, StorefrontDraft::BLOQUEADO])
                             ->where(fn ($q) => $q->where('phone_last10', $last10)->when($visitor !== null, fn ($q) => $q->orWhere('visitor_id', $visitor))))
-                            ->orWhere(fn ($q) => $q->where('status', StorefrontDraft::SIN_TERMINAR)->where('phone_last10', $last10)))
+                            ->orWhere(fn ($q) => $q->whereIn('status', self::LEFT)->where('phone_last10', $last10)))
                         ->latest('id')->first();
                 if ($draft === null) {
                     return StorefrontDraft::create($fields + $origin + ['product_id' => $product->id, 'code' => $this->newCode(), 'visitor_id' => $visitor,
@@ -277,6 +284,12 @@ final class StorefrontDrafts
                 }
                 $d->forceFill(['status' => StorefrontDraft::SIN_TERMINAR, 'abandoned_at' => $now])->save();
                 $out['abandoned']++;
+                // 5B: el grupo sin mensajes o el aviso a n8n (si falla, el borrador igual quedó «sin terminar»)
+                try {
+                    app(AbandonedMessages::class)->onAbandoned($d);
+                } catch (\Throwable $e) {
+                    report($e);
+                }
             });
         // a los 7 días: su nombre, su WhatsApp, las cookies de Meta y la visita; de sus direcciones, el clic del anuncio (fbclid, el
         // mismo de fbc) y lo demás que no es la campaña; del sitio de donde vino, solo el sitio. Quedan la página y la campaña
@@ -339,12 +352,17 @@ final class StorefrontDrafts
         return $o !== null ? [(int) $o->id, Carbon::parse($o->created_at)] : null;
     }
 
-    /** Lo cierra con su pedido: se había ido → volvió (solo, o por el mensaje); bloqueado sigue bloqueado (sabemos que entró después). */
+    /**
+     * Lo cierra con su pedido: se había ido → volvió (solo, o por el mensaje); bloqueado sigue bloqueado (sabemos que entró
+     * después). 5B: el que contestó un mensaje y pidió, «recuperado»; el grupo sin mensajes y el que dijo «No, gracias» siguen
+     * en el suyo, con su pedido (para los números).
+     */
     private function close(StorefrontDraft $d, int $orderId, \DateTimeInterface $at): void
     {
         $status = match ($d->status) {
             StorefrontDraft::SIN_TERMINAR => $d->messaged() ? StorefrontDraft::RECUPERADO : StorefrontDraft::PIDIO,
-            StorefrontDraft::BLOQUEADO => StorefrontDraft::BLOQUEADO,
+            StorefrontDraft::CONTESTO => StorefrontDraft::RECUPERADO,
+            StorefrontDraft::BLOQUEADO, StorefrontDraft::CONTROL, StorefrontDraft::NO_QUIERE => $d->status,
             default => StorefrontDraft::PIDIO,
         };
         $d->forceFill(['order_id' => $orderId, 'ordered_at' => $at, 'status' => $status])->save();

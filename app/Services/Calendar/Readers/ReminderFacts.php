@@ -165,6 +165,12 @@ class ReminderFacts
         if ($inventory !== null) {
             $facts['inventory'] = $inventory;
         }
+        // El formulario sin terminar (5B): el freno, una plantilla pausada y el veredicto (si falla, el recordatorio no sale)
+        try {
+            $facts['abandoned_messages'] = app(\App\Services\Storefront\AbandonedMessages::class)->alerts();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .161: los clientes del chat que dejaron su WhatsApp (si falla, el recordatorio no sale)
         try {
             $facts['store_chat_callbacks'] = \App\Services\StoreChat\StoreChatCallbacks::forCalendar($now);

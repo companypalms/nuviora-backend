@@ -171,8 +171,22 @@ class ClientTemplates
         $body = (string) ($components->firstWhere('type', 'BODY')['text'] ?? '');
         preg_match_all('/\{\{\s*(\d+)\s*\}\}/', $body, $m);
         $vars = count(array_unique($m[1]));
-        if ($vars !== self::VARIABLES[$name]) {
-            return ['active' => false, 'status' => "La plantilla en Meta tiene {$vars} variables y el sistema le manda " . self::VARIABLES[$name] . ': revísala.'];
+        $expected = self::variables($name);
+        if ($vars !== $expected) {
+            return ['active' => false, 'status' => "La plantilla en Meta tiene {$vars} variables y el sistema le manda {$expected}: revísala."];
+        }
+        // El formulario sin terminar (5B): «Terminar mi pedido» (el enlace con el código al final) y «No, gracias», en ese orden. Si
+        // no, el botón no abre su formulario o «No, gracias» no llega con su código: no se usa hasta que estén así
+        if (\App\Services\Storefront\AbandonedMessages::isTemplate($name)) {
+            $b = collect($components->firstWhere('type', 'BUTTONS')['buttons'] ?? [])->values();
+            $ok = $b->count() === 2
+                && strtoupper((string) ($b[0]['type'] ?? '')) === 'URL' && trim((string) ($b[0]['text'] ?? '')) === \App\Services\Storefront\AbandonedMessages::BUTTON_URL
+                && preg_match('#/tienda/volver/\{\{1\}\}$#', trim((string) ($b[0]['url'] ?? '')))
+                && strtoupper((string) ($b[1]['type'] ?? '')) === 'QUICK_REPLY' && trim((string) ($b[1]['text'] ?? '')) === \App\Services\Storefront\AbandonedMessages::BUTTON_NO;
+            if (!$ok) {
+                return ['active' => false, 'status' => 'Los botones en Meta deben ser «' . \App\Services\Storefront\AbandonedMessages::BUTTON_URL
+                    . '» (Visitar sitio web, dinámico, con …/tienda/volver/{{1}}) y «' . \App\Services\Storefront\AbandonedMessages::BUTTON_NO . '» (Respuesta rápida), en ese orden.'];
+            }
         }
         if ($name === self::QUESTION) {
             $buttons = collect($components->firstWhere('type', 'BUTTONS')['buttons'] ?? [])->where('type', 'QUICK_REPLY')->pluck('text')
@@ -191,10 +205,29 @@ class ClientTemplates
         return ['active' => true, 'status' => 'Activa en Meta.', 'text' => $body, 'language' => (string) ($template['language'] ?? 'es')];
     }
 
+    /** Cuántas variables manda el sistema en esa plantilla (también las del formulario sin terminar, la 5B). */
+    public static function variables(string $name): int
+    {
+        if (isset(self::VARIABLES[$name])) {
+            return self::VARIABLES[$name];
+        }
+        $n = \App\Services\Storefront\AbandonedMessages::numberOf($name);
+
+        return $n !== null ? 2 : 0;
+    }
+
+    /** El texto aprobado de una plantilla (si Meta no deja leer el suyo). */
+    public static function approvedText(string $name): string
+    {
+        $n = \App\Services\Storefront\AbandonedMessages::numberOf($name);
+
+        return self::TEXTS[$name] ?? ($n !== null ? \App\Services\Storefront\AbandonedMessages::TEMPLATES[$n]['text'] : '');
+    }
+
     /** El texto que le llegó, con las variables puestas (el de Meta si se pudo leer; si no, el aprobado). */
     public function render(string $name, array $params): string
     {
-        $text = (string) ($this->status($name)['text'] ?? '') ?: self::TEXTS[$name];
+        $text = (string) ($this->status($name)['text'] ?? '') ?: self::approvedText($name);
 
         return preg_replace_callback('/\{\{\s*(\d+)\s*\}\}/', fn ($m) => $params[(int) $m[1] - 1] ?? '', $text);
     }

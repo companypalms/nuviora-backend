@@ -93,7 +93,13 @@ final class StorefrontRules
         // Ofertas por ciudad (dueño, 15/12/2026): manda la ciudad del cliente; prendido de entrada (apagado, como antes)
         'offers_by_city' => true,
         // El formulario sin terminar (5A): «Guardar el formulario sin terminar», apagado de entrada
-        'abandoned_on' => false];
+        'abandoned_on' => false,
+        // El formulario sin terminar (5B): «Escribirle por WhatsApp (n8n)», apagado de entrada (no se prende sin las 2 plantillas
+        // «Activa» en Meta); desde cuándo está prendido (el freno solo cuenta lo de después); el tope del día; lo que cobra Meta
+        // por cada mensaje de marketing (USD, lo pone el dueño de su factura; vacío = no se inventa el costo); el grupo sin
+        // mensajes (1 de cada 5 hasta juntar 50); el freno que lo apagó solo; y el día en que el veredicto quedó listo
+        'abandoned_whatsapp_on' => false, 'abandoned_whatsapp_since' => null, 'abandoned_daily_max' => 100, 'abandoned_price_usd' => null,
+        'abandoned_control' => true, 'abandoned_brake' => null, 'abandoned_verdict_at' => null];
 
     /** El formulario sin terminar (5A): tantos minutos sin tocar el formulario y sin pedido = «sin terminar». */
     public const ABANDONED_MINUTES = 15;
@@ -294,6 +300,17 @@ final class StorefrontRules
             'offers_by_city' => (bool) ($raw['offers_by_city'] ?? $d['offers_by_city']),
             // El formulario sin terminar (5A): «Guardar el formulario sin terminar»
             'abandoned_on' => (bool) ($raw['abandoned_on'] ?? $d['abandoned_on']),
+            // El formulario sin terminar (5B): «Escribirle por WhatsApp (n8n)» y lo suyo
+            'abandoned_whatsapp_on' => (bool) ($raw['abandoned_whatsapp_on'] ?? $d['abandoned_whatsapp_on']),
+            'abandoned_whatsapp_since' => self::moment($raw['abandoned_whatsapp_since'] ?? null),
+            'abandoned_daily_max' => min(1000, max(10, (int) ($raw['abandoned_daily_max'] ?? $d['abandoned_daily_max']))),
+            'abandoned_price_usd' => isset($raw['abandoned_price_usd']) && is_numeric($raw['abandoned_price_usd']) && (float) $raw['abandoned_price_usd'] > 0
+                ? round(min(1, (float) $raw['abandoned_price_usd']), 4) : null,
+            'abandoned_control' => (bool) ($raw['abandoned_control'] ?? $d['abandoned_control']),
+            'abandoned_brake' => is_array($raw['abandoned_brake'] ?? null) && self::moment($raw['abandoned_brake']['at'] ?? null) !== null
+                ? ['at' => self::moment($raw['abandoned_brake']['at']), 'reason' => mb_substr((string) ($raw['abandoned_brake']['reason'] ?? ''), 0, 40),
+                    'text' => mb_substr((string) ($raw['abandoned_brake']['text'] ?? ''), 0, 300)] : null,
+            'abandoned_verdict_at' => self::moment($raw['abandoned_verdict_at'] ?? null),
         ];
     }
 
@@ -933,6 +950,12 @@ final class StorefrontRules
     public static function css(?string $css): string
     {
         return mb_substr(str_ireplace(['</style', '<script', '</script'], '', (string) $css), 0, 20000);
+    }
+
+    /** El formulario sin terminar (5B): un momento guardado en los ajustes, «AAAA-MM-DD HH:MM:SS»; lo demás → null. */
+    public static function moment(mixed $v): ?string
+    {
+        return is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $v) ? $v : null;
     }
 
     /** El formulario sin terminar: el código para volver, 10 letras y números al azar (imposible de adivinar). */

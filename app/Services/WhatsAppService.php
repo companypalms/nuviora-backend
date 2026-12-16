@@ -435,6 +435,28 @@ class WhatsAppService
         }
     }
 
+    /**
+     * El formulario sin terminar (5B): la nota del número de WhatsApp de la empresa en Meta (GREEN, YELLOW, RED o UNKNOWN),
+     * con el mismo permiso con que se leen las plantillas. Null si Meta no deja leerla (no se inventa).
+     */
+    public function phoneQuality(): ?string
+    {
+        if (!$this->accessToken || !$this->phoneNumberId) {
+            return null;
+        }
+        try {
+            $response = Http::withToken($this->accessToken)->withoutVerifying()->timeout(15)
+                ->get("{$this->baseUrl}/{$this->phoneNumberId}", ['fields' => 'quality_rating']);
+            $rating = $response->successful() ? strtoupper(trim((string) ($response->json('quality_rating') ?? ''))) : '';
+
+            return $rating !== '' ? $rating : null;
+        } catch (\Exception $e) {
+            Log::warning('WhatsApp Quality Exception', ['message' => $e->getMessage()]);
+
+            return null;
+        }
+    }
+
     private function cleanNumber($to)
     {
         $cleanTo = preg_replace('/[^0-9]/', '', $to);

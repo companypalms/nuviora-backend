@@ -68,6 +68,8 @@ Route::middleware('api_key')->prefix('external/whatsapp')->group(function () {
     Route::post('send', [\App\Http\Controllers\External\ExternalWhatsAppController::class, 'send']);
     Route::match(['get', 'post'], 'check-window', [\App\Http\Controllers\External\ExternalWhatsAppController::class, 'checkWindow']);
     Route::get('media-library', [\App\Http\Controllers\External\ExternalWhatsAppController::class, 'listMedia']);
+    // El formulario sin terminar (5B): lo que n8n pregunta antes de cada mensaje
+    Route::get('sin-terminar', [\App\Http\Controllers\External\ExternalWhatsAppController::class, 'abandoned']);
 });
 
 // Endpoints (limited.roles: el rider y el operador logístico solo llegan a lo suyo; ver RestrictLimitedRoles)
@@ -1000,6 +1002,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::middleware('role:Admin')->prefix('store-form')->group(function () {
         Route::get('/', [\App\Http\Controllers\StoreFormController::class, 'index']);
         Route::put('/settings', [\App\Http\Controllers\StoreFormController::class, 'saveSettings']);
+        // El formulario sin terminar (5B): los mensajes de WhatsApp, su tope, su precio y el grupo sin mensajes
+        Route::put('/sin-terminar', [\App\Http\Controllers\StoreFormController::class, 'saveAbandoned']);
         Route::put('/products/{product}/offers', [\App\Http\Controllers\StoreFormController::class, 'saveOffers'])->whereNumber('product');
         Route::put('/products/{product}/design', [\App\Http\Controllers\StoreFormController::class, 'saveDesign'])->whereNumber('product');
         // La venta extra de cada producto (dueño, 15/12/2026)

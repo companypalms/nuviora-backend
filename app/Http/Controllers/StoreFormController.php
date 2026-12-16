@@ -86,7 +86,50 @@ class StoreFormController extends Controller
             'experiment' => $kpis->experiment($ids),
             // El formulario sin terminar (5A): la tarjeta «Formularios sin terminar»
             'abandoned' => StorefrontDrafts::card($ids),
+            // La 5B: los mensajes de WhatsApp (si Meta no contesta, la tarjeta sale sin esta parte)
+            'abandoned_whatsapp' => rescue(fn () => app(\App\Services\Storefront\AbandonedMessages::class)->card($ids), null),
         ]);
+    }
+
+    /**
+     * El formulario sin terminar (5B), en la tarjeta: «Escribirle por WhatsApp (n8n)» (no se prende sin «Guardar el formulario
+     * sin terminar» ni sin las 2 plantillas «Activa» en Meta), el tope del día, lo que cobra Meta por cada mensaje (USD, de tu
+     * factura) y el grupo sin mensajes. Cada cambio queda en la auditoría.
+     */
+    public function saveAbandoned(Request $request)
+    {
+        $data = $request->validate([
+            'whatsapp_on' => 'sometimes|boolean',
+            'daily_max' => 'sometimes|integer|min:10|max:1000',
+            'price_usd' => 'sometimes|nullable|numeric|min:0|max:1',
+            'control' => 'sometimes|boolean',
+        ]);
+        $messages = app(\App\Services\Storefront\AbandonedMessages::class);
+        $before = StorefrontCatalog::settings();
+        $map = ['daily_max' => 'abandoned_daily_max', 'price_usd' => 'abandoned_price_usd', 'control' => 'abandoned_control'];
+        $in = [];
+        foreach ($map as $key => $setting) {
+            if (array_key_exists($key, $data)) {
+                $in[$setting] = $data[$key];
+            }
+        }
+        if ($in !== []) {
+            $saved = StorefrontCatalog::saveSettings($in);
+            foreach ($map as $setting) {
+                if ($before[$setting] !== $saved[$setting]) {
+                    \App\Models\InventoryAuditLog::record('storefront_' . $setting, 'setting', null, [$setting => $before[$setting]], [$setting => $saved[$setting]],
+                        'Cambiado en «Formulario de la tienda» › «Formularios sin terminar».');
+                }
+            }
+        }
+        if (array_key_exists('whatsapp_on', $data)) {
+            $error = $messages->setOn((bool) $data['whatsapp_on']);
+            abort_if($error !== null, 422, $error);
+        }
+        $s = StorefrontCatalog::settings();
+
+        return response()->json(['message' => $s['abandoned_whatsapp_on'] ? 'Guardado. Los mensajes del formulario sin terminar están prendidos.'
+            : 'Guardado. Los mensajes del formulario sin terminar están apagados.', 'abandoned_whatsapp' => $messages->card($s['product_ids'])]);
     }
 
     public function saveSettings(Request $request)
