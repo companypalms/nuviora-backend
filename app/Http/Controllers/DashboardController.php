@@ -122,93 +122,9 @@ class DashboardController extends Controller
             ->limit(5)
             ->get(['id', 'names']);
 
+        // panel-y-reportes-4 (dueño, 14/12/2026): fuera «Déficit de inventario» y «Stock bajo» (contaban distinto de la regla 42
+        // de inventario). El stock bajo es «Alertas de inventario» (GET /scm/dashboard), que ven el Admin, el Gerente y el Master.
         $statusSinStockId = Status::where('description', '=', 'Sin Stock')->value('id');
-        
-        // 📉 Inventory Deficit Analysis (Identify exactly what is blocking 'Sin Stock' orders)
-        $sinStockOrders = Order::where('status_id', '=', $statusSinStockId)
-            ->with(['products', 'agency'])
-            ->get();
-
-        $deficitByAgency = [];
-
-        foreach ($sinStockOrders as $order) {
-            $agency = $order->agency;
-            if (!$agency) continue;
-
-            $agencyId = $agency->id;
-            $agencyName = $agency->names ?? "Agencia #{$agencyId}";
-
-            if (!isset($deficitByAgency[$agencyId])) {
-                $deficitByAgency[$agencyId] = [
-                    'agency_id' => $agencyId,
-                    'agency_name' => $agencyName,
-                    'products' => []
-                ];
-            }
-
-            // Get warehouse for this agency
-            $warehouse = \App\Models\Warehouse::where('user_id', '=', $agencyId)->first();
-            
-            foreach ($order->products as $orderProduct) {
-                $productId = $orderProduct->product_id;
-                $productName = $orderProduct->title ?? $orderProduct->name ?? "Producto #{$productId}";
-
-                // Check stock in warehouse
-                $stock = 0;
-                if ($warehouse) {
-                    $inv = \App\Models\Inventory::where('warehouse_id', '=', $warehouse->id)
-                        ->where('product_id', '=', $productId)
-                        ->first();
-                    $stock = $inv ? (int) $inv->quantity : 0;
-                }
-
-                if ($stock < $orderProduct->quantity) {
-                    if (!isset($deficitByAgency[$agencyId]['products'][$productId])) {
-                        $deficitByAgency[$agencyId]['products'][$productId] = [
-                            'name' => $productName,
-                            'current_stock' => $stock,
-                            'total_required' => 0
-                        ];
-                    }
-                    $deficitByAgency[$agencyId]['products'][$productId]['total_required'] += $orderProduct->quantity;
-                }
-            }
-        }
-
-        $formattedDeficit = array_values(array_map(function($agency) {
-            $agency['products'] = array_values($agency['products']);
-            return $agency;
-        }, $deficitByAgency));
-
-        // 🛡️ Proactive Alert: Any product in any agency with 0 < qty < 15 units
-        $lowStockAlerts = [];
-        $activeWarehouses = \App\Models\Warehouse::where('is_active', true)->get();
-        $allProducts = \App\Models\Product::all();
-
-        foreach ($activeWarehouses as $wh) {
-            $warehouseProducts = [];
-            foreach ($allProducts as $prod) {
-                $inv = \App\Models\Inventory::where('warehouse_id', $wh->id)
-                    ->where('product_id', $prod->id)
-                    ->first();
-                
-                $qty = $inv ? (int) $inv->quantity : 0;
-
-                if ($qty > 0 && $qty < 15) {
-                    $warehouseProducts[] = [
-                        'name' => $prod->name ?? $prod->title ?? 'Producto',
-                        'quantity' => $qty
-                    ];
-                }
-            }
-
-            if (!empty($warehouseProducts)) {
-                $lowStockAlerts[] = [
-                    'warehouse_name' => $wh->name ?? 'Agencia',
-                    'products' => $warehouseProducts
-                ];
-            }
-        }
 
         return [
             'total_sales' => $totalSales,
@@ -217,9 +133,7 @@ class DashboardController extends Controller
                 'delivered' => $delivered,
                 'cancelled' => $cancelled,
             ],
-            'inventory_deficit' => $formattedDeficit,
-            'low_stock_alerts' => $lowStockAlerts,
-            'orders_sin_stock_count' => $sinStockOrders->count(),
+            'orders_sin_stock_count' => $statusSinStockId ? Order::where('status_id', $statusSinStockId)->count() : 0,
             'unassigned_agency_count' => (int) Order::whereNull('agency_id')->count(),
             'unassigned_agency_orders' => Order::whereNull('agency_id')->latest()->limit(5)->get(['id', 'name', 'current_total_price', 'created_at']),
             'unassigned_city_count' => (int) Order::whereNull('city_id')->count(),

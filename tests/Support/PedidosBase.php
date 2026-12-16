@@ -146,6 +146,9 @@ final class PedidosBase
             $t->text('reason'), $t->string('category')->nullable(), $t->string('source')->nullable(), $t->string('status')->default('pending'),
             $t->unsignedBigInteger('reviewed_by')->nullable(), $t->timestamp('reviewed_at')->nullable(), $t->text('response_note')->nullable(),
             $t->unsignedBigInteger('previous_status_id')->nullable(), $t->timestamps()]);
+        // la solicitud de rechazo del Master («Por aprobar rechazo») y su aprobación
+        Schema::create('order_rejection_reviews', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id')->nullable(),
+            $t->string('status')->default('pending'), $t->text('request_note')->nullable(), $t->text('response_note')->nullable(), $t->timestamps()]);
         Schema::create('order_activity_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('user_id')->nullable(),
             $t->string('actor_role')->nullable(), $t->string('action')->nullable(), $t->text('description')->nullable(), $t->json('properties')->nullable(),
             $t->timestamps()]);
