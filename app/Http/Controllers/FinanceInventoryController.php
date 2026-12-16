@@ -6,6 +6,7 @@ use App\Models\FinancialAuditLog;
 use App\Models\InventoryLot;
 use App\Models\InventoryTransferTrip;
 use App\Models\Setting;
+use App\Services\Finance\InventoryValue;
 use App\Services\Finance\LotLedger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -14,7 +15,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Finanzas › Inventario (Módulo 4 de Fran, entrega 2e; §9 a §17, R3, R5, R8). Solo el Admin (§81, por la ruta).
- * - Valor del inventario a costo FIFO: lo que queda de cada lote, a su costo más su logística (§11, §14).
+ * - Valor del inventario a costo FIFO: lo que queda de cada lote, a su costo más su logística (§11, §14). Es el mismo de
+ *   Inventario › «Valoración» (diseno-11): los dos salen de InventoryValue.
  * - Lotes (§9, §12): por producto y variante, con su origen, proveedor, unidades y dónde están.
  * - Lotes por completar: los que entraron sin costo de compra o sin costo; el Admin les pone el costo (R5).
  * - En revisión (R3, R8), ajustes de conteo del período (Fran, 2026-10-14), viajes (§13) y el cuadre con el stock.
@@ -34,56 +36,17 @@ class FinanceInventoryController extends Controller
         $data = $request->validate(['from' => 'nullable|date', 'to' => 'nullable|date|after_or_equal:from', 'product_id' => 'nullable|integer']);
         $from = Carbon::parse($data['from'] ?? now()->startOfMonth())->startOfDay();
         $to = Carbon::parse($data['to'] ?? now())->endOfDay();
-        $productName = 'COALESCE(NULLIF(p.showable_name, \'\'), p.title)';
-
-        // Valor del inventario: lo que queda de cada capa, a su costo más su logística
-        $value = DB::table('inventory_lot_layers as l')->join('inventory_lots as lot', 'lot.id', '=', 'l.lot_id')
-            ->join('products as p', 'p.id', '=', 'l.product_id')->where('l.quantity', '>', 0)
-            ->groupBy('l.product_id', 'p.showable_name', 'p.title', 'l.state')
-            ->selectRaw("l.product_id, {$productName} AS product, l.state, SUM(l.quantity) AS units,
-                SUM(l.quantity * COALESCE(lot.unit_cost_usd, 0)) AS goods, SUM(l.quantity * l.landed_cost_per_unit) AS logistics,
-                SUM(CASE WHEN lot.unit_cost_usd IS NULL THEN l.quantity ELSE 0 END) AS without_cost")
-            ->get();
-        $products = $value->groupBy('product_id')->map(function ($rows, $productId) {
-            $available = $rows->firstWhere('state', 'available');
-            $review = $rows->firstWhere('state', 'review');
-            $units = (int) ($available->units ?? 0);
-            $goods = (float) ($available->goods ?? 0);
-            $logistics = (float) ($available->logistics ?? 0);
-
-            return [
-                'product_id' => (int) $productId,
-                'product' => $rows->first()->product,
-                'units' => $units,
-                'value' => round($goods + $logistics, 2),
-                'logistics' => round($logistics, 2),
-                'avg_unit_cost' => $units > 0 ? round(($goods + $logistics) / $units, 4) : null,
-                'without_cost_units' => (int) ($available->without_cost ?? 0),
-                'review_units' => (int) ($review->units ?? 0),
-                'review_value' => round((float) ($review->goods ?? 0) + (float) ($review->logistics ?? 0), 2),
-            ];
-        })->sortByDesc('value')->values();
-
-        $byWarehouse = DB::table('inventory_lot_layers as l')->join('inventory_lots as lot', 'lot.id', '=', 'l.lot_id')
-            ->join('warehouses as w', 'w.id', '=', 'l.warehouse_id')->where('l.quantity', '>', 0)->where('l.state', 'available')
-            ->groupBy('w.id', 'w.name')
-            ->selectRaw('w.id, w.name, SUM(l.quantity) AS units, SUM(l.quantity * (COALESCE(lot.unit_cost_usd, 0) + l.landed_cost_per_unit)) AS value')
-            ->orderByDesc('value')->get()->map(fn ($r) => ['warehouse_id' => (int) $r->id, 'warehouse' => $r->name, 'units' => (int) $r->units,
-                'value' => round((float) $r->value, 2)]);
+        // Valor del inventario: lo que queda de cada capa, a su costo más su logística (el mismo de «Valoración»: InventoryValue)
+        $inventory = app(InventoryValue::class);
+        $products = $inventory->products();
+        $byWarehouse = $inventory->warehouses();
 
         return response()->json([
             'from' => $from->toDateString(),
             'to' => $to->toDateString(),
             'initialized' => LotLedger::initialized(),
             'started_at' => Setting::get(LotLedger::STARTED_KEY),
-            'totals' => [
-                'units' => $products->sum('units'),
-                'value' => round($products->sum('value'), 2),
-                'logistics' => round($products->sum('logistics'), 2),
-                'without_cost_units' => $products->sum('without_cost_units'),
-                'review_units' => $products->sum('review_units'),
-                'review_value' => round($products->sum('review_value'), 2),
-            ],
+            'totals' => InventoryValue::totals($products),
             'products' => $products,
             'warehouses' => $byWarehouse,
             'pending' => $this->pendingLots(),
