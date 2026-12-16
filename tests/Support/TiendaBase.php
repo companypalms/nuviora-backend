@@ -273,7 +273,7 @@ final class TiendaBase
         (require database_path('migrations/2026_11_22_100000_purchase_mode_by_product.php'))->up();
         // .223: la tasa del sistema en cada pedido (y por qué Meta no recibió el "pedido hecho")
         (require database_path('migrations/2026_12_14_100000_storefront_rate_check_and_placed_error.php'))->up();
-        // Plan «.234» (negocio-1): la fase de cada producto (ficha): «En testeo» sin stock se pide igual con el ajuste prendido,
+        // .242 (negocio-1): la fase de cada producto (ficha): «En testeo» sin stock se pide igual con el ajuste prendido,
         // que viene así; la configuración, el pedido y el panel la leen
         Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('phase')->nullable()->default('iterate'), $t->timestamps()]);
         // La venta extra (2B): su tabla y sus columnas en cada pedido; las líneas de upsell con quién lo agregó y el costo de cada
@@ -312,6 +312,6 @@ final class TiendaBase
         Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action', 40), $t->string('entity_type', 40),
             $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(),
             $t->timestamp('created_at')->nullable()]);
-        (require database_path('migrations/2026_12_15_235000_create_storefront_drafts.php'))->up();
+        (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
     }
 }
