@@ -24,11 +24,13 @@
  * y tallas que ese almacén puede despachar hoy (las demás, en gris); si la suya no alcanza, se la cambiamos por la más grande
  * que sí hay y se lo decimos en una línea debajo de su lugar. Nunca cuánto stock hay. Un producto en testeo no pone nada en
  * gris. Si algo de esto falla después de dibujarse, esa página sigue como antes (sin gris), nunca a medias.
- * La venta extra (dueño, 15/12/2026, «apruebo todo»): si el producto tiene una (extra), una casilla en «Confirma tu pedido»,
- * antes del resumen: «(OPCIONAL) AGREGA 1 TOALLA… por solo Bs …», solo en bolívares. Sale solo si su lugar la tiene en el mismo
- * almacén que la oferta y la talla elegidas (stock_x); nunca se marca sola. Marcada, suma su fila («Agregado») al resumen, al
- * total, al botón y al monto del pago móvil, y el pedido la lleva. Si se agotó mientras llenaba, se la quitamos y lo decimos.
- * Si algo de esto falla, la casilla se va y el formulario sigue como antes.
+ * La venta extra (dueño, 15/12/2026, «apruebo todo»): si el producto tiene una (extra), una casilla antes del resumen: «(OPCIONAL)
+ * AGREGA 1 TOALLA… por solo Bs …», solo en bolívares. Va en «Entrega y pago», justo antes de elegir cómo paga (a domicilio o por
+ * encomienda), para que quien paga ahora la vea antes de pagar. Sale solo si su lugar la tiene en el mismo almacén que la oferta
+ * y la talla elegidas (stock_x); nunca se marca sola. Marcada, suma su fila («Agregado») al resumen, al total, al botón y al
+ * monto del pago móvil, y el pedido la lleva (con lo que vio: sus unidades y su precio). Con la foto de su pago móvil ya subida,
+ * la casilla ya no cambia el monto que pagó: si no la marcó, no sale; si la marcó, se queda marcada. Si se agotó mientras
+ * llenaba, se la quitamos y lo decimos. Si algo de esto falla, la casilla se va y el formulario sigue como antes.
  */
 (function () {
   'use strict';
@@ -438,11 +440,33 @@
       return list;
     }
 
+    // La venta extra: su casilla, escondida hasta que su lugar la tenga (syncExtra). Va en la rama de su lugar, justo antes de
+    // elegir cómo paga: quien paga ahora la ve antes de pagar. Solo bolívares
+    var extraBox = null, extraInput = null, extraBroken = false;
+    if (cfg.extra) {
+      var xPrice = bs(cfg.extra.price_bs);
+      extraInput = el('input', { type: 'checkbox', name: 'extra' });
+      extraBox = el('label', { class: 'nvf-extra', hidden: true }, [extraInput,
+        cfg.extra.image ? el('img', { src: cfg.extra.image, alt: '', loading: 'lazy' }) : null,
+        el('div', { class: 'nvf-extra-main' }, [
+          el('div', { html: escapeHtml(fill(t.extra_box, { titulo: cfg.extra.title, precio: xPrice })).replace(escapeHtml(xPrice), '<b>' + escapeHtml(xPrice) + '</b>') }),
+          cfg.extra.saving_bs ? el('small', { text: fill(t.saving, { ahorro: bs(cfg.extra.saving_bs) }) }) : null
+        ])
+      ]);
+      // con la foto de su pago ya subida no cambia: lo que pagó no se mueve solo
+      extraInput.addEventListener('change', function () {
+        if (extraLocked()) { extraInput.checked = state.extra; return; }
+        state.extra = extraInput.checked; touched('extra'); update();
+      });
+    }
+
     // A domicilio (en tus ciudades): la dirección, y pagar al recibir o ahora
     var codBox = form.appendChild(el('div', { class: 'nvf-branch', hidden: true }));
     var codNotice = codBox.appendChild(el('div', { class: 'nvf-notice nvf-notice-ok' }));
     codBox.appendChild(row('address', t.address_label, 'pin', f.address, true));
     codBox.appendChild(row('reference', null, 'pin', f.reference, false));
+    var codXSlot = codBox.appendChild(el('div')); // la venta extra
+    if (extraBox) codXSlot.appendChild(extraBox);
     var codPay = pay.prepaid ? choices(codBox, [choice('pay', 'cod', t.pay_cod, t.pay_cod_note), choice('pay', 'pago_movil', t.pay_now, t.pay_now_note)]) : [];
     var codPmSlot = codBox.appendChild(el('div'));
     if (cfg.express) {
@@ -456,7 +480,7 @@
     }
 
     // Por encomienda (el resto del país): la empresa, la agencia de su estado, quien retira, y pagar ahora o con una asesora
-    var courierBox = null, c = {}, courierPay = [], courierPmSlot = null;
+    var courierBox = null, c = {}, courierPay = [], courierPmSlot = null, courierXSlot = null;
     if (courierCfg) {
       courierBox = form.appendChild(el('div', { class: 'nvf-branch', hidden: true }));
       c.notice = courierBox.appendChild(el('div', { class: 'nvf-notice' }));
@@ -489,6 +513,7 @@
       c.rPhoneRow = courierBox.appendChild(row('recipient_phone', t.courier_phone_label, 'phone', c.rPhone, false));
       c.rNameRow.hidden = true;
       c.rPhoneRow.hidden = true;
+      courierXSlot = courierBox.appendChild(el('div')); // la venta extra
       courierPay = choices(courierBox, [choice('cpay', 'pago_movil', t.pay_courier_now, t.pay_courier_now_note)].concat(pay.advisor
         ? [choice('cpay', 'asesora', t.pay_advisor, t.pay_advisor_note)] : []));
       courierPmSlot = courierBox.appendChild(el('div'));
@@ -593,6 +618,7 @@
             pm.err.classList.remove('is-on');
           }
           pm.preview.hidden = !data;
+          syncExtra(); // la venta extra ya no cambia el monto que pagó
         });
       });
     }
@@ -614,22 +640,8 @@
         .catch(function () { pm.loading = false; pm.rows.innerHTML = ''; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
     }
 
-    // Paso: confirmar (la venta extra, el resumen y el botón)
+    // Paso: confirmar (el resumen y el botón)
     step(t.step_confirm);
-    // La venta extra: su casilla, escondida hasta que su lugar la tenga (syncExtra). Solo bolívares
-    var extraBox = null, extraInput = null, extraBroken = false;
-    if (cfg.extra) {
-      var xPrice = bs(cfg.extra.price_bs);
-      extraInput = el('input', { type: 'checkbox', name: 'extra' });
-      extraBox = form.appendChild(el('label', { class: 'nvf-extra', hidden: true }, [extraInput,
-        cfg.extra.image ? el('img', { src: cfg.extra.image, alt: '', loading: 'lazy' }) : null,
-        el('div', { class: 'nvf-extra-main' }, [
-          el('div', { html: escapeHtml(fill(t.extra_box, { titulo: cfg.extra.title, precio: xPrice })).replace(escapeHtml(xPrice), '<b>' + escapeHtml(xPrice) + '</b>') }),
-          cfg.extra.saving_bs ? el('small', { text: fill(t.saving, { ahorro: bs(cfg.extra.saving_bs) }) }) : null
-        ])
-      ]));
-      extraInput.addEventListener('change', function () { state.extra = extraInput.checked; touched('extra'); update(); });
-    }
     var sub = el('b'), exp = el('b'), total = el('b'), shipLabel = el('span', { text: t.delivery });
     var expRow = el('div', null, ['Delivery Express', exp]);
     var xSum = el('b');
@@ -734,15 +746,23 @@
       var p = w.kind === 'courier' ? courierCfg : cfg.cities.filter(function (x) { return x.id === w.id; })[0];
       return !!(p && p.stock_x) && enough(p.stock_x, cfg.offers[state.offer].units, size && size.value ? Number(size.value) : null);
     }
-    // La casilla sigue a su lugar, a la oferta y a la talla. Si se esconde, se desmarca: nunca se suma sola. Si algo de esto
-    // falla, la casilla se va y el formulario sigue como antes (sin ella)
+    // Ya subió la foto de su pago móvil: la casilla ya no cambia el monto que pagó (revisión de la 2B: antes podía marcarla
+    // después de pagar y el monto subía sin avisarle). Si vuelve a «al recibir», se suelta
+    function extraLocked() { return paying() === 'pago_movil' && !!state.receipt; }
+    // La casilla sigue a su lugar, a la oferta y a la talla, en la rama de su lugar. Si se esconde, se desmarca: nunca se suma
+    // sola. Con la foto del pago subida, sin marcar no sale y marcada se queda (no se puede quitar). Si algo de esto falla, la
+    // casilla se va y el formulario sigue como antes (sin ella)
     function syncExtra() {
       if (!extraBox) return;
       try {
+        var slot = kind() === 'courier' && courierXSlot ? courierXSlot : codXSlot;
+        if (extraBox.parentNode !== slot) slot.appendChild(extraBox);
         var on = extraHere();
         if (!on) state.extra = false;
+        var locked = extraLocked();
         extraInput.checked = state.extra;
-        extraBox.hidden = !on;
+        extraInput.disabled = locked;
+        extraBox.hidden = !on || (locked && !state.extra);
       } catch (e) {
         extraBroken = true;
         state.extra = false;
@@ -983,8 +1003,10 @@
         p: P, offer: x.offer.id, variant: size ? Number(size.value) : null, name: f.name.value.trim(), phone: f.phone.value.trim(),
         city: courier ? null : state.where.id, address: courier ? null : f.address.value.trim(), reference: courier ? null : f.reference.value.trim(),
         express: !courier && state.express, payment: paying(), account: state.account ? state.account.id : null,
-        // la venta extra, si la marcó, y cuál vio (si el dueño la cambia mientras llena, el servidor lo sabe)
+        // la venta extra, si la marcó, y lo que vio: cuál, cuántas y a qué precio (si el dueño la cambia mientras llena, el servidor
+        // lo sabe y no le cobra otra cosa)
         extra: !!(state.extra && cfg.extra), extra_id: state.extra && cfg.extra ? cfg.extra.id : null,
+        extra_units: state.extra && cfg.extra ? cfg.extra.units : null, extra_usd: state.extra && cfg.extra ? cfg.extra.price_usd : null,
         receipt: paying() === 'pago_movil' ? state.receipt : null,
         courier: courier ? { company: state.company, office_id: c.missing ? null : Number(c.office.value) || null, office_text: c.missing ? c.officeText.value.trim() : null,
           state: state.where.state, id_number: c.id.value.trim(), recipient_name: c.rName.value.trim() || null,
