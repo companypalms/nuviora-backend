@@ -193,6 +193,19 @@ describe('El formulario sin terminar (5A): «sin terminar», el pedido y el borr
         expect([$d->status, $d->order_id])->toBe(['pidio', 901])->and($d->abandoned_at)->not->toBeNull();
     });
 
+    it('si se pierde la marca de hasta dónde miró (se limpió la caché), mira los pedidos de los últimos 7 días', function () {
+        prender5a();
+        guardar5a($this);
+        $this->travel(16)->minutes();
+        $this->artisan('tienda:sin-terminar');
+        $this->travel(2)->hours();
+        pedidoShopify5a('+58 414 123 4567', 903);
+        Illuminate\Support\Facades\Cache::forget(App\Services\Storefront\StorefrontDrafts::CURSOR_KEY);
+        $this->artisan('tienda:sin-terminar');
+
+        expect(StorefrontDraft::sole()->only(['status', 'order_id']))->toBe(['status' => 'pidio', 'order_id' => 903]);
+    });
+
     it('el pedido del formulario cierra el borrador de esa visita (y no lo cuenta como abandono)', function () {
         prender5a();
         $this->sources->shouldReceive('record');

@@ -264,19 +264,20 @@ final class StorefrontDrafts
 
     /**
      * Los pedidos que entraron desde la última vuelta (del formulario, de Shopify, de Releasit o a mano), por el teléfono de su
-     * cliente: cierran los borradores de ese teléfono de los 7 días anteriores. La primera vez solo anota hasta dónde hay.
+     * cliente: cierran los borradores de ese teléfono de los 7 días anteriores. Sin borradores esperando, solo anota hasta dónde
+     * hay; si se perdió la marca (se limpió la caché), mira los pedidos de los últimos 7 días, de a 1.000 por vuelta.
      */
     private function linkNewOrders(): int
     {
         $cursor = Cache::get(self::CURSOR_KEY);
-        $waiting = StorefrontDraft::whereIn('status', self::WAITING)->whereNull('order_id')->exists();
-        if ($cursor === null || !$waiting) {
+        if (!StorefrontDraft::whereIn('status', self::WAITING)->whereNull('order_id')->exists()) {
             Cache::forever(self::CURSOR_KEY, (int) (DB::table('orders')->max('id') ?? 0));
 
             return 0;
         }
-        $rows = DB::table('orders as o')->leftJoin('clients as c', 'c.id', '=', 'o.client_id')->where('o.id', '>', (int) $cursor)
-            ->orderBy('o.id')->limit(1000)->get(['o.id', 'o.created_at', 'c.phone']);
+        $query = DB::table('orders as o')->leftJoin('clients as c', 'c.id', '=', 'o.client_id');
+        $query = $cursor === null ? $query->where('o.created_at', '>=', now()->subDays(StorefrontRules::DRAFT_DAYS)) : $query->where('o.id', '>', (int) $cursor);
+        $rows = $query->orderBy('o.id')->limit(1000)->get(['o.id', 'o.created_at', 'c.phone']);
         $linked = 0;
         foreach ($rows as $r) {
             $last10 = StorefrontRules::last10((string) $r->phone);
@@ -291,9 +292,7 @@ final class StorefrontDrafts
                     $linked++;
                 });
         }
-        if ($rows->isNotEmpty()) {
-            Cache::forever(self::CURSOR_KEY, (int) $rows->last()->id);
-        }
+        Cache::forever(self::CURSOR_KEY, $rows->isNotEmpty() ? (int) $rows->last()->id : (int) ($cursor ?? DB::table('orders')->max('id') ?? 0));
 
         return $linked;
     }
