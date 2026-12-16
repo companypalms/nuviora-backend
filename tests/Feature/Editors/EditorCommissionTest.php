@@ -256,7 +256,9 @@ describe('El día de pago que cae feriado', function () {
         $facts = app(ReminderFacts::class)->editorCommissions(['2026-12-31'], CarbonImmutable::now());
         $o = ReminderRules::occurrence('editor_leader_pay', '2026-12-31', '2026-12-30', $facts);
         expect($o['details'])->toBe('Del 16/12 al 31/12: ya está congelada; es lo que le pagas.')
-            ->and($o['lines'][0])->toBe(['label' => 'Leo', 'value' => '$18,00', 'note' => null])
+            // .250: congelada el 30/12 y sin pago registrado, ya trae «Registrar pago» ese día
+            ->and($o['lines'][0])->toBe(['label' => 'Leo', 'value' => '$18,00', 'note' => null, 'pay' => ['kind' => 'editor_leader', 'user_id' => $this->leader->id,
+                'name' => 'Leo', 'start' => '2026-12-16', 'end' => '2026-12-31', 'earned' => 18.0, 'period' => 'Del 16/12 al 31/12']])
             ->and(app(Commissions::class)->current($this->leader, CarbonImmutable::now())['notice'])->toBe(['tone' => 'green', 'text' => 'Hoy cobras $18,00']);
     });
 
