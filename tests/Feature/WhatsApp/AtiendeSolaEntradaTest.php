@@ -21,6 +21,7 @@ beforeEach(function () {
     Carbon::setTestNow('2026-12-15 22:00:00'); // martes, de noche
     BotonBase::esquema();
     (require database_path('migrations/2026_12_15_235200_create_attention_auto_replies_table.php'))->up();
+    (require database_path('migrations/2026_12_15_235210_add_candidate_to_attention_auto_replies_table.php'))->up();
     PedidosBase::fingir(true);
     BotonBase::meta();
     BotonBase::negocio();
@@ -103,6 +104,15 @@ it('en horario, apagada o sin la clave en el servidor: no deja rastro', function
 
     expect(AttentionAutoReply::count())->toBe(0)
         ->and(WhatsappMessage::whereIn('message_id', ['wamid.N7', 'wamid.N8', 'wamid.N9'])->count())->toBe(3);
+});
+
+it('una reacción (un 👍 sobre un mensaje) se guarda como hoy, pero no se anota: no es algo que contestar', function () {
+    $reaccion = ClienteBase::webhook('wamid.N11', ['type' => 'reaction', 'reaction' => ['message_id' => 'wamid.OTRO', 'emoji' => '👍']]);
+    asEntrada($reaccion);
+
+    expect(WhatsappMessage::where('message_id', 'wamid.N11')->value('body'))->toBe('')
+        ->and(asFila('wamid.N11'))->toBeNull()
+        ->and(AttentionAutoReply::count())->toBe(0);
 });
 
 it('si Meta reenvía el mismo aviso, queda una sola fila', function () {

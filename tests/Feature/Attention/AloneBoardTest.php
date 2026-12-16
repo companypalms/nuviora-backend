@@ -91,6 +91,19 @@ it('no deja marcar un tema por aprobar ni un consejo para la vendedora; al quita
     expect(NightAttendant::allowedTopics(1))->toHaveCount(0);
 });
 
+it('al marcar o desmarcar un tema no salta de lugar (en el teléfono, otro quedaría debajo del dedo)', function () {
+    $temas = [sugTema('¿Cuándo llega?', 'Te llega mañana mismo.'), sugTema('¿Cómo se paga?', 'Lo pagas al recibir.'), sugTema('¿Qué talla?', 'Dime tu talla.')];
+    $orden = fn ($board) => collect($board['topics'])->pluck('id')->all();
+    $antes = $orden($this->getJson('/api/attention/alone')->assertOk()->json());
+
+    $marcado = $this->putJson("/api/attention/alone/topics/{$temas[2]->id}", ['on' => true])->assertOk()->json();
+    $desmarcado = $this->putJson("/api/attention/alone/topics/{$temas[2]->id}", ['on' => false])->assertOk()->json();
+
+    expect($antes)->toBe([$temas[0]->id, $temas[1]->id, $temas[2]->id])
+        ->and($orden($marcado))->toBe($antes)->and($marcado['topics'][2]['on'])->toBeTrue()
+        ->and($orden($desmarcado))->toBe($antes);
+});
+
 it('la pantalla: los temas con la guía de la etapa C, lo de hoy, el marcador y lo último que pasó (sin datos del cliente)', function () {
     NightAttendant::save(['enabled' => true]);
     $tema = solaTema('¿Cuándo llega?', 'Te llega mañana mismo, dentro de nuestro horario.', null, '¿para cuándo me llega?');

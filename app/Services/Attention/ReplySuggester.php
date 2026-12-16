@@ -155,8 +155,9 @@ final class ReplySuggester
     public const ALONE_FORMAT = 'respuesta_sola';
 
     public const ALONE_RULE = ' 9. Esta vez la respuesta le llega al cliente sin que nadie la revise: contesta SOLO si una respuesta del MANUAL contesta '
-        . 'exactamente lo que pregunta el cliente; úsala casi igual y pon su número en "temas". Si ninguna lo contesta, si pregunta varias cosas o si '
-        . 'tienes cualquier duda, pon "sabe": false y deja "respuesta" vacía (lo atiende la asesora cuando abra). No prometas nada que no diga esa respuesta.';
+        . 'exactamente lo que pregunta el cliente; cópiala tal cual, sin agregarle nada, y pon su número en "temas" (al cliente le sale esa respuesta '
+        . 'aprobada, no otra). Si ninguna lo contesta, si pregunta varias cosas o si tienes cualquier duda, pon "sabe": false y deja "respuesta" vacía '
+        . '(lo atiende la asesora cuando abra). No prometas nada que no diga esa respuesta.';
 
     /** Los grupos del manual, como los lee la IA. */
     private const KIND = ['question' => 'Lo que preguntan', 'objection' => 'Lo que frena la compra', 'closing' => 'Cómo cerrar la venta',
@@ -526,6 +527,29 @@ final class ReplySuggester
             in_array(ManualWriter::WARN_CLAIMS, $warnings, true) => 'Habla de médicos, estudios, garantías o testimonios que no están en la ficha',
             default => null,
         };
+    }
+
+    /**
+     * Etapa D (NightAttendant): lo que le sale al cliente cuando la IA contesta sola es la respuesta aprobada del tema TAL CUAL,
+     * con lo que pone el sistema (su primer nombre y el precio de hoy en bolívares). La IA solo elige el tema: las palabras son
+     * las del dueño (principio 8), así que ni un «Sí, hoy» ni una promesa corta de la IA llegan al cliente.
+     */
+    public static function approvedText(AttentionManualItem $topic, Client $client, array $facts): string
+    {
+        return self::fill(self::answerOf($topic), $client, $facts);
+    }
+
+    /**
+     * Etapa D: la misma revisión de la sugerencia sobre esa respuesta aprobada tal cual (un dato tapado que quedó, dólares o la
+     * tasa, decir IA o persona, un número que no está en los datos, médicos o garantías que no dice la ficha, un pago dado por
+     * recibido). Lo que el dueño aprobó con un aviso tampoco sale solo. null: puede salir.
+     */
+    public static function reviewApproved(string $text, AttentionManualItem $topic, array $facts): ?string
+    {
+        $answer = self::answerOf($topic);
+        $reason = self::review($text, $facts, [], [$answer], StoreChatRules::data(['landing' => null] + $facts) . "\n" . $answer);
+
+        return $reason !== null ? mb_strimwidth($reason, 0, 250) : null;
     }
 
     /** Lo que pone el sistema: el precio de hoy en bolívares y el primer nombre del cliente (si no hay uno, el «[nombre]» se quita). */

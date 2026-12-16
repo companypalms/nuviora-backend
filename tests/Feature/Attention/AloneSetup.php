@@ -28,6 +28,7 @@ function solaBase(): void
         $t->string('actor_role')->nullable(), $t->string('action')->nullable(), $t->text('description')->nullable(), $t->json('properties')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_15_235000_create_button_confirmations_table.php'))->up();
     (require database_path('migrations/2026_12_15_235200_create_attention_auto_replies_table.php'))->up();
+    (require database_path('migrations/2026_12_15_235210_add_candidate_to_attention_auto_replies_table.php'))->up();
     config(['services.whatsapp.app_secret' => 'secreto-de-prueba', 'services.whatsapp.access_token' => 'token-de-prueba',
         'services.whatsapp.phone_number_id' => 'P1', 'services.whatsapp.waba_id' => 'W1']);
     app()->instance('sola.meta', ['rechaza' => false, 'n' => 0]);
@@ -77,6 +78,28 @@ function solaChat(int $id, string $texto, float $minutes = 1, array $antes = [],
     solaLlega($m);
 
     return $m;
+}
+
+/**
+ * La IA de mentira que, mientras «piensa», hace $durante (el dueño la apaga, desmarca el tema…) y después contesta. Va antes que
+ * cualquier sugIa de la prueba (el primer Http::fake que coincide es el que contesta).
+ */
+function solaIaMientras(callable $durante, string $respuesta, array $temas): void
+{
+    config(['services.openai.key' => 'sk-prueba']);
+    app()->instance('sola.ia.mientras', [$durante, $respuesta, $temas]);
+    if (app()->bound('sug.ia.fake')) {
+        return; // ya está registrada: solo cambia lo que hace y lo que contesta
+    }
+    app()->instance('sug.ia.fake', true);
+    Http::fake(['api.openai.com/*' => function () {
+        [$durante, $respuesta, $temas] = app('sola.ia.mientras');
+        $durante();
+
+        return Http::response(['output' => [['type' => 'message', 'content' => [['type' => 'output_text',
+            'text' => json_encode(['respuesta' => $respuesta, 'sabe' => true, 'temas' => $temas])]]]],
+            'usage' => ['input_tokens' => 200, 'output_tokens' => 40]]);
+    }]);
 }
 
 /** Corre la vuelta de cada minuto (atencion:responder-sola). */

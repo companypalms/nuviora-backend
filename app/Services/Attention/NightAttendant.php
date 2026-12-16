@@ -56,10 +56,11 @@ use Illuminate\Support\Facades\DB;
  *   comprobante), lo privado de «¿Te lo entregaron?» y «Antes de recibir», y lo que está confirmando el botón, también;
  * - responde solo a lo que el cliente escribió y dentro de sus 24 horas, en texto libre (pregunta 3, la A); nunca empieza un
  *   contacto ni manda una plantilla;
- * - la respuesta pasa la revisión de la etapa C (nunca dólares ni la tasa, nunca decir IA ni persona, ningún número que no esté
- *   en los datos, ningún médico ni garantía que no diga la ficha, ningún pago dado por recibido, ningún dato tapado) y además
- *   tiene que citar un tema marcado y no apartarse de su respuesta aprobada. Lo que la revisión frena no sale: queda para la
- *   vendedora con su porqué;
+ * - lo que sale es la respuesta aprobada de UN tema marcado, TAL CUAL (con el nombre y el precio de hoy que pone el sistema):
+ *   la IA solo elige el tema. Lo que escribió la IA tiene que ser esa respuesta (approvedMatch: casi toda y nada nuevo) y pasar
+ *   la revisión de la etapa C (nunca dólares ni la tasa, nunca decir IA ni persona, ningún número que no esté en los datos,
+ *   ningún médico ni garantía que no diga la ficha, ningún pago dado por recibido, ningún dato tapado); la respuesta aprobada
+ *   también la pasa. Lo que la revisión frena no sale: queda para la vendedora con su porqué;
  * - los datos personales se tapan antes de mandar nada a OpenAI (lo hace compose, como en la etapa C);
  * - tope de llamadas a la IA por día (el gasto);
  * - cada respuesta queda en el chat marcada «Respondida sola» (whatsapp_messages.auto_reply), como un mensaje automático: no
@@ -94,11 +95,11 @@ final class NightAttendant
     public const PER_RUN = 15;
 
     /**
-     * Una conversación larga no es lo simple: a un mismo cliente, como mucho tantas respuestas solas en MAX_PER_CLIENT_HOURS
-     * horas (una noche); lo que siga escribiendo lo atiende la vendedora al abrir.
+     * Una conversación larga no es lo simple: a un mismo cliente, como mucho tantas respuestas solas en una misma noche (desde
+     * que cerró el horario del equipo: nightStart; un sábado con su domingo, o un feriado, cuentan como una sola noche). Lo que
+     * siga escribiendo lo atiende la vendedora al abrir.
      */
     public const MAX_PER_CLIENT = 3;
-    public const MAX_PER_CLIENT_HOURS = 12;
 
     /** Lo que mira el marcador. */
     public const DAYS = 30;
@@ -114,13 +115,20 @@ final class NightAttendant
         . '|personas? de verdad|eres (?:una )?persona|es una persona|eres real'
         . '|(?:eres|es|hablo con|estoy hablando con|me contesta) (?:una |un )?(?:maquina|programa|sistema))\b/u';
 
-    /** Lo que no cuenta para ver si la respuesta se aparta de la aprobada (saludos y palabras de todos los días). */
+    /**
+     * Lo que no cuenta para ver si lo que escribió la IA es la respuesta aprobada (saludos y palabras de todos los días que no
+     * prometen nada). Igual nunca le llegan al cliente: lo que sale es la respuesta aprobada tal cual.
+     */
     private const FILLER = ['hola', 'buenas', 'buenos', 'gracias', 'claro', 'perfecto', 'listo', 'saludos', 'dias', 'tardes', 'noches', 'amiga', 'amigo',
         'querida', 'querido', 'senora', 'senor', 'estimada', 'estimado', 'cualquier', 'duda', 'aqui', 'estoy', 'estamos', 'para', 'servirte', 'como',
-        'esta', 'este', 'todo', 'bien', 'sigue', 'pendiente', 'gusto', 'encantada', 'feliz', 'noche'];
+        'esta', 'este', 'todo', 'bien', 'sigue', 'pendiente', 'gusto', 'encantada', 'feliz', 'noche', 'pedido', 'pedidos', 'producto', 'tranquila',
+        'tranquilo', 'ayudarte', 'atenta', 'atento', 'quedo'];
 
-    /** Cuánto de lo que escribió la IA (sin saludos) tiene que venir de la respuesta aprobada, del producto o del nombre. */
-    public const CLOSE_TO_APPROVED = 0.6;
+    /**
+     * Para soltar la respuesta aprobada de un tema, lo que escribió la IA tiene que ser esa respuesta: traer al menos esta parte
+     * de sus palabras (las de 4 letras o más, sin saludos) y ninguna palabra nueva fuera del nombre, el producto y el precio.
+     */
+    public const COVERS_APPROVED = 0.8;
 
     /** El porqué de cada fila que pasó a una persona (o que no le tocaba), para el dueño. */
     public const REASONS = [
@@ -133,6 +141,7 @@ final class NightAttendant
         'seller_live' => 'Una vendedora estaba conversando con el cliente.',
         'no_order' => 'No tiene un pedido con un producto que tenga ficha.',
         'not_simple' => 'No es un caso simple.',
+        'long' => 'Ya le contestó sola ' . self::MAX_PER_CLIENT . ' veces esta noche: una conversación larga la sigue la vendedora.',
         'not_allowed' => 'La IA no tenía una respuesta aprobada y marcada para esto.',
         'review' => 'La revisión frenó la respuesta.',
         'limit' => 'Se llegó al tope de respuestas de hoy.',
@@ -295,9 +304,9 @@ final class NightAttendant
      */
     public function onIncoming(WhatsappMessage $message, string $signature, bool $tapped, int $batch): void
     {
-        if (!$message->is_from_client || !$message->client_id || !SchemaCheck::hasTable('attention_auto_replies')
+        if (!$message->is_from_client || !$message->client_id || !self::says($message) || !SchemaCheck::hasTable('attention_auto_replies')
             || !self::settings()['enabled'] || !self::offHours() || !WebhookSignature::hasSecret()) {
-            return;
+            return; // una reacción (un 👍 sobre un mensaje) llega vacía: no es algo que contestar
         }
         try {
             AttentionAutoReply::firstOrCreate(['message_id' => $message->id], [
@@ -307,6 +316,22 @@ final class NightAttendant
         } catch (QueryException) {
             // Meta reenvió el mismo aviso: ya estaba anotado
         }
+    }
+
+    /**
+     * ¿El mensaje del cliente dice algo (un texto o un archivo)? Una reacción (un emoji sobre un mensaje) u otro aviso sin nada
+     * que leer se guarda vacío: no es un mensaje nuevo ni cuenta como que «volvió a escribir».
+     */
+    private static function says(WhatsappMessage $m): bool
+    {
+        return trim((string) $m->body) !== '' || !empty($m->media);
+    }
+
+    /** Lo mismo, en la consulta: solo los mensajes del cliente que dicen algo. */
+    private static function saying($query)
+    {
+        return $query->where('is_from_client', true)
+            ->where(fn ($q) => $q->where(fn ($q) => $q->whereNotNull('body')->where('body', '!=', ''))->orWhereNotNull('media'));
     }
 
     /** Apagado: lo que esperaba no sale (no cuenta en el marcador). */
@@ -328,10 +353,34 @@ final class NightAttendant
         if (!SchemaCheck::hasTable('attention_auto_replies')) {
             return $out;
         }
+        $this->undelivered($out);
         $this->answerQueued($out);
         $this->follow($out);
 
         return $out;
+    }
+
+    /**
+     * Una respuesta que Meta aceptó y después avisó que no le llegó al cliente («fallido», WhatsAppDeliveryStatus): no fue una
+     * respondida sola. Pasa a una persona (no cuenta en «Respondidas solas» ni en lo que pasó con sus pedidos, y a la hora de
+     * trabajo no sale la campanita de «no volvió a escribir»: el chat sigue en «Atención» de su vendedora, sin respuesta).
+     */
+    private function undelivered(array &$out): void
+    {
+        $rows = AttentionAutoReply::where('status', AttentionAutoReply::SENT)->whereNotNull('reply_message_id')
+            ->where('sent_at', '>=', now()->subDays(2))->get();
+        if ($rows->isEmpty()) {
+            return;
+        }
+        $failed = WhatsappMessage::whereIn('id', $rows->pluck('reply_message_id')->all())->where('status', 'failed')->pluck('id')->all();
+        foreach ($rows->whereIn('reply_message_id', $failed) as $row) {
+            $this->finish($row, AttentionAutoReply::PERSON, 'failed', 'Meta avisó que la respuesta no le llegó al cliente: lo atiende la vendedora.');
+            $out['person']++;
+            if ($row->order_id && ($order = Order::find($row->order_id))) {
+                $this->log($order, 'ia_respondio_sola_no_llego', 'La respuesta que la IA le mandó sola fuera de horario no le llegó al cliente (Meta la rechazó): '
+                    . 'lo atiende la vendedora.');
+            }
+        }
     }
 
     /** Los mensajes anotados: por cliente, se decide con su último mensaje (los anteriores quedan juntos con él). */
@@ -351,7 +400,7 @@ final class NightAttendant
                 }
             }
             $message = WhatsappMessage::find($latest->message_id);
-            $newest = (int) WhatsappMessage::where('client_id', $clientId)->where('is_from_client', true)->max('id');
+            $newest = (int) self::saying(WhatsappMessage::where('client_id', $clientId))->max('id');
             if (!$message || $newest > (int) $message->id) {
                 $this->finish($latest, AttentionAutoReply::SKIPPED, 'merged');
                 $out['skipped']++;
@@ -383,11 +432,22 @@ final class NightAttendant
         }
     }
 
-    /** Lo que pasa con el último mensaje del cliente: la IA le contesta sola, o queda para una persona con su porqué. */
+    /**
+     * Lo que pasa con el último mensaje del cliente: la IA le contesta sola, o queda para una persona con su porqué. Lo que sale
+     * es la respuesta aprobada de UN tema marcado, tal cual (ReplySuggester::approvedText): la IA solo elige cuál, y lo que
+     * escribió tiene que ser esa respuesta (approvedMatch). Así una promesa corta de la IA («Sí, hoy», «Envío gratis») nunca
+     * le llega al cliente.
+     */
     private function decide(AttentionAutoReply $row, WhatsappMessage $message): string
     {
         $client = Client::find($row->client_id);
-        $person = fn (string $code, ?string $reason = null) => $this->finish($row, AttentionAutoReply::PERSON, $code, $reason);
+        // ¿le tocaba? (un pedido simple de un producto con ficha): el marcador compara solo esos (null: se mira al cerrar la fila)
+        $candidate = null;
+        $person = function (string $code, ?string $reason = null) use ($row, $client, $message, &$candidate) {
+            $this->setCandidate($row, $candidate ?? $this->isCandidate($client, $message));
+
+            return $this->finish($row, AttentionAutoReply::PERSON, $code, $reason);
+        };
         $skip = fn (string $code) => $this->finish($row, AttentionAutoReply::SKIPPED, $code);
 
         // lo que no le toca (no cuenta en el marcador)
@@ -418,19 +478,26 @@ final class NightAttendant
         }
         [$order, $product] = $this->suggester->orderAndProduct($client, $message, null);
         if (!$order || !$product) {
+            $candidate = false;
+
             return $person('no_order');
         }
         $row->forceFill(['order_id' => $order->id, 'product_id' => $product->id]);
         if (($simple = $this->notSimple($order)) !== null) {
+            $candidate = false;
+
             return $person('not_simple', $simple);
-        }
-        if (AttentionAutoReply::where('client_id', $client->id)->where('status', AttentionAutoReply::SENT)
-            ->where('sent_at', '>=', now()->subHours(self::MAX_PER_CLIENT_HOURS))->count() >= self::MAX_PER_CLIENT) {
-            return $person('not_simple', 'Ya le contestó sola ' . self::MAX_PER_CLIENT . ' veces esta noche: una conversación larga la sigue la vendedora.');
         }
         $facts = $this->facts->for($product, CarbonImmutable::now());
         if (!StoreChatRules::hasFicha($facts['ficha'])) {
+            $candidate = false;
+
             return $person('no_order', 'El producto no tiene ficha: la IA no sabe qué decir de él.');
+        }
+        $candidate = true;
+        if (AttentionAutoReply::where('client_id', $client->id)->where('status', AttentionAutoReply::SENT)
+            ->where('sent_at', '>=', self::nightStart(now()))->count() >= self::MAX_PER_CLIENT) {
+            return $person('long');
         }
         $topics = self::allowedTopics((int) $product->id);
         if ($topics->isEmpty()) {
@@ -456,25 +523,41 @@ final class NightAttendant
             $draft['status'] === \App\Models\AttentionSuggestion::BLOCKED => ['review', 'La revisión la frenó: ' . ($draft['reason'] ?? 'no pasó')],
             $draft['status'] !== \App\Models\AttentionSuggestion::READY || trim((string) $draft['text']) === '' => ['not_allowed', null],
             $cited->isEmpty() => ['not_allowed', 'La IA no usó ningún tema marcado: no se manda sola.'],
-            !self::closeToApproved((string) $draft['text'], $cited, $facts, $client) => ['review', 'Se aparta de la respuesta aprobada del tema: no se manda sola.'],
             default => null,
         };
         if ($why !== null) {
             return $person(...$why);
+        }
+        $match = self::approvedMatch((string) $draft['text'], $cited, $facts, $client);
+        if ($match === null) {
+            return $person('review', 'Lo que escribió la IA no es la respuesta aprobada del tema (le falta parte o le agrega algo): no se manda sola.');
+        }
+        // lo que sale: la respuesta aprobada del tema tal cual, con el nombre y el precio de hoy que pone el sistema
+        $text = ReplySuggester::approvedText($match, $client, $facts);
+        if (($problem = ReplySuggester::reviewApproved($text, $match, $facts)) !== null) {
+            return $person('review', 'La revisión frenó la respuesta aprobada del tema: ' . $problem);
         }
 
         // mientras la IA pensaba: alguien le contestó, el cliente volvió a escribir o abrió el horario
         if (ReplySuggester::answered($message)) {
             return $skip('answered');
         }
-        if ((int) WhatsappMessage::where('client_id', $client->id)->where('is_from_client', true)->max('id') > (int) $message->id) {
+        if ((int) self::saying(WhatsappMessage::where('client_id', $client->id))->max('id') > (int) $message->id) {
             return $skip('merged');
         }
         if (!self::offHours()) {
             return $person('opening');
         }
+        // mientras la IA pensaba, el dueño la apagó (lo que esperaba ya quedó «Se apagó»), desmarcó el tema o cambió su respuesta
+        if (!self::settings()['enabled'] || AttentionAutoReply::whereKey($row->id)->value('status') !== AttentionAutoReply::QUEUED) {
+            return $skip('off');
+        }
+        $still = AttentionManualItem::whereKey($match->id)->whereIn('status', [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED])
+            ->where('auto_reply', true)->first();
+        if (!$still || ReplySuggester::answerOf($still) !== ReplySuggester::answerOf($match)) {
+            return $person('not_allowed', 'Mientras la IA pensaba, el tema dejó de estar marcado o cambió su respuesta: no se manda sola.');
+        }
 
-        $text = (string) $draft['text'];
         $extra = SchemaCheck::hasColumn('whatsapp_messages', 'auto_reply') ? ['auto_reply' => true] : [];
         try {
             [$sent, $waId, $error] = $this->templates->sendText($order->setRelation('client', $client), $text, $extra);
@@ -489,20 +572,57 @@ final class NightAttendant
 
             return $person('failed', 'No salió el mensaje (' . rtrim((string) $error, '.') . '): lo atiende la vendedora.');
         }
-        $row->forceFill(['status' => AttentionAutoReply::SENT, 'reason_code' => null, 'reason' => null, 'text' => $text, 'reply_message_id' => $sent->id,
-            'sent_at' => now(), 'follow_due_at' => self::dueAfter(now(), self::FOLLOW_MINUTES)])->save();
-        $this->log($order, 'ia_respondio_sola', 'Fuera de horario, la IA le contestó sola al cliente por WhatsApp ('
-            . $cited->pluck('topic')->map(fn ($t) => "«{$t}»")->implode(', ') . '). Míralo en el chat: dice «Respondida sola».');
+        $this->setCandidate($row, true);
+        $row->forceFill(['status' => AttentionAutoReply::SENT, 'reason_code' => null, 'reason' => null, 'text' => $text, 'item_ids' => [(int) $match->id],
+            'reply_message_id' => $sent->id, 'sent_at' => now(), 'follow_due_at' => self::dueAfter(now(), self::FOLLOW_MINUTES)])->save();
+        $this->log($order, 'ia_respondio_sola', "Fuera de horario, la IA le contestó sola al cliente por WhatsApp con la respuesta aprobada de «{$match->topic}». "
+            . 'Míralo en el chat: dice «Respondida sola».');
 
         return AttentionAutoReply::SENT;
     }
 
-    /** Cierra la fila con su estado y su porqué. Devuelve el estado. */
+    /**
+     * Cierra la fila con su estado y su porqué. Devuelve el estado. Si mientras tanto el dueño la apagó (dropQueued ya la dejó
+     * «Se apagó»), queda así: no cuenta como que pasó a una persona.
+     */
     private function finish(AttentionAutoReply $row, string $status, string $code, ?string $reason = null): string
     {
+        if ($status !== AttentionAutoReply::SKIPPED && $row->exists
+            && AttentionAutoReply::whereKey($row->id)->where('status', AttentionAutoReply::SKIPPED)->where('reason_code', 'off')->exists()) {
+            [$status, $code, $reason] = [AttentionAutoReply::SKIPPED, 'off', null];
+        }
         $row->forceFill(['status' => $status, 'reason_code' => $code, 'reason' => mb_substr($reason ?? self::REASONS[$code] ?? $code, 0, 300)])->save();
 
         return $status;
+    }
+
+    /**
+     * ¿Le tocaba a la IA? Un pedido simple (SIMPLE_STATUSES, a domicilio y pagando al recibir, un solo producto, sin otro pedido
+     * abierto, sin el botón ni pagos) de un producto con ficha. Lo que pasó a una persona sin que le tocara (un pedido en ruta,
+     * un lead, lo privado, lo del botón) no se compara con lo que contestó sola: casi siempre se entrega y engañaría al dueño.
+     */
+    private function isCandidate(?Client $client, WhatsappMessage $message): bool
+    {
+        if (!$client) {
+            return false;
+        }
+        try {
+            [$order, $product] = $this->suggester->orderAndProduct($client, $message, null);
+
+            return $order && $product && $this->notSimple($order) === null
+                && StoreChatRules::hasFicha($this->facts->for($product, CarbonImmutable::now())['ficha']);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return false;
+        }
+    }
+
+    private function setCandidate(AttentionAutoReply $row, bool $candidate): void
+    {
+        if (SchemaCheck::hasColumn('attention_auto_replies', 'candidate')) {
+            $row->candidate = $candidate;
+        }
     }
 
     /** ¿Preguntó si habla con un robot, una IA o una persona (en lo que escribió desde la última respuesta de una persona)? */
@@ -564,24 +684,63 @@ final class NightAttendant
     }
 
     /**
-     * ¿Se queda cerca de la respuesta aprobada? De las palabras que escribió la IA (de 4 letras o más, sin saludos), al menos
-     * CLOSE_TO_APPROVED tienen que venir de las respuestas de los temas que citó, del nombre del producto, del precio de hoy o
-     * del nombre del cliente. Así una promesa que no está en el manual no sale sola aunque no traiga números.
+     * ¿Lo que escribió la IA es la respuesta aprobada de uno de los temas que citó? Devuelve ese tema (null: no lo es, no sale
+     * nada). Se miran las palabras de 4 letras o más, sin saludos, en los dos sentidos:
+     * - tiene que traer al menos COVERS_APPROVED de las palabras de esa respuesta (con el precio de hoy ya puesto);
+     * - y ninguna palabra nueva: todo lo demás viene de esa respuesta, del nombre del producto, del precio o del nombre del cliente.
+     * Si no escribió ninguna palabra que cuente («Sí», «¡Claro! 😊», «Sí, hoy.»), no es la respuesta aprobada. Igual, lo que
+     * sale es la respuesta aprobada tal cual (ReplySuggester::approvedText), nunca lo que escribió la IA.
      */
-    public static function closeToApproved(string $text, Collection $cited, array $facts, ?Client $client = null): bool
+    public static function approvedMatch(string $text, Collection $cited, array $facts, ?Client $client = null): ?AttentionManualItem
     {
         $words = fn (string $s) => array_values(array_unique(array_filter(preg_split('/[^\p{L}\p{N}]+/u', TheftAlarms::fold($s), -1, PREG_SPLIT_NO_EMPTY) ?: [],
             fn ($w) => mb_strlen($w) >= 4 && !in_array($w, self::FILLER, true))));
         $mine = $words($text);
         if ($mine === []) {
-            return true;
+            return null;
         }
-        $source = $cited->map(fn (AttentionManualItem $t) => ReplySuggester::answerOf($t))->implode(' ')
-            . ' ' . ($facts['name'] ?? '') . ' ' . ($client?->first_name ?? '')
-            . ' ' . (($facts['price_bs'] ?? null) !== null ? StoreChatRules::bs((int) $facts['price_bs']) : '');
-        $known = $words($source);
+        $price = ($facts['price_bs'] ?? null) !== null ? StoreChatRules::bs((int) $facts['price_bs']) : '';
+        $always = $words(($facts['name'] ?? '') . ' ' . ($client?->first_name ?? '') . ' ' . $price);
+        foreach ($cited as $topic) {
+            // la respuesta aprobada como la vería el cliente: el precio de hoy puesto y sin lo que va entre corchetes ([nombre])
+            $answer = (string) preg_replace('/\[\s*precio de hoy en bs\.?\s*\]/iu', $price, ReplySuggester::answerOf($topic));
+            $theirs = $words((string) preg_replace('/\[[^\[\]]*\]/u', ' ', $answer));
+            if ($theirs === [] || array_diff($mine, $theirs, $always) !== []) {
+                continue;
+            }
+            if (count(array_intersect($theirs, $mine)) >= self::COVERS_APPROVED * count($theirs)) {
+                return $topic;
+            }
+        }
 
-        return count(array_intersect($mine, $known)) >= self::CLOSE_TO_APPROVED * count($mine);
+        return null;
+    }
+
+    /** ¿Es la respuesta aprobada de alguno de los temas citados? (approvedMatch) */
+    public static function closeToApproved(string $text, Collection $cited, array $facts, ?Client $client = null): bool
+    {
+        return self::approvedMatch($text, $cited, $facts, $client) !== null;
+    }
+
+    /**
+     * Cuándo empezó «esta noche»: la última vez que cerró el horario del equipo antes de $at (de lunes a sábado a las 19:00). Un
+     * domingo o un feriado no abren: el sábado a las 19:00 empieza una noche que dura hasta el lunes a las 8:00.
+     */
+    public static function nightStart(Carbon $at): Carbon
+    {
+        for ($i = 0; $i <= 14; $i++) {
+            $day = $at->copy()->startOfDay()->subDays($i);
+            $window = DeliveryQuestion::windowToday(null, $day->copy()->setTime(12, 0));
+            if ($window === null) {
+                continue;
+            }
+            $end = $day->copy()->addMinutes((int) round($window[1] * 60));
+            if ($end->lte($at)) {
+                return $end;
+            }
+        }
+
+        return $at->copy()->subDays(14);
     }
 
     /** El momento en que se cumplen $minutes minutos de horario del equipo desde $from (salta noches, domingos y feriados). */
@@ -613,9 +772,9 @@ final class NightAttendant
     // ── Si no vuelve a escribir ───────────────────────────────────────────────────────────────────────────────────────
 
     /**
-     * La respuesta salió y pasó una hora de trabajo: si el cliente no volvió a escribir y nadie le escribió, pasa a su vendedora
-     * (la dueña del chat o la del pedido) con su campanita, para que lo llame. Si volvió a escribir, o ya le escribió alguien,
-     * no hace falta: el chat está en «Atención» de quien le toca.
+     * La respuesta salió y pasó una hora de trabajo: si el cliente no volvió a escribir (una reacción no cuenta), nadie le escribió
+     * y nadie trabajó el pedido (workedSince), pasa a su vendedora (la dueña del chat o la del pedido) con su campanita, para
+     * que lo llame. Si volvió a escribir, o ya lo atendió alguien, no hace falta: el chat está en «Atención» de quien le toca.
      */
     private function follow(array &$out): void
     {
@@ -625,15 +784,18 @@ final class NightAttendant
             $after = (int) ($row->reply_message_id ?: $row->message_id);
             $attended = WhatsappMessage::where('client_id', $row->client_id)->where('message_type', WhatsappMessage::TYPE_AGENT)->where('id', '>', $after)
                 ->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'failed'))->exists();
-            $wrote = WhatsappMessage::where('client_id', $row->client_id)->where('is_from_client', true)->where('id', '>', $after)->exists()
+            // una reacción (un 👍 sobre la respuesta) llega vacía: no es que volvió a escribir
+            $wrote = self::saying(WhatsappMessage::where('client_id', $row->client_id))->where('id', '>', $after)->exists()
                 || AttentionAutoReply::where('client_id', $row->client_id)->where('status', AttentionAutoReply::SENT)->where('id', '>', $row->id)->exists();
+            $order = $row->order_id ? Order::find($row->order_id) : null;
+            // lo atendió alguien sin escribir en el chat: lo llamó y lo pasó de estado (o se canceló, o ya no es un caso simple)
+            $attended = $attended || ($order !== null && $this->workedSince($order, $row->sent_at ?? $row->created_at));
             if ($attended || $wrote) {
                 $row->forceFill(['followed_at' => now(), 'follow' => $attended ? AttentionAutoReply::FOLLOW_ATTENDED : AttentionAutoReply::FOLLOW_REPLIED])->save();
                 $out['followed']++;
                 continue;
             }
             $to = $this->sellerFor($row);
-            $order = $row->order_id ? Order::find($row->order_id) : null;
             $row->forceFill(['followed_at' => now(), 'follow' => AttentionAutoReply::FOLLOW_SELLER, 'follow_to' => $to?->id])->save();
             $out['followed']++;
             if (!$order) {
@@ -648,6 +810,27 @@ final class NightAttendant
                     report($e);
                 }
             }
+        }
+    }
+
+    /**
+     * ¿Alguien ya trabajó el pedido después de la respuesta sola, aunque no escribiera en el chat? Ya no está en lo simple
+     * (lo confirmaron, se fue a la agencia, se canceló…) o una persona le cambió el estado (por ejemplo, a «Llamado 1»: ya lo
+     * llamó). Entonces la campanita de «llámalo» sobra.
+     */
+    private function workedSince(Order $order, ?\Carbon\CarbonInterface $since): bool
+    {
+        $status = (string) DB::table('statuses')->where('id', $order->status_id)->value('description');
+        if (!in_array($status, self::SIMPLE_STATUSES, true)) {
+            return true;
+        }
+        try {
+            return $since !== null && OrderActivityLog::where('order_id', $order->id)->where('action', 'status_changed')->whereNotNull('user_id')
+                ->where('created_at', '>', $since)->exists();
+        } catch (\Throwable $e) {
+            report($e);
+
+            return false;
         }
     }
 
@@ -678,29 +861,38 @@ final class NightAttendant
     // ── El marcador del dueño ──────────────────────────────────────────────────────────────────────────────────────────
 
     /**
-     * Lo de los últimos DAYS días: cuántas respondió sola, cuántas pasaron a una persona (por qué) y qué pasó después con esos
-     * pedidos (entregados, cancelados o rechazados, y los que siguen en marcha), contado por pedido.
+     * Lo de los últimos DAYS días: cuántas respondió sola, cuántas le tocaban (un pedido simple de un producto con ficha) y
+     * pasaron a una persona (por qué), cuántas no le tocaban (un pedido ya trabajado, un lead, lo privado, lo del botón: no se
+     * comparan) y qué pasó después con esos pedidos (entregados, cancelados o rechazados, y los que siguen en marcha), contado
+     * por pedido. Así «qué pasó con los que contestó sola» se compara con pedidos parecidos, no con pedidos que ya iban en ruta.
      */
     public static function score(): array
     {
-        $empty = ['sent' => 0, 'person' => 0, 'reasons' => [], 'after' => ['sent' => self::outcomes([]), 'person' => self::outcomes([])],
-            'follow' => ['seller' => 0, 'replied' => 0, 'attended' => 0]];
+        $empty = ['sent' => 0, 'person' => 0, 'not_theirs' => 0, 'reasons' => [], 'not_theirs_reasons' => [],
+            'after' => ['sent' => self::outcomes([]), 'person' => self::outcomes([])], 'follow' => ['seller' => 0, 'replied' => 0, 'attended' => 0]];
         if (!SchemaCheck::hasTable('attention_auto_replies')) {
             return $empty;
         }
+        $hasCandidate = SchemaCheck::hasColumn('attention_auto_replies', 'candidate');
         $rows = AttentionAutoReply::where('created_at', '>=', now()->subDays(self::DAYS))->whereIn('status', [AttentionAutoReply::SENT, AttentionAutoReply::PERSON])
-            ->get(['id', 'status', 'reason_code', 'order_id', 'follow']);
+            ->get(array_merge(['id', 'status', 'reason_code', 'order_id', 'follow'], $hasCandidate ? ['candidate'] : []));
         $sent = $rows->where('status', AttentionAutoReply::SENT);
         $person = $rows->where('status', AttentionAutoReply::PERSON);
+        // sin la columna (la migración todavía no corrió), todo lo que pasó a una persona cuenta como antes
+        [$theirs, $notTheirs] = $hasCandidate ? $person->partition(fn (AttentionAutoReply $r) => (bool) $r->candidate) : [$person, collect()];
         $sentOrders = $sent->pluck('order_id')->filter()->unique()->values()->all();
         // un pedido que la IA atendió alguna vez cuenta en «respondidas solas», no también en «pasaron a una persona»
-        $personOrders = $person->pluck('order_id')->filter()->unique()->diff($sentOrders)->values()->all();
+        $personOrders = $theirs->pluck('order_id')->filter()->unique()->diff($sentOrders)->values()->all();
+        $reasons = fn (Collection $group) => $group->groupBy('reason_code')
+            ->map(fn ($g, $code) => ['code' => (string) $code, 'label' => self::REASONS[$code] ?? (string) $code, 'n' => $g->count()])
+            ->sortByDesc('n')->values()->all();
 
         return [
             'sent' => $sent->count(),
-            'person' => $person->count(),
-            'reasons' => $person->groupBy('reason_code')->map(fn ($g, $code) => ['code' => (string) $code, 'label' => self::REASONS[$code] ?? (string) $code, 'n' => $g->count()])
-                ->sortByDesc('n')->values()->all(),
+            'person' => $theirs->count(),
+            'not_theirs' => $notTheirs->count(),
+            'reasons' => $reasons($theirs),
+            'not_theirs_reasons' => $reasons($notTheirs),
             'after' => ['sent' => self::outcomes($sentOrders), 'person' => self::outcomes($personOrders)],
             'follow' => ['seller' => $sent->where('follow', AttentionAutoReply::FOLLOW_SELLER)->count(), 'replied' => $sent->where('follow', AttentionAutoReply::FOLLOW_REPLIED)->count(),
                 'attended' => $sent->where('follow', AttentionAutoReply::FOLLOW_ATTENDED)->count()],

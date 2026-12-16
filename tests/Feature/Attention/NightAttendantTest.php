@@ -90,7 +90,7 @@ describe('nace apagada y solo de noche', function () {
 describe('contesta sola lo simple con el tema marcado', function () {
     it('contesta con el tema marcado: sale por Meta como texto libre, queda «Respondida sola» en el chat y en el historial del pedido', function () {
         solaEncender();
-        $tema = solaTema('¿Cuándo llega?', 'Te llega mañana mismo, dentro de nuestro horario.', null, '«¿para cuándo me llega?»');
+        $tema = solaTema('¿Cuándo llega?', '¡Hola [nombre]! Te llega mañana mismo, dentro de nuestro horario.', null, '«¿para cuándo me llega?»');
         $m = solaChat(610, '¿Para cuándo me llega?', 1, [['auto', null, 120, ['template_name' => 'confirmacion_pedido']]]);
         sugIa('¡Hola [nombre]! Te llega mañana mismo, dentro de nuestro horario 😊', true, [$tema->id]);
 
@@ -98,10 +98,12 @@ describe('contesta sola lo simple con el tema marcado', function () {
 
         $row = solaFila($m);
         $reply = WhatsappMessage::find($row->reply_message_id);
-        expect([$row->status, $row->order_id, $row->product_id, $row->item_ids, $row->example, $row->tokens_in, $row->tokens_out, $row->model])
-            ->toBe([AttentionAutoReply::SENT, 610, 1, [$tema->id], false, 200, 40, 'gpt-6-luna'])
-            ->and($row->text)->toBe('¡Hola Carla! Te llega mañana mismo, dentro de nuestro horario 😊')
-            ->and(solaEnviados())->toBe(['¡Hola Carla! Te llega mañana mismo, dentro de nuestro horario 😊'])
+        // lo que sale es la respuesta aprobada tal cual (con el nombre que pone el sistema), no lo que escribió la IA
+        expect([$row->status, $row->order_id, $row->product_id, $row->item_ids, $row->example, $row->tokens_in, $row->tokens_out, $row->model, $row->candidate])
+            ->toBe([AttentionAutoReply::SENT, 610, 1, [$tema->id], false, 200, 40, 'gpt-6-luna', true])
+            ->and($row->text)->toBe('¡Hola Carla! Te llega mañana mismo, dentro de nuestro horario.')
+            ->and($row->raw_text)->toBe('¡Hola [nombre]! Te llega mañana mismo, dentro de nuestro horario 😊')
+            ->and(solaEnviados())->toBe(['¡Hola Carla! Te llega mañana mismo, dentro de nuestro horario.'])
             ->and([$reply->message_type, $reply->auto_reply, $reply->is_from_client, $reply->template_name, $reply->order_id, $reply->status])
             ->toBe([WhatsappMessage::TYPE_AUTOMATED, true, false, null, 610, 'sent'])
             // si no vuelve a escribir: a la hora de trabajo (mañana miércoles, 8:00 + 1 hora) pasa a su vendedora
@@ -184,6 +186,50 @@ describe('contesta sola lo simple con el tema marcado', function () {
                 ->and($row->raw_text)->toBe($texto);
         }
         expect(solaEnviados())->toBe([]);
+    });
+
+    it('una promesa corta de la IA nunca sale: un «Sí, hoy», «Envío gratis» o «te lo cambiamos» agregados pasan a una persona', function () {
+        solaEncender();
+        $tema = solaTema('¿Cuándo llega?', 'Lo revisas al recibirlo y lo pagas ahí mismo, sin adelantar nada.');
+        $aprobada = 'Lo revisas al recibirlo y lo pagas ahí mismo, sin adelantar nada.';
+        $casos = ['Sí, hoy.', '¡Sí, claro! 😊', 'Sí', "{$aprobada} Envío gratis.", "{$aprobada} Si no te queda te lo cambiamos.", 'Lo revisas al recibirlo.'];
+        foreach ($casos as $i => $texto) {
+            $m = solaChat(612 + $i * 100, '¿Y si no me gusta?', 1, [], [], ['phone' => '+58414333000' . $i]);
+            sugIa($texto, true, [$tema->id]);
+            solaCorrer();
+            expect(solaFila($m)->only(['status', 'reason_code']))->toBe(['status' => 'person', 'reason_code' => 'review'])
+                ->and(solaFila($m)->reason)->toContain('no es la respuesta aprobada');
+        }
+        expect(solaEnviados())->toBe([]);
+
+        // lo mismo, preguntado directo (lo que se comprobó en tinker en la revisión)
+        $facts = ['name' => 'Comprimax®', 'price_bs' => 15000];
+        expect(NightAttendant::closeToApproved('Sí, hoy.', collect([$tema]), $facts))->toBeFalse()
+            ->and(NightAttendant::closeToApproved("{$aprobada} Envío gratis.", collect([$tema]), $facts))->toBeFalse()
+            ->and(NightAttendant::closeToApproved($aprobada, collect([$tema]), $facts))->toBeTrue();
+    });
+
+    it('si la IA cambia una palabra corta («hoy» en vez de «mañana»), al cliente igual le sale la respuesta aprobada tal cual', function () {
+        solaEncender();
+        $tema = solaTema('¿Cuándo llega?', 'Te llega mañana mismo, dentro de nuestro horario.');
+        $m = solaChat(613, '¿Para cuándo me llega?');
+        sugIa('Sí, te llega hoy mismo, dentro de nuestro horario.', true, [$tema->id]);
+        solaCorrer();
+
+        expect(solaFila($m)->status)->toBe('sent')
+            ->and(solaEnviados())->toBe(['Te llega mañana mismo, dentro de nuestro horario.']);
+    });
+
+    it('si cita dos temas y escribe las dos respuestas juntas (pregunta varias cosas), pasa a una persona', function () {
+        solaEncender();
+        $llega = solaTema('¿Cuándo llega?', 'Te llega mañana mismo, dentro de nuestro horario.');
+        $paga = solaTema('¿Cómo se paga?', 'Lo revisas al recibirlo y lo pagas ahí mismo, sin adelantar nada.');
+        $m = solaChat(614, '¿Cuándo llega? ¿Lo puedo revisar al recibirlo?');
+        sugIa('Te llega mañana mismo, dentro de nuestro horario. Lo revisas al recibirlo y lo pagas ahí mismo, sin adelantar nada.', true, [$llega->id, $paga->id]);
+        solaCorrer();
+
+        expect(solaFila($m)->only(['status', 'reason_code']))->toBe(['status' => 'person', 'reason_code' => 'review'])
+            ->and(solaEnviados())->toBe([]);
     });
 
     it('el precio de hoy en bolívares sí sale (lo pone el sistema)', function () {
@@ -351,6 +397,38 @@ describe('lo que siempre pasa a una persona (sin llamar a la IA)', function () {
             ->and(solaEnviados())->toHaveCount(3);
     });
 
+    it('las 3 por noche cuentan desde que cerró el horario: 3 al anochecer y otra a las 7:30 de la mañana ya no sale', function () {
+        sugIa('Te llega mañana mismo, dentro de nuestro horario.', true, [$this->tema->id]);
+        Carbon::setTestNow('2026-12-15 19:05:00'); // martes, recién cerrado
+        sugChat(689, []);
+        foreach (range(1, 3) as $i) {
+            solaLlega(sugMensaje(689, 'c', '¿Cuándo llega?', 1));
+            solaCorrer();
+            $this->travel(5)->minutes();
+        }
+        Carbon::setTestNow('2026-12-16 07:30:00'); // miércoles, todavía la misma noche (12 h 25 min después)
+        $m = sugMensaje(689, 'c', '¿Cuándo llega?', 1);
+        solaLlega($m);
+        solaCorrer();
+
+        expect(AttentionAutoReply::where('client_id', 689)->orderBy('id')->pluck('status')->all())->toBe(['sent', 'sent', 'sent', 'person'])
+            ->and(solaFila($m)->only(['reason_code', 'candidate']))->toBe(['reason_code' => 'long', 'candidate' => true])
+            ->and(solaFila($m)->reason)->toContain('3 veces esta noche')
+            ->and(solaEnviados())->toHaveCount(3);
+    });
+
+    it('«esta noche» empieza al cerrar el horario: el fin de semana y un feriado son una sola noche', function () {
+        \App\Models\Setting::set(\App\Services\Business\Holidays::SETTING, ['2026-12-25']);
+        \App\Services\Business\Holidays::forget();
+        $start = fn (string $at) => NightAttendant::nightStart(Carbon::parse($at))->format('Y-m-d H:i');
+
+        expect($start('2026-12-15 22:00'))->toBe('2026-12-15 19:00')   // martes de noche
+            ->and($start('2026-12-16 07:30'))->toBe('2026-12-15 19:00')  // miércoles temprano: la misma noche
+            ->and($start('2026-12-20 12:00'))->toBe('2026-12-19 19:00')  // domingo: desde el sábado
+            ->and($start('2026-12-21 07:30'))->toBe('2026-12-19 19:00')  // lunes temprano: todo el fin de semana
+            ->and($start('2026-12-25 12:00'))->toBe('2026-12-24 19:00'); // feriado: desde la víspera
+    });
+
     it('sin pedido (un lead), o con un producto sin ficha', function () {
         sugChat(677, [], [], ['phone' => '+584140000677'], 10, null);
         $lead = sugMensaje(677, 'c', '¿Cuándo llega?', 1);
@@ -385,6 +463,19 @@ describe('espera, junta y no pisa a nadie', function () {
         $this->travel(1)->minutes();
         expect(solaCorrer())->toMatchArray(['sent' => 1])
             ->and(solaFila($segundo)->status)->toBe('sent')
+            ->and(solaEnviados())->toHaveCount(1);
+    });
+
+    it('una reacción que llega después de la pregunta no la tapa: se contesta la pregunta', function () {
+        sugChat(729, []);
+        $pregunta = sugMensaje(729, 'c', '¿Cuándo llega?', 1);
+        solaLlega($pregunta);
+        $reaccion = sugMensaje(729, 'c', '', 0.5); // un 👍 sobre un mensaje: llega vacío
+        solaLlega($reaccion);
+        solaCorrer();
+
+        expect(solaFila($reaccion))->toBeNull()
+            ->and(solaFila($pregunta)->status)->toBe('sent')
             ->and(solaEnviados())->toHaveCount(1);
     });
 
@@ -452,11 +543,102 @@ describe('espera, junta y no pisa a nadie', function () {
     });
 });
 
+describe('lo que cambia mientras la IA piensa', function () {
+    beforeEach(function () {
+        solaEncender();
+        $this->tema = solaTema('¿Cuándo llega?', 'Te llega mañana mismo, dentro de nuestro horario.');
+    });
+
+    it('si el dueño la apaga mientras la IA piensa, no sale nada y la fila queda «Se apagó» (con lo que gastó)', function () {
+        solaIaMientras(fn () => NightAttendant::save(['enabled' => false]), 'Te llega mañana mismo, dentro de nuestro horario.', [$this->tema->id]);
+        $m = solaChat(720, '¿Cuándo llega?');
+
+        expect(solaCorrer())->toMatchArray(['sent' => 0, 'person' => 0, 'skipped' => 1]);
+        expect(solaFila($m)->only(['status', 'reason_code', 'tokens_in']))->toBe(['status' => 'skipped', 'reason_code' => 'off', 'tokens_in' => 200])
+            ->and(solaEnviados())->toBe([])
+            ->and(NightAttendant::score()['person'])->toBe(0);
+    });
+
+    it('si la apaga y además la revisión la frena, igual queda «Se apagó» (no cuenta como que pasó a una persona)', function () {
+        solaIaMientras(fn () => NightAttendant::save(['enabled' => false]), 'Sí, hoy.', [$this->tema->id]);
+        $m = solaChat(721, '¿Cuándo llega?');
+        solaCorrer();
+
+        expect(solaFila($m)->only(['status', 'reason_code']))->toBe(['status' => 'skipped', 'reason_code' => 'off'])
+            ->and(solaEnviados())->toBe([]);
+    });
+
+    it('si el dueño desmarca el tema (o le cambia la respuesta) mientras la IA piensa, no sale nada', function () {
+        $tema = $this->tema;
+        solaIaMientras(fn () => NightAttendant::setTopic($tema->fresh(), false, 1), 'Te llega mañana mismo, dentro de nuestro horario.', [$tema->id]);
+        $a = solaChat(722, '¿Cuándo llega?', 1, [], [], ['phone' => '+584140000722']);
+        solaCorrer();
+        expect(solaFila($a)->only(['status', 'reason_code']))->toBe(['status' => 'person', 'reason_code' => 'not_allowed'])
+            ->and(solaFila($a)->reason)->toContain('dejó de estar marcado');
+
+        $otro = solaTema('¿Para cuándo?', 'Te llega mañana mismo, dentro de nuestro horario.');
+        solaIaMientras(fn () => AttentionManualItem::whereKey($otro->id)->update(['status' => 'corrected', 'owner_text' => 'Te llega en 3 días.']),
+            'Te llega mañana mismo, dentro de nuestro horario.', [$otro->id]);
+        $b = solaChat(723, '¿Para cuándo?', 1, [], [], ['phone' => '+584140000723']);
+        solaCorrer();
+        expect(solaFila($b)->reason_code)->toBe('not_allowed')->and(solaEnviados())->toBe([]);
+    });
+});
+
 describe('si no vuelve a escribir', function () {
     beforeEach(function () {
         solaEncender();
         $this->tema = solaTema('¿Cuándo llega?', 'Te llega mañana mismo, dentro de nuestro horario.');
         sugIa('Te llega mañana mismo, dentro de nuestro horario.', true, [$this->tema->id]);
+    });
+
+    it('si antes de la campanita la vendedora ya lo llamó y movió el pedido (o se canceló), sin escribir en el chat, no suena', function () {
+        $a = solaChat(724, '¿Cuándo llega?', 1, [], [], ['phone' => '+584140000724']);
+        $b = solaChat(725, '¿Cuándo llega?', 1, [], [], ['phone' => '+584140000725']);
+        $c = solaChat(726, '¿Cuándo llega?', 1, [], [], ['phone' => '+584140000726']);
+        solaCorrer();
+        Carbon::setTestNow('2026-12-16 08:20:00');
+        DB::table('orders')->where('id', 724)->update(['status_id' => 5]);   // cancelado
+        DB::table('orders')->where('id', 725)->update(['status_id' => 8]);   // «Llamado 1»: lo llamó la vendedora
+        \App\Models\OrderActivityLog::create(['actor_role' => 'Vendedor', 'order_id' => 725, 'user_id' => 10, 'action' => 'status_changed', 'description' => "Cambió el estado de 'Nuevo' a 'Llamado 1'"]);
+        DB::table('orders')->where('id', 726)->update(['status_id' => 7]);   // el reparto se lo asignó (sin persona): sigue sonando
+        \App\Models\OrderActivityLog::create(['order_id' => 726, 'user_id' => null, 'action' => 'status_changed', 'description' => "Cambió el estado de 'Nuevo' a 'Asignado a vendedor'"]);
+        Carbon::setTestNow('2026-12-16 09:05:00');
+        solaCorrer();
+
+        expect([solaFila($a)->follow, solaFila($b)->follow, solaFila($c)->follow])->toBe(['attended', 'attended', 'seller']);
+        Notification::assertSentToTimes(User::find(10), OrderAssignedNotification::class, 1);
+    });
+
+    it('una reacción (un 👍 sobre la respuesta) no es que volvió a escribir: la campanita igual suena', function () {
+        $m = solaChat(727, '¿Cuándo llega?');
+        solaCorrer();
+        Carbon::setTestNow('2026-12-16 08:10:00');
+        sugMensaje(727, 'c', '', 0.1);
+        Carbon::setTestNow('2026-12-16 09:05:00');
+        solaCorrer();
+
+        expect(solaFila($m)->follow)->toBe('seller');
+        Notification::assertSentToTimes(User::find(10), OrderAssignedNotification::class, 1);
+    });
+
+    it('si Meta la aceptó y después avisó que no le llegó: pasa a una persona, no cuenta y no suena la campanita', function () {
+        $m = solaChat(728, '¿Cuándo llega?');
+        solaCorrer();
+        $row = solaFila($m);
+        $wamid = WhatsappMessage::find($row->reply_message_id)->message_id;
+        \App\Services\WhatsAppDeliveryStatus::apply(['id' => $wamid, 'status' => 'failed', 'errors' => [['code' => 131026, 'title' => 'Message undeliverable']]]);
+        solaCorrer();
+
+        expect(solaFila($m)->only(['status', 'reason_code']))->toBe(['status' => 'person', 'reason_code' => 'failed'])
+            ->and(solaFila($m)->reason)->toContain('no le llegó')
+            ->and(NightAttendant::score()['sent'])->toBe(0)
+            ->and(DB::table('order_activity_logs')->where('order_id', 728)->where('action', 'ia_respondio_sola_no_llego')->exists())->toBeTrue();
+
+        Carbon::setTestNow('2026-12-16 09:05:00');
+        solaCorrer();
+        expect(solaFila($m)->followed_at)->toBeNull();
+        Notification::assertNothingSent();
     });
 
     it('a la hora de trabajo pasa a su vendedora con su campanita, para que lo llame (una sola vez)', function () {
@@ -550,10 +732,29 @@ describe('el marcador', function () {
         DB::table('orders')->where('id', 702)->update(['status_id' => 5]);  // cancelado
 
         $score = NightAttendant::score();
-        expect([$score['sent'], $score['person']])->toBe([2, 2])
+        expect([$score['sent'], $score['person'], $score['not_theirs']])->toBe([2, 2, 0])
             ->and($score['after']['sent'])->toBe(['orders' => 2, 'delivered' => 1, 'lost' => 0, 'open' => 1])
             ->and($score['after']['person'])->toBe(['orders' => 2, 'delivered' => 0, 'lost' => 1, 'open' => 1])
             ->and(collect($score['reasons'])->pluck('n', 'code')->all())->toBe(['robot' => 1, 'person' => 1]);
+    });
+
+    it('compara parejo: lo que no le tocaba (un pedido en ruta, un lead, lo privado) no entra en «pasaron a una persona»', function () {
+        solaEncender();
+        $tema = solaTema('¿Cuándo llega?', 'Te llega mañana mismo, dentro de nuestro horario.');
+        sugIa('Te llega mañana mismo, dentro de nuestro horario.', true, [$tema->id]);
+        solaChat(730, '¿A qué hora llega?', 1, [], ['status_id' => 3], ['phone' => '+584140000730']);   // en ruta
+        solaChat(731, '¿Cuándo llega?', 1, [], [], ['phone' => '+584140000731']);                       // nuevo: la IA contesta
+        sugChat(732, [], [], ['phone' => '+584140000732'], 10, null);                                    // un lead
+        solaLlega(sugMensaje(732, 'c', '¿Cuándo llega?', 1));
+        solaChat(733, '¿Eres un robot?', 1, [], ['status_id' => 3], ['phone' => '+584140000733']);      // en ruta, y pregunta si es un robot
+        solaCorrer();
+        DB::table('orders')->whereIn('id', [730, 733])->update(['status_id' => 4]);  // los que iban en ruta se entregaron
+
+        $score = NightAttendant::score();
+        expect([$score['sent'], $score['person'], $score['not_theirs']])->toBe([1, 0, 3])
+            ->and($score['after']['sent'])->toBe(['orders' => 1, 'delivered' => 0, 'lost' => 0, 'open' => 1])
+            ->and($score['after']['person'])->toBe(['orders' => 0, 'delivered' => 0, 'lost' => 0, 'open' => 0])
+            ->and(collect($score['not_theirs_reasons'])->pluck('n', 'code')->all())->toBe(['not_simple' => 1, 'no_order' => 1, 'robot' => 1]);
     });
 });
 

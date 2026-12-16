@@ -92,7 +92,8 @@ class AttentionAloneController extends Controller
             return [];
         }
         $items = AttentionManualItem::whereIn('status', [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED])
-            ->whereIn('kind', AttentionManualItem::AUTO_KINDS)->orderByDesc('auto_reply')->orderByDesc('seen')->orderBy('id')->get();
+            // un orden fijo: al marcar o desmarcar un tema no salta de lugar (en el teléfono, otro quedaría debajo del dedo)
+            ->whereIn('kind', AttentionManualItem::AUTO_KINDS)->orderByDesc('seen')->orderBy('id')->get();
         $empty = ['used' => 0, 'edited' => 0, 'ignored' => 0];
         $byTopic = SchemaCheck::hasTable('attention_suggestions') ? AttentionSuggestionController::measure()['by_topic'] : [];
         $sent = [];
