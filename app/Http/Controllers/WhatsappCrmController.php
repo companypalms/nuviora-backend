@@ -300,8 +300,10 @@ class WhatsappCrmController extends Controller
         // .240: «Ver Orden» solo si el pedido es de quien mira (o de su grupo, la líder), o si mira el Admin o el Gerente (la misma
         // regla de OrderAccess::can, sin una consulta por fila). La nueva dueña de un chat cuyo pedido cerrado es de otra no lo abre
         $canOpen = $isAdmin ? null : ($this->teamIds($user) ?? [(int) $user->id]);
+        // negocio-3: los otros pedidos de cada cliente de la página, en una sola consulta (la línea de arriba del chat)
+        $histories = app(\App\Services\Orders\ClientHistory::class)->forClients($paginator->getCollection()->pluck('id')->all());
 
-        $paginator->getCollection()->transform(function ($client) use (&$bucketCounts, $canOpen) {
+        $paginator->getCollection()->transform(function ($client) use (&$bucketCounts, $canOpen, $histories) {
             $conversation = $client->activeWhatsappConversation;
             $latestMsg    = $client->latestWhatsappMessage;
             $order        = $client->latestOrder;
@@ -343,6 +345,12 @@ class WhatsappCrmController extends Controller
                 'last_message_type'   => $latestMsg && $latestMsg->is_from_client ? 'incoming_message' : 'outgoing_agent_message',
                 'conversation_bucket' => $bucketName,
                 'conversation_id'     => $conversation?->id,
+                // negocio-3: sin contar su último pedido (el del chat), salvo que sea un cambio o una devolución; null en un lead
+                'history'             => $order ? \App\Services\Orders\ClientHistory::summary(\App\Services\Orders\ClientHistory::without(
+                    $histories[$client->id] ?? [],
+                    ['status' => (string) $order->status?->description, 'is_return' => (bool) $order->is_return, 'is_exchange' => (bool) $order->is_exchange,
+                        'unreported_sale' => $order->getAttribute('unreported_sale_at') !== null],
+                )) : null,
                 'order'               => $order ? [
                     'id'              => $order->id,
                     'order_number'    => $order->order_number ?? $order->name,

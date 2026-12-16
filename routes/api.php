@@ -207,6 +207,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('/orders/{order}/available-statuses', [OrderController::class, 'getAvailableStatuses'])->middleware('order.access');
     // panel-y-reportes-12: antes de pedir el motivo, el panel pregunta si el pedido ya salió (la lista de la puerta) y si el Master ya eligió uno
     Route::get('/orders/{order}/door-reasons', [OrderController::class, 'doorReasons'])->middleware('order.access');
+    // negocio-3: el historial del cliente de una tarjeta que llega en vivo (vendedora, Admin, Gerente y Master; la agencia no)
+    Route::get('/orders/{order}/client-history', [OrderController::class, 'clientHistory'])->middleware('order.access');
     // .149 "Cambiar ciudad o agencia": quién y cuándo lo decide OrderRelocation (la líder igual que el dueño)
     Route::get('/orders/{order}/logistics', [OrderController::class, 'logisticsOptions'])->middleware('order.access');
     Route::put('/orders/{order}/logistics', [OrderController::class, 'updateLogistics'])->middleware('order.access');

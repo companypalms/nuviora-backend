@@ -32,6 +32,7 @@ use App\Services\Orders\Cancellations;
 use App\Services\Orders\CancelledLock;
 use App\Services\Orders\PostponeRules;
 use App\Services\Orders\Rejections;
+use App\Services\Orders\ClientHistory;
 use App\Services\Orders\StillWantsReopen;
 
 class OrderController extends Controller
@@ -367,6 +368,20 @@ class OrderController extends Controller
             'suggested_note' => $pending && Rejections::reason($pending->reason) ? Rejections::note($pending->request_note) : null,
             'reasons' => Rejections::forScreen(),
         ]);
+    }
+
+    /**
+     * negocio-3: el historial del cliente de un pedido, para una tarjeta que llega en vivo (el evento no lo trae: también va al
+     * canal de la agencia). Solo la vendedora del pedido (o su líder), el Admin, el Gerente y el Master (order.access y el rol).
+     * Solo lee: un pedido por llamada.
+     */
+    public function clientHistory(Order $order)
+    {
+        if (!ClientHistory::visibleTo(Auth::user()?->role?->description)) {
+            return response()->json(['status' => false, 'message' => 'No tienes acceso a esto.'], 403);
+        }
+
+        return response()->json(['client_history' => app(ClientHistory::class)->forOrders([$order])[$order->id] ?? null]);
     }
 
     public function updateStatus(Request $request, Order $order, CommissionService $commissionService)
@@ -1738,8 +1753,10 @@ class OrderController extends Controller
         app(\App\Services\Orders\OrderListData::class)->load($items);
         // Revisión del arreglo de la .232 (.237; hallazgo 5): «Lo lleva» de la tarjeta con el nombre de hoy de su motorizado
         $riderOwners = $this->riderOwnersFor($items);
+        // negocio-3: los otros pedidos del cliente de cada tarjeta, en una sola consulta (no para la agencia ni el repartidor)
+        $histories = ClientHistory::visibleTo($user->role?->description) ? app(ClientHistory::class)->forOrders($items) : null;
 
-        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners) {
+        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners, $histories) {
             // Check and sync status ONLY if it's not already in terminal status
             $order->syncStockStatus();
             
@@ -1766,6 +1783,9 @@ class OrderController extends Controller
             // Reload status in case it changed
             if ($orderArray['status_id'] !== $order->getOriginal('status_id')) {
                 $orderArray['status'] = $order->status ? $order->status->toArray() : null;
+            }
+            if ($histories !== null) {
+                $orderArray['client_history'] = $histories[$order->id] ?? null;
             }
 
             return $orderArray;
@@ -1904,6 +1924,9 @@ class OrderController extends Controller
         // .197: lo de cada columna se lee de una vez (los almacenes y las tasas, una vez para todo el tablero)
         $listData = app(\App\Services\Orders\OrderListData::class);
         $riderOwners = new \App\Services\Agencies\RiderOwners(); // revisión del arreglo de la .232 (.237; hallazgo 5): una vez por agencia
+        // negocio-3: el historial del cliente de todas las tarjetas del tablero, en una sola consulta al final
+        $withHistory = ClientHistory::visibleTo($user->role?->description);
+        $boardOrders = [];
 
         foreach ($statusMap as $statusId => $status) {
             $statusName = $status->description;
@@ -1962,7 +1985,16 @@ class OrderController extends Controller
                         : [];
 
                     $grouped[$statusName]['items'][] = $orderArray;
+                    if ($withHistory) {
+                        $boardOrders[] = [$statusName, array_key_last($grouped[$statusName]['items']), $order];
+                    }
                 }
+            }
+        }
+        if ($withHistory && $boardOrders !== []) {
+            $histories = app(ClientHistory::class)->forOrders(array_column($boardOrders, 2));
+            foreach ($boardOrders as [$column, $i, $order]) {
+                $grouped[$column]['items'][$i]['client_history'] = $histories[$order->id] ?? null;
             }
         }
 
