@@ -214,8 +214,10 @@
       '#nuviora-pedido .nvf-badge{display:inline-block;margin-top:6px;background:var(--nvf-badge);color:var(--nvf-badge-text);font-size:12px;font-weight:700;padding:3px 8px;border-radius:4px}' +
       '#nuviora-pedido .nvf-price{text-align:right;font-weight:800;font-size:16px;white-space:nowrap}' +
       '#nuviora-pedido .nvf-saving{display:block;font-size:11.5px;font-weight:600;color:var(--nvf-on)}' +
-      /* Ofertas por ciudad: la oferta que en su lugar no hay, en gris (no se puede elegir) */
-      '#nuviora-pedido .nvf-offer.is-off{opacity:.5;cursor:not-allowed}' +
+      /* Ofertas por ciudad: la oferta que en su lugar no hay, en gris (no se puede elegir). Su porqué («No disponible en …»)
+         no se apaga: se tiene que leer */
+      '#nuviora-pedido .nvf-offer.is-off{cursor:not-allowed}' +
+      '#nuviora-pedido .nvf-offer.is-off>img,#nuviora-pedido .nvf-offer.is-off .nvf-offer-title,#nuviora-pedido .nvf-offer.is-off .nvf-badge,#nuviora-pedido .nvf-offer.is-off .nvf-price{opacity:.5}' +
       '#nuviora-pedido .nvf-offer-off{display:block;font-size:12px;color:var(--nvf-label);margin-top:4px}' +
       '#nuviora-pedido .nvf-label{color:var(--nvf-label);font-weight:600;font-size:15px;margin:4px 0 8px}' +
       '#nuviora-pedido .nvf-ship{display:flex;align-items:center;gap:12px;border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);padding:14px 16px;margin-bottom:18px}' +
@@ -770,6 +772,7 @@
       return best;
     }
     function refreshHere() {
+      var before = state.offer; // la que el cliente veía elegida hasta ahora
       // lo que no se puede entregar en ninguna parte sigue sin salir (como antes)
       offerNodes.forEach(function (n, i) { n.node.hidden = !canSell(cfg.offers[i].units, null); });
       var min = minUnits();
@@ -795,13 +798,18 @@
         n.off.hidden = !off;
       });
       var pick = choose(ok);
-      if (pick < 0) { // ninguna alcanza (no debería pasar: su lugar sale si alcanza la más chica): como antes, la primera que sale
+      var none = pick < 0;
+      if (none) { // ninguna alcanza (no debería pasar: su lugar sale si alcanza la más chica): como antes, la primera que sale
         pick = state.offer;
         for (var j = 0; offerNodes[pick].node.hidden && j < offerNodes.length; j++) { if (!offerNodes[j].node.hidden) pick = j; }
       }
       state.offer = pick;
-      // el aviso: solo si la que tocó se puede pedir en otra parte, pero no en su lugar
-      var changed = !!h && pick !== state.wanted && !offerNodes[state.wanted].node.hidden && !ok[state.wanted];
+      // el aviso: si en su lugar quedó otra oferta que la que el cliente tiene por suya. Es la que tocó (o la marcada); si esa
+      // no se puede pedir en ninguna parte, la que la página le mostraba sin lugar. También si la que veía elegida se acaba de
+      // agotar en todas partes (un 422 de stock) y en su lugar quedó otra: nunca le cambiamos la oferta sin decírselo.
+      var shown = offerNodes.map(function (n) { return !n.node.hidden; });
+      var his = shown[state.wanted] ? state.wanted : choose(shown);
+      var changed = !!h && !none && (pick !== his || (pick !== before && !shown[before]));
       if (changed) offerNote.textContent = fill(t.offer_changed, { lugar: h.name, oferta: cfg.offers[pick].title });
       offerNote.hidden = !changed;
       // las tallas: «Agotada» la que no alcanza ni para la más chica (en su lugar o, sin lugar, en ninguna parte)
