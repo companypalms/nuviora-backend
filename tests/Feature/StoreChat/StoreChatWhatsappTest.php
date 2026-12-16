@@ -3,12 +3,14 @@
 use App\Models\Client;
 use App\Models\InventoryAuditLog;
 use App\Models\OrderActivityLog;
+use App\Models\OrderUpdate;
 use App\Models\Setting;
 use App\Models\StoreChatCallback;
 use App\Models\StoreChatConversation;
 use App\Models\User;
 use App\Models\WhatsappMessage;
 use App\Notifications\MetaWorkNotification;
+use App\Notifications\StoreChatQuestionNotification;
 use App\Services\Business\Holidays;
 use App\Services\Clients\ClientTemplates;
 use App\Services\StoreChat\StoreChat;
@@ -63,6 +65,8 @@ beforeEach(function () {
         $t->unsignedBigInteger('agent_id')->nullable(), $t->timestamps()]);
     Schema::create('order_activity_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('user_id')->nullable(),
         $t->string('actor_role')->nullable(), $t->string('action'), $t->text('description')->nullable(), $t->json('properties')->nullable(), $t->timestamps()]);
+    Schema::create('order_updates', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id'), $t->text('message'),
+        $t->string('image_path')->nullable(), $t->timestamps()]);
     Schema::create('whatsapp_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('client_id')->nullable(),
         $t->string('message_id')->nullable(), $t->text('body'), $t->boolean('is_from_client'), $t->string('message_type')->default('outgoing_agent_message'),
         $t->string('template_name', 120)->nullable(), $t->string('status')->default('sent'), $t->integer('error_code')->nullable(),
@@ -79,9 +83,10 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_15_235800_create_whatsapp_opt_outs.php'))->up();
     (require database_path('migrations/2026_12_16_160000_store_chat_callbacks_whatsapp.php'))->up();
 
-    DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Gerente']]);
+    DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Gerente'], ['id' => 3, 'description' => 'Vendedor']]);
     $this->owner = User::forceCreate(['names' => 'Dueño', 'email' => 'd@test', 'password' => 'x', 'role_id' => 1]);
     $this->manager = User::forceCreate(['names' => 'Gerente', 'email' => 'g@test', 'password' => 'x', 'role_id' => 2]);
+    $this->seller = User::forceCreate(['names' => 'Carla', 'email' => 'v@test', 'password' => 'x', 'role_id' => 3]);
     DB::table('products')->insert(['id' => 1, 'title' => 'Solo Brillo', 'showable_name' => 'Solo Brillo®']);
     DB::table('statuses')->insert([['id' => 1, 'description' => 'Nuevo'], ['id' => 2, 'description' => 'Entregado'], ['id' => 3, 'description' => 'Cancelado']]);
     Holidays::forget();
@@ -278,30 +283,73 @@ describe('Respeta el horario, los domingos y los feriados', function () {
 });
 
 describe('Lo que no lleva plantilla', function () {
-    it('con un pedido abierto no se le escribe: la pregunta queda en el historial de su pedido, para su vendedora', function () {
+    it('con un pedido abierto no se le escribe: a su vendedora le llega el aviso y la duda, en el «Historial» del pedido y en su chat', function () {
         ($this->on)();
         $client = Client::create(['first_name' => 'Ana', 'phone' => '+584141234567', 'customer_id' => 1, 'customer_number' => 1]);
-        DB::table('orders')->insert([['id' => 70, 'name' => '#70', 'client_id' => $client->id, 'status_id' => 2], ['id' => 71, 'name' => '#71', 'client_id' => $client->id, 'status_id' => 1]]);
-        $c = ($this->leave)('0414-1234567', '¿Tiene garantía?');
+        DB::table('orders')->insert([['id' => 70, 'name' => '#70', 'client_id' => $client->id, 'status_id' => 2, 'agent_id' => null],
+            ['id' => 71, 'name' => '#71', 'client_id' => $client->id, 'status_id' => 1, 'agent_id' => $this->seller->id]]);
+        $c = ($this->leave)('0414-1234567', '¿Sirve para baño?');
 
         expect(($this->run)())->order->toBe(1)->sent->toBe(0);
 
         expect(($this->messages)())->toHaveCount(0);
-        $log = OrderActivityLog::first();
-        expect($log)->order_id->toBe(71)->action->toBe('store_chat_question')->actor_role->toBe('Sistema')
-            ->and($log->description)->toBe('Preguntó en el chat de la página de Solo Brillo®: «¿Tiene garantía?». El chat no supo responderle: escríbele por WhatsApp.');
-        expect($c->fresh())->wa_status->toBe('order')->status->toBe('done');
-        expect(StoreChatCallbacks::handled()[0]['whatsapp']['status'])->toBe('order');
+        // lo que ve la vendedora: el «Historial» del pedido (order_updates); la pestaña «Acciones» es solo del Admin
+        $note = OrderUpdate::sole();
+        expect($note)->order_id->toBe(71)
+            ->and($note->message)->toBe('💬 AUTOMÁTICO: el cliente preguntó en el chat de la página de Solo Brillo®: «¿Sirve para baño?». El chat no supo '
+                . 'responderle y le dijo que le escribimos por WhatsApp: escríbele tú.');
+        // y una línea gris en el chat de ese cliente, con el pedido (no le llega al cliente)
+        $line = WhatsappMessage::where('message_type', WhatsappMessage::TYPE_SYSTEM)->sole();
+        expect($line)->client_id->toBe($client->id)->order_id->toBe(71)
+            ->and($line->body)->toBe('❓ Preguntó en el chat de la página de Solo Brillo®: «¿Sirve para baño?». Tiene el pedido #71 abierto: respóndele por aquí.');
+        // el aviso le llega a ella (al tocarlo abre el pedido), no al dueño
+        Notification::assertSentTo($this->seller, StoreChatQuestionNotification::class, function ($n) {
+            $data = $n->toArray($this->seller);
+
+            return $data['order_id'] === 71 && $data['order_name'] === '#71' && str_contains($data['message'], 'pedido #71') && !str_contains($data['message'], 'baño');
+        });
+        Notification::assertNotSentTo($this->owner, StoreChatQuestionNotification::class);
+        // la auditoría de la nota («Acciones», del Admin) sin una letra cortada a la mitad: MySQL no guarda un texto roto
+        $log = OrderActivityLog::where('order_id', 71)->sole();
+        expect($log)->action->toBe('note_added')->actor_role->toBe('Sistema')
+            ->and(mb_check_encoding($log->description, 'UTF-8'))->toBeTrue();
+
+        expect($c->fresh())->wa_status->toBe('order')->status->toBe('done')->client_id->toBe($client->id);
+        expect(StoreChatCallbacks::handled()[0]['whatsapp']['status'])->toBe('order')
+            ->and(StoreChatCallbacks::forCalendar(CarbonImmutable::now())['pending'])->toBe([]);
     });
 
-    it('con la tienda cerrada, la nota del pedido abierto igual queda (no hay nada que mandar)', function () {
+    it('con un pedido abierto sin vendedora (o con la suya desactivada) vuelve al dueño con el motivo', function () {
+        ($this->on)();
+        $client = Client::create(['first_name' => 'Ana', 'phone' => '+584141234567', 'customer_id' => 1, 'customer_number' => 1]);
+        DB::table('orders')->insert(['id' => 71, 'name' => '#71', 'client_id' => $client->id, 'status_id' => 1, 'agent_id' => null]);
+        $c = ($this->leave)('0414-1234567');
+
+        expect(($this->run)())->failed->toBe(1)->order->toBe(0);
+        expect($c->fresh())->status->toBe('pending')->wa_status->toBe('failed')
+            ->and($c->fresh()->wa_error)->toBe('Tiene un pedido abierto (#71) sin vendedora: escríbele tú.')
+            ->and(OrderUpdate::count())->toBe(0)
+            ->and(($this->messages)())->toHaveCount(0)
+            ->and(StoreChatCallbacks::forCalendar(CarbonImmutable::now())['pending'])->toHaveCount(1);
+
+        // con la vendedora desactivada, igual
+        DB::table('orders')->where('id', 71)->update(['agent_id' => $this->seller->id]);
+        $this->seller->forceFill(['deactivated_at' => now()])->save();
+        $d = ($this->leave)('0414-1234567', '¿Y en vidrio?', 'store', 'visitante-2');
+        expect(($this->run)())->failed->toBe(1)->order->toBe(0);
+        expect($d->fresh()->wa_error)->toBe('Tiene un pedido abierto (#71) sin vendedora: escríbele tú.');
+        Notification::assertNotSentTo($this->seller, StoreChatQuestionNotification::class);
+    });
+
+    it('con la tienda cerrada, el aviso del pedido abierto igual sale (no hay nada que mandar al cliente)', function () {
         ($this->on)();
         DB::table('business_days')->delete();
         $client = Client::create(['first_name' => 'Ana', 'phone' => '+584141234567', 'customer_id' => 1, 'customer_number' => 1]);
-        DB::table('orders')->insert(['id' => 71, 'name' => '#71', 'client_id' => $client->id, 'status_id' => 1]);
+        DB::table('orders')->insert(['id' => 71, 'name' => '#71', 'client_id' => $client->id, 'status_id' => 1, 'agent_id' => $this->seller->id]);
         ($this->leave)('0414-1234567');
 
         expect(($this->run)())->order->toBe(1)->waiting->toBe(0);
+        Notification::assertSentTo($this->seller, StoreChatQuestionNotification::class);
     });
 
     it('una sola plantilla por cliente: si ese día ya se le escribió por otra duda, la nueva va a su chat', function () {
@@ -410,6 +458,57 @@ describe('El tope, la plantilla y Meta', function () {
             ->and(StoreChatCallbacks::handled())->toBe([]);
         ($this->run)();
         expect(($this->messages)())->toHaveCount(1);
+    });
+
+    it('si Meta avisa después que no entregó la plantilla, vuelven al dueño también las otras dudas de ese cliente que se juntaron en su chat', function () {
+        ($this->on)();
+        $a = ($this->leave)('0414-1234567', '¿Sirve para el baño?', 'store', 'visitante-1');
+        ($this->run)();
+        $this->travel(1)->hours();
+        $b = ($this->leave)('0414-1234567', '¿Y para la cocina?', 'store', 'visitante-2');
+        expect(($this->run)())->joined->toBe(1);
+        // otro cliente, con su plantilla entregada: no se toca
+        $other = ($this->leave)('0414-7654321', '¿Y en vidrio?', 'store', 'visitante-3');
+        ($this->run)();
+
+        WhatsappMessage::where('template_name', 'duda_del_chat')->where('client_id', $a->fresh()->client_id)
+            ->update(['status' => 'failed', 'error_reason' => 'ese número no tiene WhatsApp.']);
+        $this->travel(2)->minutes();
+        expect(($this->run)())->failed->toBe(2);
+
+        foreach ([$a, $b] as $c) {
+            expect($c->fresh())->status->toBe('pending')->wa_status->toBe('failed')->contacted_at->toBeNull()
+                ->and($c->fresh()->wa_error)->toBe('Meta no lo entregó: ese número no tiene WhatsApp. Escríbele tú.');
+        }
+        expect($other->fresh())->wa_status->toBe('sent')->status->toBe('done')
+            ->and(array_column(StoreChatCallbacks::pending(), 'question'))->toBe(['¿Sirve para el baño?', '¿Y para la cocina?'])
+            ->and(StoreChatCallbacks::forCalendar(CarbonImmutable::now())['pending'])->toHaveCount(2);
+        // sin otra plantilla
+        ($this->run)();
+        expect(($this->messages)())->toHaveCount(2);
+    });
+
+    it('una plantilla que quedó a medio mandar (la vuelta se cortó): no se manda otra y la duda vuelve al dueño; si se está mandando, se junta', function () {
+        ($this->on)();
+        $client = Client::create(['first_name' => '📱 Lead 4141234567', 'phone' => '+584141234567', 'customer_id' => 1, 'customer_number' => 1]);
+        $c = ($this->leave)('0414-1234567');
+        // la vuelta anterior guardó la plantilla «mandándose» y se cortó antes de la respuesta de Meta
+        $stuck = WhatsappMessage::create(['client_id' => $client->id, 'body' => 'x', 'is_from_client' => false, 'message_type' => WhatsappMessage::TYPE_AUTOMATED,
+            'template_name' => 'duda_del_chat', 'status' => 'sending', 'sent_at' => now()]);
+        $this->travel(10)->minutes();
+
+        expect(($this->run)())->failed->toBe(1)->joined->toBe(0)->sent->toBe(0);
+        expect($c->fresh())->status->toBe('pending')->wa_status->toBe('failed')
+            ->and($c->fresh()->wa_error)->toBe('No se sabe si le llegó la plantilla: el envío se cortó a la mitad. Mira su chat en «WhatsApp CRM» y escríbele tú si hace falta.')
+            ->and(($this->messages)())->toHaveCount(0)
+            ->and(StoreChatCallbacks::forCalendar(CarbonImmutable::now())['pending'])->toHaveCount(1);
+
+        // si se está mandando ahora (hace menos de 5 minutos: otra vuelta), cuenta como escrita y la duda nueva va a su chat
+        $stuck->forceFill(['created_at' => now()->subMinute()])->save();
+        $d = ($this->leave)('0414-1234567', '¿Y en vidrio?', 'store', 'visitante-2');
+        expect(($this->run)())->joined->toBe(1)->failed->toBe(0);
+        expect($d->fresh()->wa_status)->toBe('joined')
+            ->and(($this->messages)())->toHaveCount(0);
     });
 
     it('--dry-run dice lo que haría sin mandar ni cambiar nada (sin nombres ni teléfonos)', function () {

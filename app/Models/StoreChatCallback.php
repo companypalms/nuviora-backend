@@ -24,7 +24,10 @@ class StoreChatCallback extends Model
     /** Paso 3: se le escribió con la plantilla (Meta la aceptó); lo atiende la vendedora del turno cuando conteste. */
     public const WA_SENT = 'sent';
 
-    /** Paso 3: tenía un pedido abierto: no se le escribió y la pregunta quedó en el historial de su pedido, para su vendedora. */
+    /**
+     * Paso 3: tenía un pedido abierto con vendedora: no se le escribió; a ella le llegó el aviso y la pregunta quedó en el
+     * «Historial» del pedido y en el chat del cliente (sin vendedora, vuelve al dueño: WA_FAILED).
+     */
     public const WA_ORDER = 'order';
 
     /** Paso 3: ese día ya se le había escrito por otra duda: la pregunta quedó en su chat (una sola plantilla). */

@@ -4,11 +4,13 @@ namespace App\Services\StoreChat;
 
 use App\Models\Client;
 use App\Models\InventoryAuditLog;
-use App\Models\OrderActivityLog;
+use App\Models\OrderUpdate;
 use App\Models\StoreChatCallback;
 use App\Models\StoreChatConversation;
+use App\Models\User;
 use App\Models\WhatsappMessage;
 use App\Models\WhatsappOptOut;
+use App\Notifications\StoreChatQuestionNotification;
 use App\Services\Calendar\Calendar;
 use App\Services\Clients\ClientTemplates;
 use App\Services\Clients\DeliveryQuestion;
@@ -27,14 +29,18 @@ use Illuminate\Support\Facades\DB;
  *   auditoría), el cliente de la tienda que deja su celular nace «por escribirle», sin campanita (StoreChatCallbacks::create).
  *   Los de «Pruébalo» (las pruebas del dueño) nunca: ahí se escriben números de mentira.
  * - Cada minuto (`tienda:chat-whatsapp`), a cada uno, una sola vez:
- *   - si tiene un pedido abierto: no se le escribe; la pregunta queda en el historial de su pedido, para su vendedora;
- *   - si ese día (24 horas) ya se le escribió por otra duda: una sola plantilla; la pregunta nueva queda en su chat;
+ *   - si tiene un pedido abierto: no se le escribe; a la vendedora de ese pedido le llega el aviso y la pregunta queda en el
+ *     «Historial» del pedido y en su chat (lo que ella ve; la pestaña «Acciones» no). Si el pedido no tiene vendedora (o la
+ *     suya está desactivada), vuelve al dueño;
+ *   - si ese día (24 horas) ya se le escribió por otra duda: una sola plantilla; la pregunta nueva queda en su chat. Si esa
+ *     plantilla quedó a medio mandar (la vuelta se cortó y no se sabe si salió), no se le manda otra: vuelve al dueño;
  *   - si no es un celular de Venezuela, o pidió no recibir más mensajes nuestros («No, gracias» o bloqueó la publicidad), o se
  *     llegó al tope del día, o la plantilla no está «Activa» en Meta: no sale y vuelve al dueño («Por contactar» y «Tu día»);
  *   - si no: con la tienda abierta (de lunes a sábado en el horario del equipo, nunca un feriado, y con la jornada abierta,
  *     para que al contestar le toque una vendedora del turno), la plantilla duda_del_chat. Con la tienda cerrada espera a la
  *     apertura; si en 3 días no pudo salir, vuelve al dueño. Si Meta avisa después que no la entregó (un número sin
- *     WhatsApp), también vuelve al dueño, sin otra plantilla.
+ *     WhatsApp), también vuelve al dueño, sin otra plantilla, junto con las otras dudas de ese cliente que se habían juntado
+ *     en su chat.
  * - La plantilla lleva solo el nombre del producto, nunca lo que escribió el visitante: la página es pública y cualquiera puede
  *   escribir el número de otra persona; así nadie hace que el WhatsApp de la tienda le mande su texto (un enlace, una cuenta
  *   para pagar…) a un tercero. La pregunta queda debajo, en una línea gris del sistema que solo ve quien atiende el chat.
@@ -70,6 +76,12 @@ class StoreChatWhatsapp
 
     /** «Por WhatsApp» en «Por contactar»: los de estos días. */
     public const RECENT_DAYS = 7;
+
+    /**
+     * Una plantilla que sigue «mandándose» después de estos minutos quedó a medio mandar: la vuelta se cortó entre guardarla y
+     * la respuesta de Meta (que se espera como mucho 30 segundos), y no se sabe si salió.
+     */
+    public const STUCK_MINUTES = 5;
 
     /** Lo largo del nombre del producto en la plantilla. */
     private const PRODUCT_MAX = 80;
@@ -132,15 +144,26 @@ class StoreChatWhatsapp
             }
             $last10 = StorefrontRules::last10($phone);
             $clients = Client::where('phone', 'like', "%{$last10}")->orderBy('id')->pluck('id')->all();
-            if (($orderId = self::openOrder($clients)) !== null) {
+            if (($order = self::openOrder($clients)) !== null) {
+                $seller = $order->agent_id ? User::find($order->agent_id) : null;
+                if ($seller === null || $seller->isDeactivated()) {
+                    $this->fail($c, 'Tiene un pedido abierto (' . self::orderName($order) . ') sin vendedora: escríbele tú.', $out, $label, $dryRun);
+                    continue;
+                }
                 $out['order']++;
-                $out['items'][] = "{$label}: tiene un pedido abierto, la pregunta queda en su pedido";
+                $out['items'][] = "{$label}: tiene un pedido abierto, la pregunta le llega a su vendedora";
                 if (!$dryRun) {
-                    $this->toOrder($c, $orderId, $clients[0]);
+                    $this->toOrder($c, $order, $seller);
                 }
                 continue;
             }
-            if (self::writtenRecently($clients, $now)) {
+            $written = self::writtenRecently($clients, $now);
+            if ($written === 'unknown') {
+                $this->fail($c, 'No se sabe si le llegó la plantilla: el envío se cortó a la mitad. Mira su chat en «WhatsApp CRM» y escríbele tú si hace falta.',
+                    $out, $label, $dryRun);
+                continue;
+            }
+            if ($written === 'yes') {
                 $out['joined']++;
                 $out['items'][] = "{$label}: hoy ya se le escribió por otra duda, la pregunta queda en su chat";
                 if (!$dryRun) {
@@ -268,6 +291,8 @@ class StoreChatWhatsapp
     /**
      * Meta acepta la plantilla y avisa después si no la pudo entregar (por ejemplo, ese número no tiene WhatsApp: el cliente se
      * equivocó al escribirlo). Esos vuelven al dueño con el motivo, sin otra plantilla. Se mira lo de los últimos 3 días.
+     * También vuelven las otras dudas de ese cliente que se juntaron en su chat por esa plantilla (las de las 24 horas
+     * siguientes): si no, el dueño vería solo la primera pregunta y las demás se perderían.
      */
     private function undelivered(array &$out, bool $dryRun): void
     {
@@ -285,11 +310,18 @@ class StoreChatWhatsapp
             if ($m === null || $m->status !== 'failed') {
                 continue;
             }
-            $out['failed']++;
-            $out['items'][] = "Por contactar #{$c->id}: Meta no lo entregó, vuelve al dueño";
-            if (!$dryRun) {
-                $c->forceFill(['status' => StoreChatCallback::PENDING, 'wa_status' => StoreChatCallback::WA_FAILED, 'contacted_at' => null,
-                    'wa_error' => mb_substr('Meta no lo entregó: ' . rtrim((string) ($m->error_reason ?: 'no dio el motivo'), '. ') . '. Escríbele tú.', 0, 300)])->save();
+            $error = mb_substr('Meta no lo entregó: ' . rtrim((string) ($m->error_reason ?: 'no dio el motivo'), '. ') . '. Escríbele tú.', 0, 300);
+            // las que se juntaron en su chat por esta plantilla (después de mandarla y antes de 24 horas): vuelven con ella
+            $joined = StoreChatCallback::where('status', StoreChatCallback::DONE)->where('wa_status', StoreChatCallback::WA_JOINED)
+                ->where('client_id', $c->client_id)->where('wa_sent_at', '>=', $c->wa_sent_at)
+                ->where('wa_sent_at', '<', $c->wa_sent_at->copy()->addHours(self::JOIN_HOURS))->orderBy('id')->get();
+            foreach ($joined->prepend($c) as $back) {
+                $out['failed']++;
+                $out['items'][] = "Por contactar #{$back->id}: Meta no lo entregó, vuelve al dueño";
+                if (!$dryRun) {
+                    $back->forceFill(['status' => StoreChatCallback::PENDING, 'wa_status' => StoreChatCallback::WA_FAILED, 'contacted_at' => null,
+                        'wa_error' => $error])->save();
+                }
             }
         }
     }
@@ -302,27 +334,48 @@ class StoreChatWhatsapp
     }
 
     /**
-     * El pedido abierto más nuevo de ese teléfono (no entregado, cancelado ni rechazado), o null.
+     * El pedido abierto más nuevo de ese teléfono (no entregado, cancelado ni rechazado), con su vendedora, o null.
      *
      * @param list<int> $clients
+     * @return object{id: int, name: ?string, agent_id: ?int, client_id: int}|null
      */
-    private static function openOrder(array $clients): ?int
+    private static function openOrder(array $clients): ?object
     {
         if ($clients === []) {
             return null;
         }
-        $id = DB::table('orders')->join('statuses', 'statuses.id', '=', 'orders.status_id')->whereIn('orders.client_id', $clients)
-            ->whereNotIn('statuses.description', ['Entregado', 'Cancelado', 'Rechazado'])->orderByDesc('orders.id')->value('orders.id');
 
-        return $id !== null ? (int) $id : null;
+        return DB::table('orders')->join('statuses', 'statuses.id', '=', 'orders.status_id')->whereIn('orders.client_id', $clients)
+            ->whereNotIn('statuses.description', ['Entregado', 'Cancelado', 'Rechazado'])->orderByDesc('orders.id')
+            ->first(['orders.id', 'orders.name', 'orders.agent_id', 'orders.client_id']);
     }
 
-    /** @param list<int> $clients si en las últimas 24 horas ya se le mandó esta plantilla (y Meta no la rechazó) */
-    private static function writtenRecently(array $clients, Carbon $now): bool
+    /** El nombre del pedido como lo ve la vendedora («#1234»). */
+    private static function orderName(object $order): string
     {
-        return $clients !== [] && WhatsappMessage::whereIn('client_id', $clients)->where('template_name', self::TEMPLATE)
+        return (string) ($order->name ?: "#{$order->id}");
+    }
+
+    /**
+     * Si en las últimas 24 horas ya se le mandó esta plantilla (sin contar las que Meta rechazó): 'yes'; 'unknown' si la única
+     * quedó a medio mandar (más de 5 minutos «mandándose»: no se sabe si salió, y no se le manda otra); null si no.
+     *
+     * @param list<int> $clients
+     */
+    private static function writtenRecently(array $clients, Carbon $now): ?string
+    {
+        if ($clients === []) {
+            return null;
+        }
+        $messages = WhatsappMessage::whereIn('client_id', $clients)->where('template_name', self::TEMPLATE)
             ->where('created_at', '>=', $now->copy()->subHours(self::JOIN_HOURS))
-            ->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'failed'))->exists();
+            ->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'failed'))->get(['status', 'created_at']);
+        if ($messages->isEmpty()) {
+            return null;
+        }
+        $stuck = fn ($m) => $m->status === 'sending' && $m->created_at !== null && $m->created_at->lt($now->copy()->subMinutes(self::STUCK_MINUTES));
+
+        return $messages->contains(fn ($m) => !$stuck($m)) ? 'yes' : 'unknown';
     }
 
     private function fail(StoreChatCallback $c, string $reason, array &$out, string $label, bool $dryRun): void
@@ -334,12 +387,28 @@ class StoreChatWhatsapp
         }
     }
 
-    /** Tenía un pedido abierto: la pregunta va al historial de ese pedido (la lee su vendedora) y deja de esperar al dueño. */
-    private function toOrder(StoreChatCallback $c, int $orderId, int $clientId): void
+    /**
+     * Tenía un pedido abierto con vendedora: no se le manda la plantilla. La pregunta queda donde ella la ve (el «Historial» del
+     * pedido y una línea gris en el chat de ese cliente; la pestaña «Acciones» es solo del Admin) y le llega el aviso, para que
+     * le escriba: el chat ya le dijo al cliente que le escriben por WhatsApp. Deja de esperar al dueño.
+     */
+    private function toOrder(StoreChatCallback $c, object $order, User $seller): void
     {
-        OrderActivityLog::create(['order_id' => $orderId, 'action' => 'store_chat_question',
-            'description' => 'Preguntó en el chat de la página de ' . self::productName($c) . ": «{$c->question}». El chat no supo responderle: escríbele por WhatsApp."]);
-        $this->handled($c, StoreChatCallback::WA_ORDER, $clientId);
+        $product = self::productName($c);
+        $orderName = self::orderName($order);
+        // la nota la firma el dueño, como las demás notas automáticas (order_updates.user_id no puede quedar vacío)
+        $author = User::whereHas('role', fn ($q) => $q->where('description', 'Admin'))->whereNull('deactivated_at')->orderBy('id')->value('id') ?? $seller->id;
+        OrderUpdate::create(['order_id' => $order->id, 'user_id' => $author,
+            'message' => "💬 AUTOMÁTICO: el cliente preguntó en el chat de la página de {$product}: «{$c->question}». El chat no supo responderle y le dijo que le escribimos por WhatsApp: escríbele tú."]);
+        $this->line((int) $order->client_id, "❓ Preguntó en el chat de la página de {$product}: «{$c->question}». Tiene el pedido {$orderName} abierto: respóndele por aquí.",
+            (int) $order->id);
+        try {
+            $seller->notify(new StoreChatQuestionNotification((int) $order->id, $orderName,
+                "Tu cliente del pedido {$orderName} dejó una duda en el chat de la página que el chat no supo responder. Escríbele por WhatsApp: la duda está en el «Historial» del pedido."));
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        $this->handled($c, StoreChatCallback::WA_ORDER, (int) $order->client_id);
     }
 
     /** Ese día ya se le escribió por otra duda: una sola plantilla; la pregunta nueva queda en su chat, en una línea del sistema. */
@@ -383,10 +452,10 @@ class StoreChatWhatsapp
             'status' => StoreChatCallback::DONE, 'contacted_at' => now()])->save();
     }
 
-    /** Una línea gris del sistema en el chat del cliente (no le llega al cliente ni cambia la pestaña). */
-    private function line(int $clientId, string $text): void
+    /** Una línea gris del sistema en el chat del cliente (no le llega al cliente ni cambia la pestaña); con el pedido, si lo hay. */
+    private function line(int $clientId, string $text, ?int $orderId = null): void
     {
-        $this->broadcast(WhatsappMessage::create(['order_id' => null, 'client_id' => $clientId, 'is_from_client' => false,
+        $this->broadcast(WhatsappMessage::create(['order_id' => $orderId, 'client_id' => $clientId, 'is_from_client' => false,
             'message_type' => WhatsappMessage::TYPE_SYSTEM, 'body' => $text, 'status' => 'delivered', 'sent_at' => now()]));
     }
 
