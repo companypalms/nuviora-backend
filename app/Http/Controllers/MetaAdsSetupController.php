@@ -28,6 +28,20 @@ use Illuminate\Validation\Rule;
  */
 class MetaAdsSetupController extends Controller
 {
+    /**
+     * Revisión en pantalla (16/12/2026): el aviso de un número fuera de rango en «Reglas» salía en inglés y con el nombre técnico
+     * del campo («The floor tested max field must be at least 5.»): el servidor no tiene los textos en español.
+     * .265: los mismos avisos para los números de arriba (updateDecisionSettings) y para las señales de abajo (storeRule, updateRule).
+     */
+    private const RULE_MESSAGES = [
+        'numeric' => 'Escribe solo un número.',
+        'min' => 'Aquí el número más chico que se puede poner es :min.',
+        'max' => 'Aquí el número más grande que se puede poner es :max.',
+        'boolean' => 'Ese interruptor solo se puede encender o apagar.',
+        'in' => 'Esa opción no está en la lista.',
+        'required' => 'Falta este dato.',
+    ];
+
     /** Productos y ciudades del sistema, para elegir (§11: "[seleccionar producto]", "[seleccionar ciudad]"). */
     public function options()
     {
@@ -155,7 +169,8 @@ class MetaAdsSetupController extends Controller
             $rules[$key] = 'sometimes|boolean';
         }
 
-        return response()->json(['values' => $settings->save($request->validate($rules))]);
+        // Revisión en pantalla (16/12/2026): el aviso en español (.265: los textos pasaron a RULE_MESSAGES, los usan también las señales)
+        return response()->json(['values' => $settings->save($request->validate($rules, self::RULE_MESSAGES))]);
     }
 
     /** §39 y §40: las reglas de las señales, para cambiarlas sin tocar código. */
@@ -176,7 +191,7 @@ class MetaAdsSetupController extends Controller
             'direction' => ['required', Rule::in(['up', 'down'])],
             'threshold' => 'required|numeric|min:0.1|max:1000',
             'severity' => ['required', Rule::in(MetaAlertRule::SEVERITIES)],
-        ]);
+        ], self::RULE_MESSAGES); // .265: en español, como los números de arriba
         // Nace desactivada: el % lo define Fran (§40: "NO hardcodear todavía porcentajes arbitrarios")
         MetaAlertRule::create($data + ['type' => 'trend', 'is_active' => false, 'updated_by' => Auth::id()]);
 
@@ -192,7 +207,7 @@ class MetaAdsSetupController extends Controller
             'is_active' => 'sometimes|boolean',
             'metric' => ['sometimes', Rule::in(MetaAlertRule::TREND_METRICS)],
             'direction' => ['sometimes', Rule::in(['up', 'down'])],
-        ]);
+        ], self::RULE_MESSAGES); // .265: en español (un umbral de -1 decía «The threshold field must be at least 0.»)
         if ($rule->type !== 'trend') {
             unset($data['metric'], $data['direction']);
         }
