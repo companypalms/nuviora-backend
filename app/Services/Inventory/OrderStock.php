@@ -136,11 +136,14 @@ class OrderStock
      * Al entregarse un cambio, la agencia se queda con la pieza que retiró. Entra a su almacén como
      * defectuosa (defective_stock): existe físicamente, pero no se puede vender hasta revisarla.
      * Plan «.238» (inventario-3 y negocio-6; dueño, 14/12/2026): entra con la talla que devolvió el cliente
-     * (returned_variant_id; los cambios de antes no la tienen y entran con la de la línea). Si el cambio fue por talla, la
-     * pieza está buena: vuelve a la venta en ese momento, como con «Revisar» (DefectiveReview, con su propia nota), y los
-     * pedidos de esa agencia en «Sin Stock» que ahora alcanzan siguen. Con «Por devolver» encendido queda «Por devolver»
-     * hasta que la agencia la confirme (y al confirmarla vuelve a la venta: CustodyCases::restocksOnArrival). Por defecto, por
-     * «No era lo que esperaba», por otro motivo o sin motivo (los de antes), queda en revisión como siempre.
+     * (returned_variant_id). Los cambios de antes no la tienen: ahí la vendedora creaba el cambio y después le cambiaba la
+     * talla a la línea, así que entra con la que compró el cliente (la de ese producto en la orden original, si tiene una sola;
+     * si no, la de la línea). Si el cambio fue por talla y ESA línea cambió de talla, la pieza está buena: vuelve a la venta en
+     * ese momento, como con «Revisar» (DefectiveReview, con su propia nota), y los pedidos de esa agencia en «Sin Stock» que
+     * ahora alcanzan siguen. Con «Por devolver» encendido queda «Por devolver» hasta que la agencia la confirme (y al
+     * confirmarla vuelve a la venta: CustodyCases::restocksOnArrival). Por defecto, por «No era lo que esperaba», por otro
+     * motivo, sin motivo (los de antes) o una línea que no cambió de talla (agregada o vuelta a su talla después), queda en
+     * revisión como siempre.
      */
     public function intakeDefective(Order $order): int
     {
@@ -157,10 +160,11 @@ class OrderStock
         $fallback = $order->resolveStockWarehouseId();
         $bySize = $order->exchange_reason === ReturnReasons::SIZE;
         $count = 0;
+        $sizeCount = 0;
         $toCustody = 0;
         $restocked = [];
 
-        DB::transaction(function () use ($order, $held, $fallback, $bySize, &$count, &$toCustody, &$restocked) {
+        DB::transaction(function () use ($order, $held, $fallback, $bySize, &$count, &$sizeCount, &$toCustody, &$restocked) {
             // Todas las columnas: los esquemas de antes (sin returned_variant_id) se leen igual
             foreach ($order->products()->get() as $line) {
                 $qty = (int) $line->quantity;
@@ -169,8 +173,10 @@ class OrderStock
                     continue;
                 }
                 // La talla que devolvió el cliente (en un cambio de talla, la de antes; no la que se llevó)
-                $variantId = $line->getAttribute('returned_variant_id') ?: $line->variant_id;
-                $variantId = $variantId ? (int) $variantId : null;
+                $returnedId = $line->getAttribute('returned_variant_id') ? (int) $line->getAttribute('returned_variant_id') : null;
+                $variantId = $returnedId ?? $this->boughtVariant($order, (int) $line->product_id) ?? ($line->variant_id ? (int) $line->variant_id : null);
+                // Por talla solo la línea que de verdad cambió de talla: la que devuelve es una y la que se lleva, otra
+                $lineBySize = $bySize && $returnedId !== null && $line->variant_id && $returnedId !== (int) $line->variant_id;
                 $size = $variantId ? ProductVariant::whereKey($variantId)->value('title') : null;
                 $size ??= trim((string) $line->size) ?: null;
                 $inv = $this->lockedInventory($warehouseId, $line->product_id);
@@ -194,16 +200,16 @@ class OrderStock
                     'reference_type' => self::DEFECTIVE_REFERENCE,
                     'reference_id' => $order->id,
                     'user_id' => Auth::id(),
-                    'notes' => $bySize
+                    'notes' => $lineBySize
                         ? "Pieza que el cliente devolvió por talla en el cambio {$order->number_label}: vuelve a la venta"
                         : "Pieza retirada en el cambio {$order->number_label}: defectuosa, pendiente de revisión",
                 ]);
                 // .202: la pieza que retira el motorizado también tiene que llegar a la agencia: queda «Por devolver»
                 if (CustodyCases::enabled() && CustodyCases::agencyOf((int) $warehouseId)) {
                     app(CustodyCases::class)->open($order, (int) $warehouseId, (int) $line->product_id, $variantId,
-                        $qty, $bySize ? 'Pieza que el cliente devolvió por talla' : 'Pieza defectuosa que se retiró en el cambio', 'exchange');
+                        $qty, $lineBySize ? 'Pieza que el cliente devolvió por talla' : 'Pieza defectuosa que se retiró en el cambio', 'exchange');
                     $toCustody += $qty;
-                } elseif ($bySize) {
+                } elseif ($lineBySize) {
                     // Plan «.238»: por talla está buena: vuelve a la venta ya, como con «Revisar» (en los lotes vuelve la pieza en
                     // revisión más vieja de esa talla, como siempre)
                     $result = app(DefectiveReview::class)->resolve((int) $warehouseId, (int) $line->product_id,
@@ -216,6 +222,7 @@ class OrderStock
                     }
                 }
                 $count += $qty;
+                $sizeCount += $lineBySize ? $qty : 0;
             }
         });
 
@@ -229,14 +236,35 @@ class OrderStock
         }
 
         if ($count > 0) {
+            $review = $count - $sizeCount;
             $this->activity($order, match (true) {
-                !$bySize => "Stock: la agencia retiró {$count} pieza(s) defectuosa(s); quedan en su almacén como pendientes de revisión.",
+                $sizeCount === 0 => "Stock: la agencia retiró {$count} pieza(s) defectuosa(s); quedan en su almacén como pendientes de revisión.",
+                $review > 0 => "Stock: la agencia retiró {$count} pieza(s): {$sizeCount} que el cliente devolvió por talla "
+                    . ($toCustody > 0 ? 'quedan «Por devolver» y al confirmarlas vuelven a la venta' : 'vuelven a la venta en su talla')
+                    . "; {$review} no cambiaron de talla y quedan como pendientes de revisión.",
                 $toCustody > 0 => "Stock: la agencia retiró {$count} pieza(s) que el cliente devolvió por talla; quedan «Por devolver»; al confirmarlas vuelven a la venta.",
                 default => "Stock: la agencia retiró {$count} pieza(s) que el cliente devolvió por talla; vuelven a la venta en su talla.",
             });
         }
 
         return $count;
+    }
+
+    /**
+     * Plan «.238» (revisión): la talla que compró el cliente de ese producto, para un cambio de antes (sin returned_variant_id).
+     * Antes, para cambiar la talla, la vendedora creaba el cambio con la talla de la orden y después se la cambiaba a la línea:
+     * la línea dice la talla nueva, pero lo que vuelve es lo que el cliente compró. Es la talla de ese producto en la orden
+     * original si tiene una sola; si tiene varias (o ninguna), null y se usa la de la línea, como antes.
+     */
+    private function boughtVariant(Order $order, int $productId): ?int
+    {
+        if (!$order->parent_order_id) {
+            return null;
+        }
+        $variants = DB::table('order_products')->where('order_id', $order->parent_order_id)->where('product_id', $productId)
+            ->where('quantity', '>', 0)->pluck('variant_id')->unique()->values();
+
+        return $variants->count() === 1 && $variants->first() ? (int) $variants->first() : null;
     }
 
     /**

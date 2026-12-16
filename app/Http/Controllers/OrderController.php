@@ -3568,6 +3568,8 @@ class OrderController extends Controller
      * Plan «.238» (inventario-3 y negocio-6; dueño, 14/12/2026):
      * - Pide el motivo (reason: App\Constants\ReturnReasons; con «Otro», reason_note) y qué productos se cambian (lines: de
      *   cada línea de la orden, la talla que devuelve el cliente y la que se lleva, y cuántas). Sin lines, todas con su talla.
+     *   Por talla, cada producto elegido tiene que cambiar de talla (los demás se desmarcan). Ni líneas en 0 ni más piezas de
+     *   las que compró el cliente, aunque la misma línea venga dos veces.
      * - Revisa el stock como cualquier pedido (secciones/inventario › regla 92): el almacén de su agencia tiene que tener, por
      *   sí solo, lo que se lleva el cliente (lo que está en revisión no cuenta). Si no alcanza, no nace y lo dice con lo que
      *   hay en revisión (422, stock_problem). El Admin la puede crear igual (force): aparta igual y queda en negativo.
@@ -3795,15 +3797,25 @@ class OrderController extends Controller
         $products = Product::whereIn('id', $productIds)->get()->keyBy('id');
 
         $planned = [];
+        $chosen = []; // por línea de la orden, cuántas piezas ya se eligieron (la misma línea puede venir dos veces: de 2 M, una a L y otra a XL)
         foreach ($requested as $r) {
             $op = $original->get((int) ($r['order_product_id'] ?? 0));
             if (!$op) {
                 return 'Ese producto no es de esta orden.';
             }
-            $max = max(1, (int) $op->quantity);
+            // Una línea en 0 se quitó de la orden: el cliente no se la llevó, no hay nada que cambiar
+            $max = (int) $op->quantity;
+            if ($max < 1) {
+                return 'Ese producto se quitó de la orden (quedó en 0): desmárcalo.';
+            }
             $qty = (int) ($r['quantity'] ?? $op->quantity);
             if ($qty < 1 || $qty > $max) {
                 return "De ese producto la orden tiene {$max}: elige de 1 a {$max}.";
+            }
+            // Entre todas las veces que viene la misma línea, no más piezas de las que compró el cliente
+            $chosen[$op->id] = ($chosen[$op->id] ?? 0) + $qty;
+            if ($chosen[$op->id] > $max) {
+                return "De ese producto la orden tiene {$max} y elegiste {$chosen[$op->id]}: no se cambian más piezas de las que compró el cliente.";
             }
             $returned = !empty($r['returned_variant_id']) ? (int) $r['returned_variant_id'] : null;
             $new = !empty($r['variant_id']) ? (int) $r['variant_id'] : null;
@@ -3830,8 +3842,16 @@ class OrderController extends Controller
         if ($planned === []) {
             return 'Elige al menos un producto que se cambia.';
         }
-        if ($reason === \App\Constants\ReturnReasons::SIZE && !collect($planned)->contains(fn ($l) => $l['variant_id'] !== $l['returned_variant_id'])) {
-            return 'Si el cambio es por talla, elige la talla nueva que se lleva.';
+        if ($reason === \App\Constants\ReturnReasons::SIZE) {
+            // Por talla, la pieza que devuelve vuelve a la venta sin que el dueño la revise: solo vale si CADA producto que se
+            // cambia cambia de talla. Uno con su misma talla (o sin tallas) se cambia por otro motivo y tiene que revisarse
+            $changesSize = fn (array $l) => $l['returned_variant_id'] !== null && $l['variant_id'] !== null && $l['returned_variant_id'] !== $l['variant_id'];
+            if (!collect($planned)->contains($changesSize)) {
+                return 'Si el cambio es por talla, elige la talla nueva que se lleva.';
+            }
+            if (!collect($planned)->every($changesSize)) {
+                return 'En un cambio por talla, cada producto que se cambia tiene que cambiar de talla: desmarca los demás.';
+            }
         }
 
         return $planned;

@@ -7,6 +7,7 @@ use App\Constants\ReturnReasons;
 use App\Models\CustodyCase;
 use App\Models\InventoryAuditLog;
 use App\Models\Order;
+use App\Models\OrderProduct;
 use App\Models\ProductVariant;
 use App\Models\Setting;
 use App\Models\User;
@@ -240,16 +241,24 @@ class CustodyCases
     /**
      * Plan «.238» (negocio-6): al confirmar que llegó (sin daño), ¿vuelve a la venta? Lo devuelto de un pedido y lo que faltó
      * al recibir o al contar, sí; la pieza de un cambio, solo si el cliente la devolvió por talla (está buena). La de un cambio
-     * por defecto, por otro motivo o de antes (sin motivo) queda en revisión para el dueño.
+     * por defecto, por otro motivo o de antes (sin motivo) queda en revisión para el dueño. En un cambio por talla, solo la
+     * pieza de una línea que de verdad cambió de talla (devuelve esta talla y se lleva otra): una línea agregada después o
+     * vuelta a su misma talla también queda en revisión (como en OrderStock::intakeDefective).
      */
     public static function restocksOnArrival(CustodyCase $case): bool
     {
         if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short', 'count_short'], true)) {
             return true;
         }
+        if ($case->kind !== 'exchange' || !$case->order_id || !$case->variant_id) {
+            return false;
+        }
 
         // Solo para los cambios se mira la orden (todas sus columnas: los esquemas de antes, sin el motivo, se leen igual)
-        return $case->kind === 'exchange' && $case->order_id && Order::find($case->order_id)?->exchange_reason === ReturnReasons::SIZE;
+        return Order::find($case->order_id)?->exchange_reason === ReturnReasons::SIZE
+            && OrderProduct::where('order_id', $case->order_id)->where('product_id', $case->product_id)
+                ->where('returned_variant_id', $case->variant_id)->whereNotNull('variant_id')
+                ->whereColumn('variant_id', '!=', 'returned_variant_id')->exists();
     }
 
     /** La agencia dueña del almacén, o null si no es el almacén de una agencia. */

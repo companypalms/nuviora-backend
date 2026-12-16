@@ -287,3 +287,110 @@ it('(j) el Gerente crea cambios; la agencia y el Master no (como hoy)', function
     Sanctum::actingAs($this->master);
     cbCambio($this, 55532, ['reason' => 'defecto'])->assertForbidden()->assertJsonPath('message', 'No autorizado');
 });
+
+// Revisión del plan «.238»
+
+it('(k) por talla, cada producto elegido tiene que cambiar de talla: el Releev sin cambiar no pasa', function () {
+    Sanctum::actingAs($this->vendedora);
+    DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 70)->update(['quantity' => 3]); // hay Releev
+    $m = (int) DB::table('order_products')->where('order_id', 55531)->where('product_id', 60)->value('id');
+    $r = (int) DB::table('order_products')->where('order_id', 55531)->where('product_id', 70)->value('id');
+
+    cbCambio($this, 55531, ['reason' => 'talla', 'lines' => [cbLinea($m, 601, 602), ['order_product_id' => $r, 'quantity' => 1]]])->assertStatus(422)
+        ->assertJsonPath('message', 'En un cambio por talla, cada producto que se cambia tiene que cambiar de talla: desmarca los demás.');
+    expect(Order::where('is_exchange', true)->count())->toBe(0);
+
+    // Solo la Comprimax, sí
+    cbCambio($this, 55531, ['reason' => 'talla', 'lines' => [cbLinea($m, 601, 602)]])->assertOk();
+    $cambio = Order::where('parent_order_id', 55531)->firstOrFail();
+    expect(DB::table('order_products')->where('order_id', $cambio->id)->pluck('product_id')->map(fn ($p) => (int) $p)->all())->toBe([60]);
+});
+
+it('(l) no se cambian más piezas de las que compró el cliente, ni una línea quitada de la orden', function () {
+    Sanctum::actingAs($this->vendedora);
+    $op = (int) DB::table('order_products')->where('order_id', 55530)->value('id');
+
+    // La misma línea dos veces: el cliente compró 1
+    cbCambio($this, 55530, ['reason' => 'talla', 'lines' => [cbLinea($op, 601, 602), cbLinea($op, 601, 602)]])->assertStatus(422)
+        ->assertJsonPath('message', 'De ese producto la orden tiene 1 y elegiste 2: no se cambian más piezas de las que compró el cliente.');
+
+    // Una línea en 0 (se quitó de la orden)
+    DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 70)->update(['quantity' => 3]);
+    $r = (int) DB::table('order_products')->where('order_id', 55531)->where('product_id', 70)->value('id');
+    DB::table('order_products')->where('id', $r)->update(['quantity' => 0]);
+    cbCambio($this, 55531, ['reason' => 'defecto', 'lines' => [['order_product_id' => $r, 'quantity' => 1]]])->assertStatus(422)
+        ->assertJsonPath('message', 'Ese producto se quitó de la orden (quedó en 0): desmárcalo.');
+    expect(Order::where('is_exchange', true)->count())->toBe(0);
+
+    // De 2 M, una a L y otra igual: la misma línea dos veces, sin pasarse, sí
+    DB::table('order_products')->where('id', $op)->update(['quantity' => 2]);
+    cbCambio($this, 55530, ['reason' => 'no_esperado', 'lines' => [cbLinea($op, 601, 602) + ['quantity' => 1], cbLinea($op, 601, 601) + ['quantity' => 1]]])->assertOk();
+    $cambio = Order::where('parent_order_id', 55530)->firstOrFail();
+    expect(DB::table('order_products')->where('order_id', $cambio->id)->orderBy('id')->pluck('variant_id')->map(fn ($v) => (int) $v)->all())->toBe([602, 601]);
+});
+
+it('(m) un cambio de antes con la talla cambiada en la línea: la pieza vuelve con la talla que compró el cliente', function () {
+    // «Por devolver» encendido, como en el real. Antes la vendedora creaba el cambio con la 2XL y después le ponía L a la línea
+    Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(3)->format('Y-m-d H:i:s'));
+    $id = DB::table('orders')->insertGetId(['order_id' => 9000055529, 'name' => '#55529 (CAMBIO)', 'client_id' => null, 'shop_id' => 1,
+        'status_id' => PedidosBase::estado('Asignar a agencia'), 'agency_id' => 4, 'agent_id' => 31, 'is_exchange' => true, 'parent_order_id' => 55529,
+        'created_at' => now(), 'updated_at' => now()]);
+    DB::table('order_products')->insert(['order_id' => $id, 'product_id' => 60, 'variant_id' => 602, 'quantity' => 1, 'title' => 'Comprimax', 'size' => 'L']);
+
+    Order::find($id)->update(['status_id' => PedidosBase::estado('Entregado')]);
+
+    expect(cbStock(603))->toBe([7, 7]) // la 2XL que devolvió, «Por devolver» (en revisión): sin motivo no vuelve sola a la venta
+        ->and(cbStock(602))->toBe([4, 0]) // la L que se llevó
+        ->and((int) DB::table('inventory_movements')->where('reference_type', 'DefectivePickup')->value('variant_id'))->toBe(603);
+    $case = CustodyCase::where('kind', 'exchange')->firstOrFail();
+    expect((int) $case->variant_id)->toBe(603)->and(CustodyCases::restocksOnArrival($case))->toBeFalse();
+});
+
+it('(m2) un cambio de antes de una orden con dos tallas del mismo producto entra con la talla de su línea, como antes', function () {
+    cbEntregada(55533, [[60, 601, 'Comprimax - M'], [60, 604, 'Comprimax - XL']]);
+    $id = DB::table('orders')->insertGetId(['order_id' => 9000055533, 'name' => '#55533 (CAMBIO)', 'client_id' => null, 'shop_id' => 1,
+        'status_id' => PedidosBase::estado('Asignar a agencia'), 'agency_id' => 4, 'agent_id' => 31, 'is_exchange' => true, 'parent_order_id' => 55533,
+        'created_at' => now(), 'updated_at' => now()]);
+    DB::table('order_products')->insert(['order_id' => $id, 'product_id' => 60, 'variant_id' => 602, 'quantity' => 1, 'title' => 'Comprimax', 'size' => 'L']);
+
+    Order::find($id)->update(['status_id' => PedidosBase::estado('Entregado')]);
+
+    expect(cbStock(602))->toBe([5, 1]) // no se sabe cuál devolvió: la de la línea (salió 1 L y entró 1 L en revisión)
+        ->and(cbStock(601))->toBe([3, 0])->and(cbStock(604))->toBe([0, 0]);
+});
+
+it('(n) un producto agregado después a un cambio por talla no vuelve solo a la venta: queda en revisión', function () {
+    Sanctum::actingAs($this->vendedora);
+    $m = (int) DB::table('order_products')->where('order_id', 55531)->where('product_id', 60)->value('id');
+    cbCambio($this, 55531, ['reason' => 'talla', 'lines' => [cbLinea($m, 601, 602)]])->assertOk();
+    $cambio = Order::where('parent_order_id', 55531)->firstOrFail();
+    // Como «Agregar producto» en la orden de cambio: sin la talla que devuelve
+    DB::table('order_products')->insert(['order_id' => $cambio->id, 'product_id' => 70, 'variant_id' => null, 'quantity' => 1, 'title' => 'Releev', 'price' => 0]);
+
+    cbEntregar(55531);
+
+    expect(cbStock(601))->toBe([4, 0]) // la M que devolvió por talla vuelve a la venta
+        ->and(cbStock(null, 70))->toBe([0, 1]) // el Releev: salió uno (el nuevo) y entró el devuelto, en revisión
+        ->and(DB::table('inventory_movements')->where('reference_type', 'DefectiveReview')->count())->toBe(1)
+        ->and(DB::table('order_activity_logs')->where('order_id', $cambio->id)->where('description', 'like', 'Stock: la agencia retiró 2 pieza(s): 1 que el cliente devolvió por talla%')->exists())->toBeTrue();
+});
+
+it('(n2) con «Por devolver», solo la pieza de la línea que cambió de talla vuelve a la venta al confirmarla', function () {
+    Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(3)->format('Y-m-d H:i:s'));
+    Sanctum::actingAs($this->vendedora);
+    $m = (int) DB::table('order_products')->where('order_id', 55531)->where('product_id', 60)->value('id');
+    cbCambio($this, 55531, ['reason' => 'talla', 'lines' => [cbLinea($m, 601, 602)]])->assertOk();
+    $cambio = Order::where('parent_order_id', 55531)->firstOrFail();
+    DB::table('order_products')->insert(['order_id' => $cambio->id, 'product_id' => 70, 'variant_id' => null, 'quantity' => 1, 'title' => 'Releev', 'price' => 0]);
+
+    cbEntregar(55531);
+
+    $cases = CustodyCase::where('kind', 'exchange')->get()->keyBy('product_id');
+    expect(CustodyCases::restocksOnArrival($cases[60]))->toBeTrue()
+        ->and(CustodyCases::restocksOnArrival($cases[70]))->toBeFalse()
+        ->and($cases[70]->why)->toBe('Pieza defectuosa que se retiró en el cambio');
+
+    // Si después le vuelven a poner su misma talla a la línea, ya no es un cambio de talla
+    DB::table('order_products')->where('order_id', $cambio->id)->where('product_id', 60)->update(['variant_id' => 601]);
+    expect(CustodyCases::restocksOnArrival($cases[60]))->toBeFalse();
+});
