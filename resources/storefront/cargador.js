@@ -31,6 +31,15 @@
  * monto del pago móvil, y el pedido la lleva (con lo que vio: sus unidades y su precio). Con la foto de su pago móvil ya subida,
  * la casilla ya no cambia el monto que pagó: si no la marcó, no sale; si la marcó, se queda marcada. Si se agotó mientras
  * llenaba, se la quitamos y lo decimos. Si algo de esto falla, la casilla se va y el formulario sigue como antes.
+ * El formulario sin terminar (5A, dueño 15/12/2026; sin casilla de permiso: «No coloquemos ninguna casilla de permiso»): con
+ * cfg.abandoned.on, cuando el cliente ya escribió su nombre y un WhatsApp válido, el formulario guarda en el servidor su nombre,
+ * su WhatsApp, su oferta, su talla y su lugar (nunca la dirección, los puntos de referencia, la cédula ni un pago): cada 8
+ * segundos como mucho mientras escribe y, al salir de la página, lo que faltaba. Si toca «CONFIRMAR PEDIDO» y no entra (un tope,
+ * se agotó, falló el envío o le salió Releasit), lo marca «bloqueado»: necesita ayuda, no un recordatorio. «Terminar mi pedido»
+ * lo trae de vuelta con un código después de # (#nvf=…): se lee antes de anotar de dónde vino la visita y se borra de la
+ * dirección (no queda en nvf_ft ni en el pedido); el formulario pide sus datos al servidor y se llena (la dirección no: la
+ * vuelve a escribir) sin contar «empezó» ni mandar el InitiateCheckout; si ya pidió, se lo dice. El pedido lleva su código.
+ * Nada de esto frena el formulario: si algo falla, sigue como antes.
  */
 (function () {
   'use strict';
@@ -128,6 +137,20 @@
     var d = String(v || '').replace(/\D+/g, '').replace(/^(00)?58/, '').replace(/^0+/, '');
     return d.length === 10 && ['412', '414', '416', '422', '424', '426'].indexOf(d.slice(0, 3)) >= 0;
   }
+
+  /* ---------- el código para volver (formulario sin terminar) ---------- */
+  // «Terminar mi pedido» trae al cliente con #nvf=CÓDIGO. Se lee antes de anotar de dónde viene la visita y se borra de la
+  // dirección: así el código no queda en nvf_ft, ni en la página ni en el pedido (solo en recover)
+  var recoverCode = null;
+  try {
+    var codeRe = /(^#|&)nvf=([A-Za-z0-9]{6,12})(?=&|$)/;
+    var hashMatch = codeRe.exec(location.hash);
+    if (hashMatch) {
+      recoverCode = hashMatch[2].toUpperCase();
+      var rest = location.hash.replace(codeRe, '$1').replace(/^#&/, '#').replace(/&$/, '');
+      history.replaceState(history.state, '', location.pathname + location.search + (rest === '#' ? '' : rest));
+    }
+  } catch (e) { /* nada */ }
 
   /* ---------- de dónde viene la visita (como la guardaría Shopify) ---------- */
   var visitor = store('nvf_vid') || store('nvf_vid', 'v' + Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -354,11 +377,15 @@
     var state = { offer: 0, wanted: 0, express: false, extra: false, where: null, payment: 'cod', company: null, receipt: null, account: null };
     cfg.offers.forEach(function (o, i) { if (o.is_default) state.offer = i; });
     state.wanted = state.offer;
+    // El formulario sin terminar (5A): el borrador (lo que ya tiene el servidor, cuándo salió, el que espera, el motivo del bloqueo)
+    var draft = { on: !PREVIEW && !!(cfg.abandoned && cfg.abandoned.on), last: '', at: 0, timer: null, blocked: null, done: false };
     if (cfg.font) document.head.appendChild(el('link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(cfg.font) + ':wght@400;600;700;800&display=swap' }));
     document.head.appendChild(el('style', { id: 'nvf-style', text: css(cfg) }));
 
     var form = el('form', { class: 'nvf', novalidate: true, 'aria-label': t.title });
     form.appendChild(el('div', { class: 'nvf-title', text: t.title }));
+    // El formulario sin terminar: «Ya tenemos tu pedido WEB-12…» si vuelve con su código y ya pidió
+    var recoverNote = form.appendChild(el('div', { class: 'nvf-notice nvf-notice-ok nvf-recover-note', role: 'status', hidden: true }));
     var stepN = 0;
     function step(text) {
       stepN++;
@@ -377,7 +404,7 @@
         el('div', { class: 'nvf-offer-main' }, [el('div', { class: 'nvf-offer-title', text: o.title }), o.badge ? el('span', { class: 'nvf-badge', text: o.badge }) : null, off]),
         el('div', { class: 'nvf-price' }, [bs(o.price_bs), o.saving_bs ? el('span', { class: 'nvf-saving', text: fill(t.saving, { ahorro: bs(o.saving_bs) }) }) : null])
       ]);
-      var pickOffer = function () { state.offer = i; state.wanted = i; touched('offer'); refreshStock(); update(); };
+      var pickOffer = function () { state.offer = i; state.wanted = i; touched('offer'); refreshStock(); update(); draftLater(); };
       input.addEventListener('change', function () { if (state.offer !== i || state.wanted !== i) pickOffer(); });
       // Ofertas por ciudad: tocar la que el formulario ya le eligió (no hay «change»: ya estaba marcada) también la hace suya
       input.addEventListener('click', function () { if (byCity() && state.wanted !== i && !input.disabled) pickOffer(); });
@@ -659,7 +686,8 @@
     form.appendChild(msg);
     form.appendChild(el('div', { class: 'nvf-foot', text: t.footnote }));
 
-    f.where.addEventListener('change', function () {
+    f.where.addEventListener('change', function () { pickWhere(); });
+    function pickWhere() {
       var v = f.where.value;
       if (!v) state.where = null;
       else if (v.charAt(0) === 'c') state.where = { kind: 'cod', id: Number(v.slice(2)), name: f.where.options[f.where.selectedIndex].text };
@@ -670,7 +698,7 @@
       if (state.where && state.where.kind === 'courier' && state.company) { c.showAll = false; fillOffices(c.offices[state.company] || []); }
       if (byCity()) refreshStock(); // Ofertas por ciudad: las ofertas y las tallas siguen el lugar elegido
       update();
-    });
+    }
 
     function row(key, label, icon, input, required) {
       var id = 'nvf-' + key;
@@ -719,6 +747,7 @@
     }
     function typed(key, input) {
       touched(key);
+      if (key === 'name' || key === 'phone' || key === 'where' || key === 'size') draftLater();
       if (started || (input && !String(input.value).trim())) return;
       started = true;
       track('start');
@@ -1012,7 +1041,9 @@
           state: state.where.state, id_number: c.id.value.trim(), recipient_name: c.rName.value.trim() || null,
           recipient_phone: c.rPhone.value.trim() || null } : null,
         rate: cfg.rate, visitor: visitor, landing: first && first.landing, referrer: first && first.referrer, page: location.href,
-        fbp: cookie('_fbp'), fbc: fbc(), hp: hp.value, ts: cfg.ts, sig: cfg.sig
+        fbp: cookie('_fbp'), fbc: fbc(), hp: hp.value, ts: cfg.ts, sig: cfg.sig,
+        // el formulario sin terminar: el código con el que volvió (el servidor revisa que sea suyo)
+        recover: recoverCode
       };
       if (Date.now() - cfgAt > 23 * 3600 * 1000) { renew(payload); return; }
       send(payload, 0, false);
@@ -1051,6 +1082,7 @@
             return;
           }
           if (r.status === 422 && r.j.stock) {
+            draftBlock('stock');
             // .172: se agotó mientras llenaba el formulario: esa ciudad (o las encomiendas) ya no alcanza para lo que eligió
             var units = cfg.offers[state.offer].units;
             var vid = size && size.value ? Number(size.value) : null;
@@ -1086,10 +1118,11 @@
             return;
           }
           // .242: muchos pedidos desde su conexión (el servidor lo cuenta)
-          if (r.status === 429 && r.j.busy) return prepaid ? stuck(t.send_busy, true) : fallback('send');
+          if (r.status === 429 && r.j.busy) { draftBlock('limite'); return prepaid ? stuck(t.send_busy, true) : giveUp(); }
           // el tope del día o el del teléfono (el servidor no guardó nada): quien ya pagó ve también el número para mandar su
           // comprobante; al recibir, solo el mensaje, como antes
           if (r.status === 429 && r.j.message) {
+            draftBlock('limite');
             if (prepaid) return stuck(r.j.message, true);
             msg.textContent = r.j.message;
             return;
@@ -1103,7 +1136,7 @@
           if (prepaid && timedOut) return stuck(t.send_failed, false);
           if (attempt < 1) { setTimeout(function () { send(payload, attempt + 1, renewed); }, 1500); return; }
           if (prepaid) return stuck(t.send_failed, false);
-          fallback('send');
+          giveUp();
         });
     }
     // .242 (tienda-5): la página pide una firma nueva (la tasa y lo demás no cambian: es lo que el cliente vio y pagó) y
@@ -1116,7 +1149,7 @@
         .then(function (n) {
           if (!n || !n.enabled || !n.ts || !n.sig) {
             btn.disabled = false;
-            return prepaid ? stuck(t.send_failed, true) : fallback('send');
+            return prepaid ? stuck(t.send_failed, true) : giveUp();
           }
           cfg.ts = n.ts;
           cfg.sig = n.sig;
@@ -1129,7 +1162,7 @@
         .catch(function () {
           btn.disabled = false;
           if (prepaid) return stuck(t.send_failed, false);
-          fallback('send');
+          giveUp();
         });
     }
     // .242 (tienda-5): el formulario se queda con sus datos y su foto, y dice por qué. La primera falla se cuenta; a la
@@ -1139,6 +1172,7 @@
       btn.disabled = false;
       msg.textContent = text;
       fails++;
+      draftBlock(contactNow || fails >= 2 ? 'contact' : 'send_failed');
       if (fails === 1) { track('send_failed'); flush(); }
       if (contactNow || fails >= 2) showContact();
     }
@@ -1179,6 +1213,7 @@
         talla: sizeName ? ', talla ' + sizeName : '', entrega: entrega, monto: bs(x.total) });
     }
     function done(res, preview) {
+      draftStop();
       // .168: los eventos que dice el servidor (el "pedido hecho" siempre; el Purchase si sale al pedir)
       var events = res.events || (res.event ? [{ name: 'Purchase', id: res.event.id, value: res.event.value, currency: res.event.currency, num_items: res.event.num_items }] : []);
       if (!preview && !res.duplicate) {
@@ -1217,11 +1252,102 @@
       flush(res.id);
     }
 
+    // El formulario sin terminar (5A): el borrador en el servidor, sin casilla (decisión del dueño). Nunca la dirección, los
+    // puntos de referencia, la cédula ni un pago. Todo dentro de try: si algo falla, el formulario sigue como antes
+    function draftData() {
+      var w = state.where;
+      var o = cfg.offers[state.offer];
+      return { name: f.name.value.trim(), phone: f.phone.value.trim(), offer: o ? o.id : null, variant: size && size.value ? Number(size.value) : null,
+        city: w && w.kind === 'cod' ? w.id : null, state: w && w.kind === 'courier' ? w.state : null };
+    }
+    // beacon: al salir de la página; blocked: tocó «CONFIRMAR» y no entró (se manda aunque no haya cambiado nada)
+    function draftSend(beacon, blocked) {
+      if (!draft.on || draft.done) return;
+      try {
+        clearTimeout(draft.timer);
+        draft.timer = null;
+        var x = draftData();
+        if (x.name.length < 3 || !phoneOk(x.phone)) return;
+        var key = JSON.stringify(x);
+        if (key === draft.last && !blocked) return;
+        draft.last = key;
+        draft.at = Date.now();
+        var body = JSON.stringify(Object.assign({ p: P, visitor: visitor, landing: first && first.landing, referrer: first && first.referrer, page: location.href,
+          fbp: cookie('_fbp'), fbc: fbc(), hp: hp.value, ts: cfg.ts, sig: cfg.sig, recover: recoverCode }, x, blocked ? { blocked: blocked } : {}));
+        var url = BASE + '/tienda/borrador';
+        if (beacon && navigator.sendBeacon) navigator.sendBeacon(url, new Blob([body], { type: 'text/plain' }));
+        else fetch(url, { method: 'POST', body: body, keepalive: true, headers: { 'Content-Type': 'text/plain' } }).catch(function () {});
+      } catch (e) { /* el borrador nunca frena el formulario */ }
+    }
+    // Cada 8 segundos como mucho mientras escribe (la primera vez, enseguida)
+    function draftLater() {
+      if (!draft.on || draft.done || draft.timer) return;
+      try {
+        draft.timer = setTimeout(function () { draft.timer = null; draftSend(false); }, Math.max(0, 8000 - (Date.now() - draft.at)));
+      } catch (e) { /* nada */ }
+    }
+    // El primer motivo se queda (el servidor tampoco lo cambia)
+    function draftBlock(reason) {
+      if (draft.blocked) return;
+      draft.blocked = reason;
+      draftSend(false, reason);
+    }
+    function draftStop() { draft.done = true; clearTimeout(draft.timer); draft.timer = null; }
+    // Releasit de respaldo: antes de quitar el formulario, el borrador queda «bloqueado»
+    function giveUp() { draftBlock('fallback'); fallback('send'); }
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden' && draft.timer) draftSend(true);
+    });
+    // Vuelve con su código: sus datos (solo en los 30 minutos después de tocar el botón). Sin datos, el formulario como siempre
+    function recover() {
+      if (!recoverCode || !draft.on) return;
+      try {
+        fetch(BASE + '/tienda/borrador/' + encodeURIComponent(recoverCode) + '?p=' + encodeURIComponent(P))
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (j) { if (j) prefill(j); })
+          .catch(function () {});
+      } catch (e) { /* nada */ }
+    }
+    function prefill(j) {
+      try {
+        if (j.ordered) {
+          recoverNote.textContent = fill(t.repeat_text, { pedido: j.ordered });
+          recoverNote.hidden = false;
+          return;
+        }
+        // si ya empezó a escribir, lo suyo manda
+        if (!j.phone || f.name.value.trim() || f.phone.value.trim()) return;
+        f.name.value = j.name || '';
+        f.phone.value = j.phone;
+        // su oferta (por su número o, si el dueño las volvió a guardar, por sus unidades), si sale
+        var oi = -1;
+        cfg.offers.forEach(function (o, i) { if (oi < 0 && o.id === j.offer) oi = i; });
+        if (oi < 0 && j.units) cfg.offers.forEach(function (o, i) { if (oi < 0 && o.units === j.units) oi = i; });
+        if (oi >= 0 && !offerNodes[oi].node.hidden) { state.offer = oi; state.wanted = oi; }
+        if (size && j.variant) {
+          size.value = String(j.variant);
+          if (size.selectedIndex < 1 || size.options[size.selectedIndex].disabled) size.value = '';
+        }
+        refreshStock();
+        // su lugar, si sigue en la lista (con la 2A, la oferta sigue a su lugar y se lo dice)
+        var v = j.city ? 'c:' + j.city : j.state ? 's:' + j.state : '';
+        if (v) {
+          f.where.value = v;
+          if (f.where.value === v) pickWhere();
+          else f.where.value = '';
+        }
+        update();
+        draft.last = JSON.stringify(draftData()); // lo que ya tiene el servidor: no se vuelve a mandar
+        track('recover_open');
+      } catch (e) { /* el formulario sigue como siempre */ }
+    }
+
     mount.appendChild(form);
     root = form;
     refreshStock();
     update();
     track('view');
+    recover();
   }
 
   /* ---------- arranque ---------- */
