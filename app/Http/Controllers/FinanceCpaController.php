@@ -96,6 +96,8 @@ class FinanceCpaController extends Controller
             'fixed_cost_min_pct' => FinancialCpa::minFixedPct(),
             'cpa_city_min_purchases' => FinancialCpa::minClosedOrders(),
             'cpa_sin_stock_hours' => FinancialCpa::sinStockHours(),
+            // panel-y-reportes-3: repartir los gastos de una sola ciudad o de un solo producto en el C y el BE
+            'cpa_spread_expenses' => FinancialCpa::spreadOn(),
             'commissions' => CommissionService::amounts(),
             // .153: la comisión del líder de editores (descuento y %)
             'editor_leader_commission' => Commissions::settings(),
@@ -121,6 +123,7 @@ class FinanceCpaController extends Controller
             'fixed_cost_min_pct' => 'sometimes|numeric|min:0|max:90',
             'cpa_city_min_purchases' => 'sometimes|integer|min:0|max:10000',
             'cpa_sin_stock_hours' => 'sometimes|numeric|min:0|max:720',
+            'cpa_spread_expenses' => 'sometimes|boolean',
             'commission_order' => 'required|numeric|min:0|max:1000',
             'commission_upsell_unit' => 'required|numeric|min:0|max:1000',
             'commission_deliverer' => 'required|numeric|min:0|max:1000',
@@ -144,6 +147,10 @@ class FinanceCpaController extends Controller
         }
         if (isset($data['cpa_sin_stock_hours'])) {
             Setting::set(FinancialCpa::SETTING_SIN_STOCK_HOURS, round((float) $data['cpa_sin_stock_hours'], 1));
+        }
+        if (array_key_exists('cpa_spread_expenses', $data)) {
+            // panel-y-reportes-3: el apagado vuelve al cálculo de antes desde el próximo cálculo del CPA (queda en la auditoría)
+            Setting::set(FinancialCpa::SETTING_SPREAD, $request->boolean('cpa_spread_expenses') ? '1' : '0');
         }
         Setting::set(CommissionService::SETTING_ORDER, round((float) $data['commission_order'], 2));
         Setting::set(CommissionService::SETTING_UPSELL_UNIT, round((float) $data['commission_upsell_unit'], 2));
@@ -193,6 +200,7 @@ class FinanceCpaController extends Controller
             'fixed_cost_min_pct' => FinancialCpa::minFixedPct(),
             'cpa_city_min_purchases' => FinancialCpa::minClosedOrders(),
             'cpa_sin_stock_hours' => FinancialCpa::sinStockHours(),
+            'cpa_spread_expenses' => FinancialCpa::spreadOn(),
         ] + array_map(fn ($v) => round((float) $v, 2), CommissionService::amounts())
             + ['vehicle_wear' => TransferTrips::wearLabel(TransferTrips::wearRule()['mode'], TransferTrips::wearRule()['value'])]
             + ['editor_leader_commission' => array_intersect_key(Commissions::settings(), array_flip(['reserve_pct', 'pct']))];

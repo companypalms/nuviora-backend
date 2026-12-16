@@ -63,6 +63,58 @@ describe('El objetivo y el break-even', function () {
     });
 });
 
+// panel-y-reportes-3 (dueño, 14/12/2026: repartir): un gasto cargado solo a una ciudad se reparte entre los productos de esa
+// ciudad, y uno cargado solo a un producto entre sus ciudades, según los pedidos que cuentan para el C y el BE.
+describe('Los gastos de una sola ciudad o de un solo producto', function () {
+    $cells = function () {
+        $out = [];
+        foreach ([[1, 4, 30], [1, 3, 10], [2, 4, 10]] as [$p, $c, $n]) { // Comprimax (1) en Carabobo (4) y Aragua (3); FlexiStep (2) en Carabobo
+            $out["{$p}|{$c}"] = ['created' => $n] + FinancialCpa::emptyCell($p, $c);
+        }
+
+        return $out;
+    };
+    $items = [
+        ['product_id' => null, 'city_id' => 4, 'amount_usd' => 40.0],   // solo Carabobo
+        ['product_id' => 1, 'city_id' => null, 'amount_usd' => 20.0],   // solo Comprimax
+        ['product_id' => 1, 'city_id' => 3, 'amount_usd' => 6.0],      // Comprimax en Aragua (los dos)
+        ['product_id' => null, 'city_id' => 9, 'amount_usd' => 15.0],   // solo Zulia, sin pedidos
+        ['product_id' => 7, 'city_id' => null, 'amount_usd' => 12.0],   // solo Termafit, sin pedidos
+        ['product_id' => null, 'city_id' => null, 'amount_usd' => 99.0], // general: va a los gastos fijos, no aquí
+    ];
+
+    it('encendido: la ciudad entre sus productos y el producto entre sus ciudades, según sus pedidos', function () use ($cells, $items) {
+        $r = FinancialCpa::spread($cells(), $items, true);
+        $v = array_map(fn ($c) => round($c['other_variable'], 2), $r['cells']);
+
+        expect($v)->toBe(['1|4' => 45.0, '1|3' => 11.0, '2|4' => 10.0])  // 40 × 30/40 + 20 × 30/40; 20 × 10/40 + 6; 40 × 10/40
+            ->and(round(array_sum($v), 2))->toBe(66.0)
+            ->and($r['unassigned'])->toBe(15.0)                             // Zulia no tuvo pedidos: no le toca a nadie
+            ->and($r['product_only'])->toBe([7 => 12.0]);                   // Termafit sin pedidos: queda en el número del producto
+        expect(66.0 + 15.0 + 12.0)->toBe(40.0 + 20.0 + 6.0 + 15.0 + 12.0);
+    });
+
+    it('apagado: como antes (lo de solo una ciudad no entra; lo de solo un producto, solo en el producto)', function () use ($cells, $items) {
+        $r = FinancialCpa::spread($cells(), $items, false);
+
+        expect(array_map(fn ($c) => round($c['other_variable'], 2), $r['cells']))->toBe(['1|4' => 0.0, '1|3' => 6.0, '2|4' => 0.0])
+            ->and($r['product_only'])->toBe([1 => 20.0, 7 => 12.0])
+            ->and($r['unassigned'])->toBe(0.0);
+    });
+
+    it('un gasto de producto y ciudad sin celda todavía la crea (como antes)', function () {
+        $r = FinancialCpa::spread([], [['product_id' => 5, 'city_id' => 2, 'amount_usd' => 8.0]], true);
+
+        expect($r['cells']['5|2']['other_variable'])->toBe(8.0)->and($r['cells']['5|2']['created'])->toBe(0);
+    });
+
+    it('con lo repartido, el BE y el C bajan', function () {
+        $e = FinancialCpa::economics(flexistepWeek(['other_variable' => 45.0]), 10, ['type' => 'sales', 'pct' => 20]);
+        // 2520,80 − 769,96 − 252,08 = 1498,76 ÷ 195 = 7,69; (1498,76 − 504,16) ÷ 195 = 5,10 (sin repartir: 7,92 y 5,33)
+        expect($e['variable_costs'])->toBe(769.96)->and($e['break_even'])->toBe(7.69)->and($e['target'])->toBe(5.1);
+    });
+});
+
 describe('Qué cohorte vale', function () {
     // .101: la muestra son los pedidos terminados; aquí, uno por compra salvo que se diga otra cosa
     $e = fn (float $purchases, ?float $target, ?float $be = null, ?int $closed = null) => ['purchases' => $purchases, 'target' => $target,

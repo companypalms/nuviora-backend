@@ -41,6 +41,12 @@ use Illuminate\Support\Facades\DB;
  *   cancelaciones, así que los abiertos siguen contando como no entregados.
  * - `.110` (dueño, 2026-11-06, ZenPulse): tampoco cuentan los que estuvieron más de 12 horas en "Sin Stock" (Finanzas ›
  *   Configuración), aunque después avanzaran, con su parte de Meta.
+ * - panel-y-reportes-3 (dueño, 14/12/2026: repartir): un gasto (fijo o puntual) cargado solo a una ciudad se reparte entre los
+ *   productos de esa ciudad, y uno cargado solo a un producto (o la merma de un almacén sin ciudad) entre las ciudades de ese
+ *   producto, según cuántos pedidos de la cohorte cuenta cada uno (spread). Si la ciudad no tuvo pedidos, no le toca a nadie; si
+ *   el producto no tuvo pedidos en ninguna ciudad, queda en el número del producto (como antes). Los costos de traer una compra
+ *   y los de los viajes ya van en la logística (ExpenseLedger los deja fuera). Su interruptor (SETTING_SPREAD) lo enciende la
+ *   migración al publicar; apagado, el cálculo de antes. Mueve el C y el BE con que se juzga en Meta Ads y en los creativos.
  */
 class FinancialCpa
 {
@@ -49,6 +55,9 @@ class FinancialCpa
     public const SETTING_FIXED_MIN = 'finance.fixed_cost_min_pct';
     public const SETTING_CITY_MIN_PURCHASES = 'finance.cpa_city_min_purchases';
     public const SETTING_SIN_STOCK_HOURS = 'finance.cpa_sin_stock_hours';
+
+    /** panel-y-reportes-3: repartir los gastos de una sola ciudad o de un solo producto (Finanzas › Configuración). */
+    public const SETTING_SPREAD = 'finance.cpa_spread_expenses';
 
     /** Los días con que se mide el % real de gastos fijos. */
     public const FIXED_LOOKBACK_DAYS = 30;
@@ -76,6 +85,15 @@ class FinancialCpa
     public static function minClosedOrders(): int
     {
         return max(0, (int) Setting::get(self::SETTING_CITY_MIN_PURCHASES, 30));
+    }
+
+    /**
+     * panel-y-reportes-3: si se reparten los gastos de una sola ciudad o de un solo producto. Sin el ajuste, apagado (el cálculo
+     * de antes): lo enciende la migración al publicar, con su anotación en la auditoría financiera, y se apaga en Configuración.
+     */
+    public static function spreadOn(): bool
+    {
+        return filter_var(Setting::get(self::SETTING_SPREAD, false), FILTER_VALIDATE_BOOLEAN);
     }
 
     /** `.110`: las horas en "Sin Stock" desde las que un pedido ya no cuenta (el dueño eligió 12). */
@@ -126,8 +144,9 @@ class FinancialCpa
         [$lFrom, $lTo] = self::window($today, self::longDays());
         $tripCost = $this->tripCost($lFrom, $lTo);
         $starts = $this->metaStarts();
-        $short = $this->levels($sFrom, $sTo, $tripCost, $starts);
-        $long = $this->levels($lFrom, $lTo, $tripCost, $starts);
+        $spread = self::spreadOn();
+        $short = $this->levels($sFrom, $sTo, $tripCost, $starts, $spread);
+        $long = $this->levels($lFrom, $lTo, $tripCost, $starts, $spread);
         $keys = array_values(array_unique(array_merge(array_keys($short), array_keys($long))));
         if ($keys === []) {
             return 0;
@@ -218,6 +237,8 @@ class FinancialCpa
                     'long' => $summary($l, 'long', $long[$key] ?? null),
                     'fixed' => $fixed,
                     'no_cost' => $noCost,
+                    // panel-y-reportes-3: si se repartieron los gastos de una sola ciudad o de un solo producto
+                    'spread_on' => $spread,
                 ], JSON_UNESCAPED_UNICODE),
                 'trigger' => $trigger,
                 'computed_by' => $userId,
@@ -351,9 +372,9 @@ class FinancialCpa
     }
 
     /** Las sumas de una cohorte por producto + ciudad ("p|c") y por producto ("p|"). */
-    private function levels(CarbonInterface $from, CarbonInterface $to, array $tripCost, array $starts = []): array
+    private function levels(CarbonInterface $from, CarbonInterface $to, array $tripCost, array $starts = [], bool $spread = false): array
     {
-        $cells = $this->cells($from, $to, $tripCost, $starts);
+        ['cells' => $cells, 'product_only' => $productOnly] = $this->cells($from, $to, $tripCost, $starts, $spread);
         // §69: el producto es la suma de sus ciudades
         $byProduct = [];
         foreach ($cells as $c) {
@@ -366,8 +387,9 @@ class FinancialCpa
             }
             unset($p);
         }
-        // Los gastos de un producto sin ciudad solo cuentan en el nivel producto
-        foreach ($this->productOnlyExpenses($from, $to) as $productId => $amount) {
+        // Los gastos de un producto sin ciudad que no se repartieron (apagado, o sin pedidos en sus ciudades) solo cuentan en el
+        // nivel producto. Lo repartido ya está en sus ciudades: el producto es su suma (no se cuenta dos veces)
+        foreach ($productOnly as $productId => $amount) {
             if (isset($byProduct[$productId])) {
                 $byProduct[$productId]['other_variable'] += $amount;
             }
@@ -387,16 +409,16 @@ class FinancialCpa
     /**
      * R, V, P y la efectividad de la cohorte, por producto + ciudad. Los pedidos de antes del primer día con datos de Meta
      * de esa celda ($starts) no cuentan; sin ningún dato de Meta cuentan todos. Los gastos y la merma, del período entero
-     * (de más, nunca de menos).
+     * (de más, nunca de menos), repartidos por spread (panel-y-reportes-3).
+     *
+     * @return array{cells: array<string, array>, product_only: array<int, float>}
      */
-    private function cells(CarbonInterface $from, CarbonInterface $to, array $tripCost, array $starts = []): array
+    private function cells(CarbonInterface $from, CarbonInterface $to, array $tripCost, array $starts = [], bool $spread = false): array
     {
         $cells = [];
         $cell = function (int $product, int $city) use (&$cells): string {
             $key = "{$product}|{$city}";
-            $cells[$key] ??= ['product_id' => $product, 'city_id' => $city, 'created' => 0, 'delivered' => 0, 'closed' => 0, 'sin_stock' => 0,
-                'revenue' => 0.0, 'variable' => 0.0, 'cogs' => 0.0, 'other_variable' => 0.0, 'purchases' => 0.0, 'spend' => 0.0, 'missing_trips' => 0,
-                'shipping_filled' => 0.0];
+            $cells[$key] ??= self::emptyCell($product, $city);
 
             return $key;
         };
@@ -449,19 +471,76 @@ class FinancialCpa
             }
         }
         unset($c);
-        foreach ($this->expenses->forRange($from, $to)['items'] as $i) {
-            if ($i['product_id'] && $i['city_id']) {
-                $cells[$cell($i['product_id'], $i['city_id'])]['other_variable'] += $i['amount_usd'];
+        // §64: "otros costes variables": los gastos del producto o de la ciudad y la merma (2d), repartidos (panel-y-reportes-3)
+        $items = array_merge($this->expenses->forRange($from, $to)['items'], $this->shrinkage->forRange($from, $to)['items']);
+        $out = self::spread($cells, $items, $spread);
+
+        return ['cells' => $out['cells'], 'product_only' => $out['product_only']];
+    }
+
+    /** Una celda producto + ciudad vacía. */
+    public static function emptyCell(int $product, int $city): array
+    {
+        return ['product_id' => $product, 'city_id' => $city, 'created' => 0, 'delivered' => 0, 'closed' => 0, 'sin_stock' => 0,
+            'revenue' => 0.0, 'variable' => 0.0, 'cogs' => 0.0, 'other_variable' => 0.0, 'purchases' => 0.0, 'spend' => 0.0, 'missing_trips' => 0,
+            'shipping_filled' => 0.0];
+    }
+
+    /**
+     * panel-y-reportes-3 (PHP puro): a qué celda (producto + ciudad) le toca cada gasto o merma de la cohorte, en «otros variables».
+     * - Con producto y ciudad: a su celda (si no existe, se crea), como siempre.
+     * - Solo ciudad: entre las celdas de esa ciudad con pedidos que cuentan ('created': los normales, sin los de «Sin Stock» ni
+     *   los de antes de Meta), según esos pedidos. Si ninguna tiene, a nadie ('unassigned').
+     * - Solo producto (gasto, o merma de un almacén sin ciudad): entre las celdas de ese producto con pedidos, igual. Si ninguna
+     *   tiene, queda en el nivel producto ('product_only').
+     * - Sin producto ni ciudad: es general (va a los gastos fijos): aquí no.
+     * Con $on en false, lo de antes: solo ciudad, nada; solo producto, al nivel producto.
+     *
+     * @param array<string, array> $cells "p|c" => celda (con product_id, city_id, created y other_variable)
+     * @param iterable<array{product_id: ?int, city_id: ?int, amount_usd: float}> $items
+     * @return array{cells: array<string, array>, product_only: array<int, float>, unassigned: float}
+     */
+    public static function spread(array $cells, iterable $items, bool $on): array
+    {
+        $productOnly = [];
+        $unassigned = 0.0;
+        $share = function (callable $match, float $amount) use (&$cells): bool {
+            $weights = [];
+            foreach ($cells as $key => $c) {
+                if ($match($c) && (float) $c['created'] > 0) {
+                    $weights[$key] = (float) $c['created'];
+                }
             }
-        }
-        // §64: "otros costes variables" incluye la merma de ese producto en esa ciudad (2d)
-        foreach ($this->shrinkage->forRange($from, $to)['items'] as $i) {
-            if ($i['city_id']) {
-                $cells[$cell($i['product_id'], $i['city_id'])]['other_variable'] += $i['amount_usd'];
+            $total = array_sum($weights);
+            if ($total <= 0) {
+                return false;
+            }
+            foreach ($weights as $key => $w) {
+                $cells[$key]['other_variable'] += $amount * $w / $total;
+            }
+
+            return true;
+        };
+        foreach ($items as $i) {
+            $product = !empty($i['product_id']) ? (int) $i['product_id'] : null;
+            $city = !empty($i['city_id']) ? (int) $i['city_id'] : null;
+            $amount = (float) $i['amount_usd'];
+            if ($product !== null && $city !== null) {
+                $key = "{$product}|{$city}";
+                $cells[$key] ??= self::emptyCell($product, $city);
+                $cells[$key]['other_variable'] += $amount;
+            } elseif ($city !== null) {
+                if ($on && !$share(fn ($c) => (int) $c['city_id'] === $city, $amount)) {
+                    $unassigned += $amount;
+                }
+            } elseif ($product !== null) {
+                if (!$on || !$share(fn ($c) => (int) $c['product_id'] === $product, $amount)) {
+                    $productOnly[$product] = round(($productOnly[$product] ?? 0) + $amount, 2);
+                }
             }
         }
 
-        return $cells;
+        return ['cells' => $cells, 'product_only' => $productOnly, 'unassigned' => round($unassigned, 2)];
     }
 
     /**
@@ -517,21 +596,4 @@ class FinancialCpa
         return array_keys(array_filter($changes, fn ($c) => self::hoursIn($c, $sinStock, $now) > $hours));
     }
 
-    private function productOnlyExpenses(CarbonInterface $from, CarbonInterface $to): array
-    {
-        $out = [];
-        foreach ($this->expenses->forRange($from, $to)['items'] as $i) {
-            if ($i['product_id'] && !$i['city_id']) {
-                $out[$i['product_id']] = ($out[$i['product_id']] ?? 0) + $i['amount_usd'];
-            }
-        }
-        // La merma de un almacén sin ciudad es solo del producto
-        foreach ($this->shrinkage->forRange($from, $to)['items'] as $i) {
-            if (!$i['city_id']) {
-                $out[$i['product_id']] = ($out[$i['product_id']] ?? 0) + $i['amount_usd'];
-            }
-        }
-
-        return $out;
-    }
 }
