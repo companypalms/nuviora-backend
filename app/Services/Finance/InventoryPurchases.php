@@ -256,8 +256,10 @@ class InventoryPurchases
                 }
                 $this->inventory->variantSplit((int) $purchase->product_id, $data['variants'] ?? null, (int) $data['quantity']); // que las tallas sean válidas
                 $before = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
-                // la ficha del proveedor: llegó hoy (cuando se tocó «Recibir»), aunque la agencia la cuente después
-                $purchase->update(['warehouse_id' => $warehouseId, 'count_required' => true, 'count_status' => 'awaiting', 'arrived_at' => now(),
+                // la ficha del proveedor: llegó hoy (cuando se tocó «Recibir»), aunque la agencia la cuente después. Una que ya esperaba
+                // el conteo (se registró al llegar a la agencia) se queda como estaba: no se anotó «por recibir» antes de llegar
+                $purchase->update(['warehouse_id' => $warehouseId, 'count_required' => true, 'count_status' => 'awaiting',
+                    'arrived_at' => $purchase->count_status === 'awaiting' ? $purchase->arrived_at : now(),
                     'receive_payload' => $this->payload($data + ['warehouse_id' => $warehouseId])]);
                 InventoryAuditLog::record('purchase_awaiting_count', 'inventory_purchase', $purchase->id, $before, $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot());
                 Receipts::announce($warehouseId, "Compra #{$purchase->id}");
