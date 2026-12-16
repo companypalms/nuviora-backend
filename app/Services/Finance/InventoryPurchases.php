@@ -34,7 +34,9 @@ use Illuminate\Validation\ValidationException;
  *   unidades de la compra (landed_unit_usd) y el libro de lotes los suma a la logística de cada unidad, como un viaje de
  *   traslado: entran en el costo de lo vendido, el C y el BE, y en la merma. No cambian el costo de la compra, la deuda con el
  *   proveedor ni el costo que usa el plan. Dejan un gasto «Costos de traer compras» (marcado con la compra) que sale de la caja y
- *   no suma en los gastos del período (ExpenseLedger); se corrige o se anula solo con «Corregir costo».
+ *   no suma en los gastos del período (ExpenseLedger); se corrige o se anula solo con «Corregir costo». En una compra que cuenta
+ *   una agencia esperan en su factura (receive_payload) y entran cuando la agencia la cuenta o el dueño la recibe por ella,
+ *   aunque no los vuelva a mandar (en 0, se quitan).
  * - Para la ficha de cada proveedor (SupplierScore): lo que debería costar en USD el día en que se anota «por recibir»
  *   (expected_total_usd) y el día en que se toca «Recibir» (arrived_at; si después la cuenta una agencia, sigue siendo ese día).
  */
@@ -245,6 +247,12 @@ class InventoryPurchases
     public function receive(InventoryPurchase $purchase, array $data): InventoryPurchase
     {
         $this->toGet->forget(); // ajuste del dueño 1: el texto de los traslados es solo de esta recepción
+        // Los costos de traerla que se escribieron al tocar «Recibir» de una compra que cuenta una agencia esperan en su factura.
+        // Si quien la recibe ahora no los manda (el dueño por la agencia desde un panel de antes, la API o el asistente), siguen;
+        // si los manda (también en 0, para quitarlos), mandan los que llegan
+        if (!array_key_exists('landed_amount', $data)) {
+            $data += $purchase->waitingLandedData();
+        }
         // .204: a una agencia, se guarda la factura y entra cuando la agencia la cuenta
         $warehouseId = (int) ($data['warehouse_id'] ?? 0) ?: (int) $purchase->warehouse_id;
         if ($this->waitsForCount($warehouseId, $data)) {
@@ -256,10 +264,11 @@ class InventoryPurchases
                 }
                 $this->inventory->variantSplit((int) $purchase->product_id, $data['variants'] ?? null, (int) $data['quantity']); // que las tallas sean válidas
                 $before = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
-                // la ficha del proveedor: llegó hoy (cuando se tocó «Recibir»), aunque la agencia la cuente después. Una que ya esperaba
-                // el conteo (se registró al llegar a la agencia) se queda como estaba: no se anotó «por recibir» antes de llegar
+                // la ficha del proveedor: llegó hoy (cuando se tocó «Recibir»), aunque la agencia la cuente después. Una que ya va a
+                // una agencia que cuenta (se tocó «Recibir» antes, esté esperando el conteo o no haya cuadrado, o se registró al llegar
+                // a la agencia) se queda con su día: tocar «Recibir» otra vez no lo mueve ni le da uno a la que no se mide
                 $purchase->update(['warehouse_id' => $warehouseId, 'count_required' => true, 'count_status' => 'awaiting',
-                    'arrived_at' => $purchase->count_status === 'awaiting' ? $purchase->arrived_at : now(),
+                    'arrived_at' => $purchase->count_required ? $purchase->arrived_at : now(),
                     'receive_payload' => $this->payload($data + ['warehouse_id' => $warehouseId])]);
                 InventoryAuditLog::record('purchase_awaiting_count', 'inventory_purchase', $purchase->id, $before, $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot());
                 Receipts::announce($warehouseId, "Compra #{$purchase->id}");

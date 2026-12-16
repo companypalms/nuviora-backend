@@ -361,6 +361,30 @@ describe('compras hacia una agencia', function () {
         expect($p->fresh()->arrived_at)->toBeNull()->and($score['measured'])->toBe(0)->and($score['unmeasured'])->toBe(1)->and($score['overdue'])->toBe([]);
     });
 
+    it('volver a tocar «Recibir» en una que no cuadró no le cambia el día en que llegó, ni le da uno a la registrada al llegar', function () {
+        // Revisión (16/12/2026): la pantalla esconde el botón en una que no cuadró, pero la API y el asistente la pueden recibir otra vez
+        Carbon::setTestNow('2026-12-05 10:00:00');
+        $p = app(InventoryPurchases::class)->createPending(['product_id' => 50, 'warehouse_id' => 2, 'quantity' => 8, 'supplier_id' => 1,
+            'total_amount' => 40, 'currency' => 'USD', 'expected_at' => '2026-12-06']);
+        $factura = ['quantity' => 8, 'total_amount' => 40, 'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30'];
+        Carbon::setTestNow('2026-12-07 15:00:00');
+        $p = app(InventoryPurchases::class)->receive($p, $factura);
+        app(Receipts::class)->countPurchase($p, rfConteo([[50, null, 6]]), 4, null);
+        expect($p->fresh()->count_status)->toBe('differs');
+        Carbon::setTestNow('2026-12-12 09:00:00');
+        app(InventoryPurchases::class)->receive($p->fresh(), $factura);
+        expect($p->fresh()->arrived_at?->toDateString())->toBe('2026-12-07');
+
+        $nacida = rfCompra();
+        app(Receipts::class)->countPurchase($nacida, rfConteo([[60, 601, 5], [60, 602, 4]]), 4, null);
+        expect($nacida->fresh()->count_status)->toBe('differs');
+        Carbon::setTestNow('2026-12-14 09:00:00');
+        app(InventoryPurchases::class)->receive($nacida->fresh(), ['quantity' => 10, 'variants' => [601 => 6, 602 => 4], 'total_amount' => 70, 'currency' => 'USD',
+            'payment_type' => 'credit', 'due_date' => '2026-12-30']);
+        expect($nacida->fresh()->arrived_at)->toBeNull()
+            ->and(app(\App\Services\Finance\SupplierScore::class)->forSuppliers([1])[1]['measured'])->toBe(0);
+    });
+
     describe('si no cuadra con la factura', function () {
         beforeEach(function () {
             $this->p = rfCompra();

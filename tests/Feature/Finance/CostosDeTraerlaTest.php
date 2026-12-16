@@ -17,6 +17,7 @@ use App\Services\Finance\OrderEconomics;
 use App\Services\Finance\Shrinkage;
 use App\Services\Finance\TransferTrips;
 use App\Services\Inventory\OrderStock;
+use App\Services\Inventory\PuntoCero;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -380,4 +381,75 @@ it('la migración rellena lo de antes: lo esperado en USD y el día en que lleg�
         ->and($got($pending))->toEqual(['expected_total_usd' => 50, 'arrived_at' => null])
         ->and($got($sinEsperado))->toEqual(['expected_total_usd' => null, 'arrived_at' => null])
         ->and((float) DB::table('inventory_purchases')->where('id', $direct)->value('landed_usd'))->toBe(0.0);
+});
+
+// Revisión (16/12/2026): una compra que va a una agencia que cuenta guarda los costos de traerla en su factura al tocar «Recibir»
+// (receive_payload) y los usa cuando la agencia la cuenta. Si después el dueño la recibe por la agencia (o alguien toca
+// «Recibir» otra vez sin ellos: la API o el asistente), no se pierden.
+describe('los costos de traerla de una compra que cuenta una agencia', function () {
+    beforeEach(function () {
+        // PYP: una agencia que cuenta y firma lo que le llega (con el punto cero)
+        DB::table('roles')->insert(['id' => 4, 'description' => 'Agencia']);
+        DB::table('users')->insert(['id' => 4, 'names' => 'PYP', 'email' => 'p@x', 'role_id' => 4]);
+        DB::table('warehouses')->insert(['id' => 3, 'warehouse_type_id' => 1, 'code' => 'AG-PYP', 'name' => 'Bodega Agencia: PYP', 'is_main' => false, 'user_id' => 4, 'city_id' => 1]);
+        Setting::set(PuntoCero::SETTING, now()->subDay()->format('Y-m-d H:i:s'));
+        $this->compra = app(InventoryPurchases::class)->createPending(['supplier_id' => 1, 'product_id' => 60, 'warehouse_id' => 3, 'quantity' => 100,
+            'total_amount' => 500, 'currency' => 'USD', 'expected_at' => '2026-12-15']);
+        $this->factura = ['quantity' => 100, 'total_amount' => 500, 'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30'];
+        // el dueño toca «Recibir» con $50 de flete: queda esperando que PYP la cuente, con los costos de traerla en su factura
+        $this->postJson("/api/finance/purchases/{$this->compra->id}/receive", $this->factura + ctTraerla(50, $this->usd))->assertOk();
+    });
+
+    it('esperan en la factura (nada sale de la caja todavía) y la pantalla los ve para prellenar «Recibir por la agencia»', function () {
+        $p = $this->compra->fresh();
+        expect([$p->status, $p->count_status, (float) $p->landed_usd, Expense::count()])->toBe(['pending', 'awaiting', 0.0, 0])
+            ->and(collect($this->getJson('/api/finance/purchases?status=pending')->assertOk()->json('purchases'))->firstWhere('id', $p->id)['receive_landed'])
+            ->toEqual(['amount' => 50, 'currency' => 'USD', 'rate' => null, 'account_id' => $this->usd, 'note' => 'Flete Valencia–Caracas']);
+        // una que no espera a ninguna agencia no trae nada
+        $otra = app(InventoryPurchases::class)->createPending(['supplier_id' => 1, 'product_id' => 60, 'warehouse_id' => 1, 'quantity' => 5,
+            'total_amount' => 25, 'currency' => 'USD', 'expected_at' => '2026-12-15']);
+        expect(collect($this->getJson('/api/finance/purchases?status=pending')->json('purchases'))->firstWhere('id', $otra->id)['receive_landed'])->toBeNull();
+    });
+
+    it('el dueño la recibe por la agencia sin mandar el campo (un panel de antes): entran con ella, su gasto sale de la caja', function () {
+        $this->postJson("/api/finance/purchases/{$this->compra->id}/receive", $this->factura + ['on_behalf_reason' => 'PYP cerró hoy'])->assertOk();
+
+        $p = $this->compra->fresh();
+        expect([$p->status, (float) $p->landed_usd, (float) $p->landed_unit_usd, $p->landed_account_id, $p->landed_note])
+            ->toBe(['received', 50.0, 0.5, $this->usd, 'Flete Valencia–Caracas'])
+            ->and((float) AccountPayable::where('source_id', $p->id)->value('amount'))->toBe(500.0);
+        $e = Expense::where('inventory_purchase_id', $p->id)->first();
+        expect($e)->not->toBeNull()
+            ->and(DB::table('financial_transactions')->where('source_type', 'expense')->where('source_id', $e->id)->whereNull('voided_at')->pluck('amount')
+                ->map(fn ($v) => (float) $v)->all())->toBe([-50.0]);
+    });
+
+    it('tocar «Recibir» otra vez sin ellos (la API o el asistente) no los borra de la factura; cuando la agencia la cuenta, entran', function () {
+        app(InventoryPurchases::class)->receive($this->compra->fresh(), $this->factura);
+        expect($this->compra->fresh()->receive_payload)->toMatchArray(ctTraerla(50, $this->usd));
+
+        $this->postJson("/api/finance/purchases/{$this->compra->id}/receive", $this->factura + ['on_behalf_reason' => 'PYP cerró hoy'])->assertOk();
+        expect((float) $this->compra->fresh()->landed_usd)->toBe(50.0)->and(Expense::count())->toBe(1);
+    });
+
+    it('una registrada al llegar a la agencia con sus costos de traerla: el dueño la recibe por ella y entran igual', function () {
+        $p = ctCompra(['warehouse_id' => 3] + ctTraerla(50, $this->usd));
+        expect([$p->status, $p->count_status, (float) $p->landed_usd])->toBe(['pending', 'awaiting', 0.0]);
+
+        $this->postJson("/api/finance/purchases/{$p->id}/receive", $this->factura + ['on_behalf_reason' => 'PYP cerró hoy'])->assertOk();
+        expect([$p->fresh()->status, (float) $p->fresh()->landed_usd, $p->fresh()->arrived_at])->toBe(['received', 50.0, null])
+            ->and(Expense::where('inventory_purchase_id', $p->id)->count())->toBe(1);
+    });
+
+    it('si el dueño los borra al recibirla (manda 0), no entran ni sale nada de la caja; con otros, mandan los nuevos', function () {
+        $this->postJson("/api/finance/purchases/{$this->compra->id}/receive", $this->factura + ['on_behalf_reason' => 'PYP cerró hoy', 'landed_amount' => 0])->assertOk();
+        expect([(float) $this->compra->fresh()->landed_usd, Expense::count()])->toBe([0.0, 0]);
+
+        $otra = app(InventoryPurchases::class)->createPending(['supplier_id' => 1, 'product_id' => 60, 'warehouse_id' => 3, 'quantity' => 100,
+            'total_amount' => 500, 'currency' => 'USD', 'expected_at' => '2026-12-15']);
+        $this->postJson("/api/finance/purchases/{$otra->id}/receive", $this->factura + ctTraerla(50, $this->usd))->assertOk();
+        $this->postJson("/api/finance/purchases/{$otra->id}/receive", $this->factura + ['on_behalf_reason' => 'PYP cerró hoy', 'landed_amount' => 80,
+            'landed_currency' => 'USD', 'landed_account_id' => $this->usd])->assertOk();
+        expect([(float) $otra->fresh()->landed_usd, $otra->fresh()->landed_note])->toBe([80.0, null]);
+    });
 });

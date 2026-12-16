@@ -104,6 +104,23 @@ class InventoryPurchase extends Model
         return $this->hasOne(AccountPayable::class, 'source_id')->where('source_type', AccountPayable::SOURCE_PURCHASE);
     }
 
+    /** Las claves de los costos de traerla, como se mandan al registrar, recibir o corregir una compra. */
+    public const LANDED_KEYS = ['landed_amount', 'landed_currency', 'landed_rate', 'landed_account_id', 'landed_note'];
+
+    /**
+     * Los costos de traerla que esperan en la factura de una compra por recibir que cuenta una agencia (se escribieron al tocar
+     * «Recibir»; entran cuando la agencia la cuenta o el dueño la recibe por ella), con las claves de siempre. Sin ellos, [].
+     */
+    public function waitingLandedData(): array
+    {
+        $payload = (array) ($this->receive_payload ?? []);
+        if (!$this->isPending() || (float) ($payload['landed_amount'] ?? 0) <= 0) {
+            return [];
+        }
+
+        return array_intersect_key($payload, array_flip(self::LANDED_KEYS));
+    }
+
     /** Lo que se audita: los campos que cuentan. */
     public function snapshot(): array
     {
@@ -182,6 +199,10 @@ class InventoryPurchase extends Model
             'landed_account_id' => $this->landed_account_id,
             'landed_account' => $this->landed_account_id ? $this->landedAccount?->name : null,
             'unit_cost_with_landed_usd' => round((float) $this->unit_cost_usd + (float) $this->landed_unit_usd, 4),
+            // Los que esperan en la factura de una compra que cuenta una agencia: «Recibir por la agencia» los prellena (null: ninguno)
+            'receive_landed' => ($w = $this->waitingLandedData()) !== [] ? ['amount' => (float) $w['landed_amount'], 'currency' => $w['landed_currency'] ?? null,
+                'rate' => isset($w['landed_rate']) ? (float) $w['landed_rate'] : null, 'account_id' => isset($w['landed_account_id']) ? (int) $w['landed_account_id'] : null,
+                'note' => $w['landed_note'] ?? null] : null,
             // La ficha del proveedor: lo esperado en USD y el día en que se tocó «Recibir»
             'expected_total_usd' => $this->expected_total_usd,
             'arrived_at' => $this->arrived_at?->format('Y-m-d H:i'),
