@@ -205,11 +205,17 @@ class ClientTemplates
         return ['active' => true, 'status' => 'Activa en Meta.', 'text' => $body, 'language' => (string) ($template['language'] ?? 'es')];
     }
 
-    /** Cuántas variables manda el sistema en esa plantilla (también las del formulario sin terminar, la 5B). */
+    /**
+     * Cuántas variables manda el sistema en esa plantilla (también las del formulario sin terminar, la 5B, y la del chat de las
+     * landings, duda_del_chat: solo el producto).
+     */
     public static function variables(string $name): int
     {
         if (isset(self::VARIABLES[$name])) {
             return self::VARIABLES[$name];
+        }
+        if ($name === \App\Services\StoreChat\StoreChatWhatsapp::TEMPLATE) {
+            return 1;
         }
         $n = \App\Services\Storefront\AbandonedMessages::numberOf($name);
 
@@ -219,6 +225,9 @@ class ClientTemplates
     /** El texto aprobado de una plantilla (si Meta no deja leer el suyo). */
     public static function approvedText(string $name): string
     {
+        if ($name === \App\Services\StoreChat\StoreChatWhatsapp::TEMPLATE) {
+            return \App\Services\StoreChat\StoreChatWhatsapp::TEXT;
+        }
         $n = \App\Services\Storefront\AbandonedMessages::numberOf($name);
 
         return self::TEXTS[$name] ?? ($n !== null ? \App\Services\Storefront\AbandonedMessages::TEMPLATES[$n]['text'] : '');

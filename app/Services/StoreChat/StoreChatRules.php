@@ -69,7 +69,13 @@ final class StoreChatRules
         // cliente escribe sin que se lo pidan; prendidos (lo aprobado), cada uno con su «apagar» en «Ajustes»
         'read_landing' => true, 'unasked_phone' => true,
         // el botón en las landings (paso 2; pregunta 4, la A): a quién se le muestra en cada producto (rollout())
-        'rollout' => []];
+        'rollout' => [],
+        // lo que no sabe, por WhatsApp (paso 3; pregunta 2, la A): «Escribirle solo por WhatsApp», apagado hasta que la plantilla
+        // duda_del_chat esté «Activa» en Meta, y su tope de mensajes por día (StoreChatWhatsapp)
+        'whatsapp' => false, 'whatsapp_daily' => 30];
+
+    /** Paso 3: el tope de mensajes por día de «Escribirle solo por WhatsApp», de 1 a 500. */
+    public const WHATSAPP_DAILY_MAX = 500;
 
     /** «A quién» de cada producto (pregunta 4, la A): a la mitad de las visitas (para comparar) o a todas. */
     public const HALF = 'half';
@@ -187,6 +193,8 @@ final class StoreChatRules
             'read_landing' => (bool) ($raw['read_landing'] ?? self::DEFAULTS['read_landing']),
             'unasked_phone' => (bool) ($raw['unasked_phone'] ?? self::DEFAULTS['unasked_phone']),
             'rollout' => self::cleanRollout($raw['rollout'] ?? []),
+            'whatsapp' => (bool) ($raw['whatsapp'] ?? self::DEFAULTS['whatsapp']),
+            'whatsapp_daily' => min(self::WHATSAPP_DAILY_MAX, max(1, (int) ($raw['whatsapp_daily'] ?? self::DEFAULTS['whatsapp_daily']))),
         ];
     }
 

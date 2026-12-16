@@ -97,6 +97,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_11_18_160000_create_store_chat_exam.php'))->up();
     (require database_path('migrations/2026_11_18_170000_store_chat_details_and_support.php'))->up();
     (require database_path('migrations/2026_11_18_180000_create_store_chat_callbacks.php'))->up();
+    (require database_path('migrations/2026_12_16_160000_store_chat_callbacks_whatsapp.php'))->up(); // paso 3: lo que no sabe, por WhatsApp
     (require database_path('migrations/2026_11_18_190000_store_chat_exam_shipping.php'))->up();
     (require database_path('migrations/2026_12_15_170000_store_chat_cached_tokens.php'))->up();
     (require database_path('migrations/2026_12_15_170100_store_chat_exam_landing_questions.php'))->up();
@@ -326,7 +327,30 @@ describe('La página del dueño', function () {
             ->assertJsonPath('unanswered.0.question', '¿Tiene garantía?')
             ->assertJsonPath('unanswered.0.test', true)
             ->assertJsonPath('conversations.0.messages.0.status', 'unknown')
-            ->assertJsonPath('today', ['answers' => 1, 'cap' => 300]);
+            ->assertJsonPath('today', ['answers' => 1, 'cap' => 300])
+            // paso 3: «Escribirle solo por WhatsApp», apagado, y nadie resuelto por WhatsApp todavía
+            ->assertJsonPath('settings.whatsapp', false)
+            ->assertJsonPath('settings.whatsapp_daily', 30)
+            ->assertJsonPath('handled', []);
+    });
+
+    it('paso 3: la página trae «Escribirle solo por WhatsApp» con la plantilla para crear en Meta (sin WhatsApp en el servidor, «no activa»)', function () {
+        Schema::create('whatsapp_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('client_id')->nullable(), $t->text('body'), $t->boolean('is_from_client'),
+            $t->string('template_name', 120)->nullable(), $t->string('status')->default('sent'), $t->timestamp('sent_at')->nullable(), $t->timestamps()]);
+        Schema::create('business_days', fn ($t) => [$t->id(), $t->unsignedBigInteger('shop_id'), $t->date('date'), $t->dateTime('open_at')->nullable(),
+            $t->dateTime('close_at')->nullable(), $t->timestamps()]);
+        config(['services.whatsapp.waba_id' => null]);
+        Sanctum::actingAs($this->owner);
+
+        $this->getJson('/api/store-chat')->assertOk()
+            ->assertJsonPath('whatsapp.on', false)
+            ->assertJsonPath('whatsapp.daily', 30)
+            ->assertJsonPath('whatsapp.today', 0)
+            ->assertJsonPath('whatsapp.template.name', 'duda_del_chat')
+            ->assertJsonPath('whatsapp.template.active', false)
+            ->assertJsonPath('whatsapp.template.category', 'Utilidad')
+            ->assertJsonPath('whatsapp.template.text', \App\Services\StoreChat\StoreChatWhatsapp::TEXT);
+        Http::assertNothingSent();
     });
 
     it('prende el chat solo en productos con ficha', function () {
@@ -339,7 +363,9 @@ describe('La página del dueño', function () {
         // el botón en las landings (paso 2): un producto que entra empieza a medirse en la mitad de las visitas desde ahora
         expect(StoreChat::settings())->toBe(['enabled' => true, 'product_ids' => [1], 'daily_answers' => 200, 'per_visitor' => 10, 'support_phone' => '0414-3581111',
             'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true,
-            'rollout' => [1 => ['mode' => 'half', 'since' => '2026-11-18 10:00:00', 'decided_at' => null, 'verdict' => null, 'warned_at' => null]]]);
+            'rollout' => [1 => ['mode' => 'half', 'since' => '2026-11-18 10:00:00', 'decided_at' => null, 'verdict' => null, 'warned_at' => null]],
+            // paso 3: «Escribirle solo por WhatsApp» no cambia con estos ajustes (tiene su propio guardar)
+            'whatsapp' => false, 'whatsapp_daily' => 30]);
     });
 
     it('paso 2: «A quién» en cada producto (la mitad o todos) y el botón sigue enseguida a lo guardado', function () {
@@ -599,6 +625,19 @@ describe('.161: lo que no sabe pide el WhatsApp y el cliente queda en "Por conta
         expect(($this->ask)('Escríbeme al 0414-5555555', 'store', 'visitante-otro'))->status->toBe('callback');
         $this->travel(1)->days();
         expect(($this->ask)('Escríbeme al 0414-6666666', 'store', 'visitante-spam'))->status->toBe('callback');
+    });
+
+    it('paso 3: con «Escribirle solo por WhatsApp» prendido, el celular que deja un cliente de la tienda queda «por escribirle», sin campanita', function () {
+        Http::fake(['api.openai.com/*' => ($this->reply)('No lo sé.', false)]);
+        StoreChat::saveSettings(['enabled' => true, 'product_ids' => [1], 'whatsapp' => true]);
+
+        expect(($this->ask)('¿Tiene garantía? escríbeme al 0414-1234567', 'store', 'visitante-tienda'))->status->toBe('callback')
+            ->and(($this->ask)('¿Y en vidrio? 0424-7654321', 'test', 'visitante-prueba'))->status->toBe('callback');
+
+        expect(\App\Models\StoreChatCallback::where('source', 'store')->value('wa_status'))->toBe('waiting')
+            ->and(\App\Models\StoreChatCallback::where('source', 'test')->value('wa_status'))->toBeNull();
+        // solo la prueba avisa en la campanita: al de la tienda le escribe el sistema
+        Notification::assertSentToTimes($this->owner, \App\Notifications\MetaWorkNotification::class, 1);
     });
 
     it('en el examen no se guarda ningún número', function () {

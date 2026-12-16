@@ -85,9 +85,9 @@ class StoreChat
      * `.161`: lo que no sabe (o la revisión paró) pide el WhatsApp; si en un mensaje después viene el número, se guarda en
      * "Por contactar" sin llamar a la IA (que nunca ve el número) y el cliente recibe la confirmación con el horario.
      * Chat en las landings (dueño, 15/12/2026, pregunta 2, la A; `tienda-20`): también el celular de Venezuela que el cliente
-     * escribe sin que se lo pidan se guarda en "Por contactar", con su última pregunta, y se avisa como hasta ahora (el
-     * mensaje por WhatsApp con plantilla es otro paso); con su «apagar» en Ajustes y hasta UNASKED_PER_DAY por visitante al
-     * día en la tienda. Las respuestas usan la tasa de la página y lo que dice su landing (si «Leer lo que dice tu landing»
+     * escribe sin que se lo pidan se guarda en "Por contactar", con su última pregunta, y se avisa como hasta ahora; con su
+     * «apagar» en Ajustes y hasta UNASKED_PER_DAY por visitante al día en la tienda. Paso 3: con «Escribirle solo por WhatsApp»
+     * prendido, el de la tienda no se avisa: el sistema le escribe con la plantilla duda_del_chat (StoreChatWhatsapp). Las respuestas usan la tasa de la página y lo que dice su landing (si «Leer lo que dice tu landing»
      * está prendido).
      *
      * @return array{id: int, question: string, answer: string, status: string, reason: ?string, raw: ?string, ready: bool, note: string, button: string}

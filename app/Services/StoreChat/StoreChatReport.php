@@ -18,6 +18,8 @@ use Illuminate\Support\Facades\DB;
  * se pide hoy», las ofertas y lo que leyó de la landing.
  * Paso 2 (el botón en tus landings): «¿Vende más con el chat?» de cada producto con su «A quién» (StoreChatKpis), los pedidos
  * de hoy de quienes hablaron con el chat (el marcador) y, en cada conversación, si ese cliente hizo su pedido.
+ * Paso 3 (lo que no sabe, por WhatsApp): «Escribirle solo por WhatsApp» con su plantilla (StoreChatWhatsapp) y, en «Por
+ * contactar», los que el sistema resolvió solo en los últimos 7 días.
  */
 class StoreChatReport
 {
@@ -31,7 +33,7 @@ class StoreChatReport
     private const COST_DAYS = 7;
 
     public function __construct(private StoreChat $chat, private StoreChatFacts $facts, private StoreChatExam $exam, private LandingText $landing,
-        private StoreChatKpis $kpis)
+        private StoreChatKpis $kpis, private StoreChatWhatsapp $whatsapp)
     {
     }
 
@@ -48,6 +50,10 @@ class StoreChatReport
             'cost' => $this->cost($now, $settings['daily_answers']),
             // .161: los clientes que dejaron su WhatsApp
             'callbacks' => StoreChatCallbacks::pending(),
+            // paso 3: los que el sistema resolvió solo por WhatsApp (7 días) y «Escribirle solo por WhatsApp» con su plantilla (si
+            // algo de esto falla, la página abre igual, sin esa parte)
+            'handled' => rescue(fn () => StoreChatCallbacks::handled(), []),
+            'whatsapp' => rescue(fn () => $this->whatsapp->state(), null),
             'products' => $products,
             'unanswered' => $this->unanswered($now),
             'conversations' => $this->conversations(),

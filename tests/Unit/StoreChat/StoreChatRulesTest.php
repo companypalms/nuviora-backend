@@ -326,13 +326,17 @@ describe('Datos personales', function () {
 describe('Los ajustes', function () {
     it('apagado por defecto y con topes en su rango', function () {
         expect(StoreChatRules::settings(null))->toBe(['enabled' => false, 'product_ids' => [], 'daily_answers' => 300, 'per_visitor' => 20, 'support_phone' => '0414-3581111',
-            'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true, 'rollout' => []])
+            'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true, 'rollout' => [],
+            'whatsapp' => false, 'whatsapp_daily' => 30])
             ->and(StoreChatRules::settings(['enabled' => true, 'product_ids' => ['5', 5, 'x', 0], 'daily_answers' => 1, 'per_visitor' => 999]))
             ->toBe(['enabled' => true, 'product_ids' => [5], 'daily_answers' => 10, 'per_visitor' => 100, 'support_phone' => '0414-3581111',
                 'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true,
-                'rollout' => []])
+                'rollout' => [], 'whatsapp' => false, 'whatsapp_daily' => 30])
             // chat en las landings: cada cosa nueva con su «apagar»
-            ->and(StoreChatRules::settings(['read_landing' => false, 'unasked_phone' => '0']))->toMatchArray(['read_landing' => false, 'unasked_phone' => false]);
+            ->and(StoreChatRules::settings(['read_landing' => false, 'unasked_phone' => '0']))->toMatchArray(['read_landing' => false, 'unasked_phone' => false])
+            // paso 3: «Escribirle solo por WhatsApp» nace apagado; su tope va de 1 a 500
+            ->and(StoreChatRules::settings(['whatsapp' => '1', 'whatsapp_daily' => 0]))->toMatchArray(['whatsapp' => true, 'whatsapp_daily' => 1])
+            ->and(StoreChatRules::settings(['whatsapp_daily' => 9999])['whatsapp_daily'])->toBe(500);
     });
 
     it('sin qué es, para qué sirve o cómo funciona no hay ficha', function () {

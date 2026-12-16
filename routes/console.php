@@ -58,6 +58,10 @@ try {
     // El chat en las landings (paso 2; dueño 15/12/2026, pregunta 4, la A): cada mañana, «¿Vende más con el chat?» de cada
     // producto que se mide en la mitad de las visitas: igual o más pasa solo a todos; un 15 % menos se apaga solo. Avisa
     Schedule::command('tienda:chat-veredicto')->dailyAt('06:00')->withoutOverlapping(30);
+    // El chat en las landings (paso 3; dueño 15/12/2026, pregunta 2, la A): a quien dejó su WhatsApp porque el chat no supo
+    // responderle, la plantilla duda_del_chat con la tienda abierta; lo atiende la vendedora del turno cuando contesta. Con
+    // «Escribirle solo por WhatsApp» apagado no manda nada
+    Schedule::command('tienda:chat-whatsapp')->everyMinute()->withoutOverlapping(10)->runInBackground();
     // CLIENTE (S4 + S9): «¿Te lo entregaron?» (1 a 3 horas después de cancelar lo que salió) y «Antes de recibir» (al pasar a
     // «En ruta», pago móvil). Con los interruptores apagados no manda nada
     Schedule::command('clientes:mensajes')->everyMinute()->withoutOverlapping(10)->runInBackground();

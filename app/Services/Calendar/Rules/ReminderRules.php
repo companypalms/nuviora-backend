@@ -134,11 +134,12 @@ final class ReminderRules
             'help' => 'Un tema del Manual de atención que la IA atendía siempre empeoró contra lo que se midió antes de soltarlo (se cayeron más pedidos, hubo más quejas o más clientes pidieron una persona después de su respuesta) y se apagó solo: esos mensajes vuelven a las vendedoras, de día y de noche. El resto de los temas sigue igual. Si pasó de noche, sale también al día siguiente, hasta que lo marques. Míralo en «IA en WhatsApp» › «Atiende a todos»: tú decides si lo corriges en el manual, lo dejas apagado o lo vuelves a soltar.',
             'link' => '/ia-whatsapp?tab=todos',
         ],
-        // .161: los clientes del chat de la tienda que dejaron su WhatsApp (solo sale si hay alguno esperando)
+        // .161: los clientes del chat de la tienda que dejaron su WhatsApp (solo sale si hay alguno esperando). El chat en las
+        // landings, paso 3: con «Escribirle solo por WhatsApp» prendido, solo los que el sistema no pudo escribir
         'store_chat_callbacks' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Responder a los clientes del chat',
-            'help' => 'El chat de la tienda no supo responderles y dejaron su WhatsApp: esperan que una asesora les escriba en el horario de atención.',
+            'help' => 'El chat de la tienda no supo responderles y dejaron su WhatsApp: esperan que una asesora les escriba en el horario de atención. Con «Escribirle solo por WhatsApp» prendido, solo salen aquí los que el sistema no pudo escribir (con el motivo).',
             'link' => '/chat-tienda',
         ],
         // tienda-11 (dueño, 14/12/2026: el vigilante de las landings): solo sale si una landing con campañas prendidas no abre
@@ -784,7 +785,9 @@ final class ReminderRules
                     'label' => '«' . $c['question'] . '»',
                     'value' => '',
                     'note' => 'WhatsApp ' . $c['phone'] . ' · ' . $c['product']
-                        . ($c['at'] ? ' · ' . CarbonImmutable::parse($c['at'])->setTimezone(config('app.timezone'))->format('d/m H:i') : '') . ($c['test'] ? ' (prueba)' : ''),
+                        . ($c['at'] ? ' · ' . CarbonImmutable::parse($c['at'])->setTimezone(config('app.timezone'))->format('d/m H:i') : '') . ($c['test'] ? ' (prueba)' : '')
+                        // paso 3: por qué no le salió el mensaje del sistema
+                        . (($c['whatsapp']['status'] ?? null) === 'failed' && ($c['whatsapp']['error'] ?? null) ? ' · No salió por WhatsApp: ' . $c['whatsapp']['error'] : ''),
                 ], $callbacks['pending']);
                 $out['actions'] = [['label' => 'Ir a Por contactar', 'link' => $rule['link']]];
                 break;

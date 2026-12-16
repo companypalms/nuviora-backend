@@ -977,6 +977,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // El "Examen del chat": empezar, cada pregunta (van seguidas: hasta 60 por minuto) y las preguntas que cambia el dueño
         // .161: "Ya lo contacté" de un cliente que dejó su WhatsApp
         Route::post('/callbacks/{callback}/done', [\App\Http\Controllers\StoreChatController::class, 'callbackDone'])->whereNumber('callback');
+        // El chat en las landings, paso 3: «Escribirle solo por WhatsApp» y su tope del día (queda en la auditoría)
+        Route::put('/whatsapp', [\App\Http\Controllers\StoreChatController::class, 'saveWhatsapp']);
         // .159: "Lo que sabe el chat" de un producto y sus "Más detalles" (también desde su ficha)
         Route::get('/products/{product}/knowledge', [\App\Http\Controllers\StoreChatController::class, 'knowledge'])->whereNumber('product');
         Route::post('/products/{product}/landing/reread', [\App\Http\Controllers\StoreChatController::class, 'rereadLanding'])->whereNumber('product')->middleware('throttle:10,1');

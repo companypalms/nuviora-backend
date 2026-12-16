@@ -12,6 +12,7 @@ use App\Services\StoreChat\StoreChatCallbacks;
 use App\Services\StoreChat\StoreChatExam;
 use App\Services\StoreChat\StoreChatReport;
 use App\Services\StoreChat\StoreChatRules;
+use App\Services\StoreChat\StoreChatWhatsapp;
 use App\Services\Storefront\StorefrontCatalog;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
@@ -22,6 +23,7 @@ use Illuminate\Http\Request;
  * Chat en las landings (15/12/2026): «Pruébalo» con la landing elegida y «Volver a leer» lo que dice una landing.
  * Paso 2 (el botón en tus landings): «Prendido en tus landings» y, en cada producto, «A quién» (la mitad de las visitas o
  * todas); guardar lo pasa enseguida a las landings (la configuración del formulario).
+ * Paso 3 (lo que no sabe, por WhatsApp): «Escribirle solo por WhatsApp» y su tope, con su propio guardar (saveWhatsapp).
  */
 class StoreChatController extends Controller
 {
@@ -121,6 +123,25 @@ class StoreChatController extends Controller
         StoreChatCallbacks::done($callback, $request->user());
 
         return response()->json(['message' => 'Listo: ya no sale en Por contactar.', 'callbacks' => StoreChatCallbacks::pending()]);
+    }
+
+    /**
+     * El chat en las landings, paso 3: «Escribirle solo por WhatsApp» y su tope de mensajes por día. No se prende sin la
+     * plantilla duda_del_chat «Activa» en Meta; queda en la auditoría; apagado, los que esperaban vuelven a «Por contactar».
+     */
+    public function saveWhatsapp(Request $request, StoreChatWhatsapp $whatsapp)
+    {
+        $data = $request->validate([
+            'on' => 'required|boolean',
+            'daily' => 'required|integer|min:1|max:' . StoreChatRules::WHATSAPP_DAILY_MAX,
+        ]);
+        $state = $whatsapp->set((bool) $data['on'], (int) $data['daily']);
+
+        return response()->json([
+            'message' => $state['on'] ? 'Guardado. Lo que el chat no sabe, se lo escribe el sistema por WhatsApp y lo atiende la vendedora del turno.'
+                : 'Guardado. Apagado: los clientes del chat te salen a ti en «Por contactar», como antes.',
+            'whatsapp' => $state, 'settings' => StoreChat::settings(), 'callbacks' => StoreChatCallbacks::pending(),
+        ]);
     }
 
     /** Empieza un examen: el número de esta vuelta y las preguntas. */
