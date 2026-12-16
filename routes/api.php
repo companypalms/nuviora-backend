@@ -553,8 +553,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::post('/orders/{order}/whatsapp-messages', [\App\Http\Controllers\WhatsappMessageController::class, 'store'])->middleware('order.access');
     Route::post('/orders/{order}/whatsapp-media', [\App\Http\Controllers\WhatsappMessageController::class, 'sendMedia'])->middleware('order.access');
     Route::put('/orders/{order}/read-whatsapp', [\App\Http\Controllers\WhatsappMessageController::class, 'markAsRead'])->middleware('order.access');
-    // La IA en WhatsApp, etapa C: la respuesta que sugiere la IA en el chat del pedido (la misma que en «WhatsApp CRM»)
-    Route::post('/orders/{order}/whatsapp-suggestion', [\App\Http\Controllers\WhatsappMessageController::class, 'suggestion'])->middleware(['order.access', 'throttle:30,1']);
+    // La IA en WhatsApp, etapa C: la respuesta que sugiere la IA en el chat del pedido (la misma que en «WhatsApp CRM»). Su límite
+    // por minuto lleva su propio contador («sugerencia»): sin él, abrir chats gastaba el mismo cupo que el asistente o el manual
+    Route::post('/orders/{order}/whatsapp-suggestion', [\App\Http\Controllers\WhatsappMessageController::class, 'suggestion'])->middleware(['order.access', 'throttle:30,1,sugerencia']);
 
     // --- CENTRALIZED WHATSAPP VIEW (NEW) ---
     Route::get('/whatsapp-conversations', [\App\Http\Controllers\WhatsappConversationController::class, 'index']);
@@ -574,8 +575,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/conversations/{clientId}/read',         [\App\Http\Controllers\WhatsappCrmController::class, 'markAsRead']);
         Route::post('/conversations/{clientId}/move',         [\App\Http\Controllers\WhatsappCrmController::class, 'moveToBucket']);
         Route::post('/conversations/{clientId}/assign',       [\App\Http\Controllers\WhatsappCrmController::class, 'assignAgent']);
-        // La IA en WhatsApp, etapa C: la respuesta que sugiere la IA (una por mensaje del cliente; la IA no manda nada)
-        Route::post('/conversations/{clientId}/suggestion',   [\App\Http\Controllers\WhatsappCrmController::class, 'suggestion'])->middleware('throttle:30,1');
+        // La IA en WhatsApp, etapa C: la respuesta que sugiere la IA (una por mensaje del cliente; la IA no manda nada), con su
+        // propio contador del límite por minuto («sugerencia»)
+        Route::post('/conversations/{clientId}/suggestion',   [\App\Http\Controllers\WhatsappCrmController::class, 'suggestion'])->middleware('throttle:30,1,sugerencia');
         // .240 (whatsapp-2): «Repartir al abrir» (el controlador deja solo al rol Admin)
         Route::put('/settings',                               [\App\Http\Controllers\WhatsappCrmController::class, 'updateSettings']);
     });

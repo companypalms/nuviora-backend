@@ -46,16 +46,22 @@ use Illuminate\Support\Facades\DB;
  *   auditoría). Apagada, no se ve nada y nada más cambia;
  * - una sola sugerencia por mensaje del cliente (la tabla no deja dos), y un tope de sugerencias por día (el gasto);
  * - los datos personales van tapados (PersonalMask, como el manual: el cliente, su dirección, el motorizado, quien recibe la
- *   encomienda, las vendedoras como «[asesora]», la cédula, los teléfonos, los correos, la ubicación y los enlaces). El
- *   «[nombre]» que escriba la IA lo cambia el sistema por el primer nombre del cliente;
+ *   encomienda, todo el equipo que pudo escribir en el chat como «[asesora]», la cédula, los teléfonos, los correos, la
+ *   ubicación y los enlaces). El «[nombre]» que escriba la IA lo cambia el sistema por el primer nombre del cliente;
  * - lo privado de «¿Te lo entregaron?» (secciones/whatsapp-y-n8n › regla 65: la pregunta, las gracias y lo de las 72 horas
- *   siguientes) y lo que escribe el cliente en las 72 horas después de «Antes de recibir» (regla 66) no se le sugiere a nadie
- *   y no se le manda a la IA: son seguridad, no venta, y los atiende una persona;
+ *   siguientes) y todo lo que se habló en las 72 horas después de «Antes de recibir» (regla 66) no se le sugiere a nadie y no
+ *   se le manda a la IA, aunque la plantilla haya salido antes de lo que se lee: son seguridad, no venta, y los atiende una
+ *   persona;
  * - antes de mostrarla, la revisión del chat de la tienda (StoreChatRules::check: un monto en dólares, la tasa, decir que es
  *   una IA o una persona, un número que no está en los datos) y la del manual (ManualWriter::checks: médicos, estudios,
- *   garantías o testimonios que la ficha no dice). Lo que no pasa no se muestra; queda guardado con su porqué para el dueño;
+ *   garantías o testimonios que la ficha no dice), más un pago que se da por recibido. Los datos verdaderos son la ficha, el
+ *   pedido y las respuestas que aprobó el dueño: nunca el título de un tema ni lo que dijo un cliente. Lo que no pasa no se
+ *   muestra; queda guardado con su porqué para el dueño;
  * - si el cliente pregunta si es un robot, se queja, pide una persona o una llamada, un cambio, una devolución, o habla de un
- *   pago, la IA no sugiere nada (lo atiende la vendedora; pregunta 4 del proyecto, la A);
+ *   pago, no hay sugerencia y no se llama a la IA: lo frena el código antes (needsPerson) y lo atiende la vendedora (pregunta
+ *   4 del proyecto, la A);
+ * - como mucho PARALLEL sugerencias se escriben a la vez en todo el servidor (cada una ocupa un trabajador de PHP mientras
+ *   espera): si no hay turno, «busy» y la pantalla vuelve a preguntar en unos segundos;
  * - sin clave: en la PC de pruebas, un ejemplo con el manual y la ficha («Ejemplo»); en el servidor, nada.
  */
 final class ReplySuggester
@@ -79,6 +85,36 @@ final class ReplySuggester
 
     /** La vendedora la espera con el chat abierto: 30 segundos, como el chat de la tienda. */
     public const TIMEOUT = 30;
+
+    /**
+     * Como mucho tantas sugerencias escribiéndose a la vez en todo el servidor: cada una ocupa un trabajador de PHP mientras
+     * espera a la IA (producción tiene 12; cuando eran 5 se llenaron y el sistema se puso lento, `.197`).
+     */
+    public const PARALLEL = 3;
+
+    /** Los turnos de las que se están escribiendo (y su candado): así el tope del día y PARALLEL son exactos. */
+    private const SLOTS = 'attention-suggestion-slots';
+
+    /** Quién del equipo puede escribir en un chat (sus nombres se tapan como «[asesora]»): nunca la agencia ni el repartidor. */
+    private const TEAM = ['Vendedor', 'Admin', 'Gerente', 'Manager', 'Master'];
+
+    /**
+     * Lo que siempre atiende una persona (secciones/whatsapp-y-n8n › parte 7, «Cuándo pasa a una vendedora»; regla 7 de las
+     * instrucciones): si habla con un robot o una persona, pide a alguien o una llamada, se queja, pide un cambio, cancelar,
+     * una devolución o un reembolso, o habla de un pago, una cuenta o un comprobante. Se mira sin acentos ni mayúsculas.
+     */
+    private const NEEDS_PERSON = '/\b(?:robots?|bots?|chatbot|ia|inteligencia artificial|maquina|automatic[oa]s?|contestadora|humano|humana|persona real'
+        . '|personas? de verdad|eres (?:una )?persona|es una persona|hablar con|hablo con|con quien hablo|alguien|asesora?|operadora?|encargad[oa]|supervisora?'
+        . '|llamame|llameme|llamenme|llamen|llamar|llamarme|llamada|llamadas'
+        . '|quej\w*|reclam\w*|molest\w*|estaf\w*|enojad\w*|arrech\w*|pesim[oa]|horrible|indignad\w*|denunci\w*|robo|robaron|mal servicio|no sirve|no funciona'
+        . '|devol\w*|devuelv\w*|reembols\w*|cambi\w*|cancel\w*'
+        . '|pago|pagos|pague|pagar|pagarlo|pagarla|pagado|pagada|pagamos|pagaste|pagaron|pagando|pagare|pagaria|transfer\w*|comprobante\w*|captur\w*|capture'
+        . '|referencia|deposit\w*|abon\w*|cuentas?|zelle|binance|dolar\w*|divisas?|tasa|bcv)\b/u';
+
+    /** Una respuesta que da un pago por recibido o confirmado: eso lo revisa una persona (el riesgo de los motorizados). Sin acentos. */
+    private const CONFIRMS_PAYMENT = '/\b(?:recibid[oa]s?|recibimos|recibi|confirmad[oa]s?|confirmamos|confirmo|verificad[oa]s?|verificamos|verifique|aprobad[oa]s?)'
+        . '\b[\s,!]*(?:(?:tu|el|su|la|los|las|ya)\s+){0,2}(?:pagos?|transferencias?|comprobantes?|captures?|depositos?)\b'
+        . '|\b(?:pagos?|transferencias?|comprobantes?|captures?|depositos?)\s+(?:\p{L}+\s+){0,3}(?:recibid[oa]s?|confirmad[oa]s?|verificad[oa]s?|aprobad[oa]s?|llego)\b/u';
 
     public const SCHEMA = [
         'type' => 'object', 'additionalProperties' => false, 'required' => ['respuesta', 'sabe', 'temas'],
@@ -180,8 +216,10 @@ final class ReplySuggester
      * La sugerencia para el último mensaje del cliente, si hace falta y se puede: la que ya existe, o una nueva (una sola vez
      * por mensaje). Solo se ve con state = ready. Los demás estados dicen por qué no hay (la pantalla no muestra nada):
      * off, nothing (ya se le contestó o no escribió), window_closed, not_text (una foto, una nota de voz, una ubicación),
-     * private, no_product (sin pedido, sin producto o sin ficha), unavailable (sin clave en el servidor), limit (el tope del
-     * día), busy (otra pantalla la está pidiendo), y los de una sugerencia que no se muestra: none, blocked y failed.
+     * private, person (lo que siempre atiende una persona: un robot, una queja, un pago…), no_product (sin pedido, sin producto
+     * o sin ficha), unavailable (sin clave en el servidor), limit (el tope del día), busy (otra pantalla la está pidiendo o ya
+     * hay PARALLEL escribiéndose: la pantalla vuelve a preguntar), y los de una sugerencia que no se muestra: none, blocked y
+     * failed.
      *
      * @return array{state: string, message_id: ?int, suggestion: ?array}
      */
@@ -208,6 +246,9 @@ final class ReplySuggester
         if (self::isPrivate($last)) {
             return self::reply('private', $last);
         }
+        if (self::needsPerson($last)) {
+            return self::reply('person', $last);
+        }
         [$order, $product] = $this->orderAndProduct($client, $last, $hint);
         if (!$order || !$product) {
             return self::reply('no_product', $last);
@@ -224,26 +265,112 @@ final class ReplySuggester
             return self::reply('limit', $last);
         }
 
-        try {
-            return Cache::lock("attention-suggestion:{$last->id}", self::TIMEOUT + 15)->block(self::TIMEOUT + 5, function () use ($client, $last, $order, $product, $facts, $mode, $viewer) {
-                $existing = AttentionSuggestion::where('message_id', $last->id)->first();
-
-                return self::fromRow($existing ?? $this->generate($client, $last, $order, $product, $facts, $mode === 'example', $viewer));
-            });
-        } catch (LockTimeoutException) {
+        // una sola por mensaje: si otra pantalla ya la está pidiendo, esta no se queda esperando (ocuparía otro trabajador de
+        // PHP): contesta «busy» y la pantalla vuelve a preguntar en unos segundos
+        $lock = Cache::lock("attention-suggestion:{$last->id}", self::TIMEOUT + 15);
+        if (!$lock->get()) {
             return self::reply('busy', $last);
         }
+        try {
+            $existing = AttentionSuggestion::where('message_id', $last->id)->first();
+            if ($existing) {
+                return self::fromRow($existing);
+            }
+            $slot = self::reserve((int) $last->id);
+            if ($slot !== 'ok') {
+                return self::reply($slot, $last);
+            }
+            try {
+                return self::fromRow($this->generate($client, $last, $order, $product, $facts, $mode === 'example', $viewer));
+            } finally {
+                self::freeSlot((int) $last->id);
+            }
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * El turno para escribir una sugerencia, con un candado corto para todo el servidor: así varias pantallas a la vez nunca
+     * pasan el tope del día (lo de hoy más las que se están escribiendo) ni ocupan más de PARALLEL trabajadores. Un turno de
+     * un trabajador que se cayó se vence solo (TIMEOUT + 15 segundos).
+     *
+     * @return 'ok'|'limit'|'busy'
+     */
+    private static function reserve(int $messageId): string
+    {
+        try {
+            return Cache::lock(self::SLOTS . ':lock', 10)->block(5, function () use ($messageId) {
+                $running = self::runningSlots();
+                if (count($running) >= self::PARALLEL) {
+                    return 'busy';
+                }
+                if (self::todayCount() + count($running) >= self::settings()['daily']) {
+                    return 'limit';
+                }
+                $running[$messageId] = now()->getTimestamp() + self::TIMEOUT + 15;
+                Cache::put(self::SLOTS, $running, self::TIMEOUT + 60);
+
+                return 'ok';
+            });
+        } catch (LockTimeoutException) {
+            return 'busy';
+        }
+    }
+
+    private static function freeSlot(int $messageId): void
+    {
+        try {
+            Cache::lock(self::SLOTS . ':lock', 10)->block(5, function () use ($messageId) {
+                $running = self::runningSlots();
+                unset($running[$messageId]);
+                Cache::put(self::SLOTS, $running, self::TIMEOUT + 60);
+            });
+        } catch (\Throwable $e) {
+            report($e); // el turno se vence solo
+        }
+    }
+
+    /** @return array<int, int> los turnos vivos: mensaje → hasta cuándo (segundos) */
+    private static function runningSlots(): array
+    {
+        $running = Cache::get(self::SLOTS);
+        $now = now()->getTimestamp();
+
+        return array_filter(is_array($running) ? $running : [], fn ($until) => (int) $until >= $now);
+    }
+
+    /**
+     * ¿Lo tiene que atender una persona? Lo que escribió el cliente desde la última respuesta de alguien del equipo (en la
+     * ventana de 24 horas): un robot o una persona, una llamada, una queja, un cambio o una devolución, un pago, una cuenta o
+     * un comprobante (NEEDS_PERSON). Lo decide el código, no la IA: así tampoco se gasta.
+     */
+    private static function needsPerson(WhatsappMessage $last): bool
+    {
+        $lastReply = (int) WhatsappMessage::where('client_id', $last->client_id)->where('message_type', WhatsappMessage::TYPE_AGENT)
+            ->where('id', '<', $last->id)->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'failed'))->max('id');
+        $since = now()->subHours(self::WINDOW_HOURS);
+        $texts = WhatsappMessage::where('client_id', $last->client_id)->where('is_from_client', true)->where('id', '>', $lastReply)
+            ->where('id', '<=', $last->id)->where('created_at', '>=', $since)->orderByDesc('id')->limit(self::HISTORY)->pluck('body')->push($last->body);
+        foreach ($texts as $body) {
+            if (preg_match(self::NEEDS_PERSON, TheftAlarms::fold((string) $body))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
      * Lo que hizo la vendedora (lo llaman «WhatsApp CRM» y el chat del pedido después de guardar un mensaje nuestro escrito por
      * una persona): la sugerencia del último mensaje del cliente queda «tal cual» si salió el mismo texto, «cambiada» si la
      * vendedora tocó «Usar» o «Editar» y la mandó distinta, e «ignorada» si contestó otra cosa (también una plantilla o un
-     * archivo). Las de mensajes anteriores que nadie contestó quedan «expired» (no cuentan). Nunca rompe el envío.
+     * archivo). Las de mensajes anteriores que nadie contestó quedan «expired» (no cuentan). Un mensaje que Meta rechazó
+     * («fallido») no le llegó al cliente: no cuenta para nada y la sugerencia sigue ahí. Nunca rompe el envío.
      */
     public static function resolve(WhatsappMessage $reply, ?int $suggestionId = null, ?int $userId = null): void
     {
-        if ($reply->is_from_client || $reply->message_type !== WhatsappMessage::TYPE_AGENT || !$reply->client_id
+        if ($reply->is_from_client || $reply->message_type !== WhatsappMessage::TYPE_AGENT || !$reply->client_id || $reply->status === 'failed'
             || !SchemaCheck::hasTable('attention_suggestions')) {
             return;
         }
@@ -314,8 +441,11 @@ final class ReplySuggester
             if (($data['sabe'] ?? false) !== true || $raw === '') {
                 $row += ['status' => AttentionSuggestion::NONE, 'raw_text' => $raw !== '' ? $raw : null, 'reason' => 'La IA no tenía una respuesta: la atiende la vendedora.'];
             } else {
+                // los datos verdaderos del manual son solo las respuestas que aprobó o corrigió el dueño: nunca el título del
+                // tema (casi siempre es la pregunta de un cliente) ni «El cliente lo dice así» (lo que escribió un cliente)
+                $answers = self::answersText($topics);
                 $text = self::fill($raw, $client, $facts);
-                $reason = self::review($text, $facts, $context, [$orderText, $topicsText], $fichaText . "\n" . $topicsText);
+                $reason = self::review($text, $facts, $context, [$orderText, $answers], $fichaText . "\n" . $answers);
                 $row += ['status' => $reason === null ? AttentionSuggestion::READY : AttentionSuggestion::BLOCKED, 'raw_text' => $raw,
                     'text' => $reason === null ? $text : null, 'reason' => $reason !== null ? mb_strimwidth($reason, 0, 300) : null];
             }
@@ -335,11 +465,13 @@ final class ReplySuggester
 
     /**
      * Lo que revisa el código antes de mostrarla (la IA no lo decide): un dato tapado, lo del chat de la tienda (un monto en
-     * dólares, decir que es una IA o una persona, la tasa, un número que no está en los datos: la ficha, el pedido y el manual
-     * aprobado) y lo del manual (médicos, estudios, garantías o testimonios que la ficha no dice). null: se puede mostrar.
+     * dólares, decir que es una IA o una persona, la tasa, un número que no está en los datos: la ficha, el pedido y las
+     * respuestas aprobadas del manual), un pago que se da por recibido y lo del manual (médicos, estudios, garantías o
+     * testimonios que no dicen ni la ficha ni las respuestas aprobadas). null: se puede mostrar.
      *
      * @param  list<string>  $context  lo que se habló en el chat (tapado)
-     * @param  list<string>  $extra  los datos del pedido y los temas del manual
+     * @param  list<string>  $extra  los datos del pedido y las respuestas aprobadas del manual
+     * @param  string  $ficha  la ficha y las respuestas aprobadas del manual (lo único que puede hablar de médicos o garantías)
      */
     private static function review(string $text, array $facts, array $context, array $extra, string $ficha): ?string
     {
@@ -348,6 +480,9 @@ final class ReplySuggester
         }
         if (($why = StoreChatRules::check($text, $facts, $context, $extra)) !== null) {
             return $why;
+        }
+        if (preg_match(self::CONFIRMS_PAYMENT, TheftAlarms::fold($text))) {
+            return 'Da un pago por recibido o confirmado (eso lo revisa una persona)';
         }
         $warnings = ManualWriter::checks($text, $ficha);
 
@@ -385,10 +520,14 @@ final class ReplySuggester
         return mb_convert_case(mb_strtolower($first), MB_CASE_TITLE);
     }
 
-    /** ¿Ya le contestó una persona después de ese mensaje del cliente? */
+    /**
+     * ¿Ya le contestó una persona después de ese mensaje del cliente? Un mensaje que Meta rechazó («fallido») no le llegó: no
+     * cuenta, y la sugerencia sigue ahí para volver a usarla.
+     */
     private static function answered(WhatsappMessage $last): bool
     {
-        return WhatsappMessage::where('client_id', $last->client_id)->where('message_type', WhatsappMessage::TYPE_AGENT)->where('id', '>', $last->id)->exists();
+        return WhatsappMessage::where('client_id', $last->client_id)->where('message_type', WhatsappMessage::TYPE_AGENT)->where('id', '>', $last->id)
+            ->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'failed'))->exists();
     }
 
     /** Un texto que la IA puede leer: sin foto, nota de voz, documento ni ubicación (no sabe qué dicen). */
@@ -411,11 +550,35 @@ final class ReplySuggester
             return true;
         }
         $at = $probe->sent_at ?? now();
-        $orders = Order::where('client_id', $m->client_id)->pluck('id');
+
+        return self::afterPay($at, self::payTimes((int) $m->client_id, $at->copy()->subHours(DeliveryQuestion::LINK_HOURS), $at));
+    }
+
+    /**
+     * Cuándo salió «Antes de recibir» (la cuenta de la tienda) a este cliente, por su número o por sus pedidos, entre esas dos
+     * horas.
+     *
+     * @return list<\Carbon\CarbonInterface>
+     */
+    private static function payTimes(int $clientId, \Carbon\CarbonInterface $from, \Carbon\CarbonInterface $to): array
+    {
+        $orders = Order::where('client_id', $clientId)->pluck('id');
 
         return WhatsappMessage::where('template_name', ClientTemplates::PAY)
-            ->where(fn ($q) => $q->where('client_id', $m->client_id)->orWhereIn('order_id', $orders))
-            ->where('created_at', '>=', $at->copy()->subHours(DeliveryQuestion::LINK_HOURS))->where('created_at', '<=', $at)->exists();
+            ->where(fn ($q) => $q->where('client_id', $clientId)->orWhereIn('order_id', $orders))
+            ->where('created_at', '>=', $from)->where('created_at', '<=', $to)->pluck('created_at')->filter()->values()->all();
+    }
+
+    /** ¿Cae esa hora dentro de las 72 horas después de algún «Antes de recibir»? */
+    private static function afterPay(\Carbon\CarbonInterface $at, array $payTimes): bool
+    {
+        foreach ($payTimes as $pay) {
+            if ($at->gte($pay) && $at->lte($pay->copy()->addHours(DeliveryQuestion::LINK_HOURS))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -477,7 +640,18 @@ final class ReplySuggester
         return trim((string) ($t->status === AttentionManualItem::CORRECTED ? $t->owner_text : $t->answer));
     }
 
-    /** Lo que se tapa: el cliente, sus direcciones, el motorizado, quien recibe la encomienda y las vendedoras del chat («[asesora]»). */
+    /** Solo las respuestas que aprobó (o corrigió) el dueño, una por línea: lo único del manual que vale como dato en la revisión. */
+    private static function answersText(Collection $topics): string
+    {
+        return $topics->map(fn (AttentionManualItem $t) => self::answerOf($t))->filter(fn ($a) => $a !== '')->implode("\n");
+    }
+
+    /**
+     * Lo que se tapa: el cliente, sus direcciones, el motorizado, quien recibe la encomienda y, como «[asesora]», todo el
+     * equipo que pudo escribir en el chat (la historia es de 72 horas: la líder del grupo, la vendedora de antes si el chat
+     * cambió de dueña, el Admin…). No se guarda quién escribió cada mensaje: se tapan todas las del equipo, nunca la agencia
+     * ni el repartidor.
+     */
     private function personal(Client $client, Order $order): \Closure
     {
         $others = [[$order->rider_name ?? null, '[motorizado]'], [$order->courier_recipient_name ?? null, '[nombre]']];
@@ -485,7 +659,9 @@ final class ReplySuggester
             $others[] = [(string) User::whereKey($order->deliverer_id)->value('names'), '[motorizado]'];
         }
         $sellers = array_values(array_unique(array_filter([(int) $order->agent_id, (int) ChatOwner::of($client)])));
-        foreach (User::whereIn('id', $sellers ?: [0])->get() as $u) {
+        $team = User::where(fn ($q) => $q->whereIn('id', $sellers ?: [0])->orWhereHas('role', fn ($r) => $r->whereIn('description', self::TEAM)))
+            ->get(['id', 'names', 'surnames']);
+        foreach ($team as $u) {
             $others[] = [trim(($u->names ?? '') . ' ' . ($u->surnames ?? '')), '[asesora]'];
         }
 
@@ -493,19 +669,26 @@ final class ReplySuggester
     }
 
     /**
-     * Los últimos mensajes del chat (hasta el que hay que responder), tapados, sin lo privado ni «Antes de recibir».
+     * Los últimos mensajes del chat (hasta el que hay que responder), tapados, sin lo privado: lo de «¿Te lo entregaron?» y
+     * todo lo que se habló en las 72 horas después de «Antes de recibir» (también si la plantilla salió antes de lo que se lee).
      *
      * @return array{0: list<string>, 1: list<string>} las líneas para la IA y lo que se dijo (para la revisión)
      */
     private function conversation(WhatsappMessage $last, \Closure $personal): array
     {
-        $from = ($last->created_at ?? now())->copy()->subHours(self::HISTORY_HOURS);
+        $until = $last->created_at ?? now();
+        $from = $until->copy()->subHours(self::HISTORY_HOURS);
         $messages = WhatsappMessage::where('client_id', $last->client_id)->where('id', '<=', $last->id)->where('created_at', '>=', $from)
             ->orderByDesc('id')->limit(self::HISTORY)->get()->reverse();
+        $pays = self::payTimes((int) $last->client_id, $from->copy()->subHours(DeliveryQuestion::LINK_HOURS), $until);
         $lines = [];
         $said = [];
         foreach ($messages as $m) {
             if ($m->template_name === ClientTemplates::PAY) {
+                continue;
+            }
+            $at = $m->sent_at ?? $m->created_at;
+            if ($at !== null && self::afterPay($at, $pays)) {
                 continue;
             }
             $probe = clone $m;
@@ -586,10 +769,8 @@ final class ReplySuggester
         if ($best) {
             return ['respuesta' => self::answerOf($best), 'sabe' => true, 'temas' => [(int) $best->id]];
         }
+        // lo que siempre atiende una persona (un robot, una queja, un pago…) ya lo frenó needsPerson antes de llegar aquí
         $q = TheftAlarms::fold($clientText);
-        if (preg_match('/\b(robot|bot|ia|persona|humano|humana|llamame|llamar|llamada|queja|reclamo|devol\w*|reembolso|pague|pago|comprobante)\b/u', $q)) {
-            return ['respuesta' => '', 'sabe' => false, 'temas' => []];
-        }
         if (preg_match('/\b(precio|cuesta|cuanto|vale)\b/u', $q) && $facts['price_bs'] !== null) {
             return ['respuesta' => '¡Hola [nombre]! 😊 Hoy está en [precio de hoy en Bs].', 'sabe' => true, 'temas' => []];
         }

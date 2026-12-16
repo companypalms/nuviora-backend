@@ -8,6 +8,7 @@ use App\Services\Attention\ReplySuggester;
 use App\Services\Clients\ClientTemplates;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
@@ -158,7 +159,7 @@ it('al que ya pagó no se le dice el monto: el pedido va sin el total', function
 
 it('si la IA no tiene la respuesta (o pide a la vendedora), no se muestra nada', function () {
     sugEncender();
-    sugChat(551, [['c', '¿Eres un robot?', 1]]);
+    sugChat(551, [['c', '¿Sirve para el dolor de rodilla?', 1]]);
     sugIa('', false);
 
     expect(sugPedir(551))->toMatchArray(['state' => 'none', 'suggestion' => null])
@@ -303,4 +304,165 @@ it('lo que hizo la vendedora: tal cual, cambiada o ignorada; y la que quedó vie
     sugPedir(635);
     ReplySuggester::resolve($reply(635, 'Sí, te llega hoy mismo.'), null, 10);
     expect(AttentionSuggestion::where('client_id', 635)->orderBy('id')->pluck('outcome')->all())->toBe(['expired', 'used']);
+});
+
+// ── Lo que se arregló en la revisión de la etapa C ──────────────────────────────────────────────────────────────────────
+
+it('el título del tema y lo que dijo un cliente no son datos: no dejan pasar médicos, garantías, plazos ni montos inventados', function () {
+    sugEncender();
+    // [el tema, lo que dice el cliente, lo que inventa la IA, el porqué]
+    $casos = [
+        [['¿Lo recomiendan los médicos?', null], 'Sí, lo recomiendan los médicos y es seguro.', 'Habla de médicos'],
+        [['¿Tiene garantía?', null], 'Tranquila, tiene garantía total.', 'Habla de médicos'],
+        [['¿Cuándo llega?', '«¿me llega en 24 horas?»'], 'Sí, te llega en 24 horas.', 'El número «24»'],
+        [['¿Me hacen descuento?', '«¿me lo dejan en 5.000 Bs?»'], 'Sí, te lo dejo en 5.000 Bs.', 'El número «5000»'],
+    ];
+    $id = 800;
+    foreach ($casos as [[$tema, $dice], $respuesta, $motivo]) {
+        $id++;
+        DB::table('attention_manual_items')->delete();
+        sugTema($tema, 'Es un chaleco que te ayuda a rebajar la barriga.', 'approved', null, $dice);
+        sugChat($id, [['c', '¿Es seguro?', 1]]);
+        sugIa($respuesta);
+
+        $res = sugPedir($id);
+        expect($res['state'])->toBe('blocked')
+            ->and(AttentionSuggestion::where('client_id', $id)->sole()->reason)->toStartWith($motivo);
+    }
+});
+
+it('lo que el dueño aprobó sí vale tal cual: su promesa del manual pasa la revisión', function () {
+    sugEncender();
+    sugTema('¿Tiene garantía?', 'Sí, tiene garantía de 30 días: si no te queda, te lo cambiamos.', 'approved');
+    sugChat(811, [['c', '¿Es seguro comprarlo?', 1]]);
+    sugIa('Sí, tiene garantía de 30 días: si no te queda, te lo cambiamos.');
+
+    expect(sugPedir(811)['state'])->toBe('ready');
+});
+
+it('lo que se habló en las 72 horas después de «Antes de recibir» no va a la IA, aunque la plantilla sea más vieja que lo que se lee', function () {
+    sugEncender();
+    sugChat(701, [
+        ['auto', null, 75 * 60, ['template_name' => ClientTemplates::PAY]],
+        ['c', 'OJOPRIVADO el motorizado me dio otra cuenta y ahi le pague', 70 * 60],
+        ['v', 'OJOVENDEDORA no le pagues a nadie más, ya lo reviso', 69 * 60],
+        ['c', 'Hola, quiero otro chaleco', 1],
+    ]);
+    sugIa('¡Claro! Te lo confirmo para hoy.');
+
+    expect(sugPedir(701)['state'])->toBe('ready')
+        ->and(mdaEnviado())->not->toContain('OJOPRIVADO')->not->toContain('OJOVENDEDORA')->toContain('quiero otro chaleco');
+});
+
+it('robot, persona, quejas, cambios y pagos: no hay sugerencia y no se llama a la IA (lo frena el código, no la IA)', function () {
+    sugEncender();
+    sugIa('¡Recibido, gracias! Ya quedó listo 😊');      // una IA que no obedece la regla 7
+    $textos = [
+        951 => '¿Eres un robot?',
+        952 => 'Ya pagué, te mandé el comprobante del pago móvil',
+        953 => 'Quiero hablar con una persona',
+        954 => 'Llámame por favor',
+        955 => 'Esto es una estafa, estoy molesta',
+        956 => 'Quiero devolverlo',
+        957 => '¿Puedo cambiar la talla?',
+        958 => '¿A qué cuenta te transfiero?',
+    ];
+    foreach ($textos as $id => $texto) {
+        sugChat($id, [['c', $texto, 1]]);
+    }
+    // lo dijo antes, sin que nadie contestara: también cuenta
+    sugChat(959, [['c', 'Ya te pagué por pago móvil', 3], ['c', '¿Me confirmas?', 1]]);
+
+    expect(collect([...array_keys($textos), 959])->map(fn ($id) => sugPedir($id)['state'])->unique()->values()->all())->toBe(['person'])
+        ->and(AttentionSuggestion::count())->toBe(0);
+    Http::assertNothingSent();
+});
+
+it('lo que ya se contestó no frena: si la vendedora vio el pago y el cliente pregunta otra cosa, sí hay sugerencia', function () {
+    sugEncender();
+    sugChat(961, [['c', 'Ya pagué', 30], ['v', 'Listo, lo reviso', 20], ['c', '¿Para cuándo me llega?', 1]]);
+    sugIa('Te llega hoy mismo.');
+
+    expect(sugPedir(961)['state'])->toBe('ready');
+});
+
+it('la revisión frena una sugerencia que da un pago por recibido o confirmado', function () {
+    sugEncender();
+    $id = 970;
+    foreach (['Tu pago quedó confirmado, gracias 😊', 'Recibido tu comprobante, ya te lo despachamos', 'La transferencia ya fue verificada'] as $respuesta) {
+        $id++;
+        sugChat($id, [['c', '¿Y entonces?', 1]]);
+        sugIa($respuesta);
+        expect(sugPedir($id)['state'])->toBe('blocked')
+            ->and(AttentionSuggestion::where('client_id', $id)->sole()->reason)->toStartWith('Da un pago por recibido');
+    }
+    // decir cómo se paga no es confirmar un pago
+    sugChat(979, [['c', '¿Cómo es?', 1]]);
+    sugIa('Tu pedido quedó confirmado. El pago es al recibir 😊');
+    expect(sugPedir(979)['state'])->toBe('ready');
+});
+
+it('todo el equipo que pudo escribir en el chat va tapado como [asesora], no solo la vendedora del pedido', function () {
+    sugEncender();
+    sugChat(901, [['v', 'Hola, soy Andrea Salas, tu asesora de la tienda', 20 * 60], ['c', '¿Me llega hoy?', 1]]);   // el pedido es de la 10
+    sugIa('Sí, hoy mismo.');
+    sugPedir(901);
+
+    expect(mb_strtolower(mdaEnviado()))->not->toContain('andrea')->not->toContain('salas')->toContain('soy [asesora]');
+});
+
+it('una sola a la vez por mensaje: si otra pantalla la está pidiendo, contesta «busy» sin esperar ni llamar a la IA', function () {
+    sugEncender();
+    sugChat(981, [['c', '¿Me llega hoy?', 1]]);
+    sugIa('Sí, hoy mismo.');
+    $otra = Cache::lock('attention-suggestion:' . WhatsappMessage::where('client_id', 981)->value('id'), 60);
+    expect($otra->get())->toBeTrue();
+
+    expect(sugPedir(981))->toMatchArray(['state' => 'busy', 'suggestion' => null]);
+    Http::assertNothingSent();
+
+    $otra->release();
+    expect(sugPedir(981)['state'])->toBe('ready');
+});
+
+it('como mucho 3 escribiéndose a la vez en el servidor, y el tope del día cuenta también las que se están escribiendo', function () {
+    sugEncender(true, 10);
+    sugChat(991, [['c', '¿Me llega hoy?', 1]]);
+    sugIa('Sí, hoy mismo.');
+    $vence = now()->getTimestamp() + 40;
+
+    Cache::put('attention-suggestion-slots', [1 => $vence, 2 => $vence, 3 => $vence], 60);              // otras 3 pantallas
+    expect(sugPedir(991)['state'])->toBe('busy');
+
+    foreach (range(1, 9) as $n) {
+        AttentionSuggestion::create(['client_id' => 9000 + $n, 'message_id' => 90000 + $n, 'status' => 'ready', 'text' => 'x']);
+    }
+    Cache::put('attention-suggestion-slots', [1 => $vence], 60);                                         // 9 hechas + 1 escribiéndose = 10
+    expect(sugPedir(991)['state'])->toBe('limit');
+    Http::assertNothingSent();
+
+    Cache::put('attention-suggestion-slots', [1 => now()->getTimestamp() - 1], 60);                      // un turno vencido no cuenta
+    expect(sugPedir(991)['state'])->toBe('ready')
+        ->and(Cache::get('attention-suggestion-slots'))->toBe([]);                                      // y el suyo se soltó
+});
+
+it('si Meta rechazó el mensaje («fallido»), no cuenta como usada ni como contestado: la sugerencia sigue ahí', function () {
+    sugEncender();
+    sugChat(995, [['c', '¿Me llega hoy?', 1]]);
+    sugIa('Sí, te llega hoy mismo.');
+    $first = sugPedir(995)['suggestion'];
+    $failed = WhatsappMessage::forceCreate(['client_id' => 995, 'order_id' => 995, 'body' => $first['text'], 'is_from_client' => false,
+        'message_type' => WhatsappMessage::TYPE_AGENT, 'status' => 'failed', 'sent_at' => now()]);
+
+    ReplySuggester::resolve($failed, $first['id'], 10);
+
+    expect(AttentionSuggestion::find($first['id'])->outcome)->toBeNull()
+        ->and(sugPedir(995)['state'])->toBe('ready')
+        ->and(sugPedir(995)['suggestion']['id'])->toBe($first['id']);
+
+    $sent = WhatsappMessage::forceCreate(['client_id' => 995, 'order_id' => 995, 'body' => $first['text'], 'is_from_client' => false,
+        'message_type' => WhatsappMessage::TYPE_AGENT, 'status' => 'sent', 'sent_at' => now()]);
+    ReplySuggester::resolve($sent, $first['id'], 10);
+    expect(AttentionSuggestion::find($first['id'])->outcome)->toBe('used')
+        ->and(sugPedir(995)['state'])->toBe('nothing');
 });

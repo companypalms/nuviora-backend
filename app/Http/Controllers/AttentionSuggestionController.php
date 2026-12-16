@@ -16,13 +16,23 @@ use Illuminate\Http\Request;
  * «IA en WhatsApp» › «Sugerencias» (la etapa C de la IA en WhatsApp). Solo el Admin (las rutas van con role:Admin). Responde
  * «¿Mis vendedoras usan lo que sugiere la IA?»:
  * - GET: el interruptor (nace apagado) con quién lo cambió y cuándo, el tope del día y lo gastado hoy, el marcador de los
- *   últimos 30 días (tal cual, cambiadas, ignoradas), lo mismo por tema del manual y lo último que frenó la revisión.
+ *   últimos 30 días (tal cual, cambiadas, ignoradas), lo mismo por tema del manual con su meta («Listo para soltar») y lo
+ *   último que frenó la revisión.
  * - PUT: prender o apagar y cambiar el tope. Cada cambio queda en la auditoría (ReplySuggester::save).
  */
 class AttentionSuggestionController extends Controller
 {
     /** El marcador mira los últimos 30 días. */
     public const DAYS = 30;
+
+    /**
+     * La meta de cada tema del manual (la ficha: «La usaron tal cual 41 de 50» hasta «Listo para soltar»): al menos tantas
+     * sugerencias que la vendedora usó, cambió o ignoró, y de ellas al menos este porcentaje tal cual. Un tema que la pasa ya
+     * sabe contestar solo: es el que la etapa D podría soltar. Son los números de entrada (los de la ficha): si el dueño pide
+     * otros, se cambian aquí.
+     */
+    public const READY_USES = 50;
+    public const READY_RATE = 80;
 
     public function index(): JsonResponse
     {
@@ -81,7 +91,7 @@ class AttentionSuggestionController extends Controller
             ->get(['id', 'kind', 'topic', 'product_id', 'status']);
         $names = $this->productNames($items->pluck('product_id')->filter()->unique()->all());
         $topics = $items->map(fn (AttentionManualItem $i) => ['id' => (int) $i->id, 'topic' => (string) $i->topic, 'kind' => (string) $i->kind,
-            'product' => $i->product_id ? ($names[$i->product_id] ?? null) : null] + ($byTopic[$i->id] ?? $empty))
+            'product' => $i->product_id ? ($names[$i->product_id] ?? null) : null] + ($byTopic[$i->id] ?? $empty) + ['ready' => self::ready($byTopic[$i->id] ?? $empty)])
             ->sort(fn ($a, $b) => ($b['used'] + $b['edited'] + $b['ignored']) <=> ($a['used'] + $a['edited'] + $a['ignored']) ?: $a['id'] <=> $b['id'])
             ->values()->all();
 
@@ -95,6 +105,7 @@ class AttentionSuggestionController extends Controller
             'approved_topics' => AttentionManualItem::whereIn('status', [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED])->count(),
             'today' => $this->today() + ['daily' => $settings['daily']],
             'days' => self::DAYS,
+            'goal' => ['uses' => self::READY_USES, 'rate' => self::READY_RATE],
             'score' => $score,
             'topics' => $topics,
             'no_topic' => $noTopic,
@@ -144,6 +155,14 @@ class AttentionSuggestionController extends Controller
         }
 
         return $log ? ['on' => $log->action === 'ia_sugerencias_on', 'at' => $log->created_at?->toIso8601String(), 'by' => $log->user?->names] : null;
+    }
+
+    /** ¿Pasó la meta? Al menos READY_USES decididas y, de ellas, al menos READY_RATE % tal cual. */
+    public static function ready(array $c): bool
+    {
+        $decided = $c['used'] + $c['edited'] + $c['ignored'];
+
+        return $decided >= self::READY_USES && $c['used'] * 100 >= self::READY_RATE * $decided;
     }
 
     /** @return array<int, string> */

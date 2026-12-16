@@ -11,6 +11,7 @@ use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\ChatsBase;
 use Tests\Support\ClienteBase;
@@ -142,4 +143,15 @@ it('apagada: no sale nada en ninguno de los dos chats y contestar sigue igual', 
 
     expect(AttentionSuggestion::count())->toBe(0);
     Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), 'api.openai.com'));
+});
+
+it('las sugerencias llevan su propio contador del límite por minuto: abrir chats no gasta el cupo del asistente ni del manual', function () {
+    foreach (range(1, 3) as $n) {
+        $this->postJson('/api/whatsapp-crm/conversations/1/suggestion')->assertOk();
+        $this->postJson('/api/orders/10/whatsapp-suggestion')->assertOk();
+    }
+
+    // el contador común (throttle sin nombre: el asistente, «Leer conversaciones», las subidas…) sigue en cero
+    expect(RateLimiter::attempts(sha1((string) $this->gigi->id)))->toBe(0)
+        ->and(RateLimiter::attempts('sugerencia' . sha1((string) $this->gigi->id)))->toBe(6);
 });

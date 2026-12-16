@@ -89,6 +89,7 @@ it('el marcador: tal cual, cambiadas e ignoradas de los últimos 30 días, por t
 
     $res->assertJsonPath('score', ['used' => 4, 'edited' => 1, 'ignored' => 2, 'pending' => 1, 'blocked' => 1, 'none' => 1, 'failed' => 0])
         ->assertJsonPath('days', 30)
+        ->assertJsonPath('goal', ['uses' => 50, 'rate' => 80])
         ->assertJsonPath('approved_topics', 2)
         ->assertJsonPath('today.count', 3)                                             // las de hoy: la pendiente, la frenada y la «none»
         ->assertJsonPath('today.tokens_in', 300)->assertJsonPath('today.tokens_out', 60)
@@ -96,7 +97,30 @@ it('el marcador: tal cual, cambiadas e ignoradas de los últimos 30 días, por t
         ->assertJsonPath('no_topic', ['used' => 1, 'edited' => 0, 'ignored' => 0])
         ->assertJsonPath('blocked.0.reason', 'Un monto en dólares')->assertJsonPath('blocked.0.text', 'Cuesta $30');
     expect($res->json('topics'))->toBe([
-        ['id' => $cuando->id, 'topic' => '¿Cuándo llega?', 'kind' => 'question', 'product' => null, 'used' => 3, 'edited' => 1, 'ignored' => 1],
-        ['id' => $caro->id, 'topic' => 'Está caro', 'kind' => 'objection', 'product' => 'Comprimax®', 'used' => 0, 'edited' => 0, 'ignored' => 1],
+        ['id' => $cuando->id, 'topic' => '¿Cuándo llega?', 'kind' => 'question', 'product' => null, 'used' => 3, 'edited' => 1, 'ignored' => 1, 'ready' => false],
+        ['id' => $caro->id, 'topic' => 'Está caro', 'kind' => 'objection', 'product' => 'Comprimax®', 'used' => 0, 'edited' => 0, 'ignored' => 1, 'ready' => false],
     ]);
+});
+
+it('«Listo para soltar»: el tema que llegó a 50 usadas, cambiadas o ignoradas, con el 80 % o más tal cual', function () {
+    $listo = sugTema('¿Cuándo llega?', 'Te llega hoy mismo.');
+    $pocas = sugTema('¿Qué talla?', 'Dime tu talla de siempre.');
+    $cambia = sugTema('Está caro', 'Lo pagas al recibirlo.', 'approved', null, null, null, 'objection');
+    $n = 0;
+    $make = function (int $item, string $outcome, int $times) use (&$n) {
+        foreach (range(1, $times) as $_) {
+            $n++;
+            AttentionSuggestion::forceCreate(['client_id' => $n, 'message_id' => $n, 'status' => 'ready', 'text' => 'x', 'item_ids' => [$item], 'outcome' => $outcome,
+                'created_at' => now()->subDay(), 'updated_at' => now()->subDay()]);
+        }
+    };
+    $make($listo->id, 'used', 40);                   // 40 de 50 = 80 %: listo
+    $make($listo->id, 'edited', 10);
+    $make($pocas->id, 'used', 49);                   // todas tal cual, pero 49: todavía no
+    $make($cambia->id, 'used', 39);                  // 39 de 50 = 78 %: todavía no
+    $make($cambia->id, 'ignored', 11);
+
+    $ready = collect($this->getJson('/api/attention/suggestions')->assertOk()->json('topics'))->pluck('ready', 'id')->all();
+
+    expect([$ready[$listo->id], $ready[$pocas->id], $ready[$cambia->id]])->toBe([true, false, false]);
 });
