@@ -24,6 +24,11 @@
  * y tallas que ese almacén puede despachar hoy (las demás, en gris); si la suya no alcanza, se la cambiamos por la más grande
  * que sí hay y se lo decimos en una línea debajo de su lugar. Nunca cuánto stock hay. Un producto en testeo no pone nada en
  * gris. Si algo de esto falla después de dibujarse, esa página sigue como antes (sin gris), nunca a medias.
+ * La venta extra (dueño, 15/12/2026, «apruebo todo»): si el producto tiene una (extra), una casilla en «Confirma tu pedido»,
+ * antes del resumen: «(OPCIONAL) AGREGA 1 TOALLA… por solo Bs …», solo en bolívares. Sale solo si su lugar la tiene en el mismo
+ * almacén que la oferta y la talla elegidas (stock_x); nunca se marca sola. Marcada, suma su fila («Agregado») al resumen, al
+ * total, al botón y al monto del pago móvil, y el pedido la lleva. Si se agotó mientras llenaba, se la quitamos y lo decimos.
+ * Si algo de esto falla, la casilla se va y el formulario sigue como antes.
  */
 (function () {
   'use strict';
@@ -244,6 +249,13 @@
       '#nuviora-pedido .nvf-express{display:flex;gap:12px;align-items:center;background:var(--nvf-exp);border:2px dashed var(--nvf-exp-border);border-radius:var(--nvf-radius);padding:14px 16px;margin-bottom:18px;cursor:pointer}' +
       '#nuviora-pedido .nvf-express input{width:22px;height:22px;flex:none;accent-color:var(--nvf-exp-border)}' +
       '#nuviora-pedido .nvf-express small{display:block;font-size:13px;margin-top:4px;text-transform:uppercase}' +
+      /* La venta extra: una casilla como la del Delivery Express (su foto, su título y su precio en Bs) */
+      '#nuviora-pedido .nvf-extra{display:flex;gap:12px;align-items:center;background:var(--nvf-exp);border:2px dashed var(--nvf-exp-border);border-radius:var(--nvf-radius);padding:12px 14px;margin-bottom:14px;cursor:pointer}' +
+      '#nuviora-pedido .nvf-extra input{width:22px;height:22px;flex:none;accent-color:var(--nvf-exp-border)}' +
+      '#nuviora-pedido .nvf-extra:focus-within{outline:2px solid var(--nvf-exp-border);outline-offset:2px}' +
+      '#nuviora-pedido .nvf-extra img{width:48px;height:48px;object-fit:cover;border-radius:6px;flex:none}' +
+      '#nuviora-pedido .nvf-extra-main{flex:1;min-width:0;font-size:15px}' +
+      '#nuviora-pedido .nvf-extra small{display:block;font-size:12.5px;font-weight:700;margin-top:4px}' +
       '#nuviora-pedido .nvf-btn{width:100%;border:0;border-radius:calc(var(--nvf-radius) + 6px);background:var(--nvf-btn);color:var(--nvf-btn-text);padding:16px 18px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:14px;box-shadow:0 6px 16px rgba(0,0,0,.18)}' +
       '#nuviora-pedido .nvf-btn:disabled{opacity:.7;cursor:wait}' +
       '#nuviora-pedido .nvf-btn:focus-visible{outline:3px solid var(--nvf-text);outline-offset:2px}' +
@@ -336,7 +348,8 @@
     var courierCfg = cfg.courier && cfg.courier.companies && cfg.courier.companies.length ? cfg.courier : null;
     // where = { kind: 'cod', id, name } (delivery) o { kind: 'courier', state } (encomienda); payment = cod, pago_movil o asesora
     // wanted: la última oferta que tocó el cliente (si en su lugar no alcanza, offer es otra; si cambia de lugar, vuelve a esta)
-    var state = { offer: 0, wanted: 0, express: false, where: null, payment: 'cod', company: null, receipt: null, account: null };
+    // extra: si marcó la venta extra (solo vale mientras su casilla se ve)
+    var state = { offer: 0, wanted: 0, express: false, extra: false, where: null, payment: 'cod', company: null, receipt: null, account: null };
     cfg.offers.forEach(function (o, i) { if (o.is_default) state.offer = i; });
     state.wanted = state.offer;
     if (cfg.font) document.head.appendChild(el('link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(cfg.font) + ':wght@400;600;700;800&display=swap' }));
@@ -601,12 +614,28 @@
         .catch(function () { pm.loading = false; pm.rows.innerHTML = ''; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
     }
 
-    // Paso: confirmar (el resumen y el botón)
+    // Paso: confirmar (la venta extra, el resumen y el botón)
     step(t.step_confirm);
+    // La venta extra: su casilla, escondida hasta que su lugar la tenga (syncExtra). Solo bolívares
+    var extraBox = null, extraInput = null, extraBroken = false;
+    if (cfg.extra) {
+      var xPrice = bs(cfg.extra.price_bs);
+      extraInput = el('input', { type: 'checkbox', name: 'extra' });
+      extraBox = form.appendChild(el('label', { class: 'nvf-extra', hidden: true }, [extraInput,
+        cfg.extra.image ? el('img', { src: cfg.extra.image, alt: '', loading: 'lazy' }) : null,
+        el('div', { class: 'nvf-extra-main' }, [
+          el('div', { html: escapeHtml(fill(t.extra_box, { titulo: cfg.extra.title, precio: xPrice })).replace(escapeHtml(xPrice), '<b>' + escapeHtml(xPrice) + '</b>') }),
+          cfg.extra.saving_bs ? el('small', { text: fill(t.saving, { ahorro: bs(cfg.extra.saving_bs) }) }) : null
+        ])
+      ]));
+      extraInput.addEventListener('change', function () { state.extra = extraInput.checked; touched('extra'); update(); });
+    }
     var sub = el('b'), exp = el('b'), total = el('b'), shipLabel = el('span', { text: t.delivery });
     var expRow = el('div', null, ['Delivery Express', exp]);
+    var xSum = el('b');
+    var xRow = el('div', null, [t.extra_sum, xSum]);
     form.appendChild(el('div', { class: 'nvf-sum' }, [
-      el('div', null, [t.subtotal, sub]), el('div', null, [shipLabel, el('b', { text: t.shipping_price })]), expRow,
+      el('div', null, [t.subtotal, sub]), el('div', null, [shipLabel, el('b', { text: t.shipping_price })]), expRow, xRow,
       el('div', { class: 'nvf-total' }, [t.total, total])
     ]));
     var btnTotal = el('span');
@@ -691,8 +720,34 @@
       var o = cfg.offers[state.offer];
       var withExp = state.express && kind() === 'cod' && cfg.express;
       var expBs = withExp ? cfg.express.bs : 0;
-      return { offer: o, sub: o.price_bs, exp: expBs, total: o.price_bs === null ? null : o.price_bs + (expBs || 0),
-        usd: Math.round((o.price_usd + (withExp ? cfg.express.usd : 0)) * 100) / 100 };
+      // la venta extra, si la marcó (syncExtra la desmarca cuando su casilla se esconde)
+      var withX = !!(state.extra && cfg.extra);
+      var xBs = withX ? cfg.extra.price_bs : 0;
+      return { offer: o, sub: o.price_bs, exp: expBs, extra: xBs, total: o.price_bs === null ? null : o.price_bs + (expBs || 0) + (xBs || 0),
+        usd: Math.round((o.price_usd + (withExp ? cfg.express.usd : 0) + (withX ? cfg.extra.price_usd : 0)) * 100) / 100 };
+    }
+    // La venta extra: sale si su lugar la tiene en el mismo almacén que la oferta y la talla elegidas (stock_x; un servidor de
+    // antes no lo manda: no sale)
+    function extraHere() {
+      var w = state.where;
+      if (!cfg.extra || extraBroken || !w) return false;
+      var p = w.kind === 'courier' ? courierCfg : cfg.cities.filter(function (x) { return x.id === w.id; })[0];
+      return !!(p && p.stock_x) && enough(p.stock_x, cfg.offers[state.offer].units, size && size.value ? Number(size.value) : null);
+    }
+    // La casilla sigue a su lugar, a la oferta y a la talla. Si se esconde, se desmarca: nunca se suma sola. Si algo de esto
+    // falla, la casilla se va y el formulario sigue como antes (sin ella)
+    function syncExtra() {
+      if (!extraBox) return;
+      try {
+        var on = extraHere();
+        if (!on) state.extra = false;
+        extraInput.checked = state.extra;
+        extraBox.hidden = !on;
+      } catch (e) {
+        extraBroken = true;
+        state.extra = false;
+        try { extraInput.checked = false; extraBox.hidden = true; } catch (e2) { /* nada */ }
+      }
     }
     function paying() {
       if (kind() === 'courier') return state.payment === 'asesora' && pay.advisor ? 'asesora' : 'pago_movil';
@@ -859,6 +914,7 @@
     function list(names) { return names.length > 1 ? names.slice(0, -1).join(', ') + ' y ' + names[names.length - 1] : names.join(''); }
     function update() {
       offerNodes.forEach(function (n, i) { n.node.classList.toggle('is-on', i === state.offer); n.input.checked = i === state.offer; });
+      syncExtra();
       var k = kind();
       var p = paying();
       waitBox.hidden = !!k;
@@ -881,6 +937,8 @@
       sub.textContent = bs(x.sub);
       exp.textContent = bs(x.exp);
       expRow.style.display = x.exp ? '' : 'none';
+      xSum.textContent = bs(x.extra);
+      xRow.style.display = x.extra ? '' : 'none';
       total.textContent = bs(x.total);
       btnTotal.textContent = bs(x.total);
       if (pm) pm.amount.textContent = bs(x.total);
@@ -925,6 +983,8 @@
         p: P, offer: x.offer.id, variant: size ? Number(size.value) : null, name: f.name.value.trim(), phone: f.phone.value.trim(),
         city: courier ? null : state.where.id, address: courier ? null : f.address.value.trim(), reference: courier ? null : f.reference.value.trim(),
         express: !courier && state.express, payment: paying(), account: state.account ? state.account.id : null,
+        // la venta extra, si la marcó, y cuál vio (si el dueño la cambia mientras llena, el servidor lo sabe)
+        extra: !!(state.extra && cfg.extra), extra_id: state.extra && cfg.extra ? cfg.extra.id : null,
         receipt: paying() === 'pago_movil' ? state.receipt : null,
         courier: courier ? { company: state.company, office_id: c.missing ? null : Number(c.office.value) || null, office_text: c.missing ? c.officeText.value.trim() : null,
           state: state.where.state, id_number: c.id.value.trim(), recipient_name: c.rName.value.trim() || null,
@@ -951,15 +1011,35 @@
           btn.disabled = false;
           // la página llevaba más de un día abierta: firma nueva y otra vez (una sola)
           if (r.status === 422 && r.j.expired && !renewed) return renew(payload);
+          // La venta extra se agotó (o se apagó) mientras llenaba: se la quitamos, lo decimos y vuelve a tocar el botón. Su lugar y
+          // su oferta se quedan. Es un error de datos, no de conexión: también con pago móvil (el servidor no lo manda si ya pagó)
+          if (r.status === 422 && r.j.extra_stock) {
+            var at = !state.where ? null : state.where.kind === 'courier' ? courierCfg : cfg.cities.filter(function (x) { return x.id === state.where.id; })[0];
+            var noExtra = function (p) { if (p && p.stock_x) p.stock_x = { all: 0, sizes: {} }; };
+            noExtra(at);
+            // las encomiendas salen de una ciudad con delivery: si ahí ya no está, tampoco en la otra
+            if (courierCfg && courierCfg.city_id) {
+              if (at === courierCfg) noExtra(cfg.cities.filter(function (x) { return x.id === courierCfg.city_id; })[0]);
+              else if (at && at.id === courierCfg.city_id) noExtra(courierCfg);
+            }
+            state.extra = false;
+            update();
+            msg.textContent = fill(t.error_extra, { extra: r.j.extra || (cfg.extra && cfg.extra.name) || '' });
+            track('error');
+            return;
+          }
           if (r.status === 422 && r.j.stock) {
             // .172: se agotó mientras llenaba el formulario: esa ciudad (o las encomiendas) ya no alcanza para lo que eligió
             var units = cfg.offers[state.offer].units;
             var vid = size && size.value ? Number(size.value) : null;
             var where = r.j.courier ? courierCfg : cfg.cities.filter(function (x) { return state.where && x.id === state.where.id; })[0];
+            // La venta extra: lo que sale con ella (stock_x) es de ese mismo stock: baja igual
             var lower = function (p) {
               if (!p || !p.stock) return;
-              if (vid) p.stock.sizes[vid] = Math.min(p.stock.sizes[vid] || 0, units - 1);
-              else p.stock.all = Math.min(p.stock.all, units - 1);
+              [p.stock, p.stock_x].forEach(function (s) {
+                if (!s) return;
+                if (vid) { if (s.sizes) s.sizes[vid] = Math.min(s.sizes[vid] || 0, units - 1); } else s.all = Math.min(s.all, units - 1);
+              });
             };
             lower(where);
             // Ofertas por ciudad: las encomiendas salen de una ciudad con delivery; si se agotó en una, también en la otra
@@ -1071,7 +1151,9 @@
       var entrega = !w ? '' : w.kind === 'cod'
         ? w.name + (addr ? ', ' + addr : '') + (ref ? ' (' + ref + ')' : '')
         : (state.company || 'encomienda') + (office ? ', ' + office : '') + ', ' + w.state + (c.id.value.trim() ? ' · cédula ' + c.id.value.trim() : '');
-      return fill(t.send_contact_message, { nombre: f.name.value.trim(), telefono: f.phone.value.trim(), oferta: x.offer.title,
+      // con la venta extra, si la marcó (el monto ya la lleva)
+      var oferta = x.offer.title + (state.extra && cfg.extra ? ' + ' + cfg.extra.units + ' ' + cfg.extra.name : '');
+      return fill(t.send_contact_message, { nombre: f.name.value.trim(), telefono: f.phone.value.trim(), oferta: oferta,
         talla: sizeName ? ', talla ' + sizeName : '', entrega: entrega, monto: bs(x.total) });
     }
     function done(res, preview) {
