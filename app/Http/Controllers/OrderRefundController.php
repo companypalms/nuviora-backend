@@ -34,7 +34,9 @@ class OrderRefundController extends Controller
         return response()->json([
             'status' => true,
             'data' => [
-                'refunds' => $refunds->map->toPayload()->values(),
+                // Revisión en pantalla (16/12/2026): a la agencia no le llega quién lo registró (es el nombre de la vendedora)
+                'refunds' => $refunds->map(fn ($r) => Auth::user()?->role?->description === 'Agencia'
+                    ? ['user_name' => null] + $r->toPayload() : $r->toPayload())->values(),
                 'refunded_usd' => (float) $order->refunded_usd,
                 'refundable_usd' => $this->refundable($order),
                 'methods' => OrderRefund::METHODS,

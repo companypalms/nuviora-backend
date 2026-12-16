@@ -74,3 +74,15 @@ it('sin búsqueda, una terminada hace más de 35 días no sale (la ventana del t
 
     expect($ids)->not->toContain($this->c)->and($ids)->toContain($this->d);
 });
+
+it('revisión en pantalla: la terminada de hace más de 35 días sale marcada (ya no está en su pestaña); las demás no', function () {
+    Sanctum::actingAs($this->vendedora);
+
+    $data = collect(buscarLite($this, ['search' => '1234567'])->json('data'))->keyBy('id');
+
+    expect($data[$this->c]['outside_board'])->toBeTrue()
+        ->and($data[$this->a]['outside_board'])->toBeFalse()
+        ->and($data[$this->f]['outside_board'])->toBeFalse();
+    // sin buscar, la marca no viaja (las pestañas ya filtran)
+    expect(buscarLite($this, ['status' => 'Llamado 2'])->json('data.0'))->not->toHaveKey('outside_board');
+});

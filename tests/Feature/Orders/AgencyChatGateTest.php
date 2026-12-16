@@ -186,3 +186,14 @@ it('a la vendedora nunca la frena', function () {
     expect($this->getJson('/api/internal-chat/gate-status')->assertOk()->json())
         ->toMatchArray(['blocked' => false, 'pending_count' => 0, 'conversations' => []]);
 });
+
+it('revisión en pantalla: contestar deja leído lo que le escribieron (la campanita del chat ya no lo cuenta)', function () {
+    $id = chatCandado('Asignar a agencia');
+    Sanctum::actingAs($this->agencia);
+
+    $this->postJson("/api/internal-chat/conversations/{$id}/messages", ['body' => 'Recibido, gracias'])->assertCreated();
+
+    expect(DB::table('internal_messages')->where('conversation_id', $id)->where('sender_id', 30)->value('read_at'))->not->toBeNull()
+        // lo que escribió la agencia sigue sin leer para la vendedora
+        ->and(DB::table('internal_messages')->where('conversation_id', $id)->where('sender_id', 20)->value('read_at'))->toBeNull();
+});

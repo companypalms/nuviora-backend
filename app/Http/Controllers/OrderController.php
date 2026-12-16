@@ -214,6 +214,14 @@ class OrderController extends Controller
     if (!$this->userCanAccessOrder($order, $user)) {
         return response()->json(['status' => false, 'message' => 'No tienes permiso para ver esta orden.'], 403);
     }
+    // Revisión en pantalla (16/12/2026): de quien escribió cada nota, a la agencia solo le llega su rol y su color (la nota dice
+    // «Vendedor»), nunca el nombre, el teléfono, la dirección ni el correo de la vendedora
+    if ($user->role?->description === 'Agencia') {
+        $order->updates->each(fn ($u) => $u->user && (int) $u->user->id !== (int) $user->id ? $u->user->setVisible(['id', 'color', 'role_id', 'role']) : null);
+        // .265: lo mismo con quien pidió una cancelación o reprogramó el pedido: solo su número y su rol
+        $order->cancellations->each(fn ($c) => $c->user && (int) $c->user->id !== (int) $user->id ? $c->user->setVisible(['id', 'role_id']) : null);
+        $order->postponements->each(fn ($p) => $p->user && (int) $p->user->id !== (int) $user->id ? $p->user->setVisible(['id', 'role_id']) : null);
+    }
 
         // 📦 CHECK STOCK AVAILABILITY (por producto y por variante, tarea 4)
         $stockCheck = $order->getStockDetails();
@@ -223,7 +231,9 @@ class OrderController extends Controller
         // Si quieres devolver items “planchados” (recomendado para front):
         // La venta extra: la línea que sumó el cliente en el formulario dice «La sumó el cliente en el formulario»
         $clientExtra = \App\Services\Storefront\StorefrontOrders::extraOf($order->id);
-        $items = $order->products->map(function ($op) use ($stockCheck, $variantOptions, $clientExtra) {
+        // Revisión en pantalla (16/12/2026): la agencia no ve quién vendió el upsell (es el nombre de la vendedora)
+        $agencyViews = $user->role?->description === 'Agencia';
+        $items = $order->products->map(function ($op) use ($stockCheck, $variantOptions, $clientExtra, $agencyViews) {
             $productStock = $stockCheck['lines'][$op->id] ?? $stockCheck['items'][$op->product_id] ?? ['available' => 0, 'has_stock' => false];
             return [
                 'id'        => $op->id,
@@ -242,7 +252,7 @@ class OrderController extends Controller
                 'quantity'  => (int) $op->quantity,
                 'subtotal'  => (float) $op->price * (int) $op->quantity,
                 'is_upsell' => (bool) $op->is_upsell,
-                'upsell_user_name' => $op->upsellUser?->names ?? null,
+                'upsell_user_name' => $agencyViews ? null : ($op->upsellUser?->names ?? null),
                 'added_by_client' => \App\Services\Storefront\StorefrontOrders::addedByClient($op, $clientExtra),
                 'stock_available' => $productStock['available'],
                 'has_stock' => $productStock['has_stock'],
@@ -403,7 +413,7 @@ class OrderController extends Controller
                 return response()->json([
                     'status' => true,
                     'message' => 'Estado actualizado',
-                    'order' => $order->fresh(['status', 'client', 'agent', 'agency', 'deliverer']),
+                    'order' => $this->hideAgentFromAgency($order->fresh(['status', 'client', 'agent', 'agency', 'deliverer'])),
                 ]);
             }
 
@@ -1062,7 +1072,7 @@ class OrderController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Estado actualizado',
-            'order' => $order->fresh(['status', 'client', 'agent', 'agency', 'deliverer'])
+            'order' => $this->hideAgentFromAgency($order->fresh(['status', 'client', 'agent', 'agency', 'deliverer']))
         ]);
     } catch (\Exception $e) {
         return response()->json([
@@ -1491,7 +1501,7 @@ class OrderController extends Controller
         return response()->json([
             'status' => true,
             'message' => $order->courier_shipment ? 'Datos de la encomienda guardados.' : 'Ya no es envío por encomienda.',
-            'order' => $order->fresh(['client', 'agent', 'status']),
+            'order' => $this->hideAgentFromAgency($order->fresh(['client', 'agent', 'status'])),
         ]);
     }
 
@@ -1569,10 +1579,14 @@ class OrderController extends Controller
      * "kanban_visible_days", 35 por defecto). No se cierran ni cambian de estado: solo no se muestran.
      * Admin/Master ven el histórico completo; una búsqueda o un rango de fechas también lo muestra todo.
      */
-    private function applyKanbanWindow($query, Request $request, $user): void
+    /**
+     * Los estados finales y desde cuándo se ven en las columnas (kanban_visible_days), o null si quien mira ve todo (Admin y
+     * Master). Lo usan applyKanbanWindow y, en la búsqueda, la marca outside_board.
+     * @return array{0: \Illuminate\Support\Collection, 1: \Illuminate\Support\Carbon}|null
+     */
+    private function kanbanWindow($user): ?array
     {
-        if (in_array($user?->role?->description, ['Admin', 'Master'], true)) return;
-        if ($request->filled('search') || $request->filled('date_from') || $request->filled('date_to')) return;
+        if (in_array($user?->role?->description, ['Admin', 'Master'], true)) return null;
 
         $days = (int) (\App\Models\Setting::get('kanban_visible_days', 35) ?: 35);
         $finalStatusIds = Status::whereIn('description', [
@@ -1581,7 +1595,16 @@ class OrderController extends Controller
             \App\Constants\OrderStatus::RECHAZADO,
             \App\Constants\OrderStatus::NOVEDAD_SOLUCIONADA,
         ])->pluck('id');
-        $cutoff = now()->subDays($days);
+
+        return [$finalStatusIds, now()->subDays($days)];
+    }
+
+    private function applyKanbanWindow($query, Request $request, $user): void
+    {
+        if ($request->filled('search') || $request->filled('date_from') || $request->filled('date_to')) return;
+        if (!($window = $this->kanbanWindow($user))) return;
+
+        [$finalStatusIds, $cutoff] = $window;
         $table = $query->getModel()->getTable();
 
         $query->where(function ($q) use ($finalStatusIds, $cutoff, $table) {
@@ -1756,7 +1779,12 @@ class OrderController extends Controller
         // negocio-3: los otros pedidos del cliente de cada tarjeta, en una sola consulta (no para la agencia ni el repartidor)
         $histories = ClientHistory::visibleTo($user->role?->description) ? app(ClientHistory::class)->forOrders($items) : null;
 
-        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners, $histories) {
+        // Revisión en pantalla (16/12/2026): en una búsqueda, la entregada o cancelada de hace más de kanban_visible_days días ya no
+        // sale en su pestaña: la vista Lite no la manda a buscarla ahí («No sale en ninguna pestaña»)
+        $boardWindow = $request->filled('search') ? $this->kanbanWindow($user) : null;
+        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners, $histories, $boardWindow) {
+            $outsideBoard = $boardWindow !== null && $boardWindow[0]->contains($order->status_id)
+                && $order->updated_at !== null && $order->updated_at->lt($boardWindow[1]);
             // Check and sync status ONLY if it's not already in terminal status
             $order->syncStockStatus();
             
@@ -1786,6 +1814,9 @@ class OrderController extends Controller
             }
             if ($histories !== null) {
                 $orderArray['client_history'] = $histories[$order->id] ?? null;
+            }
+            if ($boardWindow !== null) {
+                $orderArray['outside_board'] = $outsideBoard;
             }
 
             return $orderArray;
@@ -2236,8 +2267,12 @@ class OrderController extends Controller
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
         }
+        // Revisión en pantalla (16/12/2026): lo mismo que al quitar (removeUpsell): la agencia no arma un cambio ni una devolución
+        if (($order->is_return || $order->is_exchange) && $this->cannotEditReturnProducts()) {
+            return response()->json(['status' => false, 'message' => 'Los productos de un cambio o una devolución los corrige la vendedora o el dueño.'], 403);
+        }
 
-        // 🔥 CLIENT REQUEST: Si se modificaron productos originales y usuario NO es Admin, 
+        // 🔥 CLIENT REQUEST: Si se modificaron productos originales y usuario NO es Admin,
         // NO permitir agregar upsells. Mensaje: contactar al admin
         $userRole = auth()->user()->role?->description;
         $isAdminOrManager = in_array($userRole, ['Admin', 'Gerente', 'Master']);
@@ -2342,7 +2377,7 @@ class OrderController extends Controller
         return response()->json([
             'status' => true,
             'message' => $isReturnOrExchange ? 'Producto agregado a la devolución/cambio' : 'Upsell agregado correctamente',
-            'order' => $order->load('products.product', 'client', 'status', 'agent')
+            'order' => $this->hideAgentFromAgency($order->load('products.product', 'client', 'status', 'agent'))
         ]);
     }
 
@@ -2359,6 +2394,13 @@ class OrderController extends Controller
             
             if (!$item) {
                 return response()->json(['status' => false, 'message' => "Producto #{$itemId} no encontrado en la orden #{$order->id}."], 404);
+            }
+
+            // Revisión en pantalla (16/12/2026): la agencia (y el repartidor) no le quitan productos a un cambio ni a una
+            // devolución: con eso se perdía la pieza que el cliente devuelve (no se abría nada en «Por recibir») y lo que se lleva
+            // volvía a la venta. Los arma la vendedora (o el dueño), como «+ Agregar», que la agencia tampoco ve.
+            if (($order->is_return || $order->is_exchange) && $this->cannotEditReturnProducts()) {
+                return response()->json(['status' => false, 'message' => 'Los productos de un cambio o una devolución los corrige la vendedora o el dueño.'], 403);
             }
 
             // For return/exchange orders, allow deleting any product (not just upsells)
@@ -2401,7 +2443,7 @@ class OrderController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => ($order->is_return || $order->is_exchange) ? 'Producto eliminado de la devolución/cambio' : 'Producto eliminado correctamente',
-                'order' => $order->load('products.product', 'client', 'status', 'agent')
+                'order' => $this->hideAgentFromAgency($order->load('products.product', 'client', 'status', 'agent'))
             ]);
         } catch (\Exception $e) {
             return response()->json([
@@ -2410,6 +2452,25 @@ class OrderController extends Controller
                 'trace' => config('app.debug') ? $e->getTraceAsString() : null,
             ], 500);
         }
+    }
+
+    /** Revisión en pantalla (16/12/2026): quien no arma los productos de un cambio o una devolución (la agencia y el repartidor). */
+    private function cannotEditReturnProducts(): bool
+    {
+        return in_array(Auth::user()?->role?->description, ['Agencia', 'Repartidor'], true);
+    }
+
+    /**
+     * Revisión en pantalla (16/12/2026): la agencia nunca recibe la ficha de la vendedora (nombre, teléfono, dirección, correo),
+     * como en show() e index(). Antes llegaba entera en la respuesta de «cambiar estado» y la tarjeta mostraba su inicial.
+     */
+    private function hideAgentFromAgency(?Order $order): ?Order
+    {
+        if ($order && Auth::user()?->role?->description === 'Agencia') {
+            $order->setRelation('agent', null);
+        }
+
+        return $order;
     }
 
     /**
@@ -2438,6 +2499,11 @@ class OrderController extends Controller
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
+        }
+        // .265: lo mismo que al agregar o quitar (addUpsell, removeUpsell): la agencia no cambia cantidad, talla ni precio
+        // de un producto de un cambio o una devolución
+        if (($order->is_return || $order->is_exchange) && $this->cannotEditReturnProducts()) {
+            return response()->json(['status' => false, 'message' => 'Los productos de un cambio o una devolución los corrige la vendedora o el dueño.'], 403);
         }
 
         $request->validate([
@@ -2483,13 +2549,14 @@ class OrderController extends Controller
              return response()->json([
                 'status' => true,
                 'message' => 'Producto actualizado correctamente',
-                'order' => $order->fresh(['products.product', 'client', 'status', 'agent'])
+                'order' => $this->hideAgentFromAgency($order->fresh(['products.product', 'client', 'status', 'agent']))
             ]);
         }
 
         // 🔥 CLIENT REQUEST: Si se modifica un producto original (no upsell), marcar la orden
         // Esto bloqueará la posibilidad de agregar upsells. Cambiar solo la talla no cuenta (tarea 4).
-        if (!$item->is_upsell && $order->has_modified_original_products !== true
+        // .265: la base lo devuelve como 0 o 1 (sin cast): con «!== true» se volvía a guardar en cada edición
+        if (!$item->is_upsell && ! $order->has_modified_original_products
             && ($oldQuantity != $newQuantity || $oldPrice != $newPrice)) {
             $order->has_modified_original_products = true;
             $order->save();
@@ -2568,7 +2635,7 @@ class OrderController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Producto actualizado correctamente',
-            'order' => $order->fresh(['products.product', 'client', 'status', 'agent'])
+            'order' => $this->hideAgentFromAgency($order->fresh(['products.product', 'client', 'status', 'agent']))
         ]);
     }
 
@@ -2595,7 +2662,7 @@ class OrderController extends Controller
         return response()->json([
             'status' => true,
             'message' => 'Total actualizado correctamente',
-            'order' => $order->fresh(['products.product', 'client', 'status', 'agent'])
+            'order' => $this->hideAgentFromAgency($order->fresh(['products.product', 'client', 'status', 'agent']))
         ]);
     }
 
@@ -3028,7 +3095,7 @@ class OrderController extends Controller
         // URL para el preview inmediato en frontend (de la última)
     $url = url("api/orders/{$order->id}/payment-receipt");
 
-    $freshOrder = $order->fresh(['paymentReceipts.check', 'status', 'client', 'agent', 'agency', 'payments', 'shop']);
+    $freshOrder = $this->hideAgentFromAgency($order->fresh(['paymentReceipts.check', 'status', 'client', 'agent', 'agency', 'payments', 'shop']));
     $orderArray = $freshOrder->toArray();
     $orderArray['receipts_gallery'] = $freshOrder->paymentReceipts->toArray();
 
@@ -3117,7 +3184,7 @@ class OrderController extends Controller
             app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($other);
         }
 
-        $freshOrder = $order->fresh(['paymentReceipts.check', 'status', 'client', 'agent', 'agency', 'payments', 'shop']);
+        $freshOrder = $this->hideAgentFromAgency($order->fresh(['paymentReceipts.check', 'status', 'client', 'agent', 'agency', 'payments', 'shop']));
         $orderArray = $freshOrder->toArray();
         $orderArray['receipts_gallery'] = $freshOrder->paymentReceipts->toArray();
 
@@ -3239,7 +3306,8 @@ class OrderController extends Controller
                 'status' => true,
                 'message' => 'Comprobante de vuelto subido exitosamente',
                 'change_receipt_url' => $url,
-                'order' => $order
+                // .265: la agencia no recibe la ficha de la vendedora (se cargó arriba para avisarle)
+                'order' => $this->hideAgentFromAgency($order)
             ]);
         }
 
@@ -3373,7 +3441,7 @@ class OrderController extends Controller
             $extra->change_payment_details = $details;
             $extra->save();
 
-            $refreshedOrder = $order->fresh(['status', 'agency', 'deliverer', 'agent', 'client', 'changeExtra']);
+            $refreshedOrder = $this->hideAgentFromAgency($order->fresh(['status', 'agency', 'deliverer', 'agent', 'client', 'changeExtra']));
             
             \Log::info("Queries executed:", \DB::getQueryLog());
             
@@ -3490,7 +3558,7 @@ class OrderController extends Controller
             return response()->json(['status' => false, 'message' => collect($errors)->flatten()->first(), 'full' => isset($errors['full'])], 422);
         }
 
-        $fresh = $order->fresh(['status', 'agency', 'warehouse', 'deliverer', 'city', 'agent', 'client']);
+        $fresh = $this->hideAgentFromAgency($order->fresh(['status', 'agency', 'warehouse', 'deliverer', 'city', 'agent', 'client']));
         $orderArray = $fresh->toArray();
         $orderArray['stock_elsewhere'] = ($orderArray['status']['description'] ?? null) === OrderStatus::SIN_STOCK
             ? $order->getStockAvailabilityElsewhere() : [];

@@ -1836,8 +1836,10 @@ class CustodyCases
         $case->status = $last['prev_status'] ?? 'pending';
         $case->confirmed_at = null;
         $case->confirmed_by = null;
-        // Revisión de la S1 (m6): la pieza «Por confirmar» vuelve a «Por confirmar»
-        $where = $case->kind === self::HOLD ? '«Por confirmar»' : '«Por devolver»';
+        // Revisión de la S1 (m6): la pieza «Por confirmar» vuelve a «Por confirmar». Revisión en pantalla (16/12/2026): la
+        // agencia la tiene en «Por recibir» (el dueño la ve en «Por devolver»)
+        $where = $case->kind === self::HOLD ? '«Por confirmar»'
+            : (User::whereKey($by)->first()?->role?->description === 'Agencia' ? '«Por recibir»' : '«Por devolver»');
         $this->event($case, 'undone', "Se deshizo: {$qty} pieza(s) vuelven a {$where}.", $by, ['qty' => $qty]);
         $case->save();
 
@@ -2571,6 +2573,9 @@ class CustodyCases
         return [
             'id' => (int) $c->id,
             'kind' => $c->kind,
+            // Revisión en pantalla (16/12/2026): la pieza de un cambio por talla está buena y vuelve a la venta al confirmarla; la
+            // pantalla de la agencia ya no la llama «la defectuosa del cambio»
+            'restocks' => $c->kind === 'exchange' && self::restocksOnArrival($c),
             'order_id' => (int) $c->order_id,
             'order' => $order ? $order->number_label : $this->sourceLabel($c),
             // .204: lo que el dueño puede decidir de esta pieza, y la talla cambiada con la que se puede corregir

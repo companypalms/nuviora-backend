@@ -425,6 +425,11 @@ class InternalChatController extends Controller
         }
 
         $conversation->update(['last_message_at' => $message->created_at]);
+        // Revisión en pantalla (16/12/2026): quien contesta ya leyó lo que le escribieron (desde la ventana del candado de la
+        // agencia no se marcaba y la campanita seguía contándolo). Solo quien es parte de la conversación, como markRead
+        if ($conversation->hasParticipant($user->id)) {
+            $conversation->messages()->where('sender_id', '!=', $user->id)->whereNull('read_at')->update(['read_at' => now()]);
+        }
         // pedidos-13: la agencia del pedido se vuelve a contar en su próximo clic: si contestó, se desbloquea en ese
         // momento; si la vendedora escribió la 5.ª sin respuesta, se bloquea en ese momento
         \App\Services\AgencyChatGate::forget((int) $conversation->order?->agency_id);

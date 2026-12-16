@@ -323,3 +323,15 @@ describe('la lista de motorizados de la agencia', function () {
         $this->getJson('/api/custody/riders?agency_id=10')->assertForbidden();
     });
 });
+
+it('revisión en pantalla: al cambiar el estado, la respuesta a la agencia no trae la ficha de la vendedora', function () {
+    PedidosBase::rol('Vendedor', 'Valentina', 31);
+    $order = pedido224('Asignar a agencia', ['agent_id' => 31]);
+
+    Sanctum::actingAs($this->agencia);
+    $res = sale224($this, $order, 'Asignado a repartidor', 'Pedro')->assertOk();
+
+    expect($res->json('order.agent'))->toBeNull()
+        ->and($res->getContent())->not->toContain('Valentina')
+        ->and($res->getContent())->not->toContain('valentina.');
+});

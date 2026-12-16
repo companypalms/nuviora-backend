@@ -79,6 +79,8 @@ class CustodyController extends Controller
         $messages = [];
         $onlyHolds = true; // S1: las piezas «Por confirmar» no vuelven a la venta: siguen apartadas para su pedido
         $toOwner = 0;      // P1S2 (S2): lo que llegó dañado y la pieza de un cambio quedan en revisión para el dueño
+        $damagedN = 0;     // .265: de esas, las dañadas (las demás son de un cambio que no vuelve a la venta)
+        $sizeBack = 0;     // .265: las de un cambio por talla, que vuelven a la venta
         $arrived = [];
         foreach ($data['lines'] as $line) {
             $case = $this->mine((int) $line['case_id']);
@@ -94,7 +96,12 @@ class CustodyController extends Controller
             } else {
                 $arrived[] = $case;
                 $onlyHolds = $onlyHolds && $case->kind === CustodyCases::HOLD;
-                $toOwner += $damaged || $case->kind === 'exchange' ? 1 : 0;
+                // Revisión en pantalla (16/12/2026): la de un cambio por talla está buena y vuelve a la venta (restocksOnArrival):
+                // no queda en revisión, y el mensaje no lo dice
+                $sizeExchange = !$damaged && $case->kind === 'exchange' && CustodyCases::restocksOnArrival($case);
+                $toOwner += $damaged || ($case->kind === 'exchange' && !$sizeExchange) ? 1 : 0;
+                $damagedN += $damaged ? 1 : 0;
+                $sizeBack += $sizeExchange ? 1 : 0;
             }
         }
         // P1S2 (inventario-21): la pieza de un cambio y la dañada no vuelven a la venta: el mensaje lo dice
@@ -102,7 +109,7 @@ class CustodyController extends Controller
             $onlyHolds => 'Listo: la pieza está en la bodega, apartada para su pedido.',
             $toOwner === $done && $done === 1 && $arrived[0]->fresh()?->damaged_at === null => 'Llegó: queda en revisión para el dueño.',
             $toOwner === $done => 'Anotado: queda en revisión. Lo decide el dueño.',
-            $toOwner > 0 => 'Listo: lo que llegó bien vuelve a la venta; lo dañado y lo del cambio quedan en revisión para el dueño.',
+            $toOwner > 0 => $this->mixedArrival($done, $toOwner, $damagedN, $sizeBack),
             default => 'Listo: lo que llegó vuelve a la venta.',
         };
         // P1S2: si una pieza no se pudo confirmar (por ejemplo, le falta la foto), se dice aunque las demás sí
@@ -461,6 +468,29 @@ class CustodyController extends Controller
 
             return null;
         }
+    }
+
+    /**
+     * .265 (revisión en pantalla, agencia 3): el «Llegó» con piezas que vuelven a la venta y otras que quedan en revisión dice
+     * cada cosa con su nombre. Antes decía «lo dañado y lo del cambio quedan en revisión» aunque la del cambio por talla
+     * volviera a la venta (o no hubiera ningún cambio). Como en «Por recibir»: «La del cambio por talla» y «La del cambio».
+     */
+    private function mixedArrival(int $done, int $toOwner, int $damagedN, int $sizeBack): string
+    {
+        $good = $done - $toOwner - $sizeBack; // lo demás que llegó bien
+        $back = match (true) {
+            $sizeBack === 0 => 'lo que llegó bien vuelve',
+            $good === 0 => 'lo del cambio por talla vuelve',
+            default => 'lo que llegó bien y lo del cambio por talla vuelven',
+        };
+        $exchange = $sizeBack > 0 ? 'lo demás del cambio' : 'lo del cambio';
+        $review = match (true) {
+            $toOwner === $damagedN => 'lo dañado queda',
+            $damagedN === 0 => "{$exchange} queda",
+            default => "lo dañado y {$exchange} quedan",
+        };
+
+        return "Listo: {$back} a la venta; {$review} en revisión para el dueño.";
     }
 
     private function isAdmin(): bool
