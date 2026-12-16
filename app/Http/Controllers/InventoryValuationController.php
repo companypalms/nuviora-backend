@@ -35,7 +35,9 @@ class InventoryValuationController extends Controller
      * Lo disponible en los lotes de cada producto y almacén, a su costo promedio (el lote más su transporte y los costos de
      * traer su compra):
      *   - sale_price        (products.price)
-     *   - effective_cost    (el costo promedio de lo que queda en los lotes; cost_source 'lots')
+     *   - effective_cost    (el costo promedio de lo que tiene costo en los lotes, cost_source 'lots'; si nada lo tiene, el de la
+     *                        última compra, 'last_purchase'; sin ninguna, null y sin margen)
+     *   - without_cost_units (las unidades de lotes sin costo: no entran en el costo ni en el margen; en el valor, $0)
      *   - total_value_usd   (lo que vale lo que queda: el mismo número que Finanzas › «Inventario»)
      *   - margin_usd        (sale_price − effective_cost)
      *   - margin_pct        (margin / sale_price × 100)
@@ -48,18 +50,19 @@ class InventoryValuationController extends Controller
 
         $inventory = app(InventoryValue::class);
         $cells = $inventory->byProductWarehouse();
-        $products = Product::whereIn('id', $cells->pluck('product_id')->unique()->values()->all() ?: [0])->get()->keyBy('id');
+        $productIds = $cells->pluck('product_id')->unique()->values()->all();
+        $products = Product::whereIn('id', $productIds ?: [0])->get()->keyBy('id');
         $warehouses = Warehouse::whereIn('id', $cells->pluck('warehouse_id')->unique()->values()->all() ?: [0])->pluck('name', 'id');
+        $purchases = PurchaseCost::for($productIds);
 
-        $rows = $cells->map(function (array $c) use ($products, $warehouses) {
+        $rows = $cells->map(function (array $c) use ($products, $warehouses, $purchases) {
             $product = $products->get($c['product_id']);
             if (!$product) {
                 return null;
             }
             $salePrice = (float) ($product->price ?? 0);
-            $cost = (float) $c['avg'];
-            $marginUsd = $salePrice > 0 ? $salePrice - $cost : null;
-            $marginPct = ($salePrice > 0 && $cost > 0) ? (($salePrice - $cost) / $salePrice) * 100 : null;
+            [$cost, $source] = self::unitCost($c['costed_avg'], $purchases->at((int) $product->id));
+            [$marginUsd, $marginPct] = self::margin($salePrice, $cost, $source);
 
             return [
                 'product_id'         => (int) $product->id,
@@ -70,11 +73,13 @@ class InventoryValuationController extends Controller
                 'quantity'           => $c['units'],
                 'sale_price_usd'     => round($salePrice, 4),
                 'effective_cost_usd' => round($cost, 4),
-                'cost_source'        => 'lots',
+                'cost_source'        => $source,
+                // las unidades de lotes sin costo: no entran en el costo ni en el margen (en el valor cuentan $0)
+                'without_cost_units' => $c['without_cost_units'],
                 'logistics_usd'      => $c['logistics'],
                 'total_value_usd'    => $c['value'],
-                'margin_usd'         => $marginUsd !== null ? round($marginUsd, 4) : null,
-                'margin_pct'         => $marginPct !== null ? round($marginPct, 2) : null,
+                'margin_usd'         => $marginUsd,
+                'margin_pct'         => $marginPct,
             ];
         })->filter()->sortByDesc('total_value_usd')->values();
 
@@ -116,21 +121,21 @@ class InventoryValuationController extends Controller
     {
         $this->authorizeAdmin();
 
-        $byProduct = app(InventoryValue::class)->products()->keyBy('product_id');
+        $inventory = app(InventoryValue::class);
+        $byProduct = $inventory->products()->keyBy('product_id');
+        // lo que tiene costo en los lotes de cada producto (en todos sus almacenes), para el costo del margen
+        $costed = $inventory->byProductWarehouse()->groupBy('product_id')->map(fn ($cells) => [
+            'units' => (int) $cells->sum('costed_units'), 'value' => (float) $cells->sum('costed_value')]);
         $purchases = PurchaseCost::for();
 
-        $rows = Product::all()->map(function ($p) use ($byProduct, $purchases) {
+        $rows = Product::all()->map(function ($p) use ($byProduct, $costed, $purchases) {
             $salePrice = (float) ($p->price ?? 0);
             $lots = $byProduct->get((int) $p->id);
             $stock = (int) ($lots['units'] ?? 0);
-            $last = $purchases->at((int) $p->id);
-            [$cost, $source] = match (true) {
-                $stock > 0 => [(float) $lots['avg_unit_cost'], 'lots'],
-                $last !== null => [(float) $last, 'last_purchase'],
-                default => [0.0, null],
-            };
-            $marginUsd = $salePrice > 0 ? $salePrice - $cost : null;
-            $marginPct = ($salePrice > 0 && $cost > 0) ? (($salePrice - $cost) / $salePrice) * 100 : null;
+            $withCost = $costed->get((int) $p->id);
+            $lotsAvg = $stock > 0 && $withCost && $withCost['units'] > 0 ? round($withCost['value'] / $withCost['units'], 4) : null;
+            [$cost, $source] = self::unitCost($lotsAvg, $purchases->at((int) $p->id));
+            [$marginUsd, $marginPct] = self::margin($salePrice, $cost, $source);
 
             return [
                 'product_id'         => (int) $p->id,
@@ -140,9 +145,10 @@ class InventoryValuationController extends Controller
                 'sale_price_usd'     => round($salePrice, 4),
                 'effective_cost_usd' => round($cost, 4),
                 'cost_source'        => $source,
+                'without_cost_units' => (int) ($lots['without_cost_units'] ?? 0),
                 'total_value_usd'    => round((float) ($lots['value'] ?? 0), 2),
-                'margin_usd'         => $marginUsd !== null ? round($marginUsd, 4) : null,
-                'margin_pct'         => $marginPct !== null ? round($marginPct, 2) : null,
+                'margin_usd'         => $marginUsd,
+                'margin_pct'         => $marginPct,
             ];
         })->filter(fn ($r) => $r['sale_price_usd'] > 0 || $r['total_stock'] > 0)
           ->sortByDesc('total_value_usd')
@@ -152,5 +158,36 @@ class InventoryValuationController extends Controller
             'success' => true,
             'data'    => $rows,
         ]);
+    }
+
+    /**
+     * Revisión (16/12/2026): el costo de una unidad para el margen. El promedio de lo que tiene costo en los lotes (las unidades
+     * del corte sin costo no cuentan como $0); si nada lo tiene o no hay stock, el de su última compra registrada; sin ninguna,
+     * sin costo (no se inventa).
+     *
+     * @return array{0: float, 1: ?string} [costo, de dónde sale: 'lots', 'last_purchase' o null]
+     */
+    private static function unitCost(?float $lots, ?float $lastPurchase): array
+    {
+        return match (true) {
+            $lots !== null => [$lots, 'lots'],
+            $lastPurchase !== null => [$lastPurchase, 'last_purchase'],
+            default => [0.0, null],
+        };
+    }
+
+    /**
+     * El margen en dólares y en %: el precio de venta menos el costo. Sin costo, ninguno de los dos (antes, el margen en dólares
+     * salía igual al precio).
+     *
+     * @return array{0: ?float, 1: ?float}
+     */
+    private static function margin(float $salePrice, float $cost, ?string $source): array
+    {
+        if ($salePrice <= 0 || $source === null) {
+            return [null, null];
+        }
+
+        return [round($salePrice - $cost, 4), $cost > 0 ? round(($salePrice - $cost) / $salePrice * 100, 2) : null];
     }
 }

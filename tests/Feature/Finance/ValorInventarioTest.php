@@ -109,7 +109,54 @@ it('«Rentabilidad por producto»: con stock, el costo de sus lotes; sin stock, 
     // un producto sin stock y sin compras: sin costo (no se inventa)
     DB::table('products')->insert(['id' => 63, 'title' => 'Nuevo', 'price' => 9]);
     $new = collect($this->getJson('/api/reports/profitability')->json('data'))->firstWhere('product_id', 63);
-    expect($new)->toMatchArray(['effective_cost_usd' => 0, 'cost_source' => null, 'margin_pct' => null]);
+    expect($new)->toMatchArray(['effective_cost_usd' => 0, 'cost_source' => null, 'margin_pct' => null, 'margin_usd' => null]);
+});
+
+it('el costo y el margen promedian solo lo que tiene costo; lo que no tiene costo se avisa y el valor no cambia', function () {
+    // Revisión (16/12/2026): 10 Tablas a $5 y 10 del corte sin costo no son «$2,50 cada una» (eso infla el margen)
+    DB::table('products')->insert([['id' => 64, 'title' => 'Tabla', 'sku' => 'TB', 'price' => 20], ['id' => 65, 'title' => 'Viejo', 'sku' => 'VJ', 'price' => 10],
+        ['id' => 66, 'title' => 'Corte', 'sku' => 'CT', 'price' => 10]]);
+    DB::table('inventory_lots')->insert([
+        ['id' => 4, 'product_id' => 64, 'kind' => 'purchase', 'unit_cost_usd' => 5, 'cost_source' => 'purchase', 'received_at' => '2026-12-04 10:00:00', 'initial_quantity' => 10],
+        ['id' => 5, 'product_id' => 64, 'kind' => 'initial', 'unit_cost_usd' => null, 'cost_source' => null, 'received_at' => '2026-11-01 10:00:00', 'initial_quantity' => 10],
+        // Viejo: solo lo del corte, sin costo y sin ninguna compra
+        ['id' => 6, 'product_id' => 65, 'kind' => 'initial', 'unit_cost_usd' => null, 'cost_source' => null, 'received_at' => '2026-11-01 10:00:00', 'initial_quantity' => 4],
+        // Corte: en Valencia solo lo del corte, sin costo; su compra a $4 ya se vendió
+        ['id' => 7, 'product_id' => 66, 'kind' => 'initial', 'unit_cost_usd' => null, 'cost_source' => null, 'received_at' => '2026-11-01 10:00:00', 'initial_quantity' => 3],
+        ['id' => 8, 'product_id' => 66, 'kind' => 'purchase', 'unit_cost_usd' => 4, 'cost_source' => 'purchase', 'received_at' => '2026-12-05 10:00:00', 'initial_quantity' => 6],
+    ]);
+    DB::table('inventory_lot_layers')->insert([
+        ['lot_id' => 4, 'warehouse_id' => 1, 'product_id' => 64, 'state' => 'available', 'quantity' => 10, 'landed_cost_per_unit' => 0],
+        ['lot_id' => 5, 'warehouse_id' => 1, 'product_id' => 64, 'state' => 'available', 'quantity' => 10, 'landed_cost_per_unit' => 0],
+        ['lot_id' => 6, 'warehouse_id' => 1, 'product_id' => 65, 'state' => 'available', 'quantity' => 4, 'landed_cost_per_unit' => 0],
+        ['lot_id' => 7, 'warehouse_id' => 2, 'product_id' => 66, 'state' => 'available', 'quantity' => 3, 'landed_cost_per_unit' => 0],
+        ['lot_id' => 8, 'warehouse_id' => 1, 'product_id' => 66, 'state' => 'available', 'quantity' => 0, 'landed_cost_per_unit' => 0],
+    ]);
+
+    $r = $this->getJson('/api/reports/inventory-valuation')->assertOk();
+    $row = fn (int $id) => collect($r->json('rows'))->firstWhere('product_id', $id);
+    $pick = ['effective_cost_usd', 'cost_source', 'without_cost_units', 'total_value_usd', 'margin_usd', 'margin_pct'];
+    expect(collect($row(64))->only($pick)->all())->toEqual(['effective_cost_usd' => 5, 'cost_source' => 'lots', 'without_cost_units' => 10, 'total_value_usd' => 50,
+        'margin_usd' => 15, 'margin_pct' => 75])
+        // sin nada con costo en ese almacén: la última compra; sin ninguna compra, sin costo ni margen (no se inventa)
+        ->and(collect($row(66))->only($pick)->all())->toEqual(['effective_cost_usd' => 4, 'cost_source' => 'last_purchase', 'without_cost_units' => 3, 'total_value_usd' => 0,
+            'margin_usd' => 6, 'margin_pct' => 60])
+        ->and(collect($row(65))->only($pick)->all())->toEqual(['effective_cost_usd' => 0, 'cost_source' => null, 'without_cost_units' => 4, 'total_value_usd' => 0,
+            'margin_usd' => null, 'margin_pct' => null])
+        ->and($row(60)['without_cost_units'])->toBe(0)
+        // el valor sigue siendo el de Finanzas
+        ->and($r->json('summary.total_value_usd'))->toEqual(115)->and($r->json('summary.total_value_usd'))->toEqual($this->getJson('/api/finance/inventory')->json('totals.value'))
+        ->and($r->json('summary.without_cost_units'))->toBe(17);
+
+    $rows = collect($this->getJson('/api/reports/profitability')->assertOk()->json('data'))->keyBy('product_id');
+    $pick = ['total_stock', 'effective_cost_usd', 'cost_source', 'without_cost_units', 'total_value_usd', 'margin_usd', 'margin_pct'];
+    expect(collect($rows[64])->only($pick)->all())->toEqual(['total_stock' => 20, 'effective_cost_usd' => 5, 'cost_source' => 'lots', 'without_cost_units' => 10,
+        'total_value_usd' => 50, 'margin_usd' => 15, 'margin_pct' => 75])
+        ->and(collect($rows[66])->only($pick)->all())->toEqual(['total_stock' => 3, 'effective_cost_usd' => 4, 'cost_source' => 'last_purchase', 'without_cost_units' => 3,
+            'total_value_usd' => 0, 'margin_usd' => 6, 'margin_pct' => 60])
+        ->and(collect($rows[65])->only($pick)->all())->toEqual(['total_stock' => 4, 'effective_cost_usd' => 0, 'cost_source' => null, 'without_cost_units' => 4,
+            'total_value_usd' => 0, 'margin_usd' => null, 'margin_pct' => null])
+        ->and($rows[62]['without_cost_units'])->toBe(0);
 });
 
 it('solo el Admin, el Gerente y el Master (como antes)', function () {

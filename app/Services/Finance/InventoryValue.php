@@ -63,9 +63,12 @@ class InventoryValue
     }
 
     /**
-     * Lo disponible por producto y almacén: unidades, lo de los lotes, la logística, el valor y el costo promedio.
+     * Lo disponible por producto y almacén: unidades, lo de los lotes, la logística, el valor y el costo promedio. Revisión
+     * (16/12/2026): el costo promedio para el margen (costed_avg) es solo el de las unidades con costo (lo del corte sin costo no
+     * cuenta como $0, que lo bajaría e inflaría el margen); null si ninguna tiene costo. Las sin costo van aparte. El valor no cambia.
      *
-     * @return Collection<int, array{product_id: int, warehouse_id: int, units: int, goods: float, logistics: float, value: float, avg: float}>
+     * @return Collection<int, array{product_id: int, warehouse_id: int, units: int, goods: float, logistics: float, value: float, avg: float,
+     *                         costed_units: int, costed_value: float, costed_avg: ?float, without_cost_units: int}>
      */
     public function byProductWarehouse(): Collection
     {
@@ -73,13 +76,18 @@ class InventoryValue
             ->where('l.quantity', '>', 0)->where('l.state', 'available')
             ->groupBy('l.product_id', 'l.warehouse_id')
             ->selectRaw('l.product_id, l.warehouse_id, SUM(l.quantity) AS units, SUM(l.quantity * COALESCE(lot.unit_cost_usd, 0)) AS goods,
-                SUM(l.quantity * l.landed_cost_per_unit) AS logistics')
+                SUM(l.quantity * l.landed_cost_per_unit) AS logistics,
+                SUM(CASE WHEN lot.unit_cost_usd IS NULL THEN 0 ELSE l.quantity END) AS costed_units,
+                SUM(CASE WHEN lot.unit_cost_usd IS NULL THEN 0 ELSE l.quantity * (lot.unit_cost_usd + l.landed_cost_per_unit) END) AS costed_value')
             ->get()->map(function ($r) {
                 $units = (int) $r->units;
                 $value = (float) $r->goods + (float) $r->logistics;
+                $costed = (int) $r->costed_units;
 
                 return ['product_id' => (int) $r->product_id, 'warehouse_id' => (int) $r->warehouse_id, 'units' => $units, 'goods' => round((float) $r->goods, 2),
-                    'logistics' => round((float) $r->logistics, 2), 'value' => round($value, 2), 'avg' => $units > 0 ? round($value / $units, 4) : 0.0];
+                    'logistics' => round((float) $r->logistics, 2), 'value' => round($value, 2), 'avg' => $units > 0 ? round($value / $units, 4) : 0.0,
+                    'costed_units' => $costed, 'costed_value' => round((float) $r->costed_value, 4),
+                    'costed_avg' => $costed > 0 ? round((float) $r->costed_value / $costed, 4) : null, 'without_cost_units' => $units - $costed];
             });
     }
 
