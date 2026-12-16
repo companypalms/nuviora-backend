@@ -14,3 +14,8 @@ Route::post('eventos', [StorefrontController::class, 'events'])->middleware('thr
 // .168: la cuenta de pago móvil para pagar por adelantado y las oficinas de MRW y Zoom
 Route::get('pago', [StorefrontController::class, 'account'])->middleware('throttle:tienda-ver');
 Route::get('oficinas', [StorefrontController::class, 'offices'])->middleware('throttle:tienda-ver');
+// El formulario sin terminar (5A): el borrador mientras escribe, sus datos con el código (30 minutos después del botón) y
+// «Terminar mi pedido», que lleva a su página
+Route::post('borrador', [StorefrontController::class, 'draft'])->middleware('throttle:tienda-borrador');
+Route::get('borrador/{codigo}', [StorefrontController::class, 'prefill'])->where('codigo', '[A-Za-z0-9]{6,12}')->middleware('throttle:tienda-ver');
+Route::get('volver/{codigo}', [StorefrontController::class, 'back'])->where('codigo', '[A-Za-z0-9]{6,12}')->middleware('throttle:tienda-ver');

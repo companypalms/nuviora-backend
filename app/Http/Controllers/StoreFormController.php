@@ -17,6 +17,7 @@ use App\Services\Finance\PurchaseCost;
 use App\Services\Storefront\MetaCapi;
 use App\Services\Storefront\PrepaidState;
 use App\Services\Storefront\StorefrontCatalog;
+use App\Services\Storefront\StorefrontDrafts;
 use App\Services\Storefront\PurchaseModes;
 use App\Services\Storefront\StorefrontKpis;
 use App\Services\Storefront\StorefrontStock;
@@ -40,6 +41,10 @@ use Illuminate\Support\Str;
  * La venta extra (dueño, 15/12/2026, «apruebo todo»): en «Ofertas de X», la venta extra de cada producto (el producto, las
  * unidades, el % y «Activa»), con su precio, lo que se gana por unidad con el costo de su última compra, dónde sale hoy y
  * «En 30 días: N de M pedidos la sumaron»; y «+ venta extra» en los pedidos que la sumaron.
+ *
+ * El formulario sin terminar (5A, dueño 15/12/2026): en «Ajustes», «Guardar el formulario sin terminar» (apagado de entrada,
+ * con su auditoría); la tarjeta «Formularios sin terminar» (abandonaron, recuperados y el grupo sin mensajes, de los últimos 7
+ * días); y «↩ Recuperado» en los pedidos que volvieron por un mensaje (la 5B).
  */
 class StoreFormController extends Controller
 {
@@ -79,6 +84,8 @@ class StoreFormController extends Controller
             // .181: lo que le escribe el sistema al cliente de los casos nuevos sale con estas plantillas de Meta
             'templates' => array_values(StorefrontRules::TEMPLATES),
             'experiment' => $kpis->experiment($ids),
+            // El formulario sin terminar (5A): la tarjeta «Formularios sin terminar»
+            'abandoned' => StorefrontDrafts::card($ids),
         ]);
     }
 
@@ -122,6 +129,8 @@ class StoreFormController extends Controller
             'ip_hour_max' => 'sometimes|integer|min:10|max:200',
             // Ofertas por ciudad: «Las ofertas siguen la ciudad del cliente»
             'offers_by_city' => 'sometimes|boolean',
+            // El formulario sin terminar (5A): «Guardar el formulario sin terminar»
+            'abandoned_on' => 'sometimes|boolean',
         ]);
         abort_if($data['enabled'] && empty($data['shop_id']), 422, 'Elige tu tienda antes de prender el formulario.');
         abort_if($data['enabled'] && $data['product_ids'] === [], 422, 'Elige el producto donde va el formulario.');
@@ -142,7 +151,7 @@ class StoreFormController extends Controller
         // .242: el interruptor del testeo sin stock y el tope por conexión quedan en la auditoría, como los demás
         // interruptores que se encienden al publicar; desde las ofertas por ciudad, también el suyo
         foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max',
-            'offers_by_city' => 'storefront_offers_by_city'] as $key => $action) {
+            'offers_by_city' => 'storefront_offers_by_city', 'abandoned_on' => 'storefront_abandoned'] as $key => $action) {
             if ($before[$key] !== $saved[$key]) {
                 \App\Models\InventoryAuditLog::record($action, 'setting', null, [$key => $before[$key]], [$key => $saved[$key]], 'Cambiado en «Formulario de la tienda» › «Ajustes».');
             }
@@ -390,7 +399,7 @@ class StoreFormController extends Controller
     /** Los últimos 30 pedidos del formulario. */
     private function orders(array $ids): array
     {
-        return StorefrontOrder::with(['order:id,name,status_id,created_at,courier_company', 'order.status:id,description', 'product:id,title,showable_name'])
+        return StorefrontOrder::with(['order:id,name,status_id,created_at,courier_company', 'order.status:id,description', 'product:id,title,showable_name', 'draft:id,status'])
             ->whereIn('product_id', $ids ?: [0])->whereNotNull('order_id')->latest('id')->limit(30)->get()
             ->map(fn ($f) => ['id' => $f->id, 'order_id' => $f->order_id, 'name' => $f->order?->name, 'at' => $f->created_at?->toDateTimeString(),
                 'product' => $f->product?->showable_name ?: $f->product?->title, 'units' => $f->units, 'total_bs' => $f->total_bs, 'total_usd' => $f->total_usd,
@@ -398,6 +407,8 @@ class StoreFormController extends Controller
                 'capi' => $f->capi_status, 'whatsapp' => $f->whatsapp_opened_at !== null,
                 // La venta extra: «+ venta extra» en los que la sumaron
                 'extra' => $f->extra_product_id !== null,
+                // El formulario sin terminar: «↩ Recuperado» en los que volvieron por un mensaje
+                'recovered' => $f->draft?->status === \App\Models\StorefrontDraft::RECUPERADO,
                 // .168
                 'payment' => $f->payment, 'purchase_mode' => $f->purchase_mode, 'placed' => $f->placed_capi_status, 'purchase_sent_at' => $f->purchase_sent_at?->toDateTimeString(),
                 // .223 (tienda-3): por qué no llegó el "pedido hecho", y si es de los últimos 10 minutos (todavía se está

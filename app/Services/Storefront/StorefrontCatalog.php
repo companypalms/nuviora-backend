@@ -38,6 +38,9 @@ use Illuminate\Support\Facades\DB;
  * (extra: su título y su precio en Bs) y, en cada lugar, stock_x: lo que alcanza del principal en los almacenes que también
  * tienen la venta extra (una sola agencia lleva el pedido entero). Donde la venta extra no se vende, stock_x en 0. Sin venta
  * extra, la configuración es la de antes.
+ *
+ * El formulario sin terminar (5A, dueño 15/12/2026): la página sabe si guarda el borrador de quien escribe su WhatsApp y no
+ * envía (abandoned.on; sin casilla de permiso, por decisión del dueño). Apagado, la página no guarda nada, como antes.
  */
 class StorefrontCatalog
 {
@@ -184,6 +187,8 @@ class StorefrontCatalog
             // La venta extra: la casilla antes del resumen (null = no tiene o está apagada)
             'extra' => $extra !== null ? ['id' => $extra['id'], 'name' => $extra['name'], 'image' => $extra['image']]
                 + StorefrontRules::extra($extra['price'], $extra, $rate, mb_strtoupper($extra['name'])) : null,
+            // El formulario sin terminar (5A): si guarda el borrador (un servidor de antes no lo manda: la página no guarda nada)
+            'abandoned' => ['on' => $s['abandoned_on']],
             // .242 (tienda-5): «Tu WhatsApp», para quien ya pagó con pago móvil y no puede enviar el formulario
             'contact' => ($text = StorefrontRules::localPhone($s['whatsapp_number'])) !== null ? ['number' => $s['whatsapp_number'], 'text' => $text] : null,
             'ts' => $ts = now()->timestamp,

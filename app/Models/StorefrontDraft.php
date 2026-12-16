@@ -1,0 +1,61 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+/**
+ * El formulario sin terminar (5A, dueño 15/12/2026): el borrador de quien escribió su nombre y un WhatsApp válido en el
+ * formulario de la tienda y no lo envió (sin casilla de permiso: decisión del dueño). Su nombre, su WhatsApp, su oferta, su
+ * talla y su lugar; nunca la dirección, la cédula ni un pago. Su código corto lo devuelve a su página
+ * (/tienda/volver/{código}) y sus datos solo se abren en los 30 minutos después de tocarlo. A los 7 días se borran sus datos
+ * personales (erased_at) y la fila queda para los números. Lo lleva Services\Storefront\StorefrontDrafts.
+ */
+class StorefrontDraft extends Model
+{
+    /** Escribiendo (todavía no pasaron 15 minutos sin tocarlo). */
+    public const ABIERTO = 'abierto';
+
+    /** Pidió: antes de irse o, si ya se había ido, volvió solo (sin mensaje). */
+    public const PIDIO = 'pidio';
+
+    /** Se fue: 15 minutos sin tocar el formulario y sin pedido. */
+    public const SIN_TERMINAR = 'sin_terminar';
+
+    /** Pidió después de recibir un mensaje (la 5B). */
+    public const RECUPERADO = 'recuperado';
+
+    /** Tocó «CONFIRMAR PEDIDO» y no entró (un tope, se agotó, falló el envío, le salió Releasit): necesita ayuda, no un recordatorio. */
+    public const BLOQUEADO = 'bloqueado';
+
+    /** Quedó abierto más de 7 días (no debería pasar: el comando lo cierra a los 15 minutos). */
+    public const VENCIDO = 'vencido';
+
+    /** Por qué quedó bloqueado (lo manda la página: el primero que pasó). */
+    public const BLOCKED_REASONS = ['send_failed', 'contact', 'fallback', 'limite', 'stock'];
+
+    protected $fillable = ['product_id', 'code', 'visitor_id', 'phone_last10', 'phone', 'name', 'offer_id', 'units', 'variant_id', 'city_id', 'state',
+        'landing_url', 'referrer', 'page_url', 'fbp', 'fbc', 'last_activity_at', 'status', 'blocked_reason', 'abandoned_at', 'order_id', 'ordered_at',
+        'notified_at', 'sent', 'opened_at', 'opened_count', 'prefill_count', 'erased_at'];
+
+    protected $casts = ['product_id' => 'integer', 'offer_id' => 'integer', 'units' => 'integer', 'variant_id' => 'integer', 'city_id' => 'integer',
+        'order_id' => 'integer', 'last_activity_at' => 'datetime', 'abandoned_at' => 'datetime', 'ordered_at' => 'datetime', 'notified_at' => 'datetime',
+        'sent' => 'array', 'opened_at' => 'datetime', 'opened_count' => 'integer', 'prefill_count' => 'integer', 'erased_at' => 'datetime'];
+
+    public function product(): BelongsTo
+    {
+        return $this->belongsTo(Product::class);
+    }
+
+    public function order(): BelongsTo
+    {
+        return $this->belongsTo(Order::class);
+    }
+
+    /** Si ya se le escribió (la 5B anota cada mensaje en sent). */
+    public function messaged(): bool
+    {
+        return is_array($this->sent) && $this->sent !== [];
+    }
+}

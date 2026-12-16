@@ -533,3 +533,47 @@ describe('La venta extra (2B)', function () {
             ->and(StorefrontRules::changes($antes, $antes))->toBe([]);
     });
 });
+
+describe('El formulario sin terminar (5A)', function () {
+    it('nace apagado y se prende; lo que no es sí o no, queda como estaba', function () {
+        expect(StorefrontRules::settings([])['abandoned_on'])->toBeFalse()
+            ->and(StorefrontRules::settings(['abandoned_on' => true])['abandoned_on'])->toBeTrue()
+            ->and(StorefrontRules::settings(['abandoned_on' => 0])['abandoned_on'])->toBeFalse();
+    });
+
+    it('el código para volver: 10 letras y números al azar, sin los que se confunden (0, O, 1, I, L)', function () {
+        $codes = array_map(fn () => StorefrontRules::draftCode(), range(1, 300));
+        foreach ($codes as $c) {
+            expect($c)->toMatch('/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{10}$/');
+        }
+        expect(count(array_unique($codes)))->toBe(300);
+    });
+
+    it('la dirección para volver: su página, solo de «Direcciones de tu tienda», con las marcas del anuncio y el código después de #', function () {
+        $origins = ['https://solobrillo.com', 'http://127.0.0.1:8090'];
+        $ad = 'https://solobrillo.com/products/x?utm_campaign=120&utm_content=130&fbclid=abc&otro=1';
+
+        // la página ya trae sus marcas: tal cual, sin lo que venía después de #
+        expect(StorefrontRules::backUrl('https://solobrillo.com/products/x?utm_campaign=9#algo', $ad, 'K7P2QX9MHA', $origins))
+            ->toBe('https://solobrillo.com/products/x?utm_campaign=9#nvf=K7P2QX9MHA')
+            // la página sin marcas: las del anuncio de la primera visita (solo utm_ y fbclid)
+            ->and(StorefrontRules::backUrl('https://solobrillo.com/products/x?variant=5', $ad, 'K7P2QX9MHA', $origins))
+            ->toBe('https://solobrillo.com/products/x?variant=5&utm_campaign=120&utm_content=130&fbclid=abc#nvf=K7P2QX9MHA')
+            ->and(StorefrontRules::backUrl('https://solobrillo.com/products/x', $ad, null, $origins))
+            ->toBe('https://solobrillo.com/products/x?utm_campaign=120&utm_content=130&fbclid=abc')
+            // sin página, la de la primera visita
+            ->and(StorefrontRules::backUrl(null, $ad, 'K7P2QX9MHA', $origins))->toBe($ad . '#nvf=K7P2QX9MHA')
+            // la landing de prueba (local)
+            ->and(StorefrontRules::backUrl('http://127.0.0.1:8090/landing-de-prueba.html', null, 'K7P2QX9MHA', $origins))
+            ->toBe('http://127.0.0.1:8090/landing-de-prueba.html#nvf=K7P2QX9MHA')
+            // otra página o algo que no es una dirección: nunca
+            ->and(StorefrontRules::backUrl('https://otra.com/x', 'https://otra.com/y?utm_campaign=1', 'K7P2QX9MHA', $origins))->toBeNull()
+            ->and(StorefrontRules::backUrl('https://solobrillo.com.otra.com/x', null, 'K7P2QX9MHA', $origins))->toBeNull()
+            ->and(StorefrontRules::backUrl('javascript:alert(1)', null, 'K7P2QX9MHA', $origins))->toBeNull()
+            ->and(StorefrontRules::backUrl('//solobrillo.com/x', null, 'K7P2QX9MHA', $origins))->toBeNull()
+            ->and(StorefrontRules::backUrl(null, null, 'K7P2QX9MHA', $origins))->toBeNull();
+        // una página de otro lado pero la de la primera visita sí es de la tienda: esa
+        expect(StorefrontRules::backUrl('https://otra.com/x', 'https://solobrillo.com/products/x?utm_campaign=1', 'K7P2QX9MHA', $origins))
+            ->toBe('https://solobrillo.com/products/x?utm_campaign=1#nvf=K7P2QX9MHA');
+    });
+});

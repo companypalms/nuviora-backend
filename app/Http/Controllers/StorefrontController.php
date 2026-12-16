@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\CourierOffice;
 use App\Models\StorefrontOrder;
 use App\Services\Storefront\StorefrontCatalog;
+use App\Services\Storefront\StorefrontDrafts;
 use App\Services\Storefront\StorefrontLimit;
 use App\Services\Storefront\StorefrontOrders;
 use App\Services\Storefront\StorefrontRules;
@@ -24,6 +25,10 @@ use Symfony\Component\HttpFoundation\Response;
  * La venta extra (dueño, 15/12/2026): el pedido trae si el cliente la sumó (extra) y cuál vio (extra_id, y sus unidades y su
  * precio: extra_units y extra_usd); si ya no se puede, responde con su nombre (extra_stock) para que la página se la quite. A
  * Meta, todas las unidades. El embudo cuenta la casilla.
+ *
+ * El formulario sin terminar (5A, dueño 15/12/2026): el borrador de quien escribe su WhatsApp y no envía (draft, con la misma
+ * firma y el mismo campo escondido que el pedido), el enlace para volver (back: a su página con el código después de #) y sus
+ * datos para llenar el formulario (prefill: solo en los 30 minutos después del botón). El pedido trae su código (recover).
  */
 class StorefrontController extends Controller
 {
@@ -32,7 +37,7 @@ class StorefrontController extends Controller
      * que no salió: el cliente se queda en el formulario) y contact (vio el número para mandar su comprobante). Los frenados por
      * muchos pedidos desde una conexión (ip_limit) los cuenta solo el servidor (busy).
      */
-    private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp', 'send_failed', 'contact'];
+    private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp', 'send_failed', 'contact', 'recover_open'];
 
     private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra'];
 
@@ -140,6 +145,8 @@ class StorefrontController extends Controller
                 // lo que vio de la venta extra (una página de antes no lo manda: no se compara)
                 'extra_units' => is_numeric($in['extra_units'] ?? null) ? (int) $in['extra_units'] : null,
                 'extra_usd' => is_numeric($in['extra_usd'] ?? null) ? (float) $in['extra_usd'] : null,
+                // el formulario sin terminar: el código con el que volvió (el servidor revisa que sea de este producto y teléfono)
+                'recover' => is_string($in['recover'] ?? null) ? $in['recover'] : null,
             ], ['ip' => $request->ip(), 'ua' => $request->userAgent()]);
         } catch (StorefrontLimit $e) {
             return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
@@ -175,6 +182,56 @@ class StorefrontController extends Controller
             ])),
             'payment' => $payment, 'after_hours' => (bool) $front->after_hours, 'hours' => $hours['text'] ?? null, 'when' => $hours['when'] ?? null,
         ]);
+    }
+
+    /**
+     * El formulario sin terminar (5A): lo que el cliente va escribiendo, cada tanto y al salir de la página (sendBeacon). Con
+     * el interruptor prendido, el formulario en ese producto, la firma buena (de hace 3 segundos a un día) y el campo escondido
+     * vacío, StorefrontDrafts guarda su nombre, su WhatsApp, su oferta, su talla y su lugar (nunca la dirección). Siempre 204:
+     * la página no espera nada y un robot no aprende nada.
+     */
+    public function draft(Request $request, StorefrontDrafts $drafts): Response
+    {
+        $in = self::body($request);
+        $product = $this->catalog->product((string) ($in['p'] ?? ''));
+        $s = StorefrontCatalog::settings();
+        $ts = (int) ($in['ts'] ?? 0);
+        $age = now()->timestamp - $ts;
+        $human = empty($in['hp']) && hash_equals(StorefrontRules::sign($ts, (string) config('app.key')), (string) ($in['sig'] ?? ''))
+            && $age >= StorefrontRules::MIN_SECONDS && $age <= StorefrontRules::SIGN_MAX_SECONDS;
+        if ($human && $s['abandoned_on'] && $this->catalog->enabledFor($product, $s)) {
+            rescue(fn () => $drafts->save($product, $in), null, true);
+        }
+
+        return response('', 204, self::cors($request));
+    }
+
+    /**
+     * El formulario sin terminar (5A): los datos de su borrador para llenar el formulario cuando vuelve con su código (?p=, el
+     * producto de la página). Solo en los 30 minutos después de tocar «Terminar mi pedido» (StorefrontDrafts::prefill); si ya
+     * pidió, su pedido. Si no, 404. Solo la tienda puede leer la respuesta (eso frena a otras páginas, no a quien tiene el
+     * código: a ese lo frenan el código, la media hora y que no trae la dirección).
+     */
+    public function prefill(Request $request, StorefrontDrafts $drafts, string $codigo): Response
+    {
+        $product = $this->catalog->product((string) $request->query('p', ''));
+        $s = StorefrontCatalog::settings();
+        $data = $s['abandoned_on'] && $this->catalog->enabledFor($product, $s) ? $drafts->prefill($product, $codigo) : null;
+
+        return $data === null ? $this->json($request, ['ok' => false], 404) : $this->json($request, $data);
+    }
+
+    /**
+     * El formulario sin terminar (5A): «Terminar mi pedido» (https://api.nuviora.cloud/tienda/volver/{código}). Cuenta el toque y
+     * lleva a su página, con las marcas de su anuncio y el código después de #. Nunca a una página que no sea de «Direcciones
+     * de tu tienda».
+     */
+    public function back(StorefrontDrafts $drafts, string $codigo): Response
+    {
+        $url = $drafts->back($codigo, self::origins());
+        abort_if($url === null, 404);
+
+        return redirect()->away($url, 302, ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer']);
     }
 
     /** `.168`: la cuenta de pago móvil a la que paga el cliente que elige pagar por adelantado. */
@@ -325,12 +382,16 @@ class StorefrontController extends Controller
         if ($clean === null) {
             return false;
         }
-        $list = StorefrontCatalog::settings()['allowed_origins'];
-        if (app()->environment('local')) {
-            $list = [...$list, 'http://127.0.0.1:8090', 'http://localhost:8090'];
-        }
 
-        return in_array($clean, $list, true) || self::panel($origin);
+        return in_array($clean, self::origins(), true) || self::panel($origin);
+    }
+
+    /** Las direcciones de la tienda («Direcciones de tu tienda»; en esta PC, también la landing de prueba). @return list<string> */
+    private static function origins(): array
+    {
+        $list = StorefrontCatalog::settings()['allowed_origins'];
+
+        return app()->environment('local') ? [...$list, 'http://127.0.0.1:8090', 'http://localhost:8090'] : $list;
     }
 
     /** El panel de Nuviora (la vista previa del formulario en "Formulario de la tienda"). */

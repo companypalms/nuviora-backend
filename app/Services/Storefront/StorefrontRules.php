@@ -16,6 +16,9 @@ namespace App\Services\Storefront;
  *
  * La venta extra (dueño, 15/12/2026, «apruebo todo»): el precio y el título de la casilla de la venta extra (extra), y cuánto
  * se perdería por unidad con su descuento contra lo que costó (extraLoss): nunca se ofrece por debajo del costo.
+ *
+ * El formulario sin terminar (5A, dueño 15/12/2026): su interruptor (abandoned_on, apagado de entrada), cuándo queda «sin
+ * terminar» y cuánto duran sus datos, el código corto para volver (draftCode) y adónde lleva (backUrl).
  */
 final class StorefrontRules
 {
@@ -88,7 +91,23 @@ final class StorefrontRules
         // hora de una misma conexión (tienda-5), para subirlo sin versión nueva si «Técnico» muestra frenados
         'testing_no_stock' => true, 'ip_hour_max' => 20,
         // Ofertas por ciudad (dueño, 15/12/2026): manda la ciudad del cliente; prendido de entrada (apagado, como antes)
-        'offers_by_city' => true];
+        'offers_by_city' => true,
+        // El formulario sin terminar (5A): «Guardar el formulario sin terminar», apagado de entrada
+        'abandoned_on' => false];
+
+    /** El formulario sin terminar (5A): tantos minutos sin tocar el formulario y sin pedido = «sin terminar». */
+    public const ABANDONED_MINUTES = 15;
+
+    /** El formulario sin terminar: a los 7 días se borran sus datos y el código ya no sirve. */
+    public const DRAFT_DAYS = 7;
+
+    /** El formulario sin terminar: sus datos solo se abren en los 30 minutos después de tocar «Terminar mi pedido», hasta 5 veces. */
+    public const DRAFT_OPEN_MINUTES = 30;
+
+    public const DRAFT_OPEN_MAX = 5;
+
+    /** Las letras y números del código (sin 0, O, 1, I ni L, que se confunden). */
+    public const DRAFT_CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
     /** Los celulares de Venezuela (Movilnet, Movistar y Digitel). */
     public const MOBILE = ['412', '414', '416', '422', '424', '426'];
@@ -273,6 +292,8 @@ final class StorefrontRules
             'ip_hour_max' => min(200, max(10, (int) ($raw['ip_hour_max'] ?? $d['ip_hour_max']))),
             // Ofertas por ciudad: «Las ofertas siguen la ciudad del cliente»
             'offers_by_city' => (bool) ($raw['offers_by_city'] ?? $d['offers_by_city']),
+            // El formulario sin terminar (5A): «Guardar el formulario sin terminar»
+            'abandoned_on' => (bool) ($raw['abandoned_on'] ?? $d['abandoned_on']),
         ];
     }
 
@@ -912,6 +933,58 @@ final class StorefrontRules
     public static function css(?string $css): string
     {
         return mb_substr(str_ireplace(['</style', '<script', '</script'], '', (string) $css), 0, 20000);
+    }
+
+    /** El formulario sin terminar: el código para volver, 10 letras y números al azar (imposible de adivinar). */
+    public static function draftCode(): string
+    {
+        $chars = self::DRAFT_CODE_CHARS;
+        $out = '';
+        for ($i = 0; $i < 10; $i++) {
+            $out .= $chars[random_int(0, strlen($chars) - 1)];
+        }
+
+        return $out;
+    }
+
+    /**
+     * El formulario sin terminar: adónde lleva «Terminar mi pedido». A la página donde se fue (si no se sabe, la de su primera
+     * visita), solo si es de «Direcciones de tu tienda» (nunca a otra página: si la suya no lo es, la de su primera visita, y si
+     * tampoco, null). Si esa página no trae las marcas del anuncio (utm_… o fbclid), le pone las de su primera visita: así el
+     * pedido sigue con su campaña. Sin lo que traía después de # y con el código después de # (lo que va después de # no
+     * viaja al servidor de la tienda). Sin código, sin #.
+     *
+     * @param list<string> $origins los orígenes permitidos ("https://mitienda.com")
+     */
+    public static function backUrl(?string $page, ?string $landing, ?string $code, array $origins): ?string
+    {
+        $allowed = function (?string $url) use ($origins): ?array {
+            $url = trim((string) $url);
+            $p = $url !== '' ? parse_url($url) : false;
+            if (!is_array($p) || !isset($p['scheme'], $p['host']) || !preg_match('#^https?://#i', $url)) {
+                return null;
+            }
+            $origin = self::origin($url);
+
+            return $origin !== null && in_array($origin, $origins, true) ? $p + ['origin' => $origin] : null;
+        };
+        $base = $allowed($page) ?? $allowed($landing);
+        if ($base === null) {
+            return null;
+        }
+        // las marcas del anuncio, tal como vinieron (sin volver a escribirlas)
+        $marks = fn (string $query) => array_values(array_filter(explode('&', $query), function (string $pair) {
+            $key = strtolower(urldecode(explode('=', $pair, 2)[0]));
+
+            return str_starts_with($key, 'utm_') || $key === 'fbclid';
+        }));
+        $q = (string) ($base['query'] ?? '');
+        if ($marks($q) === []) {
+            $fromAd = $marks((string) (parse_url((string) $landing, PHP_URL_QUERY) ?? ''));
+            $q = implode('&', array_filter([$q, ...$fromAd], fn ($x) => $x !== ''));
+        }
+
+        return $base['origin'] . ($base['path'] ?? '') . ($q !== '' ? "?{$q}" : '') . ($code !== null && $code !== '' ? "#nvf={$code}" : '');
     }
 
     /** La firma del momento en que se dibujó el formulario (para saber que no lo mandó un robot al instante). */

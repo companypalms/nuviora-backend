@@ -52,6 +52,9 @@ try {
     // candado vence antes de la vuelta siguiente); y cada mañana, cuándo vence el dominio de la tienda (avisa 30, 7 y 1 día antes)
     Schedule::command('tienda:vigilar')->everyTenMinutes()->withoutOverlapping(9)->runInBackground();
     Schedule::command('tienda:dominios')->dailyAt('06:10')->withoutOverlapping(30);
+    // El formulario sin terminar (5A, dueño 15/12/2026): 15 minutos sin tocarlo y sin pedido = «sin terminar»; un pedido de ese
+    // teléfono lo cierra; a los 7 días se borran sus datos. No le escribe a nadie
+    Schedule::command('tienda:sin-terminar')->everyMinute()->withoutOverlapping(10)->runInBackground();
     // CLIENTE (S4 + S9): «¿Te lo entregaron?» (1 a 3 horas después de cancelar lo que salió) y «Antes de recibir» (al pasar a
     // «En ruta», pago móvil). Con los interruptores apagados no manda nada
     Schedule::command('clientes:mensajes')->everyMinute()->withoutOverlapping(10)->runInBackground();

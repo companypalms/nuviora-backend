@@ -18,6 +18,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  *
  * La venta extra (dueño, 15/12/2026, «apruebo todo»): si el cliente la sumó en el formulario, cuál (extra_product_id), cuántas
  * (extra_units) y por cuánto (extra_usd, ya en total_usd).
+ *
+ * El formulario sin terminar (5A, dueño 15/12/2026): el borrador con el que volvió el cliente (draft_id), si vino con su código.
  */
 class StorefrontOrder extends Model
 {
@@ -25,7 +27,7 @@ class StorefrontOrder extends Model
         'rate', 'express_fee', 'event_id', 'visitor_id', 'landing_url', 'referrer', 'page_url', 'fbp', 'fbc', 'ip', 'user_agent',
         'capi_status', 'capi_error', 'whatsapp_opened_at', 'payment', 'purchase_mode', 'placed_capi_status', 'purchase_sent_at', 'after_hours',
         'ack_sent_at', 'confirm_due_at', 'confirm_sent_at', 'confirm_status', 'system_rate', 'placed_capi_error',
-        'extra_product_id', 'extra_units', 'extra_usd'];
+        'extra_product_id', 'extra_units', 'extra_usd', 'draft_id'];
 
     protected $casts = ['total_usd' => 'float', 'total_bs' => 'integer', 'rate' => 'float', 'express_fee' => 'float', 'units' => 'integer',
         'whatsapp_opened_at' => 'datetime', 'purchase_sent_at' => 'datetime', 'after_hours' => 'boolean', 'ack_sent_at' => 'datetime',
@@ -33,7 +35,7 @@ class StorefrontOrder extends Model
         // .234 (dueño, 14/12 y 15/12/2026): cuándo el Admin aprobó el pago con la tasa que se alejó («Aprobar el pago»)
         'rate_approved_at' => 'datetime', 'rate_approved_by' => 'integer',
         // la venta extra que sumó el cliente
-        'extra_product_id' => 'integer', 'extra_units' => 'integer', 'extra_usd' => 'float'];
+        'extra_product_id' => 'integer', 'extra_units' => 'integer', 'extra_usd' => 'float', 'draft_id' => 'integer'];
 
     /** `.168`: las formas de pago del formulario. */
     public const COD = 'cod';
@@ -48,5 +50,11 @@ class StorefrontOrder extends Model
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
+    }
+
+    /** El formulario sin terminar: el borrador con el que volvió (null si no vino con su código). */
+    public function draft(): BelongsTo
+    {
+        return $this->belongsTo(StorefrontDraft::class, 'draft_id');
     }
 }

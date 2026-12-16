@@ -50,6 +50,11 @@ use RuntimeException;
  * quitamos y vuelve a tocar el botón); ya pagado entra igual, con un aviso para la vendedora que dice por qué (se agotó, o se
  * dejó de ofrecer), o sin ella si ya no es la que vio. Va como una segunda línea de upsell sin vendedora (upsell_user_id null):
  * no da el $1 de upsell (CommissionService solo paga uno con quien lo agregó) ni le cuenta a la vendedora en «con upsell».
+ *
+ * El formulario sin terminar (5A, dueño 15/12/2026): el pedido que vuelve con su código (recover, del mismo producto y teléfono)
+ * se une a su borrador (draft_id) y, si llega sin las marcas de un anuncio, toma las del borrador para su campaña, su Purchase y
+ * «de qué anuncio vino» (no se pierde en «sin campaña»), y sus cookies de Meta si el navegador nuevo no las tiene. Los borradores
+ * de esa visita o de ese teléfono se cierran (StorefrontDrafts::ordered). Un reenvío (el mismo pedido) no une nada.
  */
 class StorefrontOrders
 {
@@ -61,7 +66,7 @@ class StorefrontOrders
     /** .242 (tienda-4): la línea de la nota de un reenvío que trajo la foto de un pago (el recuadro de la vendedora la busca). */
     public const RECEIPT_CHANGE = 'mandó la foto de un comprobante de pago (está en los comprobantes del pedido)';
 
-    public function __construct(private OrderSources $sources, private OrderIntake $intake)
+    public function __construct(private OrderSources $sources, private OrderIntake $intake, private StorefrontDrafts $drafts)
     {
     }
 
@@ -70,7 +75,7 @@ class StorefrontOrders
      *     rate: mixed, visitor: ?string, landing: ?string, referrer: ?string, page: ?string, fbp: ?string, fbc: ?string,
      *     payment?: string, account?: ?int, receipt?: ?array{bytes: string, ext: string},
      *     courier?: ?array{company: string, office_id: ?int, office_text: ?string, state: string, recipient_name: string, recipient_id: string, recipient_phone: string},
-     *     extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float} $in
+     *     extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float, recover?: ?string} $in
      * @param array{ip: ?string, ua: ?string} $meta
      * @return array{order: Order, storefront: StorefrontOrder, duplicate: bool, changed?: bool, payment?: string}
      */
@@ -130,6 +135,13 @@ class StorefrontOrders
             // La venta extra: ¿todavía se puede y la tiene el mismo almacén que lleva el pedido?
             if (!empty($in['extra'])) {
                 $in = $this->checkExtra($product, $in, $s);
+            }
+
+            // El formulario sin terminar (5A): si volvió con su código, el pedido se une a su borrador y, si llega sin las marcas
+            // del anuncio, toma las del borrador (antes de calcular su campaña: así también su Purchase sigue a su campaña)
+            $draft = $this->drafts->recovering($product, $in['recover'] ?? null, $last10);
+            if ($draft !== null) {
+                $in = ['draft' => $draft] + StorefrontDrafts::withCampaign($in, $draft);
             }
 
             // .168/.171: su producto (o su campaña) dice cuándo sale su Purchase; y si la tienda está cerrada, el cliente lo sabe
@@ -381,7 +393,7 @@ class StorefrontOrders
             'ip' => self::cut($meta['ip'] ?? null, 45), 'user_agent' => self::cut($meta['ua'] ?? null, 255),
             'payment' => $payment, 'purchase_mode' => $mode, 'after_hours' => $closed,
             'extra_product_id' => $extraProduct?->id, 'extra_units' => $extraRow?->units, 'extra_usd' => $extraUsd,
-        ]);
+        ] + (!empty($in['draft']) ? ['draft_id' => $in['draft']->id] : [])); // el formulario sin terminar: el borrador con el que volvió
         $n = (int) $front->id;
         $front->forceFill(['event_id' => StorefrontRules::eventId($n)])->save();
 
@@ -504,6 +516,12 @@ class StorefrontOrders
     /** Lo que sigue a un pedido de Shopify; si algo falla, el pedido queda guardado igual. */
     private function afterwards(Order $order, StorefrontOrder $front, array $in): void
     {
+        // El formulario sin terminar (5A): su borrador queda unido y los de esa visita o ese teléfono se cierran
+        try {
+            $this->drafts->ordered($front, $order, $in['draft'] ?? null, is_scalar($in['visitor'] ?? null) ? (string) $in['visitor'] : null, (string) $front->phone_last10);
+        } catch (\Throwable $e) {
+            report($e);
+        }
         try {
             $this->sources->record($order, StorefrontRules::sourcePayload($in['landing'] ?? null, $in['referrer'] ?? null, $in['page'] ?? null));
         } catch (\Throwable $e) {
