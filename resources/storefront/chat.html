@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Chat de ayuda de la tienda</title>
+<!--__NVC_FONT__-->
+<style>
+/*
+ * Nuviora · la ventanita del chat en las landings (proyecto «El chat flotante con IA en las landings», paso 2). La dibuja el
+ * cargador del formulario dentro de un iframe (así el píxel de Meta no ve ningún toque y el tema de Shopify no la rompe), con
+ * los colores y la letra del diseño del formulario de ese producto. Cerrada es el botón «¿Dudas?» de 64 px; abierta, la
+ * ventanita (380 × 560 en la computadora, la pantalla entera en el celular: el tamaño lo pone el cargador). Ningún texto
+ * nombra a una IA, nunca dólares ni la tasa (los textos salen del servidor: StoreChatRules::WIDGET).
+ */
+:root{--nvc-btn:#0A6CFF;--nvc-btn-text:#FFFFFF;--nvc-bg:#FFFFFF;--nvc-text:#333333;--nvc-title:#1A73E8;--nvc-label:#5F6368;--nvc-border:#D9D9D9;
+  --nvc-soft:#F3F3F3;--nvc-on:#2EA44F;--nvc-on-bg:#E3F5E8;--nvc-err:#D93025;--nvc-radius:10px;--nvc-font:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif}
+/*__NVC_VARS__*/
+:root{color-scheme:normal}
+html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden}
+*{box-sizing:border-box}
+body{font-family:var(--nvc-font),-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:var(--nvc-text);line-height:1.4;-webkit-text-size-adjust:100%}
+[hidden]{display:none!important}
+button{font-family:inherit}
+.nvc-bubble{position:absolute;right:4px;bottom:4px;width:64px;height:64px;border-radius:50%;border:0;padding:0;margin:0;background:var(--nvc-btn);
+  color:var(--nvc-btn-text);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;
+  box-shadow:0 2px 6px rgba(0,0,0,.28);font-size:11.5px;font-weight:800;line-height:1;letter-spacing:-.01em}
+.nvc-bubble svg{width:24px;height:24px;flex:none}
+.nvc-bubble:focus-visible{outline:3px solid var(--nvc-btn-text);outline-offset:-7px}
+.nvc-panel{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--nvc-bg);border:1px solid var(--nvc-border);
+  border-radius:14px;overflow:hidden}
+.nvc-panel:focus{outline:none}
+.nvc-head{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 16px;background:var(--nvc-btn);color:var(--nvc-btn-text);flex:none}
+.nvc-head h2{flex:1;min-width:0;margin:0;font-size:16px;font-weight:700}
+.nvc-x{flex:none;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:inherit;font-size:26px;line-height:1;cursor:pointer}
+.nvc-x:focus-visible{outline:2px solid var(--nvc-btn-text);outline-offset:-4px}
+.nvc-log{flex:1;min-height:0;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:10px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.nvc-me,.nvc-them{max-width:85%;padding:9px 12px;font-size:15px;white-space:pre-line;overflow-wrap:anywhere}
+.nvc-me{align-self:flex-end;background:var(--nvc-btn);color:var(--nvc-btn-text);border-radius:14px 14px 4px 14px}
+.nvc-them{align-self:flex-start;background:var(--nvc-soft);color:var(--nvc-text);border-radius:14px 14px 14px 4px}
+.nvc-typing{color:var(--nvc-label);font-style:italic}
+.nvc-quick{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 10px;flex:none}
+.nvc-q{min-height:40px;padding:8px 14px;border:1.5px solid var(--nvc-btn);border-radius:999px;background:var(--nvc-bg);color:var(--nvc-btn);
+  font-size:14px;font-weight:700;cursor:pointer}
+.nvc-q:focus-visible,.nvc-go:focus-visible,.nvc-send:focus-visible{outline:2px solid var(--nvc-text);outline-offset:2px}
+.nvc-order{margin:0 12px 10px;padding:10px 12px;border:1px solid var(--nvc-on);background:var(--nvc-on-bg);border-radius:var(--nvc-radius);font-size:13px;flex:none}
+.nvc-go{display:block;width:100%;margin-top:8px;min-height:48px;border:0;border-radius:calc(var(--nvc-radius) + 4px);background:var(--nvc-btn);
+  color:var(--nvc-btn-text);font-size:16px;font-weight:800;cursor:pointer;box-shadow:0 4px 10px rgba(0,0,0,.15)}
+.nvc-note{margin:0 12px 12px;padding:10px 12px;border-radius:var(--nvc-radius);background:var(--nvc-soft);font-size:14px;flex:none}
+.nvc-form{display:flex;gap:8px;padding:10px 12px;padding-bottom:calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--nvc-border);flex:none}
+.nvc-input{flex:1;min-width:0;font-family:inherit;font-size:16px;padding:12px;border:1px solid var(--nvc-border);border-radius:var(--nvc-radius);
+  background:#FFFFFF;color:#222222;-webkit-appearance:none;appearance:none}
+.nvc-input:focus{outline:none;border-color:var(--nvc-btn);box-shadow:0 0 0 2px var(--nvc-btn)}
+.nvc-send{flex:none;min-height:48px;padding:0 16px;border:0;border-radius:var(--nvc-radius);background:var(--nvc-btn);color:var(--nvc-btn-text);
+  font-size:15px;font-weight:700;cursor:pointer}
+.nvc-send:disabled{opacity:.55;cursor:default}
+.nvc-hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+@media (max-width:599px){.nvc-panel{border-radius:0;border:0}}
+@media (prefers-reduced-motion:no-preference){.nvc-me,.nvc-them{animation:nvc-in .22s ease-out}@keyframes nvc-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}}
+</style>
+</head>
+<body>
+<button type="button" class="nvc-bubble" aria-expanded="false" aria-controls="nvc-panel">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/><path d="M9.6 9.6a2.4 2.4 0 1 1 3.3 2.2c-.6.3-.9.8-.9 1.4M12 16.2h.01"/></svg>
+  <span class="nvc-bubble-text"></span>
+</button>
+<div class="nvc-panel" id="nvc-panel" role="dialog" aria-modal="false" aria-labelledby="nvc-title" tabindex="-1" hidden>
+  <div class="nvc-head"><h2 id="nvc-title"></h2><button type="button" class="nvc-x"><span aria-hidden="true">×</span></button></div>
+  <div class="nvc-log" role="log" aria-live="polite"></div>
+  <div class="nvc-quick" role="group"></div>
+  <div class="nvc-order" hidden><div class="nvc-order-note"></div><button type="button" class="nvc-go"></button></div>
+  <div class="nvc-note" role="status" hidden></div>
+  <form class="nvc-form" novalidate>
+    <input class="nvc-input" type="text" name="q" maxlength="400" autocomplete="off" enterkeyhint="send">
+    <button type="submit" class="nvc-send" disabled></button>
+    <div class="nvc-hp" aria-hidden="true"><input class="nvc-hp-in" name="website" tabindex="-1" autocomplete="off"></div>
+  </form>
+</div>
+<script nonce="__NVC_NONCE__">
+(function () {
+  'use strict';
+  var C = /*__NVC_CONFIG__*/null;
+  if (!C) return;
+  var T = C.texts;
+  var started = Date.now();
+  var DAY = 864e5;
+  var KEY = 'nvc:' + C.p + ':' + C.v;
+  function $(s) { return document.querySelector(s); }
+  var bubble = $('.nvc-bubble'), panel = $('.nvc-panel'), log = $('.nvc-log'), quick = $('.nvc-quick'), order = $('.nvc-order'),
+    note = $('.nvc-note'), form = $('.nvc-form'), input = $('.nvc-input'), send = $('.nvc-send'), closeBtn = $('.nvc-x'), hp = $('.nvc-hp-in');
+  var state = { open: false, busy: false, off: false, msgs: [] };
+
+  /* ---------- los textos (todos del servidor) ---------- */
+  $('.nvc-bubble-text').textContent = T.bubble;
+  bubble.setAttribute('aria-label', T.bubble_label);
+  $('#nvc-title').textContent = T.title;
+  closeBtn.setAttribute('aria-label', T.close);
+  quick.setAttribute('aria-label', T.quick_label);
+  input.setAttribute('placeholder', T.placeholder);
+  input.setAttribute('aria-label', T.placeholder);
+  send.textContent = T.send;
+  $('.nvc-order-note').textContent = T.note;
+  $('.nvc-go').textContent = T.button;
+  (T.quick || []).forEach(function (q) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'nvc-q';
+    b.textContent = q;
+    b.addEventListener('click', function () { ask(q); });
+    quick.appendChild(b);
+  });
+
+  /* ---------- la página de la tienda (solo la que puso el cargador) ---------- */
+  function tell(msg) {
+    try { window.parent.postMessage(msg, C.o); } catch (e) { /* nada */ }
+  }
+
+  /* ---------- la conversación queda 24 horas en este navegador (lo que no se pudo responder, no) ---------- */
+  function save() {
+    try {
+      var keep = state.msgs.filter(function (m) { return m.a && !m.tmp; }).slice(-30);
+      localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), msgs: keep }));
+    } catch (e) { /* sin memoria del navegador: solo esta página */ }
+  }
+  function load() {
+    try {
+      var s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (s && s.at && Date.now() - s.at < DAY && s.msgs && s.msgs.length) {
+        return s.msgs.filter(function (m) { return m && typeof m.q === 'string' && typeof m.a === 'string'; });
+      }
+    } catch (e) { /* nada */ }
+    return [];
+  }
+
+  /* ---------- dibujar ---------- */
+  function line(cls, text) {
+    var d = document.createElement('div');
+    d.className = cls;
+    d.textContent = text; // siempre texto: nunca HTML de una respuesta
+    log.appendChild(d);
+    return d;
+  }
+  function toEnd() {
+    try { log.scrollTop = log.scrollHeight; } catch (e) { /* nada */ }
+  }
+  function showOrder(on) { order.hidden = !on || C.preview; }
+  function draw() {
+    log.textContent = '';
+    line('nvc-them', String(T.hello).replace('{producto}', C.product));
+    state.msgs.forEach(function (m) { line('nvc-me', m.q); if (m.a) line('nvc-them', m.a); });
+    var last = state.msgs[state.msgs.length - 1];
+    quick.hidden = state.msgs.length > 0 || C.preview || state.off;
+    showOrder(!!(last && (last.ready || last.limit)) || state.off);
+    if (C.preview) {
+      note.textContent = T.preview;
+      note.hidden = false;
+      form.hidden = true;
+    }
+    toEnd();
+  }
+
+  /* ---------- abrir y cerrar ---------- */
+  function coarse() {
+    try { return window.matchMedia('(pointer: coarse)').matches; } catch (e) { return false; }
+  }
+  function open() {
+    if (state.open) return;
+    state.open = true;
+    bubble.setAttribute('aria-expanded', 'true');
+    tell({ nvc: 'open' });
+    // un momento: el cargador agranda la ventanita antes de dibujarla adentro
+    setTimeout(function () {
+      if (!state.open) return;
+      bubble.hidden = true;
+      panel.hidden = false;
+      toEnd();
+      try { (coarse() || form.hidden ? panel : input).focus(); } catch (e) { /* nada */ }
+    }, 40);
+  }
+  function close(focusBubble) {
+    if (!state.open) return;
+    state.open = false;
+    panel.hidden = true;
+    bubble.hidden = false;
+    bubble.setAttribute('aria-expanded', 'false');
+    if (focusBubble) {
+      try { bubble.focus(); } catch (e) { /* nada */ }
+    }
+  }
+  bubble.addEventListener('click', open);
+  closeBtn.addEventListener('click', function () { close(true); tell({ nvc: 'close' }); });
+  document.addEventListener('keydown', function (e) {
+    if ((e.key === 'Escape' || e.key === 'Esc') && state.open) { close(true); tell({ nvc: 'close' }); }
+  });
+  // «Hacer mi pedido»: el cargador achica la ventanita, baja al formulario y pone el cursor en el nombre
+  $('.nvc-go').addEventListener('click', function () { close(false); tell({ nvc: 'order' }); });
+
+  /* ---------- preguntar ---------- */
+  input.addEventListener('input', function () { send.disabled = state.busy || !input.value.trim(); });
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    ask(input.value);
+  });
+  function ask(q) {
+    q = String(q || '').trim();
+    if (!q || state.busy || state.off || C.preview) return;
+    state.busy = true;
+    var m = { q: q, a: '' };
+    state.msgs.push(m);
+    quick.hidden = true;
+    showOrder(false);
+    line('nvc-me', q);
+    var typing = line('nvc-them nvc-typing', T.typing);
+    input.value = '';
+    send.disabled = true;
+    toEnd();
+    // la firma de la ventanita pide unos segundos desde que se abrió la página (como el formulario contra los robots)
+    var wait = Math.max(0, (Number(C.wait || 3) + 0.5) * 1000 - (Date.now() - started));
+    setTimeout(function () { post(m, typing); }, wait);
+  }
+  function post(m, typing) {
+    var body = JSON.stringify({ p: C.p, v: C.v, q: m.q, ts: C.ts, sig: C.sig, hp: hp.value, tasa: C.tasa, url: C.url });
+    fetch('/tienda/chat', { method: 'POST', body: body, headers: { 'Content-Type': 'text/plain' } })
+      .then(function (r) {
+        return r.json().then(function (j) { return { s: r.status, j: j || {} }; }, function () { return { s: r.status, j: {} }; });
+      })
+      .then(function (r) {
+        if (r.s === 200 && r.j.ok && typeof r.j.answer === 'string') return answer(m, typing, r.j.answer, { ready: !!r.j.ready, limit: !!r.j.limit });
+        if (r.s === 429) return answer(m, typing, T.wait, { tmp: true });
+        if (r.s === 422 && r.j.expired) return renew(m);
+        if (r.j.off) { state.off = true; return answer(m, typing, T.off, { tmp: true }); }
+        answer(m, typing, T.failed, { tmp: true });
+      })
+      .catch(function () { answer(m, typing, T.failed, { tmp: true }); });
+  }
+  function answer(m, typing, text, o) {
+    state.busy = false;
+    m.a = text;
+    m.ready = !!o.ready;
+    m.limit = !!o.limit;
+    m.tmp = !!o.tmp;
+    typing.className = 'nvc-them';
+    typing.textContent = text;
+    // lo que no se pudo responder no queda guardado y la pregunta vuelve a la caja, para mandarla otra vez
+    if (m.tmp && !state.off && !input.value) input.value = m.q;
+    if (state.off) form.hidden = true;
+    send.disabled = state.off || !input.value.trim();
+    showOrder(m.ready || m.limit || state.off);
+    save();
+    toEnd();
+  }
+  // La ventanita lleva más de un día abierta: se vuelve a abrir con una firma nueva y con la pregunta en la caja
+  function renew(m) {
+    try {
+      state.msgs.pop();
+      save();
+      sessionStorage.setItem(KEY + ':q', JSON.stringify({ q: m.q, at: Date.now() }));
+    } catch (e) { /* nada */ }
+    location.reload();
+  }
+
+  /* ---------- al empezar ---------- */
+  state.msgs = load();
+  draw();
+  try {
+    var pending = JSON.parse(sessionStorage.getItem(KEY + ':q') || 'null');
+    sessionStorage.removeItem(KEY + ':q');
+    if (pending && pending.q && Date.now() - pending.at < 120000) {
+      input.value = String(pending.q).slice(0, 400);
+      send.disabled = false;
+      open();
+    }
+  } catch (e) { /* nada */ }
+})();
+</script>
+</body>
+</html>

@@ -47,6 +47,16 @@
  * este navegador (producto, talla y ciudad; la encomienda, en la ciudad de donde sale), sin datos personales. Tocarla no es
  * «empezaron» ni manda el InitiateCheckout. Lo que solo no alcanza para la oferta elegida sigue como antes (sin tocar ni
  * contar). Un servidor de antes no lo manda, y apagado, todo como antes. La vista previa lo muestra y no cuenta nada.
+ * El chat en las landings (proyecto 3, paso 2; dueño 15/12/2026, «apruebo todo»): con cfg.chat.on, después de dibujar el
+ * formulario sale el botón «¿Dudas?» abajo a la derecha, dentro de un iframe del sistema (el píxel de Meta no ve ningún toque
+ * del chat y el tema no lo rompe), cargado cuando la página ya terminó. Con «la mitad» (cfg.chat.mode = half), cada visitante
+ * cae una sola vez al azar en «con chat» o «sin chat» (guardado en el navegador, por producto) y se cuenta (chat_on o
+ * chat_off, una vez por visita); con «todos», siempre con chat y sin contar; ?nvf_chat=si|no lo fuerza para probar y no
+ * cuenta. Solo escucha los mensajes de su propio servidor: «abrir» y «cerrar» cambian su tamaño (380 × 560 en la computadora,
+ * la pantalla entera en el celular) y «Hacer mi pedido» lo achica, baja al formulario y pone el cursor en el nombre. Va encima
+ * de la barra fija del tema si la hay y se esconde mientras taparía «CONFIRMAR PEDIDO». Si el formulario cae a Releasit, el
+ * botón se va. El pedido lleva chat_g (el lado) y chat_v (su visitante del chat). En la vista previa sale y, al tocarlo, la
+ * ventanita manda a «Pruébalo». Si algo del chat falla, el formulario sigue como antes.
  */
 (function () {
   'use strict';
@@ -253,12 +263,184 @@
   }
   function fallback(reason) {
     try {
+      chatRemove(); // el chat en las landings: sin nuestro formulario, tampoco el botón «¿Dudas?»
       if (hideStyle && hideStyle.parentNode) hideStyle.parentNode.removeChild(hideStyle);
       if (root && root.parentNode) root.parentNode.removeChild(root);
       track('fallback');
       flush();
       var r = document.querySelector(RELEASIT);
       if (r && reason === 'send') r.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { /* nada */ }
+  }
+
+  /* ---------- el chat en la landing: el botón «¿Dudas?» (proyecto 3, paso 2) ---------- */
+  // frame: el iframe; group: on u off (con «la mitad»; si no, null); open: abierta; bar: la barra fija del tema; cover: taparía
+  // «CONFIRMAR PEDIDO»
+  var chat = { frame: null, group: null, visitor: null, open: false, opened: false, bar: 0, cover: false, timer: null };
+  function chatOrigin() {
+    try { return new URL(BASE, location.href).origin; } catch (e) { return ''; }
+  }
+  // ?nvf_chat=si|no: lo fuerza para probar (no cuenta en «¿Vende más con el chat?»)
+  function chatForced() {
+    var m = /[?&]nvf_chat=(si|no)(?:&|$)/.exec(location.search);
+    return m ? m[1] : null;
+  }
+  // Con «la mitad»: al azar una sola vez por producto, guardado en este navegador (sin memoria, al azar en cada visita)
+  function chatGroup() {
+    var all = store('nvf_chat');
+    all = all && typeof all === 'object' ? all : {};
+    var g = all[P];
+    if (g !== 'on' && g !== 'off') {
+      g = Math.random() < 0.5 ? 'on' : 'off';
+      all[P] = g;
+      store('nvf_chat', all);
+    }
+    return g;
+  }
+  // Después de dibujar el formulario: el lado de la visita y, si le toca, el botón (cuando la página ya terminó de cargar)
+  function chatStart() {
+    try {
+      var c = cfg && cfg.chat;
+      if (!c || !c.on || !root) return;
+      var forced = PREVIEW ? 'si' : chatForced();
+      var group = !forced && c.mode === 'half' ? chatGroup() : null;
+      chat.group = group;
+      chat.visitor = visitor || ('p' + Math.random().toString(36).slice(2) + Date.now().toString(36));
+      if (group) track(group === 'on' ? 'chat_on' : 'chat_off');
+      if (forced ? forced !== 'si' : group === 'off') return;
+      if (document.readyState === 'complete') setTimeout(chatFrame, 0);
+      else window.addEventListener('load', chatFrame);
+    } catch (e) { chatRemove(); }
+  }
+  function chatFrame() {
+    try {
+      if (chat.frame || !root || !root.parentNode) return; // el formulario ya no está (Releasit): no hay chat
+      var o = window.origin && window.origin !== 'null' ? window.origin : location.origin; // la vista previa es un srcdoc
+      var f = document.createElement('iframe');
+      f.src = BASE + '/tienda/chat?p=' + encodeURIComponent(P) + '&v=' + encodeURIComponent(chat.visitor) + '&o=' + encodeURIComponent(o)
+        + '&tasa=' + encodeURIComponent(RATE) + '&url=' + encodeURIComponent(String(location.href).split('#')[0]) + (PREVIEW ? '&prueba=1' : '');
+      f.title = (cfg.chat && cfg.chat.title) || '';
+      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+      f.setAttribute('allowtransparency', 'true');
+      f.setAttribute('data-nvf-chat', '1');
+      chat.frame = f;
+      chat.bar = chatBar();
+      chatSize();
+      document.body.appendChild(f);
+      window.addEventListener('message', chatMessage);
+      window.addEventListener('resize', chatLater);
+      window.addEventListener('scroll', chatLater, { passive: true });
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', chatSize);
+        window.visualViewport.addEventListener('scroll', chatSize);
+      }
+      chatLater();
+    } catch (e) { chatRemove(); }
+  }
+  // El tamaño y el lugar: cerrado, el botón (72 px con su sombra) a 16 px del borde, encima de la barra fija del tema; abierto,
+  // 380 × 560 en la computadora y la pantalla entera en el celular (lo que se ve, también con el teclado abierto)
+  function chatSize() {
+    var f = chat.frame;
+    if (!f) return;
+    try {
+      var vv = window.visualViewport;
+      var w = window.innerWidth || document.documentElement.clientWidth || 0;
+      var h = vv ? vv.height : (window.innerHeight || 0);
+      var css = 'position:fixed;z-index:2147483000;border:0;margin:0;padding:0;background:transparent;color-scheme:normal;display:block;'
+        + 'max-width:none;max-height:none;min-width:0;min-height:0;box-shadow:none;opacity:1;transform:none;';
+      if (chat.open && w < 600) {
+        css += 'left:0;right:auto;bottom:auto;top:' + Math.round(vv ? vv.offsetTop : 0) + 'px;width:' + w + 'px;height:' + Math.round(h) + 'px;visibility:visible;';
+      } else if (chat.open) {
+        css += 'left:auto;top:auto;right:16px;bottom:' + (16 + chat.bar) + 'px;width:380px;height:' + Math.max(320, Math.min(560, Math.round(h) - 32 - chat.bar)) + 'px;visibility:visible;';
+      } else {
+        css += 'left:auto;top:auto;right:12px;bottom:' + (12 + chat.bar) + 'px;width:72px;height:72px;'
+          + (chat.cover ? 'visibility:hidden;pointer-events:none;' : 'visibility:visible;');
+      }
+      f.style.cssText = css.replace(/;/g, ' !important;');
+    } catch (e) { /* nada */ }
+  }
+  // Al mover la página o cambiar su tamaño, cada 250 ms como mucho: la barra fija del tema y si taparía «CONFIRMAR PEDIDO»
+  function chatLater() {
+    if (chat.timer) return;
+    chat.timer = setTimeout(function () {
+      chat.timer = null;
+      chat.bar = chatBar();
+      chat.cover = chatCovers();
+      chatSize();
+    }, 250);
+  }
+  // La barra fija del tema (por ejemplo, la de «Agregar al carrito»): lo que está pegado abajo de la pantalla
+  function chatBar() {
+    try {
+      if (!document.elementsFromPoint) return 0;
+      var h = window.innerHeight, w = window.innerWidth, best = 0;
+      [w - 40, Math.round(w / 2), 40].forEach(function (x) {
+        var list = Array.prototype.slice.call(document.elementsFromPoint(x, h - 3), 0, 4);
+        list.forEach(function (n) {
+          for (var e = n; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+            if (e === chat.frame) return;
+            var pos = window.getComputedStyle(e).position;
+            if (pos === 'fixed' || pos === 'sticky') {
+              var r = e.getBoundingClientRect();
+              if (r.bottom >= h - 4 && r.height > 0 && r.height < h * 0.35) best = Math.max(best, Math.round(h - r.top));
+              return;
+            }
+          }
+        });
+      });
+      return Math.min(best, 160);
+    } catch (e) { return 0; }
+  }
+  // ¿El botón cerrado taparía «CONFIRMAR PEDIDO» (o el botón de WhatsApp de después)? Entonces se esconde mientras tanto
+  function chatCovers() {
+    try {
+      if (!root || !root.querySelectorAll) return false;
+      var h = window.innerHeight, w = window.innerWidth;
+      var box = { left: w - 84, right: w - 12, top: h - 84 - chat.bar, bottom: h - 12 - chat.bar };
+      var list = root.querySelectorAll('.nvf-btn, .nvf-contact, .nvf-done a');
+      for (var i = 0; i < list.length; i++) {
+        var r = list[i].getBoundingClientRect();
+        if (r.width && r.height && r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top) return true;
+      }
+      return false;
+    } catch (e) { return false; }
+  }
+  // Solo los mensajes de su ventanita (su servidor y su iframe): abrir, cerrar y «Hacer mi pedido»
+  function chatMessage(e) {
+    try {
+      if (!chat.frame || e.source !== chat.frame.contentWindow || e.origin !== chatOrigin()) return;
+      var d = e.data || {};
+      if (d.nvc === 'open') {
+        chat.open = true;
+        if (!chat.opened) { chat.opened = true; track('chat_open'); }
+        chatSize();
+      } else if (d.nvc === 'close') {
+        chat.open = false;
+        chatSize();
+      } else if (d.nvc === 'order') {
+        chat.open = false;
+        chatSize();
+        chatToForm();
+      }
+    } catch (err) { /* nada */ }
+  }
+  // «Hacer mi pedido»: baja al formulario y pone el cursor en el nombre (si ya pidió, solo baja a lo que dice su pedido)
+  function chatToForm() {
+    try {
+      var mount = document.getElementById('nuviora-pedido');
+      var name = document.getElementById('nvf-name');
+      if (name && name.focus) name.focus({ preventScroll: true });
+      if (mount && mount.scrollIntoView) mount.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { /* nada */ }
+  }
+  function chatRemove() {
+    try {
+      if (chat.frame && chat.frame.parentNode) chat.frame.parentNode.removeChild(chat.frame);
+      chat.frame = null;
+      window.removeEventListener('message', chatMessage);
+      window.removeEventListener('resize', chatLater);
+      window.removeEventListener('scroll', chatLater);
+      window.removeEventListener('load', chatFrame);
     } catch (e) { /* nada */ }
   }
 
@@ -1174,6 +1356,11 @@
         // el formulario sin terminar: el código con el que volvió (el servidor revisa que sea suyo)
         recover: recoverCode
       };
+      // el chat en las landings: de qué lado de la comparación venía y su visitante del chat (solo si el chat está en el producto)
+      if (cfg.chat) {
+        payload.chat_g = chat.group;
+        payload.chat_v = chat.visitor;
+      }
       draftHold(true);
       if (Date.now() - cfgAt > 23 * 3600 * 1000) { renew(payload); return; }
       send(payload, 0, false);
@@ -1520,7 +1707,9 @@
           hideReleasit();
         } catch (e) {
           fallback('render');
+          return;
         }
+        chatStart(); // el chat en las landings: solo con el formulario ya dibujado
       })
       .catch(function () { clearTimeout(timer); fallback('load'); });
   }
