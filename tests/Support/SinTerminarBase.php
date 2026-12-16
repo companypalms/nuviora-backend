@@ -52,6 +52,9 @@ final class SinTerminarBase
             $t->timestamp('last_message_at')->nullable(), $t->boolean('is_manual_bucket')->default(false), $t->timestamps()]);
         Schema::create('daily_agent_rosters', fn ($t) => [$t->id(), $t->date('date'), $t->unsignedBigInteger('agent_id'), $t->unsignedBigInteger('shop_id'),
             $t->boolean('is_active')->default(true), $t->boolean('is_whatsapp_active')->default(false), $t->timestamps()]);
+        // las plantillas del panel (/send las busca por su nombre o su etiqueta)
+        Schema::create('whatsapp_templates', fn ($t) => [$t->id(), $t->string('name')->unique(), $t->string('label'), $t->text('body'), $t->string('language')->nullable(),
+            $t->boolean('is_official')->default(false), $t->boolean('visible_to_sellers')->default(true), $t->json('meta_components')->nullable(), $t->timestamps()]);
         Schema::create('webhooks', fn ($t) => [$t->id(), $t->string('name'), $t->string('url'), $t->string('event_type')->default('order.status_changed'),
             $t->unsignedBigInteger('status_id')->nullable(), $t->boolean('is_active')->default(true), $t->timestamps()]);
         (require database_path('migrations/2026_12_15_235800_create_whatsapp_opt_outs.php'))->up();

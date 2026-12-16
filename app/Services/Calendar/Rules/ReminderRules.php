@@ -114,12 +114,12 @@ final class ReminderRules
             'link' => '/por-aprobar',
         ],
         // El formulario sin terminar (5B, dueño 15/12/2026): solo lo que pide tu mano, el día que pasa (ninguna tarea diaria): el
-        // freno que apagó los mensajes, una plantilla que Meta pausó y el veredicto del grupo sin mensajes. Lo lee
+        // freno que apagó los mensajes, una plantilla que Meta pausó, n8n que no manda y el veredicto del grupo sin mensajes. Lo lee
         // Storefront\AbandonedMessages::alerts; lo marca el dueño
         'abandoned_messages' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => false,
             'title' => 'Mensajes del formulario sin terminar',
-            'help' => 'Los mensajes de WhatsApp a quien dejó el formulario de la tienda sin terminar. Solo sale el día que se apagaron solos (muchos «No, gracias» o la nota de tu número en Meta bajó), que Meta pausó una de sus plantillas o que el grupo sin mensajes dio su veredicto. Lo decides en «Formulario de la tienda» › «Formularios sin terminar».',
+            'help' => 'Los mensajes de WhatsApp a quien dejó el formulario de la tienda sin terminar. Solo sale el día que se apagaron solos (muchos «No, gracias» o la nota de tu número en Meta bajó), que Meta pausó una de sus plantillas, que n8n no está mandando (prendidos, pero sin el flujo conectado o sin mandar) o que el grupo sin mensajes dio su veredicto. Lo decides en «Formulario de la tienda» › «Formularios sin terminar».',
             'link' => '/formulario-tienda',
         ],
         // .161: los clientes del chat de la tienda que dejaron su WhatsApp (solo sale si hay alguno esperando)
@@ -727,9 +727,10 @@ final class ReminderRules
                 }
                 $kinds = array_column($alerts, 'kind');
                 $out['title'] = in_array('brake', $kinds, true) ? 'Los mensajes del formulario sin terminar se apagaron solos'
-                    : (in_array('template', $kinds, true) ? 'Meta pausó una plantilla del formulario sin terminar' : 'El veredicto de los mensajes del formulario sin terminar');
+                    : (in_array('n8n', $kinds, true) ? 'n8n no está mandando los mensajes del formulario sin terminar'
+                    : (in_array('template', $kinds, true) ? 'Meta pausó una plantilla del formulario sin terminar' : 'El veredicto de los mensajes del formulario sin terminar'));
                 $out['details'] = implode(' ', array_column($alerts, 'text'));
-                $out['lines'] = array_map(fn (array $a) => ['label' => match ($a['kind']) { 'brake' => 'El freno', 'template' => 'Plantilla', default => 'Veredicto' },
+                $out['lines'] = array_map(fn (array $a) => ['label' => match ($a['kind']) { 'brake' => 'El freno', 'n8n' => 'n8n', 'template' => 'Plantilla', default => 'Veredicto' },
                     'value' => '', 'note' => $a['text']], $alerts);
                 $out['actions'] = [['label' => in_array('brake', $kinds, true) ? 'Dejar apagado o volver a prender' : 'Ver la tarjeta', 'link' => $rule['link']]];
                 break;

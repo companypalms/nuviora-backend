@@ -617,11 +617,12 @@ describe('el veredicto (pregunta 3)', function () {
         foreach (range(1, 100) as $i) {
             Base::borrador(['code' => Base::codigo(false, $i * 19), 'status' => $i <= 20 ? StorefrontDraft::RECUPERADO : StorefrontDraft::SIN_TERMINAR,
                 'abandoned_at' => $old, 'notified_at' => $old, 'phone_last10' => null, 'phone' => null, 'order_id' => $i <= 20 ? 990 : null,
-                'ordered_at' => $i <= 20 ? $old->copy()->addDay() : null]);
+                'ordered_at' => $i <= 20 ? $old->copy()->addDay() : null,
+                'sent' => [['n' => 1, 'template' => 'formulario_sin_terminar_1', 'message_id' => null, 'wa_id' => "wamid.v{$i}", 'at' => $old->copy()->addMinutes(20)->toDateTimeString()]]]);
         }
 
         $v = app(AbandonedMessages::class)->verdict();
-        expect($v)->toMatchArray(['ready' => true, 'control' => 50, 'control_back' => 5, 'messaged' => 100, 'messaged_back' => 20, 'per_100' => 10, 'better' => true]);
+        expect($v)->toMatchArray(['ready' => true, 'control' => 50, 'control_back' => 5, 'messaged' => 100, 'messaged_sent' => 100, 'messaged_back' => 20, 'per_100' => 10, 'better' => true]);
 
         Artisan::call('tienda:sin-terminar');
         $alerts = app(AbandonedMessages::class)->alerts();
@@ -677,5 +678,145 @@ describe('el pedido recuperado', function () {
         $saved = app(StorefrontDrafts::class)->save(\App\Models\Product::find(7), ['name' => 'María José Pérez', 'phone' => '04141234567', 'visitor' => 'v-nuevo', 'city' => 2]);
 
         expect($saved->id)->toBe($d->id)->and($saved->status)->toBe('control')->and(StorefrontDraft::count())->toBe(1);
+    });
+});
+
+// La revisión de la 5B: lo que se podía escapar (sus plantillas sin «borrador», el grupo sin mensajes por otro formulario, el
+// candado por teléfono, prenderlo sin el flujo conectado y n8n que no manda).
+describe('la revisión: nada se escapa', function () {
+    it('sin «borrador» (o con él vacío), sus 2 plantillas no salen por el camino de siempre: 409, nada a Meta y ningún «Cliente Externo»', function (array $x, bool $on) {
+        if ($on) {
+            Base::prender();
+        }
+        DB::table('whatsapp_templates')->insert(['name' => 'formulario_sin_terminar_2', 'label' => 'Formulario sin terminar (2)', 'body' => 'x',
+            'created_at' => now(), 'updated_at' => now()]);
+
+        $this->withHeader('X-API-KEY', 'clave-de-prueba')->postJson('/api/external/whatsapp/send', $x + ['phone' => '584141234567'])
+            ->assertStatus(409)->assertJson(['success' => false, 'motivo' => 'falta_borrador']);
+
+        expect(st5bMetaSends())->toBe([])->and(Client::count())->toBe(0)->and(WhatsappMessage::count())->toBe(0);
+    })->with([
+        'apagado, en «template»' => [['template' => ['name' => 'formulario_sin_terminar_1', 'language' => ['code' => 'es']]], false],
+        'prendido, en «template_name»' => [['template_name' => 'formulario_sin_terminar_2'], true],
+        'con «borrador» vacío' => [['borrador' => '', 'template' => ['name' => 'formulario_sin_terminar_1']], true],
+        'con espacios y mayúsculas' => [['template_name' => 'Formulario Sin Terminar 1'], true],
+        'por la etiqueta del panel' => [['template_name' => 'Formulario sin terminar (2)'], false],
+        'con un archivo' => [['template_name' => 'formulario_sin_terminar_1', 'media' => ['https://archivos.prueba.test/a.jpg']], true],
+    ]);
+
+    it('las demás plantillas siguen saliendo por el camino de siempre (sin «borrador»)', function () {
+        $this->withHeader('X-API-KEY', 'clave-de-prueba')->postJson('/api/external/whatsapp/send', [
+            'phone' => '584141234567', 'template' => ['name' => 'confirmacion_pedido', 'language' => ['code' => 'es']],
+        ])->assertCreated();
+
+        expect(st5bMetaSends())->toHaveCount(1)->and(st5bMetaSends()[0]['template']['name'])->toBe('confirmacion_pedido');
+    });
+
+    it('una persona, un solo grupo: quien está en el grupo sin mensajes no recibe nada por otro formulario de su teléfono (7 días)', function () {
+        Base::prender();
+        $a = Base::borrador(['code' => Base::codigo(true)]);
+        expect(app(AbandonedMessages::class)->onAbandoned($a))->toBe('control');
+
+        Carbon::setTestNow(now()->addHour());
+        $b = Base::borrador(['code' => Base::codigo(false, 300), 'abandoned_at' => now()->subMinute(), 'created_at' => now()->subMinutes(20)]);
+
+        expect(app(AbandonedMessages::class)->onAbandoned($b))->toBeNull()
+            ->and($b->fresh()->status)->toBe('sin_terminar')->and($b->fresh()->notified_at)->toBeNull()
+            ->and(st5bWhy($b))->toBe('control');
+        st5bSend($this, $b)->assertStatus(409)->assertJson(['success' => false, 'motivo' => 'control']);
+        expect(st5bMetaSends())->toBe([])->and($a->fresh()->status)->toBe('control');
+        Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), 'n8n.prueba.test'));
+
+        // pasados los 7 días, otro formulario de ese teléfono sí
+        Carbon::setTestNow('2026-12-23 10:00:00');
+        $c = Base::borrador(['code' => Base::codigo(false, 600)]);
+        expect(app(AbandonedMessages::class)->onAbandoned($c))->toBe('avisado');
+    });
+
+    it('y al revés: si a su teléfono ya se le avisó a n8n por otro formulario, este no entra al grupo sin mensajes', function () {
+        Base::prender();
+        $b = Base::borrador(['code' => Base::codigo(false)]);
+        expect(app(AbandonedMessages::class)->onAbandoned($b))->toBe('avisado');
+
+        Carbon::setTestNow(now()->addHour());
+        $a = Base::borrador(['code' => Base::codigo(true), 'abandoned_at' => now()->subMinute(), 'created_at' => now()->subMinutes(20)]);
+
+        expect(app(AbandonedMessages::class)->onAbandoned($a))->toBe('avisado')->and($a->fresh()->status)->toBe('sin_terminar')
+            ->and(StorefrontDraft::where('status', StorefrontDraft::CONTROL)->count())->toBe(0);
+    });
+
+    it('el candado del envío es por teléfono: 2 formularios del mismo teléfono no salen a la vez', function () {
+        $a = Base::borrador();
+        $b = Base::borrador(['code' => Base::codigo(false, 300)]);
+        $c = Base::borrador(['code' => Base::codigo(false, 600), 'phone_last10' => '4242223344', 'phone' => '+584242223344']);
+
+        expect(AbandonedMessages::lockKey($a))->toBe('abandoned-send:4141234567')->and(AbandonedMessages::lockKey($b))->toBe(AbandonedMessages::lockKey($a))
+            ->and(AbandonedMessages::lockKey($c))->toBe('abandoned-send:4242223344');
+    });
+
+    it('no se prende sin la integración «Formulario sin terminar» activa en «Webhooks (n8n)»', function () {
+        Sanctum::actingAs(\App\Models\User::find(1));
+        StorefrontCatalog::saveSettings(['abandoned_on' => true]);
+        DB::table('webhooks')->update(['is_active' => false]);
+
+        $this->putJson('/api/store-form/sin-terminar', ['whatsapp_on' => true])->assertStatus(422)->assertJsonFragment(['message' => 'Primero conecta el flujo de n8n: en «Webhooks (n8n)» › «Añadir Integración», con el evento «Formulario sin terminar» y la dirección de su primer paso. Sin eso, n8n no se entera y no le sale nada a nadie.']);
+        expect(StorefrontCatalog::settings()['abandoned_whatsapp_on'])->toBeFalse();
+
+        DB::table('webhooks')->update(['is_active' => true]);
+        $this->putJson('/api/store-form/sin-terminar', ['whatsapp_on' => true])->assertOk();
+        expect(StorefrontCatalog::settings()['abandoned_whatsapp_on'])->toBeTrue();
+    });
+
+    it('si después quitan la integración: no se avisa ni se sortea (nadie entra a los grupos), y la tarjeta y «Tu día» lo dicen', function () {
+        Base::prender();
+        DB::table('webhooks')->delete();
+        $d = Base::borrador(['code' => Base::codigo(true)]);
+        $e = Base::borrador(['code' => Base::codigo(false, 300), 'phone_last10' => '4242223344', 'phone' => '+584242223344']);
+        $m = app(AbandonedMessages::class);
+
+        expect($m->onAbandoned($d))->toBeNull()->and($m->onAbandoned($e))->toBeNull()
+            ->and(StorefrontDraft::whereNotNull('notified_at')->orWhere('status', StorefrontDraft::CONTROL)->count())->toBe(0)
+            ->and($m->card([7])['n8n'])->toBe(['connected' => false, 'stuck' => 0])
+            ->and($m->alerts())->toBe([['kind' => 'n8n', 'text' => 'Están prendidos, pero en «Webhooks (n8n)» no hay ninguna integración activa con el evento «Formulario sin terminar»: n8n no se entera y no le sale nada a nadie.']]);
+        $o = ReminderRules::occurrence('abandoned_messages', '2026-12-15', '2026-12-15', ['abandoned_messages' => $m->alerts()]);
+        expect($o['title'])->toBe('n8n no está mandando los mensajes del formulario sin terminar')->and($o['lines'][0]['label'])->toBe('n8n');
+    });
+
+    it('n8n no está mandando: un avisado en horario hace más de 1 hora sin su mensaje 1 sale en la tarjeta y en «Tu día»; de noche, no', function () {
+        Base::prender();
+        $d = Base::borrador(['notified_at' => now()]);
+        $m = app(AbandonedMessages::class);
+
+        Carbon::setTestNow('2026-12-15 10:45:00');
+        expect($m->stuck())->toBe(0); // todavía no pasa 1 hora
+
+        Carbon::setTestNow('2026-12-15 11:05:00');
+        expect($m->stuck())->toBe(1)->and($m->card([7])['n8n'])->toBe(['connected' => true, 'stuck' => 1])
+            ->and($m->alerts())->toBe([['kind' => 'n8n', 'text' => 'n8n no está mandando: 1 formulario avisado en horario hace más de 1 hora no recibió el mensaje 1. Mira en n8n que el flujo «formulario sin terminar» esté activo y con la clave («Executions» dice por qué).']]);
+
+        // le salió: todo bien
+        st5bSent($d, 1, '2026-12-15 10:10:00');
+        expect($m->stuck())->toBe(0)->and($m->alerts())->toBe([]);
+
+        // de noche el mensaje 1 sale al abrir: no es que n8n no mande
+        Base::borrador(['code' => Base::codigo(false, 300), 'phone_last10' => '4242223344', 'phone' => '+584242223344',
+            'notified_at' => '2026-12-15 20:30:00', 'abandoned_at' => '2026-12-15 20:29:00', 'created_at' => '2026-12-15 20:10:00']);
+        Carbon::setTestNow('2026-12-15 22:00:00');
+        expect($m->stuck())->toBe(0);
+    });
+
+    it('el veredicto no queda listo si al grupo con mensaje nunca le salió ninguno (n8n no mandaba)', function () {
+        Base::prender();
+        $old = now()->subDays(10);
+        foreach (range(1, 50) as $i) {
+            Base::borrador(['code' => Base::codigo(true, $i * 17), 'status' => StorefrontDraft::CONTROL, 'abandoned_at' => $old, 'phone_last10' => null, 'phone' => null]);
+        }
+        foreach (range(1, 10) as $i) {
+            Base::borrador(['code' => Base::codigo(false, $i * 19), 'abandoned_at' => $old, 'notified_at' => $old, 'phone_last10' => null, 'phone' => null]);
+        }
+
+        expect(app(AbandonedMessages::class)->verdict())->toMatchArray(['ready' => false, 'control' => 50, 'messaged' => 10, 'messaged_sent' => 0, 'per_100' => null]);
+        Artisan::call('tienda:sin-terminar');
+        expect(StorefrontCatalog::settings()['abandoned_verdict_at'])->toBeNull();
     });
 });

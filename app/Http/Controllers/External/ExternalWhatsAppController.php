@@ -53,12 +53,19 @@ class ExternalWhatsAppController extends Controller
 
         // El formulario sin terminar (5B): el sistema tiene la última palabra (también el horario, los domingos y los feriados)
         // y nunca crea «Cliente Externo». Si no puede, 409 con el motivo y no sale nada
+        $template = $request->input('template_name') ?? (is_array($request->input('template')) ? ($request->input('template')['name'] ?? null) : null);
         if ($request->filled('borrador')) {
-            $template = $request->input('template_name') ?? (is_array($request->input('template')) ? ($request->input('template')['name'] ?? null) : null);
             [$code, $payload] = app(\App\Services\Storefront\AbandonedMessages::class)
                 ->send((string) $request->input('borrador'), is_string($template) ? $template : null, $request->input('phone') ?? $request->input('to'));
 
             return response()->json($payload, $code);
+        }
+        // Sus 2 plantillas nunca salen por el camino de siempre (sin «borrador», o con él vacío): ahí no se mira el interruptor,
+        // «No, gracias», el horario ni el tope, y se crearía «Cliente Externo». Si alguien cambia el paso «Enviar» en n8n u otro
+        // flujo usa esas plantillas: 409 y no sale nada (ni se crea el cliente)
+        if (is_string($template) && \App\Services\Storefront\AbandonedMessages::isOwnTemplate($template)) {
+            return response()->json(['success' => false, 'motivo' => 'falta_borrador',
+                'motivo_texto' => \App\Services\Storefront\AbandonedMessages::REASONS['falta_borrador']], 409);
         }
 
         // Resolve message_type — default is automated (templates/n8n automations)

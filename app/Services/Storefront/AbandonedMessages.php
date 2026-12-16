@@ -11,8 +11,10 @@ use App\Models\Setting;
 use App\Models\StorefrontDraft;
 use App\Models\StorefrontOrder;
 use App\Models\User;
+use App\Models\Webhook;
 use App\Models\WhatsappMessage;
 use App\Models\WhatsappOptOut;
+use App\Models\WhatsappTemplate;
 use App\Services\Agencies\WorkingHours;
 use App\Services\Clients\ClientTemplates;
 use App\Services\Clients\DeliveryQuestion;
@@ -137,7 +139,13 @@ final class AbandonedMessages
         'control' => 'le tocó el grupo sin mensajes (para comparar)',
         'otro_telefono' => 'el teléfono no es el del formulario',
         'plantilla_desconocida' => 'esa no es una plantilla del formulario sin terminar',
+        'falta_borrador' => 'falta el código del formulario («borrador»): estas plantillas solo salen si el sistema dice que sí',
     ];
+
+    /** Después de cuánto, un avisado en horario sin su mensaje 1 quiere decir que n8n no está mandando (y hasta cuándo se mira). */
+    public const STUCK_MINUTES = 60;
+
+    public const STUCK_HOURS = 6;
 
     public function __construct(private ClientTemplates $templates)
     {
@@ -171,16 +179,42 @@ final class AbandonedMessages
         return array_column(self::TEMPLATES, 'name');
     }
 
+    /**
+     * Si lo que pide n8n en /send es una de estas 2 plantillas, como sea que venga escrita: su nombre, con espacios o mayúsculas,
+     * o la etiqueta del panel (las mismas 3 formas con las que /send busca la plantilla). Sin «borrador», no sale.
+     */
+    public static function isOwnTemplate(?string $name): bool
+    {
+        $name = trim((string) $name);
+        if ($name === '') {
+            return false;
+        }
+        $normalized = strtolower(str_replace(' ', '_', $name));
+        if (self::isTemplate($name) || self::isTemplate($normalized)) {
+            return true;
+        }
+        $found = WhatsappTemplate::where('name', $normalized)->orWhere('name', $name)->orWhere('label', $name)->pluck('name')->all();
+
+        return array_intersect($found, self::names()) !== [];
+    }
+
+    /** Si hay una integración activa con el evento «Formulario sin terminar» en «Webhooks (n8n)» (sin ella, n8n no se entera). */
+    public static function connected(): bool
+    {
+        return Webhook::where('event_type', 'storefront.abandoned')->where('is_active', true)->exists();
+    }
+
     // ── Al quedar «sin terminar» ───────────────────────────────────────────────────────────────────────────────────────
 
     /**
      * Recién marcado «sin terminar» (tienda:sin-terminar): si «Escribirle por WhatsApp (n8n)» está prendido y se le puede
-     * escribir, le toca el grupo sin mensajes o el aviso a n8n. Apagado, o si no se le puede escribir: nada (no entra al grupo
-     * sin mensajes: así los dos grupos son de clientes a los que se les podía escribir). Devuelve «control», «avisado» o null.
+     * escribir, le toca el grupo sin mensajes o el aviso a n8n. Apagado, sin la integración en «Webhooks (n8n)», o si no se le
+     * puede escribir: nada (no entra a ningún grupo: así los dos grupos son de clientes a los que se les podía escribir y el
+     * grupo con mensaje no se llena de avisos que nadie recibió). Devuelve «control», «avisado» o null.
      */
     public function onAbandoned(StorefrontDraft $d): ?string
     {
-        if (!self::settings()['abandoned_whatsapp_on'] || $this->why($d, 1, 'notice') !== null) {
+        if (!self::settings()['abandoned_whatsapp_on'] || !self::connected() || $this->why($d, 1, 'notice') !== null) {
             return null;
         }
         if ($this->drawControl($d)) {
@@ -198,11 +232,24 @@ final class AbandonedMessages
         return 'avisado';
     }
 
-    /** 1 de cada 5 por su código, mientras el grupo sin mensajes tenga menos de 50 y esté prendido. */
+    /**
+     * 1 de cada 5 por su código, mientras el grupo sin mensajes tenga menos de 50 y esté prendido. Una persona está en un solo
+     * grupo: si a su teléfono ya se le avisó a n8n por otro formulario en los últimos 7 días (ya está en el grupo con mensaje),
+     * este no entra al grupo sin mensajes.
+     */
     public function drawControl(StorefrontDraft $d): bool
     {
         return self::settings()['abandoned_control'] && crc32((string) $d->code) % self::CONTROL_EVERY === 0
-            && StorefrontDraft::where('status', StorefrontDraft::CONTROL)->count() < self::CONTROL_TARGET;
+            && StorefrontDraft::where('status', StorefrontDraft::CONTROL)->count() < self::CONTROL_TARGET
+            && !($d->phone_last10 !== null && StorefrontDraft::where('phone_last10', $d->phone_last10)->whereKeyNot($d->id)
+                ->where('notified_at', '>=', now()->subDays(self::PHONE_DAYS))->exists());
+    }
+
+    /** Si su teléfono está en el grupo sin mensajes por otro formulario de los últimos 7 días (entonces este tampoco recibe nada). */
+    private function phoneInControl(StorefrontDraft $d): bool
+    {
+        return $d->phone_last10 !== null && StorefrontDraft::where('phone_last10', $d->phone_last10)->whereKeyNot($d->id)
+            ->where('status', StorefrontDraft::CONTROL)->where('abandoned_at', '>=', now()->subDays(self::PHONE_DAYS))->exists();
     }
 
     // ── ¿Puedo? ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -291,8 +338,8 @@ final class AbandonedMessages
                 return 'fuera_de_horario';
             }
         }
-        // 11. el grupo sin mensajes
-        if ($d->status === StorefrontDraft::CONTROL) {
+        // 11. el grupo sin mensajes (él, o su teléfono por otro formulario de los últimos 7 días: una persona, un solo grupo)
+        if ($d->status === StorefrontDraft::CONTROL || $this->phoneInControl($d)) {
             return 'control';
         }
 
@@ -495,10 +542,19 @@ final class AbandonedMessages
             return [409, ['success' => false, 'motivo' => 'otro_telefono', 'motivo_texto' => self::REASONS['otro_telefono']]];
         }
         try {
-            return Cache::lock("abandoned-send:{$d->id}", 30)->block(10, fn () => $this->sendNow($d->fresh(), $n));
+            return Cache::lock(self::lockKey($d), 30)->block(10, fn () => $this->sendNow($d->fresh(), $n));
         } catch (LockTimeoutException) {
-            return [409, ['success' => false, 'motivo' => 'ya_enviado', 'motivo_texto' => 'otro envío de este mensaje está en camino']];
+            return [409, ['success' => false, 'motivo' => 'ya_enviado', 'motivo_texto' => 'otro envío a este teléfono está en camino']];
         }
+    }
+
+    /**
+     * El candado del envío es por teléfono, no por formulario: si salen a la vez los de 2 formularios del mismo teléfono, el
+     * segundo espera al primero y ve su tanda («tanda_reciente»): nunca 2 mensajes el mismo día.
+     */
+    public static function lockKey(StorefrontDraft $d): string
+    {
+        return 'abandoned-send:' . ($d->phone_last10 ?: "borrador-{$d->id}");
     }
 
     private function sendNow(StorefrontDraft $d, int $n): array
@@ -745,8 +801,9 @@ final class AbandonedMessages
     }
 
     /**
-     * El dueño lo prende o lo apaga (la tarjeta). No se prende sin «Guardar el formulario sin terminar» ni sin las 2 plantillas
-     * «Activa» en Meta. Al prender, se olvida el freno y el freno cuenta desde ahí. Devuelve el error, o null.
+     * El dueño lo prende o lo apaga (la tarjeta). No se prende sin «Guardar el formulario sin terminar», sin la integración
+     * «Formulario sin terminar» activa en «Webhooks (n8n)» ni sin las 2 plantillas «Activa» en Meta. Al prender, se olvida el
+     * freno y el freno cuenta desde ahí. Devuelve el error, o null.
      */
     public function setOn(bool $on): ?string
     {
@@ -757,6 +814,10 @@ final class AbandonedMessages
         if ($on) {
             if (!$s['abandoned_on']) {
                 return 'Primero prende «Guardar el formulario sin terminar» en «Ajustes»: sin borradores no hay a quién escribirle.';
+            }
+            if (!self::connected()) {
+                return 'Primero conecta el flujo de n8n: en «Webhooks (n8n)» › «Añadir Integración», con el evento «Formulario sin terminar» '
+                    . 'y la dirección de su primer paso. Sin eso, n8n no se entera y no le sale nada a nadie.';
             }
             foreach (self::TEMPLATES as $t) {
                 $st = $this->templates->status($t['name']);
@@ -773,13 +834,48 @@ final class AbandonedMessages
         return null;
     }
 
+    /**
+     * Si n8n no está mandando (prendido, pero n8n no se entera o no manda): los avisados hace más de 1 hora (y menos de 6) cuyo
+     * mensaje 1 caía en horario, que no lo recibieron y a los que el sistema hoy todavía diría que sí. n8n los manda entre 5 y 15
+     * minutos después del aviso (o al abrir, en la primera media hora): una hora sin nada es que el flujo está apagado, sin la
+     * clave o con otra dirección. De noche no cuenta (el mensaje 1 sale al abrir).
+     */
+    public function stuck(): int
+    {
+        $s = self::settings();
+        $from = now()->subHours(self::STUCK_HOURS);
+        if ($s['abandoned_whatsapp_since'] && Carbon::parse($s['abandoned_whatsapp_since'])->gt($from)) {
+            $from = Carbon::parse($s['abandoned_whatsapp_since']);
+        }
+        $n = 0;
+        $drafts = StorefrontDraft::where('status', StorefrontDraft::SIN_TERMINAR)->whereNull('sent')
+            ->whereBetween('notified_at', [$from, now()->subMinutes(self::STUCK_MINUTES)])->limit(200)->get();
+        foreach ($drafts as $d) {
+            $n += self::workingNow($d, $d->notified_at->copy()->addMinutes(15)) && $this->why($d, 1, 'ask') === null ? 1 : 0;
+        }
+
+        return $n;
+    }
+
+    /** Lo que se le dice al dueño si, prendido, n8n no se entera o no manda (null: todo bien). */
+    public function n8nProblem(): ?string
+    {
+        if (!self::connected()) {
+            return 'Están prendidos, pero en «Webhooks (n8n)» no hay ninguna integración activa con el evento «Formulario sin terminar»: n8n no se entera y no le sale nada a nadie.';
+        }
+        $stuck = $this->stuck();
+
+        return $stuck > 0 ? "n8n no está mandando: {$stuck} " . ($stuck === 1 ? 'formulario avisado en horario hace más de 1 hora no recibió'
+            : 'formularios avisados en horario hace más de 1 hora no recibieron') . ' el mensaje 1. Mira en n8n que el flujo «formulario sin terminar» esté activo y con la clave («Executions» dice por qué).' : null;
+    }
+
     // ── Los números ────────────────────────────────────────────────────────────────────────────────────────────────────
 
     /**
      * El veredicto (pregunta 3): el grupo sin mensajes contra el que recibe, de los que ya pasaron sus 7 días (lo que pasó ya
-     * se sabe). Listo cuando el grupo sin mensajes junta 50 con sus 7 días.
+     * se sabe). Listo cuando el grupo sin mensajes junta 50 con sus 7 días y al grupo con mensaje de verdad le salió alguno.
      *
-     * @return array{ready: bool, control: int, control_target: int, control_back: int, messaged: int, messaged_back: int, control_rate: ?float, messaged_rate: ?float, per_100: ?int, better: ?bool}
+     * @return array{ready: bool, control: int, control_target: int, control_back: int, messaged: int, messaged_sent: int, messaged_back: int, control_rate: ?float, messaged_rate: ?float, per_100: ?int, better: ?bool}
      */
     public function verdict(): array
     {
@@ -795,11 +891,13 @@ final class AbandonedMessages
         $mb = $m > 0 ? $this->cameBackIn7Days(clone $messaged) : 0;
         $cr = $c > 0 ? $cb / $c : null;
         $mr = $m > 0 ? $mb / $m : null;
-        $ready = $c >= self::CONTROL_TARGET && $m > 0;
+        // a los que de verdad les salió un mensaje: sin ninguno (n8n nunca mandó), no hay nada que comparar
+        $ms = $m > 0 ? (clone $messaged)->whereNotNull('sent')->get(['sent'])->filter(fn ($d) => is_array($d->sent) && $d->sent !== [])->count() : 0;
+        $ready = $c >= self::CONTROL_TARGET && $m > 0 && $ms > 0;
         $per = $ready ? (int) round(($mr - $cr) * 100) : null;
 
         return ['ready' => $ready, 'control' => $c, 'control_target' => self::CONTROL_TARGET, 'control_assigned' => StorefrontDraft::where('status', StorefrontDraft::CONTROL)->count(),
-            'control_back' => $cb, 'messaged' => $m, 'messaged_back' => $mb,
+            'control_back' => $cb, 'messaged' => $m, 'messaged_sent' => $ms, 'messaged_back' => $mb,
             'control_rate' => $cr !== null ? round($cr, 4) : null, 'messaged_rate' => $mr !== null ? round($mr, 4) : null,
             'per_100' => $per, 'better' => $ready ? $per >= 1 : null];
     }
@@ -906,6 +1004,7 @@ final class AbandonedMessages
             'cost' => ['sent' => $sent, 'total_usd' => $price !== null ? round($sent * $price, 2) : null,
                 'per_recovered_usd' => $price !== null && $recovered > 0 ? round($sent * $price / $recovered, 2) : null],
             'verdict' => $this->verdict(),
+            'n8n' => ['connected' => self::connected(), 'stuck' => $s['abandoned_whatsapp_on'] ? $this->stuck() : 0],
         ];
     }
 
@@ -922,6 +1021,9 @@ final class AbandonedMessages
         $recent = fn (?string $at) => $at !== null && Carbon::parse($at)->gte(now()->subDay()->startOfDay());
         if (!$s['abandoned_whatsapp_on'] && is_array($s['abandoned_brake']) && $recent($s['abandoned_brake']['at'])) {
             $out[] = ['kind' => 'brake', 'text' => 'Se apagaron solos: ' . $s['abandoned_brake']['text']];
+        }
+        if ($s['abandoned_whatsapp_on'] && ($n8n = $this->n8nProblem()) !== null) {
+            $out[] = ['kind' => 'n8n', 'text' => $n8n];
         }
         if ($s['abandoned_whatsapp_on']) {
             foreach (self::TEMPLATES as $t) {
