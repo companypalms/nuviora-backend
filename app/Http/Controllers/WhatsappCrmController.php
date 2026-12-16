@@ -342,7 +342,12 @@ class WhatsappCrmController extends Controller
                 'unread_count'        => $client->unread_count,
                 'last_message'        => $latestMsg?->body ?? 'Sin mensajes',
                 'last_message_at'     => $latestMsg?->sent_at ?? $client->created_at,
-                'last_message_type'   => $latestMsg && $latestMsg->is_from_client ? 'incoming_message' : 'outgoing_agent_message',
+                // Revisión en pantalla (16/12/2026): el tipo de verdad (de una persona, automático o aviso del sistema): la tarjeta
+                // ponía «Tú:» delante de cualquier mensaje que no era del cliente
+                'last_message_type'   => !$latestMsg ? WhatsappMessage::TYPE_AGENT
+                    : ($latestMsg->is_from_client ? WhatsappMessage::TYPE_INCOMING
+                        : (in_array($latestMsg->message_type, [WhatsappMessage::TYPE_AUTOMATED, WhatsappMessage::TYPE_SYSTEM], true)
+                            ? $latestMsg->message_type : WhatsappMessage::TYPE_AGENT)),
                 'conversation_bucket' => $bucketName,
                 'conversation_id'     => $conversation?->id,
                 // negocio-3: los pedidos de antes de su último pedido (el del chat); si el último es un cambio o una devolución, todos los

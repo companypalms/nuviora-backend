@@ -109,6 +109,26 @@ it('el aviso en vivo trae la pestaña con la misma regla (con «Orden Entregado�
     expect((new \App\Events\WhatsappMessageReceived($aviso))->broadcastWith()['message']['conversation_bucket'])->toBe('requires_attention');
 });
 
+// .265 (whatsapp-y-n8n › regla 48): la línea de cada chat dice «Automático:», «Tú:» o «Equipo:» según el tipo de verdad del
+// último mensaje. Antes, todo lo que no era del cliente llegaba como de una persona y la tarjeta decía «Tú:» (parecía contestado).
+dataset('ultimo_mensaje', [
+    'un automático después del cliente' => [false, [[true, BK_CLIENTE, '2026-12-15 10:00:00', null], [false, BK_AUTO, '2026-12-15 10:05:00', ['body' => 'Recordatorio automatico']]], BK_AUTO, 'Recordatorio automatico'],
+    'el aviso «Orden …» al final' => [true, [[true, BK_CLIENTE, '2026-12-15 10:00:00', null], [false, BK_AGENTE, '2026-12-15 10:10:00', null], [false, BK_SISTEMA, '2026-12-15 10:20:00', ['body' => 'Orden Entregado']]], BK_SISTEMA, 'Orden Entregado'],
+    'una persona después de un automático' => [false, [[false, BK_AUTO, '2026-12-15 10:00:00', null], [false, BK_AGENTE, '2026-12-15 10:10:00', ['body' => 'Ya te lo mando']]], BK_AGENTE, 'Ya te lo mando'],
+    'una persona, aunque Meta lo rechazó' => [false, [[true, BK_CLIENTE, '2026-12-15 10:00:00', null], [false, BK_AGENTE, '2026-12-15 10:10:00', ['status' => 'failed', 'body' => 'No salió']]], BK_AGENTE, 'No salió'],
+    'el cliente después de un automático' => [false, [[false, BK_AUTO, '2026-12-15 10:00:00', null], [true, BK_CLIENTE, '2026-12-15 10:10:00', ['body' => '¿Cuándo llega?']]], BK_CLIENTE, '¿Cuándo llega?'],
+]);
+
+it('.265: la fila trae el tipo de verdad del último mensaje (automático, aviso «Orden …», de una persona o del cliente)', function (bool $entregado, array $mensajes, string $tipo, string $texto) {
+    bkChat(1, $entregado, $mensajes);
+
+    foreach ([$this->admin, $this->gigi] as $quien) { // lo mismo para el Admin y para la vendedora: el «Tú:» o «Equipo:» lo pone el panel
+        Sanctum::actingAs($quien);
+        $row = collect($this->getJson('/api/whatsapp-crm/conversations')->assertOk()->json('data'))->firstWhere('client_id', 1);
+        expect($row['last_message_type'])->toBe($tipo)->and($row['last_message'])->toBe($texto);
+    }
+})->with('ultimo_mensaje');
+
 describe('«¿Te lo entregaron?» (la .229) y las pestañas', function () {
     beforeEach(function () {
         ClienteBase::meta();
