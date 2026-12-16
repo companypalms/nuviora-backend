@@ -33,11 +33,28 @@ function mdaBase(): void
         foreach (['what_it_is', 'benefits', 'mechanism', 'not_this', 'key_info', 'chat_details'] as $k) {
             $t->text($k)->nullable();
         }
+        $t->string('phase')->nullable(); // .242: «En testeo» se pide sin stock (StorefrontCatalog::sellsWithoutStock)
         $t->timestamps();
     });
     Schema::create('cities', fn ($t) => [$t->id(), $t->string('name'), $t->timestamps()]);
     Schema::create('product_city_availability', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('city_id'),
         $t->boolean('is_available')->default(true), $t->timestamps()]);
+    // La ficha que recibe la IA sale de StoreChatFacts, que desde la .247 lee lo que ofrece hoy el formulario (agencias, stock,
+    // ofertas y tallas): sus tablas, vacías
+    Schema::create('product_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('title'), $t->unsignedBigInteger('shopify_variant_id')->nullable(),
+        $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('city_agency', fn ($t) => [$t->id(), $t->unsignedBigInteger('city_id'), $t->unsignedBigInteger('agency_id'), $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('logistics_centers', fn ($t) => [$t->id(), $t->unsignedBigInteger('city_id'), $t->unsignedBigInteger('warehouse_id')->nullable(), $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('warehouses', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('inventories', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->integer('quantity')->default(0),
+        $t->integer('reserved_stock')->default(0), $t->integer('defective_stock')->default(0), $t->integer('blocked_stock')->default(0), $t->json('sizes_stock')->nullable(), $t->timestamps()]);
+    Schema::create('inventory_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id'),
+        $t->integer('quantity')->default(0), $t->integer('defective_stock')->default(0), $t->timestamps()]);
+    Schema::create('product_offers', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedTinyInteger('units'), $t->decimal('discount_pct', 5, 2)->default(0),
+        $t->string('title')->nullable(), $t->string('badge')->nullable(), $t->boolean('is_default')->default(false), $t->unsignedTinyInteger('position')->default(0),
+        $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('storefront_designs', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->json('texts')->nullable(), $t->json('colors')->nullable(),
+        $t->string('font')->nullable(), $t->unsignedTinyInteger('radius')->nullable(), $t->text('custom_css')->nullable(), $t->timestamps()]);
     Schema::create('whatsapp_messages', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('client_id')->nullable(),
         $t->string('message_id')->nullable(), $t->text('body')->nullable(), $t->boolean('is_from_client')->default(false), $t->string('message_type')->nullable(),
         $t->string('template_name')->nullable(), $t->string('status')->nullable(), $t->integer('error_code')->nullable(), $t->string('error_reason')->nullable(),
