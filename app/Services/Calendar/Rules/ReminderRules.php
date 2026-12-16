@@ -38,8 +38,8 @@ use Carbon\CarbonImmutable;
  *   pago» por persona y se tildan solas cuando cada una tiene su pago (a mano ya no: Calendar::PAID_BY_PAYMENT). Y
  *   (dinero-9) «Caja: … sin cuenta», solo si hay algún vuelto de la empresa o pago a un repartidor que no dice de qué cuenta
  *   salió, o (.251) una entrega de la caja del centro que no dice a qué cuenta entró.
- * - La IA en WhatsApp, etapa E («La IA atiende a todos»): «La IA dejó de atender un tema», solo el día que el freno apagó solo un
- *   tema porque empeoró (más pedidos que se caen, quejas o pases a una persona). Todos los días, también el domingo.
+ * - (.263) La IA en WhatsApp, etapa E («La IA atiende a todos»): «La IA dejó de atender un tema», solo el día que el freno
+ *   apagó solo un tema porque empeoró (más pedidos que se caen, quejas o pases a una persona). Todos los días, también el domingo.
  */
 final class ReminderRules
 {
@@ -124,9 +124,9 @@ final class ReminderRules
             'help' => 'Los mensajes de WhatsApp a quien dejó el formulario de la tienda sin terminar. Solo sale el día que se apagaron solos (muchos «No, gracias» o la nota de tu número en Meta bajó), que Meta pausó una de sus plantillas, que n8n no está mandando (prendidos, pero sin el flujo conectado o sin mandar) o que el grupo sin mensajes dio su veredicto. Lo decides en «Formulario de la tienda» › «Formularios sin terminar».',
             'link' => '/formulario-tienda',
         ],
-        // La IA en WhatsApp, etapa E («La IA atiende a todos»; el dueño, 15/12/2026): el freno por tema. Solo sale cuando un tema
-        // que atendía la IA empeoró contra lo medido antes y se apagó solo: ese día y, si el dueño no lo marcó después del freno,
-        // los siguientes (hasta 7: AlwaysAttendant::brakesForDay; el freno corre a toda hora, también de noche). La IA atiende
+        // .263, la IA en WhatsApp, etapa E («La IA atiende a todos»; el dueño, 15/12/2026): el freno por tema. Solo sale cuando un
+        // tema que atendía la IA empeoró contra lo medido antes y se apagó solo: ese día y, si el dueño no lo marcó después del
+        // freno, los siguientes (hasta 7: AlwaysAttendant::brakesForDay; el freno corre a toda hora, también de noche). La IA atiende
         // también los domingos: sale todos los días y no cuenta para la racha. Lo marca el dueño (nunca se vuelve a prender solo)
         'ai_topic_brake' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'all_days', 'accumulates' => false, 'auto' => false, 'streak' => false,
