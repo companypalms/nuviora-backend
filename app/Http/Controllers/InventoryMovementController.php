@@ -428,7 +428,8 @@ class InventoryMovementController extends Controller
         }
         $purchase = Validator::make(
             (array) $request->input('purchase'),
-            ['supplier_id' => 'required|integer|exists:suppliers,id'] + \App\Services\Finance\InventoryPurchases::PAYMENT_RULES,
+            // inventario-19: con «Costos de traerla» (opcional)
+            ['supplier_id' => 'required|integer|exists:suppliers,id'] + \App\Services\Finance\InventoryPurchases::PAYMENT_RULES + \App\Services\Finance\InventoryPurchases::LANDED_RULES,
             \App\Services\Finance\InventoryPurchases::MESSAGES + ['total_amount.required' => 'Escribe cuánto costó la compra en total.'],
         )->validate();
 

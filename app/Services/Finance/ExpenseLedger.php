@@ -13,11 +13,13 @@ use Carbon\CarbonInterface;
  * - los anulados no cuentan (§83: siguen a la vista, pero no suman);
  * - el gasto de un viaje de traslado (§13) tampoco: su costo ya va en la logística de lo que se vende (§14). Se informa
  *   aparte, en 'trips', para saber cuánto se gastó en transporte de inventario.
+ * - el de los costos de traer una compra (flete, aduana, agente; inventario-19) tampoco, por lo mismo: va en la logística de las
+ *   unidades de esa compra. Se informa aparte, en 'purchase_costs'.
  */
 class ExpenseLedger
 {
     /**
-     * @return array{items: array<int, array>, total: float, general: float, assigned: float, trips: float}
+     * @return array{items: array<int, array>, total: float, general: float, assigned: float, trips: float, purchase_costs: float}
      */
     public function forRange(CarbonInterface $from, CarbonInterface $to): array
     {
@@ -25,10 +27,15 @@ class ExpenseLedger
         $to = $to->copy()->startOfDay();
         $items = [];
         $trips = 0.0;
+        $purchaseCosts = 0.0;
 
         foreach (Expense::with('category:id,name')->whereNull('voided_at')->whereBetween('expense_date', [$from->toDateString(), $to->toDateString()])->get() as $e) {
             if ($e->inventory_trip_id) {
                 $trips += $e->amount_usd;
+                continue;
+            }
+            if ($e->inventory_purchase_id) {
+                $purchaseCosts += $e->amount_usd;
                 continue;
             }
             $items[] = $this->item('manual', $e->id, $e->concept, $e->category?->name, $e->product_id, $e->city_id, $e->amount_usd);
@@ -48,6 +55,7 @@ class ExpenseLedger
             'general' => $sum('general'),
             'assigned' => $sum('assigned'),
             'trips' => round($trips, 2),
+            'purchase_costs' => round($purchaseCosts, 2),
         ];
     }
 

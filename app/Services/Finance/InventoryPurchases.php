@@ -4,6 +4,7 @@ namespace App\Services\Finance;
 
 use App\Models\AccountPayable;
 use App\Models\Expense;
+use App\Models\ExpenseCategory;
 use App\Models\FinancialAuditLog;
 use App\Models\InventoryAuditLog;
 use App\Models\InventoryLot;
@@ -26,6 +27,16 @@ use Illuminate\Validation\ValidationException;
  * Módulo 5 (§16, §90, §91, R3): la compra también puede registrarse al hacerla, "por recibir", con la fecha en que debería
  * llegar. No suma stock ni crea lote, deuda o pago. Al recibirla se ponen la cantidad y el costo reales, y ahí pasa lo de
  * siempre. Lo esperado se guarda aparte para compararlo después (§97).
+ *
+ * Del proveedor, lo que importa (dueño, 14/12/2026: inventario-19):
+ * - «Costos de traerla» (el flete, la aduana o el agente): opcionales al registrar, recibir o corregir una compra, con su moneda,
+ *   su tasa en bolívares y la cuenta de la caja de donde se pagaron (obligatoria si hay monto). Se reparten parejo entre las
+ *   unidades de la compra (landed_unit_usd) y el libro de lotes los suma a la logística de cada unidad, como un viaje de
+ *   traslado: entran en el costo de lo vendido, el C y el BE, y en la merma. No cambian el costo de la compra, la deuda con el
+ *   proveedor ni el costo que usa el plan. Dejan un gasto «Costos de traer compras» (marcado con la compra) que sale de la caja y
+ *   no suma en los gastos del período (ExpenseLedger); se corrige o se anula solo con «Corregir costo».
+ * - Para la ficha de cada proveedor (SupplierScore): lo que debería costar en USD el día en que se anota «por recibir»
+ *   (expected_total_usd) y el día en que se toca «Recibir» (arrived_at; si después la cuenta una agencia, sigue siendo ese día).
  */
 class InventoryPurchases
 {
@@ -45,6 +56,21 @@ class InventoryPurchases
         'financial_account_id' => 'nullable|integer|exists:financial_accounts,id',
     ];
 
+    /**
+     * Los costos de traer la compra: las mismas reglas al registrarla, al recibirla y al corregir su costo (el asistente no los
+     * manda: se agregan después con «Corregir costo»). Las que dependen del monto (moneda, tasa y cuenta) las revisa landed().
+     */
+    public const LANDED_RULES = [
+        'landed_amount' => 'nullable|numeric|min:0|max:9999999999',
+        'landed_currency' => 'nullable|in:USD,USDT,VES',
+        'landed_rate' => 'nullable|numeric|min:0.0001',
+        'landed_account_id' => 'nullable|integer|exists:financial_accounts,id',
+        'landed_note' => 'nullable|string|max:255',
+    ];
+
+    /** La categoría del gasto de los costos de traer una compra (se crea sola con la primera). */
+    public const LANDED_CATEGORY = 'Costos de traer compras';
+
     public const MESSAGES = [
         'supplier_id.required' => 'Elige el proveedor de la compra.',
         'total_amount.min' => 'El costo total tiene que ser mayor que 0.',
@@ -52,6 +78,10 @@ class InventoryPurchases
         'payment_type.required' => 'Elige si la compra es al contado o a crédito.',
         'due_date.required_if' => 'A crédito, elige la fecha de vencimiento.',
         'due_date.after_or_equal' => 'El vencimiento no puede ser anterior a hoy.',
+        'landed_amount.min' => 'Los costos de traerla no pueden ser negativos.',
+        'landed_amount.numeric' => 'Escribe los costos de traerla con números.',
+        'landed_rate.min' => 'En bolívares, escribe la tasa de los costos de traerla.',
+        'landed_account_id.exists' => 'Esa cuenta no existe: elige de qué cuenta pagaste los costos de traerla.',
     ];
 
     /**
@@ -121,10 +151,11 @@ class InventoryPurchases
         $total = round((float) $data['total_amount'], 2);
         $usd = Expense::toUsd($total, $data['currency'], isset($data['rate']) ? (float) $data['rate'] : null);
         $credit = $data['payment_type'] === 'credit';
+        $landed = self::landed($data, today()->toDateString(), $quantity);
 
-        return DB::transaction(function () use ($data, $supplier, $quantity, $total, $usd, $credit) {
+        return DB::transaction(function () use ($data, $supplier, $quantity, $total, $usd, $credit, $landed) {
             $product = Product::findOrFail($data['product_id']);
-            $purchase = InventoryPurchase::create([
+            $purchase = InventoryPurchase::create(self::landedColumns($landed) + [
                 'supplier_id' => $supplier->id,
                 'product_id' => $product->id,
                 'warehouse_id' => $data['warehouse_id'],
@@ -146,6 +177,9 @@ class InventoryPurchases
             ]);
 
             $this->stockAndDebt($purchase, $supplier, $product, $data, $total, $usd, $credit);
+            if ($landed['usd'] > 0) {
+                $this->syncLandedExpense($purchase->fresh(['product']));
+            }
             FinancialAuditLog::record('inventory_purchase_created', 'inventory_purchase', $purchase->id, null, $purchase->fresh()->snapshot());
             $this->afterRegister($purchase, $data, $this->inventory->variantSplit((int) $product->id, $data['variants'] ?? null, $quantity), $quantity);
 
@@ -187,6 +221,8 @@ class InventoryPurchases
                 'expected_at' => $data['expected_at'],
                 'expected_quantity' => $quantity,
                 'expected_total_amount' => $total,
+                // la ficha del proveedor: lo que debería costar, en dólares del día en que se anota
+                'expected_total_usd' => $usd['amount_usd'],
                 'expected_variants' => $variants ?: null,
             ]);
             $after = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
@@ -212,6 +248,7 @@ class InventoryPurchases
         // .204: a una agencia, se guarda la factura y entra cuando la agencia la cuenta
         $warehouseId = (int) ($data['warehouse_id'] ?? 0) ?: (int) $purchase->warehouse_id;
         if ($this->waitsForCount($warehouseId, $data)) {
+            self::landed($data, today()->toDateString(), (int) $data['quantity']); // que los costos de traerla estén bien antes de esperar el conteo
             return DB::transaction(function () use ($purchase, $data, $warehouseId) {
                 $purchase = InventoryPurchase::lockForUpdate()->findOrFail($purchase->id);
                 if (!$purchase->isPending()) {
@@ -219,7 +256,8 @@ class InventoryPurchases
                 }
                 $this->inventory->variantSplit((int) $purchase->product_id, $data['variants'] ?? null, (int) $data['quantity']); // que las tallas sean válidas
                 $before = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
-                $purchase->update(['warehouse_id' => $warehouseId, 'count_required' => true, 'count_status' => 'awaiting',
+                // la ficha del proveedor: llegó hoy (cuando se tocó «Recibir»), aunque la agencia la cuente después
+                $purchase->update(['warehouse_id' => $warehouseId, 'count_required' => true, 'count_status' => 'awaiting', 'arrived_at' => now(),
                     'receive_payload' => $this->payload($data + ['warehouse_id' => $warehouseId])]);
                 InventoryAuditLog::record('purchase_awaiting_count', 'inventory_purchase', $purchase->id, $before, $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot());
                 Receipts::announce($warehouseId, "Compra #{$purchase->id}");
@@ -250,8 +288,12 @@ class InventoryPurchases
             $usd = Expense::toUsd($total, $data['currency'], isset($data['rate']) ? (float) $data['rate'] : null);
             $credit = $data['payment_type'] === 'credit';
             $warehouseId = (int) ($data['warehouse_id'] ?? 0) ?: (int) $purchase->warehouse_id;
+            $landed = self::landed($data, today()->toDateString(), $quantity);
 
-            $purchase->update([
+            $purchase->update(self::landedColumns($landed) + [
+                // la ficha del proveedor: el día en que se tocó «Recibir» (si la cuenta una agencia, ya quedó al tocarlo; una que se
+                // registró al llegar a una agencia no tiene ese día: no se mide)
+                'arrived_at' => $purchase->arrived_at ?? ($purchase->count_required ? null : now()),
                 'warehouse_id' => $warehouseId,
                 'quantity' => $quantity,
                 'total_amount' => $total,
@@ -269,6 +311,9 @@ class InventoryPurchases
             ]);
 
             $this->stockAndDebt($purchase, $supplier, $product, $data + ['warehouse_id' => $warehouseId], $total, $usd, $credit);
+            if ($landed['usd'] > 0) {
+                $this->syncLandedExpense($purchase->fresh(['product']));
+            }
             $after = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
             FinancialAuditLog::record('inventory_purchase_received', 'inventory_purchase', $purchase->id, $before, $after);
             InventoryAuditLog::record('purchase_received', 'inventory_purchase', $purchase->id, $before, $after);
@@ -289,6 +334,7 @@ class InventoryPurchases
         }
 
         return "Compra {$verb}: {$purchase->quantity} unidades a $" . number_format((float) $purchase->unit_cost_usd, 2, ',', '.') . ' cada una'
+            . ((float) $purchase->landed_unit_usd > 0 ? ', más ' . TransferTrips::usd((float) $purchase->landed_unit_usd) . ' de traerla' : '')
             . ($purchase->payment_type === 'credit' ? '. La deuda queda en Finanzas › Proveedores.' : ', pagada al contado.');
     }
 
@@ -306,6 +352,7 @@ class InventoryPurchases
         $total = round((float) $data['total_amount'], 2);
         $usd = Expense::toUsd($total, $data['currency'], isset($data['rate']) ? (float) $data['rate'] : null);
         $variants = $this->inventory->variantSplit((int) $data['product_id'], $data['variants'] ?? null, $quantity);
+        self::landed($data, today()->toDateString(), $quantity); // los costos de traerla entran con ella, cuando la agencia la cuenta
 
         return DB::transaction(function () use ($data, $supplier, $quantity, $total, $usd, $variants) {
             $product = Product::findOrFail($data['product_id']);
@@ -346,7 +393,7 @@ class InventoryPurchases
     private function payload(array $data): array
     {
         return array_intersect_key($data, array_flip(['quantity', 'variants', 'total_amount', 'currency', 'rate', 'payment_type', 'due_date',
-            'terms', 'financial_account_id', 'warehouse_id', 'notes']));
+            'terms', 'financial_account_id', 'warehouse_id', 'notes', 'landed_amount', 'landed_currency', 'landed_rate', 'landed_account_id', 'landed_note']));
     }
 
     /** Cancelar una compra que todavía no llegó (no hay nada que deshacer: no movió stock ni dinero). */
@@ -419,19 +466,100 @@ class InventoryPurchases
     }
 
     /**
+     * Los costos de traer la compra, revisados: con monto, la moneda, la tasa en bolívares y la cuenta de la caja de donde se
+     * pagaron (de esa moneda y abierta ese día) son obligatorias. Se reparten parejo entre las $qty unidades. Sin monto, todo en 0.
+     *
+     * @return array{amount: float, currency: ?string, rate: ?float, usd: float, unit: float, account_id: ?int, note: ?string}
+     */
+    public static function landed(array $data, string $date, int $qty): array
+    {
+        $amount = round((float) ($data['landed_amount'] ?? 0), 2);
+        if ($amount <= 0) {
+            return ['amount' => 0.0, 'currency' => null, 'rate' => null, 'usd' => 0.0, 'unit' => 0.0, 'account_id' => null, 'note' => null];
+        }
+        $currency = (string) ($data['landed_currency'] ?? '');
+        if (!in_array($currency, ['USD', 'USDT', 'VES'], true)) {
+            throw ValidationException::withMessages(['landed_currency' => 'Elige la moneda de los costos de traerla.']);
+        }
+        $rate = isset($data['landed_rate']) && is_numeric($data['landed_rate']) ? (float) $data['landed_rate'] : null;
+        if ($currency === 'VES' && !($rate > 0)) {
+            throw ValidationException::withMessages(['landed_rate' => 'En bolívares, escribe la tasa de los costos de traerla.']);
+        }
+        $account = !empty($data['landed_account_id']) ? (int) $data['landed_account_id'] : null;
+        if ($account === null) {
+            throw ValidationException::withMessages(['landed_account_id' => 'Elige de qué cuenta pagaste los costos de traerla.']);
+        }
+        CashLedger::assertAccount($account, $currency, $date, 'landed_account_id');
+        $usd = Expense::toUsd($amount, $currency, $rate);
+        $note = trim((string) ($data['landed_note'] ?? ''));
+
+        return ['amount' => $amount, 'currency' => $currency, 'rate' => $usd['rate'], 'usd' => $usd['amount_usd'], 'unit' => round($usd['amount_usd'] / max(1, $qty), 4),
+            'account_id' => $account, 'note' => $note !== '' ? mb_substr($note, 0, 255) : null];
+    }
+
+    /** Las columnas de la compra con los costos de traerla. */
+    private static function landedColumns(array $landed): array
+    {
+        return ['landed_amount' => $landed['amount'], 'landed_currency' => $landed['currency'], 'landed_rate' => $landed['rate'], 'landed_usd' => $landed['usd'],
+            'landed_unit_usd' => $landed['unit'], 'landed_account_id' => $landed['account_id'], 'landed_note' => $landed['note']];
+    }
+
+    /**
+     * El gasto «Costos de traer compras» de la compra: con costos de traerla, creado o puesto al día (el día en que se recibió, de
+     * la cuenta que se eligió; marcado con la compra: no suma en los gastos del período y sale de la caja). Sin ellos, se anulan
+     * uno por uno con el modelo, para que la caja los devuelva.
+     */
+    private function syncLandedExpense(InventoryPurchase $purchase, ?string $reason = null): void
+    {
+        if ((float) $purchase->landed_usd > 0) {
+            $category = ExpenseCategory::firstOrCreate(['name' => self::LANDED_CATEGORY]);
+            $name = $purchase->product ? ($purchase->product->showable_name ?: $purchase->product->title) : 'producto';
+            $expense = Expense::firstOrNew(['inventory_purchase_id' => $purchase->id]);
+            $expense->fill([
+                'concept' => "Costos de traer la compra #{$purchase->id}: {$purchase->quantity} × {$name}",
+                'expense_category_id' => $category->id,
+                'amount' => (float) $purchase->landed_amount,
+                'currency' => $purchase->landed_currency,
+                'rate' => (float) ($purchase->landed_rate ?: 1),
+                'amount_usd' => (float) $purchase->landed_usd,
+                'expense_date' => ($purchase->received_at ?? now())->toDateString(),
+                'financial_account_id' => $purchase->landed_account_id,
+                'description' => ($purchase->landed_note ? rtrim($purchase->landed_note, '.') . '. ' : '') . "Se reparte en las {$purchase->quantity} unidades ("
+                    . TransferTrips::usd((float) $purchase->landed_unit_usd) . ' cada una): va al costo de lo vendido, no como gasto del período.',
+                'voided_at' => null,
+                'voided_by' => null,
+                'void_reason' => null,
+            ]);
+            if (!$expense->exists) {
+                $expense->created_by = auth()->id();
+            }
+            $expense->save();
+
+            return;
+        }
+        foreach (Expense::where('inventory_purchase_id', $purchase->id)->whereNull('voided_at')->get() as $expense) {
+            $expense->update(['voided_at' => now(), 'voided_by' => auth()->id(), 'void_reason' => 'Se quitaron los costos de traerla' . ($reason ? ": {$reason}" : '.')]);
+        }
+    }
+
+    /**
      * Corregir el costo de una compra ya registrada (§83: con motivo y en la auditoría). Las unidades no cambian. Cambian
      * el costo unitario de sus lotes (y con eso el de las órdenes que ya los vendieron) y la deuda: al contado, también
      * el pago con que nació pagada. No se acepta si ya se pagó más que el costo nuevo, ni cambiar la moneda con pagos.
+     * También corrige los costos de traerla si llegan (landed_amount; sin la clave, un panel de antes, quedan como estaban):
+     * cambian la logística de sus unidades (y de los pedidos que ya las vendieron) y su gasto; en 0, el gasto se anula.
      *
-     * @param array{total_amount: float|string, currency: string, rate?: float|string|null} $data
+     * @param array{total_amount: float|string, currency: string, rate?: float|string|null, landed_amount?: float|string|null} $data
      */
     public function correct(InventoryPurchase $purchase, array $data, string $reason): InventoryPurchase
     {
         if ($purchase->isPending()) {
             throw ValidationException::withMessages(['purchase' => 'Esta compra todavía está por recibir: el costo real se pone al recibirla.']);
         }
+        $landed = array_key_exists('landed_amount', $data)
+            ? self::landed($data, ($purchase->received_at ?? now())->toDateString(), max(1, (int) $purchase->quantity)) : null;
 
-        return DB::transaction(function () use ($purchase, $data, $reason) {
+        return DB::transaction(function () use ($purchase, $data, $reason, $landed) {
             $before = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
             $total = round((float) $data['total_amount'], 2);
             $usd = Expense::toUsd($total, $data['currency'], isset($data['rate']) ? (float) $data['rate'] : null);
@@ -457,11 +585,20 @@ class InventoryPurchases
             }
 
             $unit = round($usd['amount_usd'] / max(1, $purchase->quantity), 4);
+            $hadLanded = (float) $purchase->landed_usd > 0;
+            $landedBefore = round((float) $purchase->landed_unit_usd, 4);
             $purchase->update(['total_amount' => $total, 'currency' => $data['currency'], 'rate' => $usd['rate'], 'total_usd' => $usd['amount_usd'],
-                'unit_cost_usd' => $unit]);
+                'unit_cost_usd' => $unit] + ($landed !== null ? self::landedColumns($landed) : []));
             // Cada lote se guarda por su cuenta: así FinanceTriggers marca las órdenes que vendieron unidades de él
             foreach (InventoryLot::where('purchase_id', $purchase->id)->get() as $lot) {
                 $lot->update(['unit_cost_usd' => $unit, 'cost_source' => 'purchase']);
+            }
+            // Los costos de traerla: su gasto (o lo anula) y, si cambió lo de cada unidad, la logística de sus capas y de los pedidos
+            if ($landed !== null && ($hadLanded || $landed['usd'] > 0)) {
+                $this->syncLandedExpense($purchase->fresh(['product']), $reason);
+                if (abs($landed['unit'] - $landedBefore) > 0.00005) {
+                    app(LotLedger::class)->recomputeLanded();
+                }
             }
             FinancialAuditLog::record('inventory_purchase_corrected', 'inventory_purchase', $purchase->id, $before,
                 $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot(), $reason);

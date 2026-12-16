@@ -30,6 +30,9 @@ beforeEach(function () {
         $t->date('expected_at')->nullable();
         $t->timestamp('received_at')->nullable();
         $t->decimal('expected_total_amount', 14, 2)->nullable();
+        // los costos de traerla (flete, aduana, agente)
+        $t->decimal('landed_usd', 14, 2)->default(0);
+        $t->decimal('landed_unit_usd', 12, 4)->default(0);
         $t->timestamps();
     });
     Schema::create('inventory_lots', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('cost_source')->nullable(),
@@ -72,6 +75,13 @@ it('la última compra de Releev: a qué proveedor, cuántas unidades y a qué co
         ->and($r->display[0]['title'])->toBe('Compras de Releev® Alivio muscular profundo')
         ->and($r->display[0]['rows'][1])->toMatchArray(['name' => '06/11/2026 · Importadora Lara', 'group' => 'Bs 15.000,00',
             'values' => ['units' => 50, 'unit_cost' => 7.5, 'total_usd' => 375.0]]);
+});
+
+it('una compra con costos de traerla los dice aparte (el costo por unidad sigue siendo el de la compra)', function () {
+    DB::table('inventory_purchases')->where('unit_cost_usd', 7.5)->update(['landed_usd' => 50, 'landed_unit_usd' => 1]);
+    $last = app(PurchasesTool::class)->run(['producto' => 'releev', 'proveedor' => null])->data['ultima_compra_recibida'];
+
+    expect($last['costos_de_traerla'])->toBe('$50,00 ($1,00 por unidad)')->and($last['costo_por_unidad'])->toBe('$7,50');
 });
 
 it('si el costo se completó a mano en Finanzas › Inventario, dice cuál usa el sistema', function () {

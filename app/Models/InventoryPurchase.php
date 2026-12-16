@@ -33,6 +33,8 @@ class InventoryPurchase extends Model
         // .204: la agencia la cuenta y la firma
         'count_required', 'count_status', 'receive_payload', 'counted_variants', 'counted_quantity', 'counted_at', 'counted_by', 'count_ip',
         'received_on_behalf_reason',
+        // Del proveedor, lo que importa: los costos de traerla, lo esperado en USD y el día en que se tocó «Recibir»
+        'landed_amount', 'landed_currency', 'landed_rate', 'landed_usd', 'landed_unit_usd', 'landed_note', 'landed_account_id', 'expected_total_usd', 'arrived_at',
     ];
 
     protected $casts = [
@@ -53,6 +55,12 @@ class InventoryPurchase extends Model
         'receive_payload' => 'array',
         'counted_variants' => 'array',
         'counted_at' => 'datetime',
+        'landed_amount' => 'float',
+        'landed_rate' => 'float',
+        'landed_usd' => 'float',
+        'landed_unit_usd' => 'float',
+        'expected_total_usd' => 'float',
+        'arrived_at' => 'datetime',
     ];
 
     public function isPending(): bool
@@ -78,6 +86,12 @@ class InventoryPurchase extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    /** La cuenta de la caja de donde se pagaron los costos de traerla. */
+    public function landedAccount(): BelongsTo
+    {
+        return $this->belongsTo(FinancialAccount::class, 'landed_account_id');
     }
 
     public function lots(): HasMany
@@ -111,6 +125,15 @@ class InventoryPurchase extends Model
             'expected_at' => $this->expected_at?->format('Y-m-d'),
             'expected_quantity' => $this->expected_quantity,
             'expected_total_amount' => $this->expected_total_amount,
+            'expected_total_usd' => $this->expected_total_usd,
+            'arrived_at' => $this->arrived_at?->format('Y-m-d H:i'),
+            'landed_amount' => (float) $this->landed_amount,
+            'landed_currency' => $this->landed_currency,
+            'landed_rate' => $this->landed_rate,
+            'landed_usd' => (float) $this->landed_usd,
+            'landed_unit_usd' => (float) $this->landed_unit_usd,
+            'landed_note' => $this->landed_note,
+            'landed_account_id' => $this->landed_account_id,
         ];
     }
 
@@ -149,6 +172,19 @@ class InventoryPurchase extends Model
             // .204: espera que la agencia la cuente (awaiting) o que el dueño decida lo que no cuadró (differs)
             'count_status' => $this->count_status,
             'received_on_behalf_reason' => $this->received_on_behalf_reason,
+            // Los costos de traerla (el flete, la aduana o el agente): van a la logística de cada unidad, no al costo ni a la deuda
+            'landed_amount' => (float) $this->landed_amount,
+            'landed_currency' => $this->landed_currency,
+            'landed_rate' => $this->landed_rate,
+            'landed_usd' => (float) $this->landed_usd,
+            'landed_unit_usd' => (float) $this->landed_unit_usd,
+            'landed_note' => $this->landed_note,
+            'landed_account_id' => $this->landed_account_id,
+            'landed_account' => $this->landed_account_id ? $this->landedAccount?->name : null,
+            'unit_cost_with_landed_usd' => round((float) $this->unit_cost_usd + (float) $this->landed_unit_usd, 4),
+            // La ficha del proveedor: lo esperado en USD y el día en que se tocó «Recibir»
+            'expected_total_usd' => $this->expected_total_usd,
+            'arrived_at' => $this->arrived_at?->format('Y-m-d H:i'),
         ];
     }
 }

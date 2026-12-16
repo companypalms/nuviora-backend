@@ -9,6 +9,8 @@ use App\Models\PayablePayment;
 use App\Models\Supplier;
 use App\Services\Finance\InventoryPurchases;
 use App\Services\Finance\Payables;
+use App\Services\Finance\SupplierScore;
+use App\Services\Finance\TransferTrips;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -19,6 +21,7 @@ use Illuminate\Validation\Rule;
  * - Proveedores: nombre y activo/inactivo (§10), con lo comprado, lo que se les debe y lo vencido.
  * - Deudas (§44): beneficiario, monto, vencimiento, pagado, pendiente y vencido, con sus pagos.
  * - Pagos (§17): varios por deuda; cada uno baja el saldo y no cambia el costo del inventario. Se anulan con motivo (§83).
+ * - «Cómo cumple» (inventario-19): la ficha de cada proveedor (SupplierScore), con su resumen en una línea en la lista.
  */
 class FinanceSupplierController extends Controller
 {
@@ -42,8 +45,9 @@ class FinanceSupplierController extends Controller
         $purchases = InventoryPurchase::groupBy('supplier_id')
             ->selectRaw('supplier_id, COUNT(*) AS n, SUM(total_usd) AS usd, MAX(purchased_at) AS last_at')->get()->keyBy('supplier_id');
         $soon = today()->addDays(7);
+        $scores = app(SupplierScore::class)->forSuppliers();
 
-        $rows = Supplier::orderByDesc('is_active')->orderBy('name')->get()->map(function (Supplier $s) use ($bySupplier, $purchases) {
+        $rows = Supplier::orderByDesc('is_active')->orderBy('name')->get()->map(function (Supplier $s) use ($bySupplier, $purchases, $scores) {
             $open = ($bySupplier[$s->id] ?? collect())->filter(fn (AccountPayable $p) => $p->balance() > 0);
 
             return [
@@ -60,6 +64,8 @@ class FinanceSupplierController extends Controller
                 'overdue_usd' => round($open->filter(fn ($p) => $p->status() === 'overdue')->sum(fn ($p) => $p->balanceUsd()), 2),
                 'open_debts' => $open->count(),
                 'next_due' => $open->pluck('due_date')->filter()->min()?->format('Y-m-d'),
+                // «Cómo cumple», en una línea (null: todavía no hay compras para medir)
+                'score' => ['line' => $scores[$s->id]['line'] ?? null, 'measured' => $scores[$s->id]['measured'] ?? 0],
             ];
         })->values();
 
@@ -107,13 +113,15 @@ class FinanceSupplierController extends Controller
         $payables = AccountPayable::with(['supplier:id,name', 'payments.account:id,name', 'payments.creator:id,names', 'payments.voider:id,names'])
             ->where('payee_type', AccountPayable::PAYEE_SUPPLIER)->where('supplier_id', $supplier->id)
             ->orderByDesc('issued_at')->orderByDesc('id')->get();
-        $purchases = InventoryPurchase::with(['supplier:id,name', 'product:id,title', 'warehouse:id,name', 'creator:id,names'])
+        $purchases = InventoryPurchase::with(['supplier:id,name', 'product:id,title', 'warehouse:id,name', 'creator:id,names', 'landedAccount:id,name'])
             ->where('supplier_id', $supplier->id)->orderByDesc('purchased_at')->orderByDesc('id')->limit(200)->get();
 
         return response()->json([
             'supplier' => ['id' => $supplier->id, 'name' => $supplier->name, 'is_active' => (bool) $supplier->is_active],
             'payables' => $payables->map(fn (AccountPayable $p) => $p->toPayload(true))->values(),
             'purchases' => $purchases->map->toPayload()->values(),
+            // «Cómo cumple»: completo, a tiempo y al precio esperado, las atrasadas de hoy y cuántas no se pueden medir
+            'score' => app(SupplierScore::class)->forSuppliers([$supplier->id])[$supplier->id],
         ]);
     }
 
@@ -175,7 +183,10 @@ class FinanceSupplierController extends Controller
         return Storage::disk('local')->download($payment->receipt_path, "pago-{$payment->id}." . pathinfo($payment->receipt_path, PATHINFO_EXTENSION));
     }
 
-    /** Corregir el costo de una compra (entrega 2e, §83): cambia sus lotes y su deuda, con motivo. */
+    /**
+     * Corregir el costo de una compra (entrega 2e, §83): cambia sus lotes y su deuda, con motivo. Inventario-19: también sus
+     * costos de traerla (si llegan; en 0, su gasto se anula).
+     */
     public function correctPurchase(Request $request, InventoryPurchase $purchase, InventoryPurchases $purchases): JsonResponse
     {
         $data = $request->validate([
@@ -183,12 +194,14 @@ class FinanceSupplierController extends Controller
             'currency' => 'required|in:USD,USDT,VES',
             'rate' => 'nullable|required_if:currency,VES|numeric|min:0.0001',
             'reason' => 'required|string|max:500',
-        ], self::MESSAGES + ['total_amount.required' => 'Escribe el costo total correcto de la compra.', 'reason.required' => 'Escribe el motivo de la corrección.']);
+        ] + InventoryPurchases::LANDED_RULES, self::MESSAGES + InventoryPurchases::MESSAGES + ['total_amount.required' => 'Escribe el costo total correcto de la compra.',
+            'reason.required' => 'Escribe el motivo de la corrección.']);
         $fixed = $purchases->correct($purchase, $data, $data['reason']);
         $unit = number_format($fixed->unit_cost_usd, 2, ',', '.');
+        $landed = (float) $fixed->landed_unit_usd > 0 ? ', más ' . TransferTrips::usd((float) $fixed->landed_unit_usd) . ' de traerla' : '';
 
-        return response()->json(['message' => "Compra corregida: \${$unit} por unidad. Las órdenes que vendieron esas unidades se recalculan en un minuto.",
-            'purchase' => $fixed->toPayload()]);
+        return response()->json(['message' => "Compra corregida: \${$unit} por unidad{$landed}. Las órdenes que vendieron esas unidades se recalculan en un minuto.",
+            'purchase' => $fixed->fresh(['supplier', 'product', 'warehouse', 'landedAccount'])->toPayload()]);
     }
 
     /** El comprobante de una compra (§9, opcional): se sube después del ingreso. El anterior no se borra (§83). */

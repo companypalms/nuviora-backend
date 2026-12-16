@@ -36,6 +36,9 @@ class FinanceExpenseController extends Controller
 {
     private const MESSAGES = Expenses::MESSAGES;
 
+    /** Inventario-19: el gasto de los costos de traer una compra se corrige o se anula solo en su compra. */
+    public const PURCHASE_COSTS_MESSAGE = 'Es el costo de traer una compra: se corrige en la compra (Finanzas › Proveedores › «Corregir costo»).';
+
     public function __construct(private Expenses $expenses)
     {
     }
@@ -118,6 +121,8 @@ class FinanceExpenseController extends Controller
                 'assigned' => $period['assigned'],
                 // §13: el transporte de inventario del período (los viajes). No suma arriba: va en la logística (§14)
                 'trips' => $period['trips'],
+                // Los costos de traer compras (flete, aduana, agente): tampoco suman arriba, van en la logística de sus unidades
+                'purchase_costs' => $period['purchase_costs'],
                 'by_category' => $byCategory,
             ],
         ]);
@@ -140,6 +145,9 @@ class FinanceExpenseController extends Controller
         }
         if ($expense->inventory_trip_id) {
             return response()->json(['message' => 'Es el gasto de un viaje de traslado: se corrige en el viaje (Inventario › Operaciones).'], 422);
+        }
+        if ($expense->inventory_purchase_id) {
+            return response()->json(['message' => self::PURCHASE_COSTS_MESSAGE], 422);
         }
         if ($expense->cash_movement_id) {
             return response()->json(['message' => 'Es la comisión de un movimiento de caja: se anula el movimiento y se registra de nuevo (Finanzas › Caja).'], 422);
@@ -171,6 +179,9 @@ class FinanceExpenseController extends Controller
         }
         if ($expense->inventory_trip_id) {
             return response()->json(['message' => 'Es el gasto de un viaje de traslado: se anula el viaje (Inventario › Operaciones).'], 422);
+        }
+        if ($expense->inventory_purchase_id) {
+            return response()->json(['message' => self::PURCHASE_COSTS_MESSAGE], 422);
         }
         if ($expense->cash_movement_id) {
             return response()->json(['message' => 'Es la comisión de un movimiento de caja: se anula el movimiento (Finanzas › Caja).'], 422);

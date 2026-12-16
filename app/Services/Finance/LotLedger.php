@@ -31,7 +31,9 @@ use RuntimeException;
  *     con variante, primero las de su variante y después las "sin variante", como el stock de hoy. Lo que no alcanza
  *     sale sin lote (el stock quedó en negativo).
  *   - in de una orden (reingreso): vuelven las capas que esa orden tenía, empezando por las últimas que tomó.
- *   - in de una compra (2b): lote "purchase" con el costo unitario de la compra (§9), uno por variante (R7).
+ *   - in de una compra (2b): lote "purchase" con el costo unitario de la compra (§9), uno por variante (R7). Su capa lleva en
+ *     la logística los costos de traer esa compra (flete, aduana, agente; inventario-19), leídos de la compra del lote: así
+ *     también renacen en un --replay.
  *   - in de una pieza retirada en un cambio: lote "recovered" a $0 y en revisión (decisión nuestra, confirmar con Fran).
  *   - otros in: lote "pending_cost" al costo de la última compra registrada (o sin costo), que el Admin completa.
  *   - transfer: sale FIFO del origen y llega al destino con el mismo lote y su costo (§12), en una capa nueva. Si va en
@@ -305,25 +307,29 @@ class LotLedger
     }
 
     /**
-     * Rehace la logística por unidad de las capas (§14), después de registrar, corregir o anular un viaje: cada capa que
-     * llegó por un traslado tiene la logística de su origen más la parte de su viaje. Las capas del corte no cambian.
-     * Recorre las capas por id: el origen siempre es anterior. Devuelve cuántas cambiaron.
+     * Rehace la logística por unidad de las capas (§14), después de registrar, corregir o anular un viaje, o de corregir los
+     * costos de traer una compra: cada capa que llegó por un traslado tiene la logística de su origen más la parte de su viaje,
+     * y la capa que nació de una compra, los costos de traer esa compra (inventario-19; antes quedaba en 0 y un viaje los
+     * borraba). Las capas del corte no cambian. Recorre las capas por id: el origen siempre es anterior. Devuelve cuántas
+     * cambiaron.
      */
     public function recomputeLanded(): int
     {
         $tripCost = InventoryTransferTrip::whereNull('voided_at')->pluck('unit_cost_usd', 'id');
         $movementTrip = InventoryMovement::whereNotNull('trip_id')->where('movement_type', 'transfer')->pluck('trip_id', 'id');
+        $purchaseLanded = DB::table('inventory_lots as lot')->join('inventory_purchases as p', 'p.id', '=', 'lot.purchase_id')
+            ->where('p.landed_unit_usd', '>', 0)->pluck('p.landed_unit_usd', 'lot.id');
         $landed = [];
         $changed = [];
-        InventoryLotLayer::select('id', 'parent_layer_id', 'created_by_movement_id', 'landed_cost_per_unit')
-            ->chunkById(2000, function ($layers) use ($tripCost, $movementTrip, &$landed, &$changed) {
+        InventoryLotLayer::select('id', 'lot_id', 'parent_layer_id', 'created_by_movement_id', 'landed_cost_per_unit')
+            ->chunkById(2000, function ($layers) use ($tripCost, $movementTrip, $purchaseLanded, &$landed, &$changed) {
                 foreach ($layers as $layer) {
                     if (!$layer->created_by_movement_id) {
                         $landed[$layer->id] = (float) $layer->landed_cost_per_unit;
                         continue;
                     }
                     $trip = $movementTrip[$layer->created_by_movement_id] ?? null;
-                    $value = round(($layer->parent_layer_id ? ($landed[$layer->parent_layer_id] ?? 0.0) : 0.0)
+                    $value = round(($layer->parent_layer_id ? ($landed[$layer->parent_layer_id] ?? 0.0) : (float) ($purchaseLanded[$layer->lot_id] ?? 0.0))
                         + ($trip !== null ? (float) ($tripCost[$trip] ?? 0) : 0.0), 4);
                     $landed[$layer->id] = $value;
                     if (abs($value - (float) $layer->landed_cost_per_unit) > 0.00005) {
@@ -556,9 +562,11 @@ class LotLedger
                 },
             ]);
         }
+        // Los costos de traer la compra (inventario-19), de la compra del lote: igual con un lote nuevo que con el que reutiliza un --replay
+        $landed = $lot->purchase_id ? round((float) InventoryPurchase::whereKey($lot->purchase_id)->value('landed_unit_usd'), 4) : 0.0;
         $layer = InventoryLotLayer::create([
             'lot_id' => $lot->id, 'warehouse_id' => $warehouseId, 'product_id' => $m->product_id, 'variant_id' => $variantId,
-            'state' => $state, 'quantity' => $qty, 'created_by_movement_id' => $m->id,
+            'state' => $state, 'quantity' => $qty, 'landed_cost_per_unit' => $landed, 'created_by_movement_id' => $m->id,
         ]);
         $this->allocate($m, $layer, $warehouseId, $variantId, $qty);
     }

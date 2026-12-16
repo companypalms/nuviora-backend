@@ -104,6 +104,8 @@ beforeEach(function () {
         $t->string('status', 24)->default('pendiente_archivo'), $t->decimal('final_approved_total', 12, 2)->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_05_210000_create_custody_cases_table.php'))->up(); // .202
     (require database_path('migrations/2026_12_05_230000_add_signed_receipts.php'))->up();        // .204
+    // inventario-19: las columnas nuevas de la compra (los costos de traerla, lo esperado en USD y el día en que se tocó «Recibir»)
+    (require database_path('migrations/2026_12_16_120100_add_landed_costs_and_supplier_measures.php'))->up();
     (require database_path('migrations/2026_12_05_235000_create_stock_counts.php'))->up();        // .205
     (require database_path('migrations/2026_12_05_235500_create_agency_charges.php'))->up();      // .206
     (require database_path('migrations/2026_12_05_235900_create_custody_learning.php'))->up();    // .208 («Conteos de las agencias» lee el riesgo)

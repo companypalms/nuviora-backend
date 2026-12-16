@@ -30,7 +30,7 @@ final class CheckRules
         'outcome' => 'qué pasó con el pedido', 'kind' => 'tipo', 'product_id' => 'producto', 'city_id' => 'ciudad',
         'created_date' => 'día de creación', 'delivered_date' => 'día de entrega', 'revenue_main' => 'lo vendido',
         'revenue_upsell' => 'lo vendido en upsells', 'revenue_refunded' => 'lo devuelto', 'cogs_main' => 'costo del producto',
-        'cogs_upsell' => 'costo de los upsells', 'logistics_cost' => 'traslado del producto', 'delivery_cost' => 'envío',
+        'cogs_upsell' => 'costo de los upsells', 'logistics_cost' => 'traslado y costos de traer el producto', 'delivery_cost' => 'envío',
         'commission_seller' => 'comisión de la vendedora', 'commission_upsell' => 'comisión del upsell',
         'commission_leader' => 'comisión de la líder', 'commission_deliverer' => 'comisión del repartidor',
         'commission_other' => 'otras comisiones',

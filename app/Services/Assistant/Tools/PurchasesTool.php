@@ -83,6 +83,8 @@ class PurchasesTool implements Tool
                 'total' => $total !== null ? ExpenseRules::amount((float) $total, (string) ($p->currency ?: 'USD')) : null,
                 'tasa' => $p->currency === 'VES' && $p->rate ? number_format((float) $p->rate, 2, ',', '.') . ' Bs por dólar' : null,
                 'total_en_dolares' => $p->currency !== 'USD' ? $usd($p->total_usd) : null,
+                // los costos de traerla (flete, aduana, agente): van aparte, en la logística de cada unidad
+                'costos_de_traerla' => (float) $p->landed_usd > 0 ? $usd((float) $p->landed_usd) . ' (' . $usd((float) $p->landed_unit_usd) . ' por unidad)' : null,
                 'pago' => InventoryPurchase::PAYMENT_TYPES[$p->payment_type] ?? null,
                 'almacen' => $p->warehouse?->name,
                 'estado' => $pending ? 'Por recibir' . ($p->expected_at ? ', llega el ' . $p->expected_at->format('d/m/Y') : '') : 'Recibida',

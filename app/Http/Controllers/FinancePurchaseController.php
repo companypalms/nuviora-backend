@@ -123,7 +123,7 @@ class FinancePurchaseController extends Controller
         'variants' => 'nullable|array',
         'warehouse_id' => 'nullable|integer|exists:warehouses,id',
         'notes' => 'nullable|string|max:500',
-    ] + InventoryPurchases::PAYMENT_RULES;
+    ] + InventoryPurchases::PAYMENT_RULES + InventoryPurchases::LANDED_RULES; // inventario-19: «Costos de traerla» (opcional)
 
     public static function receiveMessages(): array
     {

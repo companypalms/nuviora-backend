@@ -75,6 +75,8 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up(); // revisión de la .224: lo que el motorizado todavía debe
     (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
     (require database_path('migrations/2026_12_05_230000_add_signed_receipts.php'))->up();
+    // inventario-19: las columnas nuevas de la compra (los costos de traerla, lo esperado en USD y el día en que se tocó «Recibir»)
+    (require database_path('migrations/2026_12_16_120100_add_landed_costs_and_supplier_measures.php'))->up();
     (require database_path('migrations/2026_12_05_235000_create_stock_counts.php'))->up(); // .205
     Schema::create('cities', fn ($t) => [$t->id(), $t->string('name'), $t->timestamps()]);
     Schema::create('inventory_forecasts', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->decimal('coverage_days', 5, 1)->default(7),
@@ -219,7 +221,10 @@ it('al aprobar nace un pedido por proveedor: una compra por producto con sus tal
         ->and(json_decode(DB::table('inventory_purchases')->where('product_id', 60)->value('expected_variants'), true))->toBe(['601' => 10, '602' => 6])
         ->and(DB::table('forecast_purchase_recommendations')->whereIn('id', [$s, $m])->distinct()->pluck('inventory_purchase_id'))->toHaveCount(1);
     $batch = DB::table('purchase_batches')->first();
-    expect([(int) $batch->total_units, (float) $batch->total_usd])->toBe([28, 140.0]);
+    expect([(int) $batch->total_units, (float) $batch->total_usd])->toBe([28, 140.0])
+        // inventario-19: lo que debería costar, en dólares, para la ficha del proveedor
+        ->and(DB::table('inventory_purchases')->orderBy('product_id')->pluck('expected_total_usd')->map(fn ($v) => (float) $v)->all())
+        ->toBe(array_map('floatval', DB::table('inventory_purchases')->orderBy('product_id')->pluck('total_usd')->all()));
 
     $list = $this->getJson('/api/finance/replenishment/batches')->assertOk()->json('batches');
     expect($list[0]['text'])->toBe("Hola Importadora Lara, te hago este pedido:

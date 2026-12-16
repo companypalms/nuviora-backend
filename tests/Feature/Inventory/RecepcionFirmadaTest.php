@@ -80,6 +80,8 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_14_171035_add_owed_to_custody_cases.php'))->up(); // revisión de la .224: lo que el motorizado todavía debe
     (require database_path('migrations/2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases.php'))->up(); // P1S2: la «Falta» apartada y lo dañado con foto
     (require database_path('migrations/2026_12_05_230000_add_signed_receipts.php'))->up();
+    // inventario-19: las columnas nuevas de la compra (los costos de traerla, lo esperado en USD y el día en que se tocó «Recibir»)
+    (require database_path('migrations/2026_12_16_120100_add_landed_costs_and_supplier_measures.php'))->up();
     (require database_path('migrations/2026_12_05_235000_create_stock_counts.php'))->up(); // .205
 
     foreach (['Nuevo', 'Sin Stock', 'Entregado'] as $i => $name) {
@@ -328,6 +330,35 @@ describe('compras hacia una agencia', function () {
 
         app(Receipts::class)->countPurchase($p, rfConteo([[50, null, 8]]), 4, null);
         expect(rfStock(2, 50))->toBe([8, 0]);
+    });
+
+    it('la ficha del proveedor la mide con el día en que se tocó «Recibir» y con lo que la agencia contó y firmó', function () {
+        // inventario-19, pregunta 1 del dueño (la recomendada): debía llegar el 06/12; se tocó «Recibir» el 07/12 y la agencia
+        // contó el 10/12 solo 6 de 8; el dueño eligió «Entra lo de la factura»
+        Carbon::setTestNow('2026-12-05 10:00:00');
+        $p = app(InventoryPurchases::class)->createPending(['product_id' => 50, 'warehouse_id' => 2, 'quantity' => 8, 'supplier_id' => 1,
+            'total_amount' => 40, 'currency' => 'USD', 'expected_at' => '2026-12-06']);
+        Carbon::setTestNow('2026-12-07 15:00:00');
+        $p = app(InventoryPurchases::class)->receive($p, ['quantity' => 8, 'total_amount' => 40, 'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30']);
+        expect($p->arrived_at?->toDateString())->toBe('2026-12-07');
+        Carbon::setTestNow('2026-12-10 09:00:00');
+        app(Receipts::class)->countPurchase($p, rfConteo([[50, null, 6]]), 4, null);
+        app(CustodyCases::class)->decide(CustodyCase::where('kind', 'purchase_diff')->firstOrFail(), 'invoice', 1);
+
+        $got = $p->fresh();
+        $score = app(\App\Services\Finance\SupplierScore::class)->forSuppliers([1])[1];
+        expect([$got->status, $got->arrived_at?->toDateString(), $got->received_at?->toDateString(), (float) $got->expected_total_usd])
+            ->toBe(['received', '2026-12-07', '2026-12-10', 40.0])
+            ->and([$score['measured'], $score['complete_pct'], $score['late'], $score['late_avg_days'], $score['price_pct']])->toBe([1, 75.0, 1, 1.0, 0.0])
+            ->and($score['line'])->toBe('Llega completo 75 % · atraso 1 día · precio igual');
+    });
+
+    it('una compra registrada al llegar a una agencia no tiene con qué compararse: no se mide', function () {
+        $p = rfCompra();
+        app(Receipts::class)->countPurchase($p, rfConteo([[60, 601, 6], [60, 602, 4]]), 4, null);
+        $score = app(\App\Services\Finance\SupplierScore::class)->forSuppliers([1])[1];
+
+        expect($p->fresh()->arrived_at)->toBeNull()->and($score['measured'])->toBe(0)->and($score['unmeasured'])->toBe(1)->and($score['overdue'])->toBe([]);
     });
 
     describe('si no cuadra con la factura', function () {
