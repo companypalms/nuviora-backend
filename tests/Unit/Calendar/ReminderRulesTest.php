@@ -237,11 +237,15 @@ describe('Pagos de la semana', function () use ($on, $dates) {
             expect(ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $one)['title'])->toBe('Caja: 1 vuelto sin cuenta');
         });
 
-        // Plan «.237», bloque 5: el efectivo que entregó la caja del centro y todavía no dice a qué cuenta entró
+        // Plan «.237», bloque 5: el efectivo que entregó la caja del centro y todavía no dice a qué cuenta entró (received_by: quien
+        // marcó «Me lo entregaron», que puede ser el Master)
         $center = [
-            ['id' => 4, 'center' => 'Centro Caracas', 'usd' => 50.0, 'ves' => 2000.0, 'usd_missing' => true, 'ves_missing' => true, 'method' => 'efectivo', 'delivered_on' => '2026-12-12'],
-            ['id' => 5, 'center' => null, 'usd' => 20.0, 'ves' => 800.0, 'usd_missing' => false, 'ves_missing' => true, 'method' => null, 'delivered_on' => '2026-12-13'],
-            ['id' => 6, 'center' => 'Centro Caracas', 'usd' => 0.0, 'ves' => 1500.5, 'usd_missing' => false, 'ves_missing' => true, 'method' => 'depósito', 'delivered_on' => '2026-12-13'],
+            ['id' => 4, 'center' => 'Centro Caracas', 'usd' => 50.0, 'ves' => 2000.0, 'usd_missing' => true, 'ves_missing' => true, 'method' => 'efectivo', 'delivered_on' => '2026-12-12',
+                'received_by' => 'Ana Pérez', 'note' => 'Lo guardo en la oficina'],
+            ['id' => 5, 'center' => null, 'usd' => 20.0, 'ves' => 800.0, 'usd_missing' => false, 'ves_missing' => true, 'method' => null, 'delivered_on' => '2026-12-13',
+                'received_by' => null, 'note' => null],
+            ['id' => 6, 'center' => 'Centro Caracas', 'usd' => 0.0, 'ves' => 1500.5, 'usd_missing' => false, 'ves_missing' => true, 'method' => 'depósito', 'delivered_on' => '2026-12-13',
+                'received_by' => 'Dueño', 'note' => null],
         ];
 
         it('las entregas de la caja del centro sin cuenta: cada una en una línea, después de los vueltos y los pagos', function () use ($facts, $center) {
@@ -250,9 +254,9 @@ describe('Pagos de la semana', function () use ($on, $dates) {
             expect($o['title'])->toBe('Caja: 2 vueltos sin cuenta · 1 pago a repartidores sin cuenta · 3 entregas del centro sin cuenta')
                 ->and($o['details'])->toBe('Los vueltos y los pagos no salen de la caja hasta que digas de qué cuenta salió el dinero, y las entregas del centro no entran hasta que digas a qué cuenta entraron.')
                 ->and(array_slice($o['lines'], 3))->toBe([
-                    ['label' => 'Entrega de Centro Caracas', 'value' => '$50,00 y Bs 2.000,00', 'note' => 'efectivo · el 12/12'],
+                    ['label' => 'Entrega de Centro Caracas', 'value' => '$50,00 y Bs 2.000,00', 'note' => 'efectivo · el 12/12 · lo recibió Ana Pérez'],
                     ['label' => 'Entrega del centro', 'value' => '$20,00 y Bs 800,00', 'note' => 'el 13/12 · falta la cuenta de los bolívares'],
-                    ['label' => 'Entrega de Centro Caracas', 'value' => 'Bs 1.500,50', 'note' => 'depósito · el 13/12'],
+                    ['label' => 'Entrega de Centro Caracas', 'value' => 'Bs 1.500,50', 'note' => 'depósito · el 13/12 · lo recibió Dueño'],
                 ])
                 ->and($o['actions'])->toBe([['label' => 'Ir a Caja', 'link' => '/finanzas?tab=cash']])
                 ->and($o['auto_done'])->toBeFalse();

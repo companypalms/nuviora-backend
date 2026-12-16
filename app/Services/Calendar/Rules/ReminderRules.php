@@ -624,8 +624,10 @@ final class ReminderRules
                     // Solo cuando una parte ya entró a su cuenta y falta la otra
                     $missing = $c['usd_missing'] && (float) $c['ves'] > 0 && !$c['ves_missing'] ? 'falta la cuenta de los dólares'
                         : ($c['ves_missing'] && (float) $c['usd'] > 0 && !$c['usd_missing'] ? 'falta la cuenta de los bolívares' : null);
+                    // Quién marcó «Me lo entregaron» (también lo marca el Master): es quien tiene el efectivo
+                    $by = ($c['received_by'] ?? null) ? "lo recibió {$c['received_by']}" : null;
                     $out['lines'][] = ['label' => $c['center'] ? "Entrega de {$c['center']}" : 'Entrega del centro', 'value' => implode(' y ', $amounts),
-                        'note' => implode(' · ', array_filter([$c['method'] ?? null, "el {$dm($c['delivered_on'])}", $missing]))];
+                        'note' => implode(' · ', array_filter([$c['method'] ?? null, "el {$dm($c['delivered_on'])}", $by, $missing]))];
                 }
                 $out['lines'] = array_slice($out['lines'], 0, 20);
                 $out['actions'] = [['label' => 'Ir a Caja', 'link' => $rule['link']]];

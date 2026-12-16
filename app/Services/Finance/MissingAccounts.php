@@ -199,7 +199,8 @@ class MissingAccounts
     /**
      * «Poner cuenta» de un pago a un repartidor: sale de esa cuenta el día que se pagó. En bolívares, los Bs escritos o, si
      * no, el pago a la Binance de este momento; quedan fijos. Una vez con cuenta no se quita: si fue un error, se compensa con
-     * un «Ajuste de saldo».
+     * una «Transferencia entre cuentas» (o un «Cambio de moneda») de la cuenta de donde salió de verdad a la elegida, que es
+     * interna. Un «Ajuste de saldo» no: saldría como una entrada y una salida del negocio que no existieron.
      */
     public function setRiderPayout(RiderPayout $payout, FinancialAccount $account, ?float $bolivares, User $by): string
     {
@@ -231,9 +232,10 @@ class MissingAccounts
     /**
      * Bloque 5: lo que la caja del centro le entregó al Admin después del arranque de la caja y todavía no dice a qué cuenta
      * entró (la parte en dólares, la de bolívares o las dos), de la más vieja a la más nueva. Lo de antes del arranque ya está
-     * en los saldos iniciales.
+     * en los saldos iniciales. received_by es quien marcó «Me lo entregaron» (el que recibió el efectivo; también lo marca el
+     * Master), para que el Admin no ponga en su cuenta un dinero que tiene otro; null si ese usuario ya no existe.
      *
-     * @return Collection<int, array{id: int, center: ?string, usd: float, ves: float, usd_missing: bool, ves_missing: bool, method: ?string, delivered_on: string}>
+     * @return Collection<int, array{id: int, center: ?string, usd: float, ves: float, usd_missing: bool, ves_missing: bool, method: ?string, delivered_on: string, received_by: ?string, note: ?string}>
      */
     public function centerCash(): Collection
     {
@@ -244,6 +246,8 @@ class MissingAccounts
             ->orderBy('created_at')->orderBy('id')
             ->get();
         $centers = $rows->isEmpty() ? collect() : LogisticsCenter::whereIn('id', $rows->pluck('center_id')->unique())->pluck('name', 'id');
+        $people = $rows->isEmpty() ? collect() : User::whereIn('id', $rows->pluck('recorded_by')->filter()->unique())->get(['id', 'names', 'surnames'])
+            ->mapWithKeys(fn (User $u) => [$u->id => PersonName::of($u->names, $u->surnames) ?: null]);
 
         return $rows->map(fn ($r) => [
             'id' => (int) $r->id,
@@ -254,13 +258,16 @@ class MissingAccounts
             'ves_missing' => (float) $r->ves > 0 && !$r->ves_account_id,
             'method' => $r->method,
             'delivered_on' => Carbon::parse($r->created_at)->toDateString(),
+            'received_by' => $r->recorded_by ? $people->get($r->recorded_by) : null,
+            'note' => trim((string) $r->note) !== '' ? trim((string) $r->note) : null,
         ])->values();
     }
 
     /**
      * Bloque 5, «¿A qué cuenta entró?»: los dólares a una cuenta en dólares o USDT, los bolívares a una en bolívares (una de
      * las dos, o las dos de una vez; todo o nada). Los Bs se pasan a dólares con la Binance de este momento, que queda fija.
-     * Lo que ya dice a qué cuenta entró no se cambia aquí: si fue un error, se compensa con un «Ajuste de saldo».
+     * Lo que ya dice a qué cuenta entró no se cambia aquí: si fue un error, se corrige con una «Transferencia entre cuentas» de
+     * la cuenta elegida a la correcta, que es interna (un «Ajuste de saldo» saldría como entrada y salida del negocio).
      *
      * @return string lo que se le dice al Admin
      */
@@ -327,7 +334,7 @@ class MissingAccounts
         }
         if ($row->{$field}) {
             $current = FinancialAccount::whereKey($row->{$field})->value('name') ?? 'otra cuenta';
-            throw ValidationException::withMessages([$field => "Los {$name} de esta entrega ya entraron a {$current}. Si fue un error, se corrige con un «Ajuste de saldo»."]);
+            throw ValidationException::withMessages([$field => "Los {$name} de esta entrega ya entraron a {$current}. Si fue un error, se corrige con una «Transferencia entre cuentas» de {$current} a la cuenta correcta."]);
         }
         if (!in_array($account->currency, $currencies, true)) {
             throw ValidationException::withMessages([$field => "La cuenta {$account->name} es en {$account->currency}: los {$name} van a {$where}."]);

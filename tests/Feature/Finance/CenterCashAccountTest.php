@@ -1,9 +1,11 @@
 <?php
 
+use App\Models\CashMovement;
 use App\Models\FinancialAuditLog;
 use App\Models\FinancialTransaction as Tx;
 use App\Services\Finance\CashDashboard;
 use App\Services\Finance\CashLedger;
+use App\Services\Finance\CashMovements;
 use App\Services\Finance\MissingAccounts;
 use App\Services\Logistics\CenterCash;
 use Illuminate\Support\Carbon;
@@ -38,10 +40,11 @@ beforeEach(function () {
     $this->euros = CajaBase::cuenta('Euros', 'EUR', 'cash');
     $this->vieja = CajaBase::cuenta('Vieja', 'USD', 'cash', false);
 
-    // «Me lo entregaron»: la operadora le entregó al Admin $50 y Bs 2.000 el 12/12 (lo mismo que escribe CenterCash::deliverToAdmin)
-    $this->entrega = fn (float $usd = 50, float $ves = 2000, string $when = '2026-12-12 18:00:00', ?string $method = 'efectivo') => DB::table('center_cash_movements')
+    // «Me lo entregaron»: la operadora le entregó al Admin $50 y Bs 2.000 el 12/12 (lo mismo que escribe CenterCash::deliverToAdmin;
+    // recorded_by es quien lo marcó, el que recibió el efectivo)
+    $this->entrega = fn (float $usd = 50, float $ves = 2000, string $when = '2026-12-12 18:00:00', ?string $method = 'efectivo', ?int $by = null, ?string $note = null) => DB::table('center_cash_movements')
         ->insertGetId(['center_id' => $this->centro, 'type' => CenterCash::DELIVERED_TO_ADMIN, 'usd' => $usd, 'ves' => $ves, 'method' => $method,
-            'note' => null, 'recorded_by' => $this->admin->id, 'created_at' => $when]);
+            'note' => $note, 'recorded_by' => $by ?? $this->admin->id, 'created_at' => $when]);
     $this->movimientos = fn (int $id) => Tx::where('source_type', 'center_cash')->where('source_id', $id)->whereNull('voided_at')->orderBy('id')->get();
     $this->saldo = fn (string $name) => app(CashLedger::class)->balances()->firstWhere('name', $name)['balance'] ?? null;
     $this->lista = function () {
@@ -64,8 +67,21 @@ describe('«Efectivo del centro sin cuenta» (dinero-13, la caja del centro)', f
         expect(($this->movimientos)($id))->toHaveCount(0)
             ->and(($this->lista)())->toEqual([[
                 'id' => $id, 'center' => 'Centro Caracas', 'usd' => 50.0, 'ves' => 2000.0, 'usd_missing' => true, 'ves_missing' => true,
-                'method' => 'efectivo', 'delivered_on' => '2026-12-12',
+                'method' => 'efectivo', 'delivered_on' => '2026-12-12', 'received_by' => 'Dueño', 'note' => null,
             ]]);
+    });
+
+    it('dice quién marcó «Me lo entregaron» (quien tiene el efectivo; también lo marca el Master) y su nota', function () {
+        $master = PedidosBase::rol('Master', 'Ana Pérez');
+        $id = ($this->entrega)(30, 0, '2026-12-13 09:00:00', null, $master->id, 'Lo guardo en la oficina');
+        expect(($this->lista)())->toEqual([[
+            'id' => $id, 'center' => 'Centro Caracas', 'usd' => 30.0, 'ves' => 0.0, 'usd_missing' => true, 'ves_missing' => false,
+            'method' => null, 'delivered_on' => '2026-12-13', 'received_by' => 'Ana Pérez', 'note' => 'Lo guardo en la oficina',
+        ]]);
+
+        // Si ese usuario ya no existe, no se inventa un nombre
+        DB::table('users')->where('id', $master->id)->delete();
+        expect(($this->lista)()[0]['received_by'])->toBeNull();
     });
 
     it('con las dos cuentas: sale de «Efectivo pendiente — repartidores propios» y entra a las elegidas, y no es entrada ni salida del negocio', function () {
@@ -134,7 +150,7 @@ describe('«Efectivo del centro sin cuenta» (dinero-13, la caja del centro)', f
         ($this->poner)($id, $this->binance, null)->assertOk()->assertJson(['message' => 'El efectivo de Centro Caracas entró a Binance (los dólares).']);
         expect(($this->lista)())->toEqual([[
             'id' => $id, 'center' => 'Centro Caracas', 'usd' => 50.0, 'ves' => 2000.0, 'usd_missing' => false, 'ves_missing' => true,
-            'method' => 'efectivo', 'delivered_on' => '2026-12-12',
+            'method' => 'efectivo', 'delivered_on' => '2026-12-12', 'received_by' => 'Dueño', 'note' => null,
         ]])
             ->and(($this->movimientos)($id)->firstWhere('leg', 'in_usd')->only(['amount', 'currency', 'amount_usd']))->toBe(['amount' => 50.0, 'currency' => 'USDT', 'amount_usd' => 50.0])
             ->and(($this->movimientos)($id))->toHaveCount(2);
@@ -197,11 +213,32 @@ describe('Lo que no se puede', function () {
         ($this->poner)($id, null, $this->banesco)->assertStatus(422)->assertJson(['message' => 'Esta entrega no trae bolívares.']);
         ($this->poner)($id, $this->cajaUsd, null)->assertOk();
         ($this->poner)($id, $this->binance, null)->assertStatus(422)
-            ->assertJson(['message' => 'Los dólares de esta entrega ya entraron a Caja USD. Si fue un error, se corrige con un «Ajuste de saldo».']);
+            ->assertJson(['message' => 'Los dólares de esta entrega ya entraron a Caja USD. Si fue un error, se corrige con una «Transferencia entre cuentas» de Caja USD a la cuenta correcta.']);
         expect(($this->movimientos)($id)->firstWhere('leg', 'in_usd')->financial_account_id)->toBe($this->cajaUsd);
 
         $soloBs = ($this->entrega)(0, 800);
         ($this->poner)($soloBs, $this->cajaUsd, null)->assertStatus(422)->assertJson(['message' => 'Esta entrega no trae dólares.']);
+    });
+
+    it('si se eligió mal la cuenta, la «Transferencia entre cuentas» que se aconseja la corrige sin que aparezca en «En qué entró» ni en «En qué salió»', function () {
+        // Los movimientos a mano de verdad, y lo que mira el tablero de la caja (las deudas y los cobros), vacío
+        Schema::drop('cash_movements');
+        (require database_path('migrations/2026_10_14_180000_create_cash_movements.php'))->up();
+        Schema::create('accounts_payable', fn ($t) => [$t->id(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
+        Schema::create('accounts_receivable', fn ($t) => [$t->id(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
+        $id = ($this->entrega)(50, 0);
+        ($this->poner)($id, $this->cajaUsd, null)->assertOk(); // de verdad entró a Binance
+
+        app(CashMovements::class)->create(['kind' => CashMovement::INTERNAL_TRANSFER, 'occurred_on' => '2026-12-14', 'from_account_id' => $this->cajaUsd,
+            'from_amount' => 50, 'to_account_id' => $this->binance, 'notes' => 'La entrega del centro del 12/12 entró a Binance'], null, $this->admin->id);
+
+        expect(($this->saldo)('Caja USD'))->toBe(0.0)
+            ->and(($this->saldo)('Binance'))->toBe(50.0)
+            ->and(($this->saldo)('Efectivo pendiente — repartidores propios (USD)'))->toBe(-50.0);
+        $tablero = app(CashDashboard::class)->build('2026-12-01', '2026-12-31');
+        expect($tablero['inflow_by_kind']->all())->toBe([])
+            ->and($tablero['outflow_by_kind']->all())->toBe([])
+            ->and($tablero['available_usd'])->toBe(50.0);
     });
 
     it('sin tasa Binance guardada no se ponen los bolívares (así nunca cambian de noche)', function () {
