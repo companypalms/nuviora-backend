@@ -9,6 +9,7 @@ use App\Services\Storefront\StorefrontDrafts;
 use App\Services\Storefront\StorefrontLimit;
 use App\Services\Storefront\StorefrontOrders;
 use App\Services\Storefront\StorefrontRules;
+use App\Services\Storefront\StorefrontSoldOut;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -29,6 +30,9 @@ use Symfony\Component\HttpFoundation\Response;
  * El formulario sin terminar (5A, dueño 15/12/2026): el borrador de quien escribe su WhatsApp y no envía (draft, con la misma
  * firma y el mismo campo escondido que el pedido), el enlace para volver (back: a su página con el código después de #) y sus
  * datos para llenar el formulario (prefill: solo en los 30 minutos después del botón). El pedido trae su código (recover).
+ *
+ * Lo agotado se ve y se cuenta (dueño, 14/12/2026): el embudo recibe lo agotado que tocó el cliente (soldout) y el pedido que
+ * no entra porque se agotó al confirmar también se cuenta (StorefrontSoldOut).
  */
 class StorefrontController extends Controller
 {
@@ -155,7 +159,11 @@ class StorefrontController extends Controller
             if ($e->extra !== null) {
                 return $this->json($request, ['ok' => false, 'fields' => ['extra'], 'extra_stock' => true, 'extra' => $e->extra, 'city' => $e->city], 422);
             }
-            // .172: se agotó mientras llenaba el formulario (no había pagado): que elija otra opción
+            // .172: se agotó mientras llenaba el formulario (no había pagado): que elija otra opción. Lo agotado: se cuenta para el plan
+            // de compras (su talla y la ciudad de donde salía: la suya, o la de origen de las encomiendas)
+            rescue(fn () => app(StorefrontSoldOut::class)->rejected($product, !empty($in['variant']) ? (int) $in['variant'] : null,
+                $c ? (int) $s['courier_origin_city_id'] : (int) ($in['city'] ?? 0)), null, true);
+
             return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city,
                 'courier' => !empty($in['courier'])], 422);
         } catch (\Illuminate\Database\Eloquent\ModelNotFoundException) {
@@ -308,7 +316,10 @@ class StorefrontController extends Controller
         return isset(self::RECEIPT_TYPES[$type]) ? ['bytes' => $bytes, 'ext' => self::RECEIPT_TYPES[$type]] : null;
     }
 
-    /** El embudo del formulario: cuántas veces se vio, se empezó, se tocó cada campo, se mandó, falló o pasó a WhatsApp. */
+    /**
+     * El embudo del formulario: cuántas veces se vio, se empezó, se tocó cada campo, se mandó, falló o pasó a WhatsApp. Lo agotado:
+     * también lo agotado que tocó el cliente (soldout), aparte del embudo (no es «empezaron»).
+     */
     public function events(Request $request): Response
     {
         $in = self::body($request);
@@ -325,6 +336,10 @@ class StorefrontController extends Controller
         }
         if (in_array('whatsapp', $kinds, true) && !empty($in['order'])) {
             StorefrontOrder::whereKey((int) $in['order'])->where('product_id', $product->id)->whereNull('whatsapp_opened_at')->update(['whatsapp_opened_at' => now()]);
+        }
+        // Lo agotado: lo que tocó el cliente (talla y ciudad). StorefrontSoldOut revisa que de verdad esté agotado y pone el tope
+        if (is_array($in['soldout'] ?? null)) {
+            rescue(fn () => app(StorefrontSoldOut::class)->record($product, $in['soldout'], (string) $request->ip()), null, true);
         }
 
         return $this->json($request, ['ok' => true]);

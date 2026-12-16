@@ -369,3 +369,36 @@ it('el plan lleva las opciones de cada proveedor, para rehacer las cuentas si el
         // revisión del 15/12/2026: lo que costó la última compra de ese producto a cada proveedor
         ->and($in['last_cost'])->toBe(['50|1' => 8.0, '50|2' => 6.5]);
 });
+
+it('lo que la gente quiso y no pudo pedir: 30 días de lo contado en el formulario, y el plan lo muestra sin cambiar cantidades', function () {
+    (require database_path('migrations/2026_12_16_120000_create_storefront_sold_out_table.php'))->up();
+    (require database_path('migrations/2026_12_06_030000_create_forecast_accuracy_and_coverage.php'))->up();
+    DB::table('cities')->insert([['id' => 1, 'name' => 'Distrito Capital'], ['id' => 2, 'name' => 'Carabobo']]);
+    DB::table('storefront_sold_out')->insert([
+        ['product_id' => 60, 'variant_id' => 601, 'city_id' => 2, 'date' => '2026-11-15', 'count' => 2], // hoy − 29: cuenta
+        ['product_id' => 60, 'variant_id' => 601, 'city_id' => 2, 'date' => '2026-11-14', 'count' => 9], // hoy − 30: ya no
+        ['product_id' => 60, 'variant_id' => 601, 'city_id' => 1, 'date' => '2026-12-14', 'count' => 1],
+        ['product_id' => 50, 'variant_id' => 0, 'city_id' => 1, 'date' => '2026-12-13', 'count' => 3],
+    ]);
+    $counts = app(\App\Services\Replenishment\SoldOutDemand::class)->read('2026-12-14');
+    expect(collect($counts)->sortBy(['product_id', 'city_id'])->values()->all())->toBe([
+        ['product_id' => 50, 'variant_id' => 0, 'city_id' => 1, 'n' => 3],
+        ['product_id' => 60, 'variant_id' => 601, 'city_id' => 1, 'n' => 1],
+        ['product_id' => 60, 'variant_id' => 601, 'city_id' => 2, 'n' => 2],
+    ]);
+
+    Carbon::setTestNow('2026-12-14 10:00:00');
+    $plan = ['lines' => [], 'transfers' => [], 'purchases' => [['product_id' => 60, 'variant_id' => 601, 'product' => 'Comprimax', 'variant' => 'S',
+        'ideal' => 12, 'recommended' => 10, 'explanation' => []]]];
+    $out = app(\App\Services\Replenishment\PlanService::class)->decorate($plan);
+    expect($out['purchases'][0]['wanted'])->toBe(3)
+        ->and($out['purchases'][0]['wanted_text'])->toBe('3 personas la quisieron y no pudieron (en 30 días): Carabobo 2, Distrito Capital 1')
+        ->and($out['purchases'][0]['recommended'])->toBe(10)
+        ->and($out['wanted'])->toBe([['product_id' => 50, 'variant_id' => null, 'product' => 'Solo Brillo', 'variant' => null, 'total' => 3,
+            'text' => '3 personas la quisieron y no pudieron (en 30 días): Distrito Capital 3']]);
+
+    // sin la tabla (un servidor que todavía no corrió la migración), el plan sale igual
+    Schema::drop('storefront_sold_out');
+    expect(app(\App\Services\Replenishment\SoldOutDemand::class)->read('2026-12-14'))->toBe([])
+        ->and(app(\App\Services\Replenishment\PlanService::class)->decorate($plan)['purchases'][0]['wanted'])->toBe(0);
+});

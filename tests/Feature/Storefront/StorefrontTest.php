@@ -2601,3 +2601,174 @@ describe('La venta extra (2B)', function () {
             ->and(collect($r->json('products'))->firstWhere('id', 7))->toMatchArray(['sizes' => false, 'cost' => null]);
     });
 });
+
+// ───────────────────────────── Lo agotado se ve y se cuenta ─────────────────────────────
+// Dueño, 14/12/2026 (inventario-18 y negocio-7: «contar intentos de talla/ciudad agotada»): con «Mostrar lo agotado y contar a
+// quien lo quiso» (prendido de entrada), la página recibe lo que está agotado de verdad (ni la oferta más chica alcanza) y cuenta
+// a quien lo toca; el pedido que no entra al confirmar porque se agotó también se cuenta. Por producto, talla, ciudad y día, sin
+// datos personales. El plan de compras lo muestra (SoldOutDemand).
+
+/** Lo que manda la página al tocar algo agotado (con el embudo de siempre), desde una conexión. */
+function agotadoEventos($test, array $soldout, string $ip = '10.0.0.1', string $p = '7558816')
+{
+    return $test->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain', 'REMOTE_ADDR' => $ip],
+        json_encode(['p' => $p, 'kinds' => ['view'], 'soldout' => $soldout]));
+}
+
+/** Lo contado: "talla|ciudad" => veces (de hoy). */
+function agotadoContado(int $product = 7): array
+{
+    return DB::table('storefront_sold_out')->where('product_id', $product)->where('date', today()->toDateString())->orderBy('variant_id')->orderBy('city_id')
+        ->get()->mapWithKeys(fn ($r) => ["{$r->variant_id}|{$r->city_id}" => (int) $r->count])->all();
+}
+
+describe('Lo agotado se ve y se cuenta', function () {
+    beforeEach(function () {
+        (require database_path('migrations/2026_12_16_120000_create_storefront_sold_out_table.php'))->up();
+        stock172(120, 2); // Distrito Capital: 2
+        stock172(121, 0); // Carabobo: nada
+        stock172(130, 40); // Aragua: de sobra
+    });
+
+    it('la página recibe las ciudades agotadas (ni la oferta más chica alcanza) y el interruptor; apagado, nada agotado', function () {
+        $c = $this->get('/tienda/productos/7558816')->assertOk()->json();
+
+        expect(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Distrito Capital'])
+            ->and($c['cities_out'])->toBe([['id' => 2, 'name' => 'Carabobo']])
+            ->and($c['show_sold_out'])->toBeTrue()
+            ->and($c['min_units'])->toBe(1)
+            ->and($c['courier_out'])->toBeNull();
+
+        StorefrontCatalog::saveSettings(['show_sold_out' => false]);
+        $c = $this->get('/tienda/productos/7558816')->json();
+        expect($c['cities_out'])->toBe([])->and($c['show_sold_out'])->toBeFalse()
+            ->and(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Distrito Capital']);
+    });
+
+    it('quien toca una ciudad agotada se cuenta (una fila por producto, talla, ciudad y día); lo que no está agotado o no es de aquí, no', function () {
+        agotadoEventos($this, [['v' => 0, 'c' => 2]])->assertOk();
+        agotadoEventos($this, [['v' => 0, 'c' => 2]], '10.0.0.2')->assertOk();
+        expect(agotadoContado())->toBe(['0|2' => 2])
+            // el embudo sigue igual: tocar lo agotado no es «empezaron»
+            ->and(DB::table('storefront_events')->pluck('count', 'kind')->all())->toBe(['view' => 2]);
+
+        // Distrito Capital tiene 2, Lara no tiene delivery, la 99 no existe, la talla 5 no es de este producto y sin nada no es nada
+        agotadoEventos($this, [['v' => 0, 'c' => 1], ['v' => 0, 'c' => 4], ['v' => 0, 'c' => 99], ['v' => 5, 'c' => 2], ['v' => 0, 'c' => 0], ['v' => 'x', 'c' => null]], '10.0.0.3');
+        expect(agotadoContado())->toBe(['0|2' => 2]);
+
+        // repetido en el mismo envío: una vez
+        agotadoEventos($this, [['v' => 0, 'c' => 2], ['v' => 0, 'c' => 2]], '10.0.0.4');
+        expect(agotadoContado())->toBe(['0|2' => 3]);
+
+        // solo las primeras 6 cosas distintas de un envío (la 7.ª, aunque esté agotada, no se lee)
+        agotadoEventos($this, [['v' => 0, 'c' => 1], ['v' => 0, 'c' => 4], ['v' => 0, 'c' => 99], ['v' => 5, 'c' => 2], ['v' => 0, 'c' => 3], ['v' => 6, 'c' => 1],
+            ['v' => 0, 'c' => 2]], '10.0.0.5');
+        expect(agotadoContado())->toBe(['0|2' => 3]);
+
+        // sin el embudo también cuenta (la página puede mandar solo lo agotado)
+        $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain', 'REMOTE_ADDR' => '10.0.0.6'],
+            json_encode(['p' => '7558816', 'soldout' => [['v' => 0, 'c' => 2]]]))->assertOk();
+        expect(agotadoContado())->toBe(['0|2' => 4]);
+    });
+
+    it('con tallas: la talla agotada en todas partes (sin ciudad) y la que no está en esa ciudad; la que hay, no', function () {
+        DB::table('product_variants')->insert([['id' => 70, 'product_id' => 7, 'title' => 'XL', 'is_active' => true], ['id' => 71, 'product_id' => 7, 'title' => 'L', 'is_active' => true]]);
+        DB::table('inventory_variants')->insert(['warehouse_id' => 120, 'product_id' => 7, 'variant_id' => 70, 'quantity' => 2]); // XL: 2 en Distrito Capital; L: nada
+        agotadoEventos($this, [['v' => 71, 'c' => 0], ['v' => 70, 'c' => 2], ['v' => 70, 'c' => 0], ['v' => 70, 'c' => 1], ['v' => 71, 'c' => 3]]);
+
+        expect(agotadoContado())->toBe(['70|2' => 1, '71|0' => 1, '71|3' => 1]);
+    });
+
+    it('si las encomiendas no tienen en su ciudad de origen, la página lo sabe (y se cuenta en esa ciudad)', function () {
+        StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
+        $c = $this->get('/tienda/productos/7558816')->json();
+
+        expect($c['courier'])->toBeNull()->and($c['courier_out'])->toBe(['city_id' => 2]);
+        agotadoEventos($this, [['v' => 0, 'c' => 2]]);
+        expect(agotadoContado())->toBe(['0|2' => 1]);
+
+        // con stock en el origen, las encomiendas salen como siempre y no hay nada agotado
+        stock172(121, 5);
+        Illuminate\Support\Facades\Cache::flush();
+        $c = $this->get('/tienda/productos/7558816')->json();
+        expect($c['courier_out'])->toBeNull()->and($c['courier']['city_id'])->toBe(2)->and($c['cities_out'])->toBe([]);
+    });
+
+    it('el pedido que no entra porque se agotó al confirmar se cuenta (también apagado); el que ya pagó entra y no se cuenta', function () {
+        tablas168();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        stock172(120, 1);
+
+        enviar164($this)->assertStatus(422)->assertJson(['stock' => true, 'city' => 'Distrito Capital']); // la oferta de 2
+        expect(agotadoContado())->toBe(['0|1' => 1]);
+        enviar164($this, ['phone' => '04241234567', 'payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        expect(agotadoContado())->toBe(['0|1' => 1]);
+
+        // apagado: la página no muestra lo agotado y no cuenta los toques, pero el rechazo al confirmar sí
+        StorefrontCatalog::saveSettings(['show_sold_out' => false]);
+        enviar164($this, ['phone' => '04121234567'])->assertStatus(422);
+        agotadoEventos($this, [['v' => 0, 'c' => 2]]);
+        expect(agotadoContado())->toBe(['0|1' => 2]);
+    });
+
+    it('un pedido sin tallas que no trae «variant» y se agotó: 422 con stock (no un error) y se cuenta', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        stock172(120, 0);
+        $body = pedido164();
+        unset($body['variant']);
+        $this->call('POST', '/tienda/pedidos', [], [], [], ['CONTENT_TYPE' => 'text/plain', 'HTTP_ORIGIN' => 'https://solobrillo.com'], json_encode($body))
+            ->assertStatus(422)->assertJson(['stock' => true]);
+
+        expect(agotadoContado())->toBe(['0|1' => 1]);
+    });
+
+    it('un producto sin el formulario no cuenta nada', function () {
+        StorefrontCatalog::saveSettings(['product_ids' => []]);
+        agotadoEventos($this, [['v' => 0, 'c' => 2]]);
+
+        expect(agotadoContado())->toBe([]);
+    });
+
+    it('un producto en testeo sin stock (se pide igual) no muestra nada agotado ni cuenta nada', function () {
+        DB::table('product_profiles')->insert(['product_id' => 7, 'phase' => 'testing']);
+        $c = $this->get('/tienda/productos/7558816')->json();
+
+        expect($c['show_sold_out'])->toBeFalse()->and($c['cities_out'])->toBe([])->and($c['no_stock_ok'])->toBeTrue();
+        agotadoEventos($this, [['v' => 0, 'c' => 2]]);
+        expect(agotadoContado())->toBe([]);
+    });
+
+    it('desde una misma conexión, hasta 5 veces al día por talla y ciudad (muchos teléfonos comparten la IP); otra conexión suma', function () {
+        foreach (range(1, 7) as $i) {
+            agotadoEventos($this, [['v' => 0, 'c' => 2]], '10.9.9.9');
+        }
+        expect(agotadoContado())->toBe(['0|2' => 5]);
+
+        agotadoEventos($this, [['v' => 0, 'c' => 2]], '10.9.9.10');
+        expect(agotadoContado())->toBe(['0|2' => 6])
+            // la IP no se guarda en ninguna parte de la base
+            ->and(collect(DB::table('storefront_sold_out')->get())->flatMap(fn ($r) => (array) $r)->filter(fn ($v) => str_contains((string) $v, '10.9'))->all())->toBe([]);
+    });
+
+    it('en «Ajustes»: viene prendido, se apaga, queda en la auditoría y la página lo lee', function () {
+        tablas168();
+        Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action', 40), $t->string('entity_type', 40),
+            $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(),
+            $t->timestamp('created_at')->nullable()]);
+        Sanctum::actingAs(User::find(1));
+        $r = $this->getJson('/api/store-form')->assertOk();
+        expect($r->json('settings.show_sold_out'))->toBeTrue()
+            ->and($r->json('texts'))->toHaveKeys(['size_sold_out_msg', 'where_sold_out', 'where_sold_out_msg', 'where_sold_out_courier', 'courier_sold_out', 'courier_sold_out_msg']);
+
+        $saved = $this->putJson('/api/store-form/settings', ['show_sold_out' => false] + $r->json('settings'))->assertOk()->json('settings');
+        expect($saved['show_sold_out'])->toBeFalse()
+            ->and(DB::table('inventory_audit_logs')->pluck('action')->all())->toBe(['storefront_show_sold_out'])
+            ->and($this->get('/tienda/productos/7558816')->json('show_sold_out'))->toBeFalse();
+        $this->putJson('/api/store-form/settings', ['show_sold_out' => 'quizás'] + $saved)->assertStatus(422);
+    });
+});

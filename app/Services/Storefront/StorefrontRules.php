@@ -19,6 +19,9 @@ namespace App\Services\Storefront;
  *
  * El formulario sin terminar (5A, dueño 15/12/2026): su interruptor (abandoned_on, apagado de entrada), cuándo queda «sin
  * terminar» y cuánto duran sus datos, el código corto para volver (draftCode) y adónde lleva (backUrl).
+ *
+ * Lo agotado se ve y se cuenta (dueño, 14/12/2026: inventario-18 y negocio-7): su interruptor (show_sold_out, prendido de
+ * entrada) y los textos de lo agotado que se puede tocar. Quién cuenta y cuándo: StorefrontSoldOut.
  */
 final class StorefrontRules
 {
@@ -92,6 +95,8 @@ final class StorefrontRules
         'testing_no_stock' => true, 'ip_hour_max' => 20,
         // Ofertas por ciudad (dueño, 15/12/2026): manda la ciudad del cliente; prendido de entrada (apagado, como antes)
         'offers_by_city' => true,
+        // Lo agotado se ve y se cuenta (dueño, 14/12/2026): «Mostrar lo agotado y contar a quien lo quiso», prendido de entrada
+        'show_sold_out' => true,
         // El formulario sin terminar (5A): «Guardar el formulario sin terminar», apagado de entrada
         'abandoned_on' => false,
         // El formulario sin terminar (5B): «Escribirle por WhatsApp (n8n)», apagado de entrada (no se prende sin las 2 plantillas
@@ -153,6 +158,14 @@ final class StorefrontRules
         'step_confirm' => 'Confirma tu pedido',
         'size_label' => 'Talla',
         'size_sold_out' => 'Agotada',
+        // Lo agotado se ve y se cuenta (dueño, 14/12/2026): lo que no alcanza ni para la oferta más chica sale «Agotada» o
+        // «Agotado» y se puede tocar: no queda elegido, se le dice y se cuenta para el plan de compras (nunca cuánto stock hay)
+        'size_sold_out_msg' => 'Esa talla está agotada por ahora. Elige otra.',
+        'where_sold_out' => 'Agotado',
+        'where_sold_out_msg' => 'Se agotó en {ciudad}.',
+        'where_sold_out_courier' => 'Puedes pedirlo por envío MRW o Zoom: elige tu estado en «Resto del país».',
+        'courier_sold_out' => 'Envío por MRW o Zoom · Agotado',
+        'courier_sold_out_msg' => 'Por ahora no tenemos para enviar por MRW o Zoom.',
         // Ofertas por ciudad (dueño, 15/12/2026): al elegir su lugar, lo que ahí no hay sale en gris y, si su oferta no alcanza,
         // se la cambiamos por la más grande que sí hay y se lo decimos (nunca cuánto stock hay)
         'offer_not_here' => 'No disponible en {lugar}',
@@ -298,6 +311,8 @@ final class StorefrontRules
             'ip_hour_max' => min(200, max(10, (int) ($raw['ip_hour_max'] ?? $d['ip_hour_max']))),
             // Ofertas por ciudad: «Las ofertas siguen la ciudad del cliente»
             'offers_by_city' => (bool) ($raw['offers_by_city'] ?? $d['offers_by_city']),
+            // Lo agotado: «Mostrar lo agotado y contar a quien lo quiso»
+            'show_sold_out' => (bool) ($raw['show_sold_out'] ?? $d['show_sold_out']),
             // El formulario sin terminar (5A): «Guardar el formulario sin terminar»
             'abandoned_on' => (bool) ($raw['abandoned_on'] ?? $d['abandoned_on']),
             // El formulario sin terminar (5B): «Escribirle por WhatsApp (n8n)» y lo suyo

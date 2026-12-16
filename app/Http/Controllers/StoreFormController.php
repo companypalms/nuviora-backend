@@ -174,6 +174,8 @@ class StoreFormController extends Controller
             'offers_by_city' => 'sometimes|boolean',
             // El formulario sin terminar (5A): «Guardar el formulario sin terminar»
             'abandoned_on' => 'sometimes|boolean',
+            // Lo agotado: «Mostrar lo agotado y contar a quien lo quiso»
+            'show_sold_out' => 'sometimes|boolean',
         ]);
         abort_if($data['enabled'] && empty($data['shop_id']), 422, 'Elige tu tienda antes de prender el formulario.');
         abort_if($data['enabled'] && $data['product_ids'] === [], 422, 'Elige el producto donde va el formulario.');
@@ -194,7 +196,7 @@ class StoreFormController extends Controller
         // .242: el interruptor del testeo sin stock y el tope por conexión quedan en la auditoría, como los demás
         // interruptores que se encienden al publicar; desde las ofertas por ciudad, también el suyo
         foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max',
-            'offers_by_city' => 'storefront_offers_by_city', 'abandoned_on' => 'storefront_abandoned'] as $key => $action) {
+            'offers_by_city' => 'storefront_offers_by_city', 'abandoned_on' => 'storefront_abandoned', 'show_sold_out' => 'storefront_show_sold_out'] as $key => $action) {
             if ($before[$key] !== $saved[$key]) {
                 \App\Models\InventoryAuditLog::record($action, 'setting', null, [$key => $before[$key]], [$key => $saved[$key]], 'Cambiado en «Formulario de la tienda» › «Ajustes».');
             }

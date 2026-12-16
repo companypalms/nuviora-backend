@@ -587,3 +587,27 @@ describe('El formulario sin terminar (5A)', function () {
             ->and(StorefrontRules::campaignOnly('/products/x?fbclid=abc'))->toBeNull();
     });
 });
+
+// Lo agotado se ve y se cuenta (dueño, 14/12/2026: «contar intentos de talla/ciudad agotada»).
+describe('Lo agotado se ve y se cuenta', function () {
+    it('el interruptor «Mostrar lo agotado y contar a quien lo quiso» viene prendido y se puede apagar', function () {
+        expect(StorefrontRules::DEFAULTS['show_sold_out'])->toBeTrue()
+            ->and(StorefrontRules::settings([])['show_sold_out'])->toBeTrue()
+            ->and(StorefrontRules::settings(['show_sold_out' => false])['show_sold_out'])->toBeFalse()
+            ->and(StorefrontRules::settings(['show_sold_out' => '0'])['show_sold_out'])->toBeFalse();
+    });
+
+    it('los 6 textos nuevos (el dueño los cambia en «Diseño de X»; ninguno dice cuánto stock hay)', function () {
+        expect(StorefrontRules::TEXTS['size_sold_out_msg'])->toBe('Esa talla está agotada por ahora. Elige otra.')
+            ->and(StorefrontRules::TEXTS['where_sold_out'])->toBe('Agotado')
+            ->and(StorefrontRules::TEXTS['where_sold_out_msg'])->toBe('Se agotó en {ciudad}.')
+            ->and(StorefrontRules::TEXTS['where_sold_out_courier'])->toBe('Puedes pedirlo por envío MRW o Zoom: elige tu estado en «Resto del país».')
+            ->and(StorefrontRules::TEXTS['courier_sold_out'])->toBe('Envío por MRW o Zoom · Agotado')
+            ->and(StorefrontRules::TEXTS['courier_sold_out_msg'])->toBe('Por ahora no tenemos para enviar por MRW o Zoom.');
+        foreach (['size_sold_out_msg', 'where_sold_out', 'where_sold_out_msg', 'where_sold_out_courier', 'courier_sold_out', 'courier_sold_out_msg'] as $k) {
+            expect(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/\d/u')
+                ->and(StorefrontRules::texts([$k => '  '])[$k])->toBe(StorefrontRules::TEXTS[$k]);
+        }
+    });
+});

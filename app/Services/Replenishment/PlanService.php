@@ -101,7 +101,8 @@ class PlanService
 
     /**
      * .214: cuánto acierta cada línea y cada compra (las últimas 4 semanas, PlanMeasure), su rango probable de ventas en 7
-     * días y si el stock de cada almacén es cierto (el último conteo aceptado, .205) o provisional.
+     * días y si el stock de cada almacén es cierto (el último conteo aceptado, .205) o provisional. Y lo que la gente quiso y no
+     * pudo pedir en el formulario de la tienda (SoldOutDemand).
      */
     public function decorate(array $plan): array
     {
@@ -132,7 +133,9 @@ class PlanService
         }
         unset($p);
 
-        return $plan;
+        // Lo agotado (dueño, 14/12/2026): cuánta gente quiso cada compra en el formulario de la tienda y no pudo pedirla, y lo
+        // que no tiene compra en el plan. Solo informa: ninguna cantidad cambia
+        return app(SoldOutDemand::class)->decorate($plan, today()->toDateString());
     }
 
     /** .213: los datos con los que se calculó un plan (los de antes de la .213 no los guardaron) */

@@ -40,6 +40,13 @@
  * dirección (no queda en nvf_ft ni en el pedido); el formulario pide sus datos al servidor y se llena (la dirección no: la
  * vuelve a escribir) sin contar «empezó» ni mandar el InitiateCheckout; si ya pidió, se lo dice. El pedido lleva su código.
  * Nada de esto frena el formulario: si algo falla, sigue como antes.
+ * Lo agotado se ve y se cuenta (dueño, 14/12/2026: «contar intentos de talla/ciudad agotada»): con cfg.show_sold_out, lo que no
+ * alcanza ni para la oferta más chica sale y se puede tocar: la talla «XL · Agotada» (con las ofertas por ciudad, la que no hay
+ * en su lugar), la ciudad con delivery «Carabobo · Agotado» al final y, si las encomiendas no tienen, «Resto del país» con una
+ * sola opción, «Envío por MRW o Zoom · Agotado». Si la toca, no queda elegida, se le dice por qué y se cuenta una vez por día en
+ * este navegador (producto, talla y ciudad; la encomienda, en la ciudad de donde sale), sin datos personales. Tocarla no es
+ * «empezaron» ni manda el InitiateCheckout. Lo que solo no alcanza para la oferta elegida sigue como antes (sin tocar ni
+ * contar). Un servidor de antes no lo manda, y apagado, todo como antes. La vista previa lo muestra y no cuenta nada.
  */
 (function () {
   'use strict';
@@ -65,6 +72,8 @@
   var started = false;
   var queue = [];
   var seenFields = {};
+  var soldQueue = []; // lo agotado que tocó el cliente ({v: talla, c: ciudad}), para el próximo envío del embudo
+  var wanted = {}; // lo agotado ya contado en esta página (producto|talla|ciudad)
 
   /* ---------- utilidades ---------- */
   function el(tag, attrs, kids) {
@@ -194,14 +203,45 @@
     if (queue.length >= 6) flush();
   }
   function flush(order) {
-    if (!queue.length || !P) return;
-    var body = JSON.stringify({ p: P, kinds: queue.splice(0, queue.length), order: order || null });
+    if ((!queue.length && !soldQueue.length) || !P) return;
+    var data = { p: P, kinds: queue.splice(0, queue.length), order: order || null };
+    if (soldQueue.length) data.soldout = soldQueue.splice(0, soldQueue.length);
+    var body = JSON.stringify(data);
     try {
       if (navigator.sendBeacon) navigator.sendBeacon(BASE + '/tienda/eventos', new Blob([body], { type: 'text/plain' }));
       else fetch(BASE + '/tienda/eventos', { method: 'POST', body: body, keepalive: true, headers: { 'Content-Type': 'text/plain' } });
     } catch (e) { /* nada */ }
   }
   setInterval(function () { flush(); }, 4000);
+
+  /* ---------- lo agotado: quien lo toca se cuenta (sin datos personales) ---------- */
+  // Prendido por el servidor (un servidor de antes no lo manda: apagado)
+  function sold() { return !!(cfg && cfg.show_sold_out); }
+  function wantKey(vid, city) { return P + '|' + (vid || 0) + '|' + (city || 0); }
+  // ¿Ya se contó hoy en este navegador? Con mark, lo anota (la memoria del navegador nunca frena: si falla, solo esta página)
+  function wantSeen(key, mark) {
+    if (wanted[key]) return true;
+    var d = new Date();
+    var day = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+    var saved = store('nvf_want');
+    var keys = saved && saved.d === day && saved.k && typeof saved.k === 'object' ? saved.k : {};
+    if (keys[key]) { wanted[key] = true; return true; }
+    if (mark) {
+      wanted[key] = true;
+      keys[key] = 1;
+      store('nvf_want', { d: day, k: keys });
+    }
+    return false;
+  }
+  // Tocó algo agotado: se cuenta una vez por día (la vista previa no cuenta nada)
+  function want(vid, city) {
+    if (PREVIEW || !sold()) return;
+    try {
+      if (wantSeen(wantKey(vid, city), true)) return;
+      soldQueue.push({ v: vid || 0, c: city || 0 });
+      flush();
+    } catch (e) { /* contar nunca frena el formulario */ }
+  }
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') flush(); });
 
   /* ---------- Releasit: escondido solo cuando el nuestro ya está ---------- */
@@ -417,7 +457,7 @@
       size = el('select', { name: 'size', 'aria-label': t.size_label }, [el('option', { value: '', text: t.size_label })].concat(cfg.variants.map(function (v) {
         return el('option', { value: String(v.id), text: v.title });
       })));
-      size.addEventListener('change', function () { refreshStock(); update(); });
+      size.addEventListener('change', function () { if (!soldSize()) { refreshStock(); update(); } });
     }
     var manyOffers = cfg.offers.length > 1;
     if (manyOffers) {
@@ -434,6 +474,8 @@
     var wherePlaceholder = el('option', { value: '', text: t.where_placeholder });
     var codGroup = el('optgroup', { label: t.where_group_cod });
     var courierGroup = el('optgroup', { label: t.where_group_courier }, STATES.map(function (x) { return el('option', { value: 's:' + x, text: x }); }));
+    // Lo agotado: si las encomiendas no tienen ni para la oferta más chica, «Resto del país» trae solo esta opción
+    var soldCourierGroup = el('optgroup', { label: t.where_group_courier }, [el('option', { value: 'x:courier', text: t.courier_sold_out })]);
     var f = {
       name: el('input', { name: 'name', autocomplete: 'name', placeholder: t.name_placeholder, maxlength: '80' }),
       phone: el('input', { name: 'phone', type: 'tel', inputmode: 'tel', autocomplete: 'tel', placeholder: t.phone_placeholder, maxlength: '20' }),
@@ -687,7 +729,7 @@
     form.appendChild(msg);
     form.appendChild(el('div', { class: 'nvf-foot', text: t.footnote }));
 
-    f.where.addEventListener('change', function () { pickWhere(); });
+    f.where.addEventListener('change', function () { if (String(f.where.value).indexOf('x:') === 0) soldWhere(); else pickWhere(); });
     function pickWhere() {
       var v = f.where.value;
       if (!v) state.where = null;
@@ -701,6 +743,54 @@
       update();
     }
 
+    // Lo agotado: tocó un lugar «Agotado». No queda elegido, se le dice por qué (y, si hay encomiendas, que puede pedirlo así) y
+    // se cuenta: la ciudad, o la de origen de las encomiendas. Los de la fila de «dónde» corren antes y no hacen nada con esto
+    function soldWhere() {
+      var v = f.where.value.slice(2);
+      var courier = v === 'courier';
+      var origin = courierCfg || cfg.courier_out || {};
+      var id = courier ? Number(origin.city_id) || 0 : Number(v);
+      var vid = size && size.value ? Number(size.value) : 0;
+      var city = (cfg.cities_out || []).concat(cfg.cities).filter(function (x) { return x.id === id; })[0];
+      var text = courier ? t.courier_sold_out_msg : fill(t.where_sold_out_msg, { ciudad: city ? city.name : '' })
+        + (courierGroup.parentNode === f.where ? ' ' + t.where_sold_out_courier : '');
+      want(vid, id);
+      f.where.value = '';
+      pickWhere();
+      bad('where', text);
+    }
+    // Lo agotado: tocó una talla «Agotada» (de verdad: ni la oferta más chica alcanza, en su lugar o en ninguna parte). No queda
+    // elegida, se le dice y se cuenta con su lugar. El aviso va después: el change de la fila de la talla corre después y lo
+    // borraría
+    function soldSize() {
+      var o = size.options[size.selectedIndex];
+      if (!o || o.getAttribute('data-sold') !== '1') return false;
+      var vid = Number(size.value);
+      var v = cfg.variants.filter(function (x) { return x.id === vid; })[0];
+      var h = byCity() ? here() : null;
+      var text = h ? fill(t.size_not_here, { talla: v ? v.title : '', lugar: h.name }) : t.size_sold_out_msg;
+      want(vid, cityNow());
+      size.value = '';
+      refreshStock();
+      update();
+      setTimeout(function () { bad('size', text); }, 0);
+      return true;
+    }
+    // La ciudad de donde saldría su pedido: la suya o, por encomienda, la de origen (0 sin lugar)
+    function cityNow() {
+      var w = state.where;
+      if (!w) return 0;
+      if (w.kind === 'cod') return w.id;
+      var o = courierCfg || cfg.courier_out;
+      return o && o.city_id ? Number(o.city_id) : 0;
+    }
+    // Una opción agotada elegida (la talla «Agotada» o un lugar «Agotado»): no es escribir
+    function soldPick(input) {
+      if (!input || input.tagName !== 'SELECT' || input.selectedIndex < 1) return false;
+      var o = input.options[input.selectedIndex];
+      return !!o && (o.getAttribute('data-sold') === '1' || String(o.value).indexOf('x:') === 0);
+    }
+
     function row(key, label, icon, input, required) {
       var id = 'nvf-' + key;
       input.id = id;
@@ -709,8 +799,9 @@
       input.setAttribute('aria-describedby', id + '-err');
       if (required) input.setAttribute('aria-required', 'true');
       input.addEventListener('focus', function () { touched(key); });
-      input.addEventListener('input', function () { typed(key, input); clearErr(box, err); });
-      input.addEventListener('change', function () { typed(key, input); clearErr(box, err); });
+      // Lo agotado: tocar una opción agotada no cuenta «empezaron» ni manda el InitiateCheckout, y no borra su aviso
+      input.addEventListener('input', function () { if (soldPick(input)) return; typed(key, input); clearErr(box, err); });
+      input.addEventListener('change', function () { if (soldPick(input)) return; typed(key, input); clearErr(box, err); });
       var kids = label ? [el('label', { for: id }, [label + ' ', required ? el('span', { class: 'nvf-req', text: '*' }) : null]), box, err] : [box, err];
       var r = el('div', { class: 'nvf-row' + (label ? '' : ' no-label'), 'data-field': key }, kids);
       r._box = box;
@@ -830,15 +921,31 @@
       return { cities: cities, courier: !!courierCfg && enough(courierCfg.stock, units, vid) };
     }
     function canSell(units, vid) { var p = places(units, vid); return p.cities.length > 0 || p.courier; }
-    function fillWhere(p) {
+    // Lo agotado: las ciudades con delivery donde no alcanza ni la oferta más chica (las que el servidor no manda y las que la
+    // página ya no ve), por nombre; y si las encomiendas no tienen ni para la más chica. Lo que solo no alcanza para la oferta
+    // elegida no está agotado: no sale, como antes
+    function soldPlaces(p, vid) {
+      if (!sold()) return { cities: [], courier: false };
+      var min = minUnits();
+      var seen = {};
+      p.cities.forEach(function (x) { seen[x.id] = true; });
+      var list = (cfg.cities_out || []).concat(cfg.cities.filter(function (x) { return !enough(x.stock, min, vid); }))
+        .filter(function (x) { if (seen[x.id]) return false; seen[x.id] = true; return true; });
+      list.sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'es'); });
+      return { cities: list, courier: !p.courier && (!!cfg.courier_out || (!!courierCfg && !enough(courierCfg.stock, min, vid))) };
+    }
+    function fillWhere(p, vid) {
       var keep = f.where.value;
       while (f.where.lastChild !== wherePlaceholder) f.where.removeChild(f.where.lastChild);
       var cod = p.cities.map(function (x) { return el('option', { value: 'c:' + x.id, text: x.name }); });
-      if (courierCfg) {
+      var out = soldPlaces(p, vid || null);
+      out.cities.forEach(function (x) { cod.push(el('option', { value: 'x:' + x.id, text: x.name + ' · ' + t.where_sold_out })); });
+      if (courierCfg || out.courier) {
         codGroup.textContent = '';
         cod.forEach(function (o) { codGroup.appendChild(o); });
         if (cod.length) f.where.appendChild(codGroup);
         if (p.courier) f.where.appendChild(courierGroup);
+        else if (out.courier) f.where.appendChild(soldCourierGroup);
       } else {
         cod.forEach(function (o) { f.where.appendChild(o); });
       }
@@ -882,13 +989,14 @@
       offerNodes.forEach(function (n, i) { n.node.hidden = !canSell(cfg.offers[i].units, null); });
       var min = minUnits();
       // la lista de lugares, con la oferta más chica: ya no cambia con la oferta ni con la talla
-      fillWhere(places(min, null));
+      fillWhere(places(min, null), null);
       var h = here();
       var vid = size && size.value ? Number(size.value) : null;
       // la talla manda sobre la oferta: si con su talla no alcanza ni la más chica en su lugar, se borra y se lo decimos
       if (h && vid && !enough(h.stock, min, vid)) {
         var gone = cfg.variants.filter(function (v) { return v.id === vid; })[0];
         var sizeText = fill(t.size_not_here, { talla: gone ? gone.title : '', lugar: h.name });
+        want(vid, cityNow()); // lo agotado: quiso esa talla en ese lugar
         size.value = '';
         vid = null;
         setTimeout(function () { bad('size', sizeText); }, 0); // el change de la fila de la talla lo limpiaría antes
@@ -917,15 +1025,17 @@
       var changed = !!h && !none && (pick !== his || (pick !== before && !shown[before]));
       if (changed) offerNote.textContent = fill(t.offer_changed, { lugar: h.name, oferta: cfg.offers[pick].title });
       offerNote.hidden = !changed;
-      // las tallas: «Agotada» la que no alcanza ni para la más chica (en su lugar o, sin lugar, en ninguna parte)
+      // las tallas: «Agotada» la que no alcanza ni para la más chica (en su lugar o, sin lugar, en ninguna parte). Lo agotado: con
+      // show_sold_out se puede tocar (se cuenta y no queda elegida)
       if (size) {
         cfg.variants.forEach(function (v, i) {
           var can = h ? enough(h.stock, min, v.id) : canSell(min, v.id);
           var opt = size.options[i + 1];
-          opt.disabled = !can;
+          opt.disabled = !can && !sold();
+          opt.setAttribute('data-sold', !can && sold() ? '1' : '');
           opt.textContent = can ? v.title : v.title + ' · ' + t.size_sold_out;
         });
-        if (size.value && size.options[size.selectedIndex].disabled) size.value = '';
+        if (size.value && sizeOff()) size.value = '';
       }
     }
     // Si lo nuevo falló: nada en gris ni apagado, y esa página sigue como antes
@@ -951,15 +1061,27 @@
       }
       var units = cfg.offers[state.offer].units;
       if (size) {
+        var min = minUnits();
         cfg.variants.forEach(function (v, i) {
           var ok = canSell(units, v.id);
+          // lo agotado: la que no alcanza ni para la oferta más chica se puede tocar (se cuenta); la que solo no alcanza para
+          // la elegida, como antes
+          var all = sold() && !canSell(min, v.id);
           var opt = size.options[i + 1];
-          opt.disabled = !ok;
+          opt.disabled = !ok && !all;
+          opt.setAttribute('data-sold', !ok && all ? '1' : '');
           opt.textContent = ok ? v.title : v.title + ' · ' + t.size_sold_out;
         });
-        if (size.value && size.options[size.selectedIndex].disabled) size.value = '';
+        // la talla elegida que ya no se puede (otra oferta) se vacía sola, sin aviso y sin contar
+        if (size.value && sizeOff()) size.value = '';
       }
-      fillWhere(places(units, size && size.value ? Number(size.value) : null));
+      var vid = size && size.value ? Number(size.value) : null;
+      fillWhere(places(units, vid), vid);
+    }
+    // La talla elegida ya no se puede elegir: apagada, o agotada (se puede tocar, pero no queda elegida)
+    function sizeOff() {
+      var o = size.options[size.selectedIndex];
+      return !o || o.disabled || o.getAttribute('data-sold') === '1';
     }
     function list(names) { return names.length > 1 ? names.slice(0, -1).join(', ') + ' y ' + names[names.length - 1] : names.join(''); }
     function update() {
@@ -1085,6 +1207,8 @@
             return;
           }
           if (r.status === 422 && r.j.stock) {
+            // lo agotado: el servidor ya lo contó (no se vuelve a contar si después toca ese lugar o esa talla)
+            if (sold()) { try { wantSeen(wantKey(size && size.value ? Number(size.value) : 0, cityNow()), true); } catch (e) { /* nada */ } }
             draftBlock('stock');
             // .172: se agotó mientras llenaba el formulario: esa ciudad (o las encomiendas) ya no alcanza para lo que eligió
             var units = cfg.offers[state.offer].units;
@@ -1341,7 +1465,7 @@
         if (oi >= 0 && !offerNodes[oi].node.hidden) { state.offer = oi; state.wanted = oi; }
         if (size && j.variant) {
           size.value = String(j.variant);
-          if (size.selectedIndex < 1 || size.options[size.selectedIndex].disabled) size.value = '';
+          if (size.selectedIndex < 1 || sizeOff()) size.value = '';
         }
         refreshStock();
         // su lugar, si sigue en la lista (con la 2A, la oferta sigue a su lugar y se lo dice)

@@ -41,6 +41,10 @@ use Illuminate\Support\Facades\DB;
  *
  * El formulario sin terminar (5A, dueño 15/12/2026): la página sabe si guarda el borrador de quien escribe su WhatsApp y no
  * envía (abandoned.on; sin casilla de permiso, por decisión del dueño). Apagado, la página no guarda nada, como antes.
+ *
+ * Lo agotado se ve y se cuenta (dueño, 14/12/2026): con «Mostrar lo agotado y contar a quien lo quiso», la página recibe el
+ * interruptor (show_sold_out), las ciudades con delivery donde no alcanza ni la oferta más chica (cities_out) y, si las
+ * encomiendas no tienen en su ciudad de origen, esa ciudad (courier_out). Un producto en testeo sin stock no tiene nada agotado.
  */
 class StorefrontCatalog
 {
@@ -143,6 +147,12 @@ class StorefrontCatalog
         }
         $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min)
             ? ['companies' => $s['courier_companies'], 'stock' => StorefrontRules::stockShown($stock[$origin], $cap), 'city_id' => $origin] : null;
+        // Lo agotado (dueño, 14/12/2026): lo que no alcanza ni para la oferta más chica sale «Agotado» y se cuenta si lo tocan.
+        // Un producto en testeo sin stock se pide igual: ahí no hay nada agotado
+        $soldOut = $s['show_sold_out'] && !$open;
+        $inList = array_column($cities, 'id');
+        $citiesOut = $soldOut ? array_values(array_map(fn ($c) => ['id' => (int) $c['id'], 'name' => $c['name']],
+            array_filter($base['cities'], fn ($c) => !in_array($c['id'], $inList, true)))) : [];
         $express = $s['express_usd'] > 0 ? ['usd' => $s['express_usd'], 'bs' => $rate !== null ? StorefrontRules::bs($s['express_usd'], $rate) : null] : null;
         // La venta extra: en cada lugar, lo del principal en los almacenes que también la tienen (0 donde no se vende). Recién
         // publicado, lo guardado por el código de antes (30 segundos) no la trae: sin ella, como antes
@@ -173,6 +183,12 @@ class StorefrontCatalog
             // Ofertas por ciudad: la página no pone nada en gris si no_stock_ok (un producto en testeo se pide igual)
             'offers_by_city' => $s['offers_by_city'],
             'min_units' => $min,
+            // Lo agotado: la página muestra «Agotada» o «Agotado» lo que no alcanza ni para la oferta más chica y cuenta a quien lo
+            // toca (un servidor de antes no lo manda: la página hace como antes). Las ciudades con delivery que no alcanzan
+            // (cities_out) y, si las encomiendas no tienen en su ciudad de origen, de dónde salen (courier_out)
+            'show_sold_out' => $soldOut,
+            'cities_out' => $citiesOut,
+            'courier_out' => $soldOut && $origin !== null && $courier === null ? ['city_id' => $origin] : null,
             'express' => $express,
             'texts' => $base['texts'],
             'colors' => $base['colors'],
