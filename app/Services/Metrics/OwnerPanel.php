@@ -314,7 +314,9 @@ class OwnerPanel
             'maturity_days' => $maturityDays,
             'pending' => $this->orders->pending($period, $filters),
             'cards' => $this->businessGoals(
-                MoneyRules::cards($current['totals'], $before['totals'], $estimate, $receivables, $maturing, $filters, MoneyRules::estimateText($estimate, $history, $wholeBusiness)),
+                // panel-y-reportes-2: con «Hoy» (o un solo día que es hoy), lo que depende de la publicidad no se compara con ayer
+                MoneyRules::cards($current['totals'], $before['totals'], $estimate, $receivables, $maturing, $filters,
+                    MoneyRules::estimateText($estimate, $history, $wholeBusiness), $period->isTodayOnly($now)),
                 $this->goals->get(), ['profit' => MoneyRules::pending($current['totals']['open'], $estimate)], $period, $filters, $now, $maturing,
             ),
             'waterfall' => MoneyRules::waterfall($current['totals'], $filters),

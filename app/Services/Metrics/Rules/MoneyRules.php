@@ -66,6 +66,12 @@ final class MoneyRules
         'help' => 'Lo que te dejaron los pedidos creados en este período con estos filtros: lo vendido menos el producto, las comisiones, el envío (también el de las entregas que fallaron), su publicidad y los gastos cargados a ese producto o ciudad. No resta los gastos generales del negocio (alquiler, sueldos…), porque no son de una tienda, ciudad ni producto.',
     ];
 
+    /** panel-y-reportes-2: lo que se suma a la ayuda de las tarjetas que dependen de la publicidad con «Hoy». */
+    public const TODAY_ADS_NOTE = ' Con «Hoy» no se compara con ayer: Meta guarda la publicidad por día entero y la de ayer pesaría de más.';
+
+    /** Las tarjetas que dependen de la publicidad: con «Hoy» no se comparan (panel-y-reportes-2). */
+    public const TODAY_NO_COMPARE = ['profit', 'cost_per_order', 'cost_per_sale'];
+
     public const SHOP_ADS_NOTE = ' Con el filtro de tienda, la publicidad de cada anuncio se reparte según cuántos de sus pedidos son de esta tienda: los de ese día, o los de todo el período si ese día no trajo pedidos (Meta no sabe de tiendas).';
 
     /** Los pasos de la cascada "¿a dónde se fue el dinero?". */
@@ -288,8 +294,10 @@ final class MoneyRules
     /**
      * @param array{rate: ?float, margin: ?float} $estimate
      * @param array<int, array{usd: float}> $receivables
+     * @param bool $today un solo día que es hoy (Period::isTodayOnly): la ganancia y los costos por pedido y por venta no se
+     *        comparan con ayer, porque la publicidad de ayer es la del día entero (panel-y-reportes-2)
      */
-    public static function cards(array $now, array $before, array $estimate, array $receivables, bool $maturing, Filters $filters, ?string $estimateText = null): array
+    public static function cards(array $now, array $before, array $estimate, array $receivables, bool $maturing, Filters $filters, ?string $estimateText = null, bool $today = false): array
     {
         $filtered = $filters->shopId !== null || $filters->cityId !== null || $filters->productId !== null;
         $shopNote = $filters->shopId !== null ? self::SHOP_ADS_NOTE : '';
@@ -306,6 +314,11 @@ final class MoneyRules
         }
         $defs['cost_per_order']['help'] .= $shopNote;
         $defs['cost_per_sale']['help'] .= $shopNote;
+        if ($today) {
+            foreach (self::TODAY_NO_COMPARE as $key) {
+                $defs[$key] = ['compare' => false, 'matures' => true, 'note' => 'Todavía puede cambiar', 'help' => $defs[$key]['help'] . self::TODAY_ADS_NOTE] + $defs[$key];
+            }
+        }
 
         $money = fn (float $v) => Card::money($v);
         $details = [

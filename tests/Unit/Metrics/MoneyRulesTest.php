@@ -154,6 +154,45 @@ describe('Publicidad, en camino y por cobrar', function () use ($week, $order, $
         expect($filtered['profit']['label'])->toBe('Ganancia antes de gastos generales');
         expect($filtered['pending_profit']['value'])->toBeNull();
     });
+
+    it('panel-y-reportes-2: con «Hoy» no se compara lo que depende de la publicidad (Meta la guarda por día entero)', function () use ($order, $ad, $none) {
+        $at = CarbonImmutable::parse('2026-12-14 10:00:00', 'America/Caracas');
+        $today = Period::fromPreset('today', null, null, $at);
+        $yesterday = $today->previous();
+        // Ahora: $120 de publicidad, 40 creados y 10 entregados → $3 por pedido, $12 por venta, ganancia −$50
+        $facts = [];
+        for ($i = 0; $i < 40; $i++) {
+            $facts[] = $order('2026-12-14 08:' . str_pad((string) $i, 2, '0', STR_PAD_LEFT) . ':00', $i < 10 ? 'delivered' : 'open', $i < 10 ? 7.0 : 0.0);
+        }
+        $now = MoneyRules::compute($facts, $today, $none, [$ad('2026-12-14', 120)], [])['totals'];
+        // Antes (ayer a esta hora): la publicidad de ayer es la del día entero, $300; 30 creados y 10 entregados
+        $old = [];
+        for ($i = 0; $i < 30; $i++) {
+            $old[] = $order('2026-12-13 08:' . str_pad((string) $i, 2, '0', STR_PAD_LEFT) . ':00', $i < 10 ? 'delivered' : 'open', $i < 10 ? 10.0 : 0.0);
+        }
+        $before = MoneyRules::compute($old, $yesterday, $none, [$ad('2026-12-13', 300)], [])['totals'];
+        expect([$now['cost_per_order'], $now['cost_per_sale'], $now['profit']])->toBe([3.0, 12.0, -50.0]);
+        expect([$before['cost_per_order'], $before['cost_per_sale'], $before['profit']])->toBe([10.0, 30.0, -200.0]);
+
+        $estimate = ['rate' => 0.5, 'margin' => 20.0];
+        $cards = array_column(MoneyRules::cards($now, $before, $estimate, [['usd' => 10]], true, $none, null, true), null, 'key');
+        foreach (['profit', 'cost_per_order', 'cost_per_sale'] as $key) {
+            expect($cards[$key]['compare'])->toBeFalse()
+                ->and($cards[$key]['previous'])->toBeNull()
+                ->and($cards[$key]['change'])->toBeNull()
+                ->and($cards[$key]['neutral'])->toBeTrue()
+                ->and($cards[$key]['note'])->toBe('Todavía puede cambiar')
+                ->and($cards[$key]['help'])->toEndWith(MoneyRules::TODAY_ADS_NOTE);
+        }
+        expect($cards['pending_profit']['value'])->toBe(300.0); // 30 pendientes × 50 % × $20: no cambia
+        expect($cards['receivable']['value'])->toBe(10.0);
+
+        // Los mismos números sin «Hoy» comparan como siempre
+        $plain = array_column(MoneyRules::cards($now, $before, $estimate, [], false, $none), null, 'key');
+        expect($plain['cost_per_order']['change'])->toBe(-70.0)
+            ->and($plain['cost_per_order']['neutral'])->toBeFalse()
+            ->and($plain['cost_per_order']['note'])->toBeNull();
+    });
 });
 
 describe('A dónde se fue el dinero', function () use ($week, $order, $ad, $expense, $none) {

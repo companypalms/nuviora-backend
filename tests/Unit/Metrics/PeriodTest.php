@@ -69,4 +69,14 @@ describe('Período del panel del dueño', function () use ($now, $range) {
         expect(Period::fromPreset('custom', '2026-10-01', '2026-10-24', $now())->isMaturing($now(), 4))->toBeFalse();
         expect(Period::fromPreset('custom', '2026-10-01', '2026-10-25', $now())->isMaturing($now(), 4))->toBeTrue();
     });
+
+    it('panel-y-reportes-2: sabe si es un solo día que es hoy («Hoy», o «Elegir fechas» de hoy a hoy)', function () use ($now) {
+        $at = $now('2026-12-14 10:00:00');
+        expect(Period::fromPreset('today', null, null, $at)->isTodayOnly($at))->toBeTrue();
+        expect(Period::fromPreset('custom', '2026-12-14', '2026-12-14', $at)->isTodayOnly($at))->toBeTrue();
+        expect(Period::fromPreset('yesterday', null, null, $at)->isTodayOnly($at))->toBeFalse();
+        expect(Period::fromPreset('7d', null, null, $at)->isTodayOnly($at))->toBeFalse();
+        expect(Period::fromPreset('custom', '2026-12-13', '2026-12-14', $at)->isTodayOnly($at))->toBeFalse();
+        expect(Period::fromPreset('custom', '2026-12-10', '2026-12-10', $at)->isTodayOnly($at))->toBeFalse();
+    });
 });

@@ -98,6 +98,16 @@ final class Period
         return $this->end->startOfDay() > $now->startOfDay()->subDays($maturityDays + 1);
     }
 
+    /**
+     * panel-y-reportes-2 (dueño, 14/12/2026): un solo día que es hoy («Hoy», o «Elegir fechas» de hoy a hoy). Su anterior es
+     * ayer a esta misma hora, pero la publicidad de ayer se guarda por día entero (Meta la da por día): lo que depende de ella
+     * no se compara. Un período de varios días que termina hoy no entra: ahí el efecto es chico.
+     */
+    public function isTodayOnly(CarbonImmutable $now): bool
+    {
+        return $this->days() === 1 && $this->end->isSameDay($now);
+    }
+
     public function toArray(): array
     {
         return [
