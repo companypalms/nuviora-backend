@@ -385,6 +385,7 @@ describe('La ficha obligatoria: «Completa la ficha de …»', function () use (
         // .244 (dinero-17): 1 más, «N órdenes siguen con una cuenta desactivada» (payment_accounts_off): 39 + 1 = 40
         // .249 (inventario-12): 1 más, «N traslados olvidados» (inventory_transfers): 40 + 1 = 41
         // .250 (dinero-9): 1 más, «Caja: … sin cuenta» (cash_without_account): 41 + 1 = 42
-        expect(ReminderRules::RULES)->toHaveCount(42);
+        // .258 (5B, el formulario sin terminar): 1 más, «Mensajes del formulario sin terminar» (abandoned_messages): 42 + 1 = 43
+        expect(ReminderRules::RULES)->toHaveCount(43);
     });
 });

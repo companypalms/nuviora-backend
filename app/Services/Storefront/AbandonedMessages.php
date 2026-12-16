@@ -7,7 +7,6 @@ use App\Models\Client;
 use App\Models\InventoryAuditLog;
 use App\Models\Product;
 use App\Models\ProductOffer;
-use App\Models\Setting;
 use App\Models\StorefrontDraft;
 use App\Models\StorefrontOrder;
 use App\Models\User;
@@ -16,6 +15,7 @@ use App\Models\WhatsappMessage;
 use App\Models\WhatsappOptOut;
 use App\Models\WhatsappTemplate;
 use App\Services\Agencies\WorkingHours;
+use App\Services\Business\Holidays;
 use App\Services\Clients\ClientTemplates;
 use App\Services\Clients\DeliveryQuestion;
 use App\Services\ConversationBucketService;
@@ -82,12 +82,6 @@ final class AbandonedMessages
 
     /** Proyecto 3 (el chat de las landings): si ese día le salió esta plantilla de marketing, este mensaje no sale. */
     public const OTHER_MARKETING = ['duda_del_chat'];
-
-    /**
-     * Los feriados que se leen si el sistema todavía no trae su lista común (la de la `.236`: App\Services\Business\Holidays y el
-     * ajuste «business.holidays»). La misma lista que n8n (FERIADOS de flujos-n8n/generador/libreria.js).
-     */
-    public const HOLIDAYS = ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01'];
 
     public const BUTTON_URL = 'Terminar mi pedido';
 
@@ -434,21 +428,13 @@ final class AbandonedMessages
         return $window !== null && $hour >= $window[0] && $hour < $window[1];
     }
 
-    /** Un feriado: la lista común del sistema (la `.236`) si ya está; si no, el mismo ajuste o, sin él, la lista de n8n. */
+    /**
+     * Un feriado: la lista común del sistema (App\Services\Business\Holidays, el ajuste «business.holidays» de la `.236`), la
+     * misma que n8n tiene escrita a mano (FERIADOS de flujos-n8n/generador/libreria.js).
+     */
     public static function holiday(Carbon $now): bool
     {
-        $class = 'App\\Services\\Business\\Holidays';
-        if (class_exists($class)) {
-            return $class::isHoliday($now);
-        }
-        try {
-            $list = Setting::get('business.holidays');
-        } catch (\Throwable) {
-            $list = null;
-        }
-        $dates = is_array($list) && $list !== [] ? $list : self::HOLIDAYS;
-
-        return in_array($now->copy()->setTimezone(config('app.timezone'))->toDateString(), $dates, true);
+        return Holidays::isHoliday($now);
     }
 
     /** La agencia principal de su ciudad (el resto del país: ninguna, vale el horario del equipo). */

@@ -2,7 +2,9 @@
 
 namespace Tests\Support;
 
+use App\Models\Setting;
 use App\Models\StorefrontDraft;
+use App\Services\Business\Holidays;
 use App\Services\Storefront\AbandonedMessages;
 use App\Services\Storefront\StorefrontCatalog;
 use Illuminate\Support\Facades\DB;
@@ -58,6 +60,8 @@ final class SinTerminarBase
         Schema::create('webhooks', fn ($t) => [$t->id(), $t->string('name'), $t->string('url'), $t->string('event_type')->default('order.status_changed'),
             $t->unsignedBigInteger('status_id')->nullable(), $t->boolean('is_active')->default(true), $t->timestamps()]);
         (require database_path('migrations/2026_12_15_235800_create_whatsapp_opt_outs.php'))->up();
+        // los feriados de fin de año, como los siembra en producción la migración de la .236 (2026_12_15_140000_seed_business_holidays)
+        Setting::set(Holidays::SETTING, ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01']);
         DB::table('webhooks')->insert(['name' => 'Formulario sin terminar', 'url' => self::N8N, 'event_type' => 'storefront.abandoned', 'is_active' => true]);
         config(['app.external_api_key' => 'clave-de-prueba']);
         self::meta();
