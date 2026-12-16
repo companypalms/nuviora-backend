@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\StoreChat\StoreChat;
 use App\Services\StoreChat\StoreChatRules;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
@@ -99,6 +100,20 @@ beforeEach(function () {
     (require database_path('migrations/2026_11_18_190000_store_chat_exam_shipping.php'))->up();
     (require database_path('migrations/2026_12_15_170000_store_chat_cached_tokens.php'))->up();
     (require database_path('migrations/2026_12_15_170100_store_chat_exam_landing_questions.php'))->up();
+    // el botón en las landings (paso 2): «¿Vende más con el chat?» lee las visitas de cada lado y los pedidos del formulario
+    Schema::create('statuses', fn ($t) => [$t->id(), $t->string('description')]);
+    Schema::create('orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('status_id'), $t->timestamps()]);
+    Schema::create('storefront_events', function ($t) {
+        $t->id();
+        $t->unsignedBigInteger('product_id');
+        $t->date('date');
+        $t->string('kind', 40);
+        $t->unsignedInteger('count')->default(0);
+        $t->unique(['product_id', 'date', 'kind']);
+    });
+    Schema::create('storefront_orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('product_id')->nullable(),
+        $t->string('visitor_id', 40)->nullable(), $t->timestamps()]);
+    (require database_path('migrations/2026_12_16_140500_storefront_orders_chat_group.php'))->up();
 
     DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Gerente']]);
     $this->owner = User::forceCreate(['names' => 'Dueño', 'email' => 'd@test', 'password' => 'x', 'role_id' => 1]);
@@ -319,10 +334,29 @@ describe('La página del dueño', function () {
         $this->putJson('/api/store-chat/settings', ['enabled' => true, 'product_ids' => [2], 'daily_answers' => 300, 'per_visitor' => 20])
             ->assertStatus(422);
         $this->putJson('/api/store-chat/settings', ['enabled' => true, 'product_ids' => [1], 'daily_answers' => 200, 'per_visitor' => 10])
-            ->assertOk()->assertJsonPath('message', 'Guardado. El chat está prendido.');
+            ->assertOk()->assertJsonPath('message', 'Guardado. El chat está prendido en tus landings.');
 
+        // el botón en las landings (paso 2): un producto que entra empieza a medirse en la mitad de las visitas desde ahora
         expect(StoreChat::settings())->toBe(['enabled' => true, 'product_ids' => [1], 'daily_answers' => 200, 'per_visitor' => 10, 'support_phone' => '0414-3581111',
-            'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true]);
+            'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true,
+            'rollout' => [1 => ['mode' => 'half', 'since' => '2026-11-18 10:00:00', 'decided_at' => null, 'verdict' => null, 'warned_at' => null]]]);
+    });
+
+    it('paso 2: «A quién» en cada producto (la mitad o todos) y el botón sigue enseguida a lo guardado', function () {
+        Sanctum::actingAs($this->owner);
+        $save = fn (array $x) => $this->putJson('/api/store-chat/settings', $x + ['enabled' => true, 'product_ids' => [1], 'daily_answers' => 300, 'per_visitor' => 20]);
+        $save([])->assertOk();
+        $version = (int) Cache::get('storefront:version');
+        $this->travel(2)->days();
+
+        $save(['modes' => [1 => 'all']])->assertOk()->assertJsonPath('settings.rollout.1.mode', 'all')->assertJsonPath('settings.rollout.1.verdict', 'owner')
+            ->assertJsonPath('settings.rollout.1.since', '2026-11-18 10:00:00');
+        expect((int) Cache::get('storefront:version'))->toBe($version + 1);
+        // volver a la mitad empieza una medición nueva; un modo raro no se guarda
+        $save(['modes' => [1 => 'half']])->assertOk()->assertJsonPath('settings.rollout.1.since', '2026-11-20 10:00:00')->assertJsonPath('settings.rollout.1.verdict', null);
+        $save(['modes' => [1 => 'casi']])->assertStatus(422);
+        // lo que mande el panel como «rollout» no cuenta: lo arma el servidor
+        $save(['rollout' => [1 => ['mode' => 'all', 'verdict' => 'better']]])->assertOk()->assertJsonPath('settings.rollout.1.mode', 'half');
     });
 
     it('el dueño prueba el chat: queda marcado "prueba"', function () {
@@ -886,5 +920,41 @@ describe('El chat en las landings, paso 1: lo que cuesta (ia-3)', function () {
         $this->getJson('/api/store-chat')->assertOk()
             ->assertJsonPath('cost.price', null)->assertJsonPath('cost.today_usd', null)->assertJsonPath('cost.today_unpriced', 1)
             ->assertJsonPath('cost.cap_usd', null)->assertJsonPath('cost.tokens.in', 900)->assertJsonPath('conversations.0.cost', null);
+    });
+});
+
+describe('El chat en las landings, paso 2: lo que ve el dueño', function () {
+    it('«¿Vende más con el chat?» de cada producto, los pedidos de hoy tras el chat y si cada cliente pidió', function () {
+        Sanctum::actingAs($this->owner);
+        DB::table('statuses')->insert([['id' => 1, 'description' => 'Nuevo'], ['id' => 2, 'description' => 'Entregado'], ['id' => 3, 'description' => 'Cancelado']]);
+        StoreChat::saveSettings(['enabled' => true, 'product_ids' => [1], 'rollout' => [1 => ['mode' => 'half', 'since' => '2026-11-10 09:00:00']]]);
+        DB::table('storefront_events')->insert([['product_id' => 1, 'date' => '2026-11-12', 'kind' => 'chat_on', 'count' => 200],
+            ['product_id' => 1, 'date' => '2026-11-12', 'kind' => 'chat_off', 'count' => 190]]);
+        // con chat: 3 pedidos (uno entregado, uno cancelado, uno nuevo); sin chat: 2 (uno entregado); uno sin lado no cuenta
+        foreach ([['on', 2], ['on', 3], ['on', 1], ['off', 2], ['off', 1], [null, 2]] as $i => [$group, $status]) {
+            $order = DB::table('orders')->insertGetId(['status_id' => $status]);
+            DB::table('storefront_orders')->insert(['order_id' => $order, 'product_id' => 1, 'chat_group' => $group, 'chat_used' => $i === 0,
+                'visitor_id' => $i === 0 ? 'visitante-1' : "otro-{$i}", 'created_at' => $i === 0 ? '2026-11-18 09:30:00' : '2026-11-12 12:00:00']);
+        }
+        $c = StoreChatConversation::create(['visitor' => 'visitante-1', 'product_id' => 1, 'source' => 'store', 'questions' => 1]);
+        $c->messages()->create(['question' => '¿Qué es?', 'answer' => 'Un limpiador', 'status' => 'answered']);
+        $other = StoreChatConversation::create(['visitor' => 'visitante-2', 'product_id' => 1, 'source' => 'store', 'questions' => 1]);
+        $other->messages()->create(['question' => '¿Sirve?', 'answer' => 'Sí', 'status' => 'answered']);
+
+        $r = $this->getJson('/api/store-chat')->assertOk()->json();
+        $card = $r['landings']['compare'][0];
+
+        expect($r['landings'])->toMatchArray(['on' => 1, 'half' => 1, 'all' => 0, 'orders_today' => 1])
+            ->and($card['name'])->toBe('Solo Brillo®')->and($card['enabled'])->toBeTrue()->and($card['days'])->toBe(9)
+            ->and($card['on'])->toEqual(['visits' => 200, 'orders' => 3, 'per100' => 1.5, 'delivered' => 1, 'closed' => 2, 'effectiveness' => 50])
+            ->and($card['off'])->toEqual(['visits' => 190, 'orders' => 2, 'per100' => 1.1, 'delivered' => 1, 'closed' => 1, 'effectiveness' => 100])
+            ->and($card['verdict']['key'])->toBe('measuring')
+            ->and(collect($r['conversations'])->pluck('ordered', 'id')->sortKeys()->all())->toBe([$c->id => true, $other->id => false]);
+    });
+
+    it('sin nada prendido: ninguna tarjeta y 0 pedidos tras el chat', function () {
+        Sanctum::actingAs($this->owner);
+
+        $this->getJson('/api/store-chat')->assertOk()->assertJsonPath('landings', ['on' => 0, 'half' => 0, 'all' => 0, 'orders_today' => 0, 'compare' => []]);
     });
 });

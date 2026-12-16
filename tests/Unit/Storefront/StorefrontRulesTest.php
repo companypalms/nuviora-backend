@@ -218,7 +218,9 @@ describe('.168: pago anticipado, encomiendas y Purchase al entregar', function (
         $chat = [\App\Services\StoreChat\StoreChatRules::FORM_NOTE, \App\Services\StoreChat\StoreChatRules::BUTTON, \App\Services\StoreChat\StoreChatRules::LIMIT,
             \App\Services\StoreChat\StoreChatRules::SAFE, \App\Services\StoreChat\StoreChatRules::ROBOT, \App\Services\StoreChat\StoreChatRules::DOLLARS,
             \App\Services\StoreChat\StoreChatRules::NO_PRICE, \App\Services\StoreChat\StoreChatRules::FAILED, \App\Services\StoreChat\StoreChatRules::POLICIES,
-            \App\Services\StoreChat\StoreChatRules::askPhone('de 8 a 7'), \App\Services\StoreChat\StoreChatRules::phoneSaved('de 8 a 7')];
+            \App\Services\StoreChat\StoreChatRules::askPhone('de 8 a 7'), \App\Services\StoreChat\StoreChatRules::phoneSaved('de 8 a 7'),
+            // el botón en las landings (paso 2): los textos de la ventanita y sus preguntas de un toque
+            ...array_filter(\App\Services\StoreChat\StoreChatRules::WIDGET, 'is_string'), ...\App\Services\StoreChat\StoreChatRules::WIDGET['quick']];
         foreach ([...$customer, ...$chat] as $text) {
             // lo mismo que frena la revisión del chat y, en un texto fijo, "automático" en cualquier frase (antes se escapaba)
             expect(\App\Services\StoreChat\StoreChatRules::identity($text))->toBeNull($text)

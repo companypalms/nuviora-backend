@@ -10,6 +10,7 @@ use App\Services\Storefront\StorefrontLimit;
 use App\Services\Storefront\StorefrontOrders;
 use App\Services\Storefront\StorefrontRules;
 use App\Services\Storefront\StorefrontSoldOut;
+use App\Services\StoreChat\StoreChatWidget;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -33,6 +34,10 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * Lo agotado se ve y se cuenta (dueño, 14/12/2026): el embudo recibe lo agotado que tocó el cliente (soldout) y el pedido que
  * no entra porque se agotó al confirmar también se cuenta (StorefrontSoldOut).
+ *
+ * El chat en las landings (paso 2, dueño 15/12/2026): la configuración trae el bloque chat (si sale el botón «¿Dudas?» y a
+ * quién: StoreChatWidget); el embudo cuenta chat_on y chat_off (de qué lado de la comparación cayó la visita) y chat_open; y el
+ * pedido trae chat_g (el lado) y chat_v (el visitante del chat). La ventanita y sus preguntas: StorefrontChatController.
  */
 class StorefrontController extends Controller
 {
@@ -41,7 +46,10 @@ class StorefrontController extends Controller
      * que no salió: el cliente se queda en el formulario) y contact (vio el número para mandar su comprobante). Los frenados por
      * muchos pedidos desde una conexión (ip_limit) los cuenta solo el servidor (busy).
      */
-    private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp', 'send_failed', 'contact', 'recover_open'];
+    private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp', 'send_failed', 'contact', 'recover_open',
+        // el chat en las landings: de qué lado cayó la visita y si abrió la ventanita (las preguntas y los «Espera un momento»
+        // los cuenta el servidor: chat_ask y chat_espera)
+        'chat_on', 'chat_off', 'chat_open'];
 
     private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra'];
 
@@ -50,7 +58,7 @@ class StorefrontController extends Controller
 
     private const RECEIPT_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
 
-    public function __construct(private StorefrontCatalog $catalog)
+    public function __construct(private StorefrontCatalog $catalog, private StoreChatWidget $chat)
     {
     }
 
@@ -76,7 +84,12 @@ class StorefrontController extends Controller
         }
 
         // .223: la vista previa manda la tasa del sistema: no se anota como la de la landing
-        return $this->json($request, ['enabled' => true] + $this->catalog->config($product, $request->query('tasa'), $preview ? null : $request->query('precio'), !$preview));
+        $config = ['enabled' => true] + $this->catalog->config($product, $request->query('tasa'), $preview ? null : $request->query('precio'), !$preview);
+        // El chat en las landings: el botón «¿Dudas?» (si el chat no está en este producto, no va nada: la página hace como antes).
+        // Si algo de esto falla, el formulario sale igual, sin chat
+        $chat = rescue(fn () => $this->chat->block($product, $preview), null, true);
+
+        return $this->json($request, $config + ($chat !== null ? ['chat' => $chat] : []));
     }
 
     public function order(Request $request, StorefrontOrders $orders): Response
@@ -151,6 +164,9 @@ class StorefrontController extends Controller
                 'extra_usd' => is_numeric($in['extra_usd'] ?? null) ? (float) $in['extra_usd'] : null,
                 // el formulario sin terminar: el código con el que volvió (el servidor revisa que sea de este producto y teléfono)
                 'recover' => is_string($in['recover'] ?? null) ? $in['recover'] : null,
+                // el chat en las landings: de qué lado venía la visita y su visitante (StorefrontOrders revisa los dos)
+                'chat_group' => is_string($in['chat_g'] ?? null) ? $in['chat_g'] : null,
+                'chat_visitor' => is_string($in['chat_v'] ?? null) ? $in['chat_v'] : null,
             ], ['ip' => $request->ip(), 'ua' => $request->userAgent()]);
         } catch (StorefrontLimit $e) {
             return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
@@ -367,7 +383,7 @@ class StorefrontController extends Controller
     }
 
     /** El formulario manda texto (así el navegador no pregunta antes por CORS): es un JSON. */
-    private static function body(Request $request): array
+    public static function body(Request $request): array
     {
         $data = json_decode((string) $request->getContent(), true);
 
@@ -402,7 +418,7 @@ class StorefrontController extends Controller
     }
 
     /** Las direcciones de la tienda («Direcciones de tu tienda»; en esta PC, también la landing de prueba). @return list<string> */
-    private static function origins(): array
+    public static function origins(): array
     {
         $list = StorefrontCatalog::settings()['allowed_origins'];
 
@@ -410,7 +426,7 @@ class StorefrontController extends Controller
     }
 
     /** El panel de Nuviora (la vista previa del formulario en "Formulario de la tienda"). */
-    private static function panel(string $origin): bool
+    public static function panel(string $origin): bool
     {
         return $origin !== '' && in_array(rtrim($origin, '/'), array_map(fn ($o) => rtrim((string) $o, '/'), (array) config('cors.allowed_origins', [])), true);
     }

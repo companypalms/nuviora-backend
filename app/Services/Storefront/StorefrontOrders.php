@@ -56,6 +56,10 @@ use RuntimeException;
  * «de qué anuncio vino» (no se pierde en «sin campaña»), y sus cookies de Meta si el navegador nuevo no las tiene. Los borradores
  * de esa visita o de ese teléfono se cierran (StorefrontDrafts::ordered), también en un reenvío (el mismo pedido), que no une
  * nada.
+ *
+ * El chat en las landings (paso 2, dueño 15/12/2026): el pedido guarda de qué lado de «¿Vende más con el chat?» venía la visita
+ * (chat_group: on u off; cualquier otra cosa, vacío) y si ese visitante tuvo al menos una respuesta del chat en ese producto
+ * (chat_used). Si eso falla, el pedido entra igual (sin lado). Un reenvío no lo cambia.
  */
 class StorefrontOrders
 {
@@ -401,7 +405,8 @@ class StorefrontOrders
             'ip' => self::cut($meta['ip'] ?? null, 45), 'user_agent' => self::cut($meta['ua'] ?? null, 255),
             'payment' => $payment, 'purchase_mode' => $mode, 'after_hours' => $closed,
             'extra_product_id' => $extraProduct?->id, 'extra_units' => $extraRow?->units, 'extra_usd' => $extraUsd,
-        ] + (!empty($in['draft']) ? ['draft_id' => $in['draft']->id] : [])); // el formulario sin terminar: el borrador con el que volvió
+        ] + (!empty($in['draft']) ? ['draft_id' => $in['draft']->id] : []) // el formulario sin terminar: el borrador con el que volvió
+            + self::chat($product, $in));
         $n = (int) $front->id;
         $front->forceFill(['event_id' => StorefrontRules::eventId($n)])->save();
 
@@ -585,6 +590,27 @@ class StorefrontOrders
 
         return ['first_name' => trim((string) ($order->client->first_name ?? '')), 'last_name' => (string) ($order->client->last_name ?? ''),
             'order_id' => (string) $order->name, 'courier' => (string) ($order->courier_company ?? '')];
+    }
+
+    /**
+     * El chat en las landings: de qué lado venía la visita (on u off; otra cosa, vacío) y si ese visitante tuvo al menos una
+     * respuesta del chat en ese producto (cualquiera menos «la IA falló»). Sin las columnas o si algo falla, nada (el pedido
+     * entra igual). Un cargador de antes no manda nada: sin lado y sin chat.
+     *
+     * @return array{chat_group?: ?string, chat_used?: bool}
+     */
+    private static function chat(Product $product, array $in): array
+    {
+        $group = in_array($in['chat_group'] ?? null, ['on', 'off'], true) ? $in['chat_group'] : null;
+        $visitor = is_string($in['chat_visitor'] ?? null) && preg_match('/^[A-Za-z0-9-]{8,40}$/', $in['chat_visitor']) ? $in['chat_visitor'] : null;
+        if ($group === null && $visitor === null) {
+            return [];
+        }
+        $used = $visitor !== null && (bool) rescue(fn () => \App\Models\StoreChatConversation::where('visitor', $visitor)->where('product_id', $product->id)
+            ->where('source', \App\Models\StoreChatConversation::STORE)
+            ->whereHas('messages', fn ($q) => $q->where('status', '<>', \App\Models\StoreChatMessage::FAILED))->exists(), false, false);
+
+        return ['chat_group' => $group, 'chat_used' => $used];
     }
 
     private static function cut(?string $v, int $max): ?string

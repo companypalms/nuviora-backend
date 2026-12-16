@@ -67,7 +67,50 @@ final class StoreChatRules
         'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => self::POLICIES,
         // chat en las landings (dueño, 15/12/2026, preguntas 3 y 2, la A): leer lo que dice la landing y guardar el celular que el
         // cliente escribe sin que se lo pidan; prendidos (lo aprobado), cada uno con su «apagar» en «Ajustes»
-        'read_landing' => true, 'unasked_phone' => true];
+        'read_landing' => true, 'unasked_phone' => true,
+        // el botón en las landings (paso 2; pregunta 4, la A): a quién se le muestra en cada producto (rollout())
+        'rollout' => []];
+
+    /** «A quién» de cada producto (pregunta 4, la A): a la mitad de las visitas (para comparar) o a todas. */
+    public const HALF = 'half';
+
+    public const ALL = 'all';
+
+    /**
+     * Cómo terminó la medición de un producto: «Vende igual o más» (pasó solo a todos), «Va peor» (se apagó solo) o lo decidió
+     * el dueño a mano en «Ajustes».
+     */
+    public const VERDICTS = ['better', 'worse', 'owner'];
+
+    /**
+     * El tope por conexión de la ruta pública del chat (`tienda-21`, la parte del paso 2): holgado a propósito, porque en
+     * Venezuela muchos teléfonos comparten la conexión (`tienda-5`). Fijo en el código, como los demás topes de la tienda.
+     */
+    public const IP_PER_MINUTE = 10;
+
+    public const IP_PER_HOUR = 100;
+
+    /**
+     * Los textos de la ventanita del chat en las landings (paso 2). Los lee el cliente: ninguno nombra a una IA ni dice que es
+     * una persona (la prueba de «nunca IA» los revisa), y ninguno da montos. Escribir lo menos posible: tres preguntas de un
+     * toque al empezar (`NEGOCIO.md`, principio 18). {producto}: el nombre del producto para el cliente.
+     */
+    public const WIDGET = [
+        'bubble' => '¿Dudas?',
+        'bubble_label' => '¿Tienes dudas? Abre el chat de ayuda de la tienda',
+        'frame' => 'Chat de ayuda de la tienda',
+        'title' => '¿Tienes dudas? Pregúntanos',
+        'close' => 'Cerrar el chat',
+        'hello' => '¡Hola! 😊 Pregúntame lo que quieras de {producto} y te respondo por aquí.',
+        'quick' => ['¿Para qué sirve?', '¿Cuánto cuesta?', '¿Cómo lo pido?'],
+        'quick_label' => 'Preguntas de un toque',
+        'placeholder' => 'Escribe tu pregunta',
+        'send' => 'Enviar',
+        'typing' => 'Escribiendo…',
+        'wait' => 'Espera un momento 🙏 Llegaron muchas preguntas desde tu conexión. Vuelve a escribirme en un minuto.',
+        'off' => 'El chat no está disponible ahora. Si ya lo quieres, haz tu pedido en el formulario de esta página.',
+        'preview' => 'Aquí no se puede preguntar: prueba el chat en «Chat de la tienda» › «Pruébalo».',
+    ];
 
     public const HOURS_MAX = 120;
 
@@ -143,7 +186,70 @@ final class StoreChatRules
             'policies' => array_key_exists('policies', $raw) ? mb_substr(trim(is_scalar($raw['policies']) ? (string) $raw['policies'] : ''), 0, self::POLICIES_MAX) : self::DEFAULTS['policies'],
             'read_landing' => (bool) ($raw['read_landing'] ?? self::DEFAULTS['read_landing']),
             'unasked_phone' => (bool) ($raw['unasked_phone'] ?? self::DEFAULTS['unasked_phone']),
+            'rollout' => self::cleanRollout($raw['rollout'] ?? []),
         ];
+    }
+
+    /**
+     * «A quién» de cada producto, limpio: por id de producto, el modo (half o all), desde cuándo se mide, cuándo y cómo se decidió
+     * y cuándo se avisó que no hubo muestra (fechas «Y-m-d H:i:s», hora de Venezuela).
+     *
+     * @return array<int, array{mode: string, since: ?string, decided_at: ?string, verdict: ?string, warned_at: ?string}>
+     */
+    public static function cleanRollout(mixed $raw): array
+    {
+        $date = fn ($v) => is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $v) ? $v : null;
+        $out = [];
+        foreach (is_array($raw) ? $raw : [] as $id => $r) {
+            if (!is_numeric($id) || (int) $id <= 0 || !is_array($r)) {
+                continue;
+            }
+            $out[(int) $id] = [
+                'mode' => ($r['mode'] ?? null) === self::ALL ? self::ALL : self::HALF,
+                'since' => $date($r['since'] ?? null),
+                'decided_at' => $date($r['decided_at'] ?? null),
+                'verdict' => in_array($r['verdict'] ?? null, self::VERDICTS, true) ? $r['verdict'] : null,
+                'warned_at' => $date($r['warned_at'] ?? null),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Cómo queda «A quién» al guardar los ajustes (pregunta 4, la A). PHP puro.
+     * - Un producto que entra por primera vez empieza a medirse desde ahora en la mitad (o, si el dueño lo pone así, en todos).
+     * - Volver a «la mitad» desde «todos», o volver a prender uno que se apagó solo porque vendía menos, empieza una medición nueva.
+     * - Pasarlo a «todos» a mano cierra la medición: lo decidió el dueño.
+     * - Lo demás no cambia (desmarcar y volver a marcar no borra lo medido), y los que salen de la lista guardan su historia.
+     *
+     * @param array<int, array> $current lo guardado (cleanRollout)
+     * @param list<int> $before los productos con chat antes de guardar
+     * @param list<int> $after los de ahora
+     * @param array<int|string, mixed> $modes lo que eligió el dueño en cada producto (half o all); sin elegir, como estaba
+     * @return array<int, array{mode: string, since: ?string, decided_at: ?string, verdict: ?string, warned_at: ?string}>
+     */
+    public static function rollout(array $current, array $before, array $after, array $modes, string $now): array
+    {
+        $out = self::cleanRollout($current);
+        $fresh = fn (string $mode) => ['mode' => $mode, 'since' => $now, 'decided_at' => $mode === self::ALL ? $now : null,
+            'verdict' => $mode === self::ALL ? 'owner' : null, 'warned_at' => null];
+        foreach ($after as $id) {
+            $id = (int) $id;
+            $was = $out[$id] ?? null;
+            $asked = $modes[$id] ?? $modes[(string) $id] ?? null;
+            $want = in_array($asked, [self::HALF, self::ALL], true) ? $asked : ($was['mode'] ?? self::HALF);
+            $back = !in_array($id, array_map('intval', $before), true);
+            $out[$id] = match (true) {
+                $was === null => $fresh($want),
+                $want === self::HALF && $was['mode'] === self::ALL => $fresh(self::HALF),
+                $want === self::HALF && $back && $was['verdict'] === 'worse' => $fresh(self::HALF),
+                $want === self::ALL && $was['mode'] === self::HALF => ['mode' => self::ALL, 'decided_at' => $now, 'verdict' => 'owner'] + $was,
+                default => $was,
+            };
+        }
+
+        return self::cleanRollout($out); // cada uno con sus datos en el mismo orden
     }
 
     /** `.161`: lo que no supo responder (o lo que la revisión paró): pide el WhatsApp, con el horario y sin "enseguida". */

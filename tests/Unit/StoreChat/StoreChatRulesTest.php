@@ -326,10 +326,11 @@ describe('Datos personales', function () {
 describe('Los ajustes', function () {
     it('apagado por defecto y con topes en su rango', function () {
         expect(StoreChatRules::settings(null))->toBe(['enabled' => false, 'product_ids' => [], 'daily_answers' => 300, 'per_visitor' => 20, 'support_phone' => '0414-3581111',
-            'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true])
+            'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true, 'rollout' => []])
             ->and(StoreChatRules::settings(['enabled' => true, 'product_ids' => ['5', 5, 'x', 0], 'daily_answers' => 1, 'per_visitor' => 999]))
             ->toBe(['enabled' => true, 'product_ids' => [5], 'daily_answers' => 10, 'per_visitor' => 100, 'support_phone' => '0414-3581111',
-                'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true])
+                'hours' => 'lunes a sábado, de 8 a. m. a 7 p. m.', 'policies' => StoreChatRules::POLICIES, 'read_landing' => true, 'unasked_phone' => true,
+                'rollout' => []])
             // chat en las landings: cada cosa nueva con su «apagar»
             ->and(StoreChatRules::settings(['read_landing' => false, 'unasked_phone' => '0']))->toMatchArray(['read_landing' => false, 'unasked_phone' => false]);
     });

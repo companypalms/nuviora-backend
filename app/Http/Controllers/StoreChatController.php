@@ -12,6 +12,7 @@ use App\Services\StoreChat\StoreChatCallbacks;
 use App\Services\StoreChat\StoreChatExam;
 use App\Services\StoreChat\StoreChatReport;
 use App\Services\StoreChat\StoreChatRules;
+use App\Services\Storefront\StorefrontCatalog;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 
@@ -19,6 +20,8 @@ use Illuminate\Http\Request;
  * `.158` "Chat de la tienda" (solo el Admin): los ajustes, la página, el chat de prueba del dueño y el "Examen del chat"
  * (sus preguntas las cambia el dueño). El botón en las landings es otro paso: hoy el chat lo usa solo el dueño.
  * Chat en las landings (15/12/2026): «Pruébalo» con la landing elegida y «Volver a leer» lo que dice una landing.
+ * Paso 2 (el botón en tus landings): «Prendido en tus landings» y, en cada producto, «A quién» (la mitad de las visitas o
+ * todas); guardar lo pasa enseguida a las landings (la configuración del formulario).
  */
 class StoreChatController extends Controller
 {
@@ -45,6 +48,9 @@ class StoreChatController extends Controller
             // chat en las landings: «Leer lo que dice tu landing» y «Guardar el WhatsApp que el cliente escribe sin que se lo pidan»
             'read_landing' => 'sometimes|boolean',
             'unasked_phone' => 'sometimes|boolean',
+            // el botón en las landings: «A quién» en cada producto (half: la mitad de las visitas; all: todas)
+            'modes' => 'sometimes|array|max:200',
+            'modes.*' => 'in:' . StoreChatRules::HALF . ',' . StoreChatRules::ALL,
         ]);
         if (array_key_exists('support_phone', $data)) {
             $phone = trim((string) $data['support_phone']);
@@ -53,9 +59,16 @@ class StoreChatController extends Controller
         $withFicha = array_column($report->products(CarbonImmutable::now(), []), 'id');
         $missing = array_diff(array_map('intval', $data['product_ids']), $withFicha);
         abort_if($missing !== [], 422, 'Solo los productos con ficha pueden tener chat.');
+        $current = StoreChat::settings();
+        $data['rollout'] = StoreChatRules::rollout($current['rollout'], $current['product_ids'], array_map('intval', $data['product_ids']),
+            (array) ($data['modes'] ?? []), CarbonImmutable::now()->toDateTimeString());
+        unset($data['modes']);
         $saved = StoreChat::saveSettings($data);
+        // el botón en las landings sigue enseguida a lo guardado (la configuración del formulario se guarda 30 segundos)
+        StorefrontCatalog::refresh();
 
-        return response()->json(['message' => $saved['enabled'] ? 'Guardado. El chat está prendido.' : 'Guardado. El chat está apagado.', 'settings' => $saved]);
+        return response()->json(['message' => $saved['enabled'] ? 'Guardado. El chat está prendido en tus landings.' : 'Guardado. El chat está apagado: ningún cliente lo ve.',
+            'settings' => $saved]);
     }
 
     /** El dueño prueba el chat como si fuera un cliente (queda marcado "prueba"). */

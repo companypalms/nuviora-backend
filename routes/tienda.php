@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\StorefrontChatController;
 use App\Http\Controllers\StorefrontController;
 use Illuminate\Support\Facades\Route;
 
@@ -19,3 +20,7 @@ Route::get('oficinas', [StorefrontController::class, 'offices'])->middleware('th
 Route::post('borrador', [StorefrontController::class, 'draft'])->middleware('throttle:tienda-borrador');
 Route::get('borrador/{codigo}', [StorefrontController::class, 'prefill'])->where('codigo', '[A-Za-z0-9]{6,12}')->middleware('throttle:tienda-ver');
 Route::get('volver/{codigo}', [StorefrontController::class, 'back'])->where('codigo', '[A-Za-z0-9]{6,12}')->middleware('throttle:tienda-ver');
+// El chat en las landings (paso 2): la ventanita que dibuja el cargador en un iframe (solo dentro de «Direcciones de tu tienda»)
+// y la pregunta del cliente, con su tope por conexión (tienda-21)
+Route::get('chat', [StorefrontChatController::class, 'window'])->middleware('throttle:tienda-ver');
+Route::post('chat', [StorefrontChatController::class, 'ask'])->middleware('throttle:tienda-chat');

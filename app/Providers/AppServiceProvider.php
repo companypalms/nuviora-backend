@@ -45,6 +45,16 @@ class AppServiceProvider extends ServiceProvider
             \Illuminate\Cache\RateLimiting\Limit::perMinute(30)->by('bm' . $r->ip()),
             \Illuminate\Cache\RateLimiting\Limit::perHour(300)->by('bh' . $r->ip()),
         ]);
+        // El chat en las landings (paso 2; tienda-21): 10 preguntas por minuto y 100 por hora desde una misma conexión, holgado
+        // porque muchos teléfonos comparten la conexión. La ventanita lee la respuesta («Espera un momento») y cada frenado se cuenta
+        \Illuminate\Support\Facades\RateLimiter::for('tienda-chat', function (\Illuminate\Http\Request $r) {
+            $wait = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontChatController::wait($request, $headers);
+
+            return [
+                \Illuminate\Cache\RateLimiting\Limit::perMinute(\App\Services\StoreChat\StoreChatRules::IP_PER_MINUTE)->by('cm' . $r->ip())->response($wait),
+                \Illuminate\Cache\RateLimiting\Limit::perHour(\App\Services\StoreChat\StoreChatRules::IP_PER_HOUR)->by('ch' . $r->ip())->response($wait),
+            ];
+        });
         \Illuminate\Support\Facades\RateLimiter::for('tienda-pedidos', function (\Illuminate\Http\Request $r) {
             $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::busy($request, $headers);
 

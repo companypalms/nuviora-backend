@@ -55,6 +55,9 @@ try {
     // El formulario sin terminar (5A, dueño 15/12/2026): 15 minutos sin tocarlo y sin pedido = «sin terminar»; un pedido de ese
     // teléfono lo cierra; a los 7 días se borran sus datos. No le escribe a nadie
     Schedule::command('tienda:sin-terminar')->everyMinute()->withoutOverlapping(10)->runInBackground();
+    // El chat en las landings (paso 2; dueño 15/12/2026, pregunta 4, la A): cada mañana, «¿Vende más con el chat?» de cada
+    // producto que se mide en la mitad de las visitas: igual o más pasa solo a todos; un 15 % menos se apaga solo. Avisa
+    Schedule::command('tienda:chat-veredicto')->dailyAt('06:00')->withoutOverlapping(30);
     // CLIENTE (S4 + S9): «¿Te lo entregaron?» (1 a 3 horas después de cancelar lo que salió) y «Antes de recibir» (al pasar a
     // «En ruta», pago móvil). Con los interruptores apagados no manda nada
     Schedule::command('clientes:mensajes')->everyMinute()->withoutOverlapping(10)->runInBackground();

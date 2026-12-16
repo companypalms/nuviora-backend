@@ -20,6 +20,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * (extra_units) y por cuánto (extra_usd, ya en total_usd).
  *
  * El formulario sin terminar (5A, dueño 15/12/2026): el borrador con el que volvió el cliente (draft_id), si vino con su código.
+ *
+ * El chat en las landings (paso 2, dueño 15/12/2026): de qué lado de «¿Vende más con el chat?» venía la visita (chat_group: on,
+ * off o vacío) y si ese visitante tuvo al menos una respuesta del chat en ese producto (chat_used).
  */
 class StorefrontOrder extends Model
 {
@@ -27,7 +30,7 @@ class StorefrontOrder extends Model
         'rate', 'express_fee', 'event_id', 'visitor_id', 'landing_url', 'referrer', 'page_url', 'fbp', 'fbc', 'ip', 'user_agent',
         'capi_status', 'capi_error', 'whatsapp_opened_at', 'payment', 'purchase_mode', 'placed_capi_status', 'purchase_sent_at', 'after_hours',
         'ack_sent_at', 'confirm_due_at', 'confirm_sent_at', 'confirm_status', 'system_rate', 'placed_capi_error',
-        'extra_product_id', 'extra_units', 'extra_usd', 'draft_id'];
+        'extra_product_id', 'extra_units', 'extra_usd', 'draft_id', 'chat_group', 'chat_used'];
 
     protected $casts = ['total_usd' => 'float', 'total_bs' => 'integer', 'rate' => 'float', 'express_fee' => 'float', 'units' => 'integer',
         'whatsapp_opened_at' => 'datetime', 'purchase_sent_at' => 'datetime', 'after_hours' => 'boolean', 'ack_sent_at' => 'datetime',
@@ -35,7 +38,9 @@ class StorefrontOrder extends Model
         // .234 (dueño, 14/12 y 15/12/2026): cuándo el Admin aprobó el pago con la tasa que se alejó («Aprobar el pago»)
         'rate_approved_at' => 'datetime', 'rate_approved_by' => 'integer',
         // la venta extra que sumó el cliente
-        'extra_product_id' => 'integer', 'extra_units' => 'integer', 'extra_usd' => 'float', 'draft_id' => 'integer'];
+        'extra_product_id' => 'integer', 'extra_units' => 'integer', 'extra_usd' => 'float', 'draft_id' => 'integer',
+        // el chat en las landings (paso 2): de qué lado de «¿Vende más con el chat?» venía y si habló con el chat
+        'chat_used' => 'boolean'];
 
     /** `.168`: las formas de pago del formulario. */
     public const COD = 'cod';

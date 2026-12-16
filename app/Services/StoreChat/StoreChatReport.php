@@ -8,6 +8,7 @@ use App\Models\Setting;
 use App\Models\StoreChatConversation;
 use App\Models\StoreChatMessage;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
 
 /**
  * `.158`: la página "Chat de la tienda" del dueño: los ajustes, la tasa, los productos que tienen ficha (con su último
@@ -15,6 +16,8 @@ use Carbon\CarbonImmutable;
  * Chat en las landings (15/12/2026): la tasa con que da los precios (la de la landing o la del sistema), lo que cuesta
  * (hoy, cada conversación y el máximo de un día: `ia-3`), las landings de cada producto y, en «Lo que sabe el chat», «Cómo
  * se pide hoy», las ofertas y lo que leyó de la landing.
+ * Paso 2 (el botón en tus landings): «¿Vende más con el chat?» de cada producto con su «A quién» (StoreChatKpis), los pedidos
+ * de hoy de quienes hablaron con el chat (el marcador) y, en cada conversación, si ese cliente hizo su pedido.
  */
 class StoreChatReport
 {
@@ -27,7 +30,8 @@ class StoreChatReport
     /** Los días con que se calcula lo que cuesta, en promedio, una respuesta. */
     private const COST_DAYS = 7;
 
-    public function __construct(private StoreChat $chat, private StoreChatFacts $facts, private StoreChatExam $exam, private LandingText $landing)
+    public function __construct(private StoreChat $chat, private StoreChatFacts $facts, private StoreChatExam $exam, private LandingText $landing,
+        private StoreChatKpis $kpis)
     {
     }
 
@@ -47,6 +51,8 @@ class StoreChatReport
             'products' => $products,
             'unanswered' => $this->unanswered($now),
             'conversations' => $this->conversations(),
+            // el botón en las landings: «¿Vende más con el chat?» de cada producto y los pedidos de hoy tras el chat
+            'landings' => $this->landings($now, $settings, $products),
             'note' => StoreChatRules::FORM_NOTE,
             'button' => StoreChatRules::BUTTON,
             'exam' => ['questions' => $this->exam->questions(), 'groups' => StoreChatExamRules::GROUPS, 'expects' => StoreChatExamRules::EXPECTS],
@@ -201,9 +207,15 @@ class StoreChatReport
     /** Las últimas conversaciones con sus mensajes (sin los exámenes). */
     private function conversations(): array
     {
-        return StoreChatConversation::with(['product', 'messages' => fn ($q) => $q->orderBy('id')])
-            ->where('questions', '>', 0)->where('source', '<>', StoreChatConversation::EXAM)->orderByDesc('updated_at')->take(self::CONVERSATIONS)->get()
-            ->map(fn (StoreChatConversation $c) => [
+        $list = StoreChatConversation::with(['product', 'messages' => fn ($q) => $q->orderBy('id')])
+            ->where('questions', '>', 0)->where('source', '<>', StoreChatConversation::EXAM)->orderByDesc('updated_at')->take(self::CONVERSATIONS)->get();
+        // el botón en las landings: si ese cliente hizo su pedido del formulario en ese producto después de hablar con el chat
+        $store = $list->where('source', StoreChatConversation::STORE);
+        $ordered = $store->isEmpty() ? collect() : DB::table('storefront_orders')->whereNotNull('order_id')->where('chat_used', true)
+            ->whereIn('visitor_id', $store->pluck('visitor')->unique()->values()->all())->get(['visitor_id', 'product_id'])
+            ->map(fn ($r) => $r->visitor_id . '|' . $r->product_id)->flip();
+
+        return $list->map(fn (StoreChatConversation $c) => [
                 'id' => $c->id,
                 'product' => $c->product ? StoreChatFacts::name($c->product) : 'Producto borrado',
                 'test' => $c->source === StoreChatConversation::TEST,
@@ -212,8 +224,40 @@ class StoreChatReport
                 'at' => $c->updated_at?->toIso8601String(),
                 // lo que costó (solo lo ve el dueño; null si el modelo no tiene precio o no llamó a la IA)
                 'cost' => self::sumCost($c->messages),
+                'ordered' => $ordered->has($c->visitor . '|' . $c->product_id),
                 'messages' => $c->messages->map(fn (StoreChatMessage $m) => StoreChat::toChat($m) + ['at' => $m->created_at?->toIso8601String()])->values()->all(),
             ])->values()->all();
+    }
+
+    /**
+     * El botón en las landings: cuántos productos lo tienen y en qué modo, los pedidos de hoy de quienes hablaron con el chat y
+     * «¿Vende más con el chat?» de cada producto que tiene «A quién» (los prendidos primero; también los que se apagaron solos,
+     * con su veredicto).
+     *
+     * @param list<array{id: int, name: string}> $products
+     * @return array{on: int, half: int, all: int, orders_today: int, compare: list<array>}
+     */
+    private function landings(CarbonImmutable $now, array $settings, array $products): array
+    {
+        $names = array_column($products, 'name', 'id');
+        $compare = [];
+        foreach ($settings['rollout'] as $id => $r) {
+            $enabled = in_array($id, $settings['product_ids'], true);
+            if (!$enabled && $r['verdict'] === null) {
+                continue; // lo sacó el dueño antes de decidir: no hay nada que mirar
+            }
+            $name = $names[$id] ?? (($p = Product::find($id)) ? StoreChatFacts::name($p) : null);
+            if ($name === null) {
+                continue;
+            }
+            $compare[] = ['name' => $name, 'enabled' => $enabled] + $this->kpis->product($id, $r, $now);
+        }
+        usort($compare, fn ($a, $b) => [!$a['enabled'], $a['name']] <=> [!$b['enabled'], $b['name']]);
+        $on = array_values(array_filter($settings['product_ids'], fn ($id) => isset($names[$id])));
+        $modes = array_map(fn ($id) => StoreChatWidget::mode($settings, $id), $on);
+
+        return ['on' => $settings['enabled'] ? count($on) : 0, 'half' => count(array_keys($modes, StoreChatRules::HALF, true)),
+            'all' => count(array_keys($modes, StoreChatRules::ALL, true)), 'orders_today' => StoreChatKpis::ordersToday($now), 'compare' => $compare];
     }
 
     /** Lo que costaron esos mensajes, en dólares (null si ninguno tiene precio). */
