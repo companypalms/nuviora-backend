@@ -1147,6 +1147,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // «Registrar pago» al equipo (vendedoras y líder de editores) desde «Tu día»
         Route::put('/changes/{order}/account', [\App\Http\Controllers\FinanceCashController::class, 'changeAccount'])->whereNumber('order');
         Route::put('/rider-payouts/{payout}/account', [\App\Http\Controllers\FinanceCashController::class, 'riderPayoutAccount'])->whereNumber('payout');
+        // Plan «.237», bloque 5: a qué cuenta entró el efectivo que entregó la caja del centro («Me lo entregaron»)
+        Route::put('/center-cash/{movement}/account', [\App\Http\Controllers\FinanceCashController::class, 'centerCashAccount'])->whereNumber('movement');
         Route::post('/team-payments', [\App\Http\Controllers\FinanceTeamPaymentController::class, 'store']);
         Route::post('/team-payments/{payment}/void', [\App\Http\Controllers\FinanceTeamPaymentController::class, 'void'])->whereNumber('payment');
         Route::post('/recurring-expenses/{recurring}/payments', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPay']);

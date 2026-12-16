@@ -82,6 +82,8 @@ class FinanceCashController extends Controller
                 // de ninguna cuenta: el Admin dice de cuál salieron
                 'changes_without_account' => $missing->changes(),
                 'rider_payouts_without_account' => $missing->riderPayouts(),
+                // Bloque 5: el efectivo que entregó la caja del centro («Me lo entregaron») y no dice a qué cuenta entró
+                'center_cash_without_account' => $missing->centerCash(),
             ],
             'kinds' => array_diff_key(FinancialAccount::KINDS, [FinancialAccount::AGENCY_CASH => 1]),
             'currencies' => FinancialAccount::CURRENCIES,
@@ -476,6 +478,23 @@ class FinanceCashController extends Controller
         ], ['financial_account_id.required' => 'Elige la cuenta de donde salió.']);
         $message = $missing->setRiderPayout($payout, FinancialAccount::findOrFail($data['financial_account_id']),
             isset($data['amount']) ? (float) $data['amount'] : null, $request->user());
+
+        return response()->json(['message' => $message]);
+    }
+
+    /**
+     * Plan «.237», bloque 5 (la caja del centro): a qué cuenta entró el efectivo que la caja del centro le entregó al Admin
+     * («Efectivo del centro sin cuenta»): los dólares a una en dólares o USDT, los bolívares a una en bolívares (a la Binance
+     * de ahora; queda fija). Solo el Admin: el Master marca «Me lo entregaron», pero no ve las cuentas.
+     */
+    public function centerCashAccount(Request $request, int $movement, MissingAccounts $missing): JsonResponse
+    {
+        $data = $request->validate([
+            'usd_account_id' => 'nullable|integer|exists:financial_accounts,id',
+            'ves_account_id' => 'nullable|integer|exists:financial_accounts,id',
+        ]);
+        $account = fn (string $field) => empty($data[$field]) ? null : FinancialAccount::findOrFail($data[$field]);
+        $message = $missing->setCenterCash($movement, $account('usd_account_id'), $account('ves_account_id'), $request->user());
 
         return response()->json(['message' => $message]);
     }

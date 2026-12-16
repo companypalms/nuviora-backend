@@ -237,8 +237,37 @@ describe('Pagos de la semana', function () use ($on, $dates) {
             expect(ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $one)['title'])->toBe('Caja: 1 vuelto sin cuenta');
         });
 
+        // Plan «.237», bloque 5: el efectivo que entregó la caja del centro y todavía no dice a qué cuenta entró
+        $center = [
+            ['id' => 4, 'center' => 'Centro Caracas', 'usd' => 50.0, 'ves' => 2000.0, 'usd_missing' => true, 'ves_missing' => true, 'method' => 'efectivo', 'delivered_on' => '2026-12-12'],
+            ['id' => 5, 'center' => null, 'usd' => 20.0, 'ves' => 800.0, 'usd_missing' => false, 'ves_missing' => true, 'method' => null, 'delivered_on' => '2026-12-13'],
+            ['id' => 6, 'center' => 'Centro Caracas', 'usd' => 0.0, 'ves' => 1500.5, 'usd_missing' => false, 'ves_missing' => true, 'method' => 'depósito', 'delivered_on' => '2026-12-13'],
+        ];
+
+        it('las entregas de la caja del centro sin cuenta: cada una en una línea, después de los vueltos y los pagos', function () use ($facts, $center) {
+            $all = ['cash_without_account' => $facts['cash_without_account'] + ['center' => $center, 'center_count' => 3]];
+            $o = ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $all);
+            expect($o['title'])->toBe('Caja: 2 vueltos sin cuenta · 1 pago a repartidores sin cuenta · 3 entregas del centro sin cuenta')
+                ->and($o['details'])->toBe('Los vueltos y los pagos no salen de la caja hasta que digas de qué cuenta salió el dinero, y las entregas del centro no entran hasta que digas a qué cuenta entraron.')
+                ->and(array_slice($o['lines'], 3))->toBe([
+                    ['label' => 'Entrega de Centro Caracas', 'value' => '$50,00 y Bs 2.000,00', 'note' => 'efectivo · el 12/12'],
+                    ['label' => 'Entrega del centro', 'value' => '$20,00 y Bs 800,00', 'note' => 'el 13/12 · falta la cuenta de los bolívares'],
+                    ['label' => 'Entrega de Centro Caracas', 'value' => 'Bs 1.500,50', 'note' => 'depósito · el 13/12'],
+                ])
+                ->and($o['actions'])->toBe([['label' => 'Ir a Caja', 'link' => '/finanzas?tab=cash']])
+                ->and($o['auto_done'])->toBeFalse();
+        });
+
+        it('solo con entregas del centro, en singular y diciendo que no entran', function () use ($center) {
+            $one = ['cash_without_account' => ['changes' => [], 'changes_count' => 0, 'payouts' => [], 'payouts_count' => 0, 'center' => [$center[0]], 'center_count' => 1]];
+            $o = ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $one);
+            expect($o['title'])->toBe('Caja: 1 entrega del centro sin cuenta')
+                ->and($o['details'])->toBe('No entran a la caja hasta que digas a qué cuenta entró el dinero.')
+                ->and($o['hidden'] ?? false)->toBeFalse();
+        });
+
         it('sin nada, u otro día que no es hoy, no sale', function () use ($facts) {
-            $empty = ['cash_without_account' => ['changes' => [], 'changes_count' => 0, 'payouts' => [], 'payouts_count' => 0]];
+            $empty = ['cash_without_account' => ['changes' => [], 'changes_count' => 0, 'payouts' => [], 'payouts_count' => 0, 'center' => [], 'center_count' => 0]];
             expect(ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $empty)['hidden'] ?? false)->toBeTrue()
                 ->and(ReminderRules::occurrence('cash_without_account', '2026-12-15', '2026-12-14', $facts)['hidden'] ?? false)->toBeTrue()
                 ->and(ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', [])['hidden'] ?? false)->toBeTrue();

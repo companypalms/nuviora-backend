@@ -37,7 +37,7 @@ use Carbon\CarbonImmutable;
  * - .250 (dinero-13 = calendario-6): «Pagar a las vendedoras» y la comisión del líder de editores traen «Registrar
  *   pago» por persona y se tildan solas cuando cada una tiene su pago (a mano ya no: Calendar::PAID_BY_PAYMENT). Y
  *   (dinero-9) «Caja: … sin cuenta», solo si hay algún vuelto de la empresa o pago a un repartidor que no dice de qué cuenta
- *   salió.
+ *   salió, o (bloque 5) una entrega de la caja del centro que no dice a qué cuenta entró.
  */
 final class ReminderRules
 {
@@ -90,11 +90,11 @@ final class ReminderRules
         ],
         // .250 (dinero-9 y dinero-13; lo pidió el revisor: todo le llega al dueño dentro del sistema): los vueltos de la
         // empresa y los pagos a los repartidores propios que no dicen de qué cuenta salió el dinero (solo sale si hay alguno; se
-        // va solo cuando no queda ninguno)
+        // va solo cuando no queda ninguno). Bloque 5: también el efectivo que entregó la caja del centro sin decir a qué cuenta
         'cash_without_account' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
-            'title' => 'Vueltos y pagos sin cuenta',
-            'help' => 'Vueltos de la empresa y pagos a los repartidores propios que no dicen de qué cuenta salió el dinero. Mientras no lo digas, no salen de la caja, y la caja (y lo que puedes destinar a comprar inventario) dice que hay más de lo que hay. Se elige en Finanzas › «Caja».',
+            'title' => 'Vueltos, pagos y entregas sin cuenta',
+            'help' => 'Vueltos de la empresa y pagos a los repartidores propios que no dicen de qué cuenta salió el dinero, y el efectivo que te entregó la caja del centro que no dice a qué cuenta entró. Mientras no lo digas, la caja (y lo que puedes destinar a comprar inventario) no cuadra con lo que hay de verdad. Se elige en Finanzas › «Caja».',
             'link' => '/finanzas?tab=cash',
         ],
         // .234 (dinero-3 = ia-2; dueño, 14/12/2026): si OpenAI falla, las entregas siguen frenadas, pero aquí se dice (solo
@@ -586,7 +586,8 @@ final class ReminderRules
                 $f = $isToday ? ($facts['cash_without_account'] ?? null) : null;
                 $changes = (int) ($f['changes_count'] ?? 0);
                 $payouts = (int) ($f['payouts_count'] ?? 0);
-                if ($changes + $payouts === 0) {
+                $center = (int) ($f['center_count'] ?? 0); // bloque 5: las entregas de la caja del centro
+                if ($changes + $payouts + $center === 0) {
                     $out['hidden'] = true;
                     break;
                 }
@@ -597,8 +598,15 @@ final class ReminderRules
                 if ($payouts > 0) {
                     $parts[] = $payouts === 1 ? '1 pago a repartidores sin cuenta' : "{$payouts} pagos a repartidores sin cuenta";
                 }
+                if ($center > 0) {
+                    $parts[] = $center === 1 ? '1 entrega del centro sin cuenta' : "{$center} entregas del centro sin cuenta";
+                }
                 $out['title'] = 'Caja: ' . implode(' · ', $parts);
-                $out['details'] = 'No salen de la caja hasta que digas de qué cuenta salió el dinero.';
+                $out['details'] = match (true) {
+                    $center === 0 => 'No salen de la caja hasta que digas de qué cuenta salió el dinero.',
+                    $changes + $payouts === 0 => 'No entran a la caja hasta que digas a qué cuenta entró el dinero.',
+                    default => 'Los vueltos y los pagos no salen de la caja hasta que digas de qué cuenta salió el dinero, y las entregas del centro no entran hasta que digas a qué cuenta entraron.',
+                };
                 $dm = fn (string $ymd) => CarbonImmutable::parse($ymd)->format('j/n');
                 foreach ($f['changes'] ?? [] as $c) {
                     $out['lines'][] = ['label' => ($c['order'] ?? "Orden {$c['order_id']}") . ' · vuelto', 'value' => self::money((float) $c['amount_usd']),
@@ -607,6 +615,17 @@ final class ReminderRules
                 foreach ($f['payouts'] ?? [] as $p) {
                     $out['lines'][] = ['label' => "Pago a {$p['rider']}", 'value' => self::money((float) $p['amount_usd']),
                         'note' => "{$p['method_label']} · el {$dm($p['pay_date'])}" . ($p['center'] ? " ({$p['center']})" : '')];
+                }
+                foreach ($f['center'] ?? [] as $c) {
+                    $amounts = array_filter([
+                        (float) $c['usd'] > 0 ? self::money((float) $c['usd']) : null,
+                        (float) $c['ves'] > 0 ? ExpenseRules::amount((float) $c['ves'], 'VES') : null,
+                    ]);
+                    // Solo cuando una parte ya entró a su cuenta y falta la otra
+                    $missing = $c['usd_missing'] && (float) $c['ves'] > 0 && !$c['ves_missing'] ? 'falta la cuenta de los dólares'
+                        : ($c['ves_missing'] && (float) $c['usd'] > 0 && !$c['usd_missing'] ? 'falta la cuenta de los bolívares' : null);
+                    $out['lines'][] = ['label' => $c['center'] ? "Entrega de {$c['center']}" : 'Entrega del centro', 'value' => implode(' y ', $amounts),
+                        'note' => implode(' · ', array_filter([$c['method'] ?? null, "el {$dm($c['delivered_on'])}", $missing]))];
                 }
                 $out['lines'] = array_slice($out['lines'], 0, 20);
                 $out['actions'] = [['label' => 'Ir a Caja', 'link' => $rule['link']]];

@@ -6,16 +6,19 @@ use App\Constants\OrderStatus;
 use App\Models\FinancialAccount;
 use App\Models\FinancialAuditLog;
 use App\Models\FinancialTransaction as Tx;
+use App\Models\LogisticsCenter;
 use App\Models\Order;
 use App\Models\RiderPayout;
 use App\Models\Status;
 use App\Models\User;
 use App\Services\Calendar\Calendar;
 use App\Services\EarningsService;
+use App\Services\Logistics\CenterCash;
 use App\Services\Logistics\RiderPay;
 use App\Services\Metrics\PersonName;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -24,15 +27,11 @@ use Illuminate\Validation\ValidationException;
  *   ninguna cuenta («Dólares efectivo», pago móvil cuando sus cuentas van a cuentas de la caja distintas, o sin decir por
  *   dónde, como los de la app del repartidor). Cada uno dice si ya se le devolvió al cliente (tiene su comprobante).
  * - «Pagos a repartidores sin cuenta»: lo que la operadora le pagó a un repartidor propio (regla 50).
+ * - Bloque 5 (la caja del centro; el dueño eligió «sí, en una versión chica aparte»): «Efectivo del centro sin cuenta», el
+ *   efectivo que la caja del centro le entregó al Admin («Me lo entregaron», center_cash_movements) y todavía no dice a qué
+ *   cuenta entró. Al decirlo pasa de «Efectivo pendiente — repartidores propios» a esa cuenta (CashLedger::syncCenterCash).
  * Lo leen Finanzas › «Caja» y la tarea de «Tu día», así las dos cuentan lo mismo. Al elegir la cuenta, en bolívares, los Bs
  * quedan fijos (los escritos, o a la tasa de ese momento) para que la pasada de la noche no los cambie.
- *
- * Fuera de aquí (la respuesta recomendada al dueño: en una versión chica aparte, justo después): el efectivo que la caja del
- * centro le entrega al Admin («Me lo entregaron», center_cash_movements) todavía no entra a la caja. Haría falta: sus cuentas
- * (dólares y bolívares) y su tasa en center_cash_movements; CashLedger::syncCenterCash con dos patas internas, como «Liquidar
- * efectivo» (sale de «Efectivo pendiente — repartidores propios» y entra a la cuenta elegida), incluido en resyncAll; una
- * tercera lista aquí («Efectivo del centro sin cuenta») con su ruta solo del Admin, su tarjeta en «Caja» y su parte en la tarea
- * de «Tu día».
  */
 class MissingAccounts
 {
@@ -230,20 +229,130 @@ class MissingAccounts
     }
 
     /**
+     * Bloque 5: lo que la caja del centro le entregó al Admin después del arranque de la caja y todavía no dice a qué cuenta
+     * entró (la parte en dólares, la de bolívares o las dos), de la más vieja a la más nueva. Lo de antes del arranque ya está
+     * en los saldos iniciales.
+     *
+     * @return Collection<int, array{id: int, center: ?string, usd: float, ves: float, usd_missing: bool, ves_missing: bool, method: ?string, delivered_on: string}>
+     */
+    public function centerCash(): Collection
+    {
+        $rows = DB::table('center_cash_movements')->where('type', CenterCash::DELIVERED_TO_ADMIN)
+            ->whereDate('created_at', '>', CashLedger::startDate())
+            ->where(fn ($q) => $q->where(fn ($u) => $u->where('usd', '>', 0)->whereNull('usd_account_id'))
+                ->orWhere(fn ($v) => $v->where('ves', '>', 0)->whereNull('ves_account_id')))
+            ->orderBy('created_at')->orderBy('id')
+            ->get();
+        $centers = $rows->isEmpty() ? collect() : LogisticsCenter::whereIn('id', $rows->pluck('center_id')->unique())->pluck('name', 'id');
+
+        return $rows->map(fn ($r) => [
+            'id' => (int) $r->id,
+            'center' => $centers->get($r->center_id),
+            'usd' => round((float) $r->usd, 2),
+            'ves' => round((float) $r->ves, 2),
+            'usd_missing' => (float) $r->usd > 0 && !$r->usd_account_id,
+            'ves_missing' => (float) $r->ves > 0 && !$r->ves_account_id,
+            'method' => $r->method,
+            'delivered_on' => Carbon::parse($r->created_at)->toDateString(),
+        ])->values();
+    }
+
+    /**
+     * Bloque 5, «¿A qué cuenta entró?»: los dólares a una cuenta en dólares o USDT, los bolívares a una en bolívares (una de
+     * las dos, o las dos de una vez; todo o nada). Los Bs se pasan a dólares con la Binance de este momento, que queda fija.
+     * Lo que ya dice a qué cuenta entró no se cambia aquí: si fue un error, se compensa con un «Ajuste de saldo».
+     *
+     * @return string lo que se le dice al Admin
+     */
+    public function setCenterCash(int $id, ?FinancialAccount $usdAccount, ?FinancialAccount $vesAccount, User $by): string
+    {
+        $message = DB::transaction(function () use ($id, $usdAccount, $vesAccount, $by) {
+            $row = DB::table('center_cash_movements')->where('id', $id)->where('type', CenterCash::DELIVERED_TO_ADMIN)->lockForUpdate()->first();
+            if (!$row) {
+                abort(404, 'Esa entrega de la caja del centro no existe.');
+            }
+            $date = Carbon::parse($row->created_at)->toDateString();
+            if ($date <= CashLedger::startDate()) {
+                throw ValidationException::withMessages(['center_cash' => 'Esta entrega es de antes del arranque de la caja: ya está en los saldos iniciales.']);
+            }
+            if (!$usdAccount && !$vesAccount) {
+                throw ValidationException::withMessages(['usd_account_id' => 'Elige a qué cuenta entró el efectivo.']);
+            }
+            $changes = [];
+            $parts = [];
+            if ($usdAccount) {
+                $this->assertCenterPart($row, 'usd', $usdAccount, $date);
+                $changes['usd_account_id'] = $usdAccount->id;
+                $parts[] = "a {$usdAccount->name} (los dólares)";
+            }
+            if ($vesAccount) {
+                $this->assertCenterPart($row, 'ves', $vesAccount, $date);
+                $changes['ves_account_id'] = $vesAccount->id;
+                if (!((float) $row->ves_rate > 0)) {
+                    $rate = CashLedger::binanceRate();
+                    if ($rate <= 0) {
+                        throw ValidationException::withMessages(['ves_account_id' => 'No hay tasa Binance guardada: guárdala en «Tasa del dólar» y vuelve a intentar.']);
+                    }
+                    $changes['ves_rate'] = round($rate, 4);
+                }
+                $parts[] = "a {$vesAccount->name} (los bolívares)";
+            }
+
+            $before = ['usd_account' => $row->usd_account_id, 'ves_account' => $row->ves_account_id, 'ves_rate' => $row->ves_rate];
+            DB::table('center_cash_movements')->where('id', $id)->update($changes);
+            FinancialAuditLog::record('center_cash_account_set', 'center_cash_movement', $id, $before, [
+                'usd_account' => $changes['usd_account_id'] ?? $row->usd_account_id,
+                'ves_account' => $changes['ves_account_id'] ?? $row->ves_account_id,
+                'ves_rate' => $changes['ves_rate'] ?? $row->ves_rate,
+            ], null, $by->id);
+            $center = LogisticsCenter::whereKey($row->center_id)->value('name');
+
+            return 'El efectivo de ' . ($center ?: 'la caja del centro') . ' entró ' . implode(' y ', $parts) . '.';
+        });
+        $this->ledger->syncCenterCash($id);
+        Calendar::forgetToday();
+
+        return $message;
+    }
+
+    /** Una parte de la entrega (los dólares o los bolívares): que la traiga, que todavía no tenga cuenta y que la cuenta sirva. */
+    private function assertCenterPart(object $row, string $part, FinancialAccount $account, string $date): void
+    {
+        $field = "{$part}_account_id";
+        [$name, $currencies, $where] = $part === 'usd'
+            ? ['dólares', ['USD', 'USDT'], 'una cuenta en dólares o USDT']
+            : ['bolívares', ['VES'], 'una cuenta en bolívares'];
+        if ((float) $row->{$part} <= 0) {
+            throw ValidationException::withMessages([$field => "Esta entrega no trae {$name}."]);
+        }
+        if ($row->{$field}) {
+            $current = FinancialAccount::whereKey($row->{$field})->value('name') ?? 'otra cuenta';
+            throw ValidationException::withMessages([$field => "Los {$name} de esta entrega ya entraron a {$current}. Si fue un error, se corrige con un «Ajuste de saldo»."]);
+        }
+        if (!in_array($account->currency, $currencies, true)) {
+            throw ValidationException::withMessages([$field => "La cuenta {$account->name} es en {$account->currency}: los {$name} van a {$where}."]);
+        }
+        CashLedger::assertAccount($account->id, $account->currency, $date, $field);
+    }
+
+    /**
      * Lo que lee la tarea «Caja: … sin cuenta» de «Tu día»: los primeros 20 de cada lista y cuántos son.
      *
-     * @return array{changes: list<array>, changes_count: int, payouts: list<array>, payouts_count: int}
+     * @return array{changes: list<array>, changes_count: int, payouts: list<array>, payouts_count: int, center: list<array>, center_count: int}
      */
     public function forCalendar(): array
     {
         $changes = $this->changes();
         $payouts = $this->riderPayouts();
+        $center = $this->centerCash();
 
         return [
             'changes' => $changes->take(self::CALENDAR_LIMIT)->values()->all(),
             'changes_count' => $changes->count(),
             'payouts' => $payouts->take(self::CALENDAR_LIMIT)->values()->all(),
             'payouts_count' => $payouts->count(),
+            'center' => $center->take(self::CALENDAR_LIMIT)->values()->all(),
+            'center_count' => $center->count(),
         ];
     }
 

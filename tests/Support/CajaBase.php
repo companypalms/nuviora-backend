@@ -7,11 +7,11 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * .250 (dinero-9 y dinero-13): la base de las pruebas de la caja (ChangeAccountTest, RiderPayoutCashTest y
- * TeamPaymentsTest). Arma lo de PedidosBase (las órdenes, sus pagos y su vuelto) y le suma la caja con sus migraciones de
- * verdad (las cuentas, el libro y el historial de Finanzas), las cuentas de la empresa, la conciliación, los gastos, los
- * pagos a los repartidores propios y las tablas que mira «todo de nuevo» (resyncAll) vacías. En la base en memoria: no toca
- * la base local.
+ * .250 (dinero-9 y dinero-13): la base de las pruebas de la caja (ChangeAccountTest, RiderPayoutCashTest,
+ * TeamPaymentsTest y, del Plan «.237», bloque 5, CenterCashAccountTest). Arma lo de PedidosBase (las órdenes, sus pagos y su
+ * vuelto) y le suma la caja con sus migraciones de verdad (las cuentas, el libro y el historial de Finanzas), las cuentas de
+ * la empresa, la conciliación, los gastos, los pagos a los repartidores propios, las entregas de la caja del centro y las
+ * tablas que mira «todo de nuevo» (resyncAll) vacías. En la base en memoria: no toca la base local.
  */
 final class CajaBase
 {
@@ -59,6 +59,9 @@ final class CajaBase
         (require database_path('migrations/2026_10_13_100000_create_expenses_tables.php'))->up();
         (require database_path('migrations/2026_10_14_170000_create_cash_ledger_tables.php'))->up();
         (require database_path('migrations/2026_10_24_300000_create_rider_trips_and_payouts_tables.php'))->up();
+        // …y lo que la caja del centro le entregó al Admin («Me lo entregaron»; su migración también le suma columnas a los turnos)
+        Schema::create('logistics_shifts', fn ($t) => [$t->id(), $t->timestamps()]);
+        (require database_path('migrations/2026_10_27_400000_create_center_cash_tables.php'))->up();
         // .250: lo que se agrega (dos veces: tienen que poder correr otra vez sin romperse)
         foreach (self::MIGRATIONS as $file) {
             (require database_path("migrations/{$file}"))->up();
@@ -66,11 +69,12 @@ final class CajaBase
         }
     }
 
-    /** Las migraciones de la .250. */
+    /** Las migraciones de la .250 y, la última, la del Plan «.237», bloque 5 (la caja del centro). */
     public const MIGRATIONS = [
         '2026_12_15_231000_add_change_account_to_order_change_extras.php',
         '2026_12_15_231001_create_team_payments_table.php',
         '2026_12_15_231002_add_financial_account_to_rider_payouts.php',
+        '2026_12_15_211100_add_financial_accounts_to_center_cash_movements.php',
     ];
 
     /** Una cuenta de la caja, con su saldo inicial del 14/10/2026. */

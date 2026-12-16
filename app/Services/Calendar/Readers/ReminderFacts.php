@@ -267,7 +267,8 @@ class ReminderFacts
             report($e);
         }
         // .250 (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no dicen de qué
-        // cuenta salió el dinero (si falla, el recordatorio no sale)
+        // cuenta salió el dinero, y (Plan «.237», bloque 5) el efectivo de la caja del centro que no dice a qué cuenta entró (si
+        // falla, el recordatorio no sale)
         try {
             $facts['cash_without_account'] = app(MissingAccounts::class)->forCalendar();
         } catch (\Throwable $e) {

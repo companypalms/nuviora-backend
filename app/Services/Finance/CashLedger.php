@@ -22,6 +22,7 @@ use App\Models\Status;
 use App\Models\TeamPayment;
 use App\Models\User;
 use App\Services\EarningsService;
+use App\Services\Logistics\CenterCash;
 use App\Services\Metrics\PersonName;
 use App\Services\Payments\ReceiptChecker;
 use Illuminate\Support\Carbon;
@@ -43,7 +44,8 @@ use Illuminate\Support\Facades\DB;
  *   eligió, de la de su método).
  * .250 (dinero-13): también lo que se le paga al equipo (las comisiones de las vendedoras y del líder de editores, con
  * «Registrar pago») y lo que la operadora le pagó a un repartidor propio, cuando el Admin dice de qué cuenta salió. No son
- * gastos: la ganancia no cambia.
+ * gastos: la ganancia no cambia. Y (bloque 5) el efectivo que la caja del centro le entregó al Admin, cuando dice a qué cuenta
+ * entró: pasa de «Efectivo pendiente — repartidores propios» a esa cuenta, como «Liquidar efectivo».
  */
 class CashLedger
 {
@@ -374,6 +376,52 @@ class CashLedger
         $this->apply('rider_payout', $id, $legs, !$p ? 'El pago ya no existe.' : 'El pago ya no dice de qué cuenta salió.');
     }
 
+    /**
+     * Plan «.237», bloque 5 (la caja del centro): el efectivo que la caja del centro le entregó al Admin («Me lo entregaron»)
+     * pasa de «Efectivo pendiente — repartidores propios» a la cuenta que dijo el Admin, el día que se entregó. Por cada
+     * moneda con su cuenta, dos patas internas, como «Liquidar efectivo»: no es entrada ni salida del negocio. Los Bs van a
+     * la tasa que quedó fija al elegir la cuenta. La parte que todavía no dice a qué cuenta entró no se mueve.
+     */
+    public function syncCenterCash(int $id): void
+    {
+        $row = DB::table('center_cash_movements')->where('id', $id)->first();
+        $legs = [];
+        if ($row && $row->type === CenterCash::DELIVERED_TO_ADMIN) {
+            $date = Carbon::parse($row->created_at)->toDateString(); // en la hora de Caracas (app.timezone), como la guarda now()
+            $center = DB::table('logistics_centers')->where('id', $row->center_id)->value('name');
+            $description = 'Entrega de la caja del centro' . ($center ? " ({$center})" : '') . ' del ' . Carbon::parse($date)->format('j/n');
+            foreach (['USD' => ['usd', 'usd_account_id'], 'VES' => ['ves', 'ves_account_id']] as $currency => [$column, $accountColumn]) {
+                $amount = round((float) $row->{$column}, 2);
+                $to = $row->{$accountColumn} ? FinancialAccount::find($row->{$accountColumn}) : null;
+                if ($amount <= 0.005 || !$to) {
+                    continue;
+                }
+                $from = $this->agencyCashAccount(null, $currency);
+                if (!$this->counts($from, $date) || !$this->counts($to, $date)) {
+                    continue;
+                }
+                $rate = $currency === 'VES' ? round((float) $row->ves_rate, 4) : 1.0;
+                $usd = $currency === 'VES' ? ($rate > 0 ? round($amount / $rate, 2) : 0.0) : $amount;
+                $leg = fn (string $leg, FinancialAccount $account, float $sign, string $kind) => [
+                    'leg' => $leg . '_' . strtolower($currency),
+                    'financial_account_id' => $account->id,
+                    'occurred_on' => $date,
+                    'amount' => $sign * $amount,
+                    'currency' => $account->currency,
+                    'rate' => $rate,
+                    'amount_usd' => $sign * $usd,
+                    'kind' => $kind,
+                    'status' => Tx::CONFIRMED,
+                    'order_id' => null,
+                    'description' => mb_substr($description, 0, 255),
+                ];
+                $legs[] = $leg('out', $from, -1.0, Tx::AGENCY_SETTLEMENT_OUT);
+                $legs[] = $leg('in', $to, 1.0, Tx::AGENCY_SETTLEMENT_IN);
+            }
+        }
+        $this->apply('center_cash', $id, $legs, !$row ? 'La entrega ya no existe.' : 'La entrega ya no dice a qué cuenta entró.');
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // Movimientos a mano (§37 a §41, §83)
 
@@ -655,6 +703,12 @@ class CashLedger
             $ids->each(fn ($id) => $this->{$method}($id));
             $others += $ids->count();
         }
+        // Plan «.237», bloque 5: lo que entregó la caja del centro (sin modelo: center_cash_movements se escribe con DB::table)
+        $center = DB::table('center_cash_movements')->where('type', CenterCash::DELIVERED_TO_ADMIN)
+            ->whereDate('created_at', '>', $since)->pluck('id')
+            ->merge(Tx::whereNull('voided_at')->where('source_type', 'center_cash')->pluck('source_id'))->map(fn ($id) => (int) $id)->unique();
+        $center->each(fn ($id) => $this->syncCenterCash($id));
+        $others += $center->count();
 
         return ['orders' => count($orders), 'items' => $items->count(), 'movements' => $movements->count() + $payments->count() + $trips->count() + $others];
     }
