@@ -427,6 +427,17 @@ describe('lo que contesta el cliente', function () {
         expect(st5bWhy($e))->toBe('no_quiere')->and(app(AbandonedMessages::class)->onAbandoned($e))->toBeNull();
     });
 
+    it('Meta reenvía el mismo «No, gracias»: una sola línea del sistema y un solo teléfono anotado', function () {
+        $hook = Base::webhook('wamid.in9', ['type' => 'button', 'context' => ['from' => '15550000000', 'id' => 'wamid.1'],
+            'button' => ['text' => 'No, gracias', 'payload' => 'NO_GRACIAS:' . $this->d->code]]);
+
+        $this->postJson('/api/whatsapp/webhook', $hook)->assertOk();
+        $this->postJson('/api/whatsapp/webhook', $hook)->assertOk();
+
+        expect(WhatsappMessage::where('message_type', 'system_event')->count())->toBe(1)->and(WhatsappOptOut::count())->toBe(1)
+            ->and(WhatsappMessage::where('is_from_client', true)->count())->toBe(1);
+    });
+
     it('«No, gracias» sin el código (Meta solo trae el texto): por el mensaje al que contesta', function () {
         $this->postJson('/api/whatsapp/webhook', Base::webhook('wamid.in2', ['type' => 'button', 'context' => ['from' => '15550000000', 'id' => 'wamid.1'],
             'button' => ['text' => 'No, gracias']]))->assertOk();

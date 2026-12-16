@@ -607,6 +607,9 @@ final class AbandonedMessages
             'order_id' => null, 'client_id' => $client->id, 'body' => $body ?: self::BUTTON_NO, 'is_from_client' => true,
             'message_type' => WhatsappMessage::TYPE_INCOMING, 'status' => 'delivered', 'sent_at' => $at,
         ]);
+        if (!$msg->wasRecentlyCreated) {
+            return $msg; // Meta reenvió el mismo aviso: la línea del sistema ya está
+        }
         $line = WhatsappMessage::create([
             'order_id' => null, 'client_id' => $client->id, 'is_from_client' => false, 'message_type' => WhatsappMessage::TYPE_SYSTEM,
             'body' => '🔕 Tocó «No, gracias» en el mensaje del formulario sin terminar: no recibe más estos mensajes. No hay nada que hacer.',
