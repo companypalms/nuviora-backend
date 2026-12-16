@@ -54,7 +54,7 @@ class Calendar
     public const TODAY_CACHE_SECONDS = 60;
 
     /**
-     * Plan «.237» (dinero-13 = calendario-6): las tareas que se tildan solas con los pagos registrados («Registrar pago»): a
+     * .250 (dinero-13 = calendario-6): las tareas que se tildan solas con los pagos registrados («Registrar pago»): a
      * mano no se marcan como hechas (ni con la casilla, ni por la API, ni con el asistente); «Descartar hoy» sí. Las marcas
      * «hecho» que ya existen son de antes (pagos hechos a mano) y siguen valiendo.
      */

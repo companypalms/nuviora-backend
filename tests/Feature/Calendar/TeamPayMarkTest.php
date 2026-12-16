@@ -9,7 +9,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 
-// Plan «.237» (dinero-13 = calendario-6, dueño 14/12/2026): «Pagar a las vendedoras» y «Pagar la comisión del líder de
+// .250 (dinero-13 = calendario-6, dueño 14/12/2026): «Pagar a las vendedoras» y «Pagar la comisión del líder de
 // editores» se tildan solas cuando cada persona tiene su pago registrado. A mano ya no se tildan (ni con la casilla, ni por
 // la API, ni con el asistente): «Descartar hoy» sí. Las demás tareas siguen igual. En la base en memoria.
 

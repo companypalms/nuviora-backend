@@ -70,7 +70,7 @@ class ReminderFacts
 
     /**
      * Los pagos de cada semana que piden los recordatorios (por el lunes de la semana): lo que ganó cada vendedora y los
-     * cierres de las agencias. Plan «.237»: y lo que ya se le pagó a cada vendedora con «Registrar pago» (seller_payments; sin
+     * cierres de las agencias. .250: y lo que ya se le pagó a cada vendedora con «Registrar pago» (seller_payments; sin
      * semanas de vendedoras no se pregunta).
      *
      * @param list<string> $sellerWeeks lunes "Y-m-d"
@@ -134,7 +134,7 @@ class ReminderFacts
     }
 
     /**
-     * Lo que ganó cada vendedora esa semana (de lunes a domingo). Plan «.237»: vive en Finance\TeamPayments, que también lo
+     * Lo que ganó cada vendedora esa semana (de lunes a domingo). .250: vive en Finance\TeamPayments, que también lo
      * usa para saber cuánto ganó cada una al registrar su pago.
      *
      * @return list<array{id: int, name: string, orders: float, upsells: float, leadership: float, total: float}>
@@ -266,7 +266,7 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // Plan «.237» (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no dicen de qué
+        // .250 (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no dicen de qué
         // cuenta salió el dinero (si falla, el recordatorio no sale)
         try {
             $facts['cash_without_account'] = app(MissingAccounts::class)->forCalendar();

@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan «.237» (dinero-9; dueño 14/12/2026): el vuelto de la empresa que no sale de ninguna cuenta («Dólares efectivo», pago
+ * .250 (dinero-9; dueño 14/12/2026): el vuelto de la empresa que no sale de ninguna cuenta («Dólares efectivo», pago
  * móvil con cuentas que van a cuentas de la caja distintas, o sin decir por dónde, como los de la app del repartidor) sale
  * de la cuenta que elige el Admin en Finanzas › «Caja» › «Vueltos sin cuenta». En bolívares se guardan los Bs que salieron
  * (los escritos o los del vuelto a su tasa), para que la salida quede fija aunque la tasa cambie.

@@ -19,7 +19,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Plan «.237» (dinero-9 y dinero-13): lo que salió de la caja sin que la caja sepa de qué cuenta, para que el Admin la diga.
+ * .250 (dinero-9 y dinero-13): lo que salió de la caja sin que la caja sepa de qué cuenta, para que el Admin la diga.
  * - «Vueltos sin cuenta»: los vueltos de la empresa de órdenes entregadas después del arranque de la caja que no salen de
  *   ninguna cuenta («Dólares efectivo», pago móvil cuando sus cuentas van a cuentas de la caja distintas, o sin decir por
  *   dónde, como los de la app del repartidor). Cada uno dice si ya se le devolvió al cliente (tiene su comprobante).

@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Plan «.237» (dinero-13 = calendario-6; dueño 14/12/2026): los pagos al equipo. En «Tu día», «Pagar a las vendedoras» (por
+ * .250 (dinero-13 = calendario-6; dueño 14/12/2026): los pagos al equipo. En «Tu día», «Pagar a las vendedoras» (por
  * persona y semana, de lunes a domingo) y «Pagar la comisión del líder de editores» (por persona y quincena) traen «Registrar
  * pago»: cuánto, cuándo y de qué cuenta. Sale de la caja ese día (CashLedger::syncTeamPayment) y la ganancia no cambia: la
  * comisión de la vendedora ya se restó al entregar, y la del líder no se resta en ninguna parte (por decidir). Cada persona

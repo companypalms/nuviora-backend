@@ -74,7 +74,7 @@ class CalendarMarkTool extends ChangeTool
         if (($item['status'] ?? null) === $status) {
             throw new ToolProblem('Eso ya está ' . ($status === 'done' ? 'hecho' : 'descartado') . '.');
         }
-        // Plan «.237»: los pagos al equipo se tildan solos al registrar cada pago (Calendar::mark tampoco los deja)
+        // .250: los pagos al equipo se tildan solos al registrar cada pago (Calendar::mark tampoco los deja)
         if ($status === 'done' && in_array($item['item_key'], Calendar::PAID_BY_PAYMENT, true)) {
             throw new ToolProblem("«{$item['title']}» se tilda solo cuando registras los pagos con «Registrar pago» en «Tu día». Puedo descartarla si quieres.");
         }

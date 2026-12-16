@@ -126,7 +126,7 @@ describe('Pagos de la semana', function () use ($on, $dates) {
             ['id' => 9, 'name' => 'Gigi', 'orders' => 10.0, 'upsells' => 0.0, 'leadership' => 0.0, 'total' => 10.0],
         ]]];
         $o = ReminderRules::occurrence('sellers_pay', '2026-11-02', '2026-11-02', $facts);
-        // Plan «.237»: la semana ya terminó, así que cada una trae «Registrar pago» (nadie tiene su pago registrado)
+        // .250: la semana ya terminó, así que cada una trae «Registrar pago» (nadie tiene su pago registrado)
         $period = 'Del lunes 26/10 al domingo 1/11';
         $carla = ['kind' => 'seller_week', 'user_id' => 8, 'name' => 'Carla', 'start' => '2026-10-26', 'end' => '2026-11-01', 'earned' => 20.5, 'period' => $period];
         expect($o['details'])->toBe('Del lunes 26/10 al domingo 1/11: 2 personas, total $30,50. Pagadas: 0 de 2.');
@@ -150,8 +150,8 @@ describe('Pagos de la semana', function () use ($on, $dates) {
             ->and($next['auto_done'])->toBeFalse();
     });
 
-    // Plan «.237» (dinero-13 = calendario-6): «Registrar pago» por vendedora; se tilda sola cuando todas tienen su pago
-    describe('«Registrar pago» a las vendedoras (.237)', function () {
+    // .250 (dinero-13 = calendario-6): «Registrar pago» por vendedora; se tilda sola cuando todas tienen su pago
+    describe('«Registrar pago» a las vendedoras (.250)', function () {
         $week = ['2026-12-07' => [
             ['id' => 8, 'name' => 'Carla', 'orders' => 15.0, 'upsells' => 2.0, 'leadership' => 3.5, 'total' => 20.5],
             ['id' => 9, 'name' => 'Gigi', 'orders' => 10.0, 'upsells' => 0.0, 'leadership' => 0.0, 'total' => 10.0],
@@ -206,8 +206,8 @@ describe('Pagos de la semana', function () use ($on, $dates) {
         });
     });
 
-    // Plan «.237» (dinero-9 y dinero-13): lo que no dice de qué cuenta salió, para que el dueño lo vea en «Tu día»
-    describe('«Caja: … sin cuenta» (.237)', function () {
+    // .250 (dinero-9 y dinero-13): lo que no dice de qué cuenta salió, para que el dueño lo vea en «Tu día»
+    describe('«Caja: … sin cuenta» (.250)', function () {
         $facts = ['cash_without_account' => [
             'changes' => [
                 ['order_id' => 1, 'order' => '#P9001', 'amount_usd' => 5.0, 'method' => 'Dólares efectivo', 'delivered_on' => '2026-11-20', 'paid' => true],

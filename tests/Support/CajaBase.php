@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan «.237» (dinero-9 y dinero-13): la base de las pruebas de la caja (ChangeAccountTest, RiderPayoutCashTest y
+ * .250 (dinero-9 y dinero-13): la base de las pruebas de la caja (ChangeAccountTest, RiderPayoutCashTest y
  * TeamPaymentsTest). Arma lo de PedidosBase (las órdenes, sus pagos y su vuelto) y le suma la caja con sus migraciones de
  * verdad (las cuentas, el libro y el historial de Finanzas), las cuentas de la empresa, la conciliación, los gastos, los
  * pagos a los repartidores propios y las tablas que mira «todo de nuevo» (resyncAll) vacías. En la base en memoria: no toca
@@ -59,18 +59,18 @@ final class CajaBase
         (require database_path('migrations/2026_10_13_100000_create_expenses_tables.php'))->up();
         (require database_path('migrations/2026_10_14_170000_create_cash_ledger_tables.php'))->up();
         (require database_path('migrations/2026_10_24_300000_create_rider_trips_and_payouts_tables.php'))->up();
-        // Plan «.237»: lo que se agrega (dos veces: tienen que poder correr otra vez sin romperse)
+        // .250: lo que se agrega (dos veces: tienen que poder correr otra vez sin romperse)
         foreach (self::MIGRATIONS as $file) {
             (require database_path("migrations/{$file}"))->up();
             (require database_path("migrations/{$file}"))->up();
         }
     }
 
-    /** Las migraciones del plan «.237». */
+    /** Las migraciones de la .250. */
     public const MIGRATIONS = [
-        '2026_12_15_172000_add_change_account_to_order_change_extras.php',
-        '2026_12_15_172001_create_team_payments_table.php',
-        '2026_12_15_172002_add_financial_account_to_rider_payouts.php',
+        '2026_12_15_231000_add_change_account_to_order_change_extras.php',
+        '2026_12_15_231001_create_team_payments_table.php',
+        '2026_12_15_231002_add_financial_account_to_rider_payouts.php',
     ];
 
     /** Una cuenta de la caja, con su saldo inicial del 14/10/2026. */

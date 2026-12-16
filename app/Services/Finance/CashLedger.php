@@ -39,9 +39,9 @@ use Illuminate\Support\Facades\DB;
  * - los pagos digitales de la conciliación del Módulo 1 (§75): entran a su cuenta el día que se pagaron, aunque la orden
  *   no esté entregada (anticipo, §76; el ingreso nace al entregar, en el P&L);
  * - el efectivo que cobró la agencia al entregar (§42), igual que en su liquidación;
- * - el vuelto que dio la empresa (plan «.237», dinero-9: de la cuenta que eligió el Admin en «Vueltos sin cuenta» o, si no
+ * - el vuelto que dio la empresa (.250, dinero-9: de la cuenta que eligió el Admin en «Vueltos sin cuenta» o, si no
  *   eligió, de la de su método).
- * Plan «.237» (dinero-13): también lo que se le paga al equipo (las comisiones de las vendedoras y del líder de editores, con
+ * .250 (dinero-13): también lo que se le paga al equipo (las comisiones de las vendedoras y del líder de editores, con
  * «Registrar pago») y lo que la operadora le pagó a un repartidor propio, cuando el Admin dice de qué cuenta salió. No son
  * gastos: la ganancia no cambia.
  */
@@ -60,16 +60,16 @@ class CashLedger
 
     private const CURRENCY_LABEL = ['VES' => 'Bs', 'USD' => 'USD', 'USDT' => 'USDT', 'EUR' => 'EUR'];
 
-    /** Plan «.237»: cómo se dio el vuelto de la empresa, con los textos de «Gestión de Vuelto» (OrderChangeSection.tsx). */
+    /** .250: cómo se dio el vuelto de la empresa, con los textos de «Gestión de Vuelto» (OrderChangeSection.tsx). */
     public const CHANGE_METHOD_LABEL = [
         'BOLIVARES_PAGOMOVIL' => 'Pago Móvil (Bolívares)', 'BOLIVARES_TRANSFERENCIA' => 'Transferencia Bancaria (Bs)', 'ZELLE_DOLARES' => 'Zelle (Dólares)',
         'BINANCE_DOLARES' => 'Binance PAY (USDT)', 'PAYPAL_DOLARES' => 'Paypal (Dólares)', 'ZINLI_DOLARES' => 'Zinli (Dólares)', 'DOLARES_EFECTIVO' => 'Dólares efectivo',
     ];
 
-    /** Plan «.237»: un vuelto sin método (como los de la app del repartidor). */
+    /** .250: un vuelto sin método (como los de la app del repartidor). */
     public const CHANGE_NO_METHOD = 'sin decir por dónde';
 
-    /** Plan «.237»: las monedas de las que puede salir un vuelto o un pago al equipo elegidos a mano (nunca euros). */
+    /** .250: las monedas de las que puede salir un vuelto o un pago al equipo elegidos a mano (nunca euros). */
     public const OUT_CURRENCIES = ['VES', 'USD', 'USDT'];
 
     /** @var array<int, ?FinancialAccount> por company_account_id */
@@ -274,7 +274,7 @@ class CashLedger
         $chosen = $this->chosenChangeAccount($order);
         $account = $chosen ?? $this->changeAccountOf($order, $cash['method_company'] ?? null);
         if ($change > 0.005 && $account && $this->counts($account, $date)) {
-            // Plan «.237»: con la cuenta que eligió el Admin, en bolívares salen los Bs que quedaron fijos al elegirla
+            // .250: con la cuenta que eligió el Admin, en bolívares salen los Bs que quedaron fijos al elegirla
             $paidVes = $chosen ? (float) ($order->changeExtra?->change_paid_ves ?? 0) : 0.0;
             if ($account->currency === 'VES' && $paidVes > 0) {
                 [$amount, $rate] = [round($paidVes, 2), round($paidVes / $change, 4)];
@@ -307,7 +307,7 @@ class CashLedger
     }
 
     /**
-     * Plan «.237» (dinero-9): de qué cuenta sale el vuelto de la empresa de una orden: la que eligió el Admin en «Vueltos sin
+     * .250 (dinero-9): de qué cuenta sale el vuelto de la empresa de una orden: la que eligió el Admin en «Vueltos sin
      * cuenta» o, si no eligió, la de su método cuando ese método tiene una sola cuenta de la caja. null: no sale de ninguna
      * (y va a «Vueltos sin cuenta»).
      */
@@ -331,7 +331,7 @@ class CashLedger
     }
 
     // ---------------------------------------------------------------------------------------------------------------
-    // Pagos al equipo y a los repartidores propios (plan «.237», dinero-13)
+    // Pagos al equipo y a los repartidores propios (.250, dinero-13)
 
     /**
      * Lo que el dueño le pagó a una vendedora (por semana) o al líder de editores (por quincena) sale de su cuenta el día que
@@ -646,7 +646,7 @@ class CashLedger
             'recurring_payment' => [RecurringExpensePayment::class, 'paid_at', 'syncRecurringPayment'],
             'refund' => [OrderRefund::class, 'refunded_at', 'syncRefund'],
             'receivable_collection' => [ReceivableCollection::class, 'collected_at', 'syncReceivableCollection'],
-            // Plan «.237» (dinero-13): los pagos al equipo y a los repartidores propios
+            // .250 (dinero-13): los pagos al equipo y a los repartidores propios
             'team_payment' => [TeamPayment::class, 'paid_at', 'syncTeamPayment'],
             'rider_payout' => [RiderPayout::class, 'pay_date', 'syncRiderPayout'],
         ] as $type => [$class, $dateColumn, $method]) {

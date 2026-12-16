@@ -16,7 +16,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\CajaBase;
 use Tests\Support\PedidosBase;
 
-// Plan «.237» (dinero-13 = calendario-6, dueño 14/12/2026): «Registrar pago» por persona y semana (vendedoras) o por persona
+// .250 (dinero-13 = calendario-6, dueño 14/12/2026): «Registrar pago» por persona y semana (vendedoras) o por persona
 // y quincena (líder de editores), con monto, fecha y cuenta. Sale de la caja como «Pago al equipo (comisiones)» y la ganancia
 // no cambia. No se paga dos veces; un pago se anula con su motivo. En la base en memoria; hoy es el lunes 14/12/2026.
 

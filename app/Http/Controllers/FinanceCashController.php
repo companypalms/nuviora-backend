@@ -78,7 +78,7 @@ class FinanceCashController extends Controller
                 'unlinked' => $unlinked->pluck('name')->values(),
                 'items_without_account' => $withoutAccount,
                 'refunds_without_account' => $refundsWithoutAccount,
-                // Plan «.237» (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no salen
+                // .250 (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no salen
                 // de ninguna cuenta: el Admin dice de cuál salieron
                 'changes_without_account' => $missing->changes(),
                 'rider_payouts_without_account' => $missing->riderPayouts(),
@@ -449,7 +449,7 @@ class FinanceCashController extends Controller
     }
 
     /**
-     * Plan «.237» (dinero-9): de qué cuenta salió el vuelto de la empresa de una orden («Vueltos sin cuenta»). Nunca una en
+     * .250 (dinero-9): de qué cuenta salió el vuelto de la empresa de una orden («Vueltos sin cuenta»). Nunca una en
      * euros. En bolívares se puede escribir lo que salió; si no, el vuelto a su tasa BCV euro. Queda fijo.
      */
     public function changeAccount(Request $request, Order $order, MissingAccounts $missing): JsonResponse
@@ -465,7 +465,7 @@ class FinanceCashController extends Controller
     }
 
     /**
-     * Plan «.237» (dinero-13): de qué cuenta salió lo que la operadora le pagó a un repartidor propio («Pagos a repartidores
+     * .250 (dinero-13): de qué cuenta salió lo que la operadora le pagó a un repartidor propio («Pagos a repartidores
      * sin cuenta»). Nunca una en euros. En bolívares, lo escrito o a la Binance de ahora; queda fijo.
      */
     public function riderPayoutAccount(Request $request, RiderPayout $payout, MissingAccounts $missing): JsonResponse

@@ -34,7 +34,7 @@ class FinancialTransaction extends Model
     public const RECURRING_PAYMENT = 'recurring_payment';         // pago de un vencimiento de un gasto recurrente (§28)
     public const CUSTOMER_REFUND = 'customer_refund';             // reembolso a un cliente (§77)
     public const RECEIVABLE_COLLECTION = 'receivable_collection'; // cobro de una cuenta por cobrar (§45)
-    // Plan «.237» (dinero-13): lo que se le paga al equipo. Son salidas del negocio, pero no gastos: la ganancia no cambia
+    // .250 (dinero-13): lo que se le paga al equipo. Son salidas del negocio, pero no gastos: la ganancia no cambia
     public const TEAM_PAYMENT = 'team_payment';                   // comisiones de las vendedoras y del líder de editores
     public const RIDER_PAYMENT = 'rider_payment';                 // lo que la operadora le pagó a un repartidor propio
 

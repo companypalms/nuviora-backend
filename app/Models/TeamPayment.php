@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Plan «.237» (dinero-13 = calendario-6): lo que el dueño le pagó a una persona del equipo por una semana (vendedora) o una
+ * .250 (dinero-13 = calendario-6): lo que el dueño le pagó a una persona del equipo por una semana (vendedora) o una
  * quincena (líder de editores), con «Registrar pago» en «Tu día». Sale de la caja ese día («Pago al equipo (comisiones)») y la
  * ganancia no cambia. earned_usd es lo que el sistema decía que ganó, para comparar. No se borra: se anula con su motivo
  * (Services\Finance\TeamPayments).

@@ -71,7 +71,7 @@ beforeEach(function () {
             return [];
         }
 
-        // Plan «.237»: los pagos de la semana, vacíos (solo se piden si «Pagar a las vendedoras» está encendido)
+        // .250: los pagos de la semana, vacíos (solo se piden si «Pagar a las vendedoras» está encendido)
         public function weeks(array $sellerWeeks, array $closureWeeks): array
         {
             return ['sellers' => [], 'closures' => [], 'seller_payments' => []];
@@ -160,7 +160,7 @@ describe('El asistente marca lo que se corrió por un feriado', function () use 
     });
 });
 
-describe('Lo que se tilda solo con los pagos (plan «.237»)', function () use ($args) {
+describe('Lo que se tilda solo con los pagos (.250)', function () use ($args) {
     beforeEach(function () {
         Setting::set('calendar', ['started_on' => '2026-11-01', 'rules' => ['sellers_pay' => ['on' => true]] + array_map(fn () => ['on' => false], ReminderRules::RULES)]);
     });

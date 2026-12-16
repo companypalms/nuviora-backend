@@ -1143,7 +1143,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/receivables/{receivable}/void', [\App\Http\Controllers\FinanceCashController::class, 'voidReceivable']);
         Route::post('/receivable-collections/{collection}/void', [\App\Http\Controllers\FinanceCashController::class, 'voidCollection']);
         Route::put('/refunds/{refund}/account', [\App\Http\Controllers\FinanceCashController::class, 'refundAccount']);
-        // Plan «.237» (dinero-9 y dinero-13): de qué cuenta salió un vuelto de la empresa o un pago a un repartidor propio, y
+        // .250 (dinero-9 y dinero-13): de qué cuenta salió un vuelto de la empresa o un pago a un repartidor propio, y
         // «Registrar pago» al equipo (vendedoras y líder de editores) desde «Tu día»
         Route::put('/changes/{order}/account', [\App\Http\Controllers\FinanceCashController::class, 'changeAccount'])->whereNumber('order');
         Route::put('/rider-payouts/{payout}/account', [\App\Http\Controllers\FinanceCashController::class, 'riderPayoutAccount'])->whereNumber('payout');

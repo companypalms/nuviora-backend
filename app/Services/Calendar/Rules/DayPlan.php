@@ -43,7 +43,7 @@ final class DayPlan
         'rate' => ['priority' => 'alta', 'minutes' => 5],
         'reconciliation' => ['priority' => 'alta', 'minutes' => 20],
         'approvals' => ['priority' => 'alta', 'minutes' => 10],
-        'cash_without_account' => ['priority' => 'normal', 'minutes' => 10], // plan «.237»
+        'cash_without_account' => ['priority' => 'normal', 'minutes' => 10], // .250
         'ai_failures' => ['priority' => 'alta', 'minutes' => 5], // .234: la IA falló hoy
         'receipts_reader' => ['priority' => 'alta', 'minutes' => 5], // .234: el lector de comprobantes no está corriendo
         'store_chat_callbacks' => ['priority' => 'alta', 'minutes' => 10],

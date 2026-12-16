@@ -10,7 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 /**
- * Plan «.237» (dinero-13 = calendario-6): «Registrar pago» a una vendedora (por semana) o al líder de editores (por quincena)
+ * .250 (dinero-13 = calendario-6): «Registrar pago» a una vendedora (por semana) o al líder de editores (por quincena)
  * desde «Tu día», y «Anular». Solo el Admin (las rutas van en /finance, role:Admin). Las reglas, en Services\Finance\TeamPayments.
  */
 class FinanceTeamPaymentController extends Controller

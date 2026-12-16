@@ -11,7 +11,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\CajaBase;
 use Tests\Support\PedidosBase;
 
-// Plan «.237» (dinero-9, dueño 14/12/2026): todo vuelto de la empresa sale de una cuenta de la caja. Si el sistema no puede
+// .250 (dinero-9, dueño 14/12/2026): todo vuelto de la empresa sale de una cuenta de la caja. Si el sistema no puede
 // saber la cuenta por el método («Dólares efectivo», pago móvil con cuentas que van a cuentas de la caja distintas, o sin
 // decir por dónde, como los de la app del repartidor), sale en Finanzas › «Caja» › «Vueltos sin cuenta» y el Admin la elige.
 // La parte del efectivo de la agencia no cambia. En la base en memoria.

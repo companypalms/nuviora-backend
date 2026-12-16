@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\Schema;
  * `.153` — la comisión del líder de editores (las reglas, en CommissionRules): la quincena que va corriendo, el congelado
  * del día de pago y lo que lee el recordatorio "Pagar la comisión del líder de editores" del calendario del dueño.
  *
- * Pagada = el dueño registró su pago con «Registrar pago» (plan «.237»: TeamPayment), o lo tildó a mano antes (la marca
+ * Pagada = el dueño registró su pago con «Registrar pago» (.250: TeamPayment), o lo tildó a mano antes (la marca
  * «hecho» del último día de la quincena).
  * Revisión del 15/12/2026: el día de pago se corre por los feriados como el recordatorio (CommissionRules, con holidays()).
  */
@@ -131,7 +131,7 @@ class Commissions
      * de hasta ahora) y el periodo que se paga (`.157`: el primero puede empezar a mitad de la quincena anterior), o null si
      * esa quincena no se paga con el sistema.
      *
-     * Plan «.237»: cada fila trae su pago registrado ('payment'), si lo tiene.
+     * .250: cada fila trae su pago registrado ('payment'), si lo tiene.
      *
      * @return ?list<array{id: int, name: string, amount: ?float, frozen: bool, start: string, end: string, payment: ?array}>
      */
@@ -163,8 +163,8 @@ class Commissions
     }
 
     /**
-     * Si esa quincena del líder ya está pagada: tiene su pago registrado (plan «.237», no anulado) o el dueño la tildó a mano.
-     * Desde la «.237» Calendar::mark ya no deja tildar a mano esa tarea, así que toda marca «hecho» es un pago de antes (o de un
+     * Si esa quincena del líder ya está pagada: tiene su pago registrado (.250, no anulado) o el dueño la tildó a mano.
+     * Desde la .250 Calendar::mark ya no deja tildar a mano esa tarea, así que toda marca «hecho» es un pago de antes (o de un
      * tiempo en que se volvió al código viejo): también es un pago hecho y cuenta, sin fecha de corte.
      */
     public function paid(int $leaderId, string $start, string $end): bool

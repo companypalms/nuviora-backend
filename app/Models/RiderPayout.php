@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Un pago de honorarios a un rider por un día de trabajo (§18.5), con las carreras que cubre. Plan «.237» (dinero-13): sale
+ * Un pago de honorarios a un rider por un día de trabajo (§18.5), con las carreras que cubre. .250 (dinero-13): sale
  * de la caja cuando el Admin dice de qué cuenta salió (financial_account_id; en bolívares, con los Bs fijos en paid_ves).
  */
 class RiderPayout extends Model

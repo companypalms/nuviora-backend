@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan «.237» (dinero-13 = calendario-6; dueño 14/12/2026): lo que el dueño les paga a las vendedoras (por semana) y al
+ * .250 (dinero-13 = calendario-6; dueño 14/12/2026): lo que el dueño les paga a las vendedoras (por semana) y al
  * líder de editores (por quincena), con «Registrar pago» en «Tu día»: cuánto, cuándo y de qué cuenta. Sale de la caja sin
  * tocar la ganancia. Se guarda también lo que el sistema decía que ganó, para comparar. Un pago no se borra: se anula con su
  * motivo y vuelve a quedar por pagar.

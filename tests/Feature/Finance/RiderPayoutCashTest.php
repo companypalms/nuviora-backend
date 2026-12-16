@@ -12,7 +12,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\CajaBase;
 use Tests\Support\PedidosBase;
 
-// Plan «.237» (dinero-13, logística propia; dueño 14/12/2026): lo que la operadora le paga a un repartidor propio («Logística
+// .250 (dinero-13, logística propia; dueño 14/12/2026): lo que la operadora le paga a un repartidor propio («Logística
 // propia» › «Pagos») sale de la caja cuando el Admin dice de qué cuenta salió, en Finanzas › «Caja» › «Pagos a repartidores
 // sin cuenta». La operadora paga igual que antes. En la base en memoria.
 

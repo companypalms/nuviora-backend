@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan «.237» (dinero-13, logística propia; dueño 14/12/2026): lo que la operadora le paga a un repartidor propio sale de la
+ * .250 (dinero-13, logística propia; dueño 14/12/2026): lo que la operadora le paga a un repartidor propio sale de la
  * caja cuando el Admin dice de qué cuenta salió (Finanzas › «Caja» › «Pagos a repartidores sin cuenta»). En bolívares se
  * guardan los Bs que salieron (los escritos o a la Binance de ese momento), para que la salida quede fija.
  *

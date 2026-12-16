@@ -34,7 +34,7 @@ use Carbon\CarbonImmutable;
  *   tildada el día que completaste la última).
  * - .244: las órdenes abiertas que siguen con una cuenta de pago móvil desactivada, solo si hay alguna.
  * - .249 (inventario-12): los traslados olvidados (más de 2 días en tránsito o más de 3 pendientes), solo si hay alguno.
- * - Plan «.237» (dinero-13 = calendario-6): «Pagar a las vendedoras» y la comisión del líder de editores traen «Registrar
+ * - .250 (dinero-13 = calendario-6): «Pagar a las vendedoras» y la comisión del líder de editores traen «Registrar
  *   pago» por persona y se tildan solas cuando cada una tiene su pago (a mano ya no: Calendar::PAID_BY_PAYMENT). Y
  *   (dinero-9) «Caja: … sin cuenta», solo si hay algún vuelto de la empresa o pago a un repartidor que no dice de qué cuenta
  *   salió.
@@ -48,7 +48,7 @@ final class ReminderRules
     public const WEEKDAY_RULES = ['sellers_pay' => 1, 'agencies_pay' => 3, 'review_week' => self::DEFAULT_WEEKDAY, 'editors_week' => 1, 'learnings_week' => 6];
 
     public const RULES = [
-        // Plan «.237» (dinero-13 = calendario-6): se tilda sola cuando cada vendedora tiene su pago registrado
+        // .250 (dinero-13 = calendario-6): se tilda sola cuando cada vendedora tiene su pago registrado
         'sellers_pay' => [
             'type' => 'payment', 'group' => null, 'repeat' => 'weekly', 'accumulates' => true, 'auto' => true,
             'title' => 'Pagar a las vendedoras',
@@ -88,7 +88,7 @@ final class ReminderRules
             'help' => 'Los comprobantes que frenan la entrega no dejan entregar esa orden hasta que los apruebes o se revisen otra vez; los que solo avisan (fecha vieja, otro banco, pagó un poco de más, foto repetida) no frenan nada. Un vuelto por validar frena la orden; uno por pagar espera que se le devuelva al cliente.',
             'link' => '/por-aprobar',
         ],
-        // Plan «.237» (dinero-9 y dinero-13; lo pidió el revisor: todo le llega al dueño dentro del sistema): los vueltos de la
+        // .250 (dinero-9 y dinero-13; lo pidió el revisor: todo le llega al dueño dentro del sistema): los vueltos de la
         // empresa y los pagos a los repartidores propios que no dicen de qué cuenta salió el dinero (solo sale si hay alguno; se
         // va solo cuando no queda ninguno)
         'cash_without_account' => [
@@ -432,7 +432,7 @@ final class ReminderRules
      *
      * Los pagos de la semana leen $facts['sellers'] y $facts['closures'] por el lunes de la semana que pagan.
      *
-     * Plan «.237»: en los pagos al equipo, cada línea puede traer 'pay' (a quién se le registra el pago, con «Registrar pago») o
+     * .250: en los pagos al equipo, cada línea puede traer 'pay' (a quién se le registra el pago, con «Registrar pago») o
      * 'paid' (su pago registrado: id y texto, con «Anular»); la acción 'team' es «Registrar pago» de la primera que falta.
      *
      * @return array{title: string, details: string, link: ?string, actions: list<array{label: string, link?: string, mark?: string, angle?: int, review?: bool, security?: bool, transfers?: bool, team?: array}>,
@@ -449,7 +449,7 @@ final class ReminderRules
             case 'sellers_pay':
                 [$from, $to] = self::lastWeek($d);
                 $rows = $facts['sellers'][$from->toDateString()] ?? [];
-                // Plan «.237»: lo que ya se le pagó a cada una con «Registrar pago»; se paga cuando la semana terminó
+                // .250: lo que ya se le pagó a cada una con «Registrar pago»; se paga cuando la semana terminó
                 $payments = $facts['seller_payments'][$from->toDateString()] ?? [];
                 $ended = $to->toDateString() < $today;
                 $period = self::weekLabel($from, $to);
@@ -551,7 +551,7 @@ final class ReminderRules
                     $frozen => count($rows) === 1 ? 'ya está congelada; es lo que le pagas.' : 'ya están congeladas; es lo que les pagas.',
                     default => 'lo de hasta ahora. Se congela la madrugada del día de pago.',
                 };
-                // Plan «.237»: «Registrar pago» desde que la quincena se congela; se tilda sola cuando todos tienen su pago
+                // .250: «Registrar pago» desde que la quincena se congela; se tilda sola cuando todos tienen su pago
                 $settled = 0;
                 $paid = 0;
                 $first = null;
@@ -582,7 +582,7 @@ final class ReminderRules
                 break;
 
             case 'cash_without_account':
-                // Plan «.237»: solo hoy (lo de ahora), y solo si queda algo sin cuenta; nunca se tilda: se va cuando no queda ninguno
+                // .250: solo hoy (lo de ahora), y solo si queda algo sin cuenta; nunca se tilda: se va cuando no queda ninguno
                 $f = $isToday ? ($facts['cash_without_account'] ?? null) : null;
                 $changes = (int) ($f['changes_count'] ?? 0);
                 $payouts = (int) ($f['payouts_count'] ?? 0);
@@ -1270,7 +1270,7 @@ final class ReminderRules
     }
 
     /**
-     * Plan «.237»: un pago al equipo registrado: "Pagado $20,50 el 14/12 desde Caja USD" o, en bolívares, "Pagado Bs 4.000,00
+     * .250: un pago al equipo registrado: "Pagado $20,50 el 14/12 desde Caja USD" o, en bolívares, "Pagado Bs 4.000,00
      * (≈ $10,00) el 14/12 desde Banesco".
      *
      * @param array{amount: float, currency: string, amount_usd: float, paid_at: string, account: ?string} $p
