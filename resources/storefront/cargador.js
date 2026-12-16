@@ -52,11 +52,14 @@
  * del chat y el tema no lo rompe), cargado cuando la página ya terminó. Con «la mitad» (cfg.chat.mode = half), cada visitante
  * cae una sola vez al azar en «con chat» o «sin chat» (guardado en el navegador, por producto) y se cuenta (chat_on o
  * chat_off, una vez por visita); con «todos», siempre con chat y sin contar; ?nvf_chat=si|no lo fuerza para probar y no
- * cuenta. Solo escucha los mensajes de su propio servidor: «abrir» y «cerrar» cambian su tamaño (380 × 560 en la computadora,
- * la pantalla entera en el celular) y «Hacer mi pedido» lo achica, baja al formulario y pone el cursor en el nombre. Va encima
- * de la barra fija del tema si la hay y se esconde mientras taparía «CONFIRMAR PEDIDO». Si el formulario cae a Releasit, el
- * botón se va. El pedido lleva chat_g (el lado) y chat_v (su visitante del chat). En la vista previa sale y, al tocarlo, la
- * ventanita manda a «Pruébalo». Si algo del chat falla, el formulario sigue como antes.
+ * cuenta. Solo escucha los mensajes de su propio servidor: el botón se ve recién cuando la ventanita avisa «lista» (si no avisa
+ * en 20 segundos, sin red, un tope o el chat apagado, se quita: nunca una página de error en la esquina); «abrir» y «cerrar»
+ * cambian su tamaño (380 × 560 en la computadora, la pantalla entera en el celular o donde no cabe, como el celular de lado) y
+ * «Hacer mi pedido» lo achica, baja al formulario y pone el cursor en el nombre. Va encima de la barra fija del tema si la hay
+ * y se esconde mientras taparía «CONFIRMAR PEDIDO» (se vuelve a mirar al mover la página y cuando el formulario cambia: la
+ * ciudad, cómo paga, la pantalla de «listo»). Si el formulario cae a Releasit, el botón se va. El pedido lleva chat_g (el lado)
+ * y chat_v (su visitante del chat). En la vista previa sale y, al tocarlo, la ventanita manda a «Pruébalo». Si algo del chat
+ * falla, el formulario sigue como antes.
  */
 (function () {
   'use strict';
@@ -275,8 +278,13 @@
 
   /* ---------- el chat en la landing: el botón «¿Dudas?» (proyecto 3, paso 2) ---------- */
   // frame: el iframe; group: on u off (con «la mitad»; si no, null); open: abierta; bar: la barra fija del tema; cover: taparía
-  // «CONFIRMAR PEDIDO»
-  var chat = { frame: null, group: null, visitor: null, open: false, opened: false, bar: 0, cover: false, timer: null };
+  // «CONFIRMAR PEDIDO»; ready: la ventanita ya cargó bien (avisó «lista»); wait: lo que se le espera; mount y ro: lo que se mira
+  // para saber si el formulario cambió de tamaño
+  var chat = { frame: null, group: null, visitor: null, open: false, opened: false, bar: 0, cover: false, timer: null, ready: false, wait: null,
+    mount: null, ro: null };
+  // Lo que se le espera a la ventanita (ya con la página cargada): si no avisa «lista» (sin red, un tope, el chat se apagó), se quita
+  var CHAT_WAIT = 20000;
+  var CHAT_EVENTS = ['click', 'change', 'input'];
   function chatOrigin() {
     try { return new URL(BASE, location.href).origin; } catch (e) { return ''; }
   }
@@ -324,8 +332,9 @@
       f.setAttribute('allowtransparency', 'true');
       f.setAttribute('data-nvf-chat', '1');
       chat.frame = f;
+      chat.ready = false;
       chat.bar = chatBar();
-      chatSize();
+      chatSize(); // escondida y sin tocar hasta que avise «lista»
       document.body.appendChild(f);
       window.addEventListener('message', chatMessage);
       window.addEventListener('resize', chatLater);
@@ -334,11 +343,22 @@
         window.visualViewport.addEventListener('resize', chatSize);
         window.visualViewport.addEventListener('scroll', chatSize);
       }
+      // El formulario cambia de tamaño sin que la página se mueva (elegir la ciudad, cómo paga, la venta extra, la pantalla de
+      // «listo»): también ahí se vuelve a mirar si el botón taparía «CONFIRMAR PEDIDO»
+      chat.mount = document.getElementById('nuviora-pedido');
+      if (chat.mount) CHAT_EVENTS.forEach(function (k) { chat.mount.addEventListener(k, chatLater, true); });
+      if (typeof ResizeObserver === 'function') {
+        chat.ro = new ResizeObserver(function () { chatLater(); });
+        if (chat.mount) chat.ro.observe(chat.mount);
+        chat.ro.observe(document.body);
+      }
+      chat.wait = setTimeout(function () { if (!chat.ready) chatRemove(); }, CHAT_WAIT);
       chatLater();
     } catch (e) { chatRemove(); }
   }
-  // El tamaño y el lugar: cerrado, el botón (72 px con su sombra) a 16 px del borde, encima de la barra fija del tema; abierto,
-  // 380 × 560 en la computadora y la pantalla entera en el celular (lo que se ve, también con el teclado abierto)
+  // El tamaño y el lugar: cerrado, el botón (72 px con su sombra) a 16 px del borde, encima de la barra fija del tema (escondido
+  // hasta que la ventanita avisa «lista»: nunca una página de error en la esquina); abierto, 380 × 560 en la computadora y la
+  // pantalla entera en el celular o donde no cabe (el celular de lado: lo que se ve, también con el teclado abierto)
   function chatSize() {
     var f = chat.frame;
     if (!f) return;
@@ -346,22 +366,24 @@
       var vv = window.visualViewport;
       var w = window.innerWidth || document.documentElement.clientWidth || 0;
       var h = vv ? vv.height : (window.innerHeight || 0);
+      var room = Math.round(h) - 32 - chat.bar; // lo que cabe encima de la barra fija, con 16 px arriba y abajo
       var css = 'position:fixed;z-index:2147483000;border:0;margin:0;padding:0;background:transparent;color-scheme:normal;display:block;'
         + 'max-width:none;max-height:none;min-width:0;min-height:0;box-shadow:none;opacity:1;transform:none;';
-      if (chat.open && w < 600) {
+      if (chat.open && (w < 600 || room < 320)) {
         css += 'left:0;right:auto;bottom:auto;top:' + Math.round(vv ? vv.offsetTop : 0) + 'px;width:' + w + 'px;height:' + Math.round(h) + 'px;visibility:visible;';
       } else if (chat.open) {
-        css += 'left:auto;top:auto;right:16px;bottom:' + (16 + chat.bar) + 'px;width:380px;height:' + Math.max(320, Math.min(560, Math.round(h) - 32 - chat.bar)) + 'px;visibility:visible;';
+        css += 'left:auto;top:auto;right:16px;bottom:' + (16 + chat.bar) + 'px;width:380px;height:' + Math.min(560, room) + 'px;visibility:visible;';
       } else {
         css += 'left:auto;top:auto;right:12px;bottom:' + (12 + chat.bar) + 'px;width:72px;height:72px;'
-          + (chat.cover ? 'visibility:hidden;pointer-events:none;' : 'visibility:visible;');
+          + (chat.cover || !chat.ready ? 'visibility:hidden;pointer-events:none;' : 'visibility:visible;');
       }
       f.style.cssText = css.replace(/;/g, ' !important;');
     } catch (e) { /* nada */ }
   }
-  // Al mover la página o cambiar su tamaño, cada 250 ms como mucho: la barra fija del tema y si taparía «CONFIRMAR PEDIDO»
+  // Al mover la página, cambiar su tamaño o cambiar el formulario, cada 250 ms como mucho: la barra fija del tema y si taparía
+  // «CONFIRMAR PEDIDO»
   function chatLater() {
-    if (chat.timer) return;
+    if (chat.timer || !chat.frame) return;
     chat.timer = setTimeout(function () {
       chat.timer = null;
       chat.bar = chatBar();
@@ -405,12 +427,23 @@
       return false;
     } catch (e) { return false; }
   }
-  // Solo los mensajes de su ventanita (su servidor y su iframe): abrir, cerrar y «Hacer mi pedido»
+  // Solo los mensajes de su ventanita (su servidor y su iframe): lista (ya cargó bien: el botón se ve), abrir, cerrar y «Hacer mi
+  // pedido»
   function chatMessage(e) {
     try {
       if (!chat.frame || e.source !== chat.frame.contentWindow || e.origin !== chatOrigin()) return;
       var d = e.data || {};
-      if (d.nvc === 'open') {
+      if (['ready', 'open', 'close', 'order'].indexOf(d.nvc) < 0) return;
+      if (!chat.ready) {
+        chat.ready = true;
+        clearTimeout(chat.wait);
+        chat.wait = null;
+      }
+      if (d.nvc === 'ready') {
+        chat.bar = chatBar();
+        chat.cover = chatCovers();
+        chatSize();
+      } else if (d.nvc === 'open') {
         chat.open = true;
         if (!chat.opened) { chat.opened = true; track('chat_open'); }
         chatSize();
@@ -437,10 +470,16 @@
     try {
       if (chat.frame && chat.frame.parentNode) chat.frame.parentNode.removeChild(chat.frame);
       chat.frame = null;
+      clearTimeout(chat.wait);
+      chat.wait = null;
       window.removeEventListener('message', chatMessage);
       window.removeEventListener('resize', chatLater);
       window.removeEventListener('scroll', chatLater);
       window.removeEventListener('load', chatFrame);
+      if (chat.mount) CHAT_EVENTS.forEach(function (k) { chat.mount.removeEventListener(k, chatLater, true); });
+      chat.mount = null;
+      if (chat.ro) chat.ro.disconnect();
+      chat.ro = null;
     } catch (e) { /* nada */ }
   }
 
@@ -1521,6 +1560,7 @@
       refresh();
       link.addEventListener('click', refresh);
       contactBox.appendChild(link);
+      chatLater(); // el botón «¿Dudas?» no tapa «Enviar mis datos por WhatsApp»
     }
     function contactMessage() {
       var x = totals();
@@ -1565,6 +1605,7 @@
       form.parentNode.replaceChild(box, form);
       root = box;
       box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      chatLater(); // el botón «¿Dudas?» no tapa el de WhatsApp (también donde el navegador no avisa que el formulario cambió)
       // quien pagó por adelantado lee primero lo de su pago (y el horario, si es de noche)
       if (res.whatsapp && !preview) setTimeout(function () { goWhatsapp(res); location.href = res.whatsapp; }, paid ? 6000 : 1800);
     }

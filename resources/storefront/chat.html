@@ -263,6 +263,8 @@ button{font-family:inherit}
   /* ---------- al empezar ---------- */
   state.msgs = load();
   draw();
+  // lista: el cargador muestra el botón recién ahora (si esta página no llegó, la esquina de la landing queda limpia)
+  tell({ nvc: 'ready' });
   try {
     var pending = JSON.parse(sessionStorage.getItem(KEY + ':q') || 'null');
     sessionStorage.removeItem(KEY + ':q');
