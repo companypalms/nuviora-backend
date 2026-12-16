@@ -26,6 +26,9 @@ use App\Services\Orders\Cancellations;
  *   y en el total, un pedido que pasó por dos vendedoras cuenta una vez.
  * - El tiempo de respuesta en WhatsApp le cuenta a la dueña del chat cuando el cliente escribió (Readers\WhatsappReader;
  *   las reglas, en Rules\WhatsappRules). Una vendedora que solo tuvo chats, sin pedidos, sale con 0 atendidos.
+ * - La cuenta «Atención automática» (la IA como primera línea, etapa B) es una vendedora más. El pedido que tomó cuando el
+ *   cliente tocó «Sí, confirmar pedido», antes de que la vendedora lo moviera, no le cuenta a ella como atendido: no lo
+ *   trabajó, y como al entregarse no es suyo le bajaría la efectividad. Si después vuelve a ella, le entra desde ahí.
  */
 final class SellerKpis extends TeamRole
 {
@@ -214,6 +217,7 @@ final class SellerKpis extends TeamRole
             'journeys' => $reader->sellerJourneys($period, $filters, self::ENTRY, self::STAGE),
             'people' => $reader->people($this->systemRoles()),
             'groups' => $reader->salesGroups($period),
+            'auto' => \App\Services\Attention\AutoAccount::id(),
         ];
     }
 
@@ -229,6 +233,7 @@ final class SellerKpis extends TeamRole
     {
         $people = $facts['people'];
         $groups = $facts['groups'] ?? [];
+        $auto = isset($facts['auto']) ? (int) $facts['auto'] : null;
         $memberOf = [];
         foreach ($groups as $gid => $g) {
             foreach ($g['members'] as $m) {
@@ -241,7 +246,7 @@ final class SellerKpis extends TeamRole
         $total = self::emptyRaw();
         $allGroups = self::emptyRaw();
         foreach ($facts['journeys'] as $journey) {
-            $o = self::journey((array) $journey, $period, $people);
+            $o = self::journey((array) $journey, $period, $people, $auto);
             if ($o['attendees'] === []) {
                 continue;
             }
@@ -329,9 +334,9 @@ final class SellerKpis extends TeamRole
     /**
      * Lo que pasó con un pedido: quiénes lo atendieron en el período (y cuánto tardaron en moverlo), quiénes lo
      * confirmaron o reprogramaron y a qué estados de su kanban llegó con cada una. Solo cuentan las vendedoras de
-     * "people" (un pedido asignado a otro usuario no es de nadie del equipo).
+     * "people" (un pedido asignado a otro usuario no es de nadie del equipo). $auto: la cuenta «Atención automática».
      */
-    private static function journey(array $j, Period $period, array $people): array
+    private static function journey(array $j, Period $period, array $people, ?int $auto = null): array
     {
         $logs = array_values($j['logs']);
         $attendees = [];
@@ -367,6 +372,9 @@ final class SellerKpis extends TeamRole
             if (!$entry || !self::inPeriod($log['at'], $period)) {
                 continue;
             }
+            if ($auto !== null && $seller !== $auto && self::takenByAuto($logs, $i, $seller, $auto)) {
+                continue;
+            }
             $attendees[$seller] = true;
             // Lo que tardó en moverlo: el siguiente cambio de estado, si lo hizo mientras seguía siendo suyo
             for ($k = $i + 1; $k < count($logs); $k++) {
@@ -398,6 +406,24 @@ final class SellerKpis extends TeamRole
             'leader_commission' => (float) $j['leader_commission'],
             'reason_key' => $j['reason_key'] ?? null,
         ];
+    }
+
+    /** Si después de entrarle (en $i) se lo pasaron a «Atención automática» sin que ella cambiara su estado. */
+    private static function takenByAuto(array $logs, int $i, int $seller, int $auto): bool
+    {
+        for ($k = $i + 1; $k < count($logs); $k++) {
+            $next = $logs[$k]['seller'] !== null ? (int) $logs[$k]['seller'] : null;
+            if ($next === $seller) {
+                if ($logs[$k]['changed']) {
+                    return false;
+                }
+                continue;
+            }
+
+            return $next === $auto && !$logs[$k]['changed'];
+        }
+
+        return false;
     }
 
     private static function emptyRaw(): array

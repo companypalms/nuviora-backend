@@ -180,14 +180,18 @@ class BusinessService
      *   confirmaron una vez: pedidos-1);
      * - tomorrow: «Reprogramado para hoy», que pasa a mañana a las 9:00;
      * - release: RELEASED_AT_CLOSE con vendedora, que la sueltan hasta su día.
-     * Los estados no se cruzan entre grupos: leerlos todos antes de cambiar nada da lo mismo que leerlos de a uno.
+     * Los estados no se cruzan entre grupos: leerlos todos antes de cambiar nada da lo mismo que leerlos de a uno. Ninguno
+     * lleva lo que «Atención automática» está confirmando (ConfirmByButton::activeOrderIds): sigue al abrir.
      *
      * @return array{cancel: Collection<int, Order>, reset: Collection<int, Order>, reset_confirmed: Collection<int, Order>, tomorrow: Collection<int, Order>, release: Collection<int, Order>}
      */
     public function closingGroups(int $shopId): array
     {
         $ids = fn (array $names) => Status::whereIn('description', $names)->pluck('id');
+        // La IA como primera línea, etapa B: lo que «Atención automática» está confirmando (el cliente ya tocó «Sí») no se cancela
+        // ni vuelve a «Nuevo»: sigue al abrir, con su hora de espera (Attention\ConfirmByButton)
         $toProcess = Order::where('shop_id', $shopId)->whereIn('status_id', $ids(self::RESET_AT_CLOSE))
+            ->whereNotIn('id', \App\Services\Attention\ConfirmByButton::activeOrderIds())
             ->get(['id', 'reset_count', 'received_at', 'status_id', 'agent_id']);
         $cancels = fn ($o) => OrderStateRules::closingCancels($o);
         $stays = $toProcess->reject($cancels);

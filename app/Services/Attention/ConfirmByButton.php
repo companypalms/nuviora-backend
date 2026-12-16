@@ -54,9 +54,12 @@ use Illuminate\Support\Str;
  *    la agencia por % y cupo, el centro logístico…) y el cliente recibe una respuesta corta, libre, dentro de sus 24 horas.
  * Pasa a una vendedora (la que lo tenía; si ya no trabaja, la siguiente del turno), con el motivo en el pedido y su campanita:
  * si el cliente escribe cualquier cosa (también «Modificar datos», una nota de voz o «¿eres un robot?»: nunca se le contesta
- * eso), si no contesta en 1 hora de trabajo, si algo falla, o si el dueño apaga el interruptor o le quita el producto.
- * Después de confirmado, lo que necesita una persona (una novedad que reporta la agencia, un pedido que volvió atrás) pasa solo a
- * la vendedora que lo tenía, cada minuto (rescue): «Atención automática» solo se queda con lo que está con la agencia o terminó.
+ * eso) o cambia cómo paga, si no contesta en 1 hora de trabajo, si alguien movió el pedido a mano, si al final ya no hay stock
+ * en su ciudad, si algo falla, o si el dueño apaga el interruptor o le quita el producto.
+ * Después de confirmado, lo que necesita una persona (una novedad que reporta la agencia, un pedido que volvió atrás, uno
+ * cancelado o rechazado: ahí llega «Todavía lo quiero» de la `.229`) pasa solo a la vendedora que lo tenía, cada minuto
+ * (rescue): «Atención automática» solo se queda con lo que está con la agencia o se entregó.
+ * Lo que está en marcha no lo toca el cierre de la jornada (BusinessService::closingGroups): sigue al abrir, con su hora de espera.
  * Nada lo decide una IA: lo decide el botón del cliente y estas reglas. Nunca le escribe fuera de horario.
  */
 class ConfirmByButton
@@ -77,6 +80,12 @@ class ConfirmByButton
     public const METHODS = ['PAGOMOVIL' => 'PAGOMOVIL', 'EFECTIVO' => 'DOLARES_EFECTIVO'];
 
     public const BS_METHODS = ['PAGOMOVIL'];
+
+    /** Un pedido del mismo cliente de estos últimos días que sigue abierto puede ser un repetido: lo revisa la vendedora. */
+    public const OPEN_ORDER_DAYS = 30;
+
+    /** Una fila en marcha sin hora de espera (el proceso se cortó a mitad) pasa a la vendedora después de estos minutos. */
+    public const STUCK_MINUTES = 10;
 
     public function __construct(private ConfirmTemplates $templates, private AssignOrderService $business, private AgencyRouter $router)
     {
@@ -104,6 +113,25 @@ class ConfirmByButton
         $ids = array_map('intval', array_filter(is_array($value) ? $value : [], fn ($v) => is_numeric($v) && (int) $v > 0));
 
         return array_values(array_unique($ids));
+    }
+
+    /**
+     * Los pedidos que «Atención automática» está confirmando ahora. El cierre de la jornada no los toca: si no, cancelaría (o
+     * devolvería a «Nuevo») un pedido que el cliente ya confirmó con el botón; siguen al abrir, con su hora de espera.
+     *
+     * @return list<int>
+     */
+    public static function activeOrderIds(): array
+    {
+        try {
+            return SchemaCheck::hasTable('button_confirmations')
+                ? ButtonConfirmation::whereIn('status', ButtonConfirmation::ACTIVE)->pluck('order_id')->map(fn ($id) => (int) $id)->values()->all()
+                : [];
+        } catch (\Throwable $e) {
+            report($e);
+
+            return [];
+        }
     }
 
     /** El dueño lo enciende o lo apaga. Queda en la auditoría; apagado, lo que estaba en marcha pasa a las vendedoras. */
@@ -166,8 +194,13 @@ class ConfirmByButton
             return;
         }
         $isButton = trim((string) $buttonId) !== '' || trim((string) $buttonText) !== '';
+        // Contesta «¿Te lo entregaron?» (de este o de otro pedido): lo anota DeliveryQuestion y es de lo privado de la .229. No
+        // es que «escribió»: el pedido que se está confirmando sigue igual
+        if ($isButton && $this->answersDeliveryQuestion($contextId)) {
+            return;
+        }
         if ($isButton && ($row = $this->rowForPayButton($contextId, $buttonId))) {
-            $this->onPay($row, $buttonId, $buttonText);
+            $this->onPay($row, $buttonId, $buttonText, $message);
 
             return;
         }
@@ -212,15 +245,28 @@ class ConfirmByButton
             return;
         }
         CrmAssignmentService::giveChat($client, $to, \App\Models\WhatsappChatHandoff::AUTO, $auto);
-        $order = $row ? Order::find($row->order_id) : null;
+        $order = $row ? Order::with('status')->find($row->order_id) : null;
         if ($order) {
+            $status = (string) $order->status?->description;
+            $where = match (true) {
+                $status === OrderStatus::ENTREGADO => 'ya se entregó',
+                in_array($status, self::KEEP, true) => "sigue con la agencia («{$status}»)",
+                default => "está en «{$status}»",
+            };
             $this->log($order, 'auto_confirm_chat', "El cliente escribió después de que el sistema confirmó su pedido: el chat pasó a {$to->names}.");
             try {
-                $to->notify(new OrderAssignedNotification($order, "El cliente de {$order->name} te escribió por WhatsApp: el pedido lo confirmó la atención automática y sigue con la agencia. Contéstale en «WhatsApp CRM»."));
+                $to->notify(new OrderAssignedNotification($order, "El cliente de {$order->name} te escribió por WhatsApp: el pedido lo confirmó la atención automática y {$where}. Contéstale en «WhatsApp CRM»."));
             } catch (\Throwable $e) {
                 report($e);
             }
         }
+    }
+
+    /** Si el mensaje contesta a una pregunta «¿Te lo entregaron?» (Clients\DeliveryQuestion), de cualquier pedido. */
+    private function answersDeliveryQuestion(?string $contextId): bool
+    {
+        return $contextId !== null && trim($contextId) !== '' && SchemaCheck::hasTable('delivery_checks')
+            && \App\Models\DeliveryCheck::where('wa_id', $contextId)->exists();
     }
 
     /** «Sí, confirmar pedido», «Si, confirmar pedido», «Si, Confirmar datos» (los botones de la confirmación y de los recordatorios). */
@@ -313,6 +359,8 @@ class ConfirmByButton
                 'status' => $why === null ? ButtonConfirmation::WAITING_PAY : ButtonConfirmation::SKIPPED, 'reason' => $why,
                 'from_agent_id' => $order->agent_id, 'to_agent_id' => $why === null ? null : $order->agent_id,
                 'tap_message_id' => $tap->id, 'confirmation_message_id' => $confirmation->id,
+                // La hora de espera desde ya: si el proceso se corta antes de mandar la pregunta, igual pasa a la vendedora (run)
+                'due_at' => $why === null ? $this->dueAfter($order, now(), self::WAIT_MINUTES) : null,
             ]);
             if ($why !== null) {
                 $this->log($order, 'auto_confirm_skipped', "El cliente tocó «Sí, confirmar pedido», pero el sistema no lo confirmó solo: {$why} Atiéndelo tú, como siempre.");
@@ -335,6 +383,8 @@ class ConfirmByButton
             DeliveryCase::forOrder($order)['case'] !== DeliveryCase::HOME_COD => 'No es un pedido a domicilio que paga al recibir.',
             !in_array($status, self::TAKE_FROM, true) => "Ya está en «{$status}»: lo trabaja la vendedora.",
             trim((string) $order->client?->phone) === '' => 'El pedido no tiene teléfono.',
+            // Un repetido (pidió otra vez lo mismo) o uno de prueba: hoy la vendedora lo ve y lo cancela; solo saldrían dos entregas
+            ($other = $this->otherOpenOrder($order)) !== null => "Tiene otro pedido en marcha ({$other}): revisa con el cliente si es repetido.",
             // «Guardar Pagos» borra los de antes: lo que ya está anotado lo revisa la vendedora
             $order->payments()->exists() => 'Ya tiene pagos anotados: los revisa la vendedora.',
             $anchor !== null && WhatsappMessage::where('client_id', $order->client_id)->where('message_type', WhatsappMessage::TYPE_AGENT)
@@ -376,14 +426,23 @@ class ConfirmByButton
 
     // ===== 3: cómo paga =====
 
-    private function onPay(ButtonConfirmation $row, ?string $buttonId, ?string $buttonText): void
+    private function onPay(ButtonConfirmation $row, ?string $buttonId, ?string $buttonText, WhatsappMessage $message): void
     {
-        Cache::lock("button-confirm:{$row->order_id}", 30)->block(10, function () use ($row, $buttonId, $buttonText) {
+        Cache::lock("button-confirm:{$row->order_id}", 30)->block(10, function () use ($row, $buttonId, $buttonText, $message) {
             $row->refresh();
-            if ($row->status !== ButtonConfirmation::WAITING_PAY) {
-                return; // ya contestó, o ya pasó a una vendedora
-            }
             $code = $this->payCode($row, $buttonId, $buttonText);
+            if ($row->status !== ButtonConfirmation::WAITING_PAY) {
+                $this->payAgain($row, $code, $message); // ya contestó (o ya pasó a una vendedora) y toca otro botón
+
+                return;
+            }
+            // Si alguien lo movió a mano mientras esperaba (lo canceló, lo programó para otro día…), su botón no lo pisa
+            $order = Order::with(['status', 'client'])->find($row->order_id);
+            if (!$this->stillOurs($order)) {
+                $this->reconcile($row);
+
+                return;
+            }
             if ($code === null) {
                 $this->handOff($row, 'Tocó un botón que no coincide con su texto: míralo en el chat.');
 
@@ -392,12 +451,6 @@ class ConfirmByButton
             $row->update(['pay_method' => $code, 'pay_answered_at' => now()]);
             if ($code === 'OTRA') {
                 $this->handOff($row, 'Eligió «Otra forma de pago».');
-
-                return;
-            }
-            $order = Order::with(['status', 'client'])->find($row->order_id);
-            if (!$order || !AutoAccount::is($order->agent_id)) {
-                $this->reconcile($row);
 
                 return;
             }
@@ -410,6 +463,42 @@ class ConfirmByButton
             $this->log($order, 'auto_confirm_paid', 'El cliente eligió «' . ConfirmTemplates::BUTTONS[$code] . '» en WhatsApp: quedó anotado el pago por el total.');
             $this->afterPay($row, $order->fresh(['status', 'client']));
         });
+    }
+
+    /**
+     * Vuelve a tocar un botón de cómo paga (los de la plantilla se pueden tocar otra vez). El mismo: nada cambia. Otro: lo que
+     * anotó el sistema ya no vale y los pagos los ve una persona (como «Otra forma de pago»). Si todavía se estaba confirmando,
+     * pasa el pedido; si ya está con la agencia, el pedido (y con él su chat), para que la vendedora corrija el pago antes de
+     * «Antes de recibir». En lo demás (ya entregado, o ya era de la vendedora) es un mensaje más del chat.
+     */
+    private function payAgain(ButtonConfirmation $row, ?string $code, WhatsappMessage $message): void
+    {
+        if ($code !== null && $code === $row->pay_method) {
+            return;
+        }
+        $order = Order::with(['status', 'client'])->find($row->order_id);
+        $before = ConfirmTemplates::BUTTONS[$row->pay_method] ?? null;
+        $live = $row->isActive() || ($row->status === ButtonConfirmation::DONE && $order && AutoAccount::is($order->agent_id)
+            && $order->status?->description !== OrderStatus::ENTREGADO);
+        if (!$order || $before === null || !isset(self::METHODS[$row->pay_method]) || !$live) {
+            $this->chatToSeller($message);
+
+            return;
+        }
+        $now = $code !== null ? ConfirmTemplates::BUTTONS[$code] : 'otro botón';
+        $reason = "Tocó «{$now}» después de elegir «{$before}» (anotado en el pedido): confirma con él cómo va a pagar y corrige el pago.";
+        if ($row->isActive()) {
+            $this->handOff($row, $reason, $this->locationText($order));
+
+            return;
+        }
+        $this->giveToSeller($order, $row->from_agent_id ? (int) $row->from_agent_id : null, $reason);
+    }
+
+    /** Sigue de «Atención automática» y como lo tomó (nadie lo movió a mano). */
+    private function stillOurs(?Order $order): bool
+    {
+        return $order !== null && AutoAccount::is($order->agent_id) && in_array((string) $order->status?->description, self::TAKE_FROM, true);
     }
 
     /** El código del botón (por el que viaja en él y su texto). Si el código dice un botón y el texto otro, null. */
@@ -491,7 +580,9 @@ class ConfirmByButton
                 return;
             }
             $order = Order::with(['status', 'client'])->find($row->order_id);
-            if (!$order) {
+            if (!$this->stillOurs($order)) {
+                $this->reconcile($row); // alguien lo movió a mano mientras la esperaba: la ubicación no lo manda a la agencia
+
                 return;
             }
             // El webhook la puso en el pedido abierto más nuevo del cliente; si es otro, va a este (si no tenía)
@@ -518,6 +609,13 @@ class ConfirmByButton
 
             return;
         }
+        // El stock y la agencia se revisaron al tocar «Sí»; desde entonces pudo pasar hasta una hora de trabajo (o la noche). Sin
+        // esto, un pedido sin agencia con stock pasaba igual a «Asignar a agencia», sin agencia y sin nadie que lo viera
+        if (($place = $this->deliverable($order)) !== null) {
+            $this->handOff($row, "No pasó a «Asignar a agencia»: {$place}");
+
+            return;
+        }
         try {
             $response = $this->asAccount(fn () => app(OrderController::class)->updateStatus(
                 Request::create("/api/orders/{$order->id}/status", 'PUT', ['status' => OrderStatus::ASIGNAR_A_AGENCIA]), $order, app(CommissionService::class)));
@@ -529,6 +627,12 @@ class ConfirmByButton
         $order->refresh()->load(['status', 'client']);
         if (empty($data['status']) || $order->status?->description !== OrderStatus::ASIGNAR_A_AGENCIA) {
             $this->handOff($row, 'No pasó a «Asignar a agencia»: ' . rtrim((string) ($data['message'] ?? 'el sistema no lo dejó.'), '.') . '.');
+
+            return;
+        }
+        // Sin agencia ni centro logístico nadie lo entrega: que lo vea la vendedora (y al cliente no se le dice que va en camino)
+        if (!$order->agency_id && !$order->warehouse_id) {
+            $this->handOff($row, 'Pasó a «Asignar a agencia», pero quedó sin agencia: elígela tú.');
 
             return;
         }
@@ -547,8 +651,11 @@ class ConfirmByButton
 
     // ===== Pasa a una vendedora =====
 
-    /** Vuelve a la vendedora que lo tenía (si ya no trabaja, a la siguiente del turno; si no hay, a «Nuevo» para el reparto). */
-    public function handOff(ButtonConfirmation $row, string $reason): void
+    /**
+     * Vuelve a la vendedora que lo tenía (si ya no trabaja, a la siguiente del turno; si no hay, a «Nuevo» para el reparto).
+     * $extra: lo que se le dice además del motivo (si no, lo que ya hizo el cliente y lo que falta).
+     */
+    public function handOff(ButtonConfirmation $row, string $reason, ?string $extra = null): void
     {
         $row->refresh();
         if (!$row->isActive()) {
@@ -557,29 +664,33 @@ class ConfirmByButton
         $order = Order::with(['status', 'client'])->find($row->order_id);
         $to = null;
         if ($order && AutoAccount::is($order->agent_id)) {
-            $to = $this->giveToSeller($order, $row->from_agent_id, $reason, $this->missingText($row, $order));
+            $to = $this->giveToSeller($order, $row->from_agent_id, $reason, $extra ?? $this->missingText($row, $order));
         }
         $row->update(['status' => ButtonConfirmation::SELLER, 'reason' => mb_substr($reason, 0, 500), 'to_agent_id' => $to?->id, 'handed_at' => now(), 'due_at' => null]);
     }
 
     /**
      * El pedido de «Atención automática» pasa a una persona: la vendedora que lo tenía (si ya no trabaja, la siguiente del turno);
-     * si no hay nadie, queda sin vendedora para el reparto (de «Asignado a vendedor» vuelve a «Nuevo»). Con su campanita y el
-     * motivo en el historial. Devuelve a quién pasó.
+     * si no hay nadie, queda sin vendedora para el reparto (de «Asignado a vendedor» vuelve a «Nuevo»). Con el motivo en el
+     * historial y su campanita; uno cancelado o rechazado, sin campanita: todavía no hay nada que hacer, y si el cliente toca
+     * «Todavía lo quiero» (.229) el aviso le llega a ella, que es quien lo puede reabrir. Devuelve a quién pasó.
      */
     private function giveToSeller(Order $order, ?int $from, string $reason, string $extra = ''): ?User
     {
         $to = $this->sellerFrom($from);
         $text = trim("{$reason} {$extra}");
+        $quiet = in_array((string) $order->status?->description, [OrderStatus::CANCELADO, OrderStatus::RECHAZADO], true);
         if ($to) {
             $order->agent_id = $to->id;
             $order->save();
             OrderAssignmentLog::create(['order_id' => $order->id, 'agent_id' => $to->id, 'strategy' => 'auto_attention', 'assigned_by' => null,
                 'meta' => ['reason' => 'button_confirm_handoff', 'why' => $reason]]);
-            try {
-                $to->notify(new OrderAssignedNotification($order, "Te lo pasó la atención automática ({$order->name}): {$text}"));
-            } catch (\Throwable $e) {
-                report($e);
+            if (!$quiet) {
+                try {
+                    $to->notify(new OrderAssignedNotification($order, "Te lo pasó la atención automática ({$order->name}): {$text}"));
+                } catch (\Throwable $e) {
+                    report($e);
+                }
             }
         } else {
             $order->agent_id = null;
@@ -607,12 +718,14 @@ class ConfirmByButton
     private function missingText(ButtonConfirmation $row, Order $order): string
     {
         $paid = $row->pay_method && isset(self::METHODS[$row->pay_method]);
-        $located = OrderController::locationProblem($order) === null;
-        $parts = [];
-        $parts[] = $paid ? 'Ya eligió «' . ConfirmTemplates::BUTTONS[$row->pay_method] . '» (anotado en el pedido).' : 'Falta saber cómo va a pagar.';
-        $parts[] = $located ? 'Su ubicación ya está en el pedido.' : 'Falta su ubicación.';
 
-        return implode(' ', $parts);
+        return ($paid ? 'Ya eligió «' . ConfirmTemplates::BUTTONS[$row->pay_method] . '» (anotado en el pedido).' : 'Falta saber cómo va a pagar.')
+            . ' ' . $this->locationText($order);
+    }
+
+    private function locationText(Order $order): string
+    {
+        return OrderController::locationProblem($order) === null ? 'Su ubicación ya está en el pedido.' : 'Falta su ubicación.';
     }
 
     // ===== Cada minuto (atencion:confirmar) =====
@@ -628,18 +741,7 @@ class ConfirmByButton
         foreach ($this->activeRows() as $row) {
             $order = Order::with(['status', 'client'])->find($row->order_id);
             $label = $order?->name ?? "#{$row->order_id}";
-            $why = match (true) {
-                !$on => 'Se apagó «Confirmar con el botón».',
-                $order === null || !AutoAccount::is($order->agent_id) || !in_array((string) $order->status?->description, self::TAKE_FROM, true) => 'reconcile',
-                !$this->allEnabled($this->productIds($order), self::products()) => 'Le quitaste «Confirmar con el botón» a su producto.',
-                $row->status === ButtonConfirmation::READY => 'ready',
-                $row->status === ButtonConfirmation::WAITING_LOCATION && $row->location_asked_at === null
-                    => trim((string) $order->location) !== '' ? 'ready' : ($this->openNow($order) ? 'ask' : null),
-                $row->due_at !== null && $row->due_at->lte(now()) => $row->status === ButtonConfirmation::WAITING_PAY
-                    ? 'No contestó cómo va a pagar en 1 hora de trabajo: llámalo.'
-                    : 'No mandó su ubicación en 1 hora de trabajo: llámalo o pídesela.',
-                default => null,
-            };
+            $why = $this->decide($row, $order, $on);
             if ($why === null) {
                 $out['waiting']++;
                 continue;
@@ -653,9 +755,17 @@ class ConfirmByButton
             if ($dryRun) {
                 continue;
             }
-            Cache::lock("button-confirm:{$row->order_id}", 30)->block(10, function () use ($row, $why, $order, &$out) {
+            Cache::lock("button-confirm:{$row->order_id}", 30)->block(10, function () use ($row, $on, &$out) {
                 $row->refresh();
                 if (!$row->isActive()) {
+                    return;
+                }
+                // Otra vez, ya con el candado: mientras esperaba, el cliente pudo contestar o el pedido pudo cambiar
+                $order = Order::with(['status', 'client'])->find($row->order_id);
+                $why = $this->decide($row, $order, $on);
+                if ($why === null) {
+                    $out['waiting']++;
+
                     return;
                 }
                 if ($why === 'reconcile') {
@@ -680,12 +790,38 @@ class ConfirmByButton
     }
 
     /**
-     * Lo que «Atención automática» puede tener sin que nadie lo mire: lo que ya está con la agencia o terminado. Lo demás (una
-     * novedad que reportó la agencia, un pedido que volvió atrás al reabrir la jornada, uno que alguien le pasó a mano) necesita
-     * una persona.
+     * Qué toca con una fila en marcha (null: seguir esperando). 'reconcile', 'ready' y 'ask' son pasos; lo demás es el motivo
+     * con que pasa a la vendedora.
+     */
+    private function decide(ButtonConfirmation $row, ?Order $order, bool $on): ?string
+    {
+        return match (true) {
+            !$on => 'Se apagó «Confirmar con el botón».',
+            !$this->stillOurs($order) => 'reconcile',
+            !$this->allEnabled($this->productIds($order), self::products()) => 'Le quitaste «Confirmar con el botón» a su producto.',
+            $row->status === ButtonConfirmation::READY => 'ready',
+            $row->status === ButtonConfirmation::WAITING_LOCATION && $row->location_asked_at === null
+                => trim((string) $order->location) !== '' ? 'ready' : ($this->openNow($order) ? 'ask' : null),
+            // Sin hora de espera (el proceso se cortó a mitad): nunca se queda esperando para siempre
+            $row->due_at === null => $row->created_at !== null && $row->created_at->lte(now()->subMinutes(self::STUCK_MINUTES))
+                ? 'Algo falló mientras se confirmaba: atiéndelo tú.' : null,
+            $row->due_at->lte(now()) => match (true) {
+                $row->status === ButtonConfirmation::WAITING_PAY && !$row->pay_wa_id => 'No le llegó la pregunta de cómo va a pagar (algo falló al mandarla): llámalo.',
+                $row->status === ButtonConfirmation::WAITING_PAY => 'No contestó cómo va a pagar en 1 hora de trabajo: llámalo.',
+                default => 'No mandó su ubicación en 1 hora de trabajo: llámalo o pídesela.',
+            },
+            default => null,
+        };
+    }
+
+    /**
+     * Lo que «Atención automática» puede tener sin que nadie lo mire: lo que ya está con la agencia o entregado. Lo demás (una
+     * novedad que reportó la agencia, uno cancelado o rechazado, un pedido que volvió atrás al reabrir la jornada, uno que
+     * alguien le pasó a mano) necesita una persona: la ficha aprobada, «hay una novedad → «Novedades», «Novedad Solucionada»,
+     * «Sin Stock», «Cancelado» o «Rechazado»».
      */
     public const KEEP = [OrderStatus::ASIGNAR_A_AGENCIA, OrderStatus::ASIGNAR_REPARTIDOR, OrderStatus::ASIGNADO_A_REPARTIDOR, OrderStatus::EN_RUTA,
-        OrderStatus::ENTREGADO, OrderStatus::CANCELADO, OrderStatus::RECHAZADO, OrderStatus::PENDIENTE_AGENCIA];
+        OrderStatus::ENTREGADO, OrderStatus::PENDIENTE_AGENCIA];
 
     /** Cada minuto: ningún pedido de «Atención automática» que necesite una persona se queda sin vendedora. */
     private function rescue(bool $dryRun, array &$out): void
@@ -711,31 +847,33 @@ class ConfirmByButton
                 }
                 $status = (string) $order->status?->description;
                 $from = ButtonConfirmation::where('order_id', $order->id)->value('from_agent_id');
-                $this->giveToSeller($order, $from ? (int) $from : null, $status === OrderStatus::NOVEDADES
-                    ? 'La agencia reportó una novedad: resuélvela con el cliente.'
-                    : "Está en «{$status}»: necesita una vendedora.");
+                $this->giveToSeller($order, $from ? (int) $from : null, match ($status) {
+                    OrderStatus::NOVEDADES => 'La agencia reportó una novedad: resuélvela con el cliente.',
+                    OrderStatus::CANCELADO => 'Se canceló: queda a tu nombre por si el cliente todavía lo quiere.',
+                    OrderStatus::RECHAZADO => 'El cliente lo rechazó en la puerta: queda a tu nombre por si todavía lo quiere.',
+                    default => "Está en «{$status}»: necesita una vendedora.",
+                });
                 $out['seller']++;
             });
         }
     }
 
-    /** Los estados de antes de confirmar: si alguien lo pasó a uno de estos a mano, el pedido igual necesita una vendedora. */
-    private const BEFORE_CONFIRMING = [OrderStatus::LLAMADO_1, OrderStatus::LLAMADO_2, OrderStatus::LLAMADO_3, OrderStatus::ESPERANDO_UBICACION,
-        OrderStatus::PROGRAMADO_MAS_TARDE, OrderStatus::PROGRAMADO_OTRO_DIA, OrderStatus::REPROGRAMADO_HOY];
-
-    /** Alguien cambió el pedido por su lado (lo tomó una vendedora, lo canceló el dueño, el cierre de la jornada lo devolvió a «Nuevo»). */
+    /**
+     * Alguien cambió el pedido por su lado (lo tomó una vendedora, lo canceló o lo programó el dueño, le quitaron la vendedora).
+     * Si sigue de «Atención automática» en un estado que necesita una persona, pasa a la vendedora tal como quedó.
+     */
     private function reconcile(ButtonConfirmation $row): void
     {
         $order = Order::with('status')->find($row->order_id);
         $status = (string) $order?->status?->description;
-        if ($order && AutoAccount::is($order->agent_id) && in_array($status, self::BEFORE_CONFIRMING, true)) {
+        if ($order && AutoAccount::is($order->agent_id) && !in_array($status, self::KEEP, true)) {
             $this->handOff($row, "Alguien lo pasó a «{$status}» a mano.");
 
             return;
         }
         $reason = match (true) {
             $order === null => 'El pedido ya no existe.',
-            $order->agent_id === null => 'Se cerró la jornada (o alguien le quitó la vendedora): vuelve a repartirse.',
+            $order->agent_id === null => "Quedó sin vendedora en «{$status}»: vuelve a repartirse.",
             !AutoAccount::is($order->agent_id) => 'Lo tomó ' . (User::find($order->agent_id)?->names ?? 'otra persona') . ' a mano.',
             default => "Alguien lo pasó a «{$status}» a mano.",
         };
@@ -762,6 +900,25 @@ class ConfirmByButton
     private function allEnabled(array $productIds, array $enabled): bool
     {
         return $productIds !== [] && array_diff($productIds, $enabled) === [];
+    }
+
+    /**
+     * Otro pedido del mismo cliente (por su registro o por los últimos 10 dígitos de su teléfono) de los últimos
+     * OPEN_ORDER_DAYS días que no se entregó, ni se canceló, ni se rechazó: su nombre, o null si no hay.
+     */
+    private function otherOpenOrder(Order $order): ?string
+    {
+        $clients = [(int) $order->client_id];
+        $last10 = self::last10((string) $order->client?->phone);
+        if (strlen($last10) >= 7) {
+            $clients = array_merge($clients, \App\Models\Client::where('phone', 'like', "%{$last10}")->pluck('id')->map(fn ($id) => (int) $id)->all());
+        }
+        $closed = Status::whereIn('description', [OrderStatus::ENTREGADO, OrderStatus::CANCELADO, OrderStatus::RECHAZADO])->pluck('id');
+        $other = Order::whereIn('client_id', array_values(array_unique(array_filter($clients))))->where('id', '!=', $order->id)
+            ->whereNotIn('status_id', $closed)->where('created_at', '>=', now()->subDays(self::OPEN_ORDER_DAYS))
+            ->orderByDesc('id')->first(['id', 'name']);
+
+        return $other ? (trim((string) $other->name) ?: "#{$other->id}") : null;
     }
 
     /** Como «Asignar a agencia» de la vendedora (OrderController::missingSizeMessage): la talla de cada producto con tallas. */

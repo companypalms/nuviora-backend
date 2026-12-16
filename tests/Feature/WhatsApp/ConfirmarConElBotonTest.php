@@ -278,7 +278,7 @@ describe('pasa a la vendedora', function () {
             ->and(bbLog())->toContain('Ya eligió «Efectivo» (anotado en el pedido). Su ubicación ya está en el pedido.');
     });
 
-    it('si alguien lo cambió a mano (o el cierre de la jornada lo devolvió a «Nuevo»), la fila se cierra sin tocar el pedido', function () {
+    it('si alguien le quitó la vendedora a mano (lo devolvió a «Nuevo»), la fila se cierra sin tocar el pedido', function () {
         BotonBase::encender();
         BotonBase::pedido();
         bbSi();
@@ -287,7 +287,7 @@ describe('pasa a la vendedora', function () {
 
         $row = ButtonConfirmation::sole();
         expect($row->status)->toBe(ButtonConfirmation::SELLER)
-            ->and($row->reason)->toBe('Se cerró la jornada (o alguien le quitó la vendedora): vuelve a repartirse.')
+            ->and($row->reason)->toBe('Quedó sin vendedora en «Nuevo»: vuelve a repartirse.')
             ->and(Order::find(701)->agent_id)->toBeNull();
     });
 });
@@ -594,5 +594,258 @@ describe('nunca le escribe fuera de horario', function () {
         expect(BotonBase::enviadas(ConfirmTemplates::LOCATION))->toHaveCount(1)
             ->and($row->location_asked_at->format('Y-m-d H:i'))->toBe('2026-12-16 08:01')
             ->and($row->due_at->format('Y-m-d H:i'))->toBe('2026-12-16 09:01');
+    });
+});
+
+// La revisión de la etapa B (15/12/2026): lo que encontró, cada cosa con su prueba.
+describe('la revisión', function () {
+    it('el cierre de la jornada no toca lo que se está confirmando: nunca cancela lo que el cliente ya confirmó, y al abrir sigue', function () {
+        BotonBase::encender();
+        Carbon::setTestNow('2026-12-15 18:40:00');
+        // del día anterior (el «Sí» de un recordatorio del día 2): si fuera de la vendedora, el cierre lo cancelaría
+        BotonBase::pedido(701, ['reset_count' => 1, 'location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        Carbon::setTestNow('2026-12-15 19:05:00');
+        bbPago('EFECTIVO');
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::READY);
+
+        Carbon::setTestNow('2026-12-15 19:15:00');
+        $business = app(\App\Services\Business\BusinessService::class);
+        expect($business->closePreview(1))->toMatchArray(['to_new' => 0, 'to_cancel' => 0]);
+        $business->closeShop(1);
+        Carbon::setTestNow('2026-12-15 19:16:00');
+        Artisan::call('atencion:confirmar');
+
+        $order = Order::find(701);
+        expect($order->status_id)->toBe(PedidosBase::estado('Asignado a vendedor'))
+            ->and((int) $order->agent_id)->toBe(BotonBase::cuenta()->id)
+            ->and(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::READY)
+            ->and(DB::table('order_payments')->where('order_id', 701)->count())->toBe(1)
+            ->and(bbLog())->not->toContain('Cancelada automáticamente');
+
+        Carbon::setTestNow('2026-12-16 08:02:00');
+        DB::table('business_days')->insert(['shop_id' => 1, 'date' => '2026-12-16', 'open_at' => '2026-12-16 08:00:00']);
+        Artisan::call('atencion:confirmar');
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::DONE)
+            ->and(Order::find(701)->status_id)->toBe(PedidosBase::estado('Asignar a agencia'));
+    });
+
+    it('el stock se vuelve a revisar justo antes de pasar a la agencia: si se acabó, vuelve a Gigi y al cliente no se le dice que va en camino', function (bool $principal) {
+        BotonBase::encender();
+        if ($principal) {
+            $main = DB::table('warehouses')->insertGetId(['name' => 'Principal', 'is_active' => true, 'is_main' => true]);
+            DB::table('inventories')->insert(['warehouse_id' => $main, 'product_id' => 50, 'quantity' => 20]);
+        }
+        BotonBase::pedido(701, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        // mientras esperaba cómo paga, la agencia de su ciudad se quedó sin Solo Brillo
+        DB::table('inventories')->where('warehouse_id', DB::table('warehouses')->where('user_id', 4)->value('id'))->update(['quantity' => 0]);
+        bbPago('EFECTIVO');
+
+        $row = ButtonConfirmation::sole();
+        $order = Order::find(701);
+        expect($row->status)->toBe(ButtonConfirmation::SELLER)
+            ->and($row->reason)->toBe('No pasó a «Asignar a agencia»: Ninguna agencia de Distrito Capital que esté trabajando tiene stock para todo el pedido.')
+            ->and((int) $order->agent_id)->toBe(7)
+            ->and($order->status_id)->toBe(PedidosBase::estado('Asignado a vendedor'))
+            ->and($order->agency_id)->toBeNull()
+            ->and(BotonBase::textos())->toBe([]);
+    })->with(['con almacén principal' => [true], 'sin almacén principal' => [false]]);
+
+    it('si se cancela o se rechaza después de confirmar solo, queda a nombre de Gigi (sin campanita: todavía no hay nada que hacer)', function (string $estado) {
+        BotonBase::encender();
+        BotonBase::pedido(701, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        bbPago('EFECTIVO');
+        DB::table('orders')->where('id', 701)->update(['status_id' => PedidosBase::estado($estado)]);
+        Artisan::call('atencion:confirmar');
+
+        expect((int) Order::find(701)->agent_id)->toBe(7)
+            ->and(Order::find(701)->status_id)->toBe(PedidosBase::estado($estado))
+            ->and(bbLog())->toContain('La atención automática se lo pasó a Gigi: ');
+        Notification::assertNotSentTo($this->gigi, OrderAssignedNotification::class);
+    })->with(['Cancelado', 'Rechazado']);
+
+    it('«Todavía lo quiero» de un pedido que confirmó solo le llega a Gigi, y ella lo puede reabrir', function () {
+        BotonBase::encender();
+        BotonBase::pedido(701, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        bbPago('EFECTIVO');
+        DB::table('orders')->where('id', 701)->update(['status_id' => PedidosBase::estado('Cancelado')]);
+        Artisan::call('atencion:confirmar');
+
+        // la pregunta se programó al cancelarse (con la cuenta automática como vendedora) y salió 2 horas después
+        Carbon::setTestNow('2026-12-15 12:00:00');
+        $check = DB::table('delivery_checks')->insertGetId(['order_id' => 701, 'agency_id' => 4, 'agent_id' => BotonBase::cuenta()->id, 'trigger' => 'Cancelado',
+            'left_at' => '2026-12-15 09:00:00', 'triggered_at' => '2026-12-15 10:00:00', 'phone' => '+584121234567', 'status' => 'sent',
+            'wa_id' => 'wamid.Q1', 'sent_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        test()->postJson('/api/whatsapp/webhook', ClienteBase::webhook('wamid.T5', ClienteBase::boton('wamid.Q1', 'Todavía lo quiero', "ENTREGA|{$check}|QUIERO")))->assertOk();
+        Artisan::call('atencion:confirmar');
+
+        expect(DB::table('delivery_checks')->where('id', $check)->value('answer'))->toBe('wants')
+            ->and((int) Order::find(701)->agent_id)->toBe(7)
+            ->and(\App\Services\Orders\StillWantsReopen::allows(User::find(7), Order::with('status')->find(701)))->toBeTrue();
+        Notification::assertSentTo($this->gigi, \App\Notifications\ClientStillWantsNotification::class);
+        Notification::assertNotSentTo(BotonBase::cuenta(), \App\Notifications\ClientStillWantsNotification::class);
+    });
+
+    it('si el cliente tiene otro pedido en marcha (un repetido), no lo confirma solo', function () {
+        BotonBase::encender();
+        BotonBase::pedido(701, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        bbPago('EFECTIVO');
+        expect(Order::find(701)->status_id)->toBe(PedidosBase::estado('Asignar a agencia'));
+
+        Carbon::setTestNow('2026-12-15 10:30:00');
+        BotonBase::pedido(702, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi(702, 'wamid.T7');
+
+        $row = ButtonConfirmation::where('order_id', 702)->sole();
+        expect($row->status)->toBe(ButtonConfirmation::SKIPPED)
+            ->and($row->reason)->toBe('Tiene otro pedido en marcha (#701): revisa con el cliente si es repetido.')
+            ->and((int) Order::find(702)->agent_id)->toBe(7)
+            ->and(Order::find(702)->status_id)->toBe(PedidosBase::estado('Asignado a vendedor'));
+    });
+
+    it('si alguien lo movió a mano mientras esperaba, el botón de cómo paga no lo pisa: pasa a Gigi tal como quedó', function () {
+        BotonBase::encender();
+        BotonBase::pedido();
+        bbSi();
+        DB::table('orders')->where('id', 701)->update(['status_id' => PedidosBase::estado('Programado para otro dia'), 'scheduled_for' => '2026-12-17 09:00:00']);
+        bbPago('EFECTIVO');
+
+        $row = ButtonConfirmation::sole();
+        expect($row->status)->toBe(ButtonConfirmation::SELLER)
+            ->and($row->reason)->toBe('Alguien lo pasó a «Programado para otro dia» a mano.')
+            ->and(DB::table('order_payments')->where('order_id', 701)->count())->toBe(0)
+            ->and(Order::find(701)->status_id)->toBe(PedidosBase::estado('Programado para otro dia'))
+            ->and((int) Order::find(701)->agent_id)->toBe(7);
+    });
+
+    it('ni la ubicación: si lo cancelaron mientras la esperaba, no pasa a la agencia', function () {
+        BotonBase::encender();
+        BotonBase::pedido();
+        bbSi();
+        bbPago('PAGOMOVIL');
+        DB::table('orders')->where('id', 701)->update(['status_id' => PedidosBase::estado('Cancelado')]);
+        bbUbicacion();
+
+        $row = ButtonConfirmation::sole();
+        expect($row->status)->toBe(ButtonConfirmation::SELLER)
+            ->and($row->reason)->toBe('Alguien lo pasó a «Cancelado» a mano.')
+            ->and(Order::find(701)->status_id)->toBe(PedidosBase::estado('Cancelado'))
+            ->and((int) Order::find(701)->agent_id)->toBe(7);
+    });
+
+    it('la hora de espera queda puesta desde el «Sí»: si el proceso se corta a mitad, a la hora pasa a Gigi', function () {
+        BotonBase::encender();
+        BotonBase::pedido();
+        BotonBase::$corta = true;
+        bbSi();
+        BotonBase::$corta = false;
+
+        $row = ButtonConfirmation::sole();
+        expect($row->status)->toBe(ButtonConfirmation::WAITING_PAY)
+            ->and($row->due_at?->format('Y-m-d H:i'))->toBe('2026-12-15 11:00')
+            ->and($row->pay_wa_id)->toBeNull();
+
+        Carbon::setTestNow('2026-12-15 11:00:00');
+        Artisan::call('atencion:confirmar');
+        expect($row->fresh()->status)->toBe(ButtonConfirmation::SELLER)
+            ->and($row->fresh()->reason)->toBe('No le llegó la pregunta de cómo va a pagar (algo falló al mandarla): llámalo.')
+            ->and((int) Order::find(701)->agent_id)->toBe(7);
+    });
+
+    it('una fila que quedó sin hora de espera tampoco se queda para siempre', function () {
+        BotonBase::encender();
+        BotonBase::pedido();
+        bbSi();
+        ButtonConfirmation::sole()->update(['due_at' => null]);
+
+        Carbon::setTestNow('2026-12-15 10:05:00');
+        Artisan::call('atencion:confirmar');
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::WAITING_PAY);
+
+        Carbon::setTestNow('2026-12-15 10:20:00');
+        Artisan::call('atencion:confirmar');
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::SELLER)
+            ->and(ButtonConfirmation::sole()->reason)->toBe('Algo falló mientras se confirmaba: atiéndelo tú.')
+            ->and((int) Order::find(701)->agent_id)->toBe(7);
+    });
+
+    it('si vuelve a tocar otro botón de cómo paga mientras se confirma, pasa a Gigi con lo que cambió', function () {
+        BotonBase::encender();
+        BotonBase::pedido();
+        bbSi();
+        bbPago('PAGOMOVIL');
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::WAITING_LOCATION);
+        bbPago('OTRA', 'wamid.T4');
+
+        $row = ButtonConfirmation::sole();
+        expect($row->status)->toBe(ButtonConfirmation::SELLER)
+            ->and($row->reason)->toBe('Tocó «Otra forma de pago» después de elegir «Pago móvil» (anotado en el pedido): confirma con él cómo va a pagar y corrige el pago.')
+            ->and((int) Order::find(701)->agent_id)->toBe(7)
+            ->and(bbLog())->toContain('corrige el pago. Falta su ubicación.')
+            ->and(bbLog())->not->toContain('Ya eligió');
+        Notification::assertSentTo($this->gigi, OrderAssignedNotification::class, fn ($n) => str_contains($n->message, 'Otra forma de pago'));
+    });
+
+    it('el mismo botón otra vez no cambia nada', function () {
+        BotonBase::encender();
+        BotonBase::pedido();
+        bbSi();
+        bbPago('PAGOMOVIL');
+        bbPago('PAGOMOVIL', 'wamid.T4');
+
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::WAITING_LOCATION)
+            ->and((int) Order::find(701)->agent_id)->toBe(BotonBase::cuenta()->id)
+            ->and(DB::table('order_payments')->where('order_id', 701)->count())->toBe(1);
+        Notification::assertNotSentTo($this->gigi, OrderAssignedNotification::class);
+    });
+
+    it('si cambia cómo paga cuando ya está con la agencia, el pedido y su chat pasan a Gigi para que corrija el pago', function () {
+        BotonBase::encender();
+        BotonBase::pedido(701, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        bbPago('EFECTIVO');
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::DONE);
+        bbPago('OTRA', 'wamid.T4');
+
+        $order = Order::find(701);
+        expect((int) $order->agent_id)->toBe(7)
+            ->and($order->status_id)->toBe(PedidosBase::estado('Asignar a agencia'))
+            ->and(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::DONE)
+            ->and(\App\Services\WhatsApp\ChatOwner::of(\App\Models\Client::find(9)))->toBe(7)
+            ->and(bbLog())->toContain('La atención automática se lo pasó a Gigi: Tocó «Otra forma de pago» después de elegir «Efectivo» (anotado en el pedido)');
+        Notification::assertSentTo($this->gigi, OrderAssignedNotification::class, fn ($n) => str_contains($n->message, 'Otra forma de pago'));
+    });
+
+    it('si el cliente escribe después de entregado, el aviso a Gigi no dice que sigue con la agencia', function () {
+        BotonBase::encender();
+        BotonBase::pedido(701, ['location' => 'https://www.google.com/maps?q=10.48,-66.9']);
+        bbSi();
+        bbPago('EFECTIVO');
+        DB::table('orders')->where('id', 701)->update(['status_id' => PedidosBase::estado('Entregado')]);
+        test()->postJson('/api/whatsapp/webhook', ClienteBase::webhook('wamid.T9', ClienteBase::texto('¡Gracias, me encantó!')))->assertOk();
+
+        Notification::assertSentTo($this->gigi, OrderAssignedNotification::class,
+            fn ($n) => str_contains($n->message, 'lo confirmó la atención automática y ya se entregó') && !str_contains($n->message, 'agencia'));
+    });
+
+    it('contestar «¿Te lo entregaron?» de otro pedido no suelta el pedido que se está confirmando', function () {
+        BotonBase::encender();
+        BotonBase::pedido(650, [], 'Cancelado');
+        $check = DB::table('delivery_checks')->insertGetId(['order_id' => 650, 'agency_id' => 4, 'agent_id' => 7, 'trigger' => 'Cancelado',
+            'left_at' => now()->subHours(5), 'triggered_at' => now()->subHours(3), 'phone' => '+584121234567', 'status' => 'sent',
+            'wa_id' => 'wamid.Q650', 'sent_at' => now()->subHour(), 'created_at' => now(), 'updated_at' => now()]);
+        BotonBase::pedido(701);
+        bbSi();
+        expect(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::WAITING_PAY);
+
+        test()->postJson('/api/whatsapp/webhook', ClienteBase::webhook('wamid.T5', ClienteBase::boton('wamid.Q650', 'No me lo entregaron', "ENTREGA|{$check}|NO")))->assertOk();
+
+        expect(DB::table('delivery_checks')->where('id', $check)->value('answer'))->toBe('no')
+            ->and(ButtonConfirmation::sole()->status)->toBe(ButtonConfirmation::WAITING_PAY)
+            ->and((int) Order::find(701)->agent_id)->toBe(BotonBase::cuenta()->id);
     });
 });

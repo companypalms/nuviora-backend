@@ -271,3 +271,47 @@ describe('Equipo › Tiempo de respuesta en WhatsApp', function () use ($order, 
         expect((new SellerKpis())->facts($reader, $week, new \App\Services\Metrics\Filters()))->toHaveKey('whatsapp');
     });
 });
+
+describe('Equipo › Vendedoras con «Atención automática»', function () use ($order, $log, $week, $people) {
+    // La IA como primera línea, etapa B: la cuenta «Atención automática» (8) se mide como una vendedora más
+    $auto = 8;
+    $compute = fn (array $journeys) => (new SellerKpis())->compute(['journeys' => $journeys, 'groups' => [], 'auto' => $auto,
+        'people' => $people + [$auto => ['name' => 'Atención automática', 'group' => null]]], $week);
+
+    it('el pedido que le quitó antes de que la vendedora lo moviera (el cliente tocó «Sí») no le cuenta a ella como atendido', function () use ($order, $log, $compute, $auto) {
+        $r = $compute([$order('Entregado', $auto, [
+            $log('2026-10-20 09:55:00', 'Asignado a vendedor', 1),
+            $log('2026-10-20 10:00:00', 'Asignado a vendedor', $auto, false, true),
+            $log('2026-10-20 10:05:00', 'Asignar a agencia', $auto),
+            $log('2026-10-21 12:00:00', 'Entregado', $auto),
+        ])]);
+        expect($r['people'])->not->toHaveKey(1)
+            ->and($r['people'][$auto]['values']['attended'])->toBe(1)
+            ->and($r['people'][$auto]['values']['effectiveness'])->toBe(100.0)
+            ->and($r['totals']['values']['attended'])->toBe(1);
+    });
+
+    it('si vuelve a ella (el cliente escribió), sí lo atendió desde que se lo devolvieron', function () use ($order, $log, $compute, $auto) {
+        $r = $compute([$order('Entregado', 1, [
+            $log('2026-10-20 09:55:00', 'Asignado a vendedor', 1),
+            $log('2026-10-20 10:00:00', 'Asignado a vendedor', $auto, false, true),
+            $log('2026-10-20 10:20:00', 'Asignado a vendedor', 1, false, true),
+            $log('2026-10-20 10:30:00', 'Asignar a agencia', 1),
+            $log('2026-10-21 12:00:00', 'Entregado', 1),
+        ])]);
+        expect($r['people'][1]['values']['attended'])->toBe(1)
+            ->and($r['people'][1]['values']['effectiveness'])->toBe(100.0)
+            ->and($r['people'][1]['values']['response_time'])->toBe(round(10 / 60, 2));
+    });
+
+    it('lo que la vendedora ya movió es suyo, aunque después lo tome otra', function () use ($order, $log, $compute, $auto) {
+        $r = $compute([$order('Entregado', $auto, [
+            $log('2026-10-20 09:00:00', 'Asignado a vendedor', 1),
+            $log('2026-10-20 09:10:00', 'Llamado 1', 1),
+            $log('2026-10-20 10:00:00', 'Llamado 1', $auto, false, true),
+            $log('2026-10-21 12:00:00', 'Entregado', $auto),
+        ])]);
+        expect($r['people'][1]['values']['attended'])->toBe(1)
+            ->and($r['people'][1]['values']['effectiveness'])->toBe(0.0);
+    });
+});

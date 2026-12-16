@@ -32,6 +32,9 @@ final class BotonBase
     /** Si Meta rechaza los mensajes que salen. */
     public static bool $rechaza = false;
 
+    /** Si el proceso se corta a mitad de un envío (un error que nadie atrapa, como un tiempo límite del servidor). */
+    public static bool $corta = false;
+
     public static function esquema(): void
     {
         ClienteBase::esquema();
@@ -97,6 +100,7 @@ final class BotonBase
         self::$botones = null;
         self::$enviados = 0;
         self::$rechaza = false;
+        self::$corta = false;
         ConfirmTemplates::forget();
         config(['services.whatsapp.access_token' => 'token-de-prueba', 'services.whatsapp.phone_number_id' => 'P1', 'services.whatsapp.waba_id' => 'W1']);
         Http::fake([
@@ -108,6 +112,10 @@ final class BotonBase
                 return Http::response(['data' => $status === null ? [] : [self::plantilla($name, $status)]]);
             },
             'graph.facebook.com/v21.0/P1/messages' => function () {
+                if (self::$corta) {
+                    throw new \Error('Se cortó el proceso a mitad del envío.');
+                }
+
                 return self::$rechaza
                     ? Http::response(['error' => ['code' => 131026, 'message' => 'Message undeliverable']], 400)
                     : Http::response(['messages' => [['id' => 'wamid.' . (++self::$enviados)]]]);
