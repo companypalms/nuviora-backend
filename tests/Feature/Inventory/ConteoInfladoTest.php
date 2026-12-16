@@ -191,10 +191,42 @@ it('antes de aceptar, avisa que el número puede estar inflado por pedidos ya ce
 });
 
 it('un producto sin pedidos cerrados que apartan no avisa', function () {
-    expect(app(StockCounts::class)->closedHolds(2))->toBe([50 => ['pieces' => 2, 'orders' => ['#700']]])
+    expect(app(StockCounts::class)->closedHolds(2))->toBe(['50|0' => ['pieces' => 2, 'orders' => ['#700']]])
         ->and(app(StockCounts::class)->closedHolds(3))->toBe([]);
 
     // Si el pedido volvió a apartar y se entregó, ya no está «cerrado apartando»
     DB::table('orders')->where('id', 700)->update(['status_id' => DB::table('statuses')->where('description', 'Entregado')->value('id')]);
     expect(app(StockCounts::class)->closedHolds(2))->toBe([]);
+});
+
+it('el aviso va por talla: lo apartado de una talla no explica el faltante de otra', function () {
+    // Revisión del plan «.238»: el pedido #701 (cancelado) sigue apartando 1 Comprimax S; en la M falta una de verdad
+    $cancelado = DB::table('statuses')->where('description', 'Cancelado')->value('id');
+    DB::table('orders')->insert(['id' => 701, 'name' => '#701', 'status_id' => $cancelado, 'agency_id' => 4,
+        'created_at' => now()->subDays(10), 'updated_at' => now()->subDays(9)]);
+    DB::table('inventory_movements')->insert(['product_id' => 60, 'variant_id' => 601, 'size' => 'S', 'from_warehouse_id' => 2, 'quantity' => 1,
+        'movement_type' => 'out', 'status' => 'completed', 'reference_type' => 'Order', 'reference_id' => 701, 'created_at' => now()->subDays(10)]);
+    DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 60)->update(['quantity' => 9]);
+    DB::table('inventory_variants')->where('warehouse_id', 2)->where('variant_id', 601)->update(['quantity' => 4]);
+
+    $c = app(StockCounts::class)->requestSpot(2, [60]);
+    $todo = [['product_id' => 60, 'variant_id' => 601, 'quantity' => 4], ['product_id' => 60, 'variant_id' => 602, 'quantity' => 4]];
+    $c = app(StockCounts::class)->submit($c, $todo, 4, null);
+    $c = app(StockCounts::class)->submit($c, $todo, 4, null);
+    expect($c->status)->toBe('review');
+
+    $lines = collect($this->getJson('/api/stock-counts/overview')->assertOk()->json('data.review.0.lines'))->keyBy('size');
+    expect($lines['S'])->toMatchArray(['expected' => 5, 'final' => 4, 'diff' => -1, 'inflated' => ['pieces' => 1, 'orders' => ['#701']]])
+        ->and($lines['M'])->toMatchArray(['expected' => 5, 'final' => 4, 'diff' => -1, 'inflated' => null]);
+
+    // Un movimiento viejo sin talla pero con su nombre («M») se lee en su talla, como al soltar la pieza
+    DB::table('orders')->insert(['id' => 702, 'name' => '#702', 'status_id' => $cancelado, 'agency_id' => 4,
+        'created_at' => now()->subDays(40), 'updated_at' => now()->subDays(39)]);
+    DB::table('inventory_movements')->insert(['product_id' => 60, 'variant_id' => null, 'size' => 'M', 'from_warehouse_id' => 2, 'quantity' => 1,
+        'movement_type' => 'out', 'status' => 'completed', 'reference_type' => 'Order', 'reference_id' => 702, 'created_at' => now()->subDays(40)]);
+    expect(app(StockCounts::class)->closedHolds(2))->toBe([
+        '50|0' => ['pieces' => 2, 'orders' => ['#700']],
+        '60|601' => ['pieces' => 1, 'orders' => ['#701']],
+        '60|602' => ['pieces' => 1, 'orders' => ['#702']],
+    ]);
 });

@@ -588,7 +588,7 @@ class StockCounts
                 'expected' => $l->expected, 'counted' => $l->counted, 'recount' => $l->recount, 'final' => $l->final, 'diff' => $l->diff,
                 'verified' => $l->was_verified,
                 'effect' => $l->diff < 0 ? ($l->was_verified ? 'Faltante: lo decides tú' : 'Se corrige (era provisional)') : ($l->was_verified ? 'Sobran: se suman' : 'Se corrige (era provisional)'),
-                'inflated' => $l->diff < 0 ? ($inflated[(int) $l->product_id] ?? null) : null,
+                'inflated' => $l->diff < 0 ? self::inflatedFor($inflated, (int) $l->product_id, $l->variant_id ? (int) $l->variant_id : null) : null,
             ])->values()->all();
         }
 
@@ -598,42 +598,70 @@ class StockCounts
     /**
      * Plan «.238» (inventario-8; secciones/inventario › regla 76): lo que siguen apartando en este almacén los pedidos que ya
      * no apartan (cancelados, rechazados, devueltos o vueltos atrás: la misma regla que LedgerCheck::holdFindings, sin su fecha
-     * de corte, porque justo los viejos son los que inflan el «debería haber» de un conteo). Por producto: cuántas piezas y
-     * hasta 5 pedidos. Los que tiene un rider de la logística propia no cuentan (vuelven con el retorno).
+     * de corte, porque justo los viejos son los que inflan el «debería haber» de un conteo). Por producto y talla, como las
+     * líneas del conteo ("producto|talla", 0 sin talla): cuántas piezas y hasta 5 pedidos. La talla la da OrderStock::held, la
+     * misma cuenta que suelta la pieza (un movimiento viejo sin talla toma la de su línea). Los que tiene un rider de la
+     * logística propia no cuentan (vuelven con el retorno).
      *
-     * @return array<int, array{pieces: int, orders: list<string>}>
+     * @return array<string, array{pieces: int, orders: list<string>}>
      */
     public function closedHolds(int $warehouseId): array
     {
         $returns = DB::table('statuses')->whereIn('description', OrderStatus::RETURN_STATUSES)->pluck('id')->map(fn ($id) => (int) $id)->all() ?: [0];
         $net = "SUM(CASE WHEN m.movement_type = 'out' THEN m.quantity ELSE -m.quantity END)";
-        $rows = DB::table('inventory_movements as m')->join('orders as o', 'o.id', '=', 'm.reference_id')
+        // Los pedidos cerrados con algo sin cuadrar en este almacén (por talla o por el nombre de la talla: lo viejo sin talla lo
+        // resuelve held, que es quien dice cuánto aparta de verdad cada talla)
+        $ids = DB::table('inventory_movements as m')->join('orders as o', 'o.id', '=', 'm.reference_id')
             ->where('m.reference_type', OrderStock::REFERENCE)->where('m.status', 'completed')->whereIn('m.movement_type', ['out', 'in'])
             ->whereRaw('COALESCE(m.from_warehouse_id, m.to_warehouse_id) = ?', [$warehouseId])
             ->where(fn ($q) => $q->where('o.is_return', true)->orWhereIn('o.status_id', $returns))
-            ->groupBy('m.reference_id', 'm.product_id', 'o.name')
-            ->havingRaw("{$net} > 0")
-            ->selectRaw("m.reference_id AS order_id, m.product_id, o.name, {$net} AS q")
-            ->orderBy('m.reference_id')
-            ->get();
-        if ($rows->isEmpty()) {
+            ->groupBy('m.reference_id', 'm.product_id', 'm.variant_id', 'm.size')
+            ->havingRaw("{$net} <> 0")
+            ->selectRaw('m.reference_id AS order_id')
+            ->pluck('order_id')->map(fn ($id) => (int) $id)->unique()->sort()->values()->all();
+        if ($ids === []) {
             return [];
         }
-        $withRider = array_flip($this->stock->withRiderMany($rows->pluck('order_id')->map(fn ($id) => (int) $id)->unique()->values()->all()));
+        $withRider = array_flip($this->stock->withRiderMany($ids));
         $out = [];
-        foreach ($rows as $r) {
-            if (isset($withRider[(int) $r->order_id])) {
+        foreach (Order::whereIn('id', $ids)->orderBy('id')->get() as $order) {
+            if (isset($withRider[(int) $order->id])) {
                 continue;
             }
-            $p = (int) $r->product_id;
-            $out[$p] ??= ['pieces' => 0, 'orders' => []];
-            $out[$p]['pieces'] += (int) $r->q;
-            if (count($out[$p]['orders']) < 5) {
-                $out[$p]['orders'][] = '#' . ltrim((string) ($r->name ?? $r->order_id), '#');
+            foreach ($this->stock->held($order) as $h) {
+                if ($h['warehouse_id'] !== $warehouseId || $h['quantity'] <= 0) {
+                    continue;
+                }
+                $key = $h['product_id'] . '|' . (int) $h['variant_id'];
+                $out[$key] ??= ['pieces' => 0, 'orders' => []];
+                $out[$key]['pieces'] += $h['quantity'];
+                $label = '#' . ltrim((string) ($order->name ?? $order->id), '#');
+                if (count($out[$key]['orders']) < 5 && !in_array($label, $out[$key]['orders'], true)) {
+                    $out[$key]['orders'][] = $label;
+                }
             }
         }
 
         return $out;
+    }
+
+    /**
+     * Plan «.238»: lo apartado que puede inflar una línea del conteo: lo de su talla y, en un producto con tallas, lo que quedó
+     * sin talla conocida (puede ser esta). Lo de otra talla, no: no explica este faltante.
+     *
+     * @param array<string, array{pieces: int, orders: list<string>}> $inflated
+     * @return array{pieces: int, orders: list<string>}|null
+     */
+    private static function inflatedFor(array $inflated, int $productId, ?int $variantId): ?array
+    {
+        $own = $inflated["{$productId}|" . ($variantId ?? 0)] ?? null;
+        $unknown = $variantId ? ($inflated["{$productId}|0"] ?? null) : null;
+        if ($own === null || $unknown === null) {
+            return $own ?? $unknown;
+        }
+
+        return ['pieces' => $own['pieces'] + $unknown['pieces'],
+            'orders' => array_slice(array_values(array_unique([...$own['orders'], ...$unknown['orders']])), 0, 5)];
     }
 
     // ── Piezas sueltas ─────────────────────────────────────────────────────────────────────────────────────────────
