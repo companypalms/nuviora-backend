@@ -987,6 +987,12 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/read', [\App\Http\Controllers\AttentionManualController::class, 'read'])->middleware('throttle:10,1');
         Route::put('/items/{item}', [\App\Http\Controllers\AttentionManualController::class, 'update'])->whereNumber('item');
     });
+    // «IA en WhatsApp» › «Sugerencias» (etapa C): el interruptor (nace apagado; queda en la auditoría), el tope del día y lo que
+    // hicieron las vendedoras con cada sugerencia. Solo el Admin
+    Route::middleware('role:Admin')->prefix('attention/suggestions')->group(function () {
+        Route::get('/', [\App\Http\Controllers\AttentionSuggestionController::class, 'index']);
+        Route::put('/settings', [\App\Http\Controllers\AttentionSuggestionController::class, 'update']);
+    });
 
     // .164: nuestro formulario de pedido en la landing de la tienda (lo público va en routes/tienda.php). Solo el Admin
     Route::middleware('role:Admin')->prefix('store-form')->group(function () {
