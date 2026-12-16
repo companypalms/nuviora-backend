@@ -55,6 +55,9 @@ try {
     // CLIENTE (S4 + S9): «¿Te lo entregaron?» (1 a 3 horas después de cancelar lo que salió) y «Antes de recibir» (al pasar a
     // «En ruta», pago móvil). Con los interruptores apagados no manda nada
     Schedule::command('clientes:mensajes')->everyMinute()->withoutOverlapping(10)->runInBackground();
+    // La IA como primera línea, etapa B («Confirmar con el botón», dueño 15/12/2026): lo listo pasa a «Asignar a agencia» al
+    // abrir y lo que espera más de 1 hora de trabajo pasa a su vendedora. Con el interruptor apagado no hay nada que hacer
+    Schedule::command('atencion:confirmar')->everyMinute()->withoutOverlapping(10)->runInBackground();
     // CLIENTE (S5): lo retenido en los cierres de las agencias, una vez al día (no en vivo: la agencia no debe saber cuándo
     // habló un cliente). Lo decidido se suelta en el momento
     Schedule::command('clientes:mensajes --retener')->dailyAt('05:00')->withoutOverlapping(30);

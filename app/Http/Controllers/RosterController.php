@@ -38,6 +38,8 @@ class RosterController extends Controller
         // Filtramos por tienda si se especifica, para mostrar solo los vinculados a esa tienda
         $roleId = Role::where('description', 'Vendedor')->value('id');
         $agentsQuery = User::active()->where('role_id', $roleId); // las desactivadas no se eligen (paso 6)
+        // La cuenta «Atención automática» no va en el roster: solo recibe lo que el cliente confirmó con el botón
+        $agentsQuery->when(\App\Services\Attention\AutoAccount::id(), fn ($q, $id) => $q->where('id', '!=', $id));
         
         if ($shopId) {
             $agentsQuery->whereHas('shops', function($q) use ($shopId) {

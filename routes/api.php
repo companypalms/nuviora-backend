@@ -389,6 +389,14 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/delivery-checks/{check}/decide', [\App\Http\Controllers\ClientMessagesController::class, 'decide']);
         Route::post('/agency-holds/{charge}/release', [\App\Http\Controllers\ClientMessagesController::class, 'release']);
     });
+    // La IA como primera línea, etapa B («Confirmar con el botón», dueño 15/12/2026): la pantalla «Atención automática», solo el
+    // dueño. El interruptor nace apagado; cada cambio queda en la auditoría
+    Route::middleware('role:Admin')->group(function () {
+        Route::get('/attention/confirm', [\App\Http\Controllers\AutoAttentionController::class, 'show']);
+        Route::post('/attention/confirm/switch', [\App\Http\Controllers\AutoAttentionController::class, 'toggle']);
+        Route::post('/attention/confirm/products', [\App\Http\Controllers\AutoAttentionController::class, 'products']);
+        Route::post('/attention/confirm/recheck', [\App\Http\Controllers\AutoAttentionController::class, 'recheck']);
+    });
     // .224: los motorizados que la agencia ya usó, para el cuadro «¿Qué motorizado lo lleva?» (la agencia, solo los suyos). S6:
     // con la lista «Mis motorizados» (solo el nombre) y, S7, lo que frena a cada uno
     Route::get('/custody/riders', [\App\Http\Controllers\AgencyRiderController::class, 'index'])->middleware('role:Admin,Gerente,Master,Agencia');

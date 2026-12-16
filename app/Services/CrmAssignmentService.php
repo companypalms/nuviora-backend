@@ -102,7 +102,8 @@ class CrmAssignmentService
             ->get();
 
         return $activeRosters->pluck('agent')->filter(function ($agent) {
-            if (!$agent || !$agent->role || $agent->isDeactivated()) return false;
+            // La cuenta «Atención automática» nunca recibe chats del turno, aunque alguien la marque en el roster
+            if (!$agent || !$agent->role || $agent->isDeactivated() || \App\Services\Attention\AutoAccount::is($agent->id)) return false;
             return in_array($agent->role->description, ['Vendedor', 'Gerente', 'Admin', 'Master']);
         })->unique('id')->values();
     }

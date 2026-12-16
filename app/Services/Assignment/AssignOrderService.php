@@ -416,8 +416,9 @@ class AssignOrderService
 
         $rows = $query->get();
 
-        // Una cuenta desactivada no recibe órdenes aunque quedara en el roster (paso 6)
-        return $rows->pluck('agent')->filter(fn ($agent) => $agent && !$agent->isDeactivated());
+        // Una cuenta desactivada no recibe órdenes aunque quedara en el roster (paso 6). La cuenta «Atención automática» tampoco:
+        // solo recibe los pedidos que el cliente confirmó con el botón (Attention\ConfirmByButton)
+        return $rows->pluck('agent')->filter(fn ($agent) => $agent && !$agent->isDeactivated() && !\App\Services\Attention\AutoAccount::is($agent->id));
     }
 
     protected function isWithinWindow($now, string $open, string $close): bool

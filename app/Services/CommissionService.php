@@ -57,8 +57,8 @@ class CommissionService
 
         DB::transaction(function () use ($order, $rate, $currency, $earningDate, $amounts, $delivererCost) {
 
-            // 1. VENDEDORA
-            if ($order->agent_id) {
+            // 1. VENDEDORA (la cuenta «Atención automática» no cobra: la confirmó el cliente con el botón; dueño, 15/12/2026)
+            if ($order->agent_id && !\App\Services\Attention\AutoAccount::is($order->agent_id)) {
                 Earning::firstOrCreate([
                     'order_id'  => $order->id,
                     'user_id'   => $order->agent_id,

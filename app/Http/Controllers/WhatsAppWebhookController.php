@@ -293,6 +293,16 @@ class WhatsAppWebhookController extends Controller
                 \Illuminate\Support\Facades\Log::error('WA_HOOK_DELIVERY_ANSWER_ERROR: ' . $e->getMessage());
             }
 
+            // La IA como primera línea, etapa B («Confirmar con el botón», sin IA): el «Sí, confirmar pedido» de la confirmación
+            // de n8n, la respuesta a cómo paga y la ubicación; cualquier otra cosa que escriba pasa el pedido a su vendedora. Antes
+            // del aviso en vivo, para que le llegue a quien queda con el pedido. Si falla, el mensaje igual queda guardado
+            try {
+                app(\App\Services\Attention\ConfirmByButton::class)->onIncoming($msg, $contextId, $buttonId, $buttonText, $location);
+                $msg->load('client', 'order');
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('WA_HOOK_BUTTON_CONFIRM_ERROR: ' . $e->getMessage());
+            }
+
             event(new \App\Events\WhatsappMessageReceived($msg));
             
             // 🚀 OFFICIAL BRIDGE: Trigger system webhooks for this event

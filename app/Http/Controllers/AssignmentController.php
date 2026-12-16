@@ -102,6 +102,8 @@ class AssignmentController extends Controller
 
         // Todas las vendedoras (no solo las del roster): para reasignar las órdenes de una que hoy no vino.
         $sellers = User::where('role_id', Role::where('description', 'Vendedor')->value('id'))
+            // La cuenta «Atención automática» no se elige para reasignar (nadie la atiende)
+            ->when(\App\Services\Attention\AutoAccount::id(), fn ($q, $id) => $q->where('id', '!=', $id))
             ->with('salesGroupMembership.group:id,name,is_active')
             ->orderBy('names')
             ->get(['id', 'names', 'surnames', 'deactivated_at']);
