@@ -25,7 +25,8 @@ use Carbon\CarbonInterface;
  *
  * Ajuste del dueño (15/12/2026, por el chat: «Tu día» no sale los feriados: «ni la rutina, ni el bloque de Meta Ads, ni los
  * pagos»): un feriado de la lista «business.holidays» (Business\Holidays; hoy 24/12, 25/12, 31/12 y 01/01) es como un
- * domingo. Lo de todos los días no sale; lo que se repite y cae feriado se corre igual que el domingo, saltando también los
+ * domingo. Lo de todos los días ('daily') no sale; lo que sale también el domingo ('all_days', «La landing no abre», .243)
+ * sale también el feriado; lo que se repite y cae feriado se corre igual que el domingo, saltando también los
  * domingos y los otros feriados (un pago al día de trabajo anterior: el del 25/12 al 23/12; una tarea o una revisión al
  * siguiente: la del 25/12 al sábado 26/12); y «el último día hábil» no es un feriado (el de diciembre es el 30). Como el
  * domingo, no se corre lo de un solo día (lo eligió el dueño). A diferencia del domingo, una nota de «algunos días de la

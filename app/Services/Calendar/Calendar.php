@@ -534,9 +534,10 @@ class Calendar
     /**
      * Ajuste del dueño (15/12/2026, por el chat: «Tu día» no sale los feriados: ni la rutina, ni el bloque de Meta Ads, ni los
      * pagos; y la racha no se corta): la lista de feriados del sistema (Business\Holidays, «business.holidays»). Un feriado es
-     * como un domingo (Rules\Schedule): lo de todos los días no sale y lo que se repite se corre. No hay ningún aviso del
-     * calendario que salga el domingo «porque no espera» (la rutina entera es de lunes a sábado), así que el feriado tampoco
-     * tiene excepciones. Lo atrasado de los días anteriores se sigue viendo, como un domingo.
+     * como un domingo (Rules\Schedule): lo de todos los días no sale y lo que se repite se corre. La única excepción es la
+     * misma del domingo: «La landing no abre» (.243, repetición 'all_days', no cuenta para la racha) sale todos los días,
+     * también el domingo y el feriado, porque mientras no abra los anuncios gastan sin traer pedidos. Lo atrasado de los días
+     * anteriores se sigue viendo, como un domingo.
      *
      * @return list<string>
      */

@@ -60,6 +60,20 @@ describe('Cuándo salen', function () use ($on, $dates) {
         // el sábado 19 quedó completo; el domingo 20 no cuenta como día de trabajo
         expect(TimerRules::streak(['2026-12-18' => true, '2026-12-19' => true, '2026-12-20' => false], '2026-12-20'))->toBe(2);
     });
+
+    it('ajuste del dueño (15/12/2026): un feriado es como el domingo: «La landing no abre» sale, el dominio y volver a la anterior no', function () use ($on) {
+        // los feriados de «business.holidays»: miércoles 23 se trabaja, jueves 24 y viernes 25 son feriado, sábado 26 se trabaja
+        $holidays = ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01'];
+        $conFeriados = fn (string $key) => array_column(Schedule::dates(ReminderRules::pattern($key, $on), CarbonImmutable::parse('2026-12-23'),
+            CarbonImmutable::parse('2026-12-27'), $holidays), 'date');
+        expect($conFeriados('store_down'))->toBe(['2026-12-23', '2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27'])
+            ->and($conFeriados('store_domain'))->toBe(['2026-12-23', '2026-12-26'])
+            ->and($conFeriados('landing_revert'))->toBe(['2026-12-23', '2026-12-26'])
+            ->and(Schedule::isDue(ReminderRules::pattern('store_down', $on), '2026-12-25', $holidays))->toBeTrue();
+        // un feriado con solo «La landing no abre» no corta la racha: el sábado 26 completo sigue la del miércoles 23
+        expect(TimerRules::streak(['2026-12-22' => true, '2026-12-23' => true, '2026-12-24' => false, '2026-12-25' => false, '2026-12-26' => true], '2026-12-26', $holidays))
+            ->toBe(3);
+    });
 });
 
 describe('«La landing de X no abre»', function () use ($occ, $down, $back, $watch) {
