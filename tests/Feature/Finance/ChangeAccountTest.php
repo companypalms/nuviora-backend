@@ -182,6 +182,32 @@ describe('«Vueltos sin cuenta» (dinero-9)', function () {
         expect(($this->salida)($o)->sole()->financial_account_id)->toBe($this->zelle);
     });
 
+    // Revisión: la tasa fija sale de lo guardado (los Bs ÷ el vuelto de antes), no del movimiento de la caja, que no existe
+    // mientras la orden está fuera de «Entregado». Antes salía a la BCV euro de hoy (Bs 1.640 a 410) en vez de Bs 2.000 a 500
+    it('corregir el vuelto con la orden fuera de «Entregado»: los Bs escritos siguen a su misma tasa al volver', function () {
+        $o = ($this->vuelto)(['change_method_company' => 'BOLIVARES_PAGOMOVIL']);
+        ($this->poner)($o, $this->bancamiga, 2500)->assertOk(); // Bs escritos a mano: tasa 500, no la BCV euro (410)
+        $ledger = app(CashLedger::class);
+
+        // La orden sale de «Entregado»: su vuelto deja de salir de la caja
+        $o = Order::find($o->id);
+        $o->status_id = PedidosBase::estado('En ruta');
+        $o->save();
+        $ledger->syncOrders([$o->id]);
+        expect(($this->salida)($o))->toHaveCount(0);
+
+        // Se corrige el vuelto (de $5 a $4) mientras está fuera, y vuelve a «Entregado»
+        $o->change_amount = 4;
+        $o->change_amount_company = 4;
+        $o->save();
+        expect((float) DB::table('order_change_extras')->where('order_id', $o->id)->value('change_paid_ves'))->toBe(2000.0);
+        // (como lo deja FinanceTriggers al volver a «Entregado»; directo, sin los avisos de WhatsApp de la entrega)
+        DB::table('orders')->where('id', $o->id)->update(['status_id' => PedidosBase::estado('Entregado'), 'delivered_at' => now()]);
+        $ledger->syncOrders([$o->id]);
+        expect(($this->salida)($o)->sole()->only(['financial_account_id', 'amount', 'rate', 'amount_usd']))
+            ->toBe(['financial_account_id' => $this->bancamiga, 'amount' => -2000.0, 'rate' => 500.0, 'amount_usd' => -4.0]);
+    });
+
     it('lo que dice «Tu día»: los mismos vueltos que la pantalla, hasta 20, y cuántos son', function () {
         $o = ($this->vuelto)();
         $f = app(MissingAccounts::class)->forCalendar();

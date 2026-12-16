@@ -124,7 +124,7 @@ class MissingAccounts
      * el estado…). Solo si el Admin ya le había puesto la cuenta:
      * - si cambió cómo se dio (el método o quién lo cubre) o el vuelto de la empresa quedó en 0, la cuenta elegida se borra:
      *   vuelve a «Vueltos sin cuenta» o sale de la cuenta de su método;
-     * - si solo cambió el monto, los Bs se recalculan con la misma tasa con que salió.
+     * - si solo cambió el monto, los Bs se recalculan con la misma tasa con que quedaron fijos (fixedRate).
      * La caja se pone al día en el `finance:rebuild` del minuto siguiente (Order::saved ya marca la orden).
      */
     public function afterChangeEdited(Order $order): void
@@ -147,14 +147,31 @@ class MissingAccounts
         if ((float) $extra->change_paid_ves <= 0) {
             return; // en dólares: sale el vuelto nuevo, sin nada que recalcular
         }
-        $rate = (float) Tx::whereNull('voided_at')->where('source_type', 'order')->where('source_id', $order->id)->where('leg', 'change')->value('rate')
-            ?: CashLedger::changeRate($fresh);
+        $rate = $this->fixedRate($order, (float) $extra->change_paid_ves) ?: CashLedger::changeRate($fresh);
         $paidVes = round($change * $rate, 2);
         if (abs($paidVes - (float) $extra->change_paid_ves) >= 0.005) {
             $extra->update(['change_paid_ves' => $paidVes]);
             FinancialAuditLog::record('change_account_set', 'order', $order->id, $before, ['account' => $extra->change_financial_account_id, 'paid_ves' => $paidVes],
                 'Cambió el monto del vuelto: los Bs salen con la misma tasa');
         }
+    }
+
+    /**
+     * La tasa con que quedaron fijos los Bs del vuelto: los Bs guardados ÷ el vuelto de antes de corregirlo. Sale de lo guardado
+     * y no del movimiento de la caja, porque ese movimiento no existe mientras la orden está fuera de «Entregado» (y entonces
+     * se perdía la tasa, sobre todo la de los Bs escritos a mano). Dentro de Order::saved, getRawOriginal todavía trae los
+     * valores de antes de guardar. Si no se puede, la del movimiento vivo del vuelto; 0 si tampoco hay.
+     */
+    private function fixedRate(Order $order, float $paidVes): float
+    {
+        $before = (new Order())->setRawAttributes($order->getRawOriginal(), true);
+        $before->setRelation('payments', $order->relationLoaded('payments') ? $order->payments : collect());
+        $old = round((float) EarningsService::orderCash($before, 1, 1)['change_company'], 2);
+        if ($old > 0.005 && $paidVes > 0) {
+            return $paidVes / $old;
+        }
+
+        return (float) Tx::whereNull('voided_at')->where('source_type', 'order')->where('source_id', $order->id)->where('leg', 'change')->value('rate');
     }
 
     /**
