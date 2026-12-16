@@ -263,7 +263,7 @@ final class ReminderRules
         'inventory_transfers' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Traslados olvidados',
-            'help' => 'Un traslado «En tránsito» que nadie marca «Recibido» deja la mercancía sin vender en el destino, y uno «Pendiente» que nadie hace el plan lo sigue contando como mercancía que viene. Aquí salen los que llevan más de 2 días en tránsito o más de 3 pendientes (también los de una compra que se canceló): resuélvelos ahí mismo con «Recibido», «Salió» (los que van a una agencia: ella lo cuenta al llegar) o «Cancelar».',
+            'help' => 'Un traslado «En tránsito» que nadie marca «Recibido» deja la mercancía sin vender en el destino, y uno «Pendiente» que nunca sale hace que el plan lo siga contando como mercancía que viene. Aquí salen los que llevan más de 2 días en tránsito o más de 3 pendientes (también los de una compra que se canceló): resuélvelos ahí mismo con «Recibido», «Salió» (los que van a una agencia: ella lo cuenta al llegar) o «Cancelar».',
             'link' => '/inventory/in-transit',
         ],
         'inventory' => [
