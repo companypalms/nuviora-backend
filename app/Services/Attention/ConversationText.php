@@ -91,7 +91,7 @@ final class ConversationText
             if (DeliveryQuestion::isPrivate($m)) {
                 continue;
             }
-            $text = $this->content($m, $personal);
+            $text = self::content($m, $personal);
             if ($m->is_from_client || $m->message_type === WhatsappMessage::TYPE_INCOMING) {
                 $lines[] = "Cliente: {$text}";
                 $clientLines[] = $text;
@@ -143,7 +143,8 @@ final class ConversationText
         return $others;
     }
 
-    private function content(WhatsappMessage $m, \Closure $personal): string
+    /** El texto de un mensaje para la IA: tapado, con «[foto]», «[nota de voz]»… delante. También lo usa la sugerencia a la vendedora. */
+    public static function content(WhatsappMessage $m, \Closure $personal): string
     {
         $tag = self::attachment($m->media);
         $body = trim((string) $m->body);
@@ -155,7 +156,7 @@ final class ConversationText
     }
 
     /** Lo automático: el nombre de la plantilla, que dice en qué paso estaba el cliente (el texto guardado no sirve: n8n-8). */
-    private static function automated(WhatsappMessage $m): string
+    public static function automated(WhatsappMessage $m): string
     {
         $name = $m->template_name;
         if (!$name && preg_match('/^\s*Plantilla:\s*([\w.-]+)/u', (string) $m->body, $match)) {
@@ -165,7 +166,7 @@ final class ConversationText
         return $name ? '[plantilla: ' . mb_substr((string) $name, 0, 80) . ']' : '[mensaje automático]';
     }
 
-    private static function attachment(mixed $media): ?string
+    public static function attachment(mixed $media): ?string
     {
         $media = is_string($media) ? json_decode($media, true) : $media;
         if (!is_array($media) || $media === []) {

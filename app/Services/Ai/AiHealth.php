@@ -49,6 +49,7 @@ final class AiHealth
         'revision_plan' => 'plan de compras',
         'conversacion_atencion' => 'manual de atención',
         'manual_atencion' => 'manual de atención',
+        'sugerencia_respuesta' => 'sugerencias a las vendedoras',
     ];
 
     private const HOST = 'api.openai.com';

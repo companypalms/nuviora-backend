@@ -576,8 +576,10 @@ final class StoreChatRules
      *   también es un monto o un plazo: "te llega en 2 días" no pasa porque los datos digan "2 unidades".
      *
      * @param list<string> $context lo que dijo el cliente y lo que ya se le respondió
+     * @param list<string> $extraData lo que también vale como dato además de la ficha (la sugerencia a la vendedora: los datos
+     *                                del pedido y los temas del manual que aprobó el dueño); el chat de la tienda no manda nada
      */
-    public static function check(string $answer, array $facts, array $context = []): ?string
+    public static function check(string $answer, array $facts, array $context = [], array $extraData = []): ?string
     {
         if (preg_match('/(?:\$|\busd\b|d[oó]lar(?:es)?)\s*\d|\d[\d.,]*\s*(?:\$|\busd\b|d[oó]lar(?:es)?)/iu', $answer)) {
             return 'Un monto en dólares';
@@ -590,7 +592,7 @@ final class StoreChatRules
             return 'Habla de dólares o de la tasa';
         }
         // los datos: la ficha y lo del sistema, sin lo que dice la landing; aparte, sus montos y plazos
-        $data = self::data(['landing' => null] + $facts);
+        $data = implode("\n", [self::data(['landing' => null] + $facts), ...$extraData]);
         $price = $facts['price_bs'] !== null ? (string) $facts['price_bs'] : '';
         $known = array_fill_keys([...self::numbers($data), ...self::numbers($price)], true);
         $knownAmounts = array_fill_keys([...self::clientAmounts($data), ...self::numbers($price)], true);

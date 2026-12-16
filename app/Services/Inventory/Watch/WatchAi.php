@@ -10,7 +10,8 @@ use Illuminate\Support\Facades\Http;
  * devuelve null y el vigilante sigue con los números.
  *
  * El «Manual de atención» va por el mismo camino con askWithUsage(), que además devuelve los tokens gastados (secciones/ia ›
- * regla 26); ask() da lo mismo que antes.
+ * regla 26); ask() da lo mismo que antes. La sugerencia a la vendedora (etapa C) también, con su propio tiempo de espera: la
+ * vendedora la espera con el chat abierto.
  */
 class WatchAi
 {
@@ -25,11 +26,11 @@ class WatchAi
     }
 
     /**
-     * Como ask(), y además lo que gastó.
+     * Como ask(), y además lo que gastó. $timeout: cuánto se espera a OpenAI, en segundos (90 de siempre).
      *
      * @return array{data: ?array, tokens_in: int, tokens_out: int, model: string}
      */
-    public function askWithUsage(string $name, string $instructions, array $schema, string $input): array
+    public function askWithUsage(string $name, string $instructions, array $schema, string $input, int $timeout = 90): array
     {
         $model = (string) config('services.openai.insights_model', 'gpt-6-luna');
         $out = ['data' => null, 'tokens_in' => 0, 'tokens_out' => 0, 'model' => $model];
@@ -37,7 +38,7 @@ class WatchAi
             return $out;
         }
         try {
-            $response = Http::withToken((string) config('services.openai.key'))->acceptJson()->timeout(90)
+            $response = Http::withToken((string) config('services.openai.key'))->acceptJson()->timeout($timeout)
                 ->post('https://api.openai.com/v1/responses', [
                     'model' => $model,
                     'store' => false,
