@@ -150,7 +150,7 @@ beforeEach(function () {
     });
     Schema::create('inventory_lots', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamp('received_at')->nullable(),
         $t->decimal('unit_cost_usd', 12, 4)->nullable(), $t->string('cost_source', 20)->nullable(), $t->timestamps()]);
-    (require database_path('migrations/2026_12_15_205500_create_storefront_extras.php'))->up();
+    (require database_path('migrations/2026_12_15_234000_create_storefront_extras.php'))->up();
 
     Event::fake(); // también los observers del pedido (agencia, almacén, logística): aquí solo importa lo que guarda el formulario
     DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Vendedor'], ['id' => 3, 'description' => 'Agencia']]);

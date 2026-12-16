@@ -524,7 +524,7 @@ describe('La venta extra (2B)', function () {
             ->and(StorefrontRules::sameExtra(3, null, 3, 24.0))->toBeTrue();
     });
 
-    it('el reenvío dice si sumó o quitó la venta extra (el quinto dato del plan «.234»); sin el dato, como antes', function () {
+    it('el reenvío dice si sumó o quitó la venta extra (el quinto dato de la .242); sin el dato, como antes', function () {
         $antes = ['units' => 1, 'offer' => 'LLEVA 1 GALÓN', 'size' => null, 'place' => 'Distrito Capital', 'address' => 'Urb. Las Acacias', 'payment' => 'cod'];
 
         expect(StorefrontRules::changes($antes + ['extra' => null], $antes + ['extra' => 'Toalla Microfibra']))->toBe(['sumó la venta extra: Toalla Microfibra'])
