@@ -193,19 +193,29 @@ class OrderFactsReader
 
     /**
      * panel-y-reportes-11 (dueño, 14/12/2026): el origen y la forma de pago de los pedidos (alias «o» de orders). «Formulario
-     * propio» = tiene su fila en storefront_orders (WEB-…; StorefrontOrders); «Shopify» = los demás, también los cargados a mano y
-     * los cambios. «Pago adelantado» = tiene «Ya pagó» (orders.prepaid_at: el pago móvil del formulario o una encomienda pagada
-     * completa, DeliveryCase::syncPrepaid); «Pago al recibir» = los demás. Lo usan este lector, TeamReader y WhatsappReader.
+     * propio» = tiene su fila en storefront_orders (WEB-…; StorefrontOrders); «Shopify» = los demás, también los cargados a mano.
+     * «Pago adelantado» = tiene «Ya pagó» (orders.prepaid_at: el pago móvil del formulario o una encomienda pagada completa,
+     * DeliveryCase::syncPrepaid); «Pago al recibir» = los demás. Lo usan este lector, TeamReader y WhatsappReader.
+     * Un cambio o una devolución va con el origen y el pago de su pedido original (parent_order_id), como con el filtro de tienda
+     * (la orden de cambio copia shop_id) y como los reembolsos: nunca tiene su propia fila del formulario ni «Ya pagó», y lo que
+     * costó es de esa venta.
      */
     public static function ordersScope(Builder $q, Filters $filters, string $orders = 'o'): Builder
     {
-        $form = fn ($sub) => $sub->select(DB::raw(1))->from('storefront_orders as so')->whereColumn('so.order_id', "{$orders}.id");
+        $root = "COALESCE({$orders}.parent_order_id, {$orders}.id)";
+        $form = fn ($sub) => $sub->select(DB::raw(1))->from('storefront_orders as so')->whereRaw("so.order_id = {$root}");
+        $parentPaid = fn ($sub) => $sub->select(DB::raw(1))->from('orders as po')->whereColumn('po.id', "{$orders}.parent_order_id")
+            ->whereNotNull('po.prepaid_at');
+        $prepaid = fn ($w) => $w->where(fn ($own) => $own->whereNull("{$orders}.parent_order_id")->whereNotNull("{$orders}.prepaid_at"))
+            ->orWhere(fn ($child) => $child->whereNotNull("{$orders}.parent_order_id")->whereExists($parentPaid));
+        $cod = fn ($w) => $w->where(fn ($own) => $own->whereNull("{$orders}.parent_order_id")->whereNull("{$orders}.prepaid_at"))
+            ->orWhere(fn ($child) => $child->whereNotNull("{$orders}.parent_order_id")->whereNotExists($parentPaid));
 
         return $q
             ->when($filters->origin === 'form', fn ($w) => $w->whereExists($form))
             ->when($filters->origin === 'shopify', fn ($w) => $w->whereNotExists($form))
-            ->when($filters->payment === 'prepaid', fn ($w) => $w->whereNotNull("{$orders}.prepaid_at"))
-            ->when($filters->payment === 'cod', fn ($w) => $w->whereNull("{$orders}.prepaid_at"));
+            ->when($filters->payment === 'prepaid', fn ($w) => $w->where($prepaid))
+            ->when($filters->payment === 'cod', fn ($w) => $w->where($cod));
     }
 
     private function base(Period $period, Filters $filters): Builder

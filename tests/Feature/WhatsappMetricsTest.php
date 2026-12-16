@@ -40,6 +40,7 @@ beforeEach(function () {
         $t->boolean('is_return')->default(false);
         $t->boolean('is_exchange')->default(false);
         $t->timestamp('prepaid_at')->nullable(); // panel-y-reportes-11: «Pago adelantado»
+        $t->unsignedBigInteger('parent_order_id')->nullable(); // un cambio va con el origen y el pago de su pedido original
         $t->timestamps();
     });
     // panel-y-reportes-11: «Formulario propio» = el pedido tiene su fila aquí

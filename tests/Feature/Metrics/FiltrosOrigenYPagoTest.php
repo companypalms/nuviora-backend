@@ -22,6 +22,7 @@ beforeEach(function () {
         $t->unsignedBigInteger('status_id')->nullable();
         $t->string('novedad_type')->nullable();
         $t->timestamp('prepaid_at')->nullable();
+        $t->unsignedBigInteger('parent_order_id')->nullable();
         $t->boolean('is_exchange')->default(false);
         $t->string('exchange_reason')->nullable();
         $t->timestamps();
@@ -114,4 +115,47 @@ it('«¿Por qué cambian o devuelven?» también: los reembolsos del pedido orig
     expect(array_column($reader->returnsWhy(fopPeriod(), new Filters())['refunds'], 'reason'))->toBe(['talla', 'defecto'])
         ->and(array_column($reader->returnsWhy(fopPeriod(), new Filters(null, null, null, 'form'))['refunds'], 'reason'))->toBe(['talla'])
         ->and(array_column($reader->returnsWhy(fopPeriod(), new Filters(null, null, null, null, 'cod'))['refunds'], 'reason'))->toBe(['defecto']);
+});
+
+// Revisión: un cambio o una devolución nunca tiene su fila del formulario ni «Ya pagó» (OrderController la crea copiando la tienda y
+// el pedido original, nada más). Con «Origen» o «Pago» va con su pedido original, como con el filtro de tienda y como los reembolsos:
+// si no, con «Formulario propio» Dinero no restaba lo que costaron los cambios de esos pedidos y se los llevaba «Shopify».
+it('un cambio y una devolución van con el origen y el pago de su pedido original', function () {
+    // 5: el cambio del 1 (formulario, ya pagó); 6: la devolución del 4 (Shopify, al recibir); los dos con costo de envío
+    foreach ([5 => [1, 'exchange', 'talla'], 6 => [4, 'return', null]] as $id => [$parent, $kind, $reason]) {
+        DB::table('orders')->insert(['id' => $id, 'order_number' => "#{$id}", 'shop_id' => 1, 'city_id' => 10, 'status_id' => 2,
+            'parent_order_id' => $parent, 'is_exchange' => $kind === 'exchange', 'exchange_reason' => $reason,
+            'created_at' => "2026-12-07 10:0{$id}:00", 'updated_at' => '2026-12-07 10:00:00']);
+        DB::table('order_financials')->insert(['order_id' => $id, 'product_id' => 5, 'city_id' => 10, 'created_date' => '2026-12-07',
+            'kind' => $kind, 'outcome' => 'open', 'delivery_cost' => $id, 'computed_at' => '2026-12-07 11:00:00']);
+    }
+    $reader = app(OrderFactsReader::class);
+    $kinds = function (Filters $f) use ($reader) {
+        $out = [];
+        foreach ($reader->facts(fopPeriod(), $f) as $r) {
+            if ($r->kind !== 'normal') {
+                $out[] = $r->kind . ':' . (int) $r->shipping;
+            }
+        }
+        sort($out);
+
+        return $out;
+    };
+    $lossKinds = fn (Filters $f) => collect($reader->losses(fopPeriod(), $f))->where('kind', '!=', 'normal')->pluck('kind')->sort()->values()->all();
+    $exchanges = fn (Filters $f) => array_column($reader->returnsWhy(fopPeriod(), $f)['exchanges'], 'reason');
+
+    expect($kinds(new Filters()))->toBe(['exchange:5', 'return:6'])
+        ->and($kinds(new Filters(null, null, null, 'form')))->toBe(['exchange:5'])
+        ->and($kinds(new Filters(null, null, null, 'shopify')))->toBe(['return:6'])
+        ->and($kinds(new Filters(null, null, null, null, 'prepaid')))->toBe(['exchange:5'])
+        ->and($kinds(new Filters(null, null, null, null, 'cod')))->toBe(['return:6'])
+        ->and($kinds(new Filters(null, null, null, 'form', 'cod')))->toBe([])
+        ->and($lossKinds(new Filters(null, null, null, 'form')))->toBe(['exchange'])
+        ->and($lossKinds(new Filters(null, null, null, null, 'cod')))->toBe(['return'])
+        ->and($exchanges(new Filters(null, null, null, 'form')))->toBe(['talla'])
+        ->and($exchanges(new Filters(null, null, null, 'shopify')))->toBe([]);
+
+    // Los pedidos normales siguen como antes
+    expect(fopIds(new Filters(null, null, null, 'form')))->toBe([0, 1, 2])
+        ->and(fopIds(new Filters(null, null, null, null, 'cod')))->toBe([0, 2, 4]);
 });
