@@ -576,4 +576,14 @@ describe('El formulario sin terminar (5A)', function () {
         expect(StorefrontRules::backUrl('https://otra.com/x', 'https://solobrillo.com/products/x?utm_campaign=1', 'K7P2QX9MHA', $origins))
             ->toBe('https://solobrillo.com/products/x?utm_campaign=1#nvf=K7P2QX9MHA');
     });
+
+    it('al borrar sus datos, de sus direcciones quedan la página y la campaña: nunca el clic de Meta (fbclid) ni nada más', function () {
+        expect(StorefrontRules::campaignOnly('https://solobrillo.com/products/x?utm_campaign=120&fbclid=CLICK123&utm_content=130&ad_id=140&otro=1#nvf=K7P2QX9MHA'))
+            ->toBe('https://solobrillo.com/products/x?utm_campaign=120&utm_content=130&ad_id=140')
+            ->and(StorefrontRules::campaignOnly('https://solobrillo.com/products/x?FBCLID=abc'))->toBe('https://solobrillo.com/products/x')
+            ->and(StorefrontRules::campaignOnly('http://127.0.0.1:8090/landing-de-prueba.html?fbclid=abc'))->toBe('http://127.0.0.1:8090/landing-de-prueba.html')
+            ->and(StorefrontRules::campaignOnly(null))->toBeNull()
+            ->and(StorefrontRules::campaignOnly('javascript:alert(1)'))->toBeNull()
+            ->and(StorefrontRules::campaignOnly('/products/x?fbclid=abc'))->toBeNull();
+    });
 });

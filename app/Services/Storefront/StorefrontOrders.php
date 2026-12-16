@@ -54,7 +54,8 @@ use RuntimeException;
  * El formulario sin terminar (5A, dueño 15/12/2026): el pedido que vuelve con su código (recover, del mismo producto y teléfono)
  * se une a su borrador (draft_id) y, si llega sin las marcas de un anuncio, toma las del borrador para su campaña, su Purchase y
  * «de qué anuncio vino» (no se pierde en «sin campaña»), y sus cookies de Meta si el navegador nuevo no las tiene. Los borradores
- * de esa visita o de ese teléfono se cierran (StorefrontDrafts::ordered). Un reenvío (el mismo pedido) no une nada.
+ * de esa visita o de ese teléfono se cierran (StorefrontDrafts::ordered), también en un reenvío (el mismo pedido), que no une
+ * nada.
  */
 class StorefrontOrders
 {
@@ -90,6 +91,13 @@ class StorefrontOrders
             $before = StorefrontOrder::with('order')->where('phone_last10', $last10)->where('product_id', $product->id)->whereNotNull('order_id')
                 ->where('created_at', '>=', now()->subMinutes(StorefrontRules::SAME_ORDER_MINUTES))->latest('id')->first();
             if ($before && $before->order) {
+                // El formulario sin terminar (5A): un borrador de ese teléfono que haya quedado abierto mientras el primero entraba
+                // se cierra con ese pedido (un reenvío no une nada: el borrador de su código ya quedó unido en el primero)
+                try {
+                    $this->drafts->ordered($before, $before->order, null, is_scalar($in['visitor'] ?? null) ? (string) $in['visitor'] : null, $last10);
+                } catch (\Throwable $e) {
+                    report($e);
+                }
                 // .242 (tienda-4; dueño, 14/12/2026): si trae algo distinto (la foto de su pago, otra oferta, otro lugar u
                 // otra forma de pago), lo nuevo no se pierde: la foto queda en el pedido y la vendedora ve qué cambió
                 $payment = (string) ($in['payment'] ?? (!empty($in['courier']) ? StorefrontOrder::PREPAID : StorefrontOrder::COD));

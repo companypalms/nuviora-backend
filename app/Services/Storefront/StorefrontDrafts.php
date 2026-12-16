@@ -21,10 +21,13 @@ use Illuminate\Support\Facades\DB;
  * automatizaciones para tratar de recuperarlo»; y, a la pregunta 1 de la ficha, «No coloquemos ninguna casilla de permiso»).
  *
  * - Guardar: de quien escribió su nombre (3 letras o más) y un WhatsApp válido, su nombre, su WhatsApp, su oferta, su talla y su
- *   lugar; **nunca la dirección, la cédula ni un pago**. Uno por visitante (o teléfono) y producto, mientras escribe.
+ *   lugar; **nunca la dirección, la cédula ni un pago**. Uno por visitante (o teléfono) y producto, mientras escribe; el que se
+ *   fue y vuelve a escribir sin el código sigue en el suyo (una persona cuenta una vez). Un borrador que llega cuando ese
+ *   teléfono ya pidió ese producto (lo que el pedido trata como el mismo pedido: 30 minutos) no abre otro.
  * - Tocó «CONFIRMAR PEDIDO» y no entró: queda «bloqueado» (necesita ayuda, no un recordatorio) y nunca pasa a «sin terminar».
  * - Cada minuto (tienda:sin-terminar): 15 minutos sin tocarlo y sin pedido = «sin terminar»; un pedido de ese teléfono, por
- *   cualquier lado, lo cierra («pidió»: antes de irse o, si ya se había ido, volvió solo); a los 7 días se borran sus datos.
+ *   cualquier lado, lo cierra («pidió»: antes de irse o, si ya se había ido, volvió solo); a los 7 días se borran sus datos
+ *   (también la visita y el clic del anuncio que va en sus direcciones).
  * - El enlace para volver (/tienda/volver/{código}): a su página, con las marcas de su anuncio y el código después de #. Sus
  *   datos solo se abren en los 30 minutos después de tocarlo, hasta 5 veces (si el código se filtra, a la media hora ya no
  *   abre nada), y nunca traen la dirección: si el número que escribió era de otra persona, esa persona no ve dónde vive.
@@ -64,11 +67,23 @@ final class StorefrontDrafts
             'fbp' => self::cut($in['fbp'] ?? null, 120), 'fbc' => self::cut($in['fbc'] ?? null, 255)];
 
         try {
-            return Cache::lock("tienda-borrador:{$product->id}:{$last10}", 5)->block(3, function () use ($product, $in, $last10, $visitor, $blocked, $fields, $origin) {
+            // El mismo candado que el pedido de ese teléfono y producto (StorefrontOrders::place): mientras el pedido entra, el
+            // borrador espera; y si no alcanza a esperar, no se guarda (el pedido ya va en camino)
+            return Cache::lock("tienda-pedido:{$last10}:{$product->id}", 5)->block(3, function () use ($product, $in, $last10, $visitor, $blocked, $fields, $origin) {
+                // Ya pidió: un borrador que salió con el pedido en camino, o el «no se pudo enviar» de un pedido que sí entró (con
+                // pago móvil, la respuesta se perdió), no abre otro: si no, a los 15 minutos quedaría «sin terminar» o «bloqueado»
+                // sin serlo
+                if ($this->justOrdered($product, $last10)) {
+                    return null;
+                }
+                // el suyo: el de su código; si no, el que sigue escribiendo (de su visita o su teléfono) o, si ya se había ido,
+                // el de su teléfono (vuelve sin el código: sigue en el mismo, no cuenta dos veces)
                 $draft = $this->recovering($product, $in['recover'] ?? null, $last10)
-                    ?? StorefrontDraft::where('product_id', $product->id)->whereIn('status', [StorefrontDraft::ABIERTO, StorefrontDraft::BLOQUEADO])->whereNull('order_id')
+                    ?? StorefrontDraft::where('product_id', $product->id)->whereNull('order_id')->whereNull('erased_at')
                         ->where('created_at', '>=', now()->subDays(StorefrontRules::DRAFT_DAYS))
-                        ->where(fn ($q) => $q->where('phone_last10', $last10)->when($visitor !== null, fn ($q) => $q->orWhere('visitor_id', $visitor)))
+                        ->where(fn ($q) => $q->where(fn ($q) => $q->whereIn('status', [StorefrontDraft::ABIERTO, StorefrontDraft::BLOQUEADO])
+                            ->where(fn ($q) => $q->where('phone_last10', $last10)->when($visitor !== null, fn ($q) => $q->orWhere('visitor_id', $visitor))))
+                            ->orWhere(fn ($q) => $q->where('status', StorefrontDraft::SIN_TERMINAR)->where('phone_last10', $last10)))
                         ->latest('id')->first();
                 if ($draft === null) {
                     return StorefrontDraft::create($fields + $origin + ['product_id' => $product->id, 'code' => $this->newCode(), 'visitor_id' => $visitor,
@@ -91,6 +106,13 @@ final class StorefrontDrafts
         } catch (LockTimeoutException) {
             return null;
         }
+    }
+
+    /** Si ese teléfono ya pidió ese producto por el formulario en los últimos 30 minutos (para el pedido, es el mismo pedido). */
+    private function justOrdered(Product $product, string $last10): bool
+    {
+        return StorefrontOrder::where('phone_last10', $last10)->where('product_id', $product->id)->whereNotNull('order_id')
+            ->where('created_at', '>=', now()->subMinutes(StorefrontRules::SAME_ORDER_MINUTES))->exists();
     }
 
     /** Lo que eligió: la oferta (con sus unidades), la talla y su lugar (a domicilio, su ciudad; por encomienda, su estado). */
@@ -256,8 +278,15 @@ final class StorefrontDrafts
                 $d->forceFill(['status' => StorefrontDraft::SIN_TERMINAR, 'abandoned_at' => $now])->save();
                 $out['abandoned']++;
             });
-        $out['erased'] = StorefrontDraft::whereNull('erased_at')->where('created_at', '<=', $old)
-            ->update(['name' => null, 'phone' => null, 'phone_last10' => null, 'fbp' => null, 'fbc' => null, 'erased_at' => $now, 'updated_at' => $now]);
+        // a los 7 días: su nombre, su WhatsApp, las cookies de Meta y la visita; de sus direcciones, el clic del anuncio (fbclid, el
+        // mismo de fbc) y lo demás que no es la campaña; del sitio de donde vino, solo el sitio. Quedan la página y la campaña
+        StorefrontDraft::whereNull('erased_at')->where('created_at', '<=', $old)->orderBy('id')->limit(500)->get()
+            ->each(function (StorefrontDraft $d) use ($now, &$out) {
+                $d->forceFill(['name' => null, 'phone' => null, 'phone_last10' => null, 'fbp' => null, 'fbc' => null, 'visitor_id' => null,
+                    'landing_url' => StorefrontRules::campaignOnly($d->landing_url), 'page_url' => StorefrontRules::campaignOnly($d->page_url),
+                    'referrer' => $d->referrer !== null ? StorefrontRules::origin($d->referrer) : null, 'erased_at' => $now])->save();
+                $out['erased']++;
+            });
 
         return $out;
     }

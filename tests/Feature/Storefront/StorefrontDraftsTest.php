@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\Orders\OrderIntake;
 use App\Services\Orders\OrderSources;
 use App\Services\Storefront\StorefrontCatalog;
+use App\Services\Storefront\StorefrontDrafts;
 use App\Services\Storefront\StorefrontRules;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -115,6 +116,32 @@ describe('El formulario sin terminar (5A): el borrador', function () {
         expect(StorefrontDraft::count())->toBe(2);
     });
 
+    it('el que se fue y vuelve a escribir sin el código (su teléfono) sigue en el suyo: una persona cuenta una vez', function () {
+        prender5a();
+        guardar5a($this);
+        $this->travel(16)->minutes();
+        $this->artisan('tienda:sin-terminar');
+        $left = StorefrontDraft::sole()->abandoned_at;
+        $this->travel(10)->minutes();
+        guardar5a($this, ['city' => 2]); // vuelve a la página (sin el código), escribe y se va otra vez
+        $this->travel(16)->minutes();
+        $this->artisan('tienda:sin-terminar');
+        $d = StorefrontDraft::sole();
+
+        expect([$d->status, $d->city_id])->toBe(['sin_terminar', 2])->and($d->abandoned_at->equalTo($left))->toBeTrue()
+            ->and(StorefrontDrafts::card([7]))->toMatchArray(['drafts' => 1, 'abandoned' => 1, 'no_message' => 1, 'came_back' => 0]);
+
+        // en ese navegador, otro teléfono es otra persona: otro borrador
+        guardar5a($this, ['phone' => '0424-7654321', 'name' => 'Pedro Gómez']);
+        expect(StorefrontDraft::count())->toBe(2);
+
+        // y si pide (por Shopify), volvió solo: cuenta una vez, como «volvieron solos»
+        pedidoShopify5a('+584141234567', 904);
+        $this->artisan('tienda:sin-terminar');
+        expect(StorefrontDraft::where('phone_last10', '4141234567')->sole()->only(['status', 'order_id']))->toBe(['status' => 'pidio', 'order_id' => 904])
+            ->and(StorefrontDrafts::card([7]))->toMatchArray(['abandoned' => 1, 'came_back' => 1, 'ordered_first' => 0]);
+    });
+
     it('sin un WhatsApp válido o con un nombre de menos de 3 letras, no guarda', function () {
         prender5a();
         guardar5a($this, ['phone' => '0212-5551234'])->assertNoContent();
@@ -220,17 +247,81 @@ describe('El formulario sin terminar (5A): «sin terminar», el pedido y el borr
         expect(StorefrontDraft::sole()->status)->toBe('pidio');
     });
 
+    it('un borrador que llega cuando ese teléfono ya pidió ese producto no abre otro: ni «sin terminar» ni «bloqueado»', function () {
+        prender5a();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        guardar5a($this);
+        pedido5a($this)->assertOk();
+        // corrigió su nombre justo antes de tocar «CONFIRMAR PEDIDO»: ese borrador llega cuando el pedido ya entró
+        $this->travel(2)->seconds();
+        guardar5a($this, ['name' => 'María José Pérez G'])->assertNoContent();
+        // con pago móvil, el pedido entró pero la respuesta se perdió: a los 60 segundos la página dice «no se pudo enviar»
+        $this->travel(60)->seconds();
+        guardar5a($this, ['blocked' => 'send_failed'])->assertNoContent();
+        guardar5a($this, ['blocked' => 'contact', 'visitor' => 'v-otro-navegador'])->assertNoContent();
+        $this->travel(16)->minutes();
+        $this->artisan('tienda:sin-terminar')->assertSuccessful();
+
+        expect(StorefrontDraft::sole()->only(['status', 'order_id', 'name']))->toBe(['status' => 'pidio', 'order_id' => Order::first()->id, 'name' => 'María José Pérez'])
+            ->and(StorefrontDrafts::card([7]))->toMatchArray(['drafts' => 1, 'abandoned' => 0, 'no_message' => 0, 'ordered_first' => 1, 'blocked' => 0]);
+    });
+
+    it('sin borrador antes del pedido, el que llega después tampoco se guarda; otro teléfono sí, y pasada la media hora es otro pedido', function () {
+        prender5a();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        pedido5a($this)->assertOk();
+        $this->travel(2)->seconds();
+        guardar5a($this);
+        expect(StorefrontDraft::count())->toBe(0);
+
+        // en la misma página, otra persona (otro teléfono): sí
+        guardar5a($this, ['phone' => '0424-7654321', 'name' => 'Pedro Gómez']);
+        expect(StorefrontDraft::sole()->phone_last10)->toBe('4247654321');
+
+        // pasados los 30 minutos, el mismo teléfono ya no es el mismo pedido (el formulario haría uno nuevo): sí
+        $this->travel(31)->minutes();
+        guardar5a($this);
+        expect(StorefrontDraft::where('phone_last10', '4141234567')->value('status'))->toBe('abierto');
+    });
+
+    it('el reenvío del mismo pedido cierra con él un borrador de ese teléfono que quedó abierto mientras el primero entraba', function () {
+        prender5a();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        pedido5a($this)->assertOk();
+        $stray = StorefrontDraft::create(['product_id' => 7, 'code' => 'K7P2QX9MHA', 'visitor_id' => 'v-5a', 'phone_last10' => '4141234567', 'phone' => '+584141234567',
+            'name' => 'María José Pérez', 'status' => 'abierto', 'last_activity_at' => now()]);
+        $this->travel(1)->minutes();
+        expect(pedido5a($this)->assertOk()->json('duplicate'))->toBeTrue();
+
+        expect($stray->fresh()->only(['status', 'order_id']))->toBe(['status' => 'pidio', 'order_id' => Order::first()->id])
+            ->and(StorefrontOrder::count())->toBe(1)->and(StorefrontOrder::sole()->draft_id)->toBeNull();
+    });
+
     it('a los 7 días se borran sus datos y la fila queda para los números', function () {
         prender5a();
-        guardar5a($this);
+        guardar5a($this, ['page' => 'https://solobrillo.com/products/solo-brillo?utm_campaign=120200000000001&fbclid=abc&variant=5',
+            'referrer' => 'https://l.facebook.com/l.php?u=https%3A%2F%2Fsolobrillo.com&h=AT0xyz']);
         $this->travel(16)->minutes();
         $this->artisan('tienda:sin-terminar');
         $this->travel(7)->days();
         $this->artisan('tienda:sin-terminar')->assertSuccessful();
         $d = StorefrontDraft::sole();
 
-        expect($d->only(['name', 'phone', 'phone_last10', 'fbp', 'fbc']))->toBe(['name' => null, 'phone' => null, 'phone_last10' => null, 'fbp' => null, 'fbc' => null])
-            ->and($d->erased_at)->not->toBeNull()->and($d->status)->toBe('sin_terminar')->and($d->abandoned_at)->not->toBeNull();
+        expect($d->only(['name', 'phone', 'phone_last10', 'fbp', 'fbc', 'visitor_id']))
+            ->toBe(['name' => null, 'phone' => null, 'phone_last10' => null, 'fbp' => null, 'fbc' => null, 'visitor_id' => null])
+            ->and($d->erased_at)->not->toBeNull()->and($d->status)->toBe('sin_terminar')->and($d->abandoned_at)->not->toBeNull()
+            // el clic de Meta (fbclid, el mismo de fbc) tampoco queda en sus direcciones; la página y su campaña sí, para los números
+            ->and($d->landing_url)->toBe('https://solobrillo.com/products/solo-brillo?utm_campaign=120200000000001&utm_content=120210000000001')
+            ->and($d->page_url)->toBe('https://solobrillo.com/products/solo-brillo?utm_campaign=120200000000001')
+            ->and($d->referrer)->toBe('https://l.facebook.com')
+            ->and(json_encode(DB::table('storefront_drafts')->first()))->not->toContain('fbclid')->not->toContain('v-5a')->not->toContain('AT0xyz');
+
+        // ese navegador vuelve y escribe su WhatsApp: un borrador nuevo (la fila borrada no se une a nadie)
+        guardar5a($this);
+        expect(StorefrontDraft::count())->toBe(2)->and(StorefrontDraft::whereNotNull('erased_at')->sole()->name)->toBeNull();
     });
 });
 

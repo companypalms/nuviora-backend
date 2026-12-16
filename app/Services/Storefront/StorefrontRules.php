@@ -987,6 +987,28 @@ final class StorefrontRules
         return $base['origin'] . ($base['path'] ?? '') . ($q !== '' ? "?{$q}" : '') . ($code !== null && $code !== '' ? "#nvf={$code}" : '');
     }
 
+    /**
+     * El formulario sin terminar, al borrar sus datos (a los 7 días): de una dirección quedan la página y las marcas de la
+     * campaña (utm_…, campaign_id, adset_id y ad_id), para los números. Se va todo lo demás: el fbclid (el mismo clic de Meta
+     * que la cookie fbc, que también se borra), cualquier otro dato y lo que iba después de #. Lo que no es una dirección → null.
+     */
+    public static function campaignOnly(?string $url): ?string
+    {
+        $url = trim((string) $url);
+        $p = $url !== '' ? parse_url($url) : false;
+        if (!is_array($p) || !isset($p['scheme'], $p['host']) || !preg_match('#^https?://#i', $url)) {
+            return null;
+        }
+        $keep = array_values(array_filter(explode('&', (string) ($p['query'] ?? '')), function (string $pair) {
+            $key = strtolower(urldecode(explode('=', $pair, 2)[0]));
+
+            return str_starts_with($key, 'utm_') || in_array($key, ['campaign_id', 'adset_id', 'ad_id'], true);
+        }));
+
+        return strtolower($p['scheme']) . '://' . $p['host'] . (isset($p['port']) ? ':' . (int) $p['port'] : '') . ($p['path'] ?? '')
+            . ($keep !== [] ? '?' . implode('&', $keep) : '');
+    }
+
     /** La firma del momento en que se dibujó el formulario (para saber que no lo mandó un robot al instante). */
     public static function sign(int $ts, string $key): string
     {
