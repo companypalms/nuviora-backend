@@ -8,6 +8,8 @@ use Illuminate\Database\Eloquent\Model;
  * Un mensaje de un cliente que llegó fuera del horario del equipo con «La IA atiende sola» encendida (etapa D de la IA en
  * WhatsApp; las reglas, en App\Services\Attention\NightAttendant), y qué pasó con él. Una sola fila por mensaje. Nunca se borra.
  * candidate: si le tocaba a la IA (un pedido simple de un producto con ficha); el marcador compara solo esos.
+ * scope: de qué etapa es (NightAttendant::NIGHT, la D, de noche; NightAttendant::ALWAYS, la E, «La IA atiende a todos»). Vacío:
+ * de noche (las filas de antes de la etapa E).
  */
 class AttentionAutoReply extends Model
 {
@@ -27,7 +29,7 @@ class AttentionAutoReply extends Model
 
     protected $fillable = ['client_id', 'order_id', 'product_id', 'message_id', 'status', 'reason_code', 'reason', 'signed', 'button', 'batch', 'example',
         'text', 'raw_text', 'item_ids', 'reply_message_id', 'asked_at', 'sent_at', 'follow_due_at', 'followed_at', 'follow', 'follow_to', 'model',
-        'tokens_in', 'tokens_out', 'candidate'];
+        'tokens_in', 'tokens_out', 'candidate', 'scope'];
 
     protected $casts = ['signed' => 'boolean', 'button' => 'boolean', 'example' => 'boolean', 'candidate' => 'boolean', 'item_ids' => 'array', 'asked_at' => 'datetime',
         'sent_at' => 'datetime', 'follow_due_at' => 'datetime', 'followed_at' => 'datetime'];

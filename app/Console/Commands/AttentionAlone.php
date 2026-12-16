@@ -11,12 +11,15 @@ use Illuminate\Console\Command;
  * contestarle a medias), la IA le contesta sola si es un tema marcado y simple, o lo deja para la vendedora al abrir con su
  * porqué. Además, la respuesta que salió y no tuvo contestación en 1 hora de trabajo pasa a su vendedora para que lo llame.
  * Con el interruptor apagado no hay nada que hacer. No muestra nombres ni teléfonos de clientes.
+ *
+ * Etapa E («La IA atiende a todos», AlwaysAttendant): con su interruptor encendido, lo mismo también en horario, con los temas que
+ * el dueño soltó («La IA lo atiende siempre»); y cada 10 minutos el freno por tema.
  */
 class AttentionAlone extends Command
 {
     protected $signature = 'atencion:responder-sola';
 
-    protected $description = 'La IA atiende sola de noche: contesta lo simple con el manual aprobado y deja lo demás para la vendedora al abrir';
+    protected $description = 'La IA atiende sola (de noche, y con «Atiende a todos» también en horario): contesta lo simple con el manual aprobado y deja lo demás para la vendedora';
 
     public function handle(NightAttendant $attendant): int
     {

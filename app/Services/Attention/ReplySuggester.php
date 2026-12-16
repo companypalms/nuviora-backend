@@ -380,6 +380,15 @@ final class ReplySuggester
     }
 
     /**
+     * ¿Este texto pide algo que siempre atiende una persona (NEEDS_PERSON: un robot, una llamada, una queja, un cambio, un pago…)?
+     * Lo usa el freno de la etapa E (AlwaysAttendant) para contar los pases a una persona después de una respuesta.
+     */
+    public static function asksForPerson(string $text): bool
+    {
+        return preg_match(self::NEEDS_PERSON, TheftAlarms::fold($text)) === 1;
+    }
+
+    /**
      * Lo que hizo la vendedora (lo llaman «WhatsApp CRM» y el chat del pedido después de guardar un mensaje nuestro escrito por
      * una persona): la sugerencia del último mensaje del cliente queda «tal cual» si salió el mismo texto, «cambiada» si la
      * vendedora tocó «Usar» o «Editar» y la mandó distinta, e «ignorada» si contestó otra cosa (también una plantilla o un
@@ -447,11 +456,13 @@ final class ReplySuggester
      * La respuesta de la IA para el último mensaje del cliente, ya revisada, sin guardarla: lo que recibe la IA (el manual con
      * $topics, la ficha, el pedido y la conversación, todo tapado), la llamada (o el ejemplo sin clave) y la revisión antes de
      * mostrarla. La usan la sugerencia (etapa C, con los temas aprobados) y la IA que atiende sola de noche (etapa D,
-     * NightAttendant, con $alone y solo los temas que el dueño marcó «La IA puede contestar sola»).
+     * NightAttendant, con $alone y solo los temas que el dueño marcó «La IA puede contestar sola»). La etapa E («La IA atiende a
+     * todos») es la D con los temas que atiende siempre y su propio nombre en la llamada ($format, para «La IA falló N veces hoy»).
      *
      * @return array{status: string, example: bool, text: ?string, raw_text: ?string, reason: ?string, item_ids: list<int>, model: ?string, tokens_in: int, tokens_out: int}
      */
-    public function compose(Client $client, WhatsappMessage $last, Order $order, Product $product, array $facts, bool $example, Collection $topics, bool $alone = false): array
+    public function compose(Client $client, WhatsappMessage $last, Order $order, Product $product, array $facts, bool $example, Collection $topics, bool $alone = false,
+        ?string $format = null): array
     {
         $personal = $this->personal($client, $order);
         [$lines, $context] = $this->conversation($last, $personal);
@@ -469,7 +480,7 @@ final class ReplySuggester
             $usage = ['tokens_in' => 0, 'tokens_out' => 0, 'model' => null];
         } else {
             $usage = $alone
-                ? $this->ai->askWithUsage(self::ALONE_FORMAT, self::INSTRUCTIONS . self::ALONE_RULE, self::SCHEMA, $input, self::TIMEOUT)
+                ? $this->ai->askWithUsage($format ?? self::ALONE_FORMAT, self::INSTRUCTIONS . self::ALONE_RULE, self::SCHEMA, $input, self::TIMEOUT)
                 : $this->ai->askWithUsage('sugerencia_respuesta', self::INSTRUCTIONS, self::SCHEMA, $input, self::TIMEOUT);
             $data = $usage['data'];
         }

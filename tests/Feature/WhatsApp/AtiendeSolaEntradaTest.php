@@ -122,3 +122,40 @@ it('si Meta reenvía el mismo aviso, queda una sola fila', function () {
 
     expect(AttentionAutoReply::count())->toBe(1)->and(DB::table('whatsapp_messages')->where('message_id', 'wamid.N10')->count())->toBe(1);
 });
+
+// La IA en WhatsApp, etapa E («La IA atiende a todos»): con su interruptor encendido, la entrada anota también en horario (y de
+// noche, si «Atiende sola» está apagada), con el alcance «siempre». Sin la clave de la firma, igual no deja rastro.
+describe('etapa E', function () {
+    beforeEach(function () {
+        (require database_path('migrations/2026_12_15_221000_create_attention_manual_runs_table.php'))->up();
+        (require database_path('migrations/2026_12_15_221001_create_attention_manual_items_table.php'))->up();
+        (require database_path('migrations/2026_12_15_235200_create_attention_auto_replies_table.php'))->up(); // suma auto_reply a los temas
+        (require database_path('migrations/2026_12_16_090000_add_always_to_attention.php'))->up();
+        Setting::set(\App\Services\Attention\AlwaysAttendant::SETTING, ['enabled' => true, 'daily' => 300]);
+    });
+
+    it('encendida: en horario anota el mensaje como de la E; de noche, con «Atiende sola» encendida, como de la D', function () {
+        Carbon::setTestNow('2026-12-15 10:00:00');
+        asEntrada(ClienteBase::webhook('wamid.E1', ClienteBase::texto('¿Para cuándo me llega?')));
+        Carbon::setTestNow('2026-12-15 22:00:00');
+        asEntrada(ClienteBase::webhook('wamid.E2', ClienteBase::texto('¿Para cuándo me llega?')));
+        Setting::set(NightAttendant::SETTING, ['enabled' => false, 'daily' => 100]);
+        asEntrada(ClienteBase::webhook('wamid.E3', ClienteBase::texto('¿Para cuándo me llega?')));
+
+        expect(asFila('wamid.E1')->only(['status', 'scope', 'signed']))->toBe(['status' => 'queued', 'scope' => 'always', 'signed' => true])
+            ->and(asFila('wamid.E2')->scope)->toBe('night')
+            ->and(asFila('wamid.E3')->scope)->toBe('always')
+            ->and(BotonBase::textos())->toBe([]);
+    });
+
+    it('apagada en horario, o sin la clave de la firma: no deja rastro', function () {
+        Carbon::setTestNow('2026-12-15 10:00:00');
+        Setting::set(\App\Services\Attention\AlwaysAttendant::SETTING, ['enabled' => false, 'daily' => 300]);
+        asEntrada(ClienteBase::webhook('wamid.E4', ClienteBase::texto('¿Cuándo llega?')));
+        Setting::set(\App\Services\Attention\AlwaysAttendant::SETTING, ['enabled' => true, 'daily' => 300]);
+        config(['services.whatsapp.app_secret' => '']);
+        asEntrada(ClienteBase::webhook('wamid.E5', ClienteBase::texto('¿Cuándo llega?')));
+
+        expect(AttentionAutoReply::count())->toBe(0);
+    });
+});

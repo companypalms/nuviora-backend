@@ -1009,6 +1009,15 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/topics/{item}', [\App\Http\Controllers\AttentionAloneController::class, 'topic'])->whereNumber('item');
     });
 
+    // «IA en WhatsApp» › «Atiende a todos» (etapa E: también en horario, la IA atiende los temas que el dueño suelta, con su
+    // freno por tema): el interruptor general (nace apagado), el tope del día, «La IA lo atiende siempre» tema por tema (todo
+    // queda en la auditoría), el marcador y los frenos. Solo el Admin
+    Route::middleware('role:Admin')->prefix('attention/always')->group(function () {
+        Route::get('/', [\App\Http\Controllers\AttentionAlwaysController::class, 'index']);
+        Route::put('/settings', [\App\Http\Controllers\AttentionAlwaysController::class, 'update']);
+        Route::put('/topics/{item}', [\App\Http\Controllers\AttentionAlwaysController::class, 'topic'])->whereNumber('item');
+    });
+
     // .164: nuestro formulario de pedido en la landing de la tienda (lo público va en routes/tienda.php). Solo el Admin
     Route::middleware('role:Admin')->prefix('store-form')->group(function () {
         Route::get('/', [\App\Http\Controllers\StoreFormController::class, 'index']);

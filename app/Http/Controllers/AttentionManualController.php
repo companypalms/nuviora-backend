@@ -204,6 +204,8 @@ class AttentionManualController extends Controller
             'decided_at' => $i->decided_at?->toIso8601String(),
             // etapa D: «La IA puede contestar sola» (se marca en la pestaña «Atiende sola»)
             'auto_reply' => (bool) ($i->auto_reply ?? false),
+            // etapa E: «La IA lo atiende siempre» (se prende en la pestaña «Atiende a todos»)
+            'always' => (bool) ($i->always ?? false),
         ];
     }
 

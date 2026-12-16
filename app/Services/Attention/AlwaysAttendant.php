@@ -1,0 +1,563 @@
+<?php
+
+namespace App\Services\Attention;
+
+use App\Constants\OrderStatus;
+use App\Http\Controllers\AttentionSuggestionController;
+use App\Models\AttentionAutoReply;
+use App\Models\AttentionManualItem;
+use App\Models\AttentionSuggestion;
+use App\Models\InventoryAuditLog;
+use App\Models\Order;
+use App\Models\Product;
+use App\Models\Setting;
+use App\Models\WhatsappMessage;
+use App\Services\Inventory\Watch\TheftAlarms;
+use App\Services\StoreChat\StoreChatFacts;
+use App\Support\SchemaCheck;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
+
+/**
+ * La IA en WhatsApp, etapa E: «La IA atiende a todos» (proyecto 4; el dueño aprobó la ficha el 15/12/2026 con «apruebo todo»:
+ * guias/trabajo/proyectos-1512/4-ia-primera-linea.md). Lo de la etapa D (NightAttendant), también en horario y de noche, para
+ * todos los clientes, pero SOLO por tema: un tema del «Manual de atención» pasa a «La IA lo atiende siempre» cuando el dueño lo
+ * prende. Se le recomienda prenderlo solo cuando la medición lo justifica: «Listo para soltar» (la meta de la etapa C: las
+ * vendedoras usan su sugerencia tal cual) y que lo que contestó sola de noche (la etapa D) no se cayó más que lo de las vendedoras.
+ *
+ * La decisión de cada mensaje (lo simple, lo que siempre atiende una persona, la revisión, la respuesta aprobada tal cual, el tope,
+ * la hora sin respuesta) es la de la etapa D: NightAttendant, con el alcance «siempre» (NightAttendant::ALWAYS). Aquí vive lo
+ * propio de la E:
+ * - el interruptor general «La IA atiende a todos» (ajuste attention.always): nace APAGADO, con su tope por día y la auditoría
+ *   (ia_atiende_todos_on, _off, _tope);
+ * - tema por tema, «La IA lo atiende siempre» (attention_manual_items.always), con la auditoría (ia_atiende_todos_tema). Al
+ *   prenderlo se guarda lo medido antes (baseline): cuántos pedidos se cayeron, cuántas quejas y cuántos pases a una persona
+ *   hubo después de responder ese tema (lo que respondieron las vendedoras, etapa C, y la IA de noche, etapa D);
+ * - el FRENO por tema (brakes, cada 10 minutos desde atencion:responder-sola): si un tema que atiende la IA empeora contra lo
+ *   medido antes (más pedidos que se caen, más quejas o más pases a una persona), se apaga solo ese tema, queda en la auditoría
+ *   (ia_atiende_todos_freno) y el dueño lo ve en «Tu día» («La IA dejó de atender un tema»). Nunca lo vuelve a prender solo;
+ * - lo que ve el dueño en «IA en WhatsApp» › «Atiende a todos» (AttentionAlwaysController).
+ *
+ * Las reglas que no cambian (las de la D): la IA nunca empieza un contacto (solo responde lo que escribió el cliente, dentro de sus
+ * 24 horas, en texto libre); si pregunta si es un robot, pasa a una vendedora sin contestar eso; nunca dólares ni la tasa, nunca
+ * dice IA ni persona, nunca inventa promesas (sale la respuesta aprobada del tema tal cual); los datos personales van tapados;
+ * la IA nunca confirma ni mueve un pedido (los que cierra el sistema son los del botón de la etapa B, de «Atención automática»,
+ * sin comisión); si el cliente no vuelve a escribir, a la hora de trabajo pasa a su vendedora; la vendedora ve en el chat lo que
+ * respondió sola («Respondida sola»).
+ */
+final class AlwaysAttendant
+{
+    public const SETTING = 'attention.always';
+
+    /** Nace apagada. El tope del día: como mucho tantas consultas a la IA (en horario llegan muchos más mensajes que de noche). */
+    public const DEFAULTS = ['enabled' => false, 'daily' => 300];
+    public const DAILY_MIN = 10;
+    public const DAILY_MAX = 5000;
+
+    /** Su nombre en la llamada a la IA (AiHealth lo cuenta como «la IA que atiende a todos»). */
+    public const FORMAT = 'respuesta_siempre';
+
+    /** Lo que mira el marcador, y lo medido antes de prender un tema. */
+    public const DAYS = 30;
+
+    /** Una conversación larga no es lo simple: como mucho NightAttendant::MAX_PER_CLIENT respuestas solas a un cliente en estas horas. */
+    public const LONG_HOURS = 24;
+
+    // ── El freno por tema (los números de entrada los puso quien programó: esperan el «sí» del dueño) ──────────────────────
+
+    /** Lo que mira el freno: las respuestas del tema de los últimos 7 días (desde que se prendió). */
+    public const BRAKE_DAYS = 7;
+    /**
+     * Un pedido se compara cuando su respuesta tiene al menos 3 días: los que se cancelan lo hacen rápido y los que se entregan
+     * tardan, así que en los primeros días casi todo lo cerrado son cancelaciones y el freno se apagaría sin razón.
+     */
+    public const SETTLE_DAYS = 3;
+    /** Para quejas y pases a una persona: al menos tantas respuestas de la IA con el tema. */
+    public const MIN_ANSWERS = 20;
+    /** Para los pedidos que se caen: al menos tantos pedidos ya cerrados (entregados, cancelados o rechazados). */
+    public const MIN_CLOSED = 15;
+    /** Cuánto peor que antes para apagarlo (puntos del porcentaje). */
+    public const LOST_POINTS = 10;
+    public const COMPLAINT_POINTS = 5;
+    public const HANDOFF_POINTS = 15;
+    /** Y al menos tantas quejas (una o dos pueden pasar siempre). */
+    public const COMPLAINT_MIN = 3;
+    /** Lo medido antes de un tema vale con al menos tantas respuestas (o pedidos cerrados); si no, lo general; si no, el de entrada. */
+    public const BASE_MIN = 10;
+    /** Los de entrada, si todavía no hay nada medido (en %). */
+    public const DEFAULT_COMPLAINT = 5;
+    public const DEFAULT_HANDOFF = 40;
+    /** Cada cuánto mira el freno. */
+    public const BRAKE_EVERY_MINUTES = 10;
+
+    /** Lo de noche que ya se cayó más que lo de las vendedoras: no se recomienda soltarlo (los mismos puntos del freno). */
+    public const NIGHT_MIN_CLOSED = 10;
+
+    /**
+     * Una queja después de una respuesta (sin acentos ni mayúsculas): lo de las quejas que ya frena la etapa C (needsPerson) y
+     * lo que dice un cliente al que le contestaron otra cosa («no te pregunté eso», «nadie me responde»).
+     */
+    private const COMPLAINT = '/\b(?:quej\w*|reclam\w*|molest\w*|estaf\w*|enojad\w*|arrech\w*|pesim[oa]s?|horrible|indignad\w*|denunci\w*|robo|robaron'
+        . '|mal servicio|no sirve|no funciona|no entiendo|no entendi|no (?:te|le|les) pregunte|eso no (?:es|fue) lo que|no me (?:respond\w*|contest\w*)'
+        . '|nadie (?:me )?(?:respond\w*|contest\w*)|que fastidio|ladron\w*|mentira\w*|mentiros\w*)\b/u';
+
+    /** Los porqués del freno, para el dueño. */
+    public const BRAKE_KINDS = ['lost' => 'Se cayeron más pedidos', 'complaints' => 'Más quejas', 'handoffs' => 'Más pases a una persona'];
+
+    // ── El interruptor y el tope (los cambia el dueño en «IA en WhatsApp» › «Atiende a todos») ──────────────────────────
+
+    /** @return array{enabled: bool, daily: int} */
+    public static function settings(): array
+    {
+        try {
+            $raw = SchemaCheck::hasTable('settings') ? Setting::get(self::SETTING) : null;
+        } catch (\Throwable) {
+            $raw = null;
+        }
+        $raw = is_array($raw) ? $raw : [];
+
+        return ['enabled' => (bool) ($raw['enabled'] ?? self::DEFAULTS['enabled']), 'daily' => self::daily($raw['daily'] ?? self::DEFAULTS['daily'])];
+    }
+
+    public static function on(): bool
+    {
+        return self::settings()['enabled'] && SchemaCheck::hasColumn('attention_manual_items', 'always');
+    }
+
+    /** Lo que cambia el dueño (lo que no viene queda como estaba). Cada cambio queda en la auditoría. */
+    public static function save(array $changes): array
+    {
+        $before = self::settings();
+        $after = [
+            'enabled' => array_key_exists('enabled', $changes) ? (bool) $changes['enabled'] : $before['enabled'],
+            'daily' => array_key_exists('daily', $changes) ? self::daily($changes['daily']) : $before['daily'],
+        ];
+        if ($after === $before) {
+            return $after;
+        }
+        Setting::set(self::SETTING, $after);
+        if ($after['enabled'] !== $before['enabled']) {
+            self::audit($after['enabled'] ? 'ia_atiende_todos_on' : 'ia_atiende_todos_off', 'setting', null, ['on' => $before['enabled']], ['on' => $after['enabled']]);
+            if (!$after['enabled']) {
+                NightAttendant::dropQueued(NightAttendant::ALWAYS); // lo que esperaba no sale: queda para la vendedora, como antes
+            }
+        }
+        if ($after['daily'] !== $before['daily']) {
+            self::audit('ia_atiende_todos_tope', 'setting', null, ['daily' => $before['daily']], ['daily' => $after['daily']]);
+        }
+
+        return $after;
+    }
+
+    /**
+     * «La IA lo atiende siempre» de un tema del manual. Las mismas condiciones que «La IA puede contestar sola» de la etapa D (un
+     * tema aprobado o corregido, con respuesta para el cliente). Al prenderlo se guarda lo medido antes (para el freno). El dueño
+     * decide: se puede prender aunque todavía no esté «Listo para soltar» (la pantalla se lo pregunta antes). Queda en la auditoría.
+     *
+     * @return string|null por qué no se puede (null: hecho)
+     */
+    public static function setTopic(AttentionManualItem $item, bool $on, ?int $by = null): ?string
+    {
+        if (!SchemaCheck::hasColumn('attention_manual_items', 'always')) {
+            return 'Falta actualizar la base de datos (la migración de la etapa E).';
+        }
+        if ($on && !in_array($item->status, [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED], true)) {
+            return 'Primero aprueba (o corrige) el tema en «Manual de atención».';
+        }
+        if ($on && !in_array($item->kind, AttentionManualItem::AUTO_KINDS, true)) {
+            return 'Solo los temas de «Lo que más preguntan» y «Lo que frena la compra» tienen una respuesta para el cliente.';
+        }
+        if ($on && ReplySuggester::answerOf($item) === '') {
+            return 'El tema no tiene una respuesta aprobada.';
+        }
+        if ((bool) $item->always === $on) {
+            return null;
+        }
+        $ready = $on ? self::readiness($item)['state'] : null;
+        $item->forceFill(['always' => $on, 'always_by' => $by, 'always_at' => now()] + ($on ? ['always_baseline' => self::baseline($item)] : []))->save();
+        self::audit('ia_atiende_todos_tema', 'attention_manual_item', (int) $item->id, ['on' => !$on], ['on' => $on] + ($on ? ['ready' => $ready === 'ready'] : []),
+            mb_substr((string) $item->topic, 0, 200));
+
+        return null;
+    }
+
+    /** Un tema que deja de estar aprobado en el manual pierde también «La IA lo atiende siempre» (lo llama NightAttendant::unapproved). */
+    public static function unapproved(AttentionManualItem $item): void
+    {
+        if (!SchemaCheck::hasColumn('attention_manual_items', 'always') || !$item->always) {
+            return;
+        }
+        $item->forceFill(['always' => false, 'always_at' => now()])->save();
+        self::audit('ia_atiende_todos_tema', 'attention_manual_item', (int) $item->id, ['on' => true], ['on' => false],
+            'Dejó de estar aprobado en el manual: la IA ya no lo atiende siempre.');
+    }
+
+    /** Los temas que la IA atiende siempre, de este producto o para todos (los más vistos primero). */
+    public static function topics(int $productId): Collection
+    {
+        if (!SchemaCheck::hasColumn('attention_manual_items', 'always')) {
+            return collect();
+        }
+
+        return AttentionManualItem::whereIn('status', [AttentionManualItem::APPROVED, AttentionManualItem::CORRECTED])
+            ->whereIn('kind', AttentionManualItem::AUTO_KINDS)->where('always', true)
+            ->where(fn ($q) => $q->whereNull('product_id')->orWhere('product_id', $productId))
+            ->orderByDesc('seen')->orderBy('id')->limit(ReplySuggester::MAX_TOPICS)->get()
+            ->filter(fn (AttentionManualItem $t) => ReplySuggester::answerOf($t) !== '')->values();
+    }
+
+    private static function daily(mixed $value): int
+    {
+        return min(self::DAILY_MAX, max(self::DAILY_MIN, (int) $value));
+    }
+
+    private static function audit(string $action, string $type, ?int $id, array $before, array $after, ?string $reason = null): void
+    {
+        try {
+            InventoryAuditLog::record($action, $type, $id, $before, $after, $reason);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    // ── «Listo para soltar» ─────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Cómo está un tema para la etapa E (la guía del dueño; no la necesita para funcionar):
+     * - on: la IA lo atiende siempre;
+     * - braked: el freno lo apagó solo (y el dueño no lo volvió a prender);
+     * - worse: de noche (etapa D) la IA lo contestó y esos pedidos se cayeron más que los de las vendedoras: no se recomienda;
+     * - ready: «Listo para soltar»: las vendedoras usan su sugerencia tal cual (la meta de la etapa C) y de noche no se cayó más;
+     * - measuring: todavía no llega a la meta de la etapa C.
+     *
+     * @param  array|null  $c  lo de la etapa C para este tema (used, edited, ignored); null: se mide aquí
+     * @param  array|null  $general  los pedidos de las vendedoras (generalLost); null: se mide aquí
+     * @return array{state: string, suggestions: array, night: array}
+     */
+    public static function readiness(AttentionManualItem $item, ?array $c = null, ?array $general = null): array
+    {
+        $c ??= (SchemaCheck::hasTable('attention_suggestions') ? AttentionSuggestionController::measure()['by_topic'][$item->id] ?? null : null)
+            ?? ['used' => 0, 'edited' => 0, 'ignored' => 0];
+        $c = ['used' => (int) ($c['used'] ?? 0), 'edited' => (int) ($c['edited'] ?? 0), 'ignored' => (int) ($c['ignored'] ?? 0)];
+        $night = self::nightOf((int) $item->id);
+        $general ??= self::generalLost();
+        $worse = $night['closed'] >= self::NIGHT_MIN_CLOSED && $general['rate'] !== null && self::rate($night['lost'], $night['closed']) >= $general['rate'] + self::LOST_POINTS;
+        $readyC = AttentionSuggestionController::ready($c);
+        $state = match (true) {
+            (bool) $item->always => 'on',
+            $item->always_brake_at !== null && ($item->always_at === null || $item->always_brake_at->gte($item->always_at)) => 'braked',
+            $worse => 'worse',
+            $readyC => 'ready',
+            default => 'measuring',
+        };
+
+        return ['state' => $state, 'suggestions' => $c + ['ready' => $readyC], 'night' => $night + ['worse' => $worse]];
+    }
+
+    /**
+     * Lo que contestó sola de noche (etapa D) con este tema en los últimos DAYS días, y qué pasó con esos pedidos (los que ya
+     * tienen SETTLE_DAYS días: los de antes todavía van en camino).
+     *
+     * @return array{sent: int, orders: int, closed: int, delivered: int, lost: int}
+     */
+    public static function nightOf(int $itemId): array
+    {
+        $out = ['sent' => 0, 'orders' => 0, 'closed' => 0, 'delivered' => 0, 'lost' => 0];
+        if (!SchemaCheck::hasTable('attention_auto_replies')) {
+            return $out;
+        }
+        $rows = NightAttendant::ofScope(AttentionAutoReply::where('status', AttentionAutoReply::SENT)->where('sent_at', '>=', now()->subDays(self::DAYS)), NightAttendant::NIGHT)
+            ->get(['id', 'order_id', 'item_ids', 'sent_at'])->filter(fn ($r) => self::cites($r->item_ids, $itemId));
+        $settled = $rows->filter(fn ($r) => $r->sent_at && $r->sent_at->lte(now()->subDays(self::SETTLE_DAYS)));
+        $after = NightAttendant::outcomes($settled->pluck('order_id')->filter()->unique()->values()->all());
+
+        return ['sent' => $rows->count(), 'orders' => $after['orders'], 'closed' => $after['delivered'] + $after['lost'], 'delivered' => $after['delivered'], 'lost' => $after['lost']];
+    }
+
+    /**
+     * Los pedidos de las vendedoras: de los que se hicieron en los últimos DAYS días (y tienen al menos SETTLE_DAYS), cuántos ya
+     * cerraron y cuántos se cancelaron o rechazaron. Es «lo de antes» cuando un tema todavía no tiene suficiente medido.
+     *
+     * @return array{closed: int, lost: int, rate: ?float}
+     */
+    public static function generalLost(): array
+    {
+        $byStatus = Order::query()->where('orders.created_at', '>=', now()->subDays(self::DAYS + self::SETTLE_DAYS))->where('orders.created_at', '<=', now()->subDays(self::SETTLE_DAYS))
+            ->join('statuses', 'statuses.id', '=', 'orders.status_id')
+            ->whereIn('statuses.description', [OrderStatus::ENTREGADO, OrderStatus::CANCELADO, OrderStatus::RECHAZADO])
+            ->selectRaw('statuses.description AS s, COUNT(*) AS n')->groupBy('statuses.description')->pluck('n', 's');
+        $lost = (int) ($byStatus[OrderStatus::CANCELADO] ?? 0) + (int) ($byStatus[OrderStatus::RECHAZADO] ?? 0);
+        $closed = $lost + (int) ($byStatus[OrderStatus::ENTREGADO] ?? 0);
+
+        return ['closed' => $closed, 'lost' => $lost, 'rate' => $closed >= self::BASE_MIN ? self::rate($lost, $closed) : null];
+    }
+
+    // ── Lo medido antes y el freno ──────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Lo medido ANTES de prender un tema (se guarda en always_baseline y no cambia hasta que se vuelva a prender): después de
+     * responder ese tema (lo que respondieron las vendedoras con su sugerencia en la etapa C, y la IA de noche en la etapa D, en
+     * los últimos DAYS días):
+     * - lost: de esos pedidos ya cerrados, cuántos se cancelaron o rechazaron (con pocos, los de todas las vendedoras);
+     * - complaints: en cuántas respuestas el cliente se quejó después, en 24 horas;
+     * - handoffs: en cuántas el cliente pidió después algo que siempre atiende una persona (un robot, una llamada, un pago, un
+     *   cambio…: ReplySuggester::asksForPerson), en 24 horas.
+     * Con menos de BASE_MIN, lo de todos los temas; si tampoco alcanza, el número de entrada (DEFAULT_*). Cada uno dice de dónde salió.
+     */
+    public static function baseline(AttentionManualItem $item): array
+    {
+        $topic = self::measure(self::beforeAnswers((int) $item->id));
+        $all = null;
+        $general = fn () => $all ??= self::measure(self::beforeAnswers(null));
+
+        if ($topic['closed'] >= self::BASE_MIN) {
+            $lost = ['closed' => $topic['closed'], 'lost' => $topic['lost'], 'rate' => self::rate($topic['lost'], $topic['closed']), 'source' => 'topic'];
+        } else {
+            $g = self::generalLost();
+            $lost = ['closed' => $g['closed'], 'lost' => $g['lost'], 'rate' => $g['rate'], 'source' => $g['rate'] !== null ? 'sellers' : 'none'];
+        }
+        $pick = function (string $key, int $default) use ($topic, $general) {
+            if ($topic['answers'] >= self::BASE_MIN) {
+                return ['answers' => $topic['answers'], 'n' => $topic[$key], 'rate' => self::rate($topic[$key], $topic['answers']), 'source' => 'topic'];
+            }
+            $g = $general();
+            if ($g['answers'] >= self::BASE_MIN) {
+                return ['answers' => $g['answers'], 'n' => $g[$key], 'rate' => self::rate($g[$key], $g['answers']), 'source' => 'general'];
+            }
+
+            return ['answers' => 0, 'n' => 0, 'rate' => (float) $default, 'source' => 'default'];
+        };
+
+        return ['at' => now()->toIso8601String(), 'lost' => $lost, 'complaints' => $pick('complaints', self::DEFAULT_COMPLAINT),
+            'handoffs' => $pick('handoffs', self::DEFAULT_HANDOFF)];
+    }
+
+    /**
+     * Lo de AHORA de un tema que la IA atiende siempre: sus respuestas (alcance «siempre») de los últimos BRAKE_DAYS días desde que
+     * se prendió; para los pedidos que se caen, las que tienen al menos SETTLE_DAYS días.
+     *
+     * @return array{answers: int, complaints: int, handoffs: int, closed: int, lost: int}
+     */
+    public static function current(AttentionManualItem $item): array
+    {
+        $empty = ['answers' => 0, 'complaints' => 0, 'handoffs' => 0, 'closed' => 0, 'lost' => 0];
+        if (!$item->always_at || !SchemaCheck::hasColumn('attention_auto_replies', 'scope')) {
+            return $empty;
+        }
+        $from = Carbon::parse($item->always_at)->max(now()->subDays(self::BRAKE_DAYS + self::SETTLE_DAYS));
+        $rows = AttentionAutoReply::where('status', AttentionAutoReply::SENT)->where('scope', NightAttendant::ALWAYS)->where('sent_at', '>=', $from)
+            ->get(['id', 'client_id', 'order_id', 'item_ids', 'reply_message_id', 'sent_at'])->filter(fn ($r) => self::cites($r->item_ids, (int) $item->id));
+        $recentFrom = Carbon::parse($item->always_at)->max(now()->subDays(self::BRAKE_DAYS));
+        $answers = fn (Collection $rs) => $rs->map(fn ($r) => ['client_id' => (int) $r->client_id, 'order_id' => $r->order_id ? (int) $r->order_id : null,
+            'reply_id' => (int) $r->reply_message_id, 'at' => $r->sent_at])->values();
+        $recent = self::measure($answers($rows->filter(fn ($r) => $r->sent_at->gte($recentFrom))));
+        $settled = self::measure($answers($rows->filter(fn ($r) => $r->sent_at->lte(now()->subDays(self::SETTLE_DAYS)))));
+
+        return ['answers' => $recent['answers'], 'complaints' => $recent['complaints'], 'handoffs' => $recent['handoffs'], 'closed' => $settled['closed'], 'lost' => $settled['lost']];
+    }
+
+    /**
+     * ¿Empeoró? Devuelve el porqué del freno (null: sigue). Lo primero que pasa su raya:
+     * - lost: al menos MIN_CLOSED pedidos cerrados y LOST_POINTS puntos más de caídos que antes;
+     * - complaints: al menos MIN_ANSWERS respuestas, COMPLAINT_MIN quejas y COMPLAINT_POINTS puntos más que antes;
+     * - handoffs: al menos MIN_ANSWERS respuestas y HANDOFF_POINTS puntos más de pases a una persona que antes.
+     */
+    public static function verdict(array $base, array $now): ?array
+    {
+        $lostBase = $base['lost']['rate'] ?? null;
+        if ($lostBase !== null && $now['closed'] >= self::MIN_CLOSED && self::rate($now['lost'], $now['closed']) >= $lostBase + self::LOST_POINTS) {
+            return ['kind' => 'lost', 'before' => $lostBase, 'after' => self::rate($now['lost'], $now['closed']), 'n' => $now['lost'], 'of' => $now['closed'],
+                'source' => $base['lost']['source'] ?? 'topic'];
+        }
+        $complaintBase = (float) ($base['complaints']['rate'] ?? self::DEFAULT_COMPLAINT);
+        if ($now['answers'] >= self::MIN_ANSWERS && $now['complaints'] >= self::COMPLAINT_MIN
+            && self::rate($now['complaints'], $now['answers']) >= $complaintBase + self::COMPLAINT_POINTS) {
+            return ['kind' => 'complaints', 'before' => $complaintBase, 'after' => self::rate($now['complaints'], $now['answers']), 'n' => $now['complaints'],
+                'of' => $now['answers'], 'source' => $base['complaints']['source'] ?? 'default'];
+        }
+        $handoffBase = (float) ($base['handoffs']['rate'] ?? self::DEFAULT_HANDOFF);
+        if ($now['answers'] >= self::MIN_ANSWERS && self::rate($now['handoffs'], $now['answers']) >= $handoffBase + self::HANDOFF_POINTS) {
+            return ['kind' => 'handoffs', 'before' => $handoffBase, 'after' => self::rate($now['handoffs'], $now['answers']), 'n' => $now['handoffs'],
+                'of' => $now['answers'], 'source' => $base['handoffs']['source'] ?? 'default'];
+        }
+
+        return null;
+    }
+
+    /** El porqué del freno en palabras, para el dueño (en «Tu día» y en la pantalla). */
+    public static function brakeText(array $v): string
+    {
+        $pct = fn (float $x) => number_format($x, 0, ',', '.') . ' %';
+        $where = match ($v['source'] ?? '') {
+            'topic' => 'con este tema',
+            'sellers' => 'de todos los pedidos de las vendedoras',
+            'general' => 'con todos los temas',
+            default => 'el número de entrada, sin nada medido',
+        };
+
+        return match ($v['kind']) {
+            'lost' => "Se cayeron más pedidos: de los {$v['of']} pedidos ya cerrados que atendió la IA con este tema, se cancelaron o rechazaron {$v['n']} ({$pct($v['after'])}); "
+                . "antes, {$pct($v['before'])} ({$where}).",
+            'complaints' => "Más quejas: después de {$v['of']} respuestas de la IA con este tema, {$v['n']} clientes se quejaron ({$pct($v['after'])}); antes, {$pct($v['before'])} ({$where}).",
+            default => "Más pases a una persona: después de {$v['of']} respuestas de la IA con este tema, {$v['n']} clientes pidieron algo que atiende una persona "
+                . "(una llamada, un pago, un cambio, un robot…: {$pct($v['after'])}); antes, {$pct($v['before'])} ({$where}).",
+        };
+    }
+
+    /**
+     * El freno: cada BRAKE_EVERY_MINUTES (lo llama NightAttendant::run), cada tema que la IA atiende siempre se compara con lo
+     * medido antes de prenderlo. Si empeoró, se apaga SOLO ese tema (always = false, con su porqué), queda en la auditoría y sale
+     * en «Tu día» («La IA dejó de atender un tema»). Nunca lo vuelve a prender: eso lo decide el dueño.
+     *
+     * @param  bool  $force  sin esperar los 10 minutos (las pruebas)
+     * @return list<int> los temas que se apagaron
+     */
+    public static function brakes(bool $force = false): array
+    {
+        if (!SchemaCheck::hasColumn('attention_manual_items', 'always') || !SchemaCheck::hasColumn('attention_auto_replies', 'scope') || !self::on()) {
+            return []; // apagada, la IA no atiende ningún tema: no hay nada que frenar
+        }
+        if (!$force && !Cache::add('attention-always-brakes', true, self::BRAKE_EVERY_MINUTES * 60)) {
+            return [];
+        }
+        $braked = [];
+        foreach (AttentionManualItem::where('always', true)->orderBy('id')->get() as $item) {
+            try {
+                $base = is_array($item->always_baseline) && isset($item->always_baseline['lost']) ? $item->always_baseline : null;
+                if ($base === null) {
+                    $base = self::baseline($item);
+                    $item->forceFill(['always_baseline' => $base])->save();
+                }
+                $v = self::verdict($base, self::current($item));
+                if ($v === null) {
+                    continue;
+                }
+                $text = self::brakeText($v);
+                $item->forceFill(['always' => false, 'always_brake_at' => now(), 'always_brake' => $v + ['text' => $text]])->save();
+                self::audit('ia_atiende_todos_freno', 'attention_manual_item', (int) $item->id, ['on' => true], ['on' => false, 'kind' => $v['kind']],
+                    mb_substr("«{$item->topic}»: {$text}", 0, 1000));
+                $braked[] = (int) $item->id;
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return $braked;
+    }
+
+    /**
+     * Para «Tu día»: los temas que el freno apagó hoy (hora de Venezuela), con su porqué.
+     *
+     * @return list<array{id: int, topic: string, product: ?string, text: string}>
+     */
+    public static function brakesToday(CarbonImmutable|Carbon|null $now = null): array
+    {
+        if (!SchemaCheck::hasColumn('attention_manual_items', 'always_brake_at')) {
+            return [];
+        }
+        $start = ($now ?? now())->copy()->startOfDay();
+        $items = AttentionManualItem::where('always_brake_at', '>=', $start)->orderBy('always_brake_at')->get();
+        $names = self::productNames($items->pluck('product_id')->filter()->unique()->all());
+
+        return $items->map(fn (AttentionManualItem $i) => ['id' => (int) $i->id, 'topic' => (string) $i->topic,
+            'product' => $i->product_id ? ($names[$i->product_id] ?? null) : null, 'text' => (string) ($i->always_brake['text'] ?? '')])->values()->all();
+    }
+
+    /**
+     * Las respuestas a un tema ANTES de la etapa E (en los últimos DAYS días): las de las vendedoras con la sugerencia del tema
+     * (etapa C: la usaron, la cambiaron o la ignoraron y contestaron otra cosa: igual contestó una persona) y las de la IA de noche
+     * (etapa D). $itemId null: de todos los temas (y las sugerencias sin tema).
+     *
+     * @return Collection<int, array{client_id: int, order_id: ?int, reply_id: int, at: \Carbon\CarbonInterface}>
+     */
+    private static function beforeAnswers(?int $itemId): Collection
+    {
+        $since = now()->subDays(self::DAYS);
+        $out = collect();
+        if (SchemaCheck::hasTable('attention_suggestions')) {
+            $rows = AttentionSuggestion::where('created_at', '>=', $since)->where('status', AttentionSuggestion::READY)
+                ->whereIn('outcome', [AttentionSuggestion::USED, AttentionSuggestion::EDITED, AttentionSuggestion::IGNORED])->whereNotNull('reply_message_id')
+                ->get(['id', 'client_id', 'order_id', 'item_ids', 'reply_message_id', 'outcome_at', 'created_at']);
+            foreach ($rows as $r) {
+                if ($itemId === null || self::cites($r->item_ids, $itemId)) {
+                    $out->push(['client_id' => (int) $r->client_id, 'order_id' => $r->order_id ? (int) $r->order_id : null, 'reply_id' => (int) $r->reply_message_id,
+                        'at' => $r->outcome_at ?? $r->created_at]);
+                }
+            }
+        }
+        if (SchemaCheck::hasTable('attention_auto_replies')) {
+            $rows = NightAttendant::ofScope(AttentionAutoReply::where('status', AttentionAutoReply::SENT)->where('sent_at', '>=', $since), NightAttendant::NIGHT)
+                ->whereNotNull('reply_message_id')->get(['id', 'client_id', 'order_id', 'item_ids', 'reply_message_id', 'sent_at']);
+            foreach ($rows as $r) {
+                if ($itemId === null || self::cites($r->item_ids, $itemId)) {
+                    $out->push(['client_id' => (int) $r->client_id, 'order_id' => $r->order_id ? (int) $r->order_id : null, 'reply_id' => (int) $r->reply_message_id,
+                        'at' => $r->sent_at]);
+                }
+            }
+        }
+
+        return $out->filter(fn ($a) => $a['at'] !== null)->values();
+    }
+
+    /**
+     * Lo que pasó después de unas respuestas: cuántas tuvieron una queja o un pedido de una persona del cliente en las 24 horas
+     * siguientes (mirando lo que escribió después de la respuesta), y de sus pedidos con la respuesta de al menos SETTLE_DAYS
+     * días, cuántos cerraron y cuántos se cayeron (cada pedido cuenta una vez).
+     *
+     * @param  Collection<int, array{client_id: int, order_id: ?int, reply_id: int, at: \Carbon\CarbonInterface}>  $answers
+     * @return array{answers: int, complaints: int, handoffs: int, closed: int, lost: int}
+     */
+    private static function measure(Collection $answers): array
+    {
+        $out = ['answers' => $answers->count(), 'complaints' => 0, 'handoffs' => 0, 'closed' => 0, 'lost' => 0];
+        if ($answers->isEmpty()) {
+            return $out;
+        }
+        $after = WhatsappMessage::whereIn('client_id', $answers->pluck('client_id')->unique()->values()->all())->where('is_from_client', true)
+            ->where('id', '>', (int) $answers->min('reply_id'))->where('created_at', '>=', Carbon::parse($answers->min('at')))
+            ->where('created_at', '<=', Carbon::parse($answers->max('at'))->addHours(ReplySuggester::WINDOW_HOURS))
+            ->whereNotNull('body')->orderBy('id')->get(['id', 'client_id', 'body', 'created_at'])->groupBy('client_id');
+        foreach ($answers as $a) {
+            $until = Carbon::parse($a['at'])->addHours(ReplySuggester::WINDOW_HOURS);
+            $complaint = $handoff = false;
+            foreach ($after->get($a['client_id'], collect()) as $m) {
+                if ((int) $m->id <= $a['reply_id'] || ($m->created_at && $m->created_at->gt($until))) {
+                    continue;
+                }
+                $text = TheftAlarms::fold((string) $m->body);
+                $complaint = $complaint || preg_match(self::COMPLAINT, $text) === 1;
+                $handoff = $handoff || ReplySuggester::asksForPerson((string) $m->body);
+            }
+            $out['complaints'] += (int) $complaint;
+            $out['handoffs'] += (int) $handoff;
+        }
+        $settled = $answers->filter(fn ($a) => Carbon::parse($a['at'])->lte(now()->subDays(self::SETTLE_DAYS)))->pluck('order_id')->filter()->unique()->values()->all();
+        $o = NightAttendant::outcomes($settled);
+        $out['closed'] = $o['delivered'] + $o['lost'];
+        $out['lost'] = $o['lost'];
+
+        return $out;
+    }
+
+    /** ¿La fila cita ese tema? (item_ids, una lista de números) */
+    private static function cites(mixed $ids, int $itemId): bool
+    {
+        return in_array($itemId, array_map('intval', (array) $ids), true);
+    }
+
+    /** El porcentaje, con un decimal (0 sin nada). */
+    public static function rate(int $n, int $of): float
+    {
+        return $of > 0 ? round($n * 100 / $of, 1) : 0.0;
+    }
+
+    /** @return array<int, string> */
+    public static function productNames(array $ids): array
+    {
+        $ids = array_values(array_filter($ids));
+
+        return $ids === [] ? [] : Product::whereIn('id', $ids)->get()->mapWithKeys(fn (Product $p) => [$p->id => StoreChatFacts::name($p)])->all();
+    }
+}

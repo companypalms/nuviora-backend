@@ -25,6 +25,8 @@ use Illuminate\Http\Request;
  *   pasaron a una persona y qué pasó después con esos pedidos), los temas aprobados con «La IA puede contestar sola» y, como
  *   guía, cuánto los usaron tal cual las vendedoras en la etapa C, y lo último que pasó.
  * - PUT settings: prender o apagar y cambiar el tope. PUT topics/{item}: marcar o desmarcar un tema. Todo queda en la auditoría.
+ * Desde la etapa E («Atiende a todos», AttentionAlwaysController), aquí se cuenta solo lo de la D (NightAttendant::NIGHT): lo que
+ * contestó con un tema que la IA atiende siempre cuenta allá. Cada tema dice si además lo atiende siempre.
  */
 class AttentionAloneController extends Controller
 {
@@ -73,12 +75,12 @@ class AttentionAloneController extends Controller
             'secret' => WebhookSignature::hasSecret(),
             'hours' => ['from' => DeliveryQuestion::TEAM_FROM, 'to' => DeliveryQuestion::TEAM_TO, 'off_now' => NightAttendant::offHours()],
             'marked' => collect($topics)->where('on', true)->count(),
-            'today' => $this->today() + ['daily' => $settings['daily']],
+            'today' => self::today() + ['daily' => $settings['daily']],
             'days' => NightAttendant::DAYS,
             'goal' => ['uses' => AttentionSuggestionController::READY_USES, 'rate' => AttentionSuggestionController::READY_RATE],
             'score' => NightAttendant::score(),
             'topics' => $topics,
-            'recent' => $this->recent(),
+            'recent' => self::recent(),
         ];
     }
 
@@ -98,7 +100,8 @@ class AttentionAloneController extends Controller
         $byTopic = SchemaCheck::hasTable('attention_suggestions') ? AttentionSuggestionController::measure()['by_topic'] : [];
         $sent = [];
         if (SchemaCheck::hasTable('attention_auto_replies')) {
-            foreach (AttentionAutoReply::where('status', AttentionAutoReply::SENT)->where('created_at', '>=', now()->subDays(NightAttendant::DAYS))->pluck('item_ids') as $ids) {
+            $rows = AttentionAutoReply::where('status', AttentionAutoReply::SENT)->where('created_at', '>=', now()->subDays(NightAttendant::DAYS));
+            foreach (NightAttendant::ofScope($rows, NightAttendant::NIGHT)->pluck('item_ids') as $ids) {
                 foreach (array_unique(array_map('intval', (array) $ids)) as $id) {
                     $sent[$id] = ($sent[$id] ?? 0) + 1;
                 }
@@ -117,19 +120,22 @@ class AttentionAloneController extends Controller
                 'answer' => \App\Services\Attention\ReplySuggester::answerOf($i),
                 'on' => (bool) $i->auto_reply,
                 'on_at' => $i->auto_reply_at?->toIso8601String(),
+                // etapa E: además la atiende siempre (también en horario), en «Atiende a todos»
+                'always' => (bool) ($i->always ?? false),
                 'suggestions' => $c + ['ready' => AttentionSuggestionController::ready($c)],
                 'sent' => (int) ($sent[$i->id] ?? 0),
             ];
         })->values()->all();
     }
 
-    /** Lo último que pasó (sin datos del cliente: el pedido, su estado, el porqué y lo que se le mandó). */
-    private function recent(): array
+    /** Lo último que pasó en esa etapa (sin datos del cliente: el pedido, su estado, el porqué y lo que se le mandó). La usa también la E. */
+    public static function recent(string $scope = NightAttendant::NIGHT): array
     {
         if (!SchemaCheck::hasTable('attention_auto_replies')) {
             return [];
         }
-        $rows = AttentionAutoReply::whereIn('status', [AttentionAutoReply::SENT, AttentionAutoReply::PERSON])->orderByDesc('id')->limit(self::RECENT)->get();
+        $rows = NightAttendant::ofScope(AttentionAutoReply::whereIn('status', [AttentionAutoReply::SENT, AttentionAutoReply::PERSON]), $scope)
+            ->orderByDesc('id')->limit(self::RECENT)->get();
         $orders = Order::with('status:id,description')->whereIn('id', $rows->pluck('order_id')->filter()->unique())->get(['id', 'name', 'status_id'])->keyBy('id');
 
         return $rows->map(fn (AttentionAutoReply $r) => [
@@ -146,15 +152,15 @@ class AttentionAloneController extends Controller
     }
 
     /**
-     * Lo de hoy (hora de Venezuela): cuántas veces se llamó a la IA (es lo que cuenta el tope), cuántas salieron, los tokens y lo
-     * que costó en dólares solo si el modelo tiene su precio escrito (un precio nunca se inventa).
+     * Lo de hoy (hora de Venezuela) de esa etapa: cuántas veces se llamó a la IA (es lo que cuenta el tope), cuántas salieron, los
+     * tokens y lo que costó en dólares solo si el modelo tiene su precio escrito (un precio nunca se inventa). La usa también la E.
      */
-    private function today(): array
+    public static function today(string $scope = NightAttendant::NIGHT): array
     {
         if (!SchemaCheck::hasTable('attention_auto_replies')) {
             return ['asked' => 0, 'sent' => 0, 'tokens_in' => 0, 'tokens_out' => 0, 'usd' => null];
         }
-        $rows = AttentionAutoReply::where('asked_at', '>=', now()->startOfDay())->get(['status', 'model', 'tokens_in', 'tokens_out']);
+        $rows = NightAttendant::ofScope(AttentionAutoReply::where('asked_at', '>=', now()->startOfDay()), $scope)->get(['status', 'model', 'tokens_in', 'tokens_out']);
         $usd = null;
         foreach ($rows->groupBy(fn ($r) => (string) $r->model) as $model => $group) {
             $in = (int) $group->sum('tokens_in');

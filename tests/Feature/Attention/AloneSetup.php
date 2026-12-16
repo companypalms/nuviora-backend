@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\Schema;
 
 require_once __DIR__ . '/SuggestionSetup.php';
 
-/** Lo de la etapa C, más los estados que faltan, el historial del pedido, la etapa B y la tabla nueva (con sus dos columnas). */
+/** Lo de la etapa C, más los estados que faltan, el historial del pedido, la etapa B y la tabla nueva (con sus columnas, también las de la E). */
 function solaBase(): void
 {
     sugBase();
@@ -29,6 +29,8 @@ function solaBase(): void
     (require database_path('migrations/2026_12_15_235000_create_button_confirmations_table.php'))->up();
     (require database_path('migrations/2026_12_15_235200_create_attention_auto_replies_table.php'))->up();
     (require database_path('migrations/2026_12_15_235210_add_candidate_to_attention_auto_replies_table.php'))->up();
+    // etapa E («La IA atiende a todos»): «La IA lo atiende siempre» y de qué etapa es cada fila (vacías: la D sigue igual)
+    (require database_path('migrations/2026_12_16_090000_add_always_to_attention.php'))->up();
     config(['services.whatsapp.app_secret' => 'secreto-de-prueba', 'services.whatsapp.access_token' => 'token-de-prueba',
         'services.whatsapp.phone_number_id' => 'P1', 'services.whatsapp.waba_id' => 'W1']);
     app()->instance('sola.meta', ['rechaza' => false, 'n' => 0]);

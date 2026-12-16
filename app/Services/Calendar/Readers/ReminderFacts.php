@@ -171,6 +171,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // La IA en WhatsApp, etapa E: los temas que el freno apagó hoy (si falla, el recordatorio no sale)
+        try {
+            $facts['ai_topic_brake'] = \App\Services\Attention\AlwaysAttendant::brakesToday($now);
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .161: los clientes del chat que dejaron su WhatsApp (si falla, el recordatorio no sale)
         try {
             $facts['store_chat_callbacks'] = \App\Services\StoreChat\StoreChatCallbacks::forCalendar($now);
