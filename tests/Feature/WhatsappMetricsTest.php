@@ -405,7 +405,7 @@ describe('La sección «WhatsApp» del Panel del dueño', function () {
     });
 
     it('la migración solo agrega el índice; correrla dos veces no hace nada y el down() solo lo quita', function () {
-        $migration = require database_path('migrations/2026_12_15_172200_add_type_sent_index_to_whatsapp_messages.php');
+        $migration = require database_path('migrations/2026_12_15_233000_add_type_sent_index_to_whatsapp_messages.php');
         $migration->up();
         $migration->up();
         expect(Schema::hasIndex('whatsapp_messages', 'wa_messages_type_sent_idx'))->toBeTrue();
