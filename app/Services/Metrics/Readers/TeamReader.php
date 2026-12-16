@@ -134,15 +134,19 @@ class TeamReader
 
     /**
      * Los chats de WhatsApp de las vendedoras (whatsapp-11): cada espera que empezó en el período con la dueña del chat en ese
-     * momento y su primera respuesta a mano, y los tramos con alguna tienda abierta (el reloj solo corre ahí).
+     * momento y su primera respuesta a mano, los tramos con alguna tienda abierta (el reloj solo corre ahí) y la hora de ahora
+     * (lo que sigue sin respuesta y todavía no pasó por un cierre está «esperando»).
      *
-     * @return array{rows: LazyCollection, open: list<array{0: string, 1: string}>}
+     * @return array{rows: LazyCollection, open: list<array{0: string, 1: string}>, now: string}
      */
     public function sellerWhatsapp(Period $period, Filters $filters): array
     {
+        $now = Carbon::now()->format('Y-m-d H:i:s');
+
         return [
             'rows' => $this->whatsapp->waits($period, $filters),
-            'open' => WhatsappRules::intervals($this->whatsapp->openDays($period), Carbon::now()->format('Y-m-d H:i:s')),
+            'open' => WhatsappRules::intervals($this->whatsapp->openDays($period), $now),
+            'now' => $now,
         ];
     }
 

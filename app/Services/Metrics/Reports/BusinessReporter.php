@@ -44,8 +44,9 @@ class BusinessReporter
             'sales' => $this->panel->sales($period, $all),
             'money' => $this->panel->money($period, $all),
             'losses' => $this->panel->losses($period, $all),
-            'sellers' => $this->panel->team($period, $all, 'sellers'),
-            'agencies' => $this->panel->team($period, $all, 'agencies'),
+            // Del equipo solo se usa el KPI del ranking (ReportFacts::team): sin los chats de WhatsApp, que pesan
+            'sellers' => $this->panel->team($period, $all, 'sellers', light: true),
+            'agencies' => $this->panel->team($period, $all, 'agencies', light: true),
             'alerts' => $this->panel->alerts($period, $all),
         ];
         $facts = ReportFacts::build($type, $from->toDateString(), $to->toDateString(), ReportPeriods::label($from, $to), $panel, $this->check->run($period));

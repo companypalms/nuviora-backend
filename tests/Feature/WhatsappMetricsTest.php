@@ -4,12 +4,18 @@ use App\Http\Controllers\OwnerPanelController;
 use App\Services\Metrics\Filters;
 use App\Services\Metrics\OwnerPanel;
 use App\Services\Metrics\Period;
+use App\Services\Metrics\GoalSettings;
+use App\Services\Metrics\Readers\OrderFactsReader;
+use App\Services\Metrics\Readers\TeamReader;
 use App\Services\Metrics\Readers\WhatsappReader;
+use App\Services\Metrics\Rules\GoalRules;
+use App\Services\Metrics\Rules\WhatsappRules;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\LazyCollection;
 
 // Panel del dueño › WhatsApp y el «Tiempo de respuesta en WhatsApp» de Equipo (whatsapp-11 y n8n-11). Lo que lee
 // Readers\WhatsappReader, en una base en memoria (no toca la base local, ni Meta, ni n8n). Las semanas del 07 y 08/12/2026.
@@ -297,6 +303,73 @@ describe('Mensajes automáticos', function () {
 
         expect(wamRows($reader->templates(wamPeriod(), new Filters(shopId: 99))))->toBe([]);
         expect(count(wamRows($reader->templates(wamPeriod(), new Filters(shopId: 1)))))->toBe(2);
+    });
+
+    it('en el mismo segundo manda el orden en que se guardaron: «Sí, me lo entregaron» cuenta aunque las gracias salgan ese segundo', function () {
+        // El webhook guarda el «Sí» y, en la misma petición, DeliveryQuestion guarda las gracias (casi siempre el mismo segundo)
+        wamClient(1, 3);
+        wamOrder(10, 1, 3, 'Entregado', '2026-12-06 09:00:00');
+        wamMsg(1, 'auto', '2026-12-07 10:00:00', ['order_id' => 10, 'template_name' => 'pregunta_entrega_pedido']);
+        wamMsg(1, 'in', '2026-12-07 11:00:05', ['order_id' => 10]);
+        wamMsg(1, 'auto', '2026-12-07 11:00:05', ['order_id' => 10, 'template_name' => 'gracias_por_avisarnos']);
+        // Al revés: el recordatorio se guardó antes que lo que escribió el cliente en ese segundo → le contestó al recordatorio
+        wamClient(2, 3);
+        wamOrder(20, 2, 3, 'En ruta', '2026-12-06 09:00:00');
+        wamMsg(2, 'auto', '2026-12-07 10:00:00', ['order_id' => 20, 'template_name' => 'confirmacion_pedido_nuevo_competencia']);
+        wamMsg(2, 'auto', '2026-12-07 12:00:00', ['order_id' => 20, 'template_name' => 'no_respondio_confirmacion_en_1_hora_2']);
+        wamMsg(2, 'in', '2026-12-07 12:00:00', ['order_id' => 20]);
+
+        $replied = array_column(WhatsappRules::templates(app(WhatsappReader::class)->templates(wamPeriod(), new Filters())), 'replied', 'template');
+        ksort($replied);
+        expect($replied)->toBe([
+            'confirmacion_pedido_nuevo_competencia' => 0,
+            'gracias_por_avisarnos' => 0,
+            'no_respondio_confirmacion_en_1_hora_2' => 1,
+            'pregunta_entrega_pedido' => 1,
+        ]);
+    });
+});
+
+describe('Lo que no usa los chats no los lee', function () {
+    // Un TeamReader sin pedidos que cuenta cuántas veces se leen los chats de WhatsApp (sellerWhatsapp)
+    $conLector = function (int &$reads): void {
+        $reader = Mockery::mock(TeamReader::class);
+        $reader->shouldReceive('sellerJourneys')->andReturn(LazyCollection::empty());
+        $reader->shouldReceive('people')->andReturn([]);
+        $reader->shouldReceive('salesGroups')->andReturn([]);
+        $reader->shouldReceive('roleCounts')->andReturn([]);
+        $reader->shouldReceive('sellerWhatsapp')->andReturnUsing(function () use (&$reads) {
+            $reads++;
+
+            return ['rows' => [], 'open' => [], 'now' => '2026-12-10 12:00:00'];
+        });
+        app()->instance(TeamReader::class, $reader);
+        $goals = Mockery::mock(GoalSettings::class);
+        $goals->shouldReceive('get')->andReturn(GoalRules::normalize(['team' => ['sellers.effectiveness' => ['value' => 60]]]));
+        app()->instance(GoalSettings::class, $goals);
+        $orders = Mockery::mock(OrderFactsReader::class);
+        $orders->shouldReceive('pending')->andReturn(0);
+        app()->instance(OrderFactsReader::class, $orders);
+    };
+
+    it('las alertas del panel (solo usan la efectividad)', function () use ($conLector) {
+        $reads = 0;
+        $conLector($reads);
+        $alerts = app(OwnerPanel::class)->alerts(wamPeriod(), new Filters());
+        expect($alerts['configured'])->toBeTrue();
+        expect($alerts['alerts'])->toBe([]);
+        expect($reads)->toBe(0);
+    });
+
+    it('el reporte de la noche pide Equipo sin los chats; la pantalla de Equipo sí los lee', function () use ($conLector) {
+        $reads = 0;
+        $conLector($reads);
+        $team = app(OwnerPanel::class)->team(wamPeriod(), new Filters(), 'sellers', light: true);
+        expect($team['role']['rows'])->toBe([]);
+        expect($reads)->toBe(0);
+
+        app(OwnerPanel::class)->team(wamPeriod(), new Filters(), 'sellers');
+        expect($reads)->toBe(2); // el período y el anterior
     });
 });
 

@@ -56,8 +56,8 @@ describe('Las esperas', function () use ($jornada) {
             ['client_id' => 5, 'at' => '2026-12-07 11:00:00', 'prev_client' => 0, 'reply_at' => null, 'seller' => 1],
         ];
         expect(iterator_to_array(WhatsappRules::waits($rows, $open), false))->toBe([
-            ['seller' => 1, 'hours' => 0.5],
-            ['seller' => 1, 'hours' => null],
+            ['seller' => 1, 'hours' => 0.5, 'waiting' => false],
+            ['seller' => 1, 'hours' => null, 'waiting' => false],
         ]);
     });
 
@@ -65,7 +65,36 @@ describe('Las esperas', function () use ($jornada) {
         $open = $jornada([['2026-12-07 08:00:00', '2026-12-07 19:00:00']]);
         $rows = [(object) ['client_id' => 7, 'at' => '2026-12-07 21:00:00', 'prev_client' => null, 'reply_at' => '2026-12-08 08:10:00', 'seller' => null]];
         // contestó con todo cerrado (el 08/12 no tiene jornada en este ejemplo): 0 horas
-        expect(iterator_to_array(WhatsappRules::waits($rows, $open), false))->toBe([['seller' => null, 'hours' => 0.0]]);
+        expect(iterator_to_array(WhatsappRules::waits($rows, $open), false))->toBe([['seller' => null, 'hours' => 0.0, 'waiting' => false]]);
+    });
+
+    it('sin respuesta: «esperando» mientras ninguna tienda cerró desde que escribió; si cerró sin contestarle, «sin contestar»', function () {
+        $days = fn (?string $closeToday) => [
+            ['date' => '2026-12-07', 'open_at' => '2026-12-07 08:00:00', 'close_at' => '2026-12-07 19:00:00'],
+            ['date' => '2026-12-08', 'open_at' => '2026-12-08 08:00:00', 'close_at' => $closeToday],
+        ];
+        $wait = fn (int $client, string $at, ?string $reply = null) => ['client_id' => $client, 'at' => $at, 'prev_client' => null, 'reply_at' => $reply, 'seller' => 1];
+        $rows = [
+            $wait(1, '2026-12-07 15:00:00'),                         // la tienda cerró a las 19:00 sin contestarle
+            $wait(2, '2026-12-07 22:00:00'),                         // de noche: abrió hoy y sigue abierta
+            $wait(3, '2026-12-08 09:50:00'),                         // hace 10 minutos
+            $wait(4, '2026-12-08 09:00:00', '2026-12-08 09:30:00'),  // contestado: no espera
+        ];
+
+        // Hoy a las 10:00, con la tienda abierta
+        $now = '2026-12-08 10:00:00';
+        expect(array_column(iterator_to_array(WhatsappRules::waits($rows, WhatsappRules::intervals($days(null), $now), $now), false), 'waiting'))
+            ->toBe([false, true, true, false]);
+
+        // Hoy a las 20:00: hoy cerró a las 19:00 sin contestarles; lo que llegó después del cierre sigue esperando
+        $late = '2026-12-08 20:00:00';
+        $rows[] = $wait(5, '2026-12-08 19:30:00');
+        expect(array_column(iterator_to_array(WhatsappRules::waits($rows, WhatsappRules::intervals($days('2026-12-08 19:00:00'), $late), $late), false), 'waiting'))
+            ->toBe([false, false, false, false, true]);
+
+        // Sin «ahora» (como antes), nada cuenta como esperando
+        expect(array_column(iterator_to_array(WhatsappRules::waits($rows, WhatsappRules::intervals($days(null), $now)), false), 'waiting'))
+            ->toBe([false, false, false, false, false]);
     });
 
     it('«todavía puede subir» si el período toca las últimas 24 horas', function () {
@@ -115,6 +144,9 @@ describe('Personas que escribieron', function () {
         expect($cards['bought']['detail'])->toBe('2 de 5 (40 %) · 3 tenían o hicieron un pedido');
         expect($cards['bought']['better'])->toBe('higher');
         expect($cards['bought']['neutral'])->toBeTrue();
+        // El pedido a mano ya busca al cliente por los últimos 10 dígitos (Client::byPhone): solo los repetidos de antes se pierden
+        expect($cards['bought']['help'])->not->toContain('otro formato de teléfono');
+        expect($cards['bought']['help'])->toContain('cliente repetido');
 
         // Un período ya terminado se compara con color
         expect(WhatsappRules::personCards($now, $before, false)[2]['neutral'])->toBeFalse();
@@ -172,6 +204,22 @@ describe('Mensajes automáticos', function () {
         $out = WhatsappRules::templates([$msg('plantilla_nueva_x', 9, null, '2026-12-07 10:00:00')]);
         expect($out[0]['label'])->toBe('plantilla_nueva_x');
         expect([$out[0]['sent'], $out[0]['orders'], $out[0]['delivered_pct']])->toBe([1, 0, null]);
+    });
+
+    it('en el mismo segundo manda el orden en que se guardaron: las gracias de «Sí, me lo entregaron» no le quitan la respuesta a la pregunta', function () use ($msg) {
+        $rows = [
+            // El cliente toca «Sí» y el sistema guarda las gracias en la misma petición, en el mismo segundo y después
+            $msg('pregunta_entrega_pedido', 1, 1, '2026-12-07 10:00:00',
+                ['next_in_at' => '2026-12-07 11:00:05', 'next_in_id' => 20, 'next_auto_at' => '2026-12-07 11:00:05', 'next_auto_id' => 21]),
+            // Al revés: el automático se guardó antes que lo del cliente en ese segundo → el cliente le contestó al otro
+            $msg('confirmacion_pedido_nuevo_competencia', 2, 2, '2026-12-07 10:00:00',
+                ['next_in_at' => '2026-12-07 12:00:00', 'next_in_id' => 31, 'next_auto_at' => '2026-12-07 12:00:00', 'next_auto_id' => 30]),
+            // Sin el orden en que se guardaron, el mismo segundo cuenta como contestado (lo automático lo dispara el cliente)
+            $msg('cancelado_basico', 3, 3, '2026-12-07 10:00:00', ['next_in_at' => '2026-12-07 11:00:05', 'next_auto_at' => '2026-12-07 11:00:05']),
+        ];
+        $replied = array_column(WhatsappRules::templates($rows), 'replied', 'template');
+        ksort($replied);
+        expect($replied)->toBe(['cancelado_basico' => 1, 'confirmacion_pedido_nuevo_competencia' => 0, 'pregunta_entrega_pedido' => 1]);
     });
 
     it('una plantilla que solo falló sale con 0 salieron y sin porcentaje', function () use ($msg) {

@@ -52,9 +52,11 @@ class OwnerPanel
 
     /**
      * Equipo: los KPIs de cada persona de un rol (el catálogo de Metrics\Team), su ranking y las tarjetas del rol. Avisa
-     * de los roles del sistema que todavía no tienen KPIs.
+     * de los roles del sistema que todavía no tienen KPIs. Con $light, sin lo que cuesta leer y solo se muestra en la
+     * pantalla (TeamRole::lightFacts: el tiempo de respuesta en WhatsApp sale vacío): para el reporte de la noche, que solo
+     * usa el KPI del ranking.
      */
-    public function team(Period $period, Filters $filters, string $roleKey): array
+    public function team(Period $period, Filters $filters, string $roleKey, bool $light = false): array
     {
         $now = CarbonImmutable::now();
         $previous = $period->previous();
@@ -62,9 +64,10 @@ class OwnerPanel
         $maturing = $period->isMaturing($now, $maturityDays);
         $roles = TeamCatalog::roles();
         $role = $roles[$roleKey] ?? reset($roles);
+        $facts = fn (Period $p) => $light ? $role->lightFacts($this->team, $p, $filters) : $role->facts($this->team, $p, $filters);
 
-        $current = $role->compute($role->facts($this->team, $period, $filters), $period);
-        $before = $role->compute($role->facts($this->team, $previous, $filters), $previous);
+        $current = $role->compute($facts($period), $period);
+        $before = $role->compute($facts($previous), $previous);
         $config = $this->goals->get();
         $built = GoalRules::team($role->key(), TeamRules::build($role, $current, $before, $maturing), $config);
         $counts = $this->team->roleCounts();
@@ -424,7 +427,8 @@ class OwnerPanel
                 continue;
             }
             $role = TeamCatalog::find($def['role']);
-            $computed[$def['role']] ??= $role->compute($role->facts($this->team, $period, $filters), $period);
+            // Solo la efectividad: sin los chats de WhatsApp (lightFacts), que son lo más pesado de leer
+            $computed[$def['role']] ??= $role->compute($role->lightFacts($this->team, $period, $filters), $period);
             $alerts[] = AlertRules::team($key, $goal, $computed[$def['role']]['people'], $role->base(), $during);
         }
 
@@ -478,7 +482,8 @@ class OwnerPanel
             $team = [];
             foreach (['sellers', 'agencies'] as $key) {
                 $role = TeamCatalog::find($key);
-                $team[$key] = $role->compute($role->facts($this->team, $w, $all), $w)['totals']['values'];
+                // Solo los totales de efectividad y de las agencias: sin los chats de WhatsApp (lightFacts)
+                $team[$key] = $role->compute($role->lightFacts($this->team, $w, $all), $w)['totals']['values'];
             }
             $top = function (array $holders): string {
                 usort($holders, fn ($x, $y) => $y['usd'] <=> $x['usd']);

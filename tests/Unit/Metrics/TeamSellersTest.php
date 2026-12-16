@@ -216,4 +216,58 @@ describe('Equipo › Tiempo de respuesta en WhatsApp', function () use ($order, 
         expect($r['people'][7]['values']['attended'])->toBe(0);
         expect($r['people'][7]['values']['wa_reply'])->toBe(0.3);
     });
+
+    it('lo que todavía puede contestarse sale aparte («esperando») y, en un período reciente, la comparación va en gris', function () use ($people) {
+        // Hoy es el sábado 24/10 a las 10:00 y la tienda abrió a las 08:00 (sin cerrar todavía)
+        $now = '2026-10-24 10:00:00';
+        $days = [
+            ['date' => '2026-10-23', 'open_at' => '2026-10-23 08:00:00', 'close_at' => '2026-10-23 19:00:00'],
+            ['date' => '2026-10-24', 'open_at' => '2026-10-24 08:00:00', 'close_at' => null],
+        ];
+        $rows = [
+            ['client_id' => 21, 'at' => '2026-10-23 15:00:00', 'prev_client' => null, 'reply_at' => null, 'seller' => 2], // cerró sin contestarle
+            ['client_id' => 22, 'at' => '2026-10-23 21:00:00', 'prev_client' => null, 'reply_at' => null, 'seller' => 2], // de noche: espera
+            ['client_id' => 23, 'at' => '2026-10-24 09:58:00', 'prev_client' => null, 'reply_at' => null, 'seller' => 2], // hace 2 minutos
+            ['client_id' => 24, 'at' => '2026-10-24 09:00:00', 'prev_client' => null, 'reply_at' => '2026-10-24 09:12:00', 'seller' => 2],
+        ];
+        $days7 = Period::fromPreset('7d', null, null, CarbonImmutable::parse($now, 'America/Caracas'));
+        $whatsapp = ['rows' => $rows, 'open' => \App\Services\Metrics\Rules\WhatsappRules::intervals($days, $now), 'now' => $now];
+        $r = (new SellerKpis())->compute(['journeys' => [], 'people' => $people, 'groups' => [], 'whatsapp' => $whatsapp], $days7);
+
+        expect($r['people'][2]['values']['wa_reply'])->toBe(0.2);
+        expect($r['people'][2]['details']['wa_reply'])->toBe('De 1 chat contestado · 1 sin contestar · 2 esperando');
+        expect($r['totals']['details']['wa_reply'])->toBe('De 1 chat contestado · 1 sin contestar · 2 esperando');
+
+        // Puede cambiar (todavía le pueden contestar): con un período reciente no se pinta de verde ni de rojo
+        expect(SellerKpis::METRICS['wa_reply']['matures'])->toBeTrue();
+        $column = collect(\App\Services\Metrics\Rules\TeamRules::columns(new SellerKpis()))->firstWhere('key', 'wa_reply');
+        expect($column['matures'])->toBeTrue();
+        $cards = array_column(\App\Services\Metrics\Rules\TeamRules::personCards(new SellerKpis(), $r['people'][2], $r['people'][2], true), null, 'key');
+        expect($cards['wa_reply']['neutral'])->toBeTrue();
+        expect(SellerKpis::METRICS['wa_reply']['help'])->toContain('«esperando»');
+    });
+
+    it('las alertas, las referencias de «Metas y límites» y el reporte de la noche no leen los chats (lightFacts)', function () use ($week) {
+        $reader = Mockery::mock(\App\Services\Metrics\Readers\TeamReader::class);
+        $reader->shouldReceive('sellerJourneys')->andReturn(\Illuminate\Support\LazyCollection::empty());
+        $reader->shouldReceive('people')->andReturn([]);
+        $reader->shouldReceive('salesGroups')->andReturn([]);
+        $reader->shouldNotReceive('sellerWhatsapp');
+        $filters = new \App\Services\Metrics\Filters();
+
+        expect((new SellerKpis())->lightFacts($reader, $week, $filters))->toHaveKeys(['journeys', 'people', 'groups'])->not->toHaveKey('whatsapp');
+        expect((new LeaderKpis())->lightFacts($reader, $week, $filters))->not->toHaveKey('whatsapp');
+        // Sin los chats, la efectividad sale igual
+        expect((new SellerKpis())->compute((new SellerKpis())->lightFacts($reader, $week, $filters), $week)['totals']['values']['attended'])->toBe(0);
+    });
+
+    it('la tabla de Equipo sí los lee', function () use ($week) {
+        $reader = Mockery::mock(\App\Services\Metrics\Readers\TeamReader::class);
+        $reader->shouldReceive('sellerJourneys')->andReturn(\Illuminate\Support\LazyCollection::empty());
+        $reader->shouldReceive('people')->andReturn([]);
+        $reader->shouldReceive('salesGroups')->andReturn([]);
+        $reader->shouldReceive('sellerWhatsapp')->once()->andReturn(['rows' => [], 'open' => [], 'now' => '2026-10-29 10:15:00']);
+
+        expect((new SellerKpis())->facts($reader, $week, new \App\Services\Metrics\Filters()))->toHaveKey('whatsapp');
+    });
 });

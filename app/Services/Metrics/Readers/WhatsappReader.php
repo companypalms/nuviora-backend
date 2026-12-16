@@ -125,9 +125,10 @@ class WhatsappReader
     /**
      * Cada mensaje automático con plantilla del período (n8n y el sistema; el PDF suelto no tiene plantilla): si Meta lo
      * rechazó, si su pedido está entregado hoy, cuándo escribió después el cliente y cuándo le llegó el siguiente automático.
-     * Con filtros, solo los de los pedidos de esa tienda, ciudad o producto.
+     * Con filtros, solo los de los pedidos de esa tienda, ciudad o producto. «Después» es por hora y, en el mismo segundo, por
+     * el orden en que se guardaron (el id): el «Sí, me lo entregaron» y sus gracias automáticas suelen caer en el mismo segundo.
      *
-     * @return LazyCollection<object{id, template, client_id, order_id, at, failed, delivered, next_in_at, next_auto_at}>
+     * @return LazyCollection<object{id, template, client_id, order_id, at, failed, delivered, next_in_at, next_in_id, next_auto_at, next_auto_id}>
      */
     public function templates(Period $period, Filters $filters): LazyCollection
     {
@@ -135,14 +136,14 @@ class WhatsappReader
         if ($range === null) {
             return LazyCollection::empty();
         }
-        $nextIn = DB::table('whatsapp_messages as i')->whereColumn('i.client_id', 'm.client_id')->where('i.is_from_client', true)
-            ->whereColumn('i.sent_at', '>', 'm.sent_at')->selectRaw('MIN(i.sent_at)');
-        $nextAuto = DB::table('whatsapp_messages as a')->whereColumn('a.client_id', 'm.client_id')
+        $after = fn (string $alias) => fn ($q) => $q->whereColumn("{$alias}.sent_at", '>', 'm.sent_at')
+            ->orWhere(fn ($q) => $q->whereColumn("{$alias}.sent_at", '=', 'm.sent_at')->whereColumn("{$alias}.id", '>', 'm.id'));
+        $nextIn = fn () => DB::table('whatsapp_messages as i')->whereColumn('i.client_id', 'm.client_id')->where('i.is_from_client', true)
+            ->where($after('i'));
+        $nextAuto = fn () => DB::table('whatsapp_messages as a')->whereColumn('a.client_id', 'm.client_id')
             ->where('a.message_type', WhatsappMessage::TYPE_AUTOMATED)->whereNotNull('a.template_name')
             ->where(fn ($q) => $q->whereNull('a.status')->orWhere('a.status', '<>', 'failed'))
-            ->where(fn ($q) => $q->whereColumn('a.sent_at', '>', 'm.sent_at')
-                ->orWhere(fn ($q) => $q->whereColumn('a.sent_at', '=', 'm.sent_at')->whereColumn('a.id', '>', 'm.id')))
-            ->selectRaw('MIN(a.sent_at)');
+            ->where($after('a'));
 
         return $this->filtered(DB::table('whatsapp_messages as m'), $filters, 'm.order_id')
             ->leftJoin('orders as o', 'o.id', '=', 'm.order_id')
@@ -152,8 +153,10 @@ class WhatsappReader
             ->select('m.id', 'm.template_name as template', 'm.client_id', 'm.order_id', 'm.sent_at as at')
             ->selectRaw("CASE WHEN m.status = 'failed' THEN 1 ELSE 0 END AS failed")
             ->selectRaw('CASE WHEN s.description = ? THEN 1 ELSE 0 END AS delivered', [OrderStatus::ENTREGADO])
-            ->selectSub($nextIn, 'next_in_at')
-            ->selectSub($nextAuto, 'next_auto_at')
+            ->selectSub($nextIn()->selectRaw('MIN(i.sent_at)'), 'next_in_at')
+            ->selectSub($nextIn()->orderBy('i.sent_at')->orderBy('i.id')->limit(1)->select('i.id'), 'next_in_id')
+            ->selectSub($nextAuto()->selectRaw('MIN(a.sent_at)'), 'next_auto_at')
+            ->selectSub($nextAuto()->orderBy('a.sent_at')->orderBy('a.id')->limit(1)->select('a.id'), 'next_auto_id')
             ->orderBy('m.sent_at')->orderBy('m.id')
             ->cursor();
     }

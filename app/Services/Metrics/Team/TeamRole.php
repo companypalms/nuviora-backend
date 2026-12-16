@@ -60,6 +60,15 @@ abstract class TeamRole
     abstract public function facts(TeamReader $reader, Period $period, Filters $filters): mixed;
 
     /**
+     * Los hechos para lo que solo usa la efectividad y los totales (las alertas del panel, las referencias de «Metas y
+     * límites» y el reporte de la noche): sin lo que solo se muestra en Equipo y cuesta leer. Por defecto, los de facts().
+     */
+    public function lightFacts(TeamReader $reader, Period $period, Filters $filters): mixed
+    {
+        return $this->facts($reader, $period, $filters);
+    }
+
+    /**
      * Calcula los KPIs. Devuelve:
      * - people: id => ['name', 'group' (o null), 'values' => clave => valor, 'details' => clave => texto]. Además de los
      *   KPIs, "values" puede traer "open" (pedidos que todavía tiene en camino) y "<kpi>_best" (lo mejor que puede llegar a

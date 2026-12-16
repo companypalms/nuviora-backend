@@ -15,6 +15,9 @@ namespace App\Services\Metrics\Rules;
  *   pestañas, donde sí corta la espera).
  * - El reloj solo corre con alguna tienda abierta (la jornada), aunque ese día la vendedora libre: el sistema no guarda
  *   quién trabajó cada día (el roster se apaga al cerrar).
+ * - Lo que nadie contestó está «esperando» mientras ninguna tienda cerró desde que el cliente escribió; si cerró sin
+ *   contestarle, «sin contestar».
+ * - «Después» de un mensaje es por hora y, en el mismo segundo, por el orden en que se guardaron (el id).
  * - Todo se mide desde el 14/04/2026: antes, el sistema guardaba lo automático como escrito a mano.
  */
 final class WhatsappRules
@@ -61,7 +64,7 @@ final class WhatsappRules
             'format' => 'count',
             'better' => 'higher',
             'matures' => true,
-            'help' => 'De las personas que escribieron, cuántas tienen hoy entregado un pedido que hicieron después de escribir o del que escribieron mientras seguía abierto (venta = «Entregado»). Las que tienen un pedido en camino todavía pueden sumar. Un pedido hecho a mano con otro formato de teléfono no se ve aquí.',
+            'help' => 'De las personas que escribieron, cuántas tienen hoy entregado un pedido que hicieron después de escribir o del que escribieron mientras seguía abierto (venta = «Entregado»). Las que tienen un pedido en camino todavía pueden sumar. Un cliente repetido de antes (un pedido hecho a mano que creó otro cliente con el mismo teléfono escrito de otra forma) puede no verse aquí; los pedidos a mano de ahora ya buscan al cliente por los últimos 10 dígitos.',
         ],
     ];
 
@@ -169,12 +172,17 @@ final class WhatsappRules
 
     /**
      * Las esperas: cada mensaje del cliente que empieza una (lo anterior que cuenta no era del cliente) con su vendedora y lo
-     * que tardó la primera respuesta a mano, en horas con tienda abierta; sin respuesta, hours en null.
+     * que tardó la primera respuesta a mano, en horas con tienda abierta; sin respuesta, hours en null y:
+     * - waiting (esperando): ninguna tienda cerró desde que escribió (escribió en la jornada que sigue abierta, o con todo
+     *   cerrado y todavía no termina la jornada siguiente): todavía se le puede contestar a tiempo;
+     * - si no (alguna tienda cerró sin contestarle), «sin contestar».
+     * Sin $now (lo de ahora), nada cuenta como esperando.
      *
      * @param  iterable<array|object>  $rows  client_id, at, prev_client (1 del cliente, 0 nuestro, null nada antes), reply_at, seller
-     * @return \Generator<array{seller: ?int, hours: ?float}>
+     * @param  list<array{0: string, 1: string}>  $intervals  los de intervals(), armados con este mismo $now
+     * @return \Generator<array{seller: ?int, hours: ?float, waiting: bool}>
      */
-    public static function waits(iterable $rows, array $intervals): \Generator
+    public static function waits(iterable $rows, array $intervals, ?string $now = null): \Generator
     {
         foreach ($rows as $r) {
             $r = (array) $r;
@@ -182,11 +190,33 @@ final class WhatsappRules
             if ($r['prev_client'] !== null && (int) $r['prev_client'] === 1) {
                 continue;
             }
+            $answered = $r['reply_at'] !== null;
             yield [
                 'seller' => $r['seller'] !== null ? (int) $r['seller'] : null,
-                'hours' => $r['reply_at'] !== null ? self::openHours((string) $r['at'], (string) $r['reply_at'], $intervals) : null,
+                'hours' => $answered ? self::openHours((string) $r['at'], (string) $r['reply_at'], $intervals) : null,
+                'waiting' => !$answered && $now !== null && !self::closedSince((string) $r['at'], $intervals, $now),
             ];
         }
+    }
+
+    /**
+     * ¿Cerró alguna tienda entre ese momento y ahora? El primer tramo abierto que termina después de ese momento: si terminó
+     * antes de ahora, cerró; si termina ahora (la jornada de hoy, todavía sin cerrar) o no hay ninguno (de noche), no.
+     */
+    private static function closedSince(string $at, array $intervals, string $now): bool
+    {
+        $lo = 0;
+        $hi = count($intervals);
+        while ($lo < $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            if ($intervals[$mid][1] <= $at) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+
+        return $lo < count($intervals) && $intervals[$lo][1] < $now;
     }
 
     /** ¿El período toca las últimas 24 horas? Entonces «Contestaron» todavía puede subir. */
@@ -240,7 +270,8 @@ final class WhatsappRules
      * la que menos (a igual cantidad, por nombre).
      *
      * @param  iterable<array|object>  $rows  un mensaje automático: template, client_id, order_id, at, failed, delivered,
-     *                                        next_in_at (el siguiente mensaje del cliente) y next_auto_at (el siguiente automático)
+     *                                        next_in_at (el siguiente mensaje del cliente) y next_auto_at (el siguiente automático);
+     *                                        y, para desempatar el mismo segundo, next_in_id y next_auto_id (el orden en que se guardaron)
      */
     public static function templates(iterable $rows): array
     {
@@ -290,7 +321,12 @@ final class WhatsappRules
         return $out;
     }
 
-    /** ¿El cliente contestó este mensaje? Antes del siguiente automático y dentro de las 24 horas. */
+    /**
+     * ¿El cliente contestó este mensaje? Antes del siguiente automático y dentro de las 24 horas. En el mismo segundo manda el
+     * orden en que se guardaron: al tocar «Sí, me lo entregaron», las gracias automáticas se guardan en la misma petición,
+     * casi siempre en el mismo segundo y después del botón; ese «Sí» es la respuesta a la pregunta. Sin ese orden, el mismo
+     * segundo cuenta como contestado (lo automático de ese segundo lo dispara lo que escribió el cliente).
+     */
     private static function answered(array $r): bool
     {
         $in = $r['next_in_at'] ?? null;
@@ -301,8 +337,14 @@ final class WhatsappRules
         if (strtotime($in) > strtotime((string) $r['at']) + self::REPLY_HOURS * 3600) {
             return false;
         }
+        $auto = $r['next_auto_at'] ?? null;
+        if ($auto === null || $in !== (string) $auto) {
+            return $auto === null || $in < (string) $auto;
+        }
+        $inId = $r['next_in_id'] ?? null;
+        $autoId = $r['next_auto_id'] ?? null;
 
-        return ($r['next_auto_at'] ?? null) === null || $in < (string) $r['next_auto_at'];
+        return $inId === null || $autoId === null || (int) $inId < (int) $autoId;
     }
 
     /** null cuando no hay base: la pantalla muestra «—» en vez de un 0 % engañoso. */

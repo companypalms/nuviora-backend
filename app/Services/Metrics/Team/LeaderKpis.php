@@ -98,6 +98,11 @@ final class LeaderKpis extends TeamRole
         return $this->sellers->facts($reader, $period, $filters);
     }
 
+    public function lightFacts(TeamReader $reader, Period $period, Filters $filters): mixed
+    {
+        return $this->sellers->lightFacts($reader, $period, $filters);
+    }
+
     public function compute(mixed $facts, Period $period): array
     {
         $computed = $this->sellers->compute($facts, $period);
