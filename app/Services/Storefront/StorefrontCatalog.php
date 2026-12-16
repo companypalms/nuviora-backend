@@ -13,6 +13,8 @@ use App\Models\ProductOffer;
 use App\Models\ProductVariant;
 use App\Models\Setting;
 use App\Models\StorefrontDesign;
+use App\Models\StorefrontExtra;
+use App\Services\Finance\PurchaseCost;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -30,6 +32,12 @@ use Illuminate\Support\Facades\DB;
  * con la talla) y de qué ciudad salen las encomiendas (courier.city_id: si se agota ahí, baja las dos). Al elegir su lugar, la
  * página deja solo las ofertas y tallas que ese almacén puede despachar hoy, con lo mismo que ya recibe (cuánto alcanza en cada
  * lugar, hasta la oferta más grande). El pedido se sigue revisando sin caché al confirmar (StorefrontOrders), sin cambios.
+ *
+ * La venta extra (dueño, 15/12/2026, «apruebo todo»): si el producto tiene su venta extra prendida y se puede ofrecer (otro
+ * producto, con precio, sin tallas, con una compra registrada y sin quedar por debajo de su costo), la página recibe la casilla
+ * (extra: su título y su precio en Bs) y, en cada lugar, stock_x: lo que alcanza del principal en los almacenes que también
+ * tienen la venta extra (una sola agencia lleva el pedido entero). Donde la venta extra no se vende, stock_x en 0. Sin venta
+ * extra, la configuración es la de antes.
  */
 class StorefrontCatalog
 {
@@ -133,6 +141,20 @@ class StorefrontCatalog
         $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min)
             ? ['companies' => $s['courier_companies'], 'stock' => StorefrontRules::stockShown($stock[$origin], $cap), 'city_id' => $origin] : null;
         $express = $s['express_usd'] > 0 ? ['usd' => $s['express_usd'], 'bs' => $rate !== null ? StorefrontRules::bs($s['express_usd'], $rate) : null] : null;
+        // La venta extra: en cada lugar, lo del principal en los almacenes que también la tienen (0 donde no se vende). Recién
+        // publicado, lo guardado por el código de antes (30 segundos) no la trae: sin ella, como antes
+        $extra = $base['extra'] ?? null;
+        if ($extra !== null) {
+            $withX = app(StorefrontStock::class)->byCityWith((int) $product->id, $extra['id'], $extra['units'], [...array_column($cities, 'id'), ...($courier ? [$origin] : [])]);
+            $shownX = fn (int $id) => StorefrontRules::stockShown(in_array($id, $extra['not_sold_in'], true) || !isset($withX[$id])
+                ? ['all' => 0, 'sizes' => array_map(fn () => 0, $stock[$id]['sizes'] ?? [])] : $withX[$id], $cap);
+            foreach ($cities as $i => $c) {
+                $cities[$i]['stock_x'] = $shownX((int) $c['id']);
+            }
+            if ($courier !== null) {
+                $courier['stock_x'] = $shownX((int) $origin);
+            }
+        }
 
         return [
             'enabled' => $this->enabledFor($product, $s),
@@ -159,6 +181,9 @@ class StorefrontCatalog
             'releasit' => $s['releasit_selector'],
             'pay' => ['prepaid' => $s['prepaid_enabled'], 'advisor' => $s['advisor_enabled']],
             'courier' => $courier,
+            // La venta extra: la casilla antes del resumen (null = no tiene o está apagada)
+            'extra' => $extra !== null ? ['id' => $extra['id'], 'name' => $extra['name'], 'image' => $extra['image']]
+                + StorefrontRules::extra($extra['price'], $extra, $rate, mb_strtoupper($extra['name'])) : null,
             // .242 (tienda-5): «Tu WhatsApp», para quien ya pagó con pago móvil y no puede enviar el formulario
             'contact' => ($text = StorefrontRules::localPhone($s['whatsapp_number'])) !== null ? ['number' => $s['whatsapp_number'], 'text' => $text] : null,
             'ts' => $ts = now()->timestamp,
@@ -275,8 +300,69 @@ class StorefrontCatalog
                 'font' => StorefrontRules::font($design?->font),
                 'radius' => $design?->radius ?? 10,
                 'css' => StorefrontRules::css($design?->custom_css),
+                'extra' => self::extraFor($product),
             ];
         });
+    }
+
+    /**
+     * La venta extra que se ofrece hoy en el formulario de este producto, o null: prendida y que se pueda ofrecer (extraProblem).
+     *
+     * @return ?array{id: int, name: string, image: ?string, price: float, units: int, discount_pct: float, title: ?string, not_sold_in: list<int>}
+     */
+    private static function extraFor(Product $product): ?array
+    {
+        $row = StorefrontExtra::where('product_id', $product->id)->where('is_active', true)->first();
+        $extra = $row ? Product::find($row->extra_product_id) : null;
+        if (!$row || !$extra || self::extraProblem($product, $extra, $row->discount_pct) !== null) {
+            return null;
+        }
+
+        return ['id' => (int) $extra->id, 'name' => self::nameOf($extra), 'image' => $extra->image ?: null, 'price' => (float) $extra->price,
+            'units' => $row->units, 'discount_pct' => $row->discount_pct, 'title' => $row->title, 'not_sold_in' => self::notSoldIn((int) $extra->id)];
+    }
+
+    /**
+     * La venta extra: por qué ese producto no se puede ofrecer (el mensaje para el dueño), o null si se puede. Tiene que ser
+     * otro producto, con precio y sin tallas; y, si se va a ofrecer ($withCost), con una compra registrada y sin quedar por
+     * debajo de lo que costó la última (NEGOCIO.md, principios 1 y 14). Apagada, se guarda igual: apagar siempre se puede.
+     */
+    public static function extraProblem(Product $main, ?Product $extra, float $pct, bool $withCost = true): ?string
+    {
+        if ($extra === null) {
+            return 'Ese producto ya no está en el sistema: elige otro.';
+        }
+        if ((int) $extra->id === (int) $main->id) {
+            return 'La venta extra tiene que ser otro producto.';
+        }
+        if ((float) $extra->price <= 0) {
+            return 'Ese producto no tiene precio en el sistema: ponle el precio primero.';
+        }
+        if (ProductVariant::where('product_id', $extra->id)->where('is_active', true)->exists()) {
+            return 'Ese producto tiene tallas: por ahora la venta extra va sin tallas.';
+        }
+        if (!$withCost) {
+            return null;
+        }
+        $cost = PurchaseCost::for([(int) $extra->id])->at((int) $extra->id);
+        if ($cost === null) {
+            return 'Ese producto todavía no tiene costo: registra una compra.';
+        }
+        $loss = StorefrontRules::extraLoss((float) $extra->price, $pct, $cost);
+
+        return $loss !== null ? 'Con ese descuento pierdes $' . number_format($loss, 2, ',', '.') . ' por unidad: bájalo.' : null;
+    }
+
+    /** La venta extra: las ciudades donde ese producto no se vende («Se vende en»). @return list<int> */
+    public static function notSoldIn(int $productId): array
+    {
+        return ProductCityAvailability::where('product_id', $productId)->where('is_available', false)->pluck('city_id')->map(fn ($v) => (int) $v)->values()->all();
+    }
+
+    /** Cómo se llama un producto para el cliente (el de la landing o la venta extra). */
+    public static function nameOf(Product $product): string
+    {
+        return (string) ($product->showable_name ?: $product->title);
     }
 
     /** Dónde se paga al recibir este producto (las ciudades con agencia o centro logístico activos). @return list<array{id: int, name: string}> */

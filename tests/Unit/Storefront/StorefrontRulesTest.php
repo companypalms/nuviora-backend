@@ -474,3 +474,48 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
             ->and(StorefrontRules::texts(['place_courier' => '  '])['place_courier'])->toBe('envío por MRW o Zoom');
     });
 });
+
+// La venta extra (2B; dueño, 15/12/2026, «apruebo todo»): para cada producto, el dueño elige un segundo producto con su
+// descuento (uno, sin tallas) y el formulario lo ofrece en una casilla antes del resumen, solo en bolívares y nunca por debajo
+// de lo que costó.
+describe('La venta extra (2B)', function () {
+    it('extra(): con precio 10, 1 unidad y 20 % da $8,00, su título de entrada, sus Bs con la tasa y lo que ahorra', function () {
+        expect(StorefrontRules::extra(10, ['units' => 1, 'discount_pct' => 20, 'title' => null], 254.37, 'TOALLA MICROFIBRA'))
+            ->toBe(['units' => 1, 'title' => 'AGREGA 1 TOALLA MICROFIBRA CON 20 % DE DESCUENTO', 'price_usd' => 8.0, 'price_bs' => 2035, 'saving_bs' => 509])
+            // sin descuento, sin «con descuento» ni lo que ahorra; con 12,5 %, con su coma
+            ->and(StorefrontRules::extra(10, ['units' => 2, 'discount_pct' => 0, 'title' => ''], 254.37, 'TOALLA'))
+            ->toBe(['units' => 2, 'title' => 'AGREGA 2 TOALLA', 'price_usd' => 20.0, 'price_bs' => 5087, 'saving_bs' => null])
+            ->and(StorefrontRules::extra(10, ['units' => 1, 'discount_pct' => 12.5, 'title' => null], 254.37, 'TOALLA')['title'])->toBe('AGREGA 1 TOALLA CON 12,5 % DE DESCUENTO')
+            // el título del dueño manda; sin tasa, sin Bs (el formulario dice «Bs --», como en las ofertas)
+            ->and(StorefrontRules::extra(10, ['units' => 1, 'discount_pct' => 20, 'title' => '  Llévate la toalla  '], null, 'TOALLA'))
+            ->toBe(['units' => 1, 'title' => 'Llévate la toalla', 'price_usd' => 8.0, 'price_bs' => null, 'saving_bs' => null]);
+    });
+
+    it('extraLoss(): cuánto se pierde por unidad con ese descuento contra el costo (null si no se pierde)', function () {
+        expect(StorefrontRules::extraLoss(10, 20, 5.0))->toBeNull()
+            ->and(StorefrontRules::extraLoss(10, 50, 5.0))->toBeNull() // igual al costo: no se pierde
+            ->and(StorefrontRules::extraLoss(10, 60, 5.0))->toBe(1.0)
+            ->and(StorefrontRules::extraLoss(10, 20, 8.4567))->toBe(0.46)
+            ->and(StorefrontRules::extraLoss(10, 20, 8.004))->toBeNull(); // al centavo
+    });
+
+    it('los 3 textos nuevos: la casilla, la fila del resumen y el aviso si se agotó (sin USD ni la tasa)', function () {
+        foreach (['extra_box', 'extra_sum', 'error_extra'] as $k) {
+            expect(StorefrontRules::TEXTS)->toHaveKey($k)
+                ->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/USD|\$|tasa|d[oó]lar/iu');
+        }
+        expect(StorefrontRules::TEXTS['extra_box'])->toBe('(OPCIONAL) {titulo} por solo {precio}')
+            ->and(StorefrontRules::TEXTS['extra_sum'])->toBe('Agregado')
+            ->and(StorefrontRules::TEXTS['error_extra'])->toBe('Se nos acaba de agotar {extra}. Lo quitamos de tu pedido: toca otra vez «CONFIRMAR PEDIDO».');
+    });
+
+    it('el reenvío dice si sumó o quitó la venta extra (el quinto dato del plan «.234»); sin el dato, como antes', function () {
+        $antes = ['units' => 1, 'offer' => 'LLEVA 1 GALÓN', 'size' => null, 'place' => 'Distrito Capital', 'address' => 'Urb. Las Acacias', 'payment' => 'cod'];
+
+        expect(StorefrontRules::changes($antes + ['extra' => null], $antes + ['extra' => 'Toalla Microfibra']))->toBe(['sumó la venta extra: Toalla Microfibra'])
+            ->and(StorefrontRules::changes($antes + ['extra' => 'Toalla Microfibra'], $antes + ['extra' => null]))->toBe(['quitó la venta extra: Toalla Microfibra'])
+            ->and(StorefrontRules::changes($antes + ['extra' => 'Toalla Microfibra'], $antes + ['extra' => 'toalla microfibra']))->toBe([])
+            ->and(StorefrontRules::changes($antes, $antes))->toBe([]);
+    });
+});

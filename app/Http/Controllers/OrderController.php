@@ -219,7 +219,9 @@ class OrderController extends Controller
         $variantOptions = $this->variantOptions($order);
 
         // Si quieres devolver items “planchados” (recomendado para front):
-        $items = $order->products->map(function ($op) use ($stockCheck, $variantOptions) {
+        // La venta extra: la línea que sumó el cliente en el formulario dice «La sumó el cliente en el formulario»
+        $clientExtra = \App\Services\Storefront\StorefrontOrders::extraOf($order->id);
+        $items = $order->products->map(function ($op) use ($stockCheck, $variantOptions, $clientExtra) {
             $productStock = $stockCheck['lines'][$op->id] ?? $stockCheck['items'][$op->product_id] ?? ['available' => 0, 'has_stock' => false];
             return [
                 'id'        => $op->id,
@@ -239,6 +241,7 @@ class OrderController extends Controller
                 'subtotal'  => (float) $op->price * (int) $op->quantity,
                 'is_upsell' => (bool) $op->is_upsell,
                 'upsell_user_name' => $op->upsellUser?->names ?? null,
+                'added_by_client' => \App\Services\Storefront\StorefrontOrders::addedByClient($op, $clientExtra),
                 'stock_available' => $productStock['available'],
                 'has_stock' => $productStock['has_stock'],
                 'description'   => $op->description ?? ($op->product->description ?? null),

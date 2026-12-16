@@ -13,6 +13,9 @@ namespace App\Services\Storefront;
  * (MRW y Zoom), "hablar con una asesora", el horario para el mensaje de fuera de horario, y cuándo sale el Purchase en las
  * campañas marcadas "al entregar". Nada de lo que ve o recibe el cliente nombra a una IA: "el cliente debe creer que lo
  * revisa una persona… así evitamos que nos busquen hacer fraudes y estafas".
+ *
+ * La venta extra (dueño, 15/12/2026, «apruebo todo»): el precio y el título de la casilla de la venta extra (extra), y cuánto
+ * se perdería por unidad con su descuento contra lo que costó (extraLoss): nunca se ofrece por debajo del costo.
  */
 final class StorefrontRules
 {
@@ -185,6 +188,9 @@ final class StorefrontRules
         'total' => 'Total',
         'express_title' => '(OPCIONAL) Añade Delivery Express por solo {precio}',
         'express_note' => 'TU PEDIDO SE ENVIARA PRIMERO QUE TODOS LOS DEMAS',
+        // La venta extra (dueño, 15/12/2026): la casilla antes del resumen (solo en Bs) y su fila en el resumen
+        'extra_box' => '(OPCIONAL) {titulo} por solo {precio}',
+        'extra_sum' => 'Agregado',
         'button' => 'CONFIRMAR PEDIDO',
         'button_note' => 'PAGAR AL RECIBIR',
         'button_note_prepaid' => 'YA PAGUÉ · ENVIAR COMPROBANTE',
@@ -216,6 +222,8 @@ final class StorefrontRules
         'error_id' => 'Escribe la cédula (solo números, por ejemplo V-12345678)',
         'error_office' => 'Elige la agencia donde retiras',
         'error_stock' => 'Se nos acaba de agotar en {ciudad}. Elige otra opción.',
+        // La venta extra se agotó (o se apagó) mientras llenaba: se la quitamos y vuelve a tocar el botón
+        'error_extra' => 'Se nos acaba de agotar {extra}. Lo quitamos de tu pedido: toca otra vez «CONFIRMAR PEDIDO».',
     ];
 
     /** Los colores del formulario de Releasit del dueño; cada producto puede cambiar los suyos. */
@@ -275,8 +283,11 @@ final class StorefrontRules
      * oficina de la encomienda; si cambió, con la dirección nueva) y la forma de pago. Lo que no se sabe (una oferta que ya no
      * existe) no cuenta como cambio. La foto del comprobante la agrega StorefrontOrders.
      *
-     * @param array{units: ?int, offer: ?string, size: ?string, place: ?string, address: ?string, payment: string} $before
-     * @param array{units: ?int, offer: ?string, size: ?string, place: ?string, address: ?string, payment: string} $now
+     * La venta extra (2B, la que va segunda de las dos: así lo dice la ficha): un quinto dato, si sumó o quitó la venta extra
+     * (por su nombre; sin el dato, como antes).
+     *
+     * @param array{units: ?int, offer: ?string, size: ?string, place: ?string, address: ?string, payment: string, extra?: ?string} $before
+     * @param array{units: ?int, offer: ?string, size: ?string, place: ?string, address: ?string, payment: string, extra?: ?string} $now
      * @return list<string>
      */
     public static function changes(array $before, array $now): array
@@ -296,6 +307,11 @@ final class StorefrontRules
         if ($before['payment'] !== $now['payment']) {
             $word = fn (string $p) => self::PAYMENT_WORDS[$p] ?? $p;
             $out[] = "otra forma de pago: {$word($now['payment'])} (antes {$word($before['payment'])})";
+        }
+        $wasExtra = trim((string) ($before['extra'] ?? ''));
+        $isExtra = trim((string) ($now['extra'] ?? ''));
+        if (!$same($wasExtra, $isExtra)) {
+            $out[] = $isExtra !== '' ? "sumó la venta extra: {$isExtra}" . ($wasExtra !== '' ? " (antes {$wasExtra})" : '') : "quitó la venta extra: {$wasExtra}";
         }
 
         return $out;
@@ -650,6 +666,38 @@ final class StorefrontRules
         }
 
         return $out;
+    }
+
+    /**
+     * La venta extra (dueño, 15/12/2026): la casilla como la ve el cliente, con la cuenta de las ofertas (unidades × precio ×
+     * (1 − %)). Sin título, «AGREGA 1 TOALLA» y, con descuento, «… CON 20 % DE DESCUENTO». Los Bs con la tasa de su página.
+     *
+     * @param array{units: int, discount_pct: float, title: ?string} $e
+     * @return array{units: int, title: string, price_usd: float, price_bs: ?int, saving_bs: ?int}
+     */
+    public static function extra(float $price, array $e, ?float $rate, string $name): array
+    {
+        $units = max(1, (int) $e['units']);
+        $pct = min(90, max(0, (float) $e['discount_pct']));
+        $usd = self::offerUsd($price, $units, $pct);
+        $full = round($price * $units, 2);
+        $pctText = str_replace('.', ',', rtrim(rtrim(number_format($pct, 2, '.', ''), '0'), '.'));
+
+        return ['units' => $units,
+            'title' => trim((string) ($e['title'] ?? '')) ?: "AGREGA {$units} {$name}" . ($pct > 0 ? " CON {$pctText} % DE DESCUENTO" : ''),
+            'price_usd' => $usd, 'price_bs' => $rate !== null ? self::bs($usd, $rate) : null,
+            'saving_bs' => $rate !== null && $full > $usd ? self::bs($full, $rate) - self::bs($usd, $rate) : null];
+    }
+
+    /**
+     * La venta extra nunca por debajo de lo que costó (NEGOCIO.md, principios 1 y 14): cuánto se pierde por unidad con ese
+     * descuento contra el costo de su última compra, al centavo; null si no se pierde (igual al costo no es perder).
+     */
+    public static function extraLoss(float $price, float $pct, float $cost): ?float
+    {
+        $loss = round($cost - self::offerUsd($price, 1, $pct), 2);
+
+        return $loss > 0 ? $loss : null;
     }
 
     /**

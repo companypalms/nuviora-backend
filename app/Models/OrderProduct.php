@@ -27,6 +27,14 @@ class OrderProduct extends Model // 👈 mejor singular
         'returned_variant_id', // .249: en una orden de cambio, la talla que devuelve el cliente (variant_id es la que se lleva)
     ];
 
+    /**
+     * La venta extra (dueño, 15/12/2026, «apruebo todo»): un upsell de la vendedora es uno que agregó alguien (upsell_user_id).
+     * La venta extra que el cliente sumó en el formulario no tiene quién: no da el $1 de upsell (CommissionService) ni le cuenta
+     * a la vendedora en «con upsell» de Equipo ni en «Upsells por vendedora» de «Mi grupo». Va dentro de una consulta con
+     * order_products como op.
+     */
+    public const SELLER_UPSELL_SQL = 'op.is_upsell = 1 AND op.upsell_user_id IS NOT NULL';
+
     protected static function booted()
     {
         // La variante manda (tarea 4): `size` guarda su nombre para leerlo. Una línea que llega solo con el

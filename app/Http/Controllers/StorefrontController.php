@@ -20,6 +20,9 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * `.168`: la cuenta de pago móvil para pagar por adelantado, las oficinas de MRW y Zoom, y el pedido con su forma de pago,
  * la foto del comprobante y la encomienda.
+ *
+ * La venta extra (dueño, 15/12/2026): el pedido trae si el cliente la sumó (extra) y cuál vio (extra_id); si ya no se puede,
+ * responde con su nombre (extra_stock) para que la página se la quite. A Meta, todas las unidades. El embudo cuenta la casilla.
  */
 class StorefrontController extends Controller
 {
@@ -30,7 +33,7 @@ class StorefrontController extends Controller
      */
     private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp', 'send_failed', 'contact'];
 
-    private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where'];
+    private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra'];
 
     /** `.168`: la foto del comprobante (ya comprimida en el navegador). */
     private const RECEIPT_MAX_BYTES = 3 * 1024 * 1024;
@@ -107,6 +110,8 @@ class StorefrontController extends Controller
             'offer' => 'nullable|integer',
             'variant' => 'nullable|integer',
             'express' => 'nullable|boolean',
+            'extra' => 'nullable|boolean',
+            'extra_id' => 'nullable|integer',
         ]);
         $fields = [...$fields, ...array_keys($v->errors()->toArray())];
         $courier = $c ? $this->courier($c, $in, $s, $fields) : null;
@@ -130,10 +135,15 @@ class StorefrontController extends Controller
                 'visitor' => $in['visitor'] ?? null, 'landing' => $in['landing'] ?? null, 'referrer' => $in['referrer'] ?? null, 'page' => $in['page'] ?? null,
                 'fbp' => $in['fbp'] ?? null, 'fbc' => $in['fbc'] ?? null,
                 'payment' => $payment, 'account' => StorefrontCatalog::accountId($in['account'] ?? null), 'receipt' => $receipt, 'courier' => $courier,
+                'extra' => (bool) ($in['extra'] ?? false), 'extra_id' => !empty($in['extra_id']) ? (int) $in['extra_id'] : null,
             ], ['ip' => $request->ip(), 'ua' => $request->userAgent()]);
         } catch (StorefrontLimit $e) {
             return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
         } catch (\App\Services\Storefront\StorefrontNoStock $e) {
+            // La venta extra: lo que ya no hay es la que sumó (no había pagado): la página se la quita y vuelve a tocar el botón
+            if ($e->extra !== null) {
+                return $this->json($request, ['ok' => false, 'fields' => ['extra'], 'extra_stock' => true, 'extra' => $e->extra, 'city' => $e->city], 422);
+            }
             // .172: se agotó mientras llenaba el formulario (no había pagado): que elija otra opción
             return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city,
                 'courier' => !empty($in['courier'])], 422);
@@ -145,7 +155,8 @@ class StorefrontController extends Controller
         // vez (el pedido no cambia: lo confirma la vendedora)
         $payment = (string) ($r['payment'] ?? $front->payment);
         $wa = StorefrontOrders::whatsapp($r['order'], $s, $payment);
-        $value = ['value' => round((float) $front->total_usd, 2), 'currency' => 'USD', 'num_items' => (int) $front->units];
+        // La venta extra: todas las unidades (el valor ya es el total con ella)
+        $value = ['value' => round((float) $front->total_usd, 2), 'currency' => 'USD', 'num_items' => (int) $front->units + (int) $front->extra_units];
         $purchase = StorefrontRules::purchaseNow((string) $front->purchase_mode, (string) $front->payment);
         $hours = $front->after_hours ? StorefrontCatalog::hours($s['shop_id']) : null;
 

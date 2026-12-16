@@ -19,6 +19,7 @@ use App\Models\ProductVariant;
 use App\Models\Province;
 use App\Models\Setting;
 use App\Models\Status;
+use App\Models\StorefrontExtra;
 use App\Models\StorefrontOrder;
 use App\Services\Assignment\AssignOrderService;
 use App\Services\Orders\OrderIntake;
@@ -43,6 +44,11 @@ use RuntimeException;
  *
  * `.223`: guarda también la Binance del sistema, para compararla con la tasa de la landing con que pagó por adelantado; y
  * los avisos a Meta del pedido van por la cola (hasta 3 intentos, siempre con el mismo event_id: Meta cuenta uno solo).
+ *
+ * La venta extra (dueño, 15/12/2026, «apruebo todo»): si el cliente la sumó, se revisa sin caché que siga prendida, que sea la
+ * que vio y que el mismo almacén tenga las dos cosas. Sin pagar, si no, no entra (se la quitamos y vuelve a tocar el botón); ya
+ * pagado entra igual con el aviso para la vendedora. Va como una segunda línea de upsell sin vendedora (upsell_user_id null):
+ * no da el $1 de upsell (CommissionService solo paga uno con quien lo agregó) ni le cuenta a la vendedora en «con upsell».
  */
 class StorefrontOrders
 {
@@ -62,7 +68,8 @@ class StorefrontOrders
      * @param array{offer: ?int, variant: ?int, name: string, phone: string, city: ?int, address: ?string, reference: ?string, express: bool,
      *     rate: mixed, visitor: ?string, landing: ?string, referrer: ?string, page: ?string, fbp: ?string, fbc: ?string,
      *     payment?: string, account?: ?int, receipt?: ?array{bytes: string, ext: string},
-     *     courier?: ?array{company: string, office_id: ?int, office_text: ?string, state: string, recipient_name: string, recipient_id: string, recipient_phone: string}} $in
+     *     courier?: ?array{company: string, office_id: ?int, office_text: ?string, state: string, recipient_name: string, recipient_id: string, recipient_phone: string},
+     *     extra?: bool, extra_id?: ?int} $in
      * @param array{ip: ?string, ua: ?string} $meta
      * @return array{order: Order, storefront: StorefrontOrder, duplicate: bool, changed?: bool, payment?: string}
      */
@@ -119,6 +126,10 @@ class StorefrontOrders
                     $in['sold_out'] = $short;
                 }
             }
+            // La venta extra: ¿todavía se puede y la tiene el mismo almacén que lleva el pedido?
+            if (!empty($in['extra'])) {
+                $in = $this->checkExtra($product, $in, $s);
+            }
 
             // .168/.171: su producto (o su campaña) dice cuándo sale su Purchase; y si la tienda está cerrada, el cliente lo sabe
             $campaign = PurchaseModes::campaignOf($in['landing'] ?? null, $in['page'] ?? null);
@@ -143,6 +154,41 @@ class StorefrontOrders
     }
 
     /**
+     * La venta extra que sumó el cliente, revisada sin caché: prendida, la misma que vio (extra_id; el dueño pudo cambiarla por
+     * otro producto mientras llenaba), todavía sin quedar por debajo del costo, vendida en esa ciudad y en un mismo almacén con
+     * la oferta y la talla elegidas. Si va, $in lleva la fila y el producto. Si no: sin pagar, no entra (StorefrontNoStock con
+     * su nombre); ya pagado entra igual, con el aviso de que se agotó (salvo si ya se agotó el principal: ese aviso basta), o sin
+     * ella si ya no es la que vio (no se sabe a qué precio la vio).
+     */
+    private function checkExtra(Product $product, array $in, array $s): array
+    {
+        $cityId = (int) (!empty($in['courier']) ? $s['courier_origin_city_id'] : $in['city']);
+        $row = StorefrontExtra::where('product_id', $product->id)->first();
+        $extra = $row ? Product::find($row->extra_product_id) : null;
+        $seen = $extra !== null && (empty($in['extra_id']) || (int) $in['extra_id'] === (int) $extra->id);
+        $offer = $in['offer'] ? ProductOffer::where('product_id', $product->id)->where('is_active', true)->find($in['offer']) : null;
+        $ok = $seen && $row->is_active && StorefrontCatalog::extraProblem($product, $extra, $row->discount_pct) === null
+            && !in_array($cityId, StorefrontCatalog::notSoldIn((int) $extra->id), true)
+            && StorefrontRules::canDeliver(app(StorefrontStock::class)->byCityWith((int) $product->id, (int) $extra->id, $row->units, [$cityId], true)[$cityId] ?? null,
+                $offer?->units ?? 1, $in['variant'] ?? null);
+        if ($ok) {
+            return ['extra_row' => $row, 'extra_product' => $extra] + $in;
+        }
+        $city = (string) City::whereKey($cityId)->value('name');
+        // el nombre solo de la que es hoy su venta extra (la página tiene el de la que vio): esta respuesta es pública
+        if (($in['payment'] ?? null) !== StorefrontOrder::PREPAID) {
+            throw new StorefrontNoStock($city, $seen ? StorefrontCatalog::nameOf($extra) : '');
+        }
+        if (!$seen) {
+            $was = !empty($in['extra_id']) ? Product::find((int) $in['extra_id']) : null;
+
+            return ['extra_changed' => $was ? StorefrontCatalog::nameOf($was) : 'la que vio'] + $in;
+        }
+
+        return ['extra_row' => $row, 'extra_product' => $extra] + (empty($in['sold_out']) ? ['extra_sold_out' => $city] : []) + $in;
+    }
+
+    /**
      * .242 (tienda-4): los cuatro datos del primer envío, para StorefrontRules::changes. Si el dueño volvió a guardar las
      * ofertas, la de antes ya no tiene su número: se busca la de las mismas unidades.
      */
@@ -155,8 +201,11 @@ class StorefrontOrders
             : OrderProduct::where('order_id', $order->id)->value('size');
         $place = $order->courier_shipment ? "encomienda {$order->courier_company}: retira en {$order->courier_office}" : City::whereKey($before->city_id)->value('name');
 
+        $extra = $before->extra_product_id ? Product::find($before->extra_product_id) : null;
+
         return ['units' => (int) $before->units, 'offer' => StorefrontRules::offerTitle($offer?->title, (int) $before->units, $this->upperName($product)),
-            'size' => $size ?: null, 'place' => $place, 'address' => null, 'payment' => (string) $before->payment];
+            'size' => $size ?: null, 'place' => $place, 'address' => null, 'payment' => (string) $before->payment,
+            'extra' => $extra ? StorefrontCatalog::nameOf($extra) : null];
     }
 
     /** .242 (tienda-4): los mismos cuatro datos del envío de ahora (una oferta que ya no existe no se compara). */
@@ -167,9 +216,13 @@ class StorefrontOrders
         $courier = $in['courier'] ?? null;
         $place = $courier ? "encomienda {$courier['company']}: retira en {$this->office($courier)}" : City::whereKey($in['city'])->value('name');
 
+        // la venta extra que marcó esta vez: la que vio (o, si no la mandó, la de hoy)
+        $extraId = !empty($in['extra']) ? ((int) ($in['extra_id'] ?? 0) ?: StorefrontExtra::where('product_id', $product->id)->value('extra_product_id')) : null;
+        $extra = $extraId ? Product::find($extraId) : null;
+
         return ['units' => $units, 'offer' => $units !== null ? StorefrontRules::offerTitle($offer?->title, $units, $this->upperName($product)) : null,
             'size' => !empty($in['variant']) ? ProductVariant::whereKey($in['variant'])->value('title') : null, 'place' => $place,
-            'address' => $courier ? null : ($in['address'] ?? null), 'payment' => $payment];
+            'address' => $courier ? null : ($in['address'] ?? null), 'payment' => $payment, 'extra' => $extra ? StorefrontCatalog::nameOf($extra) : null];
     }
 
     private function upperName(Product $product): string
@@ -256,6 +309,24 @@ class StorefrontOrders
             ->map(fn ($l) => (int) ($l->properties['receipt_id'] ?? 0))->filter()->values()->all();
     }
 
+    /** La venta extra: el producto que el cliente sumó en el formulario a este pedido, o null. */
+    public static function extraOf(int $orderId): ?int
+    {
+        $id = StorefrontOrder::where('order_id', $orderId)->value('extra_product_id');
+
+        return $id !== null ? (int) $id : null;
+    }
+
+    /**
+     * La venta extra: si esta línea es la que sumó el cliente en el formulario (un upsell sin vendedora de ese producto), para
+     * que la ventana del pedido diga «La sumó el cliente en el formulario». Si la vendedora la quita y la vuelve a agregar, ya
+     * es suya (tiene quién la agregó).
+     */
+    public static function addedByClient(OrderProduct $line, ?int $extraProductId): bool
+    {
+        return (bool) $line->is_upsell && $line->upsell_user_id === null && $extraProductId !== null && (int) $line->product_id === $extraProductId;
+    }
+
     /**
      * .242 (tienda-4): los reenvíos con cambios de un pedido, para el recuadro «El cliente volvió a enviar el formulario»
      * (vendedora, gerente, admin y master; la agencia no).
@@ -286,19 +357,25 @@ class StorefrontOrders
         $units = $offer?->units ?? 1;
         $productUsd = StorefrontRules::offerUsd((float) $product->price, $units, (float) ($offer?->discount_pct ?? 0));
         $express = !$courier && $in['express'] && $s['express_usd'] > 0 ? (float) $s['express_usd'] : null;
-        $totalUsd = round($productUsd + ($express ?? 0), 2);
+        // La venta extra: su precio con su descuento, como el de una oferta
+        $extraRow = $in['extra_row'] ?? null;
+        $extraProduct = $in['extra_product'] ?? null;
+        $extraUsd = $extraRow ? StorefrontRules::offerUsd((float) $extraProduct->price, $extraRow->units, $extraRow->discount_pct) : null;
+        $totalUsd = round($productUsd + ($express ?? 0) + ($extraUsd ?? 0), 2);
         $office = $courier ? $this->office($courier) : null;
 
         $front = StorefrontOrder::create([
             'product_id' => $product->id, 'offer_id' => $offer?->id, 'variant_id' => $variant?->id, 'units' => $units, 'phone_last10' => $last10,
             'city_id' => $city->id, 'total_usd' => $totalUsd,
-            'total_bs' => $rate !== null ? StorefrontRules::bs($productUsd, $rate) + ($express !== null ? StorefrontRules::bs($express, $rate) : 0) : null,
+            'total_bs' => $rate !== null ? StorefrontRules::bs($productUsd, $rate) + ($express !== null ? StorefrontRules::bs($express, $rate) : 0)
+                + ($extraUsd !== null ? StorefrontRules::bs($extraUsd, $rate) : 0) : null,
             'rate' => $rate, 'system_rate' => $system, 'express_fee' => $express, 'event_id' => 'tmp-' . bin2hex(random_bytes(8)),
             'visitor_id' => self::cut($in['visitor'] ?? null, 40), 'landing_url' => self::cut($in['landing'] ?? null, 500),
             'referrer' => self::cut($in['referrer'] ?? null, 500), 'page_url' => self::cut($in['page'] ?? null, 500),
             'fbp' => self::cut($in['fbp'] ?? null, 120), 'fbc' => self::cut($in['fbc'] ?? null, 255),
             'ip' => self::cut($meta['ip'] ?? null, 45), 'user_agent' => self::cut($meta['ua'] ?? null, 255),
             'payment' => $payment, 'purchase_mode' => $mode, 'after_hours' => $closed,
+            'extra_product_id' => $extraProduct?->id, 'extra_units' => $extraRow?->units, 'extra_usd' => $extraUsd,
         ]);
         $n = (int) $front->id;
         $front->forceFill(['event_id' => StorefrontRules::eventId($n)])->save();
@@ -342,6 +419,16 @@ class StorefrontOrders
         ]);
         // El Delivery Express va en el total, como el de Releasit, sin avisarle a la vendedora ni a la agencia (dueño, 19/11)
         OrderActivityLog::create(['order_id' => $order->id, 'action' => 'created', 'description' => 'Pedido del formulario de la tienda.']);
+        // La venta extra: una segunda línea, upsell sin vendedora (no da el $1 de upsell ni le cuenta en «con upsell»)
+        if ($extraRow) {
+            OrderProduct::create([
+                'order_id' => $order->id, 'product_id' => $extraProduct->id, 'product_number' => $extraProduct->product_id, 'name' => $extraProduct->name,
+                'title' => $extraProduct->title, 'showable_name' => $extraProduct->showable_name, 'price' => round($extraUsd / $extraRow->units, 2),
+                'quantity' => $extraRow->units, 'image' => $extraProduct->image, 'is_upsell' => true, 'upsell_user_id' => null,
+            ]);
+            OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_extra',
+                'description' => 'El cliente sumó en el formulario: ' . StorefrontCatalog::nameOf($extraProduct) . " ×{$extraRow->units} (venta extra, sin comisión)."]);
+        }
         if ($prepaid) {
             $this->prepay($order, $totalUsd, $rate, $in['account'] ?? null, $in['receipt'] ?? null, $name);
         }
@@ -352,6 +439,14 @@ class StorefrontOrders
         if (!empty($in['sold_out'])) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_sold_out',
                 'description' => "Se agotó en {$in['sold_out']} mientras el cliente pagaba: ofrécele esperar o devuélvele el pago."]);
+        }
+        if (!empty($in['extra_sold_out']) && $extraRow) {
+            OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_sold_out',
+                'description' => 'Se agotó ' . StorefrontCatalog::nameOf($extraProduct) . " en {$in['extra_sold_out']} mientras el cliente pagaba: ofrécele esperar o devuélvele esa parte."]);
+        }
+        if (!empty($in['extra_changed'])) {
+            OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_extra_changed',
+                'description' => "El cliente marcó también la venta extra ({$in['extra_changed']}), pero cambió mientras pagaba y no se agregó: revisa su comprobante y devuélvele esa parte si la pagó."]);
         }
         if ($payment === StorefrontOrder::ADVISOR) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_advisor', 'description' => $courier

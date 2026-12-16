@@ -4,12 +4,16 @@ namespace App\Http\Controllers;
 
 use App\Models\City;
 use App\Models\CourierOffice;
+use App\Models\InventoryAuditLog;
 use App\Models\OrderActivityLog;
 use App\Models\Product;
 use App\Models\ProductOffer;
+use App\Models\ProductVariant;
 use App\Models\Shop;
 use App\Models\StorefrontDesign;
+use App\Models\StorefrontExtra;
 use App\Models\StorefrontOrder;
+use App\Services\Finance\PurchaseCost;
 use App\Services\Storefront\MetaCapi;
 use App\Services\Storefront\PrepaidState;
 use App\Services\Storefront\StorefrontCatalog;
@@ -32,6 +36,10 @@ use Illuminate\Support\Str;
  *
  * `.223`: «La tasa de hoy» (la de la landing al lado de la Binance del sistema) y las dos tasas de cada pago por adelantado;
  * y en cada pedido, si el "pedido hecho" no llegó a Meta (y por qué) o si todavía se está mandando.
+ *
+ * La venta extra (dueño, 15/12/2026, «apruebo todo»): en «Ofertas de X», la venta extra de cada producto (el producto, las
+ * unidades, el % y «Activa»), con su precio, lo que se gana por unidad con el costo de su última compra, dónde sale hoy y
+ * «En 30 días: N de M pedidos la sumaron»; y «+ venta extra» en los pedidos que la sumaron.
  */
 class StoreFormController extends Controller
 {
@@ -40,12 +48,16 @@ class StoreFormController extends Controller
         $s = StorefrontCatalog::settings();
         $ids = $s['product_ids'];
         $products = Product::whereNotNull('product_id')->orderBy('showable_name')->orderBy('title')->get(['id', 'title', 'showable_name', 'product_id', 'price', 'image', 'variant_id']);
+        // La venta extra: para elegirla, si tiene tallas y lo que costó su última compra
+        $sized = array_flip(ProductVariant::where('is_active', true)->distinct()->pluck('product_id')->map(fn ($v) => (int) $v)->all());
+        $costs = PurchaseCost::for($products->pluck('id')->all());
 
         return response()->json([
             'settings' => array_diff_key($s, ['capi_token' => 1]) + ['capi_set' => $s['capi_token'] !== null],
             'shops' => Shop::orderBy('name')->get(['id', 'name', 'shopify_domain']),
             'products' => $products->map(fn ($p) => ['id' => $p->id, 'name' => $p->showable_name ?: $p->title, 'shopify_id' => (string) $p->product_id,
-                'price' => (float) $p->price, 'image' => $p->image])->values(),
+                'price' => (float) $p->price, 'image' => $p->image, 'sizes' => isset($sized[(int) $p->id]),
+                'cost' => ($c = $costs->at((int) $p->id)) !== null ? round($c, 2) : null])->values(),
             'selected' => $products->whereIn('id', $ids)->map(fn ($p) => $this->selected($p))->values(),
             'orders' => $this->orders($ids),
             'kpis' => $kpis->current($ids),
@@ -162,6 +174,35 @@ class StoreFormController extends Controller
         StorefrontCatalog::refresh();
 
         return response()->json(['message' => 'Ofertas guardadas.', 'product' => $this->selected($product->fresh())]);
+    }
+
+    /**
+     * La venta extra de este producto (dueño, 15/12/2026): otro producto (con precio, sin tallas), de 1 a 3 unidades y su %
+     * de descuento. Prendida («Activa»), además con una compra registrada y sin quedar por debajo de su costo; apagarla siempre se
+     * puede. Una por producto. Cuando se prende o se apaga, queda en la auditoría, como los otros interruptores.
+     */
+    public function saveExtra(Request $request, Product $product)
+    {
+        $data = $request->validate([
+            'extra_product_id' => 'required|integer|exists:products,id',
+            'units' => 'required|integer|min:1|max:3',
+            'discount_pct' => 'required|numeric|min:0|max:90',
+            'title' => 'nullable|string|max:120',
+            'is_active' => 'required|boolean',
+        ]);
+        $problem = StorefrontCatalog::extraProblem($product, Product::find($data['extra_product_id']), (float) $data['discount_pct'], (bool) $data['is_active']);
+        abort_if($problem !== null, 422, $problem);
+        $was = (bool) StorefrontExtra::where('product_id', $product->id)->value('is_active');
+        $row = StorefrontExtra::updateOrCreate(['product_id' => $product->id], ['extra_product_id' => (int) $data['extra_product_id'], 'units' => (int) $data['units'],
+            'discount_pct' => round((float) $data['discount_pct'], 2), 'title' => trim((string) ($data['title'] ?? '')) ?: null, 'is_active' => (bool) $data['is_active']]);
+        if ($was !== $row->is_active) {
+            InventoryAuditLog::record('storefront_extra', 'product', (int) $product->id, ['is_active' => $was],
+                ['is_active' => $row->is_active, 'extra_product_id' => $row->extra_product_id, 'discount_pct' => $row->discount_pct], 'Cambiado en «Formulario de la tienda» › «Venta extra».');
+        }
+        StorefrontCatalog::refresh();
+
+        return response()->json(['message' => $row->is_active ? 'Venta extra guardada y prendida: sale donde la misma agencia tiene los dos productos.' : 'Venta extra guardada (apagada).',
+            'product' => $this->selected($product->fresh())]);
     }
 
     /** El diseño del formulario en la landing de este producto. */
@@ -287,7 +328,42 @@ class StoreFormController extends Controller
             // .171: desde cuándo manda el Purchase según cómo paga el cliente (null = apagado)
             'purchase_by_payment' => PurchaseModes::productSince($p->id),
             // .172: qué sale hoy en el formulario, con el stock de cada ciudad
-            'stock' => $this->stockToday($p)];
+            'stock' => $this->stockToday($p)] + $this->extraBlock($p);
+    }
+
+    /**
+     * La venta extra del producto para «Ofertas de X»: la guardada, con su precio con el descuento (por unidad), el costo de
+     * su última compra y lo que se gana por unidad (negativo: se pierde y no sale), y por qué no sale hoy (problem); dónde sale
+     * hoy con la oferta más chica (un mismo almacén con las dos, y donde se vende); y en 30 días, cuántos pedidos la sumaron.
+     */
+    private function extraBlock(Product $p): array
+    {
+        $since = now()->subDays(30);
+        $orders = fn () => StorefrontOrder::where('product_id', $p->id)->whereNotNull('order_id')->where('created_at', '>=', $since);
+        $stats = ['with' => $orders()->whereNotNull('extra_product_id')->count(), 'total' => $orders()->count()];
+        $row = StorefrontExtra::where('product_id', $p->id)->first();
+        $x = $row ? Product::find($row->extra_product_id) : null;
+        if (!$row || !$x) {
+            return ['extra' => null, 'extra_today' => null, 'extra_stats' => $stats];
+        }
+        $cost = PurchaseCost::for([(int) $x->id])->at((int) $x->id);
+        $unit = StorefrontRules::offerUsd((float) $x->price, 1, $row->discount_pct);
+        $problem = StorefrontCatalog::extraProblem($p, $x, $row->discount_pct);
+        // dónde sale hoy: con la oferta más chica, en un mismo almacén con la venta extra y donde se vende
+        $s = StorefrontCatalog::settings();
+        $cities = StorefrontCatalog::codCities($p->id);
+        $origin = StorefrontCatalog::courierOn($s) ? (int) $s['courier_origin_city_id'] : null;
+        $withX = app(StorefrontStock::class)->byCityWith($p->id, (int) $x->id, $row->units, [...array_column($cities, 'id'), ...($origin !== null ? [$origin] : [])], true);
+        $min = (int) (ProductOffer::where('product_id', $p->id)->where('is_active', true)->min('units') ?? 1);
+        $notSold = StorefrontCatalog::notSoldIn((int) $x->id);
+        $line = fn (int $id, string $name) => ['name' => $name, 'ok' => $problem === null && !in_array($id, $notSold, true) && StorefrontRules::canDeliver($withX[$id] ?? null, $min)];
+
+        return ['extra' => ['product_id' => (int) $x->id, 'name' => StorefrontCatalog::nameOf($x), 'image' => $x->image ?: null, 'price' => (float) $x->price,
+                'units' => $row->units, 'discount_pct' => $row->discount_pct, 'title' => $row->title, 'is_active' => $row->is_active, 'unit_usd' => $unit,
+                'cost_usd' => $cost !== null ? round($cost, 2) : null, 'margin_usd' => $cost !== null ? round($unit - $cost, 2) : null, 'problem' => $problem],
+            'extra_today' => ['cities' => array_map(fn ($c) => $line((int) $c['id'], $c['name']), $cities),
+                'courier' => $origin !== null ? $line($origin, (string) City::whereKey($origin)->value('name')) : null],
+            'extra_stats' => $stats];
     }
 
     /**
@@ -319,6 +395,8 @@ class StoreFormController extends Controller
                 'product' => $f->product?->showable_name ?: $f->product?->title, 'units' => $f->units, 'total_bs' => $f->total_bs, 'total_usd' => $f->total_usd,
                 'express' => $f->express_fee !== null, 'city' => \App\Models\City::whereKey($f->city_id)->value('name'), 'status' => $f->order?->status?->description,
                 'capi' => $f->capi_status, 'whatsapp' => $f->whatsapp_opened_at !== null,
+                // La venta extra: «+ venta extra» en los que la sumaron
+                'extra' => $f->extra_product_id !== null,
                 // .168
                 'payment' => $f->payment, 'purchase_mode' => $f->purchase_mode, 'placed' => $f->placed_capi_status, 'purchase_sent_at' => $f->purchase_sent_at?->toDateTimeString(),
                 // .223 (tienda-3): por qué no llegó el "pedido hecho", y si es de los últimos 10 minutos (todavía se está

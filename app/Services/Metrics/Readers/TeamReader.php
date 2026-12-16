@@ -168,7 +168,8 @@ class TeamReader
             ->select('o.id as order_id', 'o.agent_id', 's.description as status', 'l.at', 'ls.description as log_status', 'l.changed', 'l.reassigned')
             ->selectRaw('CASE WHEN l.old = 1 THEN o.agent_id ELSE l.seller END AS seller')
             ->selectRaw('(f.revenue_main + f.revenue_upsell - f.revenue_refunded) AS revenue')
-            ->selectRaw('EXISTS (SELECT 1 FROM order_products op WHERE op.order_id = o.id AND op.is_upsell = 1) AS has_upsell')
+            // la venta extra que sumó el cliente en el formulario no es un upsell de la vendedora
+            ->selectRaw('EXISTS (SELECT 1 FROM order_products op WHERE op.order_id = o.id AND ' . \App\Models\OrderProduct::SELLER_UPSELL_SQL . ') AS has_upsell')
             ->selectRaw('(SELECT COUNT(*) FROM orders ch WHERE ch.parent_order_id = o.id) AS returns')
             ->selectRaw("COALESCE((SELECT SUM(e.amount_usd) FROM earnings e WHERE e.order_id = o.id AND e.user_id = o.agent_id AND e.role_type IN ('vendedor', 'upsell')), 0) AS commission")
             ->selectRaw('COALESCE((SELECT SUM(lc.amount_usd) FROM leader_commissions lc WHERE lc.order_id = o.id), 0) AS leader_commission')

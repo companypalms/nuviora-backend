@@ -57,7 +57,7 @@ class MetaCapi
                 'event_source_url' => $front->page_url ?: $front->landing_url,
                 'user_data' => $userData,
                 'custom_data' => ['value' => round($value ?? (float) $front->total_usd, 2), 'currency' => 'USD', 'content_ids' => [$contentId],
-                    'content_type' => 'product', 'num_items' => (int) $front->units, 'order_id' => $front->order?->name],
+                    'content_type' => 'product', 'num_items' => (int) $front->units + (int) $front->extra_units, 'order_id' => $front->order?->name],
             ]],
             'test_event_code' => $testCode ?: null,
         ], fn ($v) => $v !== null);

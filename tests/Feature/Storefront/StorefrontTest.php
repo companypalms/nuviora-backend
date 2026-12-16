@@ -142,6 +142,15 @@ beforeEach(function () {
     // .242 (negocio-1): la fase de cada producto (ficha): «En testeo» sin stock se pide igual con el ajuste prendido,
     // que viene así; la configuración, el pedido y el panel la leen
     Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('phase')->nullable()->default('iterate'), $t->timestamps()]);
+    // La venta extra (2B): su tabla y sus columnas en cada pedido; las líneas de upsell con quién lo agregó y el costo de cada
+    // producto (sus compras registradas), como en la base de verdad
+    Schema::table('order_products', function ($t) {
+        $t->boolean('is_upsell')->default(false);
+        $t->unsignedBigInteger('upsell_user_id')->nullable();
+    });
+    Schema::create('inventory_lots', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamp('received_at')->nullable(),
+        $t->decimal('unit_cost_usd', 12, 4)->nullable(), $t->string('cost_source', 20)->nullable(), $t->timestamps()]);
+    (require database_path('migrations/2026_12_15_205500_create_storefront_extras.php'))->up();
 
     Event::fake(); // también los observers del pedido (agencia, almacén, logística): aquí solo importa lo que guarda el formulario
     DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Vendedor'], ['id' => 3, 'description' => 'Agencia']]);
@@ -2128,5 +2137,366 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
         $this->putJson('/api/store-form/settings', ['offers_by_city' => 'quizás'] + $saved)->assertStatus(422);
         $again = $this->putJson('/api/store-form/settings', array_diff_key($saved, ['offers_by_city' => 1]))->assertOk()->json('settings');
         expect($again['offers_by_city'])->toBeFalse()->and(DB::table('inventory_audit_logs')->count())->toBe(1);
+    });
+});
+
+// ───────────────────────────── La venta extra (2B) ─────────────────────────────
+// Dueño, 15/12/2026 («apruebo todo», con las recomendadas): para cada producto, un segundo producto con su descuento (uno, sin
+// tallas, lo elige el dueño), en una casilla antes del resumen, solo si la misma agencia tiene los dos y nunca por debajo de lo
+// que costó. La vendedora no cobra el $1 de upsell por ella ni le cuenta en sus números de upsell. Nace apagada.
+
+/** Una compra registrada de un producto: su costo (PurchaseCost). */
+function costo2b(int $product, float $cost, string $at = '2026-12-01 10:00:00'): void
+{
+    DB::table('inventory_lots')->insert(['product_id' => $product, 'received_at' => $at, 'unit_cost_usd' => $cost, 'cost_source' => 'purchase']);
+}
+
+/** La venta extra de Solo Brillo: 1 Toalla Microfibra con 20 % (prendida), o lo que cambie la prueba. */
+function extra2b(array $x = []): void
+{
+    DB::table('storefront_extras')->updateOrInsert(['product_id' => 7], $x + ['extra_product_id' => 8, 'units' => 1, 'discount_pct' => 20, 'title' => null,
+        'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+    StorefrontCatalog::refresh();
+}
+
+/** Lo que leen Equipo (TeamReader) y «Mi grupo» (GroupMetrics) de cada pedido, y las comisiones. */
+function kpis2b(): void
+{
+    Schema::create('order_tracking_comprehensive_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('from_status_id')->nullable(),
+        $t->unsignedBigInteger('to_status_id')->nullable(), $t->unsignedBigInteger('seller_id')->nullable(), $t->unsignedBigInteger('previous_seller_id')->nullable(),
+        $t->boolean('was_reassigned')->default(false), $t->timestamps()]);
+    Schema::create('order_status_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('from_status_id')->nullable(),
+        $t->unsignedBigInteger('to_status_id')->nullable(), $t->timestamps()]);
+    Schema::create('order_financials', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('kind')->default('normal'), $t->timestamp('computed_at')->nullable(),
+        $t->decimal('revenue_main', 10, 2)->default(0), $t->decimal('revenue_upsell', 10, 2)->default(0), $t->decimal('revenue_refunded', 10, 2)->default(0),
+        $t->unsignedBigInteger('city_id')->nullable(), $t->unsignedBigInteger('product_id')->nullable()]);
+    Schema::create('earnings', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id'), $t->string('role_type'),
+        $t->decimal('amount_usd', 10, 2), $t->string('currency')->nullable(), $t->decimal('rate', 14, 4)->nullable(), $t->date('earning_date')->nullable(), $t->timestamps()]);
+    Schema::create('leader_commissions', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->decimal('amount_usd', 10, 2)->default(0), $t->timestamps()]);
+    Schema::table('order_cancellations', fn ($t) => $t->string('status')->nullable());
+    Schema::table('orders', fn ($t) => $t->unsignedBigInteger('parent_order_id')->nullable());
+}
+
+describe('La venta extra (2B)', function () {
+    beforeEach(function () {
+        // la Toalla Microfibra ($10, su compra costó $5): solo la tiene la agencia de Distrito Capital
+        DB::table('products')->insert(['id' => 8, 'title' => 'TOALLA MICROFIBRA', 'showable_name' => 'Toalla Microfibra', 'product_id' => 7558900, 'price' => 10,
+            'image' => 'https://cdn.shopify.com/toalla.jpg']);
+        costo2b(8, 5.0);
+        DB::table('inventories')->insert(['warehouse_id' => 120, 'product_id' => 8, 'quantity' => 10]);
+        extra2b();
+    });
+
+    it('la configuración la trae prendida, en Bs con la tasa de la página; stock_x solo donde un mismo almacén tiene las dos', function () {
+        $c = $this->get('/tienda/productos/7558816?tasa=254.37')->assertOk()->json();
+
+        expect($c['extra'])->toBe(['id' => 8, 'name' => 'Toalla Microfibra', 'image' => 'https://cdn.shopify.com/toalla.jpg', 'units' => 1,
+            'title' => 'AGREGA 1 TOALLA MICROFIBRA CON 20 % DE DESCUENTO', 'price_usd' => 8, 'price_bs' => 2035, 'saving_bs' => 509]) // el JSON escribe 8.0 como 8
+            // Carabobo y Aragua tienen el principal, pero no la toalla
+            ->and(array_column($c['cities'], 'stock_x', 'name'))->toBe(['Aragua' => ['all' => 0, 'sizes' => []], 'Carabobo' => ['all' => 0, 'sizes' => []],
+                'Distrito Capital' => ['all' => 3, 'sizes' => []]])
+            ->and(array_column($c['cities'], 'stock', 'name')['Carabobo'])->toBe(['all' => 3, 'sizes' => []]);
+
+        // apagada («Activa» sin marcar): la configuración es la de antes
+        extra2b(['is_active' => false]);
+        $off = $this->get('/tienda/productos/7558816')->json();
+        expect($off['extra'])->toBeNull()->and($off['cities'][0])->not->toHaveKey('stock_x');
+    });
+
+    it('con dos agencias en Distrito Capital, una con el principal y otra con la venta extra, no sale; con las dos en la misma, sí', function () {
+        DB::table('users')->insert(['id' => 22, 'names' => 'Otra', 'role_id' => 3]);
+        DB::table('city_agency')->insert(['city_id' => 1, 'agency_id' => 22]);
+        DB::table('warehouses')->insert(['id' => 122, 'user_id' => 22]);
+        DB::table('inventories')->where('warehouse_id', 120)->where('product_id', 8)->update(['quantity' => 0]);
+        DB::table('inventories')->insert(['warehouse_id' => 122, 'product_id' => 8, 'quantity' => 10]);
+        $dc = fn () => collect($this->get('/tienda/productos/7558816')->json('cities'))->firstWhere('name', 'Distrito Capital');
+
+        expect($dc())->toMatchArray(['stock' => ['all' => 3, 'sizes' => []], 'stock_x' => ['all' => 0, 'sizes' => []]]);
+
+        DB::table('inventories')->insert(['warehouse_id' => 122, 'product_id' => 7, 'quantity' => 2]); // la otra ya tiene 2 del principal
+        Illuminate\Support\Facades\Cache::flush();
+        expect($dc()['stock_x'])->toBe(['all' => 2, 'sizes' => []]);
+    });
+
+    it('con tallas en el principal, stock_x cuenta cada talla en el almacén que tiene la venta extra', function () {
+        DB::table('product_variants')->insert([['id' => 70, 'product_id' => 7, 'title' => 'M', 'is_active' => true], ['id' => 71, 'product_id' => 7, 'title' => 'L', 'is_active' => true]]);
+        DB::table('inventory_variants')->insert([['warehouse_id' => 120, 'product_id' => 7, 'variant_id' => 70, 'quantity' => 1],
+            ['warehouse_id' => 121, 'product_id' => 7, 'variant_id' => 71, 'quantity' => 5]]);
+        $c = $this->get('/tienda/productos/7558816')->json();
+
+        expect(collect($c['cities'])->firstWhere('name', 'Distrito Capital')['stock_x'])->toBe(['all' => 3, 'sizes' => ['70' => 1, '71' => 0]])
+            ->and(collect($c['cities'])->firstWhere('name', 'Carabobo')['stock_x'])->toBe(['all' => 0, 'sizes' => ['70' => 0, '71' => 0]]);
+    });
+
+    it('donde la venta extra no se vende («Se vende en») no sale; la encomienda mira la ciudad de donde sale', function () {
+        DB::table('product_city_availability')->insert(['product_id' => 8, 'city_id' => 1, 'is_available' => false]);
+        StorefrontCatalog::refresh();
+        $c = $this->get('/tienda/productos/7558816')->json();
+        expect(collect($c['cities'])->firstWhere('name', 'Distrito Capital')['stock_x'])->toBe(['all' => 0, 'sizes' => []])
+            ->and($c['extra'])->not->toBeNull();
+
+        DB::table('product_city_availability')->delete();
+        StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 1]);
+        expect($this->get('/tienda/productos/7558816')->json('courier'))
+            ->toBe(['companies' => ['MRW', 'Zoom'], 'stock' => ['all' => 3, 'sizes' => []], 'city_id' => 1, 'stock_x' => ['all' => 3, 'sizes' => []]]);
+    });
+
+    it('no sale si tiene tallas, si no tiene precio o costo, si es el mismo producto o si una compra nueva la deja por debajo del costo', function () {
+        $extra = function () {
+            StorefrontCatalog::refresh();
+
+            return $this->get('/tienda/productos/7558816')->json('extra');
+        };
+        expect($extra())->not->toBeNull();
+
+        costo2b(8, 9.0, '2026-12-10 10:00:00'); // una compra más cara: con el descuento queda en $8, por debajo de $9
+        expect($extra())->toBeNull();
+        DB::table('inventory_lots')->delete(); // sin compra registrada no tiene costo
+        expect($extra())->toBeNull();
+        costo2b(8, 5.0);
+        DB::table('product_variants')->insert(['product_id' => 8, 'title' => 'Azul', 'is_active' => true]);
+        expect($extra())->toBeNull();
+        DB::table('product_variants')->delete();
+        DB::table('products')->where('id', 8)->update(['price' => 0]);
+        expect($extra())->toBeNull();
+        DB::table('products')->where('id', 8)->update(['price' => 10]);
+        extra2b(['extra_product_id' => 7]);
+        expect($extra())->toBeNull();
+        extra2b(['extra_product_id' => 8]);
+        expect($extra())->not->toBeNull();
+    });
+
+    it('el pedido con la venta extra: dos líneas (la segunda, upsell sin vendedora), el total, sus columnas, la nota y todas las unidades a Meta', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        $r = enviar164($this, ['extra' => true, 'extra_id' => 8])->assertOk();
+        $order = Order::first();
+        $lines = DB::table('order_products')->orderBy('id')->get();
+        $front = StorefrontOrder::first();
+
+        expect($lines)->toHaveCount(2)
+            ->and([(int) $lines[0]->product_id, (bool) $lines[0]->is_upsell])->toBe([7, false])
+            ->and([(int) $lines[1]->product_id, (bool) $lines[1]->is_upsell, $lines[1]->upsell_user_id, (float) $lines[1]->price, (int) $lines[1]->quantity,
+                $lines[1]->showable_name, (int) $lines[1]->product_number])->toBe([8, true, null, 8.0, 1, 'Toalla Microfibra', 7558900])
+            // 2 × $33 − 25 % = $49,50, el express de $2 y la toalla con 20 %: $8
+            ->and((float) $order->current_total_price)->toBe(59.5)
+            ->and([$front->total_usd, $front->total_bs, $front->extra_product_id, $front->extra_units, $front->extra_usd])->toBe([59.5, 12591 + 509 + 2035, 8, 1, 8.0])
+            ->and($r->json('event'))->toBe(['id' => 'nuv-web-1', 'value' => 59.5, 'currency' => 'USD', 'num_items' => 3])
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_extra')->pluck('description')->all())
+            ->toBe(['El cliente sumó en el formulario: Toalla Microfibra ×1 (venta extra, sin comisión).'])
+            // el mensaje de WhatsApp ya lista los dos productos (los códigos de Releasit)
+            ->and(StorefrontRules::whatsappMessage('{products_summary_with_quantity}', ['products_summary_with_quantity' => $order->products->map(fn ($l) => $l->showable_name . ' x' . $l->quantity)->implode(', ')]))
+            ->toBe('Solo Brillo x2, Toalla Microfibra x1');
+        $capi = MetaCapi::payload($front->fresh(), ['first_name' => 'María', 'last_name' => null, 'phone' => '+584141234567', 'city' => 'Distrito Capital'], 'x', time(), null);
+        expect($capi['data'][0]['custom_data'])->toMatchArray(['value' => 59.5, 'num_items' => 3]);
+    });
+
+    it('la ventana del pedido sabe qué línea sumó el cliente: no la principal ni un upsell que agregó la vendedora', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this, ['extra' => true])->assertOk();
+        enviar164($this, ['phone' => '0424-765.43.21'])->assertOk();
+        DB::table('order_products')->insert(['order_id' => 1, 'product_id' => 8, 'price' => 10, 'quantity' => 1, 'is_upsell' => true, 'upsell_user_id' => 2]);
+        $by = fn (int $order) => App\Models\OrderProduct::where('order_id', $order)->orderBy('id')->get()
+            ->map(fn ($l) => App\Services\Storefront\StorefrontOrders::addedByClient($l, App\Services\Storefront\StorefrontOrders::extraOf($order)))->all();
+
+        expect($by(1))->toBe([false, true, false])
+            ->and($by(2))->toBe([false])
+            ->and(App\Services\Storefront\StorefrontOrders::extraOf(2))->toBeNull();
+    });
+
+    it('sin marcar la casilla (o con un cargador viejo que no la manda), el pedido es el de siempre', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this)->assertOk();
+        $front = StorefrontOrder::first();
+
+        expect(DB::table('order_products')->count())->toBe(1)
+            ->and([$front->total_usd, $front->extra_product_id, $front->extra_units, $front->extra_usd])->toBe([51.5, null, null, null])
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_extra')->count())->toBe(0);
+    });
+
+    it('si la venta extra se agota mientras llena: sin pagar no entra (422 con su nombre); pagado entra con el aviso para la vendedora', function () {
+        tablas168();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        DB::table('inventories')->where('warehouse_id', 120)->where('product_id', 8)->update(['quantity' => 0]);
+
+        expect(enviar164($this, ['extra' => true])->assertStatus(422)->json())
+            ->toBe(['ok' => false, 'fields' => ['extra'], 'extra_stock' => true, 'extra' => 'Toalla Microfibra', 'city' => 'Distrito Capital'])
+            ->and(Order::count())->toBe(0);
+
+        enviar164($this, ['extra' => true, 'payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        expect(DB::table('order_products')->count())->toBe(2)
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_sold_out')->pluck('description')->all())
+            ->toBe(['Se agotó Toalla Microfibra en Distrito Capital mientras el cliente pagaba: ofrécele esperar o devuélvele esa parte.'])
+            ->and((float) DB::table('order_payments')->value('amount'))->toBe(59.5);
+    });
+
+    it('si el principal también se agotó y ya pagó, entra con un solo aviso (el de siempre)', function () {
+        tablas168();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        stock172(120, 0);
+
+        enviar164($this, ['extra' => true, 'payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        expect(DB::table('order_activity_logs')->where('action', 'storefront_sold_out')->pluck('description')->all())
+            ->toBe(['Se agotó en Distrito Capital mientras el cliente pagaba: ofrécele esperar o devuélvele el pago.'])
+            ->and(DB::table('order_products')->count())->toBe(2);
+    });
+
+    it('apagada o cambiada por otro producto con la página abierta: sin pagar, el mismo 422; pagado, entra sin ella y con el aviso', function () {
+        tablas168();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+
+        extra2b(['is_active' => false]);
+        enviar164($this, ['extra' => true])->assertStatus(422)->assertJson(['fields' => ['extra'], 'extra_stock' => true, 'extra' => 'Toalla Microfibra']);
+        extra2b(['is_active' => true]);
+        // el cliente vio otra (el dueño la cambió mientras llenaba)
+        DB::table('products')->insert(['id' => 9, 'title' => 'ESPONJA', 'showable_name' => 'Esponja', 'price' => 4]);
+        // la respuesta es pública: el nombre solo de la que hoy es su venta extra (la página usa el de la que vio)
+        expect(enviar164($this, ['extra' => true, 'extra_id' => 9])->assertStatus(422)->json())->toMatchArray(['extra_stock' => true, 'extra' => '']);
+        expect(Order::count())->toBe(0);
+
+        enviar164($this, ['extra' => true, 'extra_id' => 9, 'payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        expect(DB::table('order_products')->count())->toBe(1)->and(StorefrontOrder::first()->extra_product_id)->toBeNull()
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_extra_changed')->pluck('description')->all())
+            ->toBe(['El cliente marcó también la venta extra (Esponja), pero cambió mientras pagaba y no se agregó: revisa su comprobante y devuélvele esa parte si la pagó.']);
+    });
+
+    it('al entregar no nace ninguna comisión de upsell por la venta extra; por un upsell que agregó la vendedora, sí', function () {
+        kpis2b();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this, ['extra' => true])->assertOk();
+        $order = Order::first();
+        $order->forceFill(['agent_id' => 2, 'status_id' => 2])->saveQuietly();
+
+        app(App\Services\CommissionService::class)->generateForDeliveredOrder($order->fresh());
+        expect(DB::table('earnings')->pluck('role_type')->all())->toBe(['vendedor']);
+
+        DB::table('order_products')->insert(['order_id' => $order->id, 'product_id' => 8, 'price' => 10, 'quantity' => 2, 'is_upsell' => true, 'upsell_user_id' => 2]);
+        app(App\Services\CommissionService::class)->generateForDeliveredOrder($order->fresh());
+        expect(DB::table('earnings')->where('role_type', 'upsell')->get()->map(fn ($e) => [(int) $e->user_id, (float) $e->amount_usd])->all())->toBe([[2, 2.0]]);
+    });
+
+    it('Equipo («con upsell») y «Mi grupo» («Upsells por vendedora») no le cuentan la venta extra a la vendedora; el upsell que ella agregó, sí', function () {
+        kpis2b();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this, ['extra' => true])->assertOk();                // WEB-1: con la venta extra del formulario
+        enviar164($this, ['phone' => '0424-765.43.21'])->assertOk();     // WEB-2: sin nada
+        enviar164($this, ['phone' => '0412-111.22.33'])->assertOk();     // WEB-3: la vendedora le agrega un upsell
+        DB::table('order_products')->insert(['order_id' => 3, 'product_id' => 8, 'price' => 10, 'quantity' => 1, 'is_upsell' => true, 'upsell_user_id' => 2]);
+        DB::table('orders')->update(['agent_id' => 2, 'status_id' => 2]);
+        foreach ([1, 2, 3] as $id) {
+            DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => $id, 'from_status_id' => 1, 'to_status_id' => 2, 'seller_id' => 2,
+                'created_at' => now()->subMinute(), 'updated_at' => now()->subMinute()]);
+            DB::table('order_financials')->insert(['order_id' => $id, 'computed_at' => now()]);
+        }
+
+        $period = App\Services\Metrics\Period::fromPreset('today', null, null, Carbon\CarbonImmutable::now());
+        $team = app(App\Services\Metrics\Readers\TeamReader::class)->sellerJourneys($period, new App\Services\Metrics\Filters(), ['Entregado'], [])
+            ->mapWithKeys(fn ($j) => [$j['order_id'] => $j['has_upsell']])->all();
+        expect($team)->toBe([1 => false, 2 => false, 3 => true]);
+
+        $group = app(App\Services\SalesGroups\GroupMetrics::class)->period([2], today()->toDateString(), today()->toDateString());
+        expect($group['rows'][2])->toMatchArray(['delivered' => 3, 'delivered_with_upsell' => 1]);
+    });
+
+    it('al entregar, también sale la guía en PDF de la venta extra (si tiene), como con cualquier upsell', function () {
+        Schema::table('products', function ($t) {
+            $t->string('delivery_pdf_path')->nullable();
+            $t->timestamp('delivery_pdf_since')->nullable();
+        });
+        Schema::table('orders', fn ($t) => $t->timestamp('delivered_at')->nullable());
+        Schema::create('delivery_pdf_sends', fn ($t) => [$t->id(), $t->unsignedBigInteger('client_id'), $t->unsignedBigInteger('product_id'),
+            $t->unsignedBigInteger('order_id')->nullable(), $t->string('status', 10), $t->unsignedTinyInteger('attempts')->default(0), $t->string('error', 500)->nullable(),
+            $t->timestamp('last_attempt_at')->nullable(), $t->timestamp('sent_at')->nullable(), $t->timestamps()]);
+        DB::table('products')->where('id', 8)->update(['delivery_pdf_path' => 'products/pdfs/toalla.pdf', 'delivery_pdf_since' => now()->subDays(2)]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this, ['extra' => true])->assertOk();
+        Order::first()->forceFill(['status_id' => 2, 'delivered_at' => now()->subMinutes(15)])->saveQuietly();
+
+        expect(app(App\Services\WhatsApp\DeliveryPdfSender::class)->due()->map(fn ($r) => (int) $r->product_id)->all())->toBe([8]);
+    });
+
+    it('el reenvío en 30 minutos dice si sumó o quitó la venta extra (el pedido no cambia solo)', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this)->assertOk();
+        $again = enviar164($this, ['extra' => true])->assertOk();
+
+        expect($again->json('duplicate'))->toBeTrue()->and($again->json('changed'))->toBeTrue()
+            ->and(DB::table('order_products')->count())->toBe(1)
+            ->and(json_decode((string) DB::table('order_activity_logs')->where('action', 'storefront_changed')->value('properties'), true)['changes'])
+            ->toBe(['sumó la venta extra: Toalla Microfibra']);
+    });
+
+    it('el embudo cuenta la casilla (field:extra)', function () {
+        $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'], json_encode(['p' => '7558816', 'kinds' => ['field:extra']]));
+
+        expect(DB::table('storefront_events')->pluck('count', 'kind')->all())->toBe(['field:extra' => 1]);
+    });
+
+    it('en tu panel: se guarda con su producto, unidades, % y «Activa»; lo que no se puede elegir dice por qué; apagarla siempre se puede', function () {
+        auditoria234();
+        Sanctum::actingAs(User::find(1));
+        DB::table('storefront_extras')->delete();
+        DB::table('products')->insert([['id' => 9, 'title' => 'CAMISA', 'showable_name' => 'Camisa', 'product_id' => 7558901, 'price' => 12],
+            ['id' => 10, 'title' => 'ESPONJA', 'showable_name' => 'Esponja', 'product_id' => 7558902, 'price' => 4]]);
+        DB::table('product_variants')->insert(['product_id' => 9, 'title' => 'M', 'is_active' => true]);
+        costo2b(9, 3.0);
+        $put = fn (array $x) => $this->putJson('/api/store-form/products/7/extra', $x + ['extra_product_id' => 8, 'units' => 1, 'discount_pct' => 20, 'title' => '', 'is_active' => true]);
+
+        expect($put(['extra_product_id' => 7])->assertStatus(422)->json('message'))->toBe('La venta extra tiene que ser otro producto.')
+            ->and($put(['extra_product_id' => 9])->assertStatus(422)->json('message'))->toBe('Ese producto tiene tallas: por ahora la venta extra va sin tallas.')
+            ->and($put(['extra_product_id' => 10])->assertStatus(422)->json('message'))->toBe('Ese producto todavía no tiene costo: registra una compra.')
+            ->and($put(['discount_pct' => 60])->assertStatus(422)->json('message'))->toBe('Con ese descuento pierdes $1,00 por unidad: bájalo.')
+            ->and($put(['units' => 4])->assertStatus(422)->json('errors'))->toHaveKey('units')
+            ->and(DB::table('storefront_extras')->count())->toBe(0);
+
+        $p = $put([])->assertOk()->json('product');
+        expect($p['extra'])->toBe(['product_id' => 8, 'name' => 'Toalla Microfibra', 'image' => 'https://cdn.shopify.com/toalla.jpg', 'price' => 10, 'units' => 1,
+            'discount_pct' => 20, 'title' => null, 'is_active' => true, 'unit_usd' => 8, 'cost_usd' => 5, 'margin_usd' => 3, 'problem' => null])
+            ->and($p['extra_today'])->toBe(['cities' => [['name' => 'Aragua', 'ok' => false], ['name' => 'Carabobo', 'ok' => false], ['name' => 'Distrito Capital', 'ok' => true]],
+                'courier' => null])
+            ->and($p['extra_stats'])->toBe(['with' => 0, 'total' => 0])
+            ->and(DB::table('inventory_audit_logs')->pluck('action')->all())->toBe(['storefront_extra'])
+            ->and($this->get('/tienda/productos/7558816')->json('extra.id'))->toBe(8);
+
+        // la compra sube: «Hoy pierdes» y no sale; apagarla siempre se puede (aunque pierda)
+        costo2b(8, 9.0, '2026-12-10 10:00:00');
+        $lost = $this->getJson('/api/store-form')->json('selected.0.extra');
+        expect([$lost['margin_usd'], $lost['problem']])->toBe([-1, 'Con ese descuento pierdes $1,00 por unidad: bájalo.'])
+            ->and($put(['is_active' => false])->assertOk()->json('product.extra.is_active'))->toBeFalse()
+            ->and(DB::table('inventory_audit_logs')->count())->toBe(2);
+    });
+
+    it('en tu panel: «En 30 días: N de M pedidos la sumaron», «+ venta extra» en cada pedido y la lista de productos dice tallas y costo', function () {
+        Sanctum::actingAs(User::find(1));
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this, ['extra' => true])->assertOk();
+        enviar164($this, ['phone' => '0424-765.43.21'])->assertOk();
+        enviar164($this, ['phone' => '0412-111.22.33'])->assertOk();
+        DB::table('storefront_orders')->where('id', 3)->update(['created_at' => now()->subDays(31)]); // fuera de los 30 días
+        $r = $this->getJson('/api/store-form')->assertOk();
+
+        expect($r->json('selected.0.extra_stats'))->toBe(['with' => 1, 'total' => 2])
+            ->and(array_column($r->json('orders'), 'extra', 'name'))->toBe(['WEB-3' => false, 'WEB-2' => false, 'WEB-1' => true])
+            ->and(collect($r->json('products'))->firstWhere('id', 8))->toMatchArray(['sizes' => false, 'cost' => 5])
+            ->and(collect($r->json('products'))->firstWhere('id', 7))->toMatchArray(['sizes' => false, 'cost' => null]);
     });
 });

@@ -17,7 +17,8 @@ use Illuminate\Support\Facades\DB;
  * - efectividad = entregadas por ella misma ÷ asignadas (spec §8.1);
  * - cancelaciones = las que hoy están en Cancelado ÷ asignadas;
  * - a agencia = las que llegaron alguna vez a "Asignar a agencia" ÷ asignadas;
- * - upsells = entregadas con al menos un upsell ÷ entregadas (spec §11).
+ * - upsells = entregadas con al menos un upsell ÷ entregadas (spec §11); desde la venta extra (dueño, 15/12/2026), solo los
+ *   upsells que agregó alguien: la venta extra que sumó el cliente en el formulario no le cuenta a la vendedora.
  * Los totales del grupo se calculan con las sumas, no promediando porcentajes (spec §8.2).
  * Las comisiones salen de earnings por fecha de ganancia, igual que "Mis ganancias".
  */
@@ -42,7 +43,7 @@ final class GroupMetrics
                 SUM(CASE WHEN o.status_id = ? THEN 1 ELSE 0 END) as cancelled,
                 SUM(CASE WHEN EXISTS (SELECT 1 FROM order_tracking_comprehensive_logs ag WHERE ag.order_id = o.id AND ag.to_status_id = ?) THEN 1 ELSE 0 END) as to_agency,
                 SUM(CASE WHEN o.status_id = ? AND o.agent_id = tl.seller_id
-                    AND EXISTS (SELECT 1 FROM order_products op WHERE op.order_id = o.id AND op.is_upsell = 1) THEN 1 ELSE 0 END) as delivered_with_upsell,
+                    AND EXISTS (SELECT 1 FROM order_products op WHERE op.order_id = o.id AND ' . \App\Models\OrderProduct::SELLER_UPSELL_SQL . ') THEN 1 ELSE 0 END) as delivered_with_upsell,
                 SUM(CASE WHEN o.status_id = ? OR EXISTS (SELECT 1 FROM order_tracking_comprehensive_logs nv WHERE nv.order_id = o.id AND nv.to_status_id = ?) THEN 1 ELSE 0 END) as novelties,
                 SUM(CASE WHEN o.status_id = ? OR EXISTS (SELECT 1 FROM order_tracking_comprehensive_logs rs WHERE rs.order_id = o.id AND rs.to_status_id = ?) THEN 1 ELSE 0 END) as novelties_resolved
             ', [$delivered, $cancelled, $agency, $delivered, $novelty, $novelty, $resolved, $resolved])
