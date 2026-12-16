@@ -234,8 +234,11 @@ class StoreChatReport
      * «¿Vende más con el chat?» de cada producto que tiene «A quién» (los prendidos primero; también los que se apagaron solos,
      * con su veredicto).
      *
+     * on, half y all cuentan solo donde el botón ya puede salir (StoreChatRules::live); waiting: los marcados que todavía no
+     * empiezan (quedaron marcados desde antes del botón: salen cuando el dueño toca «Guardar»).
+     *
      * @param list<array{id: int, name: string}> $products
-     * @return array{on: int, half: int, all: int, orders_today: int, compare: list<array>}
+     * @return array{on: int, half: int, all: int, waiting: list<int>, orders_today: int, compare: list<array>}
      */
     private function landings(CarbonImmutable $now, array $settings, array $products): array
     {
@@ -253,11 +256,12 @@ class StoreChatReport
             $compare[] = ['name' => $name, 'enabled' => $enabled] + $this->kpis->product($id, $r, $now);
         }
         usort($compare, fn ($a, $b) => [!$a['enabled'], $a['name']] <=> [!$b['enabled'], $b['name']]);
-        $on = array_values(array_filter($settings['product_ids'], fn ($id) => isset($names[$id])));
+        $on = array_values(array_filter($settings['product_ids'], fn ($id) => isset($names[$id]) && StoreChatRules::live($settings, $id)));
         $modes = array_map(fn ($id) => StoreChatWidget::mode($settings, $id), $on);
+        $waiting = array_values(array_filter(StoreChatRules::waiting($settings), fn ($id) => isset($names[$id])));
 
-        return ['on' => $settings['enabled'] ? count($on) : 0, 'half' => count(array_keys($modes, StoreChatRules::HALF, true)),
-            'all' => count(array_keys($modes, StoreChatRules::ALL, true)), 'orders_today' => StoreChatKpis::ordersToday($now), 'compare' => $compare];
+        return ['on' => count($on), 'half' => count(array_keys($modes, StoreChatRules::HALF, true)), 'all' => count(array_keys($modes, StoreChatRules::ALL, true)),
+            'waiting' => $waiting, 'orders_today' => StoreChatKpis::ordersToday($now), 'compare' => $compare];
     }
 
     /** Lo que costaron esos mensajes, en dólares (null si ninguno tiene precio). */

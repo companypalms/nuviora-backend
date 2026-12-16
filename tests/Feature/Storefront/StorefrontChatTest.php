@@ -200,7 +200,8 @@ beforeEach(function () {
     // el chat: prendido en Solo Brillo (que tiene su ficha), con la IA (de mentira: Http::fake) y el panel de esta PC
     DB::table('product_profiles')->insert(['product_id' => 7, 'what_it_is' => 'Limpiador para cocinas y baños', 'benefits' => 'Quita el sarro y la grasa',
         'mechanism' => 'Despega la mancha sin rayar', 'phase' => 'iterate']);
-    StoreChat::saveSettings(['enabled' => true, 'product_ids' => [7]]);
+    // (con su «A quién» guardado, como queda al tocar «Guardar» en «Ajustes»: lo marcado sin él no sale, ver abajo)
+    StoreChat::saveSettings(['enabled' => true, 'product_ids' => [7], 'rollout' => [7 => ['mode' => 'half', 'since' => '2026-12-15 09:00:00']]]);
     config(['services.openai.key' => 'llave-de-prueba', 'cors.allowed_origins' => ['http://localhost:5173']]);
     $this->travelTo(CarbonImmutable::parse('2026-12-15 10:00:00')); // un martes a las 10:00 de Venezuela
 
@@ -260,6 +261,22 @@ describe('La configuración del formulario: el bloque chat', function () {
         expect($this->get('/tienda/productos/7558816')->json())->not->toHaveKey('chat');
         StoreChat::saveSettings(['enabled' => true, 'product_ids' => []]);
         expect($this->get('/tienda/productos/7558816')->json())->not->toHaveKey('chat');
+    });
+
+    it('lo que quedó marcado antes del botón (sin «A quién») no sale al publicar: ni el bloque, ni la ventanita, ni la pregunta', function () {
+        // así pudo quedar en producción desde la .158 («Prendido en la tienda», que no mostraba nada a los clientes)
+        StoreChat::saveSettings(['rollout' => []]);
+        expect(StoreChat::settings())->toMatchArray(['enabled' => true, 'product_ids' => [7], 'rollout' => []])
+            ->and($this->get('/tienda/productos/7558816?tasa=254.37')->json())->not->toHaveKey('chat');
+        $this->get('/tienda/chat?p=7558816&v=vchat12345&o=' . urlencode('https://solobrillo.com'))->assertNotFound();
+        chatPreguntar($this)->assertNotFound()->assertJson(['ok' => false, 'off' => true]);
+        // tampoco con un «A quién» sin fecha de inicio (raro: hecho a mano)
+        StoreChat::saveSettings(['rollout' => [7 => ['mode' => 'all']]]);
+        expect($this->get('/tienda/productos/7558816')->json())->not->toHaveKey('chat')
+            ->and(StoreChatConversation::count())->toBe(0);
+        // con su «A quién» (lo que guarda «Guardar»), sale
+        StoreChat::saveSettings(['rollout' => StoreChatRules::rollout([], [7], [7], [], now()->toDateTimeString())]);
+        expect($this->get('/tienda/productos/7558816')->json('chat'))->toBe(['on' => true, 'mode' => 'half', 'title' => 'Chat de ayuda de la tienda']);
     });
 
     it('prendido en el producto, con el formulario y la IA: sale, en la mitad de las visitas; con «todos», a todas', function () {

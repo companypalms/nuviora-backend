@@ -955,6 +955,18 @@ describe('El chat en las landings, paso 2: lo que ve el dueño', function () {
     it('sin nada prendido: ninguna tarjeta y 0 pedidos tras el chat', function () {
         Sanctum::actingAs($this->owner);
 
-        $this->getJson('/api/store-chat')->assertOk()->assertJsonPath('landings', ['on' => 0, 'half' => 0, 'all' => 0, 'orders_today' => 0, 'compare' => []]);
+        $this->getJson('/api/store-chat')->assertOk()->assertJsonPath('landings', ['on' => 0, 'half' => 0, 'all' => 0, 'waiting' => [], 'orders_today' => 0, 'compare' => []]);
+    });
+
+    it('lo marcado antes del botón (sin «A quién») no cuenta como prendido: el panel dice que falta «Guardar», y al guardar empieza a medirse', function () {
+        Sanctum::actingAs($this->owner);
+        // como pudo quedar en producción desde la .158 («Prendido en la tienda», que no mostraba nada a los clientes)
+        StoreChat::saveSettings(['enabled' => true, 'product_ids' => [1]]);
+
+        $this->getJson('/api/store-chat')->assertOk()->assertJsonPath('landings.on', 0)->assertJsonPath('landings.half', 0)->assertJsonPath('landings.waiting', [1]);
+        $this->travel(1)->days();
+        $this->putJson('/api/store-chat/settings', ['enabled' => true, 'product_ids' => [1], 'daily_answers' => 300, 'per_visitor' => 20])->assertOk()
+            ->assertJsonPath('settings.rollout.1.mode', 'half')->assertJsonPath('settings.rollout.1.since', '2026-11-19 10:00:00');
+        $this->getJson('/api/store-chat')->assertOk()->assertJsonPath('landings.on', 1)->assertJsonPath('landings.half', 1)->assertJsonPath('landings.waiting', []);
     });
 });

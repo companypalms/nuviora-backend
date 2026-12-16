@@ -28,12 +28,15 @@ class StoreChatWidget
     {
     }
 
-    /** Si el chat va en este producto (sin mirar el tope del día). */
+    /**
+     * Si el chat va en este producto (sin mirar el tope del día): prendido, marcado y ya empezado (StoreChatRules::live: lo
+     * marcado antes del botón espera a que el dueño toque «Guardar»), con el formulario y la IA.
+     */
     public function enabledFor(?Product $product, ?array $settings = null): bool
     {
         $s = $settings ?? StoreChat::settings();
 
-        return $product !== null && $s['enabled'] && in_array((int) $product->id, $s['product_ids'], true) && $this->catalog->enabledFor($product)
+        return $product !== null && StoreChatRules::live($s, (int) $product->id) && $this->catalog->enabledFor($product)
             && in_array($this->chat->mode(), ['openai', 'example'], true);
     }
 
@@ -48,16 +51,17 @@ class StoreChatWidget
 
     /**
      * El bloque chat de la configuración del formulario: on (si sale el botón), mode (half: a la mitad de las visitas; all: a
-     * todas) y el nombre de la ventanita para quien no ve. null: el chat no está prendido en este producto (la página hace como
-     * antes). En la vista previa de «Diseño de X» sale si el chat está prendido en ese producto, aunque la IA no esté o se
-     * haya llegado al tope (al tocarlo, la ventanita manda a «Pruébalo»).
+     * todas) y el nombre de la ventanita para quien no ve. null: el chat no está prendido en este producto, o quedó marcado
+     * desde antes del botón y el dueño todavía no tocó «Guardar» (la página hace como antes). En la vista previa de «Diseño de
+     * X» sale si el chat está prendido en ese producto, aunque la IA no esté o se haya llegado al tope (al tocarlo, la
+     * ventanita manda a «Pruébalo»).
      *
      * @return ?array{on: bool, mode: string, title: string}
      */
     public function block(Product $product, bool $preview = false): ?array
     {
         $s = StoreChat::settings();
-        if (!$s['enabled'] || !in_array((int) $product->id, $s['product_ids'], true)) {
+        if (!StoreChatRules::live($s, (int) $product->id)) {
             return null;
         }
         $on = $preview || ($this->enabledFor($product, $s) && !$this->capped($s));

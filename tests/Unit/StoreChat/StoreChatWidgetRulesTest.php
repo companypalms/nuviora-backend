@@ -43,6 +43,22 @@ describe('«A quién» al guardar los ajustes', function () {
             ->and(StoreChatRules::rollout([7 => $worse], [], [], [], $now)[7])->toBe($worse);
     });
 
+    it('lo marcado antes del botón (sin «A quién» o sin su fecha de inicio) no sale hasta «Guardar», y al guardar empieza desde ahora', function () use ($now) {
+        $old = StoreChatRules::settings(['enabled' => true, 'product_ids' => [7, 8], 'rollout' => [8 => ['mode' => 'all']]]);
+        $started = StoreChatRules::settings(['enabled' => true, 'product_ids' => [7, 8], 'rollout' => StoreChatRules::rollout($old['rollout'], [7, 8], [7, 8], [], $now)]);
+        $off = StoreChatRules::settings(['enabled' => false] + $started);
+
+        expect(StoreChatRules::live($old, 7))->toBeFalse()->and(StoreChatRules::live($old, 8))->toBeFalse()
+            ->and(StoreChatRules::waiting($old))->toBe([7, 8])
+            ->and($started['rollout'][7])->toBe(['mode' => 'half', 'since' => $now, 'decided_at' => null, 'verdict' => null, 'warned_at' => null])
+            ->and($started['rollout'][8])->toBe(['mode' => 'all', 'since' => $now, 'decided_at' => $now, 'verdict' => 'owner', 'warned_at' => null])
+            ->and(StoreChatRules::live($started, 7))->toBeTrue()->and(StoreChatRules::live($started, 8))->toBeTrue()
+            ->and(StoreChatRules::waiting($started))->toBe([])
+            // apagado o sin marcar, nunca
+            ->and(StoreChatRules::live($off, 7))->toBeFalse()
+            ->and(StoreChatRules::live($started, 9))->toBeFalse();
+    });
+
     it('lo guardado se limpia: un modo raro es la mitad, una fecha rara no cuenta y un id raro se va', function () {
         $s = StoreChatRules::settings(['rollout' => ['7' => ['mode' => 'todos', 'since' => 'ayer', 'verdict' => 'quizás'], '-1' => ['mode' => 'all'], 'x' => []]]);
 

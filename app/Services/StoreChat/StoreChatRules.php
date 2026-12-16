@@ -217,8 +217,31 @@ final class StoreChatRules
     }
 
     /**
+     * Si el botón «¿Dudas?» ya puede salir en las landings de ese producto: «Prendido en tus landings», el producto marcado y su
+     * «A quién» guardado con su fecha de inicio. Lo que quedó marcado antes del botón (el interruptor «Prendido en la tienda» de
+     * la .158 no mostraba nada a los clientes) no sale solo al publicar: espera a que el dueño toque «Guardar» en «Ajustes», y
+     * desde ese momento empieza a medirse. PHP puro.
+     */
+    public static function live(array $settings, int $productId): bool
+    {
+        return $settings['enabled'] && in_array($productId, $settings['product_ids'], true)
+            && ($settings['rollout'][$productId]['since'] ?? null) !== null;
+    }
+
+    /**
+     * Los productos marcados que todavía no empiezan (sin «A quién» guardado): el panel dice «toca Guardar». PHP puro.
+     *
+     * @return list<int>
+     */
+    public static function waiting(array $settings): array
+    {
+        return array_values(array_filter($settings['product_ids'], fn (int $id) => ($settings['rollout'][$id]['since'] ?? null) === null));
+    }
+
+    /**
      * Cómo queda «A quién» al guardar los ajustes (pregunta 4, la A). PHP puro.
      * - Un producto que entra por primera vez empieza a medirse desde ahora en la mitad (o, si el dueño lo pone así, en todos).
+     *   Igual uno que ya estaba marcado desde antes del botón, sin «A quién» (live()).
      * - Volver a «la mitad» desde «todos», o volver a prender uno que se apagó solo porque vendía menos, empieza una medición nueva.
      * - Pasarlo a «todos» a mano cierra la medición: lo decidió el dueño.
      * - Lo demás no cambia (desmarcar y volver a marcar no borra lo medido), y los que salen de la lista guardan su historia.
@@ -241,7 +264,8 @@ final class StoreChatRules
             $want = in_array($asked, [self::HALF, self::ALL], true) ? $asked : ($was['mode'] ?? self::HALF);
             $back = !in_array($id, array_map('intval', $before), true);
             $out[$id] = match (true) {
-                $was === null => $fresh($want),
+                // nuevo, o marcado desde antes del botón sin «A quién» (live()): empieza a medir desde ahora
+                $was === null || $was['since'] === null => $fresh($want),
                 $want === self::HALF && $was['mode'] === self::ALL => $fresh(self::HALF),
                 $want === self::HALF && $back && $was['verdict'] === 'worse' => $fresh(self::HALF),
                 $want === self::ALL && $was['mode'] === self::HALF => ['mode' => self::ALL, 'decided_at' => $now, 'verdict' => 'owner'] + $was,
