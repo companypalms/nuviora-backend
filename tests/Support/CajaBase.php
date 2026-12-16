@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * .250 (dinero-9 y dinero-13): la base de las pruebas de la caja (ChangeAccountTest, RiderPayoutCashTest,
- * TeamPaymentsTest y, del Plan «.237», bloque 5, CenterCashAccountTest). Arma lo de PedidosBase (las órdenes, sus pagos y su
+ * TeamPaymentsTest y, de la .251, CenterCashAccountTest). Arma lo de PedidosBase (las órdenes, sus pagos y su
  * vuelto) y le suma la caja con sus migraciones de verdad (las cuentas, el libro y el historial de Finanzas), las cuentas de
  * la empresa, la conciliación, los gastos, los pagos a los repartidores propios, las entregas de la caja del centro y las
  * tablas que mira «todo de nuevo» (resyncAll) vacías. En la base en memoria: no toca la base local.
@@ -69,12 +69,12 @@ final class CajaBase
         }
     }
 
-    /** Las migraciones de la .250 y, la última, la del Plan «.237», bloque 5 (la caja del centro). */
+    /** Las migraciones de la .250 y, la última, la de la .251 (la caja del centro). */
     public const MIGRATIONS = [
         '2026_12_15_231000_add_change_account_to_order_change_extras.php',
         '2026_12_15_231001_create_team_payments_table.php',
         '2026_12_15_231002_add_financial_account_to_rider_payouts.php',
-        '2026_12_15_211100_add_financial_accounts_to_center_cash_movements.php',
+        '2026_12_15_232000_add_financial_accounts_to_center_cash_movements.php',
     ];
 
     /** Una cuenta de la caja, con su saldo inicial del 14/10/2026. */

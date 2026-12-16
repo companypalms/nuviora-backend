@@ -37,7 +37,7 @@ use Carbon\CarbonImmutable;
  * - .250 (dinero-13 = calendario-6): «Pagar a las vendedoras» y la comisión del líder de editores traen «Registrar
  *   pago» por persona y se tildan solas cuando cada una tiene su pago (a mano ya no: Calendar::PAID_BY_PAYMENT). Y
  *   (dinero-9) «Caja: … sin cuenta», solo si hay algún vuelto de la empresa o pago a un repartidor que no dice de qué cuenta
- *   salió, o (bloque 5) una entrega de la caja del centro que no dice a qué cuenta entró.
+ *   salió, o (.251) una entrega de la caja del centro que no dice a qué cuenta entró.
  */
 final class ReminderRules
 {
@@ -90,7 +90,7 @@ final class ReminderRules
         ],
         // .250 (dinero-9 y dinero-13; lo pidió el revisor: todo le llega al dueño dentro del sistema): los vueltos de la
         // empresa y los pagos a los repartidores propios que no dicen de qué cuenta salió el dinero (solo sale si hay alguno; se
-        // va solo cuando no queda ninguno). Bloque 5: también el efectivo que entregó la caja del centro sin decir a qué cuenta
+        // va solo cuando no queda ninguno). Con la .251, también el efectivo que entregó la caja del centro sin decir a qué cuenta
         'cash_without_account' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Vueltos, pagos y entregas sin cuenta',
@@ -586,7 +586,7 @@ final class ReminderRules
                 $f = $isToday ? ($facts['cash_without_account'] ?? null) : null;
                 $changes = (int) ($f['changes_count'] ?? 0);
                 $payouts = (int) ($f['payouts_count'] ?? 0);
-                $center = (int) ($f['center_count'] ?? 0); // bloque 5: las entregas de la caja del centro
+                $center = (int) ($f['center_count'] ?? 0); // .251: las entregas de la caja del centro
                 if ($changes + $payouts + $center === 0) {
                     $out['hidden'] = true;
                     break;

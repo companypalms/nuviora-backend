@@ -82,7 +82,7 @@ class FinanceCashController extends Controller
                 // de ninguna cuenta: el Admin dice de cuál salieron
                 'changes_without_account' => $missing->changes(),
                 'rider_payouts_without_account' => $missing->riderPayouts(),
-                // Bloque 5: el efectivo que entregó la caja del centro («Me lo entregaron») y no dice a qué cuenta entró
+                // .251: el efectivo que entregó la caja del centro («Me lo entregaron») y no dice a qué cuenta entró
                 'center_cash_without_account' => $missing->centerCash(),
             ],
             'kinds' => array_diff_key(FinancialAccount::KINDS, [FinancialAccount::AGENCY_CASH => 1]),
@@ -483,7 +483,7 @@ class FinanceCashController extends Controller
     }
 
     /**
-     * Plan «.237», bloque 5 (la caja del centro): a qué cuenta entró el efectivo que la caja del centro le entregó al Admin
+     * .251 (la caja del centro): a qué cuenta entró el efectivo que la caja del centro le entregó al Admin
      * («Efectivo del centro sin cuenta»): los dólares a una en dólares o USDT, los bolívares a una en bolívares (a la Binance
      * de ahora; queda fija). Solo el Admin: el Master marca «Me lo entregaron», pero no ve las cuentas.
      */

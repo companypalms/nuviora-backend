@@ -18,7 +18,7 @@ use Laravel\Sanctum\Sanctum;
 use Tests\Support\CajaBase;
 use Tests\Support\PedidosBase;
 
-// Plan «.237», bloque 5 (dinero-13, la caja del centro; el dueño eligió «sí, en una versión chica aparte, justo después»): el
+// .251 (dinero-13, la caja del centro; el dueño eligió «sí, en una versión chica aparte, justo después»): el
 // efectivo que la caja del centro le entrega al Admin («Torre de control» › «Me lo entregaron») entra a la caja de Finanzas
 // cuando el Admin dice a qué cuenta entró, en Finanzas › «Caja» › «Efectivo del centro sin cuenta». Es un movimiento interno,
 // como «Liquidar efectivo»: sale de «Efectivo pendiente — repartidores propios» y entra a la cuenta elegida. «Me lo

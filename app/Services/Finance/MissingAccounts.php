@@ -27,7 +27,7 @@ use Illuminate\Validation\ValidationException;
  *   ninguna cuenta («Dólares efectivo», pago móvil cuando sus cuentas van a cuentas de la caja distintas, o sin decir por
  *   dónde, como los de la app del repartidor). Cada uno dice si ya se le devolvió al cliente (tiene su comprobante).
  * - «Pagos a repartidores sin cuenta»: lo que la operadora le pagó a un repartidor propio (regla 50).
- * - Bloque 5 (la caja del centro; el dueño eligió «sí, en una versión chica aparte»): «Efectivo del centro sin cuenta», el
+ * - .251 (la caja del centro; el dueño eligió «sí, en una versión chica aparte»): «Efectivo del centro sin cuenta», el
  *   efectivo que la caja del centro le entregó al Admin («Me lo entregaron», center_cash_movements) y todavía no dice a qué
  *   cuenta entró. Al decirlo pasa de «Efectivo pendiente — repartidores propios» a esa cuenta (CashLedger::syncCenterCash).
  * Lo leen Finanzas › «Caja» y la tarea de «Tu día», así las dos cuentan lo mismo. Al elegir la cuenta, en bolívares, los Bs
@@ -230,7 +230,7 @@ class MissingAccounts
     }
 
     /**
-     * Bloque 5: lo que la caja del centro le entregó al Admin después del arranque de la caja y todavía no dice a qué cuenta
+     * .251: lo que la caja del centro le entregó al Admin después del arranque de la caja y todavía no dice a qué cuenta
      * entró (la parte en dólares, la de bolívares o las dos), de la más vieja a la más nueva. Lo de antes del arranque ya está
      * en los saldos iniciales. received_by es quien marcó «Me lo entregaron» (el que recibió el efectivo; también lo marca el
      * Master), para que el Admin no ponga en su cuenta un dinero que tiene otro; null si ese usuario ya no existe.
@@ -264,7 +264,7 @@ class MissingAccounts
     }
 
     /**
-     * Bloque 5, «¿A qué cuenta entró?»: los dólares a una cuenta en dólares o USDT, los bolívares a una en bolívares (una de
+     * .251, «¿A qué cuenta entró?»: los dólares a una cuenta en dólares o USDT, los bolívares a una en bolívares (una de
      * las dos, o las dos de una vez; todo o nada). Los Bs se pasan a dólares con la Binance de este momento, que queda fija.
      * Lo que ya dice a qué cuenta entró no se cambia aquí: si fue un error, se corrige con una «Transferencia entre cuentas» de
      * la cuenta elegida a la correcta, que es interna (un «Ajuste de saldo» saldría como entrada y salida del negocio).

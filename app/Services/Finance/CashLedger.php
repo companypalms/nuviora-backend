@@ -44,7 +44,7 @@ use Illuminate\Support\Facades\DB;
  *   eligió, de la de su método).
  * .250 (dinero-13): también lo que se le paga al equipo (las comisiones de las vendedoras y del líder de editores, con
  * «Registrar pago») y lo que la operadora le pagó a un repartidor propio, cuando el Admin dice de qué cuenta salió. No son
- * gastos: la ganancia no cambia. Y (bloque 5) el efectivo que la caja del centro le entregó al Admin, cuando dice a qué cuenta
+ * gastos: la ganancia no cambia. Y (.251) el efectivo que la caja del centro le entregó al Admin, cuando dice a qué cuenta
  * entró: pasa de «Efectivo pendiente — repartidores propios» a esa cuenta, como «Liquidar efectivo».
  */
 class CashLedger
@@ -377,7 +377,7 @@ class CashLedger
     }
 
     /**
-     * Plan «.237», bloque 5 (la caja del centro): el efectivo que la caja del centro le entregó al Admin («Me lo entregaron»)
+     * .251 (la caja del centro): el efectivo que la caja del centro le entregó al Admin («Me lo entregaron»)
      * pasa de «Efectivo pendiente — repartidores propios» a la cuenta que dijo el Admin, el día que se entregó. Por cada
      * moneda con su cuenta, dos patas internas, como «Liquidar efectivo»: no es entrada ni salida del negocio. Los Bs van a
      * la tasa que quedó fija al elegir la cuenta. La parte que todavía no dice a qué cuenta entró no se mueve.
@@ -703,7 +703,7 @@ class CashLedger
             $ids->each(fn ($id) => $this->{$method}($id));
             $others += $ids->count();
         }
-        // Plan «.237», bloque 5: lo que entregó la caja del centro (sin modelo: center_cash_movements se escribe con DB::table)
+        // .251: lo que entregó la caja del centro (sin modelo: center_cash_movements se escribe con DB::table)
         $center = DB::table('center_cash_movements')->where('type', CenterCash::DELIVERED_TO_ADMIN)
             ->whereDate('created_at', '>', $since)->pluck('id')
             ->merge(Tx::whereNull('voided_at')->where('source_type', 'center_cash')->pluck('source_id'))->map(fn ($id) => (int) $id)->unique();

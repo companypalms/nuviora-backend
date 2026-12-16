@@ -237,7 +237,7 @@ describe('Pagos de la semana', function () use ($on, $dates) {
             expect(ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', $one)['title'])->toBe('Caja: 1 vuelto sin cuenta');
         });
 
-        // Plan «.237», bloque 5: el efectivo que entregó la caja del centro y todavía no dice a qué cuenta entró (received_by: quien
+        // .251: el efectivo que entregó la caja del centro y todavía no dice a qué cuenta entró (received_by: quien
         // marcó «Me lo entregaron», que puede ser el Master)
         $center = [
             ['id' => 4, 'center' => 'Centro Caracas', 'usd' => 50.0, 'ves' => 2000.0, 'usd_missing' => true, 'ves_missing' => true, 'method' => 'efectivo', 'delivered_on' => '2026-12-12',

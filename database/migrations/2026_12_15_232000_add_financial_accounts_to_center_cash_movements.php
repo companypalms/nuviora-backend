@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Plan «.237», bloque 5 (dinero-13, la caja del centro; el dueño eligió «sí, en una versión chica aparte»): el efectivo que la
+ * .251 (dinero-13, la caja del centro; el dueño eligió «sí, en una versión chica aparte»): el efectivo que la
  * caja del centro le entrega al Admin («Me lo entregaron») entra a la caja de Finanzas cuando el Admin dice a qué cuenta entró
  * (Finanzas › «Caja» › «Efectivo del centro sin cuenta»): una cuenta para los dólares y otra para los bolívares. Los Bs se
  * pasan a dólares con la Binance de ese momento, que se guarda para que no cambie de noche.
