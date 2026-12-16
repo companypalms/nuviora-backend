@@ -81,5 +81,39 @@ it('la tarjeta de un cambio cuenta todos los pedidos normales del cliente', func
 
     // los 4 normales (el nuevo de Gigi también, que sigue en camino), sin los dos cambios
     $this->getJson("/api/orders/{$cambio->id}/client-history")->assertOk()
-        ->assertJsonPath('client_history.text', '4 pedidos antes: 1 entregado, 2 rechazados en la puerta, 1 en camino');
+        ->assertJsonPath('client_history.text', '4 pedidos antes: 1 entregado, 2 rechazados en la puerta, 1 en proceso');
+});
+
+// Revisión: en una tarjeta vieja, «antes» no cuenta los pedidos que el cliente hizo después.
+it('la tarjeta vieja no cuenta los pedidos que vinieron después', function () {
+    $order = cliente240();
+    $viejo = Order::where('client_id', $order->client_id)->where('status_id', PedidosBase::estado('Entregado'))
+        ->where(fn ($q) => $q->whereNull('is_exchange')->orWhere('is_exchange', false))->first();
+    DB::table('orders')->where('id', $viejo->id)->update(['created_at' => now()->subDays(20)]);
+    Sanctum::actingAs(PedidosBase::rol('Admin'));
+
+    $this->getJson("/api/orders/{$viejo->id}/client-history")->assertOk()->assertJsonPath('client_history', null);
+    $this->getJson("/api/orders/{$order->id}/client-history")->assertOk()
+        ->assertJsonPath('client_history.text', '3 pedidos antes: 1 entregado, 2 rechazados en la puerta');
+});
+
+// Revisión: desde «Novedades» la vendedora solo puede cancelar (config/order_flow.php). Si cancela un pedido que ya salió, con un
+// motivo de la lista de la puerta (la misma de «Rechazado»), es un rechazo en la puerta: cuenta como tal y enciende el aviso.
+it('un pedido que la vendedora canceló después de salir, con un motivo de la puerta, cuenta como rechazado', function () {
+    $nuevo = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7]);
+    $antes = ['client_id' => $nuevo->client_id, 'agent_id' => 7, 'created_at' => now()->subDays(5)];
+    $puerta = PedidosBase::pedidoEn('Cancelado', $antes);
+    $siempre = PedidosBase::pedidoEn('Cancelado', $antes);
+    $cancelacion = fn (int $orderId, string $category, int $minutos) => DB::table('order_cancellations')->insert(['order_id' => $orderId,
+        'user_id' => 7, 'reason' => 'Motivo escrito de prueba', 'category' => $category, 'source' => 'user', 'status' => 'approved',
+        'created_at' => now()->subMinutes($minutos), 'updated_at' => now()->subMinutes($minutos)]);
+    // el de la puerta: primero con la lista de siempre y la última vez con la de la puerta (vale la última)
+    $cancelacion($puerta->id, 'no_contesta', 30);
+    $cancelacion($puerta->id, 'no_estaba', 10);
+    $cancelacion($siempre->id, 'no_contesta', 10);
+    Sanctum::actingAs($this->gigi);
+
+    $this->getJson("/api/orders/{$nuevo->id}/client-history")->assertOk()
+        ->assertJsonPath('client_history.text', '2 pedidos antes: 1 rechazado en la puerta, 1 cancelado')
+        ->assertJsonPath('client_history.warning', 'Rechazó en la puerta 1 vez. Confirma bien antes de enviarlo o pídele el pago por adelantado.');
 });
