@@ -171,9 +171,9 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
-        // La IA en WhatsApp, etapa E: los temas que el freno apagó hoy (si falla, el recordatorio no sale)
+        // La IA en WhatsApp, etapa E: los temas que el freno apagó y el dueño todavía no vio (si falla, el recordatorio no sale)
         try {
-            $facts['ai_topic_brake'] = \App\Services\Attention\AlwaysAttendant::brakesToday($now);
+            $facts['ai_topic_brake'] = \App\Services\Attention\AlwaysAttendant::brakesForDay($now);
         } catch (\Throwable $e) {
             report($e);
         }

@@ -382,11 +382,13 @@ describe('lo que siempre pasa a una persona (sin llamar a la IA)', function () {
     });
 
     it('una conversación larga no es lo simple: como mucho 3 respuestas solas por cliente en una noche', function () {
-        $tema = $this->tema;
-        sugIa('Te llega mañana mismo, dentro de nuestro horario.', true, [$tema->id]);
+        // tres preguntas distintas (la misma respuesta dos veces ya no sale: «repeat»)
+        $temas = solaTresTemas($this->tema);
         sugChat(688, []);
         foreach (range(1, 4) as $i) {
-            $m = sugMensaje(688, 'c', '¿Cuándo llega?', 1);
+            [$pregunta, $respuesta, $id] = $temas[min($i, 3) - 1];
+            sugIa($respuesta, true, [$id]);
+            $m = sugMensaje(688, 'c', $pregunta, 1);
             solaLlega($m);
             solaCorrer();
             $this->travel(5)->minutes();
@@ -398,11 +400,12 @@ describe('lo que siempre pasa a una persona (sin llamar a la IA)', function () {
     });
 
     it('las 3 por noche cuentan desde que cerró el horario: 3 al anochecer y otra a las 7:30 de la mañana ya no sale', function () {
-        sugIa('Te llega mañana mismo, dentro de nuestro horario.', true, [$this->tema->id]);
+        $temas = solaTresTemas($this->tema);
         Carbon::setTestNow('2026-12-15 19:05:00'); // martes, recién cerrado
         sugChat(689, []);
-        foreach (range(1, 3) as $i) {
-            solaLlega(sugMensaje(689, 'c', '¿Cuándo llega?', 1));
+        foreach ($temas as [$pregunta, $respuesta, $id]) {
+            sugIa($respuesta, true, [$id]);
+            solaLlega(sugMensaje(689, 'c', $pregunta, 1));
             solaCorrer();
             $this->travel(5)->minutes();
         }

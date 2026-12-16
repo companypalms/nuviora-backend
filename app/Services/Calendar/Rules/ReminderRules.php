@@ -124,13 +124,14 @@ final class ReminderRules
             'help' => 'Los mensajes de WhatsApp a quien dejó el formulario de la tienda sin terminar. Solo sale el día que se apagaron solos (muchos «No, gracias» o la nota de tu número en Meta bajó), que Meta pausó una de sus plantillas, que n8n no está mandando (prendidos, pero sin el flujo conectado o sin mandar) o que el grupo sin mensajes dio su veredicto. Lo decides en «Formulario de la tienda» › «Formularios sin terminar».',
             'link' => '/formulario-tienda',
         ],
-        // La IA en WhatsApp, etapa E («La IA atiende a todos»; el dueño, 15/12/2026): el freno por tema. Solo sale el día que un
-        // tema que atendía la IA empeoró contra lo medido antes y se apagó solo (AlwaysAttendant::brakesToday). La IA atiende
+        // La IA en WhatsApp, etapa E («La IA atiende a todos»; el dueño, 15/12/2026): el freno por tema. Solo sale cuando un tema
+        // que atendía la IA empeoró contra lo medido antes y se apagó solo: ese día y, si el dueño no lo marcó después del freno,
+        // los siguientes (hasta 7: AlwaysAttendant::brakesForDay; el freno corre a toda hora, también de noche). La IA atiende
         // también los domingos: sale todos los días y no cuenta para la racha. Lo marca el dueño (nunca se vuelve a prender solo)
         'ai_topic_brake' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'all_days', 'accumulates' => false, 'auto' => false, 'streak' => false,
             'title' => 'La IA dejó de atender un tema',
-            'help' => 'Un tema del Manual de atención que la IA atendía siempre empeoró contra lo que se midió antes de soltarlo (se cayeron más pedidos, hubo más quejas o más clientes pidieron una persona después de su respuesta) y se apagó solo: esos mensajes vuelven a las vendedoras. El resto de los temas sigue igual. Míralo en «IA en WhatsApp» › «Atiende a todos»: tú decides si lo corriges en el manual, lo dejas apagado o lo vuelves a soltar.',
+            'help' => 'Un tema del Manual de atención que la IA atendía siempre empeoró contra lo que se midió antes de soltarlo (se cayeron más pedidos, hubo más quejas o más clientes pidieron una persona después de su respuesta) y se apagó solo: esos mensajes vuelven a las vendedoras, de día y de noche. El resto de los temas sigue igual. Si pasó de noche, sale también al día siguiente, hasta que lo marques. Míralo en «IA en WhatsApp» › «Atiende a todos»: tú decides si lo corriges en el manual, lo dejas apagado o lo vuelves a soltar.',
             'link' => '/ia-whatsapp?tab=todos',
         ],
         // .161: los clientes del chat de la tienda que dejaron su WhatsApp (solo sale si hay alguno esperando)
@@ -755,7 +756,11 @@ final class ReminderRules
                 $n = count($brakes);
                 $out['title'] = $n === 1 ? "La IA dejó de atender «{$brakes[0]['topic']}»" : "La IA dejó de atender {$n} temas";
                 $out['details'] = 'Empeoraron contra lo medido antes de soltarlos y se apagaron solos: esos mensajes vuelven a las vendedoras. Los demás temas siguen igual.';
-                $out['lines'] = array_map(fn (array $b) => ['label' => $b['topic'] . ($b['product'] ? " · {$b['product']}" : ''), 'value' => '', 'note' => $b['text']], $brakes);
+                // cuándo se frenó («hoy, 22:05» o «15/12, 22:05»): uno de un día anterior sale hasta que el dueño lo marca
+                $when = fn (array $b) => !isset($b['at']) ? ''
+                    : (substr($b['at'], 0, 10) === $today ? 'hoy' : substr($b['at'], 8, 2) . '/' . substr($b['at'], 5, 2)) . ', ' . substr($b['at'], 11, 5);
+                $out['lines'] = array_map(fn (array $b) => ['label' => $b['topic'] . ($b['product'] ? " · {$b['product']}" : ''), 'value' => $when($b),
+                    'note' => $b['text']], $brakes);
                 $out['actions'] = [['label' => 'Ver «Atiende a todos»', 'link' => $rule['link']]];
                 break;
 

@@ -55,9 +55,11 @@ function todosPestana(int $client): ?string
 /**
  * Una respuesta que ya salió a un cliente, con lo que pasó después: el cliente $id (con su pedido $id en $status) recibió hace
  * $hours horas una respuesta con el tema $itemId; si $then, el cliente escribió eso 5 minutos después.
- * $who: 'ia' (una fila «Respondida sola» de la etapa $scope) o 'vendedora' (la vendedora contestó con la sugerencia del tema, etapa C).
+ * $who: 'ia' (una fila «Respondida sola» de la etapa $scope) o 'vendedora' (la vendedora contestó con la sugerencia del tema, etapa C;
+ * $simple: si el pedido era simple cuando se pidió la sugerencia, como los que contesta la IA).
  */
-function todosRespuesta(int $id, int $itemId, float $hours, ?string $then = null, string $status = 'Nuevo', string $who = 'ia', string $scope = NightAttendant::ALWAYS): void
+function todosRespuesta(int $id, int $itemId, float $hours, ?string $then = null, string $status = 'Nuevo', string $who = 'ia', string $scope = NightAttendant::ALWAYS,
+    bool $simple = true): void
 {
     $at = now()->subMinutes((int) round($hours * 60));
     $statusId = (int) DB::table('statuses')->where('description', $status)->value('id');
@@ -75,7 +77,7 @@ function todosRespuesta(int $id, int $itemId, float $hours, ?string $then = null
     } else {
         AttentionSuggestion::forceCreate(['client_id' => $id, 'order_id' => $id, 'product_id' => 1, 'message_id' => $question->id, 'status' => AttentionSuggestion::READY,
             'text' => 'Te llega mañana mismo.', 'item_ids' => [$itemId], 'outcome' => AttentionSuggestion::USED, 'reply_message_id' => $reply->id,
-            'outcome_at' => $at, 'created_at' => $at, 'updated_at' => $at]);
+            'outcome_at' => $at, 'simple' => $simple, 'created_at' => $at, 'updated_at' => $at]);
     }
     if ($then !== null) {
         $later = $at->copy()->addMinutes(5);
@@ -86,10 +88,10 @@ function todosRespuesta(int $id, int $itemId, float $hours, ?string $then = null
 
 /** Muchas respuestas seguidas (clientes desde $from): $n en total, las primeras $bad con $then (y en $badStatus), las demás sin nada. */
 function todosRespuestas(int $from, int $itemId, int $n, int $bad, ?string $then, float $hours = 2, string $who = 'ia', string $status = 'Nuevo',
-    ?string $badStatus = null, string $scope = NightAttendant::ALWAYS): void
+    ?string $badStatus = null, string $scope = NightAttendant::ALWAYS, bool $simple = true): void
 {
     for ($i = 0; $i < $n; $i++) {
-        todosRespuesta($from + $i, $itemId, $hours, $i < $bad ? $then : null, $i < $bad ? ($badStatus ?? $status) : $status, $who, $scope);
+        todosRespuesta($from + $i, $itemId, $hours, $i < $bad ? $then : null, $i < $bad ? ($badStatus ?? $status) : $status, $who, $scope, $simple);
     }
 }
 

@@ -27,8 +27,12 @@ class AttentionSuggestion extends Model
     /** El cliente volvió a escribir antes de que alguien contestara: esa sugerencia ya no cuenta. */
     public const EXPIRED = 'expired';
 
+    /**
+     * simple (etapa E): si el pedido era simple cuando se pidió la sugerencia (lo que la IA contestaría sola). «Lo de las
+     * vendedoras», con lo que se compara lo que contesta la IA, cuenta solo esos (AlwaysAttendant). Vacío: de antes, no cuenta.
+     */
     protected $fillable = ['client_id', 'order_id', 'product_id', 'message_id', 'status', 'example', 'text', 'raw_text', 'reason', 'item_ids',
-        'outcome', 'reply_message_id', 'outcome_by', 'outcome_at', 'requested_by', 'model', 'tokens_in', 'tokens_out'];
+        'outcome', 'reply_message_id', 'outcome_by', 'outcome_at', 'requested_by', 'model', 'tokens_in', 'tokens_out', 'simple'];
 
-    protected $casts = ['example' => 'boolean', 'item_ids' => 'array', 'outcome_at' => 'datetime'];
+    protected $casts = ['example' => 'boolean', 'item_ids' => 'array', 'outcome_at' => 'datetime', 'simple' => 'boolean'];
 }

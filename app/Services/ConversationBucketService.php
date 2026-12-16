@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\WhatsappConversation;
 use App\Models\WhatsappMessage;
+use App\Services\Attention\NightAttendant;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -33,6 +34,20 @@ class ConversationBucketService
         $lastMessage = WhatsappMessage::where('client_id', $clientId)
             ->latest('id')
             ->first();
+
+        // La IA en WhatsApp, etapa E («La IA atiende a todos»): lo que contestó la IA sola se queda en «Seguimiento» mientras el
+        // cliente no vuelva a escribir (NightAttendant::holdsChat). Abrir el chat, un automático o el chat del pedido no lo
+        // devuelven a «Atención»; lo devuelven el cliente al escribir y la hora sin respuesta (con la campanita). Solo si sigue
+        // en el «Seguimiento» que le puso la IA: si alguien lo movió a otra pestaña, se calcula como siempre
+        if ($conv->is_manual_bucket && $conv->conversation_bucket === WhatsappConversation::BUCKET_FOLLOW_UP && NightAttendant::holdsChat($clientId)) {
+            $conv->update([
+                'conversation_bucket' => WhatsappConversation::BUCKET_FOLLOW_UP,
+                'last_message_at'     => $lastMessage?->sent_at ?? now(),
+                'is_manual_bucket'    => true,
+            ]);
+
+            return WhatsappConversation::BUCKET_FOLLOW_UP;
+        }
 
         // 2. Si hay interaccion (cliente o vendedora), se rompe el bloqueo manual y recalcula
         if ($lastMessage) {

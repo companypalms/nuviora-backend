@@ -132,6 +132,10 @@ describe('etapa E', function () {
         (require database_path('migrations/2026_12_15_235200_create_attention_auto_replies_table.php'))->up(); // suma auto_reply a los temas
         (require database_path('migrations/2026_12_16_090000_add_always_to_attention.php'))->up();
         Setting::set(\App\Services\Attention\AlwaysAttendant::SETTING, ['enabled' => true, 'daily' => 300]);
+        // un tema que la IA atiende siempre (sin ninguno, la E no anota nada)
+        $this->tema = \App\Models\AttentionManualItem::create(['run_id' => 1, 'kind' => 'question', 'topic' => '¿Cuándo llega?', 'answer' => 'Te llega mañana mismo.',
+            'status' => 'approved', 'seen' => 1]);
+        $this->tema->forceFill(['always' => true, 'always_at' => now()])->save();
     });
 
     it('encendida: en horario anota el mensaje como de la E; de noche, con «Atiende sola» encendida, como de la D', function () {
@@ -148,11 +152,14 @@ describe('etapa E', function () {
             ->and(BotonBase::textos())->toBe([]);
     });
 
-    it('apagada en horario, o sin la clave de la firma: no deja rastro', function () {
+    it('apagada en horario, encendida sin ningún tema soltado, o sin la clave de la firma: no deja rastro', function () {
         Carbon::setTestNow('2026-12-15 10:00:00');
         Setting::set(\App\Services\Attention\AlwaysAttendant::SETTING, ['enabled' => false, 'daily' => 300]);
         asEntrada(ClienteBase::webhook('wamid.E4', ClienteBase::texto('¿Cuándo llega?')));
         Setting::set(\App\Services\Attention\AlwaysAttendant::SETTING, ['enabled' => true, 'daily' => 300]);
+        $this->tema->forceFill(['always' => false])->save();
+        asEntrada(ClienteBase::webhook('wamid.E6', ClienteBase::texto('¿Cuándo llega?')));
+        $this->tema->forceFill(['always' => true])->save();
         config(['services.whatsapp.app_secret' => '']);
         asEntrada(ClienteBase::webhook('wamid.E5', ClienteBase::texto('¿Cuándo llega?')));
 

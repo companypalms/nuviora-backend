@@ -426,6 +426,18 @@ final class ReplySuggester
         }
     }
 
+    /** ¿El pedido es simple ahora (a domicilio, paga al recibir, todavía sin trabajar…)? null: no se pudo saber (no cuenta). */
+    private static function simpleNow(Order $order): ?bool
+    {
+        try {
+            return NightAttendant::notSimple($order) === null;
+        } catch (\Throwable $e) {
+            report($e);
+
+            return null;
+        }
+    }
+
     /** El mismo texto, sin contar los espacios ni las mayúsculas. */
     public static function same(string $a, string $b): bool
     {
@@ -434,10 +446,15 @@ final class ReplySuggester
         return $norm($a) !== '' && $norm($a) === $norm($b);
     }
 
-    /** Una sugerencia nueva: arma lo que recibe la IA, la pide (o arma el ejemplo), la revisa y la guarda. */
+    /**
+     * Una sugerencia nueva: arma lo que recibe la IA, la pide (o arma el ejemplo), la revisa y la guarda. Anota si el pedido era
+     * simple en ese momento (simple: lo que la IA contestaría sola, NightAttendant::notSimple): la etapa E compara lo que
+     * contesta la IA solo con lo que respondieron las vendedoras en pedidos parecidos.
+     */
     private function generate(Client $client, WhatsappMessage $last, Order $order, Product $product, array $facts, bool $example, ?User $viewer): AttentionSuggestion
     {
         $row = ['client_id' => $client->id, 'order_id' => $order->id, 'product_id' => $product->id, 'message_id' => $last->id, 'requested_by' => $viewer?->id]
+            + (SchemaCheck::hasColumn('attention_suggestions', 'simple') ? ['simple' => self::simpleNow($order)] : [])
             + $this->compose($client, $last, $order, $product, $facts, $example, $this->topics((int) $product->id));
         try {
             $s = AttentionSuggestion::create($row);

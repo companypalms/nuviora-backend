@@ -5,6 +5,7 @@ namespace App\Services\Attention;
 use App\Constants\OrderStatus;
 use App\Models\AttentionAutoReply;
 use App\Models\AttentionManualItem;
+use App\Models\AttentionSuggestion;
 use App\Models\Client;
 use App\Models\InventoryAuditLog;
 use App\Models\Order;
@@ -74,13 +75,17 @@ use Illuminate\Support\Facades\DB;
  * desde la entrada de Meta ni a medias.
  *
  * Etapa E («La IA atiende a todos», AlwaysAttendant): la misma decisión, también en horario, con los temas que el dueño marcó
- * «La IA lo atiende siempre» y su propio interruptor y tope. Cada fila dice de qué etapa es (scope: NIGHT o ALWAYS): con «Atiende
- * sola» encendida, lo que llega fuera de horario es de la D (contesta con sus temas y, si la E está encendida, también con los de
- * la E); lo demás, con la E encendida, es de la E. Una respuesta con un tema de la E cuenta en la E. Lo propio de la E: en horario
- * no hay «llegó la hora de abrir»; una vendedora que le cambió el estado al pedido hace poco lo está trabajando (no se mete); una
- * conversación larga son 3 respuestas en 24 horas; al contestar, el chat pasa a «Seguimiento» (la vendedora solo recibe lo
- * difícil) y, si a la hora de trabajo no volvió a escribir, vuelve a «Atención» de su vendedora con la campanita; y el freno por
- * tema (AlwaysAttendant::brakes, cada 10 minutos desde run).
+ * «La IA lo atiende siempre» y su propio interruptor y tope. Cada fila dice de qué etapa es (scope: NIGHT o ALWAYS) y eso no
+ * cambia nunca: con «Atiende sola» encendida, lo que llega fuera de horario es de la D (contesta con sus temas y, si la E está
+ * encendida, también con los de la E; cuenta en su tope, su gasto y su marcador); lo demás, con la E encendida, es de la E. Lo
+ * propio de la E: solo anota lo de un producto con algún tema soltado (lo demás es la atención de siempre y no se cuenta); en
+ * horario no hay «llegó la hora de abrir»; una vendedora que le cambió el estado al pedido hace poco lo está trabajando (no se
+ * mete); una conversación larga son 3 respuestas en 24 horas; al contestar, el chat pasa a «Seguimiento» (la vendedora solo
+ * recibe lo difícil) y se queda ahí aunque alguien lo abra (holdsChat) hasta que el cliente vuelva a escribir o, si a la hora de
+ * trabajo no volvió a escribir, vuelve a «Atención» de su vendedora con la campanita (también si Meta avisa que no le llegó); y
+ * el freno por tema (AlwaysAttendant::brakes, cada 10 minutos desde run). En las dos: la misma respuesta aprobada nunca le sale
+ * dos veces al mismo cliente en 24 horas (si vuelve a preguntar lo mismo, lo sigue la vendedora), y al contestar la IA, la
+ * sugerencia de la etapa C que quedó abierta para ese mensaje se vence (no cuenta como «ignorada»).
  */
 final class NightAttendant
 {
@@ -113,6 +118,12 @@ final class NightAttendant
      * siga escribiendo lo atiende la vendedora al abrir.
      */
     public const MAX_PER_CLIENT = 3;
+
+    /**
+     * La misma respuesta aprobada dos veces al mismo cliente suena a robot: si en estas horas ya le salió la de ese tema y vuelve a
+     * preguntar lo mismo, lo sigue la vendedora (la respuesta aprobada no le bastó).
+     */
+    public const REPEAT_HOURS = 24;
 
     /** Lo que mira el marcador. */
     public const DAYS = 30;
@@ -157,6 +168,7 @@ final class NightAttendant
         'not_simple' => 'No es un caso simple.',
         'long' => 'Ya le contestó sola ' . self::MAX_PER_CLIENT . ' veces esta noche: una conversación larga la sigue la vendedora.',
         'not_allowed' => 'La IA no tenía una respuesta aprobada y marcada para esto.',
+        'repeat' => 'Ya le había salido esa misma respuesta en las últimas 24 horas y volvió a preguntar: lo sigue la vendedora.',
         'review' => 'La revisión frenó la respuesta.',
         'limit' => 'Se llegó al tope de respuestas de hoy.',
         'failed' => 'La IA no contestó o el mensaje no salió.',
@@ -169,6 +181,7 @@ final class NightAttendant
         'off' => 'Se apagó «La IA atiende sola».',
         'answered' => 'Ya le contestó alguien.',
         'merged' => 'El cliente siguió escribiendo: se decidió con su último mensaje.',
+        'no_topics' => 'Ningún tema de su producto lo atiende la IA: lo atiende la vendedora, como siempre.',
     ];
 
     public function __construct(private ReplySuggester $suggester, private StoreChatFacts $facts, private ConfirmTemplates $templates)
@@ -256,14 +269,17 @@ final class NightAttendant
             'Dejó de estar aprobado en el manual: ya no lo contesta sola.');
     }
 
-    /** Etapa E: con qué alcance se anota un mensaje que llega ahora (null: ninguna de las dos lo atiende). */
+    /**
+     * Etapa E: con qué alcance se anota un mensaje que llega ahora (null: ninguna de las dos lo atiende). La E, encendida pero sin
+     * ningún tema soltado, no anota nada (no tiene con qué contestar).
+     */
     public static function scopeNow(): ?string
     {
         if (self::settings()['enabled'] && self::offHours()) {
             return self::NIGHT;
         }
 
-        return AlwaysAttendant::on() ? self::ALWAYS : null;
+        return AlwaysAttendant::on() && AlwaysAttendant::anyTopic() ? self::ALWAYS : null;
     }
 
     /** ¿Está encendida la etapa de ese alcance? */
@@ -431,7 +447,9 @@ final class NightAttendant
     /**
      * Una respuesta que Meta aceptó y después avisó que no le llegó al cliente («fallido», WhatsAppDeliveryStatus): no fue una
      * respondida sola. Pasa a una persona (no cuenta en «Respondidas solas» ni en lo que pasó con sus pedidos, y a la hora de
-     * trabajo no sale la campanita de «no volvió a escribir»: el chat sigue en «Atención» de su vendedora, sin respuesta).
+     * trabajo no sale la campanita de «no volvió a escribir»). De noche (la D) el chat nunca salió de «Atención» de su vendedora.
+     * La E lo había pasado a «Seguimiento»: vuelve a «Atención» y suena la campanita de su vendedora, porque el cliente no recibió
+     * nada (si no, se quedaría escondido hasta que vuelva a escribir; por ejemplo, con el 131042 de Meta fallan todas).
      */
     private function undelivered(array &$out): void
     {
@@ -442,11 +460,26 @@ final class NightAttendant
         }
         $failed = WhatsappMessage::whereIn('id', $rows->pluck('reply_message_id')->all())->where('status', 'failed')->pluck('id')->all();
         foreach ($rows->whereIn('reply_message_id', $failed) as $row) {
+            $always = self::scopeOf($row) === self::ALWAYS;
             $this->finish($row, AttentionAutoReply::PERSON, 'failed', 'Meta avisó que la respuesta no le llegó al cliente: lo atiende la vendedora.');
             $out['person']++;
-            if ($row->order_id && ($order = Order::find($row->order_id))) {
-                $this->log($order, 'ia_respondio_sola_no_llego', 'La respuesta que la IA le mandó sola fuera de horario no le llegó al cliente (Meta la rechazó): '
-                    . 'lo atiende la vendedora.');
+            $order = $row->order_id ? Order::find($row->order_id) : null;
+            if ($order) {
+                $this->log($order, 'ia_respondio_sola_no_llego', ($always ? 'La respuesta que la IA le mandó sola («La IA atiende a todos»)'
+                    : 'La respuesta que la IA le mandó sola fuera de horario') . ' no le llegó al cliente (Meta la rechazó): lo atiende la vendedora.');
+            }
+            if (!$always) {
+                continue;
+            }
+            self::recalculateChat((int) $row->client_id); // la fila ya no es «enviada»: el chat vuelve a «Atención» (holdsChat)
+            $to = $order ? $this->sellerFor($row) : null;
+            if ($to) {
+                try {
+                    $to->notify(new OrderAssignedNotification($order, "La respuesta que la IA le mandó sola al cliente de {$order->name} no le llegó (Meta la rechazó): "
+                        . 'escríbele o llámalo.'));
+                } catch (\Throwable $e) {
+                    report($e);
+                }
             }
         }
     }
@@ -478,7 +511,6 @@ final class NightAttendant
                 $out['waiting']++;
                 continue; // todavía puede estar escribiendo
             }
-            $done++;
             $lock = Cache::lock("attention-alone:{$clientId}", ReplySuggester::TIMEOUT + 60);
             if (!$lock->get()) {
                 $out['waiting']++;
@@ -496,6 +528,11 @@ final class NightAttendant
                 $out['person']++;
             } finally {
                 $lock->release();
+            }
+            // PER_RUN cuenta solo lo que esperó a la IA: lo que se decide sin llamarla (con la E encendida, la mayoría de los
+            // mensajes del día: otro producto, un pedido en ruta, una vendedora conversando) no atrasa a los demás
+            if ($latest->asked_at !== null) {
+                $done++;
             }
         }
     }
@@ -528,6 +565,12 @@ final class NightAttendant
         if (!$client || ReplySuggester::answered($message)) {
             return $skip('answered');
         }
+        [$order, $product] = $this->suggester->orderAndProduct($client, $message, null);
+        // etapa E: solo atiende lo de un producto con algún tema soltado. Lo demás es la atención de siempre de la vendedora: no
+        // se cuenta como que «pasó a una vendedora» (si no, el marcador contaría casi todo lo que pasa en horario)
+        if ($always && (!$order || !$product || self::topicsFor((int) $product->id, self::ALWAYS)->isEmpty())) {
+            return $skip('no_topics');
+        }
         // lo que decide el código, sin gastar
         $at = $message->sent_at ?? $message->created_at;
         $why = match (true) {
@@ -545,16 +588,19 @@ final class NightAttendant
             default => null,
         };
         if ($why !== null) {
+            if ($always && $why[0] === 'seller_live') {
+                $candidate = false; // etapa E: una vendedora conversando con él es la atención de siempre, no algo que le tocaba a la IA
+            }
+
             return $person(...$why);
         }
-        [$order, $product] = $this->suggester->orderAndProduct($client, $message, null);
         if (!$order || !$product) {
             $candidate = false;
 
             return $person('no_order');
         }
         $row->forceFill(['order_id' => $order->id, 'product_id' => $product->id]);
-        if (($simple = $this->notSimple($order)) !== null) {
+        if (($simple = self::notSimple($order)) !== null) {
             $candidate = false;
 
             return $person('not_simple', $simple);
@@ -567,8 +613,11 @@ final class NightAttendant
         }
         $candidate = true;
         // etapa E (en horario la vendedora está trabajando): si una persona le cambió el estado al pedido hace poco, lo está
-        // atendiendo (por ejemplo, lo llamó y lo pasó a «Llamado 1»): la IA no se mete
+        // atendiendo (por ejemplo, lo llamó y lo pasó a «Llamado 1»): la IA no se mete. En la E, eso es la atención de siempre
+        // (no le tocaba a la IA); de noche (la D), sí cuenta como que pasó a una persona
         if ($this->sellerBusy($order)) {
+            $candidate = !$always;
+
             return $person('seller_busy');
         }
         // una conversación larga: de noche, 3 respuestas desde que cerró el horario; con la E, 3 en 24 horas
@@ -596,10 +645,10 @@ final class NightAttendant
             'raw_text' => $draft['raw_text'], 'item_ids' => $draft['item_ids']]);
         $cited = $topics->whereIn('id', $draft['item_ids'])->values();
         $why = match (true) {
-            $draft['status'] === \App\Models\AttentionSuggestion::FAILED => ['failed', 'La IA no contestó (ya quedó contado en «La IA falló N veces hoy»).'],
-            $draft['status'] === \App\Models\AttentionSuggestion::NONE => ['not_allowed', null],
-            $draft['status'] === \App\Models\AttentionSuggestion::BLOCKED => ['review', 'La revisión la frenó: ' . ($draft['reason'] ?? 'no pasó')],
-            $draft['status'] !== \App\Models\AttentionSuggestion::READY || trim((string) $draft['text']) === '' => ['not_allowed', null],
+            $draft['status'] === AttentionSuggestion::FAILED => ['failed', 'La IA no contestó (ya quedó contado en «La IA falló N veces hoy»).'],
+            $draft['status'] === AttentionSuggestion::NONE => ['not_allowed', null],
+            $draft['status'] === AttentionSuggestion::BLOCKED => ['review', 'La revisión la frenó: ' . ($draft['reason'] ?? 'no pasó')],
+            $draft['status'] !== AttentionSuggestion::READY || trim((string) $draft['text']) === '' => ['not_allowed', null],
             $cited->isEmpty() => ['not_allowed', 'La IA no usó ningún tema marcado: no se manda sola.'],
             default => null,
         };
@@ -609,6 +658,10 @@ final class NightAttendant
         $match = self::approvedMatch((string) $draft['text'], $cited, $facts, $client);
         if ($match === null) {
             return $person('review', 'Lo que escribió la IA no es la respuesta aprobada del tema (le falta parte o le agrega algo): no se manda sola.');
+        }
+        // la misma respuesta aprobada dos veces al mismo cliente suena a robot: si vuelve a preguntar lo mismo, lo sigue la vendedora
+        if (self::repeated((int) $client->id, (int) $match->id)) {
+            return $person('repeat');
         }
         // lo que sale: la respuesta aprobada del tema tal cual, con el nombre y el precio de hoy que pone el sistema
         $text = ReplySuggester::approvedText($match, $client, $facts);
@@ -634,13 +687,9 @@ final class NightAttendant
         if (!$still || ReplySuggester::answerOf($still) !== ReplySuggester::answerOf($match)) {
             return $person('not_allowed', 'Mientras la IA pensaba, el tema dejó de estar marcado o cambió su respuesta: no se manda sola.');
         }
-        // una respuesta con un tema que la IA atiende siempre cuenta en la etapa E (también de noche)
-        $sentScope = $always || (bool) ($still->always ?? false) ? self::ALWAYS : self::NIGHT;
 
-        // etapa E: el chat pasa a «Seguimiento» (la vendedora solo recibe lo difícil); si no sale, vuelve a calcularse (a «Atención»)
-        if ($sentScope === self::ALWAYS) {
-            self::moveChat((int) $client->id, 'follow_up');
-        }
+        // la fila sigue siendo de su etapa (scope no cambia): de noche, con «Atiende sola» encendida, la respuesta con un tema que la
+        // IA atiende siempre es de la D (contó en su tope y en su gasto); el freno de ese tema la mira igual (AlwaysAttendant::current)
         $extra = SchemaCheck::hasColumn('whatsapp_messages', 'auto_reply') ? ['auto_reply' => true] : [];
         try {
             [$sent, $waId, $error] = $this->templates->sendText($order->setRelation('client', $client), $text, $extra);
@@ -652,22 +701,51 @@ final class NightAttendant
             if ($sent) {
                 $row->reply_message_id = $sent->id;
             }
-            if ($sentScope === self::ALWAYS) {
-                self::recalculateChat((int) $client->id);
+            if ($always) {
+                self::recalculateChat((int) $client->id); // lo que no salió no cuenta: el chat sigue en «Atención» de su vendedora
             }
 
             return $person('failed', 'No salió el mensaje (' . rtrim((string) $error, '.') . '): lo atiende la vendedora.');
         }
         $this->setCandidate($row, true);
         $row->forceFill(['status' => AttentionAutoReply::SENT, 'reason_code' => null, 'reason' => null, 'text' => $text, 'item_ids' => [(int) $match->id],
-            'reply_message_id' => $sent->id, 'sent_at' => now(), 'follow_due_at' => self::dueAfter(now(), self::FOLLOW_MINUTES)]
-            + (SchemaCheck::hasColumn('attention_auto_replies', 'scope') ? ['scope' => $sentScope] : []))->save();
-        $this->log($order, 'ia_respondio_sola', ($sentScope === self::ALWAYS
+            'reply_message_id' => $sent->id, 'sent_at' => now(), 'follow_due_at' => self::dueAfter(now(), self::FOLLOW_MINUTES)])->save();
+        // etapa E: el chat pasa a «Seguimiento» (la vendedora solo recibe lo difícil) y se queda ahí hasta que el cliente vuelva a
+        // escribir o pase la hora sin respuesta (holdsChat; va después de guardar la fila «enviada», que es lo que lo sostiene)
+        if ($always) {
+            self::moveChat((int) $client->id, 'follow_up');
+        }
+        // la sugerencia de la etapa C que quedó abierta para este mensaje (la vendedora abrió el chat antes de que contestara la IA)
+        // ya no cuenta: si la vendedora escribe después, no es que la ignoró
+        self::expireSuggestions((int) $client->id, (int) $message->id);
+        $this->log($order, 'ia_respondio_sola', ($always
             ? "La IA le contestó sola al cliente por WhatsApp («La IA atiende a todos») con la respuesta aprobada de «{$match->topic}». "
             : "Fuera de horario, la IA le contestó sola al cliente por WhatsApp con la respuesta aprobada de «{$match->topic}». ")
             . 'Míralo en el chat: dice «Respondida sola».');
 
         return AttentionAutoReply::SENT;
+    }
+
+    /** ¿Ya le salió a este cliente la respuesta aprobada de ese tema en las últimas REPEAT_HOURS horas (de día o de noche)? */
+    private static function repeated(int $clientId, int $itemId): bool
+    {
+        return AttentionAutoReply::where('client_id', $clientId)->where('status', AttentionAutoReply::SENT)
+            ->where('sent_at', '>=', now()->subHours(self::REPEAT_HOURS))->pluck('item_ids')
+            ->contains(fn ($ids) => in_array($itemId, array_map('intval', (array) $ids), true));
+    }
+
+    /** Las sugerencias de la etapa C todavía abiertas de este cliente, hasta ese mensaje: se vencen (EXPIRED: no cuentan). */
+    private static function expireSuggestions(int $clientId, int $messageId): void
+    {
+        if (!SchemaCheck::hasTable('attention_suggestions')) {
+            return;
+        }
+        try {
+            AttentionSuggestion::where('client_id', $clientId)->where('status', AttentionSuggestion::READY)->whereNull('outcome')
+                ->where('message_id', '<=', $messageId)->update(['outcome' => AttentionSuggestion::EXPIRED, 'outcome_at' => now(), 'updated_at' => now()]);
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /**
@@ -698,7 +776,7 @@ final class NightAttendant
         try {
             [$order, $product] = $this->suggester->orderAndProduct($client, $message, null);
 
-            return $order && $product && $this->notSimple($order) === null
+            return $order && $product && self::notSimple($order) === null
                 && StoreChatRules::hasFicha($this->facts->for($product, CarbonImmutable::now())['ficha']);
         } catch (\Throwable $e) {
             report($e);
@@ -765,8 +843,9 @@ final class NightAttendant
 
     /**
      * Etapa E: el chat a una pestaña de «WhatsApp CRM», como si la vendedora lo moviera a mano («Mover a…»): al contestar la IA,
-     * a «Seguimiento»; si el cliente no vuelve a escribir, a la hora de trabajo vuelve a «Atención». Cuando el cliente escribe,
-     * el chat se vuelve a calcular solo (vuelve a «Atención»). Nunca rompe la respuesta.
+     * a «Seguimiento»; si el cliente no vuelve a escribir, a la hora de trabajo vuelve a «Atención». Mientras tanto, volver a
+     * calcular el chat (abrirlo, un automático, el chat del pedido) lo deja en «Seguimiento» (holdsChat). Cuando el cliente
+     * escribe, el chat se vuelve a calcular solo (vuelve a «Atención»). Nunca rompe la respuesta.
      */
     private static function moveChat(int $clientId, string $bucket): void
     {
@@ -778,6 +857,39 @@ final class NightAttendant
             $conv->update(['conversation_bucket' => $bucket, 'is_manual_bucket' => true]);
         } catch (\Throwable $e) {
             report($e);
+        }
+    }
+
+    /**
+     * Etapa E: ¿el chat se queda en «Seguimiento» porque la IA le contestó sola («La IA atiende a todos») y el cliente todavía no
+     * volvió a escribir? Lo pregunta ConversationBucketService::recalculate: como la respuesta de la IA es un automático (desde la
+     * `.240` no cuenta para las pestañas), sin esto el chat volvería a «Atención» apenas la vendedora lo abre y parecería sin
+     * contestar. Se sostiene mientras: la respuesta salió y no falló, todavía no pasó su hora de trabajo (follow_due_at; ahí lo
+     * decide follow), el cliente no escribió después y el pedido sigue en lo simple (si ya lo trabajaron, la regla de siempre).
+     */
+    public static function holdsChat(int $clientId): bool
+    {
+        if (!SchemaCheck::hasColumn('attention_auto_replies', 'scope')) {
+            return false;
+        }
+        try {
+            $row = AttentionAutoReply::where('client_id', $clientId)->where('status', AttentionAutoReply::SENT)->where('scope', self::ALWAYS)
+                ->whereNull('followed_at')->whereNotNull('reply_message_id')->where('follow_due_at', '>', now())->orderByDesc('id')->first();
+            if (!$row) {
+                return false;
+            }
+            $reply = WhatsappMessage::whereKey($row->reply_message_id)->first(['id', 'status']);
+            if (!$reply || $reply->status === 'failed' || self::saying(WhatsappMessage::where('client_id', $clientId))->where('id', '>', $reply->id)->exists()) {
+                return false;
+            }
+            $order = $row->order_id ? Order::find($row->order_id) : null;
+
+            return $order !== null
+                && in_array((string) DB::table('statuses')->where('id', $order->status_id)->value('description'), self::SIMPLE_STATUSES, true);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return false;
         }
     }
 
@@ -795,7 +907,7 @@ final class NightAttendant
     }
 
     /** Por qué el pedido no es un caso simple (null: lo es). */
-    private function notSimple(Order $order): ?string
+    public static function notSimple(Order $order): ?string
     {
         $status = (string) DB::table('statuses')->where('id', $order->status_id)->value('description');
         if (!in_array($status, self::SIMPLE_STATUSES, true)) {

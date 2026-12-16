@@ -25,8 +25,9 @@ use Illuminate\Http\Request;
  *   pasaron a una persona y qué pasó después con esos pedidos), los temas aprobados con «La IA puede contestar sola» y, como
  *   guía, cuánto los usaron tal cual las vendedoras en la etapa C, y lo último que pasó.
  * - PUT settings: prender o apagar y cambiar el tope. PUT topics/{item}: marcar o desmarcar un tema. Todo queda en la auditoría.
- * Desde la etapa E («Atiende a todos», AttentionAlwaysController), aquí se cuenta solo lo de la D (NightAttendant::NIGHT): lo que
- * contestó con un tema que la IA atiende siempre cuenta allá. Cada tema dice si además lo atiende siempre.
+ * Desde la etapa E («Atiende a todos», AttentionAlwaysController), aquí se cuenta solo lo de la D (NightAttendant::NIGHT): todo lo
+ * de noche con «Atiende sola» encendida, también lo que contestó con un tema que la IA atiende siempre (cuenta en el tope y el gasto
+ * de la D; el freno de ese tema igual lo mira). Cada tema dice si además lo atiende siempre.
  */
 class AttentionAloneController extends Controller
 {

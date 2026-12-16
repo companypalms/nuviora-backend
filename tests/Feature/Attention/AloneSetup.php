@@ -10,6 +10,7 @@ use App\Models\AttentionManualItem;
 use App\Models\Setting;
 use App\Models\WhatsappMessage;
 use App\Services\Attention\NightAttendant;
+use App\Services\Attention\ReplySuggester;
 use App\Services\WhatsApp\WebhookSignature;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -126,4 +127,17 @@ function solaEnviados(): array
 function solaLlamadasIa(): int
 {
     return collect(Http::recorded())->filter(fn ($p) => str_contains($p[0]->url(), 'api.openai.com'))->count();
+}
+
+/**
+ * Tres temas marcados con su pregunta y su respuesta ([pregunta, respuesta, id]): el primero es $tema («¿Cuándo llega?»). Para una
+ * conversación larga sin repetir la misma respuesta (la misma respuesta aprobada no le sale dos veces al mismo cliente en 24 horas).
+ */
+function solaTresTemas(AttentionManualItem $tema): array
+{
+    $lavar = solaTema('¿Se puede lavar?', 'Se lava a mano, con agua fría y jabón suave.');
+    $talla = solaTema('¿Qué talla pido?', 'Escríbeme tu medida de cintura y te digo la talla exacta.');
+
+    return [['¿Cuándo llega?', ReplySuggester::answerOf($tema), (int) $tema->id], ['¿Se puede lavar en lavadora?', ReplySuggester::answerOf($lavar), (int) $lavar->id],
+        ['¿Qué talla me queda?', ReplySuggester::answerOf($talla), (int) $talla->id]];
 }

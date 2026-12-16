@@ -26,6 +26,8 @@ function sugBase(): void
         $t->text('reason')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_12_15_070853_create_delivery_checks_and_pay_notices.php'))->up();
     (require database_path('migrations/2026_12_15_235100_create_attention_suggestions_table.php'))->up();
+    // etapa E (revisión): si el pedido era simple al pedir la sugerencia (lo de las vendedoras se compara solo con esos)
+    (require database_path('migrations/2026_12_16_090100_add_simple_to_attention_suggestions.php'))->up();
 }
 
 /** El interruptor «Sugerencias de la IA» (nace apagado), con su tope por día. */

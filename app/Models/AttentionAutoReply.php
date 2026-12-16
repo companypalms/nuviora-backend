@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Model;
  * WhatsApp; las reglas, en App\Services\Attention\NightAttendant), y qué pasó con él. Una sola fila por mensaje. Nunca se borra.
  * candidate: si le tocaba a la IA (un pedido simple de un producto con ficha); el marcador compara solo esos.
  * scope: de qué etapa es (NightAttendant::NIGHT, la D, de noche; NightAttendant::ALWAYS, la E, «La IA atiende a todos»). Vacío:
- * de noche (las filas de antes de la etapa E).
+ * de noche (las filas de antes de la etapa E). No cambia nunca: con él se cuentan el tope, el gasto y el marcador de cada etapa.
  */
 class AttentionAutoReply extends Model
 {
