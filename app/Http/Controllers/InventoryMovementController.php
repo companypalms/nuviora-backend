@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\InventoryMovement;
+use App\Services\Agencies\AgencyPrivacy;
 use App\Services\InventoryService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -41,7 +42,10 @@ class InventoryMovementController extends Controller
      */
     public function index(Request $request)
     {
-        $query = InventoryMovement::with(['product', 'fromWarehouse', 'toWarehouse', 'user']);
+        // .266: para la agencia, de las bodegas solo hace falta saber de quién son (su ficha no viaja: AgencyPrivacy::movement)
+        $isAgency = AgencyPrivacy::isAgency(\Illuminate\Support\Facades\Auth::user());
+        $query = InventoryMovement::with($isAgency ? ['product', 'fromWarehouse:id,name,user_id', 'toWarehouse:id,name,user_id']
+            : ['product', 'fromWarehouse', 'toWarehouse', 'user']);
 
         // Filter by product
         if ($request->has('product_id')) {
@@ -97,11 +101,28 @@ class InventoryMovementController extends Controller
         // Pagination
         $perPage = $request->get('per_page', 15);
         $movements = $query->paginate($perPage);
+        if ($isAgency) {
+            $movements = $this->forAgency($movements, (int) $user->id);
+        }
 
         return response()->json([
             'success' => true,
             'data' => $movements,
         ]);
+    }
+
+    /**
+     * .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia… ni de mis proveedores»): la página
+     * del «Historial» como la ve la agencia. Desde / Hacia: su bodega con su nombre, «En tránsito» o «Almacén de Nuviora»;
+     * Usuario: solo el nombre (otra agencia, «Nuviora»); Notas de un traslado o una compra: solo su número.
+     */
+    private function forAgency(\Illuminate\Pagination\LengthAwarePaginator $page, int $agencyId): \Illuminate\Pagination\LengthAwarePaginator
+    {
+        $own = AgencyPrivacy::ownWarehouses($agencyId);
+        $transit = AgencyPrivacy::transitId();
+        $names = AgencyPrivacy::userNames($agencyId, $page->getCollection()->pluck('user_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all());
+
+        return $page->through(fn (InventoryMovement $m) => AgencyPrivacy::movement($m, $own, $transit, $names));
     }
 
     /**
@@ -126,6 +147,13 @@ class InventoryMovementController extends Controller
             if (in_array((int) $movement->product_id, \App\Services\Inventory\Blind::products((int) $user->id), true)) {
                 return response()->json(['success' => false, 'message' => 'Ese producto está por contar: lo vuelves a ver cuando lo cuentes y lo firmes.'], 403);
             }
+
+            // .266: como en el «Historial» (forAgency), sin nada de la otra bodega ni de otra agencia
+            return response()->json([
+                'success' => true,
+                'data' => AgencyPrivacy::movement($movement, AgencyPrivacy::ownWarehouses((int) $user->id), AgencyPrivacy::transitId(),
+                    AgencyPrivacy::userNames((int) $user->id, $movement->user_id ? [(int) $movement->user_id] : [])),
+            ]);
         }
 
         return response()->json([
