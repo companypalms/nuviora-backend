@@ -304,7 +304,10 @@ class OrderController extends Controller
                 'city'                 => $order->city,
                 'shop'                 => $order->shop,
                 'has_stock_warning'    => $hasStockWarning, // 👈 New flag
-                'stock_elsewhere'      => ($order->status?->description === \App\Constants\OrderStatus::SIN_STOCK)
+                // .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia»): dónde más hay stock es
+                // solo para quien puede reasignar; a la agencia y al repartidor no les llega
+                'stock_elsewhere'      => ($order->status?->description === \App\Constants\OrderStatus::SIN_STOCK
+                    && !\App\Services\Agencies\AgencyPrivacy::isField(\Illuminate\Support\Facades\Auth::user()))
                     ? $order->getStockAvailabilityElsewhere()
                     : [], // 👈 Almacenes con stock útil cuando está en "Sin Stock"
                 'novedad_type'         => $order->novedad_type,
@@ -1782,7 +1785,8 @@ class OrderController extends Controller
         // Revisión en pantalla (16/12/2026): en una búsqueda, la entregada o cancelada de hace más de kanban_visible_days días ya no
         // sale en su pestaña: la vista Lite no la manda a buscarla ahí («No sale en ninguna pestaña»)
         $boardWindow = $request->filled('search') ? $this->kanbanWindow($user) : null;
-        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners, $histories, $boardWindow) {
+        $fieldUser = \App\Services\Agencies\AgencyPrivacy::isField($user); // .266: sin «dónde más hay stock»
+        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners, $histories, $boardWindow, $fieldUser) {
             $outsideBoard = $boardWindow !== null && $boardWindow[0]->contains($order->status_id)
                 && $order->updated_at !== null && $order->updated_at->lt($boardWindow[1]);
             // Check and sync status ONLY if it's not already in terminal status
@@ -1804,7 +1808,8 @@ class OrderController extends Controller
 
             // 📦 Si la orden está en "Sin Stock", calcular en qué OTROS almacenes
             // sí hay stock útil suficiente, para que la vendedora pueda reasignar agencia.
-            $orderArray['stock_elsewhere'] = ($order->status?->description === \App\Constants\OrderStatus::SIN_STOCK)
+            // .266: a la agencia y al repartidor no les llega (no reasignan, y nombraba a otra agencia y su ciudad)
+            $orderArray['stock_elsewhere'] = ($order->status?->description === \App\Constants\OrderStatus::SIN_STOCK && !$fieldUser)
                 ? $order->getStockAvailabilityElsewhere()
                 : [];
 
@@ -1866,6 +1871,7 @@ class OrderController extends Controller
     public function kanban(Request $request)
     {
         $user = Auth::user();
+        $fieldUser = \App\Services\Agencies\AgencyPrivacy::isField($user); // .266: sin «dónde más hay stock»
         
         // Base query with same filters as index
         $baseQuery = Order::with(['client', 'agent', 'deliverer', 'status', 'payments', 'shop', 'agency', 'changeExtra'])
@@ -2010,8 +2016,8 @@ class OrderController extends Controller
                     $orderArray['binance_rate'] = $binanceRate;
                     $orderArray['bcv_rate'] = $bcvRate;
 
-                    // 📦 Solo para la columna "Sin Stock": dónde sí hay stock útil.
-                    $orderArray['stock_elsewhere'] = ($statusName === \App\Constants\OrderStatus::SIN_STOCK)
+                    // 📦 Solo para la columna "Sin Stock": dónde sí hay stock útil. .266: nunca para la agencia ni el repartidor
+                    $orderArray['stock_elsewhere'] = ($statusName === \App\Constants\OrderStatus::SIN_STOCK && !$fieldUser)
                         ? $order->getStockAvailabilityElsewhere()
                         : [];
 
