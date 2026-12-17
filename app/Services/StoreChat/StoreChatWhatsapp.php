@@ -396,10 +396,13 @@ class StoreChatWhatsapp
     {
         $product = self::productName($c);
         $orderName = self::orderName($order);
-        // la nota la firma el dueño, como las demás notas automáticas (order_updates.user_id no puede quedar vacío)
+        // la nota la firma el dueño, como las demás notas automáticas (order_updates.user_id no puede quedar vacío).
+        // Sin «AUTOMÁTICO» y sin un emoji de los que esconde el panel (OrderUpdatesList.tsx): si no, el «Historial» no la
+        // muestra y la campanita la manda a buscarla ahí. La leen todos los que abren el pedido (también la agencia): por eso
+        // dice quién le escribe, y no «escríbele tú». (Fallas viejas 17/12, 1)
         $author = User::whereHas('role', fn ($q) => $q->where('description', 'Admin'))->whereNull('deactivated_at')->orderBy('id')->value('id') ?? $seller->id;
         OrderUpdate::create(['order_id' => $order->id, 'user_id' => $author,
-            'message' => "💬 AUTOMÁTICO: el cliente preguntó en el chat de la página de {$product}: «{$c->question}». El chat no supo responderle y le dijo que le escribimos por WhatsApp: escríbele tú."]);
+            'message' => "💬 El cliente preguntó en el chat de la página de {$product}: «{$c->question}». El chat no supo responderle y le dijo que le escribimos por WhatsApp: le escribe la vendedora del pedido."]);
         $this->line((int) $order->client_id, "❓ Preguntó en el chat de la página de {$product}: «{$c->question}». Tiene el pedido {$orderName} abierto: respóndele por aquí.",
             (int) $order->id);
         try {
