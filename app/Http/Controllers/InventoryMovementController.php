@@ -70,6 +70,11 @@ class InventoryMovementController extends Controller
                     $qw->where('user_id', $user->id);
                 });
             });
+            // .266 (revisión): por una bodega que no es suya no responde nada, sea cual sea (el principal, otra agencia o una que no
+            // existe). Si no, con el filtro distinguía qué movimientos vienen del principal y cuáles de otra agencia
+            if ($request->has('warehouse_id') && !in_array((int) $request->warehouse_id, AgencyPrivacy::ownWarehouses((int) $user->id), true)) {
+                $query->whereRaw('1 = 0');
+            }
         }
 
         // S10 «a ciegas»: la agencia no ve los movimientos de lo que tiene por contar (con ellos podría sacar el número)

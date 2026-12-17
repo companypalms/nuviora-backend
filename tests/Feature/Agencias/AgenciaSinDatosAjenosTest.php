@@ -351,6 +351,11 @@ describe('como la agencia propia', function () {
             expect($fila['notes'])->toBeNull()->and($fila['created_by'])->toBeNull()->and($fila['cancel_reason'])->toBeNull()
                 ->and($fila['received_on_behalf_reason'])->toBeNull();
         }
+        // Revisión: filtrar por una bodega que no es suya responde lo mismo sea cual sea (el principal, la de la otra agencia o una
+        // que no existe): así no distingue de dónde sale cada envío. Por la suya, filtra como siempre
+        $porBodega = fn ($id) => collect($this->getJson("/api/inventory-transfers?status=all&warehouse_id={$id}")->assertOk()->json('transfers'))->pluck('id')->all();
+        expect($porBodega(1))->toBe([])->and($porBodega(3))->toBe([])->and($porBodega(9))->toBe([])->and($porBodega(99))->toBe([])
+            ->and($porBodega(2))->toBe($filas->keys()->all());
     });
 
     it('«Historial»: Desde / Hacia con su bodega, «En tránsito» o «Almacén de Nuviora»; notas con el número; otra agencia es «Nuviora»', function () {
@@ -379,6 +384,10 @@ describe('como la agencia propia', function () {
         $viejo = $filas->first(fn ($m) => $m['movement_type'] === 'transfer' && $m['reference_type'] === null && $m['from_warehouse_id'] === 2);
         expect($viejo['notes'])->toBeNull()->and($viejo['to_warehouse'])->toBe(['id' => null, 'name' => 'Almacén de Nuviora']);
         expect($filas->pluck('product_id')->unique()->all())->not->toContain(80); // lo que tiene por contar, a ciegas (como antes)
+        // Revisión: filtrar por una bodega que no es suya responde lo mismo sea cual sea; por la suya, filtra como siempre
+        $porBodega = fn ($id) => collect($this->getJson("/api/inventory-movements?per_page=100&warehouse_id={$id}")->assertOk()->json('data.data'))->pluck('id')->all();
+        expect($porBodega(1))->toBe([])->and($porBodega(3))->toBe([])->and($porBodega(9))->toBe([])->and($porBodega(99))->toBe([])
+            ->and($porBodega(2))->toBe($filas->pluck('id')->all());
 
         // Al abrir uno, lo mismo
         foreach ($filas as $m) {

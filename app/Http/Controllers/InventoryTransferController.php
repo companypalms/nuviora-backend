@@ -34,19 +34,24 @@ class InventoryTransferController extends Controller
         ]);
         $status = $data['status'] ?? InventoryTransfer::IN_TRANSIT;
         $user = Auth::user();
+        $isAgency = AgencyPrivacy::isAgency($user);
+        $own = $isAgency ? Warehouse::where('user_id', $user->id)->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
+        $warehouse = $data['warehouse_id'] ?? null;
         $transfers = InventoryTransfer::with(['lines.product:id,title,showable_name', 'lines.variant:id,title', 'fromWarehouse:id,name', 'toWarehouse:id,name', 'creator:id,names', 'purchase:id,status'])
             ->when($status === 'open', fn ($q) => $q->whereIn('status', [...InventoryTransfer::NOT_DISPATCHED, InventoryTransfer::IN_TRANSIT]))
             ->when(!in_array($status, ['open', 'all'], true), fn ($q) => $q->where('status', $status))
-            ->when($data['warehouse_id'] ?? null, fn ($q, $w) => $q->where(fn ($s) => $s->where('from_warehouse_id', $w)->orWhere('to_warehouse_id', $w)))
-            ->when($user?->role?->description === 'Agencia', function ($q) use ($user) {
-                $own = Warehouse::where('user_id', $user->id)->pluck('id');
+            ->when($warehouse, fn ($q, $w) => $q->where(fn ($s) => $s->where('from_warehouse_id', $w)->orWhere('to_warehouse_id', $w)))
+            ->when($isAgency, function ($q) use ($own, $warehouse) {
                 $q->where(fn ($s) => $s->whereIn('from_warehouse_id', $own)->orWhereIn('to_warehouse_id', $own));
+                // .266 (revisión): por una bodega que no es suya no responde nada, sea cual sea (el principal, otra agencia o una
+                // que no existe). Si no, con el filtro distinguía qué envíos salen del principal y cuáles de otra agencia
+                if ($warehouse && !in_array((int) $warehouse, $own, true)) {
+                    $q->whereRaw('1 = 0');
+                }
             })
             ->orderByDesc('id')->limit(300)->get();
 
         // S10 «a ciegas»: lo que viene hacia la agencia y espera su conteo (o va a esperarlo) va sin cantidades para ella
-        $isAgency = AgencyPrivacy::isAgency($user);
-        $own = $isAgency ? Warehouse::where('user_id', $user->id)->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
         $payload = $transfers->map(function (InventoryTransfer $t) use ($own, $isAgency) {
             $row = $t->toPayload();
             // .266 (dueño, 17/12/2026): para la agencia, el otro extremo es «Almacén de Nuviora» (sin id), y sin la nota del
