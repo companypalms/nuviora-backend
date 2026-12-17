@@ -369,22 +369,28 @@ class MetaQueueController extends Controller
         $pieceFiles = \App\Models\StoredFile::payloads($batches->flatMap(fn (CreativeBatch $b) => $b->pieces->pluck('file_id'))->all());
 
         $stopped = ProductModes::stoppedIds();
+        // Fallas viejas 17/12, 7: el modo de cada producto parado, para que la pantalla diga «producto en pausa» o «producto
+        // abandonado» (antes decía siempre «en pausa»), como ya se le dice al líder (EditorQueueController::onHold)
+        $stoppedModes = \App\Models\ProductAdSetting::whereIn('product_id', $stopped ?: [0])->pluck('mode', 'product_id');
 
-        return EditorWork::sorted($batches)->map(function (CreativeBatch $b) use ($angles, $angleAbout, $who, $profiles, $cities, $pieceFiles, $stopped) {
+        return EditorWork::sorted($batches)->map(function (CreativeBatch $b) use ($angles, $angleAbout, $who, $profiles, $cities, $pieceFiles, $stopped, $stoppedModes) {
                 // .81: qué prueba cada pieza, su hipótesis, por qué ese formato y, al terminar el test, si ganó
                 $pieces = $b->pieces->map(fn (CreativeBatchPiece $p) => ['id' => $p->id, 'code' => $p->code(), 'change' => $p->change, 'format' => $p->format,
                     'link' => $p->link, 'file' => $pieceFiles[$p->file_id] ?? null, 'hook' => $p->hook,
                     'test_label' => \App\Services\Meta\Queue\PieceRules::TESTS[$p->test ?? $b->kind] ?? null,
                     'style_label' => \App\Services\Meta\Queue\PieceRules::formatLabel($p->style), 'hypothesis' => $p->hypothesis, 'reason' => $p->reason,
                     'result' => $p->result])->values()->all();
+                $onHold = in_array((int) $b->product_id, $stopped, true) && in_array($b->status, ProductModes::HOLD, true);
                 $out = [
                     'id' => $b->id, 'code' => $b->code(), 'product_id' => $b->product_id, 'product' => $b->product?->showable_name ?: $b->product?->title,
                     'status' => $b->status, 'status_label' => QueueRules::STATUSES[$b->status] ?? $b->status, 'status_at' => $b->status_at?->toIso8601String(),
                     'status_by' => $b->statusUser?->names, 'position' => $b->position, 'source' => $b->source,
                     'kind' => $b->kind, 'angle_code' => $b->angle_code, 'angle_name' => $angles["{$b->product_id}:{$b->angle_code}"] ?? null,
-                    // .99: qué hay que hacer, en una frase, y si está en espera (su producto está en pausa, en liquidación o abandonado)
+                    // .99: qué hay que hacer, en una frase, y si está en espera (su producto está en pausa o abandonado; en
+                    // liquidación ya no, desde la .188), con el nombre de ese modo («En pausa» o «Abandonado»)
                     'task' => EditorWork::task($b, $angles["{$b->product_id}:{$b->angle_code}"] ?? null),
-                    'on_hold' => in_array((int) $b->product_id, $stopped, true) && in_array($b->status, ProductModes::HOLD, true),
+                    'on_hold' => $onHold,
+                    'hold_label' => $onHold ? (ProductModes::LABELS[(string) ($stoppedModes[$b->product_id] ?? '')] ?? null) : null,
                     'angle_about' => $angleAbout["{$b->product_id}:{$b->angle_code}"] ?? null,
                     'concept' => $b->concept, 'hypothesis' => $b->hypothesis, 'goal' => $b->goal, 'test_idea' => $b->test_idea, 'improve' => $b->improve, 'audience' => $b->audience,
                     'persona_id' => $b->persona_id, 'testing_round' => $b->testing_round,

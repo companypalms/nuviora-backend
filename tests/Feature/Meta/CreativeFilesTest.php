@@ -716,6 +716,50 @@ describe('Las entregas con archivo', function () {
         expect($ids())->toBe([3, 4]);
     });
 
+    // Fallas viejas 17/12, 7: en «Cola y banca de creativos» los de un producto abandonado decían «En espera: producto en pausa»
+    it('en la cola del dueño, cada encargo en espera dice por qué: en pausa o abandonado (en liquidación no queda en espera)', function () {
+        Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
+        DB::table('products')->insert([['id' => 6, 'title' => 'FlexiStep'], ['id' => 7, 'title' => 'Glowmax']]);
+        DB::table('creative_batches')->insert([
+            ['id' => 4, 'product_id' => 6, 'number' => 113, 'status' => 'production', 'editor_id' => 10],
+            ['id' => 5, 'product_id' => 7, 'number' => 114, 'status' => 'approved', 'editor_id' => null],
+        ]);
+        ProductModes::set(5, 'paused', 1);
+        ProductModes::set(6, 'abandoned', 1);
+        ProductModes::set(7, 'liquidation', 1);
+        (require database_path('migrations/2026_11_23_100000_editor_schedules.php'))->up();
+        Schema::create('product_profiles', function ($t) {
+            $t->id();
+            $t->unsignedBigInteger('product_id');
+            foreach (['what_it_is', 'benefits', 'mechanism'] as $c) {
+                $t->text($c)->nullable();
+            }
+            $t->string('phase', 12)->default('iterate');
+            $t->unsignedTinyInteger('testing_round')->default(0);
+            $t->unsignedInteger('queue_position')->nullable();
+            $t->timestamp('phase_at')->nullable();
+            $t->timestamp('released_at')->nullable();
+            $t->json('testing_results')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('meta_campaigns', function ($t) {
+            $t->id();
+            $t->string('meta_id')->nullable();
+            $t->string('name')->nullable();
+            $t->unsignedBigInteger('product_id')->nullable();
+            $t->string('effective_status')->nullable();
+            $t->timestamp('missing_since')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('landing_tasks', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id')->nullable(), $t->string('status'), $t->timestamps()]);
+        \Laravel\Sanctum\Sanctum::actingAs(User::find(1));
+
+        $batches = collect($this->getJson('/api/meta/queue')->assertOk()->json('batches'))->keyBy('code');
+        expect($batches['B0110'])->toMatchArray(['on_hold' => true, 'hold_label' => 'En pausa'])
+            ->and($batches['B0113'])->toMatchArray(['on_hold' => true, 'hold_label' => 'Abandonado'])
+            ->and($batches['B0114'])->toMatchArray(['on_hold' => false, 'hold_label' => null]);
+    });
+
     it('.99: el asistente pausa y reactiva un producto con su tarjeta', function () {
         Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
         $tool = app(ProductModeTool::class);
