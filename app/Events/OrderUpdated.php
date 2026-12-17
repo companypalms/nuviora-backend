@@ -10,6 +10,13 @@ use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
 use Illuminate\Foundation\Events\Dispatchable;
 use Illuminate\Queue\SerializesModels;
 
+/**
+ * El aviso en vivo de un pedido que cambió: sale a supervisión (orders), a su vendedora (orders.agent.*) y a la líder de su
+ * grupo (orders.group.*). .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia con la que
+ * nosotros trabajemos»): la agencia (orders.agency.*) y el repartidor (orders.deliverer.*) ya no lo reciben: les llega su propio
+ * aviso, OrderUpdatedForAgency, sin dónde más hay stock ni la ficha de la vendedora. Lo manda un solo lugar
+ * (EventServiceProvider: cada vez que sale este, sale el otro), así no hay que tocar cada `event(new OrderUpdated(...))`.
+ */
 class OrderUpdated implements ShouldBroadcast
 {
     use Dispatchable, InteractsWithSockets, SerializesModels;
@@ -32,20 +39,38 @@ class OrderUpdated implements ShouldBroadcast
      */
     public function broadcastWith(): array
     {
-        $orderArray = $this->order->toArray();
+        return ['order' => self::payload($this->order)];
+    }
+
+    /**
+     * El pedido como lo lleva el aviso. .266: con $field (la agencia y el repartidor: OrderUpdatedForAgency), sin dónde más hay
+     * stock (stock_elsewhere va vacío: no se calcula), sin la ficha de la vendedora (agent en null, como en lo que piden: .265) y
+     * sin cuántos mensajes del cliente hay sin leer (como en lo que piden: Order::getWhatsappUnreadCountAttribute).
+     */
+    public static function payload($order, bool $field = false): array
+    {
+        $orderArray = $order->toArray();
         // Revisión del arreglo de la .232 (.237; hallazgo 5): «Lo lleva» de la tarjeta con el nombre de hoy de su motorizado, como en
         // las listas (si no, el tablero volvía a decir el nombre con que salió al llegar este aviso)
         try {
-            $orderArray = (new \App\Services\Agencies\RiderOwners())->addLabel($this->order, $orderArray);
+            $orderArray = (new \App\Services\Agencies\RiderOwners())->addLabel($order, $orderArray);
         } catch (\Throwable $e) {
             report($e); // sin el nombre de hoy, la tarjeta dice el nombre con que salió (como antes): el aviso sale igual
         }
 
-        $orderArray['stock_elsewhere'] = ($this->order->status?->description === \App\Constants\OrderStatus::SIN_STOCK)
-            ? $this->order->getStockAvailabilityElsewhere()
+        if ($field) {
+            $orderArray['agent'] = null;
+            $orderArray['stock_elsewhere'] = [];
+            $orderArray['whatsapp_unread_count'] = 0;
+
+            return $orderArray;
+        }
+
+        $orderArray['stock_elsewhere'] = ($order->status?->description === \App\Constants\OrderStatus::SIN_STOCK)
+            ? $order->getStockAvailabilityElsewhere()
             : [];
 
-        return ['order' => $orderArray];
+        return $orderArray;
     }
 
     /**
@@ -57,9 +82,7 @@ class OrderUpdated implements ShouldBroadcast
     {
         $channels = [new PrivateChannel('orders')];
 
-        if ($this->order->agency_id) {
-            $channels[] = new PrivateChannel('orders.agency.' . $this->order->agency_id);
-        }
+        // .266: la agencia y el repartidor reciben OrderUpdatedForAgency (sin dónde más hay stock ni la ficha de la vendedora)
         if ($this->order->agent_id) {
             $channels[] = new PrivateChannel('orders.agent.' . $this->order->agent_id);
             // cadenas-4: también el canal del grupo de la vendedora, que escucha su líder. Se busca al transmitir (con la
@@ -67,9 +90,6 @@ class OrderUpdated implements ShouldBroadcast
             if ($groupId = \App\Services\SalesGroups\GroupChannel::groupOf((int) $this->order->agent_id)) {
                 $channels[] = new PrivateChannel(\App\Services\SalesGroups\GroupChannel::PREFIX . $groupId);
             }
-        }
-        if ($this->order->deliverer_id) {
-            $channels[] = new PrivateChannel('orders.deliverer.' . $this->order->deliverer_id);
         }
 
         return $channels;

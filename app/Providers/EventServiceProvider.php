@@ -36,6 +36,8 @@ class EventServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        // .266 (dueño, 17/12/2026): la agencia y el repartidor reciben su propio aviso de cada pedido que cambia, sin dónde más hay
+        // stock ni la ficha de la vendedora. Un solo lugar: cada vez que sale OrderUpdated (hay unos 30 `event(new OrderUpdated…)`)
+        Event::listen(\App\Events\OrderUpdated::class, fn (\App\Events\OrderUpdated $e) => \App\Events\OrderUpdatedForAgency::relay($e));
     }
 }
