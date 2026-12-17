@@ -12,6 +12,7 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Notifications\CustodyReminderNotification;
+use App\Services\Agencies\AgencyPrivacy;
 use App\Services\Finance\InventoryPurchases;
 use App\Services\InventoryService;
 use Illuminate\Support\Carbon;
@@ -213,7 +214,12 @@ class Receipts
 
     // ── La agencia ────────────────────────────────────────────────────────────────────────────────────────────────
 
-    /** Lo que viene hacia la agencia y espera su conteo: sin cantidades (los campos van vacíos). */
+    /**
+     * Lo que viene hacia la agencia y espera su conteo: sin cantidades (los campos van vacíos).
+     * .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia… ni de mis proveedores»): de dónde
+     * viene no lleva nombre. Traslados y compras dicen lo mismo, «Nuviora» (la pantalla: «Te lo mandamos nosotros»); antes, el
+     * nombre del almacén de origen («Bodega Agencia: <otra agencia>») o «Proveedor». El número sigue: «Traslado #141», «Compra #26».
+     */
     public function forAgency(int $agencyId, bool $withProducts = true): array
     {
         $warehouses = DB::table('warehouses')->where('user_id', $agencyId)->pluck('id')->all();
@@ -221,11 +227,11 @@ class Receipts
             return [];
         }
         $out = [];
-        $transfers = InventoryTransfer::with(['lines', 'fromWarehouse'])->where('status', InventoryTransfer::IN_TRANSIT)
+        $transfers = InventoryTransfer::with(['lines'])->where('status', InventoryTransfer::IN_TRANSIT)
             ->where('count_required', true)->whereNull('counted_at')->whereIn('to_warehouse_id', $warehouses)->orderBy('dispatched_at')->get();
         foreach ($transfers as $t) {
             $since = $t->dispatched_at ?? $t->created_at;
-            $out[] = ['type' => 'transfer', 'id' => (int) $t->id, 'label' => "Traslado #{$t->id}", 'from' => (string) ($t->fromWarehouse?->name ?? ''),
+            $out[] = ['type' => 'transfer', 'id' => (int) $t->id, 'label' => "Traslado #{$t->id}", 'from' => AgencyPrivacy::NUVIORA,
                 'since' => self::near($since), 'since_at' => $since?->format('Y-m-d H:i:s'), 'pledge' => self::PLEDGE,
                 'products' => $withProducts ? $this->toCount($t->lines->map(fn ($l) => [(int) $l->product_id, $l->variant_id ? (int) $l->variant_id : null])->all()) : []];
         }
@@ -233,7 +239,7 @@ class Receipts
             ->whereIn('warehouse_id', $warehouses)->orderBy('id')->get();
         foreach ($purchases as $p) {
             $pairs = $withProducts ? array_map(fn ($v) => [(int) $p->product_id, $v ?: null], array_keys($this->expected($p))) : [];
-            $out[] = ['type' => 'purchase', 'id' => (int) $p->id, 'label' => "Compra #{$p->id}", 'from' => 'Proveedor',
+            $out[] = ['type' => 'purchase', 'id' => (int) $p->id, 'label' => "Compra #{$p->id}", 'from' => AgencyPrivacy::NUVIORA,
                 'since' => self::near($p->updated_at), 'since_at' => $p->updated_at?->format('Y-m-d H:i:s'), 'pledge' => self::PLEDGE,
                 'products' => $withProducts ? $this->toCount($pairs) : []];
         }
@@ -243,7 +249,7 @@ class Receipts
 
     /**
      * S10: lo que espera su conteo, para la barra fija de la agencia («Mercancía por contar»): qué es y de dónde viene, sin
-     * cantidades.
+     * cantidades. .266: «de dónde viene» es siempre «Nuviora» (forAgency).
      */
     public function barFor(int $agencyId): array
     {
