@@ -9,6 +9,7 @@ use App\Models\ProductVariant;
 use App\Models\StockCount;
 use App\Models\StockCountLine;
 use App\Models\User;
+use App\Services\Agencies\AgencyPrivacy;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Agencies\RiderOwners;
 use Dompdf\Dompdf;
@@ -30,10 +31,17 @@ use Illuminate\Support\Facades\DB;
  */
 class CustodyStatement
 {
-    /** Revisión de la P1S2: con $forAgency, el historial sin lo que solo ve el dueño (CustodyCases::OWNER_ONLY_EVENTS). */
+    /**
+     * Revisión de la P1S2: con $forAgency, el historial sin lo que solo ve el dueño (CustodyCases::OWNER_ONLY_EVENTS).
+     * .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia… ni de mis proveedores»): y sin
+     * nada ajeno. La pieza de un traslado dice solo su número («Traslado #141: la agencia contó 18 de 20», sin «desde
+     * <bodega>»); otra cuenta Agencia sale como «Nuviora»; la explicación de un conteo que nombre algo ajeno se cambia por la
+     * de los números. El PDF sale de aquí (pdf), así que dice lo mismo.
+     */
     public function forCase(CustodyCase $case, bool $forAgency = false): array
     {
         $this->owners = null; // el nombre de hoy, leído de nuevo en cada justificante
+        $this->forAgency = $forAgency && $case->agency_id ? (int) $case->agency_id : null;
         $agency = (string) (User::whereKey($case->agency_id)->value('names') ?? '');
         $piece = $this->piece((int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null);
         $price = AgencyCharges::salePrice($case);
@@ -42,7 +50,7 @@ class CustodyStatement
             'case_id' => (int) $case->id,
             'agency' => $agency,
             'piece' => $piece,
-            'why' => (string) $case->why,
+            'why' => $this->forAgency && $case->transfer_id ? app(CustodyCases::class)->agencyWhy($case) : (string) $case->why,
             // .224: quién tenía la pieza (null: sin motorizado anotado); ajuste del 15/12/2026: con su nombre de hoy si cambió
             'rider' => $this->riderText($case),
             'missing' => $missing,
@@ -53,9 +61,14 @@ class CustodyStatement
         ];
         if ($case->kind === 'count_short' && $case->count_id) {
             $s = $base + ['kind' => 'count'] + $this->forCount($case);
+            $explanation = $case->explanation;
+            // .266: la explicación la escribió la IA para el dueño; si nombra algo ajeno a la agencia, ella lee la de los números
+            if ($this->forAgency && $explanation && AgencyPrivacy::mentionsForeign((string) $explanation, $this->forAgency)) {
+                $explanation = null;
+            }
 
             // .207: el faltante en palabras simples (la IA lo escribe de noche; mientras tanto, con los números)
-            return $s + ['explanation' => $case->explanation ?: Watch\Watchman::plainExplanation($s)];
+            return $s + ['explanation' => $explanation ?: Watch\Watchman::plainExplanation($s)];
         }
 
         return $base + ['kind' => 'history', 'history' => app(CustodyCases::class)->history($case, $forAgency)];
@@ -84,7 +97,7 @@ class CustodyStatement
         $line = StockCountLine::where('count_id', $count->id)->where('product_id', $p)
             ->when($v, fn ($q) => $q->where('variant_id', $v), fn ($q) => $q->whereNull('variant_id'))->firstOrFail();
         $t1 = $count->submitted_at ?? $count->updated_at;
-        $users = User::pluck('names', 'id');
+        $users = $this->users();
         $this->currentCount = (int) $count->id;
 
         // El saldo firmado: el conteo aceptado anterior de ese producto y talla; si no hay, cuando quedó cierto
@@ -135,7 +148,7 @@ class CustodyStatement
     {
         $out = collect();
         $sameVariant = fn ($q, $col = 'variant_id') => $v ? $q->where($col, $v) : $q->whereNull($col);
-        $users = User::pluck('names', 'id');
+        $users = $this->users();
 
         // 1. Lo que entró o salió del almacén (sin los pedidos, que van aparte, ni los movimientos internos de revisión)
         $moves = DB::table('inventory_movements')->where('product_id', $p)->where(fn ($q) => $sameVariant($q))
@@ -255,6 +268,18 @@ class CustodyStatement
 
     /** El conteo del faltante que se está explicando (sus propias piezas no son un cambio). */
     private ?int $currentCount = null;
+
+    /** .266: la agencia que va a leer este justificante (null: el dueño). */
+    private ?int $forAgency = null;
+
+    /**
+     * Los nombres de las cuentas en este justificante (id => nombre). .266: para la agencia, otra cuenta Agencia (por ejemplo,
+     * la que contó y firmó un traslado que salió de su bodega) sale como «Nuviora».
+     */
+    private function users(): \Illuminate\Support\Collection
+    {
+        return $this->forAgency ? collect(AgencyPrivacy::userNames($this->forAgency)) : User::pluck('names', 'id');
+    }
 
     /** Lo que apartaba un pedido de ese producto y talla en ese almacén en ese momento. */
     private function held(int $orderId, int $w, int $p, ?int $v, Carbon $at): int

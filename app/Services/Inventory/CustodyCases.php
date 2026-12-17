@@ -12,6 +12,7 @@ use App\Models\ProductVariant;
 use App\Models\Setting;
 use App\Models\User;
 use App\Notifications\CustodyReminderNotification;
+use App\Services\Agencies\AgencyPrivacy;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Agencies\RiderOwners;
 use App\Services\Agencies\WorkingHours;
@@ -2545,7 +2546,8 @@ class CustodyCases
     public function history(CustodyCase $case, bool $forAgency = false): array
     {
         $statuses = DB::table('statuses')->pluck('description', 'id');
-        $users = DB::table('users')->pluck('names', 'id');
+        // .266: para la agencia, otra cuenta Agencia (la que movió el pedido antes, por ejemplo) sale como «Nuviora»
+        $users = $forAgency && $case->agency_id ? AgencyPrivacy::userNames((int) $case->agency_id) : DB::table('users')->pluck('names', 'id');
         $from = ($case->left_at ?? $case->created_at)->copy()->subDays(2);
         $items = !$case->order_id ? [] : DB::table('order_tracking_comprehensive_logs')->where('order_id', $case->order_id)->where('created_at', '>=', $from)
             ->orderBy('created_at')->get(['to_status_id', 'user_id', 'created_at'])
@@ -2556,11 +2558,64 @@ class CustodyCases
             if ($forAgency && in_array($e['kind'] ?? '', self::OWNER_ONLY_EVENTS, true)) {
                 continue;
             }
-            $items[] = ['at' => $e['at'], 'text' => $e['text'] . (!empty($e['by']) && !str_contains($e['text'], 'dueño') ? ' (' . ($users[$e['by']] ?? 'alguien') . ')' : '')];
+            $text = $forAgency && $case->transfer_id ? $this->agencyEventText($case, $e) : (string) $e['text'];
+            $items[] = ['at' => $e['at'], 'text' => $text . (!empty($e['by']) && !str_contains($text, 'dueño') ? ' (' . ($users[$e['by']] ?? 'alguien') . ')' : '')];
         }
         usort($items, fn ($a, $b) => $a['at'] <=> $b['at']);
 
         return array_map(fn ($i) => ['when' => $this->when(Carbon::parse($i['at'])), 'text' => $i['text']], $items);
+    }
+
+    /**
+     * .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia con la que nosotros trabajemos»): de
+     * dónde viene una pieza de un traslado, como la lee la agencia en su justificante: el número del traslado, lo que salió y lo
+     * que contó ella, sin el almacén de origen. Se arma de nuevo con la línea del traslado: el texto guardado («Traslado #141
+     * desde Bodega Agencia: Rapi2: la agencia contó 18 de 20») no se recorta, porque los nombres de las bodegas llevan «:» y el
+     * texto está cortado a 160 letras (cortar por el primer «:» dejaría «Rapi2» a la vista).
+     */
+    public function agencyWhy(CustodyCase $case): string
+    {
+        $label = "Traslado #{$case->transfer_id}";
+        $line = DB::table('inventory_transfer_lines')->where('transfer_id', $case->transfer_id)->where('product_id', $case->product_id)
+            ->where(fn ($q) => $case->variant_id ? $q->where('variant_id', $case->variant_id) : $q->whereNull('variant_id'))->first();
+        $sent = $line ? (int) $line->quantity : null;
+        $got = $line && ($line->counted_quantity ?? null) !== null ? (int) $line->counted_quantity : null;
+
+        return match (true) {
+            $case->kind === 'transfer_short' && $sent !== null && $got !== null => "{$label}: la agencia contó {$got} de {$sent}",
+            $case->kind === 'transfer_over' && $sent !== null && $got !== null => "{$label}: la agencia contó {$got} y salieron {$sent}",
+            $case->kind === 'transfer_over' && $line === null => "{$label}: la agencia contó {$case->quantity} que no venían en el traslado",
+            default => $label,
+        };
+    }
+
+    /**
+     * .266: una línea del historial de una pieza de un traslado, como la lee la agencia: sin el almacén de origen y sin la nota
+     * libre del dueño al decidir (respuesta 3 del dueño: «la decisión la sigue viendo»). Lo guardado no cambia.
+     */
+    private function agencyEventText(CustodyCase $case, array $e): string
+    {
+        $text = (string) ($e['text'] ?? '');
+        $kind = $e['kind'] ?? '';
+        if ($kind === 'opened') {
+            return $this->agencyWhy($case) . '. ' . $this->pieceLabel((int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null) . ': lo decide el dueño.';
+        }
+        if ($kind === 'arrived') {
+            return (string) preg_replace('/\. Motivo: .*$/su', '.', $text); // «El dueño la confirmó por la agencia…», sin su motivo
+        }
+        if ($kind !== 'decided' || str_starts_with($text, 'El dueño: tallas cambiadas')) {
+            return $text;
+        }
+        $qty = (int) ($e['qty'] ?? 0);
+        $fixed = ['El dueño: apareció, vuelve a la venta.', 'El dueño: pérdida (sale del stock como merma).',
+            'El dueño: se le descuenta a la agencia en su cierre.', 'El dueño: no se suman (se quedan fuera del sistema).', 'El dueño: esperar.'];
+
+        return match (true) {
+            ($e['decision'] ?? null) === 'origin' => "El dueño: se quedó en el origen ({$qty}), vuelve a la venta en el almacén de origen.",
+            ($e['decision'] ?? null) === 'add' => "El dueño: se suman ({$qty}); salieron de más del almacén de origen y se le restan.",
+            (bool) preg_match('/^El dueño: esperar\. Vuelve a preguntarle el \d{1,2}\/\d{1,2} \d{1,2}:\d{2} [ap]\. m\.\./u', $text, $hit) => $hit[0],
+            default => collect($fixed)->first(fn ($f) => str_starts_with($text, $f)) ?? 'El dueño decidió qué hacer con esta pieza.',
+        };
     }
 
     /** Una pieza, como la leen las pantallas. */
