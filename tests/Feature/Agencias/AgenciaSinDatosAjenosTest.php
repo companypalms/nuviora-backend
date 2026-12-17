@@ -228,6 +228,14 @@ beforeEach(function () {
     // Un movimiento a mano en la bodega propia que hizo la cuenta de la ajena (de antes de la .200)
     DB::table('inventory_movements')->insert(['product_id' => 50, 'to_warehouse_id' => 2, 'quantity' => 1, 'movement_type' => 'in', 'user_id' => 5,
         'notes' => 'Ajuste de conteo', 'created_at' => now()->subDays(3), 'updated_at' => now()->subDays(3)]);
+    // Revisión: dos movimientos a mano en la bodega propia, dentro de la ventana del conteo (7), cuya nota nombra a la ajena (una
+    // salida y un traslado viejo sin número): ni el «Historial» ni el justificante del conteo (ni su PDF) le traen esa nota
+    DB::table('inventory_movements')->insert([
+        ['product_id' => 50, 'from_warehouse_id' => 2, 'to_warehouse_id' => null, 'quantity' => 1, 'movement_type' => 'out', 'user_id' => 1,
+            'notes' => 'Se la presté a ' . SDA_AJENA, 'created_at' => now()->subDays(5), 'updated_at' => now()->subDays(5)],
+        ['product_id' => 50, 'from_warehouse_id' => 3, 'to_warehouse_id' => 2, 'quantity' => 1, 'movement_type' => 'transfer', 'user_id' => 1,
+            'notes' => 'Traslado a mano desde ' . SDA_AJENA, 'created_at' => now()->subDays(4), 'updated_at' => now()->subDays(4)],
+    ]);
 
     // Las dos agencias cuentan y firman lo que les llega
     app(Receipts::class)->setSwitch(4, true);
@@ -395,6 +403,9 @@ describe('como la agencia propia', function () {
         $conteo = $this->getJson("/api/custody/cases/{$this->conteo->id}/statement")->assertOk()->json('data');
         expect(collect($conteo['lines'])->pluck('text')->implode(' | '))->toContain("Salió: traslado #{$this->sale->id}, contado y firmado por Nuviora")
             ->and($conteo['explanation'])->toStartWith('Faltan 1 de Comprimax en Propia Express'); // la de los números
+        // lo que se movió a mano en su bodega sale con quién lo hizo; la nota que nombra a la otra agencia, no (como en el «Historial»)
+        expect(collect($conteo['lines'])->pluck('text')->all())->toContain('Salida a mano (Dueño)')->toContain('Entrada a mano (Dueño)')
+            ->toContain('Entrada a mano (Nuviora): Ajuste de conteo');
 
         // El PDF sale del mismo texto (CustodyStatement::pdf): se revisa lo que lo arma, y que se descarga
         foreach ([$this->faltante, $this->devolucion, $this->conteo, $this->compraCorta] as $case) {
@@ -465,7 +476,8 @@ describe('como Admin, lo mismo SÍ trae los nombres (la prueba no pasa por estar
         conAjenos(ajenosTexto($respuestas["/api/custody/cases/{$this->faltante->id}/statement"]), ['desde Bodega Agencia: ' . SDA_AJENA,
             'vuelve a la venta en Bodega Agencia: ' . SDA_AJENA, 'Nota del dueño sobre el faltante'], 'el justificante del traslado');
         conAjenos(ajenosTexto($respuestas["/api/custody/cases/{$this->devolucion->id}/statement"]), ['(' . SDA_AJENA . ')'], 'el justificante del pedido');
-        conAjenos(ajenosTexto($respuestas["/api/custody/cases/{$this->conteo->id}/statement"]), ['contado y firmado por ' . SDA_AJENA], 'el justificante del conteo');
+        conAjenos(ajenosTexto($respuestas["/api/custody/cases/{$this->conteo->id}/statement"]), ['contado y firmado por ' . SDA_AJENA,
+            'Salida a mano (Dueño): Se la presté a ' . SDA_AJENA, 'Entrada a mano (Dueño): Traslado a mano desde ' . SDA_AJENA], 'el justificante del conteo');
         conAjenos(ajenosTexto($respuestas["/api/custody/cases/{$this->compraCorta->id}/statement"]), ['Quimera reconoce'], 'el justificante de la compra');
         foreach (['/api/orders/701', '/api/orders?status=' . rawurlencode('Sin Stock'), '/api/kanban-data'] as $url) {
             conAjenos(ajenosTexto($respuestas[$url]), [SDA_AJENA, 'Villa Lejana', SDA_PRINCIPAL], $url);

@@ -36,12 +36,14 @@ class CustodyStatement
      * .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia… ni de mis proveedores»): y sin
      * nada ajeno. La pieza de un traslado dice solo su número («Traslado #141: la agencia contó 18 de 20», sin «desde
      * <bodega>»); otra cuenta Agencia sale como «Nuviora»; la explicación de un conteo que nombre algo ajeno se cambia por la
-     * de los números. El PDF sale de aquí (pdf), así que dice lo mismo.
+     * de los números, y la nota de un movimiento a mano que nombre algo ajeno no viaja (como en el «Historial»). El PDF sale
+     * de aquí (pdf), así que dice lo mismo.
      */
     public function forCase(CustodyCase $case, bool $forAgency = false): array
     {
         $this->owners = null; // el nombre de hoy, leído de nuevo en cada justificante
         $this->forAgency = $forAgency && $case->agency_id ? (int) $case->agency_id : null;
+        $this->foreignNames = null;
         $agency = (string) (User::whereKey($case->agency_id)->value('names') ?? '');
         $piece = $this->piece((int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null);
         $price = AgencyCharges::salePrice($case);
@@ -172,10 +174,13 @@ class CustodyStatement
                 $byTransfer[$m->reference_type . '|' . (int) $m->reference_id] = ($byTransfer[$m->reference_type . '|' . (int) $m->reference_id] ?? 0) + $delta;
                 continue;
             }
+            // .266: la nota escrita a mano la sigue leyendo la agencia (respuesta 3 del dueño), salvo la que nombre a otra agencia,
+            // otra bodega o un proveedor (también la de un traslado viejo hecho a mano, sin número): la misma regla del «Historial»
+            $notes = $m->notes && $this->forAgency && AgencyPrivacy::mentionsAny((string) $m->notes, $this->foreign()) ? null : $m->notes;
             $text = match ($m->reference_type) {
                 'StockCount' => "Corrección del conteo #{$m->reference_id}",
                 'DefectiveReview' => 'Pieza dañada que se dio de baja',
-                default => ($delta > 0 ? 'Entrada' : 'Salida') . ' a mano' . ($m->user_id ? ' (' . ($users[$m->user_id] ?? '') . ')' : '') . ($m->notes ? ": {$m->notes}" : ''),
+                default => ($delta > 0 ? 'Entrada' : 'Salida') . ' a mano' . ($m->user_id ? ' (' . ($users[$m->user_id] ?? '') . ')' : '') . ($notes ? ": {$notes}" : ''),
             };
             $out->push(['at' => $this->when(Carbon::parse($m->created_at)), 'qty' => $delta, 'text' => $text, 'sort' => $m->created_at]);
         }
@@ -271,6 +276,15 @@ class CustodyStatement
 
     /** .266: la agencia que va a leer este justificante (null: el dueño). */
     private ?int $forAgency = null;
+
+    /** .266: lo que esa agencia no debe leer (AgencyPrivacy::foreignNames), leído una vez por justificante. */
+    private ?array $foreignNames = null;
+
+    /** @return array<int, string> */
+    private function foreign(): array
+    {
+        return $this->foreignNames ??= $this->forAgency ? AgencyPrivacy::foreignNames($this->forAgency) : [];
+    }
 
     /**
      * Los nombres de las cuentas en este justificante (id => nombre). .266: para la agencia, otra cuenta Agencia (por ejemplo,
