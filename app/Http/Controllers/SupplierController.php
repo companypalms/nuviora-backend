@@ -19,9 +19,15 @@ class SupplierController extends Controller
 
     /**
      * List all suppliers (Admin only)
+     * .266 (dueño, 17/12/2026: «tampoco pueden tener ningún tipo de nombre ni de información sobre mis proveedores»): ahora
+     * también lo revisa el servidor. Antes cualquier cuenta con sesión (una agencia, una vendedora) recibía la lista con el
+     * contacto, el teléfono, el correo y las notas de cada proveedor (hallazgo inventario-16). Solo Admin, Gerente y Master,
+     * como crear o editar uno; ninguna pantalla de los demás roles la usa.
      */
     public function index(Request $request)
     {
+        $this->authorizeAdmin();
+
         $query = Supplier::query();
 
         if ($request->boolean('active_only', false)) {
@@ -78,6 +84,8 @@ class SupplierController extends Controller
      */
     public function show($id)
     {
+        $this->authorizeAdmin(); // .266: como index
+
         $supplier = Supplier::withCount('purchaseOrders')->findOrFail($id);
         return response()->json(['success' => true, 'data' => $supplier]);
     }

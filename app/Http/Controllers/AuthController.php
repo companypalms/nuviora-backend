@@ -246,6 +246,11 @@ class AuthController extends Controller
     }
     public function agents(Request $request)
     {
+        // .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia…»): la agencia y el repartidor no
+        // piden listas de cuentas (ninguna pantalla suya las usa); antes recibían las de cualquier rol, con correo y teléfono
+        if ($denied = $this->deniedLists()) {
+            return $denied;
+        }
         $agents = $this->onlyActive(User::query(), $request)->whereHas('role', function ($q) {
             $q->where('description', '=', 'Vendedor');
         })->get();
@@ -258,6 +263,10 @@ class AuthController extends Controller
 
     public function usersByRole(Request $request, $roleDescription)
     {
+        // .266: la agencia (pedía la lista de TODAS las agencias, con teléfono, correo, dirección y tarifa) y el repartidor, no
+        if ($denied = $this->deniedLists()) {
+            return $denied;
+        }
         $isAgency = strtolower(trim($roleDescription)) === 'agencia';
 
         $users = $this->onlyActive(User::query(), $request)->whereHas('role', function ($q) use ($roleDescription) {
@@ -284,6 +293,14 @@ class AuthController extends Controller
             'data' => $users
         ]);
     }
+    /** .266: las listas de cuentas (/users/agents, /users/role/{rol}) no son para la agencia ni el repartidor. */
+    private function deniedLists(): ?\Illuminate\Http\JsonResponse
+    {
+        return \App\Services\Agencies\AgencyPrivacy::isField(Auth::user())
+            ? response()->json(['status' => false, 'message' => 'No tienes permisos para realizar esta acción'], 403)
+            : null;
+    }
+
     public function register(Request $request)
     {
         $validator = Validator::make($request->all(), [

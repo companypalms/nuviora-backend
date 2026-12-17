@@ -2859,9 +2859,15 @@ class OrderController extends Controller
             // 📡 BROADCAST EVENT: New Order created
             event(new \App\Events\OrderUpdated($order));
 
+            $created = $order->fresh(['client', 'status', 'products', 'agent', 'agency', 'deliverer', 'shop']);
+            // .266 (dueño, 17/12/2026): la agencia que crea un pedido que va a otra agencia (la de esa ciudad) no recibe su ficha
+            if (\App\Services\Agencies\AgencyPrivacy::isAgency($currentUser) && (int) $created->agency_id !== (int) $currentUser->id) {
+                $created->setRelation('agency', null);
+            }
+
             return response()->json([
                 'status' => true,
-                'order' => $order->fresh(['client', 'status', 'products', 'agent', 'agency', 'deliverer', 'shop']),
+                'order' => $created,
                 'message' => 'Orden creada exitosamente'
             ]);
 

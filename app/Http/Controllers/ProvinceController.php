@@ -19,7 +19,8 @@ class ProvinceController extends Controller
 
     public function index()
     {
-        $provinces = Province::with(['agency'])->get();
+        // .266: qué agencia atiende cada provincia, solo para Admin, Gerente y Master (como las ciudades: CityController::seesAgency)
+        $provinces = CityController::seesAgency() ? Province::with(['agency'])->get() : Province::all()->makeHidden('agency_id');
         return response()->json([
             'status' => true,
             'data' => $provinces

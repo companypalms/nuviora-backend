@@ -21,8 +21,12 @@ class ProductController extends Controller
         $query = Product::query()->with('variants');
 
         if (Auth::check() && (Auth::user()->can_handle_no_stock || in_array(Auth::user()->role?->description, ['Admin', 'Gerente']))) {
-            $query->with(['inventories' => function($q) {
-                $q->with('warehouse')->where('quantity', '>', 0);
+            // .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia»): una agencia con «Sin Stock»
+            // encendido en «Usuarios» ve solo lo de sus bodegas (antes, los nombres de todos los almacenes con stock)
+            $ownOnly = \App\Services\Agencies\AgencyPrivacy::isAgency(Auth::user()) ? (int) Auth::id() : null;
+            $query->with(['inventories' => function($q) use ($ownOnly) {
+                $q->with('warehouse')->where('quantity', '>', 0)
+                    ->when($ownOnly, fn ($w) => $w->whereHas('warehouse', fn ($h) => $h->where('user_id', $ownOnly)));
             }]);
         }
 

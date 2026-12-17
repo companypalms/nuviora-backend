@@ -65,8 +65,10 @@ class DelivererStockController extends Controller
     {
         $user = Auth::user();
 
-        // Repartidor solo puede ver su propio stock
-        if ($user->role?->description === 'Repartidor' && (int)$user->id !== (int)$delivererId) {
+        // Repartidor solo puede ver su propio stock. .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de
+        // otra agencia»): nadie más que el Admin, el Gerente o la cuenta misma. Antes una agencia, con el número de otra,
+        // recibía todo el inventario de la bodega de esa otra agencia
+        if (!in_array($user->role?->description, ['Admin', 'Gerente'], true) && (int) $user->id !== (int) $delivererId) {
             abort(403, 'No autorizado');
         }
 

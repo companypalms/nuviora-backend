@@ -123,9 +123,11 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('/reports/delivered-hours', [\App\Http\Controllers\DeliveredOrdersReportController::class, 'index']);
 
     // Comprehensive Tracking Report
-    Route::get('/reports/tracking-comprehensive', [OrderTrackingComprehensiveController::class, 'index']);
-    Route::get('/reports/tracking-comprehensive/filters', [OrderTrackingComprehensiveController::class, 'getFilters']);
-    Route::get('/reports/tracking-comprehensive/cohort-metrics', [OrderTrackingComprehensiveController::class, 'cohortMetrics']);
+    // .266: «Seguimiento» es del Admin y del Gerente (App.tsx); el servidor también se lo niega a los demás (a la agencia le daba
+    // quién movió sus pedidos, con el nombre de otra agencia)
+    Route::get('/reports/tracking-comprehensive', [OrderTrackingComprehensiveController::class, 'index'])->middleware('role:Admin,Gerente');
+    Route::get('/reports/tracking-comprehensive/filters', [OrderTrackingComprehensiveController::class, 'getFilters'])->middleware('role:Admin,Gerente');
+    Route::get('/reports/tracking-comprehensive/cohort-metrics', [OrderTrackingComprehensiveController::class, 'cohortMetrics'])->middleware('role:Admin,Gerente');
 
     // ── Fase 6: Valoración de Inventario ─────────────────────────────────────
     Route::get('/reports/inventory-valuation', [\App\Http\Controllers\InventoryValuationController::class, 'valuation']);
