@@ -65,6 +65,28 @@ function sinAjenos(string $texto, string $donde): void
     }
 }
 
+/**
+ * El número de cuenta de la ajena (5) y los de las bodegas que no son suyas (1 el principal, 3 la ajena) tampoco viajan: ni en
+ * un campo de cuenta (user_id, agency_id, created_by…), ni en uno de bodega (warehouse_id, from_warehouse_id…), ni como el id
+ * de una bodega.
+ */
+function sinCuentaAjena($valor, string $donde, ?string $clave = null): void
+{
+    if (!is_array($valor)) {
+        return;
+    }
+    foreach ($valor as $k => $v) {
+        $k = (string) $k;
+        if (!is_array($v) && is_numeric($v)) {
+            $cuenta = in_array($k, ['user_id', 'agency_id', 'agency_user_id', 'deliverer_id', 'signed_by', 'answered_by', 'confirmed_by'], true) || str_ends_with($k, '_by');
+            $bodega = str_ends_with($k, 'warehouse_id') || ($k === 'id' && $clave !== null && str_ends_with($clave, 'warehouse'));
+            expect($cuenta && (int) $v === 5)->toBeFalse("la cuenta de la otra agencia viajó en {$donde} ({$k})")
+                ->and($bodega && in_array((int) $v, [1, 3], true))->toBeFalse("una bodega ajena viajó en {$donde} ({$k} = {$v})");
+        }
+        sinCuentaAjena($v, $donde, is_int($k) ? $clave : $k);
+    }
+}
+
 function conAjenos(string $texto, array $datos, string $donde): void
 {
     foreach ($datos as $dato) {
@@ -281,6 +303,7 @@ describe('como la agencia propia', function () {
     it('ninguna dirección de su pantalla le trae un dato de la otra agencia, del principal ni del proveedor', function () {
         foreach (ajenosRespuestas($this) as $url => $res) {
             sinAjenos(ajenosTexto($res), $url);
+            sinCuentaAjena($res->json(), $url);
         }
     });
 
@@ -289,6 +312,8 @@ describe('como la agencia propia', function () {
         $barra = $this->getJson('/api/custody/rider-bar')->assertOk();
         sinAjenos(ajenosTexto($recibe), 'Por recibir');
         sinAjenos(ajenosTexto($barra), 'la barra');
+        sinCuentaAjena($recibe->json(), 'Por recibir');
+        sinCuentaAjena($barra->json(), 'la barra');
 
         $porContar = collect($recibe->json('data'))->keyBy('label');
         expect($porContar->keys()->all())->toEqualCanonicalizing(["Traslado #{$this->llega->id}", "Compra #{$this->compraEnCamino->id}"])
@@ -433,6 +458,10 @@ describe('como Admin, lo mismo SÍ trae los nombres (la prueba no pasa por estar
             conAjenos(ajenosTexto($respuestas[$url]), [SDA_AJENA, 'Villa Lejana', SDA_PRINCIPAL], $url);
         }
         expect($respuestas['/api/orders/701']->json('order.stock_elsewhere'))->toHaveCount(2);
+        foreach (['/api/inventory-transfers?status=all', '/api/inventory-movements?per_page=100', '/api/orders/701', '/api/cities'] as $url) {
+            // el revisor de números de cuenta y de bodegas sí los encuentra cuando están
+            expect(fn () => sinCuentaAjena($respuestas[$url]->json(), $url))->toThrow(\PHPUnit\Framework\ExpectationFailedException::class);
+        }
         conAjenos(ajenosTexto($respuestas['/api/cities']), [SDA_AJENA, 'zeta.fantasma'], 'las ciudades');
         conAjenos(ajenosTexto($respuestas['/api/cities/2']), [SDA_AJENA], 'una ciudad');
         conAjenos(ajenosTexto($respuestas['/api/provinces']), [SDA_AJENA], 'las provincias');
