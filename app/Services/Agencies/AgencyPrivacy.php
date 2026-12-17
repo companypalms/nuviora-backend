@@ -75,6 +75,10 @@ final class AgencyPrivacy
         foreach (['notes', 'created_by', 'cancel_reason', 'received_on_behalf_reason'] as $key) {
             $row[$key] = null;
         }
+        // Un traslado que reparte una compra: la agencia solo sabe que todavía no sale (waiting_purchase), no el número de la
+        // compra ni cómo va (con eso preguntaría por ella y llegaría al proveedor). El panel le dice «Todavía no sale».
+        $row['purchase_id'] = null;
+        $row['purchase_status'] = null;
 
         return $row;
     }

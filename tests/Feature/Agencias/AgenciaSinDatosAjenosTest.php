@@ -339,7 +339,15 @@ describe('como la agencia propia', function () {
     });
 
     it('«En camino»: lo que no es suyo es «Almacén de Nuviora», sin id, sin notas, sin quién lo creó ni motivos', function () {
+        // el que reparte una compra: la agencia sabe que espera (waiting_purchase), pero no el número ni el estado de la compra
+        $this->llega->forceFill(['purchase_id' => $this->compraEnCamino->id])->save();
         $filas = collect($this->getJson('/api/inventory-transfers?status=all')->assertOk()->json('transfers'))->keyBy('id');
+        expect($filas[$this->llega->id]['waiting_purchase'])->toBeTrue()
+            ->and($filas[$this->llega->id]['purchase_id'])->toBeNull()->and($filas[$this->llega->id]['purchase_status'])->toBeNull();
+        Sanctum::actingAs($this->admin);
+        $delAdmin = collect($this->getJson('/api/inventory-transfers?status=all')->assertOk()->json('transfers'))->keyBy('id');
+        expect($delAdmin[$this->llega->id]['purchase_id'])->toBe($this->compraEnCamino->id)->and($delAdmin[$this->llega->id]['purchase_status'])->not->toBeNull();
+        Sanctum::actingAs($this->propia);
 
         expect($filas->keys()->sort()->values()->all())->toBe(collect([$this->llega->id, $this->sale->id, $this->corto->id, $this->cancelado->id, $this->porElla->id])->sort()->values()->all());
         $llega = $filas[$this->llega->id];
