@@ -81,6 +81,8 @@ beforeEach(function () {
         $t->timestamps();
     });
     Schema::create('meta_campaigns', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id')->nullable(), $t->timestamps()]);
+    // Fallas viejas 17/12, 2: la misión mira el modo de cada producto (solo toma uno activo)
+    Schema::create('product_ad_settings', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id')->unique(), $t->string('mode')->default('normal'), $t->timestamps()]);
     Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->json('value')->nullable(), $t->timestamps()]);
     Schema::create('meta_analyses', function ($t) {
         $t->id();

@@ -285,6 +285,67 @@ describe('La misión semanal usa la cola', function () {
         (new NewProductMissions())->sync($m);
         expect($m->refresh()->product_id)->toBeNull();
     });
+
+    // Fallas viejas 17/12, 2: la misión eligió «Prueba Claude 243 Taller», que estaba abandonado (creativos › reglas 7 y 9)
+    it('solo toma un producto activo: uno salido y abandonado no, el activo sí', function () {
+        productoTaller154(30, 'Releev', ['bank', 'production']);
+        productoTaller154(31, 'Glowmax', ['bank', 'production']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'abandoned']);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(31);
+    });
+
+    it('uno en liquidación tampoco: ni salido de la cola ni puesto en testeo después de abrirla', function () {
+        productoTaller154(30, 'Releev', ['bank', 'production']);
+        productoTaller154(32, 'Lumina', ['bank', 'production'], released: false);
+        DB::table('product_ad_settings')->insert([['product_id' => 30, 'mode' => 'liquidation'], ['product_id' => 32, 'mode' => 'liquidation']]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        $m->forceFill(['created_at' => now()->subDays(4)])->save();
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBeNull();
+        // al reactivarlo puede volver a elegirse
+        DB::table('product_ad_settings')->where('product_id', 32)->update(['mode' => 'normal']);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(32);
+    });
+
+    it('si su producto se pausa antes de lanzarse, lo suelta y toma el siguiente; lo que marcó el dueño se queda', function () {
+        productoTaller154(30, 'Releev', ['bank', 'production']);
+        productoTaller154(31, 'Glowmax', ['bank', 'bank']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30);
+        $m->forceFill(['landing_done_at' => now()])->save();
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'paused']);
+
+        (new NewProductMissions())->sync($m);
+        $m->refresh();
+        expect($m->product_id)->toBe(31)->and($m->status)->toBe('open')
+            ->and($m->search_done_at)->not->toBeNull()->and($m->landing_done_at)->not->toBeNull()
+            // la estrategia y los creativos se vuelven a marcar solos, con el nuevo
+            ->and($m->strategy_done_at)->not->toBeNull()->and($m->creatives_done_at)->not->toBeNull();
+        // sin otro para tomar, espera
+        DB::table('product_ad_settings')->insert(['product_id' => 31, 'mode' => 'abandoned']);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBeNull()->and($m->strategy_done_at)->toBeNull()->and($m->creatives_done_at)->toBeNull()
+            ->and($m->landing_done_at)->not->toBeNull();
+    });
+
+    it('uno que ya se lanzó (con campañas) no lo suelta aunque se pause', function () {
+        productoTaller154(30, 'Releev', ['bank', 'production']);
+        productoTaller154(31, 'Glowmax', ['bank', 'bank']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30);
+        DB::table('meta_campaigns')->insert(['product_id' => 30]);
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'paused']);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30);
+    });
 });
 
 // .177 (dueño, 2026-11-26): "necesito que a él le aparezcan todos los productos que vamos a montar… le debe aparecer por
