@@ -435,6 +435,14 @@ describe('como la agencia propia', function () {
         }
     });
 
+    it('la ciudad de su pedido llega sin su agencia, aunque la atienda otra como principal', function () {
+        DB::table('cities')->where('id', 1)->update(['agency_id' => 5]); // una ciudad compartida: la principal es la ajena
+        $res = $this->getJson('/api/orders/701')->assertOk();
+
+        expect($res->json('order.city.name'))->toBe('Villa Propia')->and($res->json('order.city'))->not->toHaveKey('agency_id');
+        sinCuentaAjena($res->json(), '/api/orders/701');
+    });
+
     it('las ciudades y las provincias llegan sin su agencia', function () {
         foreach ([...$this->getJson('/api/cities')->assertOk()->json(), $this->getJson('/api/cities/2')->assertOk()->json(),
             ...$this->getJson('/api/provinces')->assertOk()->json('data')] as $lugar) {
@@ -470,8 +478,13 @@ describe('como la agencia propia', function () {
             'products' => [['id' => 50, 'quantity' => 1, 'price' => 30]]]);
 
         expect($res->status())->toBe(200, mb_substr($res->getContent(), 0, 400));
-        expect($res->json('order.agency_id'))->toBe(5)->and($res->json('order.agency'))->toBeNull();
+        expect(Order::find($res->json('order.id'))->agency_id)->toBe(5); // el pedido sí quedó en la otra agencia
+        // Revisión: ni su ficha, ni su número de cuenta, ni el de su bodega o su motorizado
+        expect($res->json('order.agency'))->toBeNull()->and($res->json('order.agency_id'))->toBeNull()
+            ->and($res->json('order.warehouse_id'))->toBeNull()->and($res->json('order.deliverer_id'))->toBeNull()
+            ->and($res->json('order.deliverer'))->toBeNull();
         sinAjenos(ajenosTexto($res), 'crear un pedido');
+        sinCuentaAjena($res->json(), 'crear un pedido');
     });
 });
 
@@ -491,7 +504,8 @@ describe('como Admin, lo mismo SÍ trae los nombres (la prueba no pasa por estar
         foreach (['/api/orders/701', '/api/orders?status=' . rawurlencode('Sin Stock'), '/api/kanban-data'] as $url) {
             conAjenos(ajenosTexto($respuestas[$url]), [SDA_AJENA, 'Villa Lejana', SDA_PRINCIPAL], $url);
         }
-        expect($respuestas['/api/orders/701']->json('order.stock_elsewhere'))->toHaveCount(2);
+        expect($respuestas['/api/orders/701']->json('order.stock_elsewhere'))->toHaveCount(2)
+            ->and($respuestas['/api/orders/701']->json('order.city.agency_id'))->toBe(4); // la agencia de la ciudad, para quien administra
         foreach (['/api/inventory-transfers?status=all', '/api/inventory-movements?per_page=100', '/api/orders/701', '/api/cities'] as $url) {
             // el revisor de números de cuenta y de bodegas sí los encuentra cuando están
             expect(fn () => sinCuentaAjena($respuestas[$url]->json(), $url))->toThrow(\PHPUnit\Framework\ExpectationFailedException::class);

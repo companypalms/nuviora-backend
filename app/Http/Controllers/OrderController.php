@@ -301,7 +301,9 @@ class OrderController extends Controller
                 'agency'               => $order->agency,
                 // .149: la ciudad del pedido (la pantalla mostraba siempre la que escribió el cliente)
                 'city_id'              => $order->city_id,
-                'city'                 => $order->city,
+                // .266 (revisión): qué agencia atiende la ciudad, solo para quien administra (como /cities: CityController::seesAgency).
+                // En una ciudad compartida, a la agencia le llegaba el número de cuenta de la otra
+                'city'                 => $order->city && !CityController::seesAgency() ? $order->city->makeHidden('agency_id') : $order->city,
                 'shop'                 => $order->shop,
                 'has_stock_warning'    => $hasStockWarning, // 👈 New flag
                 // .266 (dueño, 17/12/2026: «las agencias no deben poder ver ningún dato de otra agencia»): dónde más hay stock es
@@ -2860,9 +2862,12 @@ class OrderController extends Controller
             event(new \App\Events\OrderUpdated($order));
 
             $created = $order->fresh(['client', 'status', 'products', 'agent', 'agency', 'deliverer', 'shop']);
-            // .266 (dueño, 17/12/2026): la agencia que crea un pedido que va a otra agencia (la de esa ciudad) no recibe su ficha
+            // .266 (dueño, 17/12/2026): la agencia que crea un pedido que va a otra agencia (la de esa ciudad) no recibe su ficha.
+            // Revisión: ni su número de cuenta, ni el de su bodega o su motorizado. Solo en lo que se le responde: el pedido
+            // guardado no cambia (por eso se arma aparte, sin tocar el modelo)
             if (\App\Services\Agencies\AgencyPrivacy::isAgency($currentUser) && (int) $created->agency_id !== (int) $currentUser->id) {
-                $created->setRelation('agency', null);
+                $created = array_merge($created->toArray(), ['agency' => null, 'agency_id' => null, 'warehouse_id' => null,
+                    'deliverer' => null, 'deliverer_id' => null]);
             }
 
             return response()->json([
