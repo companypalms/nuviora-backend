@@ -210,6 +210,16 @@ describe('Cuándo sale el siguiente', function () {
         expect($this->queue->release([], $this->today, 1))->toBe(21);
     });
 
+    // Fallas viejas 17/12, 3 (dueño: «el Master deja de recibir los avisos de Meta»): «Productos por montar» es solo del Admin
+    it('el aviso «Salió X de tu cola…» le llega al Admin, no al Master (no puede abrir la pantalla)', function () {
+        $master = User::forceCreate(['names' => 'Master', 'email' => 'm@test', 'password' => 'x', 'role_id' => Role::forceCreate(['description' => 'Master'])->id]);
+        productoEnCola154(20, 'Termafit', 'queued', 1);
+        expect($this->queue->release([], $this->today, 1))->toBe(20);
+        Notification::assertSentTo($this->owner, MetaWorkNotification::class,
+            fn ($n) => $n->toDatabase($this->owner)['url'] === '/meta-ads/por-montar' && str_starts_with($n->toDatabase($this->owner)['message'], 'Salió Termafit'));
+        Notification::assertNotSentTo($master, MetaWorkNotification::class);
+    });
+
     it('sin nadie en la cola, no hace nada', function () {
         expect($this->queue->release([], $this->today, 1))->toBeNull()->and(Setting::get(ProductQueue::CHECK))->toBeNull();
     });

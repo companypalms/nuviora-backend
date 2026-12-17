@@ -186,7 +186,8 @@ class MetaUploads
             if ($message === null) {
                 return;
             }
-            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin', 'Master']))->get() as $owner) {
+            // Fallas viejas 17/12, 3: solo el Admin (el Master no abre «Análisis de campañas», adonde lleva el aviso)
+            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin']))->get() as $owner) {
                 $owner->notify(new MetaWorkNotification('meta_ready', $message, '/meta-ads/analisis'));
             }
         } catch (\Throwable $e) {
