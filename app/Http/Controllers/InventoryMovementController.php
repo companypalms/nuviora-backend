@@ -122,7 +122,9 @@ class InventoryMovementController extends Controller
         $transit = AgencyPrivacy::transitId();
         $names = AgencyPrivacy::userNames($agencyId, $page->getCollection()->pluck('user_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all());
 
-        return $page->through(fn (InventoryMovement $m) => AgencyPrivacy::movement($m, $own, $transit, $names));
+        $foreign = AgencyPrivacy::foreignNames($agencyId);
+
+        return $page->through(fn (InventoryMovement $m) => AgencyPrivacy::movement($m, $own, $transit, $names, $foreign));
     }
 
     /**
@@ -152,7 +154,7 @@ class InventoryMovementController extends Controller
             return response()->json([
                 'success' => true,
                 'data' => AgencyPrivacy::movement($movement, AgencyPrivacy::ownWarehouses((int) $user->id), AgencyPrivacy::transitId(),
-                    AgencyPrivacy::userNames((int) $user->id, $movement->user_id ? [(int) $movement->user_id] : [])),
+                    AgencyPrivacy::userNames((int) $user->id, $movement->user_id ? [(int) $movement->user_id] : []), AgencyPrivacy::foreignNames((int) $user->id)),
             ]);
         }
 

@@ -84,12 +84,14 @@ final class AgencyPrivacy
      * cualquier otra como «Almacén de Nuviora» (sin id ni su ficha: código, ubicación, coordenadas, cuenta); quién lo hizo, solo
      * con su nombre (otra cuenta Agencia: «Nuviora»); y las notas de un traslado o una compra, solo con su número (así se tapan
      * las de antes: «Sale hacia…», «…vuelve a…», «Compra a <proveedor>»). Las notas de lo que el dueño movió a mano en su bodega
-     * las sigue viendo (respuesta 3 del dueño).
+     * las sigue viendo (respuesta 3 del dueño), salvo la que nombre a otra agencia, otra bodega o un proveedor (un traslado
+     * viejo hecho a mano, sin número): esa no viaja.
      *
      * @param  array<int, int>  $own
      * @param  array<int, string>  $names  id => nombre como lo ve esta agencia (userNames)
+     * @param  array<int, string>  $foreign  lo que no debe leer (foreignNames), para revisar las notas escritas a mano
      */
-    public static function movement(InventoryMovement $m, array $own, ?int $transit, array $names): array
+    public static function movement(InventoryMovement $m, array $own, ?int $transit, array $names, array $foreign = []): array
     {
         $row = $m->attributesToArray();
         if ($m->relationLoaded('product')) {
@@ -120,6 +122,9 @@ final class AgencyPrivacy
             $row['user_id'] = null;
         }
         $row['notes'] = self::movementNotes($m->reference_type, $m->reference_id ? (int) $m->reference_id : null, $m->notes);
+        if ($row['notes'] !== null && self::mentionsAny((string) $row['notes'], $foreign)) {
+            $row['notes'] = null;
+        }
 
         return $row;
     }
@@ -174,8 +179,14 @@ final class AgencyPrivacy
     /** Si el texto nombra algo ajeno a esa agencia (foreignNames), sin importar mayúsculas. */
     public static function mentionsForeign(string $text, int $agencyId): bool
     {
+        return self::mentionsAny($text, self::foreignNames($agencyId));
+    }
+
+    /** Si el texto nombra alguno de esos nombres, sin importar mayúsculas. */
+    public static function mentionsAny(string $text, array $names): bool
+    {
         $haystack = mb_strtolower($text);
-        foreach (self::foreignNames($agencyId) as $name) {
+        foreach ($names as $name) {
             if (str_contains($haystack, mb_strtolower($name))) {
                 return true;
             }
