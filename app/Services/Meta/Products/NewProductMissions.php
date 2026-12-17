@@ -113,8 +113,11 @@ class NewProductMissions
         // Fallas viejas 17/12, 2: si su producto dejó de estar activo (en pausa, en liquidación o abandonado) antes de lanzarse,
         // la misión lo suelta y vuelve a elegir, como cuando se saca de la cola (ProductQueue::left): la estrategia y los
         // creativos se vuelven a marcar solos con el nuevo; lo que marcó el dueño (buscar y la landing) se queda.
+        // Revisión: «ya se lanzó» es también lo que la misión usa más abajo para darse por publicada (sus batches en «testing» o
+        // «tested»): la campaña puede no tener todavía su producto en meta_campaigns. Con eso no lo suelta y se cierra publicada.
         if ($m->product_id !== null && $m->status === 'open' && $m->publish_done_at === null
-            && ProductModes::modeOf((int) $m->product_id) !== 'normal' && !DB::table('meta_campaigns')->where('product_id', $m->product_id)->exists()) {
+            && ProductModes::modeOf((int) $m->product_id) !== 'normal' && !DB::table('meta_campaigns')->where('product_id', $m->product_id)->exists()
+            && !array_intersect($this->batchStatuses((int) $m->product_id), ['testing', 'tested'])) {
             $m->forceFill(['product_id' => null, 'strategy_done_at' => null, 'creatives_done_at' => null])->save();
         }
         $changes = [];

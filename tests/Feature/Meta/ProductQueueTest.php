@@ -356,6 +356,23 @@ describe('La misión semanal usa la cola', function () {
         (new NewProductMissions())->sync($m);
         expect($m->refresh()->product_id)->toBe(30);
     });
+
+    // Revisión: sus batches ya están en Meta («testing»), pero la campaña todavía no tiene su producto en meta_campaigns (se
+    // lee cada 30 minutos, o nunca si no se reconoce el nombre). Si se pausa en ese rato, la misión no lo suelta: se cierra
+    // como publicada, con su producto.
+    it('uno con sus batches ya en testeo no lo suelta aunque se pause sin campañas leídas: se cierra publicada', function () {
+        productoTaller154(30, 'Releev', ['bank', 'bank']);
+        productoTaller154(31, 'Glowmax', ['bank', 'bank']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30)->and($m->status)->toBe('open');
+        DB::table('creative_batches')->where('product_id', 30)->update(['status' => 'testing']);
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'paused']);
+        (new NewProductMissions())->sync($m);
+        $m->refresh();
+        expect($m->product_id)->toBe(30)->and($m->status)->toBe('done')->and($m->publish_done_at)->not->toBeNull();
+    });
 });
 
 // .177 (dueño, 2026-11-26): "necesito que a él le aparezcan todos los productos que vamos a montar… le debe aparecer por
