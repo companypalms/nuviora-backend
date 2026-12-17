@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\InventoryTransfer;
 use App\Models\ProductVariant;
 use App\Models\Warehouse;
+use App\Services\Agencies\AgencyPrivacy;
 use App\Services\Calendar\Calendar;
 use App\Services\Inventory\InventoryTransfers;
 use Illuminate\Http\JsonResponse;
@@ -44,9 +45,15 @@ class InventoryTransferController extends Controller
             ->orderByDesc('id')->limit(300)->get();
 
         // S10 «a ciegas»: lo que viene hacia la agencia y espera su conteo (o va a esperarlo) va sin cantidades para ella
-        $own = $user?->role?->description === 'Agencia' ? Warehouse::where('user_id', $user->id)->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
-        $payload = $transfers->map(function (InventoryTransfer $t) use ($own) {
+        $isAgency = AgencyPrivacy::isAgency($user);
+        $own = $isAgency ? Warehouse::where('user_id', $user->id)->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
+        $payload = $transfers->map(function (InventoryTransfer $t) use ($own, $isAgency) {
             $row = $t->toPayload();
+            // .266 (dueño, 17/12/2026): para la agencia, el otro extremo es «Almacén de Nuviora» (sin id), y sin la nota del
+            // dueño, quién lo creó ni los motivos (pueden nombrar a otra agencia o a un proveedor). Lo guardado no cambia
+            if ($isAgency) {
+                $row = AgencyPrivacy::transfer($row, $own);
+            }
             if (!\App\Services\Inventory\Blind::hidesTransfer($t, $own)) {
                 return $row + ['blind' => false];
             }
