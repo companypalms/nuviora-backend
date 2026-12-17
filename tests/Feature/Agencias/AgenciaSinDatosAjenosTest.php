@@ -424,6 +424,21 @@ describe('como la agencia propia', function () {
         }
     });
 
+    it('en la pieza de un traslado, «Apareció» le llega sin el motivo que escribió el dueño (respuesta 3)', function () {
+        Sanctum::actingAs($this->admin);
+        $otro = app(InventoryTransfers::class)->create(3, 2, [['product_id' => 50, 'variant_id' => null, 'quantity' => 4]]);
+        app(Receipts::class)->countTransfer($otro, [['product_id' => 50, 'variant_id' => null, 'quantity' => 3]], 4, '10.0.0.4');
+        $caso = CustodyCase::where('transfer_id', $otro->id)->firstOrFail();
+        expect(app(CustodyCases::class)->decide($caso, 'found', 1, 'Nota libre del dueño: estaba detrás del estante')['ok'])->toBeTrue();
+        $delDueno = collect($this->getJson("/api/custody/cases/{$caso->id}/statement")->assertOk()->json('data.history'))->pluck('text')->implode(' | ');
+        expect($delDueno)->toContain('El dueño la confirmó por la agencia: llegaron 1 pieza(s). Motivo: Nota libre del dueño'); // él sí la ve
+
+        Sanctum::actingAs($this->propia);
+        $historia = collect($this->getJson("/api/custody/cases/{$caso->id}/statement")->assertOk()->json('data.history'))->pluck('text');
+        expect($historia->all())->toContain('El dueño la confirmó por la agencia: llegaron 1 pieza(s).')
+            ->and($historia->implode(' | '))->not->toContain('Nota libre del dueño');
+    });
+
     it('su orden en «Sin Stock» no le dice dónde más hay stock: ni en la ventana, ni en la lista, ni en el tablero', function () {
         expect($this->getJson('/api/orders/701')->assertOk()->json('order.stock_elsewhere'))->toBe([]);
         $lista = collect($this->getJson('/api/orders?status=' . rawurlencode('Sin Stock'))->assertOk()->json('data'))->firstWhere('id', 701);
@@ -529,6 +544,11 @@ describe('como Admin, lo mismo SÍ trae los nombres (la prueba no pasa por estar
 describe('el aviso en vivo', function () {
     it('a supervisión y a la vendedora, con dónde hay stock; a la agencia, uno aparte con el mismo nombre y sin eso', function () {
         Event::fake([OrderUpdatedForAgency::class]);
+        // dos mensajes del cliente sin leer: la vendedora los ve en su tarjeta; a la agencia no le llega cuántos (como en lo que pide)
+        DB::table('whatsapp_messages')->insert([
+            ['order_id' => 701, 'body' => 'Hola', 'is_from_client' => true, 'status' => 'delivered', 'created_at' => now(), 'updated_at' => now()],
+            ['order_id' => 701, 'body' => '¿Ya viene?', 'is_from_client' => true, 'status' => 'delivered', 'created_at' => now(), 'updated_at' => now()],
+        ]);
         $pedido = Order::find(701);
 
         event(new OrderUpdated($pedido));
@@ -536,7 +556,8 @@ describe('el aviso en vivo', function () {
         $general = new OrderUpdated(Order::find(701));
         expect(array_map(fn ($c) => $c->name, $general->broadcastOn()))->toBe(['private-orders', 'private-orders.agent.31'])
             ->and($general->broadcastWith()['order']['stock_elsewhere'])->toHaveCount(2)
-            ->and($general->broadcastWith()['order']['agent']['names'])->toBe('Valeria');
+            ->and($general->broadcastWith()['order']['agent']['names'])->toBe('Valeria')
+            ->and($general->broadcastWith()['order']['whatsapp_unread_count'])->toBe(2);
 
         Event::assertDispatchedTimes(OrderUpdatedForAgency::class, 1);
         Event::assertDispatched(OrderUpdatedForAgency::class, function (OrderUpdatedForAgency $e) {
@@ -547,6 +568,7 @@ describe('el aviso en vivo', function () {
                 ->and($order['id'])->toBe(701)
                 ->and($order['stock_elsewhere'])->toBe([])
                 ->and($order['agent'])->toBeNull()
+                ->and($order['whatsapp_unread_count'])->toBe(0)
                 ->and($order['status']['description'])->toBe('Sin Stock');
             sinAjenos(json_encode($order, JSON_UNESCAPED_UNICODE), 'el aviso en vivo de la agencia');
             expect(mb_stripos(json_encode($order, JSON_UNESCAPED_UNICODE), 'Villa Lejana'))->toBeFalse()
@@ -554,6 +576,14 @@ describe('el aviso en vivo', function () {
 
             return true;
         });
+    });
+
+    it('a la agencia y al repartidor no les llega dónde más hay stock; a quien puede reasignar, sí', function () {
+        // la regla que usan /orders, /orders/{id}, /kanban-data y /users (AgencyPrivacy::isField). Al repartidor hoy también se lo
+        // niega RestrictLimitedRoles (solo /rider/*): esto cuida que no le llegue si un día se le abre una de esas direcciones
+        expect(AgencyPrivacy::isField($this->propia))->toBeTrue()->and(AgencyPrivacy::isField($this->repartidor))->toBeTrue()
+            ->and(AgencyPrivacy::isField($this->vendedora))->toBeFalse()->and(AgencyPrivacy::isField($this->admin))->toBeFalse()
+            ->and(AgencyPrivacy::isField(null))->toBeFalse();
     });
 
     it('el del repartidor también va aparte; un pedido sin agencia ni repartidor no lo manda', function () {
