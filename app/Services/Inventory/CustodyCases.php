@@ -2548,6 +2548,9 @@ class CustodyCases
         $statuses = DB::table('statuses')->pluck('description', 'id');
         // .266: para la agencia, otra cuenta Agencia (la que movió el pedido antes, por ejemplo) sale como «Nuviora»
         $users = $forAgency && $case->agency_id ? AgencyPrivacy::userNames((int) $case->agency_id) : DB::table('users')->pluck('names', 'id');
+        // .266: y si un texto guardado nombra a otra agencia, otra bodega o un proveedor (la nota libre del dueño al decidir una
+        // compra que no cuadró, por ejemplo), a la agencia le llega uno general
+        $foreign = $forAgency && $case->agency_id ? AgencyPrivacy::foreignNames((int) $case->agency_id) : [];
         $from = ($case->left_at ?? $case->created_at)->copy()->subDays(2);
         $items = !$case->order_id ? [] : DB::table('order_tracking_comprehensive_logs')->where('order_id', $case->order_id)->where('created_at', '>=', $from)
             ->orderBy('created_at')->get(['to_status_id', 'user_id', 'created_at'])
@@ -2559,6 +2562,15 @@ class CustodyCases
                 continue;
             }
             $text = $forAgency && $case->transfer_id ? $this->agencyEventText($case, $e) : (string) $e['text'];
+            // .266: en una compra que no cuadró, la nota libre del dueño al decidir habla de la factura del proveedor: a la agencia
+            // le llega la decisión sin la nota (como en los traslados, respuesta 3 del dueño)
+            $note = trim((string) $case->decision_note);
+            if ($forAgency && $case->purchase_id && ($e['kind'] ?? '') === 'decided' && $note !== '' && str_ends_with($text, " {$note}")) {
+                $text = mb_substr($text, 0, mb_strlen($text) - mb_strlen($note) - 1);
+            }
+            if ($foreign && AgencyPrivacy::mentionsAny($text, $foreign)) {
+                $text = ($e['kind'] ?? '') === 'decided' ? 'El dueño decidió qué hacer con esta pieza.' : 'Nuviora anotó un cambio en este caso.';
+            }
             $items[] = ['at' => $e['at'], 'text' => $text . (!empty($e['by']) && !str_contains($text, 'dueño') ? ' (' . ($users[$e['by']] ?? 'alguien') . ')' : '')];
         }
         usort($items, fn ($a, $b) => $a['at'] <=> $b['at']);

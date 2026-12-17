@@ -254,12 +254,20 @@ beforeEach(function () {
     $this->compraEnCamino = app(InventoryPurchases::class)->create(['product_id' => 80, 'warehouse_id' => 2, 'quantity' => 8,
         'supplier_id' => 1, 'total_amount' => 56, 'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30']);
 
+    // 5b. Otra compra hacia la propia que no cuadró (la factura dice 10 y contó 8): el dueño decidió con una nota que nombra al proveedor
+    $noCuadra = app(InventoryPurchases::class)->create(['product_id' => 50, 'warehouse_id' => 2, 'quantity' => 10,
+        'supplier_id' => 1, 'total_amount' => 70, 'currency' => 'USD', 'payment_type' => 'credit', 'due_date' => '2026-12-30']);
+    app(Receipts::class)->countPurchase($noCuadra, [['product_id' => 50, 'variant_id' => null, 'quantity' => 8]], 4, '10.0.0.4');
+    $this->compraCorta = CustodyCase::where('purchase_id', $noCuadra->id)->firstOrFail();
+    expect(app(CustodyCases::class)->decide($this->compraCorta, 'counted', 1, 'Quimera reconoce que mandó de menos')['ok'])->toBeTrue();
+
     // 6. Un pedido de la propia que la ajena movió antes (el historial de su pieza dice quién lo pasó a cada estado)
     $movido = PedidosBase::pedidoEn('Rechazado', ['id' => 702, 'name' => '#702', 'agency_id' => 4, 'agent_id' => 31, 'warehouse_id' => 2]);
     DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => 702, 'from_status_id' => PedidosBase::estado('Asignar a agencia'),
         'to_status_id' => PedidosBase::estado('En ruta'), 'user_id' => 5, 'created_at' => now()->subHours(3), 'updated_at' => now()->subHours(3)]);
     $this->devolucion = CustodyCase::forceCreate(['kind' => 'return', 'order_id' => $movido->id, 'warehouse_id' => 2, 'agency_id' => 4, 'product_id' => 50,
-        'quantity' => 1, 'status' => 'charged', 'why' => 'Rechazado en la puerta', 'left_at' => now()->subHours(3), 'events' => []]);
+        'quantity' => 1, 'status' => 'charged', 'why' => 'Rechazado en la puerta', 'left_at' => now()->subHours(3),
+        'events' => [['at' => now()->subHour()->format('Y-m-d H:i:s'), 'by' => 1, 'kind' => 'decided', 'text' => 'El dueño: se descuenta. Tampoco está en ' . SDA_AJENA]]]);
 
     // 7. Un conteo de la propia con faltante: la explicación de la IA (para el dueño) nombra a la ajena
     $count = DB::table('stock_counts')->insertGetId(['warehouse_id' => 2, 'agency_id' => 4, 'kind' => 'weekly', 'status' => 'accepted',
@@ -287,7 +295,7 @@ function ajenosRespuestas($test): array
     $out = [];
     foreach (['/api/inventory-transfers?status=all', '/api/inventory-transfers', '/api/inventory-movements?per_page=100',
         "/api/custody/cases/{$test->faltante->id}/statement", "/api/custody/cases/{$test->devolucion->id}/statement",
-        "/api/custody/cases/{$test->conteo->id}/statement", '/api/orders/701', '/api/orders?status=' . rawurlencode('Sin Stock'),
+        "/api/custody/cases/{$test->conteo->id}/statement", "/api/custody/cases/{$test->compraCorta->id}/statement", '/api/orders/701', '/api/orders?status=' . rawurlencode('Sin Stock'),
         '/api/kanban-data', '/api/cities', '/api/cities/2', '/api/provinces', '/api/products?paginate=false'] as $url) {
         $res = $test->getJson($url);
         expect($res->status())->toBe(200, "{$url} respondió {$res->status()}: " . mb_substr($res->getContent(), 0, 300));
@@ -378,14 +386,18 @@ describe('como la agencia propia', function () {
             ->toContain('El dueño: se quedó en el origen (2), vuelve a la venta en el almacén de origen.');
 
         $movido = collect($this->getJson("/api/custody/cases/{$this->devolucion->id}/statement")->assertOk()->json('data.history'))->pluck('text')->implode(' | ');
-        expect($movido)->toContain('El pedido pasó a «En ruta» (Nuviora).');
+        expect($movido)->toContain('El pedido pasó a «En ruta» (Nuviora).')
+            ->toContain('El dueño decidió qué hacer con esta pieza.'); // el texto guardado nombraba a la otra agencia
+
+        $compra = collect($this->getJson("/api/custody/cases/{$this->compraCorta->id}/statement")->assertOk()->json('data.history'))->pluck('text')->all();
+        expect($compra)->toContain('El dueño: entra lo que contó la agencia (8), al mismo precio por pieza; la deuda queda por lo que llegó.'); // sin su nota
 
         $conteo = $this->getJson("/api/custody/cases/{$this->conteo->id}/statement")->assertOk()->json('data');
         expect(collect($conteo['lines'])->pluck('text')->implode(' | '))->toContain("Salió: traslado #{$this->sale->id}, contado y firmado por Nuviora")
             ->and($conteo['explanation'])->toStartWith('Faltan 1 de Comprimax en Propia Express'); // la de los números
 
         // El PDF sale del mismo texto (CustodyStatement::pdf): se revisa lo que lo arma, y que se descarga
-        foreach ([$this->faltante, $this->devolucion, $this->conteo] as $case) {
+        foreach ([$this->faltante, $this->devolucion, $this->conteo, $this->compraCorta] as $case) {
             $html = view('custody.statement-pdf', ['s' => app(CustodyStatement::class)->forCase($case->fresh(), true), 'today' => 'hoy'])->render();
             sinAjenos(html_entity_decode($html), "el PDF del justificante {$case->id}");
             $this->get("/api/custody/cases/{$case->id}/statement?pdf=1")->assertOk()->assertHeader('Content-Type', 'application/pdf');
@@ -454,6 +466,7 @@ describe('como Admin, lo mismo SÍ trae los nombres (la prueba no pasa por estar
             'vuelve a la venta en Bodega Agencia: ' . SDA_AJENA, 'Nota del dueño sobre el faltante'], 'el justificante del traslado');
         conAjenos(ajenosTexto($respuestas["/api/custody/cases/{$this->devolucion->id}/statement"]), ['(' . SDA_AJENA . ')'], 'el justificante del pedido');
         conAjenos(ajenosTexto($respuestas["/api/custody/cases/{$this->conteo->id}/statement"]), ['contado y firmado por ' . SDA_AJENA], 'el justificante del conteo');
+        conAjenos(ajenosTexto($respuestas["/api/custody/cases/{$this->compraCorta->id}/statement"]), ['Quimera reconoce'], 'el justificante de la compra');
         foreach (['/api/orders/701', '/api/orders?status=' . rawurlencode('Sin Stock'), '/api/kanban-data'] as $url) {
             conAjenos(ajenosTexto($respuestas[$url]), [SDA_AJENA, 'Villa Lejana', SDA_PRINCIPAL], $url);
         }
