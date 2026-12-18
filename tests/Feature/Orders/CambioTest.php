@@ -618,6 +618,27 @@ it('en un pedido normal la agencia no baja el precio ni cambia la cantidad (sí 
     expect((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(20.0);
 });
 
+it('el precio y la cantidad: un rol fuera de la lista tampoco; y a la agencia, «20.004» no le cuenta como cambio', function () {
+    Schema::table('orders', fn ($t) => $t->boolean('has_modified_original_products')->default(false));
+    $pedido = PedidosBase::pedidoEn('En ruta', ['name' => '#55602', 'agent_id' => 31, 'agency_id' => 4, 'current_total_price' => 40]);
+    DB::table('order_products')->insert(['order_id' => $pedido->id, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 1, 'title' => 'Comprimax',
+        'name' => 'Comprimax - M', 'size' => 'M', 'price' => 40]);
+    $item = (int) DB::table('order_products')->where('order_id', $pedido->id)->value('id');
+
+    // un rol que no está en la lista (existe «Shopify») no baja el precio
+    Sanctum::actingAs(PedidosBase::rol('Shopify', 'Integración', 78));
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 1])->assertForbidden()
+        ->assertJsonPath('message', 'El precio y la cantidad los corrige la vendedora.');
+    expect((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(40.0);
+
+    // la agencia cambia la talla y manda «40.004»: es el mismo precio, no un cambio (no se marca ni queda «precio de $40 a $40»)
+    Sanctum::actingAs($this->agencia);
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['variant_id' => 602, 'price' => '40.004', 'quantity' => 1])->assertOk();
+    expect((int) DB::table('order_products')->where('id', $item)->value('variant_id'))->toBe(602)
+        ->and((bool) DB::table('orders')->where('id', $pedido->id)->value('has_modified_original_products'))->toBeFalse()
+        ->and(DB::table('order_updates')->where('order_id', $pedido->id)->where('message', 'like', '%precio de%')->exists())->toBeFalse();
+});
+
 it('en un pedido normal la agencia no quita el upsell de la vendedora ni agrega uno (pregunta 15 de la .265); la vendedora sí', function () {
     // $20 de base y $20 de upsell: si la agencia lo quitara, el total bajaría a $20 y el vuelto a su cargo crecería (el truco 9)
     $pedido = PedidosBase::pedidoEn('En ruta', ['name' => '#55601', 'agent_id' => 31, 'agency_id' => 4, 'current_total_price' => 40]);

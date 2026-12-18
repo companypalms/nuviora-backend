@@ -2710,9 +2710,14 @@ class OrderController extends Controller
         // Efectivo sin validar (paso 1, revisión; punto 10 y truco 9): lo que la pantalla no le deja a la agencia ni al repartidor,
         // tampoco el servidor. Bajar el precio o la cantidad baja el total y agranda el vuelto que la agencia se descuenta de lo
         // que debe. Cambiar solo la talla sí (la pantalla se lo deja)
-        if (in_array(Auth::user()?->role?->description, ['Agencia', 'Repartidor'], true)
-            && ((int) $newQuantity !== (int) $oldQuantity || round((float) $newPrice, 2) !== round((float) $oldPrice, 2))) {
-            return response()->json(['status' => false, 'message' => 'El precio y la cantidad los corrige la vendedora.'], 403);
+        // (revisión) Con una lista de los que sí pueden, como «Guardar Pagos» (un rol raro, como «Shopify», tampoco). A los demás,
+        // mandar el mismo precio y la misma cantidad (por ejemplo con la talla) no les cambia nada: lo que mandan se toma como lo
+        // que ya había (un «20.004» pasaba el freno y marcaba el pedido como «productos modificados», sin upsells para la vendedora)
+        if (!in_array(Auth::user()?->role?->description, ['Admin', 'Gerente', 'Master', 'Vendedor'], true)) {
+            if ((int) $newQuantity !== (int) $oldQuantity || round((float) $newPrice, 2) !== round((float) $oldPrice, 2)) {
+                return response()->json(['status' => false, 'message' => 'El precio y la cantidad los corrige la vendedora.'], 403);
+            }
+            [$newQuantity, $newPrice] = [$oldQuantity, $oldPrice];
         }
 
         // Fran (2026-09-30 y 2026-10-03): no se puede marcar una talla que no hay, tampoco el Admin.
