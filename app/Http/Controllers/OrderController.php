@@ -768,7 +768,7 @@ class OrderController extends Controller
             if (\App\Services\Payments\ReceiptChecker::cashOnly($order) && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
                 return response()->json([
                     'status' => false,
-                    'message' => 'Sube la foto del cobro en efectivo: la que hay es de antes del último cambio de pagos.',
+                    'message' => 'Sube una foto nueva del cobro en efectivo (la misma de antes no sirve): la que hay es de antes del último cambio de pagos.',
                     'cash_receipt_missing' => true,
                 ], 422);
             }
@@ -3277,6 +3277,14 @@ class OrderController extends Controller
             // Backward compatibility (store the latest one)
             $order->payment_receipt = $path;
             $order->save();
+        }
+        // Efectivo sin validar (paso 1, revisión): en un pedido solo en efectivo, volver a subir la misma foto (desde la galería, o
+        // la app del repartidor que reintenta) no cuenta como la foto nueva si es de antes del último cambio de pagos. Antes
+        // respondía «ya estaba» (200) y «Entregado» seguía en 422 sin que la agencia entendiera por qué
+        if ($created === [] && $repeated > 0 && \App\Services\Payments\ReceiptChecker::cashOnly($order)
+            && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
+            return response()->json(['status' => false, 'cash_receipt_missing' => true,
+                'message' => 'Esa foto ya estaba en este pedido y es de antes del último cambio de pagos: toma una foto nueva del cobro.'], 422);
         }
         // El repartidor: la lectura en el momento, después de guardar la orden (lo que no alcanza sigue en la cola de siempre)
         foreach ($created as $receipt) {

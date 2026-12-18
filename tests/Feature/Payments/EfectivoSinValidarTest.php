@@ -467,7 +467,7 @@ describe('regla 101: la foto del cobro en efectivo tiene que ser nueva (truco 23
         ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
 
         Sanctum::actingAs($this->agencia);
-        $msg = 'Sube la foto del cobro en efectivo: la que hay es de antes del último cambio de pagos.';
+        $msg = 'Sube una foto nueva del cobro en efectivo (la misma de antes no sirve): la que hay es de antes del último cambio de pagos.';
         entregarEsv($this, $order)->assertStatus(422)->assertJson(['message' => $msg, 'cash_receipt_missing' => true]);
 
         // la foto que mandó el cliente al reenviar el formulario no es la del cobro
@@ -501,6 +501,28 @@ describe('regla 101: la foto del cobro en efectivo tiene que ser nueva (truco 23
         entregarEsv($this, $order)->assertStatus(422)->assertJson(['cash_receipt_missing' => true]);
         Carbon::setTestNow(now()->addMinute());
         $this->postJson("/api/orders/{$order->id}/payment-receipt", ['payment_receipt' => CB::foto('nueva')])->assertOk();
+        entregarEsv($this, $order)->assertOk();
+    });
+
+    it('volver a subir la misma foto de antes del cambio de pagos: 422 que lo dice (no «ya estaba»); una foto distinta, sí', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        Sanctum::actingAs($this->agencia);
+        $url = "/api/orders/{$order->id}/payment-receipt";
+        $this->postJson($url, ['payment_receipt' => CB::foto('cobro')])->assertOk();
+        // la vendedora corrige el monto después de la foto
+        Carbon::setTestNow(now()->addMinute());
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 25]])->assertOk();
+
+        // la agencia vuelve a subir la misma foto (desde la galería o la app que reintenta)
+        Sanctum::actingAs($this->agencia);
+        $this->postJson($url, ['payment_receipt' => CB::foto('cobro')])->assertStatus(422)->assertJson(['cash_receipt_missing' => true,
+            'message' => 'Esa foto ya estaba en este pedido y es de antes del último cambio de pagos: toma una foto nueva del cobro.']);
+        expect(DB::table('payment_receipts')->where('order_id', $order->id)->count())->toBe(1);
+
+        $this->postJson($url, ['payment_receipt' => CB::foto('cobro de nuevo')])->assertOk();
+        // ya hay una nueva: repetirla responde «ya estaba», como siempre
+        $this->postJson($url, ['payment_receipt' => CB::foto('cobro de nuevo')])->assertOk()->assertJson(['repeated' => 1]);
         entregarEsv($this, $order)->assertOk();
     });
 
