@@ -469,3 +469,28 @@ describe('regla 101: la foto del cobro en efectivo tiene que ser nueva (truco 23
         entregarEsv($this, $order)->assertOk();
     });
 });
+
+describe('quién anota los pagos (pregunta 2)', function () {
+    it('la Agencia y un rol que no está en la lista: 403 y los pagos no cambian', function () {
+        $order = CB::pedido('En ruta', ['agent_id' => 7, 'agency_id' => 20], 'DOLARES_EFECTIVO');
+        $otro = PedidosBase::rol('Shopify', 'Integración', 40);
+
+        foreach ([$this->agencia, $otro] as $user) {
+            Sanctum::actingAs($user);
+            ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 5]])->assertForbidden()
+                ->assertJsonPath('message', 'Los pagos los anota la vendedora o administración.');
+        }
+        expect(pagosEsv($order))->toBe(['DOLARES_EFECTIVO:20.00']);
+    });
+
+    it('la vendedora, el Gerente, el Master y el Admin sí', function () {
+        $order = CB::pedido('En ruta', ['agent_id' => 7, 'agency_id' => 20], 'DOLARES_EFECTIVO');
+        $master = PedidosBase::rol('Master', 'Master', 41);
+
+        foreach ([[$this->gigi, 21], [$this->gerente, 22], [$master, 23], [$this->admin, 24]] as [$user, $amount]) {
+            Sanctum::actingAs($user);
+            ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => $amount]])->assertOk();
+            expect(pagosEsv($order))->toBe(["DOLARES_EFECTIVO:{$amount}.00"]);
+        }
+    });
+});

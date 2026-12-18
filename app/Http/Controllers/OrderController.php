@@ -69,8 +69,16 @@ class OrderController extends Controller
             }
         }
 
+        // Efectivo sin validar (paso 1; pregunta 2 del dueño, 17/12/2026, la recomendada): los pagos los anotan el Admin, el
+        // Gerente, el Master y la vendedora (también la cuenta «Atención automática», que es Vendedor: el botón de WhatsApp).
+        // La Agencia no (lo que cobró sale de los pagos anotados: si los cambiara, cambiaría lo que debe), y un rol que no
+        // está en la lista tampoco (antes pasaba cualquiera que viera el pedido)
+        if (!in_array(Auth::user()?->role?->description, ['Admin', 'Gerente', 'Master', 'Vendedor'], true)) {
+            return response()->json(['status' => false, 'message' => 'Los pagos los anota la vendedora o administración.'], 403);
+        }
+
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
-        $order->load(['status']); 
+        $order->load(['status']);
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
         }
