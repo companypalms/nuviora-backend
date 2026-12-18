@@ -49,6 +49,14 @@ class OrderController extends Controller
     public function products(Order $order) {}
     public function updatePayment(Request $request, Order $order)
     {
+        // Efectivo sin validar (paso 1; pregunta 2 del dueño, 17/12/2026, la recomendada): los pagos los anotan el Admin, el
+        // Gerente, el Master y la vendedora (también la cuenta «Atención automática», que es Vendedor: el botón de WhatsApp).
+        // La Agencia no (lo que cobró sale de los pagos anotados: si los cambiara, cambiaría lo que debe), y un rol que no
+        // está en la lista tampoco (antes pasaba cualquiera que viera el pedido). Se mira antes del candado: quien no puede
+        // guardar pagos no lo toma (repitiendo la llamada hacía esperar el «Guardar Pagos» o el «Entregado» de los demás)
+        if ($denied = $this->paymentsDenied($order)) {
+            return $denied;
+        }
         // .266: «Guardar Pagos» toma el mismo candado que «Cambiar estado». Así el sistema («Confirmar con el botón») revisa,
         // anota el pago móvil y pasa el pedido a la agencia sin que una persona se meta en medio y sin borrar nunca un pago que
         // ella guardó en el mismo segundo. Si el pedido se está guardando, espera (hasta 20 segundos), como «Cambiar estado»
@@ -69,16 +77,8 @@ class OrderController extends Controller
             }
         }
 
-        // Efectivo sin validar (paso 1; pregunta 2 del dueño, 17/12/2026, la recomendada): los pagos los anotan el Admin, el
-        // Gerente, el Master y la vendedora (también la cuenta «Atención automática», que es Vendedor: el botón de WhatsApp).
-        // La Agencia no (lo que cobró sale de los pagos anotados: si los cambiara, cambiaría lo que debe), y un rol que no
-        // está en la lista tampoco (antes pasaba cualquiera que viera el pedido)
-        if (!in_array(Auth::user()?->role?->description, ['Admin', 'Gerente', 'Master', 'Vendedor'], true)) {
-            return response()->json(['status' => false, 'message' => 'Los pagos los anota la vendedora o administración.'], 403);
-        }
-
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
-        $order->load(['status']);
+        $order->load(['status']); 
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
         }
@@ -175,6 +175,23 @@ class OrderController extends Controller
             false => ['message' => 'Pagos guardados. Ya no cubren el total: la encomienda dejó de estar «Ya pagó».'],
             null => [],
         });
+    }
+
+    /**
+     * Efectivo sin validar (paso 1, revisión): quién no puede guardar los pagos de este pedido: un rol fuera de la lista (la
+     * pregunta 2) o, en un pedido entregado, quien no es el Admin. Se mira antes de tomar el candado del pedido y otra vez dentro.
+     */
+    private function paymentsDenied(Order $order): ?\Illuminate\Http\JsonResponse
+    {
+        $role = Auth::user()?->role?->description;
+        if (!in_array($role, ['Admin', 'Gerente', 'Master', 'Vendedor'], true)) {
+            return response()->json(['status' => false, 'message' => 'Los pagos los anota la vendedora o administración.'], 403);
+        }
+        if ($order->loadMissing('status')->status?->description === 'Entregado' && $role !== 'Admin') {
+            return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
+        }
+
+        return null;
     }
 
     /**
@@ -3282,10 +3299,14 @@ class OrderController extends Controller
     /**
      * Efectivo sin validar (paso 1, dueño 17/12/2026): borrar un comprobante toma el mismo candado que «Cambiar estado» y
      * «Guardar Pagos» (`order-status:{id}`). Así no se borra la foto en el mismo segundo en que se marca «Entregado» (quedaba
-     * entregado sin foto); si el pedido se está guardando, espera hasta 20 segundos.
+     * entregado sin foto); si el pedido se está guardando, espera hasta 20 segundos. (revisión) Quien no lo puede borrar (pedido
+     * entregado, o un «No cuadra» que solo borra el Admin) recibe el «no» antes de tomar el candado; dentro se vuelve a mirar.
      */
     public function deletePaymentReceipt(Order $order, $receiptId)
     {
+        if ($denied = $this->receiptDeleteDenied($order, $receiptId)) {
+            return $denied;
+        }
         $lock = Cache::lock("order-status:{$order->id}", 60);
         try {
             $lock->block(20);
@@ -3299,7 +3320,8 @@ class OrderController extends Controller
         }
     }
 
-    private function removePaymentReceipt(Order $order, $receiptId)
+    /** Efectivo sin validar (paso 1, revisión): por qué no se puede borrar este comprobante (null si se puede). */
+    private function receiptDeleteDenied(Order $order, $receiptId): ?\Illuminate\Http\JsonResponse
     {
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         $order->load(['status']);
@@ -3318,6 +3340,17 @@ class OrderController extends Controller
         if ($check && \App\Services\Payments\ReceiptChecker::adminOnlyDelete($check) && Auth::user()?->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. Si el pago está bien, pide que lo aprueben.'], 403);
         }
+
+        return null;
+    }
+
+    private function removePaymentReceipt(Order $order, $receiptId)
+    {
+        if ($denied = $this->receiptDeleteDenied($order, $receiptId)) {
+            return $denied; // otra vez, dentro del candado: con lo que quedó si esperó
+        }
+        $receipt = $order->paymentReceipts()->where('id', $receiptId)->first();
+        $check = $receipt->check;
         // …y cada borrado deja rastro en el historial del pedido: quién, cuándo y qué había dicho la IA (antes se perdía con él)
         $d = $check?->extracted ?? [];
         \App\Models\OrderActivityLog::create([

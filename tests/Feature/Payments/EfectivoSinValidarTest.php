@@ -95,6 +95,25 @@ describe('el candado del pedido (trucos 3, 4, 5 y 21)', function () {
         $this->postJson($url)->assertOk();
         expect($this->check->fresh()->reviewed_at)->not->toBeNull();
     });
+
+    it('quien no puede guardar pagos ni borrar la foto recibe el «no» sin tomar el candado (no hace esperar a los demás)', function () {
+        // la agencia del pedido repitiendo «Guardar Pagos»: 403 enseguida, no 409 tras esperar el candado de otro
+        DB::table('orders')->where('id', $this->order->id)->update(['agency_id' => 20]);
+        Sanctum::actingAs($this->agencia);
+        ($this->pagar)($this->order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertForbidden()
+            ->assertJsonPath('message', 'Los pagos los anota la vendedora o administración.');
+        // la vendedora con un «No cuadra» que solo borra el Admin
+        Sanctum::actingAs($this->gigi);
+        $this->deleteJson("/api/orders/{$this->order->id}/payment-receipt/{$this->check->payment_receipt_id}")->assertForbidden();
+        // y en un pedido entregado, «Guardar Pagos» de la vendedora
+        DB::table('orders')->where('id', $this->order->id)->update(['status_id' => PedidosBase::estado('Entregado')]);
+        ($this->pagar)($this->order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertForbidden()
+            ->assertJsonPath('message', 'No se puede modificar una orden entregada.');
+        expect(pagosEsv($this->order))->toBe(['PAGOMOVIL:20.00'])
+            ->and(DB::table('payment_receipts')->where('id', $this->check->payment_receipt_id)->exists())->toBeTrue()
+            // el candado sigue siendo de quien lo tenía
+            ->and(Cache::lock("order-status:{$this->order->id}", 60)->get())->toBeFalse();
+    });
 });
 
 describe('«Guardar Pagos»: todo o nada, solo los 9 métodos y la tasa del sistema (trucos 7, 19 y 20)', function () {
