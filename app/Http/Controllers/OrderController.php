@@ -37,9 +37,36 @@ use App\Services\Orders\StillWantsReopen;
 
 class OrderController extends Controller
 {
+    /**
+     * `.266` («Confirmar con el botón», el cruce del minuto 10): quien llama a «Guardar Pagos» o «Cambiar estado» desde el
+     * servidor y ya tiene el candado del pedido (`order-status:{id}`) lo dice con este atributo de la petición, para que no se
+     * pida dos veces. Es un atributo, no un dato: desde el navegador nunca viene.
+     */
+    public const LOCK_HELD = 'order_lock_held';
+
     public function products(Order $order) {}
     public function updatePayment(Request $request, Order $order)
     {
+        // .266: «Guardar Pagos» toma el mismo candado que «Cambiar estado». Así el sistema («Confirmar con el botón») revisa,
+        // anota el pago móvil y pasa el pedido a la agencia sin que una persona se meta en medio y sin borrar nunca un pago que
+        // ella guardó en el mismo segundo. Si el pedido se está guardando, espera (hasta 20 segundos), como «Cambiar estado»
+        if (!$request->attributes->get(self::LOCK_HELD)) {
+            $lock = Cache::lock("order-status:{$order->id}", 60);
+            try {
+                $lock->block(20);
+            } catch (LockTimeoutException $e) {
+                return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
+            }
+            try {
+                $request->attributes->set(self::LOCK_HELD, true);
+
+                return $this->updatePayment($request, $order->refresh()); // lo que quedó si esperó al candado
+            } finally {
+                $request->attributes->remove(self::LOCK_HELD);
+                $lock->release();
+            }
+        }
+
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         $order->load(['status']); 
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
@@ -402,9 +429,10 @@ class OrderController extends Controller
     public function updateStatus(Request $request, Order $order, CommissionService $commissionService)
     {
         $statusBefore = (int) $order->status_id;
-        $lock = Cache::lock("order-status:{$order->id}", 60);
+        // .266: si quien llama ya tiene el candado («Confirmar con el botón», LOCK_HELD), no se pide otra vez
+        $lock = $request->attributes->get(self::LOCK_HELD) ? null : Cache::lock("order-status:{$order->id}", 60);
         try {
-            $lock->block(20);
+            $lock?->block(20);
         } catch (LockTimeoutException $e) {
             return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
         }
@@ -424,7 +452,7 @@ class OrderController extends Controller
 
             return $this->applyStatus($request, $order, $commissionService);
         } finally {
-            $lock->release();
+            $lock?->release();
         }
     }
 
@@ -3132,7 +3160,27 @@ class OrderController extends Controller
     ]);
     }
 
+    /**
+     * Efectivo sin validar (paso 1, dueño 17/12/2026): borrar un comprobante toma el mismo candado que «Cambiar estado» y
+     * «Guardar Pagos» (`order-status:{id}`). Así no se borra la foto en el mismo segundo en que se marca «Entregado» (quedaba
+     * entregado sin foto); si el pedido se está guardando, espera hasta 20 segundos.
+     */
     public function deletePaymentReceipt(Order $order, $receiptId)
+    {
+        $lock = Cache::lock("order-status:{$order->id}", 60);
+        try {
+            $lock->block(20);
+        } catch (LockTimeoutException $e) {
+            return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
+        }
+        try {
+            return $this->removePaymentReceipt($order->refresh(), $receiptId); // lo que quedó si esperó al candado
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function removePaymentReceipt(Order $order, $receiptId)
     {
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         $order->load(['status']);

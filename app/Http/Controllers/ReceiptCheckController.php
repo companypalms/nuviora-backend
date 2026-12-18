@@ -14,8 +14,10 @@ use App\Services\Payments\ReceiptChecker;
 use App\Services\Payments\ReceiptMode;
 use App\Services\Reconciliation\DayBuilder;
 use App\Services\Storefront\PrepaidState;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * Revisión de comprobantes con IA (Fran, 2026-10-03): lo que ve cada orden, la lista de Fran con lo que no
@@ -103,6 +105,23 @@ class ReceiptCheckController extends Controller
     {
         abort_unless($check->order_id === $order->id, 404);
         $data = $request->validate(['note' => 'nullable|string|max:300']);
+        // Efectivo sin validar (paso 1, dueño 17/12/2026): «Aprobar» toma el mismo candado que «Guardar Pagos» y «Cambiar estado»
+        // (`order-status:{id}`). Así no queda escrita una aprobación en el mismo segundo en que un cambio de pagos quitó las demás
+        $lock = Cache::lock("order-status:{$order->id}", 60);
+        try {
+            $lock->block(20);
+        } catch (LockTimeoutException $e) {
+            return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
+        }
+        try {
+            return $this->approveLocked($order->refresh(), $check->refresh(), $data); // lo que quedó si esperó al candado
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function approveLocked(Order $order, ReceiptCheck $check, array $data)
+    {
         $check->setRelation('order', $order);
         if (($why = ReceiptChecker::adminOnlyApproval($check)) && Auth::user()->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => $why], 403);
