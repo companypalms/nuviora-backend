@@ -731,6 +731,14 @@ class OrderController extends Controller
             // pago del formulario con la tasa rara, aprobado por el Admin (en cualquier modo); el repartidor no tiene «Revisar
             // otra vez», así que su mensaje solo le pide la aprobación (y el de la tasa rara le dice a cada rol qué hacer)
             $role = Auth::user()?->role?->description;
+            // Efectivo sin validar (paso 1, revisión; truco 22): antes de decidir se vuelven a comparar los comprobantes con los pagos
+            // de ahora (sin llamar a la IA). La lectura de la IA guarda su resultado sin el candado del pedido y podía dejarlo
+            // calculado con los pagos de un segundo antes (un «Verificado» de $10 cuando el pedido ya dice $40). Con un comprobante
+            // «Revisando» sin aprobar no: ese ya frena por sí solo, y comparar ahora le pondría el resultado de su lectura vieja
+            // (la de antes de «Revisar otra vez») en lugar de esperar la nueva
+            if (!\App\Models\ReceiptCheck::where('order_id', $order->id)->where('status', \App\Models\ReceiptCheck::PENDING)->whereNull('reviewed_at')->exists()) {
+                app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
+            }
             if ($blocked = app(\App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order, $role !== 'Repartidor', $role)) {
                 return response()->json(['status' => false, 'message' => $blocked, 'receipt_check_block' => true], 422);
             }

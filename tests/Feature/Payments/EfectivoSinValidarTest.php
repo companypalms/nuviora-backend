@@ -213,3 +213,34 @@ describe('un cambio de pagos quita las aprobaciones y lo deja escrito (pregunta 
             ->and((int) $note->user_id)->toBe(1);
     });
 });
+
+describe('«Entregado» vuelve a comparar antes de decidir (truco 22)', function () {
+    it('una revisión «Verificado» que quedó calculada con los pagos de antes se recalcula y frena', function () {
+        // pago móvil de $20 a Bs 40 (Bs 800) y un capture de Bs 800: «Verificado»
+        $order = CB::pedido('En ruta', ['agent_id' => 7]);
+        $check = CB::revision($order, 'pending');
+        app(App\Services\Payments\ReceiptChecker::class)->record($check, ['data' => CB::leido(['monto' => 800])]);
+        expect($check->fresh()->status)->toBe(ReceiptCheck::OK);
+        // en el mismo segundo, el pago pasa a $40 (Bs 1.600) y la lectura de la IA deja guardado lo que calculó con los $20
+        DB::table('order_payments')->where('order_id', $order->id)->update(['amount' => 40]);
+
+        Sanctum::actingAs($this->admin);
+        $r = $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado'])->assertStatus(422);
+        expect($r->json('receipt_check_block'))->toBeTrue()
+            ->and($r->json('message'))->toContain('Monto insuficiente')
+            ->and($check->fresh()->status)->toBe(ReceiptCheck::FAIL);
+    });
+
+    it('un comprobante en «Revisar otra vez» sigue «Revisando» y frena: no le pone el resultado de su lectura vieja', function () {
+        $order = CB::pedido('En ruta', ['agent_id' => 7]);
+        $check = CB::revision($order, 'pending');
+        app(App\Services\Payments\ReceiptChecker::class)->record($check, ['data' => CB::leido(['monto' => 800])]);
+        Carbon::setTestNow(now()->addMinutes(10));
+        expect(App\Jobs\AnalyzePaymentReceipt::requeue($check->fresh()))->toBeTrue();
+
+        Sanctum::actingAs($this->admin);
+        $r = $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado'])->assertStatus(422);
+        expect($r->json('message'))->toContain('se está revisando')
+            ->and($check->fresh()->status)->toBe(ReceiptCheck::PENDING);
+    });
+});
