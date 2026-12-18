@@ -637,6 +637,8 @@ describe('lo de siempre sigue funcionando', function () {
         Sanctum::actingAs($moto);
 
         $this->postJson("/api/orders/{$order->id}/payment-receipt", ['payment_receipt' => CB::foto('billetes')])->assertOk();
+        // su foto tiene su revisión (si no, cuando el pedido pasara a digital no se exigiría «falta el comprobante de…»)
+        expect(DB::table('receipt_checks')->where('order_id', $order->id)->count())->toBe(1);
         // la foto no es de billetes y nadie la aprueba: igual entrega
         DB::table('receipt_checks')->where('order_id', $order->id)->update(['status' => 'fail', 'kind' => 'otro']);
         $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado', 'cash_received' => 30, 'change_covered_by' => 'agency'])->assertOk();
