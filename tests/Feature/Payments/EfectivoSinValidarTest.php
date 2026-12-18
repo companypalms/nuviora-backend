@@ -519,6 +519,19 @@ describe('regla 101: la foto del cobro en efectivo tiene que ser nueva (truco 23
         CB::revision($viejo, 'ok', [], ['kind' => 'efectivo', 'created_at' => now()]);
         entregarEsv($this, $viejo)->assertStatus(422)->assertJson(['cash_receipt_missing' => true]);
     });
+
+    it('pagos guardados antes de esta versión: volver a guardar los mismos no deja «vieja» la foto que ya subió la agencia', function () {
+        // pagos de hace una hora, sin ninguna nota «antes/ahora»; la agencia subió la foto del cobro hace media hora
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        CB::revision($order, 'ok', [], ['kind' => 'efectivo', 'created_at' => now()->subMinutes(30)]);
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+
+        Sanctum::actingAs($this->agencia);
+        entregarEsv($this, $order)->assertOk();
+        expect(DB::table('order_activity_logs')->where('order_id', $order->id)->where('action', 'payments_changed')->exists())->toBeFalse()
+            ->and((string) DB::table('order_payments')->where('order_id', $order->id)->value('created_at'))->toBe('2026-12-17 09:00:00');
+    });
 });
 
 describe('quién anota los pagos (pregunta 2)', function () {

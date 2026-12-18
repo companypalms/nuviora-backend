@@ -111,7 +111,7 @@ class OrderController extends Controller
         $changed = false;
         $prepaid = DB::transaction(function () use ($request, $order, $usdRate, $eurRate, $binanceUsdRate, $systemRate, &$changed) {
             // Efectivo sin validar (paso 1): los pagos de antes, para saber si cambió el método o el monto (la nota «antes/ahora»)
-            $before = $order->payments()->get(['method', 'amount']);
+            $before = $order->payments()->get(['method', 'amount', 'created_at']);
 
             // 1. Eliminar pagos anteriores (estrategia simple: borrar y crear nuevos)
             $order->payments()->delete();
@@ -132,6 +132,14 @@ class OrderController extends Controller
                     'binance_usd_rate' => $binanceUsdRate,
                 ]);
                 $totalPaid += (float) $paymentData['amount'];
+            }
+            // Efectivo sin validar (paso 1, revisión): los mismos pagos, guardados antes de esta versión (sin ninguna nota «antes/
+            // ahora»), conservan su hora. Sin nota, «el último cambio de pagos» de la foto nueva es la hora de los pagos: si se
+            // volvía a guardar lo mismo, la foto que la agencia ya había subido quedaba «vieja» y «Entregado» daba 422
+            $checker = \App\Services\Payments\ReceiptChecker::class;
+            if ($checker::paymentLines($before) === $checker::paymentLines($request->payments) && ($oldAt = $before->max('created_at'))
+                && !\App\Models\OrderActivityLog::where('order_id', $order->id)->where('action', $checker::PAYMENTS_CHANGED)->exists()) {
+                $order->payments()->update(['created_at' => $oldAt]);
             }
 
             // 4. Sincronizar automáticamente el resumen de vuelto en la tabla órdenes
