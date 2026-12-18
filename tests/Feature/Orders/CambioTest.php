@@ -603,7 +603,9 @@ it('en un pedido normal la agencia no baja el precio ni cambia la cantidad (sí 
     }
     $repartidor = PedidosBase::rol('Repartidor', 'Moto', 77);
     Sanctum::actingAs($repartidor);
-    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 20])->assertForbidden();
+    // al repartidor lo frena antes RestrictLimitedRoles (solo entrega): la condición del controlador es una defensa más
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 20])->assertForbidden()
+        ->assertJsonPath('message', 'Tu usuario solo tiene acceso a su pantalla de logística.');
     $linea = DB::table('order_products')->where('id', $item)->first();
     expect((float) $linea->price)->toBe(40.0)->and((int) $linea->quantity)->toBe(1)->and((int) $linea->variant_id)->toBe(601)
         ->and((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(40.0);
