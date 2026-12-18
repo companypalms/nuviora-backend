@@ -617,3 +617,26 @@ it('en un pedido normal la agencia no baja el precio ni cambia la cantidad (sí 
     $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 20])->assertOk();
     expect((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(20.0);
 });
+
+it('en un pedido normal la agencia no quita el upsell de la vendedora ni agrega uno (pregunta 15 de la .265); la vendedora sí', function () {
+    // $20 de base y $20 de upsell: si la agencia lo quitara, el total bajaría a $20 y el vuelto a su cargo crecería (el truco 9)
+    $pedido = PedidosBase::pedidoEn('En ruta', ['name' => '#55601', 'agent_id' => 31, 'agency_id' => 4, 'current_total_price' => 40]);
+    DB::table('products')->insertOrIgnore(['id' => 61, 'name' => 'Faja', 'title' => 'Faja']);
+    DB::table('order_products')->insert(['order_id' => $pedido->id, 'product_id' => 61, 'quantity' => 1, 'title' => 'Faja', 'price' => 20]);
+    $upsell = DB::table('order_products')->insertGetId(['order_id' => $pedido->id, 'product_id' => 61, 'quantity' => 1, 'title' => 'Faja',
+        'price' => 20, 'is_upsell' => true, 'upsell_user_id' => 31]);
+
+    Sanctum::actingAs($this->agencia);
+    $this->deleteJson("/api/orders/{$pedido->id}/upsell/{$upsell}")->assertForbidden()
+        ->assertJsonPath('message', 'Los productos de un pedido los quita la vendedora o el dueño.');
+    // agregar uno a $0 (la pantalla no le ofrece «+ Upsell»): tampoco
+    $this->postJson("/api/orders/{$pedido->id}/upsell", ['product_id' => 61, 'quantity' => 3, 'price' => 0])->assertForbidden()
+        ->assertJsonPath('message', 'Los productos de un pedido los agrega la vendedora o el dueño.');
+    expect(DB::table('order_products')->where('order_id', $pedido->id)->count())->toBe(2)
+        ->and((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(40.0);
+
+    Sanctum::actingAs($this->vendedora);
+    $this->deleteJson("/api/orders/{$pedido->id}/upsell/{$upsell}")->assertOk();
+    expect(DB::table('order_products')->where('id', $upsell)->exists())->toBeFalse()
+        ->and((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(20.0);
+});

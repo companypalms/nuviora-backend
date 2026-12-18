@@ -2405,6 +2405,13 @@ class OrderController extends Controller
         if (($order->is_return || $order->is_exchange) && $this->cannotEditReturnProducts()) {
             return response()->json(['status' => false, 'message' => 'Los productos de un cambio o una devolución los corrige la vendedora o el dueño.'], 403);
         }
+        // Efectivo sin validar (paso 1, revisión; la pregunta 15 de la .265, ya decidida: en un pedido normal la agencia no agrega
+        // ni quita productos ni cambia la cantidad o el precio, solo la vendedora y el dueño). La pantalla no le ofrece «+ Upsell»,
+        // pero el servidor la dejaba: un upsell a $0 sacaba mercancía sin cobrarla, y uno barato que el cliente pagó completo
+        // en la puerta le dejaba la diferencia. El repartidor ya no llega aquí (RestrictLimitedRoles): va de defensa
+        if ($this->cannotEditReturnProducts()) {
+            return response()->json(['status' => false, 'message' => 'Los productos de un pedido los agrega la vendedora o el dueño.'], 403);
+        }
 
         // 🔥 CLIENT REQUEST: Si se modificaron productos originales y usuario NO es Admin,
         // NO permitir agregar upsells. Mensaje: contactar al admin
@@ -2535,6 +2542,12 @@ class OrderController extends Controller
             // volvía a la venta. Los arma la vendedora (o el dueño), como «+ Agregar», que la agencia tampoco ve.
             if (($order->is_return || $order->is_exchange) && $this->cannotEditReturnProducts()) {
                 return response()->json(['status' => false, 'message' => 'Los productos de un cambio o una devolución los corrige la vendedora o el dueño.'], 403);
+            }
+            // Efectivo sin validar (paso 1, revisión; la pregunta 15 de la .265, ya decidida): en un pedido normal la agencia (y el
+            // repartidor) tampoco quitan el upsell de la vendedora. Quitarlo baja el total y agranda el vuelto que la agencia se
+            // descuenta de lo que debe (el truco 9 por otra puerta: cobra $50, da $10 y el sistema dice que debe $20)
+            if ($this->cannotEditReturnProducts()) {
+                return response()->json(['status' => false, 'message' => 'Los productos de un pedido los quita la vendedora o el dueño.'], 403);
             }
 
             // For return/exchange orders, allow deleting any product (not just upsells)
