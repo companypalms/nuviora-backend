@@ -100,7 +100,11 @@ class OrderController extends Controller
 
         // Efectivo sin validar (paso 1, revisión; truco 20): todo o nada. Antes borraba los pagos y los creaba uno por uno: si uno
         // fallaba, el pedido quedaba a medias y lo que viene después (volver a comparar los comprobantes) no corría
-        $prepaid = DB::transaction(function () use ($request, $order, $usdRate, $eurRate, $binanceUsdRate, $systemRate) {
+        $changed = false;
+        $prepaid = DB::transaction(function () use ($request, $order, $usdRate, $eurRate, $binanceUsdRate, $systemRate, &$changed) {
+            // Efectivo sin validar (paso 1): los pagos de antes, para saber si cambió el método o el monto (la nota «antes/ahora»)
+            $before = $order->payments()->get(['method', 'amount']);
+
             // 1. Eliminar pagos anteriores (estrategia simple: borrar y crear nuevos)
             $order->payments()->delete();
 
@@ -145,17 +149,70 @@ class OrderController extends Controller
             } catch (\Throwable $e) {
                 report($e);
             }
+            // Efectivo sin validar (paso 1, pregunta 3 del dueño, 17/12/2026): si cambió el método o el monto, queda escrito «antes/
+            // ahora» con quién, y las aprobaciones de los comprobantes del pedido se quitan ANTES de volver a compararlos (una
+            // aprobación no sirve para pagos que nadie vio). Guardar los mismos pagos no quita nada
+            $changed = $this->notePaymentsChange($order, $before, collect($request->payments));
             // Los comprobantes ya leídos se comparan otra vez con los pagos nuevos (sin volver a llamar a la IA)
             app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
 
             return $prepaid;
         });
+        if ($changed) {
+            rescue(fn () => \App\Services\Calendar\Calendar::forgetToday(), null, false); // «Tu día» cuenta la cola de comprobantes
+        }
 
         return response()->json(['status' => true, 'order' => $order->fresh('payments')] + match ($prepaid) {
             true => ['message' => 'Pagos guardados. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.'],
             false => ['message' => 'Pagos guardados. Ya no cubren el total: la encomienda dejó de estar «Ya pagó».'],
             null => [],
         });
+    }
+
+    /**
+     * Efectivo sin validar (paso 1, dueño 17/12/2026; la pregunta 3: «cualquier cambio de método o monto quita las aprobaciones y lo
+     * deja escrito; guardar lo mismo no quita nada»). Si los pagos cambiaron:
+     * - la nota «Cambió los pagos — antes: … · ahora: …» (quien guardó queda como su autor; antes no quedaba qué se quitó) y su
+     *   línea en el historial (ReceiptChecker::PAYMENTS_CHANGED: su hora es la del último cambio de pagos, la de la foto nueva);
+     * - cada comprobante aprobado del pedido pierde la aprobación, con quién y cuándo lo había aprobado en el historial, y una
+     *   nota que lo dice. Así la aprobación de una foto de cuando el pedido decía «efectivo» no le sirve a un pago móvil (truco 1).
+     * Devuelve si cambiaron.
+     */
+    private function notePaymentsChange(Order $order, \Illuminate\Support\Collection $before, \Illuminate\Support\Collection $after): bool
+    {
+        $checker = \App\Services\Payments\ReceiptChecker::class;
+        if ($checker::paymentLines($before) === $checker::paymentLines($after)) {
+            return false;
+        }
+        $text = 'Cambió los pagos — antes: ' . $checker::paymentsText($before) . ' · ahora: ' . $checker::paymentsText($after) . '.';
+        \App\Models\OrderUpdate::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'message' => $text]);
+        \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => $checker::PAYMENTS_CHANGED, 'description' => $text,
+            'properties' => ['before' => $checker::paymentLines($before), 'after' => $checker::paymentLines($after)]]);
+
+        $approved = \App\Models\ReceiptCheck::where('order_id', $order->id)->whereNotNull('reviewed_at')->with(['reviewer:id,names,surnames', 'receipt:id,original_name'])
+            ->orderBy('id')->get();
+        if ($approved->isEmpty()) {
+            return true;
+        }
+        $who = [];
+        foreach ($approved as $check) {
+            $by = $check->reviewer ? trim($check->reviewer->names . ' ' . ($check->reviewer->surnames === '-' ? '' : (string) $check->reviewer->surnames)) : 'administración';
+            $when = $check->reviewed_at->copy()->setTimezone(config('app.timezone'))->format('d/m/Y H:i');
+            $name = $check->receipt?->original_name ?: 'sin nombre';
+            $who[] = "«{$name}», aprobado por {$by} el {$when}";
+            \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'receipt_approval_removed',
+                'description' => "Se quitó la aprobación del comprobante «{$name}» (la había dado {$by} el {$when}) porque cambiaron los pagos.",
+                'properties' => ['check_id' => $check->id, 'payment_receipt_id' => $check->payment_receipt_id, 'reviewed_by' => $check->reviewed_by,
+                    'reviewed_at' => $check->reviewed_at->toDateTimeString(), 'review_note' => $check->review_note,
+                    'before' => $checker::paymentLines($before), 'after' => $checker::paymentLines($after)]]);
+            $check->forceFill(['reviewed_by' => null, 'reviewed_at' => null, 'review_note' => null])->save();
+        }
+        $many = $approved->count() > 1;
+        \App\Models\OrderUpdate::create(['order_id' => $order->id, 'user_id' => Auth::id(),
+            'message' => 'Se quitó la aprobación de ' . ($many ? "{$approved->count()} comprobantes" : '1 comprobante') . ' porque cambiaron los pagos ('
+                . implode('; ', $who) . '). Si ' . ($many ? 'siguen bien, hay que aprobarlos' : 'sigue bien, hay que aprobarlo') . ' otra vez.']);
+
+        return true;
     }
 
     /** .60: el Admin cambia a mano la cuenta de pago móvil de una orden (por ejemplo, si el banco le bloqueó una). */

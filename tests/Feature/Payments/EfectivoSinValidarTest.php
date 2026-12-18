@@ -155,3 +155,61 @@ describe('«Guardar Pagos»: todo o nada, solo los 9 métodos y la tasa del sist
             ->and($r->json('message'))->toContain('Monto insuficiente');
     });
 });
+
+describe('un cambio de pagos quita las aprobaciones y lo deja escrito (pregunta 3; trucos 1 y 10)', function () {
+    beforeEach(function () {
+        // un pedido de $20 en dólares en efectivo con una foto que no es de billetes, aprobada a mano (como la dejaría la
+        // versión de hoy, donde todavía se podía aprobar en un pedido solo en efectivo)
+        $this->order = CB::pedido('En ruta', ['agent_id' => 7], 'DOLARES_EFECTIVO');
+        $this->check = CB::revision($this->order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')],
+            ['kind' => 'otro', 'reviewed_by' => 1, 'reviewed_at' => Carbon::parse('2026-12-17 09:00:00')]);
+        Sanctum::actingAs($this->gigi);
+    });
+
+    it('el truco del dueño: la foto aprobada mientras decía efectivo ya no sirve al pasar a pago móvil (truco 1)', function () {
+        ($this->pagar)($this->order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+
+        expect($this->check->fresh()->reviewed_at)->toBeNull()
+            ->and(app(App\Services\Payments\ApprovalQueues::class)->receipts()->pluck('id')->all())->toBe([$this->check->id]);
+        Sanctum::actingAs($this->admin);
+        $r = $this->putJson("/api/orders/{$this->order->id}/status", ['status' => 'Entregado'])->assertStatus(422);
+        expect($r->json('receipt_check_block'))->toBeTrue()
+            ->and($r->json('message'))->toContain('No se puede entregar');
+
+        // queda escrito: qué cambió, quién, y a quién se le quitó la aprobación
+        $log = DB::table('order_activity_logs')->where('order_id', $this->order->id)->where('action', 'receipt_approval_removed')->first();
+        expect(json_decode($log->properties, true))->toMatchArray(['check_id' => $this->check->id, 'reviewed_by' => 1, 'reviewed_at' => '2026-12-17 09:00:00'])
+            ->and((int) $log->user_id)->toBe(7);
+        $notes = DB::table('order_updates')->where('order_id', $this->order->id)->orderBy('id')->get();
+        expect($notes->pluck('message')->all())->toBe([
+            'Cambió los pagos — antes: Dólares efectivo $20,00 · ahora: Pago móvil $20,00.',
+            'Se quitó la aprobación de 1 comprobante porque cambiaron los pagos («captura.jpg», aprobado por Dueño el 17/12/2026 09:00). Si sigue bien, hay que aprobarlo otra vez.',
+        ])->and($notes->pluck('user_id')->map(fn ($u) => (int) $u)->unique()->all())->toBe([7]);
+    });
+
+    it('cambiar solo el monto también la quita; volver a guardar los mismos pagos no quita nada ni escribe nada', function () {
+        ($this->pagar)($this->order, [['method' => 'DOLARES_EFECTIVO', 'amount' => '20.00']])->assertOk();
+        expect($this->check->fresh()->reviewed_at)->not->toBeNull()
+            ->and(DB::table('order_updates')->where('order_id', $this->order->id)->count())->toBe(0)
+            ->and(DB::table('order_activity_logs')->where('order_id', $this->order->id)->where('action', 'payments_changed')->count())->toBe(0);
+
+        ($this->pagar)($this->order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 15]])->assertOk();
+        expect($this->check->fresh()->reviewed_at)->toBeNull()
+            ->and(DB::table('order_updates')->where('order_id', $this->order->id)->orderBy('id')->value('message'))
+            ->toBe('Cambió los pagos — antes: Dólares efectivo $20,00 · ahora: Dólares efectivo $15,00.')
+            ->and(DB::table('order_activity_logs')->where('order_id', $this->order->id)->where('action', 'payments_changed')->value('properties'))
+            ->toBe(json_encode(['before' => ['DOLARES_EFECTIVO:20.00'], 'after' => ['DOLARES_EFECTIVO:15.00']]));
+    });
+
+    it('el Admin cambia los pagos de un pedido entregado: queda «antes/ahora» con su nombre (truco 10)', function () {
+        $done = CB::pedido('Entregado', ['agent_id' => 7], 'DOLARES_EFECTIVO');
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($done, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertForbidden();
+        Sanctum::actingAs($this->admin);
+        ($this->pagar)($done, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20], ['method' => 'ZELLE', 'amount' => 5]])->assertOk();
+
+        $note = DB::table('order_updates')->where('order_id', $done->id)->first();
+        expect($note->message)->toBe('Cambió los pagos — antes: Dólares efectivo $20,00 · ahora: Dólares efectivo $20,00 + Zelle $5,00.')
+            ->and((int) $note->user_id)->toBe(1);
+    });
+});

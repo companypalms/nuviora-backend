@@ -70,6 +70,19 @@ class ReceiptChecker
         'BOLIVARES_EFECTIVO' => 'bolívares en efectivo', 'EUROS_EFECTIVO' => 'euros en efectivo',
     ];
 
+    /** Efectivo sin validar (paso 1): el nombre de cada método como lo muestra el panel (PaymentMethod.tsx), para la nota «antes/ahora». */
+    public const PAYMENT_LABEL = [
+        'DOLARES_EFECTIVO' => 'Dólares efectivo', 'BOLIVARES_EFECTIVO' => 'Bolívares efectivo', 'EUROS_EFECTIVO' => 'Euros efectivo',
+        'PAGOMOVIL' => 'Pago móvil', 'TRANSFERENCIA_BANCARIA_BOLIVARES' => 'Transferencia en bolívares', 'ZINLI' => 'Zinli', 'ZELLE' => 'Zelle',
+        'BINANCE' => 'Binance', 'PAYPAL' => 'PayPal',
+    ];
+
+    /**
+     * Efectivo sin validar (paso 1): la acción del historial (`order_activity_logs`) de cada cambio de pagos («antes/ahora»). Su
+     * hora es «el último cambio de pagos» de la foto nueva (lastPaymentChange).
+     */
+    public const PAYMENTS_CHANGED = 'payments_changed';
+
     /** Los que se pagan en bolívares: el monto del comprobante se compara con el pago × su tasa. */
     private const VES_KINDS = ['pago_movil', 'transferencia'];
 
@@ -130,6 +143,26 @@ class ReceiptChecker
         }
 
         return $gotCents * 100 <= $expectedCents * (100 + self::OVER_PERCENT) ? 'ok' : 'over';
+    }
+
+    /**
+     * Efectivo sin validar (paso 1, dueño 17/12/2026): los pagos como «MÉTODO:monto», ordenados. Es la huella para saber si un
+     * «Guardar Pagos» cambió el método o el monto (como ChangeRules::signature): volver a guardar los mismos no cambia nada.
+     * Sirve para filas de la base y para lo que llega en la petición (arreglos con method y amount).
+     */
+    public static function paymentLines(iterable $payments): array
+    {
+        return collect($payments)->map(fn ($p) => data_get($p, 'method') . ':' . number_format((float) data_get($p, 'amount'), 2, '.', ''))
+            ->sort()->values()->all();
+    }
+
+    /** Los pagos en palabras, para la nota «antes/ahora»: «Dólares efectivo $40,00 + Pago móvil $10,00» (o «sin pagos»). */
+    public static function paymentsText(iterable $payments): string
+    {
+        $parts = collect($payments)->map(fn ($p) => (self::PAYMENT_LABEL[data_get($p, 'method')] ?? (string) data_get($p, 'method'))
+            . ' $' . number_format((float) data_get($p, 'amount'), 2, ',', '.'))->all();
+
+        return $parts ? implode(' + ', $parts) : 'sin pagos';
     }
 
     /** `.234` (P3): lo elige el ajuste de ReceiptMode (si no hay, el .env); sin la clave de OpenAI, siempre «off». */
