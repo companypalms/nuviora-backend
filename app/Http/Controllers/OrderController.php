@@ -18,7 +18,9 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 use App\Models\InventoryMovement;
 use App\Models\Warehouse;
 use App\Notifications\OrderAssignedNotification;
@@ -75,13 +77,13 @@ class OrderController extends Controller
 
         $request->validate([
             'payments' => 'required|array|min:1',
-            'payments.*.method' => 'required|string',
-            'payments.*.amount' => 'required|numeric|min:0.01',
-            'payments.*.rate' => 'nullable|numeric|min:0',
+            // Efectivo sin validar (paso 1, revisión; trucos 7 y 20): solo los 9 métodos del panel (PaymentMethod.tsx), escritos
+            // igual (un `EFECTIVO_USD` o un `dolares_efectivo` no suma a lo que debe la agencia), y un monto que la base guarde
+            // (decimal(10,2): con uno imposible el guardado quedaba a medias)
+            'payments.*.method' => ['required', 'string', Rule::in(array_keys(\App\Services\Payments\ReceiptChecker::METHOD_KIND))],
+            'payments.*.amount' => 'required|numeric|min:0.01|max:99999',
+            'payments.*.rate' => 'nullable|numeric|min:0', // se acepta, pero no se usa: la tasa la pone el sistema (abajo)
         ]);
-
-        // 1. Eliminar pagos anteriores (estrategia simple: borrar y crear nuevos)
-        $order->payments()->delete();
 
         // 2. Obtener las tasas de cambio activas
         $activeCurrencies = \App\Models\Currency::whereHas('status', function($q) {
@@ -91,50 +93,63 @@ class OrderController extends Controller
         $usdRate = $activeCurrencies->get('bcv_usd')?->value;
         $eurRate = $activeCurrencies->get('bcv_eur')?->value;
         $binanceUsdRate = $activeCurrencies->get('binance_usd')?->value;
+        // Efectivo sin validar (paso 1, revisión; truco 19): la tasa de un pago en bolívares es siempre la Binance del sistema, la
+        // misma que ya manda el panel (`rate_binance_usd`; las dos las guarda «Tasa del dólar», ExchangeRates::set). La que llega
+        // se ignora: llamando al servidor directo se podía guardar tasa 1, y un pago móvil de unos céntimos salía «Verificado»
+        $systemRate = (float) \App\Models\Setting::get('rate_binance_usd', 0) ?: (float) $binanceUsdRate;
 
-        // 3. Crear nuevos pagos con las tasas actuales e ir sumando el total
-        $totalPaid = 0;
-        foreach ($request->payments as $paymentData) {
-            $order->payments()->create([
-                'method' => $paymentData['method'],
-                'amount' => $paymentData['amount'],
-                // Si es Bs, guardamos la tasa. Si no, null.
-                'rate'   => (in_array($paymentData['method'], ['BOLIVARES_EFECTIVO', 'PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES'])) 
-                            ? ($paymentData['rate'] ?? null) 
-                            : null,
-                // Tasas de cambio del día
-                'usd_rate' => $usdRate,
-                'eur_rate' => $eurRate,
-                'binance_usd_rate' => $binanceUsdRate,
-            ]);
-            $totalPaid += (float) $paymentData['amount'];
-        }
+        // Efectivo sin validar (paso 1, revisión; truco 20): todo o nada. Antes borraba los pagos y los creaba uno por uno: si uno
+        // fallaba, el pedido quedaba a medias y lo que viene después (volver a comparar los comprobantes) no corría
+        $prepaid = DB::transaction(function () use ($request, $order, $usdRate, $eurRate, $binanceUsdRate, $systemRate) {
+            // 1. Eliminar pagos anteriores (estrategia simple: borrar y crear nuevos)
+            $order->payments()->delete();
 
-        // 4. Sincronizar automáticamente el resumen de vuelto en la tabla órdenes
-        $order->cash_received = $totalPaid;
-        $order->change_amount = max(0, $totalPaid - $order->current_total_price);
-        // Con los pagos nuevos, quién da el vuelto y cuánto (si ya no hay vuelto, la agencia no pone nada)
-        ChangeRules::normalize($order);
-        $order->save();
-        // .173: una encomienda que la vendedora cobró completa queda "✅ Ya pagó" sola (dueño, 21/11): la agencia no cobra y n8n
-        // sabe que ya pagó. Si los pagos dejan de cubrir el total, se le quita
-        $prepaid = \App\Services\Orders\DeliveryCase::syncPrepaid($order, $totalPaid);
-        // .60: con un pago por pago móvil, la orden recibe su cuenta (la que menos Bs lleva hoy). Si falla, los pagos
-        // igual quedan guardados: la cuenta se pide otra vez al volver a guardarlos
-        try {
-            app(\App\Services\Payments\PaymentAccounts::class)->ensure($order);
-        } catch (\Throwable $e) {
-            report($e);
-        }
-        // CLIENTE (revisión 2 de la S9): lo que guarda la vendedora (no la agencia ni el repartidor) es la base del aviso «Antes de
-        // recibir» (si paga por pago móvil y cuánto). Si falla, los pagos igual quedan guardados
-        try {
-            \App\Services\Clients\PayNotices::rememberBasis($order, \Illuminate\Support\Facades\Auth::user());
-        } catch (\Throwable $e) {
-            report($e);
-        }
-        // Los comprobantes ya leídos se comparan otra vez con los pagos nuevos (sin volver a llamar a la IA)
-        app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
+            // 3. Crear nuevos pagos con las tasas actuales e ir sumando el total
+            $totalPaid = 0;
+            foreach ($request->payments as $paymentData) {
+                $order->payments()->create([
+                    'method' => $paymentData['method'],
+                    'amount' => $paymentData['amount'],
+                    // Si es Bs, la tasa del sistema (arriba). Si no, null.
+                    'rate'   => in_array($paymentData['method'], ['BOLIVARES_EFECTIVO', 'PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES'], true) && $systemRate > 0
+                                ? $systemRate
+                                : null,
+                    // Tasas de cambio del día
+                    'usd_rate' => $usdRate,
+                    'eur_rate' => $eurRate,
+                    'binance_usd_rate' => $binanceUsdRate,
+                ]);
+                $totalPaid += (float) $paymentData['amount'];
+            }
+
+            // 4. Sincronizar automáticamente el resumen de vuelto en la tabla órdenes
+            $order->cash_received = $totalPaid;
+            $order->change_amount = max(0, $totalPaid - $order->current_total_price);
+            // Con los pagos nuevos, quién da el vuelto y cuánto (si ya no hay vuelto, la agencia no pone nada)
+            ChangeRules::normalize($order);
+            $order->save();
+            // .173: una encomienda que la vendedora cobró completa queda "✅ Ya pagó" sola (dueño, 21/11): la agencia no cobra y n8n
+            // sabe que ya pagó. Si los pagos dejan de cubrir el total, se le quita
+            $prepaid = \App\Services\Orders\DeliveryCase::syncPrepaid($order, $totalPaid);
+            // .60: con un pago por pago móvil, la orden recibe su cuenta (la que menos Bs lleva hoy). Si falla, los pagos
+            // igual quedan guardados: la cuenta se pide otra vez al volver a guardarlos
+            try {
+                app(\App\Services\Payments\PaymentAccounts::class)->ensure($order);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+            // CLIENTE (revisión 2 de la S9): lo que guarda la vendedora (no la agencia ni el repartidor) es la base del aviso «Antes de
+            // recibir» (si paga por pago móvil y cuánto). Si falla, los pagos igual quedan guardados
+            try {
+                \App\Services\Clients\PayNotices::rememberBasis($order, \Illuminate\Support\Facades\Auth::user());
+            } catch (\Throwable $e) {
+                report($e);
+            }
+            // Los comprobantes ya leídos se comparan otra vez con los pagos nuevos (sin volver a llamar a la IA)
+            app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
+
+            return $prepaid;
+        });
 
         return response()->json(['status' => true, 'order' => $order->fresh('payments')] + match ($prepaid) {
             true => ['message' => 'Pagos guardados. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.'],

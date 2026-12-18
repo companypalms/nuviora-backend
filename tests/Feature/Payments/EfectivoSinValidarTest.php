@@ -96,3 +96,62 @@ describe('el candado del pedido (trucos 3, 4, 5 y 21)', function () {
         expect($this->check->fresh()->reviewed_at)->not->toBeNull();
     });
 });
+
+describe('«Guardar Pagos»: todo o nada, solo los 9 métodos y la tasa del sistema (trucos 7, 19 y 20)', function () {
+    beforeEach(function () {
+        $this->order = CB::pedido('En ruta', ['agent_id' => 7]);
+        // una foto que alguien ya aprobó: no se tiene que perder por un guardado que falla
+        $this->check = CB::revision($this->order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')],
+            ['kind' => 'otro', 'reviewed_by' => 1, 'reviewed_at' => now()->subHour()]);
+        Sanctum::actingAs($this->gigi);
+    });
+
+    it('un monto imposible en la segunda fila: 422 y no cambia nada (truco 20)', function () {
+        ($this->pagar)($this->order, [['method' => 'PAGOMOVIL', 'amount' => 40], ['method' => 'DOLARES_EFECTIVO', 'amount' => 1000000000]])
+            ->assertStatus(422)->assertJsonValidationErrors('payments.1.amount');
+
+        expect(pagosEsv($this->order))->toBe(['PAGOMOVIL:20.00'])
+            ->and($this->check->fresh()->reviewed_at)->not->toBeNull();
+    });
+
+    it('si algo falla a mitad del guardado, no queda nada a medias (la transacción)', function () {
+        $this->mock(App\Services\Payments\ReceiptChecker::class, fn ($m) => $m->shouldReceive('evaluateOrder')->andThrow(new RuntimeException('la base falló')));
+
+        ($this->pagar)($this->order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertStatus(500);
+        expect(pagosEsv($this->order))->toBe(['PAGOMOVIL:20.00'])
+            ->and((float) Order::find($this->order->id)->cash_received)->toBe(0.0)
+            ->and($this->check->fresh()->reviewed_at)->not->toBeNull();
+    });
+
+    it('un método fuera de la lista o mal escrito: 422 y no cambia nada (truco 7)', function (string $method) {
+        ($this->pagar)($this->order, [['method' => $method, 'amount' => 20]])->assertStatus(422)->assertJsonValidationErrors('payments.0.method');
+        expect(pagosEsv($this->order))->toBe(['PAGOMOVIL:20.00']);
+    })->with(['EFECTIVO_USD', 'dolares_efectivo', 'BOLIVARES_PAGOMOVIL', '']);
+
+    it('los 9 métodos del panel se guardan', function () {
+        $all = ['DOLARES_EFECTIVO', 'BOLIVARES_EFECTIVO', 'EUROS_EFECTIVO', 'PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES', 'ZINLI', 'ZELLE', 'BINANCE', 'PAYPAL'];
+        ($this->pagar)($this->order, array_map(fn ($m) => ['method' => $m, 'amount' => 1], $all))->assertOk();
+        expect(DB::table('order_payments')->where('order_id', $this->order->id)->pluck('method')->sort()->values()->all())->toBe(collect($all)->sort()->values()->all());
+    });
+
+    it('la tasa de un pago en bolívares es siempre la Binance del sistema, mande la que mande (truco 19)', function () {
+        ($this->pagar)($this->order, [['method' => 'PAGOMOVIL', 'amount' => 15, 'rate' => 1], ['method' => 'BOLIVARES_EFECTIVO', 'amount' => 3, 'rate' => 999],
+            ['method' => 'TRANSFERENCIA_BANCARIA_BOLIVARES', 'amount' => 1], ['method' => 'ZELLE', 'amount' => 1, 'rate' => 5]])->assertOk();
+
+        expect(DB::table('order_payments')->where('order_id', $this->order->id)->orderBy('method')->pluck('rate', 'method')->map(fn ($r) => $r === null ? null : (float) $r)->all())
+            ->toBe(['BOLIVARES_EFECTIVO' => 400.0, 'PAGOMOVIL' => 400.0, 'TRANSFERENCIA_BANCARIA_BOLIVARES' => 400.0, 'ZELLE' => null]);
+    });
+
+    it('un pago móvil de $40 guardado con tasa 1 y un capture de Bs 40: «Entregado» no pasa (truco 19)', function () {
+        $order = CB::pedido('En ruta', ['agent_id' => 7, 'current_total_price' => 40]);
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 40, 'rate' => 1]])->assertOk();
+        $check = CB::revision($order, 'pending');
+        app(App\Services\Payments\ReceiptChecker::class)->record($check, ['data' => CB::leido(['monto' => 40])]);
+
+        expect($check->fresh()->status)->toBe(ReceiptCheck::FAIL);
+        Sanctum::actingAs($this->admin);
+        $r = $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado'])->assertStatus(422);
+        expect($r->json('receipt_check_block'))->toBeTrue()
+            ->and($r->json('message'))->toContain('Monto insuficiente');
+    });
+});

@@ -1369,11 +1369,17 @@ describe('.223: la tasa que se aleja', function () {
         ($this->correr)();
         expect($this->sent)->toBe([]);
 
-        // volver a guardar los pagos (con la misma tasa) le pone el aviso, y entra en «Por aprobar»
-        Sanctum::actingAs(User::find(1));
-        $this->putJson("/api/orders/{$order->id}/payment", ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 51.5, 'rate' => 300]]])->assertOk();
+        // volver a comparar (con la misma tasa) le pone el aviso, y entra en «Por aprobar»
+        app(App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
         expect(($this->codigos)(App\Models\ReceiptCheck::first()))->toContain('store_rate')
             ->and(App\Models\ReceiptCheck::first()->status)->toBe('warning')
+            ->and(app(App\Services\Payments\ApprovalQueues::class)->receipts()->count())->toBe(1);
+        // Efectivo sin validar (paso 1, truco 19): volver a guardar los pagos ya no deja la tasa que se manda (300), sino la
+        // Binance del sistema (400): el comprobante de Bs 15.450 no cubre los Bs 20.600 y queda «No cuadra», en «Por aprobar»
+        Sanctum::actingAs(User::find(1));
+        $this->putJson("/api/orders/{$order->id}/payment", ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 51.5, 'rate' => 300]]])->assertOk();
+        expect((float) DB::table('order_payments')->where('order_id', $order->id)->value('rate'))->toBe(400.0)
+            ->and(App\Models\ReceiptCheck::first()->status)->toBe('fail')
             ->and(app(App\Services\Payments\ApprovalQueues::class)->receipts()->count())->toBe(1);
 
         // al aprobarlo, decide la regla de siempre
