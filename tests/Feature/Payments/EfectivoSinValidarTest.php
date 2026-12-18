@@ -494,3 +494,27 @@ describe('quién anota los pagos (pregunta 2)', function () {
         }
     });
 });
+
+describe('lo de siempre sigue funcionando', function () {
+    it('el repartidor sube la foto de los billetes y entrega un pedido solo en efectivo con vuelto («Resumen de Entrega»)', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 30], ['current_total_price' => 20]);
+        $moto = PedidosBase::rol('Repartidor', 'Moto', 42);
+        Schema::create('deliverer_cost_settings', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id'), $t->string('mode', 10)->default('fixed'),
+            $t->decimal('fixed_amount', 10, 2)->nullable(), $t->unsignedBigInteger('warehouse_id')->nullable(), $t->unsignedBigInteger('updated_by')->nullable(), $t->timestamps()]);
+        Schema::create('financial_audit_logs', fn ($t) => [$t->id(), $t->string('action', 40), $t->string('subject_type', 40), $t->unsignedBigInteger('subject_id')->nullable(),
+            $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(), $t->unsignedBigInteger('user_id')->nullable(), $t->timestamp('created_at')->nullable()]);
+        DB::table('orders')->where('id', $order->id)->update(['deliverer_id' => 42]);
+        Sanctum::actingAs($moto);
+
+        $this->postJson("/api/orders/{$order->id}/payment-receipt", ['payment_receipt' => CB::foto('billetes')])->assertOk();
+        // la foto no es de billetes y nadie la aprueba: igual entrega
+        DB::table('receipt_checks')->where('order_id', $order->id)->update(['status' => 'fail', 'kind' => 'otro']);
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado', 'cash_received' => 30, 'change_covered_by' => 'agency'])->assertOk();
+
+        $fresh = Order::find($order->id);
+        expect($fresh->status_id)->toBe(PedidosBase::estado('Entregado'))
+            ->and((float) $fresh->cash_received)->toBe(30.0)
+            ->and((float) $fresh->change_amount)->toBe(10.0)
+            ->and((float) $fresh->change_amount_agency)->toBe(10.0);
+    });
+});
