@@ -504,6 +504,20 @@ describe('regla 101: la foto del cobro en efectivo tiene que ser nueva (truco 23
         entregarEsv($this, $order)->assertOk();
     });
 
+    it('el comprobante y su revisión nacen juntos: si la revisión no se puede crear, tampoco queda el comprobante', function () {
+        // un comprobante sin revisión no exige «falta el comprobante de…»: un «Entregado» justo en medio se lo saltaba
+        Schema::drop('receipt_checks'); // la revisión no se puede guardar (la base falla)
+        $order = CB::pedido('En ruta', ['agent_id' => 7, 'agency_id' => 20]);
+        $moto = PedidosBase::rol('Repartidor', 'Moto', 43);
+        $suyo = CB::pedido('En ruta', ['agent_id' => 7, 'deliverer_id' => 43]);
+
+        foreach ([[$this->agencia, $order], [$moto, $suyo]] as [$user, $pedido]) {
+            Sanctum::actingAs($user);
+            $this->postJson("/api/orders/{$pedido->id}/payment-receipt", ['payment_receipt' => CB::foto('capture')])->assertStatus(500);
+            expect(DB::table('payment_receipts')->where('order_id', $pedido->id)->count())->toBe(0);
+        }
+    });
+
     it('volver a subir la misma foto de antes del cambio de pagos: 422 que lo dice (no «ya estaba»); una foto distinta, sí', function () {
         $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
         Sanctum::actingAs($this->agencia);

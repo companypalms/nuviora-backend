@@ -3268,16 +3268,27 @@ class OrderController extends Controller
             $path = $file->store('payment_receipts', 'public');
             $originalName = $file->getClientOriginalName();
 
-            $receipt = $order->paymentReceipts()->create([
-                'path' => $path,
-                'original_name' => $originalName
-            ]);
-            $receipt->forceFill(['file_sha256' => $sha])->saveQuietly();
+            // Efectivo sin validar (paso 1, revisión): el comprobante y su revisión («Revisando») nacen juntos, en una transacción.
+            // Un comprobante sin revisión no exige «falta el comprobante de…» (ReceiptChecker::deliveryBlockMessage): un
+            // «Entregado» que cayera justo en medio se lo saltaba
+            $receipt = DB::transaction(function () use ($order, $path, $originalName, $sha, $riderWait) {
+                $receipt = $order->paymentReceipts()->create([
+                    'path' => $path,
+                    'original_name' => $originalName
+                ]);
+                $receipt->forceFill(['file_sha256' => $sha])->saveQuietly();
+                // Fran (2026-10-03): la IA lee el comprobante y lo compara con el pago, en segundo plano
+                if ($riderWait === 0) {
+                    \App\Jobs\AnalyzePaymentReceipt::forReceipt($receipt);
+                } else {
+                    // el repartidor: la lectura en el momento va abajo (readNow vuelve a usar esta misma revisión)
+                    \App\Models\ReceiptCheck::updateOrCreate(['payment_receipt_id' => $receipt->id],
+                        ['order_id' => $receipt->order_id, 'status' => \App\Models\ReceiptCheck::PENDING, 'error' => null]);
+                }
+
+                return $receipt;
+            });
             $created[] = $receipt;
-            // Fran (2026-10-03): la IA lee el comprobante y lo compara con el pago, en segundo plano
-            if ($riderWait === 0) {
-                \App\Jobs\AnalyzePaymentReceipt::forReceipt($receipt);
-            }
 
             // Backward compatibility (store the latest one)
             $order->payment_receipt = $path;
