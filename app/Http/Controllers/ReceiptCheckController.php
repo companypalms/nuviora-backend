@@ -45,6 +45,9 @@ class ReceiptCheckController extends Controller
             'checks' => $checks,
             // revisión de la .234: el freno de la tasa rara dice a cada rol qué hacer (solo el Admin tiene «Aprobar el pago»)
             'delivery_block' => app(ReceiptChecker::class)->deliveryBlockMessage($order, true, Auth::user()?->role?->description),
+            // Efectivo sin validar, regla 101 (dueño, 17/12/2026): pagado solo en dólares y/o bolívares en efectivo. La revisión solo
+            // informa (en gris) y no se aprueba; se calcula con los pagos de ahora
+            'cash_only' => ReceiptChecker::cashOnly($order),
         ]);
     }
 
@@ -59,7 +62,7 @@ class ReceiptCheckController extends Controller
         // La misma cola que cuenta el calendario del dueño (ApprovalQueues)
         $checks = app(ApprovalQueues::class)->receipts()
             ->with(['order:id,name,status_id,agent_id,agency_id,current_total_price,is_return,is_exchange,prepaid_at', 'order.status:id,description',
-                'order.agent:id,names', 'order.agency:id,names', 'receipt', 'reviewer:id,names,surnames'])
+                'order.payments:id,order_id,method', 'order.agent:id,names', 'order.agency:id,names', 'receipt', 'reviewer:id,names,surnames'])
             ->get();
         $enforce = ReceiptChecker::mode() === 'enforce';
         $rows = $checks->map(function (ReceiptCheck $c) use ($enforce) {
@@ -122,6 +125,11 @@ class ReceiptCheckController extends Controller
 
     private function approveLocked(Order $order, ReceiptCheck $check, array $data)
     {
+        // Regla 101 (efectivo sin validar, dueño 17/12/2026): en un pedido pagado solo en dólares y/o bolívares en efectivo no se
+        // aprueba nada (no hace falta). Así nunca queda escrita una aprobación que después le sirva a un pago digital
+        if (ReceiptChecker::cashOnly($order)) {
+            return response()->json(['status' => false, 'message' => 'Es un pedido solo en efectivo: su comprobante no necesita aprobación.'], 422);
+        }
         $check->setRelation('order', $order);
         if (($why = ReceiptChecker::adminOnlyApproval($check)) && Auth::user()->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => $why], 403);

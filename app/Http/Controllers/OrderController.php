@@ -726,6 +726,16 @@ class OrderController extends Controller
                     'message' => 'No se puede marcar como entregado sin un comprobante de pago',
                 ], 422);
             }
+            // Efectivo sin validar, regla 101 (revisión; dueño 17/12/2026: «sí debe pedir comprobante… la agencia debe montar el
+            // comprobante»): en un pedido pagado solo en dólares y/o bolívares en efectivo la revisión ya no frena, así que la foto
+            // tiene que ser nueva: subida después del último cambio de pagos (no vale la de la vendedora ni la del formulario)
+            if (\App\Services\Payments\ReceiptChecker::cashOnly($order) && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Sube la foto del cobro en efectivo: la que hay es de antes del último cambio de pagos.',
+                    'cash_receipt_missing' => true,
+                ], 422);
+            }
 
             // Fran (2026-10-03): el comprobante tiene que cuadrar con el pago (revisión con IA, modo "enforce"). .234: y el
             // pago del formulario con la tasa rara, aprobado por el Admin (en cualquier modo); el repartidor no tiene «Revisar

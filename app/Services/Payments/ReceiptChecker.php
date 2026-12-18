@@ -4,9 +4,12 @@ namespace App\Services\Payments;
 
 use App\Models\CompanyAccount;
 use App\Models\Order;
+use App\Models\OrderActivityLog;
 use App\Models\ReceiptCheck;
 use App\Services\Storefront\PrepaidState;
+use App\Services\Storefront\StorefrontOrders;
 use App\Services\Storefront\StorefrontRules;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -143,6 +146,72 @@ class ReceiptChecker
         }
 
         return $gotCents * 100 <= $expectedCents * (100 + self::OVER_PERCENT) ? 'ok' : 'over';
+    }
+
+    /**
+     * Efectivo sin validar, regla 101 (dueño, 17/12/2026: «solo los pedidos que sean en dólares en efectivo o en bolívares en
+     * efectivo, no me pida la validación del comprobante… sí debe pedir comprobante»): los métodos de un pedido «solo en
+     * efectivo». Los «Euros efectivo» no, todavía: hoy no cuentan en lo que debe la agencia (secciones/dinero › regla 65) y el
+     * dueño pidió que cuenten (su propia ficha); cuando esté, entran aquí. No es ChangeRules::CASH_METHODS (ese tiene los euros).
+     */
+    public const CASH_NO_APPROVAL = ['DOLARES_EFECTIVO', 'BOLIVARES_EFECTIVO'];
+
+    /**
+     * Regla 101: el pedido está pagado solo en dólares y/o bolívares en efectivo (al menos un pago y ninguno de otro método,
+     * escrito exacto). Se mira SIEMPRE con los pagos de la base en este momento y nunca se guarda (ni como aprobación, ni como
+     * estado del comprobante): si alguien pone «efectivo» un momento, sube una foto cualquiera y después cambia a pago móvil,
+     * la foto vuelve a revisarse y a frenar como siempre. La misma regla, en una consulta: whereNotCashOnly (una prueba las
+     * compara). $loaded: usar los pagos ya cargados con el pedido (la cola los carga en la misma consulta; sin eso, una consulta
+     * por comprobante); si no están cargados, se leen. Un pedido que no está guardado no tiene pagos guardados.
+     */
+    public static function cashOnly(Order $order, bool $loaded = false): bool
+    {
+        $methods = match (true) {
+            $loaded && $order->relationLoaded('payments') => $order->payments->pluck('method'),
+            $order->exists => $order->payments()->pluck('method'),
+            default => collect(),
+        };
+
+        return $methods->isNotEmpty() && $methods->every(fn ($m) => in_array($m, self::CASH_NO_APPROVAL, true));
+    }
+
+    /**
+     * Regla 101 dentro de una consulta de pedidos (la cola de «Por aprobar», que no puede llamar a cashOnly): deja los que NO
+     * son solo en efectivo (sin pagos, o con algún pago de otro método). En MySQL la columna no distingue mayúsculas: se
+     * compara exacto (BINARY), como in_array(…, true).
+     */
+    public static function whereNotCashOnly(Builder $orders): Builder
+    {
+        $method = in_array($orders->getConnection()->getDriverName(), ['mysql', 'mariadb'], true) ? 'BINARY order_payments.method' : 'order_payments.method';
+
+        return $orders->where(fn ($q) => $q->whereDoesntHave('payments')
+            ->orWhereHas('payments', fn ($p) => $p->whereRaw("(order_payments.method IS NULL OR {$method} NOT IN (?, ?))", self::CASH_NO_APPROVAL)));
+    }
+
+    /**
+     * Regla 101 (revisión): cuándo fue el último cambio de pagos del pedido: la última nota «antes/ahora» (PAYMENTS_CHANGED); si
+     * los pagos se guardaron antes de esta versión y no hay nota, la hora de los pagos (la más nueva). No se usa siempre la hora
+     * de los pagos porque «Guardar Pagos» los borra y los vuelve a crear aunque sean los mismos.
+     */
+    public static function lastPaymentChange(Order $order): ?Carbon
+    {
+        $at = OrderActivityLog::where('order_id', $order->id)->where('action', self::PAYMENTS_CHANGED)->max('created_at')
+            ?? $order->payments()->max('created_at');
+
+        return $at ? Carbon::parse($at) : null;
+    }
+
+    /**
+     * Regla 101 (revisión; truco 23): en un pedido solo en efectivo, la foto del cobro tiene que ser nueva: al menos un
+     * comprobante subido después del último cambio de pagos, sin contar las fotos del reenvío del formulario. Así la sube la
+     * agencia al entregar y no sirve una foto vieja del pedido (la de la vendedora o el capture del pago adelantado).
+     */
+    public static function hasFreshReceipt(Order $order): bool
+    {
+        $since = self::lastPaymentChange($order);
+
+        return $order->paymentReceipts()->whereNotIn('id', StorefrontOrders::resentReceiptIds($order))
+            ->when($since, fn ($q) => $q->where('created_at', '>=', $since))->exists();
     }
 
     /**
@@ -669,6 +738,12 @@ class ReceiptChecker
         if ($hold = PrepaidState::deliveryHold($order, $role)) {
             return $hold;
         }
+        // Regla 101 (efectivo sin validar, dueño 17/12/2026): en un pedido pagado solo en dólares y/o bolívares en efectivo lo que
+        // diga la revisión no frena, en ningún modo (lo que debe la agencia sale de los pagos anotados, no de la foto). La foto
+        // sigue siendo obligatoria y tiene que ser nueva: eso lo pide «Entregado» (OrderController, hasFreshReceipt)
+        if (self::cashOnly($order)) {
+            return null;
+        }
         if (self::mode() !== 'enforce') {
             return null;
         }
@@ -823,6 +898,9 @@ class ReceiptChecker
         }
         if ($withRate && $order?->prepaid_at && PrepaidState::needsRateApproval((int) $check->order_id) !== null) {
             return true; // la decisión del dueño (14/12/2026), en cualquier modo
+        }
+        if ($order && self::cashOnly($order, true)) {
+            return false; // regla 101: un pedido solo en efectivo no lo frena la revisión (como deliveryBlockMessage)
         }
         if ($check->isApproved()) {
             return false;

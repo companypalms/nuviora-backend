@@ -244,3 +244,228 @@ describe('«Entregado» vuelve a comparar antes de decidir (truco 22)', function
             ->and($check->fresh()->status)->toBe(ReceiptCheck::PENDING);
     });
 });
+
+/** Un pedido «En ruta» de $20 de Gigi, de la agencia 20, con esos pagos (método => monto) guardados hace una hora. */
+function efectivoEsv(array $payments, array $extra = []): Order
+{
+    $order = PedidosBase::pedidoEn('En ruta', $extra + ['agent_id' => 7, 'agency_id' => 20, 'current_total_price' => 20]);
+    foreach ($payments as $method => $amount) {
+        DB::table('order_payments')->insert(['order_id' => $order->id, 'method' => $method, 'amount' => $amount,
+            'rate' => in_array($method, ['BOLIVARES_EFECTIVO', 'PAGOMOVIL'], true) ? 400 : null, 'binance_usd_rate' => 400,
+            'created_at' => now()->subHour(), 'updated_at' => now()->subHour()]);
+    }
+
+    return $order;
+}
+
+/** «Marcar entregado» con lo recibido y el vuelto (el «Resumen de Entrega»). */
+function entregarEsv($test, Order $order)
+{
+    return $test->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado', 'cash_received' => 20, 'change_covered_by' => 'agency']);
+}
+
+/** Las fotos dudosas de un pedido solo en efectivo, como las deja la revisión. */
+function fotosEsv(): array
+{
+    $hace = fn (int $minutes) => ['created_at' => now()->subMinutes($minutes), 'updated_at' => now()->subMinutes($minutes)];
+
+    return [
+        'no cuadra: no es foto de billetes' => ['fail', [['level' => 'fail', 'code' => 'kind', 'text' => 'La imagen no parece un comprobante de pago ni una foto de billetes.']], ['kind' => 'otro']],
+        'no se lee' => ['unreadable', [['level' => 'warning', 'code' => 'unreadable', 'text' => 'No se lee bien el comprobante.']], ['kind' => 'ilegible']],
+        'billetes borrosos' => ['warning', [['level' => 'warning', 'code' => 'blurry', 'text' => 'La imagen no se ve del todo bien.']],
+            ['kind' => 'efectivo', 'extracted' => json_encode(['confianza' => 'media'])]],
+        'billetes de otra moneda' => ['warning', [['level' => 'warning', 'code' => 'cash', 'text' => 'Los billetes parecen ser bolívares en efectivo…']],
+            ['kind' => 'efectivo', 'extracted' => json_encode(['confianza' => 'alta', 'efectivo_moneda' => 'EUR'])]],
+        'sin revisar (la IA falló)' => ['error', [], ['kind' => null]],
+        'revisando, recién subida' => ['pending', [], ['kind' => null]],
+        'revisando, atascada' => ['pending', [], ['kind' => null] + $hace(10)],
+    ];
+}
+
+describe('regla 101: un pedido solo en dólares y/o bolívares en efectivo no te pide validar la foto', function () {
+    it('no frena «Entregado», no entra en «Por aprobar» ni en «Tu día», y el freno y la cola dicen lo mismo', function (array $payments, string $status, array $issues, array $extra) {
+        $order = efectivoEsv($payments);
+        $check = CB::revision($order, $status, $issues, $extra);
+
+        expect(app(App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order->fresh()))->toBeNull()
+            ->and(App\Services\Payments\ReceiptChecker::blocksDelivery(ReceiptCheck::with('order.status')->find($check->id)))->toBeFalse()
+            ->and(app(App\Services\Payments\ApprovalQueues::class)->receipts()->pluck('id')->all())->toBe([])
+            ->and(app(App\Services\Payments\ApprovalQueues::class)->counts())->toMatchArray(['receipts' => 0, 'receipts_blocking' => 0, 'receipts_notice' => 0]);
+
+        Sanctum::actingAs($this->admin);
+        entregarEsv($this, $order)->assertOk();
+        expect(Order::find($order->id)->status_id)->toBe(PedidosBase::estado('Entregado'))
+            // la revisión no se tocó: sigue diciendo lo que vio la IA (en gris en el pedido) y nadie la aprobó
+            ->and($check->fresh()->status)->toBe($status)
+            ->and($check->fresh()->reviewed_at)->toBeNull();
+    })->with([
+        'solo dólares' => [['DOLARES_EFECTIVO' => 20]],
+        'solo bolívares' => [['BOLIVARES_EFECTIVO' => 20]],
+        'dólares y bolívares' => [['DOLARES_EFECTIVO' => 10, 'BOLIVARES_EFECTIVO' => 10]],
+    ])->with(fotosEsv());
+
+    it('sin ninguna foto, «Entregado» sigue sin pasar (la foto sigue siendo obligatoria)', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        Sanctum::actingAs($this->admin);
+        entregarEsv($this, $order)->assertStatus(422)->assertJson(['message' => 'No se puede marcar como entregado sin un comprobante de pago']);
+    });
+
+    it('no son solo efectivo y siguen como hoy: euros (pregunta 1), mixto (pregunta 4), un método raro y sin pagos', function (array $payments) {
+        $order = efectivoEsv($payments);
+        $check = CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
+
+        expect(App\Services\Payments\ReceiptChecker::cashOnly($order))->toBeFalse()
+            ->and(App\Services\Payments\ReceiptChecker::blocksDelivery(ReceiptCheck::with('order.status')->find($check->id)))->toBeTrue()
+            ->and(app(App\Services\Payments\ApprovalQueues::class)->receipts()->pluck('id')->all())->toBe([$check->id]);
+        Sanctum::actingAs($this->admin);
+        $r = entregarEsv($this, $order)->assertStatus(422);
+        expect($r->json('receipt_check_block'))->toBeTrue();
+    })->with([
+        'solo euros' => [['EUROS_EFECTIVO' => 20]],
+        'dólares y euros' => [['DOLARES_EFECTIVO' => 10, 'EUROS_EFECTIVO' => 10]],
+        'mixto con pago móvil' => [['DOLARES_EFECTIVO' => 10, 'PAGOMOVIL' => 10]],
+        'método raro' => [['EFECTIVO_USD' => 20]],
+        'en minúsculas' => [['dolares_efectivo' => 20]],
+        'sin pagos' => [[]],
+    ]);
+
+    it('la regla en PHP (cashOnly) y la de la consulta de la cola (whereNotCashOnly) dicen lo mismo', function (array $payments, bool $cashOnly) {
+        $order = efectivoEsv($payments);
+        $notInQuery = App\Services\Payments\ReceiptChecker::whereNotCashOnly(Order::whereKey($order->id))->exists();
+
+        expect(App\Services\Payments\ReceiptChecker::cashOnly($order))->toBe($cashOnly)
+            ->and($notInQuery)->toBe(!$cashOnly);
+    })->with([
+        'solo dólares' => [['DOLARES_EFECTIVO' => 20], true],
+        'solo bolívares' => [['BOLIVARES_EFECTIVO' => 20], true],
+        'los dos' => [['DOLARES_EFECTIVO' => 10, 'BOLIVARES_EFECTIVO' => 10], true],
+        'con euros' => [['DOLARES_EFECTIVO' => 10, 'EUROS_EFECTIVO' => 10], false],
+        'solo euros' => [['EUROS_EFECTIVO' => 20], false],
+        'con algo digital' => [['BOLIVARES_EFECTIVO' => 10, 'ZELLE' => 10], false],
+        'solo digital' => [['PAGOMOVIL' => 20], false],
+        'un método raro' => [['EFECTIVO_USD' => 20], false],
+        'en minúsculas' => [['dolares_efectivo' => 20], false],
+        'con un espacio' => [['DOLARES_EFECTIVO ' => 20], false],
+        'sin pagos' => [[], false],
+    ]);
+
+    it('el truco sin aprobación: efectivo con una foto cualquiera y después pago móvil: vuelve a frenar y a la cola (truco 2)', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        $check = CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
+        expect(app(App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order->fresh()))->toBeNull();
+
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+        expect(app(App\Services\Payments\ApprovalQueues::class)->receipts()->pluck('id')->all())->toBe([$check->id]);
+        Sanctum::actingAs($this->admin);
+        $r = entregarEsv($this, $order)->assertStatus(422);
+        expect($r->json('receipt_check_block'))->toBeTrue();
+
+        // vuelve a efectivo: sale de la cola
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        expect(app(App\Services\Payments\ApprovalQueues::class)->receipts()->count())->toBe(0);
+    });
+
+    it('«Aprobar» en un pedido solo en efectivo: 422 sin escribir nada; pasado a pago móvil, sí se aprueba', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        $check = CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
+        Sanctum::actingAs($this->admin);
+        $url = "/api/orders/{$order->id}/receipt-checks/{$check->id}/approve";
+
+        $this->postJson($url)->assertStatus(422)->assertJson(['message' => 'Es un pedido solo en efectivo: su comprobante no necesita aprobación.']);
+        expect($check->fresh()->reviewed_at)->toBeNull()
+            ->and(DB::table('order_updates')->where('order_id', $order->id)->count())->toBe(0);
+        expect($this->getJson("/api/orders/{$order->id}/receipt-checks")->assertOk()->json())
+            ->toMatchArray(['cash_only' => true, 'delivery_block' => null]);
+
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+        Sanctum::actingAs($this->admin);
+        $this->postJson($url)->assertOk();
+        expect($check->fresh()->reviewed_at)->not->toBeNull()
+            ->and($this->getJson("/api/orders/{$order->id}/receipt-checks")->json('cash_only'))->toBeFalse();
+    });
+
+    it('la tasa rara del formulario sigue frenando aunque los pagos sean solo efectivo, hasta «Aprobar el pago» (truco 13)', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20], ['prepaid_at' => now()->subHours(2)]);
+        DB::table('storefront_orders')->insert(['order_id' => $order->id, 'payment' => 'pago_movil', 'rate' => 300, 'system_rate' => 400, 'total_usd' => 20,
+            'created_at' => now(), 'updated_at' => now()]);
+        CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
+
+        expect(app(App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order->fresh()))->toStartWith('No se puede entregar todavía');
+        Sanctum::actingAs($this->admin);
+        entregarEsv($this, $order)->assertStatus(422)->assertJson(['receipt_check_block' => true]);
+        $this->postJson("/api/orders/{$order->id}/prepaid-rate/approve")->assertOk();
+        entregarEsv($this, $order)->assertOk();
+    });
+
+    it('lo que debe la agencia sale de los pagos anotados, no de la foto (truco 11)', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 15, 'BOLIVARES_EFECTIVO' => 5]);
+        CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
+        Sanctum::actingAs($this->admin);
+        entregarEsv($this, $order)->assertOk();
+
+        $cash = App\Services\EarningsService::orderCash(Order::with('payments')->find($order->id), 400, 300);
+        expect($cash['collected_usd'])->toBe(15.0)
+            ->and($cash['collected_ves'])->toBe(2000.0);
+    });
+
+    it('«Revisar otra vez todos» y «La IA falló N veces hoy» no cuentan los de solo efectivo', function () {
+        CB::revision(efectivoEsv(['DOLARES_EFECTIVO' => 20]), 'error', [], ['kind' => null]);
+        $digital = CB::revision(efectivoEsv(['PAGOMOVIL' => 20]), 'error', [], ['kind' => null]);
+        DB::table('ai_failures')->insert(['area' => 'comprobantes', 'place' => 'comprobante', 'message' => 'OpenAI no respondió', 'created_at' => now()]);
+
+        expect(app(App\Services\Ai\AiHealth::class)->today()['receipts_unreviewed'])->toBe(1);
+        Sanctum::actingAs($this->admin);
+        $this->postJson('/api/receipt-checks/retry-all')->assertOk()->assertJson(['count' => 1]);
+        expect($digital->fresh()->status)->toBe(ReceiptCheck::PENDING);
+    });
+});
+
+describe('regla 101: la foto del cobro en efectivo tiene que ser nueva (truco 23)', function () {
+    it('pasado a efectivo con solo la foto de antes: 422; la del reenvío del formulario no cuenta; una nueva de la agencia, sí; guardar lo mismo no pide otra', function () {
+        // un pedido que la vendedora pasó de pago móvil (con su capture) a dólares en efectivo
+        $order = efectivoEsv(['PAGOMOVIL' => 20]);
+        CB::revision($order, 'ok', [], ['created_at' => now()->subMinutes(50)]);
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+
+        Sanctum::actingAs($this->agencia);
+        $msg = 'Sube la foto del cobro en efectivo: la que hay es de antes del último cambio de pagos.';
+        entregarEsv($this, $order)->assertStatus(422)->assertJson(['message' => $msg, 'cash_receipt_missing' => true]);
+
+        // la foto que mandó el cliente al reenviar el formulario no es la del cobro
+        Carbon::setTestNow(now()->addMinute());
+        $resent = DB::table('payment_receipts')->insertGetId(['order_id' => $order->id, 'path' => 'payment_receipts/reenvio.jpg', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('order_activity_logs')->insert(['order_id' => $order->id, 'action' => 'storefront_changed', 'properties' => json_encode(['receipt_id' => $resent]),
+            'created_at' => now(), 'updated_at' => now()]);
+        entregarEsv($this, $order)->assertStatus(422)->assertJson(['message' => $msg]);
+
+        // la agencia sube la suya
+        $this->postJson("/api/orders/{$order->id}/payment-receipt", ['payment_receipt' => CB::foto('cobro')])->assertOk();
+        // la vendedora vuelve a guardar los mismos pagos: no le pide otra foto a la agencia
+        Carbon::setTestNow(now()->addMinute());
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        Sanctum::actingAs($this->agencia);
+        entregarEsv($this, $order)->assertOk();
+        expect(Order::find($order->id)->status_id)->toBe(PedidosBase::estado('Entregado'))
+            // su foto tiene su revisión (si el pedido deja de ser solo en efectivo, se revisa al instante)
+            ->and(DB::table('receipt_checks')->where('order_id', $order->id)->count())->toBe(2);
+    });
+
+    it('si la vendedora corrige los pagos después de la foto de la agencia, la agencia sube otra', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        CB::revision($order, 'ok', [], ['kind' => 'efectivo']);
+        Carbon::setTestNow(now()->addMinute());
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'BOLIVARES_EFECTIVO', 'amount' => 20]])->assertOk();
+
+        Sanctum::actingAs($this->agencia);
+        entregarEsv($this, $order)->assertStatus(422)->assertJson(['cash_receipt_missing' => true]);
+        Carbon::setTestNow(now()->addMinute());
+        $this->postJson("/api/orders/{$order->id}/payment-receipt", ['payment_receipt' => CB::foto('nueva')])->assertOk();
+        entregarEsv($this, $order)->assertOk();
+    });
+});
