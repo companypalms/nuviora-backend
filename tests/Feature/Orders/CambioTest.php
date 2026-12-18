@@ -586,3 +586,34 @@ it('(q3) un «Llegó» con una devolución buena y una dañada dice cada cosa (t
     'solo devoluciones' => [false, 'Listo: lo que llegó bien vuelve a la venta; lo dañado queda en revisión para el dueño.'],
     'y la del cambio por talla' => [true, 'Listo: lo que llegó bien y lo del cambio por talla vuelven a la venta; lo dañado queda en revisión para el dueño.'],
 ]);
+
+// Efectivo sin validar (paso 1, revisión; punto 10 y truco 9, dueño 17/12/2026)
+
+it('en un pedido normal la agencia no baja el precio ni cambia la cantidad (sí la talla); la vendedora sí', function () {
+    Schema::table('orders', fn ($t) => $t->boolean('has_modified_original_products')->default(false)); // lo marca el cambio de la vendedora
+    $pedido = PedidosBase::pedidoEn('En ruta', ['name' => '#55600', 'agent_id' => 31, 'agency_id' => 4, 'current_total_price' => 40]);
+    DB::table('order_products')->insert(['order_id' => $pedido->id, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 1, 'title' => 'Comprimax',
+        'name' => 'Comprimax - M', 'size' => 'M', 'price' => 40]);
+    $item = (int) DB::table('order_products')->where('order_id', $pedido->id)->value('id');
+    $freno = 'El precio y la cantidad los corrige la vendedora.';
+
+    Sanctum::actingAs($this->agencia);
+    foreach ([['price' => 20], ['quantity' => 2], ['price' => 20, 'variant_id' => 602], ['quantity' => 2, 'price' => 40]] as $cambiar) {
+        $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", $cambiar)->assertForbidden()->assertJsonPath('message', $freno);
+    }
+    $repartidor = PedidosBase::rol('Repartidor', 'Moto', 77);
+    Sanctum::actingAs($repartidor);
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 20])->assertForbidden();
+    $linea = DB::table('order_products')->where('id', $item)->first();
+    expect((float) $linea->price)->toBe(40.0)->and((int) $linea->quantity)->toBe(1)->and((int) $linea->variant_id)->toBe(601)
+        ->and((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(40.0);
+
+    // la talla sí (la pantalla se lo deja), y mandar el mismo precio y la misma cantidad no frena
+    Sanctum::actingAs($this->agencia);
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['variant_id' => 602, 'price' => '40.00', 'quantity' => 1])->assertOk();
+    expect((int) DB::table('order_products')->where('id', $item)->value('variant_id'))->toBe(602);
+
+    Sanctum::actingAs($this->vendedora);
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 20])->assertOk();
+    expect((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(20.0);
+});

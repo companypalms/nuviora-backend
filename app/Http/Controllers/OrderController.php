@@ -2658,6 +2658,14 @@ class OrderController extends Controller
         $newQuantity = $request->filled('quantity') ? $request->input('quantity') : $oldQuantity;
         $newPrice = $request->filled('price') ? $request->input('price') : $oldPrice;
 
+        // Efectivo sin validar (paso 1, revisión; punto 10 y truco 9): lo que la pantalla no le deja a la agencia ni al repartidor,
+        // tampoco el servidor. Bajar el precio o la cantidad baja el total y agranda el vuelto que la agencia se descuenta de lo
+        // que debe. Cambiar solo la talla sí (la pantalla se lo deja)
+        if (in_array(Auth::user()?->role?->description, ['Agencia', 'Repartidor'], true)
+            && ((int) $newQuantity !== (int) $oldQuantity || round((float) $newPrice, 2) !== round((float) $oldPrice, 2))) {
+            return response()->json(['status' => false, 'message' => 'El precio y la cantidad los corrige la vendedora.'], 403);
+        }
+
         // Fran (2026-09-30 y 2026-10-03): no se puede marcar una talla que no hay, tampoco el Admin.
         if ($newVariant) {
             $have = $this->variantAvailability($order, [$newVariant->id])[$newVariant->id] ?? 0;
