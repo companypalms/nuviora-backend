@@ -178,11 +178,11 @@ class ReceiptChecker
     /**
      * Regla 101 dentro de una consulta de pedidos (la cola de «Por aprobar», que no puede llamar a cashOnly): deja los que NO
      * son solo en efectivo (sin pagos, o con algún pago de otro método). En MySQL la columna no distingue mayúsculas: se
-     * compara exacto (BINARY), como in_array(…, true).
+     * compara exacto (CAST(… AS BINARY): el «BINARY columna» está obsoleto desde MySQL 8.0.27 y da un aviso), como in_array(…, true).
      */
     public static function whereNotCashOnly(Builder $orders): Builder
     {
-        $method = in_array($orders->getConnection()->getDriverName(), ['mysql', 'mariadb'], true) ? 'BINARY order_payments.method' : 'order_payments.method';
+        $method = in_array($orders->getConnection()->getDriverName(), ['mysql', 'mariadb'], true) ? 'CAST(order_payments.method AS BINARY)' : 'order_payments.method';
 
         return $orders->where(fn ($q) => $q->whereDoesntHave('payments')
             ->orWhereHas('payments', fn ($p) => $p->whereRaw("(order_payments.method IS NULL OR {$method} NOT IN (?, ?))", self::CASH_NO_APPROVAL)));

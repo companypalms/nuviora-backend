@@ -420,6 +420,13 @@ describe('regla 101: un pedido solo en dólares y/o bolívares en efectivo no te
             ->and($this->getJson("/api/orders/{$order->id}/receipt-checks")->json('cash_only'))->toBeFalse();
     });
 
+    it('en MySQL la cola compara exacto con CAST(… AS BINARY), no con «BINARY columna» (obsoleto); en SQLite, la columna', function () {
+        // las pruebas corren en SQLite: esto revisa la consulta que se manda a MySQL, sin conectarse
+        $sql = fn (string $connection) => App\Services\Payments\ReceiptChecker::whereNotCashOnly(Order::on($connection))->toSql();
+        expect($sql('mysql'))->toContain('CAST(order_payments.method AS BINARY) NOT IN (?, ?)')->not->toContain('BINARY order_payments')
+            ->and($sql(config('database.default')))->toContain('order_payments.method NOT IN (?, ?)')->not->toContain('BINARY');
+    });
+
     it('«Entregado» no vuelve a comparar los comprobantes de un pedido solo en efectivo (ahí no decide nada)', function () {
         $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
         CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
