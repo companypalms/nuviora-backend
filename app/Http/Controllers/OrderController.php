@@ -771,7 +771,8 @@ class OrderController extends Controller
             // Efectivo sin validar, regla 101 (revisión; dueño 17/12/2026: «sí debe pedir comprobante… la agencia debe montar el
             // comprobante»): en un pedido pagado solo en dólares y/o bolívares en efectivo la revisión ya no frena, así que la foto
             // tiene que ser nueva: subida después del último cambio de pagos (no vale la de la vendedora ni la del formulario)
-            if (\App\Services\Payments\ReceiptChecker::cashOnly($order) && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
+            $cashOnly = \App\Services\Payments\ReceiptChecker::cashOnly($order);
+            if ($cashOnly && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
                 return response()->json([
                     'status' => false,
                     'message' => 'Sube una foto nueva del cobro en efectivo (la misma de antes no sirve): la que hay es de antes del último cambio de pagos.',
@@ -787,8 +788,9 @@ class OrderController extends Controller
             // de ahora (sin llamar a la IA). La lectura de la IA guarda su resultado sin el candado del pedido y podía dejarlo
             // calculado con los pagos de un segundo antes (un «Verificado» de $10 cuando el pedido ya dice $40). Con un comprobante
             // «Revisando» sin aprobar no: ese ya frena por sí solo, y comparar ahora le pondría el resultado de su lectura vieja
-            // (la de antes de «Revisar otra vez») en lugar de esperar la nueva
-            if (!\App\Models\ReceiptCheck::where('order_id', $order->id)->where('status', \App\Models\ReceiptCheck::PENDING)->whereNull('reviewed_at')->exists()) {
+            // (la de antes de «Revisar otra vez») en lugar de esperar la nueva. (revisión) Ni en un pedido solo en efectivo: ahí la
+            // revisión no decide nada (deliveryBlockMessage no lo frena) y comparar con otros pedidos es un costo en cada entrega
+            if (!$cashOnly && !\App\Models\ReceiptCheck::where('order_id', $order->id)->where('status', \App\Models\ReceiptCheck::PENDING)->whereNull('reviewed_at')->exists()) {
                 app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
             }
             if ($blocked = app(\App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order, $role !== 'Repartidor', $role)) {

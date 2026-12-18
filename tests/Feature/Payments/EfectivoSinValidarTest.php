@@ -420,6 +420,15 @@ describe('regla 101: un pedido solo en dólares y/o bolívares en efectivo no te
             ->and($this->getJson("/api/orders/{$order->id}/receipt-checks")->json('cash_only'))->toBeFalse();
     });
 
+    it('«Entregado» no vuelve a comparar los comprobantes de un pedido solo en efectivo (ahí no decide nada)', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
+        $this->partialMock(App\Services\Payments\ReceiptChecker::class, fn ($m) => $m->shouldNotReceive('evaluateOrder'));
+        Sanctum::actingAs($this->agencia);
+
+        entregarEsv($this, $order)->assertOk();
+    });
+
     it('borrar un «No cuadra» de un pedido solo en efectivo: solo el Admin, y no le dice a la agencia que pida aprobarlo', function () {
         $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
         $check = CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
