@@ -208,10 +208,17 @@ class ReceiptChecker
      */
     public static function hasFreshReceipt(Order $order): bool
     {
+        $receipts = $order->paymentReceipts()->whereNotIn('id', StorefrontOrders::resentReceiptIds($order));
+        // (revisión) la nota del último cambio guarda el último comprobante que tenía el pedido: la foto nueva es una posterior
+        // (por número, no por hora: una subida en el mismo segundo, pero antes del cambio, no cuenta)
+        $last = OrderActivityLog::where('order_id', $order->id)->where('action', self::PAYMENTS_CHANGED)->orderByDesc('id')->first();
+        if ($last && array_key_exists('last_receipt_id', (array) $last->properties)) {
+            return $receipts->where('id', '>', (int) $last->properties['last_receipt_id'])->exists();
+        }
+        // sin esa nota (pagos guardados antes de esta versión), por hora: estrictamente después (la del mismo segundo no cuenta)
         $since = self::lastPaymentChange($order);
 
-        return $order->paymentReceipts()->whereNotIn('id', StorefrontOrders::resentReceiptIds($order))
-            ->when($since, fn ($q) => $q->where('created_at', '>=', $since))->exists();
+        return $receipts->when($since, fn ($q) => $q->where('created_at', '>', $since))->exists();
     }
 
     /**

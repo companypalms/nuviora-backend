@@ -217,7 +217,7 @@ describe('un cambio de pagos quita las aprobaciones y lo deja escrito (pregunta 
             ->and(DB::table('order_updates')->where('order_id', $this->order->id)->orderBy('id')->value('message'))
             ->toBe('Cambió los pagos — antes: Dólares efectivo $20,00 · ahora: Dólares efectivo $15,00.')
             ->and(DB::table('order_activity_logs')->where('order_id', $this->order->id)->where('action', 'payments_changed')->value('properties'))
-            ->toBe(json_encode(['before' => ['DOLARES_EFECTIVO:20.00'], 'after' => ['DOLARES_EFECTIVO:15.00']]));
+            ->toBe(json_encode(['before' => ['DOLARES_EFECTIVO:20.00'], 'after' => ['DOLARES_EFECTIVO:15.00'], 'last_receipt_id' => $this->check->payment_receipt_id]));
     });
 
     it('el Admin cambia los pagos de un pedido entregado: queda «antes/ahora» con su nombre (truco 10)', function () {
@@ -502,6 +502,22 @@ describe('regla 101: la foto del cobro en efectivo tiene que ser nueva (truco 23
         Carbon::setTestNow(now()->addMinute());
         $this->postJson("/api/orders/{$order->id}/payment-receipt", ['payment_receipt' => CB::foto('nueva')])->assertOk();
         entregarEsv($this, $order)->assertOk();
+    });
+
+    it('una foto subida en el mismo segundo, pero antes del cambio de pagos, no es nueva (con nota y sin ella)', function () {
+        // con la nota «antes/ahora»: la foto es de las 10:00:00 y el cambio también, después
+        $order = efectivoEsv(['PAGOMOVIL' => 20]);
+        CB::revision($order, 'ok', [], ['created_at' => now()]);
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        Sanctum::actingAs($this->agencia);
+        entregarEsv($this, $order)->assertStatus(422)->assertJson(['cash_receipt_missing' => true]);
+
+        // sin la nota (pagos guardados antes de esta versión): la foto del mismo segundo en que se guardaron los pagos
+        $viejo = PedidosBase::pedidoEn('En ruta', ['agent_id' => 7, 'agency_id' => 20, 'current_total_price' => 20]);
+        DB::table('order_payments')->insert(['order_id' => $viejo->id, 'method' => 'DOLARES_EFECTIVO', 'amount' => 20, 'created_at' => now(), 'updated_at' => now()]);
+        CB::revision($viejo, 'ok', [], ['kind' => 'efectivo', 'created_at' => now()]);
+        entregarEsv($this, $viejo)->assertStatus(422)->assertJson(['cash_receipt_missing' => true]);
     });
 });
 

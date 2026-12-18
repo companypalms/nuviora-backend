@@ -212,7 +212,10 @@ class OrderController extends Controller
         $text = 'Cambió los pagos — antes: ' . $checker::paymentsText($before) . ' · ahora: ' . $checker::paymentsText($after) . '.';
         \App\Models\OrderUpdate::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'message' => $text]);
         \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => $checker::PAYMENTS_CHANGED, 'description' => $text,
-            'properties' => ['before' => $checker::paymentLines($before), 'after' => $checker::paymentLines($after)]]);
+            // (revisión) el último comprobante que tenía el pedido en este momento: la foto nueva tiene que ser posterior a él
+            // (hasFreshReceipt). Por número y no por hora: una foto subida en el mismo segundo, antes del cambio, no es nueva
+            'properties' => ['before' => $checker::paymentLines($before), 'after' => $checker::paymentLines($after),
+                'last_receipt_id' => (int) $order->paymentReceipts()->max('id')]]);
 
         $approved = \App\Models\ReceiptCheck::where('order_id', $order->id)->whereNotNull('reviewed_at')->with(['reviewer:id,names,surnames', 'receipt:id,original_name'])
             ->orderBy('id')->get();
