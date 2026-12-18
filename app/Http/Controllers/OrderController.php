@@ -165,6 +165,12 @@ class OrderController extends Controller
             } catch (\Throwable $e) {
                 report($e);
             }
+            // Efectivo sin validar (paso 1, revisión): esas dos se reportan y no frenan, pero si dentro la base deshizo la
+            // transacción por su cuenta (un deadlock en MySQL, también en el candado de la cuenta, que Laravel se traga), lo que
+            // sigue (la nota «antes/ahora», quitar las aprobaciones) se guardaría suelto. Se corta aquí: no se guarda nada
+            if (!DB::connection()->getPdo()->inTransaction()) {
+                throw new \RuntimeException('La base deshizo el guardado de los pagos a mitad de camino: no se guardó nada. Intenta de nuevo.');
+            }
             // Efectivo sin validar (paso 1, pregunta 3 del dueño, 17/12/2026): si cambió el método o el monto, queda escrito «antes/
             // ahora» con quién, y las aprobaciones de los comprobantes del pedido se quitan ANTES de volver a compararlos (una
             // aprobación no sirve para pagos que nadie vio). Guardar los mismos pagos no quita nada

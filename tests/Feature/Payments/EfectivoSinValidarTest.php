@@ -142,6 +142,20 @@ describe('«Guardar Pagos»: todo o nada, solo los 9 métodos y la tasa del sist
             ->and($this->check->fresh()->reviewed_at)->not->toBeNull();
     });
 
+    it('si la base deshace la transacción por su cuenta (un deadlock al darle la cuenta), no queda nada suelto', function () {
+        // como un deadlock de MySQL dentro de PaymentAccounts::ensure, que se reporta y no frena: la base ya deshizo todo
+        $this->mock(App\Services\Payments\PaymentAccounts::class, fn ($m) => $m->shouldReceive('ensure')->andReturnUsing(function () {
+            DB::getPdo()->rollBack();
+
+            return null;
+        }));
+
+        ($this->pagar)($this->order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertStatus(500);
+        expect(pagosEsv($this->order))->toBe(['PAGOMOVIL:20.00'])
+            ->and($this->check->fresh()->reviewed_at)->not->toBeNull()
+            ->and(DB::table('order_activity_logs')->where('order_id', $this->order->id)->where('action', 'payments_changed')->exists())->toBeFalse();
+    });
+
     it('un método fuera de la lista o mal escrito: 422 y no cambia nada (truco 7)', function (string $method) {
         ($this->pagar)($this->order, [['method' => $method, 'amount' => 20]])->assertStatus(422)->assertJsonValidationErrors('payments.0.method');
         expect(pagosEsv($this->order))->toBe(['PAGOMOVIL:20.00']);
