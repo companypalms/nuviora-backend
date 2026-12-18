@@ -406,6 +406,22 @@ describe('regla 101: un pedido solo en dólares y/o bolívares en efectivo no te
             ->and($this->getJson("/api/orders/{$order->id}/receipt-checks")->json('cash_only'))->toBeFalse();
     });
 
+    it('borrar un «No cuadra» de un pedido solo en efectivo: solo el Admin, y no le dice a la agencia que pida aprobarlo', function () {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        $check = CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
+        Sanctum::actingAs($this->agencia);
+        $url = "/api/orders/{$order->id}/payment-receipt/{$check->payment_receipt_id}";
+        $this->deleteJson($url)->assertForbidden()->assertJsonPath('message', 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. '
+            . 'En un pedido solo en efectivo no hace falta aprobarlo: para entregar basta una foto nueva del cobro.');
+
+        // pasado a pago móvil, sí: ahí la aprobación es el camino
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+        Sanctum::actingAs($this->agencia);
+        $this->deleteJson($url)->assertForbidden()->assertJsonPath('message', 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. Si el pago está bien, pide que lo aprueben.');
+        expect(DB::table('payment_receipts')->where('id', $check->payment_receipt_id)->exists())->toBeTrue();
+    });
+
     it('la tasa rara del formulario sigue frenando aunque los pagos sean solo efectivo, hasta «Aprobar el pago» (truco 13)', function () {
         $order = efectivoEsv(['DOLARES_EFECTIVO' => 20], ['prepaid_at' => now()->subHours(2)]);
         DB::table('storefront_orders')->insert(['order_id' => $order->id, 'payment' => 'pago_movil', 'rate' => 300, 'system_rate' => 400, 'total_usd' => 20,

@@ -3338,7 +3338,11 @@ class OrderController extends Controller
         // candado en la pantalla). El repetido dentro de la misma orden sí lo borra quien ve la orden
         $check = $receipt->check;
         if ($check && \App\Services\Payments\ReceiptChecker::adminOnlyDelete($check) && Auth::user()?->role?->description !== 'Admin') {
-            return response()->json(['status' => false, 'message' => 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. Si el pago está bien, pide que lo aprueben.'], 403);
+            // Efectivo sin validar (paso 1, revisión): en un pedido solo en efectivo no se aprueba nada (regla 101), así que no
+            // se le dice que pida aprobarlo: lo que le hace falta para entregar es una foto nueva del cobro
+            return response()->json(['status' => false, 'message' => \App\Services\Payments\ReceiptChecker::cashOnly($order)
+                ? 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. En un pedido solo en efectivo no hace falta aprobarlo: para entregar basta una foto nueva del cobro.'
+                : 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. Si el pago está bien, pide que lo aprueben.'], 403);
         }
 
         return null;
