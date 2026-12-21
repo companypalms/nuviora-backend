@@ -55,7 +55,9 @@ class StorefrontController extends Controller
         // los cuenta el servidor: chat_ask y chat_espera)
         'chat_on', 'chat_off', 'chat_open'];
 
-    private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra'];
+    /** 2B: también el teléfono desde donde pagó (payer_phone, en «Realiza tu pago»). Uno que no esté aquí se tira sin aviso. */
+    private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra',
+        'payer_phone'];
 
     /** `.168`: la foto del comprobante (ya comprimida en el navegador). */
     private const RECEIPT_MAX_BYTES = 3 * 1024 * 1024;

@@ -633,3 +633,25 @@ describe('Revisión en pantalla: textos del formulario', function () {
         expect(StorefrontRules::texts(['offer_not_here_size' => 'No hay en {talla}'])['offer_not_here_size'])->toBe('No hay en {talla}');
     });
 });
+
+// El formulario en 2 pasos (2B, dueño 21/12/2026): los textos de «Realiza tu pago», editables por producto
+describe('2B: los textos del formulario en 2 pasos', function () {
+    it('existen, caben en «Textos» (300 letras), solo en bolívares y sin prometer lo que no es', function () {
+        $keys = ['step_pay', 'continue_button', 'continue_note', 'continue_checking', 'back_button', 'pay_summary', 'pay_summary_where', 'pay_step_1',
+            'pay_step_2', 'pay_step_3', 'payer_phone_label', 'payer_phone_placeholder', 'payer_phone_same', 'error_payer_phone', 'error_receipt_file',
+            'pay_amount_changed', 'button_sending', 'pay_amount_moved', 'pay_receipt_kept', 'pay_maybe_sent'];
+        foreach ($keys as $k) {
+            expect(StorefrontRules::TEXTS)->toHaveKey($k)
+                ->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/USD|\$|tasa|d[oó]lar|\bIA\b|inteligencia|al instante|100 ?%|garantizad|certificad/iu');
+        }
+        expect(StorefrontRules::TEXTS['pay_summary'])->toContain('{oferta}')->toContain('{talla}')
+            ->and(StorefrontRules::TEXTS['pay_summary_where'])->toContain('{lugar}')
+            // el B3, como lo define su plan
+            ->and(StorefrontRules::TEXTS['pay_amount_changed'])->toBe('El monto cambió después de subir tu comprobante: pagaste {pagado} y ahora son {ahora}. Vuelve a lo que tenías o sube el comprobante del monto nuevo.')
+            ->and(StorefrontRules::TEXTS['pay_amount_moved'])->toContain('{antes}')->toContain('{ahora}')
+            ->and(StorefrontRules::TEXTS['pay_maybe_sent'])->toStartWith('Puede que tu pedido ya haya entrado')
+            // la frase de confianza no cambia (regla 62)
+            ->and(StorefrontRules::TEXTS['receipt_note'])->toBe('Nuestro equipo valida cada pago antes de enviar tu pedido.');
+    });
+});
