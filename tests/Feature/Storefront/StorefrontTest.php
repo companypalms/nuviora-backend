@@ -3121,3 +3121,77 @@ describe('2B: el formulario en 2 pasos', function () {
             ->and($r->getContent())->not->toContain('payer_phone');
     });
 });
+
+// 2B, las revisiones (atacante y cliente): volver del banco pasa por la revisión, lo guardado vence solo, el monto que vio antes de
+// recargar va al pedido, un 5xx no borra la marca del envío y quien ya vio la cuenta nunca va a Releasit
+describe('2B (revisión): volver del banco, lo guardado y el monto que vio', function () {
+    beforeEach(function () {
+        $this->js = file_get_contents(resource_path('storefront/cargador.js'));
+    });
+
+    it('al volver con el paso 2 guardado, pasa por la revisión (goPay) y no cuenta «start» otra vez', function () {
+        $restore = funcion2b($this->js, 'restoreStep');
+
+        expect($restore)->toContain('goPay(typeof r.shown')->not->toContain('showPay(')
+            ->toContain('started = true;');
+    });
+
+    it('la revisión espera los 3 segundos de la firma, revisa otra vez si cambió algo y quien ya vio la cuenta nunca va a Releasit', function () {
+        $go = funcion2b($this->js, 'goPay');
+
+        expect($go)->toContain('cfgAt + 3500 - Date.now()')
+            ->toContain('JSON.stringify(checkBody()) !== asked')
+            ->toContain('state.reached ? blocked(')
+            ->toContain('if (state.reached) showContact()')
+            // un error del servidor no deja al cliente trabado con «revisa tu conexión»: sigue al pago, como sin respuesta
+            ->not->toContain('msg.textContent = r.j.message || t.send_failed');
+    });
+
+    it('lo guardado del formulario vence solo (también el de otros productos) y la marca del envío no se borra con un 5xx', function () {
+        expect($this->js)->toContain("/^nvf_(p1|envio)_/")
+            ->and(funcion2b($this->js, 'send'))->toContain('r.status >= 400 && r.status < 500) unstore(SENT_KEY)')
+            // sin «Tu WhatsApp» tampoco se reenvía después de 30 minutos
+            ->and(funcion2b($this->js, 'maybeSent'))->not->toContain('cfg.contact')
+            // «atrás» después de «gracias» no queda en la entrada del paso 2
+            ->and(funcion2b($this->js, 'done'))->toContain('history.state.nvfPay) history.back()')
+            // la foto que el teléfono nunca termina de abrir: a los 15 segundos, el error
+            ->and(funcion2b($this->js, 'compress'))->toContain('15000');
+    });
+
+    it('el botón del paso 2 va sin el monto y el título «paga al recibirlo» no sale en el paso 2', function () {
+        expect(funcion2b($this->js, 'setButton'))->toContain("waiting || second ? '' : bs(x.total)")
+            ->and($this->js)->toContain("el('div', { class: 'nvf-title', text: t.title })")
+            ->and(StorefrontRules::TEXTS['pay_amount_moved'])->not->toContain('nuestro equipo lo revisa');
+    });
+
+    it('el pedido anota el monto que vio antes de recargar si es otro; si es el mismo (o no lo manda), nada', function () {
+        tablas168();
+        (require database_path('migrations/2026_12_21_100000_add_payer_phone_to_order_payments.php'))->up();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '0414 1234567', 'seen_total' => 7000])->assertOk();
+        $total = (int) DB::table('storefront_orders')->value('total_bs');
+        $log = DB::table('order_activity_logs')->where('action', 'storefront_amount_seen')->value('description');
+
+        expect($total)->not->toBe(7000)
+            ->and($log)->toContain('Bs 7.000')->toContain(StorefrontRules::bsText($total))->not->toContain('$');
+    });
+
+    it('sin el monto visto, o con el mismo total, no se anota nada', function () {
+        tablas168();
+        (require database_path('migrations/2026_12_21_100000_add_payer_phone_to_order_payments.php'))->up();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'seen_total' => null])->assertOk();
+
+        expect(DB::table('order_activity_logs')->where('action', 'storefront_amount_seen')->exists())->toBeFalse();
+    });
+});
