@@ -232,14 +232,24 @@ class StorefrontController extends Controller
         $courier = is_array($in['courier'] ?? null) && StorefrontCatalog::courierOn($s);
         $payment = (string) ($in['payment'] ?? ($courier ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
         $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
+        // Las mismas formas de pago que acepta el pedido (order): si no la aceptaría, se dice antes de que pague
+        $advisor = $s['advisor_enabled'] ? [StorefrontOrder::ADVISOR] : [];
+        $allowed = $courier ? [StorefrontOrder::PREPAID, ...$advisor]
+            : [StorefrontOrder::COD, ...($s['prepaid_enabled'] ? [StorefrontOrder::PREPAID] : []), ...$advisor];
         $v = Validator::make($in, [
             'phone' => ['required', 'string', 'max:30', fn ($a, $value, $fail) => StorefrontRules::phone($value) === null ? $fail('phone') : null],
             'city' => $courier ? 'nullable' : ['required', 'integer', fn ($a, $value, $fail) => in_array((int) $value, $cities, true) ? null : $fail('city')],
             'offer' => 'nullable|integer',
             'variant' => 'nullable|integer',
         ]);
-        if ($v->fails()) {
-            return $this->json($request, ['ok' => false, 'fields' => array_keys($v->errors()->toArray())], 422);
+        $fields = [...(in_array($payment, $allowed, true) ? [] : ['pay']), ...array_keys($v->errors()->toArray())];
+        if ($fields) {
+            return $this->json($request, ['ok' => false, 'fields' => $fields], 422);
+        }
+        // Como el pedido: un producto con tallas necesita la talla. Los datos de la encomienda (empresa, oficina, quién retira)
+        // no se revisan aquí: los revisa el pedido al confirmar (y el paso 1 de la página, en el 2B)
+        if (\App\Models\ProductVariant::where('product_id', $product->id)->where('is_active', true)->exists() && empty($in['variant'])) {
+            return $this->json($request, ['ok' => false, 'fields' => ['size']], 422);
         }
         try {
             $orders->check($product, ['phone' => (string) $in['phone'], 'city' => $courier ? null : (int) $in['city'],
