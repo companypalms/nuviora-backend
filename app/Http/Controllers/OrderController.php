@@ -54,12 +54,18 @@ class OrderController extends Controller
         ]);
 
         // El formulario en 2 pasos (2A): el teléfono desde donde el cliente hizo el pago móvil no se pierde al volver a guardar los
-        // pagos (no se pide en esta pantalla): pasa al primer pago móvil nuevo o, si ya no hay, al primer pago
+        // pagos (no se pide en esta pantalla): pasa al primer pago móvil nuevo. Si ya no queda ningún pago móvil (la vendedora lo
+        // quitó, por ejemplo porque era falso), se descarta: no se pega a un pago en efectivo. Se anota sin el número
         $payerPhone = \App\Services\Payments\PayerPhone::stored()
             ? $order->payments()->whereNotNull('payer_phone')->orderByRaw("method = 'PAGOMOVIL' desc")->orderBy('id')->value('payer_phone')
             : null;
         $payerTo = $payerPhone === null ? null
-            : (collect(array_values($request->payments))->search(fn ($p) => ($p['method'] ?? null) === \App\Services\Payments\PaymentAccounts::METHOD) ?: 0);
+            : collect(array_values($request->payments))->search(fn ($p) => ($p['method'] ?? null) === \App\Services\Payments\PaymentAccounts::METHOD);
+        if ($payerPhone !== null && $payerTo === false) {
+            \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'payer_phone_dropped',
+                'description' => 'Los pagos guardados ya no tienen pago móvil: se descartó el teléfono desde donde pagó el cliente.']);
+            $payerTo = null;
+        }
 
         // 1. Eliminar pagos anteriores (estrategia simple: borrar y crear nuevos)
         $order->payments()->delete();
@@ -342,7 +348,7 @@ class OrderController extends Controller
                 'courier_guide_at'            => $order->courier_guide_at?->toDateTimeString(),
                 'prepaid'                     => \App\Services\Storefront\PrepaidState::of($order),
                 // .242 (tienda-4): «El cliente volvió a enviar el formulario» con lo que cambió (la agencia no lo ve)
-                'storefront_changes'          => $user?->role?->description === 'Agencia' ? [] : \App\Services\Storefront\StorefrontOrders::changesOf($order),
+                'storefront_changes'          => $user?->role?->description === 'Agencia' ? [] : \App\Services\Storefront\StorefrontOrders::changesOf($order, $user),
                 'cash_received'        => $order->cash_received,
                 'change_amount'        => $order->change_amount,
                 'change_covered_by'    => $order->change_covered_by,

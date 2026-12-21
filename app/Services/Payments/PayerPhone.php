@@ -18,7 +18,11 @@ use App\Support\SchemaCheck;
  */
 final class PayerPhone
 {
-    /** Los roles que lo ven (en minúsculas, como OrderAccess). La vendedora y la líder: cualquier rol que diga «vende». */
+    /**
+     * Los roles que lo ven (en minúsculas). Los mismos «super roles» que usa OrderAccess::SUPER_ROLES y el resto del sistema
+     * ('manager' es el nombre viejo del Gerente que esas listas todavía aceptan; hoy ningún rol se llama así). La vendedora y
+     * la líder: cualquier rol que diga «vende».
+     */
     private const ROLES = ['admin', 'gerente', 'manager', 'master'];
 
     public static function canSee(?User $user): bool
@@ -49,13 +53,5 @@ final class PayerPhone
     public static function stored(): bool
     {
         return SchemaCheck::hasColumn('order_payments', 'payer_phone');
-    }
-
-    /** «+584141234567» → «0414-123-4567» (como se escribe en Venezuela), para la nota de un reenvío. */
-    public static function display(string $phone): string
-    {
-        $d = substr(preg_replace('/\D+/', '', $phone), -10);
-
-        return strlen($d) === 10 ? '0' . substr($d, 0, 3) . '-' . substr($d, 3, 3) . '-' . substr($d, 6) : $phone;
     }
 }

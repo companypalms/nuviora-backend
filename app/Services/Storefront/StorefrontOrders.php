@@ -75,6 +75,8 @@ class StorefrontOrders
 
     /** .242 (tienda-4): la línea de la nota de un reenvío que trajo la foto de un pago (el recuadro de la vendedora la busca). */
     public const RECEIPT_CHANGE = 'mandó la foto de un comprobante de pago (está en los comprobantes del pedido)';
+    /** El formulario en 2 pasos (2A): la línea de la nota de un reenvío con otro teléfono desde donde pagó (sin el número). */
+    public const PAYER_CHANGE = 'cambió el teléfono desde donde pagó';
 
     public function __construct(private OrderSources $sources, private OrderIntake $intake, private StorefrontDrafts $drafts)
     {
@@ -111,9 +113,11 @@ class StorefrontOrders
                 // otra forma de pago), lo nuevo no se pierde: la foto queda en el pedido y la vendedora ve qué cambió
                 $payment = (string) ($in['payment'] ?? (!empty($in['courier']) ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
                 $changes = StorefrontRules::changes($this->asItWas($product, $before), $this->asItIs($product, $in, $payment));
-                // El formulario en 2 pasos (2A): otro teléfono desde donde pagó va en la nota del cambio; el del pago no se pisa
+                // El formulario en 2 pasos (2A): otro teléfono desde donde pagó va en la nota del cambio; el del pago no se pisa. La
+                // línea no lleva el número (la nota la reciben también el repartidor y el operador, y la descripción va al asistente):
+                // el número queda aparte en el registro y solo se le muestra a quien puede verlo (changesOf)
                 if (($payer = $this->payerChange($before->order, $in['payer_phone'] ?? null)) !== null) {
-                    $changes[] = $payer;
+                    $changes[] = self::PAYER_CHANGE;
                 }
                 $receipt = $this->newReceipt($before->order, $in['receipt'] ?? null);
                 if ($changes === [] && $receipt === null) {
@@ -124,13 +128,13 @@ class StorefrontOrders
                 }
                 // Lo mismo que su último reenvío, sin foto nueva: con mala señal el reenvío entró pero la respuesta no llegó y el
                 // cliente toca otra vez (o la página reintenta sola). Ya está anotado: no se repite la nota (y lee el mismo texto)
-                if ($receipt === null && $changes === $this->lastChanges($before->order)) {
+                if ($receipt === null && $changes === $this->lastChanges($before->order) && ($payer['phone'] ?? null) === $this->lastPayer($before->order)) {
                     OrderActivityLog::create(['order_id' => $before->order_id, 'action' => 'storefront_repeat',
                         'description' => 'El cliente volvió a enviar el formulario de la tienda con los mismos cambios de antes: es el mismo pedido.']);
 
                     return ['order' => $before->order, 'storefront' => $before, 'duplicate' => true, 'changed' => true, 'payment' => $payment];
                 }
-                $this->keepChanges($before, $changes, $receipt, $payment);
+                $this->keepChanges($before, $changes, $receipt, $payment, $payer);
 
                 return ['order' => $before->order, 'storefront' => $before, 'duplicate' => true, 'changed' => true, 'payment' => $payment];
             }
@@ -175,9 +179,13 @@ class StorefrontOrders
     /**
      * El formulario en 2 pasos (2A, pregunta 9 del dueño): ¿este pedido entraría ahora? Lo mismo que mira place() antes de crear
      * el pedido, sin crear ni guardar nada: los topes (3 pedidos por teléfono en 24 horas y el del día: StorefrontLimit) y si
-     * todavía hay (StorefrontNoStock, salvo el producto «En testeo» pagado al recibir, que entra igual). Si ya pidió lo mismo en
-     * los últimos 30 minutos, entraría como el mismo pedido: no lo frena. Así el cliente que va a pagar por adelantado se entera
-     * antes de pagar, no después. La venta extra no se revisa aquí (al confirmar, place() la revisa como siempre).
+     * todavía hay (StorefrontNoStock, salvo el producto «En testeo» pagado al recibir, que entra igual). Así el cliente que va a
+     * pagar por adelantado se entera antes de pagar, no después. La venta extra no se revisa aquí (al confirmar, place() la
+     * revisa como siempre).
+     *
+     * Para no contarle a un extraño nada de un número (la ruta es pública): no mira si ese teléfono ya pidió en los últimos 30
+     * minutos (un reenvío lo resuelve la página sin volver a revisar: paso 2B), y los dos topes responden lo mismo (LIMIT_DAY),
+     * así no se distingue «este número ya hizo 3 pedidos» de «hoy no se reciben más».
      *
      * @param array{phone: string, city: ?int, offer: ?int, variant: ?int, courier: mixed, payment: string} $in
      */
@@ -185,12 +193,11 @@ class StorefrontOrders
     {
         $s = StorefrontCatalog::settings();
         $last10 = StorefrontRules::last10(StorefrontRules::phone($in['phone']) ?? throw new RuntimeException('phone'));
-        $same = StorefrontOrder::where('phone_last10', $last10)->where('product_id', $product->id)->whereNotNull('order_id')
-            ->where('created_at', '>=', now()->subMinutes(StorefrontRules::SAME_ORDER_MINUTES))->exists();
-        if ($same) {
-            return;
+        try {
+            $this->limits($last10, $s);
+        } catch (StorefrontLimit) {
+            throw new StorefrontLimit(self::LIMIT_DAY);
         }
-        $this->limits($last10, $s);
         if (($short = $this->soldOut($product, $in, $s)) !== null) {
             $testing = empty($in['courier']) && $in['payment'] === StorefrontOrder::COD && StorefrontCatalog::sellsWithoutStock((int) $product->id, $s);
             if (!$testing) {
@@ -322,10 +329,13 @@ class StorefrontOrders
 
     /**
      * El formulario en 2 pasos (2A; tienda › regla 23): en un reenvío, el teléfono desde donde dice que pagó, si es otro que el
-     * que ya tiene su pago móvil (o si el pedido no tiene ninguno), como una línea de la nota del cambio. Nunca pisa el del pago:
-     * la vendedora lo confirma con el cliente. La nota solo la ven la vendedora, el Gerente, el Admin y el Master (changesOf).
+     * que ya tiene su pago móvil (o si el pedido no tiene ninguno): {phone: el nuevo, was: el del pago o null}; si no, null.
+     * Nunca pisa el del pago: la vendedora lo confirma con el cliente. Va en la nota como PAYER_CHANGE (sin el número) y los
+     * números quedan aparte en el registro (keepChanges), que solo se muestran a quien puede ver el teléfono del pago (changesOf).
+     *
+     * @return ?array{phone: string, was: ?string}
      */
-    private function payerChange(Order $order, ?string $phone): ?string
+    private function payerChange(Order $order, ?string $phone): ?array
     {
         if ($phone === null || $phone === '') {
             return null;
@@ -337,7 +347,7 @@ class StorefrontOrders
             return null;
         }
 
-        return 'el teléfono desde donde pagó: ' . PayerPhone::display($phone) . ($was !== null ? ' (antes ' . PayerPhone::display((string) $was) . ')' : '');
+        return ['phone' => $phone, 'was' => $was !== null ? (string) $was : null];
     }
 
     /**
@@ -350,8 +360,9 @@ class StorefrontOrders
      *
      * @param list<string> $changes
      * @param ?array{bytes: string, ext: string, sha: string} $receipt
+     * @param ?array{phone: string, was: ?string} $payer el formulario en 2 pasos (2A): otro teléfono desde donde pagó (payerChange)
      */
-    private function keepChanges(StorefrontOrder $before, array $changes, ?array $receipt, string $payment): void
+    private function keepChanges(StorefrontOrder $before, array $changes, ?array $receipt, string $payment, ?array $payer = null): void
     {
         $order = $before->order;
         $send = OrderActivityLog::where('order_id', $order->id)->where('action', 'storefront_changed')->count() + 2;
@@ -372,7 +383,8 @@ class StorefrontOrders
                 . 'El pedido no se cambió solo: confírmalo con el cliente por WhatsApp y corrígelo si hace falta.'
                 . ($warning ? ' Ojo: es a domicilio y aquí no se puede marcar «Ya pagó» (si registras el pago móvil, la agencia y el repartidor ven los datos'
                     . ' para cobrarle): avísale a la agencia por el chat del pedido que no le cobre.' : ''),
-            'properties' => ['minutes' => $minutes, 'changes' => $changes, 'receipt_id' => $row?->id, 'warning' => $warning]]);
+            'properties' => ['minutes' => $minutes, 'changes' => $changes, 'receipt_id' => $row?->id, 'warning' => $warning]
+                + ($payer !== null ? ['payer_phone' => $payer['phone'], 'payer_was' => $payer['was']] : [])]);
     }
 
     /**
@@ -386,6 +398,15 @@ class StorefrontOrders
         $last = OrderActivityLog::where('order_id', $order->id)->where('action', 'storefront_changed')->latest('id')->first(['properties']);
 
         return $last ? array_values(array_diff(array_map('strval', (array) ($last->properties['changes'] ?? [])), [self::RECEIPT_CHANGE])) : null;
+    }
+
+    /** El formulario en 2 pasos (2A): el teléfono desde donde pagó del último reenvío anotado (null si no trajo otro). */
+    private function lastPayer(Order $order): ?string
+    {
+        $last = OrderActivityLog::where('order_id', $order->id)->where('action', 'storefront_changed')->latest('id')->first(['properties']);
+        $phone = $last?->properties['payer_phone'] ?? null;
+
+        return is_string($phone) && $phone !== '' ? $phone : null;
     }
 
     /**
@@ -420,15 +441,21 @@ class StorefrontOrders
 
     /**
      * .242 (tienda-4): los reenvíos con cambios de un pedido, para el recuadro «El cliente volvió a enviar el formulario»
-     * (vendedora, gerente, admin y master; la agencia no).
+     * (vendedora, gerente, admin y master; la agencia no). El formulario en 2 pasos (2A): el teléfono nuevo desde donde pagó (y el
+     * que tenía el pago) solo va si $viewer puede ver el teléfono del pago (Payments\PayerPhone); a los demás les llega solo la
+     * línea «cambió el teléfono desde donde pagó», sin el número.
      *
-     * @return list<array{at: ?string, minutes: int, changes: list<string>, warning: bool}>
+     * @return list<array{at: ?string, minutes: int, changes: list<string>, warning: bool, payer_phone?: ?string, payer_was?: ?string}>
      */
-    public static function changesOf(Order $order): array
+    public static function changesOf(Order $order, ?\App\Models\User $viewer = null): array
     {
+        $reveal = PayerPhone::canSee($viewer);
+
         return OrderActivityLog::where('order_id', $order->id)->where('action', 'storefront_changed')->orderBy('id')->get(['created_at', 'properties'])
             ->map(fn ($l) => ['at' => $l->created_at?->toDateTimeString(), 'minutes' => (int) ($l->properties['minutes'] ?? 0),
-                'changes' => array_values(array_map('strval', (array) ($l->properties['changes'] ?? []))), 'warning' => (bool) ($l->properties['warning'] ?? false)])
+                'changes' => array_values(array_map('strval', (array) ($l->properties['changes'] ?? []))), 'warning' => (bool) ($l->properties['warning'] ?? false)]
+                + ($reveal && !empty($l->properties['payer_phone'])
+                    ? ['payer_phone' => (string) $l->properties['payer_phone'], 'payer_was' => $l->properties['payer_was'] ?? null] : []))
             ->all();
     }
 
