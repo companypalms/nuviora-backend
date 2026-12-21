@@ -236,8 +236,9 @@ class StorefrontOrders
         $last10 = StorefrontRules::last10(StorefrontRules::phone($in['phone']) ?? throw new RuntimeException('phone'));
         try {
             $this->limits($last10, $s);
-        } catch (StorefrontLimit) {
-            throw new StorefrontLimit(self::LIMIT_DAY);
+        } catch (StorefrontLimit $e) {
+            // al cliente, el mismo texto para los dos topes; el de verdad queda adentro (previous) para el G1 del M1a
+            throw new StorefrontLimit(self::LIMIT_DAY, 0, $e);
         }
         if (($short = $this->soldOut($product, $in, $s)) !== null) {
             $testing = empty($in['courier']) && $in['payment'] === StorefrontOrder::COD && StorefrontCatalog::sellsWithoutStock((int) $product->id, $s);

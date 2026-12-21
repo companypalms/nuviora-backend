@@ -52,9 +52,11 @@ class StorefrontDraft extends Model
      * hoy solo el pago móvil del paso 2). Nunca la foto ni el teléfono del pago. Es la columna del G4 del M1a/M1b
      * (PLAN-PAGO-ANTICIPADO-LISTO, fila G4 corregida en la revisión del 2C): quiere decir SOLO «llegó al pago», no «la última forma
      * de pago elegida» (esa, si se hace, va en otra columna). Se marca al llegar a la pantalla de la cuenta (paso2:llego, cargue
-     * o no la cuenta: se parece a pago:vio_datos + pago:sin_cuenta, pero no es la misma cuenta); si el M1a la usa en el formulario de un paso, la llena en ese mismo momento (cuando cuenta
-     * pago:vio_datos o pago:sin_cuenta), nunca con solo tocar «Pagar ahora», así «llegó al pago» quiere decir lo mismo antes y
-     * después. Solo si el pago existe hoy en la tienda (StorefrontDrafts::save). Una vez puesta no se borra (pudo haber pagado).
+     * o no la cuenta: se parece a pago:vio_datos + pago:sin_cuenta, pero no es la misma cuenta). En el formulario de un paso queda
+     * vacía: el M1a no la usa (la página la pone solo al llegar al paso 2, draftData). Por eso «Formularios sin terminar › llegaron
+     * al pago» existe solo en 2 pasos y no sirve para el antes y el después: para eso están los G4 del M1a (pago:*, envio:*), que
+     * cuentan igual en los dos formularios. Solo si el pago existe hoy en la tienda (StorefrontDrafts::save). Una vez puesta no se
+     * borra (pudo haber pagado).
      */
     public const PAY_REACHED = ['pago_movil'];
 

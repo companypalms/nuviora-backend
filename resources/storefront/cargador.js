@@ -334,6 +334,16 @@
     } catch (e) { /* nada */ }
   }
   function place(k) { return k === 'courier' ? 'encomienda' : 'domicilio'; }
+  // (unión, revisión de los contadores) Los G4 de la cuenta y la foto ya contados en esta página se guardan con lo del paso 1
+  // (2B, nvf_p1_) y, si vuelve del banco con la página recargada, no se cuentan otra vez: un formulario de un paso no tiene
+  // recargas, y así pago:vio_datos, pago:foto_ok y pago:sin_cuenta miden lo mismo en los dos (como lugar:* y pago:ahora)
+  var G4_KEPT = /^pago:(vio_datos:(domicilio|encomienda)|foto_ok|foto_mala|sin_cuenta)$/;
+  function g4Seen() { return Object.keys(counted).filter(function (k) { return G4_KEPT.test(k); }); }
+  function g4Restore(list) {
+    try {
+      if (Object.prototype.toString.call(list) === '[object Array]') list.forEach(function (k) { if (typeof k === 'string' && G4_KEPT.test(k)) counted[k] = true; });
+    } catch (e) { /* nada */ }
+  }
 
   /* ---------- lo agotado: quien lo toca se cuenta (sin datos personales) ---------- */
   // Prendido por el servidor (un servidor de antes no lo manda: apagado)
@@ -792,6 +802,11 @@
     // Lo que se guarda en el teléfono del cliente (2 horas, sin la foto) y el envío que quedó sin respuesta (para no hacer el
     // pedido dos veces si vuelve después de los 30 minutos en que el servidor lo reconoce como el mismo)
     var KEEP_KEY = 'nvf_p1_' + P, KEEP_MS = 2 * 3600 * 1000, SENT_KEY = 'nvf_envio_' + P, SAME_MS = 30 * 60 * 1000;
+    // (unión, revisión del envío) Un margen antes de los 30 minutos del servidor (StorefrontRules::SAME_ORDER_MINUTES, contados
+    // desde que guardó el pedido): la página decide enviar solo hasta los 25 (SEND_MS) y corta sus reenvíos automáticos (reintentos,
+    // la espera del 409, la firma nueva) a los 28 (LATE_MS). Así un reenvío lento (la foto sube con mala señal) no llega pasada la
+    // media hora y crea un segundo pedido pagado
+    var SEND_MS = 25 * 60 * 1000, LATE_MS = 28 * 60 * 1000;
     var storable = !PREVIEW && canStore();
     var keepsData = PREVIEW || storable; // el aviso «tus datos quedan guardados en este teléfono» solo si es verdad
     // El formulario sin terminar (5A): el borrador (lo que ya tiene el servidor, cuándo salió, el que espera, el motivo del bloqueo
@@ -1406,7 +1421,10 @@
     // .242 (negocio-1): «Pagar ahora» se ofrece donde hay stock. Si ya subió la foto de su pago móvil, se queda aunque
     // después cambie a una oferta, talla o ciudad sin stock (producto en testeo): ya pagó, así que no se manda «al recibir» sin
     // su foto (la agencia le cobraría otra vez); entra pagado y la vendedora ve que se agotó (ofrécele esperar o devuélvele el pago)
-    function canPayNow() { return PREVIEW_PAY || stocked() || !!state.receipt; }
+    // (unión, revisión del envío) Lo mismo si ya vio la cuenta (reached): pudo haber pagado. Al volver del banco con la página
+    // recargada no hay foto (no se guarda) y, si mientras tanto se agotó, sin esto quedaba «al recibir» sin avisarle (la agencia
+    // le cobraría otra vez). El servidor deja entrar el pago por adelantado agotado, con el aviso para la vendedora
+    function canPayNow() { return PREVIEW_PAY || stocked() || !!state.receipt || state.reached; }
     // .242 (negocio-1): a domicilio, si la ciudad elegida tiene para la oferta y la talla. En un producto en testeo
     // (no_stock_ok) salen también las ciudades sin stock: ahí solo se paga al recibir (no se cobra antes lo que no tenemos)
     function stocked() {
@@ -1773,8 +1791,9 @@
         return;
       }
       // 2B: lo mandó hace más de 30 minutos y no le llegó la respuesta: puede que ya haya entrado (el servidor ya no lo reconocería
-      // como el mismo pedido y crearía otro). No se envía: el WhatsApp de la regla 83
-      if (two && maybeSent()) {
+      // como el mismo pedido y crearía otro). No se envía: el WhatsApp de la regla 83. (unión, revisión del envío) Con cualquier
+      // forma de pago: si volvió al paso 1 y lo manda al recibir o con la asesora, también saldría otro pedido sobre uno ya pagado
+      if (maybeSent()) {
         showMaybeSent();
         setButton();
         return;
@@ -1783,7 +1802,9 @@
       track('submit');
       paidWith(paying(), k); // M1a (G4), también en 2 pasos
       if (two && state.stage === 2) paso2('confirmo:' + paso2Place()); // 2C (extra)
-      else if (state.reached) paso2('confirmo_sin_pago'); // 2C (extra): llegó al paso 2, volvió y lo manda sin pagar ahora
+      // 2C (extra): llegó al paso 2, volvió y lo manda sin pagar ahora. (unión, revisión de los contadores) No si esta página ya
+      // confirmó en el paso 2 (falló y lo manda al recibir): así «se fueron sin confirmar» no descuenta dos veces la misma página
+      else if (state.reached && !paso2Seen['confirmo:domicilio'] && !paso2Seen['confirmo:encomienda']) paso2('confirmo_sin_pago');
       var x = totals();
       if (PREVIEW) {
         done({ order: 'WEB-0', duplicate: false, whatsapp: null }, true);
@@ -1879,6 +1900,11 @@
     // mismo pedido). Al recibir y con una asesora siguen como antes: si no sale en 2 intentos, Releasit.
     function send(payload, attempt, renewed) {
       var prepaid = payload.payment === 'pago_movil';
+      // (unión, revisión del envío) quien ya vio la cuenta (reached) pudo haber pagado aunque ahora lo mande al recibir o con la
+      // asesora: tampoco va a Releasit (el mensaje y el WhatsApp de la regla 83)
+      var safe = prepaid || state.reached;
+      // (unión, revisión del envío) la marca del envío (2B) pasa los 28 minutos durante los reintentos del Píxel B: no se reenvía
+      if (prepaid && tooLate(payload.phone)) return lateStop();
       // M1a (G1): el servidor cuenta el motivo solo del primer envío de cada tanda (un reintento automático no suma otra vez)
       payload.intento = attempt;
       if (renewed) payload.renovada = 1;
@@ -1889,6 +1915,7 @@
       // 2B: el envío con pago móvil queda anotado en este navegador hasta que el servidor conteste. Si ya había uno sin respuesta
       // (o es un reintento o un reenvío de esta misma tanda), se queda el primero (pudo entrar aunque este envío sí reciba un «no»)
       var hadSent = prepaid ? sentMark(payload.phone) : false;
+      if (prepaid && !hadSent) ownMark = true; // (unión) la marca la puso esta tanda
       fetch(BASE + '/tienda/pedidos', { method: 'POST', body: JSON.stringify(payload), headers: { 'Content-Type': 'text/plain' }, signal: ctrl ? ctrl.signal : undefined })
         // Píxel B: la falla de red (o el tiempo agotado) se marca aparte; una respuesta que no es JSON trae su código
         .then(function (r) {
@@ -1901,8 +1928,13 @@
           // llegó: la marca del envío (2B) se queda
           if (r.status === 409 && r.j.saving) return saving(payload, attempt, renewed, r.j.message);
           // contestó que no (un 4xx): este no entró. (revisión) Un 5xx pudo fallar después de guardarlo: la marca se queda. Después
-          // de un 409 en esta página (landed) tampoco se borra: el pedido ya llegó
-          if (prepaid && !hadSent && !landed && r.status >= 400 && r.status < 500) unstore(SENT_KEY);
+          // de un 409 en esta página (landed), o en un reintento de esta tanda, tampoco se borra con un «no» de antes del candado (la
+          // firma, un dato, el formulario apagado): el primer envío pudo entrar. (unión, revisión del envío) Pero un «no» de adentro
+          // del candado (el tope, agotado, la venta extra agotada) llega después de buscar «el mismo pedido» y no lo encontró: ningún
+          // envío de esta tanda entró, así que la marca que puso esta tanda (ownMark) se borra (si no, a la media hora le diría
+          // «Puede que tu pedido ya haya entrado» sin haber entrado). Una marca de antes (otra tanda) se queda
+          var decided = (r.status === 429 && !r.j.busy && !!r.j.message) || (r.status === 422 && (!!r.j.stock || !!r.j.extra_stock));
+          if (prepaid && r.status >= 400 && r.status < 500 && ((!hadSent && !landed) || (ownMark && decided))) unstore(SENT_KEY);
           busy(false);
           draftHold(false);
           // la página llevaba más de un día abierta: firma nueva y otra vez (una sola)
@@ -1949,7 +1981,7 @@
             return;
           }
           // .242: muchos pedidos desde su conexión (el servidor lo cuenta). Píxel B: si el pedido ya llegó (hubo un 409), nunca Releasit
-          if (r.status === 429 && r.j.busy) { draftBlock('limite'); return prepaid ? stuck(t.send_busy, true) : landed ? sendAgain() : giveUp(); }
+          if (r.status === 429 && r.j.busy) { draftBlock('limite'); return safe ? stuck(t.send_busy, true) : landed ? sendAgain() : giveUp(); }
           // el tope del día o el del teléfono (el servidor no guardó nada): quien ya pagó ve también el número para mandar su
           // comprobante; al recibir, solo el mensaje, como antes
           if (r.status === 429 && r.j.message) {
@@ -1986,6 +2018,7 @@
           // Píxel B: sin red, el primer envío pudo entrar: la primera tanda así deja el formulario («toca otra vez»: si entró,
           // contesta «repetido»); si la siguiente tanda tampoco tiene red, Releasit (el servidor puede estar caído)
           if (netFailed && netRounds++ < 1) return sendAgain();
+          if (safe) return stuck(t.send_failed, true);
           giveUp();
         });
     }
@@ -1997,15 +2030,16 @@
     // Revisión del Píxel B: al recibir, el envío también se corta a los 25 segundos (COD_TIMEOUT) y cuenta como falla de red;
     // un error de la propia página no se reintenta (pageError); sin red en toda una tanda, la primera vez el formulario se queda
     // (netFailed/netRounds); con pago móvil, el 409 espera más (la foto vuelve a subir en cada envío: el servidor la exige);
-    // y los eventos del pedido salen una sola vez por navegador (fireEvents), también en un «repetido» sin cambios: así el
+    // y los eventos del pedido salen una sola vez por navegador (fireEvents), también en un «repetido» (con o sin cambios): así el
     // Purchase del navegador no se pierde cuando la primera respuesta no llegó (el mismo eventID: Meta cuenta uno).
     var RETRY_WAITS = [1500, 4000, 8000];
     var COD_TIMEOUT = 25000;
     var SAVING_WAIT = 4000, SAVING_MAX = 6, SAVING_WAIT_PAID = 10000, SAVING_MAX_PAID = 4;
-    var landed = false, savingTries = 0, netFailed = false, netRounds = 0;
+    var landed = false, savingTries = 0, netFailed = false, netRounds = 0, ownMark = false;
     function newRound() {
       savingTries = 0;
       netFailed = false;
+      ownMark = false;
     }
     function retryWaits(prepaid, e) {
       var status = e && e.status;
@@ -2081,6 +2115,7 @@
     function renew(payload) {
       once('envio:firma_nueva'); // M1a (G2)
       var prepaid = payload.payment === 'pago_movil';
+      var safe = prepaid || state.reached; // (unión) quien ya vio la cuenta nunca va a Releasit
       busy(true);
       draftHold(true);
       var url = BASE + '/tienda/productos/' + encodeURIComponent(P) + '?tasa=' + encodeURIComponent(RATE) + '&precio=' + encodeURIComponent(PAGE_PRICE);
@@ -2089,7 +2124,7 @@
           if (!n || !n.enabled || !n.ts || !n.sig) {
             busy(false);
             draftHold(false);
-            return prepaid ? stuck(t.send_failed, true) : landed ? sendAgain() : giveUp();
+            return safe ? stuck(t.send_failed, true) : landed ? sendAgain() : giveUp();
           }
           cfg.ts = n.ts;
           cfg.sig = n.sig;
@@ -2104,6 +2139,7 @@
           draftHold(false);
           if (prepaid) return stuck(t.send_failed, false);
           if (landed) return sendAgain();
+          if (safe) return stuck(t.send_failed, true);
           giveUp();
         });
     }
@@ -2200,8 +2236,13 @@
           finish();
           // entraría; o la firma ya tiene más de un día (el envío pide otra); o muchas revisiones desde su conexión: al pago
           if ((r.status === 200 && r.j.ok) || (r.status === 422 && r.j.expired) || (r.status === 429 && r.j.busy)) return toPay();
-          // se agotó mientras llenaba: que elija otra cosa (todavía no pagó)
-          if (r.status === 422 && r.j.stock) { draftBlock('stock'); return noStock(r.j); }
+          // se agotó mientras llenaba: que elija otra cosa (todavía no pagó). (unión, revisión del envío) Quien ya vio la cuenta
+          // pudo haber pagado: sigue al pago (el pedido pagado entra igual, con el aviso «se agotó» para la vendedora)
+          if (r.status === 422 && r.j.stock) {
+            if (state.reached) return toPay();
+            draftBlock('stock');
+            return noStock(r.j);
+          }
           if (r.status === 422 && r.j.fields) {
             var marked = false;
             r.j.fields.forEach(function (k) {
@@ -2229,7 +2270,7 @@
       var courier = !!w && w.kind === 'courier';
       return { p: P, phone: f.phone.value.trim(), city: !w || courier ? null : w.id, offer: cfg.offers[state.offer].id,
         variant: size && size.value ? Number(size.value) : null, payment: paying(), courier: courier ? { state: w.state } : null,
-        hp: hp.value, ts: cfg.ts, sig: cfg.sig };
+        hp: hp.value, ts: cfg.ts, sig: cfg.sig, equipo: TEAM ? 1 : undefined }; // M1a (unión): el equipo no cuenta en el G1
     }
     // El paso 2: lo de su pedido, el monto, la cuenta, los pasos para pagar, la foto y el teléfono desde donde pagó. Lo del paso 1
     // queda guardado en este teléfono (2 horas, sin la foto) y el botón «atrás» del celular vuelve al paso 1
@@ -2302,7 +2343,8 @@
       try {
         var o = cfg.offers[state.offer], ow = cfg.offers[state.wanted];
         // shown: lo que vio al entrar a pagar (si volvió y ya era otro, lo de antes: así no se pierde con otra recarga)
-        store(KEEP_KEY, { at: Date.now(), stage: state.stage, shown: typeof state.seen === 'number' ? state.seen : totals().total, d: {
+        // contact: el WhatsApp de la regla 83, por si al volver no carga la configuración (start: nunca Releasit a quien ya vio la cuenta)
+        store(KEEP_KEY, { at: Date.now(), stage: state.stage, contact: cfg.contact || null, m: g4Seen(), shown: typeof state.seen === 'number' ? state.seen : totals().total, d: {
           name: f.name.value, phone: f.phone.value, offer: o ? o.id : null, wanted: ow ? ow.id : null, variant: size && size.value ? Number(size.value) : null,
           where: f.where.value, address: f.address.value, reference: f.reference.value, express: !!state.express, extra: !!state.extra, payment: state.payment,
           company: state.company, office: c.office ? c.office.value : '', missing: !!c.missing, office_text: c.officeText ? c.officeText.value : '',
@@ -2358,6 +2400,7 @@
           }
         }
         state.extra = !!d.extra;
+        g4Restore(r.m); // (unión) lo que ya contó la página de antes
         state.reached = true;
         started = true; // (revisión) ya empezó antes de ir al banco: «start» y el InitiateCheckout no salen otra vez
         update();
@@ -2377,24 +2420,37 @@
       var h = phoneMark(phone);
       var rec = store(SENT_KEY);
       if (rec && rec.h === h && Date.now() - rec.at < 864e5) return true;
-      store(SENT_KEY, { at: Date.now(), h: h });
+      store(SENT_KEY, { at: Date.now(), h: h, contact: cfg.contact || null });
       return false;
     }
-    function sentAge() {
+    function sentAge(phone) {
       if (!storable) return null;
       var rec = store(SENT_KEY);
       if (!rec || typeof rec.at !== 'number') return null;
       var age = Date.now() - rec.at;
       if (age >= 864e5 || age < -60000) { unstore(SENT_KEY); return null; }
-      return rec.h === phoneMark(f.phone.value) ? age : null;
+      return rec.h === phoneMark(phone !== undefined ? phone : f.phone.value) ? age : null;
     }
     // Lo mandó hace menos de 30 minutos: el servidor lo reconoce como el mismo pedido (un reenvío)
-    function recentSend() { var a = sentAge(); return a !== null && a < SAME_MS; }
+    function recentSend() { var a = sentAge(); return a !== null && a < SEND_MS; }
     // Lo mandó hace más de 30 minutos y no le llegó la respuesta: puede que ya haya entrado. (revisión) También sin «Tu WhatsApp»:
     // reenviarlo crearía otro pedido ya pagado
-    function maybeSent() { var a = sentAge(); return a !== null && a >= SAME_MS; }
+    function maybeSent() { var a = sentAge(); return a !== null && a >= SEND_MS; }
+    // (unión) un reenvío automático que ya llegaría tarde (LATE_MS): no se manda; el aviso «Puede que tu pedido ya haya entrado»
+    function tooLate(phone) { var a = sentAge(phone); return a !== null && a >= LATE_MS; }
+    function lateStop() {
+      busy(false);
+      draftHold(false);
+      showMaybeSent();
+      setButton();
+    }
     function showMaybeSent() {
-      if (!p2) return;
+      // (unión) fuera del paso 2 (o sin él) el aviso va donde se lee: debajo del botón
+      if (!p2 || state.stage !== 2) {
+        msg.textContent = t.pay_maybe_sent || t.send_failed;
+        showContact();
+        return;
+      }
       p2.maybe.textContent = t.pay_maybe_sent;
       p2.maybe.hidden = false;
       msg.textContent = '';
@@ -2431,9 +2487,11 @@
       // (revisión) y la entrada del paso 2 en el historial: así «atrás» después de «gracias» sale de la página a la primera
       if (!preview) { try { if (history.state && history.state.nvfPay) history.back(); } catch (e) { /* nada */ } }
       // .168: los eventos que dice el servidor (el "pedido hecho" siempre; el Purchase si sale al pedir). Píxel B: también en un
-      // «repetido» sin cambios (la respuesta del primero pudo no llegar), una sola vez por navegador y con el mismo eventID
+      // «repetido» (la respuesta del primero pudo no llegar), una sola vez por navegador y con el mismo eventID. (unión, revisión del
+      // envío) También en un «repetido» con cambios: en 2 pasos, al volver del banco la foto se sube otra vez (otra captura, otro
+      // monto u otro teléfono del pago = «con cambios») y, si la primera respuesta se perdió, el Purchase del navegador no salía
       var events = res.events || (res.event ? [{ name: 'Purchase', id: res.event.id, value: res.event.value, currency: res.event.currency, num_items: res.event.num_items }] : []);
-      if (!preview && (!res.duplicate || !res.changed)) fireEvents(events);
+      if (!preview) fireEvents(events);
       var paid = (res.payment || paying()) === 'pago_movil';
       var advisor = (res.payment || paying()) === 'asesora';
       // .242 (tienda-4): si lo volvió a enviar con algo distinto, lo guardamos y una asesora lo confirma por WhatsApp
@@ -2525,6 +2583,7 @@
       if (root === form && state.stage === 2) {
         if (document.visibilityState === 'hidden') {
           paso2('salio');
+          saveStep(); // (unión) con lo ya contado (la cuenta, la foto): si la página se recarga, no se cuenta otra vez
           flush();
           draftSend(true, null, true);
           return;
@@ -2603,6 +2662,34 @@
   }
 
   /* ---------- arranque ---------- */
+  // (unión, revisión del envío) Volvió del banco y la configuración no carga (mala señal) o el formulario se apagó: si en este
+  // teléfono quedó que ya vio la cuenta (nvf_p1_, 2 horas) o que mandó un pago móvil sin respuesta (nvf_envio_, 24 horas), pudo haber
+  // pagado. Releasit le haría un pedido al recibir sobre algo ya pagado: en su lugar, un aviso corto con el WhatsApp de la regla 83
+  // (guardado con lo suyo). Devuelve ese WhatsApp ({} si no se guardó) o null si no hay nada vigente
+  function paidPending() {
+    try {
+      var now = Date.now();
+      var k = store('nvf_p1_' + P), s = store('nvf_envio_' + P);
+      var kOk = !!k && typeof k.at === 'number' && now - k.at <= 2 * 3600 * 1000 && k.at - now <= 60000;
+      var sOk = !!s && typeof s.at === 'number' && now - s.at < 864e5 && s.at - now <= 60000;
+      if (!kOk && !sOk) return null;
+      var c = (kOk && k.contact) || (sOk && s.contact) || null;
+      return c && c.number ? c : {};
+    } catch (e) { return null; }
+  }
+  function pendingNotice(mount, contact) {
+    try {
+      hideReleasit();
+      var text = 'No pudimos cargar el formulario. Si ya hiciste tu pago, no lo hagas otra vez: escríbenos por WhatsApp'
+        + (contact.text ? ' al ' + contact.text : '') + ' con la foto de tu pago y te decimos si ya tenemos tu pedido.';
+      var box = el('div', { class: 'nvf-notice nvf-contact-box', role: 'status' }, [el('div', { text: text })]);
+      if (contact.number) {
+        box.appendChild(el('a', { class: 'nvf-contact', href: 'https://wa.me/' + String(contact.number).replace(/\D+/g, ''), target: '_blank',
+          rel: 'noopener', text: 'Escribir por WhatsApp' }));
+      }
+      mount.appendChild(box);
+    } catch (e) { /* nada */ }
+  }
   function start() {
     var mount = document.getElementById('nuviora-pedido');
     if (!mount) {
@@ -2616,7 +2703,11 @@
     Promise.race([fetch(url).then(function (r) { if (!r.ok) throw new Error('status ' + r.status); return r.json(); }), timeout])
       .then(function (c) {
         clearTimeout(timer);
-        if (!c || !c.enabled || !c.offers || !c.offers.length || !c.cities) return; // apagado: queda Releasit
+        if (!c || !c.enabled || !c.offers || !c.offers.length || !c.cities) { // apagado: queda Releasit
+          var pend = PREVIEW ? null : paidPending();
+          if (pend) pendingNotice(mount, pend); // (unión) salvo a quien pudo haber pagado
+          return;
+        }
         // .172: sin stock en ninguna parte no sale nada, ni Releasit (dueño: "no sale agotado ni nada")
         // M1a (G2): las visitas que no vieron el formulario
         if (c.available === false && !PREVIEW) { cfg = c; hideReleasit(); once('carga:agotado'); return; }
@@ -2632,7 +2723,12 @@
         }
         chatStart(); // el chat en las landings: solo con el formulario ya dibujado
       })
-      .catch(function () { clearTimeout(timer); fallback('load'); });
+      .catch(function () {
+        clearTimeout(timer);
+        var pend = PREVIEW ? null : paidPending();
+        if (pend) { pendingNotice(mount, pend); return; } // (unión) quien pudo haber pagado: nunca Releasit
+        fallback('load');
+      });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();

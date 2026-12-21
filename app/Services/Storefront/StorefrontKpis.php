@@ -106,7 +106,7 @@ class StorefrontKpis
      * El formulario en 2 pasos (2C): lo que pasa en «Realiza tu pago» (los paso2:* de StorefrontController::EVENTS, cada uno una
      * vez por página), para la nota del embudo. Vacío mientras nadie llegó al paso 2. «Se fueron sin confirmar» es una resta
      * entre contadores sueltos (llegaron − recargaron − confirmaron − mandaron sin pagar ahora: la página recargada vuelve a
-     * contar «llegaron»): da una idea. Es detalle extra del paso 2: el G4 del M1a (pago:*, envio:*) sigue prendido también en 2
+     * contar «llegaron»; una página que confirmó en el paso 2 no cuenta además «mandaron sin pagar ahora»): da una idea. Es detalle extra del paso 2: el G4 del M1a (pago:*, envio:*) sigue prendido también en 2
      * pasos y el antes y el después se comparan con él (pago:ahora con pago:ahora; paso2:continuar NO es pago:ahora, ni
      * paso2:confirmo_sin_pago es envio:al_recibir_tras_ahora). En una página de 2 pasos sí coinciden paso2:confirmo:* con
      * envio:ahora:*, paso2:foto con pago:foto_ok y paso2:sin_cuenta con pago:sin_cuenta (StorefrontController::EVENTS).

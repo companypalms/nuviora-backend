@@ -206,7 +206,7 @@ test('2 pasos: la cuenta que sigue sin cargar al confirmar o al irse cuenta pago
   assert.deepEqual(p.sent, ['pago:sin_cuenta', 'paso2:sin_cuenta']);
 });
 
-test('2 pasos: el envío cuenta intento y errores en el paso 2, no en «CONTINUAR AL PAGO»; restoreStep no cuenta el lugar ni un «heredado»', () => {
+test('2 pasos: el envío cuenta el intento en el paso 2 (no en «CONTINUAR AL PAGO»); los errores, en los dos pasos; restoreStep no cuenta el lugar ni un «heredado»', () => {
   const submit = cut("    form.addEventListener('submit', function (e) {", '    // M1a (G4): el camino del pago');
   const stage1 = submit.indexOf('if (two && state.stage === 1) {');
   const intento = submit.indexOf("once('envio:intento');");
@@ -217,4 +217,58 @@ test('2 pasos: el envío cuenta intento y errores en el paso 2, no en «CONTINUA
   const restore = cut('    function restoreStep() {', '    // El envío con pago móvil que quedó sin respuesta');
   assert.match(restore, /pickWhere\(true\)/);
   assert.match(restore, /tappedNow = true/);
+});
+
+// La unión, revisión de los contadores y del envío
+test('unión: al volver del banco con la página recargada, lo ya contado de la cuenta y la foto no se cuenta otra vez', () => {
+  // la página de antes: lo que guarda con lo del paso 1 (solo los G4 de la cuenta y la foto; pago:ahora no lo vuelve a contar
+  // restoreStep por tappedNow)
+  const kept = new Function(`var sent = []; function track(k) { sent.push(k); } ${onceBlock}
+    once('pago:vio_datos:domicilio'); once('pago:foto_ok'); once('pago:ahora'); once('error:name'); return g4Seen();`)();
+  assert.deepEqual(kept.sort(), ['pago:foto_ok', 'pago:vio_datos:domicilio']);
+  // la página recargada: lo guardado no se cuenta otra vez (y algo que no es de la lista no se restaura)
+  const sent = new Function('list', `var sent = []; function track(k) { sent.push(k); } ${onceBlock}
+    g4Restore(list); g4Restore('nada'); g4Restore(['pago:ahora', 'otra']);
+    once('pago:vio_datos:domicilio'); once('pago:foto_ok'); once('pago:sin_cuenta'); once('pago:ahora');
+    return sent;`)(kept);
+  assert.deepEqual(sent, ['pago:sin_cuenta', 'pago:ahora']);
+  const restore = cut('    function restoreStep() {', '    // El envío con pago móvil que quedó sin respuesta');
+  assert.ok(restore.indexOf('g4Restore(r.m)') > 0 && restore.indexOf('g4Restore(r.m)') < restore.indexOf('goPay('), 'restoreStep restaura lo contado antes de ir al paso 2');
+  assert.match(cut('    function saveStep() {', '    // Volvió del banco'), /m: g4Seen\(\)/);
+});
+
+test('unión: confirmo_sin_pago no se cuenta si esta página ya confirmó en el paso 2; la revisión lleva la marca del equipo', () => {
+  const submit = cut("    form.addEventListener('submit', function (e) {", '    // M1a (G4): el camino del pago');
+  assert.match(submit, /else if \(state\.reached && !paso2Seen\['confirmo:domicilio'\] && !paso2Seen\['confirmo:encomienda'\]\) paso2\('confirmo_sin_pago'\)/);
+  assert.match(cut('    function checkBody() {', '    // El paso 2:'), /equipo: TEAM \? 1 : undefined/);
+});
+
+test('unión: quien ya vio la cuenta puede seguir pagando ahora aunque se haya agotado; con la marca vieja no se envía con ninguna forma de pago', () => {
+  assert.match(src, /function canPayNow\(\) \{ return PREVIEW_PAY \|\| stocked\(\) \|\| !!state\.receipt \|\| state\.reached; \}/);
+  const submit = cut("    form.addEventListener('submit', function (e) {", '    // M1a (G4): el camino del pago');
+  assert.match(submit, /\n\s+if \(maybeSent\(\)\) \{\n\s+showMaybeSent\(\);/);
+  const check = cut('    function goPay(shown) {', '    // Lo que pregunta la revisión');
+  assert.match(check, /if \(r\.status === 422 && r\.j\.stock\) \{\n\s+if \(state\.reached\) return toPay\(\);/);
+});
+
+test('unión: si la configuración no carga y en el teléfono quedó que ya vio la cuenta o mandó un pago, no sale Releasit', () => {
+  const block = cut('  function paidPending() {', '  function start() {');
+  const mk = (stored) => new Function('stored', `var P = '7'; var mounted = [], hid = 0;
+    function store(k) { return stored[k] || null; } function hideReleasit() { hid++; }
+    function el(tag, attrs, kids) { return { tag: tag, attrs: attrs, kids: kids || [], appendChild: function (x) { this.kids.push(x); } }; }
+    ${block}
+    var pend = paidPending();
+    if (pend) pendingNotice({ appendChild: function (x) { mounted.push(x); } }, pend);
+    return { pend: pend, mounted: mounted, hid: hid };`)(stored);
+  assert.equal(mk({}).pend, null);
+  assert.equal(mk({ nvf_p1_7: { at: Date.now() - 3 * 3600 * 1000 } }).pend, null); // vencido
+  const k = mk({ nvf_p1_7: { at: Date.now() - 60000, contact: { number: '+58 414-1234567', text: '0414 1234567' } } });
+  assert.equal(k.hid, 1);
+  assert.equal(k.mounted.length, 1);
+  assert.equal(k.mounted[0].kids[1].attrs.href, 'https://wa.me/584141234567');
+  const s = mk({ nvf_envio_7: { at: Date.now() - 5 * 3600 * 1000, h: 'x' } });
+  assert.deepEqual(s.pend, {});
+  assert.equal(s.mounted[0].kids.length, 1); // sin WhatsApp guardado: solo el aviso
+  const start = cut('  function start() {', '  if (document.readyState');
+  assert.match(start, /var pend = PREVIEW \? null : paidPending\(\);\n\s+if \(pend\) \{ pendingNotice\(mount, pend\); return; \}[^\n]*\n\s+fallback\('load'\);/);
 });

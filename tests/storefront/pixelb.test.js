@@ -26,8 +26,11 @@ function page(payment, responses, opts = {}) {
   let now = 0, seq = 0;
   const timers = [];
   const storage = opts.storage || new Map();
+  const base = Date.now();
   const env = {
     log,
+    // el reloj de la página (Date.now) sigue al reloj falso: así se prueban los minutos de la marca del envío
+    Date: { now: () => base + now },
     setTimeout: (f, ms) => { const id = ++seq; timers.push({ id, at: now + ms, f, ms }); return id; },
     clearTimeout: (id) => { const i = timers.findIndex((x) => x.id === id); if (i >= 0) timers.splice(i, 1); },
     fetch: (url, o) => {
@@ -43,13 +46,14 @@ function page(payment, responses, opts = {}) {
     },
     window: { AbortController, localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: (k) => storage.delete(k) } },
     form: opts.brokenForm ? null : { parentNode: { replaceChild: () => { log.done++; } } },
+    reached: !!opts.reached,
   };
   const api = new Function('env', 'payment', `
-    var log = env.log, setTimeout = env.setTimeout, clearTimeout = env.clearTimeout, fetch = env.fetch, window = env.window;
+    var log = env.log, setTimeout = env.setTimeout, clearTimeout = env.clearTimeout, fetch = env.fetch, window = env.window, Date = env.Date;
     var form = env.form, root = null, location = { href: '' };
     var BASE = 'x', P = '1', RATE = 1, PAGE_PRICE = 1, cfgAt = 0, PREVIEW = false;
     var cfg = { pixel: { content_id: 'c' }, contact: null };
-    var t = { send_failed: 'FALLO', send_busy: 'OCUPADO' };
+    var t = { send_failed: 'FALLO', send_busy: 'OCUPADO', pay_maybe_sent: 'QUIZAS' };
     var btn = { disabled: true }, msg = { textContent: '', parentNode: { insertBefore: function () {} } };
     function el() { return { appendChild: function () {}, scrollIntoView: function () {}, addEventListener: function () {} }; }
     function giveUp() { log.giveUp++; } function draftHold() {} function draftBlock() {} function draftStop() {}
@@ -59,10 +63,11 @@ function page(payment, responses, opts = {}) {
     var _stuck = null;
     // Lo mínimo del formulario en 2 pasos (2B) que usa el envío: el botón ocupado (busy) y la marca del envío con pago móvil sin
     // respuesta (sentMark, en este almacenamiento), un solo mecanismo con el 409 del Píxel B
-    var state = { stage: 1, sending: false, checking: false, reached: false, where: null };
+    var state = { stage: 1, sending: false, checking: false, reached: !!env.reached, where: null };
     var twoReady = false, storable = true, p2 = null, pm = null;
-    var KEEP_KEY = 'nvf_p1_1', SENT_KEY = 'nvf_envio_1', SAME_MS = 30 * 60 * 1000;
+    var KEEP_KEY = 'nvf_p1_1', SENT_KEY = 'nvf_envio_1', SAME_MS = 30 * 60 * 1000, SEND_MS = 25 * 60 * 1000, LATE_MS = 28 * 60 * 1000;
     function busy(on) { state.sending = on; btn.disabled = on; }
+    function setButton() {}
     function store(k, v) {
       if (v === undefined) { var x = window.localStorage.getItem(k); return x ? JSON.parse(x) : null; }
       window.localStorage.setItem(k, JSON.stringify(v));
@@ -214,8 +219,10 @@ test('el píxel: el pedido nuevo dispara sus dos eventos; un «repetido» en el 
   assert.equal(again.log.done, 1);
 });
 
-test('el píxel: un «repetido» con cambios no dispara nada; sin cambios, en otro navegador, sí (el mismo eventID)', async () => {
-  assert.deepEqual((await run('contra_entrega', [dup(true)])).log.pixels, []);
+// (unión, revisión del envío) también con cambios: en 2 pasos la foto se vuelve a subir al volver del banco y el servidor contesta
+// «con cambios»; si la primera respuesta se perdió, el Purchase del navegador no salía (el mismo eventID: Meta cuenta uno)
+test('el píxel: un «repetido» con o sin cambios, en otro navegador, dispara sus eventos (el mismo eventID)', async () => {
+  assert.deepEqual((await run('contra_entrega', [dup(true)])).log.pixels, ['AddPaymentInfo:nuv-pedido-1', 'Purchase:nuv-web-1']);
   assert.deepEqual((await run('contra_entrega', [dup(false)])).log.pixels, ['AddPaymentInfo:nuv-pedido-1', 'Purchase:nuv-web-1']);
 });
 
@@ -305,4 +312,42 @@ test('2B + Píxel B: al recibir no se marca nada (el formulario en 2 pasos es so
   await p.settle();
   assert.equal(p.sentMark(), null);
   assert.equal(p.log.done, 1);
+});
+
+// La unión, revisión del envío
+test('unión: quien ya vio la cuenta (reached) y lo manda al recibir nunca va a Releasit (500 cuatro veces, 429 busy)', async () => {
+  const e = { status: 500, j: {} };
+  const p = await run('contra_entrega', [e, e, e, e], { reached: true });
+  assert.equal(p.log.giveUp, 0);
+  assert.equal(p.stuckCount(), 1);
+  const b = await run('asesora', [{ status: 429, j: { ok: false, busy: true } }], { reached: true });
+  assert.equal(b.log.giveUp, 0);
+  assert.equal(b.msg.textContent, 'OCUPADO');
+});
+
+test('unión: un reenvío automático que llegaría pasados los 28 minutos de la marca no se manda («Puede que tu pedido ya haya entrado»)', async () => {
+  const storage = new Map();
+  // la marca del primer envío de este WhatsApp, de hace 27 minutos y 59 segundos
+  storage.set('nvf_envio_1', JSON.stringify({ at: Date.now() - (28 * 60 - 1) * 1000, h: 'h04141234567' }));
+  const p = await run('pago_movil', ['net', fresh()], { storage });
+  assert.equal(p.log.calls, 1); // el reintento (1,5 segundos después) ya no sale
+  assert.equal(p.log.done, 0);
+  assert.equal(p.msg.textContent, 'QUIZAS');
+  assert.notEqual(p.sentMark(), null);
+  const early = await run('pago_movil', ['net', fresh()], { storage: new Map([['nvf_envio_1', JSON.stringify({ at: Date.now() - 20 * 60 * 1000, h: 'h04141234567' })]]) });
+  assert.equal(early.log.calls, 2);
+  assert.equal(early.log.done, 1);
+});
+
+test('unión: después de un 409, un «no» de adentro del candado (tope, agotado) borra la marca de esta tanda; uno de afuera (un dato) no', async () => {
+  const tope = await run('pago_movil', [s409, { status: 429, j: { ok: false, limit: true, message: 'TOPE' } }]);
+  assert.equal(tope.sentMark(), null);
+  const agotado = await run('pago_movil', ['net', { status: 422, j: { ok: false, fields: ['where'], stock: true } }]);
+  assert.equal(agotado.sentMark(), null);
+  const dato = await run('pago_movil', [s409, { status: 422, j: { ok: false, fields: ['receipt'] } }]);
+  assert.notEqual(dato.sentMark(), null);
+  // una marca de antes (otra tanda) se queda aunque el tope diga que no
+  const storage = new Map([['nvf_envio_1', JSON.stringify({ at: Date.now() - 60 * 1000, h: 'h04141234567' })]]);
+  const vieja = await run('pago_movil', [{ status: 429, j: { ok: false, limit: true, message: 'TOPE' } }], { storage });
+  assert.notEqual(vieja.sentMark(), null);
 });

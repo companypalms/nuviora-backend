@@ -3367,6 +3367,25 @@ describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
         expect(revisar2a($this, ['phone' => '04121112233'])->assertStatus(429)->json('message'))->toBe(App\Services\Storefront\StorefrontOrders::LIMIT_DAY);
     });
 
+    it('G1 (unión): un «no» de la revisión cuenta como el del pedido (el tope con su nombre de verdad), una vez por página; el equipo no', function () {
+        horaDeTrabajo168();
+        foreach (range(1, 3) as $i) {
+            enviar164($this)->assertOk();
+            $this->travel(31)->minutes();
+        }
+        $ts = now()->subSeconds(20)->timestamp;
+        $sig = StorefrontRules::sign($ts, (string) config('app.key'));
+        revisar2a($this, ['ts' => $ts, 'sig' => $sig, 'equipo' => 1])->assertStatus(429);
+        expect(contadoM1a())->toBe([]);
+
+        // al cliente, el mismo texto para los dos topes; en el G1, el tope del teléfono
+        expect(revisar2a($this, ['ts' => $ts, 'sig' => $sig])->assertStatus(429)->json('message'))->toBe(App\Services\Storefront\StorefrontOrders::LIMIT_DAY);
+        // el pedido de la misma página rechazado por lo mismo no suma otra vez
+        enviar164($this, ['ts' => $ts, 'sig' => $sig])->assertStatus(429);
+        revisar2a($this, ['phone' => '0212-555', 'ts' => $ts, 'sig' => $sig])->assertStatus(422);
+        expect(contadoM1a())->toBe(['falla:dato:phone' => 1, 'falla:tope_telefono' => 1]);
+    });
+
     it('no le cuenta a un extraño si ese teléfono pidió hace poco: responde lo mismo que con un teléfono nuevo', function () {
         enviar164($this)->assertOk();
         $this->travel(5)->minutes();
@@ -3396,15 +3415,16 @@ describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
             ->and(revisar2a($this, ['variant' => 70])->assertOk()->json('ok'))->toBeTrue();
     });
 
-    it('se agotó en su ciudad: se lo dice antes de pagar (aunque al confirmar el pagado entraría igual), sin contarlo como agotado', function () {
+    it('se agotó en su ciudad: se lo dice antes de pagar (aunque al confirmar el pagado entraría igual), sin contarlo como agotado (solo en el G1)', function () {
         foreach ([120, 121, 130] as $w) {
             stock172($w, 0);
         }
         Illuminate\Support\Facades\Cache::flush();
 
         $r = revisar2a($this)->assertStatus(422);
+        // (unión) el «no» de la revisión cuenta en el G1 del M1a (falla:agotado), como el del pedido; lo agotado (plan de compras), no
         expect($r->json())->toMatchArray(['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => 'Distrito Capital'])
-            ->and(DB::table('storefront_events')->count())->toBe(0);
+            ->and(contadoM1a())->toBe(['falla:agotado' => 1]);
     });
 
     it('tiene su propio tope por conexión, que la tienda puede leer', function () {
@@ -3547,7 +3567,7 @@ describe('2B (revisión): volver del banco, lo guardado y el monto que vio', fun
 
     it('lo guardado del formulario vence solo (también el de otros productos) y la marca del envío no se borra con un 5xx', function () {
         expect($this->js)->toContain("/^nvf_(p1|envio)_/")
-            ->and(funcion2b($this->js, 'send'))->toContain('r.status >= 400 && r.status < 500) unstore(SENT_KEY)')
+            ->and(funcion2b($this->js, 'send'))->toContain('r.status >= 400 && r.status < 500 && ((!hadSent && !landed) || (ownMark && decided))) unstore(SENT_KEY)')
             // sin «Tu WhatsApp» tampoco se reenvía después de 30 minutos
             ->and(funcion2b($this->js, 'maybeSent'))->not->toContain('cfg.contact')
             // «atrás» después de «gracias» no queda en la entrada del paso 2
@@ -3670,7 +3690,7 @@ describe('2C: el embudo del paso 2 y el borrador que llegó al pago', function (
             ->and(funcion2b($this->js, 'noAccount'))->toContain("once('pago:sin_cuenta');")->toContain("if (state.stage === 2) paso2('sin_cuenta');")
             ->and($this->js)->toContain("paso2('continuar'); // 2C")
             ->and(strpos($this->js, "paso2('continuar');"))->toBeLessThan(strpos($this->js, "        goPay();\n"))
-            ->and($this->js)->toContain("else if (state.reached) paso2('confirmo_sin_pago');")
+            ->and($this->js)->toContain("else if (state.reached && !paso2Seen['confirmo:domicilio'] && !paso2Seen['confirmo:encomienda']) paso2('confirmo_sin_pago');")
             // en la vista previa no se cuenta nada
             ->and(funcion2b($this->js, 'track'))->toContain('if (PREVIEW) return;');
     });

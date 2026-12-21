@@ -110,7 +110,12 @@ class StorefrontController extends Controller
      *    (pago:ahora con pago:ahora); los paso2:* (EVENTS) son detalle extra del paso 2. Diferencias en 2 pasos: la cuenta carga
      *    recién en el paso 2 (pago:vio_datos = «llegó al paso 2 y vio la cuenta»), la foto solo se sube ahí, y envio:intento es el
      *    primer «Confirmar pedido» del paso 2 («CONTINUAR AL PAGO» no es un envío: es paso2:continuar); error:<campo> cuenta en
-     *    los dos pasos (también payer_phone).
+     *    los dos pasos (también payer_phone). Ojo con envio:intento (G2): en un paso cuenta el primer toque del botón aunque tenga
+     *    errores; en 2 pasos, los toques de «CONTINUAR AL PAGO» con errores o que no pasan la revisión nunca lo son. No mide lo
+     *    mismo: decidir con el dueño antes de que un reporte lo use para el antes y el después. Si la página se recarga al volver
+     *    del banco, pago:vio_datos, pago:foto_ok, pago:foto_mala y pago:sin_cuenta no se cuentan otra vez (la página guarda lo ya
+     *    contado con lo del paso 1, 2 horas), como lugar:* y pago:ahora. En 2 pasos, los rechazos de tienda/revisar también
+     *    cuentan en el G1 (falla:*), una vez por página y tipo con los del pedido.
      *  Los G1 (falla:*) cuentan una vez por página (firma) y tipo, y los G2 una vez por página: no se suman entre sí como si
      *  fueran «motivos» (el B3 y el M1b no los suman). Un mismo hecho puede estar en los dos: una firma vieja que rechaza el
      *  servidor es falla:firma_vieja y además envio:firma_nueva.
@@ -184,7 +189,8 @@ class StorefrontController extends Controller
     }
 
     /**
-     * M1a (G1): el motivo de un pedido que no entró, desde su respuesta (así el pedido no cambia): falla:apagado (el formulario
+     * M1a (G1): el motivo de un pedido que no entró (o, en 2 pasos, de una revisión de tienda/revisar que dijo que no entraría),
+     * desde su respuesta (así el pedido no cambia): falla:apagado (el formulario
      * no está en ese producto), falla:robot, falla:firma_vieja, falla:dato:<campo> (uno por campo), falla:agotado,
      * falla:extra_agotada, falla:oferta (la oferta, la talla o la ciudad ya no existen), falla:tope_telefono y falla:tope_dia.
      * No se cuentan: el 409 «ya lo estamos guardando» (el envío que lo guarda ya cuenta), ni un error del servidor (la página lo
@@ -207,7 +213,8 @@ class StorefrontController extends Controller
         $fields = is_array($j['fields'] ?? null) ? array_map('strval', $j['fields']) : [];
         $kinds = match (true) {
             $status === 404 => ['falla:apagado'],
-            $status === 429 && !empty($j['limit']) => [($j['message'] ?? '') === StorefrontOrders::LIMIT_PHONE ? 'falla:tope_telefono' : 'falla:tope_dia'],
+            $status === 429 && !empty($j['limit']) => [(string) $request->attributes->get('nvf_limit', $j['message'] ?? '') === StorefrontOrders::LIMIT_PHONE
+                ? 'falla:tope_telefono' : 'falla:tope_dia'],
             $status !== 422 => [],
             !empty($j['expired']) => ['falla:firma_vieja'],
             !empty($j['extra_stock']) => ['falla:extra_agotada'],
@@ -379,9 +386,23 @@ class StorefrontController extends Controller
      * PAGO», ¿su pedido entraría? Mira, sin crear ni guardar nada, lo mismo que el pedido: el formulario prendido en ese producto,
      * la firma del formulario (la misma), los topes (3 pedidos por teléfono en 24 horas y el del día) y si todavía hay en su
      * ciudad (o en la de las encomiendas). Responde como el pedido (404/422/429 con lo mismo adentro) para que la página lo
-     * trate igual; si entraría, {ok: true}. Con su propio tope por conexión (tienda-revisar). No cuenta nada en el embudo.
+     * trate igual; si entraría, {ok: true}. Con su propio tope por conexión (tienda-revisar). No cuenta nada en el embudo; el
+     * rechazo sí cuenta en el G1 del M1a (failure, como el pedido): en 2 pasos, quien paga ahora recibe aquí los rechazos que en
+     * un paso le daría el pedido. failure() cuenta cada tipo una vez por página: si la revisión y después el pedido rechazan por lo
+     * mismo, suma uno solo.
      */
     public function check(Request $request, StorefrontOrders $orders): Response
+    {
+        $response = $this->review($request, $orders);
+        if ($response->getStatusCode() !== 200) {
+            rescue(fn () => $this->failure($request, $response), null, true);
+        }
+
+        return $response;
+    }
+
+    /** Lo que hace la revisión (check), sin cambios. */
+    private function review(Request $request, StorefrontOrders $orders): Response
     {
         $in = self::body($request);
         $product = $this->catalog->product((string) ($in['p'] ?? ''));
@@ -419,6 +440,9 @@ class StorefrontController extends Controller
                 'offer' => !empty($in['offer']) ? (int) $in['offer'] : null, 'variant' => !empty($in['variant']) ? (int) $in['variant'] : null,
                 'courier' => $courier ?: null, 'payment' => $payment]);
         } catch (StorefrontLimit $e) {
+            // M1a (G1): cuál tope fue de verdad (al cliente no se le dice: los dos responden lo mismo), solo para failure()
+            $request->attributes->set('nvf_limit', $e->getPrevious()?->getMessage() ?? $e->getMessage());
+
             return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
         } catch (\App\Services\Storefront\StorefrontNoStock $e) {
             return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city, 'courier' => $courier], 422);
