@@ -2981,9 +2981,65 @@ describe('M1a: los contadores de la medición (G1 a G5 y ?nvf_equipo=1)', functi
         StorefrontCatalog::saveSettings(['enabled' => false]);
         enviar164($this)->assertStatus(404);
 
+        // falla:robot: el campo escondido y la firma falsa desde la misma conexión, una vez
         expect(contadoM1a())->toBe(['falla:apagado' => 1, 'falla:dato:address' => 1, 'falla:dato:name' => 1, 'falla:dato:phone' => 1,
-            'falla:firma_vieja' => 1, 'falla:oferta' => 1, 'falla:robot' => 2])
+            'falla:firma_vieja' => 1, 'falla:oferta' => 1, 'falla:robot' => 1])
             ->and(Order::count())->toBe(0);
+    });
+
+    it('G1 (revisión): un reintento automático de la página (intento > 0) y una firma que sigue vieja después de renovarla no suman otra vez', function () {
+        enviar164($this, ['phone' => '0212-5551234', 'intento' => 0])->assertStatus(422);
+        Illuminate\Support\Facades\Cache::flush(); // sin lo de «una vez por página»: lo que frena es el intento
+        enviar164($this, ['phone' => '0212-5551234', 'intento' => 1])->assertStatus(422);
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+        enviar164($this, ['intento' => 0])->assertStatus(404);
+        Illuminate\Support\Facades\Cache::flush();
+        enviar164($this, ['intento' => 1])->assertStatus(404);
+        StorefrontCatalog::saveSettings(['enabled' => true]);
+        $old = now()->subSeconds(86401)->timestamp;
+        enviar164($this, ['ts' => $old, 'sig' => StorefrontRules::sign($old, (string) config('app.key')), 'renovada' => 1])->assertStatus(422)->assertJson(['expired' => true]);
+
+        expect(contadoM1a())->toBe(['falla:apagado' => 1, 'falla:dato:phone' => 1]);
+    });
+
+    it('G1 (revisión): contra los inflados, cada motivo una vez por página (firma y conexión); falla:robot y falla:apagado una vez por conexión en el día', function () {
+        foreach (range(1, 3) as $i) {
+            enviar164($this, ['phone' => '0212-5551234'])->assertStatus(422);
+            enviar164($this, ['hp' => 'http://spam', 'sig' => 'falsa-' . $i])->assertStatus(422);
+        }
+        // otra página (otra firma) desde la misma conexión: su dato mal sí cuenta; el robot no
+        $ts = now()->subSeconds(20)->timestamp;
+        enviar164($this, ['phone' => '0212-5551234', 'ts' => $ts, 'sig' => StorefrontRules::sign($ts, (string) config('app.key'))])->assertStatus(422);
+        enviar164($this, ['hp' => 'http://spam', 'ts' => $ts])->assertStatus(422);
+        expect(contadoM1a())->toBe(['falla:dato:phone' => 2, 'falla:robot' => 1]);
+
+        // otra conexión
+        $this->withServerVariables(['REMOTE_ADDR' => '10.9.9.9']);
+        enviar164($this, ['hp' => 'http://spam'])->assertStatus(422);
+        enviar164($this, ['phone' => '0212-5551234'])->assertStatus(422);
+        expect(contadoM1a())->toBe(['falla:dato:phone' => 3, 'falla:robot' => 2]);
+        // otro día, otra vez
+        $this->travel(1)->days();
+        $ts = now()->subSeconds(20)->timestamp;
+        enviar164($this, ['hp' => 'http://spam', 'ts' => $ts, 'sig' => StorefrontRules::sign($ts, (string) config('app.key'))])->assertStatus(422);
+        expect(DB::table('storefront_events')->where('kind', 'falla:robot')->sum('count'))->toBe(3);
+    });
+
+    it('G1 (revisión): si contar falla, el pedido contesta exactamente igual', function () {
+        $bad = enviar164($this, ['phone' => '0212-5551234']);
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+        $off = enviar164($this);
+        StorefrontCatalog::saveSettings(['enabled' => true]);
+        Illuminate\Support\Facades\Cache::flush();
+        Illuminate\Support\Facades\Schema::rename('storefront_events', 'storefront_events_rota');
+
+        $bad2 = enviar164($this, ['phone' => '0212-5551234']);
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+        $off2 = enviar164($this);
+
+        expect($bad2->getStatusCode())->toBe(422)->and($bad2->json())->toBe($bad->json())
+            ->and($off2->getStatusCode())->toBe(404)->and($off2->json())->toBe($off->json());
+        Illuminate\Support\Facades\Schema::rename('storefront_events_rota', 'storefront_events');
     });
 
     it('G1: los topes del teléfono (3 en 24 horas) y del día, cada uno con su nombre', function () {
@@ -3068,6 +3124,18 @@ describe('M1a: los contadores de la medición (G1 a G5 y ?nvf_equipo=1)', functi
             $prefix = preg_replace('/(domicilio|encomienda|carga|dibujo|envio)$/', '', $kind);
             $built = $prefix !== $kind && in_array($prefix, $literals, true);
             expect(in_array($kind, $literals, true) || $built)->toBeTrue("la página no manda {$kind}");
+        }
+        // Revisión: los pedazos que arma la página también se revisan (un error de escritura en el mapa de Releasit o en place()
+        // pasaría la revisión de arriba solo por el comienzo)
+        expect(preg_match("/once\('releasit:' \+ \(\{([^}]*)\}\[reason\] \|\| '([a-z]+)'\)\)/", $js, $map))->toBe(1);
+        preg_match_all("/(\w+): '([a-z_]+)'/", $map[1], $pairs, PREG_SET_ORDER);
+        $reasons = collect($pairs)->mapWithKeys(fn ($x) => [$x[1] => $x[2]]);
+        preg_match_all("/fallback\('([a-z]+)'\)/", $js, $called);
+        expect($reasons->keys()->all())->toEqualCanonicalizing(array_unique($called[1]))
+            ->and(array_map(fn ($v) => "releasit:{$v}", [...$reasons->values()->all(), $map[2]]))->each->toBeIn($measure);
+        expect(preg_match("/function place\(k\) \{ return k === 'courier' \? '([a-z]+)' : '([a-z]+)'; \}/", $js, $pl))->toBe(1);
+        foreach ([$pl[1], $pl[2]] as $where) {
+            expect(["lugar:{$where}", "pago:vio_datos:{$where}", "envio:ahora:{$where}"])->each->toBeIn($measure);
         }
         // los campos que la página marca con error (bad) están todos en la lista
         preg_match_all("/errors\.push\(\['([a-z_]+)'/", $js, $bad);

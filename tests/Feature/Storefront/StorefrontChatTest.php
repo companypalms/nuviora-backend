@@ -412,6 +412,22 @@ describe('La pregunta (POST /tienda/chat)', function () {
         chatPreguntar($this, ['sig' => 'falsa'])->assertStatus(422);
     });
 
+    it('M1a: la pregunta del equipo (?nvf_equipo=1) se contesta igual pero no se cuenta (ni chat_ask ni chat_espera); la ventanita lleva la marca', function () {
+        Http::fake(['api.openai.com/*' => Http::response(chatIa('Hoy cuesta 8.394 Bs', true)), 'solobrillo.com/*' => Http::response('<html></html>')]);
+        $html = $this->get('/tienda/chat?p=7558816&v=vchat12345&equipo=1&o=' . urlencode('https://solobrillo.com'))->assertOk()->getContent();
+        expect($html)->toContain('"equipo":true');
+        expect($this->get('/tienda/chat?p=7558816&v=vchat12345&o=' . urlencode('https://solobrillo.com'))->getContent())->toContain('"equipo":false');
+
+        chatPreguntar($this, ['equipo' => 1])->assertOk();
+        foreach (range(1, 10) as $i) {
+            chatPreguntar($this, ['sig' => 'falsa', 'equipo' => 1], '10.0.0.3');
+        }
+        chatPreguntar($this, ['sig' => 'falsa', 'equipo' => 1], '10.0.0.3')->assertStatus(429);
+
+        expect(DB::table('storefront_events')->whereIn('kind', ['chat_ask', 'chat_espera'])->count())->toBe(0)
+            ->and(StoreChatConversation::count())->toBe(1);
+    });
+
     it('tienda-21: y 100 por hora desde una misma conexión', function () {
         foreach (range(1, 10) as $minute) {
             foreach (range(1, 10) as $i) {

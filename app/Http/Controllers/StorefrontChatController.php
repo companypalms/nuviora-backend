@@ -58,6 +58,8 @@ class StorefrontChatController extends Controller
         $ts = now()->timestamp;
         $config = [
             'p' => (string) $product->product_id, 'v' => $visitor, 'o' => $origin, 'preview' => $preview,
+            // M1a: la landing abierta con ?nvf_equipo=1 (el equipo probando): sus preguntas no se cuentan (chat_ask ni chat_espera)
+            'equipo' => $request->query('equipo') === '1',
             'tasa' => is_numeric($rate) ? (string) $rate : '', 'url' => $url,
             'ts' => $ts, 'sig' => StorefrontRules::sign($ts, (string) config('app.key')), 'wait' => StorefrontRules::MIN_SECONDS,
             'product' => StoreChatFacts::name($product),
@@ -112,7 +114,9 @@ class StorefrontChatController extends Controller
             // sin ficha, sin IA, o se apagó mientras preguntaba: al cliente, nunca el motivo (es para el dueño)
             return response()->json(['ok' => false, 'off' => true], $e->getStatusCode() === 422 ? 422 : 404, ['Cache-Control' => 'no-store']);
         }
-        rescue(fn () => self::count((int) $product->id, 'chat_ask'), null, true);
+        if (empty($in['equipo'])) {
+            rescue(fn () => self::count((int) $product->id, 'chat_ask'), null, true);
+        }
         rescue(fn () => $this->widget->afterAnswer($now), null, true);
 
         // solo lo que lee el cliente: nunca lo que la revisión frenó ni por qué
@@ -128,8 +132,10 @@ class StorefrontChatController extends Controller
      */
     public static function wait(Request $request, array $headers): Response
     {
-        $p = (string) (StorefrontController::body($request)['p'] ?? '');
-        $productId = ctype_digit($p) ? Product::where('product_id', $p)->value('id') : null;
+        $in = StorefrontController::body($request);
+        $p = (string) ($in['p'] ?? '');
+        // M1a: una pregunta del equipo (?nvf_equipo=1) no se cuenta
+        $productId = ctype_digit($p) && empty($in['equipo']) ? Product::where('product_id', $p)->value('id') : null;
         if ($productId) {
             rescue(fn () => self::count((int) $productId, 'chat_espera'), null, true);
         }

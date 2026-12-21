@@ -57,26 +57,40 @@ class StorefrontController extends Controller
      * office_text): en qué campo se equivocó el cliente antes de enviar (solo la revisión de la página; lo que rechaza el servidor
      * es falla:dato:<campo>). Los falla:* (G1) los cuenta solo el servidor (failure): no están aquí, para que nadie los infle.
      *  - G2, al enviar: envio:intento (el primer toque de «Confirmar pedido», con o sin errores), envio:reintento (un reintento
-     *    automático), envio:firma_nueva, envio:sin_respuesta (sin red), envio:tiempo (se cortó por tiempo); por qué salió
+     *    automático), envio:firma_nueva, envio:sin_respuesta (sin red), envio:tiempo (se cortó por tiempo), envio:error_servidor
+     *    (contestó con un error 5xx: el servidor caído o roto); por qué salió
      *    Releasit: releasit:carga, releasit:dibujo, releasit:envio; las visitas que no vieron el formulario: carga:agotado (sin
      *    stock en ninguna parte: ni formulario ni Releasit) y carga:sin_lugar (sin ciudades ni encomienda: queda Releasit).
      *  - G3: contacto:clic (tocó «Enviar mis datos por WhatsApp»).
      *  - G4, el camino del pago (solo los toques de verdad: a domicilio «al recibir» viene marcado y en la encomienda el pago
-     *    móvil se marca solo): lugar:domicilio, lugar:encomienda; pago:ahora (tocó «Pagar ahora» a domicilio), pago:asesora,
-     *    pago:cambio_a_recibir (volvió a «al recibir» después de «Pagar ahora»); pago:vio_datos:<lugar> (vio el monto y la
-     *    cuenta), pago:sin_cuenta (la cuenta no cargó), pago:foto_ok, pago:foto_mala; al enviar (pasó la revisión de la página):
-     *    envio:al_recibir (todos los que pagan al recibir), envio:al_recibir_tras_ahora (de esos, los que habían tocado «Pagar
-     *    ahora»), envio:ahora:<lugar>, envio:asesora. Iguales al formulario en 2 pasos (2C): pago:ahora = paso2:continuar;
-     *    pago:vio_datos:<lugar> = paso2:llego:<lugar> − paso2:sin_cuenta; pago:sin_cuenta = paso2:sin_cuenta; pago:foto_ok =
-     *    paso2:foto; envio:ahora:<lugar> = paso2:confirmo:<lugar>; envio:al_recibir_tras_ahora = paso2:confirmo_sin_pago.
+     *    móvil se marca solo): lugar:domicilio, lugar:encomienda (el lugar que la página recupera con «Terminar mi pedido» no
+     *    cuenta); pago:ahora (tocó «Pagar ahora» a domicilio), pago:ahora_heredado (pasó de la encomienda a domicilio y le quedó
+     *    marcado el pago móvil: pago:ahora + pago:ahora_heredado = todos los que tuvieron el pago móvil a domicilio), pago:asesora,
+     *    pago:cambio_a_recibir (volvió a «al recibir» después de tener «Pagar ahora»); pago:vio_datos:<lugar> (vio el monto y la
+     *    cuenta), pago:sin_cuenta (la cuenta no cargó y seguía sin cargar al tocar «Confirmar pedido» o al irse de la página),
+     *    pago:foto_ok, pago:foto_mala; al enviar (pasó la revisión de la página): envio:al_recibir (todos los que pagan al
+     *    recibir), envio:al_recibir_tras_ahora (de esos, los que habían tenido «Pagar ahora»), envio:ahora:<lugar>,
+     *    envio:asesora. Son «páginas que tuvieron X», no pedidos: si un envío falla y cambia la forma de pago o el lugar, la misma
+     *    página suma los dos envio:* (lo que intentó mandar, no lo que entró: lo que entró son los pedidos).
+     *    El formulario en 2 pasos (rama 2C) NO es igual: pago:ahora es un toque en la opción, a domicilio y antes de llenar los
+     *    datos; paso2:continuar es pasar la revisión del paso 1, en cualquier lugar con pago móvil (también la encomienda). Así
+     *    pago:vio_datos ≠ paso2:llego − paso2:sin_cuenta y envio:al_recibir_tras_ahora ≠ paso2:confirmo_sin_pago. Al unir las
+     *    ramas, los G4 (pago:*, envio:*) siguen prendidos también en 2 pasos y el antes y el después se comparan con ellos
+     *    (pago:ahora con pago:ahora); los paso2:* quedan como extra (si se quiere comparar continuar, que sea paso2:continuar:<lugar>).
+     *  Los G1 (falla:*) cuentan una vez por página (firma) y tipo, y los G2 una vez por página: no se suman entre sí como si
+     *  fueran «motivos» (el B3 y el M1b no los suman). Un mismo hecho puede estar en los dos: una firma vieja que rechaza el
+     *  servidor es falla:firma_vieja y además envio:firma_nueva.
      *  - G5, qué píxel usó la página (la primera vez que le mandó algo a Meta, no al abrir): pixel:propio (lo cargó el
      *    formulario), pixel:de_la_pagina (ya había uno), pixel:ninguno.
      */
-    private const MEASURE = ['envio:intento', 'envio:reintento', 'envio:firma_nueva', 'envio:sin_respuesta', 'envio:tiempo',
+    private const MEASURE = ['envio:intento', 'envio:reintento', 'envio:firma_nueva', 'envio:sin_respuesta', 'envio:tiempo', 'envio:error_servidor',
         'releasit:carga', 'releasit:dibujo', 'releasit:envio', 'carga:agotado', 'carga:sin_lugar', 'contacto:clic',
-        'lugar:domicilio', 'lugar:encomienda', 'pago:ahora', 'pago:asesora', 'pago:cambio_a_recibir', 'pago:vio_datos:domicilio',
+        'lugar:domicilio', 'lugar:encomienda', 'pago:ahora', 'pago:ahora_heredado', 'pago:asesora', 'pago:cambio_a_recibir', 'pago:vio_datos:domicilio',
         'pago:vio_datos:encomienda', 'pago:sin_cuenta', 'pago:foto_ok', 'pago:foto_mala', 'envio:al_recibir', 'envio:al_recibir_tras_ahora',
         'envio:ahora:domicilio', 'envio:ahora:encomienda', 'envio:asesora', 'pixel:propio', 'pixel:de_la_pagina', 'pixel:ninguno'];
+
+    /** M1a (G1): cuánto se recuerda que ya se contó un motivo de esa página (o de esa conexión): un día, lo que vale la firma. */
+    private const FAILURE_SECONDS = 86400;
 
     private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra'];
 
@@ -137,15 +151,20 @@ class StorefrontController extends Controller
      * M1a (G1): el motivo de un pedido que no entró, desde su respuesta (así el pedido no cambia): falla:apagado (el formulario
      * no está en ese producto), falla:robot, falla:firma_vieja, falla:dato:<campo> (uno por campo), falla:agotado,
      * falla:extra_agotada, falla:oferta (la oferta, la talla o la ciudad ya no existen), falla:tope_telefono y falla:tope_dia.
-     * No se cuentan: el 409 «ya lo estamos guardando» (el envío que lo guarda ya cuenta), ni un error del servidor, ni una visita
-     * del equipo (?nvf_equipo=1). Los frenados por conexión ya son ip_limit (busy).
+     * No se cuentan: el 409 «ya lo estamos guardando» (el envío que lo guarda ya cuenta), ni un error del servidor (la página lo
+     * cuenta: envio:error_servidor), ni una visita del equipo (?nvf_equipo=1), ni un reintento automático de la página (intento
+     * mayor que 0), ni una firma que sigue vieja después de renovarla (renovada). Los frenados por conexión ya son ip_limit (busy).
+     * Contra los inflados (la ruta es pública): cada tipo una vez por firma y conexión (la página) en el día; falla:robot y
+     * falla:apagado, que no traen una firma que sirva, una vez por conexión en el día (FAILURE_SECONDS). Riesgo conocido: con
+     * firmas nuevas de /tienda/productos (públicas) y 3 segundos de espera, alguien todavía puede sumar falla:dato:* y otros,
+     * frenado solo por el tope de la conexión; los contadores de /tienda/eventos tampoco llevan firma (como el embudo).
      */
     private function failure(Request $request, Response $response): void
     {
         $in = self::body($request);
         $product = $this->catalog->product((string) ($in['p'] ?? ''));
         $j = json_decode((string) $response->getContent(), true);
-        if ($product === null || self::team($in) || !is_array($j)) {
+        if ($product === null || self::team($in) || !is_array($j) || (int) ($in['intento'] ?? 0) > 0) {
             return;
         }
         $status = $response->getStatusCode();
@@ -163,6 +182,13 @@ class StorefrontController extends Controller
             $fields !== [] => array_map(fn ($f) => 'falla:dato:' . mb_substr($f, 0, 28), $fields),
             default => ['falla:robot'],
         };
+        if (!empty($in['renovada'])) {
+            $kinds = array_diff($kinds, ['falla:firma_vieja']);
+        }
+        $ip = (string) $request->ip();
+        $page = sha1($ip . '|' . (string) ($in['ts'] ?? '') . '|' . (string) ($in['sig'] ?? ''));
+        $kinds = array_filter($kinds, fn ($k) => \Illuminate\Support\Facades\Cache::add('m1a:' . $product->id . ':' . now()->toDateString() . ':' . $k . ':'
+            . (in_array($k, ['falla:robot', 'falla:apagado'], true) ? sha1($ip) : $page), 1, self::FAILURE_SECONDS));
         self::count((int) $product->id, $kinds);
     }
 
@@ -179,8 +205,11 @@ class StorefrontController extends Controller
     /**
      * M1a (G9, una parte): la landing abierta con ?nvf_equipo=1 (el cargador lo recuerda ese día en ese navegador) manda
      * equipo: no se cuenta nada de esa visita (ni el embudo, ni lo agotado que toca, ni las fallas, ni los frenados por
-     * conexión). El pedido, su paso a WhatsApp y Meta siguen igual; también el agotado al confirmar (StorefrontSoldOut::rejected:
-     * es del plan de compras, y no se toca el pedido) y el borrador del formulario sin terminar.
+     * conexión, ni las preguntas del chat: StorefrontChatController). El pedido, su paso a WhatsApp y Meta siguen igual; también
+     * siguen igual, a propósito: el agotado al confirmar (StorefrontSoldOut::rejected: es del plan de compras, y no se toca el
+     * pedido), el borrador del formulario sin terminar (/tienda/borrador: así el equipo puede probar «Terminar mi pedido»; su
+     * borrador sí sale en los formularios sin terminar) y la conversación del chat guardada. Ojo: un enlace con ?nvf_equipo=1
+     * reenviado a un cliente lo deja sin contar ese día en ese navegador (?nvf_equipo=0 lo apaga).
      */
     private static function team(array $in): bool
     {
