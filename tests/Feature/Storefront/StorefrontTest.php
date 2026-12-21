@@ -2839,11 +2839,121 @@ describe('Píxel B: el mismo pedido mientras se está guardando', function () {
             ->and(Order::count())->toBe(1);
     });
 
-    it('otro producto o otro teléfono no espera ese candado', function () {
+    it('otro teléfono no espera ese candado', function () {
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish')->once();
         \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20)->get();
 
         expect(enviar164($this, ['phone' => '0424-765.43.21'])->assertOk()->json('order'))->toBe('WEB-1');
+    });
+
+    it('el mismo teléfono con otro producto guardándose no espera ese candado', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        // el candado del mismo teléfono en otro producto (el 8)
+        \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:8', 20)->get();
+
+        expect(enviar164($this)->assertOk()->json('order'))->toBe('WEB-1');
+    });
+
+    it('el 409 no trae eventos ni cuenta nada: ni el embudo ni el borrador (los contadores del formulario en 2 pasos y el G4)', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        enviar164($this)->assertOk();
+        $events = DB::table('storefront_events')->orderBy('id')->get()->toArray();
+        $drafts = DB::table('storefront_drafts')->orderBy('id')->get()->toArray();
+        \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20)->get();
+
+        $r = enviar164($this)->assertStatus(409);
+        expect($r->json())->not->toHaveKey('events')->and($r->json())->not->toHaveKey('event')
+            ->and(DB::table('storefront_events')->orderBy('id')->get()->toArray())->toEqual($events)
+            ->and(DB::table('storefront_drafts')->orderBy('id')->get()->toArray())->toEqual($drafts);
+    });
+
+    it('un candado que se agota más adentro (no el del pedido) no contesta 409: el pedido no se pierde como «ya guardándose»', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once()->andThrow(new \Illuminate\Contracts\Cache\LockTimeoutException());
+
+        enviar164($this)->assertStatus(500);
+        // el pedido quedó guardado y el candado del pedido se soltó: el reenvío es «repetido»
+        expect(Order::count())->toBe(1)->and(enviar164($this)->assertOk()->json('duplicate'))->toBeTrue();
+    });
+
+    it('6 envíos seguidos del mismo pedido en un minuto (los reintentos de la página) no gastan el tope de la conexión', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        foreach (range(1, 6) as $i) {
+            enviar164($this)->assertOk();
+        }
+        // y el tope sigue para pedidos nuevos: con el primero, 5 en el minuto; el 6.º nuevo se frena
+        foreach (range(1, 4) as $i) {
+            enviar164($this, ['phone' => sprintf('0424%07d', $i)])->assertOk();
+        }
+        enviar164($this, ['phone' => '04240000005'])->assertStatus(429)->assertJson(['busy' => true]);
+        expect(Order::count())->toBe(5);
+    });
+
+    it('el reenvío del mismo pedido tiene su propio tope (un robot con un mismo teléfono se frena igual)', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        foreach (range(1, 31) as $i) {
+            enviar164($this)->assertOk();
+        }
+        enviar164($this)->assertStatus(429)->assertJson(['busy' => true]);
+    });
+
+    it('un «repetido» trae los mismos eventos (AddPaymentInfo y Purchase, con el mismo id): la página los dispara una sola vez', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        $first = enviar164($this)->assertOk()->json();
+        $again = enviar164($this)->assertOk()->json();
+
+        expect($first['events'])->toHaveCount(2)
+            ->and(array_column($first['events'], 'name'))->toBe(['AddPaymentInfo', 'Purchase'])
+            ->and($again['duplicate'])->toBeTrue()->and($again['changed'])->toBeFalse()
+            ->and($again['events'])->toBe($first['events'])->and($again['event'])->toBe($first['event']);
+    });
+
+    it('la transacción del pedido se cierra antes de avisar a n8n (si el candado venciera, el reenvío ya lo encuentra)', function () {
+        $this->sources->shouldReceive('record');
+        $base = DB::transactionLevel();
+        $seen = null;
+        $this->intake->shouldReceive('finish')->once()->andReturnUsing(function () use (&$seen) {
+            $seen = DB::transactionLevel();
+        });
+
+        enviar164($this)->assertOk();
+        expect($seen)->toBe($base)->and(\App\Services\Storefront\StorefrontOrders::LOCK_SECONDS)->toBeGreaterThanOrEqual(60);
+    });
+
+    it('si encolar los eventos a Meta falla, el pedido contesta bien igual y el reenvío los encola (una sola vez)', function () {
+        StorefrontCatalog::saveSettings(['pixel_id' => '1802353243804', 'capi_token' => 'EAAprueba']);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        $broken = Mockery::mock(\Illuminate\Contracts\Bus\QueueingDispatcher::class);
+        $broken->shouldReceive('dispatch')->andThrow(new RuntimeException('la cola no responde'));
+        app()->instance(\Illuminate\Contracts\Bus\Dispatcher::class, $broken);
+
+        expect(enviar164($this)->assertOk()->json('duplicate'))->toBeFalse();
+
+        Illuminate\Support\Facades\Bus::fake();
+        expect(enviar164($this)->assertOk()->json('duplicate'))->toBeTrue();
+        Illuminate\Support\Facades\Bus::assertDispatchedTimes(App\Jobs\SendStorefrontEvent::class, 2);
+        Illuminate\Support\Facades\Bus::assertDispatched(App\Jobs\SendStorefrontEvent::class, fn ($j) => $j->event === MetaCapi::PLACED);
+        Illuminate\Support\Facades\Bus::assertDispatched(App\Jobs\SendStorefrontEvent::class, fn ($j) => $j->event === MetaCapi::PURCHASE);
+
+        enviar164($this)->assertOk();
+        Illuminate\Support\Facades\Bus::assertDispatchedTimes(App\Jobs\SendStorefrontEvent::class, 2);
+    });
+
+    it('un pedido normal encola sus eventos una vez y el reenvío no los repite', function () {
+        StorefrontCatalog::saveSettings(['pixel_id' => '1802353243804', 'capi_token' => 'EAAprueba']);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        Illuminate\Support\Facades\Bus::fake();
+
+        enviar164($this)->assertOk();
+        enviar164($this)->assertOk();
+        Illuminate\Support\Facades\Bus::assertDispatchedTimes(App\Jobs\SendStorefrontEvent::class, 2);
     });
 });

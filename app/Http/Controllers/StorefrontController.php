@@ -168,9 +168,10 @@ class StorefrontController extends Controller
                 'chat_group' => is_string($in['chat_g'] ?? null) ? $in['chat_g'] : null,
                 'chat_visitor' => is_string($in['chat_v'] ?? null) ? $in['chat_v'] : null,
             ], ['ip' => $request->ip(), 'ua' => $request->userAgent()]);
-        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
+        } catch (\App\Services\Storefront\StorefrontSaving) {
             // Píxel B (D2): otro envío de este pedido se está guardando (mala señal o n8n lento). 409 que la tienda puede leer:
-            // la página espera y vuelve a enviar (el servidor lo trata como el mismo pedido); nunca lo lleva a Releasit
+            // la página espera y vuelve a enviar (el servidor lo trata como el mismo pedido); nunca lo lleva a Releasit. Sin
+            // eventos y sin contar nada (ni el embudo ni el borrador): el envío que lo guarda ya cuenta
             return $this->json($request, ['ok' => false, 'saving' => true, 'message' => StorefrontOrders::SAVING], 409);
         } catch (StorefrontLimit $e) {
             return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
@@ -384,6 +385,25 @@ class StorefrontController extends Controller
         }
 
         return response()->json(['ok' => false, 'busy' => true], 429, self::cors($request, $headers));
+    }
+
+    /**
+     * Píxel B (D2): el reenvío del mismo pedido (la misma conexión, el mismo teléfono y el mismo producto, en la media hora del
+     * «repetido») no gasta el tope de pedidos de esa conexión: con mala señal la página reintenta sola y espera el 409 «ya lo
+     * estamos guardando», y ese tope la mandaría a Releasit con el pedido ya hecho. El primer envío marca la clave; los que
+     * siguen la devuelven y tienen su propio tope (AppServiceProvider, 'tienda-pedidos'). Null: un envío nuevo (o sin teléfono).
+     */
+    public static function resendKey(Request $request): ?string
+    {
+        $in = self::body($request);
+        $phone = is_string($in['phone'] ?? null) ? StorefrontRules::phone($in['phone']) : null;
+        $p = (string) ($in['p'] ?? '');
+        if ($phone === null || $p === '') {
+            return null;
+        }
+        $key = sha1($request->ip() . '|' . StorefrontRules::last10($phone) . '|' . $p);
+
+        return \Illuminate\Support\Facades\Cache::add('tienda-envio:' . $key, true, now()->addMinutes(StorefrontRules::SAME_ORDER_MINUTES)) ? null : $key;
     }
 
     /** El formulario manda texto (así el navegador no pregunta antes por CORS): es un JSON. */

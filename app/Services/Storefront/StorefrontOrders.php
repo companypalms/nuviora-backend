@@ -26,6 +26,7 @@ use App\Services\Orders\OrderIntake;
 use App\Services\Orders\OrderSources;
 use App\Services\Payments\PaymentAccounts;
 use App\Services\Payments\ReceiptFingerprint;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -77,6 +78,12 @@ class StorefrontOrders
 
     public static int $lockWait = 8;
 
+    /** Píxel B: cuánto dura el candado de un pedido (antes 20 s; con n8n lento, guardar y avisar puede pasar de eso). */
+    public const LOCK_SECONDS = 60;
+
+    /** Píxel B: la marca de que los eventos a Meta (CAPI) de ese pedido ya se encolaron (+ el id de storefront_orders). */
+    public const CAPI_QUEUED = 'tienda-capi-encolado:';
+
     /** .242 (tienda-4): la línea de la nota de un reenvío que trajo la foto de un pago (el recuadro de la vendedora la busca). */
     public const RECEIPT_CHANGE = 'mandó la foto de un comprobante de pago (está en los comprobantes del pedido)';
 
@@ -99,11 +106,14 @@ class StorefrontOrders
         $phone = StorefrontRules::phone($in['phone']) ?? throw new RuntimeException('phone');
         $last10 = StorefrontRules::last10($phone);
 
-        return Cache::lock("tienda-pedido:{$last10}:{$product->id}", 20)->block(self::$lockWait, function () use ($product, $in, $meta, $s, $phone, $last10) {
+        return $this->locked("tienda-pedido:{$last10}:{$product->id}", function () use ($product, $in, $meta, $s, $phone, $last10) {
             // El mismo pedido: un doble toque o el cliente que lo vuelve a mandar (también si el primero ya se canceló)
             $before = StorefrontOrder::with('order')->where('phone_last10', $last10)->where('product_id', $product->id)->whereNotNull('order_id')
                 ->where('created_at', '>=', now()->subMinutes(StorefrontRules::SAME_ORDER_MINUTES))->latest('id')->first();
             if ($before && $before->order) {
+                // Píxel B: si el primero se guardó pero sus eventos a Meta no llegaron a la cola (un error después de guardar),
+                // el reenvío los encola (el mismo event_id: Meta cuenta uno)
+                $this->capiEvents($before);
                 // El formulario sin terminar (5A): un borrador de ese teléfono que haya quedado abierto mientras el primero entraba
                 // se cierra con ese pedido (un reenvío no une nada: el borrador de su código ya quedó unido en el primero)
                 try {
@@ -175,6 +185,28 @@ class StorefrontOrders
 
             return ['order' => $order, 'storefront' => $front, 'duplicate' => false];
         });
+    }
+
+    /**
+     * Píxel B (D2): el candado del pedido (ese teléfono y ese producto), tomado aparte. Si sigue tomado toda la espera
+     * ($lockWait), StorefrontSaving (el controlador contesta 409 «ya lo estamos guardando»); un candado que se agote más adentro
+     * sigue siendo un error, nunca un 409 sin pedido. Dura LOCK_SECONDS, más que un pedido con n8n lento; y la transacción de
+     * create() se cierra antes de afterwards() (una prueba lo fija): aunque venciera, el reenvío encuentra el pedido guardado y
+     * contesta «repetido».
+     */
+    private function locked(string $name, \Closure $work): array
+    {
+        $lock = Cache::lock($name, self::LOCK_SECONDS);
+        try {
+            $lock->block(self::$lockWait);
+        } catch (LockTimeoutException) {
+            throw new StorefrontSaving(self::SAVING);
+        }
+        try {
+            return $work();
+        } finally {
+            $lock->release();
+        }
     }
 
     /** `.172`: el nombre de la ciudad que ya no puede entregar este pedido (la del cliente, o la de las encomiendas), o null. */
@@ -555,14 +587,28 @@ class StorefrontOrders
         } catch (\Throwable $e) {
             report($e);
         }
-        if (StorefrontCatalog::capiToken() !== null) {
-            // .168: el "pedido hecho" siempre; el Purchase ahora, salvo en una campaña "al entregar" sin pago adelantado.
-            // .223: por la cola, como el Purchase al entregar: hasta 3 intentos, siempre con el mismo event_id
+        $this->capiEvents($front);
+    }
+
+    /**
+     * .168: el "pedido hecho" siempre; el Purchase ahora, salvo en una campaña "al entregar" sin pago adelantado. .223: por la
+     * cola, como el Purchase al entregar: hasta 3 intentos, siempre con el mismo event_id. Píxel B: un error al encolar no
+     * tumba la respuesta (el pedido ya está guardado); queda la marca de que se encolaron (CAPI_QUEUED) y, sin ella, el reenvío
+     * del mismo pedido lo vuelve a intentar mientras Meta no tenga el "pedido hecho".
+     */
+    private function capiEvents(StorefrontOrder $front): void
+    {
+        $key = self::CAPI_QUEUED . $front->id;
+        if ($front->placed_capi_status !== null || Cache::has($key) || StorefrontCatalog::capiToken() === null) {
+            return;
+        }
+        rescue(function () use ($front, $key) {
             SendStorefrontEvent::dispatch($front->id, MetaCapi::PLACED);
             if (StorefrontRules::purchaseNow($front->purchase_mode, $front->payment)) {
                 SendStorefrontEvent::dispatch($front->id);
             }
-        }
+            Cache::put($key, true, now()->addDay());
+        }, null, true);
     }
 
     /**

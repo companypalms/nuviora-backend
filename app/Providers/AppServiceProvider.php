@@ -57,6 +57,14 @@ class AppServiceProvider extends ServiceProvider
         });
         \Illuminate\Support\Facades\RateLimiter::for('tienda-pedidos', function (\Illuminate\Http\Request $r) {
             $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::busy($request, $headers);
+            // Píxel B (D2): el reenvío del mismo pedido (los reintentos de la página con mala señal) tiene su propio tope, holgado:
+            // si gastara el de 5 por minuto, la página caería en Releasit con el pedido ya hecho
+            if (($again = \App\Http\Controllers\StorefrontController::resendKey($r)) !== null) {
+                return [
+                    \Illuminate\Cache\RateLimiting\Limit::perMinute(30)->by('rm' . $again)->response($busy),
+                    \Illuminate\Cache\RateLimiting\Limit::perHour(120)->by('rh' . $again)->response($busy),
+                ];
+            }
 
             return [
                 \Illuminate\Cache\RateLimiting\Limit::perMinute(5)->by('m' . $r->ip())->response($busy),
