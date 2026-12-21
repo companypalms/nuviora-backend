@@ -22,7 +22,7 @@ const s409 = { status: 409, j: { ok: false, saving: true, message: 'guardando' }
 
 // Una página: su almacenamiento (localStorage) se puede compartir entre dos páginas del mismo navegador
 function page(payment, responses, opts = {}) {
-  const log = { delays: [], done: 0, giveUp: 0, stuck: 0, calls: 0, pixels: [], once: [] };
+  const log = { delays: [], done: 0, giveUp: 0, stuck: 0, calls: 0, pixels: [], once: [], intentos: [] };
   let now = 0, seq = 0;
   const timers = [];
   const storage = opts.storage || new Map();
@@ -32,6 +32,7 @@ function page(payment, responses, opts = {}) {
     clearTimeout: (id) => { const i = timers.findIndex((x) => x.id === id); if (i >= 0) timers.splice(i, 1); },
     fetch: (url, o) => {
       log.calls++;
+      try { const b = JSON.parse(o.body); log.intentos.push(b.renovada ? b.intento + 'r' : b.intento); } catch (e) { /* no es el pedido */ }
       const x = responses.length ? responses.shift() : 'net';
       if (x === 'net') return Promise.reject(new TypeError('Failed to fetch'));
       if (x === 'hang') {
@@ -240,7 +241,8 @@ test('M1a: la conexión se cuelga y se corta a los 25 segundos -> envio:tiempo (
 
 test('M1a: un error del servidor se reintenta sin contar «sin respuesta»; un pedido que entra a la primera no cuenta nada', async () => {
   const p = await run('contra_entrega', [{ status: 500, j: {} }, dup()]);
-  assert.deepEqual(p.log.once, ['envio:reintento']);
+  // revisión: el error del servidor queda contado con su motivo
+  assert.deepEqual(p.log.once, ['envio:error_servidor', 'envio:reintento']);
   const q = await run('contra_entrega', [fresh()]);
   assert.deepEqual(q.log.once, []);
 });
@@ -249,4 +251,18 @@ test('M1a: pago móvil con tiempo agotado -> envio:tiempo y se queda', async () 
   const p = await run('pago_movil', ['hang']);
   assert.deepEqual(p.log.once, ['envio:tiempo']);
   assert.equal(p.stuckCount(), 1);
+});
+
+// Revisión del M1a (G1): el servidor cuenta el motivo solo del primer envío de cada tanda; la página le dice cuál es
+test('M1a (revisión): al recibir, un 404 o un 422 sin campos se reintentan una vez con intento 1 (el servidor no los cuenta otra vez)', async () => {
+  const p = await run('contra_entrega', [{ status: 404, j: { ok: false } }, { status: 404, j: { ok: false } }]);
+  assert.deepEqual(p.log.intentos, [0, 1]);
+  const q = await run('contra_entrega', [{ status: 422, j: { ok: false } }, { status: 422, j: { ok: false } }]);
+  assert.deepEqual(q.log.intentos, [0, 1]);
+  assert.deepEqual(q.log.once, ['envio:reintento']); // un 4xx no es error del servidor
+});
+
+test('M1a (revisión): sin red, cada reintento lleva su número; el envío que sigue a un 409 lleva el mismo', async () => {
+  const p = await run('contra_entrega', ['net', s409, 'net', dup()]);
+  assert.deepEqual(p.log.intentos, [0, 1, 1, 2]);
 });

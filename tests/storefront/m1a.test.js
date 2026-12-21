@@ -16,20 +16,27 @@ function cut(from, to) {
 const payBlock = cut('    // M1a (G4): el camino del pago', '    // .242 (tienda-5): quien ya pagó');
 const onceBlock = cut('  var counted = {};', '\n  /* ---------- lo agotado');
 const teamBlock = cut('  var TEAM = (function () {', '  var RELEASIT');
+const trackBlock = cut('  function track(kind) {', '  function flush(order) {');
+const pixelBlock = cut('  function pixel(name, data, eventId) {', '  function content(');
 
-// Una página: where = 'cod' o 'courier'; pm = el cuadro del pago móvil (hidden) y state.account
-function page(where) {
-  return new Function('where', `
-    var sent = [];
+// Una página: where = 'cod' o 'courier'; pm = el cuadro del pago móvil (hidden), pm.failed (la cuenta no cargó) y state.account;
+// pay = la forma de pago marcada (paying()); hide() = la página queda escondida (visibilitychange)
+function page(where, pay = 'cod') {
+  return new Function('where', 'pay', `
+    var sent = [], flushed = 0, hidden = [];
     function track(k) { sent.push(k); }
+    function flush() { flushed++; }
+    var document = { visibilityState: 'visible', addEventListener: function (n, f) { if (n === 'visibilitychange') hidden.push(f); } };
     ${onceBlock}
     var state = { account: null };
     var pm = { box: { hidden: true } };
     function kind() { return where; }
+    function paying() { return pay; }
     ${payBlock}
-    return { sent: sent, payTap: payTap, paidWith: paidWith, sawAccount: sawAccount, state: state, pm: pm, once: once,
-      setWhere: function (w) { where = w; } };
-  `)(where);
+    return { sent: sent, payTap: payTap, paidWith: paidWith, sawAccount: sawAccount, inheritedNow: inheritedNow, noAccount: noAccount,
+      state: state, pm: pm, once: once, setWhere: function (w) { where = w; }, setPay: function (p) { pay = p; },
+      hide: function () { document.visibilityState = 'hidden'; hidden.forEach(function (f) { f(); }); }, flushed: function () { return flushed; } };
+  `)(where, pay);
 }
 
 test('a domicilio: «Pagar ahora», vuelve a «al recibir» y envía así: cada paso una vez', () => {
@@ -71,6 +78,75 @@ test('encomienda: el pago móvil marcado solo no es «Pagar ahora»; la asesora 
   assert.deepEqual(p.sent, ['pago:asesora', 'envio:asesora']);
 });
 
+test('revisión: de la encomienda a domicilio con el pago móvil que quedó marcado -> pago:ahora_heredado, y envía pagando', () => {
+  // así lo hace pickWhere: el pago móvil se marca solo en la encomienda y, al volver a domicilio, se queda
+  const p = page('courier', 'pago_movil');
+  p.inheritedNow(); // en la encomienda: nada
+  p.setWhere('cod');
+  p.inheritedNow();
+  p.pm.box.hidden = false;
+  p.state.account = { id: 1 };
+  p.sawAccount();
+  p.paidWith('pago_movil', 'cod');
+  assert.deepEqual(p.sent, ['pago:ahora_heredado', 'pago:vio_datos:domicilio', 'envio:ahora:domicilio']);
+  // vuelve a «al recibir»: cuenta como volver (lo tenía marcado)
+  p.payTap('cod');
+  assert.equal(p.sent.at(-1), 'pago:cambio_a_recibir');
+});
+
+test('revisión: el pago móvil heredado que nunca pasó por pickWhere se cuenta al enviar; y si tocó «Pagar ahora», no es heredado', () => {
+  const p = page('cod', 'pago_movil');
+  p.paidWith('pago_movil', 'cod');
+  assert.deepEqual(p.sent, ['pago:ahora_heredado', 'envio:ahora:domicilio']);
+  const q = page('cod', 'pago_movil');
+  q.payTap('pago_movil');
+  q.inheritedNow();
+  q.paidWith('pago_movil', 'cod');
+  assert.deepEqual(q.sent, ['pago:ahora', 'envio:ahora:domicilio']);
+});
+
+test('revisión: la cuenta falla y después carga -> solo pago:vio_datos; si sigue sin cargar al enviar o al irse -> pago:sin_cuenta', () => {
+  const p = page('cod', 'pago_movil');
+  p.pm.box.hidden = false;
+  p.pm.failed = true;
+  p.state.account = { id: 1 };
+  p.sawAccount();
+  p.noAccount();
+  p.hide();
+  assert.deepEqual(p.sent, ['pago:vio_datos:domicilio']);
+
+  const q = page('courier', 'pago_movil');
+  q.pm.box.hidden = false;
+  q.pm.failed = true;
+  q.hide();
+  q.noAccount();
+  assert.deepEqual(q.sent, ['pago:sin_cuenta']);
+  assert.equal(q.flushed(), 1); // se manda antes de irse
+
+  // sin el cuadro a la vista (volvió a «al recibir») no cuenta
+  const r = page('cod', 'cod');
+  r.pm.failed = true;
+  r.noAccount();
+  assert.deepEqual(r.sent, []);
+});
+
+test('revisión: ?nvf_prueba=1 (la vista previa) no manda ningún contador ni pixel:*', () => {
+  const sent = [];
+  const fbq = [];
+  new Function('sent', 'fbq', `
+    var PREVIEW = true, queue = [], cfg = { pixel: { id: '1' } };
+    var window = { fbq: function () { fbq.push(arguments); } };
+    function flush() {}
+    ${trackBlock}
+    ${onceBlock}
+    ${pixelBlock}
+    once('envio:intento'); once('pago:ahora'); pixel('Purchase', {}, 'x');
+    sent.push.apply(sent, queue);
+  `)(sent, fbq);
+  assert.deepEqual(sent, []);
+  assert.equal(fbq.length, 0);
+});
+
 function team(search, saved) {
   const storage = new Map(saved ? [['nvf_equipo', saved]] : []);
   const ls = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) };
@@ -86,4 +162,13 @@ test('?nvf_equipo=1 marca la visita y se recuerda ese día; ?nvf_equipo=0 lo apa
   assert.equal(team('?utm_source=fb', '2020-1-1').TEAM, false);
   assert.deepEqual(team('?nvf_equipo=0', today), { TEAM: false, saved: '' });
   assert.equal(team('?nvf_prueba=1').TEAM, false); // la vista previa es otra cosa
+});
+
+test('revisión: pickWhere revisa el pago móvil heredado y el lugar recuperado con «Terminar mi pedido» no cuenta como elegido', () => {
+  const pick = cut('    function pickWhere(auto) {', '    // Lo agotado: tocó un lugar');
+  assert.match(pick, /if \(state\.where && auto !== true\) once\('lugar:'/);
+  assert.match(pick, /state\.payment = 'pago_movil';\s+inheritedNow\(\);/);
+  assert.match(cut('    function prefill(j) {', '    mount.appendChild(form);'), /pickWhere\(true\)/);
+  // el cambio de lugar que hace el cliente sí cuenta
+  assert.match(src, /else pickWhere\(\); \}\);/);
 });

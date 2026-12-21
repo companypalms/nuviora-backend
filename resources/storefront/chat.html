@@ -220,7 +220,7 @@ button{font-family:inherit}
     setTimeout(function () { post(m, typing); }, wait);
   }
   function post(m, typing) {
-    var body = JSON.stringify({ p: C.p, v: C.v, q: m.q, ts: C.ts, sig: C.sig, hp: hp.value, tasa: C.tasa, url: C.url });
+    var body = JSON.stringify({ p: C.p, v: C.v, q: m.q, ts: C.ts, sig: C.sig, hp: hp.value, tasa: C.tasa, url: C.url, equipo: C.equipo ? 1 : 0 }); // M1a: el equipo no se cuenta
     fetch('/tienda/chat', { method: 'POST', body: body, headers: { 'Content-Type': 'text/plain' } })
       .then(function (r) {
         return r.json().then(function (j) { return { s: r.status, j: j || {} }; }, function () { return { s: r.status, j: {} }; });

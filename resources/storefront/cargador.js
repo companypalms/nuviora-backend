@@ -361,7 +361,7 @@
       var o = window.origin && window.origin !== 'null' ? window.origin : location.origin; // la vista previa es un srcdoc
       var f = document.createElement('iframe');
       f.src = BASE + '/tienda/chat?p=' + encodeURIComponent(P) + '&v=' + encodeURIComponent(chat.visitor) + '&o=' + encodeURIComponent(o)
-        + '&tasa=' + encodeURIComponent(RATE) + '&url=' + encodeURIComponent(String(location.href).split('#')[0]) + (PREVIEW ? '&prueba=1' : '');
+        + '&tasa=' + encodeURIComponent(RATE) + '&url=' + encodeURIComponent(String(location.href).split('#')[0]) + (PREVIEW ? '&prueba=1' : '') + (TEAM ? '&equipo=1' : ''); // M1a: el chat del equipo no se cuenta
       f.title = (cfg.chat && cfg.chat.title) || '';
       f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
       f.setAttribute('allowtransparency', 'true');
@@ -957,7 +957,7 @@
         .then(function (j) {
           pm.loading = false;
           pm.rows.innerHTML = '';
-          if (!j || !j.account) { once('pago:sin_cuenta'); pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); return; }
+          if (!j || !j.account) { pm.failed = true; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); return; }
           state.account = j.account;
           sawAccount();
           j.account.details.forEach(function (d) {
@@ -966,7 +966,8 @@
             pm.rows.appendChild(el('div', { class: 'nvf-pm-row' }, [el('span', null, [el('small', { text: d.label }), el('b', { text: d.value })]), b]));
           });
         })
-        .catch(function () { pm.loading = false; once('pago:sin_cuenta'); pm.rows.innerHTML = ''; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
+        // M1a: pago:sin_cuenta no se cuenta aquí (puede cargar en el siguiente intento): ver noAccount
+        .catch(function () { pm.loading = false; pm.failed = true; pm.rows.innerHTML = ''; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
     }
 
     // Paso: confirmar (el resumen y el botón)
@@ -989,15 +990,17 @@
     form.appendChild(el('div', { class: 'nvf-foot', text: t.footnote }));
 
     f.where.addEventListener('change', function () { if (String(f.where.value).indexOf('x:') === 0) soldWhere(); else pickWhere(); });
-    function pickWhere() {
+    // auto: lo eligió la página (su lugar recuperado con «Terminar mi pedido»), no el cliente: no cuenta lugar:*
+    function pickWhere(auto) {
       var v = f.where.value;
       if (!v) state.where = null;
       else if (v.charAt(0) === 'c') state.where = { kind: 'cod', id: Number(v.slice(2)), name: f.where.options[f.where.selectedIndex].text };
       else state.where = { kind: 'courier', state: v.slice(2) };
-      if (state.where) once('lugar:' + place(state.where.kind)); // M1a (G4)
+      if (state.where && auto !== true) once('lugar:' + place(state.where.kind)); // M1a (G4)
       // a domicilio se paga al recibir o ahora; por encomienda, ahora o con una asesora
       if (state.where && state.where.kind === 'cod' && state.payment === 'asesora') state.payment = 'cod';
       if (state.where && state.where.kind === 'courier' && state.payment === 'cod') state.payment = 'pago_movil';
+      inheritedNow(); // M1a (G4): de la encomienda a domicilio con el pago móvil que quedó marcado
       if (state.where && state.where.kind === 'courier' && state.company) { c.showAll = false; fillOffices(c.offices[state.company] || []); }
       if (byCity()) refreshStock(); // Ofertas por ciudad: las ofertas y las tallas siguen el lugar elegido
       update();
@@ -1414,6 +1417,7 @@
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       once('envio:intento'); // M1a (G2): el primer toque, con o sin errores
+      noAccount();
       msg.textContent = '';
       var errors = [];
       var k = kind();
@@ -1476,8 +1480,22 @@
       send(payload, 0, false);
     });
     // M1a (G4): el camino del pago, solo con toques de verdad (a domicilio «al recibir» viene marcado; en la encomienda, el pago
-    // móvil se marca solo). tappedNow: tocó «Pagar ahora» a domicilio en esta página
+    // móvil se marca solo). tappedNow: tocó «Pagar ahora» a domicilio en esta página, o le quedó marcado al pasar de la encomienda
+    // a domicilio (pago:ahora_heredado: así pago:ahora + pago:ahora_heredado son todos los que tuvieron el pago móvil a domicilio)
     var tappedNow = false;
+    function inheritedNow() {
+      try {
+        if (!tappedNow && kind() === 'cod' && paying() === 'pago_movil') { tappedNow = true; once('pago:ahora_heredado'); }
+      } catch (e) { /* nada */ }
+    }
+    // La cuenta no cargó y, al tocar «Confirmar pedido» o al irse de la página, sigue sin cargar con el pago móvil a la vista
+    // (si carga en otro intento, solo cuenta pago:vio_datos: los dos no salen en la misma página salvo que se vaya y vuelva)
+    function noAccount() {
+      try {
+        if (pm && pm.failed && !state.account && !pm.box.hidden && paying() === 'pago_movil') once('pago:sin_cuenta');
+      } catch (e) { /* nada */ }
+    }
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { noAccount(); flush(); } });
     function payTap(value) {
       try {
         if (value === 'pago_movil' && kind() === 'cod') { tappedNow = true; once('pago:ahora'); }
@@ -1494,7 +1512,7 @@
     // Con qué pagó al enviar (pasó la revisión de la página)
     function paidWith(p, k) {
       try {
-        if (p === 'pago_movil') once('envio:ahora:' + place(k));
+        if (p === 'pago_movil') { if (k === 'cod') inheritedNow(); once('envio:ahora:' + place(k)); }
         else if (p === 'asesora') once('envio:asesora');
         else {
           once('envio:al_recibir');
@@ -1507,6 +1525,9 @@
     // mismo pedido). Al recibir y con una asesora siguen como antes: si no sale en 2 intentos, Releasit.
     function send(payload, attempt, renewed) {
       var prepaid = payload.payment === 'pago_movil';
+      // M1a (G1): el servidor cuenta el motivo solo del primer envío de cada tanda (un reintento automático no suma otra vez)
+      payload.intento = attempt;
+      if (renewed) payload.renovada = 1;
       // Píxel B: al recibir también hay tiempo máximo (COD_TIMEOUT): con mala señal la conexión se cuelga en vez de fallar
       var ctrl = window.AbortController ? new AbortController() : null;
       var timedOut = false;
@@ -1598,7 +1619,7 @@
         })
         .catch(function (e) {
           if (timer) clearTimeout(timer);
-          if (timedOut) once('envio:tiempo'); else if (e && e.network) once('envio:sin_respuesta'); // M1a (G2)
+          if (timedOut) once('envio:tiempo'); else if (e && e.network) once('envio:sin_respuesta'); else if (e && e.status >= 500) once('envio:error_servidor'); // M1a (G2)
           if (prepaid && timedOut) return stuck(t.send_failed, false);
           // Píxel B: un error de esta misma página (no de la red ni del servidor) no se reintenta ni lleva a Releasit
           if (!e || (!e.network && !e.status)) return pageError(prepaid);
@@ -1892,7 +1913,7 @@
         var v = j.city ? 'c:' + j.city : j.state ? 's:' + j.state : '';
         if (v) {
           f.where.value = v;
-          if (f.where.value === v) pickWhere();
+          if (f.where.value === v) pickWhere(true); // M1a: no lo eligió él ahora
           else f.where.value = '';
         }
         update();
