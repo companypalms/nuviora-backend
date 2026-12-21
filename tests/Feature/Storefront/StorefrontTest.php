@@ -3019,3 +3019,105 @@ describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
             ->and($r->headers->get('Access-Control-Allow-Origin'))->toBe('https://solobrillo.com');
     });
 });
+
+// El formulario en 2 pasos, paso 2B (dueño, 21/12/2026, «Sí, las 9»): el cargador dibuja «Tus datos» y «Realiza tu pago» solo
+// para quien paga por adelantado. Aquí, lo del servidor (los textos, el embudo, el pedido del paso 2) y lo que se puede mirar del
+// cargador sin un navegador: los textos que usa, lo que manda y lo que guarda en el teléfono del cliente.
+
+/** El cuerpo de una función del cargador (desde su nombre hasta la llave que la cierra). */
+function funcion2b(string $js, string $name): string
+{
+    $at = strpos($js, "function {$name}(");
+    expect($at)->not->toBeFalse();
+    $open = strpos($js, '{', $at);
+    for ($i = $open, $depth = 0; $i < strlen($js); $i++) {
+        $depth += $js[$i] === '{' ? 1 : ($js[$i] === '}' ? -1 : 0);
+        if ($depth === 0) {
+            return substr($js, $at, $i - $at + 1);
+        }
+    }
+
+    return substr($js, $at);
+}
+
+describe('2B: el formulario en 2 pasos', function () {
+    beforeEach(function () {
+        $this->js = file_get_contents(resource_path('storefront/cargador.js'));
+    });
+
+    it('la configuración trae los textos del paso 2, y cada producto puede cambiar los suyos', function () {
+        $c = $this->get('/tienda/productos/7558816?tasa=100')->json();
+        expect($c['texts'])->toHaveKeys(['step_pay', 'continue_button', 'continue_note', 'back_button', 'pay_summary', 'pay_summary_where', 'pay_step_1',
+            'pay_step_2', 'pay_step_3', 'payer_phone_label', 'payer_phone_placeholder', 'payer_phone_same', 'error_payer_phone', 'error_receipt_file',
+            'pay_amount_changed', 'button_sending', 'pay_amount_moved', 'pay_receipt_kept', 'pay_maybe_sent', 'continue_checking'])
+            ->and($c['texts']['continue_button'])->toBe('CONTINUAR AL PAGO')
+            // la frase de confianza es la de siempre (regla 62): no se hizo más fuerte
+            ->and($c['texts']['receipt_note'])->toBe('Nuestro equipo valida cada pago antes de enviar tu pedido.');
+
+        Sanctum::actingAs(User::find(1));
+        $this->putJson('/api/store-form/products/7/design', ['texts' => ['continue_button' => 'SIGUE AL PAGO', 'payer_phone_same' => 'Pagué desde mi WhatsApp'],
+            'colors' => [], 'font' => null, 'radius' => 10, 'custom_css' => ''])->assertOk();
+        Illuminate\Support\Facades\Cache::flush();
+        $c = $this->get('/tienda/productos/7558816?tasa=100')->json();
+
+        expect($c['texts']['continue_button'])->toBe('SIGUE AL PAGO')->and($c['texts']['payer_phone_same'])->toBe('Pagué desde mi WhatsApp')
+            ->and($c['texts']['step_pay'])->toBe('Realiza tu pago');
+    });
+
+    it('el embudo cuenta el teléfono del pago (field:payer_phone); un tipo desconocido se sigue tirando', function () {
+        $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'], json_encode(['p' => '7558816', 'kinds' => ['field:payer_phone', 'field:otro']]));
+
+        expect(DB::table('storefront_events')->pluck('count', 'kind')->all())->toBe(['field:payer_phone' => 1]);
+    });
+
+    it('el cargador solo usa textos que existen en el servidor, y los del paso 2 son los que pide para dibujarlo', function () {
+        preg_match_all('/\bt\.([a-z_0-9]+)/', $this->js, $m);
+        // t.async y t.src son del código del píxel de Meta, no textos
+        $used = array_diff(array_unique($m[1]), ['async', 'src']);
+        expect(array_diff($used, array_keys(StorefrontRules::TEXTS)))->toBe([]);
+
+        preg_match('/var TWO_TEXTS = \[([^\]]+)\]/', $this->js, $two);
+        preg_match_all("/'([a-z_0-9]+)'/", $two[1], $keys);
+        expect($keys[1])->not->toBeEmpty()->and(array_diff($keys[1], array_keys(StorefrontRules::TEXTS)))->toBe([]);
+    });
+
+    it('el cargador revisa antes de mostrar la cuenta (no en un reenvío) y nunca vuelve a pedir la configuración entre los pasos', function () {
+        $go = funcion2b($this->js, 'goPay');
+        $show = funcion2b($this->js, 'showPay');
+
+        expect($go)->toContain("'/tienda/revisar'")->toContain('recentSend()')
+            ->and($go)->not->toContain('/tienda/productos/')->and($show)->not->toContain('/tienda/productos/')
+            // la cuenta se pide recién en el paso 2
+            ->and(funcion2b($this->js, 'update'))->toContain("show && (!two || state.stage === 2)) loadAccount()")
+            // ningún evento de Meta nuevo al pasar al pago
+            ->and($go)->not->toContain('pixel(')->and($show)->not->toContain('pixel(');
+    });
+
+    it('el cargador guarda en el teléfono lo del paso 1 sin la foto ni el teléfono del pago; el borrador tampoco lo lleva', function () {
+        $save = funcion2b($this->js, 'saveStep');
+
+        expect($save)->toContain('KEEP_KEY')->not->toContain('receipt')->not->toContain('payer')
+            ->and($this->js)->toContain("KEEP_MS = 2 * 3600 * 1000")
+            // se borra al entrar el pedido
+            ->and(funcion2b($this->js, 'done'))->toContain('unstore(KEEP_KEY)')->toContain('unstore(SENT_KEY)')
+            // el envío sin respuesta: una huella de su WhatsApp, nunca el número
+            ->and(funcion2b($this->js, 'sentMark'))->toContain('phoneMark(phone)')->not->toContain('phone: ')
+            ->and(funcion2b($this->js, 'draftData'))->not->toContain('payer');
+    });
+
+    it('el pedido del paso 2 (la foto y el teléfono del pago) responde los mismos eventos de Meta que hoy', function () {
+        tablas168();
+        (require database_path('migrations/2026_12_21_100000_add_payer_phone_to_order_payments.php'))->up();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '0414 1234567'])->assertOk();
+
+        expect(array_column($r->json('events'), 'name'))->toBe(['AddPaymentInfo', 'Purchase'])
+            ->and(DB::table('order_payments')->value('payer_phone'))->toBe('+584141234567')
+            ->and($r->getContent())->not->toContain('payer_phone');
+    });
+});
