@@ -51,6 +51,33 @@ class StorefrontController extends Controller
         // los cuenta el servidor: chat_ask y chat_espera)
         'chat_on', 'chat_off', 'chat_open'];
 
+    /**
+     * M1a (plan del pago anticipado, Paso M › M1, G2 a G5): lo que la página empieza a contar para medir, cada uno una vez por
+     * página (sin datos personales; sueltos: las cuentas salen de restas y dan una idea). Además, error:<campo> (FIELDS y
+     * office_text): en qué campo se equivocó el cliente antes de enviar (solo la revisión de la página; lo que rechaza el servidor
+     * es falla:dato:<campo>). Los falla:* (G1) los cuenta solo el servidor (failure): no están aquí, para que nadie los infle.
+     *  - G2, al enviar: envio:intento (el primer toque de «Confirmar pedido», con o sin errores), envio:reintento (un reintento
+     *    automático), envio:firma_nueva, envio:sin_respuesta (sin red), envio:tiempo (se cortó por tiempo); por qué salió
+     *    Releasit: releasit:carga, releasit:dibujo, releasit:envio; las visitas que no vieron el formulario: carga:agotado (sin
+     *    stock en ninguna parte: ni formulario ni Releasit) y carga:sin_lugar (sin ciudades ni encomienda: queda Releasit).
+     *  - G3: contacto:clic (tocó «Enviar mis datos por WhatsApp»).
+     *  - G4, el camino del pago (solo los toques de verdad: a domicilio «al recibir» viene marcado y en la encomienda el pago
+     *    móvil se marca solo): lugar:domicilio, lugar:encomienda; pago:ahora (tocó «Pagar ahora» a domicilio), pago:asesora,
+     *    pago:cambio_a_recibir (volvió a «al recibir» después de «Pagar ahora»); pago:vio_datos:<lugar> (vio el monto y la
+     *    cuenta), pago:sin_cuenta (la cuenta no cargó), pago:foto_ok, pago:foto_mala; al enviar (pasó la revisión de la página):
+     *    envio:al_recibir (todos los que pagan al recibir), envio:al_recibir_tras_ahora (de esos, los que habían tocado «Pagar
+     *    ahora»), envio:ahora:<lugar>, envio:asesora. Iguales al formulario en 2 pasos (2C): pago:ahora = paso2:continuar;
+     *    pago:vio_datos:<lugar> = paso2:llego:<lugar> − paso2:sin_cuenta; pago:sin_cuenta = paso2:sin_cuenta; pago:foto_ok =
+     *    paso2:foto; envio:ahora:<lugar> = paso2:confirmo:<lugar>; envio:al_recibir_tras_ahora = paso2:confirmo_sin_pago.
+     *  - G5, qué píxel usó la página (la primera vez que le mandó algo a Meta, no al abrir): pixel:propio (lo cargó el
+     *    formulario), pixel:de_la_pagina (ya había uno), pixel:ninguno.
+     */
+    private const MEASURE = ['envio:intento', 'envio:reintento', 'envio:firma_nueva', 'envio:sin_respuesta', 'envio:tiempo',
+        'releasit:carga', 'releasit:dibujo', 'releasit:envio', 'carga:agotado', 'carga:sin_lugar', 'contacto:clic',
+        'lugar:domicilio', 'lugar:encomienda', 'pago:ahora', 'pago:asesora', 'pago:cambio_a_recibir', 'pago:vio_datos:domicilio',
+        'pago:vio_datos:encomienda', 'pago:sin_cuenta', 'pago:foto_ok', 'pago:foto_mala', 'envio:al_recibir', 'envio:al_recibir_tras_ahora',
+        'envio:ahora:domicilio', 'envio:ahora:encomienda', 'envio:asesora', 'pixel:propio', 'pixel:de_la_pagina', 'pixel:ninguno'];
+
     private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra'];
 
     /** `.168`: la foto del comprobante (ya comprimida en el navegador). */
@@ -92,7 +119,75 @@ class StorefrontController extends Controller
         return $this->json($request, $config + ($chat !== null ? ['chat' => $chat] : []));
     }
 
+    /**
+     * M1a (G1): el pedido, y por qué el servidor no lo recibió, contado por producto y por día en storefront_events (failure).
+     * Lo que hace el pedido está en receive(), sin cambios.
+     */
     public function order(Request $request, StorefrontOrders $orders): Response
+    {
+        $response = $this->receive($request, $orders);
+        if ($response->getStatusCode() !== 200) {
+            rescue(fn () => $this->failure($request, $response), null, true);
+        }
+
+        return $response;
+    }
+
+    /**
+     * M1a (G1): el motivo de un pedido que no entró, desde su respuesta (así el pedido no cambia): falla:apagado (el formulario
+     * no está en ese producto), falla:robot, falla:firma_vieja, falla:dato:<campo> (uno por campo), falla:agotado,
+     * falla:extra_agotada, falla:oferta (la oferta, la talla o la ciudad ya no existen), falla:tope_telefono y falla:tope_dia.
+     * No se cuentan: el 409 «ya lo estamos guardando» (el envío que lo guarda ya cuenta), ni un error del servidor, ni una visita
+     * del equipo (?nvf_equipo=1). Los frenados por conexión ya son ip_limit (busy).
+     */
+    private function failure(Request $request, Response $response): void
+    {
+        $in = self::body($request);
+        $product = $this->catalog->product((string) ($in['p'] ?? ''));
+        $j = json_decode((string) $response->getContent(), true);
+        if ($product === null || self::team($in) || !is_array($j)) {
+            return;
+        }
+        $status = $response->getStatusCode();
+        $fields = is_array($j['fields'] ?? null) ? array_map('strval', $j['fields']) : [];
+        $kinds = match (true) {
+            $status === 404 => ['falla:apagado'],
+            $status === 429 && !empty($j['limit']) => [($j['message'] ?? '') === StorefrontOrders::LIMIT_PHONE ? 'falla:tope_telefono' : 'falla:tope_dia'],
+            $status !== 422 => [],
+            !empty($j['expired']) => ['falla:firma_vieja'],
+            !empty($j['extra_stock']) => ['falla:extra_agotada'],
+            !empty($j['stock']) => ['falla:agotado'],
+            // la oferta (o la talla, o la ciudad) se apagó mientras tenía la página abierta (ModelNotFoundException); la página
+            // siempre manda la oferta como número, así que un «offer» solo no es un dato mal escrito
+            $fields === ['offer'] => ['falla:oferta'],
+            $fields !== [] => array_map(fn ($f) => 'falla:dato:' . mb_substr($f, 0, 28), $fields),
+            default => ['falla:robot'],
+        };
+        self::count((int) $product->id, $kinds);
+    }
+
+    /** M1a: suma 1 a cada tipo, por producto y por día (como el embudo). */
+    private static function count(int $productId, array $kinds): void
+    {
+        $today = now()->toDateString();
+        foreach (array_values(array_unique($kinds)) as $kind) {
+            DB::table('storefront_events')->upsert([['product_id' => $productId, 'date' => $today, 'kind' => $kind, 'count' => 1]],
+                ['product_id', 'date', 'kind'], ['count' => DB::raw('count + 1')]);
+        }
+    }
+
+    /**
+     * M1a (G9, una parte): la landing abierta con ?nvf_equipo=1 (el cargador lo recuerda ese día en ese navegador) manda
+     * equipo: no se cuenta nada de esa visita (ni el embudo, ni lo agotado que toca, ni las fallas, ni los frenados por
+     * conexión). El pedido, su paso a WhatsApp y Meta siguen igual; también el agotado al confirmar (StorefrontSoldOut::rejected:
+     * es del plan de compras, y no se toca el pedido) y el borrador del formulario sin terminar.
+     */
+    private static function team(array $in): bool
+    {
+        return !empty($in['equipo']);
+    }
+
+    private function receive(Request $request, StorefrontOrders $orders): Response
     {
         $in = self::body($request);
         $product = $this->catalog->product((string) ($in['p'] ?? ''));
@@ -348,18 +443,24 @@ class StorefrontController extends Controller
         if ($product === null) {
             return response('', 204);
         }
-        $allowed = [...self::EVENTS, ...array_map(fn ($f) => "field:{$f}", self::FIELDS)];
+        $allowed = [...self::EVENTS, ...array_map(fn ($f) => "field:{$f}", self::FIELDS),
+            // M1a (G2 a G5): lo que la página cuenta para medir, y en qué campo se equivocó (también office_text, la agencia escrita a mano)
+            ...self::MEASURE, ...array_map(fn ($f) => "error:{$f}", [...self::FIELDS, 'office_text'])];
         $kinds = array_values(array_unique(array_intersect(array_map('strval', (array) ($in['kinds'] ?? [])), $allowed)));
+        // M1a: una visita del equipo (?nvf_equipo=1) no cuenta nada; lo demás (el paso a WhatsApp del pedido) sigue igual
+        if (self::team($in)) {
+            $kinds = [];
+        }
         $today = now()->toDateString();
         foreach (array_slice($kinds, 0, 12) as $kind) {
             DB::table('storefront_events')->upsert([['product_id' => $product->id, 'date' => $today, 'kind' => $kind, 'count' => 1]],
                 ['product_id', 'date', 'kind'], ['count' => DB::raw('count + 1')]);
         }
-        if (in_array('whatsapp', $kinds, true) && !empty($in['order'])) {
+        if ((in_array('whatsapp', $kinds, true) || (self::team($in) && in_array('whatsapp', (array) ($in['kinds'] ?? []), true))) && !empty($in['order'])) {
             StorefrontOrder::whereKey((int) $in['order'])->where('product_id', $product->id)->whereNull('whatsapp_opened_at')->update(['whatsapp_opened_at' => now()]);
         }
         // Lo agotado: lo que tocó el cliente (talla y ciudad). StorefrontSoldOut revisa que de verdad esté agotado y pone el tope
-        if (is_array($in['soldout'] ?? null)) {
+        if (is_array($in['soldout'] ?? null) && !self::team($in)) {
             rescue(fn () => app(StorefrontSoldOut::class)->record($product, $in['soldout'], (string) $request->ip()), null, true);
         }
 
@@ -378,7 +479,8 @@ class StorefrontController extends Controller
     public static function busy(Request $request, array $headers): Response
     {
         $p = (string) (self::body($request)['p'] ?? '');
-        $productId = ctype_digit($p) ? \App\Models\Product::where('product_id', $p)->value('id') : null;
+        // M1a: una visita del equipo (?nvf_equipo=1) no se cuenta
+        $productId = ctype_digit($p) && !self::team(self::body($request)) ? \App\Models\Product::where('product_id', $p)->value('id') : null;
         if ($productId) {
             rescue(fn () => DB::table('storefront_events')->upsert([['product_id' => $productId, 'date' => now()->toDateString(), 'kind' => 'ip_limit', 'count' => 1]],
                 ['product_id', 'date', 'kind'], ['count' => DB::raw('count + 1')]), null, true);

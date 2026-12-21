@@ -2957,3 +2957,142 @@ describe('Píxel B: el mismo pedido mientras se está guardando', function () {
         Illuminate\Support\Facades\Bus::assertDispatchedTimes(App\Jobs\SendStorefrontEvent::class, 2);
     });
 });
+
+/** M1a: lo contado en storefront_events (tipo => cantidad), sin los del embudo de antes. */
+function contadoM1a(): array
+{
+    return DB::table('storefront_events')->where('product_id', 7)->orderBy('kind')->pluck('count', 'kind')->map(fn ($n) => (int) $n)->all();
+}
+
+function eventosM1a($test, array $body)
+{
+    return $test->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'], json_encode(['p' => '7558816'] + $body));
+}
+
+describe('M1a: los contadores de la medición (G1 a G5 y ?nvf_equipo=1)', function () {
+    it('G1: cada envío que no entra suma su motivo, por producto y por día', function () {
+        $old = now()->subSeconds(86401)->timestamp;
+        enviar164($this, ['hp' => 'http://spam'])->assertStatus(422);
+        enviar164($this, ['sig' => 'falsa'])->assertStatus(422);
+        enviar164($this, ['ts' => $old, 'sig' => StorefrontRules::sign($old, (string) config('app.key'))])->assertStatus(422);
+        enviar164($this, ['phone' => '0212-5551234'])->assertStatus(422);
+        enviar164($this, ['name' => 'A', 'address' => ''])->assertStatus(422);
+        enviar164($this, ['offer' => 999])->assertStatus(422);
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+        enviar164($this)->assertStatus(404);
+
+        expect(contadoM1a())->toBe(['falla:apagado' => 1, 'falla:dato:address' => 1, 'falla:dato:name' => 1, 'falla:dato:phone' => 1,
+            'falla:firma_vieja' => 1, 'falla:oferta' => 1, 'falla:robot' => 2])
+            ->and(Order::count())->toBe(0);
+    });
+
+    it('G1: los topes del teléfono (3 en 24 horas) y del día, cada uno con su nombre', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        foreach (range(1, 3) as $i) {
+            enviar164($this)->assertOk();
+            $this->travel(31)->minutes();
+        }
+        enviar164($this)->assertStatus(429)->assertJson(['limit' => true]);
+        // el tope del día (10 como mínimo): 7 pedidos más de otros teléfonos, sin chocar con el tope de la conexión
+        StorefrontCatalog::saveSettings(['daily_max' => 10, 'ip_hour_max' => 50]);
+        foreach (range(1, 7) as $i) {
+            enviar164($this, ['phone' => sprintf('0424%07d', $i)])->assertOk();
+            $this->travel(2)->minutes();
+        }
+        enviar164($this, ['phone' => '04249999999'])->assertStatus(429)->assertJson(['limit' => true]);
+
+        expect(contadoM1a())->toBe(['falla:tope_dia' => 1, 'falla:tope_telefono' => 1]);
+    });
+
+    it('G1: se agotó al confirmar, la talla que falta y la venta extra agotada', function () {
+        tablas168();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        stock172(120, 1);
+        enviar164($this)->assertStatus(422)->assertJson(['stock' => true]); // la oferta de 2
+
+        DB::table('products')->insert(['id' => 8, 'title' => 'TOALLA MICROFIBRA', 'showable_name' => 'Toalla Microfibra', 'product_id' => 7558900, 'price' => 10]);
+        costo2b(8, 5.0);
+        DB::table('inventories')->insert(['warehouse_id' => 120, 'product_id' => 8, 'quantity' => 0]);
+        extra2b();
+        enviar164($this, ['offer' => 33, 'extra' => true])->assertStatus(422)->assertJson(['extra_stock' => true]);
+
+        DB::table('product_variants')->insert(['id' => 70, 'product_id' => 7, 'title' => 'XL', 'shopify_variant_id' => 999, 'is_active' => true]);
+        enviar164($this, ['offer' => 33])->assertStatus(422)->assertJson(['fields' => ['size']]);
+
+        expect(contadoM1a())->toMatchArray(['falla:agotado' => 1, 'falla:dato:size' => 1, 'falla:extra_agotada' => 1]);
+    });
+
+    it('G1: un pedido que entra y su «repetido» no cuentan ninguna falla', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this)->assertOk();
+        enviar164($this)->assertOk()->assertJson(['duplicate' => true]);
+
+        expect(contadoM1a())->toBe([]);
+    });
+
+    it('G2 a G5: /tienda/eventos acepta los tipos nuevos; los falla:* solo los cuenta el servidor, y lo inventado se tira', function () {
+        $kinds = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'MEASURE'))->getValue();
+        foreach (array_chunk([...$kinds, 'error:phone', 'error:office_text', 'error:receipt'], 12) as $chunk) {
+            eventosM1a($this, ['kinds' => $chunk])->assertOk();
+        }
+        eventosM1a($this, ['kinds' => ['falla:robot', 'falla:tope_dia', 'pago:inventado', 'error:inventado', 'error:phone']])->assertOk();
+
+        $got = contadoM1a();
+        expect(array_keys($got))->toEqualCanonicalizing([...$kinds, 'error:phone', 'error:office_text', 'error:receipt'])
+            ->and($got['error:phone'])->toBe(2)
+            ->and(collect($got)->except('error:phone')->unique()->values()->all())->toBe([1]);
+    });
+
+    it('cada tipo que manda la página lo acepta el servidor, y cada tipo de la lista lo manda la página (uno que falta se pierde sin aviso)', function () {
+        $measure = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'MEASURE'))->getValue();
+        $fields = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'FIELDS'))->getValue();
+        $js = file_get_contents(resource_path('storefront/cargador.js'));
+        preg_match_all('/once\(([^;]*?)\);/', $js, $calls);
+        $literals = [];
+        foreach ($calls[1] as $call) {
+            preg_match_all("/'([a-z_]+:[a-z_:]*)'/", $call, $m);
+            array_push($literals, ...$m[1]);
+        }
+        // los que arma la página: 'lugar:' + place(...) (domicilio o encomienda), 'releasit:' + el motivo, 'error:' + el campo
+        foreach ($literals as $kind) {
+            if (str_ends_with($kind, ':')) {
+                expect(collect($measure)->contains(fn ($k) => str_starts_with($k, $kind)) || $kind === 'error:')->toBeTrue("{$kind} no arma ningún tipo de la lista");
+            } else {
+                expect($measure)->toContain($kind);
+            }
+        }
+        foreach ($measure as $kind) {
+            $prefix = preg_replace('/(domicilio|encomienda|carga|dibujo|envio)$/', '', $kind);
+            $built = $prefix !== $kind && in_array($prefix, $literals, true);
+            expect(in_array($kind, $literals, true) || $built)->toBeTrue("la página no manda {$kind}");
+        }
+        // los campos que la página marca con error (bad) están todos en la lista
+        preg_match_all("/errors\.push\(\['([a-z_]+)'/", $js, $bad);
+        expect(array_diff(array_unique($bad[1]), [...$fields, 'office_text']))->toBe([])
+            ->and($literals)->not->toContain('falla:robot');
+    });
+
+    it('?nvf_equipo=1: la visita del equipo no cuenta nada (ni fallas, ni embudo, ni lo agotado, ni el tope de la conexión); el pedido y su paso a WhatsApp siguen igual', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this, ['hp' => 'http://spam', 'equipo' => 1])->assertStatus(422);
+        enviar164($this, ['phone' => '0212-5551234', 'equipo' => 1])->assertStatus(422);
+        $id = enviar164($this, ['equipo' => 1])->assertOk()->json('id');
+        eventosM1a($this, ['kinds' => ['view', 'envio:intento', 'pago:ahora', 'whatsapp'], 'order' => $id, 'equipo' => 1])->assertOk();
+        eventosM1a($this, ['kinds' => ['view'], 'soldout' => [['v' => 0, 'c' => 1]], 'equipo' => 1])->assertOk();
+        foreach (range(1, 5) as $i) {
+            enviar164($this, ['phone' => sprintf('0424%07d', $i), 'equipo' => 1]);
+        }
+        enviar164($this, ['phone' => '04240000099', 'equipo' => 1])->assertStatus(429)->assertJson(['busy' => true]);
+
+        expect(contadoM1a())->toBe([])
+            ->and(StorefrontOrder::find($id)->whatsapp_opened_at)->not->toBeNull();
+
+        // sin la marca, cuenta como siempre
+        eventosM1a($this, ['kinds' => ['view', 'envio:intento']])->assertOk();
+        expect(contadoM1a())->toBe(['envio:intento' => 1, 'view' => 1]);
+    });
+});
