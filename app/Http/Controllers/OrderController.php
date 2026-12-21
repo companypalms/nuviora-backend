@@ -53,6 +53,20 @@ class OrderController extends Controller
             'payments.*.rate' => 'nullable|numeric|min:0',
         ]);
 
+        // El formulario en 2 pasos (2A): el teléfono desde donde el cliente hizo el pago móvil no se pierde al volver a guardar los
+        // pagos (no se pide en esta pantalla): pasa al primer pago móvil nuevo. Si ya no queda ningún pago móvil (la vendedora lo
+        // quitó, por ejemplo porque era falso), se descarta: no se pega a un pago en efectivo. Se anota sin el número
+        $payerPhone = \App\Services\Payments\PayerPhone::stored()
+            ? $order->payments()->whereNotNull('payer_phone')->orderByRaw("method = 'PAGOMOVIL' desc")->orderBy('id')->value('payer_phone')
+            : null;
+        $payerTo = $payerPhone === null ? null
+            : collect(array_values($request->payments))->search(fn ($p) => ($p['method'] ?? null) === \App\Services\Payments\PaymentAccounts::METHOD);
+        if ($payerPhone !== null && $payerTo === false) {
+            \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'payer_phone_dropped',
+                'description' => 'Los pagos guardados ya no tienen pago móvil: se descartó el teléfono desde donde pagó el cliente.']);
+            $payerTo = null;
+        }
+
         // 1. Eliminar pagos anteriores (estrategia simple: borrar y crear nuevos)
         $order->payments()->delete();
 
@@ -67,8 +81,8 @@ class OrderController extends Controller
 
         // 3. Crear nuevos pagos con las tasas actuales e ir sumando el total
         $totalPaid = 0;
-        foreach ($request->payments as $paymentData) {
-            $order->payments()->create([
+        foreach (array_values($request->payments) as $i => $paymentData) {
+            $order->payments()->create(($payerTo === $i ? ['payer_phone' => $payerPhone] : []) + [
                 'method' => $paymentData['method'],
                 'amount' => $paymentData['amount'],
                 // Si es Bs, guardamos la tasa. Si no, null.
@@ -109,7 +123,10 @@ class OrderController extends Controller
         // Los comprobantes ya leídos se comparan otra vez con los pagos nuevos (sin volver a llamar a la IA)
         app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
 
-        return response()->json(['status' => true, 'order' => $order->fresh('payments')] + match ($prepaid) {
+        $fresh = $order->fresh('payments');
+        \App\Services\Payments\PayerPhone::reveal($fresh, \Illuminate\Support\Facades\Auth::user());
+
+        return response()->json(['status' => true, 'order' => $fresh] + match ($prepaid) {
             true => ['message' => 'Pagos guardados. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.'],
             false => ['message' => 'Pagos guardados. Ya no cubren el total: la encomienda dejó de estar «Ya pagó».'],
             null => [],
@@ -289,7 +306,8 @@ class OrderController extends Controller
                 'delivery_reviews'     => $order->deliveryReviews, 
                 'location_reviews'     => $order->locationReviews,
                 'rejection_reviews'    => $order->rejectionReviews,
-                'payments'             => $order->payments, 
+                // El formulario en 2 pasos (2A): el teléfono desde donde pagó, solo para la vendedora, su líder, el Admin, el Gerente y el Master
+                'payments'             => tap($order->payments, fn () => \App\Services\Payments\PayerPhone::reveal($order, $user)),
                 // .60: la cuenta de pago móvil a la que le paga el cliente (la plantilla de la agencia la trae al final)
                 'payment_account'      => \App\Services\Payments\PaymentAccounts::present($order->paymentAccount),
                 'payment_receipt'      => $order->payment_receipt,
@@ -330,7 +348,7 @@ class OrderController extends Controller
                 'courier_guide_at'            => $order->courier_guide_at?->toDateTimeString(),
                 'prepaid'                     => \App\Services\Storefront\PrepaidState::of($order),
                 // .242 (tienda-4): «El cliente volvió a enviar el formulario» con lo que cambió (la agencia no lo ve)
-                'storefront_changes'          => $user?->role?->description === 'Agencia' ? [] : \App\Services\Storefront\StorefrontOrders::changesOf($order),
+                'storefront_changes'          => $user?->role?->description === 'Agencia' ? [] : \App\Services\Storefront\StorefrontOrders::changesOf($order, $user),
                 'cash_received'        => $order->cash_received,
                 'change_amount'        => $order->change_amount,
                 'change_covered_by'    => $order->change_covered_by,
@@ -1795,6 +1813,7 @@ class OrderController extends Controller
             $order->syncStockStatus();
             
             $check = $order->getStockDetails();
+            \App\Services\Payments\PayerPhone::reveal($order, \Illuminate\Support\Facades\Auth::user()); // 2A: el teléfono del pago, solo a quien lo ve
             $orderArray = $order->toArray();
             $orderArray = $riderOwners->addLabel($order, $orderArray);
 
@@ -2006,6 +2025,7 @@ class OrderController extends Controller
                 foreach ($orders as $order) {
                     $order->syncStockStatus();
                     $check = $order->getStockDetails();
+                    \App\Services\Payments\PayerPhone::reveal($order, $user); // 2A: el teléfono del pago, solo a quien lo ve
                     $orderArray = $order->toArray();
                     $orderArray = $riderOwners->addLabel($order, $orderArray);
                     
@@ -3113,6 +3133,7 @@ class OrderController extends Controller
     $url = url("api/orders/{$order->id}/payment-receipt");
 
     $freshOrder = $this->hideAgentFromAgency($order->fresh(['paymentReceipts.check', 'status', 'client', 'agent', 'agency', 'payments', 'shop']));
+        \App\Services\Payments\PayerPhone::reveal($freshOrder, Auth::user());
     $orderArray = $freshOrder->toArray();
     $orderArray['receipts_gallery'] = $freshOrder->paymentReceipts->toArray();
 
@@ -3202,6 +3223,7 @@ class OrderController extends Controller
         }
 
         $freshOrder = $this->hideAgentFromAgency($order->fresh(['paymentReceipts.check', 'status', 'client', 'agent', 'agency', 'payments', 'shop']));
+        \App\Services\Payments\PayerPhone::reveal($freshOrder, Auth::user());
         $orderArray = $freshOrder->toArray();
         $orderArray['receipts_gallery'] = $freshOrder->paymentReceipts->toArray();
 

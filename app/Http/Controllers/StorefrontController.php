@@ -38,6 +38,10 @@ use Symfony\Component\HttpFoundation\Response;
  * El chat en las landings (paso 2, dueño 15/12/2026): la configuración trae el bloque chat (si sale el botón «¿Dudas?» y a
  * quién: StoreChatWidget); el embudo cuenta chat_on y chat_off (de qué lado de la comparación cayó la visita) y chat_open; y el
  * pedido trae chat_g (el lado) y chat_v (el visitante del chat). La ventanita y sus preguntas: StorefrontChatController.
+ *
+ * El formulario en 2 pasos (2A, dueño 21/12/2026): el pedido con pago por adelantado trae el teléfono desde donde pagó
+ * (payer_phone: si viene mal, se dice; si no viene, entra igual), y la revisión antes de mostrarle la cuenta (check: los topes,
+ * el formulario apagado y el stock, sin crear nada).
  */
 class StorefrontController extends Controller
 {
@@ -49,7 +53,37 @@ class StorefrontController extends Controller
     private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp', 'send_failed', 'contact', 'recover_open',
         // el chat en las landings: de qué lado cayó la visita y si abrió la ventanita (las preguntas y los «Espera un momento»
         // los cuenta el servidor: chat_ask y chat_espera)
-        'chat_on', 'chat_off', 'chat_open'];
+        'chat_on', 'chat_off', 'chat_open',
+        // El formulario en 2 pasos (2C): el paso 2, «Realiza tu pago». Cada uno una vez por página (sueltos: las cuentas salen de
+        // restas y dan una idea). Son detalle EXTRA del paso 2: el G4 del M1a (MEASURE: pago:*, envio:*) sigue prendido también en
+        // el formulario de 2 pasos, y el «antes» (un paso) y el «después» (2 pasos) se comparan con el G4 (pago:ahora con
+        // pago:ahora; decidido el 21/12/2026 al unir las ramas, PLAN-FORMULARIO-DOS-PASOS, nota final). Lo que sí coincide en una
+        // página de 2 pasos y lo que no, también en StorefrontTest › «2C: …el G4»:
+        //  - paso2:continuar       pasó la revisión de la página en el paso 1 y tocó «CONTINUAR AL PAGO» (antes de que el servidor
+        //                          revise), en cualquier lugar con pago móvil. NO es pago:ahora (un toque en «Pagar ahora», solo a
+        //                          domicilio y antes de llenar los datos); si se quiere comparar por lugar, que sea paso2:continuar:<lugar>;
+        //  - paso2:llego:<lugar>   llegó al paso 2 (la revisión lo dejó pasar), cargue o no la cuenta. También en la página que
+        //                          volvió recargada. El borrador queda «llegó al pago» en este mismo momento. paso2:llego − paso2:sin_cuenta
+        //                          se parece a pago:vio_datos:<lugar>, pero no es igual (pago:vio_datos cuenta cuando la cuenta carga);
+        //  - paso2:sin_cuenta      en el paso 2, la cuenta no cargó y seguía sin cargar al confirmar o al irse = pago:sin_cuenta de
+        //                          esa página (los dos salen juntos);
+        //  - paso2:recargo         volvió al paso 2 con la página recargada (está dentro de paso2:llego; no existe en un paso). Sin
+        //                          memoria del navegador (modo privado) no se sabe que recargó: esa recarga cuenta dos veces llego;
+        //  - paso2:cambiar_datos   tocó «Cambiar mis datos» o «atrás» (no los regresos que hace el formulario por un error);
+        //  - paso2:salio           la página quedó escondida en el paso 2: fue al banco u otra app, pero también recargó o cerró
+        //                          la página (el navegador la esconde antes de descargarla);
+        //  - paso2:volvio          después de salir, volvió a la misma página sin recargar;
+        //  - paso2:foto            subió una foto que sirve en el paso 2 (= pago:foto_ok de esa página: en 2 pasos la foto solo se
+        //                          sube ahí);
+        //  - paso2:confirmo:<lugar> tocó «Confirmar pedido» en el paso 2 y pasó la revisión de la página (= envio:ahora:<lugar> de esa
+        //                          página: salen en el mismo momento);
+        //  - paso2:confirmo_sin_pago llegó al paso 2, volvió y mandó el pedido sin pagar ahora (al recibir o con la asesora). NO es
+        //                          envio:al_recibir_tras_ahora (ese es de quien tuvo «Pagar ahora» a domicilio, llegara o no al paso 2).
+        // «Se fue en el paso 2» = paso2:llego − paso2:recargo − paso2:confirmo − paso2:confirmo_sin_pago (StorefrontKpis); las
+        // personas, en «Formularios sin terminar» (los borradores que llegaron al pago). <lugar> es domicilio o encomienda, como en el
+        // G4. Son contadores de la página: /tienda/eventos no pide firma, así que se pueden inflar desde afuera (como todos los de aquí)
+        'paso2:continuar', 'paso2:llego:domicilio', 'paso2:llego:encomienda', 'paso2:sin_cuenta', 'paso2:recargo', 'paso2:cambiar_datos', 'paso2:salio',
+        'paso2:volvio', 'paso2:foto', 'paso2:confirmo:domicilio', 'paso2:confirmo:encomienda', 'paso2:confirmo_sin_pago'];
 
     /**
      * M1a (plan del pago anticipado, Paso M › M1, G2 a G5): lo que la página empieza a contar para medir, cada uno una vez por
@@ -72,11 +106,11 @@ class StorefrontController extends Controller
      *    recibir), envio:al_recibir_tras_ahora (de esos, los que habían tenido «Pagar ahora»), envio:ahora:<lugar>,
      *    envio:asesora. Son «páginas que tuvieron X», no pedidos: si un envío falla y cambia la forma de pago o el lugar, la misma
      *    página suma los dos envio:* (lo que intentó mandar, no lo que entró: lo que entró son los pedidos).
-     *    El formulario en 2 pasos (rama 2C) NO es igual: pago:ahora es un toque en la opción, a domicilio y antes de llenar los
-     *    datos; paso2:continuar es pasar la revisión del paso 1, en cualquier lugar con pago móvil (también la encomienda). Así
-     *    pago:vio_datos ≠ paso2:llego − paso2:sin_cuenta y envio:al_recibir_tras_ahora ≠ paso2:confirmo_sin_pago. Al unir las
-     *    ramas, los G4 (pago:*, envio:*) siguen prendidos también en 2 pasos y el antes y el después se comparan con ellos
-     *    (pago:ahora con pago:ahora); los paso2:* quedan como extra (si se quiere comparar continuar, que sea paso2:continuar:<lugar>).
+     *    En el formulario en 2 pasos (2B/2C) los G4 siguen prendidos igual, y el antes y el después se comparan con ellos
+     *    (pago:ahora con pago:ahora); los paso2:* (EVENTS) son detalle extra del paso 2. Diferencias en 2 pasos: la cuenta carga
+     *    recién en el paso 2 (pago:vio_datos = «llegó al paso 2 y vio la cuenta»), la foto solo se sube ahí, y envio:intento es el
+     *    primer «Confirmar pedido» del paso 2 («CONTINUAR AL PAGO» no es un envío: es paso2:continuar); error:<campo> cuenta en
+     *    los dos pasos (también payer_phone).
      *  Los G1 (falla:*) cuentan una vez por página (firma) y tipo, y los G2 una vez por página: no se suman entre sí como si
      *  fueran «motivos» (el B3 y el M1b no los suman). Un mismo hecho puede estar en los dos: una firma vieja que rechaza el
      *  servidor es falla:firma_vieja y además envio:firma_nueva.
@@ -92,7 +126,9 @@ class StorefrontController extends Controller
     /** M1a (G1): cuánto se recuerda que ya se contó un motivo de esa página (o de esa conexión): un día, lo que vale la firma. */
     private const FAILURE_SECONDS = 86400;
 
-    private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra'];
+    /** 2B: también el teléfono desde donde pagó (payer_phone, en «Realiza tu pago»). Uno que no esté aquí se tira sin aviso. */
+    private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra',
+        'payer_phone'];
 
     /** `.168`: la foto del comprobante (ya comprimida en el navegador). */
     private const RECEIPT_MAX_BYTES = 3 * 1024 * 1024;
@@ -223,17 +259,8 @@ class StorefrontController extends Controller
         if (!$this->catalog->enabledFor($product)) {
             return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 404);
         }
-        // Un robot: llena el campo escondido o lo manda antes de que una persona pueda llenarlo
-        $ts = (int) ($in['ts'] ?? 0);
-        $age = now()->timestamp - $ts;
-        if (!empty($in['hp']) || !hash_equals(StorefrontRules::sign($ts, (string) config('app.key')), (string) ($in['sig'] ?? ''))
-            || $age < StorefrontRules::MIN_SECONDS) {
-            return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 422);
-        }
-        // .242 (tienda-5): con la firma buena y de hace más de un día no es un robot: la página quedó abierta. El cargador
-        // pide una firma nueva y vuelve a enviar (uno viejo en caché lo sigue tratando como una falla, sin romperse)
-        if ($age > StorefrontRules::SIGN_MAX_SECONDS) {
-            return $this->json($request, ['ok' => false, 'expired' => true], 422);
+        if (($robot = $this->unsigned($request, $in)) !== null) {
+            return $robot;
         }
         $s = StorefrontCatalog::settings();
         $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
@@ -266,6 +293,13 @@ class StorefrontController extends Controller
         if ($payment === StorefrontOrder::PREPAID && ($receipt = self::receipt($in['receipt'] ?? null)) === null) {
             $fields[] = 'receipt';
         }
+        // El formulario en 2 pasos (2A): el teléfono desde donde hizo el pago móvil. Si viene y está mal, se dice; si no viene
+        // (un cargador viejo en caché), entra igual. Solo con pago por adelantado: en otro caso no se usa
+        $payerPhone = null;
+        if ($payment === StorefrontOrder::PREPAID && trim((string) (is_scalar($in['payer_phone'] ?? null) ? $in['payer_phone'] : '')) !== ''
+            && ($payerPhone = StorefrontRules::phone((string) $in['payer_phone'])) === null) {
+            $fields[] = 'payer_phone';
+        }
         if ($fields) {
             return $this->json($request, ['ok' => false, 'fields' => array_values(array_unique($fields))], 422);
         }
@@ -282,6 +316,9 @@ class StorefrontController extends Controller
                 'visitor' => $in['visitor'] ?? null, 'landing' => $in['landing'] ?? null, 'referrer' => $in['referrer'] ?? null, 'page' => $in['page'] ?? null,
                 'fbp' => $in['fbp'] ?? null, 'fbc' => $in['fbc'] ?? null,
                 'payment' => $payment, 'account' => StorefrontCatalog::accountId($in['account'] ?? null), 'receipt' => $receipt, 'courier' => $courier,
+                'payer_phone' => $payerPhone,
+                // 2B (revisión): volvió del banco y el total ya no era el que vio antes de pagar (lo que vio, en Bs; el pedido lo anota)
+                'seen_total' => $payment === StorefrontOrder::PREPAID && is_numeric($in['seen_total'] ?? null) ? (float) $in['seen_total'] : null,
                 'extra' => (bool) ($in['extra'] ?? false), 'extra_id' => !empty($in['extra_id']) ? (int) $in['extra_id'] : null,
                 // lo que vio de la venta extra (una página de antes no lo manda: no se compara)
                 'extra_units' => is_numeric($in['extra_units'] ?? null) ? (int) $in['extra_units'] : null,
@@ -338,9 +375,84 @@ class StorefrontController extends Controller
     }
 
     /**
+     * El formulario en 2 pasos (2A, pregunta 9 del dueño: «se revisa todo antes de mostrarle la cuenta»): al tocar «CONTINUAR AL
+     * PAGO», ¿su pedido entraría? Mira, sin crear ni guardar nada, lo mismo que el pedido: el formulario prendido en ese producto,
+     * la firma del formulario (la misma), los topes (3 pedidos por teléfono en 24 horas y el del día) y si todavía hay en su
+     * ciudad (o en la de las encomiendas). Responde como el pedido (404/422/429 con lo mismo adentro) para que la página lo
+     * trate igual; si entraría, {ok: true}. Con su propio tope por conexión (tienda-revisar). No cuenta nada en el embudo.
+     */
+    public function check(Request $request, StorefrontOrders $orders): Response
+    {
+        $in = self::body($request);
+        $product = $this->catalog->product((string) ($in['p'] ?? ''));
+        if (!$this->catalog->enabledFor($product)) {
+            return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 404);
+        }
+        if (($robot = $this->unsigned($request, $in)) !== null) {
+            return $robot;
+        }
+        $s = StorefrontCatalog::settings();
+        $courier = is_array($in['courier'] ?? null) && StorefrontCatalog::courierOn($s);
+        $payment = (string) ($in['payment'] ?? ($courier ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
+        $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
+        // Las mismas formas de pago que acepta el pedido (order): si no la aceptaría, se dice antes de que pague
+        $advisor = $s['advisor_enabled'] ? [StorefrontOrder::ADVISOR] : [];
+        $allowed = $courier ? [StorefrontOrder::PREPAID, ...$advisor]
+            : [StorefrontOrder::COD, ...($s['prepaid_enabled'] ? [StorefrontOrder::PREPAID] : []), ...$advisor];
+        $v = Validator::make($in, [
+            'phone' => ['required', 'string', 'max:30', fn ($a, $value, $fail) => StorefrontRules::phone($value) === null ? $fail('phone') : null],
+            'city' => $courier ? 'nullable' : ['required', 'integer', fn ($a, $value, $fail) => in_array((int) $value, $cities, true) ? null : $fail('city')],
+            'offer' => 'nullable|integer',
+            'variant' => 'nullable|integer',
+        ]);
+        $fields = [...(in_array($payment, $allowed, true) ? [] : ['pay']), ...array_keys($v->errors()->toArray())];
+        if ($fields) {
+            return $this->json($request, ['ok' => false, 'fields' => $fields], 422);
+        }
+        // Como el pedido: un producto con tallas necesita la talla. Los datos de la encomienda (empresa, oficina, quién retira)
+        // no se revisan aquí: los revisa el pedido al confirmar (y el paso 1 de la página, en el 2B)
+        if (\App\Models\ProductVariant::where('product_id', $product->id)->where('is_active', true)->exists() && empty($in['variant'])) {
+            return $this->json($request, ['ok' => false, 'fields' => ['size']], 422);
+        }
+        try {
+            $orders->check($product, ['phone' => (string) $in['phone'], 'city' => $courier ? null : (int) $in['city'],
+                'offer' => !empty($in['offer']) ? (int) $in['offer'] : null, 'variant' => !empty($in['variant']) ? (int) $in['variant'] : null,
+                'courier' => $courier ?: null, 'payment' => $payment]);
+        } catch (StorefrontLimit $e) {
+            return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
+        } catch (\App\Services\Storefront\StorefrontNoStock $e) {
+            return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city, 'courier' => $courier], 422);
+        }
+
+        return $this->json($request, ['ok' => true]);
+    }
+
+    /**
+     * Un robot (llena el campo escondido, o manda el formulario antes de que una persona pueda llenarlo, o sin la firma) o una
+     * página abierta de hace más de un día: la respuesta que corresponde; si no, null. La usan el pedido y su revisión (check).
+     */
+    private function unsigned(Request $request, array $in): ?Response
+    {
+        $ts = (int) ($in['ts'] ?? 0);
+        $age = now()->timestamp - $ts;
+        if (!empty($in['hp']) || !hash_equals(StorefrontRules::sign($ts, (string) config('app.key')), (string) ($in['sig'] ?? ''))
+            || $age < StorefrontRules::MIN_SECONDS) {
+            return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 422);
+        }
+        // .242 (tienda-5): con la firma buena y de hace más de un día no es un robot: la página quedó abierta. El cargador
+        // pide una firma nueva y vuelve a enviar (uno viejo en caché lo sigue tratando como una falla, sin romperse)
+        if ($age > StorefrontRules::SIGN_MAX_SECONDS) {
+            return $this->json($request, ['ok' => false, 'expired' => true], 422);
+        }
+
+        return null;
+    }
+
+    /**
      * El formulario sin terminar (5A): lo que el cliente va escribiendo, cada tanto y al salir de la página (sendBeacon). Con
      * el interruptor prendido, el formulario en ese producto, la firma buena (de hace 3 segundos a un día) y el campo escondido
-     * vacío, StorefrontDrafts guarda su nombre, su WhatsApp, su oferta, su talla y su lugar (nunca la dirección). Siempre 204:
+     * vacío, StorefrontDrafts guarda su nombre, su WhatsApp, su oferta, su talla y su lugar (nunca la dirección) y, si llegó al
+     * paso 2 (2C), «llegó al pago» (solo la forma de pago; nunca la foto ni el teléfono del pago). Siempre 204:
      * la página no espera nada y un robot no aprende nada.
      */
     public function draft(Request $request, StorefrontDrafts $drafts): Response
@@ -535,6 +647,17 @@ class StorefrontController extends Controller
         $key = sha1($request->ip() . '|' . StorefrontRules::last10($phone) . '|' . $p);
 
         return \Illuminate\Support\Facades\Cache::add('tienda-envio:' . $key, true, now()->addMinutes(StorefrontRules::SAME_ORDER_MINUTES)) ? null : $key;
+    }
+
+    /**
+     * El formulario en 2 pasos (2A): el tope por conexión de la revisión antes de pagar (tienda-revisar), que la tienda puede leer.
+     * No se cuenta como ip_limit (esa nota es de los pedidos). La página sigue al pago igual: el pedido se revisa otra vez al confirmar.
+     *
+     * @param array<string, mixed> $headers los del tope (Retry-After…)
+     */
+    public static function checkBusy(Request $request, array $headers): Response
+    {
+        return response()->json(['ok' => false, 'busy' => true], 429, self::cors($request, $headers));
     }
 
     /** El formulario manda texto (así el navegador no pregunta antes por CORS): es un JSON. */

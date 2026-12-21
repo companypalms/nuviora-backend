@@ -313,5 +313,7 @@ final class TiendaBase
             $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(),
             $t->timestamp('created_at')->nullable()]);
         (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
+        // 2C: el borrador marca «llegó al pago» (storefront_drafts.payment)
+        (require database_path('migrations/2026_12_21_120000_add_payment_to_storefront_drafts.php'))->up();
     }
 }

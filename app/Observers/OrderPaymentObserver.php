@@ -30,8 +30,17 @@ class OrderPaymentObserver
         unset($changes['updated_at']);
         if (empty($changes)) return;
 
+        // El formulario en 2 pasos (2A): el teléfono desde donde pagó es un dato personal escondido (Payments\PayerPhone): el
+        // historial dice que cambió, sin el número (este historial va a «Registros» y al asistente)
         $descriptions = [];
+        if (array_key_exists('payer_phone', $changes)) {
+            $changes['payer_phone'] = '(cambiado)';
+            $descriptions[] = "Actualizó el teléfono desde donde pagó en el pago #{$orderPayment->id}";
+        }
         foreach ($changes as $key => $newValue) {
+            if ($key === 'payer_phone') {
+                continue;
+            }
             $oldValue = $orderPayment->getOriginal($key);
             $descriptions[] = "Actualizó '{$key}' de '{$oldValue}' a '{$newValue}' en el pago #{$orderPayment->id}";
         }

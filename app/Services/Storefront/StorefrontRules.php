@@ -272,6 +272,35 @@ final class StorefrontRules
         'error_stock' => 'Se nos acaba de agotar en {ciudad}. Elige otra opción.',
         // La venta extra se agotó (o se apagó) mientras llenaba: se la quitamos y vuelve a tocar el botón
         'error_extra' => 'Se nos acaba de agotar {extra}. Lo quitamos de tu pedido: toca otra vez «CONFIRMAR PEDIDO».',
+        // El formulario en 2 pasos (2B, dueño 21/12/2026: «Paso 1… llena… todos sus datos… Paso 2, realiza el respectivo pago…
+        // siempre debemos generar confianza y seguridad al cliente»). Solo para quien paga por adelantado con pago móvil: en el paso
+        // 1, «CONTINUAR AL PAGO»; en el 2, lo de su pedido, el monto, la cuenta, los pasos para pagar, la foto y el teléfono desde
+        // donde pagó. Solo bolívares; nunca la IA ni promesas que no son («Nuestro equipo valida cada pago…» es receipt_note)
+        'step_pay' => 'Realiza tu pago',
+        'continue_button' => 'CONTINUAR AL PAGO',
+        'continue_note' => 'En el siguiente paso ves los datos para pagar. Aún no se te cobra nada.',
+        'continue_checking' => 'Revisando tu pedido…',
+        'back_button' => 'Cambiar mis datos',
+        'pay_summary' => 'Tu pedido: {oferta}{talla}',
+        'pay_summary_where' => 'Lo recibes en: {lugar}',
+        'pay_step_1' => 'Copia los datos y haz el pago móvil desde la app de tu banco.',
+        'pay_step_2' => 'Vuelve a esta página: tus datos quedan guardados en este teléfono.',
+        'pay_step_3' => 'Sube la foto del comprobante y confirma tu pedido.',
+        'payer_phone_label' => 'Teléfono desde donde pagaste',
+        'payer_phone_placeholder' => 'Ej.: 0414 1234567',
+        'payer_phone_same' => 'Es mi mismo WhatsApp',
+        'error_payer_phone' => 'Escribe el teléfono desde donde hiciste el pago móvil (por ejemplo 0414 1234567)',
+        'error_receipt_file' => 'No pudimos usar ese archivo. Sube una foto o una captura de pantalla del comprobante.',
+        // El B3 (PLAN-PAGO-ANTICIPADO-LISTO): el total cambió después de subir la foto: no se envía hasta volver a lo que pagó o
+        // subir la foto del monto nuevo; y el botón dice «Enviando…» mientras envía
+        'pay_amount_changed' => 'El monto cambió después de subir tu comprobante: pagaste {pagado} y ahora son {ahora}. Vuelve a lo que tenías o sube el comprobante del monto nuevo.',
+        'button_sending' => 'Enviando…',
+        // Volvió del banco (la página se recargó) y el monto ya no es el que vio (cambió la tasa de la landing o la oferta)
+        'pay_amount_moved' => 'El monto a pagar se actualizó: ahora es {ahora}. Si ya pagaste {antes}, sube ese comprobante y te escribimos por WhatsApp si falta algo.',
+        // Subió la foto de su pago y después eligió pagar al recibir o con una asesora: esa foto no se enviaría
+        'pay_receipt_kept' => 'Ya subiste la foto de tu pago móvil. Si ya pagaste, elige pagar ahora con pago móvil para enviarla con tu pedido.',
+        // Lo envió hace más de 30 minutos y no le llegó la respuesta: no se envía otra vez (sería otro pedido); el WhatsApp de la regla 83
+        'pay_maybe_sent' => 'Puede que tu pedido ya haya entrado. Para no hacerlo dos veces, escríbenos por WhatsApp y te decimos si ya lo tenemos.',
     ];
 
     /** Los colores del formulario de Releasit del dueño; cada producto puede cambiar los suyos. */
