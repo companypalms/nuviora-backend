@@ -28,13 +28,16 @@ function page(where, pay = 'cod') {
     function flush() { flushed++; }
     var document = { visibilityState: 'visible', addEventListener: function (n, f) { if (n === 'visibilitychange') hidden.push(f); } };
     ${onceBlock}
-    var state = { account: null };
-    var pm = { box: { hidden: true } };
+    var state = { account: null, stage: 1 };
+    var pm = { box: { hidden: true, parentNode: null } };
+    // el formulario en 2 pasos: p2 (con su lugar para el cuadro del pago) solo si la prueba lo pide (two())
+    var p2 = null;
+    function paso2(k) { if (sent.indexOf('paso2:' + k) < 0) sent.push('paso2:' + k); }
     function kind() { return where; }
     function paying() { return pay; }
     ${payBlock}
     return { sent: sent, payTap: payTap, paidWith: paidWith, sawAccount: sawAccount, inheritedNow: inheritedNow, noAccount: noAccount,
-      state: state, pm: pm, once: once, setWhere: function (w) { where = w; }, setPay: function (p) { pay = p; },
+      state: state, pm: pm, once: once, two: function () { p2 = { pmSlot: {} }; pm.box.parentNode = p2.pmSlot; }, setWhere: function (w) { where = w; }, setPay: function (p) { pay = p; },
       hide: function () { document.visibilityState = 'hidden'; hidden.forEach(function (f) { f(); }); }, flushed: function () { return flushed; } };
   `)(where, pay);
 }
@@ -171,4 +174,47 @@ test('revisión: pickWhere revisa el pago móvil heredado y el lugar recuperado 
   assert.match(cut('    function prefill(j) {', '    mount.appendChild(form);'), /pickWhere\(true\)/);
   // el cambio de lugar que hace el cliente sí cuenta
   assert.match(src, /else pickWhere\(\); \}\);/);
+});
+
+// La unión con el formulario en 2 pasos (2B/2C, 21/12/2026): el G4 sigue prendido también en 2 pasos (el «antes y después» compara
+// pago:ahora con pago:ahora); el cuadro del pago vive en «Realiza tu pago» y solo se ve en el paso 2
+test('2 pasos: «Pagar ahora» cuenta igual; la cuenta se ve (y se cuenta) solo en el paso 2', () => {
+  const p = page('cod', 'cod');
+  p.two();
+  p.payTap('pago_movil');
+  p.setPay('pago_movil');
+  p.pm.box.hidden = false;
+  p.state.account = { id: 1 }; // (cargada antes: volvió al paso 1)
+  p.sawAccount(); // paso 1: el cuadro está escondido dentro del paso 2
+  assert.deepEqual(p.sent, ['pago:ahora']);
+  p.state.stage = 2;
+  p.sawAccount();
+  p.paidWith('pago_movil', 'cod');
+  assert.deepEqual(p.sent, ['pago:ahora', 'pago:vio_datos:domicilio', 'envio:ahora:domicilio']);
+});
+
+test('2 pasos: la cuenta que sigue sin cargar al confirmar o al irse cuenta pago:sin_cuenta y paso2:sin_cuenta juntos (solo en el paso 2)', () => {
+  const p = page('courier', 'pago_movil');
+  p.two();
+  p.pm.box.hidden = false;
+  p.pm.failed = true;
+  p.noAccount(); // en el paso 1 no se ve
+  assert.deepEqual(p.sent, []);
+  p.state.stage = 2;
+  p.hide();
+  p.noAccount();
+  assert.deepEqual(p.sent, ['pago:sin_cuenta', 'paso2:sin_cuenta']);
+});
+
+test('2 pasos: el envío cuenta intento y errores en el paso 2, no en «CONTINUAR AL PAGO»; restoreStep no cuenta el lugar ni un «heredado»', () => {
+  const submit = cut("    form.addEventListener('submit', function (e) {", '    // M1a (G4): el camino del pago');
+  const stage1 = submit.indexOf('if (two && state.stage === 1) {');
+  const intento = submit.indexOf("once('envio:intento');");
+  assert.ok(stage1 > 0 && intento > stage1, 'envio:intento va después del paso 1');
+  assert.ok(submit.indexOf('noAccount();') > stage1);
+  assert.match(submit, /paidWith\(paying\(\), k\);[^\n]*\n\s+if \(two && state\.stage === 2\) paso2\('confirmo:'/);
+  assert.match(cut('    function showErrors(errors) {', '    // Lo del paso 2'), /once\('error:' \+ x\[0\]\)/);
+  const restore = cut('    function restoreStep() {', '    // El envío con pago móvil que quedó sin respuesta');
+  assert.match(restore, /pickWhere\(true\)/);
+  assert.match(restore, /tappedNow = true/);
 });

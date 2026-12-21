@@ -41,7 +41,7 @@ function page(payment, responses, opts = {}) {
       if (x.html) return Promise.resolve({ status: x.status, ok: false, json: () => Promise.reject(new SyntaxError('html')) });
       return Promise.resolve({ status: x.status, ok: x.status === 200, json: () => Promise.resolve(x.j) });
     },
-    window: { AbortController, localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) } },
+    window: { AbortController, localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: (k) => storage.delete(k) } },
     form: opts.brokenForm ? null : { parentNode: { replaceChild: () => { log.done++; } } },
   };
   const api = new Function('env', 'payment', `
@@ -57,10 +57,23 @@ function page(payment, responses, opts = {}) {
     function paying() { return payment; } function bs(x) { return x; }
     function pixel(name, data, id) { log.pixels.push(name + ':' + id); }
     var _stuck = null;
+    // Lo mínimo del formulario en 2 pasos (2B) que usa el envío: el botón ocupado (busy) y la marca del envío con pago móvil sin
+    // respuesta (sentMark, en este almacenamiento), un solo mecanismo con el 409 del Píxel B
+    var state = { stage: 1, sending: false, checking: false, reached: false, where: null };
+    var twoReady = false, storable = true, p2 = null, pm = null;
+    var KEEP_KEY = 'nvf_p1_1', SENT_KEY = 'nvf_envio_1', SAME_MS = 30 * 60 * 1000;
+    function busy(on) { state.sending = on; btn.disabled = on; }
+    function store(k, v) {
+      if (v === undefined) { var x = window.localStorage.getItem(k); return x ? JSON.parse(x) : null; }
+      window.localStorage.setItem(k, JSON.stringify(v));
+      return v;
+    }
+    function unstore(k) { window.localStorage.removeItem(k); }
+    function phoneMark(v) { return 'h' + v; }
     ${seg}
     return {
-      submit: function () { btn.disabled = true; if (typeof newRound === 'function') newRound(); send({ payment: payment }, 0, false); },
-      done: done, btn: btn, msg: msg, stuckCount: function () { return fails; }
+      submit: function () { btn.disabled = true; if (typeof newRound === 'function') newRound(); send({ payment: payment, phone: '04141234567' }, 0, false); },
+      done: done, btn: btn, msg: msg, stuckCount: function () { return fails; }, sentMark: function () { return store(SENT_KEY); }
     };
   `)(env, payment);
   // corre el reloj falso hasta que no quede nada pendiente
@@ -265,4 +278,31 @@ test('M1a (revisión): al recibir, un 404 o un 422 sin campos se reintentan una 
 test('M1a (revisión): sin red, cada reintento lleva su número; el envío que sigue a un 409 lleva el mismo', async () => {
   const p = await run('contra_entrega', ['net', s409, 'net', dup()]);
   assert.deepEqual(p.log.intentos, [0, 1, 1, 2]);
+});
+
+// La unión con el formulario en 2 pasos (2B): la marca del envío con pago móvil sin respuesta (si vuelve después de 30 minutos,
+// «Puede que tu pedido ya haya entrado») y el 409 del Píxel B dicen lo mismo: el pedido pudo entrar
+test('2B + Píxel B: con pago móvil, la marca del envío se borra si entra o si el primer envío recibe un «no»; se queda con un 409 o sin red', async () => {
+  const ok = await run('pago_movil', [fresh()]);
+  assert.equal(ok.sentMark(), null);
+  const no = await run('pago_movil', [{ status: 422, j: { ok: false, fields: ['receipt'] } }]);
+  assert.equal(no.sentMark(), null);
+  const saving = await run('pago_movil', [s409, { status: 429, j: { ok: false, busy: true } }]);
+  assert.notEqual(saving.sentMark(), null); // el pedido ya llegó: la marca se queda
+  assert.equal(saving.log.giveUp, 0);
+  const net = await run('pago_movil', ['net', { status: 422, j: { ok: false, fields: ['receipt'] } }]);
+  assert.notEqual(net.sentMark(), null); // el primero pudo entrar: el reintento no la borra
+  const s500 = await run('pago_movil', [{ status: 500, j: {} }, { status: 500, j: {} }]);
+  assert.notEqual(s500.sentMark(), null);
+});
+
+test('2B + Píxel B: al recibir no se marca nada (el formulario en 2 pasos es solo del pago móvil); los reintentos dejan el botón ocupado', async () => {
+  const p = page('contra_entrega', ['net', dup()]);
+  p.submit();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(p.btn.disabled, true);
+  await p.settle();
+  assert.equal(p.sentMark(), null);
+  assert.equal(p.log.done, 1);
 });
