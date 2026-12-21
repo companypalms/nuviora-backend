@@ -22,8 +22,6 @@ return new class extends Migration
 
     public function down(): void
     {
-        if (Schema::hasTable('order_payments') && Schema::hasColumn('order_payments', 'payer_phone')) {
-            Schema::table('order_payments', fn (Blueprint $t) => $t->dropColumn('payer_phone'));
-        }
+        // Solo agrega: volver atrás el código es seguro con la columna puesta (CLAUDE.md, ciclo seguro › 7: nunca borrar columnas)
     }
 };
