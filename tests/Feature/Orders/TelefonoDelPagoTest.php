@@ -106,10 +106,10 @@ it('la ventana del pedido: la agencia no lo recibe (el pago sí, con su monto)',
         ->and((float) $res->json('order.payments.0.amount'))->toBe(50.0);
 });
 
-it('el repartidor no lo recibe: ni en la ventana del pedido (no entra a la web) ni con la respuesta como esté', function () {
+it('el repartidor no lo recibe: la ventana del pedido no la puede abrir (RestrictLimitedRoles) y aunque se llamara reveal con él, no lo muestra', function () {
     Sanctum::actingAs($this->repartidor);
 
-    sinTelefonoDelPago($this->getJson('/api/orders/701')->getContent());
+    sinTelefonoDelPago($this->getJson('/api/orders/701')->assertForbidden()->getContent());
     // y aunque PayerPhone::reveal se llamara con él, no lo muestra
     $order = App\Models\Order::with('payments')->find(701);
     PayerPhone::reveal($order, $this->repartidor->load('role'));
@@ -143,11 +143,104 @@ it('volver a guardar los pagos no lo pierde: pasa al pago móvil nuevo (o al pri
         ->and(DB::table('order_payments')->where('method', 'DOLARES_EFECTIVO')->value('payer_phone'))->toBeNull()
         ->and(collect($res->json('order.payments'))->firstWhere('method', 'PAGOMOVIL')['payer_phone'])->toBe('+584247654321');
 
+});
+
+it('si al volver a guardar ya no queda ningún pago móvil, se descarta (no se pega a un pago en efectivo) y se anota sin el número', function () {
+    Schema::create('currencies', fn ($t) => [$t->id(), $t->string('description'), $t->decimal('value', 14, 4), $t->unsignedBigInteger('status_id')->nullable(), $t->timestamps()]);
+    Sanctum::actingAs($this->vendedora);
+
     $this->putJson('/api/orders/701/payment', ['payments' => [['method' => 'DOLARES_EFECTIVO', 'amount' => 50]]])->assertOk();
+
+    expect(DB::table('order_payments')->whereNotNull('payer_phone')->count())->toBe(0)
+        ->and(DB::table('order_activity_logs')->where('action', 'payer_phone_dropped')->count())->toBe(1);
+    expect(DB::table('order_activity_logs')->get()->toJson())->not->toContain('4247654321');
+});
+
+it('la agencia guarda los pagos: su respuesta no lo trae y el teléfono sigue en la base', function () {
+    Schema::create('currencies', fn ($t) => [$t->id(), $t->string('description'), $t->decimal('value', 14, 4), $t->unsignedBigInteger('status_id')->nullable(), $t->timestamps()]);
+    Sanctum::actingAs($this->agencia);
+
+    $res = $this->putJson('/api/orders/701/payment', ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 50, 'rate' => 300]]])->assertOk();
+
+    sinTelefonoDelPago($res->getContent());
     expect(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321');
 });
 
-it('el teléfono para la nota de un reenvío se escribe como en Venezuela', function () {
-    expect(PayerPhone::display('+584247654321'))->toBe('0424-765-4321')
-        ->and(PayerPhone::display('raro'))->toBe('raro');
+it('el repartidor: la lista y el tablero del panel no los puede pedir; al subir el comprobante de la entrega, la respuesta no lo trae', function () {
+    Illuminate\Support\Facades\Storage::fake('public');
+    Illuminate\Support\Facades\Bus::fake(); // la lectura del comprobante (OpenAI) no corre
+    Sanctum::actingAs($this->repartidor);
+
+    sinTelefonoDelPago($this->getJson('/api/orders')->assertForbidden()->getContent());
+    sinTelefonoDelPago($this->getJson('/api/kanban-data')->assertForbidden()->getContent());
+    $res = $this->post('/api/orders/701/payment-receipt', ['payment_receipt' => Illuminate\Http\UploadedFile::fake()->image('r.jpg')], ['Accept' => 'application/json'])->assertOk();
+    expect($res->json('order.payments.0.method'))->toBe('PAGOMOVIL');
+    sinTelefonoDelPago($res->getContent());
 });
+
+it('el operador logístico (el pedido pasa por su centro): ni en la ventana, ni en la lista, ni en el tablero', function () {
+    $operador = PedidosBase::rol('Operador logístico', 'Olga', 60);
+    DB::table('logistics_centers')->insert(['id' => 3, 'city_id' => 1]);
+    DB::table('logistics_orders')->insert(['order_id' => 701, 'center_id' => 3]);
+    DB::table('logistics_center_operators')->insert(['center_id' => 3, 'user_id' => 60]);
+    Sanctum::actingAs($operador);
+
+    // RestrictLimitedRoles: el operador solo llega a su torre de control (que no trae los pagos)
+    sinTelefonoDelPago($this->getJson('/api/orders/701')->assertForbidden()->getContent());
+    sinTelefonoDelPago($this->getJson('/api/orders')->assertForbidden()->getContent());
+    sinTelefonoDelPago($this->getJson('/api/kanban-data')->assertForbidden()->getContent());
+});
+
+it('la nota de un reenvío con otro teléfono: la vendedora ve el número; otro rol que abre el pedido, la línea sin él', function () {
+    DB::table('order_activity_logs')->insert(['order_id' => 701, 'action' => 'storefront_changed', 'description' => 'El cliente volvió a enviar el formulario.',
+        'properties' => json_encode(['minutes' => 5, 'changes' => [App\Services\Storefront\StorefrontOrders::PAYER_CHANGE], 'warning' => false,
+            'payer_phone' => '+584161234567', 'payer_was' => '+584247654321']), 'created_at' => now(), 'updated_at' => now()]);
+    // un rol interno que no es de los que ven el teléfono y que OrderAccess deja pasar («otros roles internos»)
+    $otro = PedidosBase::rol('Soporte', 'Sofía', 61);
+
+    Sanctum::actingAs($this->vendedora);
+    $this->getJson('/api/orders/701')->assertOk()
+        ->assertJsonPath('order.storefront_changes.0.payer_phone', '+584161234567')
+        ->assertJsonPath('order.storefront_changes.0.payer_was', '+584247654321');
+
+    Sanctum::actingAs($otro);
+    $res = $this->getJson('/api/orders/701')->assertOk();
+    expect($res->json('order.storefront_changes.0.changes'))->toBe([App\Services\Storefront\StorefrontOrders::PAYER_CHANGE]);
+    foreach (['4161234567', '4247654321', 'payer_was', 'payer_phone'] as $dato) {
+        expect($res->getContent())->not->toContain($dato);
+    }
+});
+
+it('subir y borrar un comprobante: la respuesta lo trae al Admin, no a la agencia', function () {
+    Illuminate\Support\Facades\Storage::fake('public');
+    Illuminate\Support\Facades\Bus::fake(); // la lectura del comprobante (OpenAI) no corre
+
+    Sanctum::actingAs($this->admin);
+    $res = $this->post('/api/orders/701/payment-receipt', ['payment_receipt' => Illuminate\Http\UploadedFile::fake()->image('a.jpg')], ['Accept' => 'application/json'])->assertOk();
+    expect($res->getContent())->toContain('+584247654321');
+    $primero = DB::table('payment_receipts')->value('id');
+
+    Sanctum::actingAs($this->agencia);
+    $res = $this->post('/api/orders/701/payment-receipt', ['payment_receipt' => Illuminate\Http\UploadedFile::fake()->image('b.jpg', 20, 30)], ['Accept' => 'application/json'])->assertOk();
+    sinTelefonoDelPago($res->getContent());
+
+    Sanctum::actingAs($this->admin);
+    expect($this->deleteJson("/api/orders/701/payment-receipt/{$primero}")->assertOk()->getContent())->toContain('+584247654321');
+    $segundo = DB::table('payment_receipts')->value('id');
+    Sanctum::actingAs($this->agencia);
+    sinTelefonoDelPago($this->deleteJson("/api/orders/701/payment-receipt/{$segundo}")->getContent());
+});
+
+it('el historial no anota el número si un pago cambia su teléfono (update)', function () {
+    PedidosBase::fingir(true);
+    $pago = OrderPayment::first();
+    $pago->update(['payer_phone' => '+584161234567']);
+
+    $log = DB::table('order_activity_logs')->where('action', 'payment_updated')->first();
+    expect($log)->not->toBeNull()
+        ->and($log->description)->toContain('teléfono desde donde pagó');
+    foreach (['4161234567', '4247654321'] as $dato) {
+        expect($log->description . $log->properties)->not->toContain($dato);
+    }
+});
+

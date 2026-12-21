@@ -2857,17 +2857,37 @@ describe('2A: el teléfono desde donde pagó', function () {
         expect(enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '+58 424 7654321'])->assertOk()->json('changed'))->toBeFalse();
 
         $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
-        $changes = App\Services\Storefront\StorefrontOrders::changesOf(Order::first());
+        $rol = function (string $role) {
+            $u = new App\Models\User();
+            $u->setRelation('role', new App\Models\Role(['description' => $role]));
+
+            return $u;
+        };
+        $paraVendedora = App\Services\Storefront\StorefrontOrders::changesOf(Order::first(), $rol('Vendedor'));
 
         expect($r->json('changed'))->toBeTrue()
             ->and(Order::count())->toBe(1)
             ->and(DB::table('order_payments')->count())->toBe(1)
             ->and(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321')
-            ->and($changes[0]['changes'])->toBe(['el teléfono desde donde pagó: 0416-123-4567 (antes 0424-765-4321)']);
+            // la línea de la nota no lleva el número; los números, aparte, solo para quien ve el teléfono del pago
+            ->and($paraVendedora[0]['changes'])->toBe([App\Services\Storefront\StorefrontOrders::PAYER_CHANGE])
+            ->and($paraVendedora[0]['payer_phone'])->toBe('+584161234567')
+            ->and($paraVendedora[0]['payer_was'])->toBe('+584247654321')
+            // el repartidor, el operador logístico o sin usuario: la línea sola, sin números
+            ->and(json_encode(App\Services\Storefront\StorefrontOrders::changesOf(Order::first(), $rol('Repartidor'))))->not->toContain('4161234567')
+            ->and(json_encode(App\Services\Storefront\StorefrontOrders::changesOf(Order::first(), $rol('Operador logístico'))))->not->toContain('4161234567')
+            ->and(json_encode(App\Services\Storefront\StorefrontOrders::changesOf(Order::first())))->not->toContain('4161234567')
+            // la descripción del historial (la lee el asistente) tampoco lo lleva
+            ->and(DB::table('order_activity_logs')->pluck('description')->implode(' '))->not->toContain('4161234567')
+            ->and(DB::table('order_activity_logs')->pluck('description')->implode(' '))->not->toContain('4247654321');
 
         // lo mismo otra vez (la respuesta no llegó): no se repite la nota
         enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
         expect(DB::table('order_activity_logs')->where('action', 'storefront_changed')->count())->toBe(1);
+
+        // otro teléfono más (la misma nota, otro número): sí se anota
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04261112233'])->assertOk();
+        expect(DB::table('order_activity_logs')->where('action', 'storefront_changed')->count())->toBe(2);
     });
 
     it('en un reenvío de un pedido que pagaba al recibir, el teléfono del pago va en la nota (no tenía ninguno)', function () {
@@ -2876,8 +2896,13 @@ describe('2A: el teléfono desde donde pagó', function () {
 
         enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
 
-        expect(App\Services\Storefront\StorefrontOrders::changesOf(Order::first())[0]['changes'])
-            ->toContain('el teléfono desde donde pagó: 0416-123-4567')
+        $admin = new App\Models\User();
+        $admin->setRelation('role', new App\Models\Role(['description' => 'Admin']));
+        $nota = App\Services\Storefront\StorefrontOrders::changesOf(Order::first(), $admin)[0];
+
+        expect($nota['changes'])->toContain(App\Services\Storefront\StorefrontOrders::PAYER_CHANGE)
+            ->and($nota['payer_phone'])->toBe('+584161234567')
+            ->and($nota['payer_was'])->toBeNull()
             ->and(DB::table('order_payments')->count())->toBe(0);
     });
 });
@@ -2890,7 +2915,7 @@ describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
         $this->intake->shouldReceive('finish');
     });
 
-    it('si entraría: ok, sin crear nada (ni pedido, ni cliente, ni borrador, ni embudo); solo la tienda lee la respuesta', function () {
+    it('si entraría: ok, sin crear nada (ni pedido, ni cliente, ni borrador, ni embudo, ni historial); solo la tienda lee la respuesta', function () {
         $r = revisar2a($this)->assertOk();
 
         expect($r->json())->toBe(['ok' => true])
@@ -2899,7 +2924,8 @@ describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
             ->and(StorefrontOrder::count())->toBe(0)
             ->and(DB::table('clients')->count())->toBe(0)
             ->and(DB::table('storefront_drafts')->count())->toBe(0)
-            ->and(DB::table('storefront_events')->count())->toBe(0);
+            ->and(DB::table('storefront_events')->count())->toBe(0)
+            ->and(DB::table('order_activity_logs')->count())->toBe(0);
     });
 
     it('con el formulario apagado (o en otro producto): no, como el pedido', function () {
@@ -2930,8 +2956,9 @@ describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
             enviar164($this)->assertOk();
             $this->travel(31)->minutes();
         }
+        // con el mismo cuerpo que el tope del día: a un extraño no le cuenta que ese número ya hizo 3 pedidos
         $r = revisar2a($this)->assertStatus(429);
-        expect($r->json())->toBe(['ok' => false, 'message' => App\Services\Storefront\StorefrontOrders::LIMIT_PHONE, 'limit' => true]);
+        expect($r->json())->toBe(['ok' => false, 'message' => App\Services\Storefront\StorefrontOrders::LIMIT_DAY, 'limit' => true]);
 
         // el tope del día (10 como mínimo): 7 pedidos más de otros teléfonos
         StorefrontCatalog::saveSettings(['daily_max' => 10]);
@@ -2942,15 +2969,33 @@ describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
         expect(revisar2a($this, ['phone' => '04121112233'])->assertStatus(429)->json('message'))->toBe(App\Services\Storefront\StorefrontOrders::LIMIT_DAY);
     });
 
-    it('si ya pidió lo mismo hace menos de 30 minutos, entraría como el mismo pedido: no lo frena', function () {
-        foreach (range(1, 2) as $i) {
-            enviar164($this)->assertOk();
-            $this->travel(31)->minutes();
-        }
+    it('no le cuenta a un extraño si ese teléfono pidió hace poco: responde lo mismo que con un teléfono nuevo', function () {
         enviar164($this)->assertOk();
         $this->travel(5)->minutes();
+        $antes = DB::table('order_activity_logs')->count();
 
-        revisar2a($this)->assertOk();
+        expect(revisar2a($this)->assertOk()->json())->toBe(revisar2a($this, ['phone' => '04121112233'])->assertOk()->json())
+            ->and(DB::table('order_activity_logs')->count())->toBe($antes)
+            ->and(StorefrontOrder::count())->toBe(1);
+
+        // con el producto agotado, los dos reciben lo mismo (antes, el que pidió hace poco pasaba)
+        foreach ([120, 121, 130] as $w) {
+            stock172($w, 0);
+        }
+        Illuminate\Support\Facades\Cache::flush();
+        expect(revisar2a($this)->assertStatus(422)->json())->toBe(revisar2a($this, ['phone' => '04121112233'])->assertStatus(422)->json());
+    });
+
+    it('la forma de pago y la talla, como el pedido: si al confirmar no entraría, se dice antes de pagar', function () {
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => false]);
+        expect(revisar2a($this)->assertStatus(422)->json('fields'))->toBe(['pay']);
+        expect(revisar2a($this, ['payment' => 'cod'])->assertOk()->json('ok'))->toBeTrue();
+
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        DB::table('product_variants')->insert(['id' => 70, 'product_id' => 7, 'title' => 'XL', 'is_active' => true]);
+        DB::table('inventory_variants')->insert(['warehouse_id' => 120, 'product_id' => 7, 'variant_id' => 70, 'quantity' => 10]); // la talla en stock
+        expect(revisar2a($this)->assertStatus(422)->json('fields'))->toBe(['size'])
+            ->and(revisar2a($this, ['variant' => 70])->assertOk()->json('ok'))->toBeTrue();
     });
 
     it('se agotó en su ciudad: se lo dice antes de pagar (aunque al confirmar el pagado entraría igual), sin contarlo como agotado', function () {
