@@ -2794,3 +2794,183 @@ describe('Lo agotado se ve y se cuenta', function () {
         $this->putJson('/api/store-form/settings', ['show_sold_out' => 'quizás'] + $saved)->assertStatus(422);
     });
 });
+
+// El formulario en 2 pasos, paso 2A (dueño, 21/12/2026, «Sí, las 9»): el servidor acepta y guarda el teléfono desde donde el
+// cliente hizo el pago móvil (payer_phone), y revisa antes de mostrarle la cuenta si su pedido entraría (tienda/revisar).
+
+/** Lo que manda la revisión antes de pagar (los datos del paso 1 que importan, con la misma firma del formulario). */
+function revisar2a($test, array $x = [])
+{
+    $body = array_intersect_key(pedido164($x), array_flip(['p', 'offer', 'variant', 'phone', 'city', 'hp', 'ts', 'sig'])) + ['payment' => 'pago_movil'];
+
+    return $test->call('POST', '/tienda/revisar', [], [], [], ['CONTENT_TYPE' => 'text/plain', 'HTTP_ORIGIN' => 'https://solobrillo.com'], json_encode(array_merge($body, $x)));
+}
+
+describe('2A: el teléfono desde donde pagó', function () {
+    beforeEach(function () {
+        tablas168();
+        (require database_path('migrations/2026_12_21_100000_add_payer_phone_to_order_payments.php'))->up();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake(); // con la cola 'sync' de las pruebas, AnalyzePaymentReceipt llamaría a OpenAI
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+    });
+
+    it('se guarda en su pago móvil, limpio (+58 y 10 dígitos); la respuesta pública no lo trae', function () {
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '0424 765.43.21'])->assertOk();
+
+        expect(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321')
+            ->and($r->getContent())->not->toContain('4247654321')
+            // nunca al borrador ni a las notas del pedido
+            ->and(DB::table('order_activity_logs')->pluck('description')->implode(' '))->not->toContain('4247654321');
+    });
+
+    it('si viene mal escrito, el error dice payer_phone (y no entra); si no viene, entra igual (cargador viejo en caché)', function () {
+        expect(enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '0212-555'])->assertStatus(422)->json('fields'))->toBe(['payer_phone'])
+            ->and(Order::count())->toBe(0);
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        enviar164($this, ['phone' => '04121112233', 'payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => ''])->assertOk();
+        expect(DB::table('order_payments')->count())->toBe(2)
+            ->and(DB::table('order_payments')->whereNotNull('payer_phone')->count())->toBe(0);
+    });
+
+    it('al recibir no se usa: no se valida ni se guarda', function () {
+        enviar164($this, ['payer_phone' => 'cualquier cosa'])->assertOk();
+
+        expect(Order::count())->toBe(1)->and(DB::table('order_payments')->count())->toBe(0);
+    });
+
+    it('sin la columna (el código llegó antes que su migración) el pedido pagado entra igual', function () {
+        Schema::table('order_payments', fn ($t) => $t->dropColumn('payer_phone'));
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04247654321'])->assertOk();
+        expect(DB::table('order_payments')->count())->toBe(1);
+    });
+
+    it('en un reenvío, otro teléfono va en la nota del cambio y no pisa el del pago; el mismo no anota nada', function () {
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04247654321'])->assertOk();
+        $this->travel(5)->minutes();
+
+        // el mismo teléfono escrito de otra forma: es el mismo pedido, sin cambios
+        expect(enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '+58 424 7654321'])->assertOk()->json('changed'))->toBeFalse();
+
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
+        $changes = App\Services\Storefront\StorefrontOrders::changesOf(Order::first());
+
+        expect($r->json('changed'))->toBeTrue()
+            ->and(Order::count())->toBe(1)
+            ->and(DB::table('order_payments')->count())->toBe(1)
+            ->and(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321')
+            ->and($changes[0]['changes'])->toBe(['el teléfono desde donde pagó: 0416-123-4567 (antes 0424-765-4321)']);
+
+        // lo mismo otra vez (la respuesta no llegó): no se repite la nota
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
+        expect(DB::table('order_activity_logs')->where('action', 'storefront_changed')->count())->toBe(1);
+    });
+
+    it('en un reenvío de un pedido que pagaba al recibir, el teléfono del pago va en la nota (no tenía ninguno)', function () {
+        enviar164($this)->assertOk();
+        $this->travel(5)->minutes();
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
+
+        expect(App\Services\Storefront\StorefrontOrders::changesOf(Order::first())[0]['changes'])
+            ->toContain('el teléfono desde donde pagó: 0416-123-4567')
+            ->and(DB::table('order_payments')->count())->toBe(0);
+    });
+});
+
+describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
+    beforeEach(function () {
+        tablas168();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+    });
+
+    it('si entraría: ok, sin crear nada (ni pedido, ni cliente, ni borrador, ni embudo); solo la tienda lee la respuesta', function () {
+        $r = revisar2a($this)->assertOk();
+
+        expect($r->json())->toBe(['ok' => true])
+            ->and($r->headers->get('Access-Control-Allow-Origin'))->toBe('https://solobrillo.com')
+            ->and(Order::count())->toBe(0)
+            ->and(StorefrontOrder::count())->toBe(0)
+            ->and(DB::table('clients')->count())->toBe(0)
+            ->and(DB::table('storefront_drafts')->count())->toBe(0)
+            ->and(DB::table('storefront_events')->count())->toBe(0);
+    });
+
+    it('con el formulario apagado (o en otro producto): no, como el pedido', function () {
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+
+        expect(revisar2a($this)->assertStatus(404)->json())->toBe(['ok' => false, 'message' => App\Services\Storefront\StorefrontOrders::LIMIT_DAY]);
+        StorefrontCatalog::saveSettings(['enabled' => true]);
+        revisar2a($this, ['p' => '999'])->assertStatus(404);
+    });
+
+    it('la misma firma del formulario: sin ella, con el campo escondido o enseguida, no; vieja de más de un día, que pida otra', function () {
+        revisar2a($this, ['sig' => 'otra'])->assertStatus(422);
+        revisar2a($this, ['hp' => 'robot'])->assertStatus(422);
+        $ya = now()->timestamp;
+        revisar2a($this, ['ts' => $ya, 'sig' => StorefrontRules::sign($ya, (string) config('app.key'))])->assertStatus(422);
+        $viejo = now()->subDays(2)->timestamp;
+        expect(revisar2a($this, ['ts' => $viejo, 'sig' => StorefrontRules::sign($viejo, (string) config('app.key'))])->assertStatus(422)->json('expired'))->toBeTrue();
+    });
+
+    it('teléfono o ciudad que no sirven: los campos, como el pedido', function () {
+        expect(revisar2a($this, ['phone' => '0212-555'])->assertStatus(422)->json('fields'))->toBe(['phone'])
+            ->and(revisar2a($this, ['city' => 4])->assertStatus(422)->json('fields'))->toBe(['city']);
+    });
+
+    it('los topes: con 3 pedidos de ese teléfono en 24 horas, o el tope del día lleno, se lo dice antes de pagar', function () {
+        horaDeTrabajo168(); // los 3 pedidos y los del tope, el mismo día
+        foreach (range(1, 3) as $i) {
+            enviar164($this)->assertOk();
+            $this->travel(31)->minutes();
+        }
+        $r = revisar2a($this)->assertStatus(429);
+        expect($r->json())->toBe(['ok' => false, 'message' => App\Services\Storefront\StorefrontOrders::LIMIT_PHONE, 'limit' => true]);
+
+        // el tope del día (10 como mínimo): 7 pedidos más de otros teléfonos
+        StorefrontCatalog::saveSettings(['daily_max' => 10]);
+        foreach (range(1, 7) as $i) {
+            enviar164($this, ['phone' => "0412000000{$i}"])->assertOk();
+            $this->travel(1)->minutes(); // el tope de 5 pedidos por minuto desde una conexión
+        }
+        expect(revisar2a($this, ['phone' => '04121112233'])->assertStatus(429)->json('message'))->toBe(App\Services\Storefront\StorefrontOrders::LIMIT_DAY);
+    });
+
+    it('si ya pidió lo mismo hace menos de 30 minutos, entraría como el mismo pedido: no lo frena', function () {
+        foreach (range(1, 2) as $i) {
+            enviar164($this)->assertOk();
+            $this->travel(31)->minutes();
+        }
+        enviar164($this)->assertOk();
+        $this->travel(5)->minutes();
+
+        revisar2a($this)->assertOk();
+    });
+
+    it('se agotó en su ciudad: se lo dice antes de pagar (aunque al confirmar el pagado entraría igual), sin contarlo como agotado', function () {
+        foreach ([120, 121, 130] as $w) {
+            stock172($w, 0);
+        }
+        Illuminate\Support\Facades\Cache::flush();
+
+        $r = revisar2a($this)->assertStatus(422);
+        expect($r->json())->toMatchArray(['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => 'Distrito Capital'])
+            ->and(DB::table('storefront_events')->count())->toBe(0);
+    });
+
+    it('tiene su propio tope por conexión, que la tienda puede leer', function () {
+        foreach (range(1, 10) as $i) {
+            revisar2a($this)->assertOk();
+        }
+        $r = revisar2a($this)->assertStatus(429);
+
+        expect($r->json())->toBe(['ok' => false, 'busy' => true])
+            ->and($r->headers->get('Access-Control-Allow-Origin'))->toBe('https://solobrillo.com');
+    });
+});
