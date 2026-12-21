@@ -55,6 +55,16 @@ class AppServiceProvider extends ServiceProvider
                 \Illuminate\Cache\RateLimiting\Limit::perHour(\App\Services\StoreChat\StoreChatRules::IP_PER_HOUR)->by('ch' . $r->ip())->response($wait),
             ];
         });
+        // El formulario en 2 pasos (2A): la revisión antes de pagar (tienda/revisar), una por cada «CONTINUAR AL PAGO». Holgado
+        // como los demás (muchos teléfonos comparten la conexión); la respuesta la puede leer la tienda (checkBusy)
+        \Illuminate\Support\Facades\RateLimiter::for('tienda-revisar', function (\Illuminate\Http\Request $r) {
+            $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::checkBusy($request, $headers);
+
+            return [
+                \Illuminate\Cache\RateLimiting\Limit::perMinute(10)->by('rm' . $r->ip())->response($busy),
+                \Illuminate\Cache\RateLimiting\Limit::perHour(60)->by('rh' . $r->ip())->response($busy),
+            ];
+        });
         \Illuminate\Support\Facades\RateLimiter::for('tienda-pedidos', function (\Illuminate\Http\Request $r) {
             $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::busy($request, $headers);
 
