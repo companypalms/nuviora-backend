@@ -38,6 +38,10 @@ use Symfony\Component\HttpFoundation\Response;
  * El chat en las landings (paso 2, dueño 15/12/2026): la configuración trae el bloque chat (si sale el botón «¿Dudas?» y a
  * quién: StoreChatWidget); el embudo cuenta chat_on y chat_off (de qué lado de la comparación cayó la visita) y chat_open; y el
  * pedido trae chat_g (el lado) y chat_v (el visitante del chat). La ventanita y sus preguntas: StorefrontChatController.
+ *
+ * El formulario en 2 pasos (2A, dueño 21/12/2026): el pedido con pago por adelantado trae el teléfono desde donde pagó
+ * (payer_phone: si viene mal, se dice; si no viene, entra igual), y la revisión antes de mostrarle la cuenta (check: los topes,
+ * el formulario apagado y el stock, sin crear nada).
  */
 class StorefrontController extends Controller
 {
@@ -99,17 +103,8 @@ class StorefrontController extends Controller
         if (!$this->catalog->enabledFor($product)) {
             return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 404);
         }
-        // Un robot: llena el campo escondido o lo manda antes de que una persona pueda llenarlo
-        $ts = (int) ($in['ts'] ?? 0);
-        $age = now()->timestamp - $ts;
-        if (!empty($in['hp']) || !hash_equals(StorefrontRules::sign($ts, (string) config('app.key')), (string) ($in['sig'] ?? ''))
-            || $age < StorefrontRules::MIN_SECONDS) {
-            return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 422);
-        }
-        // .242 (tienda-5): con la firma buena y de hace más de un día no es un robot: la página quedó abierta. El cargador
-        // pide una firma nueva y vuelve a enviar (uno viejo en caché lo sigue tratando como una falla, sin romperse)
-        if ($age > StorefrontRules::SIGN_MAX_SECONDS) {
-            return $this->json($request, ['ok' => false, 'expired' => true], 422);
+        if (($robot = $this->unsigned($request, $in)) !== null) {
+            return $robot;
         }
         $s = StorefrontCatalog::settings();
         $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
@@ -142,6 +137,13 @@ class StorefrontController extends Controller
         if ($payment === StorefrontOrder::PREPAID && ($receipt = self::receipt($in['receipt'] ?? null)) === null) {
             $fields[] = 'receipt';
         }
+        // El formulario en 2 pasos (2A): el teléfono desde donde hizo el pago móvil. Si viene y está mal, se dice; si no viene
+        // (un cargador viejo en caché), entra igual. Solo con pago por adelantado: en otro caso no se usa
+        $payerPhone = null;
+        if ($payment === StorefrontOrder::PREPAID && trim((string) (is_scalar($in['payer_phone'] ?? null) ? $in['payer_phone'] : '')) !== ''
+            && ($payerPhone = StorefrontRules::phone((string) $in['payer_phone'])) === null) {
+            $fields[] = 'payer_phone';
+        }
         if ($fields) {
             return $this->json($request, ['ok' => false, 'fields' => array_values(array_unique($fields))], 422);
         }
@@ -158,6 +160,7 @@ class StorefrontController extends Controller
                 'visitor' => $in['visitor'] ?? null, 'landing' => $in['landing'] ?? null, 'referrer' => $in['referrer'] ?? null, 'page' => $in['page'] ?? null,
                 'fbp' => $in['fbp'] ?? null, 'fbc' => $in['fbc'] ?? null,
                 'payment' => $payment, 'account' => StorefrontCatalog::accountId($in['account'] ?? null), 'receipt' => $receipt, 'courier' => $courier,
+                'payer_phone' => $payerPhone,
                 'extra' => (bool) ($in['extra'] ?? false), 'extra_id' => !empty($in['extra_id']) ? (int) $in['extra_id'] : null,
                 // lo que vio de la venta extra (una página de antes no lo manda: no se compara)
                 'extra_units' => is_numeric($in['extra_units'] ?? null) ? (int) $in['extra_units'] : null,
@@ -206,6 +209,70 @@ class StorefrontController extends Controller
             ])),
             'payment' => $payment, 'after_hours' => (bool) $front->after_hours, 'hours' => $hours['text'] ?? null, 'when' => $hours['when'] ?? null,
         ]);
+    }
+
+    /**
+     * El formulario en 2 pasos (2A, pregunta 9 del dueño: «se revisa todo antes de mostrarle la cuenta»): al tocar «CONTINUAR AL
+     * PAGO», ¿su pedido entraría? Mira, sin crear ni guardar nada, lo mismo que el pedido: el formulario prendido en ese producto,
+     * la firma del formulario (la misma), los topes (3 pedidos por teléfono en 24 horas y el del día) y si todavía hay en su
+     * ciudad (o en la de las encomiendas). Responde como el pedido (404/422/429 con lo mismo adentro) para que la página lo
+     * trate igual; si entraría, {ok: true}. Con su propio tope por conexión (tienda-revisar). No cuenta nada en el embudo.
+     */
+    public function check(Request $request, StorefrontOrders $orders): Response
+    {
+        $in = self::body($request);
+        $product = $this->catalog->product((string) ($in['p'] ?? ''));
+        if (!$this->catalog->enabledFor($product)) {
+            return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 404);
+        }
+        if (($robot = $this->unsigned($request, $in)) !== null) {
+            return $robot;
+        }
+        $s = StorefrontCatalog::settings();
+        $courier = is_array($in['courier'] ?? null) && StorefrontCatalog::courierOn($s);
+        $payment = (string) ($in['payment'] ?? ($courier ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
+        $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
+        $v = Validator::make($in, [
+            'phone' => ['required', 'string', 'max:30', fn ($a, $value, $fail) => StorefrontRules::phone($value) === null ? $fail('phone') : null],
+            'city' => $courier ? 'nullable' : ['required', 'integer', fn ($a, $value, $fail) => in_array((int) $value, $cities, true) ? null : $fail('city')],
+            'offer' => 'nullable|integer',
+            'variant' => 'nullable|integer',
+        ]);
+        if ($v->fails()) {
+            return $this->json($request, ['ok' => false, 'fields' => array_keys($v->errors()->toArray())], 422);
+        }
+        try {
+            $orders->check($product, ['phone' => (string) $in['phone'], 'city' => $courier ? null : (int) $in['city'],
+                'offer' => !empty($in['offer']) ? (int) $in['offer'] : null, 'variant' => !empty($in['variant']) ? (int) $in['variant'] : null,
+                'courier' => $courier ?: null, 'payment' => $payment]);
+        } catch (StorefrontLimit $e) {
+            return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
+        } catch (\App\Services\Storefront\StorefrontNoStock $e) {
+            return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city, 'courier' => $courier], 422);
+        }
+
+        return $this->json($request, ['ok' => true]);
+    }
+
+    /**
+     * Un robot (llena el campo escondido, o manda el formulario antes de que una persona pueda llenarlo, o sin la firma) o una
+     * página abierta de hace más de un día: la respuesta que corresponde; si no, null. La usan el pedido y su revisión (check).
+     */
+    private function unsigned(Request $request, array $in): ?Response
+    {
+        $ts = (int) ($in['ts'] ?? 0);
+        $age = now()->timestamp - $ts;
+        if (!empty($in['hp']) || !hash_equals(StorefrontRules::sign($ts, (string) config('app.key')), (string) ($in['sig'] ?? ''))
+            || $age < StorefrontRules::MIN_SECONDS) {
+            return $this->json($request, ['ok' => false, 'message' => StorefrontOrders::LIMIT_DAY], 422);
+        }
+        // .242 (tienda-5): con la firma buena y de hace más de un día no es un robot: la página quedó abierta. El cargador
+        // pide una firma nueva y vuelve a enviar (uno viejo en caché lo sigue tratando como una falla, sin romperse)
+        if ($age > StorefrontRules::SIGN_MAX_SECONDS) {
+            return $this->json($request, ['ok' => false, 'expired' => true], 422);
+        }
+
+        return null;
     }
 
     /**
@@ -379,6 +446,17 @@ class StorefrontController extends Controller
                 ['product_id', 'date', 'kind'], ['count' => DB::raw('count + 1')]), null, true);
         }
 
+        return response()->json(['ok' => false, 'busy' => true], 429, self::cors($request, $headers));
+    }
+
+    /**
+     * El formulario en 2 pasos (2A): el tope por conexión de la revisión antes de pagar (tienda-revisar), que la tienda puede leer.
+     * No se cuenta como ip_limit (esa nota es de los pedidos). La página sigue al pago igual: el pedido se revisa otra vez al confirmar.
+     *
+     * @param array<string, mixed> $headers los del tope (Retry-After…)
+     */
+    public static function checkBusy(Request $request, array $headers): Response
+    {
         return response()->json(['ok' => false, 'busy' => true], 429, self::cors($request, $headers));
     }
 
