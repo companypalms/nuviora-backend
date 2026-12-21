@@ -68,6 +68,15 @@ class StorefrontOrders
 
     public const LIMIT_DAY = 'No pudimos recibir tu pedido en este momento.';
 
+    /**
+     * Píxel B (D2; plan del pago anticipado, Paso P): otro envío del mismo teléfono y producto se está guardando (el candado está
+     * tomado). El servidor contesta 409 con este texto y la página espera y vuelve a enviar: nunca pasa a Releasit, porque el
+     * pedido ya entró o está entrando. LOCK_WAIT: cuántos segundos espera el candado antes de contestar eso (una prueba lo acorta).
+     */
+    public const SAVING = 'Ya estamos guardando tu pedido. Espera unos segundos, no cierres la página.';
+
+    public static int $lockWait = 8;
+
     /** .242 (tienda-4): la línea de la nota de un reenvío que trajo la foto de un pago (el recuadro de la vendedora la busca). */
     public const RECEIPT_CHANGE = 'mandó la foto de un comprobante de pago (está en los comprobantes del pedido)';
 
@@ -90,7 +99,7 @@ class StorefrontOrders
         $phone = StorefrontRules::phone($in['phone']) ?? throw new RuntimeException('phone');
         $last10 = StorefrontRules::last10($phone);
 
-        return Cache::lock("tienda-pedido:{$last10}:{$product->id}", 20)->block(8, function () use ($product, $in, $meta, $s, $phone, $last10) {
+        return Cache::lock("tienda-pedido:{$last10}:{$product->id}", 20)->block(self::$lockWait, function () use ($product, $in, $meta, $s, $phone, $last10) {
             // El mismo pedido: un doble toque o el cliente que lo vuelve a mandar (también si el primero ya se canceló)
             $before = StorefrontOrder::with('order')->where('phone_last10', $last10)->where('product_id', $product->id)->whereNotNull('order_id')
                 ->where('created_at', '>=', now()->subMinutes(StorefrontRules::SAME_ORDER_MINUTES))->latest('id')->first();

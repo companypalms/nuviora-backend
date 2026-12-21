@@ -2794,3 +2794,56 @@ describe('Lo agotado se ve y se cuenta', function () {
         $this->putJson('/api/store-form/settings', ['show_sold_out' => 'quizás'] + $saved)->assertStatus(422);
     });
 });
+
+// Píxel B (plan del pago anticipado, Paso P; D2): con mala señal, el primer envío pudo entrar y el reintento choca con su candado.
+// El servidor contesta 409 «ya lo estamos guardando» (la tienda lo puede leer) y la página espera y vuelve a enviar: nunca lo
+// lleva a Releasit, que haría un segundo pedido y un segundo Purchase.
+describe('Píxel B: el mismo pedido mientras se está guardando', function () {
+    beforeEach(fn () => \App\Services\Storefront\StorefrontOrders::$lockWait = 0);
+    afterEach(fn () => \App\Services\Storefront\StorefrontOrders::$lockWait = 8);
+
+    it('con el candado tomado contesta 409 «ya lo estamos guardando», con el permiso de la tienda, y no crea otro pedido', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+
+        enviar164($this)->assertOk();
+        // otro envío de ese mismo teléfono y producto se está guardando
+        $lock = \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20);
+        expect($lock->get())->toBeTrue();
+
+        $r = enviar164($this)->assertStatus(409);
+        expect($r->json())->toBe(['ok' => false, 'saving' => true, 'message' => \App\Services\Storefront\StorefrontOrders::SAVING])
+            ->and($r->headers->get('Access-Control-Allow-Origin'))->toBe('https://solobrillo.com')
+            ->and(Order::count())->toBe(1)->and(StorefrontOrder::count())->toBe(1)
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_repeat')->count())->toBe(0);
+
+        // al soltar el candado, el mismo envío es «repetido» (la página no dispara nada con un repetido)
+        $lock->release();
+        $again = enviar164($this)->assertOk();
+        expect($again->json('duplicate'))->toBeTrue()->and($again->json('changed'))->toBeFalse()->and($again->json('order'))->toBe('WEB-1')
+            ->and(Order::count())->toBe(1);
+    });
+
+    it('el primer envío todavía guardándose: 409 y nada guardado; cuando entra, el reintento es el mismo pedido', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        $lock = \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20);
+        $lock->get();
+
+        enviar164($this)->assertStatus(409);
+        expect(Order::count())->toBe(0);
+
+        $lock->release();
+        expect(enviar164($this)->assertOk()->json('duplicate'))->toBeFalse()
+            ->and(enviar164($this)->assertOk()->json('duplicate'))->toBeTrue()
+            ->and(Order::count())->toBe(1);
+    });
+
+    it('otro producto o otro teléfono no espera ese candado', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20)->get();
+
+        expect(enviar164($this, ['phone' => '0424-765.43.21'])->assertOk()->json('order'))->toBe('WEB-1');
+    });
+});

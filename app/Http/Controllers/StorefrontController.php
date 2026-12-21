@@ -168,6 +168,10 @@ class StorefrontController extends Controller
                 'chat_group' => is_string($in['chat_g'] ?? null) ? $in['chat_g'] : null,
                 'chat_visitor' => is_string($in['chat_v'] ?? null) ? $in['chat_v'] : null,
             ], ['ip' => $request->ip(), 'ua' => $request->userAgent()]);
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
+            // Píxel B (D2): otro envío de este pedido se está guardando (mala señal o n8n lento). 409 que la tienda puede leer:
+            // la página espera y vuelve a enviar (el servidor lo trata como el mismo pedido); nunca lo lleva a Releasit
+            return $this->json($request, ['ok' => false, 'saving' => true, 'message' => StorefrontOrders::SAVING], 409);
         } catch (StorefrontLimit $e) {
             return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
         } catch (\App\Services\Storefront\StorefrontNoStock $e) {
