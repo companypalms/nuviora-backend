@@ -105,8 +105,9 @@ class StorefrontKpis
     /**
      * El formulario en 2 pasos (2C): lo que pasa en «Realiza tu pago» (los paso2:* de StorefrontController::EVENTS, cada uno una
      * vez por página), para la nota del embudo. Vacío mientras nadie llegó al paso 2. «Se fueron sin confirmar» es una resta
-     * entre contadores sueltos (llegaron − recargaron − confirmaron: la página recargada vuelve a contar «llegaron»): da una
-     * idea. Diseñado junto con el G4 del M1a (pago:vio_datos:* = paso2:llego:*, envio:ahora:* = paso2:confirmo:*).
+     * entre contadores sueltos (llegaron − recargaron − confirmaron − mandaron sin pagar ahora: la página recargada vuelve a
+     * contar «llegaron»): da una idea. Diseñado junto con el G4 del M1a (pago:ahora = paso2:continuar; pago:vio_datos:* =
+     * paso2:llego:* − paso2:sin_cuenta; envio:ahora:* = paso2:confirmo:*; envio:al_recibir_tras_ahora = paso2:confirmo_sin_pago).
      *
      * @param array<string, int> $e los contadores paso2:* del período
      */
@@ -118,12 +119,14 @@ class StorefrontKpis
             return '';
         }
         $confirmed = $n('confirmo:domicilio') + $n('confirmo:encomienda');
-        $gone = max(0, $reached - $n('recargo') - $confirmed);
+        $gone = max(0, $reached - $n('recargo') - $confirmed - $n('confirmo_sin_pago'));
 
-        return " En el paso 2 (pagar por adelantado): llegaron {$reached} (a domicilio {$n('llego:domicilio')}, por encomienda {$n('llego:encomienda')})"
-            . " · volvieron a cambiar sus datos {$n('cambiar_datos')} · salieron de la página (al banco u otra app) {$n('salio')}"
+        return " En el paso 2 (pagar por adelantado): tocaron «Continuar al pago» {$n('continuar')} · llegaron {$reached} (a domicilio {$n('llego:domicilio')}, por encomienda {$n('llego:encomienda')})"
+            . ($n('sin_cuenta') ? " · no les cargó la cuenta {$n('sin_cuenta')}" : '')
+            . " · volvieron a cambiar sus datos {$n('cambiar_datos')} · salieron de la página (banco, otra app, recargaron o cerraron) {$n('salio')}"
             . " y volvieron sin recargar {$n('volvio')} · recargaron la página {$n('recargo')} · subieron la foto {$n('foto')}"
-            . " · confirmaron {$confirmed} · se fueron sin confirmar {$gone}.";
+            . " · confirmaron {$confirmed} · volvieron y pidieron sin pagar ahora {$n('confirmo_sin_pago')} · se fueron sin confirmar {$gone}"
+            . ' (contadores de la página: dan una idea).';
     }
 
     /** Los KPIs de hoy (10 minutos en caché). */

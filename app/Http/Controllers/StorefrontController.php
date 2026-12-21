@@ -55,20 +55,30 @@ class StorefrontController extends Controller
         // los cuenta el servidor: chat_ask y chat_espera)
         'chat_on', 'chat_off', 'chat_open',
         // El formulario en 2 pasos (2C): el paso 2, «Realiza tu pago». Cada uno una vez por página (sueltos: las cuentas salen de
-        // restas). Diseñados junto con el G4 del M1a (PLAN-PAGO-ANTICIPADO-LISTO, todavía sin programar), que cuenta lo mismo en el
-        // formulario de un paso, para que el «antes» y el «después» se puedan comparar:
-        //  - paso2:llego:<lugar>   llegó al paso 2 y ve la cuenta = el G4 pago:vio_datos:<lugar> (en 2 pasos la cuenta solo carga
-        //                          ahí: el M1a los manda en el mismo momento). También en la página que volvió recargada;
-        //  - paso2:recargo         volvió al paso 2 con la página recargada (está dentro de paso2:llego; no existe en un paso);
+        // restas y dan una idea). Diseñados junto con el G4 del M1a (PLAN-PAGO-ANTICIPADO-LISTO, todavía sin programar), que cuenta
+        // lo mismo en el formulario de un paso, para que el «antes» y el «después» se puedan comparar (la equivalencia, también en
+        // StorefrontTest › «2C: …el G4»):
+        //  - paso2:continuar       tocó «CONTINUAR AL PAGO» (antes de que el servidor revise) = el G4 pago:ahora (y pago:asesora no
+        //                          existe aquí: con la asesora no hay paso 2);
+        //  - paso2:llego:<lugar>   llegó al paso 2 (la revisión lo dejó pasar), cargue o no la cuenta. También en la página que
+        //                          volvió recargada. El borrador queda «llegó al pago» en este mismo momento;
+        //  - paso2:sin_cuenta      en el paso 2, la cuenta no cargó = el G4 pago:sin_cuenta. Así el G4 pago:vio_datos:<lugar> =
+        //                          paso2:llego:<lugar> − paso2:sin_cuenta (de ese lugar);
+        //  - paso2:recargo         volvió al paso 2 con la página recargada (está dentro de paso2:llego; no existe en un paso). Sin
+        //                          memoria del navegador (modo privado) no se sabe que recargó: esa recarga cuenta dos veces llego;
         //  - paso2:cambiar_datos   tocó «Cambiar mis datos» o «atrás» (no los regresos que hace el formulario por un error);
-        //  - paso2:salio           la página quedó escondida en el paso 2 (fue al banco, a otra app o la cerró);
+        //  - paso2:salio           la página quedó escondida en el paso 2: fue al banco u otra app, pero también recargó o cerró
+        //                          la página (el navegador la esconde antes de descargarla);
         //  - paso2:volvio          después de salir, volvió a la misma página sin recargar;
         //  - paso2:foto            subió una foto que sirve = el G4 pago:foto_ok de quien paga por adelantado;
-        //  - paso2:confirmo:<lugar> tocó «Confirmar pedido» en el paso 2 y pasó la revisión de la página = el G4 envio:ahora:<lugar>.
-        // «Se fue en el paso 2» = paso2:llego − paso2:recargo − paso2:confirmo (StorefrontKpis); las personas, en «Formularios sin
-        // terminar» (los borradores que llegaron al pago). <lugar> es domicilio o encomienda, como en el G4
-        'paso2:llego:domicilio', 'paso2:llego:encomienda', 'paso2:recargo', 'paso2:cambiar_datos', 'paso2:salio', 'paso2:volvio', 'paso2:foto',
-        'paso2:confirmo:domicilio', 'paso2:confirmo:encomienda'];
+        //  - paso2:confirmo:<lugar> tocó «Confirmar pedido» en el paso 2 y pasó la revisión de la página = el G4 envio:ahora:<lugar>;
+        //  - paso2:confirmo_sin_pago = el G4 envio:al_recibir_tras_ahora: llegó al paso 2, volvió y mandó el pedido sin pagar ahora
+        //                          (al recibir o con la asesora; en el G4 solo a domicilio, aquí también la encomienda con la asesora).
+        // «Se fue en el paso 2» = paso2:llego − paso2:recargo − paso2:confirmo − paso2:confirmo_sin_pago (StorefrontKpis); las
+        // personas, en «Formularios sin terminar» (los borradores que llegaron al pago). <lugar> es domicilio o encomienda, como en el
+        // G4. Son contadores de la página: /tienda/eventos no pide firma, así que se pueden inflar desde afuera (como todos los de aquí)
+        'paso2:continuar', 'paso2:llego:domicilio', 'paso2:llego:encomienda', 'paso2:sin_cuenta', 'paso2:recargo', 'paso2:cambiar_datos', 'paso2:salio',
+        'paso2:volvio', 'paso2:foto', 'paso2:confirmo:domicilio', 'paso2:confirmo:encomienda', 'paso2:confirmo_sin_pago'];
 
     /** 2B: también el teléfono desde donde pagó (payer_phone, en «Realiza tu pago»). Uno que no esté aquí se tira sin aviso. */
     private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra',

@@ -1101,11 +1101,11 @@
         .then(function (j) {
           pm.loading = false;
           pm.rows.innerHTML = '';
-          if (!j || !j.account) { pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); return; }
+          if (!j || !j.account) { if (state.stage === 2) paso2('sin_cuenta'); pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); return; }
           state.account = j.account;
           showAccount(j.account);
         })
-        .catch(function () { pm.loading = false; pm.rows.innerHTML = ''; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
+        .catch(function () { pm.loading = false; pm.rows.innerHTML = ''; if (state.stage === 2) paso2('sin_cuenta'); pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
     }
     function showAccount(account) {
       account.details.forEach(function (d) {
@@ -1282,9 +1282,10 @@
       if (key !== 'submit' && !seenFields[key]) { seenFields[key] = true; track('field:' + key); }
     }
     // 2C: el paso 2 («Realiza tu pago»), cada contador una vez por página. Diseñados junto con el G4 del M1a
-    // (PLAN-PAGO-ANTICIPADO-LISTO, sin programar): paso2:llego:<lugar> es su pago:vio_datos:<lugar> (en 2 pasos la cuenta solo
-    // carga en el paso 2), paso2:foto su pago:foto_ok y paso2:confirmo:<lugar> su envio:ahora:<lugar>. La lista completa y lo que
-    // quiere decir cada uno: StorefrontController::EVENTS (un tipo que no está ahí se tira sin aviso)
+    // (PLAN-PAGO-ANTICIPADO-LISTO, sin programar): paso2:continuar es su pago:ahora; paso2:llego:<lugar> − paso2:sin_cuenta es su
+    // pago:vio_datos:<lugar> (en 2 pasos la cuenta solo carga en el paso 2) y paso2:sin_cuenta su pago:sin_cuenta; paso2:foto su
+    // pago:foto_ok; paso2:confirmo:<lugar> su envio:ahora:<lugar> y paso2:confirmo_sin_pago su envio:al_recibir_tras_ahora. La
+    // lista completa y lo que quiere decir cada uno: StorefrontController::EVENTS (un tipo que no está ahí se tira sin aviso)
     var paso2Seen = {};
     function paso2(what) {
       if (paso2Seen[what]) return;
@@ -1692,6 +1693,7 @@
       // 2B: en el paso 1 de quien paga ahora, «CONTINUAR AL PAGO» (sin la foto: se sube en el paso 2)
       if (two && state.stage === 1) {
         if (errors.length) { showErrors(errors); return; }
+        paso2('continuar'); // 2C: = el G4 pago:ahora (antes de que el servidor revise; la vista previa no cuenta nada)
         goPay();
         return;
       }
@@ -1722,6 +1724,7 @@
       typed('submit');
       track('submit');
       if (two && state.stage === 2) paso2('confirmo:' + paso2Place()); // 2C
+      else if (state.reached) paso2('confirmo_sin_pago'); // 2C: llegó al paso 2, volvió y lo manda sin pagar ahora (el G4 envio:al_recibir_tras_ahora)
       var x = totals();
       if (PREVIEW) {
         done({ order: 'WEB-0', duplicate: false, whatsapp: null }, true);
@@ -2313,8 +2316,8 @@
     // Releasit de respaldo: antes de quitar el formulario, el borrador queda «bloqueado»
     function giveUp() { draftBlock('fallback'); fallback('send'); }
     document.addEventListener('visibilitychange', function () {
-      // 2C: en el paso 2, salir hacia el banco (o volver) refresca el borrador y se cuenta. Lo contado sale enseguida: la página
-      // escondida puede no volver
+      // 2C: en el paso 2, salir de la página (al banco u otra app, pero también recargarla o cerrarla: el navegador la esconde
+      // antes) o volver refresca el borrador y se cuenta. Lo contado sale enseguida: la página escondida puede no volver
       if (root === form && state.stage === 2) {
         if (document.visibilityState === 'hidden') {
           paso2('salio');

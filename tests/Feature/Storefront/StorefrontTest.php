@@ -3206,8 +3206,8 @@ describe('2C: el embudo del paso 2 y el borrador que llegó al pago', function (
     });
 
     it('el servidor acepta los paso2:* (cada tipo una vez por envío) y sigue tirando lo que no conoce', function () {
-        $kinds = ['paso2:llego:domicilio', 'paso2:llego:encomienda', 'paso2:recargo', 'paso2:cambiar_datos', 'paso2:salio', 'paso2:volvio', 'paso2:foto',
-            'paso2:confirmo:domicilio', 'paso2:confirmo:encomienda'];
+        $kinds = ['paso2:continuar', 'paso2:llego:domicilio', 'paso2:llego:encomienda', 'paso2:sin_cuenta', 'paso2:recargo', 'paso2:cambiar_datos', 'paso2:salio',
+            'paso2:volvio', 'paso2:foto', 'paso2:confirmo:domicilio', 'paso2:confirmo:encomienda', 'paso2:confirmo_sin_pago'];
         $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'],
             json_encode(['p' => '7558816', 'kinds' => [...$kinds, 'paso2:foto', 'paso2:otro', 'pago:vio_datos:domicilio']]));
 
@@ -3261,6 +3261,59 @@ describe('2C: el embudo del paso 2 y el borrador que llegó al pago', function (
             ->and($this->js)->toContain("paso2('salio');");
     });
 
+    it('(revisión) la cuenta que no carga, «Continuar al pago» y el pedido sin pagar ahora después de llegar al paso 2', function () {
+        $load = funcion2b($this->js, 'loadAccount');
+
+        // los dos caminos de error, solo en el paso 2 (en el formulario de un paso la cuenta es de otro contador: el G4)
+        expect(substr_count($load, "if (state.stage === 2) paso2('sin_cuenta');"))->toBe(2)
+            ->and($this->js)->toContain("paso2('continuar'); // 2C")
+            ->and(strpos($this->js, "paso2('continuar');"))->toBeLessThan(strpos($this->js, "        goPay();\n"))
+            ->and($this->js)->toContain("else if (state.reached) paso2('confirmo_sin_pago');")
+            // en la vista previa no se cuenta nada
+            ->and(funcion2b($this->js, 'track'))->toContain('if (PREVIEW) return;');
+    });
+
+    it('(revisión) al salir de la página en el paso 2 manda el borrador al momento (beacon, aunque nada cambie) y cuenta «salió» una vez; «atrás» cuenta solo en el paso 2', function () {
+        $i = strpos($this->js, '// 2C: en el paso 2, salir de la página');
+        expect($i)->not->toBeFalse();
+        $vis = substr($this->js, $i, 900);
+
+        expect($vis)->toContain("if (root === form && state.stage === 2) {")->toContain("paso2('salio');")
+            ->toContain('draftSend(true, null, true);')->toContain("if (paso2Seen.salio) paso2('volvio');")
+            ->and($this->js)->toContain("window.addEventListener('popstate', function () { if (root === form && state.stage === 2) { paso2('cambiar_datos'); showData(); } });");
+    });
+
+    it('(revisión) el borrador manda payment null mientras no llegó al paso 2 (el formulario de un paso o pagar al recibir)', function () {
+        expect(funcion2b($this->js, 'draftData'))->toContain("payment: state.reached ? 'pago_movil' : null")
+            // reached solo lo ponen el paso 2 y la vuelta del banco (que solo se guarda si había llegado)
+            ->and(substr_count($this->js, 'state.reached = true'))->toBe(2)
+            ->and(funcion2b($this->js, 'showPay'))->toContain('state.reached = true')
+            ->and(funcion2b($this->js, 'saveStep'))->toContain('if (!storable || !state.reached) return;');
+    });
+
+    it('(revisión) el «antes y después»: cada contador del G4 del M1a tiene su equivalente en los paso2:* (los del G4 todavía se tiran)', function () {
+        $events = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'EVENTS'))->getValue();
+        // G4 (PLAN-PAGO-ANTICIPADO-LISTO, fila G4) => cómo sale aquí (con «−», una resta entre contadores)
+        $g4 = ['pago:ahora' => ['paso2:continuar'],
+            'pago:vio_datos:domicilio' => ['paso2:llego:domicilio', 'paso2:sin_cuenta'],
+            'pago:vio_datos:encomienda' => ['paso2:llego:encomienda', 'paso2:sin_cuenta'],
+            'pago:sin_cuenta' => ['paso2:sin_cuenta'],
+            'pago:foto_ok' => ['paso2:foto'],
+            'envio:ahora:domicilio' => ['paso2:confirmo:domicilio'],
+            'envio:ahora:encomienda' => ['paso2:confirmo:encomienda'],
+            'envio:al_recibir_tras_ahora' => ['paso2:confirmo_sin_pago']];
+        foreach ($g4 as $old => $new) {
+            expect($events)->not->toContain($old); // el M1a no está programado
+            foreach ($new as $k) {
+                expect($events)->toContain($k);
+            }
+        }
+        // y el comentario de EVENTS lo dice (para quien programe el M1a)
+        $src = file_get_contents(app_path('Http/Controllers/StorefrontController.php'));
+        expect($src)->toContain('= el G4 pago:ahora')->toContain('pago:vio_datos:<lugar> =')->toContain('= el G4 pago:sin_cuenta')
+            ->toContain('= el G4 envio:al_recibir_tras_ahora');
+    });
+
     it('la nota del embudo suma el paso 2 (y no dice nada mientras nadie llegó)', function () {
         expect(StorefrontKpis::payStepNote([]))->toBe('')
             ->and(StorefrontKpis::payStepNote(['paso2:salio' => 3]))->toBe('');
@@ -3269,8 +3322,15 @@ describe('2C: el embudo del paso 2 y el borrador que llegó al pago', function (
             'paso2:salio' => 7, 'paso2:volvio' => 5, 'paso2:foto' => 6, 'paso2:confirmo:domicilio' => 5, 'paso2:confirmo:encomienda' => 1]);
 
         expect($note)->toContain('llegaron 10 (a domicilio 8, por encomienda 2)')->toContain('volvieron a cambiar sus datos 2')
-            ->toContain('salieron de la página (al banco u otra app) 7')->toContain('volvieron sin recargar 5')->toContain('recargaron la página 1')
-            ->toContain('subieron la foto 6')->toContain('confirmaron 6')->toContain('se fueron sin confirmar 3');
+            ->toContain('salieron de la página (banco, otra app, recargaron o cerraron) 7')->toContain('volvieron sin recargar 5')->toContain('recargaron la página 1')
+            ->toContain('subieron la foto 6')->toContain('confirmaron 6')->toContain('se fueron sin confirmar 3')->toContain('dan una idea')
+            ->not->toContain('no les cargó la cuenta');
+
+        // (revisión) los que volvieron y pidieron sin pagar ahora no cuentan como «se fueron»; tocar «Continuar» y la cuenta que no cargó
+        $note = StorefrontKpis::payStepNote(['paso2:continuar' => 12, 'paso2:llego:domicilio' => 10, 'paso2:sin_cuenta' => 1, 'paso2:recargo' => 1,
+            'paso2:confirmo:domicilio' => 5, 'paso2:confirmo_sin_pago' => 2]);
+        expect($note)->toContain('tocaron «Continuar al pago» 12')->toContain('no les cargó la cuenta 1')
+            ->toContain('volvieron y pidieron sin pagar ahora 2')->toContain('se fueron sin confirmar 2');
     });
 
     it('«¿Funciona?» muestra el paso 2 en la nota del embudo', function () {
@@ -3280,6 +3340,6 @@ describe('2C: el embudo del paso 2 y el borrador que llegó al pago', function (
         $b = ['orders' => 0, 'visits' => 0.0, 'attributed' => 0, 'delivered' => 0, 'closed' => 0, 'duplicates' => 0, 'express' => 0, 'products' => 0];
         $funnel = collect(StorefrontKpis::evaluate($w, $b)['kpis'])->firstWhere('key', 'funnel');
 
-        expect($funnel['note'])->toContain('lo enviaron 4')->toContain('En el paso 2 (pagar por adelantado): llegaron 4')->toContain('se fueron sin confirmar 1');
+        expect($funnel['note'])->toContain('lo enviaron 4')->toContain('En el paso 2 (pagar por adelantado): tocaron «Continuar al pago» 0 · llegaron 4')->toContain('se fueron sin confirmar 1');
     });
 });
