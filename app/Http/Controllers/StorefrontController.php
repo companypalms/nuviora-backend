@@ -53,7 +53,22 @@ class StorefrontController extends Controller
     private const EVENTS = ['view', 'start', 'submit', 'error', 'fallback', 'whatsapp', 'send_failed', 'contact', 'recover_open',
         // el chat en las landings: de qué lado cayó la visita y si abrió la ventanita (las preguntas y los «Espera un momento»
         // los cuenta el servidor: chat_ask y chat_espera)
-        'chat_on', 'chat_off', 'chat_open'];
+        'chat_on', 'chat_off', 'chat_open',
+        // El formulario en 2 pasos (2C): el paso 2, «Realiza tu pago». Cada uno una vez por página (sueltos: las cuentas salen de
+        // restas). Diseñados junto con el G4 del M1a (PLAN-PAGO-ANTICIPADO-LISTO, todavía sin programar), que cuenta lo mismo en el
+        // formulario de un paso, para que el «antes» y el «después» se puedan comparar:
+        //  - paso2:llego:<lugar>   llegó al paso 2 y ve la cuenta = el G4 pago:vio_datos:<lugar> (en 2 pasos la cuenta solo carga
+        //                          ahí: el M1a los manda en el mismo momento). También en la página que volvió recargada;
+        //  - paso2:recargo         volvió al paso 2 con la página recargada (está dentro de paso2:llego; no existe en un paso);
+        //  - paso2:cambiar_datos   tocó «Cambiar mis datos» o «atrás» (no los regresos que hace el formulario por un error);
+        //  - paso2:salio           la página quedó escondida en el paso 2 (fue al banco, a otra app o la cerró);
+        //  - paso2:volvio          después de salir, volvió a la misma página sin recargar;
+        //  - paso2:foto            subió una foto que sirve = el G4 pago:foto_ok de quien paga por adelantado;
+        //  - paso2:confirmo:<lugar> tocó «Confirmar pedido» en el paso 2 y pasó la revisión de la página = el G4 envio:ahora:<lugar>.
+        // «Se fue en el paso 2» = paso2:llego − paso2:recargo − paso2:confirmo (StorefrontKpis); las personas, en «Formularios sin
+        // terminar» (los borradores que llegaron al pago). <lugar> es domicilio o encomienda, como en el G4
+        'paso2:llego:domicilio', 'paso2:llego:encomienda', 'paso2:recargo', 'paso2:cambiar_datos', 'paso2:salio', 'paso2:volvio', 'paso2:foto',
+        'paso2:confirmo:domicilio', 'paso2:confirmo:encomienda'];
 
     /** 2B: también el teléfono desde donde pagó (payer_phone, en «Realiza tu pago»). Uno que no esté aquí se tira sin aviso. */
     private const FIELDS = ['offer', 'size', 'name', 'phone', 'city', 'address', 'reference', 'express', 'pay', 'receipt', 'company', 'state', 'office', 'id_number', 'where', 'extra',
@@ -292,7 +307,8 @@ class StorefrontController extends Controller
     /**
      * El formulario sin terminar (5A): lo que el cliente va escribiendo, cada tanto y al salir de la página (sendBeacon). Con
      * el interruptor prendido, el formulario en ese producto, la firma buena (de hace 3 segundos a un día) y el campo escondido
-     * vacío, StorefrontDrafts guarda su nombre, su WhatsApp, su oferta, su talla y su lugar (nunca la dirección). Siempre 204:
+     * vacío, StorefrontDrafts guarda su nombre, su WhatsApp, su oferta, su talla y su lugar (nunca la dirección) y, si llegó al
+     * paso 2 (2C), «llegó al pago» (solo la forma de pago; nunca la foto ni el teléfono del pago). Siempre 204:
      * la página no espera nada y un robot no aprende nada.
      */
     public function draft(Request $request, StorefrontDrafts $drafts): Response

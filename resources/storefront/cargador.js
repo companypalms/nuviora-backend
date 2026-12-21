@@ -39,6 +39,9 @@
  * lo trae de vuelta con un código después de # (#nvf=…): se lee antes de anotar de dónde vino la visita y se borra de la
  * dirección (no queda en nvf_ft ni en el pedido); el formulario pide sus datos al servidor y se llena (la dirección no: la
  * vuelve a escribir) sin contar «empezó» ni mandar el InitiateCheckout; si ya pidió, se lo dice. El pedido lleva su código.
+ * 2C (formulario en 2 pasos): quien llega al paso 2 queda «llegó al pago» en su borrador (solo la forma de pago, nunca la foto
+ * ni el teléfono del pago) y el borrador se refresca mientras está ahí (al entrar, al salir hacia el banco, al volver y cada 4
+ * minutos), sin ningún reloj para el cliente; el embudo cuenta los paso2:* (una vez por página).
  * Nada de esto frena el formulario: si algo falla, sigue como antes.
  * Lo agotado se ve y se cuenta (dueño, 14/12/2026: «contar intentos de talla/ciudad agotada»): con cfg.show_sold_out, lo que no
  * alcanza ni para la oferta más chica sale y se puede tocar: la talla «XL · Agotada» (con las ofertas por ciudad, la que no hay
@@ -1046,6 +1049,7 @@
           }
           state.receipt = data;
           state.paid = totals().total; // el B3: lo que pagó es lo de este momento
+          if (state.stage === 2) paso2('foto'); // 2C
           pm.uploadText.textContent = t.receipt_change;
           pm.preview.innerHTML = '';
           pm.preview.appendChild(el('img', { src: data, alt: t.receipt_label }));
@@ -1122,7 +1126,7 @@
       p2.what = p2.sum.appendChild(el('div'));
       p2.where = p2.sum.appendChild(el('div'));
       p2.back = p2.sum.appendChild(el('button', { type: 'button', class: 'nvf-link' }, [el('span', { 'aria-hidden': 'true', text: '« ' }), t.back_button]));
-      p2.back.addEventListener('click', function () { leavePay(); });
+      p2.back.addEventListener('click', function () { if (state.stage === 2) paso2('cambiar_datos'); leavePay(); });
       p2.maybe = p2.appendChild(el('div', { class: 'nvf-notice', role: 'status', hidden: true })); // «Puede que tu pedido ya haya entrado»
       p2.pmSlot = p2.appendChild(el('div'));
     }
@@ -1277,6 +1281,17 @@
     function touched(key) {
       if (key !== 'submit' && !seenFields[key]) { seenFields[key] = true; track('field:' + key); }
     }
+    // 2C: el paso 2 («Realiza tu pago»), cada contador una vez por página. Diseñados junto con el G4 del M1a
+    // (PLAN-PAGO-ANTICIPADO-LISTO, sin programar): paso2:llego:<lugar> es su pago:vio_datos:<lugar> (en 2 pasos la cuenta solo
+    // carga en el paso 2), paso2:foto su pago:foto_ok y paso2:confirmo:<lugar> su envio:ahora:<lugar>. La lista completa y lo que
+    // quiere decir cada uno: StorefrontController::EVENTS (un tipo que no está ahí se tira sin aviso)
+    var paso2Seen = {};
+    function paso2(what) {
+      if (paso2Seen[what]) return;
+      paso2Seen[what] = true;
+      track('paso2:' + what);
+    }
+    function paso2Place() { return kind() === 'courier' ? 'encomienda' : 'domicilio'; }
     function typed(key, input) {
       touched(key);
       if (key === 'name' || key === 'phone' || key === 'where' || key === 'size') draftLater();
@@ -1706,6 +1721,7 @@
       }
       typed('submit');
       track('submit');
+      if (two && state.stage === 2) paso2('confirmo:' + paso2Place()); // 2C
       var x = totals();
       if (PREVIEW) {
         done({ order: 'WEB-0', duplicate: false, whatsapp: null }, true);
@@ -2028,6 +2044,12 @@
       }
       if (maybeSent()) { showMaybeSent(); setButton(); }
       saveStep();
+      // 2C: llegó al paso 2 (y si fue volviendo con la página recargada). El borrador queda «llegó al pago» y se refresca
+      if (first) {
+        paso2('llego:' + paso2Place());
+        if (state.restored) paso2('recargo');
+      }
+      draftSend(false, null, true);
       if (!PREVIEW) {
         try { if (!history.state || !history.state.nvfPay) history.pushState({ nvfPay: 1 }, ''); } catch (e) { /* nada */ }
       }
@@ -2132,7 +2154,10 @@
         update();
         draft.last = JSON.stringify(draftData()); // lo que ya tiene el servidor: no se vuelve a mandar
         // (revisión) el paso 2 también pasa por la revisión: en esas 2 horas pudo llegar el tope del día o apagarse el formulario
-        if (r.stage === 2 && twoStep() && !dataErrors(true).length) goPay(typeof r.shown === 'number' ? r.shown : null);
+        if (r.stage === 2 && twoStep() && !dataErrors(true).length) {
+          state.restored = true; // 2C: al entrar al paso 2, cuenta «recargó en el paso 2»
+          goPay(typeof r.shown === 'number' ? r.shown : null);
+        }
         return true;
       } catch (e) { return false; }
     }
@@ -2187,7 +2212,7 @@
     }
     if (twoReady && !PREVIEW) {
       // el botón «atrás» del celular en el paso 2 vuelve al paso 1, sin salir de la landing
-      window.addEventListener('popstate', function () { if (root === form && state.stage === 2) showData(); });
+      window.addEventListener('popstate', function () { if (root === form && state.stage === 2) { paso2('cambiar_datos'); showData(); } });
     }
     function done(res, preview) {
       draftStop();
@@ -2239,11 +2264,14 @@
     function draftData() {
       var w = state.where;
       var o = cfg.offers[state.offer];
+      // 2C: payment = «llegó al pago»: solo la forma de pago con la que vio la cuenta (en 2 pasos, siempre el pago móvil). Nunca la
+      // foto ni el teléfono del pago. Una vez que llegó queda (aunque vuelva al paso 1: pudo haber pagado)
       return { name: f.name.value.trim(), phone: f.phone.value.trim(), offer: o ? o.id : null, variant: size && size.value ? Number(size.value) : null,
-        city: w && w.kind === 'cod' ? w.id : null, state: w && w.kind === 'courier' ? w.state : null };
+        city: w && w.kind === 'cod' ? w.id : null, state: w && w.kind === 'courier' ? w.state : null, payment: state.reached ? 'pago_movil' : null };
     }
-    // beacon: al salir de la página; blocked: tocó «CONFIRMAR» y no entró (se manda aunque no haya cambiado nada)
-    function draftSend(beacon, blocked) {
+    // beacon: al salir de la página; blocked: tocó «CONFIRMAR» y no entró (se manda aunque no haya cambiado nada); fresh (2C): en el
+    // paso 2 se manda aunque no haya cambiado nada, para que el borrador no pase a «sin terminar» mientras paga
+    function draftSend(beacon, blocked, fresh) {
       if (!draft.on || draft.done || (draft.sending && !blocked)) return;
       try {
         clearTimeout(draft.timer);
@@ -2251,7 +2279,7 @@
         var x = draftData();
         if (x.name.length < 3 || !phoneOk(x.phone)) return;
         var key = JSON.stringify(x);
-        if (key === draft.last && !blocked) return;
+        if (key === draft.last && !blocked && !fresh) return;
         draft.last = key;
         draft.at = Date.now();
         var body = JSON.stringify(Object.assign({ p: P, visitor: visitor, landing: first && first.landing, referrer: first && first.referrer, page: location.href,
@@ -2285,8 +2313,29 @@
     // Releasit de respaldo: antes de quitar el formulario, el borrador queda «bloqueado»
     function giveUp() { draftBlock('fallback'); fallback('send'); }
     document.addEventListener('visibilitychange', function () {
+      // 2C: en el paso 2, salir hacia el banco (o volver) refresca el borrador y se cuenta. Lo contado sale enseguida: la página
+      // escondida puede no volver
+      if (root === form && state.stage === 2) {
+        if (document.visibilityState === 'hidden') {
+          paso2('salio');
+          flush();
+          draftSend(true, null, true);
+          return;
+        }
+        if (paso2Seen.salio) paso2('volvio');
+        draftSend(false, null, true);
+        return;
+      }
       if (document.visibilityState === 'hidden' && draft.timer) draftSend(true);
     });
+    // 2C (pregunta 4: sin reloj para el cliente): mientras está en el paso 2 con la página a la vista, el borrador se refresca cada 4
+    // minutos (pasa a «sin terminar» a los 15 sin tocarlo). Con la página escondida el teléfono suele frenar esto: por eso también
+    // al salir y al volver
+    if (draft.on) {
+      setInterval(function () {
+        if (root === form && state.stage === 2 && document.visibilityState !== 'hidden') draftSend(false, null, true);
+      }, 4 * 60 * 1000);
+    }
     // Vuelve con su código: sus datos (solo en los 30 minutos después de tocar el botón). Sin datos, el formulario como siempre
     function recover() {
       if (!recoverCode || !draft.on) return;

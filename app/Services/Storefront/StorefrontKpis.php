@@ -37,7 +37,8 @@ class StorefrontKpis
      * Los KPIs con su meta y cómo van (PHP puro).
      *
      * @param array{orders: int, visits: float, meta_purchases: float, capi_sent: int, capi_failed: int, placed_failed?: int, attributed: int, delivered: int, closed: int,
-     *     duplicates: int, express: int, fallback: int, send_failed?: int, contact?: int, ip_limit?: int, days: int, funnel: array<string, int>, fields: array<string, int>} $w el formulario
+     *     duplicates: int, express: int, fallback: int, send_failed?: int, contact?: int, ip_limit?: int, days: int, funnel: array<string, int>, fields: array<string, int>,
+     *     pay_step?: array<string, int>} $w el formulario
      * @param array{orders: int, visits: float, attributed: int, delivered: int, closed: int, duplicates: int, express: int, products: int} $b Releasit
      * @return array{kpis: list<array{key: string, label: string, value: ?float, base: ?float, goal: string, state: string, unit: string, note: ?string}>, verdict: array{key: string, text: string}, window: array{days: int, orders: int}}
      */
@@ -74,7 +75,7 @@ class StorefrontKpis
             ['key' => 'funnel', 'label' => 'Embudo del formulario', 'value' => $pct((float) ($w['funnel']['submit'] ?? 0), (float) ($w['funnel']['view'] ?? 0)), 'base' => null,
                 'unit' => '% de los que lo vieron lo enviaron', 'goal' => 'Para saber en qué paso se van', 'state' => 'info',
                 'note' => 'Lo vieron ' . ($w['funnel']['view'] ?? 0) . ' · empezaron ' . ($w['funnel']['start'] ?? 0) . ' · lo enviaron ' . ($w['funnel']['submit'] ?? 0)
-                    . ' · pasaron a WhatsApp ' . ($w['funnel']['whatsapp'] ?? 0) . '.'],
+                    . ' · pasaron a WhatsApp ' . ($w['funnel']['whatsapp'] ?? 0) . '.' . self::payStepNote($w['pay_step'] ?? [])],
             ['key' => 'express', 'label' => 'Delivery Express', 'value' => $exp, 'base' => $expBase, 'unit' => '% de los pedidos', 'goal' => 'Hoy, 1 de cada 4', 'state' => 'info',
                 'note' => 'Pedidos que agregaron el Delivery Express.'],
             // .223: también los "pedido hecho" que no llegaron a la API de Meta (después de sus 3 intentos). .242 (tienda-5):
@@ -99,6 +100,30 @@ class StorefrontKpis
         };
 
         return ['kpis' => $kpis, 'verdict' => $verdict, 'window' => ['days' => $w['days'], 'orders' => $w['orders']]];
+    }
+
+    /**
+     * El formulario en 2 pasos (2C): lo que pasa en «Realiza tu pago» (los paso2:* de StorefrontController::EVENTS, cada uno una
+     * vez por página), para la nota del embudo. Vacío mientras nadie llegó al paso 2. «Se fueron sin confirmar» es una resta
+     * entre contadores sueltos (llegaron − recargaron − confirmaron: la página recargada vuelve a contar «llegaron»): da una
+     * idea. Diseñado junto con el G4 del M1a (pago:vio_datos:* = paso2:llego:*, envio:ahora:* = paso2:confirmo:*).
+     *
+     * @param array<string, int> $e los contadores paso2:* del período
+     */
+    public static function payStepNote(array $e): string
+    {
+        $n = fn (string $k) => (int) ($e["paso2:{$k}"] ?? 0);
+        $reached = $n('llego:domicilio') + $n('llego:encomienda');
+        if ($reached === 0) {
+            return '';
+        }
+        $confirmed = $n('confirmo:domicilio') + $n('confirmo:encomienda');
+        $gone = max(0, $reached - $n('recargo') - $confirmed);
+
+        return " En el paso 2 (pagar por adelantado): llegaron {$reached} (a domicilio {$n('llego:domicilio')}, por encomienda {$n('llego:encomienda')})"
+            . " · volvieron a cambiar sus datos {$n('cambiar_datos')} · salieron de la página (al banco u otra app) {$n('salio')}"
+            . " y volvieron sin recargar {$n('volvio')} · recargaron la página {$n('recargo')} · subieron la foto {$n('foto')}"
+            . " · confirmaron {$confirmed} · se fueron sin confirmar {$gone}.";
     }
 
     /** Los KPIs de hoy (10 minutos en caché). */
@@ -132,6 +157,7 @@ class StorefrontKpis
             'send_failed' => $events['send_failed'] ?? 0, 'contact' => $events['contact'] ?? 0, 'ip_limit' => $events['ip_limit'] ?? 0,
             'days' => (int) $start->diffInDays(today()) + 1,
             'funnel' => array_intersect_key($events, array_flip(['view', 'start', 'submit', 'error', 'whatsapp', 'fallback'])),
+            'pay_step' => array_filter($events, fn ($k) => str_starts_with($k, 'paso2:'), ARRAY_FILTER_USE_KEY), // 2C
             'fields' => collect($events)->filter(fn ($n, $k) => str_starts_with($k, 'field:'))->mapWithKeys(fn ($n, $k) => [substr($k, 6) => $n])->all()];
     }
 
