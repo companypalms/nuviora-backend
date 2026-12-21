@@ -163,6 +163,8 @@ class StorefrontController extends Controller
                 'fbp' => $in['fbp'] ?? null, 'fbc' => $in['fbc'] ?? null,
                 'payment' => $payment, 'account' => StorefrontCatalog::accountId($in['account'] ?? null), 'receipt' => $receipt, 'courier' => $courier,
                 'payer_phone' => $payerPhone,
+                // 2B (revisión): volvió del banco y el total ya no era el que vio antes de pagar (lo que vio, en Bs; el pedido lo anota)
+                'seen_total' => $payment === StorefrontOrder::PREPAID && is_numeric($in['seen_total'] ?? null) ? (float) $in['seen_total'] : null,
                 'extra' => (bool) ($in['extra'] ?? false), 'extra_id' => !empty($in['extra_id']) ? (int) $in['extra_id'] : null,
                 // lo que vio de la venta extra (una página de antes no lo manda: no se compara)
                 'extra_units' => is_numeric($in['extra_units'] ?? null) ? (int) $in['extra_units'] : null,

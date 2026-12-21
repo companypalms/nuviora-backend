@@ -296,11 +296,11 @@ final class StorefrontRules
         'pay_amount_changed' => 'El monto cambió después de subir tu comprobante: pagaste {pagado} y ahora son {ahora}. Vuelve a lo que tenías o sube el comprobante del monto nuevo.',
         'button_sending' => 'Enviando…',
         // Volvió del banco (la página se recargó) y el monto ya no es el que vio (cambió la tasa de la landing o la oferta)
-        'pay_amount_moved' => 'El monto a pagar se actualizó: ahora es {ahora}. Si ya pagaste {antes}, sube ese comprobante igual: nuestro equipo lo revisa.',
+        'pay_amount_moved' => 'El monto a pagar se actualizó: ahora es {ahora}. Si ya pagaste {antes}, sube ese comprobante y te escribimos por WhatsApp si falta algo.',
         // Subió la foto de su pago y después eligió pagar al recibir o con una asesora: esa foto no se enviaría
         'pay_receipt_kept' => 'Ya subiste la foto de tu pago móvil. Si ya pagaste, elige pagar ahora con pago móvil para enviarla con tu pedido.',
         // Lo envió hace más de 30 minutos y no le llegó la respuesta: no se envía otra vez (sería otro pedido); el WhatsApp de la regla 83
-        'pay_maybe_sent' => 'Puede que tu pedido ya haya entrado: lo enviaste hace más de 30 minutos y no te llegó nuestra respuesta. Para no hacerlo dos veces, no lo envíes otra vez: escríbenos y te decimos si ya lo tenemos.',
+        'pay_maybe_sent' => 'Puede que tu pedido ya haya entrado. Para no hacerlo dos veces, escríbenos por WhatsApp y te decimos si ya lo tenemos.',
     ];
 
     /** Los colores del formulario de Releasit del dueño; cada producto puede cambiar los suyos. */

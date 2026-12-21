@@ -87,7 +87,7 @@ class StorefrontOrders
      *     rate: mixed, visitor: ?string, landing: ?string, referrer: ?string, page: ?string, fbp: ?string, fbc: ?string,
      *     payment?: string, account?: ?int, receipt?: ?array{bytes: string, ext: string},
      *     courier?: ?array{company: string, office_id: ?int, office_text: ?string, state: string, recipient_name: string, recipient_id: string, recipient_phone: string},
-     *     extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float, recover?: ?string, payer_phone?: ?string} $in
+     *     extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float, recover?: ?string, payer_phone?: ?string, seen_total?: ?float} $in
      * @param array{ip: ?string, ua: ?string} $meta
      * @return array{order: Order, storefront: StorefrontOrder, duplicate: bool, changed?: bool, payment?: string}
      */
@@ -550,6 +550,14 @@ class StorefrontOrders
         }
         if ($prepaid) {
             $this->prepay($order, $totalUsd, $rate, $in['account'] ?? null, $in['receipt'] ?? null, $name, $in['payer_phone'] ?? null);
+            // El formulario en 2 pasos (2B, revisión): volvió del banco con la página recargada y el monto ya era otro (la tasa o la
+            // oferta cambiaron). Su comprobante puede ser del monto que vio: que el equipo lo sepa antes de validar el pago
+            $seen = isset($in['seen_total']) && is_numeric($in['seen_total']) ? (int) round((float) $in['seen_total']) : null;
+            if ($seen !== null && $seen > 0 && $front->total_bs !== null && $seen !== (int) $front->total_bs) {
+                OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_amount_seen',
+                    'description' => 'Antes de pagar, el cliente vio ' . StorefrontRules::bsText($seen) . ' y el pedido es de '
+                        . StorefrontRules::bsText((int) $front->total_bs) . ': revisa que su comprobante cubra el total.']);
+            }
         }
         if ($courier) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_courier',
