@@ -33,6 +33,12 @@ function prender5a(): void
     StorefrontCatalog::saveSettings(['abandoned_on' => true]);
 }
 
+/** 2C: prende el borrador y el pago anticipado (sin un pago que exista, «llegó al pago» no se marca). */
+function prender2c(array $x = []): void
+{
+    StorefrontCatalog::saveSettings($x + ['abandoned_on' => true, 'prepaid_enabled' => true]);
+}
+
 /** Lo que manda el cargador mientras el cliente escribe (un cliente que abrió la página hace 20 segundos). */
 function borrador5a(array $x = []): array
 {
@@ -81,7 +87,7 @@ describe('El formulario sin terminar (5A): el borrador', function () {
 
     // 2C: la letra de la regla 92 cambia: de quien llegó al pago se guarda la forma de pago (payment), nunca la foto ni la cuenta
     it('prendido: guarda el nombre, el WhatsApp, la oferta, la talla y el lugar; nunca la dirección, la cédula ni la foto del pago', function () {
-        prender5a();
+        prender2c();
         expect($this->get('/tienda/productos/7558816?tasa=254')->json('abandoned'))->toBe(['on' => true]);
         guardar5a($this, ['address' => 'Urb. Las Acacias, calle 3', 'reference' => 'Frente a la panadería', 'id_number' => 'V-12345678',
             'receipt' => 'data:image/png;base64,QUJD', 'payment' => 'pago_movil', 'account' => '6.firma'])->assertNoContent();
@@ -474,7 +480,8 @@ describe('El formulario sin terminar (5A): en «Formulario de la tienda»', func
         $card = $this->getJson('/api/store-form')->assertOk()->json('abandoned');
 
         expect($card)->toBe(['on' => true, 'days' => 7, 'drafts' => 4, 'abandoned' => 3, 'recovered' => 0, 'no_message' => 3, 'came_back' => 1,
-            'ordered_first' => 0, 'blocked' => 1, 'blocked_ordered' => 0, 'pay_reached' => 0, 'pay_left' => 0, 'pay_left_ordered' => 0]);
+            'ordered_first' => 0, 'blocked' => 1, 'blocked_ordered' => 0, 'pay_reached' => 0, 'pay_left' => 0, 'pay_left_ordered' => 0,
+            'pay_blocked' => 0, 'pay_blocked_ordered' => 0]);
         // los de hace más de 7 días ya no cuentan
         $this->travel(8)->days();
         expect($this->getJson('/api/store-form')->json('abandoned.abandoned'))->toBe(0);
@@ -486,7 +493,7 @@ describe('El formulario sin terminar (5A): en «Formulario de la tienda»', func
 // del pago), la página lo refresca mientras paga (sin reloj para el cliente) y «Formularios sin terminar» los muestra aparte.
 describe('2C: el borrador que llegó al pago', function () {
     it('guarda solo la forma de pago (el pago móvil); nunca la foto, el teléfono del pago ni la cuenta', function () {
-        prender5a();
+        prender2c();
         guardar5a($this, ['payment' => 'pago_movil', 'payer_phone' => '0424 9998877', 'receipt' => 'data:image/png;base64,QUJD', 'account' => '6.firma']);
         $d = StorefrontDraft::sole();
 
@@ -496,7 +503,7 @@ describe('2C: el borrador que llegó al pago', function () {
     });
 
     it('otra cosa no marca «llegó al pago», y una vez marcado no se borra (pudo haber pagado)', function () {
-        prender5a();
+        prender2c();
         foreach (['cod', 'asesora', 'efectivo', ['pago_movil']] as $other) {
             guardar5a($this, ['payment' => $other]);
         }
@@ -511,7 +518,7 @@ describe('2C: el borrador que llegó al pago', function () {
     });
 
     it('mientras está en el paso 2, cada refresco (aunque nada cambie) lo mantiene abierto; sin refrescos, a los 15 minutos queda «sin terminar» con su marca', function () {
-        prender5a();
+        prender2c();
         guardar5a($this, ['payment' => 'pago_movil']);
         foreach ([4, 4, 4, 4] as $min) { // la página manda el mismo borrador cada 4 minutos (y al salir al banco o al volver)
             $this->travel($min)->minutes();
@@ -530,7 +537,7 @@ describe('2C: el borrador que llegó al pago', function () {
     });
 
     it('la tarjeta los muestra aparte: llegaron al pago, se fueron en ese paso y de esos cuántos pidieron después', function () {
-        prender5a();
+        prender2c();
         guardar5a($this, ['visitor' => 'v1', 'phone' => '0414-1111111', 'payment' => 'pago_movil']);
         guardar5a($this, ['visitor' => 'v2', 'phone' => '0414-2222222', 'payment' => 'pago_movil']);
         guardar5a($this, ['visitor' => 'v3', 'phone' => '0414-3333333']);
@@ -543,6 +550,48 @@ describe('2C: el borrador que llegó al pago', function () {
             'pay_reached' => 2, 'pay_left' => 2, 'pay_left_ordered' => 1]);
         Sanctum::actingAs(User::find(1));
         expect($this->getJson('/api/store-form')->assertOk()->json('abandoned'))->toMatchArray(['pay_reached' => 2, 'pay_left' => 2, 'pay_left_ordered' => 1]);
+    });
+
+    it('(revisión) sin un pago que exista hoy en la tienda (pago anticipado y encomienda apagados) no marca «llegó al pago»', function () {
+        prender5a(); // el borrador sí, el pago anticipado no (nace apagado) ni la encomienda
+        guardar5a($this, ['payment' => 'pago_movil'])->assertNoContent();
+        expect(StorefrontDraft::sole()->payment)->toBeNull();
+
+        // con la encomienda prendida (se paga por adelantado) sí
+        StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 1]);
+        guardar5a($this, ['payment' => 'pago_movil']);
+        expect(StorefrontDraft::sole()->payment)->toBe('pago_movil');
+    });
+
+    it('(revisión) la tarjeta cuenta aparte a los que llegaron al pago, tocaron «Confirmar» y no entraron (quedan «bloqueados»)', function () {
+        prender2c();
+        guardar5a($this, ['visitor' => 'v1', 'phone' => '0414-1111111', 'payment' => 'pago_movil', 'blocked' => 'send_failed']);
+        guardar5a($this, ['visitor' => 'v2', 'phone' => '0414-2222222', 'payment' => 'pago_movil', 'blocked' => 'limite']);
+        guardar5a($this, ['visitor' => 'v3', 'phone' => '0414-3333333', 'blocked' => 'stock']); // bloqueado sin llegar al pago
+        $this->travel(16)->minutes();
+        $this->artisan('tienda:sin-terminar'); // los bloqueados nunca pasan a «sin terminar»
+        pedidoShopify5a('04141111111', 906); // v1 pidió después (por WhatsApp, con una vendedora…)
+        $this->artisan('tienda:sin-terminar');
+
+        expect(StorefrontDrafts::card([7]))->toMatchArray(['blocked' => 3, 'abandoned' => 0, 'pay_reached' => 2, 'pay_left' => 0,
+            'pay_blocked' => 2, 'pay_blocked_ordered' => 1]);
+    });
+
+    it('(revisión, riesgo documentado) un refresco de un borrador que ya quedó «sin terminar» no lo devuelve a «abierto»', function () {
+        // Por eso «Escribirle por WhatsApp (n8n)» no se prende con el formulario en 2 pasos hasta la ficha de n8n del pago: a quien
+        // vuelve del banco después de 15 minutos le podría llegar «Terminar mi pedido» mientras confirma (regla 93)
+        prender2c();
+        guardar5a($this, ['payment' => 'pago_movil']);
+        $this->travel(16)->minutes();
+        $this->artisan('tienda:sin-terminar');
+        $at = StorefrontDraft::sole()->abandoned_at;
+        $this->travel(1)->minutes();
+        guardar5a($this, ['payment' => 'pago_movil']); // vuelve del banco: la página refresca su borrador
+        $d = StorefrontDraft::sole();
+
+        expect([$d->status, $d->payment])->toBe(['sin_terminar', 'pago_movil'])
+            ->and($d->abandoned_at->equalTo($at))->toBeTrue()
+            ->and($d->last_activity_at->gt($at))->toBeTrue();
     });
 
     it('la migración solo agrega la columna (nula) y se puede correr dos veces', function () {

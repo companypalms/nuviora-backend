@@ -28,6 +28,11 @@ use Illuminate\Support\Facades\DB;
  *   forma de pago, nunca la foto ni el teléfono del pago; una vez puesta no se borra). Mientras está en el paso 2 la página lo
  *   refresca (al entrar, al salir hacia el banco, al volver y cada 4 minutos), sin ningún reloj para el cliente. Si igual pasan
  *   15 minutos, queda «sin terminar» como cualquiera: qué mensaje le toca a quien llegó al pago lo decide n8n después (regla 93).
+ *   (revisión) Hoy la regla 93 no mira «llegó al pago» (AbandonedMessages::why ni drawControl) y un refresco de un borrador que
+ *   ya quedó «sin terminar» no lo devuelve a «abierto»: con «Escribirle por WhatsApp (n8n)» prendido, a quien tardó en el banco
+ *   le podría llegar «Terminar mi pedido» (que abre el paso 1 sin la dirección) y pagar dos veces. Por eso ese interruptor no se
+ *   prende con el formulario en 2 pasos hasta la ficha de n8n del pago (PLAN-FORMULARIO-DOS-PASOS, pregunta 4).
+ *   Solo se marca si el pago existe hoy (el pago anticipado o la encomienda prendidos).
  * - Tocó «CONFIRMAR PEDIDO» y no entró: queda «bloqueado» (necesita ayuda, no un recordatorio) y nunca pasa a «sin terminar».
  * - Cada minuto (tienda:sin-terminar): 15 minutos sin tocarlo y sin pedido = «sin terminar»; un pedido de ese teléfono, por
  *   cualquier lado, lo cierra («pidió»: antes de irse o, si ya se había ido, volvió solo); a los 7 días se borran sus datos
@@ -73,8 +78,11 @@ final class StorefrontDrafts
         $blocked = in_array($in['blocked'] ?? null, StorefrontDraft::BLOCKED_REASONS, true) ? (string) $in['blocked'] : null;
         $fields = ['name' => $name, 'phone' => $phone, 'phone_last10' => $last10, 'page_url' => self::cut($in['page'] ?? null, 500), 'last_activity_at' => now()]
             + $this->choice($product, $in);
-        // 2C: llegó al pago (solo la forma de pago; lo demás que mande la página no se mira). Sin ella no se borra la que ya estaba
-        if (in_array($in['payment'] ?? null, StorefrontDraft::PAY_REACHED, true)) {
+        // 2C: llegó al pago (solo la forma de pago; lo demás que mande la página no se mira). Sin ella no se borra la que ya estaba.
+        // (revisión) Solo si ese pago existe hoy en la tienda (el pago anticipado o la encomienda prendidos: lo mismo que deja ver la
+        // cuenta, StorefrontController::account): si no, un POST suelto con la firma pública marcaría «llegó al pago» donde no se cobra
+        $s = StorefrontCatalog::settings();
+        if (in_array($in['payment'] ?? null, StorefrontDraft::PAY_REACHED, true) && ($s['prepaid_enabled'] || StorefrontCatalog::courierOn($s))) {
             $fields['payment'] = (string) $in['payment'];
         }
         // de dónde vino: lo de la primera vez se queda (el que vuelve con su código trae una visita nueva, sin su anuncio)
@@ -383,11 +391,13 @@ final class StorefrontDrafts
      * pidieron sin irse y cuántos tocaron «Confirmar» y no entraron (no cuentan como abandono).
      *
      * 2C, aparte: cuántos llegaron al pago (al paso 2, «Realiza tu pago»), cuántos de ellos se fueron sin terminar (pueden haber
-     * pagado: están también en «abandoned») y de esos cuántos pidieron después.
+     * pagado: están también en «abandoned»; los que pidieron después, también en «came_back») y de esos cuántos pidieron después;
+     * y cuántos tocaron «Confirmar pedido» y no entraron (pay_blocked: «bloqueados», también en «blocked») y de esos cuántos pidieron.
+     * Son números: la tarjeta no da nombres ni teléfonos (una lista para llamarlos sería otro paso, con su ficha de privacidad).
      *
      * @param list<int> $productIds
      * @return array{on: bool, days: int, drafts: int, abandoned: int, recovered: int, no_message: int, came_back: int, ordered_first: int, blocked: int, blocked_ordered: int,
-     *     pay_reached: int, pay_left: int, pay_left_ordered: int}
+     *     pay_reached: int, pay_left: int, pay_left_ordered: int, pay_blocked: int, pay_blocked_ordered: int}
      */
     public static function card(array $productIds): array
     {
@@ -407,7 +417,11 @@ final class StorefrontDrafts
             'blocked_ordered' => $made()->where('status', StorefrontDraft::BLOQUEADO)->whereNotNull('order_id')->count(),
             'pay_reached' => $made()->whereIn('payment', StorefrontDraft::PAY_REACHED)->count(),
             'pay_left' => $left()->whereIn('payment', StorefrontDraft::PAY_REACHED)->count(),
-            'pay_left_ordered' => $left()->whereIn('payment', StorefrontDraft::PAY_REACHED)->whereNotNull('order_id')->count()];
+            'pay_left_ordered' => $left()->whereIn('payment', StorefrontDraft::PAY_REACHED)->whereNotNull('order_id')->count(),
+            // (revisión) los que llegaron al pago, tocaron «Confirmar pedido» y no entraron: quedan «bloqueados» (nunca «sin terminar»)
+            // y son los que más probablemente pagaron
+            'pay_blocked' => $made()->where('status', StorefrontDraft::BLOQUEADO)->whereIn('payment', StorefrontDraft::PAY_REACHED)->count(),
+            'pay_blocked_ordered' => $made()->where('status', StorefrontDraft::BLOQUEADO)->whereIn('payment', StorefrontDraft::PAY_REACHED)->whereNotNull('order_id')->count()];
     }
 
     /** Un código nuevo que no exista. */

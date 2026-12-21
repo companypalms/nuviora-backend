@@ -102,6 +102,24 @@ describe('al quedar sin terminar', function () {
         });
     });
 
+    // 2C (revisión): el que llegó al pago (storefront_drafts.payment) no cambia lo que sale hacia n8n: ni el aviso ni la respuesta de
+    // «¿puedo?» llevan la forma de pago. Qué hacer con él lo decide la ficha de n8n del pago (regla 93): hasta entonces, hoy la regla
+    // 93 lo trata como a cualquiera (por eso el interruptor no se prende con el formulario en 2 pasos)
+    it('2C: el que llegó al pago: el aviso a n8n lleva solo el código, el producto y la hora, y «¿puedo?» no trae la forma de pago', function () {
+        Base::prender();
+        $d = Base::borrador(['status' => StorefrontDraft::ABIERTO, 'abandoned_at' => null, 'payment' => 'pago_movil']);
+
+        Artisan::call('tienda:sin-terminar');
+
+        $d->refresh();
+        expect([$d->status, $d->payment])->toBe(['sin_terminar', 'pago_movil']);
+        Http::assertSent(fn (HttpRequest $r) => $r->url() === Base::N8N && $r['event'] === 'storefront.abandoned'
+            && array_keys($r['data']) === ['codigo', 'producto', 'abandonado_at'] && !str_contains(json_encode($r->data()), 'pago_movil'));
+        $ask = st5bAsk($this, $d)->assertOk();
+        expect($ask->json())->not->toHaveKey('payment')
+            ->and($ask->getContent())->not->toContain('pago_movil');
+    });
+
     it('1 de cada 5 le toca el grupo sin mensajes (por su código): no recibe nada y no se avisa a n8n', function () {
         Base::prender();
         $d = Base::borrador(['status' => StorefrontDraft::ABIERTO, 'abandoned_at' => null, 'code' => Base::codigo(true)]);
