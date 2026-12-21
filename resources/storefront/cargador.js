@@ -1445,6 +1445,8 @@
         .then(function (r) {
           if (timer) clearTimeout(timer);
           if (r.status === 200 && r.j.ok) return done(r.j, false);
+          // Píxel B (D2): otro envío de este pedido se está guardando: espera y vuelve a enviar (nunca Releasit)
+          if (r.status === 409 && r.j.saving) return saving(payload, attempt, renewed, r.j.message);
           btn.disabled = false;
           draftHold(false);
           // la página llevaba más de un día abierta: firma nueva y otra vez (una sola)
@@ -1516,16 +1518,56 @@
           }
           // .242: ahora no se puede recibir (el formulario se apagó, o la firma nueva tampoco sirvió)
           if (prepaid && (r.status === 404 || r.status === 422)) return stuck(r.j.message || t.send_failed, true);
-          throw new Error('status ' + r.status);
+          var err = new Error('status ' + r.status);
+          err.status = r.status;
+          throw err;
         })
-        .catch(function () {
+        .catch(function (e) {
           if (timer) clearTimeout(timer);
           if (prepaid && timedOut) return stuck(t.send_failed, false);
-          // otra vez el mismo pedido: el borrador sigue esperando (un error del servidor ya lo había soltado)
-          if (attempt < 1) { draftHold(true); setTimeout(function () { send(payload, attempt + 1, renewed); }, 1500); return; }
+          // otra vez el mismo pedido: el borrador sigue esperando (un error del servidor ya lo había soltado). Píxel B: al
+          // recibir, sin red o con un error del servidor, 3 reintentos antes de Releasit; lo demás, uno, como antes
+          var waits = retryWaits(prepaid, e);
+          if (attempt < waits.length) {
+            btn.disabled = true;
+            draftHold(true);
+            setTimeout(function () { send(payload, attempt + 1, renewed); }, waits[attempt]);
+            return;
+          }
           if (prepaid) return stuck(t.send_failed, false);
+          if (landed) return sendAgain();
           giveUp();
         });
+    }
+    // Píxel B (plan del pago anticipado, Paso P; D2): con mala señal el primer envío pudo entrar aunque la respuesta no llegó. Si
+    // al recibir pasara a Releasit, quedarían 2 pedidos y 2 Purchase. Por eso: sin red o con un error del servidor, 3 reintentos
+    // (1,5, 4 y 8 segundos después de cada falla; el servidor trata el reenvío como el mismo pedido), y el 409 «ya lo estamos
+    // guardando» (el candado de ese teléfono está tomado) espera 4 segundos y vuelve a enviar. Después de un 409 el pedido ya
+    // llegó al servidor: nunca más Releasit en esta página, solo «toca otra vez» (que contesta «repetido»).
+    var RETRY_WAITS = [1500, 4000, 8000];
+    var SAVING_WAIT = 4000, SAVING_MAX = 6;
+    var landed = false, busy = 0;
+    function retryWaits(prepaid, e) {
+      var status = e && e.status;
+      return prepaid || (status >= 400 && status < 500) ? [1500] : RETRY_WAITS;
+    }
+    function saving(payload, attempt, renewed, text) {
+      landed = true;
+      if (++busy > SAVING_MAX) {
+        busy = 0;
+        return payload.payment === 'pago_movil' ? stuck(text || t.send_failed, false) : sendAgain();
+      }
+      btn.disabled = true;
+      draftHold(true);
+      msg.textContent = text || '';
+      setTimeout(function () { send(payload, attempt, renewed); }, SAVING_WAIT);
+    }
+    // El pedido ya llegó al servidor: el formulario se queda con sus datos y él toca otra vez
+    function sendAgain() {
+      busy = 0;
+      btn.disabled = false;
+      draftHold(false);
+      msg.textContent = t.send_failed;
     }
     // .242 (tienda-5): la página pide una firma nueva (la tasa y lo demás no cambian: es lo que el cliente vio y pagó) y
     // vuelve a enviar a los 3,5 segundos (el servidor pide 3 desde la firma). Si no se puede, como un envío que falló.
