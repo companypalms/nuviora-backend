@@ -61,6 +61,16 @@
  * y chat_v (su visitante del chat). En la vista previa sale y, al tocarlo, la ventanita manda a «Pruébalo». Si algo del chat
  * falla, el formulario sigue como antes.
  */
+/*
+ * M1a (plan del pago anticipado, Paso M › M1; G2 a G5 y una parte de G9): la página cuenta, una vez por página y sin datos
+ * personales, lo que hace falta para medir (once): el primer toque de «Confirmar pedido», los reintentos, la firma nueva, sin
+ * respuesta y tiempo agotado, por qué salió Releasit, en qué campo se equivocó, las visitas que no vieron el formulario, el toque
+ * en «Enviar mis datos por WhatsApp», el camino del pago (lugar, «Pagar ahora», asesora, volver a «al recibir», vio la cuenta, la
+ * cuenta no cargó, la foto, con qué pagó al enviar) y qué píxel usó. La lista, con lo que quiere decir cada uno, está en
+ * StorefrontController::MEASURE. ?nvf_equipo=1 (el equipo probando en la landing): ese día, en ese navegador, todo lo que se manda
+ * lleva equipo y el servidor no cuenta nada (?nvf_equipo=0 lo apaga); el pedido y Meta siguen igual. No es ?nvf_prueba=1 (la
+ * vista previa, que no manda el pedido). Si algo de esto falla, el formulario sigue como antes.
+ */
 (function () {
   'use strict';
   if (window.__nuvioraForm) return;
@@ -77,6 +87,17 @@
   var RATE = script.getAttribute('data-tasa') || '';
   var PAGE_PRICE = script.getAttribute('data-precio') || '';
   var PREVIEW = script.getAttribute('data-prueba') === '1' || /[?&]nvf_prueba=1/.test(location.search);
+  // M1a: el equipo probando en la landing (?nvf_equipo=1, recordado ese día en este navegador; ?nvf_equipo=0 lo apaga)
+  var TEAM = (function () {
+    var on = /[?&]nvf_equipo=1(?:&|$)/.test(location.search);
+    try {
+      var d = new Date();
+      var day = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+      var m = /[?&]nvf_equipo=([01])(?:&|$)/.exec(location.search);
+      if (m) localStorage.setItem('nvf_equipo', m[1] === '1' ? day : '');
+      return on || localStorage.getItem('nvf_equipo') === day;
+    } catch (e) { return on; }
+  })();
   var RELEASIT = '[id^="_rsi"],[class*="_rsi-"],[class*="_rsi_"],[id*="releasit" i],[class*="releasit" i],[id*="rsi-cod"],[class*="rsi-cod"]';
   var cfg = null;
   var cfgAt = 0; // .242: cuándo llegó la configuración (su firma vale un día)
@@ -193,6 +214,8 @@
   function pixel(name, data, eventId) {
     if (PREVIEW || !cfg) return;
     try {
+      // M1a (G5): qué píxel usó la página, la primera vez que le manda algo a Meta
+      once(window.fbq ? 'pixel:de_la_pagina' : cfg.pixel && cfg.pixel.id ? 'pixel:propio' : 'pixel:ninguno');
       if (!window.fbq && cfg.pixel.id) {
         /* eslint-disable */
         !function (f, b, e, v, n, t, s) { if (f.fbq) return; n = f.fbq = function () { n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments) };
@@ -218,6 +241,7 @@
   function flush(order) {
     if ((!queue.length && !soldQueue.length) || !P) return;
     var data = { p: P, kinds: queue.splice(0, queue.length), order: order || null };
+    if (TEAM) data.equipo = 1; // M1a: el servidor no cuenta nada de esta visita
     if (soldQueue.length) data.soldout = soldQueue.splice(0, soldQueue.length);
     var body = JSON.stringify(data);
     try {
@@ -226,6 +250,16 @@
     } catch (e) { /* nada */ }
   }
   setInterval(function () { flush(); }, 4000);
+  // M1a: los contadores de la medición, una sola vez por página (contar nunca frena el formulario)
+  var counted = {};
+  function once(kind) {
+    try {
+      if (counted[kind]) return;
+      counted[kind] = true;
+      track(kind);
+    } catch (e) { /* nada */ }
+  }
+  function place(k) { return k === 'courier' ? 'encomienda' : 'domicilio'; }
 
   /* ---------- lo agotado: quien lo toca se cuenta (sin datos personales) ---------- */
   // Prendido por el servidor (un servidor de antes no lo manda: apagado)
@@ -270,6 +304,7 @@
       if (hideStyle && hideStyle.parentNode) hideStyle.parentNode.removeChild(hideStyle);
       if (root && root.parentNode) root.parentNode.removeChild(root);
       track('fallback');
+      once('releasit:' + ({ load: 'carga', render: 'dibujo', send: 'envio' }[reason] || 'envio')); // M1a (G2): por qué
       flush();
       var r = document.querySelector(RELEASIT);
       if (r && reason === 'send') r.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -721,7 +756,7 @@
       // el radio va al final: el texto tiene que ser el segundo hijo (la caja de siempre le da el ancho)
       var node = el('label', { class: 'nvf-ship', 'data-choice': group + ':' + value }, [el('span', { class: 'nvf-dot' }),
         el('span', null, [title, note ? el('small', { text: note }) : null]), input]);
-      input.addEventListener('change', function () { state.payment = value; touched('pay'); update(); });
+      input.addEventListener('change', function () { state.payment = value; touched('pay'); payTap(value); update(); });
       return { node: node, input: input, value: value };
     }
     function choices(parent, list) {
@@ -900,6 +935,7 @@
         if (!file) return;
         pm.uploadText.textContent = t.pm_loading;
         compress(file, function (data) {
+          once(data ? 'pago:foto_ok' : 'pago:foto_mala'); // M1a (G4)
           state.receipt = data;
           pm.uploadText.textContent = data ? t.receipt_change : t.receipt_button;
           pm.preview.innerHTML = '';
@@ -921,15 +957,16 @@
         .then(function (j) {
           pm.loading = false;
           pm.rows.innerHTML = '';
-          if (!j || !j.account) { pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); return; }
+          if (!j || !j.account) { once('pago:sin_cuenta'); pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); return; }
           state.account = j.account;
+          sawAccount();
           j.account.details.forEach(function (d) {
             var b = el('button', { type: 'button', class: 'nvf-copy', text: t.pm_copy });
             b.addEventListener('click', function () { copy(d.value, b, [t.pm_copy, t.pm_copied]); });
             pm.rows.appendChild(el('div', { class: 'nvf-pm-row' }, [el('span', null, [el('small', { text: d.label }), el('b', { text: d.value })]), b]));
           });
         })
-        .catch(function () { pm.loading = false; pm.rows.innerHTML = ''; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
+        .catch(function () { pm.loading = false; once('pago:sin_cuenta'); pm.rows.innerHTML = ''; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
     }
 
     // Paso: confirmar (el resumen y el botón)
@@ -957,6 +994,7 @@
       if (!v) state.where = null;
       else if (v.charAt(0) === 'c') state.where = { kind: 'cod', id: Number(v.slice(2)), name: f.where.options[f.where.selectedIndex].text };
       else state.where = { kind: 'courier', state: v.slice(2) };
+      if (state.where) once('lugar:' + place(state.where.kind)); // M1a (G4)
       // a domicilio se paga al recibir o ahora; por encomienda, ahora o con una asesora
       if (state.where && state.where.kind === 'cod' && state.payment === 'asesora') state.payment = 'cod';
       if (state.where && state.where.kind === 'courier' && state.payment === 'cod') state.payment = 'pago_movil';
@@ -1357,6 +1395,7 @@
         if (show && pm.box.parentNode !== slot) slot.appendChild(pm.box);
         pm.box.hidden = !show;
         if (show) loadAccount();
+        sawAccount();
       }
       btnNote.textContent = p === 'pago_movil' ? t.button_note_prepaid : p === 'asesora' ? t.button_note_advisor : t.button_note;
       shipLabel.textContent = k === 'courier' ? t.courier_shipping : t.delivery;
@@ -1374,6 +1413,7 @@
 
     form.addEventListener('submit', function (e) {
       e.preventDefault();
+      once('envio:intento'); // M1a (G2): el primer toque, con o sin errores
       msg.textContent = '';
       var errors = [];
       var k = kind();
@@ -1390,7 +1430,7 @@
       }
       if (k && paying() === 'pago_movil' && !state.receipt) errors.push(['receipt', t.error_receipt]);
       if (errors.length) {
-        errors.forEach(function (x) { bad(x[0], x[1]); });
+        errors.forEach(function (x) { bad(x[0], x[1]); once('error:' + x[0]); }); // M1a (G2): en qué campo
         track('error');
         var firstBad = form.querySelector('[aria-invalid="true"]') || (pm && pm.upload.classList.contains('is-bad') ? pm.file : null);
         if (firstBad) { firstBad.focus(); if (firstBad === (pm && pm.file)) pm.box.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
@@ -1398,6 +1438,7 @@
       }
       typed('submit');
       track('submit');
+      paidWith(paying(), k);
       var x = totals();
       if (PREVIEW) {
         done({ order: 'WEB-0', duplicate: false, whatsapp: null }, true);
@@ -1423,6 +1464,7 @@
         // el formulario sin terminar: el código con el que volvió (el servidor revisa que sea suyo)
         recover: recoverCode
       };
+      if (TEAM) payload.equipo = 1; // M1a: el servidor no cuenta las fallas de esta visita
       // el chat en las landings: de qué lado de la comparación venía y su visitante del chat (solo si el chat está en el producto)
       if (cfg.chat) {
         payload.chat_g = chat.group;
@@ -1433,6 +1475,33 @@
       if (Date.now() - cfgAt > 23 * 3600 * 1000) { renew(payload); return; }
       send(payload, 0, false);
     });
+    // M1a (G4): el camino del pago, solo con toques de verdad (a domicilio «al recibir» viene marcado; en la encomienda, el pago
+    // móvil se marca solo). tappedNow: tocó «Pagar ahora» a domicilio en esta página
+    var tappedNow = false;
+    function payTap(value) {
+      try {
+        if (value === 'pago_movil' && kind() === 'cod') { tappedNow = true; once('pago:ahora'); }
+        else if (value === 'asesora') once('pago:asesora');
+        else if (value === 'cod' && tappedNow) once('pago:cambio_a_recibir');
+      } catch (e) { /* nada */ }
+    }
+    // Vio el monto y la cuenta (el cuadro del pago móvil a la vista, con la cuenta ya cargada), por lugar
+    function sawAccount() {
+      try {
+        if (pm && !pm.box.hidden && state.account && kind()) once('pago:vio_datos:' + place(kind()));
+      } catch (e) { /* nada */ }
+    }
+    // Con qué pagó al enviar (pasó la revisión de la página)
+    function paidWith(p, k) {
+      try {
+        if (p === 'pago_movil') once('envio:ahora:' + place(k));
+        else if (p === 'asesora') once('envio:asesora');
+        else {
+          once('envio:al_recibir');
+          if (tappedNow) once('envio:al_recibir_tras_ahora');
+        }
+      } catch (e) { /* nada */ }
+    }
     // .242 (tienda-5): quien ya pagó con pago móvil nunca pasa a Releasit. Espera hasta 60 segundos (la foto sube lenta
     // con datos malos; si se corta así, no se reintenta solo: él toca otra vez y, si ya había entrado, el servidor dice que es el
     // mismo pedido). Al recibir y con una asesora siguen como antes: si no sale en 2 intentos, Releasit.
@@ -1529,6 +1598,7 @@
         })
         .catch(function (e) {
           if (timer) clearTimeout(timer);
+          if (timedOut) once('envio:tiempo'); else if (e && e.network) once('envio:sin_respuesta'); // M1a (G2)
           if (prepaid && timedOut) return stuck(t.send_failed, false);
           // Píxel B: un error de esta misma página (no de la red ni del servidor) no se reintenta ni lleva a Releasit
           if (!e || (!e.network && !e.status)) return pageError(prepaid);
@@ -1537,6 +1607,7 @@
           // recibir, sin red o con un error del servidor, 3 reintentos antes de Releasit; lo demás, uno, como antes
           var waits = retryWaits(prepaid, e);
           if (attempt < waits.length) {
+            once('envio:reintento'); // M1a (G2)
             btn.disabled = true;
             draftHold(true);
             setTimeout(function () { send(payload, attempt + 1, renewed); }, waits[attempt]);
@@ -1613,6 +1684,7 @@
     // .242 (tienda-5): la página pide una firma nueva (la tasa y lo demás no cambian: es lo que el cliente vio y pagó) y
     // vuelve a enviar a los 3,5 segundos (el servidor pide 3 desde la firma). Si no se puede, como un envío que falló.
     function renew(payload) {
+      once('envio:firma_nueva'); // M1a (G2)
       var prepaid = payload.payment === 'pago_movil';
       btn.disabled = true;
       draftHold(true);
@@ -1671,6 +1743,7 @@
       var refresh = function () { link.href = 'https://wa.me/' + digits + '?text=' + encodeURIComponent(contactMessage()); };
       refresh();
       link.addEventListener('click', refresh);
+      link.addEventListener('click', function () { once('contacto:clic'); flush(); }); // M1a (G3)
       contactBox.appendChild(link);
       chatLater(); // el botón «¿Dudas?» no tapa «Enviar mis datos por WhatsApp»
     }
@@ -1852,8 +1925,9 @@
         clearTimeout(timer);
         if (!c || !c.enabled || !c.offers || !c.offers.length || !c.cities) return; // apagado: queda Releasit
         // .172: sin stock en ninguna parte no sale nada, ni Releasit (dueño: "no sale agotado ni nada")
-        if (c.available === false && !PREVIEW) { cfg = c; hideReleasit(); return; }
-        if (!c.cities.length && !c.courier && !PREVIEW) return;
+        // M1a (G2): las visitas que no vieron el formulario
+        if (c.available === false && !PREVIEW) { cfg = c; hideReleasit(); once('carga:agotado'); return; }
+        if (!c.cities.length && !c.courier && !PREVIEW) { once('carga:sin_lugar'); return; }
         cfg = c;
         cfgAt = Date.now();
         try {

@@ -22,7 +22,7 @@ const s409 = { status: 409, j: { ok: false, saving: true, message: 'guardando' }
 
 // Una página: su almacenamiento (localStorage) se puede compartir entre dos páginas del mismo navegador
 function page(payment, responses, opts = {}) {
-  const log = { delays: [], done: 0, giveUp: 0, stuck: 0, calls: 0, pixels: [] };
+  const log = { delays: [], done: 0, giveUp: 0, stuck: 0, calls: 0, pixels: [], once: [] };
   let now = 0, seq = 0;
   const timers = [];
   const storage = opts.storage || new Map();
@@ -52,7 +52,7 @@ function page(payment, responses, opts = {}) {
     var btn = { disabled: true }, msg = { textContent: '', parentNode: { insertBefore: function () {} } };
     function el() { return { appendChild: function () {}, scrollIntoView: function () {}, addEventListener: function () {} }; }
     function giveUp() { log.giveUp++; } function draftHold() {} function draftBlock() {} function draftStop() {}
-    function track() {} function flush() {} function chatLater() {} function fill(s) { return s; } function goWhatsapp() {}
+    function track() {} function flush() {} function once(k) { if (log.once.indexOf(k) < 0) log.once.push(k); } function chatLater() {} function fill(s) { return s; } function goWhatsapp() {}
     function paying() { return payment; } function bs(x) { return x; }
     function pixel(name, data, id) { log.pixels.push(name + ':' + id); }
     var _stuck = null;
@@ -224,4 +224,29 @@ test('pago móvil: 409 y «repetido»', async () => {
   const p = await run('pago_movil', [s409, dup()]);
   assert.equal(p.log.done, 1);
   assert.equal(p.log.giveUp, 0);
+});
+
+// M1a (G2): lo que la página cuenta al enviar (una vez por página; aquí, la lista de lo contado)
+test('M1a: sin red y el reintento entra -> envio:sin_respuesta y envio:reintento, sin envio:tiempo', async () => {
+  const p = await run('contra_entrega', ['net', dup()]);
+  assert.deepEqual(p.log.once, ['envio:sin_respuesta', 'envio:reintento']);
+});
+
+test('M1a: la conexión se cuelga y se corta a los 25 segundos -> envio:tiempo (no sin_respuesta)', async () => {
+  const p = await run('contra_entrega', ['hang', dup()]);
+  assert.deepEqual(p.log.once, ['envio:tiempo', 'envio:reintento']);
+  assert.equal(p.log.done, 1);
+});
+
+test('M1a: un error del servidor se reintenta sin contar «sin respuesta»; un pedido que entra a la primera no cuenta nada', async () => {
+  const p = await run('contra_entrega', [{ status: 500, j: {} }, dup()]);
+  assert.deepEqual(p.log.once, ['envio:reintento']);
+  const q = await run('contra_entrega', [fresh()]);
+  assert.deepEqual(q.log.once, []);
+});
+
+test('M1a: pago móvil con tiempo agotado -> envio:tiempo y se queda', async () => {
+  const p = await run('pago_movil', ['hang']);
+  assert.deepEqual(p.log.once, ['envio:tiempo']);
+  assert.equal(p.stuckCount(), 1);
 });
