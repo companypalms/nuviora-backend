@@ -1429,6 +1429,7 @@
         payload.chat_v = chat.visitor;
       }
       draftHold(true);
+      newRound(); // Píxel B: una tanda nueva de envíos
       if (Date.now() - cfgAt > 23 * 3600 * 1000) { renew(payload); return; }
       send(payload, 0, false);
     });
@@ -1437,11 +1438,15 @@
     // mismo pedido). Al recibir y con una asesora siguen como antes: si no sale en 2 intentos, Releasit.
     function send(payload, attempt, renewed) {
       var prepaid = payload.payment === 'pago_movil';
-      var ctrl = prepaid && window.AbortController ? new AbortController() : null;
+      // Píxel B: al recibir también hay tiempo máximo (COD_TIMEOUT): con mala señal la conexión se cuelga en vez de fallar
+      var ctrl = window.AbortController ? new AbortController() : null;
       var timedOut = false;
-      var timer = ctrl ? setTimeout(function () { timedOut = true; ctrl.abort(); }, 60000) : null;
+      var timer = ctrl ? setTimeout(function () { timedOut = true; ctrl.abort(); }, prepaid ? 60000 : COD_TIMEOUT) : null;
       fetch(BASE + '/tienda/pedidos', { method: 'POST', body: JSON.stringify(payload), headers: { 'Content-Type': 'text/plain' }, signal: ctrl ? ctrl.signal : undefined })
-        .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j || {} }; }); })
+        // Píxel B: la falla de red (o el tiempo agotado) se marca aparte; una respuesta que no es JSON trae su código
+        .then(function (r) {
+          return r.json().then(function (j) { return { status: r.status, j: j || {} }; }, function () { return { status: r.status, j: {} }; });
+        }, function () { var n = new Error('network'); n.network = true; throw n; })
         .then(function (r) {
           if (timer) clearTimeout(timer);
           if (r.status === 200 && r.j.ok) return done(r.j, false);
@@ -1506,8 +1511,8 @@
             if (!marked && prepaid) stuck(t.send_failed, true);
             return;
           }
-          // .242: muchos pedidos desde su conexión (el servidor lo cuenta)
-          if (r.status === 429 && r.j.busy) { draftBlock('limite'); return prepaid ? stuck(t.send_busy, true) : giveUp(); }
+          // .242: muchos pedidos desde su conexión (el servidor lo cuenta). Píxel B: si el pedido ya llegó (hubo un 409), nunca Releasit
+          if (r.status === 429 && r.j.busy) { draftBlock('limite'); return prepaid ? stuck(t.send_busy, true) : landed ? sendAgain() : giveUp(); }
           // el tope del día o el del teléfono (el servidor no guardó nada): quien ya pagó ve también el número para mandar su
           // comprobante; al recibir, solo el mensaje, como antes
           if (r.status === 429 && r.j.message) {
@@ -1525,6 +1530,9 @@
         .catch(function (e) {
           if (timer) clearTimeout(timer);
           if (prepaid && timedOut) return stuck(t.send_failed, false);
+          // Píxel B: un error de esta misma página (no de la red ni del servidor) no se reintenta ni lleva a Releasit
+          if (!e || (!e.network && !e.status)) return pageError(prepaid);
+          if (e.network) netFailed = true;
           // otra vez el mismo pedido: el borrador sigue esperando (un error del servidor ya lo había soltado). Píxel B: al
           // recibir, sin red o con un error del servidor, 3 reintentos antes de Releasit; lo demás, uno, como antes
           var waits = retryWaits(prepaid, e);
@@ -1536,6 +1544,9 @@
           }
           if (prepaid) return stuck(t.send_failed, false);
           if (landed) return sendAgain();
+          // Píxel B: sin red, el primer envío pudo entrar: la primera tanda así deja el formulario («toca otra vez»: si entró,
+          // contesta «repetido»); si la siguiente tanda tampoco tiene red, Releasit (el servidor puede estar caído)
+          if (netFailed && netRounds++ < 1) return sendAgain();
           giveUp();
         });
     }
@@ -1544,30 +1555,60 @@
     // (1,5, 4 y 8 segundos después de cada falla; el servidor trata el reenvío como el mismo pedido), y el 409 «ya lo estamos
     // guardando» (el candado de ese teléfono está tomado) espera 4 segundos y vuelve a enviar. Después de un 409 el pedido ya
     // llegó al servidor: nunca más Releasit en esta página, solo «toca otra vez» (que contesta «repetido»).
+    // Revisión del Píxel B: al recibir, el envío también se corta a los 25 segundos (COD_TIMEOUT) y cuenta como falla de red;
+    // un error de la propia página no se reintenta (pageError); sin red en toda una tanda, la primera vez el formulario se queda
+    // (netFailed/netRounds); con pago móvil, el 409 espera más (la foto vuelve a subir en cada envío: el servidor la exige);
+    // y los eventos del pedido salen una sola vez por navegador (fireEvents), también en un «repetido» sin cambios: así el
+    // Purchase del navegador no se pierde cuando la primera respuesta no llegó (el mismo eventID: Meta cuenta uno).
     var RETRY_WAITS = [1500, 4000, 8000];
-    var SAVING_WAIT = 4000, SAVING_MAX = 6;
-    var landed = false, busy = 0;
+    var COD_TIMEOUT = 25000;
+    var SAVING_WAIT = 4000, SAVING_MAX = 6, SAVING_WAIT_PAID = 10000, SAVING_MAX_PAID = 4;
+    var landed = false, busy = 0, netFailed = false, netRounds = 0;
+    function newRound() {
+      busy = 0;
+      netFailed = false;
+    }
     function retryWaits(prepaid, e) {
       var status = e && e.status;
       return prepaid || (status >= 400 && status < 500) ? [1500] : RETRY_WAITS;
     }
     function saving(payload, attempt, renewed, text) {
       landed = true;
-      if (++busy > SAVING_MAX) {
+      var paid = payload.payment === 'pago_movil';
+      if (++busy > (paid ? SAVING_MAX_PAID : SAVING_MAX)) {
         busy = 0;
-        return payload.payment === 'pago_movil' ? stuck(text || t.send_failed, false) : sendAgain();
+        return paid ? stuck(text || t.send_failed, false) : sendAgain();
       }
       btn.disabled = true;
       draftHold(true);
       msg.textContent = text || '';
-      setTimeout(function () { send(payload, attempt, renewed); }, SAVING_WAIT);
+      setTimeout(function () { send(payload, attempt, renewed); }, paid ? SAVING_WAIT_PAID : SAVING_WAIT);
     }
-    // El pedido ya llegó al servidor: el formulario se queda con sus datos y él toca otra vez
+    // El pedido ya llegó al servidor (o pudo llegar): el formulario se queda con sus datos y él toca otra vez
     function sendAgain() {
       busy = 0;
       btn.disabled = false;
       draftHold(false);
       msg.textContent = t.send_failed;
+    }
+    function pageError(prepaid) {
+      if (prepaid) return stuck(t.send_failed, false);
+      sendAgain();
+    }
+    // Cada evento una sola vez por navegador (su id: nuv-pedido-N, nuv-web-N); si no se puede guardar, una vez por página
+    var fired = {};
+    function fireEvents(events) {
+      events.forEach(function (e) {
+        try {
+          var key = 'nvf-ev:' + e.name + ':' + e.id;
+          var stored = null;
+          try { stored = window.localStorage.getItem(key); } catch (x) { /* sin almacenamiento */ }
+          if (fired[key] || stored) return;
+          fired[key] = true;
+          try { window.localStorage.setItem(key, '1'); } catch (x) { /* sin almacenamiento */ }
+          pixel(e.name, { value: e.value, currency: e.currency, content_ids: [cfg.pixel && cfg.pixel.content_id], content_type: 'product', num_items: e.num_items }, e.id);
+        } catch (x) { /* el píxel nunca frena el pedido */ }
+      });
     }
     // .242 (tienda-5): la página pide una firma nueva (la tasa y lo demás no cambian: es lo que el cliente vio y pagó) y
     // vuelve a enviar a los 3,5 segundos (el servidor pide 3 desde la firma). Si no se puede, como un envío que falló.
@@ -1581,7 +1622,7 @@
           if (!n || !n.enabled || !n.ts || !n.sig) {
             btn.disabled = false;
             draftHold(false);
-            return prepaid ? stuck(t.send_failed, true) : giveUp();
+            return prepaid ? stuck(t.send_failed, true) : landed ? sendAgain() : giveUp();
           }
           cfg.ts = n.ts;
           cfg.sig = n.sig;
@@ -1595,6 +1636,7 @@
           btn.disabled = false;
           draftHold(false);
           if (prepaid) return stuck(t.send_failed, false);
+          if (landed) return sendAgain();
           giveUp();
         });
     }
@@ -1649,13 +1691,11 @@
     }
     function done(res, preview) {
       draftStop();
-      // .168: los eventos que dice el servidor (el "pedido hecho" siempre; el Purchase si sale al pedir)
+      busy = 0;
+      // .168: los eventos que dice el servidor (el "pedido hecho" siempre; el Purchase si sale al pedir). Píxel B: también en un
+      // «repetido» sin cambios (la respuesta del primero pudo no llegar), una sola vez por navegador y con el mismo eventID
       var events = res.events || (res.event ? [{ name: 'Purchase', id: res.event.id, value: res.event.value, currency: res.event.currency, num_items: res.event.num_items }] : []);
-      if (!preview && !res.duplicate) {
-        events.forEach(function (e) {
-          pixel(e.name, { value: e.value, currency: e.currency, content_ids: [cfg.pixel.content_id], content_type: 'product', num_items: e.num_items }, e.id);
-        });
-      }
+      if (!preview && (!res.duplicate || !res.changed)) fireEvents(events);
       var paid = (res.payment || paying()) === 'pago_movil';
       var advisor = (res.payment || paying()) === 'asesora';
       // .242 (tienda-4): si lo volvió a enviar con algo distinto, lo guardamos y una asesora lo confirma por WhatsApp
