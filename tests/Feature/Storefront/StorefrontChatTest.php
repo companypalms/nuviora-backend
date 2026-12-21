@@ -166,6 +166,8 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_15_234000_create_storefront_extras.php'))->up();
     // El formulario sin terminar (5A): el borrador y el borrador de cada pedido (draft_id)
     (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
+    // 2C: el borrador marca «llegó al pago» (storefront_drafts.payment)
+    (require database_path('migrations/2026_12_21_120000_add_payment_to_storefront_drafts.php'))->up();
     // el chat de la tienda (conversaciones, examen, «Más detalles», «Por contactar», tokens) y lo de este paso: el lado de cada pedido
     (require database_path('migrations/2026_11_18_150000_create_store_chat_tables.php'))->up();
     (require database_path('migrations/2026_11_18_160000_create_store_chat_exam.php'))->up();

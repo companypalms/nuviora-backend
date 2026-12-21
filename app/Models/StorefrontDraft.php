@@ -8,8 +8,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * El formulario sin terminar (5A, dueño 15/12/2026): el borrador de quien escribió su nombre y un WhatsApp válido en el
  * formulario de la tienda y no lo envió (sin casilla de permiso: decisión del dueño). Su nombre, su WhatsApp, su oferta, su
- * talla y su lugar; nunca la dirección, la cédula ni un pago. Su código corto lo devuelve a su página
- * (/tienda/volver/{código}) y sus datos solo se abren en los 30 minutos después de tocarlo. A los 7 días se borran sus datos
+ * talla y su lugar; nunca la dirección, la cédula ni un pago (2C: de quien llegó al pago, solo la forma de pago: payment).
+ * Su código corto lo devuelve a su página (/tienda/volver/{código}) y sus datos solo se abren en los 30 minutos después de tocarlo. A los 7 días se borran sus datos
  * personales (erased_at) y la fila queda para los números. Lo lleva Services\Storefront\StorefrontDrafts.
  */
 class StorefrontDraft extends Model
@@ -47,12 +47,21 @@ class StorefrontDraft extends Model
     /** Por qué quedó bloqueado (lo manda la página: el primero que pasó). */
     public const BLOCKED_REASONS = ['send_failed', 'contact', 'fallback', 'limite', 'stock'];
 
+    /**
+     * 2C (formulario en 2 pasos): «llegó al pago» = payment con una de estas (la forma de pago con la que llegó a ver la cuenta;
+     * hoy solo el pago móvil del paso 2). Nunca la foto ni el teléfono del pago. Es la columna del G4 del M1a/M1b
+     * (PLAN-PAGO-ANTICIPADO-LISTO): si el M1a la usa en el formulario de un paso, la llena en el mismo momento en que cuenta
+     * «pago:vio_datos:*» (cuando se ve la cuenta), así «llegó al pago» quiere decir lo mismo antes y después. Una vez puesta no
+     * se borra (pudo haber pagado).
+     */
+    public const PAY_REACHED = ['pago_movil'];
+
     /** 5B: el número no tiene WhatsApp (Meta lo avisa con el error 131026): la tanda termina. */
     public const NO_WHATSAPP = 'sin_whatsapp';
 
     protected $fillable = ['product_id', 'code', 'visitor_id', 'phone_last10', 'phone', 'name', 'offer_id', 'units', 'variant_id', 'city_id', 'state',
         'landing_url', 'referrer', 'page_url', 'fbp', 'fbc', 'last_activity_at', 'status', 'blocked_reason', 'abandoned_at', 'order_id', 'ordered_at',
-        'notified_at', 'sent', 'opened_at', 'opened_count', 'prefill_count', 'erased_at'];
+        'notified_at', 'sent', 'opened_at', 'opened_count', 'prefill_count', 'erased_at', 'payment'];
 
     protected $casts = ['product_id' => 'integer', 'offer_id' => 'integer', 'units' => 'integer', 'variant_id' => 'integer', 'city_id' => 'integer',
         'order_id' => 'integer', 'last_activity_at' => 'datetime', 'abandoned_at' => 'datetime', 'ordered_at' => 'datetime', 'notified_at' => 'datetime',
