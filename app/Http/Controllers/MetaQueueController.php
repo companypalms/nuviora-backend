@@ -399,6 +399,8 @@ class MetaQueueController extends Controller
                     'uploads' => \App\Services\Files\FileStore::on(), // .90
                 ] + EditorWork::fields($b, $who);
 
+                $out['pieces'] = EditorWork::withOrders($out['pieces'], $b, $out['angle_name']);
+
                 // .128: "Copiar encargo" dice lo mismo que lee el editor
                 return $out + ['brief' => QueueRules::brief(EditorWork::withoutAiTexts($out, $b))];
             })->all();

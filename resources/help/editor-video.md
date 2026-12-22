@@ -13,29 +13,36 @@
 - En la computadora, la flecha de arriba abre el menú con los nombres.
 - El botón "¿Dudas?", abajo a la derecha, abre esta ayuda.
 
-## Tu meta de cada día
-- La meta mínima es de 2 batches por día (la misma para todos, también el líder). Si el dueño la cambia, "Tu meta de hoy"
-  dice la nueva.
-- Cuenta el día en que entregas un batch por primera vez. Las correcciones (cuando te lo devuelven) no suman otro batch.
-- "Tu meta de hoy", en "Mis encargos", dice cuántos llevas hoy ("1 de 2"), con una barrita por batch, y tu horario. Cuando
-  llegas a la meta dice "¡Meta cumplida!" y, si haces más, cuántos extra.
-- La meta se mide en los días de tu horario. Tu horario lo pone el líder (el del líder lo pone el dueño). Si un día no
-  trabajas por permiso, el líder lo marca y ese día no cuenta.
-- Si terminas lo tuyo antes de tu hora de salida, no tienes que buscar nada: al líder le sale enseguida la misión de
-  asignarte otro. En "Mis encargos" ves "Ya le avisamos al líder: te asigna el siguiente". Tú no eliges el siguiente.
+## Tu horario y tu siguiente encargo
+- Trabajas durante tu horario. No hay un número de encargos que, al llegar a él, cierre tu día: si terminas lo tuyo antes de
+  tu hora de salida, tu líder te manda el siguiente.
+- No tienes que buscar nada ni pedirlo: al líder le sale enseguida la misión de asignarte otro. En "Mis encargos" ves "¡Bien!
+  Ya le avisamos a tu líder: te manda el siguiente". Tú no eliges el siguiente.
+- Tu horario sale en "Mis encargos", arriba. Lo pone el líder (el del líder lo pone el dueño). Si un día no trabajas por
+  permiso, avísale al líder para que lo marque.
 
 ## "Mis encargos": ¿qué entrego ahora?
 - Arriba está tu marcador: por entregar, atrasados y tu racha a tiempo.
-- Debajo, tu mes: cuántos te aprobaron a la primera y tus ganadores. Después, "Tu meta de hoy".
+- Debajo, tu mes: cuántos te aprobaron a la primera y tus ganadores. Después, tu horario.
 - Después, el encargo de ahora con sus pasos y un solo botón, "Entregar".
 - El título dice qué hay que hacer, en una frase. Por ejemplo: "Haz y entrega B0100: 3 variaciones de hook de C0146",
   "3 variaciones de formato de C0146" (el mismo mensaje en otros formatos, por ejemplo UGC y testimonio), "3 variaciones
   para mejorar el hold rate de C0146", "3 variaciones de call to action de C0146", "3 variaciones de C0146: 1 de hook y 2
   de formato" o "3 piezas nuevas del ángulo ABCD" (un concepto nuevo de ese ángulo). Lo mismo dice cada encargo de "Lo que
   sigue".
-- En una variación, debajo del título están "La hipótesis" (por qué se pide) y "Cómo hacerlo" (ideas generales; por
-  ejemplo, buscar hooks ya validados de ese ángulo en la biblioteca de anuncios o en redes sociales y conectarlos a ese
-  creativo). El sistema no te dicta textos, frases ni speech: cómo hacerlo lo decides tú.
+- Debajo del título está "Lo que se pide" en cada pieza: la orden en una frase, por qué se pide y qué parte del video
+  cambia. Por ejemplo: "Cambiar solo el hook de C0146. Poca gente se quedaba a verlo. Cambia de 0:00 a 0:03; lo demás
+  queda igual". En la barra, lo oscuro es lo que cambia y lo gris es lo que queda igual. Si todas las piezas piden lo
+  mismo, sale una sola vez; si son distintas, sale la de cada pieza con su código (C0…).
+- Las órdenes que puedes ver: cambiar solo el hook; mejorar el hold rate (cuánta gente se queda después del hook);
+  mejorar el medio; mejorar el cierre; cambiar solo el llamado a comprar; el mismo mensaje en otro formato (por ejemplo,
+  en UGC o en testimonio); una idea nueva de un ángulo; probar un ángulo; o un video para gente que todavía no conoce el
+  problema. En una imagen no hay segundos: "Cambiar lo primero que se ve y se lee".
+- Tu líder y el dueño leen esa misma orden cuando revisan tu video. Si no la entiendes, pregúntale a tu líder antes de
+  empezar.
+- En una variación, "Ver todo el encargo" tiene además "La hipótesis" (por qué se pide, con más detalle) y "Cómo hacerlo"
+  (ideas generales; por ejemplo, buscar hooks ya validados de ese ángulo en la biblioteca de anuncios o en redes sociales
+  y conectarlos a ese creativo). El sistema no te dicta textos, frases ni speech: cómo hacerlo lo decides tú.
 - De un mismo creativo se pide una variación a la vez: mientras la anterior no tenga resultado (en producción, en la
   banca o en test), no se pide otra. Y la siguiente prueba otra cosa: si la anterior fue de hook, la siguiente es de
   formato (y al revés). Si ves dos encargos con el mismo título, son dos encargos distintos: mira su código (B0…).
@@ -51,8 +58,7 @@
   en la carpeta de ese batch, con el nombre del anuncio. Si el sistema no sabe dónde está en Meta, dice solo su nombre y su
   ángulo ("búscalo en el Drive antiguo como «CRE002-FLEX-FAS-BATCH005» (ángulo FASP)"). Si aun así no lo encuentras,
   pregúntale a tu líder.
-- "Ver todo el encargo" muestra todo lo que se pidió. Si las piezas son distintas entre sí (por ejemplo, 1 de hook y 2 de
-  formato), dice qué lleva cada una.
+- "Ver todo el encargo" muestra el resto de lo que se pidió. Al entregar, la orden de cada pieza también está a la vista.
 - En cada encargo, el cuadro "El producto" dice qué es, para qué sirve y lo que nunca se dice. El botón "Ver el producto" abre
   su hoja completa: la ficha (también cómo funciona y la información clave), las fotos (toca una para verla en grande o
   "Bajar"), los PDF de estrategia del dueño ("Abrir" o "Bajar"), todos los buyer personas y los ángulos (de qué trata cada
@@ -138,14 +144,10 @@
   entregar tarde sí. Vuelve a subir desde el día siguiente.
 - A la primera: encargos que se aprobaron sin devolverte nada.
 - Ganadores: tus creativos que ganaron este mes.
-- Días con la meta cumplida: de tus días de trabajo que ya terminaron (sin los de permiso), en cuántos entregaste por
-  primera vez la meta o más. Hoy no cuenta hasta que termine.
-- Ritmo contra la meta: lo que entregaste contra la meta de tus días de trabajo (100 % es justo la meta). Abajo dice
-  cuántos batches hiciste por día trabajado.
 - Horas por batch: lo que tardas en promedio en cada batch, contando solo las horas de tu horario, desde que te lo
   asignaron (o desde tu entrega anterior, si tenías varios) hasta que lo entregaste.
 - Horas sin encargo: horas de tu horario en las que no tenías nada asignado. Eso no es culpa tuya.
-- Sin horario, estos 4 números dicen "Falta su horario": pídele al líder que lo ponga.
+- Sin horario, estos 2 números dicen "Falta su horario": pídele al líder que lo ponga.
 
 ## Los avisos
 - El número de "Mis encargos" en el menú se actualiza solo: ahí ves si te asignaron algo nuevo.

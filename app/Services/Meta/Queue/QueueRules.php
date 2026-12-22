@@ -196,13 +196,14 @@ final class QueueRules
         }
         // .128 (dueño, 2026-11-09: "el sistema no tiene que recomendarle absolutamente nada en cuanto a qué debe hacer él en cada
         // variación"): la lista solo sale si alguien escribió qué lleva cada pieza o si las piezas son de tipos distintos
-        $mixed = count(array_unique(array_map(fn ($p) => ($p['test_label'] ?? '') . '|' . ($p['style_label'] ?? ''), $b['pieces']))) > 1;
+        // Con la orden de cada pieza (PieceOrder), la misma frase que se lee en la pantalla
+        $mixed = count(array_unique(array_map(fn ($p) => $p['order']['title'] ?? (($p['test_label'] ?? '') . '|' . ($p['style_label'] ?? '')), $b['pieces']))) > 1;
         if ($mixed || array_filter($b['pieces'], fn ($p) => self::withoutPrices((string) $p['change']) !== null)) {
             $lines[] = 'Qué lleva cada pieza:';
             foreach ($b['pieces'] as $i => $p) {
                 $change = self::withoutPrices((string) $p['change']);
                 $hypothesis = self::withoutPrices((string) ($p['hypothesis'] ?? ''));
-                $what = $mixed && !empty($p['test_label']) ? $p['test_label'] . (!empty($p['style_label']) ? " ({$p['style_label']})" : '') : null;
+                $what = $mixed ? ($p['order']['title'] ?? (!empty($p['test_label']) ? $p['test_label'] . (!empty($p['style_label']) ? " ({$p['style_label']})" : '') : null)) : null;
                 $lines[] = ($i + 1) . '. ' . ($p['code'] ? "{$p['code']} — " : '') . (implode(': ', array_filter([$what, $change])) ?: 'sin detalle')
                     . ($p['format'] && $p['format'] !== $b['format'] ? ' (' . mb_strtolower(self::FORMATS[$p['format']] ?? $p['format']) . ')' : '')
                     . ($hypothesis !== null ? " Qué probamos: {$hypothesis}" : '');

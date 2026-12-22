@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\MetaQueueController;
 use App\Models\CreativeBatch;
+use App\Models\CreativeBatchPiece;
 use App\Services\Meta\Queue\EditorWork;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -46,7 +47,7 @@ beforeEach(function () {
         $t->unsignedBigInteger('creative_batch_id');
         $t->unsignedInteger('number')->nullable();
         $t->unsignedInteger('position')->default(0);
-        foreach (['format', 'hook', 'test', 'style', 'source', 'result'] as $c) {
+        foreach (['format', 'hook', 'test', 'style', 'asked_style', 'source', 'result'] as $c) {
             $t->string($c)->nullable();
         }
         $t->string('link', 1000)->nullable();
@@ -209,12 +210,39 @@ describe('Una variación que pidieron las reglas', function () use ($hookHow) {
 
     it('la mezcla de un ganador sano dice qué lleva cada pieza, sin escribir qué hacer', function () {
         $id = ($this->batch)(['kind' => 'iteration', 'source' => 'rules', 'reference_creative_id' => 36], [['test' => 'winner_hook'],
-            ['test' => 'format', 'style' => 'ugc', 'hypothesis' => 'Probamos si el mismo mensaje en formato UGC también vende.']]);
+            ['test' => 'format', 'style' => 'ugc', 'asked_style' => 'ugc', 'hypothesis' => 'Probamos si el mismo mensaje en formato UGC también vende.']]);
         $b = ($this->seen)($id, 'Editor de video');
 
         expect($b['task']['title'])->toBe('2 variaciones de CRE005-FEX-FASP-REF005: 1 de hook y 1 de formato')
             ->and($b['pieces'][1])->toMatchArray(['test_label' => 'Otro formato', 'style_label' => 'UGC', 'change' => null, 'hypothesis' => null])
-            ->and($b['brief'])->toContain("Qué lleva cada pieza:\n1. C0109 — Hook nuevo en un ganador\n2. C0110 — Otro formato (UGC)");
+            ->and($b['brief'])->toContain("Qué lleva cada pieza:\n1. C0109 — Cambiar solo el hook de CRE005-FEX-FASP-REF005\n2. C0110 — El mismo mensaje de CRE005-FEX-FASP-REF005, en UGC");
+    });
+
+    it('la orden de cada pieza: la misma para el editor, el líder y el dueño, sin nada de lo que escribió la IA', function () {
+        $id = ($this->batch)(['kind' => 'iteration', 'source' => 'rules', 'reference_creative_id' => 36], [['test' => 'winner_hook', 'change' => $this->idea],
+            ['test' => 'format', 'style' => 'ugc', 'asked_style' => 'ugc', 'change' => $this->idea]]);
+        $orders = fn (string $role) => array_column(($this->seen)($id, $role)['pieces'], 'order');
+        $editor = $orders('Editor de video');
+
+        expect($editor[0])->toMatchArray(['title' => 'Cambiar solo el hook de CRE005-FEX-FASP-REF005', 'why' => 'Es ganador y queremos que dure más.', 'part' => 'hook'])
+            ->and($editor[1])->toMatchArray(['title' => 'El mismo mensaje de CRE005-FEX-FASP-REF005, en UGC', 'part' => 'form'])
+            ->and(json_encode($editor))->not->toContain('dudando')
+            ->and($orders('Editor líder'))->toBe($editor)
+            ->and($orders('Admin'))->toBe($editor);
+        $owner = app(MetaQueueController::class)->update(Request::create('/', 'PUT', ['due_date' => '2026-11-20']), CreativeBatch::find($id))->getData(true)['batch'];
+        expect(array_column($owner['pieces'], 'order'))->toBe($editor);
+    });
+
+    it('si el editor entrega otro formato, lo que se pidió no se pierde', function () {
+        $id = ($this->batch)(['kind' => 'iteration', 'source' => 'rules', 'reference_creative_id' => 36], []);
+        $piece = CreativeBatchPiece::create(['creative_batch_id' => $id, 'position' => 1, 'test' => 'format', 'style' => 'testimonio']);
+        $piece->forceFill(['style' => 'ugc'])->save(); // lo que hace la entrega (.133)
+        $b = ($this->seen)($id, 'Editor líder');
+
+        expect($piece->fresh())->asked_style->toBe('testimonio')->style->toBe('ugc')
+            ->and($b['pieces'][0]['order']['title'])->toBe('El mismo mensaje de CRE005-FEX-FASP-REF005, en testimonio')
+            ->and($b['pieces'][0]['style_label'])->toBe('UGC')
+            ->and($b['task']['detail'])->toBe('El mismo mensaje en testimonio.');
     });
 });
 
