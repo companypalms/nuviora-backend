@@ -10,7 +10,8 @@ use App\Services\Storefront\StorefrontCatalog;
  * - la 4.ª campaña (la del resto del país) se clasifica en ella ("RDV" en el nombre);
  * - todas las encomiendas cuentan en ella (dueño: "todas las encomiendas"): CPA objetivo, break-even, ganancia, efectividad,
  *   reportes y "Tu día en Meta Ads". Se siguen despachando desde su ciudad de origen (agencia, stock y motorizado: igual);
- * - su stock es el de la ciudad de donde salen las encomiendas;
+ * - su stock es el de la ciudad de donde salen las encomiendas (o, con «Nunca decir «Agotado»», el de todas las que tienen «Puede
+ *   mandar encomiendas»: dueño, 22/12/2026);
  * - lo que cobra MRW o Zoom por envío (un promedio que pone el dueño) es un costo de cada encomienda despachada.
  * No tiene agencias y no sale en las listas para operar (City::operational()).
  */
@@ -33,15 +34,17 @@ final class CourierZone
     }
 
     /**
-     * Los almacenes de cada ciudad, con los de la zona: los de la ciudad de donde salen las encomiendas.
+     * Los almacenes de cada ciudad, con los de la zona: los de las ciudades de donde salen las encomiendas, sin repetir uno que
+     * esté en dos ciudades.
      *
      * @param array<int, int[]> $byCity
+     * @param list<int>|int|null $origins
      * @return array<int, int[]>
      */
-    public static function withWarehouses(array $byCity, ?int $zoneId, ?int $originId): array
+    public static function withWarehouses(array $byCity, ?int $zoneId, array|int|null $origins): array
     {
         if ($zoneId !== null) {
-            $byCity[$zoneId] = $originId !== null ? ($byCity[$originId] ?? []) : [];
+            $byCity[$zoneId] = array_values(array_unique(array_merge([], ...array_map(fn ($id) => $byCity[$id] ?? [], array_values((array) $origins)))));
         }
 
         return $byCity;
@@ -54,7 +57,20 @@ final class CourierZone
         return $id !== null ? (int) $id : null;
     }
 
-    /** La ciudad de donde salen las encomiendas (Formulario de la tienda). */
+    /**
+     * Las ciudades de donde salen las encomiendas (Formulario de la tienda), la de siempre primero. Con «Nunca decir «Agotado»»
+     * apagado, solo la de siempre, como antes (también con las encomiendas apagadas).
+     *
+     * @return list<int>
+     */
+    public static function originIds(): array
+    {
+        $s = StorefrontCatalog::settings();
+
+        return $s['never_sold_out'] ? StorefrontCatalog::courierOrigins($s) : array_values(array_filter([$s['courier_origin_city_id']]));
+    }
+
+    /** La ciudad de siempre de las encomiendas (Formulario de la tienda). */
     public static function originId(): ?int
     {
         return StorefrontCatalog::settings()['courier_origin_city_id'];

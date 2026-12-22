@@ -22,6 +22,12 @@ namespace App\Services\Storefront;
  *
  * Lo agotado se ve y se cuenta (dueño, 14/12/2026: inventario-18 y negocio-7): su interruptor (show_sold_out, prendido de
  * entrada) y los textos de lo agotado que se puede tocar. Quién cuenta y cuándo: StorefrontSoldOut.
+ *
+ * Nunca «Agotado» (dueño, 22/12/2026: «no debería aparecer agotado el producto, pues nunca»): con «Nunca decir «Agotado»»
+ * (never_sold_out, prendido de entrada), el formulario ofrece siempre lo que sí se puede: a domicilio si su ciudad alcanza;
+ * encomienda pagada antes, si alcanza otra ciudad que manda encomiendas (courier_city_ids); y si no, a domicilio solo al recibir,
+ * y el pedido entra a «Sin Stock». La regla es una sola (deliveryMode y bestOrigin) y la usan la configuración, el pedido y la
+ * revisión; la página hace la misma cuenta con lo que recibe. Apagado, todo como antes (lo agotado de arriba).
  */
 final class StorefrontRules
 {
@@ -100,6 +106,9 @@ final class StorefrontRules
         'offers_by_city' => true,
         // Lo agotado se ve y se cuenta (dueño, 14/12/2026): «Mostrar lo agotado y contar a quien lo quiso», prendido de entrada
         'show_sold_out' => true,
+        // Nunca «Agotado» (dueño, 22/12/2026): prendido de entrada; y las ciudades con «Puede mandar encomiendas» (null = solo
+        // la de siempre, courier_origin_city_id)
+        'never_sold_out' => true, 'courier_city_ids' => null,
         // El formulario sin terminar (5A): «Guardar el formulario sin terminar», apagado de entrada
         'abandoned_on' => false,
         // El formulario sin terminar (5B): «Escribirle por WhatsApp (n8n)», apagado de entrada (no se prende sin las 2 plantillas
@@ -161,6 +170,13 @@ final class StorefrontRules
     public const SOLD_OUT_TEXTS = ['size_sold_out_msg', 'where_sold_out', 'where_sold_out_msg', 'where_sold_out_courier', 'courier_sold_out', 'courier_sold_out_msg'];
 
     /**
+     * Nunca «Agotado» (dueño, 22/12/2026): los textos que usa la página con never_sold_out. Ninguno dice que algo se agotó ni por
+     * qué cambió la entrega.
+     */
+    public const NEVER_SOLD_OUT_TEXTS = ['courier_city_notice', 'courier_changed_offer', 'courier_changed_size', 'courier_state_label', 'courier_state_placeholder',
+        'size_not_shipped', 'stock_changed', 'stock_retry', 'courier_gone', 'extra_gone'];
+
+    /**
      * Los textos del formulario de Releasit del dueño (captura del 19/11); cada producto puede cambiar los suyos.
      * `.169` (dueño, 2026-11-21): en pasos numerados (la oferta solo si hay varias); primero sus datos y su estado o ciudad,
      * y según eso la entrega y el pago: en las ciudades con delivery, pagar al recibir o ahora; en el resto del país, por
@@ -192,6 +208,22 @@ final class StorefrontRules
         'offer_changed_size' => 'En talla {talla} hoy tenemos «{oferta}»: ya la elegimos por ti. Con otra talla puede haber más.',
         'size_not_here' => 'La talla {talla} se agotó en {lugar}: elige otra.',
         'place_courier' => 'envío por MRW o Zoom',
+        // Nunca «Agotado» (dueño, 22/12/2026): su ciudad tiene delivery, pero hoy su pedido va por encomienda. Se le dice antes de
+        // pagar (courier_city_notice) y, si cambió por la oferta o la talla que tocó, también (courier_changed_*)
+        'courier_city_notice' => '📦 En {ciudad} te lo enviamos gratis por MRW o Zoom. Se paga antes de enviarlo.',
+        'courier_changed_offer' => 'Con «{oferta}» tu pedido va gratis por MRW o Zoom y se paga antes de enviarlo.',
+        'courier_changed_size' => 'Con la talla {talla} tu pedido va gratis por MRW o Zoom y se paga antes de enviarlo.',
+        // si de su ciudad no se sabe el estado, se le pide antes de la oficina
+        'courier_state_label' => 'Tu estado',
+        'courier_state_placeholder' => 'Elige tu estado',
+        // resto del país: la talla que eligió no se puede enviar (se borra) y, al confirmar, ya no hay cómo enviarlo
+        'size_not_shipped' => 'La talla {talla} no la podemos enviar por MRW o Zoom por ahora: elige otra.',
+        'courier_gone' => 'Por ahora no podemos enviar este pedido por MRW o Zoom.',
+        // al confirmar (o antes de pagar) cambió lo que se puede: ve la opción que sigue y vuelve a tocar el botón (stock_changed); si
+        // para él todo sigue igual, stock_retry
+        'stock_changed' => 'La entrega de tu pedido cambió. Revísala y toca otra vez el botón para confirmar.',
+        'stock_retry' => 'No pudimos confirmar tu pedido. Revisa tu entrega y tu forma de pago, y toca otra vez el botón.',
+        'extra_gone' => '{extra} ya no está disponible. Lo quitamos de tu pedido: toca otra vez el botón para confirmar.',
         'name_label' => 'Nombre y apellido',
         'name_placeholder' => 'Nombre completo',
         'phone_label' => 'Número de contacto',
@@ -360,6 +392,9 @@ final class StorefrontRules
             'offers_by_city' => (bool) ($raw['offers_by_city'] ?? $d['offers_by_city']),
             // Lo agotado: «Mostrar lo agotado y contar a quien lo quiso»
             'show_sold_out' => (bool) ($raw['show_sold_out'] ?? $d['show_sold_out']),
+            // Nunca «Agotado»: el interruptor y las ciudades que pueden mandar encomiendas (la de siempre va siempre y primero)
+            'never_sold_out' => (bool) ($raw['never_sold_out'] ?? $d['never_sold_out']),
+            'courier_city_ids' => self::ids([(int) ($raw['courier_origin_city_id'] ?? 0), ...(array) ($raw['courier_city_ids'] ?? [])]),
             // El formulario sin terminar (5A): «Guardar el formulario sin terminar»
             'abandoned_on' => (bool) ($raw['abandoned_on'] ?? $d['abandoned_on']),
             // El formulario sin terminar (5B): «Escribirle por WhatsApp (n8n)» y lo suyo
@@ -392,7 +427,7 @@ final class StorefrontRules
     /** @return list<int> */
     private static function ids(mixed $raw): array
     {
-        return array_values(array_unique(array_filter(array_map('intval', (array) $raw))));
+        return array_values(array_unique(array_filter(array_map('intval', (array) $raw), fn (int $id) => $id > 0)));
     }
 
     /**
@@ -908,14 +943,144 @@ final class StorefrontRules
      */
     public static function canDeliver(?array $stock, int $units, ?int $variantId = null): bool
     {
-        if ($stock === null) {
-            return false;
-        }
+        return $stock !== null && self::unitsOf($stock, $variantId) >= $units;
+    }
+
+    /** Cuántas puede entregar: de esa talla; sin talla elegida, de la que más tenga; sin tallas, del producto. */
+    private static function unitsOf(array $stock, ?int $variantId): int
+    {
         if ($variantId !== null) {
-            return ($stock['sizes'][$variantId] ?? 0) >= $units;
+            return (int) ($stock['sizes'][$variantId] ?? 0);
         }
 
-        return ($stock['sizes'] === [] ? $stock['all'] : max(0, ...array_values($stock['sizes']))) >= $units;
+        return (int) ($stock['sizes'] === [] ? $stock['all'] : max(0, ...array_values($stock['sizes'])));
+    }
+
+    /** Nunca «Agotado»: cómo le llega el pedido al cliente (deliveryMode). */
+    public const MODE_HOME = 'home';
+
+    public const MODE_COURIER = 'courier';
+
+    public const MODE_HOME_NO_STOCK = 'home_no_stock';
+
+    public const MODE_NONE = 'none';
+
+    /**
+     * Nunca «Agotado» (dueño, 22/12/2026), la regla entera, en PHP puro: cómo le llega y de qué ciudad sale.
+     *  - En una ciudad con delivery ($cityId): si ahí alcanza, a domicilio (home). Si no, y alcanza en una ciudad que manda
+     *    encomiendas, encomienda pagada antes desde ella (courier). Si no alcanza en ninguna que le sirva, a domicilio y solo al
+     *    recibir: el pedido entra a «Sin Stock» (home_no_stock).
+     *  - En el resto del país ($cityId null): encomienda si alguna alcanza; si no, no se ofrece (none).
+     *
+     * @param array<int, ?array{all: int, sizes: array<int, int>}> $stock ciudad => lo que puede entregar
+     * @param list<int> $origins las ciudades que mandan encomiendas, la de siempre primero (vacío = encomiendas apagadas)
+     * @param ?array<int, ?array{all: int, sizes: array<int, int>}> $withExtra con la venta extra marcada: ciudad => lo del principal en los
+     *        almacenes que también la tienen (sin las ciudades donde no se vende)
+     * @return array{mode: string, city: ?int}
+     */
+    public static function deliveryMode(?int $cityId, int $units, ?int $variantId, array $stock, array $origins, ?array $withExtra = null): array
+    {
+        if ($cityId !== null && self::canDeliver($stock[$cityId] ?? null, $units, $variantId)) {
+            return ['mode' => self::MODE_HOME, 'city' => $cityId];
+        }
+        $origin = self::bestOrigin($origins, $units, $variantId, $stock, $withExtra);
+        if ($origin !== null) {
+            return ['mode' => self::MODE_COURIER, 'city' => $origin];
+        }
+
+        return $cityId !== null ? ['mode' => self::MODE_HOME_NO_STOCK, 'city' => $cityId] : ['mode' => self::MODE_NONE, 'city' => null];
+    }
+
+    /**
+     * Nunca «Agotado»: de qué ciudad sale una encomienda (dueño, 22/12/2026: «primero la ciudad de siempre; si no hay, la que
+     * tenga más»; si empatan, la primera de la lista), o null si ninguna alcanza. Con la venta extra marcada, primero las que
+     * tienen las dos cosas en un mismo almacén, con ese mismo orden. Los parámetros, como en deliveryMode.
+     */
+    public static function bestOrigin(array $origins, int $units, ?int $variantId, array $stock, ?array $withExtra = null): ?int
+    {
+        foreach ($withExtra !== null ? [$withExtra, $stock] : [$stock] as $from) {
+            $best = null;
+            foreach (array_values($origins) as $i => $id) {
+                if (!self::canDeliver($from[$id] ?? null, $units, $variantId)) {
+                    continue;
+                }
+                if ($i === 0) {
+                    return (int) $id;
+                }
+                if ($best === null || self::unitsOf($from[$id], $variantId) > self::unitsOf($from[$best], $variantId)) {
+                    $best = (int) $id;
+                }
+            }
+            if ($best !== null) {
+                return $best;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Nunca «Agotado»: lo que la página sabe de las encomiendas cuando pueden salir de varias ciudades: lo más que tiene
+     * alguna, del producto y de cada talla. Como el servidor elige la ciudad, eso basta para saber si alguna alcanza.
+     *
+     * @param list<?array{all: int, sizes: array<int, int>}> $stocks
+     * @return array{all: int, sizes: array<int, int>}
+     */
+    public static function mostStock(array $stocks): array
+    {
+        $out = ['all' => 0, 'sizes' => []];
+        foreach (array_filter($stocks) as $s) {
+            $out['all'] = max($out['all'], (int) $s['all']);
+            foreach ($s['sizes'] as $v => $n) {
+                $out['sizes'][$v] = max($out['sizes'][$v] ?? 0, (int) $n);
+            }
+        }
+
+        return $out;
+    }
+
+    /** Los estados de Venezuela, como los escriben la página y la lista de oficinas de MRW y Zoom. */
+    public const STATES = ['Amazonas', 'Anzoátegui', 'Apure', 'Aragua', 'Barinas', 'Bolívar', 'Carabobo', 'Cojedes', 'Delta Amacuro', 'Distrito Capital',
+        'Falcón', 'Guárico', 'La Guaira', 'Lara', 'Mérida', 'Miranda', 'Monagas', 'Nueva Esparta', 'Portuguesa', 'Sucre', 'Táchira', 'Trujillo',
+        'Yaracuy', 'Zulia'];
+
+    /** Las capitales y las ciudades grandes, con su estado (sin acentos). San Antonio, Santa Rita y otras que se repiten no van. */
+    private const CITY_STATES = [
+        'caracas' => 'Distrito Capital', 'gran caracas' => 'Distrito Capital', 'puerto ayacucho' => 'Amazonas',
+        'barcelona' => 'Anzoátegui', 'puerto la cruz' => 'Anzoátegui', 'lecheria' => 'Anzoátegui', 'lecherias' => 'Anzoátegui', 'el tigre' => 'Anzoátegui',
+        'anaco' => 'Anzoátegui', 'guanta' => 'Anzoátegui', 'san fernando de apure' => 'Apure', 'san fernando' => 'Apure', 'guasdualito' => 'Apure', 'maracay' => 'Aragua',
+        'turmero' => 'Aragua', 'cagua' => 'Aragua', 'la victoria' => 'Aragua', 'villa de cura' => 'Aragua', 'el limon' => 'Aragua', 'barinitas' => 'Barinas',
+        'ciudad bolivar' => 'Bolívar', 'ciudad guayana' => 'Bolívar', 'puerto ordaz' => 'Bolívar', 'san felix' => 'Bolívar', 'upata' => 'Bolívar',
+        'valencia' => 'Carabobo', 'puerto cabello' => 'Carabobo', 'guacara' => 'Carabobo', 'naguanagua' => 'Carabobo', 'san diego' => 'Carabobo', 'mariara' => 'Carabobo',
+        'tocuyito' => 'Carabobo', 'moron' => 'Carabobo', 'san carlos' => 'Cojedes', 'tinaquillo' => 'Cojedes', 'tucupita' => 'Delta Amacuro', 'coro' => 'Falcón',
+        'santa ana de coro' => 'Falcón', 'punto fijo' => 'Falcón', 'san juan de los morros' => 'Guárico', 'calabozo' => 'Guárico', 'valle de la pascua' => 'Guárico',
+        'zaraza' => 'Guárico', 'vargas' => 'La Guaira', 'maiquetia' => 'La Guaira', 'catia la mar' => 'La Guaira', 'barquisimeto' => 'Lara', 'cabudare' => 'Lara',
+        'carora' => 'Lara', 'el tocuyo' => 'Lara', 'quibor' => 'Lara', 'el vigia' => 'Mérida', 'tovar' => 'Mérida', 'ejido' => 'Mérida', 'los teques' => 'Miranda',
+        'guarenas' => 'Miranda', 'guatire' => 'Miranda', 'charallave' => 'Miranda', 'cua' => 'Miranda', 'ocumare del tuy' => 'Miranda', 'santa teresa del tuy' => 'Miranda',
+        'valles del tuy' => 'Miranda', 'altos mirandinos' => 'Miranda', 'san antonio de los altos' => 'Miranda', 'higuerote' => 'Miranda', 'petare' => 'Miranda',
+        'chacao' => 'Miranda', 'baruta' => 'Miranda', 'maturin' => 'Monagas', 'punta de mata' => 'Monagas', 'la asuncion' => 'Nueva Esparta', 'porlamar' => 'Nueva Esparta',
+        'pampatar' => 'Nueva Esparta', 'margarita' => 'Nueva Esparta', 'isla de margarita' => 'Nueva Esparta', 'guanare' => 'Portuguesa', 'acarigua' => 'Portuguesa',
+        'araure' => 'Portuguesa', 'acarigua araure' => 'Portuguesa', 'cumana' => 'Sucre', 'carupano' => 'Sucre', 'san cristobal' => 'Táchira', 'tariba' => 'Táchira',
+        'san antonio del tachira' => 'Táchira', 'rubio' => 'Táchira', 'valera' => 'Trujillo', 'bocono' => 'Trujillo', 'san felipe' => 'Yaracuy', 'yaritagua' => 'Yaracuy',
+        'chivacoa' => 'Yaracuy', 'maracaibo' => 'Zulia', 'cabimas' => 'Zulia', 'ciudad ojeda' => 'Zulia', 'san francisco' => 'Zulia', 'machiques' => 'Zulia',
+    ];
+
+    /**
+     * Nunca «Agotado»: el estado de Venezuela de una ciudad con delivery (la encomienda se retira en una oficina de su estado), sin
+     * mirar acentos, mayúsculas ni un «Estado» o «Edo.» delante. null si no se reconoce: la página se lo pregunta.
+     */
+    public static function stateOf(?string $name): ?string
+    {
+        $plain = fn (string $v) => trim((string) preg_replace('/[^a-z]+/', ' ', strtr(mb_strtolower($v),
+            ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n'])));
+        $key = (string) preg_replace('/^(estado|edo) /', '', $plain((string) $name));
+        foreach (self::STATES as $state) {
+            if ($plain($state) === $key) {
+                return $state;
+            }
+        }
+
+        return self::CITY_STATES[$key] ?? null;
     }
 
     /** `.172`: lo que ve la página: hasta la oferta más grande (alcanza o no; no dice cuánto stock hay). */

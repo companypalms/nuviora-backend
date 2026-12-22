@@ -748,7 +748,8 @@ describe('El chat en las landings, paso 1: lo mismo que el formulario (15/12/202
     });
 
     it('.242: un producto «En testeo» sin stock sale en todas sus ciudades al recibir, como en el formulario; pagar ahora solo donde hay stock', function () {
-        Setting::set('storefront_form', ['prepaid_enabled' => true]);
+        // lo de antes: con «Nunca decir «Agotado»» apagado (dueño, 22/12/2026)
+        Setting::set('storefront_form', ['prepaid_enabled' => true, 'never_sold_out' => false]);
         // Caracas con 1 (no alcanza para la oferta de 2) y Valencia sin stock
         DB::table('inventories')->where('warehouse_id', 100)->update(['quantity' => 1]);
         DB::table('inventories')->where('warehouse_id', 110)->update(['quantity' => 0]);
@@ -778,7 +779,7 @@ describe('El chat en las landings, paso 1: lo mismo que el formulario (15/12/202
             ->and($facts['cities'])->toBe($form());
 
         // con «Productos en testeo sin stock: dejar pedir igual» apagado, como el formulario: hoy no se puede pedir
-        Setting::set('storefront_form', ['prepaid_enabled' => true, 'testing_no_stock' => false]);
+        Setting::set('storefront_form', ['prepaid_enabled' => true, 'testing_no_stock' => false, 'never_sold_out' => false]);
         \Illuminate\Support\Facades\Cache::flush();
         $facts = ($this->facts)();
         expect($facts)->cities->toBe([])->available->toBeFalse()

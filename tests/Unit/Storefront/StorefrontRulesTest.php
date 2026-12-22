@@ -675,3 +675,93 @@ describe('El formulario por tienda: las otras tiendas', function () {
             ->and($s['past_shops'])->toBe([8, 9]);
     });
 });
+
+// Nunca «Agotado» (dueño, 22/12/2026; PLAN-FORMULARIO-NUNCA-AGOTADO, paso B)
+describe('nunca «Agotado»: la regla', function () {
+    /** Un lugar sin tallas con esas unidades; o con tallas (talla => unidades). */
+    $hay = fn (int|array $n) => is_array($n) ? ['all' => max(0, ...array_values($n)), 'sizes' => $n] : ['all' => $n, 'sizes' => []];
+
+    it('cada casilla de la tabla (ciudad 9; las encomiendas salen de la 1 y la 2)', function (?int $city, int $units, ?int $size, array $stock, array $origins, string $mode, ?int $from) use ($hay) {
+        expect(StorefrontRules::deliveryMode($city, $units, $size, array_map($hay, $stock), $origins))->toBe(['mode' => $mode, 'city' => $from]);
+    })->with([
+        'hay en su ciudad' => [9, 1, null, [9 => 1, 1 => 5, 2 => 5], [1, 2], 'home', 9],
+        'su ciudad también manda encomiendas: a domicilio' => [2, 1, null, [1 => 5, 2 => 1], [1, 2], 'home', 2],
+        'solo en otra: la de siempre primero, aunque la otra tenga más' => [9, 1, null, [9 => 0, 1 => 1, 2 => 50], [1, 2], 'courier', 1],
+        'la de siempre no alcanza para 2' => [9, 2, null, [9 => 1, 1 => 1, 2 => 2], [1, 2], 'courier', 2],
+        'solo donde no se mandan (la 3): como que no hay' => [9, 1, null, [9 => 0, 1 => 0, 2 => 0, 3 => 50], [1, 2], 'home_no_stock', 9],
+        'encomiendas apagadas' => [9, 1, null, [9 => 0, 1 => 50], [], 'home_no_stock', 9],
+        'no se sabe nada de ninguna' => [9, 1, null, [], [1, 2], 'home_no_stock', 9],
+        'resto del país, hay' => [null, 1, null, [1 => 0, 2 => 1], [1, 2], 'courier', 2],
+        'resto del país, no hay' => [null, 1, null, [1 => 0, 2 => 0], [1, 2], 'none', null],
+        'resto del país, encomiendas apagadas' => [null, 1, null, [1 => 9], [], 'none', null],
+        'su talla, en su ciudad' => [9, 1, 71, [9 => [70 => 0, 71 => 1]], [1, 2], 'home', 9],
+        'en su ciudad hay otra talla' => [9, 1, 71, [9 => [70 => 9, 71 => 0], 1 => [70 => 9, 71 => 0], 2 => [70 => 0, 71 => 1]], [1, 2], 'courier', 2],
+        'su talla en ninguna' => [9, 2, 71, [9 => [70 => 9, 71 => 1], 1 => [70 => 9, 71 => 1], 2 => [71 => 1]], [1, 2], 'home_no_stock', 9],
+        'sin elegir talla: la que más tenga' => [9, 2, null, [9 => [70 => 1, 71 => 1], 1 => [70 => 2, 71 => 0]], [1, 2], 'courier', 1],
+    ]);
+
+    it('de dónde sale: la de siempre; si no, la que tenga más de esa talla; si empatan, la primera; con la venta extra, primero la que tiene las dos', function () use ($hay) {
+        $stock = array_map($hay, [1 => 0, 2 => 3, 3 => 8, 4 => 8]);
+        expect(StorefrontRules::bestOrigin([1, 2, 3, 4], 1, null, $stock))->toBe(3)
+            ->and(StorefrontRules::bestOrigin([1, 2, 4, 3], 1, null, $stock))->toBe(4)
+            ->and(StorefrontRules::bestOrigin([1, 2], 4, null, $stock))->toBeNull()
+            ->and(StorefrontRules::bestOrigin([], 1, null, $stock))->toBeNull();
+
+        // cuenta su talla, no el producto
+        $sizes = array_map($hay, [1 => [70 => 0], 2 => [70 => 2, 71 => 50], 3 => [70 => 3, 71 => 0]]);
+        expect(StorefrontRules::bestOrigin([1, 2, 3], 1, 70, $sizes))->toBe(3)->and(StorefrontRules::bestOrigin([1, 2, 3], 1, 71, $sizes))->toBe(2);
+
+        // la venta extra: la de siempre tiene el principal, pero solo la 2 tiene las dos; si ninguna las tiene, como sin ella
+        $stock = array_map($hay, [1 => 5, 2 => 2, 3 => 9]);
+        expect(StorefrontRules::bestOrigin([1, 2, 3], 1, null, $stock, [1 => $hay(0), 2 => $hay(2)]))->toBe(2)
+            ->and(StorefrontRules::bestOrigin([1, 2, 3], 1, null, $stock, [1 => $hay(1), 2 => $hay(2)]))->toBe(1)
+            ->and(StorefrontRules::bestOrigin([1, 2, 3], 1, null, $stock, []))->toBe(1);
+    });
+
+    it('lo que ve la página de las encomiendas (lo más de cada talla) contesta lo mismo que mirar ciudad por ciudad', function () use ($hay) {
+        expect(StorefrontRules::mostStock([]))->toBe(['all' => 0, 'sizes' => []])->and(StorefrontRules::mostStock([null, $hay(2), $hay(5)]))->toBe(['all' => 5, 'sizes' => []]);
+        mt_srand(270);
+        for ($i = 0; $i < 300; $i++) {
+            $stock = [];
+            foreach ([1, 2, 3] as $id) {
+                $stock[$id] = $hay([70 => mt_rand(0, 3), 71 => mt_rand(0, 3)]);
+            }
+            foreach ([null, 70, 71] as $size) {
+                foreach ([1, 2, 3] as $units) {
+                    expect(StorefrontRules::canDeliver(StorefrontRules::mostStock($stock), $units, $size))->toBe(StorefrontRules::bestOrigin([1, 2, 3], $units, $size, $stock) !== null);
+                }
+            }
+        }
+    });
+
+    it('el estado de cada ciudad, sin mirar acentos ni mayúsculas; lo que no conoce, null', function () {
+        foreach (StorefrontRules::STATES as $state) {
+            expect(StorefrontRules::stateOf($state))->toBe($state)->and(StorefrontRules::stateOf('ESTADO ' . mb_strtoupper($state)))->toBe($state);
+        }
+        foreach (['Caracas' => 'Distrito Capital', 'VALENCIA' => 'Carabobo', 'Maracay' => 'Aragua', 'barquisimeto' => 'Lara', ' Maracaibo ' => 'Zulia', 'Mérida' => 'Mérida', 'tachira' => 'Táchira',
+            'San Cristóbal' => 'Táchira', 'Maturín' => 'Monagas', 'Edo. Bolivar' => 'Bolívar', 'Vargas' => 'La Guaira', 'Distrito  capital' => 'Distrito Capital',
+            'Bogotá' => null, '' => null, 'Resto de Venezuela' => null] as $name => $state) {
+            expect(StorefrontRules::stateOf($name))->toBe($state);
+        }
+        expect(StorefrontRules::STATES)->toHaveCount(24)->and(StorefrontRules::stateOf(null))->toBeNull();
+        // los mismos nombres que la lista de la página y la de las oficinas
+        preg_match('/var STATES = \[(.*?)\];/s', file_get_contents(__DIR__ . '/../../../resources/storefront/cargador.js'), $m);
+        preg_match_all("/'([^']+)'/", $m[1], $names);
+        expect($names[1])->toBe(StorefrontRules::STATES);
+    });
+
+    it('viene prendido y solo con la ciudad de siempre; las marcadas se limpian y la de siempre va primero', function () {
+        $s = StorefrontRules::settings([]);
+        expect($s['never_sold_out'])->toBeTrue()->and($s['courier_city_ids'])->toBe([]);
+        expect(StorefrontRules::settings(['courier_origin_city_id' => 4])['courier_city_ids'])->toBe([4])
+            ->and(StorefrontRules::settings(['courier_origin_city_id' => 4, 'courier_city_ids' => ['2', 4, 'x', 2, -1, 7]])['courier_city_ids'])->toBe([4, 2, 7])
+            ->and(StorefrontRules::settings(['never_sold_out' => false])['never_sold_out'])->toBeFalse();
+    });
+
+    it('sus textos caben, son solo en bolívares y no dicen que algo se agotó', function () {
+        foreach (StorefrontRules::NEVER_SOLD_OUT_TEXTS as $k) {
+            expect(StorefrontRules::TEXTS)->toHaveKey($k)->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/agot|stock|no hay|USD|\$|tasa|d[oó]lar|\bIA\b/iu');
+        }
+    });
+});

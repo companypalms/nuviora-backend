@@ -27,4 +27,12 @@ describe('.174: la zona «Resto de Venezuela»', function () {
             ->and(CourierZone::withWarehouses($byCity, 9, null))->toBe([1 => [10, 11], 2 => [12], 9 => []])
             ->and(CourierZone::withWarehouses($byCity, null, 2))->toBe($byCity);
     });
+
+    it('si las encomiendas pueden salir de varias ciudades (dueño, 22/12/2026), el de todas, sin repetir un almacén que está en dos', function () {
+        $byCity = [1 => [10, 11], 2 => [11, 12], 3 => [13]];
+
+        expect(CourierZone::withWarehouses($byCity, 9, [2, 1])[9])->toBe([11, 12, 10])
+            ->and(CourierZone::withWarehouses($byCity, 9, [1, 8])[9])->toBe([10, 11])
+            ->and(CourierZone::withWarehouses($byCity, 9, [])[9])->toBe([]);
+    });
 });

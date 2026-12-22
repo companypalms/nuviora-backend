@@ -246,7 +246,7 @@ describe('las 11 razones (la primera que pega es el motivo)', function () {
         expect(st5bWhy($d, 2))->toBeNull();
 
         // otro formulario del mismo teléfono (otro producto) que ya tuvo su tanda hace menos de 7 días
-        $this->travelBack();
+        Carbon::setTestNow('2026-12-15 10:00:00'); // no travelBack: vuelve al reloj de verdad, y desde el 22/12/2026 ya pasaron los 7 días
         $e = Base::borrador(['code' => Base::codigo(false, 300)]);
         expect(st5bWhy($e, 1))->toBe('tanda_reciente');
 

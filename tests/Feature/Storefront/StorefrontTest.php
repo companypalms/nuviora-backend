@@ -196,6 +196,12 @@ function pedido164(array $x = []): array
         'sig' => StorefrontRules::sign($ts, (string) config('app.key'))];
 }
 
+/** «Nunca decir «Agotado»» apagado: el formulario tiene que quedar igual que en la .270 (dueño, 22/12/2026). */
+function comoAntes270(): void
+{
+    StorefrontCatalog::saveSettings(['never_sold_out' => false]);
+}
+
 function enviar164($test, array $x = [])
 {
     return $test->call('POST', '/tienda/pedidos', [], [], [], ['CONTENT_TYPE' => 'text/plain', 'HTTP_ORIGIN' => 'https://solobrillo.com'], json_encode(pedido164($x)));
@@ -864,6 +870,7 @@ function stock172(int $warehouse, int $quantity, int $reserved = 0): void
 
 describe('.172: el formulario solo ofrece donde hay stock', function () {
     it('una ciudad sale solo si alguna agencia (o la logística propia) tiene; la página no ve más que la oferta más grande', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         stock172(120, 2, 1); // le queda 1
         stock172(121, 0);
         stock172(130, 40);
@@ -875,6 +882,7 @@ describe('.172: el formulario solo ofrece donde hay stock', function () {
     });
 
     it('las encomiendas salen solo si la ciudad de origen tiene; sin stock en ninguna parte no sale nada', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
         stock172(121, 0);
@@ -895,6 +903,7 @@ describe('.172: el formulario solo ofrece donde hay stock', function () {
     });
 
     it('con tallas cuenta la talla en el mismo almacén (el menor entre el producto y la talla)', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         DB::table('product_variants')->insert([['id' => 70, 'product_id' => 7, 'title' => 'XL', 'is_active' => true], ['id' => 71, 'product_id' => 7, 'title' => 'L', 'is_active' => true]]);
         stock172(121, 1);
         stock172(130, 0);
@@ -907,6 +916,7 @@ describe('.172: el formulario solo ofrece donde hay stock', function () {
     });
 
     it('al confirmar se revisa otra vez: sin pagar no entra (dice la ciudad); ya pagado entra con el aviso; el mismo pedido reenviado pasa', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         Illuminate\Support\Facades\Storage::fake('public');
         StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
@@ -2006,6 +2016,7 @@ describe('.242: el formulario no pierde pedidos', function () {
     });
 
     it('negocio-1: con el ajuste apagado, o si el producto no está en testeo, sin stock no sale nada (como antes)', function (string $phase, bool $on) {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         ($this->enTesteo)($phase);
         StorefrontCatalog::saveSettings(['testing_no_stock' => $on]);
         ($this->sinStock)();
@@ -2078,6 +2089,7 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
     });
 
     it('con «LLEVA 2» marcada y Carabobo con 1, Carabobo sale (alcanza la más chica) y la página sabe que manda la ciudad', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         stock172(121, 1);
         stock172(130, 0); // Aragua sin nada: no sale
         $c = $this->get('/tienda/productos/7558816')->assertOk()->json();
@@ -2091,6 +2103,7 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
     });
 
     it('la oferta más chica es la más chica de las activas: sin «LLEVA 1», Carabobo con 1 no sale', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         DB::table('product_offers')->where('id', 33)->update(['is_active' => false]);
         stock172(121, 1);
         $c = $this->get('/tienda/productos/7558816')->json();
@@ -2128,6 +2141,7 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
     });
 
     it('al confirmar, el servidor revisa igual: «LLEVA 2» en Carabobo con 1 no entra (dice la ciudad); «LLEVA 1» sí', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish');
         stock172(121, 1);
@@ -2333,6 +2347,7 @@ describe('La venta extra (2B)', function () {
     });
 
     it('si la venta extra se agota mientras llena: sin pagar no entra (422 con su nombre); pagado entra con el aviso para la vendedora', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         Illuminate\Support\Facades\Storage::fake('public');
         Illuminate\Support\Facades\Bus::fake();
@@ -2633,6 +2648,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('la página recibe las ciudades agotadas (ni la oferta más chica alcanza) y el interruptor; apagado, nada agotado', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         $c = $this->get('/tienda/productos/7558816')->assertOk()->json();
 
         expect(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Distrito Capital'])
@@ -2648,6 +2664,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('recién publicado, con los textos que guardó el código de antes (30 segundos), la página no recibe lo agotado: se ve como antes', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         // Revisión (16/12/2026): sin los textos nuevos, la página diría «Carabobo · undefined» y un aviso vacío
         StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
         $this->get('/tienda/productos/7558816')->assertOk(); // lo del producto queda guardado 30 segundos
@@ -2704,6 +2721,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('si las encomiendas no tienen en su ciudad de origen, la página lo sabe (y se cuenta en esa ciudad)', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
         $c = $this->get('/tienda/productos/7558816')->json();
 
@@ -2719,6 +2737,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('el pedido que no entra porque se agotó al confirmar se cuenta (también apagado); el que ya pagó entra y no se cuenta', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         Illuminate\Support\Facades\Storage::fake('public');
         Illuminate\Support\Facades\Bus::fake();
@@ -2740,6 +2759,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('un pedido sin tallas que no trae «variant» y se agotó: 422 con stock (no un error) y se cuenta', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish');
         stock172(120, 0);
@@ -3064,6 +3084,7 @@ describe('M1a: los contadores de la medición (G1 a G5 y ?nvf_equipo=1)', functi
     });
 
     it('G1: se agotó al confirmar, la talla que falta y la venta extra agotada', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish');
