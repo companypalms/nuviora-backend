@@ -214,7 +214,7 @@ test('B8: en «Resto del país» eligió el estado de una ciudad con delivery: s
   p.person().where('s:Carabobo').set('id_number', 'V-12345678');
   const box = p.q('.nvf-try');
   assert.ok(visible(box));
-  assert.equal(box.textContent, '¿Estás en Carabobo? Te lo llevamos gratis a tu puerta.Recibirlo en mi dirección');
+  assert.equal(box.textContent, '¿Prefieres recibirlo en tu casa? En Carabobo te lo llevamos gratis.Recibirlo en mi dirección');
   assert.equal(visible(p.by('id_number')), true); // el de un pueblo sigue por encomienda si quiere
   box.querySelector('button').fire('click');
   assert.deepEqual([p.by('where').value, visible(p.by('address')), p.by('name').value, p.by('phone').value], ['c:1', true, 'Ana Pérez', '04141234567']);
@@ -367,7 +367,7 @@ test('B16: «Ahorras» se lee (4,5 o más) también con el color de la oferta de
 /* ---------- 19. un servidor de antes ---------- */
 const NEW = ['delivery_wait_title', 'phone_hint', 'pay_label_one', 'pro_sub_start', 'pro_sub_start_cities', 'courier_office_loading', 'courier_try_city', 'courier_try_city_button',
   'size_placeholder', 'error_size', 'error_name', 'error_address', 'error_state', 'error_company', 'send_failed_paid', 'send_contact_message_check', 'pay_not_now', 'pay_not_now_paid',
-  'pm_retry', 'receipt_loading', 'receipt_ready', 'pay_back', 'thanks_advisor_closed', 'thanks_text_plain', 'repeat_done_text', 'title_courier'];
+  'shipping_start', 'pm_retry', 'receipt_loading', 'receipt_ready', 'pay_back', 'thanks_advisor_closed', 'thanks_text_plain', 'repeat_done_text', 'title_courier'];
 test('B19: con un servidor de antes (sin los textos nuevos) todo sale con los de antes: nunca «undefined»', async () => {
   for (const k of NEW) assert.ok(TEXTS[k], k);
   const texts = Object.fromEntries(NEW.map((k) => [k, undefined]));
@@ -547,4 +547,15 @@ test('con una sola empresa no se le pide elegirla; y el WhatsApp vacío se pide 
   assert.deepEqual([one, two].map((p) => p.shows('.nvf-sub', TEXTS.courier_company_label)), [false, true]);
   await two.submit();
   assert.ok(two.errors().includes(TEXTS.error_phone));
+});
+
+test('antes de elegir el lugar el resumen dice «Envío»; la cédula vacía dice cuál falta', async () => {
+  for (const style of ['classic', 'pro']) {
+    const p = await page(config({ style, other: null, home: stock(3, 3, 3), ship: stock(3, 3, 3) }));
+    const ship = () => [...p.mount.querySelectorAll('span')].map((e) => e.textContent.trim());
+    assert.ok(ship().includes(TEXTS.shipping_start) && !ship().includes(TEXTS.delivery), style);
+    p.where('s:Lara'); await p.submit();
+    assert.ok(p.mount.textContent.includes(TEXTS.error_id), style);
+    assert.ok(p.mount.textContent.includes(TEXTS.courier_shipping), style);
+  }
 });

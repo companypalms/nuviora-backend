@@ -221,16 +221,16 @@ final class StorefrontRules
         // resto del país: la talla que eligió no se puede enviar (se borra) y, al confirmar, ya no hay cómo enviarlo
         'size_not_shipped' => 'La talla {talla} no la podemos enviar por MRW o Zoom por ahora: elige otra.',
         'courier_gone' => 'Por ahora no podemos enviar este pedido a ese lugar. Si puedes recibirlo en otra ciudad, elígela aquí.',
-        'courier_try_city' => '¿Estás en {ciudad}? Te lo llevamos gratis a tu puerta.',
+        'courier_try_city' => '¿Prefieres recibirlo en tu casa? En {ciudad} te lo llevamos gratis.',
         'courier_try_city_button' => 'Recibirlo en mi dirección',
         // al confirmar (o antes de pagar) cambió lo que se puede: ve la opción que sigue y vuelve a tocar el botón (stock_changed); si
         // para él todo sigue igual, stock_retry
         'stock_changed' => 'Actualizamos la entrega de tu pedido. Revísala y toca el botón para continuar.',
         'stock_retry' => 'No pudimos confirmar tu pedido. Revisa tu entrega y tu forma de pago, y toca otra vez el botón.',
-        'extra_gone' => 'Tu pedido sigue sin {extra}, y ya no lo sumamos a tu total. Toca otra vez el botón para continuar.',
+        'extra_gone' => 'Tu pedido va sin {extra} y tu total ya está actualizado. Toca otra vez el botón para continuar.',
         // ya vio la cuenta para pagar (o subió su foto) y cambió a algo que solo se paga al recibir: que no pague dos veces
         'pay_seen' => 'Este pedido se paga al recibir. Si ya hiciste el pago móvil, vuelve a lo que habías elegido o escríbenos antes de confirmar.',
-        'pay_not_now' => 'Esa forma de pago no está disponible en este momento. Elige otra y toca el botón para continuar.',
+        'pay_not_now' => 'Esa forma de pago no está disponible en este momento. Revisa cómo quedó tu pago y toca el botón para continuar.',
         'pay_not_now_paid' => 'No pudimos registrar tu pago desde esta página. No pagues otra vez: escríbenos por WhatsApp con tu comprobante y te ayudamos.',
         'name_label' => 'Nombre y apellido',
         'name_placeholder' => 'Nombre completo',
@@ -288,6 +288,7 @@ final class StorefrontRules
         'receipt_note' => 'Nuestro equipo valida cada pago antes de enviar tu pedido.',
         'subtotal' => 'Subtotal',
         'delivery' => 'Delivery',
+        'shipping_start' => 'Envío',
         'courier_shipping' => 'Envío por encomienda',
         'shipping_price' => 'Gratis',
         'total' => 'Total',
@@ -334,7 +335,7 @@ final class StorefrontRules
         'error_state' => 'Elige tu estado para mostrarte las oficinas cercanas',
         'error_company' => 'Elige la empresa que te lo enviará',
         'error_receipt' => 'Sube la foto del comprobante de tu pago',
-        'error_id' => 'Escribe la cédula (solo números, por ejemplo V-12345678)',
+        'error_id' => 'Escribe la cédula de quien retira. Por ejemplo: V-12345678',
         'error_office' => 'Elige la oficina donde retiras',
         'error_stock' => 'Se nos acaba de agotar en {ciudad}. Elige otra opción.',
         // La venta extra se agotó (o se apagó) mientras llenaba: se la quitamos y vuelve a tocar el botón

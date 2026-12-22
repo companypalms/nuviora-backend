@@ -2714,7 +2714,7 @@
       form.classList.toggle('is-two', !!progress && two); // con el avance arriba, los títulos van sin número (no hay dos «paso 1»)
       confirmStep.hidden = two;
       if (p2) p2.hidden = !(two && state.stage === 2);
-      shipLabel.textContent = k === 'courier' ? t.courier_shipping : t.delivery;
+      shipLabel.textContent = k === 'courier' ? t.courier_shipping : (!k && t.shipping_start) || t.delivery;
       var x = totals();
       if (subName) subName.textContent = times(productName(x.offer), x.offer.units);
       sub.textContent = bs(x.sub);
@@ -2841,7 +2841,7 @@
         else if (!state.company) { /* ya está dicho */ }
         else if (!c.missing && !c.office.value && !(pendingOffice && c.pendingOffice)) errors.push(['office', t.error_office]);
         if (c.missing && c.officeText.value.trim().length < 4) errors.push(['office_text', t.error_office]);
-        if (!idOk(c.id.value)) errors.push(['id_number', c.id.value.trim() ? t.error_id : t.error_required]);
+        if (!idOk(c.id.value)) errors.push(['id_number', t.error_id || t.error_required]);
       }
       return errors;
     }
