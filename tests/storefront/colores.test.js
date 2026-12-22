@@ -116,6 +116,58 @@ test('la letra se lee de donde va el formulario; sin el bloque, la del body', ()
   assert.equal(at(null).page, '#FFFFFF');
 });
 
+// Una página de mentira para look(): cada caja con su etiqueta, su clase, lo que dice, su tamaño y su estilo
+function pageOf({ body = 'rgb(255, 255, 255)', section = 'rgba(0, 0, 0, 0)', boxes }) {
+  const base = { visibility: 'visible', opacity: '1', color: 'rgb(34, 34, 34)', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', fontSize: '16px',
+    fontWeight: '400', textDecorationLine: 'none', borderTopLeftRadius: '0px', borderTopWidth: '0px', fontFamily: 'Poppins' };
+  const box = ([tagName, className, said, width, height, css]) => ({ tagName, className, css: { ...base, ...css }, closest: () => null,
+    getBoundingClientRect: () => ({ width, height }), firstChild: said ? { nodeType: 3, nodeValue: said, nextSibling: null } : null });
+  const html = { css: base };
+  const strip = box(['SECTION', '', '', 390, 900, { backgroundColor: section }]);
+  const all = [strip, ...boxes.map(box)];
+  const page = { css: { ...base, backgroundColor: body }, parentElement: html, querySelectorAll: () => all };
+  strip.parentElement = page;
+  return c.landingDesign(lookAt({ body: page, documentElement: html, getElementById: () => ({ parentElement: strip }) }, (x) => x.css));
+}
+const h2 = (color, tag = 'H2') => [tag, '', 'Descansa mejor desde la primera noche', 350, 70, { color, fontSize: '28px', fontWeight: '700' }];
+const cta = (backgroundColor, said = 'Pedir ahora') => ['A', 'btn', said, 340, 50, { color: 'rgb(255, 255, 255)', backgroundColor, borderTopLeftRadius: '10px' }];
+const badge = (backgroundColor, fontSize = '14px') => ['SPAN', 'tag', '-50% OFF', 90, 30, { color: 'rgb(255, 255, 255)', backgroundColor, fontSize, fontWeight: '700' }];
+
+test('el formulario en una franja azul de una página blanca, con un botón negro redondeado: tarjeta blanca, no negra', () => {
+  const boxes = [h2('rgb(1, 74, 154)'), h2('rgb(1, 74, 154)'), cta('rgb(17, 17, 17)')];
+  for (const body of ['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)']) {
+    const r = pageOf({ body, section: 'rgb(1, 74, 154)', boxes });
+    assert.equal(r.colors.background, '#FFFFFF');
+    assert.equal(r.colors.button, '#014A9A');
+    readableAll(r.colors);
+  }
+  // una página oscura entera sigue tomando el fondo de sus cajas
+  const dark = pageOf({ body: 'rgb(0, 0, 0)', boxes: [h2('rgb(212, 175, 55)'), ['DIV', '', '', 350, 300, { backgroundColor: 'rgb(26, 26, 26)', borderTopLeftRadius: '12px' }]] });
+  assert.equal(dark.colors.background, '#1A1A1A');
+});
+
+test('un precio rojo grande y sus etiquetas no le ganan al azul marino de los títulos y los botones', () => {
+  const red = 'rgb(217, 48, 37)';
+  for (const [tag, cls] of [['SPAN', 'price'], ['DIV', ''], ['H3', '']]) {
+    const price = [tag, cls, '$28,00', 120, 40, { color: red, fontSize: '28px', fontWeight: '700' }];
+    const boxes = [h2('rgb(27, 42, 65)'), h2('rgb(27, 42, 65)', 'SPAN'), cta('rgb(27, 42, 65)'), price, ...Array(8).fill(badge(red)), badge(red, '24px')];
+    assert.equal(pageOf({ boxes }).colors.button, '#1B2A41');
+  }
+  // un botón naranja sí es de la marca, aunque los títulos sean azul marino y haya más rojo en las etiquetas
+  assert.equal(pageOf({ boxes: [h2('rgb(27, 42, 65)'), h2('rgb(27, 42, 65)'), cta('rgb(255, 102, 0)'), ...Array(8).fill(badge(red))] }).colors.button, '#FF6600');
+});
+
+test('el verde de un botón de WhatsApp no es la marca, salvo que también sea el de los títulos', () => {
+  for (const green of ['rgb(37, 211, 102)', 'rgb(18, 140, 126)', 'rgb(7, 94, 84)', 'rgb(32, 200, 95)']) {
+    const write = cta(green, 'Escríbenos');
+    assert.equal(pageOf({ boxes: [h2('rgb(92, 64, 51)'), write] }).colors.button, '#5C4033');
+    assert.deepEqual(pageOf({ boxes: [h2('rgb(0, 0, 0)'), cta('rgb(17, 17, 17)'), write] }), { ok: false });
+    assert.deepEqual(pageOf({ boxes: [h2('rgb(0, 0, 0)'), h2('rgb(0, 0, 0)'), h2(green)] }), { ok: false });
+    assert.equal(pageOf({ boxes: [h2(green), cta('rgb(17, 17, 17)')] }).colors.button, c.toHex(c.parseColor(green)));
+    assert.equal(pageOf({ boxes: [h2(green), h2(green), write] }).colors.button, c.toHex(c.parseColor(green)));
+  }
+});
+
 test('rgba, transparentes y formatos nuevos: lo transparente no cuenta y lo raro no rompe', () => {
   assert.deepEqual(c.parseColor('rgba(1, 74, 154, 0.5)'), [1, 74, 154, 0.5]);
   assert.deepEqual(c.parseColor('rgb(1 74 154 / 50%)'), [1, 74, 154, 0.5]);
