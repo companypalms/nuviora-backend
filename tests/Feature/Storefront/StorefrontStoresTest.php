@@ -14,6 +14,7 @@ use App\Services\StoreChat\StoreChatReport;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -274,12 +275,118 @@ describe('Cada evento al píxel de su tienda, con su clave', function () {
     });
 });
 
+/** Guardar con la versión anterior (.269): lee y escribe solo «storefront_form», sin las otras tiendas. */
+function guardarConLaAnterior(array $x = []): void
+{
+    $row = fn () => DB::table('settings')->where('key', 'storefront_form');
+    $old = StorefrontRules::settings($x + json_decode($row()->value('value'), true));
+    $row()->update(['value' => json_encode(array_diff_key($old, ['stores' => 1, 'past_shops' => 1]))]);
+    StorefrontCatalog::refresh();
+}
+
+describe('Volver a la versión anterior y regresar', function () {
+    it('las otras tiendas van en su propia fila, y solo si hay (o hubo) alguna', function () {
+        $value = fn (string $key) => DB::table('settings')->where('key', $key)->value('value');
+        expect($value('storefront_stores'))->toBeNull()->and($value('storefront_form'))->not->toContain('"stores"');
+        meloon();
+        expect($value('storefront_form'))->not->toContain('"stores"')->not->toContain('past_shops')
+            ->and(json_decode($value('storefront_stores'), true)['stores'][0]['shop_id'])->toBe(5)
+            ->and($value('storefront_stores'))->not->toContain('EAAclave');
+        StorefrontCatalog::saveSettings(['stores' => []]);
+        expect(json_decode($value('storefront_stores'), true))->toMatchArray(['stores' => [], 'past_shops' => [5]]);
+    });
+
+    it('guardar con la anterior no borra las otras tiendas ni las que se quitaron: al regresar, cada pedido va a lo suyo', function () {
+        meloon();
+        StorefrontCatalog::saveSettings(['stores' => [['shop_id' => 5, 'product_ids' => [8]], ['shop_id' => 6, 'product_ids' => [7]]]]);
+        StorefrontCatalog::saveSettings(['stores' => [['shop_id' => 5, 'product_ids' => [8], 'pixel_id' => PIXEL_B, 'capi_test_code' => 'TESTB']]]);
+        $before = StorefrontCatalog::settings();
+        guardarConLaAnterior(['express_usd' => 7]);
+        expect(StorefrontCatalog::settings())->toBe(array_replace($before, ['express_usd' => 7.0]))
+            ->and($before['past_shops'])->toBe([6]);
+
+        pedirT($this)->assertOk();
+        expect(Order::first()->shop_id)->toBe(5)
+            ->and(haciaMeta())->toBe([['AddPaymentInfo', PIXEL_B, 'EAAclave-falsa-B'], ['Purchase', PIXEL_B, 'EAAclave-falsa-B']]);
+    });
+
+    it('con la anterior, «Tu tienda» pasó a ser una de las otras: no queda dos veces, manda lo de «Meta» y la de antes se recuerda', function () {
+        alEntregar();
+        alEntregar(7);
+        meloon();
+        pedirT($this)->assertOk(); // de Meloon
+        pedirT($this, '7558816', ['offer' => 33])->assertOk(); // de la 4
+        guardarConLaAnterior(['shop_id' => 5, 'pixel_id' => '3333333333', 'capi_token' => Crypt::encryptString('EAAclave-falsa-C')]);
+        $check = function () {
+            $s = StorefrontCatalog::settings();
+            expect([$s['shop_id'], $s['stores'], $s['past_shops'], $s['pixel_id'], StorefrontCatalog::capiToken()])->toBe([5, [], [4], '3333333333', 'EAAclave-falsa-C']);
+        };
+        $check();
+        StorefrontCatalog::saveSettings(['express_usd' => 7]); // y guardando ya con esta versión, igual
+        $check();
+        Order::orderBy('id')->get()->each(fn ($o) => StorefrontDelivered::handle($o));
+        expect(array_slice(haciaMeta(), 2))->toBe([['Purchase', '3333333333', 'EAAclave-falsa-C']]);
+    });
+
+    it('con la anterior solo cambió «Tu tienda», con el mismo píxel y clave: los pedidos de la de antes siguen a su píxel', function () {
+        meloon();
+        pedirT($this, '7558816', ['offer' => 33])->assertOk(); // de la 4
+        guardarConLaAnterior(['shop_id' => 5]);
+        $s = StorefrontCatalog::settings();
+        expect([$s['stores'], $s['past_shops'], StorefrontCatalog::settingsForOrder(StorefrontOrder::first())['pixel_id']])->toBe([[], [], PIXEL_A]);
+    });
+
+    it('si una de las dos filas no se puede guardar, no se guarda ninguna', function () {
+        meloon();
+        $before = StorefrontCatalog::settings();
+        $fail = true;
+        DB::connection()->beforeExecuting(function ($sql, $bindings) use (&$fail) {
+            if ($fail && str_starts_with($sql, 'update') && str_contains(json_encode($bindings), 'past_shops')) {
+                throw new RuntimeException('falla');
+            }
+        });
+        expect(fn () => StorefrontCatalog::saveSettings(['shop_id' => 5, 'stores' => []]))->toThrow(RuntimeException::class, 'falla');
+        $fail = false;
+        expect(StorefrontCatalog::settings())->toBe($before);
+    });
+});
+
+describe('«Tu tienda» fue otra tienda y después pasa a una tercera', function () {
+    beforeEach(function () {
+        alEntregar();
+        meloon();
+        pedirT($this)->assertOk(); // de Meloon, con el píxel B
+        StorefrontCatalog::saveSettings(['shop_id' => 5, 'stores' => []]);
+    });
+
+    it('con otro píxel u otra clave: sus pedidos pendientes no van al de la tercera', function (array $meta) {
+        StorefrontCatalog::saveSettings(['shop_id' => 6] + $meta);
+        expect(StorefrontCatalog::settings()['past_shops'])->toBe([4, 5]);
+        StorefrontDelivered::handle(Order::first());
+        expect(haciaMeta())->toBe([['AddPaymentInfo', PIXEL_B, 'EAAclave-falsa-B']]);
+    })->with(['otro píxel' => [['pixel_id' => '3333333333']], 'otra clave' => [['capi_token' => 'EAAclave-falsa-C']], 'los dos' => [['pixel_id' => '3333333333', 'capi_token' => 'EAAclave-falsa-C']]]);
+
+    it('con el mismo píxel y la misma clave (aunque se vuelva a escribir), como siempre', function () {
+        StorefrontCatalog::saveSettings(['shop_id' => 6, 'pixel_id' => PIXEL_B, 'capi_token' => 'EAAclave-falsa-B']);
+        expect(StorefrontCatalog::settings()['past_shops'])->toBe([4]);
+        StorefrontDelivered::handle(Order::first());
+        expect(haciaMeta()[1])->toBe(['Purchase', PIXEL_B, 'EAAclave-falsa-B']);
+    });
+});
+
+it('si nunca hubo otras tiendas, cambiar «Tu tienda» con otro píxel sigue como siempre', function () {
+    StorefrontCatalog::saveSettings(['shop_id' => 6, 'pixel_id' => PIXEL_B, 'capi_token' => 'EAAclave-falsa-B']);
+    expect(StorefrontCatalog::settings()['past_shops'])->toBe([])
+        ->and(DB::table('settings')->where('key', 'storefront_stores')->exists())->toBeFalse();
+});
+
 describe('Los ajustes del panel', function () {
     beforeEach(fn () => Sanctum::actingAs(User::find(1)));
 
     it('se guardan y vuelven sin ninguna clave (ni cifrada) y sin las tiendas quitadas; la auditoría tampoco las lleva', function () {
         $r = guardarT($this, ['stores' => [['shop_id' => 5, 'product_ids' => [8], 'pixel_id' => PIXEL_B, 'capi_token' => 'EAAclave-falsa-B', 'capi_test_code' => 'TESTB']]])->assertOk();
-        $public = [['shop_id' => 5, 'product_ids' => [8], 'pixel_id' => PIXEL_B, 'capi_test_code' => 'TESTB', 'capi_set' => true]];
+        $public = [['shop_id' => 5, 'product_ids' => [8], 'pixel_id' => PIXEL_B, 'capi_test_code' => 'TESTB', 'capi_set' => true,
+            'capi_rev' => $r->json('settings.stores.0.capi_rev')]];
         $get = $this->getJson('/api/store-form')->assertOk();
         $raw = StorefrontCatalog::settings();
         $log = DB::table('inventory_audit_logs')->where('action', 'storefront_stores')->first();
@@ -316,12 +423,41 @@ describe('Los ajustes del panel', function () {
     it('una pantalla abierta desde antes no borra una tienda que no conocía: pide recargar', function () {
         meloon();
         $before = StorefrontCatalog::settings()['stores'];
-        $message = 'Las otras tiendas cambiaron en otra pantalla. Recarga esta página y vuelve a hacer el cambio: así no se borra ninguna.';
+        $message = 'Las otras tiendas cambiaron en otra pantalla. Recarga esta página y vuelve a hacer el cambio: así no se borra nada de lo guardado.';
         guardarT($this, ['stores' => [['shop_id' => 6, 'product_ids' => [7]]], 'stores_loaded' => []])->assertStatus(422)->assertJsonPath('message', $message);
-        guardarT($this, ['stores' => [], 'stores_loaded' => [6]])->assertStatus(422);
+        guardarT($this, ['stores' => [], 'stores_loaded' => [['shop_id' => 6] + StorefrontCatalog::publicSettings(StorefrontCatalog::settings())['stores'][0]]])->assertStatus(422)->assertJsonPath('message', $message);
+        guardarT($this, ['stores' => [], 'stores_loaded' => [5]])->assertStatus(422); // sin decir lo que conocía de ella
         expect(StorefrontCatalog::settings()['stores'])->toBe($before);
         // con las que sí están guardadas, se guarda
-        guardarT($this, ['stores' => [], 'stores_loaded' => [5]])->assertOk()->assertJsonPath('settings.stores', [])->assertJsonMissingPath('settings.stores_loaded');
+        guardarT($this, ['stores' => [], 'stores_loaded' => $this->getJson('/api/store-form')->json('settings.stores')])->assertOk()
+            ->assertJsonPath('settings.stores', [])->assertJsonMissingPath('settings.stores_loaded');
+    });
+
+    it('dos pantallas con la misma tienda: la vieja no devuelve los productos, el píxel, el código ni la clave de antes', function (array $change) {
+        meloon();
+        $old = $this->getJson('/api/store-form')->json('settings.stores');
+        meloon($change); // la otra pantalla guarda
+        $before = StorefrontCatalog::settings()['stores'];
+        $mine = [['pixel_id' => '4444444444'] + array_diff_key($old[0], ['capi_set' => 1, 'capi_rev' => 1])];
+        guardarT($this, ['stores' => $mine, 'stores_loaded' => $old])->assertStatus(422)->assertJsonPath('message',
+            'Las otras tiendas cambiaron en otra pantalla. Recarga esta página y vuelve a hacer el cambio: así no se borra nada de lo guardado.');
+        expect(StorefrontCatalog::settings()['stores'])->toBe($before);
+        // al recargar, sí; y sin decir lo que conocía, como antes
+        guardarT($this, ['stores' => $mine, 'stores_loaded' => $this->getJson('/api/store-form')->json('settings.stores')])->assertOk()->assertJsonPath('settings.stores.0.pixel_id', '4444444444');
+        guardarT($this, ['stores' => $mine])->assertOk();
+    })->with([
+        'los productos' => [['product_ids' => [7, 8]]], 'el píxel' => [['pixel_id' => '3333333333']], 'el código' => [['capi_test_code' => 'OTRO']],
+        'la clave borrada' => [['capi_token_clear' => true]], 'solo otra clave' => [['capi_token' => 'EAAclave-falsa-C']],
+    ]);
+
+    it('dos pantallas: el orden de las tiendas y de los productos no cuenta, y guardar otra cosa en medio tampoco', function () {
+        StorefrontCatalog::saveSettings(['stores' => [['shop_id' => 5, 'product_ids' => [8], 'capi_token' => 'EAAclave-falsa-B'], ['shop_id' => 6, 'product_ids' => [7]]]]);
+        StorefrontCatalog::saveSettings(['stores' => [['shop_id' => 5, 'product_ids' => [8, 7]]]]);
+        StorefrontCatalog::saveSettings(['stores' => [['shop_id' => 5, 'product_ids' => [8, 7]], ['shop_id' => 6, 'product_ids' => []]]]);
+        $loaded = $this->getJson('/api/store-form')->json('settings.stores');
+        $loaded[0]['product_ids'] = [7, 8];
+        StorefrontCatalog::saveSettings(['abandoned_daily_max' => 50]);
+        guardarT($this, ['stores' => [], 'stores_loaded' => array_reverse($loaded)])->assertOk();
     });
 
     it('una tienda ya quitada no se pone como «Tu tienda» con el píxel o la clave de la anterior', function () {

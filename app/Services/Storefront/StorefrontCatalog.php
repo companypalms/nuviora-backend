@@ -58,9 +58,42 @@ class StorefrontCatalog
     /** `.223`: la última tasa que mandó la landing ({rate, at}), para «La tasa de hoy» en «Formulario de la tienda» (2 días). */
     public const PAGE_RATE_KEY = 'storefront:page_rate';
 
+    /**
+     * Los ajustes, con las otras tiendas (que se guardan en su propia fila) ya unidas. Las dos filas se leen juntas, para no
+     * mezclar lo de antes de un guardado con lo de después.
+     *
+     * Si se volvió a una versión anterior y ahí cambió «Tu tienda», manda lo que quedó en ella: si es una de las otras, deja de
+     * ser otra (nunca dos veces la misma); y la que era «Tu tienda», si el píxel o la clave ya no son los suyos, se recuerda para
+     * que sus pedidos no caigan en el píxel de la nueva.
+     */
     public static function settings(): array
     {
-        return StorefrontRules::settings(Setting::get(StorefrontRules::SETTING));
+        $rows = Setting::whereIn('key', [StorefrontRules::SETTING, StorefrontRules::STORES_SETTING])->pluck('value', 'key')
+            ->map(fn ($v) => (array) json_decode((string) $v, true));
+        $form = $rows[StorefrontRules::SETTING] ?? [];
+        $own = $rows[StorefrontRules::STORES_SETTING] ?? null;
+        if ($own === null) {
+            return StorefrontRules::settings($form);
+        }
+        $s = StorefrontRules::settings(['stores' => $own['stores'] ?? [], 'past_shops' => $own['past_shops'] ?? []] + $form);
+        $s['stores'] = array_values(array_filter($s['stores'], fn ($store) => $store['shop_id'] !== $s['shop_id']));
+        $was = (int) ($own['default']['shop_id'] ?? 0);
+        $moved = $was > 0 && $was !== $s['shop_id'] && ($own['default']['meta'] ?? null) !== self::metaMark($s);
+        $s['past_shops'] = self::pastShops([...$s['past_shops'], ...($moved ? [$was] : [])], $s);
+
+        return $s;
+    }
+
+    /** Las tiendas que se recuerdan, sin las que hoy están puestas. @return list<int> */
+    private static function pastShops(array $ids, array $s): array
+    {
+        return array_values(array_diff(array_unique($ids), array_column($s['stores'], 'shop_id'), [$s['shop_id']]));
+    }
+
+    /** Una marca del píxel y la clave, para saber si son los mismos (también si se vuelve a escribir la misma clave). No sale del servidor. */
+    private static function metaMark(array $s): string
+    {
+        return hash_hmac('sha256', json_encode([$s['pixel_id'], self::capiToken($s)]), (string) config('app.key'));
     }
 
     /**
@@ -119,7 +152,29 @@ class StorefrontCatalog
     {
         $hide = fn (array $x) => array_diff_key($x, ['capi_token' => 1, 'past_shops' => 1]) + ['capi_set' => $x['capi_token'] !== null];
 
-        return ['stores' => array_map($hide, $s['stores'])] + $hide($s);
+        return ['stores' => array_map(fn ($x) => $hide($x) + ['capi_rev' => self::keyRevision($x['capi_token'])], $s['stores'])] + $hide($s);
+    }
+
+    /**
+     * Un número que cambia cada vez que se guarda otra clave, para notar que se cambió en otra pantalla. No dice nada de la clave:
+     * sale de lo cifrado (distinto cada vez, aunque la clave sea la misma) y con el secreto del servidor.
+     */
+    private static function keyRevision(?string $encrypted): ?string
+    {
+        return $encrypted === null ? null : substr(hash_hmac('sha256', $encrypted, (string) config('app.key')), 0, 16);
+    }
+
+    /**
+     * ¿Las otras tiendas que una pantalla tenía al abrirse (como las manda publicSettings) son las guardadas hoy? Sin importar el
+     * orden de las tiendas ni el de sus productos.
+     */
+    public static function sameStores(array $loaded, array $settings): bool
+    {
+        $plain = fn (array $stores) => collect($stores)->map(fn ($x) => [(int) $x['shop_id'], collect($x['product_ids'])->map(fn ($id) => (int) $id)->sort()->values()->all(),
+            (string) ($x['pixel_id'] ?? ''), (bool) ($x['capi_set'] ?? false), (string) ($x['capi_test_code'] ?? ''), (string) ($x['capi_rev'] ?? '')])
+            ->sortBy(0)->values()->all();
+
+        return $plain($loaded) === $plain(self::publicSettings($settings)['stores']);
     }
 
     /** Dónde se anota la última tasa de la landing: la de «Tu tienda», en la de siempre; la de otra tienda, en la suya. */
@@ -146,10 +201,22 @@ class StorefrontCatalog
         $stores = array_key_exists('stores', $in) ? self::storeTokens((array) $in['stores'], $current) : $current['stores'];
         $clean = StorefrontRules::settings(['capi_token' => $token, 'stores' => $stores, 'past_shops' => $current['past_shops']]
             + array_diff_key($in, ['capi_token' => 1, 'capi_token_clear' => 1]) + $current);
+        // Con otras tiendas (alguna vez), si «Tu tienda» cambia y también su píxel o su clave, la anterior se recuerda: sus pedidos
+        // pendientes no pueden caer en el píxel de la nueva. Si nunca hubo otras, o el píxel y la clave siguen, como siempre.
+        $used = Setting::where('key', StorefrontRules::STORES_SETTING)->exists();
+        if ($used && $current['shop_id'] !== null && $current['shop_id'] !== $clean['shop_id'] && self::metaMark($current) !== self::metaMark($clean)) {
+            $replaced[] = $current['shop_id'];
+        }
         // Las tiendas que se quitaron se recuerdan (sus pedidos ya no mandan nada a Meta), salvo que vuelvan a estar puestas
-        $clean['past_shops'] = array_values(array_diff(array_unique([...$current['past_shops'], ...array_column($current['stores'], 'shop_id'), ...$replaced]),
-            array_column($clean['stores'], 'shop_id'), [$clean['shop_id']]));
-        Setting::set(StorefrontRules::SETTING, $clean);
+        $clean['past_shops'] = self::pastShops([...$current['past_shops'], ...array_column($current['stores'], 'shop_id'), ...$replaced], $clean);
+        // Las otras tiendas, en su propia fila (con «Tu tienda» de hoy, para notar si una versión anterior la cambia); las dos, o ninguna
+        DB::transaction(function () use ($clean, $used) {
+            Setting::set(StorefrontRules::SETTING, array_diff_key($clean, ['stores' => 1, 'past_shops' => 1]));
+            if ($used || $clean['stores'] !== [] || $clean['past_shops'] !== []) {
+                Setting::set(StorefrontRules::STORES_SETTING, ['stores' => $clean['stores'], 'past_shops' => $clean['past_shops'],
+                    'default' => ['shop_id' => $clean['shop_id'], 'meta' => self::metaMark($clean)]]);
+            }
+        });
         self::refresh();
 
         return $clean;

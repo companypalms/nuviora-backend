@@ -139,6 +139,9 @@ class StoreFormController extends Controller
             : 'Guardado. Los mensajes del formulario sin terminar están apagados.', 'abandoned_whatsapp' => $messages->card($s['product_ids'])]);
     }
 
+    /** El formulario por tienda: una pantalla abierta desde antes no pisa lo que se guardó en otra. */
+    private const STORES_CHANGED = 'Las otras tiendas cambiaron en otra pantalla. Recarga esta página y vuelve a hacer el cambio: así no se borra nada de lo guardado.';
+
     public function saveSettings(Request $request)
     {
         $data = $request->validate([
@@ -192,10 +195,17 @@ class StoreFormController extends Controller
             'stores.*.capi_token' => 'nullable|string|max:600',
             'stores.*.capi_token_clear' => 'sometimes|boolean',
             'stores.*.capi_test_code' => 'nullable|string|max:40',
-            // las tiendas que esa pantalla tenía al abrirse: si ya no son las guardadas, no se pisa lo de la otra pantalla
+            // las tiendas que esa pantalla tenía al abrirse, con lo suyo: si ya no son las guardadas, no se pisa lo de la otra pantalla
             'stores_loaded' => 'sometimes|array',
-            'stores_loaded.*' => 'integer',
+            'stores_loaded.*.shop_id' => 'required|integer',
+            'stores_loaded.*.product_ids' => 'present|array',
+            'stores_loaded.*.product_ids.*' => 'integer',
+            'stores_loaded.*.pixel_id' => 'nullable|string',
+            'stores_loaded.*.capi_set' => 'required|boolean',
+            'stores_loaded.*.capi_test_code' => 'nullable|string',
+            'stores_loaded.*.capi_rev' => 'nullable|string',
         ], [
+            'stores_loaded.*' => self::STORES_CHANGED,
             'stores.max' => 'Puedes tener hasta ' . StorefrontRules::STORES_MAX . ' tiendas más.',
             'stores.*.shop_id.*' => 'Elige cuál es la otra tienda.',
             'stores.*.product_ids.*.*' => 'Uno de los productos de la otra tienda ya no está en el sistema: quítalo.',
@@ -218,9 +228,7 @@ class StoreFormController extends Controller
         $noShopify = Product::whereIn('id', $data['product_ids'])->whereNull('product_id')->exists();
         abort_if($noShopify, 422, 'Ese producto no está unido a Shopify todavía: pásale su link a tu asistente.');
         $before = StorefrontCatalog::settings();
-        abort_if(isset($data['stores'], $data['stores_loaded'])
-            && collect($data['stores_loaded'])->map(fn ($id) => (int) $id)->sort()->values()->all() !== collect($before['stores'])->pluck('shop_id')->sort()->values()->all(),
-            422, 'Las otras tiendas cambiaron en otra pantalla. Recarga esta página y vuelve a hacer el cambio: así no se borra ninguna.');
+        abort_if(isset($data['stores'], $data['stores_loaded']) && !StorefrontCatalog::sameStores($data['stores_loaded'], $before), 422, self::STORES_CHANGED);
         $this->checkDefault($data, $before);
         $this->checkStores($data['stores'] ?? $before['stores'], !empty($data['shop_id']) ? (int) $data['shop_id'] : null, isset($data['stores']));
         $saved = StorefrontCatalog::saveSettings($data + ['releasit_selector' => '', 'pixel_id' => '', 'capi_test_code' => '']);
