@@ -9,7 +9,8 @@ use App\Services\Storefront\StorefrontCatalog;
  * `.174` (dueño, 2026-11-21): la zona "Resto de Venezuela". Es una ciudad solo para los números y Meta Ads:
  * - la 4.ª campaña (la del resto del país) se clasifica en ella ("RDV" en el nombre);
  * - todas las encomiendas cuentan en ella (dueño: "todas las encomiendas"): CPA objetivo, break-even, ganancia, efectividad,
- *   reportes y "Tu día en Meta Ads". Se siguen despachando desde su ciudad de origen (agencia, stock y motorizado: igual);
+ *   reportes y "Tu día en Meta Ads". Menos la de un cliente de una ciudad con delivery que salió de otra porque en la suya no
+ *   había: cuenta en la suya, cuya campaña la trajo (dueño, 22/12/2026: «cuéntalas en la ciudad del cliente»). Se siguen despachando desde su ciudad de origen (agencia, stock y motorizado: igual);
  * - su stock es el de la ciudad de donde salen las encomiendas (o, con «Nunca decir «Agotado»», el de todas las que tienen «Puede
  *   mandar encomiendas»: dueño, 22/12/2026);
  * - lo que cobra MRW o Zoom por envío (un promedio que pone el dueño) es un costo de cada encomienda despachada.
@@ -21,10 +22,11 @@ final class CourierZone
 
     public const FEE_MISSING = 'Falta el costo de la encomienda: ponlo en Formulario de la tienda › Pago anticipado, asesora y encomiendas.';
 
-    /** La ciudad con la que cuenta un pedido en los números: la encomienda, en la zona; los demás, en la suya. */
-    public static function financeCity(bool $courier, ?int $cityId, ?int $zoneId): ?int
+    /** La ciudad con la que cuenta un pedido en los números: la encomienda, en la zona (o en la del cliente, si salió de
+     *  otra porque en la suya no había: orders.courier_from_city_id); los demás, en la suya. */
+    public static function financeCity(bool $courier, ?int $cityId, ?int $zoneId, ?int $fromCityId = null): ?int
     {
-        return $courier && $zoneId !== null ? $zoneId : $cityId;
+        return $courier && $zoneId !== null ? ($fromCityId ?? $zoneId) : $cityId;
     }
 
     /** Lo que cobra MRW o Zoom por una encomienda despachada (sin el promedio puesto, 0: la zona avisa que falta). */

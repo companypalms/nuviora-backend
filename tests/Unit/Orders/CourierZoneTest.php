@@ -10,7 +10,12 @@ describe('.174: la zona «Resto de Venezuela»', function () {
         expect(CourierZone::financeCity(true, 1, 9))->toBe(9)
             ->and(CourierZone::financeCity(true, null, 9))->toBe(9)
             ->and(CourierZone::financeCity(false, 1, 9))->toBe(1)
-            ->and(CourierZone::financeCity(true, 1, null))->toBe(1);
+            ->and(CourierZone::financeCity(true, 1, null))->toBe(1)
+            // sale de 1 porque en 3, la suya, no había: cuenta en 3 (dueño, 22/12/2026: «cuéntalas en la ciudad del cliente»)
+            ->and(CourierZone::financeCity(true, 1, 9, 3))->toBe(3)
+            // sin encomienda o sin la zona, en la del pedido, como siempre
+            ->and(CourierZone::financeCity(false, 1, 9, 3))->toBe(1)
+            ->and(CourierZone::financeCity(true, 1, null, 3))->toBe(1);
     });
 
     it('lo que cobra MRW o Zoom: solo en la encomienda despachada; sin el promedio puesto, 0', function () {

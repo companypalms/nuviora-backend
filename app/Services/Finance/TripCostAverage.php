@@ -2,6 +2,7 @@
 
 namespace App\Services\Finance;
 
+use App\Support\SchemaCheck;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -17,7 +18,11 @@ final class TripCostAverage
     /** @return array{cities: array<int, float>, all: float} */
     public static function between(string $from, string $to): array
     {
+        // La encomienda que cuenta en la ciudad del cliente no entra en el promedio: su costo lleva lo que cobra MRW o Zoom y su
+        // carrera fue en la ciudad de donde salió. Contarla haría parecer más cara cada carrera de esa ciudad
         $rows = DB::table('order_financials')->whereBetween('created_date', [$from, $to])
+            ->when(SchemaCheck::hasColumn('orders', 'courier_from_city_id'), fn ($q) => $q->whereNotExists(fn ($w) => $w->selectRaw('1')->from('orders as co')
+                ->whereColumn('co.id', 'order_financials.order_id')->where('co.courier_shipment', true)->whereNotNull('co.courier_from_city_id')))
             ->groupBy('city_id')->selectRaw('city_id, SUM(delivery_cost) cost, SUM(delivery_trips - delivery_missing_trips) trips')->get();
         $cities = [];
         foreach ($rows as $r) {
