@@ -133,8 +133,8 @@ class PlanService
         }
         unset($p);
 
-        // Lo agotado (dueño, 14/12/2026): cuánta gente quiso cada compra en el formulario de la tienda y no pudo pedirla, y lo
-        // que no tiene compra en el plan. Solo informa: ninguna cantidad cambia
+        // Lo agotado (dueño, 14/12/2026): cuánta gente quiso cada compra en el formulario de la tienda y no pudo pedirla (o,
+        // con «Nunca decir «Agotado»», no había en su ciudad), y lo que no tiene compra en el plan. Solo informa: ninguna cantidad cambia
         return app(SoldOutDemand::class)->decorate($plan, today()->toDateString());
     }
 

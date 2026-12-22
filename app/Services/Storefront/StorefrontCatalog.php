@@ -473,9 +473,17 @@ class StorefrontCatalog
      * `.242` (negocio-1), igual que config() y el cargador: un producto «En testeo» con «Productos en testeo sin stock: dejar
      * pedir igual» sale en todas sus ciudades con delivery (al recibir), con todas sus ofertas y tallas (sin «Agotada»), sin
      * decirle al cliente que no hay stock; pagar ahora con pago móvil, solo en las ciudades con stock (prepaid_cities). La
-     * encomienda sigue pidiendo stock en su ciudad de origen.
+     * encomienda sigue pidiendo stock en alguna de las ciudades que las mandan.
      *
-     * @return array{form_on: bool, available: bool, cities: list<string>, no_stock: list<string>, no_stock_ok: bool, courier: ?list<string>,
+     * Nunca «Agotado» (dueño, 22/12/2026), con la misma regla del formulario (StorefrontRules::deliveryMode): cities son solo las
+     * ciudades donde de verdad se paga al recibir (hay, o no hay en ninguna parte y entra a «Sin Stock»); courier_cities, las que
+     * tienen delivery pero hoy van por encomienda pagada antes; courier_when, las ofertas o tallas que en una de cities van por
+     * encomienda; y courier_only, lo que sale por encomienda si no es todo (null). Ninguna talla sale agotada.
+     *
+     * @return array{form_on: bool, available: bool, never_sold_out: bool, cities: list<string>, courier_cities: list<string>,
+     *               courier_when: array<string, list<array{sizes: ?list<string>, units: ?list<int>}>>,
+     *               courier_only: ?list<array{sizes: ?list<string>, units: ?list<int>}>,
+     *               no_stock: list<string>, no_stock_ok: bool, courier: ?list<string>,
      *               prepaid: bool, prepaid_cities: list<string>, advisor: bool,
      *               offers: list<array{units: int, title: string, badge: ?string, discount_pct: float, price_bs: ?int, saving_bs: ?int}>,
      *               sizes: array{on: list<string>, out: list<string>}}
@@ -484,16 +492,40 @@ class StorefrontCatalog
     {
         $s = self::settings();
         $base = $this->base($product);
-        $origin = self::courierOn($s) ? (int) $s['courier_origin_city_id'] : null;
+        $origins = self::courierOrigins($s);
         $units = array_column(array_filter($base['offers'], fn ($o) => $o['is_active']), 'units');
         $min = $units ? min($units) : 1;
-        $stock = app(StorefrontStock::class)->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...($origin !== null ? [$origin] : [])]);
+        $stock = app(StorefrontStock::class)->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...$origins]);
         $open = self::sellsWithoutStock((int) $product->id, $s);
+        $never = $s['never_sold_out'] && !$open;
         $cities = [];
         $noStock = [];
         $stocked = [];
+        $courierCities = [];
+        $courierWhen = [];
+        // Nunca «Agotado»: de cada oferta y talla, si en ese lugar (null: el resto del país) va por encomienda
+        $byCourier = fn (?int $cityId) => self::combos($base['variants'], $units ?: [1],
+            fn (int $u, ?int $v) => StorefrontRules::deliveryMode($cityId, $u, $v, $stock, $origins)['mode'] === StorefrontRules::MODE_COURIER);
         foreach ($base['cities'] as $c) {
             $has = StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min);
+            if ($never) {
+                $combos = $byCourier((int) $c['id']);
+                if ($combos['min']) {
+                    // ni la oferta más chica de ninguna talla se paga ahí al recibir
+                    $courierCities[] = $c['name'];
+
+                    continue;
+                }
+                $cities[] = $c['name'];
+                if ($has) {
+                    $stocked[] = $c['name'];
+                }
+                if ($combos['groups'] !== []) {
+                    $courierWhen[$c['name']] = $combos['groups'];
+                }
+
+                continue;
+            }
             if ($has) {
                 $stocked[] = $c['name'];
             }
@@ -504,12 +536,15 @@ class StorefrontCatalog
                 $noStock[] = $c['name'];
             }
         }
-        $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min) ? $s['courier_companies'] : null;
-        // los lugares donde se puede entregar hoy (las ciudades con delivery y la de las encomiendas), como el cargador
-        $places = array_values(array_filter([...array_map(fn ($c) => $stock[$c['id']] ?? null, $base['cities']), $courier !== null ? ($stock[$origin] ?? null) : null]));
-        $sellable = function (int $units, ?int $variantId = null) use ($places, $open, $cities): bool {
-            // .242: en testeo sin stock, con alguna ciudad con delivery salen todas las ofertas y tallas (canSell del cargador)
-            if ($open && $cities !== []) {
+        $most = StorefrontRules::mostStock(array_map(fn ($id) => $stock[$id] ?? null, $origins));
+        $courier = $origins !== [] && StorefrontRules::canDeliver($most, $min) ? $s['courier_companies'] : null;
+        $shipped = $never && $courier !== null ? $byCourier(null) : null;
+        // los lugares donde se puede entregar hoy (las ciudades con delivery y las de las encomiendas), como el cargador
+        $places = array_values(array_filter([...array_map(fn ($c) => $stock[$c['id']] ?? null, $base['cities']), $courier !== null ? $most : null]));
+        $sellable = function (int $units, ?int $variantId = null) use ($places, $open, $never, $base): bool {
+            // .242: en testeo sin stock, con alguna ciudad con delivery salen todas las ofertas y tallas (canSell del cargador).
+            // Nunca «Agotado»: igual, en una ciudad con delivery todo se puede pedir
+            if (($open || $never) && $base['cities'] !== []) {
                 return true;
             }
             foreach ($places as $p) {
@@ -531,14 +566,22 @@ class StorefrontCatalog
         }
         $sizes = ['on' => [], 'out' => []];
         foreach ($base['variants'] as $v) {
-            $sizes[$sellable($min, (int) $v['id']) ? 'on' : 'out'][] = $v['title'];
+            $on = $sellable($min, (int) $v['id']);
+            // Nunca «Agotado»: una talla que hoy no se puede pedir no se nombra
+            if ($on || !$never) {
+                $sizes[$on ? 'on' : 'out'][] = $v['title'];
+            }
         }
 
         return [
             'form_on' => $this->enabledFor($product, $s),
             // .172: sin stock en ninguna parte el formulario no sale
             'available' => $cities !== [] || $courier !== null,
+            'never_sold_out' => $never,
             'cities' => $cities,
+            'courier_cities' => $courierCities,
+            'courier_when' => $courierWhen,
+            'courier_only' => $shipped !== null && !$shipped['all'] ? $shipped['groups'] : null,
             'no_stock' => $noStock,
             'no_stock_ok' => $open,
             'courier' => $courier,
@@ -549,6 +592,38 @@ class StorefrontCatalog
             'offers' => $offers,
             'sizes' => $sizes,
         ];
+    }
+
+    /**
+     * Nunca «Agotado»: las ofertas y tallas que cumplen algo ($is), juntas para decirlas en una línea: las tallas con las mismas
+     * unidades van en un grupo; sizes null = todas las tallas (o no tiene) y units null = todas las ofertas. min: si la oferta más
+     * chica lo cumple en todas las tallas; all: si lo cumple todo.
+     *
+     * @param list<array{id: int, title: string}> $variants
+     * @param list<int> $units
+     * @param \Closure(int, ?int): bool $is
+     * @return array{groups: list<array{sizes: ?list<string>, units: ?list<int>}>, min: bool, all: bool}
+     */
+    private static function combos(array $variants, array $units, \Closure $is): array
+    {
+        $units = array_values(array_unique(array_map('intval', $units)));
+        sort($units);
+        $by = [];
+        $min = true;
+        foreach ($variants ?: [['id' => null, 'title' => '']] as $v) {
+            $yes = array_values(array_filter($units, fn (int $u) => $is($u, $v['id'] !== null ? (int) $v['id'] : null)));
+            $min = $min && in_array($units[0], $yes, true);
+            $by[implode(',', $yes)][] = $v['title'];
+        }
+        $groups = [];
+        foreach ($by as $key => $titles) {
+            if ((string) $key !== '') {
+                $yes = array_map('intval', explode(',', (string) $key));
+                $groups[] = ['sizes' => $variants === [] || count($by) === 1 ? null : $titles, 'units' => $yes === $units ? null : $yes];
+            }
+        }
+
+        return ['groups' => $groups, 'min' => $min, 'all' => $groups === [['sizes' => null, 'units' => null]]];
     }
 
     /** Lo del producto que no depende de la tasa (30 segundos). */

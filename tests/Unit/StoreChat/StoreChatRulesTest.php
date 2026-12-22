@@ -69,6 +69,29 @@ describe('Lo que sabe la IA', function () {
             ->toBe(['Hoy no hay unidades para pedirlo en la página: no prometas cuándo llega ni cuándo hay; pide su WhatsApp para que una asesora le escriba.']);
     });
 
+    it('nunca «Agotado» (dueño, 22/12/2026): las ciudades con delivery que hoy van por encomienda pagada antes, enteras o por oferta y talla', function () {
+        $never = ['never_sold_out' => true, 'courier_cities' => [], 'courier_when' => [], 'courier_only' => null, 'other_cities' => []];
+        $when = ['Caracas' => [['sizes' => null, 'units' => [2, 3]]], 'Valencia' => [['sizes' => ['L', 'XL'], 'units' => null], ['sizes' => ['M'], 'units' => [2]]]];
+        $how = StoreChatRules::howLines(storeFacts(['courier_cities' => ['Maracay'], 'courier_when' => $when, 'courier_only' => [['sizes' => ['S'], 'units' => [1]]], 'advisor' => true] + $never));
+
+        expect($how)->toBe([
+            'Delivery a domicilio con pago al recibir en: Caracas y Valencia.',
+            'Resto del país: por encomienda con MRW o Zoom, pagada antes con pago móvil (o pagándola con la ayuda de una asesora por WhatsApp). Se retira en la oficina y el envío es gratis.',
+            'En Maracay hoy va por encomienda, como al resto del país: se paga antes, no al recibir.',
+            'En Caracas va por encomienda, pagada antes y no al recibir, si pide: 2 o 3 unidades.',
+            'En Valencia va por encomienda, pagada antes y no al recibir, si pide: las tallas L o XL; 2 unidades de la talla M.',
+            'Por encomienda al resto del país hoy se envía: 1 unidad de la talla S.',
+        ])
+            // dos ciudades con los mismos casos, en una línea
+            ->and(StoreChatRules::howLines(storeFacts(['courier_when' => ['Caracas' => $when['Caracas'], 'Valencia' => $when['Caracas']]] + $never)))
+            ->toContain('En Caracas y Valencia va por encomienda, pagada antes y no al recibir, si pide: 2 o 3 unidades.')
+            // no se puede pedir en ninguna parte: ni ahí dice «unidades» o «agotado»
+            ->and(StoreChatRules::howLines(storeFacts(['cities' => [], 'courier' => null, 'available' => false] + $never))[0])->toStartWith('Hoy no se puede pedir en la página')
+            // la regla de la IA: solo con el interruptor prendido
+            ->and(StoreChatRules::instructions(storeFacts($never)))->toContain(StoreChatRules::NEVER_SOLD_OUT)
+            ->and(StoreChatRules::instructions(storeFacts()))->not->toContain(StoreChatRules::NEVER_SOLD_OUT);
+    });
+
     it('las ofertas sin 1 unidad, las tallas y sin precio en bolívares', function () {
         $two = [['units' => 2, 'title' => 'x', 'badge' => null, 'discount_pct' => 12.5, 'price_bs' => 27300, 'saving_bs' => 3900]];
 
