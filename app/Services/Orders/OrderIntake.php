@@ -32,7 +32,11 @@ class OrderIntake
         }
     }
 
-    public function finish(Order $order): void
+    /**
+     * $noStock: el formulario ya sabe que en su ciudad no hay (nunca «Agotado»): queda en «Sin Stock» aunque el almacén que mira la
+     * orden diga otra cosa (el de una agencia sin bodega es el principal del sistema, que no entrega en esa ciudad).
+     */
+    public function finish(Order $order, bool $noStock = false): void
     {
         try {
             $order->refresh();
@@ -44,7 +48,7 @@ class OrderIntake
 
             // Fran (2026-09-30): aunque ya traiga vendedora, sin stock queda en "Sin Stock", como uno de Shopify
             if ($order->agent_id) {
-                if ($order->getStockDetails()['has_warning']) {
+                if ($noStock || $order->getStockDetails()['has_warning']) {
                     $this->toNoStock($order);
 
                     return;
@@ -54,7 +58,7 @@ class OrderIntake
                 return;
             }
 
-            if ($order->getStockDetails()['has_warning']) {
+            if ($noStock || $order->getStockDetails()['has_warning']) {
                 $this->toNoStock($order);
                 $assigner->assignOne($order);
 

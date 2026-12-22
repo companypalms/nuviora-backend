@@ -2210,6 +2210,7 @@
       var on = paidElsewhere();
       if (on && !paidShown) showContact();
       else if (!on && paidShown && contactBox && !fails) contactBox.hidden = true;
+      if (!on && t.pay_seen && msg.textContent.indexOf(t.pay_seen) >= 0) msg.textContent = ''; // volvió a lo que se paga antes: ese aviso ya no es verdad
       paidShown = on;
       return on;
     }
@@ -2606,8 +2607,10 @@
       btnLabel.nodeValue = waiting ? waiting : (first ? t.continue_button : t.button) + (second || pro ? '' : ' · ');
       btnTotal.textContent = waiting || second || pro ? '' : bs(x.total);
       if (btnLock) btnLock.hidden = !second || !!waiting;
-      btnNote.textContent = p === 'pago_movil' ? t.button_note_prepaid : p === 'asesora' ? t.button_note_advisor : t.button_note;
-      btnNote.hidden = first || !!waiting || (pro && p === 'pago_movil');
+      // Nunca «Agotado»: sin lugar elegido (el suyo ya no se puede) no se le dice «YA PAGUÉ»: todavía no sabe cómo paga
+      var noPlace = never() && !kind();
+      btnNote.textContent = noPlace ? t.button_note : p === 'pago_movil' ? t.button_note_prepaid : p === 'asesora' ? t.button_note_advisor : t.button_note;
+      btnNote.hidden = first || !!waiting || (pro && p === 'pago_movil' && !noPlace);
       contNote.hidden = !first;
       btn.disabled = state.checking || state.sending;
       // (revisión) con «Puede que tu pedido ya haya entrado» a la vista, lo único que se ofrece es escribirnos
