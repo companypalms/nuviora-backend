@@ -210,6 +210,7 @@ class EarningsService
                         // 'anterior': pagada antes de que existiera el registro de carreras (una por orden)
                         'result'       => $trip ? $trip->result : 'anterior',
                         'amount_usd'   => (float) $e->amount_usd,
+                        'courier_run'  => $trip?->courier_run, // su parte de una carrera de encomiendas (null = una normal)
                     ];
                 })->sortBy('trip_date')->values();
                 $costByOrder = $trips->groupBy('order_id')->map(fn ($t) => $t->sum('amount_usd'));

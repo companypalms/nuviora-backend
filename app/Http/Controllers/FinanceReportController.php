@@ -7,6 +7,7 @@ use App\Models\AgencyWeeklyClosure;
 use App\Models\Order;
 use App\Models\OrderDeliveryRoute;
 use App\Models\OrderFinancial;
+use App\Services\Agencies\CourierRuns;
 use App\Services\Finance\ProfitAndLoss;
 use App\Services\Finance\PurchaseCost;
 use Illuminate\Http\JsonResponse;
@@ -123,6 +124,7 @@ class FinanceReportController extends Controller
             ->where('cr.is_current', true)->whereIn('cr.match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])
             ->whereIn('cr.matched_trip_id', $trips->pluck('id'))->get(['cr.matched_trip_id', 'cr.approved_cost', 'c.status', 'c.period_start', 'c.period_end'])
             ->groupBy('matched_trip_id');
+        $runs = app(CourierRuns::class)->costs($trips->pluck('id')->all());
         $tripEarnings = $trips->pluck('earning_id')->filter()->all();
         $earnings = DB::table('earnings as e')->leftJoin('users as u', 'u.id', '=', 'e.user_id')->where('e.order_id', $order->id)
             ->get(['e.id', 'e.role_type', 'e.amount_usd', 'e.earning_date', 'u.names']);
@@ -162,10 +164,15 @@ class FinanceReportController extends Controller
                     'supplier' => $r->supplier, 'product' => $r->product, 'variant' => $r->variant, 'warehouse' => $r->warehouse, 'units' => (int) $r->units,
                     'unit_cost' => $r->unit_cost_usd !== null ? (float) $r->unit_cost_usd : null, 'landed' => (float) ($r->landed ?? 0),
                 ]),
-            'trips' => $trips->map(function ($t) use ($closures) {
+            'trips' => $trips->map(function ($t) use ($closures, $runs) {
+                $run = $runs[$t->id] ?? null;
                 $closure = $closures->get($t->id)?->first(fn ($c) => in_array($c->status, [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID], true));
                 [$cost, $source] = match (true) {
                     $t->voided_at !== null => [0.0, 'Anulada: no cuenta'],
+                    // La carrera de encomiendas del día: su parte
+                    $run !== null && $run['final'] => [$run['cost'], 'Definitivo: su parte de lo aprobado en el cierre del '
+                        . Carbon::parse($run['week'][0])->format('d/m') . ' al ' . Carbon::parse($run['week'][1])->format('d/m')],
+                    $run !== null => [$run['cost'], 'Provisional: su parte de la carrera de encomiendas (' . CourierRuns::money($run['total']) . " ÷ {$run['orders']})"],
                     $closure !== null => [(float) $closures->get($t->id)->whereIn('status', [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID])->sum('approved_cost'),
                         'Definitivo: aprobado en el cierre del ' . Carbon::parse($closure->period_start)->format('d/m') . ' al ' . Carbon::parse($closure->period_end)->format('d/m')],
                     $t->calculation_status === OrderDeliveryRoute::CALCULATED && $t->expected_cost !== null => [(float) $t->expected_cost, 'Provisional: Google Routes, ' . $t->distance_km . ' km'],

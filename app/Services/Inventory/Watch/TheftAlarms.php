@@ -193,6 +193,12 @@ final class TheftAlarms
 
     // ── Por motorizado ─────────────────────────────────────────────────────────────────────────────────────────────
 
+    /** Sin las que volvieron sin salir con el cierre ya aprobado (AgencyTrips, «No salió»): no son una entrega fallida. */
+    private static function departed(\Illuminate\Database\Query\Builder $trips): \Illuminate\Database\Query\Builder
+    {
+        return $trips->where(fn ($q) => $q->whereNull('result')->orWhere('result', '<>', 'no_salio'));
+    }
+
     /**
      * Un motorizado con muchos pedidos sin entregar (el estudio, S8 punto 4): sus salidas de la semana (las carreras cerradas y
      * no anuladas, con su nombre: .224) que no terminaron en «Entregado», contra los demás de su agencia; si no hay con
@@ -207,7 +213,7 @@ final class TheftAlarms
         if (Schema::hasColumn('agency_trips', 'agency_rider_id')) {
             $columns[] = 'agency_rider_id'; // S6: la fila de «Mis motorizados» de esa salida
         }
-        $trips = DB::table('agency_trips')->whereNotNull('rider_name')->whereNull('voided_at')->whereNotNull('closed_at')
+        $trips = self::departed(DB::table('agency_trips'))->whereNotNull('rider_name')->whereNull('voided_at')->whereNotNull('closed_at')
             ->where('trip_date', '>=', $from->toDateString())->where('started_at', '>=', $from)->orderBy('started_at')
             ->get($columns)
             // Revisión del cierre (trampa 5): la re-entrega desde «Novedad Solucionada» abre y cierra su carrera a la vez con el
@@ -656,7 +662,7 @@ final class TheftAlarms
         $agencyIds = $arrived->map(fn ($a) => (int) $a['case']->agency_id)->unique()->values()->all();
         $from30 = now()->subDays(30);
         // Las salidas de esas agencias en 30 días (para lo normal y para los intentos) y las novedades sin salir de la semana
-        $trips = DB::table('agency_trips')->whereNull('voided_at')->whereNotNull('closed_at')->whereIn('agency_id', $agencyIds)
+        $trips = self::departed(DB::table('agency_trips'))->whereNull('voided_at')->whereNotNull('closed_at')->whereIn('agency_id', $agencyIds)
             ->where('started_at', '>=', $from30)->orderBy('started_at')->get(['id', 'order_id', 'agency_id', 'started_at', 'result']);
         $novelties = DB::table('order_tracking_comprehensive_logs as l')->join('orders as o', 'o.id', '=', 'l.order_id')
             ->where('l.from_status_id', $this->statusId(OrderStatus::ASIGNAR_A_AGENCIA))->where('l.to_status_id', $this->statusId(OrderStatus::NOVEDADES))
@@ -789,7 +795,7 @@ final class TheftAlarms
         if ($recent === []) {
             return 0;
         }
-        $trips = DB::table('agency_trips')->whereIn('order_id', $recent)->whereNull('voided_at')->whereNotNull('closed_at')->where('started_at', '>=', now()->subDays(30))
+        $trips = self::departed(DB::table('agency_trips'))->whereIn('order_id', $recent)->whereNull('voided_at')->whereNotNull('closed_at')->where('started_at', '>=', now()->subDays(30))
             ->orderBy('started_at')->get(['id', 'order_id', 'agency_id', 'rider_name', 'result', 'started_at'])->groupBy('order_id');
         $delivered = $this->statusId(OrderStatus::ENTREGADO);
         $status = DB::table('orders')->whereIn('id', $recent)->pluck('status_id', 'id');

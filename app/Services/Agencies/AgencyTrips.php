@@ -21,9 +21,14 @@ use Illuminate\Support\Facades\DB;
  *    "En ruta": eso también es una carrera (re-entrega), que se abre y se cierra a la vez.
  *  - Un cambio (entregar la pieza buena y retirar la defectuosa) es una sola carrera, de tipo cambio.
  * Cada carrera tiene su ganancia (earnings, role_type agencia) con la fecha de la carrera.
+ *  - Las encomiendas que una agencia saca el mismo día son una sola carrera, repartida entre ellas (CourierRuns).
  */
 class AgencyTrips
 {
+    public function __construct(private CourierRuns $runs)
+    {
+    }
+
     private const BEFORE_ROUTE = [OrderStatus::ASIGNAR_A_AGENCIA, OrderStatus::ASIGNADO_A_REPARTIDOR, OrderStatus::ASIGNAR_REPARTIDOR];
     private const RESULTS = [
         OrderStatus::ENTREGADO => 'entregado',
@@ -44,14 +49,22 @@ class AgencyTrips
             return $open ?? $this->open($order);
         }
         if ($open) {
-            return in_array($to, self::BEFORE_ROUTE, true)
-                ? $this->void($open, Auth::id(), "La orden volvió a \"{$to}\" sin haber salido")
-                : $this->close($open, $to, $toId);
+            if (!in_array($to, self::BEFORE_ROUTE, true)) {
+                return $this->close($open, self::RESULTS[$to] ?? 'otro', $toId);
+            }
+            // Con el cierre de su viaje ya aprobado, el dinero no se mueve: queda como «No salió»
+            if ($open->courier_run !== null && $this->runs->frozen((int) $open->agency_id, $open->trip_date->toDateString())) {
+                $this->activity($open, "La orden volvió a \"{$to}\" sin haber salido. El cierre de esa semana ya está aprobado: la carrera queda como «No salió» y su pago no cambia.");
+
+                return $this->close($open, 'no_salio', $toId);
+            }
+
+            return $this->void($open, Auth::id(), "La orden volvió a \"{$to}\" sin haber salido");
         }
         if ($from === OrderStatus::NOVEDAD_SOLUCIONADA && in_array($to, [OrderStatus::ENTREGADO, OrderStatus::NOVEDADES], true)) {
             $trip = $this->open($order);
 
-            return $trip ? $this->close($trip, $to, $toId) : null;
+            return $trip ? $this->close($trip, self::RESULTS[$to] ?? 'otro', $toId) : null;
         }
 
         return null;
@@ -67,7 +80,11 @@ class AgencyTrips
                 Earning::whereKey($earningId)->delete();
             }
         });
-        $this->activity($trip, "Carrera anulada ({$reason}). Ya no se le paga a la agencia.");
+        $this->activity($trip, "Carrera anulada ({$reason}). " . ($trip->courier_run !== null
+            ? 'Su parte pasa a las demás encomiendas de ese viaje.' : 'Ya no se le paga a la agencia.'));
+        if ($trip->courier_run !== null) {
+            $this->runs->request((int) $trip->agency_id, $trip->trip_date->toDateString());
+        }
 
         return $trip;
     }
@@ -91,8 +108,12 @@ class AgencyTrips
         $price = round($this->price($order, $agency), 2);
         // Módulo 3, §18: la carrera usa la ruta activa al salir (almacén → la dirección de ese momento)
         $routeId = $this->routeFor($order);
+        $date = now()->toDateString();
+        // Una encomienda entra al viaje del día; hasta el reparto (la cola, enseguida) lleva el precio entero
+        $run = $this->runFor($order, $agency, $date, $price);
+        $price = $run['courier_run_usd'] ?? $price;
 
-        $trip = DB::transaction(function () use ($order, $agency, $type, $price, $routeId) {
+        $trip = DB::transaction(function () use ($order, $agency, $type, $price, $routeId, $date, $run) {
             $earning = Earning::create([
                 'order_id' => $order->id,
                 'user_id' => $agency->id,
@@ -100,7 +121,7 @@ class AgencyTrips
                 'amount_usd' => $price,
                 'currency' => 'USD',
                 'rate' => 1,
-                'earning_date' => now()->toDateString(),
+                'earning_date' => $date,
             ]);
 
             return AgencyTrip::create([
@@ -110,15 +131,31 @@ class AgencyTrips
                 'deliverer_id' => $order->deliverer_id,
                 'type' => $type,
                 'price_usd' => $price,
-                'trip_date' => now()->toDateString(),
+                'trip_date' => $date,
                 'started_at' => now(),
                 'earning_id' => $earning->id,
-            ] + ($order->rider_name !== null ? ['rider_name' => $order->rider_name] : []) // .224: el motorizado de esa salida
+            ] + $run + ($order->rider_name !== null ? ['rider_name' => $order->rider_name] : []) // .224: el motorizado de esa salida
               + ($order->agency_rider_id !== null ? ['agency_rider_id' => $order->agency_rider_id] : [])); // S6: el de la lista «Mis motorizados»
         });
-        $this->activity($trip, 'Carrera de ' . strtolower(AgencyTrip::TYPES[$type]) . " para {$agency->names}: $" . number_format($price, 2) . '.');
+        if ($run) {
+            $this->activity($trip, "Va en la carrera de encomiendas de {$agency->names} de hoy: " . CourierRuns::money($price) . ' en total, en partes iguales.');
+            $this->runs->request((int) $agency->id, $date);
+        } else {
+            $this->activity($trip, 'Carrera de ' . strtolower(AgencyTrip::TYPES[$type]) . " para {$agency->names}: $" . number_format($price, 2) . '.');
+        }
 
         return $trip;
+    }
+
+    /** El viaje de encomiendas en el que entra. Si falla, la carrera se abre como una normal. */
+    private function runFor(Order $order, User $agency, string $date, float $normal): array
+    {
+        try {
+            return $this->runs->entering($order, (int) $agency->id, $date, $normal);
+        } catch (\Throwable $e) {
+            report($e);
+            return [];
+        }
     }
 
     /** La ruta activa de la orden (se crea si todavía no existe). Si falla, la carrera se abre igual. */
@@ -132,10 +169,10 @@ class AgencyTrips
         }
     }
 
-    private function close(AgencyTrip $trip, ?string $to, int $toId): AgencyTrip
+    private function close(AgencyTrip $trip, string $result, int $toId): AgencyTrip
     {
         $trip->update([
-            'result' => self::RESULTS[$to] ?? 'otro',
+            'result' => $result,
             'result_status_id' => $toId,
             'closed_at' => now(),
         ]);

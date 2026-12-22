@@ -180,7 +180,9 @@ class ClosureMatcher
             'matched_order_id' => $trip->order_id,
             'delivery_route_id' => $route?->id,
             // §41: el costo que la carrera ya tiene guardado; no se recalcula con el tarifario de hoy
-            'expected_cost' => $route && $route->calculation_status === OrderDeliveryRoute::CALCULATED ? $route->expected_cost : null,
+            // Las encomiendas del día son una sola carrera: el precio del viaje entero (ClosureReview::evaluateRun lo reparte)
+            'expected_cost' => $trip->courier_run !== null ? $trip->courier_run_usd
+                : ($route && $route->calculation_status === OrderDeliveryRoute::CALCULATED ? $route->expected_cost : null),
             'match_method' => $method,
             'match_status' => $status,
             'match_note' => null,

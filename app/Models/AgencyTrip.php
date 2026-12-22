@@ -8,17 +8,21 @@ use Illuminate\Database\Eloquent\Model;
 class AgencyTrip extends Model
 {
     public const TYPES = ['normal' => 'Entrega', 'reentrega' => 'Re-entrega', 'cambio' => 'Cambio'];
-    public const RESULTS = ['entregado' => 'Entregado', 'novedad' => 'Novedad', 'rechazado' => 'Rechazado', 'cancelado' => 'Cancelado', 'otro' => 'Otro'];
+    public const RESULTS = ['entregado' => 'Entregado', 'novedad' => 'Novedad', 'rechazado' => 'Rechazado', 'cancelado' => 'Cancelado', 'otro' => 'Otro',
+        'no_salio' => 'No salió']; // volvió sin salir con el cierre ya aprobado: no se anula
 
     protected $fillable = [
         'order_id', 'agency_id', 'delivery_route_id', 'deliverer_id', 'type', 'result', 'result_status_id', 'price_usd',
         'trip_date', 'started_at', 'closed_at', 'earning_id', 'voided_at', 'voided_by', 'void_reason',
         'rider_name', // .224: el motorizado de la agencia en esa carrera (Agencies\AgencyRiders)
         'agency_rider_id', // S6: el motorizado de la lista «Mis motorizados»
+        'courier_run', 'courier_run_usd', // la carrera conjunta de las encomiendas (Agencies\CourierRuns)
     ];
 
     protected $casts = [
         'price_usd' => 'float',
+        'courier_run' => 'integer',
+        'courier_run_usd' => 'float',
         'trip_date' => 'date:Y-m-d',
         'started_at' => 'datetime',
         'closed_at' => 'datetime',

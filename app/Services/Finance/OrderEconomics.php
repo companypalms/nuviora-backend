@@ -9,6 +9,7 @@ use App\Models\InventoryLot;
 use App\Models\OrderDeliveryRoute;
 use App\Models\OrderFinancial;
 use App\Models\Setting;
+use App\Services\Agencies\CourierRuns;
 use App\Services\Orders\CourierZone;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -235,6 +236,9 @@ class OrderEconomics
             ->whereIn('t.order_id', $ids)->whereNull('t.voided_at')
             ->get(['t.id', 't.order_id', 't.earning_id', 't.trip_date', 'r.calculation_status', 'r.expected_cost'])->groupBy('order_id');
         $tripIds = $trips->flatten(1)->pluck('id')->all();
+        // Las encomiendas del día van en una sola carrera: cada una, su parte
+        $runs = app(CourierRuns::class)->costs($tripIds);
+        $trips->flatten(1)->each(fn ($t) => $t->run = $runs[$t->id] ?? null);
         $tripEarningIds = array_flip($trips->flatten(1)->pluck('earning_id')->filter()->all());
         // §19: el costo aprobado de cada carrera en un cierre listo para pago o pagado
         $approved = $tripIds === [] ? collect() : DB::table('agency_closure_rows as cr')
@@ -343,7 +347,10 @@ class OrderEconomics
         $final = 0;
         $noCost = 0;
         foreach ($trips as $t) {
-            if (isset($approved[$t->id])) {
+            if ($t->run !== null) {
+                $delivery += $t->run['cost'];
+                $final += $t->run['final'] ? 1 : 0;
+            } elseif (isset($approved[$t->id])) {
                 $delivery += (float) $approved[$t->id];
                 $final++;
             } elseif ($t->calculation_status === OrderDeliveryRoute::CALCULATED && $t->expected_cost !== null) {
