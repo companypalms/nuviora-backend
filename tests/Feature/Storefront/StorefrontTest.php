@@ -3598,7 +3598,7 @@ describe('2B (revisión): volver del banco, lo guardado y el monto que vio', fun
     });
 
     it('el botón del paso 2 va sin el monto y el título «paga al recibirlo» no sale en el paso 2', function () {
-        expect(funcion2b($this->js, 'setButton'))->toContain("waiting || second ? '' : bs(x.total)")
+        expect(funcion2b($this->js, 'setButton'))->toContain("waiting || second || pro ? '' : bs(x.total)")
             ->and($this->js)->toContain("el('div', { class: 'nvf-title', text: t.title })")
             ->and(StorefrontRules::TEXTS['pay_amount_moved'])->not->toContain('nuestro equipo lo revisa');
     });

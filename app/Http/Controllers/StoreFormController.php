@@ -76,6 +76,10 @@ class StoreFormController extends Controller
             'kpis' => $kpis->current($ids),
             'base_url' => rtrim($request->getSchemeAndHttpHost(), '/'),
             'texts' => StorefrontRules::TEXTS,
+            // El estilo «Profesional»: de qué texto de siempre toma cada uno el suyo y cuáles se pueden dejar vacíos (la vista previa
+            // hace la misma cuenta que StorefrontRules::texts)
+            'text_from' => StorefrontRules::PRO_FROM,
+            'text_optional' => StorefrontRules::OPTIONAL_TEXTS,
             'colors' => StorefrontRules::COLORS,
             'formats' => StorefrontRules::CONTENT_FORMATS,
             'rate' => (float) \App\Models\Setting::get('rate_binance_usd', 0),
@@ -410,12 +414,15 @@ class StoreFormController extends Controller
             'font' => ['nullable', 'string', 'regex:/^[A-Za-z0-9 ]{2,60}$/'],
             'radius' => 'nullable|integer|min:0|max:30',
             'custom_css' => 'nullable|string|max:20000',
+            'style' => ['nullable', \Illuminate\Validation\Rule::in(StorefrontRules::STYLES)], // sin él (un panel de antes), no se toca
         ]);
-        $texts = array_filter(array_intersect_key($data['texts'], StorefrontRules::TEXTS), fn ($v) => is_string($v) && trim($v) !== '' );
-        $texts = array_filter($texts, fn ($v, $k) => $v !== StorefrontRules::TEXTS[$k], ARRAY_FILTER_USE_BOTH);
+        $texts = StorefrontRules::ownTexts($data['texts']);
         $colors = array_filter(array_intersect_key($data['colors'], StorefrontRules::COLORS), fn ($v, $k) => $v && strtoupper($v) !== StorefrontRules::COLORS[$k], ARRAY_FILTER_USE_BOTH);
         StorefrontDesign::updateOrCreate(['product_id' => $product->id], ['texts' => $texts ?: null, 'colors' => $colors ?: null,
             'font' => $data['font'] ?? null, 'radius' => $data['radius'] ?? null, 'custom_css' => $data['custom_css'] ?? null]);
+        if (isset($data['style'])) {
+            StorefrontCatalog::saveStyle((int) $product->id, $data['style']);
+        }
         StorefrontCatalog::refresh();
 
         return response()->json(['message' => 'Diseño guardado.', 'product' => $this->selected($product->fresh())]);
@@ -518,7 +525,7 @@ class StoreFormController extends Controller
             'page_price' => $page, 'warnings' => $warnings,
             'offers' => ProductOffer::where('product_id', $p->id)->orderBy('position')->orderBy('id')->get(['id', 'units', 'discount_pct', 'title', 'badge', 'is_default', 'is_active']),
             'design' => ['texts' => (object) ($design?->texts ?? []), 'colors' => (object) ($design?->colors ?? []), 'font' => $design?->font, 'radius' => $design?->radius,
-                'custom_css' => $design?->custom_css],
+                'custom_css' => $design?->custom_css, 'style' => StorefrontCatalog::style((int) $p->id)],
             // La estética (22/12/2026): la página que abre «Copiar los colores de mi landing» (null = el dueño la pega)
             'landing_url' => $this->landingUrl($p),
             'cities' => StorefrontCatalog::codCities($p->id),

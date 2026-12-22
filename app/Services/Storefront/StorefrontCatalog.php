@@ -352,12 +352,17 @@ class StorefrontCatalog
         // La venta extra: en cada lugar, lo del principal en los almacenes que también la tienen (places). Recién publicado, lo
         // guardado por el código de antes (30 segundos) no la trae: sin ella, como antes
         $extra = $base['extra'] ?? null;
+        // El estilo del formulario (dueño, 22/12/2026). Recién publicado, lo guardado por el código de antes no lo trae: el de siempre.
+        // En «Profesional», los títulos que arma el sistema van sin mayúsculas
+        $style = $base['style'] ?? 'classic';
+        $calm = $style === 'pro';
+        $shown = fn (string $n) => $calm ? $n : mb_strtoupper($n);
 
         return [
             'enabled' => $this->enabledFor($product, $s),
             'product' => ['id' => (string) $product->product_id, 'name' => $name, 'image' => $base['image']],
             'rate' => $rate,
-            'offers' => StorefrontRules::offers($price, $base['offers'], $rate, mb_strtoupper($name)),
+            'offers' => StorefrontRules::offers($price, $base['offers'], $rate, $shown($name), $calm),
             'variants' => $base['variants'],
             'cities' => $cities,
             // .172: sin stock en ninguna parte, el formulario no sale (y Releasit sigue escondido: nadie puede pedir). .242:
@@ -379,8 +384,9 @@ class StorefrontCatalog
             'cities_out' => $citiesOut,
             'courier_out' => $soldOut && $origin !== null && $courier === null ? ['city_id' => $origin] : null,
             'express' => $express,
-            // Nunca «Agotado»: recién publicado, lo que guardó el código de antes (30 segundos) no trae sus textos: los de entrada
-            'texts' => $never ? $base['texts'] + StorefrontRules::TEXTS : $base['texts'],
+            // Recién publicado, lo que guardó el código de antes (30 segundos) no trae los textos nuevos: los de entrada
+            'texts' => $base['texts'] + StorefrontRules::TEXTS,
+            'style' => $style,
             'colors' => $base['colors'],
             'font' => $base['font'],
             'radius' => $base['radius'],
@@ -392,7 +398,7 @@ class StorefrontCatalog
             'courier' => $courier,
             // La venta extra: la casilla antes del resumen (null = no tiene o está apagada)
             'extra' => $extra !== null ? ['id' => $extra['id'], 'name' => $extra['name'], 'image' => $extra['image']]
-                + StorefrontRules::extra($extra['price'], $extra, $rate, mb_strtoupper($extra['name'])) : null,
+                + StorefrontRules::extra($extra['price'], $extra, $rate, $shown($extra['name']), $calm) : null,
             // El formulario sin terminar (5A): si guarda el borrador (un servidor de antes no lo manda: la página no guarda nada)
             'abandoned' => ['on' => $s['abandoned_on']],
             // .242 (tienda-5): «Tu WhatsApp», para quien ya pagó con pago móvil y no puede enviar el formulario
@@ -648,6 +654,7 @@ class StorefrontCatalog
                 'font' => StorefrontRules::font($design?->font),
                 'radius' => $design?->radius ?? 10,
                 'css' => StorefrontRules::css($design?->custom_css),
+                'style' => self::style((int) $product->id),
                 'extra' => self::extraFor($product),
             ];
         });
@@ -824,6 +831,23 @@ class StorefrontCatalog
 
         return ['text' => StorefrontRules::hoursText($open, $close, $days) ?? 'en horario de oficina',
             'when' => StorefrontRules::whenText($now, StorefrontRules::nextOpening($now, $open, $days))];
+    }
+
+    /** El estilo del formulario de un producto: «pro» (Profesional) o «classic» (el de siempre). */
+    public static function style(int $productId): string
+    {
+        return StorefrontRules::styles(Setting::get(StorefrontRules::STYLES_SETTING))[$productId] ?? 'classic';
+    }
+
+    /** Guarda el estilo de un producto sin tocar el de los demás (dos guardados a la vez no se pisan). */
+    public static function saveStyle(int $productId, string $style): void
+    {
+        DB::transaction(function () use ($productId, $style) {
+            $row = Setting::where('key', StorefrontRules::STYLES_SETTING)->lockForUpdate()->first();
+            $styles = StorefrontRules::styles(json_decode((string) $row?->value, true));
+            unset($styles[$productId]);
+            Setting::set(StorefrontRules::STYLES_SETTING, (object) ($styles + ($style === 'pro' ? [$productId => 'pro'] : [])));
+        });
     }
 
     /** Después de cambiar ofertas o diseño, el formulario los toma enseguida. */

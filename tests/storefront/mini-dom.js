@@ -75,6 +75,7 @@ class Node {
   addEventListener(name, fn) { (this.on[name] ||= []).push(fn); }
   fire(name) { (this.on[name] || []).slice().forEach((fn) => fn({ type: name, preventDefault() {}, target: this })); }
   focus() { this.focused = true; }
+  select() {}
   scrollIntoView() {}
   getContext() { return { fillRect() {}, drawImage() {} }; }
   toDataURL() { return 'data:image/jpeg;base64,' + 'A'.repeat(200); }

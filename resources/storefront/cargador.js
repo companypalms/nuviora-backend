@@ -114,6 +114,15 @@
  * se vuelve a hacer la cuenta, ve la opción que sigue y toca otra vez el botón. Lo que quiso y no había en su ciudad se cuenta en
  * silencio. Apagado, «En testeo» o con un servidor de antes, nada de esto corre.
  */
+/*
+ * La marca (dueño, 22/12/2026: «se ve muy informal… debe parecer algo de una marca profesional»; «que tenga la opción de copiar
+ * todos los datos»; «el cliente debe saber qué va a pasar después de subir el comprobante»; ficha
+ * FICHA-FORMULARIO-MARCA-PROFESIONAL). En los dos estilos: en «Realiza tu pago», la cuenta (producto, Delivery Express y venta extra,
+ * con los números de totals(): siempre suma el total), «Copiar todos los datos» y «Qué pasa después», que sigue en «gracias» con el
+ * primer paso ya hecho. El estilo «Profesional» (cfg.style = pro, por producto): los mismos campos, pasos, eventos y envíos; cambia
+ * cómo se ve (el bloque de proCss, que va antes del estilo propio y pesa lo mismo que el de siempre: el del dueño sigue mandando) y
+ * los textos (proTexts). El de siempre se ve igual que antes en el paso 1.
+ */
 (function () {
   'use strict';
   if (window.__nuvioraForm) return;
@@ -480,19 +489,40 @@
   var STATES = ['Amazonas', 'Anzoátegui', 'Apure', 'Aragua', 'Barinas', 'Bolívar', 'Carabobo', 'Cojedes', 'Delta Amacuro', 'Distrito Capital',
     'Falcón', 'Guárico', 'La Guaira', 'Lara', 'Mérida', 'Miranda', 'Monagas', 'Nueva Esparta', 'Portuguesa', 'Sucre', 'Táchira', 'Trujillo',
     'Yaracuy', 'Zulia'];
-  function copy(text, button, labels) {
+  // said(true): copió; said(false): el navegador no dejó; said(null): ya pasó el «Copiado». El botón con dibujo cambia solo su letra
+  // (button._face)
+  function copy(text, button, labels, said) {
+    var face = button._face || button;
     // 2B (revisión): el lector de pantalla también oye «Copiado» (el botón tiene su propio nombre, que se cambia un momento)
+    if (button._name === undefined) button._name = button.getAttribute('aria-label');
     function ok() {
-      var name = button.getAttribute('aria-label');
-      button.textContent = labels[1];
-      if (name) button.setAttribute('aria-label', labels[1]);
-      setTimeout(function () { button.textContent = labels[0]; if (name) button.setAttribute('aria-label', name); }, 1500);
+      face.textContent = labels[1];
+      if (button._name) button.setAttribute('aria-label', labels[1]);
+      if (said) said(true);
+      clearTimeout(button._back);
+      button._back = setTimeout(function () {
+        face.textContent = labels[0];
+        if (button._name) button.setAttribute('aria-label', button._name);
+        if (said) said(null);
+      }, 1500);
+    }
+    // La forma vieja: también para el navegador de Instagram o Facebook, que a veces no deja la nueva
+    function old() {
+      var a = null, done = false;
+      try {
+        a = el('textarea', { text: text, readonly: true, style: 'position:fixed;top:0;left:0;opacity:0;font-size:16px' });
+        document.body.appendChild(a);
+        a.select();
+        if (a.setSelectionRange) a.setSelectionRange(0, text.length);
+        done = document.execCommand('copy') !== false;
+      } catch (e) { done = false; }
+      try { if (a && a.parentNode) a.parentNode.removeChild(a); button.focus({ preventScroll: true }); } catch (e) { /* nada */ }
+      if (done) ok(); else if (said) said(false);
     }
     try {
-      if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(ok, function () {});
-      var a = el('textarea', { text: text, style: 'position:fixed;opacity:0' });
-      document.body.appendChild(a); a.select(); document.execCommand('copy'); document.body.removeChild(a); ok();
-    } catch (e) { /* nada */ }
+      if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(ok, old);
+    } catch (e) { /* abajo, la forma vieja */ }
+    old();
   }
   /* La foto del comprobante, achicada (JPEG de hasta 1600 px): así sube rápido con datos móviles. 2B: si así todavía pesa más
      de lo que acepta el servidor (una captura muy larga), se prueba una vez más chica antes de decir que no sirve. */
@@ -895,6 +925,186 @@
   }
 
   /* ---------- el diseño ---------- */
+  // La cuenta, «Copiar todos los datos» y «Qué pasa después», en los dos estilos (solo el paso 2 y «gracias»)
+  var PLAIN_CSS =
+    '#nuviora-pedido .nvf-acct{margin:10px 0 8px;padding-top:8px;border-top:1px solid var(--nvf-border)}' +
+    '#nuviora-pedido .nvf-acct div{display:flex;justify-content:space-between;gap:12px;padding:3px 0}' +
+    '#nuviora-pedido .nvf-acct div span{min-width:0;overflow-wrap:anywhere}' +
+    '#nuviora-pedido .nvf-acct div b{font-weight:600;white-space:nowrap}' +
+    '#nuviora-pedido .nvf-acct .nvf-acct-total{border-top:1px solid var(--nvf-border);margin-top:6px;padding-top:8px;font-weight:700;font-size:16px}' +
+    '#nuviora-pedido .nvf-acct .nvf-acct-total b{font-weight:800}' +
+    '#nuviora-pedido .nvf-copy-all{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;margin-bottom:12px;padding:10px 6px;border:1.5px solid var(--nvf-link);' +
+    'border-radius:var(--nvf-radius);background:var(--nvf-bg);color:var(--nvf-link);font-size:15px;font-weight:700;cursor:pointer}' +
+    '#nuviora-pedido .nvf-copy-all svg{display:block;width:18px;height:18px;flex:none}' +
+    '#nuviora-pedido .nvf-copy-all:focus-visible{outline:3px solid var(--nvf-text);outline-offset:2px}' +
+    '#nuviora-pedido .nvf-next{margin:16px 0}' +
+    '#nuviora-pedido .nvf-next-title{font-weight:800;font-size:16px;color:var(--nvf-title);margin:0 0 12px}' +
+    '#nuviora-pedido .nvf-next-list{list-style:none;margin:0;padding:0;text-align:left;font-size:14px;line-height:1.45}' +
+    '#nuviora-pedido .nvf-next-list li{position:relative;margin:0;padding:0 0 14px 26px}' +
+    '#nuviora-pedido .nvf-next-list li:last-child{padding-bottom:0}' +
+    '#nuviora-pedido .nvf-next-list li::before{content:"";position:absolute;left:4px;top:4px;box-sizing:border-box;width:13px;height:13px;border-radius:50%;border:2px solid var(--nvf-link);background:var(--nvf-bg)}' +
+    '#nuviora-pedido .nvf-next-list li:not(:last-child)::after{content:"";position:absolute;left:10px;top:18px;bottom:-3px;width:1px;background:var(--nvf-border)}' +
+    '#nuviora-pedido .nvf-next-list li.is-done::before{background:var(--nvf-link)}' +
+    '#nuviora-pedido .nvf-next-list b{display:block;font-weight:700}' +
+    '#nuviora-pedido .nvf-done .nvf-next-list{max-width:320px;margin:18px auto 4px}';
+  // El estilo «Profesional». Cada regla cuelga de .is-pro con :where(), que no suma peso: gana a la de siempre por ir después y el
+  // estilo propio del dueño, que va al final, sigue ganando. En un teléfono viejo sin :where(), con .is-pro a secas (se ve igual)
+  function proAt() {
+    try {
+      if (typeof CSS !== 'undefined' && CSS.supports && !CSS.supports('selector(:where(a))')) return '.is-pro';
+    } catch (e) { /* uno nuevo */ }
+    return ':where(.is-pro)';
+  }
+  // Las esquinas: 8 px como mucho en campos y botones y 12 en la tarjeta (una y media vez); las del dueño, si son menores
+  function proRadius(radius) {
+    var r = Math.min(8, Math.max(0, typeof radius === 'number' ? radius : 10));
+    return { field: r, card: Math.min(12, Math.round(r * 1.5)) };
+  }
+  function proCss(c) {
+    var v = c.colors, r = proRadius(c.radius);
+    // el borde de los campos se ve un poco más que las líneas
+    var line = parseColor(v.border) && parseColor(v.text) ? mix(v.border, v.text, 0.2) : v.border;
+    return ('@.is-pro{--nvf-radius:' + r.field + 'px;--nvf-card:' + r.card + 'px;--nvf-line:' + line + ';padding:20px 18px 22px;border:1px solid var(--nvf-border);border-radius:var(--nvf-card);' +
+      'box-shadow:0 1px 2px rgba(20,38,61,.05);line-height:1.5;font-size:15px;font-weight:400;text-align:left;max-width:480px;overflow:hidden}' +
+      // el avance: dos barras
+      '& .nvf-bar{display:flex;gap:8px;list-style:none;margin:0 0 16px;padding:0;font-size:13px;line-height:1.5;color:var(--nvf-label)}' +
+      '& .nvf-bar li{flex:1;margin:0;padding:8px 0 0;border-top:3px solid var(--nvf-border)}' +
+      '& .nvf-bar li.is-on{border-color:var(--nvf-link);color:var(--nvf-text);font-weight:600}' +
+      '& .nvf-bar li.is-done{border-color:var(--nvf-link)}' +
+      '& .nvf-title,& .nvf-p2-title{color:var(--nvf-text);font-weight:600;font-size:20px;line-height:1.3;text-align:left;text-transform:none;margin:0}' +
+      '& .nvf-headline{color:var(--nvf-label);font-size:13.5px;margin-top:2px}' +
+      '& .nvf-sep{height:0;margin:20px -18px;border-top:1px solid var(--nvf-border)}' +
+      '& .nvf-strip{display:flex;gap:12px;align-items:center;margin:20px -18px;padding:14px 18px;background:var(--nvf-sum);border:solid var(--nvf-border);border-width:1px 0}' +
+      '& .nvf-strip img{width:52px;height:52px;object-fit:cover;border-radius:var(--nvf-radius);border:1px solid var(--nvf-border);flex:none}' +
+      '& .nvf-strip div{flex:1;min-width:0;overflow-wrap:anywhere}' +
+      '& .nvf-strip b{display:block;font-weight:600;font-size:14.5px;line-height:1.35}' +
+      '& .nvf-strip small{display:block;font-size:13.5px;color:var(--nvf-label)}' +
+      '& .nvf-strip strong{font-weight:600;white-space:nowrap}' +
+      // los títulos de cada bloque
+      '& .nvf-step{display:none}' +
+      '& .nvf-step.is-kept,& .nvf-h{display:block;color:var(--nvf-text);font-weight:600;font-size:16px;line-height:1.5;margin:0 0 12px}' +
+      '& .nvf-step-n{display:none}' +
+      // los campos: el nombre siempre arriba, sin dibujos
+      '& .nvf-row,& .nvf-pm .nvf-row{display:block;margin:0 0 14px}' +
+      '& .nvf-row>label:first-child,& .nvf-sub{display:block;color:var(--nvf-text);font-weight:500;font-size:14px;line-height:1.5;margin:0 0 6px}' +
+      '& .nvf-sub.nvf-h{font-weight:600;font-size:16px;margin-bottom:12px}' +
+      '& .nvf-req,& .nvf-ico{display:none}' +
+      '& .nvf-box{border-color:var(--nvf-line);border-radius:var(--nvf-radius)}' +
+      '& .nvf-box input,& .nvf-box select{height:48px;padding:0 14px;font-size:16px;font-weight:400;line-height:1.3}' +
+      '& .nvf-box select{padding-right:38px;text-overflow:ellipsis}' +
+      '& .nvf-box input::placeholder{color:var(--nvf-label);opacity:.85}' +
+      '& .nvf-box:focus-within{border-color:var(--nvf-link);box-shadow:0 0 0 1px var(--nvf-link)}' +
+      '& .nvf-box.is-bad{border-color:var(--nvf-err)}' +
+      '& .nvf-box.is-bad:focus-within{box-shadow:0 0 0 1px var(--nvf-err)}' +
+      '& .nvf-err,& .nvf-pm .nvf-row .nvf-err{margin-top:6px}' +
+      '& .nvf-wait{border:0;padding:0;font-size:13.5px;text-align:left}' +
+      '& .nvf-notice{border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);background:var(--nvf-sum);padding:12px 14px;font-size:14px;line-height:1.5}' +
+      '& .nvf-branch>.nvf-notice-ok{border:0;padding:0;background:none;color:var(--nvf-label);font-size:13.5px}' +
+      '& .nvf-hint{margin:-6px 0 12px;font-size:13.5px}' +
+      '& .nvf-office-addr{text-transform:none;font-size:13.5px;margin:-4px 0 12px}' +
+      '& .nvf-link{text-decoration:none;font-weight:600;font-size:14px;min-height:44px;margin:0}' +
+      '& .nvf-link:hover,& .nvf-link:focus-visible{text-decoration:underline}' +
+      // las ofertas, cómo paga y la empresa: opciones pegadas, con una sola línea entre ellas
+      '& .nvf-offers{gap:0;margin-bottom:16px}' +
+      '& .nvf-ships{gap:0;margin-bottom:0}' +
+      '& .nvf-offer,& label.nvf-ship{position:relative;align-items:flex-start;gap:12px;margin:-1px 0 0;padding:14px;border:1px solid var(--nvf-border);border-radius:0;background:var(--nvf-bg)}' +
+      '& .nvf-offer:first-child,& label.nvf-ship:first-child{margin-top:0;border-top-left-radius:var(--nvf-radius);border-top-right-radius:var(--nvf-radius)}' +
+      '& .nvf-offer:last-child,& label.nvf-ship:last-child{border-bottom-left-radius:var(--nvf-radius);border-bottom-right-radius:var(--nvf-radius)}' +
+      '& .nvf-offer.is-on,& label.nvf-ship.is-on{z-index:1;border-color:var(--nvf-on);background:var(--nvf-on-bg);box-shadow:none}' +
+      '& .nvf-offer:focus-within,& label.nvf-ship:focus-within{z-index:2;outline:2px solid var(--nvf-on);outline-offset:1px}' +
+      '& .nvf-offer{align-items:center;flex-wrap:nowrap}' +
+      '& .nvf-offer img{width:48px;height:48px;border-radius:var(--nvf-radius)}' +
+      '& .nvf-offer-title{font-weight:600;font-size:14.5px;line-height:1.35;text-transform:none;overflow-wrap:anywhere}' +
+      '& .nvf-badge{font-weight:500;font-size:12px;border-radius:4px}' +
+      '& .nvf-price{flex:none;font-weight:600;font-size:15px}' +
+      '& .nvf-saving{display:block;margin:0;font-weight:500;font-size:12.5px}' +
+      '& label.nvf-ship:not(.is-on) .nvf-dot,& .nvf-dot{width:20px;height:20px;margin-top:1px;border:1.5px solid var(--nvf-label);background:var(--nvf-bg)}' +
+      '& label.nvf-ship.is-on .nvf-dot{border:6px solid var(--nvf-on)}' +
+      '& .nvf-ship span:nth-child(2){font-weight:600}' +
+      '& .nvf-ship small{font-size:13.5px;font-weight:400;opacity:1;color:var(--nvf-label)}' +
+      '& .nvf-companies{gap:8px}' +
+      '& .nvf-company{border:1px solid var(--nvf-line);padding:12px 14px}' +
+      '& .nvf-company svg{color:var(--nvf-link)}' +
+      '& .nvf-company b{font-weight:600;font-size:15px}' +
+      '& .nvf-company small{font-weight:400;font-size:13.5px;color:var(--nvf-label)}' +
+      '& .nvf-company.is-on{border-color:var(--nvf-on);box-shadow:none}' +
+      // el Delivery Express y la venta extra: una casilla y su precio
+      '& .nvf-express,& .nvf-extra{align-items:flex-start;gap:12px;margin:0;padding:16px 0 0;border:0;border-radius:0;background:none}' +
+      '& .nvf-extra{padding:0 0 20px}' +
+      '& .nvf-express input,& .nvf-extra input,& .nvf-same input{width:22px;height:22px;margin:0;accent-color:var(--nvf-link)}' +
+      '& .nvf-express:focus-within,& .nvf-extra:focus-within{outline:0}' +
+      '& .nvf-express>div,& .nvf-extra-main{flex:1;min-width:0;font-size:15px;overflow-wrap:anywhere}' +
+      '& .nvf-express b,& .nvf-extra b{font-weight:600}' +
+      '& .nvf-express small,& .nvf-extra small{margin-top:0;font-size:13.5px;font-weight:400;text-transform:none;color:var(--nvf-label)}' +
+      '& .nvf-express strong,& .nvf-extra strong{font-weight:600;white-space:nowrap}' +
+      '& .nvf-extra strong{display:block;margin-top:2px}' +
+      // la cuenta
+      '& .nvf-sum{margin:0;padding:0;border-radius:0;background:none}' +
+      '& .nvf-acct{margin:0;padding:0;border:0}' +
+      '& .nvf-sum div,& .nvf-acct div{justify-content:space-between;gap:12px;padding:4px 0;font-size:14.5px;line-height:1.5}' +
+      '& .nvf-sum div b,& .nvf-acct div b{font-weight:400;white-space:nowrap}' +
+      '& .nvf-sum .nvf-total,& .nvf-acct .nvf-acct-total{border-top:1px solid var(--nvf-border);margin-top:8px;padding-top:12px;font-size:18px;font-weight:600}' +
+      '& .nvf-sum .nvf-total b,& .nvf-acct .nvf-acct-total b{font-weight:600}' +
+      // el botón y lo de abajo
+      '& .nvf-btn{min-height:54px;margin-top:16px;padding:12px 18px;border-radius:var(--nvf-radius);box-shadow:none;gap:10px}' +
+      '& .nvf-btn b{font-weight:600;font-size:16.5px;line-height:1.35}' +
+      '& .nvf-btn small{font-weight:400;font-size:13.5px;margin-top:0}' +
+      '& .nvf-btn svg{display:block;width:18px;height:18px;flex:none}' +
+      '& .nvf-btn:focus-visible{outline-offset:-5px;outline-color:var(--nvf-btn-text)}' +
+      '& .nvf-msg:not(:empty){margin-top:12px;text-align:left}' +
+      '& .nvf-msg:empty{margin:0}' +
+      '& .nvf-checks{list-style:none;margin:14px 0 0;padding:0;font-size:13.5px;color:var(--nvf-label)}' +
+      '& .nvf-checks li{display:flex;gap:8px;margin:0;padding:3px 0;text-align:left;font-size:13.5px}' +
+      '& .nvf-checks svg{width:18px;height:18px;flex:none;margin-top:1px;color:var(--nvf-link)}' +
+      '& .nvf-under{margin-top:10px;text-align:center;font-size:13.5px;color:var(--nvf-label)}' +
+      // «Realiza tu pago»
+      '& .nvf-p2-sum{border:0;border-radius:0;margin:0;padding:0;font-size:13.5px;line-height:1.5;color:var(--nvf-label)}' +
+      '& .nvf-p2-sum .nvf-acct{color:var(--nvf-text)}' +
+      '& .nvf-p2-sum .nvf-p2-where{margin-top:8px}' +
+      '& .nvf-p2-sum .nvf-link{margin:0 0 -12px}' +
+      '& .nvf-p2-sum+.nvf-notice{margin:16px 0 0}' +
+      '& .nvf-pm{border:0;border-radius:0;background:none;margin:0;padding:0}' +
+      '& .nvf-data{border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);padding:14px 14px 4px}' +
+      '& .nvf-copy-all{border-radius:var(--nvf-radius);font-weight:600}' +
+      '& .nvf-pm-row{gap:12px;padding:9px 0;border-top:1px solid var(--nvf-border)}' +
+      '& .nvf-data[data-ready="0"] .nvf-pm-row{border-top:0}' +
+      '& .nvf-pm-row span small{font-size:12.5px;line-height:1.5;color:var(--nvf-label)}' +
+      '& .nvf-pm-row b,& .nvf-pay2 .nvf-pm-amount b{display:block;font-weight:600;font-size:15.5px;line-height:1.4;color:var(--nvf-text)}' +
+      '& .nvf-copy,& .nvf-pay2 .nvf-copy{display:flex;align-items:center;gap:6px;min-height:44px;padding:0 4px;border:0;border-radius:4px;background:none;color:var(--nvf-link);font-weight:600;font-size:14px}' +
+      '& .nvf-pm-row .nvf-copy span{flex:none;font-size:14px}' +
+      '& .nvf-copy svg{display:block;width:18px;height:18px}' +
+      '& .nvf-pm-note{font-size:13.5px;margin:12px 0 0}' +
+      '& .nvf-data .nvf-pm-note{margin:4px 0 10px}' +
+      '& .nvf-pm-alert{font-weight:500;margin:12px 0 0}' +
+      '& .nvf-upload{justify-content:flex-start;gap:12px;margin:0 0 16px;padding:14px;border:1.5px solid var(--nvf-line);border-radius:var(--nvf-radius);font-weight:600;text-align:left}' +
+      '& .nvf-upload svg{display:block;width:24px;height:24px;color:var(--nvf-link)}' +
+      '& .nvf-upload small{display:block;font-weight:400;font-size:13.5px;color:var(--nvf-label)}' +
+      '& .nvf-upload.is-bad{border-color:var(--nvf-err)}' +
+      '& .nvf-preview{margin:-4px 0 16px;font-size:14px}' +
+      '& .nvf-preview img{border-radius:var(--nvf-radius)}' +
+      '& .nvf-pm>.nvf-err{margin:-8px 0 14px}' +
+      '& .nvf-pm .nvf-row{margin:0}' +
+      '& .nvf-same,& .nvf-pm .nvf-row .nvf-same{gap:12px;min-height:44px;margin:4px 0 0;font-size:15px;font-weight:400;color:var(--nvf-text)}' +
+      '& .nvf-next{margin:20px -18px;padding:20px 18px;background:var(--nvf-sum);border:solid var(--nvf-border);border-width:1px 0}' +
+      '& .nvf-next-title{color:var(--nvf-text);font-weight:600}' +
+      '& .nvf-next-list b{font-weight:600}' +
+      '&.is-pay .nvf-btn{margin-top:0}' +
+      // el WhatsApp (el de quien no pudo enviar y el de «gracias»)
+      '& .nvf-contact-box{text-align:left}' +
+      '& .nvf-contact,&.nvf-done a{box-sizing:border-box;display:flex;align-items:center;justify-content:center;min-height:54px;margin:0;padding:12px 18px;border-radius:var(--nvf-radius);background:#1B7F4B;color:#fff;font-weight:600;font-size:16.5px;line-height:1.35;text-align:center}' +
+      '& .nvf-contact{min-height:48px;margin-top:12px;font-size:15px}' +
+      // «gracias»
+      '&.nvf-done{padding:20px 18px}' +
+      '&.nvf-done h3{color:var(--nvf-text);font-family:inherit;font-weight:600;font-size:20px;line-height:1.3;letter-spacing:normal;text-transform:none;margin:0}' +
+      '&.nvf-done p{margin:0 0 16px}' +
+      '&.nvf-done .nvf-done-sub{margin:4px 0 0;font-size:13.5px}' +
+      '&.nvf-done a+.nvf-done-sub{margin-top:10px}' +
+      '&.nvf-done .nvf-next-list{max-width:none;margin:0}' +
+      '& .nvf-ok{display:grid;place-items:center;width:44px;height:44px;margin-bottom:14px;border-radius:50%;background:#E6F3EC;color:#1B7F4B}' +
+      '& .nvf-ok svg{width:24px;height:24px}' +
+      '@media (max-width:340px){& .nvf-offer{flex-wrap:wrap}& .nvf-saving{display:inline-block;margin-left:8px}& .nvf-strip{flex-wrap:wrap}}'
+    ).replace('@.is-pro', '#nuviora-pedido ' + proAt().replace(')', '') .replace(':where(', '') ).replace(/&(?=[\s.])/g, '#nuviora-pedido ' + proAt());
+  }
   // Si se cambia aquí, cambia también en el panel (storeForm.ts, previewCss)
   function css(c) {
     var v = c.colors;
@@ -1072,6 +1282,7 @@
       '@media (max-width:340px){' +
       // en los más angostos, el precio de la oferta va abajo del nombre
       '#nuviora-pedido .nvf-offer{flex-wrap:wrap;row-gap:4px}#nuviora-pedido .nvf-price{flex:1 0 100%}#nuviora-pedido .nvf-saving{display:inline-block;margin-left:8px}}' +
+      PLAIN_CSS + (c.style === 'pro' ? proCss(c) : '') +
       '#nuviora-pedido .nvf-flat{margin:0 auto;border:0;box-shadow:none}' +
       (c.css || '');
   }
@@ -1090,8 +1301,29 @@
     id: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm5 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4 17h8c0-2-1.8-3-4-3s-4 1-4 3zm10-7v2h6v-2h-6zm0 4v2h4v-2h-4z"/></svg>',
     camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
     lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>',
     truck: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h11v9H3zM14 9h4l3 3v3h-7"/><circle cx="7" cy="17" r="1.8"/><circle cx="17" cy="17" r="1.8"/></svg>'
   };
+
+  // «Profesional»: sus textos en el lugar de los de siempre, y ninguno con emoji (tampoco los que cambió el dueño; sus palabras
+  // quedan). El mensaje de WhatsApp con los datos no se toca: va a otra parte
+  var PRO_TEXTS = { title: 'pro_title', phone_label: 'pro_phone_label', phone_placeholder: 'pro_phone_placeholder', where_label: 'pro_where_label',
+    address_label: 'pro_address_label', address_placeholder: 'pro_address_placeholder', reference_placeholder: 'pro_reference_placeholder',
+    pay_cod: 'pro_pay_cod', pay_cod_note: 'pro_pay_cod_note', pay_now: 'pro_pay_now', pay_now_note: 'pro_pay_now_note', express_note: 'pro_express_note',
+    button: 'pro_button', button_note: 'pro_button_cod', button_note_advisor: 'pro_button_advisor', continue_button: 'pro_continue', continue_note: 'pro_no_charge',
+    footnote: 'pro_support', step_pay: 'pro_pay_title', pm_title: 'pro_copy_title', receipt_button: 'pro_photo', thanks_title: 'pro_thanks_title',
+    thanks_prepaid_title: 'pro_thanks_prepaid_title', error_extra: 'extra_gone' }; // el de siempre nombra «CONFIRMAR PEDIDO»
+  function noEmoji(s) {
+    return String(s).replace(/[\uD83C-\uD83E][\uDC00-\uDFFF]|[\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]/g, '').replace(/ {2,}/g, ' ').trim();
+  }
+  function proTexts(own) {
+    var out = {};
+    Object.keys(own).forEach(function (k) { out[k] = typeof own[k] === 'string' && k !== 'send_contact_message' ? noEmoji(own[k]) : own[k]; });
+    var from = Object.assign({}, out);
+    Object.keys(PRO_TEXTS).forEach(function (k) { if (typeof from[PRO_TEXTS[k]] === 'string') out[k] = from[PRO_TEXTS[k]]; });
+    return out;
+  }
 
   /* ---------- el formulario ---------- */
   // .169 (dueño, 2026-11-21: "primero coloque su nombre y apellido, su número de contacto y después… su estado… y
@@ -1100,6 +1332,10 @@
   // entrega y el pago: a domicilio (al recibir o ahora) o por encomienda (ahora o con una asesora).
   function render(mount) {
     var t = cfg.texts;
+    // El estilo «Profesional» (un servidor de antes no lo manda: el de siempre)
+    var pro = cfg.style === 'pro' && typeof t.pro_title === 'string';
+    cfg.style = pro ? 'pro' : 'classic';
+    if (pro) t = proTexts(t);
     var pay = cfg.pay || {};
     var courierCfg = cfg.courier && cfg.courier.companies && cfg.courier.companies.length ? cfg.courier : null;
     // where = { kind: 'cod', id, name } (delivery) o { kind: 'courier', state } (encomienda); payment = cod, pago_movil o asesora
@@ -1135,28 +1371,34 @@
     // El formulario sin terminar (5A): el borrador (lo que ya tiene el servidor, cuándo salió, el que espera, el motivo del bloqueo
     // y si el pedido va en camino)
     var draft = { on: !PREVIEW && !!(cfg.abandoned && cfg.abandoned.on), last: '', at: 0, timer: null, blocked: null, done: false, sending: false };
-    if (cfg.font) document.head.appendChild(el('link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(cfg.font) + ':wght@400;600;700;800&display=swap' }));
+    if (cfg.font) document.head.appendChild(el('link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(cfg.font) + ':wght@' + (pro ? '400;500;600' : '400;600;700;800') + '&display=swap' }));
     document.head.appendChild(el('style', { id: 'nvf-style', text: css(cfg) }));
 
-    var form = el('form', { class: 'nvf', novalidate: true, 'aria-label': t.title });
+    var form = el('form', { class: 'nvf' + (pro ? ' is-pro' : ''), novalidate: true, 'aria-label': t.title });
+    // «Profesional»: la línea entre un bloque y otro (en el de siempre no hay)
+    function sep(parent) { return pro ? (parent || form).appendChild(el('div', { class: 'nvf-sep', 'aria-hidden': 'true' })) : null; }
+    function icon(name) { return el('span', { 'aria-hidden': 'true', html: ICONS[name] }); }
     // 2B (revisión): el título no va en el paso 2 (el de siempre dice «paga al recibirlo»): ahí arriba queda solo el avance
-    form.appendChild(el('div', { class: 'nvf-title', text: t.title }));
+    var titleNode = form.appendChild(el('div', { class: 'nvf-title', text: t.title }));
+    var headline = pro ? form.appendChild(el('div', { class: 'nvf-headline', hidden: true })) : null; // la entrega y el pago, en una línea (proHeadline)
     // 2B: «① Tus datos ── ② Realiza tu pago», solo para quien paga por adelantado
     var progress = null;
     if (twoReady) {
-      progress = form.appendChild(el('ol', { class: 'nvf-progress nvf-p2keep', hidden: true }));
+      progress = el('ol', { class: (pro ? 'nvf-bar' : 'nvf-progress') + ' nvf-p2keep', hidden: true });
+      if (pro) form.insertBefore(progress, titleNode); else form.appendChild(progress);
       // el «✓» del paso 1 es un dibujo: el lector de pantalla oye «(listo)»
       progress._done = el('span', { class: 'nvf-sr', text: ' (listo)', hidden: true });
-      progress._one = progress.appendChild(el('li', null, [el('span', { class: 'nvf-step-n', 'aria-hidden': 'true', text: '1' }), el('span', { text: t.step_data }), progress._done]));
-      progress.appendChild(el('li', { class: 'nvf-progress-line', 'aria-hidden': 'true' }));
-      progress._two = progress.appendChild(el('li', null, [el('span', { class: 'nvf-step-n', 'aria-hidden': 'true', text: '2' }), el('span', { text: t.step_pay })]));
+      progress._one = progress.appendChild(el('li', null, [el('span', { class: 'nvf-step-n', 'aria-hidden': 'true', text: '1' }), el('span', { text: (pro ? '1. ' : '') + t.step_data }), progress._done]));
+      if (!pro) progress.appendChild(el('li', { class: 'nvf-progress-line', 'aria-hidden': 'true' }));
+      progress._two = progress.appendChild(el('li', null, [el('span', { class: 'nvf-step-n', 'aria-hidden': 'true', text: '2' }), el('span', { text: pro ? '2. ' + t.pro_step_pay : t.step_pay })]));
     }
     // El formulario sin terminar: «Ya tenemos tu pedido WEB-12…» si vuelve con su código y ya pidió
     var recoverNote = form.appendChild(el('div', { class: 'nvf-notice nvf-notice-ok nvf-recover-note', role: 'status', hidden: true }));
     var stepN = 0;
-    function step(text) {
+    // kept: en «Profesional» los títulos de los pasos no salen (los separan las líneas), salvo el de elegir la oferta
+    function step(text, kept) {
       stepN++;
-      return form.appendChild(el('div', { class: 'nvf-step' }, [el('span', { class: 'nvf-step-n', 'aria-hidden': 'true', text: String(stepN) }), el('span', { text: text })]));
+      return form.appendChild(el('div', { class: 'nvf-step' + (kept && pro ? ' is-kept' : '') }, [el('span', { class: 'nvf-step-n', 'aria-hidden': 'true', text: String(stepN) }), el('span', { text: text })]));
     }
     var expBox = null;
 
@@ -1187,8 +1429,15 @@
       size.addEventListener('change', function () { if (!soldSize()) { state.sizeWanted = size.value ? Number(size.value) : null; cause = 'size'; refreshStock(); update(); } });
     }
     var manyOffers = cfg.offers.length > 1;
+    // «Profesional»: con una sola oferta, qué está pidiendo, arriba (en el de siempre, una sola oferta no sale)
+    if (pro && !manyOffers) {
+      var only = cfg.offers[0];
+      form.appendChild(el('div', { class: 'nvf-strip' }, [cfg.product && cfg.product.image ? el('img', { src: cfg.product.image, alt: '' }) : null,
+        el('div', null, [el('b', { text: productName(only) }), el('small', { text: only.units + (only.units === 1 ? ' unidad' : ' unidades')
+          + (only.saving_bs ? ' · ' + fill(t.saving, { ahorro: bs(only.saving_bs) }) : '') })]), el('strong', { text: bs(only.price_bs) })]));
+    } else sep();
     if (manyOffers) {
-      step(t.step_offer);
+      step(t.step_offer, true);
       form.appendChild(offers);
       if (size) form.appendChild(row('size', t.size_label, null, size, true));
     }
@@ -1196,6 +1445,7 @@
     var cause = null, went = { kind: null, id: null };
     var wayNote = never() ? el('div', { class: 'nvf-notice nvf-offer-note', role: 'status', hidden: true }) : null;
     if (wayNote && manyOffers) form.appendChild(wayNote);
+    if (manyOffers) sep();
 
     // Paso: sus datos, con su estado o ciudad (de ahí sale cómo le llega)
     step(t.step_data);
@@ -1235,7 +1485,7 @@
       return { node: node, input: input, value: value };
     }
     function choices(parent, list) {
-      var box = parent.appendChild(el('div', { 'data-field': 'pay' }, [el('div', { class: 'nvf-sub', text: t.pay_label })]));
+      var box = parent.appendChild(el('div', { 'data-field': 'pay' }, [el('div', { class: 'nvf-sub' + (pro ? ' nvf-h' : ''), text: t.pay_label })]));
       var group = box.appendChild(el('div', { class: 'nvf-ships', role: 'radiogroup', 'aria-label': t.pay_label }));
       list.forEach(function (n) { group.appendChild(n.node); });
       list.box = box; // .242: en testeo, donde no hay stock se esconde (solo al recibir)
@@ -1251,7 +1501,7 @@
       extraBox = el('label', { class: 'nvf-extra', hidden: true }, [extraInput,
         cfg.extra.image ? el('img', { src: cfg.extra.image, alt: '', loading: 'lazy' }) : null,
         el('div', { class: 'nvf-extra-main' }, [
-          el('div', { html: escapeHtml(fill(t.extra_box, { titulo: cfg.extra.title, precio: xPrice })).replace(escapeHtml(xPrice), '<b>' + escapeHtml(xPrice) + '</b>') }),
+          pro ? el('div', null, [el('b', { text: noEmoji(cfg.extra.title) }), el('strong', { text: '+ ' + xPrice })]) : el('div', { html: escapeHtml(fill(t.extra_box, { titulo: cfg.extra.title, precio: xPrice })).replace(escapeHtml(xPrice), '<b>' + escapeHtml(xPrice) + '</b>') }),
           cfg.extra.saving_bs ? el('small', { text: fill(t.saving, { ahorro: bs(cfg.extra.saving_bs) }) }) : null
         ])
       ]);
@@ -1266,7 +1516,8 @@
     var codBox = form.appendChild(el('div', { class: 'nvf-branch', hidden: true }));
     var codNotice = codBox.appendChild(el('div', { class: 'nvf-notice nvf-notice-ok' }));
     codBox.appendChild(row('address', t.address_label, 'pin', f.address, true));
-    codBox.appendChild(row('reference', null, 'pin', f.reference, false));
+    codBox.appendChild(row('reference', pro ? t.pro_reference_label : null, 'pin', f.reference, false));
+    var codSep = sep(codBox); // «Profesional»: solo si debajo hay algo (update)
     var codXSlot = codBox.appendChild(el('div')); // la venta extra
     if (extraBox) codXSlot.appendChild(extraBox);
     var codPay = pay.prepaid ? choices(codBox, [choice('pay', 'cod', t.pay_cod, t.pay_cod_note), choice('pay', 'pago_movil', t.pay_now, t.pay_now_note)]) : [];
@@ -1275,7 +1526,8 @@
     var codPmSlot = codBox.appendChild(el('div'));
     if (cfg.express) {
       var expInput = el('input', { type: 'checkbox', name: 'express' });
-      expBox = el('label', { class: 'nvf-express' }, [expInput, el('div', null, [
+      expBox = pro ? el('label', { class: 'nvf-express' }, [expInput, el('div', null, [el('b', { text: t.pro_express }), el('small', { text: t.express_note })]),
+        el('strong', { text: '+ ' + bs(cfg.express.bs) })]) : el('label', { class: 'nvf-express' }, [expInput, el('div', null, [
         el('div', { html: escapeHtml(fill(t.express_title, { precio: bs(cfg.express.bs) })).replace(/(Delivery Express)/, '<b>$1</b>') }),
         el('small', { text: t.express_note })
       ])]);
@@ -1328,6 +1580,7 @@
       c.rPhoneRow = courierBox.appendChild(row('recipient_phone', t.courier_phone_label, 'phone', c.rPhone, false));
       c.rNameRow.hidden = true;
       c.rPhoneRow.hidden = true;
+      sep(courierBox);
       courierXSlot = courierBox.appendChild(el('div')); // la venta extra
       courierPay = choices(courierBox, [choice('cpay', 'pago_movil', t.pay_courier_now, t.pay_courier_now_note)].concat(pay.advisor
         ? [choice('cpay', 'asesora', t.pay_advisor, t.pay_advisor_note)] : []));
@@ -1427,24 +1680,50 @@
     // En 2 pasos se suman los 3 pasos para pagar y el teléfono desde donde pagó (con «Es mi mismo WhatsApp»)
     if (pay.prepaid || courierCfg || never()) {
       pm = { box: el('div', { class: 'nvf-pm', hidden: true, 'data-field': 'receipt' }) };
+      // «Profesional»: su título y los datos en un recuadro; en el de siempre, todo suelto en el mismo de siempre
+      if (pro) pm.box.appendChild(el('div', { class: 'nvf-h', text: '1. ' + t.pm_title }));
+      pm.data = pro ? pm.box.appendChild(el('div', { class: 'nvf-data', 'data-ready': '0' })) : pm.box;
+      // «Copiar todos los datos» (la marca, 22/12/2026): sale cuando ya cargó la cuenta (showAccount)
+      pm.allText = el('span', { text: t.copy_all });
+      pm.all = pm.data.appendChild(el('button', { type: 'button', class: 'nvf-copy-all', hidden: true }, [icon('copy'), pm.allText]));
+      pm.all._face = pm.allText;
+      pm.all.addEventListener('click', function () { if (state.account) copy(allData(), pm.all, [t.copy_all, t.pm_copied], pm.said); });
       pm.amount = el('b');
-      pm.amountCopy = el('button', { type: 'button', class: 'nvf-copy', text: t.pm_copy, 'aria-label': t.pm_copy + ' ' + t.pm_amount });
-      pm.box.appendChild(el('div', { class: 'nvf-pm-row nvf-pm-amount' }, [el('span', null, [el('small', { text: t.pm_amount }), pm.amount]), pm.amountCopy]));
-      pm.amountCopy.addEventListener('click', function () { copy(String(totals().total || ''), pm.amountCopy, [t.pm_copy, t.pm_copied]); });
+      pm.amountCopy = copyButton(t.pm_amount);
+      pm.data.appendChild(el('div', { class: 'nvf-pm-row nvf-pm-amount' }, [el('span', null, [el('small', { text: t.pm_amount }), pm.amount]), pm.amountCopy]));
+      pm.amountCopy.addEventListener('click', function () { copy(amountToCopy(), pm.amountCopy, [t.pm_copy, t.pm_copied], pm.said); });
+      // lo que oye el lector de pantalla al copiar y, si el navegador no deja, el aviso (los datos siguen a la vista)
+      pm.heard = el('div', { class: 'nvf-sr', role: 'status' });
+      pm.noCopy = el('div', { class: 'nvf-pm-alert', role: 'alert', hidden: true });
+      pm.said = function (good) {
+        pm.heard.textContent = good ? t.pm_copied : '';
+        if (good === null) return;
+        pm.noCopy.textContent = good ? '' : t.copy_failed || '';
+        pm.noCopy.hidden = good || !t.copy_failed;
+      };
+      if (!pro) { pm.box.appendChild(pm.heard); pm.box.appendChild(pm.noCopy); }
       pm.changed = pm.box.appendChild(el('div', { class: 'nvf-pm-alert', role: 'alert', hidden: true })); // el B3
       pm.moved = pm.box.appendChild(el('div', { class: 'nvf-pm-alert', role: 'status', hidden: true })); // volvió y el monto ya es otro
-      pm.box.appendChild(el('div', { class: 'nvf-pm-title', text: t.pm_title }));
-      pm.rows = pm.box.appendChild(el('div', null, [el('div', { class: 'nvf-pm-note', text: t.pm_loading })]));
-      if (twoReady) {
+      if (!pro) pm.box.appendChild(el('div', { class: 'nvf-pm-title', text: t.pm_title }));
+      pm.rows = pm.data.appendChild(el('div', null, [el('div', { class: 'nvf-pm-note', text: t.pm_loading })]));
+      if (pro) {
+        pm.box.appendChild(pm.heard);
+        pm.box.appendChild(pm.noCopy);
+        if (keepsData) pm.box.appendChild(el('div', { class: 'nvf-pm-note', text: t.pay_step_2 })); // «Vuelve a esta página: tus datos quedan guardados…»
+        sep(pm.box);
+        pm.box.appendChild(el('div', { class: 'nvf-h', text: '2. ' + t.pro_photo_title }));
+      } else if (twoReady) {
         pm.steps = pm.box.appendChild(el('ol', { class: 'nvf-pm-steps', hidden: true }, [el('li', { text: t.pay_step_1 }),
           keepsData ? el('li', { text: t.pay_step_2 }) : null, el('li', { text: t.pay_step_3 })]));
       }
       pm.file = el('input', { type: 'file', accept: 'image/*', name: 'receipt', 'aria-label': t.receipt_label });
       pm.uploadText = el('span', { text: t.receipt_button });
-      pm.upload = pm.box.appendChild(el('label', { class: 'nvf-upload' }, [pm.file, el('span', { 'aria-hidden': 'true', html: ICONS.camera }), pm.uploadText]));
+      pm.upload = pm.box.appendChild(el('label', { class: 'nvf-upload' }, [pm.file, el('span', { 'aria-hidden': 'true', html: ICONS.camera }),
+        pro ? el('span', null, [pm.uploadText, el('small', { text: t.pro_photo_note })]) : pm.uploadText]));
       pm.preview = pm.box.appendChild(el('div', { class: 'nvf-preview', hidden: true }));
       pm.err = pm.box.appendChild(el('div', { class: 'nvf-err', role: 'alert' }));
       pm.note = pm.box.appendChild(el('div', { class: 'nvf-pm-note', text: t.receipt_note }));
+      if (pro) pm.note.hidden = true; // va debajo de «Confirmar mi pedido» (payNoteBelow)
       pm.file.addEventListener('change', function () {
         var file = pm.file.files && pm.file.files[0];
         touched('receipt');
@@ -1505,7 +1784,7 @@
       if (PREVIEW) {
         state.account = { id: null, details: [{ label: 'Banco', value: '0102 · Banco de Venezuela' }, { label: 'Teléfono', value: '0414-000-0000' },
           { label: 'Cédula', value: 'V-00.000.000' }] };
-        pm.rows.innerHTML = '';
+        pm.rows.textContent = '';
         showAccount(state.account);
         pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: 'Vista previa: son datos de muestra. En tu landing sale la cuenta del día.' }));
         return;
@@ -1526,10 +1805,64 @@
     }
     function showAccount(account) {
       account.details.forEach(function (d) {
-        var b = el('button', { type: 'button', class: 'nvf-copy', text: t.pm_copy, 'aria-label': t.pm_copy + ' ' + d.label });
-        b.addEventListener('click', function () { copy(d.value, b, [t.pm_copy, t.pm_copied]); });
+        var b = copyButton(d.label);
+        b.addEventListener('click', function () { copy(d.value, b, [t.pm_copy, t.pm_copied], pm.said); });
         pm.rows.appendChild(el('div', { class: 'nvf-pm-row' }, [el('span', null, [el('small', { text: d.label }), el('b', { text: d.value })]), b]));
       });
+      pm.all.hidden = !t.copy_all; // (recién publicado, sin su texto no sale)
+      if (pro) pm.data.setAttribute('data-ready', '1');
+    }
+    // El «Copiar» de un dato; en «Profesional», con su dibujo (que se queda cuando dice «Copiado»)
+    function copyButton(what) {
+      var b = el('button', { type: 'button', class: 'nvf-copy', 'aria-label': t.pm_copy + ' ' + what });
+      if (!pro) { b.textContent = t.pm_copy; return b; }
+      b.appendChild(icon('copy'));
+      b._face = b.appendChild(el('span', { text: t.pm_copy }));
+      return b;
+    }
+    function amountToCopy() { return String(totals().total || ''); }
+    // Todo lo del pago móvil para pegarlo en un chat o en las notas: cada dato en su línea y el monto como lo copia su botón
+    function allData() {
+      var lines = ['Pago móvil'].concat(state.account.details.map(function (d) { return d.label + ': ' + d.value; }));
+      if (amountToCopy()) lines.push('Monto: ' + amountToCopy());
+      return lines.join('\n');
+    }
+    function productName(o) { return (cfg.product && cfg.product.name) || o.title; }
+    function times(name, n) { return name + '\u00a0×\u00a0' + n; } // «Cervimax × 1», sin que el número se vaya solo a otra línea
+    function sizeTitle() {
+      var v = size && size.value ? cfg.variants.filter(function (x) { return String(x.id) === size.value; })[0] : null;
+      return v ? ', talla ' + v.title : '';
+    }
+
+    /* ---------- «Qué pasa después» (la marca, 22/12/2026) ---------- */
+    // rows: [[título, detalle], …]; done: el primero ya pasó
+    function stepList(rows, done) {
+      return el('ol', { class: 'nvf-next-list' }, rows.map(function (x, i) {
+        return el('li', { class: done && !i ? 'is-done' : '' }, [el('b', { text: x[0] }), done && !i ? el('span', { class: 'nvf-sr', text: '(listo) ' }) : null, el('span', { text: x[1] })]);
+      }));
+    }
+    // Quien pagó: a domicilio se lo llevamos; por encomienda lo retira en la oficina de la empresa que eligió
+    function arrives() {
+      return kind() === 'courier' ? [fill(t.next_courier, { empresa: state.company || t.place_courier }), t.next_courier_note] : [t.next_home, t.next_home_note];
+    }
+    function nextSteps() {
+      if (!p2 || !p2.next) return;
+      var last = arrives();
+      if (p2.next._last === last[0]) return; // solo si cambia (el lector de pantalla)
+      p2.next._last = last[0];
+      if (p2.next.lastChild !== p2.next.firstChild) p2.next.removeChild(p2.next.lastChild);
+      p2.next.appendChild(stepList([[t.next_receipt, t.next_receipt_note], [t.next_check, t.next_check_note], last], false));
+    }
+    // En «gracias», con el primero ya hecho. Con una asesora o en un pedido repetido no sale: ya lo dice su texto. Al recibir, sin
+    // decir nunca si hay o no en su ciudad
+    function doneSteps(res, paid, advisor, preview) {
+      if (res.duplicate || advisor || typeof t.done_receipt !== 'string') return null;
+      if (paid) {
+        return stepList([[t.done_receipt, fill(t.done_receipt_note, { monto: bs(totals().total) })],
+          pro && !res.after_hours ? [t.pro_thanks_check, t.pro_thanks_check_note] : [t.next_check, t.next_check_note], arrives()], true);
+      }
+      return stepList([[t.done_order, fill(t.done_order_note, { pedido: res.order })]].concat(res.whatsapp || preview ? [[t.done_confirm, t.done_confirm_note]] : [],
+        [[t.next_home, t.done_home_note]]), true);
     }
 
     // Paso: confirmar (el resumen y el botón)
@@ -1539,20 +1872,35 @@
     var p2 = null;
     if (twoReady && pm) {
       p2 = form.appendChild(el('div', { class: 'nvf-pay2 nvf-p2keep', hidden: true, tabindex: '-1', role: 'region', 'aria-label': t.step_pay }));
+      if (pro) { p2.appendChild(el('div', { class: 'nvf-p2-title', text: t.step_pay })); sep(p2); }
       p2.sum = p2.appendChild(el('div', { class: 'nvf-p2-sum' }));
       p2.what = p2.sum.appendChild(el('div'));
-      p2.where = p2.sum.appendChild(el('div'));
-      p2.back = p2.sum.appendChild(el('button', { type: 'button', class: 'nvf-link' }, [el('span', { 'aria-hidden': 'true', text: '« ' }), t.back_button]));
+      if (pro) p2.what.hidden = true; // lo dice la primera línea de la cuenta
+      // La cuenta (la marca, 22/12/2026: «está mostrando un monto distinto»): de dónde sale el total, con los números de totals()
+      p2.acct = el('div', { class: 'nvf-acct' });
+      p2.lines = ['item', 'express', 'extra', 'total'].map(function (k) {
+        var n = p2.acct.appendChild(el('div', { class: k === 'total' ? 'nvf-acct-total' : '' }, [el('span'), el('b')]));
+        return { node: n, label: n.firstChild, value: n.lastChild };
+      });
+      if (pro) p2.sum.appendChild(p2.acct);
+      p2.where = p2.sum.appendChild(el('div', { class: 'nvf-p2-where' }));
+      if (!pro) p2.sum.appendChild(p2.acct);
+      p2.back = p2.sum.appendChild(el('button', { type: 'button', class: 'nvf-link' }, [pro ? null : el('span', { 'aria-hidden': 'true', text: '« ' }), t.back_button]));
       p2.back.addEventListener('click', function () { if (state.stage === 2) paso2('cambiar_datos'); leavePay(); });
       p2.maybe = p2.appendChild(el('div', { class: 'nvf-notice', role: 'status', hidden: true })); // «Puede que tu pedido ya haya entrado»
+      sep(p2);
       p2.pmSlot = p2.appendChild(el('div'));
+      // Antes de «Confirmar»: qué pasa cuando suba su comprobante
+      if (typeof t.next_title === 'string') p2.next = p2.appendChild(el('div', { class: 'nvf-next' }, [el('div', { class: 'nvf-next-title', text: t.next_title })]));
     }
+    sep();
     var sub = el('b'), exp = el('b'), total = el('b'), shipLabel = el('span', { text: t.delivery });
     var expRow = el('div', null, ['Delivery Express', exp]);
+    var subName = null; // «Profesional»: el producto y cuántos, en vez de «Subtotal»
     var xSum = el('b');
-    var xRow = el('div', null, [t.extra_sum, xSum]);
+    var xRow = el('div', null, [pro && cfg.extra ? el('span', { text: times(cfg.extra.name, cfg.extra.units) }) : t.extra_sum, xSum]);
     form.appendChild(el('div', { class: 'nvf-sum' }, [
-      el('div', null, [t.subtotal, sub]), el('div', null, [shipLabel, el('b', { text: t.shipping_price })]), expRow, xRow,
+      el('div', null, [pro ? (subName = el('span')) : t.subtotal, sub]), el('div', null, [shipLabel, el('b', { text: t.shipping_price })]), expRow, xRow,
       el('div', { class: 'nvf-total' }, [t.total, total])
     ]));
     // 2B: ya subió la foto de su pago y ahora eligió pagar al recibir (o con una asesora): se le dice
@@ -1564,13 +1912,24 @@
     var btnLabel = document.createTextNode(t.button + ' · ');
     var btnNote = el('small', { text: t.button_note });
     var btn = el('button', { type: 'submit', class: 'nvf-btn nvf-p2keep' }, [el('span', null, [el('b', null, [btnLabel, btnTotal]), btnNote]),
-      el('span', { 'aria-hidden': 'true', html: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>' })]);
+      pro ? null : el('span', { 'aria-hidden': 'true', html: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>' })]);
+    var btnLock = pro ? btn.insertBefore(icon('lock'), btn.firstChild) : null; // el candado, en «Confirmar mi pedido» del pago
     form.appendChild(btn);
     // 2B: debajo de «CONTINUAR AL PAGO»: «En el siguiente paso ves los datos para pagar. Aún no se te cobra nada.»
-    var contNote = form.appendChild(el('div', { class: 'nvf-cont-note', hidden: true, text: t.continue_note || '' }));
+    var contNote = pro ? el('li', { hidden: true }, [icon('check'), el('span', { text: t.continue_note })])
+      : form.appendChild(el('div', { class: 'nvf-cont-note', hidden: true, text: t.continue_note || '' }));
     var msg = el('div', { class: 'nvf-msg nvf-p2keep', role: 'alert' });
     form.appendChild(msg);
-    form.appendChild(el('div', { class: 'nvf-foot nvf-p2keep', text: t.footnote }));
+    // «Profesional»: lo que da confianza, con un ✓ cada cosa (la garantía, solo si el dueño la escribió); y en el paso 2, la frase de
+    // siempre de quién valida el pago
+    var payNoteBelow = pro ? form.appendChild(el('div', { class: 'nvf-under nvf-p2keep', hidden: true, text: t.receipt_note })) : null;
+    if (pro) {
+      form.appendChild(el('ul', { class: 'nvf-checks' }, [contNote].concat([t.pro_guarantee, t.footnote].filter(Boolean).map(function (x) {
+        return el('li', null, [icon('check'), el('span', { text: x })]);
+      }))));
+    } else {
+      form.appendChild(el('div', { class: 'nvf-foot nvf-p2keep', text: t.footnote }));
+    }
 
     f.where.addEventListener('change', function () { if (String(f.where.value).indexOf('x:') === 0) soldWhere(); else pickWhere(); });
     // auto: lo eligió la página (su lugar recuperado con «Terminar mi pedido»), no el cliente: no cuenta lugar:*
@@ -2151,6 +2510,8 @@
       }
       codPay.concat(courierPay).forEach(function (n) { n.node.classList.toggle('is-on', n.value === p); n.input.checked = n.value === p; });
       if (codPay.box) codPay.box.hidden = !canPayNow();
+      if (codSep) codSep.hidden = !((codPay.box && !codPay.box.hidden) || expBox || (extraBox && !extraBox.hidden));
+      if (headline) proHeadline(k);
       if (payNote) payNote.hidden = !(k === 'cod' && state.payment === 'pago_movil' && p === 'cod');
       // 2B: con pago móvil, el pago va en su propio paso; si deja de pagar ahora, vuelve al paso 1 (un solo paso, como siempre)
       var two = twoStep();
@@ -2172,6 +2533,7 @@
       if (p2) p2.hidden = !(two && state.stage === 2);
       shipLabel.textContent = k === 'courier' ? t.courier_shipping : t.delivery;
       var x = totals();
+      if (subName) subName.textContent = times(productName(x.offer), x.offer.units);
       sub.textContent = bs(x.sub);
       exp.textContent = bs(x.exp);
       expRow.style.display = x.exp ? '' : 'none';
@@ -2197,6 +2559,17 @@
       if (two) paySummary();
       setButton();
     }
+    // «Profesional»: la línea debajo del título, que siempre sea cierta: «Delivery gratis. Tú eliges cómo pagar.» solo si puede elegir;
+    // si su pedido se paga al recibir, o va por encomienda, lo dice. Si el dueño la dejó vacía, no sale
+    function proHeadline(k) {
+      var o = cfg.offers[state.offer];
+      var home = k ? k === 'cod' : cfg.cities.length > 0;
+      var choose = !!pay.prepaid && (k ? canPayNow() : cfg.cities.some(function (x) { return enough(x.stock, o.units, sizeId()); }));
+      if (!k && home && !choose && pay.prepaid && never() && courierCfg && enough(courierCfg.stock, o.units, sizeId())) home = false;
+      var text = !t.pro_sub ? '' : !home ? fill(t.pro_sub_courier, { empresa: courierCfg ? courierCfg.companies.join(' o ') : t.place_courier }) : choose ? t.pro_sub : t.pro_sub_cod;
+      if (headline.textContent !== text) headline.textContent = text;
+      headline.hidden = !text;
+    }
     // 2B: el pago móvil en 2 pasos (con los textos nuevos; el de un servidor de antes sigue en uno)
     function twoStep() { return !!(twoReady && pm && p2 && kind() && paying() === 'pago_movil'); }
     // El B3: el total de ahora no es el que tenía cuando subió la foto
@@ -2213,14 +2586,17 @@
       var second = twoStep() && state.stage === 2;
       var x = totals();
       var waiting = state.checking ? t.continue_checking : state.sending ? t.button_sending : null;
-      btnLabel.nodeValue = waiting ? waiting : first ? t.continue_button + ' · ' : second ? t.button : t.button + ' · ';
-      btnTotal.textContent = waiting || second ? '' : bs(x.total);
+      // en «Profesional» el botón va sin el monto: está justo arriba, en el total
+      btnLabel.nodeValue = waiting ? waiting : (first ? t.continue_button : t.button) + (second || pro ? '' : ' · ');
+      btnTotal.textContent = waiting || second || pro ? '' : bs(x.total);
+      if (btnLock) btnLock.hidden = !second || !!waiting;
       btnNote.textContent = p === 'pago_movil' ? t.button_note_prepaid : p === 'asesora' ? t.button_note_advisor : t.button_note;
-      btnNote.hidden = first || !!waiting;
+      btnNote.hidden = first || !!waiting || (pro && p === 'pago_movil');
       contNote.hidden = !first;
       btn.disabled = state.checking || state.sending;
       // (revisión) con «Puede que tu pedido ya haya entrado» a la vista, lo único que se ofrece es escribirnos
       btn.hidden = !!(second && p2 && !p2.maybe.hidden);
+      if (payNoteBelow) payNoteBelow.hidden = !second || btn.hidden;
     }
     function busy(on) { state.sending = on; setButton(); }
     // Lo que se lee arriba del pago: su oferta (y talla) y dónde lo recibe
@@ -2236,6 +2612,17 @@
         var lugar = !w ? '' : w.kind === 'cod' ? w.name + (addr ? ': ' + addr : '') : [state.company ? state.company + (office ? ': ' + office : '') : office, w.state].filter(Boolean).join(', ');
         p2.what.textContent = fill(t.pay_summary, { oferta: oferta, talla: variant ? ', talla ' + variant.title : '' });
         p2.where.textContent = fill(t.pay_summary_where, { lugar: lugar });
+        // la cuenta: cada línea sale solo si suma algo
+        var line = function (i, show, label, amount) {
+          p2.lines[i].node.hidden = !show;
+          p2.lines[i].label.textContent = label;
+          p2.lines[i].value.textContent = bs(amount);
+        };
+        line(0, true, times(productName(x.offer), x.offer.units) + sizeTitle(), x.sub);
+        line(1, !!x.exp, 'Delivery Express', x.exp);
+        line(2, !!x.extra, cfg.extra ? times(cfg.extra.name, cfg.extra.units) : '', x.extra);
+        line(3, true, t.pay_total || t.total, x.total);
+        nextSteps();
       } catch (e) { /* nada */ }
     }
     function escapeHtml(s) { return String(s).replace(/[&<>"']/g, function (ch) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]; }); }
@@ -2945,7 +3332,7 @@
       if (!progress) return;
       var two = state.stage === 2;
       progress._one.className = two ? 'is-done' : 'is-on';
-      progress._one.firstChild.textContent = two ? '✓' : '1';
+      progress._one.firstChild.textContent = two && !pro ? '✓' : '1';
       progress._done.hidden = !two;
       progress._two.className = two ? 'is-on' : '';
       if (two) { progress._two.setAttribute('aria-current', 'step'); progress._one.removeAttribute('aria-current'); }
@@ -3133,15 +3520,26 @@
       var text = res.duplicate ? fill(res.changed ? t.repeat_changed_text : t.repeat_text, { pedido: res.order })
         : (paid ? (res.after_hours ? fill(t.thanks_prepaid_closed, { horario: res.hours || '', cuando: res.when || '' }) : t.thanks_prepaid_open)
           : (advisor ? t.thanks_advisor : t.thanks_text));
-      var box = el('div', { class: 'nvf-done' + (isFlat(form) ? ' nvf-flat' : ''), role: 'status' }, [
-        el('h3', { text: fill(paid ? t.thanks_prepaid_title : t.thanks_title, { pedido: res.order }) }),
-        el('p', { text: text }),
-        res.whatsapp && (res.duplicate ? res.changed : (paid || advisor)) ? el('p', { class: 'nvf-done-sub', text: t.thanks_go_whatsapp }) : null
+      // La marca (22/12/2026): «Qué pasa después», con lo primero ya hecho. Quien pagó en horario lo lee ahí («Profesional»: su texto de
+      // siempre va en el segundo paso); fuera de horario se queda el texto con el horario
+      var steps = doneSteps(res, paid, advisor, preview);
+      var title = paid ? t.thanks_prepaid_title : t.thanks_title;
+      var go = res.whatsapp && (res.duplicate ? res.changed : (paid || advisor)) ? el('p', { class: 'nvf-done-sub', text: t.thanks_go_whatsapp }) : null;
+      var box = el('div', { class: 'nvf-done' + (pro ? ' is-pro' : '') + (isFlat(form) ? ' nvf-flat' : ''), role: 'status' }, [
+        pro ? el('div', { class: 'nvf-ok', 'aria-hidden': 'true', html: ICONS.check }) : null,
+        el('h3', { text: fill(title, { pedido: res.order }) }),
+        pro && String(title).indexOf('{pedido}') < 0 ? el('div', { class: 'nvf-done-sub', text: fill(t.pro_thanks_order, { pedido: res.order }) }) : null,
+        pro ? sep(el('div')) : null,
+        pro && paid && steps && !res.after_hours ? null : el('p', { text: text }),
+        steps,
+        pro ? null : go
       ]);
       if (res.whatsapp) {
+        if (pro) sep(box);
         var a = el('a', { href: res.whatsapp, rel: 'noopener', text: t.thanks_button });
         a.addEventListener('click', function () { goWhatsapp(res); });
         box.appendChild(a);
+        if (pro && go) box.appendChild(go);
       }
       form.parentNode.replaceChild(box, form);
       root = box;

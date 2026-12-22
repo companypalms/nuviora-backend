@@ -345,7 +345,87 @@ final class StorefrontRules
         'pay_receipt_kept' => 'Ya subiste la foto de tu pago móvil. Si ya pagaste, elige pagar ahora con pago móvil para enviarla con tu pedido.',
         // Lo envió hace más de 30 minutos y no le llegó la respuesta: no se envía otra vez (sería otro pedido); el WhatsApp de la regla 83
         'pay_maybe_sent' => 'Puede que tu pedido ya haya entrado. Para no hacerlo dos veces, escríbenos por WhatsApp y te decimos si ya lo tenemos.',
+        // La cuenta, «Copiar todos» y «Qué pasa después» (dueño, 22/12/2026: «que tenga la opción de copiar todos los datos»; «el
+        // cliente debe saber qué va a pasar después de subir el comprobante»). En los dos estilos. Nada que no sea cierto: la
+        // encomienda no se «lleva», se retira; y al recibir no se habla de comprobante
+        'pay_total' => 'Total a pagar',
+        'copy_all' => 'Copiar todos los datos',
+        'copy_failed' => 'Tu teléfono no dejó copiar. Los datos están aquí: mantén presionado cada uno para copiarlo.',
+        'next_title' => 'Qué pasa después',
+        'next_receipt' => 'Recibimos tu comprobante',
+        'next_receipt_note' => 'Te damos el número de tu pedido.',
+        'next_check' => 'Nuestro equipo valida tu pago',
+        'next_check_note' => 'Te lo confirmamos por WhatsApp.',
+        'next_home' => 'Te llevamos tu pedido',
+        'next_home_note' => 'Al recibir no pagas nada más.',
+        'next_courier' => 'Enviamos tu pedido por {empresa}',
+        'next_courier_note' => 'Lo retiras en la oficina que elegiste.',
+        'done_receipt' => 'Comprobante recibido',
+        'done_receipt_note' => '{monto} por pago móvil.',
+        'done_order' => 'Pedido recibido',
+        'done_order_note' => 'Tu número de pedido es {pedido}.',
+        'done_confirm' => 'Confirmas por WhatsApp',
+        'done_confirm_note' => 'El mensaje ya va escrito: solo tienes que enviarlo.',
+        'done_home_note' => 'Pagas cuando lo recibes.',
+        // El estilo «Profesional» (dueño, 22/12/2026: «debe parecer algo de una marca profesional»): los suyos, sin emoji ni
+        // mayúsculas. Los que tienen uno de siempre que dice lo mismo toman el que cambió el dueño (PRO_FROM)
+        'pro_title' => 'Completa tu pedido',
+        'pro_sub' => 'Delivery gratis. Tú eliges cómo pagar.',
+        'pro_sub_cod' => 'Delivery gratis. Pagas al recibir.',
+        'pro_sub_courier' => 'Envío gratis por {empresa}. Se paga antes de enviarlo.',
+        'pro_guarantee' => '',
+        'pro_support' => 'Te atendemos por WhatsApp',
+        'pro_no_charge' => 'Aún no se te cobra nada',
+        'pro_continue' => 'Continuar al pago',
+        'pro_button' => 'Confirmar mi pedido',
+        'pro_button_cod' => 'Pagas al recibir',
+        'pro_button_advisor' => 'Pagas con una asesora',
+        'pro_phone_label' => 'WhatsApp',
+        'pro_phone_placeholder' => '0412 000 0000',
+        'pro_where_label' => 'Estado o ciudad',
+        'pro_address_label' => 'Dirección',
+        'pro_address_placeholder' => 'Urbanización, calle y casa',
+        'pro_reference_label' => 'Punto de referencia',
+        'pro_reference_placeholder' => 'Por ejemplo, frente a la plaza',
+        'pro_pay_cod' => 'Al recibir',
+        'pro_pay_cod_note' => 'Pagas cuando te lo entreguen',
+        'pro_pay_now' => 'Pago móvil ahora',
+        'pro_pay_now_note' => 'Al recibir no pagas nada más',
+        'pro_express' => 'Delivery Express',
+        'pro_express_note' => 'Tu pedido sale primero',
+        'pro_step_pay' => 'Tu pago',
+        'pro_pay_title' => 'Realiza tu pago móvil',
+        'pro_copy_title' => 'Copia los datos y paga desde tu banco',
+        'pro_photo_title' => 'Sube tu comprobante',
+        'pro_photo' => 'Elegir la foto',
+        'pro_photo_note' => 'La captura que te dio tu banco',
+        'pro_thanks_title' => 'Recibimos tu pedido',
+        'pro_thanks_prepaid_title' => 'Recibimos tu pedido y tu comprobante',
+        'pro_thanks_order' => 'Pedido {pedido}',
+        'pro_thanks_check' => 'Estamos validando tu pago',
+        'pro_thanks_check_note' => 'En unos minutos te confirmamos por WhatsApp.',
     ];
+
+    /** El estilo del formulario de cada producto (dueño, 22/12/2026): el de siempre o el «Profesional». */
+    public const STYLES = ['classic', 'pro'];
+
+    /** Los productos con el estilo «Profesional»: {"<id>": "pro"}, en su propia fila de ajustes (sin migración). Falta = el de siempre. */
+    public const STYLES_SETTING = 'storefront_styles';
+
+    /** Los textos que se pueden dejar vacíos a propósito: esa línea no sale (los demás, vacíos, vuelven al de siempre). */
+    public const OPTIONAL_TEXTS = ['pro_sub', 'pro_guarantee', 'pro_support'];
+
+    /**
+     * «Profesional»: el texto de siempre que dice lo mismo. Si el dueño lo cambió en ese producto y no tocó el de «Profesional», se
+     * respeta el suyo. El título no (el suyo suele ser el de la oferta, con mayúsculas y emoji): tiene su propio campo.
+     */
+    public const PRO_FROM = ['pro_support' => 'footnote', 'pro_no_charge' => 'continue_note', 'pro_continue' => 'continue_button', 'pro_button' => 'button',
+        'pro_button_cod' => 'button_note', 'pro_button_advisor' => 'button_note_advisor', 'pro_phone_label' => 'phone_label',
+        'pro_phone_placeholder' => 'phone_placeholder', 'pro_where_label' => 'where_label', 'pro_address_label' => 'address_label',
+        'pro_address_placeholder' => 'address_placeholder', 'pro_reference_label' => 'reference_placeholder', 'pro_pay_cod' => 'pay_cod',
+        'pro_pay_cod_note' => 'pay_cod_note', 'pro_pay_now' => 'pay_now', 'pro_pay_now_note' => 'pay_now_note', 'pro_express_note' => 'express_note',
+        'pro_pay_title' => 'step_pay', 'pro_copy_title' => 'pm_title', 'pro_photo' => 'receipt_button', 'pro_thanks_title' => 'thanks_title',
+        'pro_thanks_prepaid_title' => 'thanks_prepaid_title', 'pro_thanks_check_note' => 'thanks_prepaid_open'];
 
     /** Los colores del formulario de Releasit del dueño; cada producto puede cambiar los suyos. */
     public const COLORS = ['title' => '#1A73E8', 'button' => '#0A6CFF', 'button_text' => '#FFFFFF', 'background' => '#FFFFFF', 'text' => '#333333',
@@ -492,10 +572,13 @@ final class StorefrontRules
         return $out;
     }
 
-    /** .242 (tienda-4): el título de una oferta como lo ve el cliente (sin título, «LLEVA 2 SOLO BRILLO»), igual que offers(). */
-    public static function offerTitle(?string $title, int $units, string $name): string
+    /**
+     * .242 (tienda-4): el título de una oferta como lo ve el cliente (sin título, «LLEVA 2 SOLO BRILLO»), igual que offers(). Con
+     * $calm (el estilo «Profesional»), sin mayúsculas: «Lleva 2 Solo Brillo».
+     */
+    public static function offerTitle(?string $title, int $units, string $name, bool $calm = false): string
     {
-        return trim((string) $title) ?: ($units === 1 ? "LLEVA 1 {$name}" : "LLEVA {$units} {$name}");
+        return trim((string) $title) ?: ($calm ? 'Lleva' : 'LLEVA') . " {$units} {$name}";
     }
 
     /**
@@ -816,18 +899,18 @@ final class StorefrontRules
      * @param list<array{id: int, units: int, discount_pct: float, title: ?string, badge: ?string, is_default: bool, is_active: bool}> $offers
      * @return list<array{id: ?int, units: int, title: string, badge: ?string, is_default: bool, price_usd: float, price_bs: ?int, saving_bs: ?int}>
      */
-    public static function offers(float $price, array $offers, ?float $rate, string $name): array
+    public static function offers(float $price, array $offers, ?float $rate, string $name, bool $calm = false): array
     {
         $list = array_values(array_filter($offers, fn ($o) => ($o['is_active'] ?? true) && (int) $o['units'] >= 1));
         if ($list === []) {
             $list = [['id' => null, 'units' => 1, 'discount_pct' => 0.0, 'title' => null, 'badge' => null, 'is_default' => true]];
         }
-        $out = array_map(function ($o) use ($price, $rate, $name) {
+        $out = array_map(function ($o) use ($price, $rate, $name, $calm) {
             $usd = self::offerUsd($price, (int) $o['units'], (float) $o['discount_pct']);
             $full = round($price * (int) $o['units'], 2);
 
             return ['id' => $o['id'] !== null ? (int) $o['id'] : null, 'units' => (int) $o['units'],
-                'title' => self::offerTitle($o['title'] ?? null, (int) $o['units'], $name),
+                'title' => self::offerTitle($o['title'] ?? null, (int) $o['units'], $name, $calm),
                 'badge' => trim((string) ($o['badge'] ?? '')) ?: null, 'is_default' => (bool) ($o['is_default'] ?? false), 'price_usd' => $usd,
                 'price_bs' => $rate !== null ? self::bs($usd, $rate) : null,
                 'saving_bs' => $rate !== null && $full > $usd ? self::bs($full, $rate) - self::bs($usd, $rate) : null];
@@ -850,7 +933,7 @@ final class StorefrontRules
      * @param array{units: int, discount_pct: float, title: ?string} $e
      * @return array{units: int, title: string, price_usd: float, price_bs: ?int, saving_bs: ?int}
      */
-    public static function extra(float $price, array $e, ?float $rate, string $name): array
+    public static function extra(float $price, array $e, ?float $rate, string $name, bool $calm = false): array
     {
         $units = max(1, (int) $e['units']);
         $pct = min(90, max(0, (float) $e['discount_pct']));
@@ -859,7 +942,8 @@ final class StorefrontRules
         $pctText = str_replace('.', ',', rtrim(rtrim(number_format($pct, 2, '.', ''), '0'), '.'));
 
         return ['units' => $units,
-            'title' => trim((string) ($e['title'] ?? '')) ?: "AGREGA {$units} {$name}" . ($pct > 0 ? " CON {$pctText} % DE DESCUENTO" : ''),
+            'title' => trim((string) ($e['title'] ?? '')) ?: ($calm ? "Agrega {$units} {$name}" . ($pct > 0 ? " con {$pctText} % de descuento" : '')
+                : "AGREGA {$units} {$name}" . ($pct > 0 ? " CON {$pctText} % DE DESCUENTO" : '')),
             'price_usd' => $usd, 'price_bs' => $rate !== null ? self::bs($usd, $rate) : null,
             'saving_bs' => $rate !== null && $full > $usd ? self::bs($full, $rate) - self::bs($usd, $rate) : null];
     }
@@ -1179,13 +1263,37 @@ final class StorefrontRules
         return ['landing_site' => $landing ?: $page, 'referring_site' => $referrer, 'source_name' => 'nuviora_form'];
     }
 
-    /** Los textos del formulario de un producto: los suyos sobre los de siempre (lo vacío vuelve al de siempre). */
+    /** Los productos con «Profesional», limpios (lo que no se entiende, fuera). @return array<int, string> */
+    public static function styles(mixed $raw): array
+    {
+        return array_filter(is_array($raw) ? $raw : [], fn ($v, $k) => $v === 'pro' && (int) $k > 0, ARRAY_FILTER_USE_BOTH);
+    }
+
+    /**
+     * Los textos propios que se guardan: sin los iguales a los de siempre (salvo uno de «Profesional» que tapa el que tomaría de
+     * PRO_FROM) y con los OPTIONAL_TEXTS que dejó vacíos a propósito.
+     */
+    public static function ownTexts(array $texts): array
+    {
+        $texts = array_map(fn ($v) => is_string($v) ? $v : '', array_intersect_key($texts, self::TEXTS));
+        $own = array_filter($texts, fn ($v, $k) => trim($v) !== '' && $v !== self::TEXTS[$k], ARRAY_FILTER_USE_BOTH);
+
+        return array_filter($texts, fn ($v, $k) => isset($own[$k])
+            || (trim($v) === '' ? in_array($k, self::OPTIONAL_TEXTS, true) && self::TEXTS[$k] !== '' : isset($own[self::PRO_FROM[$k] ?? ''])), ARRAY_FILTER_USE_BOTH);
+    }
+
+    /** Los textos del formulario de un producto: los suyos sobre los de siempre (lo vacío vuelve al de siempre, salvo OPTIONAL_TEXTS). */
     public static function texts(?array $own): array
     {
         $out = self::TEXTS;
         foreach ((array) $own as $k => $v) {
-            if (array_key_exists($k, self::TEXTS) && is_string($v) && trim($v) !== '') {
+            if (array_key_exists($k, self::TEXTS) && is_string($v) && (trim($v) !== '' || in_array($k, self::OPTIONAL_TEXTS, true))) {
                 $out[$k] = mb_substr(trim($v), 0, 300);
+            }
+        }
+        foreach (self::PRO_FROM as $pro => $classic) {
+            if ($out[$pro] === self::TEXTS[$pro] && !isset($own[$pro]) && $out[$classic] !== self::TEXTS[$classic]) {
+                $out[$pro] = $out[$classic];
             }
         }
 
