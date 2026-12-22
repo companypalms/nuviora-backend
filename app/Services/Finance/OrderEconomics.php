@@ -34,7 +34,9 @@ use Illuminate\Support\Facades\DB;
  * - Comisiones (§22, §23, R9): las de la vendedora, el upsell, la líder y el repartidor propio, solo si se entregó. Las de
  *   cualquier otro rol (los que vengan) van juntas en commission_other, para que el CPA real las cuente solas.
  * - `.174` (dueño, 2026-11-21): toda encomienda cuenta en la zona "Resto de Venezuela" (city_id de los números; la orden
- *   sigue en su ciudad de origen para operar) y lo que cobra MRW o Zoom (el promedio del dueño) va en su delivery_cost.
+ *   sigue en su ciudad de origen para operar) y lo que cobra MRW o Zoom va en su delivery_cost.
+ * - Lo que cobra MRW o Zoom (dueño, 2026-12-22): lo leído de la guía o lo corregido; si no, el promedio de su empresa, que queda
+ *   guardado al entregarse (CourierCosts). courier_cost dice qué parte de delivery_cost es, sin sumarla otra vez.
  */
 class OrderEconomics
 {
@@ -43,6 +45,10 @@ class OrderEconomics
     /** `.174`: la zona "Resto de Venezuela" y lo que cobra MRW o Zoom por envío (se leen una vez por lote). */
     private ?int $zoneId = null;
     private ?float $courierFee = null;
+
+    /** El promedio propio de cada empresa (si lo tiene) y la fila de order_courier_costs de cada orden del lote. */
+    private array $courierFees = [];
+    private array $courierRows = [];
 
     /** Los roles de earnings que tienen su propia columna; "agencia" es el envío de antes del Módulo 3. */
     private const OWN_COLUMN_ROLES = ['vendedor', 'upsell', 'repartidor', 'agencia'];
@@ -180,6 +186,9 @@ class OrderEconomics
             return 0;
         }
         $ids = array_column($rows, 'order_id');
+        if (!\App\Support\SchemaCheck::hasColumn('order_financials', 'courier_cost')) {
+            $rows = array_map(fn ($r) => array_diff_key($r, ['courier_cost' => 1, 'courier_cost_source' => 1]), $rows); // el código llegó antes que su migración
+        }
 
         $previous = DB::table('order_financials')->whereIn('order_id', $ids)->whereNotNull('computed_at')
             ->get(['order_id', 'outcome', 'status_id', 'revenue_main', 'revenue_upsell', 'revenue_refunded', 'delivered_date'])->keyBy('order_id');
@@ -203,9 +212,14 @@ class OrderEconomics
             'id', 'status_id', 'created_at', 'delivered_at', 'updated_at', 'current_total_price', 'refunded_usd', 'city_id',
             'agency_id', 'is_exchange', 'is_return', 'parent_order_id', 'was_shipped', 'courier_shipment',
         ], \App\Support\SchemaCheck::hasColumn('orders', 'unreported_sale_at') ? ['unreported_sale_at'] : [],
-            \App\Support\SchemaCheck::hasColumn('orders', 'courier_from_city_id') ? ['courier_from_city_id'] : []))->keyBy('id');
+            \App\Support\SchemaCheck::hasColumn('orders', 'courier_from_city_id') ? ['courier_from_city_id'] : [],
+            \App\Support\SchemaCheck::hasColumn('orders', 'courier_company') ? ['courier_company'] : []))->keyBy('id');
         $this->zoneId = CourierZone::id();
-        $this->courierFee = $this->zoneId !== null ? CourierZone::feeUsd() : null;
+        $fees = $this->zoneId !== null ? CourierZone::fees() : ['all' => null, 'by_company' => []];
+        $this->courierFee = $fees['all'];
+        $this->courierFees = $fees['by_company'];
+        $this->courierRows = CourierCosts::ready() ? DB::table('order_courier_costs')->whereIn('order_id', $ids)
+            ->get(['order_id', 'status', 'amount_usd', 'corrected_at', 'estimates'])->keyBy('order_id')->all() : [];
         if ($orders->isEmpty()) {
             return [];
         }
@@ -239,15 +253,37 @@ class OrderEconomics
             ->where('status_id', $st['delivered'])->pluck('parent_order_id')->all());
 
         $rows = [];
+        $estimates = [];
+        $undelivered = [];
         foreach ($orders as $o) {
             // CLIENTE (S5): la venta no reportada que se cobró a la agencia cuenta como entregada el día que se cobró (sin tocar
             // orders.delivered_at: el pedido sigue cancelado o rechazado)
             $o->delivered_at = ($o->unreported_sale_at ?? null) ? $o->unreported_sale_at : $this->repairDeliveredAt($o, $st['delivered'], $repair);
             $rows[] = $this->economics($o, $lines->get($o->id, collect()), $held->get($o->id, collect()), $trips->get($o->id, collect()),
                 $approved, $earnings->get($o->id, collect()), $tripEarningIds, (float) ($leader[$o->id] ?? 0), isset($returned[$o->id]), $st, $purchases);
+            // Al entregarse, la encomienda se queda con el promedio de ese momento: cambiarlo después ya no la toca
+            $company = $o->courier_company ?? null;
+            $row = $this->courierRows[$o->id] ?? null;
+            if (end($rows)['outcome'] !== OrderFinancial::DELIVERED) {
+                if (($row->estimates ?? null) !== null) {
+                    $undelivered[] = (int) $o->id;
+                }
+            } elseif ($o->courier_shipment && $this->courierFeeOf($company) !== null && CourierCosts::kept($row, $company) === null) {
+                $estimates[(int) $o->id] = $row;
+            }
+        }
+        if ($repair && CourierCosts::ready()) {
+            CourierCosts::keepEstimates($estimates, ['all' => $this->courierFee, 'MRW' => $this->courierFeeOf('MRW'), 'Zoom' => $this->courierFeeOf('Zoom')]);
+            CourierCosts::forgetEstimates($undelivered);
         }
 
         return $rows;
+    }
+
+    /** El promedio de hoy de esa empresa: el suyo o, si no tiene, el de las dos. */
+    private function courierFeeOf(?string $company): ?float
+    {
+        return $this->courierFees[$company] ?? $this->courierFee;
     }
 
     /**
@@ -324,6 +360,12 @@ class OrderEconomics
         // §3 y §5: la entregada cuenta sus costos el día de la entrega; la que no, el día de su última carrera
         $lastTrip = collect([$trips->max('trip_date'), $legacyEarnings->max('earning_date')])->filter()->max();
 
+        // Lo que cobró MRW o Zoom: solo de una encomienda entregada
+        $courier = $o->courier_shipment && $delivered
+            ? CourierCosts::value($this->courierRows[$o->id] ?? null, $this->courierFeeOf($o->courier_company ?? null), $o->courier_company ?? null)
+            : ['usd' => null, 'source' => null];
+        $courierCost = CourierZone::fee((bool) $o->courier_shipment, $delivered, $courier['usd']);
+
         $sum = fn (string $role) => $delivered ? round($earnings->where('role_type', $role)->sum(fn ($e) => (float) $e->amount_usd), 2) : 0.0;
 
         return [
@@ -351,7 +393,9 @@ class OrderEconomics
             'cogs_is_provisional' => $cogs['provisional'],
             'cogs_source' => $cogs['source'],
             'cogs_missing_lines' => $cogs['missing'],
-            'delivery_cost' => round($delivery + $legacy + CourierZone::fee((bool) $o->courier_shipment, $delivered, $this->courierFee), 2),
+            'delivery_cost' => round($delivery + $legacy + $courierCost, 2),
+            'courier_cost' => $courierCost,          // ya va dentro de delivery_cost
+            'courier_cost_source' => $courier['source'],
             'delivery_trips' => $trips->count() + $legacyTrips,
             'delivery_final_trips' => $final + $legacyTrips, // lo pagado antes del Módulo 3 también es definitivo
             'delivery_missing_trips' => $noCost,

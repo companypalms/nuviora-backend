@@ -1522,6 +1522,9 @@ class OrderController extends Controller
             'description' => $order->courier_shipment ? 'Marcó la orden como envío por agencia de encomiendas' : 'Quitó el envío por agencia de encomiendas',
             'properties' => ['courier' => ['old' => $before, 'new' => $order->only(array_keys($before))]],
         ]);
+        if ($before['courier_company'] !== $order->courier_company) {
+            app(\App\Services\Finance\CourierCosts::class)->companyChanged($order);
+        }
 
         return response()->json([
             'status' => true,
@@ -1559,6 +1562,8 @@ class OrderController extends Controller
             'properties' => ['photo' => ['old' => $before, 'new' => $order->courier_guide_photo]],
         ]);
         $webhooks->trigger('order.courier_guide', $order->fresh(['status']));
+        // La IA lee cuánto cobró MRW o Zoom, en segundo plano: nunca frena la subida ni la entrega
+        app(\App\Services\Finance\CourierCosts::class)->photoUploaded($order);
 
         return response()->json([
             'status' => true,

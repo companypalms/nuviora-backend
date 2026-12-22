@@ -18,12 +18,34 @@ final class TripCostAverage
     /** @return array{cities: array<int, float>, all: float} */
     public static function between(string $from, string $to): array
     {
+        return self::average($from, $to, 'delivery_cost');
+    }
+
+    /**
+     * Lo mismo, pero solo las carreras: sin lo que cobró MRW o Zoom, que en between() sube el promedio de una ciudad con encomiendas.
+     * No mueve ningún total: sirve para decir aparte ese sobrante (extra) y para el promedio de una carrera que se ve en el pedido.
+     *
+     * @return array{cities: array<int, float>, all: float}
+     */
+    public static function tripsOnly(string $from, string $to): array
+    {
+        return self::average($from, $to, SchemaCheck::hasColumn('order_financials', 'courier_cost') ? 'delivery_cost - courier_cost' : 'delivery_cost');
+    }
+
+    /** Lo que le sobra al relleno de esas carreras sin costo, por llevar en el promedio lo de MRW o Zoom. */
+    public static function extra(int $missingTrips, ?int $cityId, array $average, array $tripsOnly): float
+    {
+        return self::fill($missingTrips, $cityId, $average) - self::fill($missingTrips, $cityId, $tripsOnly);
+    }
+
+    private static function average(string $from, string $to, string $cost): array
+    {
         // La encomienda que cuenta en la ciudad del cliente no entra en el promedio: su costo lleva lo que cobra MRW o Zoom y su
         // carrera fue en la ciudad de donde salió. Contarla haría parecer más cara cada carrera de esa ciudad
         $rows = DB::table('order_financials')->whereBetween('created_date', [$from, $to])
             ->when(SchemaCheck::hasColumn('orders', 'courier_from_city_id'), fn ($q) => $q->whereNotExists(fn ($w) => $w->selectRaw('1')->from('orders as co')
                 ->whereColumn('co.id', 'order_financials.order_id')->where('co.courier_shipment', true)->whereNotNull('co.courier_from_city_id')))
-            ->groupBy('city_id')->selectRaw('city_id, SUM(delivery_cost) cost, SUM(delivery_trips - delivery_missing_trips) trips')->get();
+            ->groupBy('city_id')->selectRaw("city_id, SUM({$cost}) cost, SUM(delivery_trips - delivery_missing_trips) trips")->get();
         $cities = [];
         foreach ($rows as $r) {
             if ($r->city_id !== null && (int) $r->trips > 0) {
@@ -38,9 +60,18 @@ final class TripCostAverage
     /** Los 28 días que terminan en $to (el panel). */
     public static function forPanel(string $to): array
     {
-        $from = \Carbon\CarbonImmutable::parse($to)->subDays(self::PANEL_DAYS - 1)->toDateString();
+        return self::between(self::panelFrom($to), $to);
+    }
 
-        return self::between($from, $to);
+    /** Lo mismo que forPanel, solo las carreras (tripsOnly). */
+    public static function tripsOnlyForPanel(string $to): array
+    {
+        return self::tripsOnly(self::panelFrom($to), $to);
+    }
+
+    private static function panelFrom(string $to): string
+    {
+        return \Carbon\CarbonImmutable::parse($to)->subDays(self::PANEL_DAYS - 1)->toDateString();
     }
 
     /** Lo que se le suma a un pedido por sus carreras sin costo: cada una, el promedio de su ciudad (o el de todas). */

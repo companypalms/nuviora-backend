@@ -98,7 +98,7 @@ final class StorefrontRules
         'capi_test_code' => '', 'content_id_format' => 'shopify', 'content_region' => 'VE', 'send_initiate' => true, 'send_pageview' => false,
         'daily_max' => 500, 'prepaid_enabled' => false, 'advisor_enabled' => false, 'courier_enabled' => false, 'courier_companies' => self::COURIERS,
         'courier_origin_city_id' => null, 'courier_dropoff' => ['MRW' => '', 'Zoom' => ''], 'whatsapp_message_prepaid' => self::WHATSAPP_PREPAID,
-        'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null,
+        'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null, 'courier_fee_by_company' => [],
         // .242 (negocio-1): un producto «En testeo» sin stock se pide igual (al recibir), prendido de entrada; y el tope por
         // hora de una misma conexión (tienda-5), para subirlo sin versión nueva si «Técnico» muestra frenados
         'testing_no_stock' => true, 'ip_hour_max' => 20,
@@ -495,6 +495,12 @@ final class StorefrontRules
             // .174: lo que cobra MRW o Zoom por envío, en promedio (null = el dueño todavía no lo puso)
             'courier_fee_usd' => isset($raw['courier_fee_usd']) && is_numeric($raw['courier_fee_usd']) && (float) $raw['courier_fee_usd'] >= 0
                 ? round(min(100, (float) $raw['courier_fee_usd']), 2) : null,
+            // El promedio propio de cada empresa (null = vale el de las dos, courier_fee_usd)
+            'courier_fee_by_company' => array_combine(self::COURIERS, array_map(function ($c) use ($raw) {
+                $fee = ((array) ($raw['courier_fee_by_company'] ?? []))[$c] ?? null;
+
+                return is_numeric($fee) && (float) $fee >= 0 ? round(min(100, (float) $fee), 2) : null;
+            }, self::COURIERS)),
             ...array_combine(['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'],
                 array_map(fn ($k) => mb_substr(trim((string) ($raw[$k] ?? '')) ?: $d[$k], 0, 1000),
                     ['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'])),

@@ -79,6 +79,8 @@ class FinanceReportController extends Controller
                 'logistics' => round((float) $f->logistics_cost, 2),
                 'cogs_source' => $f->cogs_source,
                 'delivery' => round($f->delivery_cost + $f->commission_deliverer, 2),
+                'courier' => round((float) $f->courier_cost, 2), // la parte de MRW o Zoom, ya dentro de delivery
+                'courier_source' => $f->courier_cost_source,
                 'commissions' => round($f->commission_seller + $f->commission_upsell + $f->commission_leader + $f->commission_other, 2),
                 'result' => round($f->netRevenue() - $f->totalCost(), 2),
                 'cogs_missing_lines' => $f->cogs_missing_lines,
@@ -135,6 +137,7 @@ class FinanceReportController extends Controller
                 'outcome' => $f->outcome, 'kind' => $f->kind, 'revenue_main' => $f->revenue_main, 'revenue_upsell' => $f->revenue_upsell,
                 'revenue_refunded' => $f->revenue_refunded, 'revenue' => $f->netRevenue(), 'cogs_main' => $f->cogs_main, 'cogs_upsell' => $f->cogs_upsell,
                 'logistics' => (float) $f->logistics_cost, 'cogs_source' => $f->cogs_source, 'cogs_is_provisional' => (bool) $f->cogs_is_provisional,
+                'courier' => round((float) $f->courier_cost, 2), 'courier_source' => $f->courier_cost_source,
                 'delivery' => round($f->delivery_cost + $f->commission_deliverer, 2), 'commission_seller' => $f->commission_seller,
                 'commission_upsell' => $f->commission_upsell, 'commission_leader' => $f->commission_leader, 'total_cost' => $f->totalCost(),
                 'result' => round($f->netRevenue() - $f->totalCost(), 2), 'computed_at' => $f->computed_at?->format('Y-m-d H:i'),

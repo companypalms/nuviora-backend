@@ -8,6 +8,7 @@ use App\Models\Setting;
 use App\Models\Status;
 use App\Models\TargetCpaVersion;
 use App\Services\Meta\MetaAdsData;
+use App\Support\SchemaCheck;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -239,6 +240,8 @@ class FinancialCpa
                     'no_cost' => $noCost,
                     // panel-y-reportes-3: si se repartieron los gastos de una sola ciudad o de un solo producto
                     'spread_on' => $spread,
+                    // el delivery que va dentro de V, de las mismas fechas: carreras y MRW o Zoom (real y estimado)
+                    'delivery' => self::deliverySplit(($choice === 'short' ? $short : $long)[$key] ?? $short[$key] ?? null),
                 ], JSON_UNESCAPED_UNICODE),
                 'trigger' => $trigger,
                 'computed_by' => $userId,
@@ -353,7 +356,8 @@ class FinancialCpa
     /** Lo que cuesta en promedio una carrera con costo, por ciudad y en total, para completar las que no lo tienen. */
     private function tripCost(CarbonInterface $from, CarbonInterface $to): array
     {
-        return TripCostAverage::between($from->toDateString(), $to->toDateString());
+        return TripCostAverage::between($from->toDateString(), $to->toDateString())
+            + ['trips_only' => TripCostAverage::tripsOnly($from->toDateString(), $to->toDateString())];
     }
 
     /**
@@ -427,6 +431,10 @@ class FinancialCpa
         $sinStock = (int) Status::where('description', OrderStatus::SIN_STOCK)->value('id');
         $long = $this->longStockouts($from, $to, $sinStock);
         $stuck = 'CASE WHEN status_id = ? THEN 1' . ($long ? ' WHEN order_id IN (' . implode(',', array_fill(0, count($long), '?')) . ') THEN 1' : '') . ' ELSE 0 END';
+        // V abierto: cuánto es delivery y, de eso, cuánto cobró MRW o Zoom (y cuánto es real)
+        $courier = SchemaCheck::hasColumn('order_financials', 'courier_cost')
+            ? "SUM(courier_cost) AS courier, SUM(CASE WHEN courier_cost_source IN ('guide', 'corrected') THEN courier_cost ELSE 0 END) AS courier_real"
+            : '0 AS courier, 0 AS courier_real';
         $rows = DB::table('order_financials')->whereBetween('created_date', [$from->toDateString(), $to->toDateString()])
             ->whereNotNull('product_id')->whereNotNull('city_id')->groupBy('product_id', 'city_id', 'created_date', 'stuck')
             ->selectRaw("product_id, city_id, created_date, {$stuck} AS stuck,
@@ -436,6 +444,7 @@ class FinancialCpa
                 SUM(cogs_main + cogs_upsell) AS cogs,
                 SUM(cogs_main + cogs_upsell + logistics_cost + delivery_cost + commission_deliverer + commission_seller + commission_upsell
                     + commission_leader + commission_other) AS variable,
+                SUM(delivery_cost + commission_deliverer) AS delivery, {$courier},
                 SUM(delivery_missing_trips) AS missing_trips", [$sinStock, ...$long])
             ->get();
         foreach ($rows as $r) {
@@ -448,13 +457,15 @@ class FinancialCpa
                 $cells[$k]['sin_stock'] += (int) $r->created;
                 continue;
             }
-            foreach (['created', 'delivered', 'closed', 'revenue', 'cogs', 'variable', 'missing_trips'] as $f) {
+            foreach (['created', 'delivered', 'closed', 'revenue', 'cogs', 'variable', 'missing_trips', 'delivery', 'courier', 'courier_real'] as $f) {
                 $cells[$k][$f] += (float) $r->{$f};
             }
             // Una carrera sin costo no es gratis: lo que cuesta en promedio una carrera en esa ciudad
             $fill = (int) $r->missing_trips * ($tripCost['cities'][(int) $r->city_id] ?? $tripCost['all']);
             $cells[$k]['variable'] += $fill;
             $cells[$k]['shipping_filled'] += $fill;
+            $cells[$k]['delivery'] += $fill;
+            $cells[$k]['delivery_extra'] += TripCostAverage::extra((int) $r->missing_trips, (int) $r->city_id, $tripCost, $tripCost['trips_only'] ?? $tripCost);
         }
         foreach ($this->meta->dailySpend($from->toDateString(), $to->toDateString(), ['product', 'city']) as $s) {
             $k = $cell((int) $s['product_id'], (int) $s['city_id']);
@@ -478,12 +489,28 @@ class FinancialCpa
         return ['cells' => $out['cells'], 'product_only' => $out['product_only']];
     }
 
+    /** «Delivery» de una celda, abierto en «Carreras» y «MRW y Zoom» (y lo que sobra en el promedio, casi siempre 0): ya van dentro de V. */
+    public static function deliverySplit(?array $cell): ?array
+    {
+        if ($cell === null) {
+            return null;
+        }
+        $total = round((float) ($cell['delivery'] ?? 0), 2);
+        $courier = round((float) ($cell['courier'] ?? 0), 2);
+        $real = round((float) ($cell['courier_real'] ?? 0), 2);
+        $extra = round((float) ($cell['delivery_extra'] ?? 0), 2);
+
+        return ['total' => $total, 'trips' => round($total - $courier - $extra, 2), 'courier' => $courier, 'courier_real' => $real,
+            'courier_estimated' => round($courier - $real, 2), 'extra' => $extra];
+    }
+
     /** Una celda producto + ciudad vacía. */
     public static function emptyCell(int $product, int $city): array
     {
         return ['product_id' => $product, 'city_id' => $city, 'created' => 0, 'delivered' => 0, 'closed' => 0, 'sin_stock' => 0,
             'revenue' => 0.0, 'variable' => 0.0, 'cogs' => 0.0, 'other_variable' => 0.0, 'purchases' => 0.0, 'spend' => 0.0, 'missing_trips' => 0,
-            'shipping_filled' => 0.0];
+            'shipping_filled' => 0.0, 'delivery' => 0.0, 'courier' => 0.0, 'courier_real' => 0.0,
+            'delivery_extra' => 0.0];
     }
 
     /**
