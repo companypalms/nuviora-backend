@@ -2,6 +2,7 @@
 
 namespace App\Services\Replenishment;
 
+use App\Services\Storefront\StorefrontCatalog;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -9,6 +10,9 @@ use Illuminate\Support\Facades\DB;
  * (Storefront\StorefrontSoldOut, la tabla storefront_sold_out): quien tocó una talla o una ciudad agotada, o no pudo confirmar
  * porque se acababa de agotar. El plan de compras lo dice al lado de cada compra («N personas la quisieron y no pudieron (en 30
  * días): Carabobo 3, …») y lo que no tiene compra en el plan sale aparte («Lo quisieron y no pudieron»).
+ *
+ * Nunca «Agotado» (dueño, 22/12/2026): con ese interruptor prendido, esa gente sí pudo pedir (por encomienda, o a domicilio y
+ * entró a «Sin Stock»): dice «la quisieron y no había en su ciudad». Se cuenta igual y las cantidades tampoco cambian.
  *
  * Solo informa: no cambia ninguna cantidad (PlanEngine y PlanData no lo ven) y la revisión con IA tampoco lo recibe.
  */
@@ -46,6 +50,7 @@ class SoldOutDemand
         if ($counts === []) {
             return self::attach($plan, [], [], [], [], []);
         }
+        $never = (bool) rescue(fn () => StorefrontCatalog::settings()['never_sold_out'], true, false);
         $productIds = array_values(array_unique(array_column($counts, 'product_id')));
         $variantsByProduct = [];
         $variantNames = [];
@@ -60,7 +65,7 @@ class SoldOutDemand
         $cityNames = DB::table('cities')->whereIn('id', array_values(array_unique(array_column($counts, 'city_id'))))->pluck('name', 'id')
             ->mapWithKeys(fn ($n, $id) => [(int) $id => (string) $n])->all();
 
-        return self::attach($plan, $counts, $cityNames, $variantsByProduct, $productNames, $variantNames);
+        return self::attach($plan, $counts, $cityNames, $variantsByProduct, $productNames, $variantNames, $never);
     }
 
     /**
@@ -73,8 +78,9 @@ class SoldOutDemand
      * @param array<int, list<int>> $variantsByProduct los productos con tallas
      * @param array<int, string> $productNames
      * @param array<int, string> $variantNames
+     * @param bool $never «Nunca decir «Agotado»» prendido: el texto dice que no había en su ciudad, no que no pudieron pedir
      */
-    public static function attach(array $plan, array $counts, array $cityNames, array $variantsByProduct, array $productNames, array $variantNames): array
+    public static function attach(array $plan, array $counts, array $cityNames, array $variantsByProduct, array $productNames, array $variantNames, bool $never = false): array
     {
         // producto|talla => [ciudad => n]
         $by = [];
@@ -97,9 +103,9 @@ class SoldOutDemand
             $n = array_sum($cities);
             $used[$k] = true;
             $plan['purchases'][$i]['wanted'] = $n;
-            $plan['purchases'][$i]['wanted_text'] = $n > 0 ? self::text($n, $named($cities)) : null;
+            $plan['purchases'][$i]['wanted_text'] = $n > 0 ? self::text($n, $named($cities), $never) : null;
             if ($n > 0) {
-                $plan['purchases'][$i]['explanation'] = [...($p['explanation'] ?? []), self::people($n) . ' en ' . self::DAYS . ' días (formulario de la tienda).'];
+                $plan['purchases'][$i]['explanation'] = [...($p['explanation'] ?? []), self::people($n, $never) . ' en ' . self::DAYS . ' días (formulario de la tienda).'];
             }
             // un producto con tallas: lo que se quiso sin llegar a elegir talla, en sus compras
             $loose = $sized($productId) && (int) ($p['variant_id'] ?? 0) !== 0 ? ($by["{$productId}|0"] ?? []) : [];
@@ -119,10 +125,14 @@ class SoldOutDemand
             [$productId, $variantId] = array_map('intval', explode('|', $k));
             $n = array_sum($cities);
             $wanted[] = ['product_id' => $productId, 'variant_id' => $variantId ?: null, 'product' => $productNames[$productId] ?? "Producto {$productId}",
-                'variant' => $variantId ? ($variantNames[$variantId] ?? null) : null, 'total' => $n, 'text' => self::text($n, $named($cities))];
+                'variant' => $variantId ? ($variantNames[$variantId] ?? null) : null, 'total' => $n, 'text' => self::text($n, $named($cities), $never)];
         }
         usort($wanted, fn ($a, $b) => [$b['total'], $a['product'], (string) $a['variant']] <=> [$a['total'], $b['product'], (string) $b['variant']]);
         $plan['wanted'] = array_slice($wanted, 0, self::MAX_WANTED);
+        // el título de esa lista en la pantalla (sin él, el de antes: «Lo quisieron y no pudieron»)
+        if ($never) {
+            $plan['wanted_title'] = 'Lo quisieron y no había en su ciudad';
+        }
 
         return $plan;
     }
@@ -133,13 +143,17 @@ class SoldOutDemand
      *
      * @param array<string, int> $byCity nombre de la ciudad ('' = sin elegir) => personas
      */
-    public static function text(int $n, array $byCity): string
+    public static function text(int $n, array $byCity, bool $never = false): string
     {
-        return self::people($n) . ' (en ' . self::DAYS . ' días): ' . self::cityList($byCity, true);
+        return self::people($n, $never) . ' (en ' . self::DAYS . ' días): ' . self::cityList($byCity, true);
     }
 
-    private static function people(int $n): string
+    private static function people(int $n, bool $never = false): string
     {
+        if ($never) {
+            return $n === 1 ? '1 persona la quiso y no había en su ciudad' : "{$n} personas la quisieron y no había en su ciudad";
+        }
+
         return $n === 1 ? '1 persona la quiso y no pudo' : "{$n} personas la quisieron y no pudieron";
     }
 

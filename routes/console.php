@@ -49,7 +49,8 @@ try {
     // .168 (dueño, 2026-11-21): a quien pagó por adelantado en el formulario, el aviso de fuera de horario y "ya confirmamos tu pago"
     Schedule::command('tienda:confirmar-pagos')->everyMinute()->withoutOverlapping(10)->runInBackground();
     // tienda-11 (dueño, 14/12/2026): el vigilante de las landings con campaña prendida, cada 10 minutos, de día y de noche (su
-    // candado vence antes de la vuelta siguiente); y cada mañana, cuándo vence el dominio de la tienda (avisa 30, 7 y 1 día antes)
+    // candado vence antes de la vuelta siguiente; en la misma vuelta, la campaña del Resto de Venezuela de lo que no se puede mandar
+    // por encomienda: dueño, 22/12/2026); y cada mañana, cuándo vence el dominio de la tienda (avisa 30, 7 y 1 día antes)
     Schedule::command('tienda:vigilar')->everyTenMinutes()->withoutOverlapping(9)->runInBackground();
     Schedule::command('tienda:dominios')->dailyAt('06:10')->withoutOverlapping(30);
     // El formulario sin terminar (5A, dueño 15/12/2026): 15 minutos sin tocarlo y sin pedido = «sin terminar»; un pedido de ese

@@ -614,7 +614,14 @@ class MetaDecisions
             if ($city) {
                 $low = $city['days_of_stock'] === null ? $city['stock'] <= 0 : $city['days_of_stock'] < $s['stock_warn_days'];
                 $stockNote = 'quedan ' . $city['stock'] . ' unidades' . ($city['days_of_stock'] !== null ? ' (≈' . AdRules::num($city['days_of_stock']) . ' días de ventas)' : '');
-                if ($city['stock'] <= 0 && !$noGoods) {
+                $ships = $city['stock'] <= 0 && ($city['ships_from_other'] ?? false);
+                if ($ships) {
+                    // Nunca «Agotado» (dueño, 22/12/2026): aquí no hay, pero el formulario lo vende por encomienda desde otra ciudad:
+                    // no se pide pausar una campaña que sigue vendiendo
+                    $send = $mode === 'liquidation' ? '' : 'anda stock para volver a cobrar al recibir'; // en liquidación no se repone
+                    $stockAlert = 'en esta ciudad no hay: hoy va por encomienda, pagada antes' . ($send ? "; m{$send}" : '');
+                    $alarms[] = 'En ' . ($c['city'] ?? 'una ciudad') . ' no hay: hoy va por encomienda, pagada antes.' . ($send ? " M{$send}." : '');
+                } elseif ($city['stock'] <= 0 && !$noGoods) {
                     // .137 (dueño, 2026-11-11: "que me avise cuando una campaña en una ciudad está activa pero la ciudad no tiene
                     // stock. Debe salir en mis análisis de Meta todos los días hasta que lo solucione de alguna manera, o apagando la
                     // campaña o añadiendo stock"): una misión de frenar pérdidas, y no se sube ahí hasta que llegue
@@ -632,7 +639,7 @@ class MetaDecisions
                     $stockAlert = $stockNote . ': pide mercancía';
                     $alarms[] = 'Poco stock en ' . ($c['city'] ?? 'una ciudad') . ': ' . $stockNote . '.';
                 }
-                if ($city['sizes_out']) {
+                if ($city['sizes_out'] && !$ships) {
                     $alarms[] = 'Sin stock en ' . ($c['city'] ?? 'una ciudad') . ' de: ' . implode(', ', $city['sizes_out']) . '.';
                 }
             }

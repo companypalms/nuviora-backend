@@ -35,6 +35,9 @@ use Symfony\Component\HttpFoundation\Response;
  * Lo agotado se ve y se cuenta (dueño, 14/12/2026): el embudo recibe lo agotado que tocó el cliente (soldout) y el pedido que
  * no entra porque se agotó al confirmar también se cuenta (StorefrontSoldOut).
  *
+ * Nunca «Agotado» (dueño, 22/12/2026): la encomienda de quien vive en una ciudad con delivery trae esa ciudad (from_city), y el
+ * rechazo por stock trae lo que hay ahora (now), para que la página le muestre la opción que sigue.
+ *
  * El chat en las landings (paso 2, dueño 15/12/2026): la configuración trae el bloque chat (si sale el botón «¿Dudas?» y a
  * quién: StoreChatWidget); el embudo cuenta chat_on y chat_off (de qué lado de la comparación cayó la visita) y chat_open; y el
  * pedido trae chat_g (el lado) y chat_v (el visitante del chat). La ventanita y sus preguntas: StorefrontChatController.
@@ -273,7 +276,9 @@ class StorefrontController extends Controller
         $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
         // .168: la encomienda (otra ciudad del país) se paga por adelantado; la asesora puede no dar la dirección. .169: en la
         // encomienda, el pago es ahora con pago móvil o con una asesora (llena sus datos y paga por WhatsApp)
-        $c = is_array($in['courier'] ?? null) && StorefrontCatalog::courierOn($s) ? $in['courier'] : null;
+        // Nunca «Agotado»: si las encomiendas se apagaron con la página abierta, el pedido sigue siendo una encomienda: sin pagar no
+        // entra, como sin stock, y con lo que hay ahora (la página le ofrece lo que sigue); ya pagado entra con su nota (place)
+        $c = is_array($in['courier'] ?? null) && ($s['never_sold_out'] || StorefrontCatalog::courierOn($s)) ? $in['courier'] : null;
         $payment = (string) ($in['payment'] ?? ($c ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
         $advisor = $s['advisor_enabled'] ? [StorefrontOrder::ADVISOR] : [];
         $allowed = $c ? [StorefrontOrder::PREPAID, ...$advisor]
@@ -296,6 +301,7 @@ class StorefrontController extends Controller
         ]);
         $fields = [...$fields, ...array_keys($v->errors()->toArray())];
         $courier = $c ? $this->courier($c, $in, $s, $fields) : null;
+        $fromCity = $c && is_numeric($in['from_city'] ?? null) && in_array((int) $in['from_city'], $cities, true) ? (int) $in['from_city'] : null;
         $receipt = null;
         if ($payment === StorefrontOrder::PREPAID && ($receipt = self::receipt($in['receipt'] ?? null)) === null) {
             $fields[] = 'receipt';
@@ -324,6 +330,8 @@ class StorefrontController extends Controller
                 'fbp' => $in['fbp'] ?? null, 'fbc' => $in['fbc'] ?? null,
                 'payment' => $payment, 'account' => StorefrontCatalog::accountId($in['account'] ?? null), 'receipt' => $receipt, 'courier' => $courier,
                 'payer_phone' => $payerPhone,
+                // Nunca «Agotado»: la ciudad con delivery que eligió, si su pedido va por encomienda (otra cosa no se usa)
+                'from_city' => $fromCity,
                 // 2B (revisión): volvió del banco y el total ya no era el que vio antes de pagar (lo que vio, en Bs; el pedido lo anota)
                 'seen_total' => $payment === StorefrontOrder::PREPAID && is_numeric($in['seen_total'] ?? null) ? (float) $in['seen_total'] : null,
                 'extra' => (bool) ($in['extra'] ?? false), 'extra_id' => !empty($in['extra_id']) ? (int) $in['extra_id'] : null,
@@ -346,15 +354,19 @@ class StorefrontController extends Controller
         } catch (\App\Services\Storefront\StorefrontNoStock $e) {
             // La venta extra: lo que ya no hay es la que sumó (no había pagado): la página se la quita y vuelve a tocar el botón
             if ($e->extra !== null) {
-                return $this->json($request, ['ok' => false, 'fields' => ['extra'], 'extra_stock' => true, 'extra' => $e->extra, 'city' => $e->city], 422);
+                return $this->json($request, ['ok' => false, 'fields' => ['extra'], 'extra_stock' => true, 'extra' => $e->extra, 'city' => $e->city]
+                    + $this->now($product), 422);
             }
             // .172: se agotó mientras llenaba el formulario (no había pagado): que elija otra opción. Lo agotado: se cuenta para el plan
-            // de compras (su talla y la ciudad de donde salía: la suya, o la de origen de las encomiendas)
-            rescue(fn () => app(StorefrontSoldOut::class)->rejected($product, !empty($in['variant']) ? (int) $in['variant'] : null,
-                $c ? (int) $s['courier_origin_city_id'] : (int) ($in['city'] ?? 0)), null, true);
+            // de compras (su talla y la ciudad de donde salía: la suya, o la de origen de las encomiendas). Nunca «Agotado»: la del
+            // cliente también si iba por encomienda desde una ciudad con delivery
+            $wanted = $c ? (($s['never_sold_out'] ? $fromCity : null) ?? (int) $s['courier_origin_city_id']) : (int) ($in['city'] ?? 0);
+            if (!$c || StorefrontCatalog::courierOn($s)) { // con las encomiendas apagadas no es que falte stock
+                rescue(fn () => app(StorefrontSoldOut::class)->rejected($product, !empty($in['variant']) ? (int) $in['variant'] : null, $wanted, (string) $request->ip()), null, true);
+            }
 
             return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city,
-                'courier' => !empty($in['courier'])], 422);
+                'courier' => !empty($in['courier'])] + $this->now($product), 422);
         } catch (\Illuminate\Database\Eloquent\ModelNotFoundException) {
             return $this->json($request, ['ok' => false, 'fields' => ['offer']], 422);
         }
@@ -413,7 +425,7 @@ class StorefrontController extends Controller
             return $robot;
         }
         $s = StorefrontCatalog::settings();
-        $courier = is_array($in['courier'] ?? null) && StorefrontCatalog::courierOn($s);
+        $courier = is_array($in['courier'] ?? null) && ($s['never_sold_out'] || StorefrontCatalog::courierOn($s)); // como el pedido (receive)
         $payment = (string) ($in['payment'] ?? ($courier ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
         $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
         // Las mismas formas de pago que acepta el pedido (order): si no la aceptaría, se dice antes de que pague
@@ -445,10 +457,21 @@ class StorefrontController extends Controller
 
             return $this->json($request, ['ok' => false, 'message' => $e->getMessage(), 'limit' => true], 429);
         } catch (\App\Services\Storefront\StorefrontNoStock $e) {
-            return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city, 'courier' => $courier], 422);
+            return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city, 'courier' => $courier] + $this->now($product), 422);
         }
 
         return $this->json($request, ['ok' => true]);
+    }
+
+    /**
+     * Nunca «Agotado»: lo que hay en este momento, para sumarlo a un rechazo por stock (StorefrontCatalog::stockNow). Nada con el
+     * interruptor apagado, en un producto «En testeo» o si falla: la página hace como antes.
+     */
+    private function now(\App\Models\Product $product): array
+    {
+        $now = rescue(fn () => $this->catalog->stockNow($product), null, true);
+
+        return $now !== null ? ['now' => $now] : [];
     }
 
     /**

@@ -68,6 +68,7 @@ function page(payment, responses, opts = {}) {
     var KEEP_KEY = 'nvf_p1_1', SENT_KEY = 'nvf_envio_1', SAME_MS = 30 * 60 * 1000, SEND_MS = 25 * 60 * 1000, LATE_MS = 28 * 60 * 1000;
     function busy(on) { state.sending = on; btn.disabled = on; }
     function setButton() {} function isFlat() { return false; }
+    var pro = false; function doneSteps() { return null; } // la marca: «Qué pasa después» se prueba en marca.test.js
     function store(k, v) {
       if (v === undefined) { var x = window.localStorage.getItem(k); return x ? JSON.parse(x) : null; }
       window.localStorage.setItem(k, JSON.stringify(v));

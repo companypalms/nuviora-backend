@@ -87,6 +87,23 @@ it('una compra de un producto sin tallas cuenta lo de ese producto; en un empate
         ->and($plan['wanted'])->toBe([]);
 });
 
+it('nunca «Agotado» (dueño, 22/12/2026): con el interruptor, sí pudieron pedir: dice que no había en su ciudad; las cantidades, iguales', function () {
+    $args = [sodPlan(), sodContado(), [1 => 'Distrito Capital', 2 => 'Carabobo'], [7 => [70, 71, 72]], [7 => 'Comprimax', 8 => 'Solo Brillo'], [70 => 'XL', 71 => 'L']];
+    $before = SoldOutDemand::attach(...$args);
+    $plan = SoldOutDemand::attach(...[...$args, true]);
+
+    expect($plan['purchases'][0]['wanted_text'])->toBe('6 personas la quisieron y no había en su ciudad (en 30 días): Carabobo 3, Distrito Capital 2, sin elegir ciudad 1')
+        ->and(end($plan['purchases'][0]['explanation']))->toBe('6 personas la quisieron y no había en su ciudad en 30 días (formulario de la tienda).')
+        ->and($plan['wanted'][0]['text'])->toBe('4 personas la quisieron y no había en su ciudad (en 30 días): Distrito Capital 4')
+        ->and($plan['wanted_title'])->toBe('Lo quisieron y no había en su ciudad')
+        ->and($before)->not->toHaveKey('wanted_title')
+        ->and(json_encode($plan, JSON_UNESCAPED_UNICODE))->not->toContain('no pud')
+        ->and(array_column($plan['purchases'], 'recommended'))->toBe(array_column($before['purchases'], 'recommended'))
+        ->and(array_column($plan['purchases'], 'ideal'))->toBe(array_column($before['purchases'], 'ideal'))
+        ->and(array_column($plan['purchases'], 'wanted'))->toBe(array_column($before['purchases'], 'wanted'))
+        ->and(SoldOutDemand::text(1, ['Carabobo' => 1], true))->toBe('1 persona la quiso y no había en su ciudad (en 30 días): Carabobo 1');
+});
+
 it('el texto en singular y en plural', function () {
     expect(SoldOutDemand::text(1, ['Carabobo' => 1]))->toBe('1 persona la quiso y no pudo (en 30 días): Carabobo 1')
         ->and(SoldOutDemand::text(3, ['' => 1, 'Carabobo' => 2]))->toBe('3 personas la quisieron y no pudieron (en 30 días): Carabobo 2, sin elegir ciudad 1');
