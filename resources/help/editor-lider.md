@@ -45,6 +45,8 @@
   mejorar el hold rate de C0146", "3 variaciones de call to action de C0146", "3 variaciones de C0146: 1 de hook y 2 de
   formato", "3 piezas nuevas del ángulo ABCD" (un concepto nuevo de ese ángulo) o "3 piezas nuevas de un ángulo nuevo:
   ABCD". Debajo dice "Por qué hace falta".
+- Dentro del encargo está "Lo que se pide" en cada pieza: la orden en una frase, por qué y qué parte del video cambia (en
+  la barra, lo oscuro cambia y lo gris queda igual). Es la misma que leen el editor y el dueño.
 - En una variación también están "La hipótesis" y "Cómo hacerlo" (ideas generales). El sistema no dicta textos, frases ni
   speech: eso lo deciden los editores. El editor de video lee lo mismo que tú.
 - De un mismo creativo se pide una variación a la vez: mientras la anterior no tenga resultado (en producción, en la
@@ -93,8 +95,12 @@
 
 ## Revisar una entrega
 1. En "Por revisar", toca la entrega (o "Revisar").
-2. Arriba está "Lo que se busca": qué había que hacer, la hipótesis y el ángulo. "Ver todo el encargo" muestra el resto.
-3. Las piezas: gris = sin mirar, verde = está bien, amarillo = con cambios. Toca una para ir a ella.
+2. Arriba están las piezas: gris = sin mirar, verde = está bien, amarillo = con cambios. Toca una para ir a ella.
+3. Debajo está "Lo que se pidió" en esa pieza: la orden en una frase, por qué y qué parte del video tenía que cambiar (en
+   la barra, lo oscuro tenía que cambiar y lo gris tenía que quedar igual). Es la misma que leyó el editor. "Ver todo el
+   encargo" muestra la hipótesis, el ángulo y el resto. Si se pidió un formato y el editor entregó otro, se nota: la orden
+   dice el que se pidió y, debajo de su video, "Formato" dice el que entregó. En un video que ya estaba hecho y se cargó,
+   dice que no tiene un encargo.
 4. En cada pieza: a la izquierda la referencia de la que salió (o el ganador, si es una variación; si fue idea propia, lo
    dice) y a la derecha lo que entregó. Si el dueño escribió algo para esa pieza, también sale: arriba del video, "Lo que
    pidió el dueño en C0150", con sus motivos, su nota, su nota de voz y sus segundos. Toca un segundo (▶ 0:03) y el video
