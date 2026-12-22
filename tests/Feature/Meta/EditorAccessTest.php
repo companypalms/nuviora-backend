@@ -24,6 +24,7 @@ describe('El candado de los editores', function () {
     it('los dos editores llegan a sus encargos, a su sesión y a su perfil', function () {
         foreach (['Editor líder', 'Editor de video'] as $role) {
             foreach ([['GET', '/api/editor/queue'], ['GET', '/api/editor/summary'], ['POST', '/api/editor/queue/5/deliver'],
+                ['GET', '/api/announcements/pending'], ['GET', '/api/announcements/guides'], ['POST', '/api/announcements/guia-entregar-subir/read'],
                 ['GET', '/api/user/data'], ['POST', '/api/logout'], ['PUT', '/api/user/7/change/theme']] as [$method, $path]) {
                 expect(candado($role, $method, $path))->toBe(200, "{$role} {$method} {$path}");
             }
@@ -46,6 +47,7 @@ describe('El candado de los editores', function () {
         }
         expect(candado('Repartidor', 'GET', '/api/rider/today'))->toBe(200)
             ->and(candado('Repartidor', 'GET', '/api/editor/queue'))->toBe(403)
+            ->and(candado('Repartidor', 'GET', '/api/announcements/guides'))->toBe(403)
             ->and(candado('Operador logístico', 'GET', '/api/logistics/board'))->toBe(200)
             ->and(candado('Operador logístico', 'GET', '/api/editor/queue'))->toBe(403);
     });
