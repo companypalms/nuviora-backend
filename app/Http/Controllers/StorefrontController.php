@@ -366,7 +366,7 @@ class StorefrontController extends Controller
         // La venta extra: todas las unidades (el valor ya es el total con ella)
         $value = ['value' => round((float) $front->total_usd, 2), 'currency' => 'USD', 'num_items' => (int) $front->units + (int) $front->extra_units];
         $purchase = StorefrontRules::purchaseNow((string) $front->purchase_mode, (string) $front->payment);
-        $hours = $front->after_hours ? StorefrontCatalog::hours($s['shop_id']) : null;
+        $hours = $front->after_hours ? StorefrontCatalog::hours(StorefrontCatalog::settingsForOrder($front, $s)['shop_id']) : null; // el de la tienda del pedido
 
         return $this->json($request, [
             'ok' => true, 'duplicate' => $r['duplicate'], 'changed' => (bool) ($r['changed'] ?? false), 'order' => $r['order']->name, 'id' => $front->id,

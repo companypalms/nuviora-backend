@@ -104,7 +104,14 @@ final class StorefrontRules
         // por cada mensaje de marketing (USD, lo pone el dueño de su factura; vacío = no se inventa el costo); el grupo sin
         // mensajes (1 de cada 5 hasta juntar 50); el freno que lo apagó solo; y el día en que el veredicto quedó listo
         'abandoned_whatsapp_on' => false, 'abandoned_whatsapp_since' => null, 'abandoned_daily_max' => 100, 'abandoned_price_usd' => null,
-        'abandoned_control' => true, 'abandoned_brake' => null, 'abandoned_verdict_at' => null];
+        'abandoned_control' => true, 'abandoned_brake' => null, 'abandoned_verdict_at' => null,
+        // El formulario por tienda (dueño, 22/12/2026): las otras tiendas, cada una con sus productos, su píxel, su clave (cifrada)
+        // y su código de prueba; un producto que no está en ninguna sigue con «Tu tienda». past_shops: las que fueron otra tienda y
+        // se quitaron (lo lleva el sistema): sus pedidos no mandan nada a Meta, para no caer en el píxel de otra
+        'stores' => [], 'past_shops' => []];
+
+    /** El formulario por tienda: cuántas tiendas más, además de «Tu tienda». */
+    public const STORES_MAX = 3;
 
     /** El formulario sin terminar (5A): tantos minutos sin tocar el formulario y sin pedido = «sin terminar». */
     public const ABANDONED_MINUTES = 15;
@@ -319,15 +326,13 @@ final class StorefrontRules
         return [
             'enabled' => (bool) ($raw['enabled'] ?? $d['enabled']),
             'shop_id' => isset($raw['shop_id']) && (int) $raw['shop_id'] > 0 ? (int) $raw['shop_id'] : null,
-            'product_ids' => array_values(array_unique(array_filter(array_map('intval', (array) ($raw['product_ids'] ?? []))))),
+            'product_ids' => self::ids($raw['product_ids'] ?? []),
             'express_usd' => round(min(50, max(0, (float) ($raw['express_usd'] ?? $d['express_usd']))), 2),
             'whatsapp_number' => self::waNumber((string) ($raw['whatsapp_number'] ?? $d['whatsapp_number'])),
             'whatsapp_message' => mb_substr(trim((string) ($raw['whatsapp_message'] ?? '')) ?: $d['whatsapp_message'], 0, 1000),
             'allowed_origins' => array_slice($origins, 0, 10),
             'releasit_selector' => mb_substr(trim((string) ($raw['releasit_selector'] ?? '')), 0, 500),
-            'pixel_id' => preg_match('/^\d{6,20}$/', trim((string) ($raw['pixel_id'] ?? ''))) ? trim((string) $raw['pixel_id']) : '',
-            'capi_token' => is_string($raw['capi_token'] ?? null) && $raw['capi_token'] !== '' ? $raw['capi_token'] : null,
-            'capi_test_code' => mb_substr(preg_replace('/[^A-Za-z0-9]/', '', (string) ($raw['capi_test_code'] ?? '')), 0, 40),
+            ...self::meta($raw),
             'content_id_format' => array_key_exists($raw['content_id_format'] ?? '', self::CONTENT_FORMATS) ? $raw['content_id_format'] : $d['content_id_format'],
             'content_region' => preg_match('/^[A-Za-z]{2}$/', (string) ($raw['content_region'] ?? '')) ? strtoupper($raw['content_region']) : $d['content_region'],
             'send_initiate' => (bool) ($raw['send_initiate'] ?? $d['send_initiate']),
@@ -365,7 +370,45 @@ final class StorefrontRules
                 ? ['at' => self::moment($raw['abandoned_brake']['at']), 'reason' => mb_substr((string) ($raw['abandoned_brake']['reason'] ?? ''), 0, 40),
                     'text' => mb_substr((string) ($raw['abandoned_brake']['text'] ?? ''), 0, 300)] : null,
             'abandoned_verdict_at' => self::moment($raw['abandoned_verdict_at'] ?? null),
+            // El formulario por tienda
+            'stores' => self::stores($raw['stores'] ?? []),
+            'past_shops' => self::ids($raw['past_shops'] ?? []),
         ];
+    }
+
+    /** El píxel, la clave de la API de conversiones (ya cifrada) y el código de prueba de una tienda, limpios. */
+    private static function meta(array $raw): array
+    {
+        return [
+            'pixel_id' => preg_match('/^\d{6,20}$/', trim((string) ($raw['pixel_id'] ?? ''))) ? trim((string) $raw['pixel_id']) : '',
+            'capi_token' => is_string($raw['capi_token'] ?? null) && $raw['capi_token'] !== '' ? $raw['capi_token'] : null,
+            'capi_test_code' => mb_substr(preg_replace('/[^A-Za-z0-9]/', '', (string) ($raw['capi_test_code'] ?? '')), 0, 40),
+        ];
+    }
+
+    /** @return list<int> */
+    private static function ids(mixed $raw): array
+    {
+        return array_values(array_unique(array_filter(array_map('intval', (array) $raw))));
+    }
+
+    /**
+     * El formulario por tienda: las otras tiendas, limpias con las mismas reglas que «Tu tienda». Sin una tienda válida o
+     * repetida, no va.
+     *
+     * @return list<array{shop_id: int, product_ids: list<int>, pixel_id: string, capi_token: ?string, capi_test_code: string}>
+     */
+    private static function stores(mixed $raw): array
+    {
+        $out = [];
+        foreach ((array) $raw as $store) {
+            $shopId = is_array($store) ? (int) ($store['shop_id'] ?? 0) : 0;
+            if ($shopId > 0 && !isset($out[$shopId])) {
+                $out[$shopId] = ['shop_id' => $shopId, 'product_ids' => self::ids($store['product_ids'] ?? [])] + self::meta($store);
+            }
+        }
+
+        return array_slice(array_values($out), 0, self::STORES_MAX);
     }
 
     /**

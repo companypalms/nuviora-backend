@@ -14,6 +14,7 @@ use App\Models\ProductVariant;
 use App\Models\Setting;
 use App\Models\StorefrontDesign;
 use App\Models\StorefrontExtra;
+use App\Models\StorefrontOrder;
 use App\Services\Finance\PurchaseCost;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
@@ -45,6 +46,10 @@ use Illuminate\Support\Facades\DB;
  * Lo agotado se ve y se cuenta (dueño, 14/12/2026): con «Mostrar lo agotado y contar a quien lo quiso», la página recibe el
  * interruptor (show_sold_out), las ciudades con delivery donde no alcanza ni la oferta más chica (cities_out) y, si las
  * encomiendas no tienen en su ciudad de origen, esa ciudad (courier_out). Un producto en testeo sin stock no tiene nada agotado.
+ *
+ * El formulario por tienda (dueño, 22/12/2026: «se vende en meloon.store y Meloon usa otro píxel»): settings() son los ajustes
+ * tal como se guardan; settingsFor() (por el producto) y settingsForOrder() (por la tienda del pedido) los dan con la tienda, el
+ * píxel, la clave y el código de prueba que tocan. Para esas cuatro cosas nunca se usa settings() directo.
  */
 class StorefrontCatalog
 {
@@ -56,6 +61,73 @@ class StorefrontCatalog
     public static function settings(): array
     {
         return StorefrontRules::settings(Setting::get(StorefrontRules::SETTING));
+    }
+
+    /**
+     * El formulario por tienda: los ajustes con la tienda, el píxel, la clave y el código de prueba de la tienda de este
+     * producto. Si no está en ninguna de las otras, los de «Tu tienda». Nunca se mezclan: a una tienda sin píxel o sin clave no se
+     * le ponen los de otra.
+     */
+    public static function settingsFor(Product|int|null $product, ?array $settings = null): array
+    {
+        $s = $settings ?? self::settings();
+        $id = $product instanceof Product ? (int) $product->id : (int) $product;
+        foreach ($id > 0 ? $s['stores'] : [] as $store) {
+            if (in_array($id, $store['product_ids'], true)) {
+                return self::withStore($s, $store);
+            }
+        }
+
+        return $s;
+    }
+
+    /**
+     * El formulario por tienda: los ajustes de un pedido que ya entró, por la tienda con la que entró (aunque después el producto
+     * haya pasado a otra). Sin tienda, por su producto. De una tienda que se quitó de los ajustes: sin píxel y sin clave (no se
+     * manda nada, antes que mandarlo al píxel de otra). Cualquier otra, «Tu tienda», como siempre.
+     */
+    public static function settingsForOrder(StorefrontOrder $front, ?array $settings = null): array
+    {
+        $s = $settings ?? self::settings();
+        if ($s['stores'] === [] && $s['past_shops'] === []) {
+            return $s;
+        }
+        $shopId = (int) $front->order?->shop_id;
+        if ($shopId === 0) {
+            return self::settingsFor((int) $front->product_id, $s);
+        }
+        foreach ($s['stores'] as $store) {
+            if ($store['shop_id'] === $shopId) {
+                return self::withStore($s, $store);
+            }
+        }
+
+        return $shopId !== $s['shop_id'] && in_array($shopId, $s['past_shops'], true)
+            ? self::withStore($s, ['shop_id' => $shopId, 'pixel_id' => '', 'capi_token' => null, 'capi_test_code' => '']) : $s;
+    }
+
+    private static function withStore(array $s, array $store): array
+    {
+        return array_intersect_key($store, ['shop_id' => 1, 'pixel_id' => 1, 'capi_token' => 1, 'capi_test_code' => 1]) + $s;
+    }
+
+    /**
+     * Los ajustes para la pantalla: sin ninguna clave (tampoco cifrada), solo si está puesta. Lo que se manda al panel sale
+     * siempre de aquí.
+     */
+    public static function publicSettings(array $s): array
+    {
+        $hide = fn (array $x) => array_diff_key($x, ['capi_token' => 1, 'past_shops' => 1]) + ['capi_set' => $x['capi_token'] !== null];
+
+        return ['stores' => array_map($hide, $s['stores'])] + $hide($s);
+    }
+
+    /** Dónde se anota la última tasa de la landing: la de «Tu tienda», en la de siempre; la de otra tienda, en la suya. */
+    public static function pageRateKey(?int $shopId = null, ?array $settings = null): string
+    {
+        $extra = $shopId !== null && in_array($shopId, array_column(($settings ?? self::settings())['stores'], 'shop_id'), true);
+
+        return self::PAGE_RATE_KEY . ($extra ? ":{$shopId}" : '');
     }
 
     /** Guarda los ajustes; la clave de Meta solo cambia si llega una nueva (y se guarda encriptada). */
@@ -70,17 +142,44 @@ class StorefrontCatalog
         if (!empty($in['capi_token_clear'])) {
             $token = null;
         }
-        $clean = StorefrontRules::settings(['capi_token' => $token] + array_diff_key($in, ['capi_token' => 1, 'capi_token_clear' => 1]) + $current);
+        // El formulario por tienda: sin «stores» (un panel viejo o un guardado de otra parte), quedan las que estaban
+        $stores = array_key_exists('stores', $in) ? self::storeTokens((array) $in['stores'], $current['stores']) : $current['stores'];
+        $clean = StorefrontRules::settings(['capi_token' => $token, 'stores' => $stores, 'past_shops' => $current['past_shops']]
+            + array_diff_key($in, ['capi_token' => 1, 'capi_token_clear' => 1]) + $current);
+        // Las tiendas que se quitaron se recuerdan (sus pedidos ya no mandan nada a Meta), salvo que vuelvan a estar puestas
+        $clean['past_shops'] = array_values(array_diff(array_unique([...$current['past_shops'], ...array_column($current['stores'], 'shop_id')]),
+            array_column($clean['stores'], 'shop_id'), [$clean['shop_id']]));
         Setting::set(StorefrontRules::SETTING, $clean);
         self::refresh();
 
         return $clean;
     }
 
-    /** La clave de la API de conversiones, solo para mandar el evento (nunca sale a la pantalla). */
-    public static function capiToken(): ?string
+    /**
+     * El formulario por tienda: la clave de cada tienda se queda con SU tienda (por su número, nunca por su lugar en la lista):
+     * si no llega una nueva ni se pide borrarla, la que tenía esa misma tienda; una tienda recién puesta entra sin clave.
+     */
+    private static function storeTokens(array $stores, array $current): array
     {
-        $enc = self::settings()['capi_token'];
+        $saved = array_column($current, 'capi_token', 'shop_id');
+
+        return array_map(function ($store) use ($saved) {
+            $store = (array) $store;
+            $new = trim((string) ($store['capi_token'] ?? ''));
+            $token = $new !== '' ? Crypt::encryptString($new) : ($saved[(int) ($store['shop_id'] ?? 0)] ?? null);
+
+            return ['capi_token' => empty($store['capi_token_clear']) ? $token : null] + $store;
+        }, $stores);
+    }
+
+    /**
+     * La clave de la API de conversiones, solo para mandar el evento (nunca sale a la pantalla).
+     *
+     * @param ?array $settings los de una tienda (settingsFor o settingsForOrder); null = los de «Tu tienda»
+     */
+    public static function capiToken(?array $settings = null): ?string
+    {
+        $enc = ($settings ?? self::settings())['capi_token'];
         if ($enc === null) {
             return null;
         }
@@ -99,7 +198,7 @@ class StorefrontCatalog
     /** Si el formulario va en este producto: prendido, con su tienda y el producto elegido. */
     public function enabledFor(?Product $product, ?array $settings = null): bool
     {
-        $s = $settings ?? self::settings();
+        $s = self::settingsFor($product, $settings);
 
         return $product !== null && $s['enabled'] && $s['shop_id'] !== null && in_array((int) $product->id, $s['product_ids'], true);
     }
@@ -113,7 +212,7 @@ class StorefrontCatalog
      */
     public function config(Product $product, mixed $pageRate, mixed $pagePrice = null, bool $note = true): array
     {
-        $s = self::settings();
+        $s = self::settingsFor($product);
         $base = $this->base($product);
         $rate = StorefrontRules::rate($pageRate, (float) Setting::get('rate_binance_usd', 0));
         $price = (float) $product->price;
@@ -124,9 +223,10 @@ class StorefrontCatalog
         // más usada: una lectura por visita y, como mucho, una escritura cada 10 minutos (o cuando cambia la tasa)
         if ($note && is_numeric($pageRate)) {
             $r = round(max(0, (float) $pageRate), 4);
-            $prev = Cache::get(self::PAGE_RATE_KEY);
+            $key = self::pageRateKey($s['shop_id'], $s); // cada tienda, la suya
+            $prev = Cache::get($key);
             if (!is_array($prev) || (float) ($prev['rate'] ?? -1) !== $r || ($prev['at'] ?? '') < now()->subMinutes(10)->toDateTimeString()) {
-                Cache::put(self::PAGE_RATE_KEY, ['rate' => $r, 'at' => now()->toDateTimeString()], now()->addDays(2));
+                Cache::put($key, ['rate' => $r, 'at' => now()->toDateTimeString()], now()->addDays(2));
             }
         }
         $name = $base['name'];

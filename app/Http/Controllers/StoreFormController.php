@@ -45,6 +45,10 @@ use Illuminate\Support\Str;
  * El formulario sin terminar (5A, dueño 15/12/2026): en «Ajustes», «Guardar el formulario sin terminar» (apagado de entrada,
  * con su auditoría); la tarjeta «Formularios sin terminar» (abandonaron, recuperados y el grupo sin mensajes, de los últimos 7
  * días); y «↩ Recuperado» en los pedidos que volvieron por un mensaje (la 5B).
+ *
+ * El formulario por tienda (dueño, 22/12/2026): hasta 3 tiendas más, cada una con sus productos, su píxel, su clave (que
+ * tampoco vuelve a la pantalla) y su código de prueba; «La tasa de hoy» de cada una; y en cada pedido, su tienda y si esa tienda
+ * manda a Meta.
  */
 class StoreFormController extends Controller
 {
@@ -58,7 +62,7 @@ class StoreFormController extends Controller
         $costs = PurchaseCost::for($products->pluck('id')->all());
 
         return response()->json([
-            'settings' => array_diff_key($s, ['capi_token' => 1]) + ['capi_set' => $s['capi_token'] !== null],
+            'settings' => StorefrontCatalog::publicSettings($s),
             'shops' => Shop::orderBy('name')->get(['id', 'name', 'shopify_domain']),
             'products' => $products->map(fn ($p) => ['id' => $p->id, 'name' => $p->showable_name ?: $p->title, 'shopify_id' => (string) $p->product_id,
                 'price' => (float) $p->price, 'image' => $p->image, 'sizes' => isset($sized[(int) $p->id]),
@@ -73,6 +77,8 @@ class StoreFormController extends Controller
             'rate' => (float) \App\Models\Setting::get('rate_binance_usd', 0),
             // .223: «La tasa de hoy»: la última tasa que mandó tu landing al lado de la Binance del sistema
             'rate_check' => StorefrontRules::rateCheck(Cache::get(StorefrontCatalog::PAGE_RATE_KEY), (float) \App\Models\Setting::get('rate_binance_usd', 0)),
+            // El formulario por tienda: la misma tarjeta para cada una de las otras tiendas (cada landing manda su tasa)
+            'store_rate_checks' => $this->storeRateChecks($s),
             // .168
             'cod_cities' => City::whereIn('id', collect($ids)->flatMap(fn ($id) => array_column(StorefrontCatalog::codCities((int) $id), 'id'))->unique()->values())
                 ->orderBy('name')->get(['id', 'name']),
@@ -176,6 +182,23 @@ class StoreFormController extends Controller
             'abandoned_on' => 'sometimes|boolean',
             // Lo agotado: «Mostrar lo agotado y contar a quien lo quiso»
             'show_sold_out' => 'sometimes|boolean',
+            // El formulario por tienda: sin «stores» (un panel viejo), quedan las que estaban
+            'stores' => 'sometimes|array|max:' . StorefrontRules::STORES_MAX,
+            'stores.*.shop_id' => 'required|integer|exists:shops,id',
+            'stores.*.product_ids' => 'present|array|max:50',
+            'stores.*.product_ids.*' => 'integer|exists:products,id',
+            'stores.*.pixel_id' => ['nullable', 'string', 'regex:/^\d{6,20}$/'],
+            'stores.*.capi_token' => 'nullable|string|max:600',
+            'stores.*.capi_token_clear' => 'sometimes|boolean',
+            'stores.*.capi_test_code' => 'nullable|string|max:40',
+        ], [
+            'stores.max' => 'Puedes tener hasta ' . StorefrontRules::STORES_MAX . ' tiendas más.',
+            'stores.*.shop_id.*' => 'Elige cuál es la otra tienda.',
+            'stores.*.product_ids.*.*' => 'Uno de los productos de la otra tienda ya no está en el sistema: quítalo.',
+            'stores.*.product_ids.*' => 'Elige qué productos se venden en la otra tienda (hasta 50), o quita esa tienda.',
+            'stores.*.pixel_id.*' => 'El número del píxel de la otra tienda lleva solo números (de 6 a 20).',
+            'stores.*.capi_token.*' => 'La clave de la API de conversiones de la otra tienda no es válida (hasta 600 letras).',
+            'stores.*.capi_test_code.*' => 'El código de prueba de la otra tienda no es válido (hasta 40 letras).',
         ]);
         abort_if($data['enabled'] && empty($data['shop_id']), 422, 'Elige tu tienda antes de prender el formulario.');
         abort_if($data['enabled'] && $data['product_ids'] === [], 422, 'Elige el producto donde va el formulario.');
@@ -191,6 +214,7 @@ class StoreFormController extends Controller
         $noShopify = Product::whereIn('id', $data['product_ids'])->whereNull('product_id')->exists();
         abort_if($noShopify, 422, 'Ese producto no está unido a Shopify todavía: pásale su link a tu asistente.');
         $before = StorefrontCatalog::settings();
+        $this->checkStores($data['stores'] ?? $before['stores'], !empty($data['shop_id']) ? (int) $data['shop_id'] : null, isset($data['stores']));
         $saved = StorefrontCatalog::saveSettings($data + ['releasit_selector' => '', 'pixel_id' => '', 'capi_test_code' => '']);
         Cache::forget('storefront:kpis:' . implode(',', $saved['product_ids']));
         // .242: el interruptor del testeo sin stock y el tope por conexión quedan en la auditoría, como los demás
@@ -201,9 +225,56 @@ class StoreFormController extends Controller
                 \App\Models\InventoryAuditLog::record($action, 'setting', null, [$key => $before[$key]], [$key => $saved[$key]], 'Cambiado en «Formulario de la tienda» › «Ajustes».');
             }
         }
+        // El formulario por tienda: qué cambió en las otras tiendas, sin las claves (solo si están puestas)
+        if ($before['stores'] !== $saved['stores']) {
+            $keys = fn (array $s) => array_column($s['stores'], 'capi_token', 'shop_id');
+            $newKeys = array_keys(array_filter($keys($saved), fn ($token, $shopId) => $token !== null && $token !== ($keys($before)[$shopId] ?? null), ARRAY_FILTER_USE_BOTH));
+            InventoryAuditLog::record('storefront_stores', 'setting', null, ['stores' => StorefrontCatalog::publicSettings($before)['stores']],
+                ['stores' => StorefrontCatalog::publicSettings($saved)['stores']] + ($newKeys !== [] ? ['new_key_shops' => $newKeys] : []),
+                'Cambiado en «Formulario de la tienda» › «Ajustes».');
+        }
 
         return response()->json(['message' => $saved['enabled'] ? 'Guardado. El formulario está prendido.' : 'Guardado. El formulario está apagado.',
-            'settings' => array_diff_key($saved, ['capi_token' => 1]) + ['capi_set' => $saved['capi_token'] !== null]]);
+            'settings' => StorefrontCatalog::publicSettings($saved)]);
+    }
+
+    /**
+     * El formulario por tienda: lo que no puede quedar en las otras tiendas. También con las que ya estaban ($sent = false: un
+     * panel viejo que no las manda), por si ahora «Tu tienda» es una de ellas.
+     */
+    private function checkStores(array $stores, ?int $defaultShop, bool $sent): void
+    {
+        $seen = [];
+        $owner = [];
+        $name = fn (int $id) => (string) Shop::whereKey($id)->value('name');
+        foreach ($stores as $store) {
+            $shopId = (int) $store['shop_id'];
+            abort_if($shopId === $defaultShop, 422, "«{$name($shopId)}» no puede ser «Tu tienda» y otra tienda a la vez: elige una distinta.");
+            if (!$sent) {
+                continue;
+            }
+            abort_if(isset($seen[$shopId]), 422, "«{$name($shopId)}» está dos veces: déjala una sola vez.");
+            $seen[$shopId] = true;
+            abort_if($store['product_ids'] === [], 422, "Elige qué productos se venden en «{$name($shopId)}», o quita esa tienda.");
+            foreach (array_unique(array_map('intval', $store['product_ids'])) as $id) {
+                if (isset($owner[$id])) {
+                    abort(422, '«' . StorefrontCatalog::nameOf(Product::findOrFail($id)) . "» está en dos tiendas («{$name($owner[$id])}» y «{$name($shopId)}»): déjalo en una sola.");
+                }
+                $owner[$id] = $shopId;
+            }
+        }
+        abort_if($owner !== [] && Product::whereIn('id', array_keys($owner))->whereNull('product_id')->exists(), 422,
+            'Uno de los productos de la otra tienda no está unido a Shopify todavía: pásale su link a tu asistente.');
+    }
+
+    /** El formulario por tienda: «La tasa de hoy» de cada una de las otras tiendas. */
+    private function storeRateChecks(array $s): array
+    {
+        $names = Shop::whereIn('id', array_column($s['stores'], 'shop_id'))->pluck('name', 'id');
+        $system = (float) \App\Models\Setting::get('rate_binance_usd', 0);
+
+        return array_map(fn ($store) => ['shop_id' => $store['shop_id'], 'shop' => $names[$store['shop_id']] ?? null]
+            + StorefrontRules::rateCheck(Cache::get(StorefrontCatalog::pageRateKey($store['shop_id'], $s)), $system), $s['stores']);
     }
 
     /** Las ofertas del producto, como las de Releasit (se reemplazan todas). */
@@ -308,10 +379,11 @@ class StoreFormController extends Controller
      */
     public function testPurchase(StorefrontOrder $front)
     {
-        $s = StorefrontCatalog::settings();
+        // El formulario por tienda: el código, el píxel y la clave de la tienda del pedido
+        $s = StorefrontCatalog::settingsForOrder($front);
         $why = match (true) {
             $s['capi_test_code'] === '' => 'Primero pon el «Código de prueba de eventos» de Meta y guarda.',
-            StorefrontCatalog::capiToken() === null || $s['pixel_id'] === '' => 'Falta el número del píxel o la clave de la API de conversiones.',
+            StorefrontCatalog::capiToken($s) === null || $s['pixel_id'] === '' => 'Falta el número del píxel o la clave de la API de conversiones.',
             $front->purchase_mode !== 'delivery' || $front->payment === StorefrontOrder::PREPAID
                 => 'Este pedido no espera la entrega: su Purchase salió al pedir.',
             $front->capi_status === 'sent' => 'Meta ya recibió el Purchase de este pedido.',
@@ -444,9 +516,11 @@ class StoreFormController extends Controller
     /** Los últimos 30 pedidos del formulario. */
     private function orders(array $ids): array
     {
-        return StorefrontOrder::with(['order:id,name,status_id,created_at,courier_company', 'order.status:id,description', 'product:id,title,showable_name', 'draft:id,status'])
+        $s = StorefrontCatalog::settings();
+
+        return StorefrontOrder::with(['order:id,name,status_id,created_at,courier_company,shop_id', 'order.shop:id,name', 'order.status:id,description', 'product:id,title,showable_name', 'draft:id,status'])
             ->whereIn('product_id', $ids ?: [0])->whereNotNull('order_id')->latest('id')->limit(30)->get()
-            ->map(fn ($f) => ['id' => $f->id, 'order_id' => $f->order_id, 'name' => $f->order?->name, 'at' => $f->created_at?->toDateTimeString(),
+            ->map(fn ($f) => $this->storeOf($f, $s) + ['id' => $f->id, 'order_id' => $f->order_id, 'name' => $f->order?->name, 'at' => $f->created_at?->toDateTimeString(),
                 'product' => $f->product?->showable_name ?: $f->product?->title, 'units' => $f->units, 'total_bs' => $f->total_bs, 'total_usd' => $f->total_usd,
                 'express' => $f->express_fee !== null, 'city' => \App\Models\City::whereKey($f->city_id)->value('name'), 'status' => $f->order?->status?->description,
                 'capi' => $f->capi_status, 'whatsapp' => $f->whatsapp_opened_at !== null,
@@ -468,5 +542,13 @@ class StoreFormController extends Controller
                 // apagada), «pending» hasta que el Admin apruebe el pago («Aprobar el pago», aquí o en el pedido)
                 'rate_review' => $f->payment === StorefrontOrder::PREPAID && StorefrontRules::rateOff($f->rate, $f->system_rate)
                     ? (PrepaidState::needsRateApproval((int) $f->order_id) === null ? 'done' : 'pending') : null])->all();
+    }
+
+    /** El formulario por tienda: la tienda del pedido y si esa tienda manda a Meta (con píxel y clave) o está en prueba. */
+    private function storeOf(StorefrontOrder $front, array $settings): array
+    {
+        $s = StorefrontCatalog::settingsForOrder($front, $settings);
+
+        return ['shop' => $front->order?->shop?->name, 'capi_on' => $s['pixel_id'] !== '' && $s['capi_token'] !== null, 'capi_test' => $s['capi_test_code'] !== ''];
     }
 }

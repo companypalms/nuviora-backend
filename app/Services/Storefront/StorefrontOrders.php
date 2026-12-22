@@ -109,7 +109,8 @@ class StorefrontOrders
      */
     public function place(Product $product, array $in, array $meta): array
     {
-        $s = StorefrontCatalog::settings();
+        // El formulario por tienda: el pedido entra en la tienda de su producto, con su horario
+        $s = StorefrontCatalog::settingsFor($product);
         $phone = StorefrontRules::phone($in['phone']) ?? throw new RuntimeException('phone');
         $last10 = StorefrontRules::last10($phone);
 
@@ -699,7 +700,7 @@ class StorefrontOrders
     private function capiEvents(StorefrontOrder $front): void
     {
         $key = self::CAPI_QUEUED . $front->id;
-        if ($front->placed_capi_status !== null || Cache::has($key) || StorefrontCatalog::capiToken() === null) {
+        if ($front->placed_capi_status !== null || Cache::has($key) || StorefrontCatalog::capiToken(StorefrontCatalog::settingsForOrder($front)) === null) {
             return;
         }
         rescue(function () use ($front, $key) {

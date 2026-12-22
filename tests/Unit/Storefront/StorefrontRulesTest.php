@@ -655,3 +655,23 @@ describe('2B: los textos del formulario en 2 pasos', function () {
             ->and(StorefrontRules::TEXTS['receipt_note'])->toBe('Nuestro equipo valida cada pago antes de enviar tu pedido.');
     });
 });
+
+describe('El formulario por tienda: las otras tiendas', function () {
+    it('viene sin otras tiendas; las que hay se limpian como «Tu tienda», sin una tienda válida ni repetida, hasta 3', function () {
+        expect(StorefrontRules::settings([])['stores'])->toBe([])
+            ->and(StorefrontRules::settings([])['past_shops'])->toBe([])
+            ->and(StorefrontRules::settings(['stores' => 'x'])['stores'])->toBe([]);
+
+        $s = StorefrontRules::settings(['past_shops' => ['8', 8, 'x', 9], 'stores' => [
+            ['shop_id' => '5', 'product_ids' => ['8', 8, 'x'], 'pixel_id' => ' 2222222222 ', 'capi_token' => 'cifrada', 'capi_test_code' => 'TEST-5', 'otra' => 1],
+            ['product_ids' => [9]], 'x', ['shop_id' => 0],
+            ['shop_id' => 5, 'product_ids' => [10], 'pixel_id' => '3333333333'],
+            ['shop_id' => 6, 'pixel_id' => 'abc', 'capi_token' => ''],
+            ['shop_id' => 7], ['shop_id' => 8],
+        ]]);
+        expect($s['stores'])->toHaveCount(3)
+            ->and($s['stores'][0])->toBe(['shop_id' => 5, 'product_ids' => [8], 'pixel_id' => '2222222222', 'capi_token' => 'cifrada', 'capi_test_code' => 'TEST5'])
+            ->and($s['stores'][1])->toBe(['shop_id' => 6, 'product_ids' => [], 'pixel_id' => '', 'capi_token' => null, 'capi_test_code' => ''])
+            ->and($s['past_shops'])->toBe([8, 9]);
+    });
+});

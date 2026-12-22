@@ -45,7 +45,7 @@ class StoreChatFacts
     public function for(Product $product, CarbonImmutable $now, mixed $pageRate = null, ?string $pageUrl = null): array
     {
         $profile = ProductProfile::where('product_id', $product->id)->first();
-        $rate = self::rate($pageRate, $now);
+        $rate = self::rate($pageRate, $now, $product);
         $form = $this->catalog->chatFacts($product, $rate['rate']);
         // .174: la zona Resto de Venezuela no es una ciudad para el cliente
         $other = City::operational()->orderBy('name')->pluck('name')->reject(fn ($c) => in_array($c, $form['cities'], true))->values()->all();
@@ -98,14 +98,17 @@ class StoreChatFacts
      * La tasa del precio en bolívares, como la del formulario: la de la página; si no viene, la última que mandó la landing
      * (se guarda 2 días); si no, la Binance del sistema (que sirve si es de hoy o de ayer: `.162`).
      *
+     * El formulario por tienda: la última de la landing de la tienda de ese producto (sin producto, la de «Tu tienda»).
+     *
      * @return array{rate: ?float, source: ?string, at: ?string, fresh: bool}
      */
-    public static function rate(mixed $pageRate, CarbonImmutable $now): array
+    public static function rate(mixed $pageRate, CarbonImmutable $now, ?Product $product = null): array
     {
         if (StorefrontRules::rate($pageRate, 0.0) !== null) {
             return ['rate' => StorefrontRules::rate($pageRate, 0.0), 'source' => 'page', 'at' => $now->toDateTimeString(), 'fresh' => true];
         }
-        $saved = Cache::get(StorefrontCatalog::PAGE_RATE_KEY);
+        $form = StorefrontCatalog::settingsFor($product);
+        $saved = Cache::get(StorefrontCatalog::pageRateKey($form['shop_id'], $form));
         if (is_array($saved) && is_numeric($saved['rate'] ?? null) && (float) $saved['rate'] > 0) {
             $at = is_string($saved['at'] ?? null) ? $saved['at'] : null;
 
