@@ -3,6 +3,7 @@
 use App\Models\AssistantMessage;
 use App\Models\CreativeBatch;
 use App\Models\CreativeBatchPiece;
+use App\Models\CreativePieceCheck;
 use App\Models\CreativeReference;
 use App\Models\StoredFile;
 use App\Models\User;
@@ -22,6 +23,7 @@ use App\Services\Meta\Queue\BatchQueue;
 use App\Services\Meta\Queue\EditorGame;
 use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\LateBatches;
+use App\Services\Meta\Queue\PieceDrafts;
 use App\Services\Meta\Queue\QueueRules;
 use App\Services\Meta\Queue\ReferenceLibrary;
 use Carbon\CarbonImmutable;
@@ -33,6 +35,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Sanctum;
 
 // .90 (dueño, 2026-11-03: "es más práctico que se suban todos los archivos en el sistema en vez de utilizar Google
 // Drive"): los archivos de los creativos en el almacén (Cloudflare R2 en el servidor; la carpeta privada en la PC de
@@ -366,6 +369,168 @@ describe('Las entregas con archivo', function () {
         $a = ($this->upload)(21);
         $this->call('PUT', '/api/files/local/' . $a->id, [], [], [], [], 'otra cosa')->assertForbidden();
         $this->get(StoredFile::find($a->id)->payload()['url'])->assertOk();
+    });
+
+    // 22/12/2026 (paso 2 de PLAN-CALIDAD-DE-CREATIVOS): lo que sube y elige queda guardado aunque cierre sin entregar
+    describe('El borrador', function () {
+        beforeEach(function () {
+            (require database_path('migrations/2026_12_22_300000_create_creative_piece_checks_table.php'))->up();
+            $this->send = function (int $pieceId, string $content = 'video', int $userId = 10): StoredFile { // sube como el navegador, hasta confirmar
+                $start = (new EditorWork())->uploadPiece(CreativeBatch::find(1), CreativeBatchPiece::find($pieceId), User::find($userId), 'final.mp4', 'video/mp4', strlen($content));
+                $this->call('PUT', $start['upload']['url'], [], [], [], ['CONTENT_TYPE' => 'video/mp4'], $content)->assertNoContent();
+                Sanctum::actingAs(User::find($userId));
+                $this->postJson("/api/editor/files/{$start['file']['id']}/confirm")->assertOk();
+
+                return StoredFile::find($start['file']['id']);
+            };
+            $this->pick = function (array $data, int $userId = 10) {
+                Sanctum::actingAs(User::find($userId));
+
+                return $this->putJson('/api/editor/queue/1/draft', $data);
+            };
+            $this->draft = fn (int $userId = 10, string $role = 'Editor de video') => PieceDrafts::of(CreativeBatch::with(['pieces', 'deliveries'])->get(), ['id' => $userId, 'role' => $role])[1] ?? null;
+            $this->hand = fn (array $pieces, int $userId = 10) => (new EditorWork())->deliver(CreativeBatch::find(1), User::find($userId), ($this->data)($pieces));
+        });
+
+        it('sube uno, elige y cierra: al volver está el archivo, el formato, de dónde salió y la nota', function () {
+            $a = ($this->send)(21);
+            ($this->pick)(['pieces' => [['id' => 21, 'style' => 'ugc', 'source' => 'reference', 'reference_id' => 7], ['id' => 22, 'style' => 'testimonio']], 'notes' => 'La voz la grabó Ana'])->assertOk()->assertJson(['saved' => true]);
+
+            $d = ($this->draft)();
+            expect($d['pieces'][21])->toMatchArray(['style' => 'ugc', 'source' => 'reference', 'reference_id' => 7])->and($d['pieces'][21]['file']['id'])->toBe($a->id)
+                ->and($d['pieces'][22])->toMatchArray(['file' => null, 'style' => 'testimonio', 'source' => null])
+                ->and($d['general'])->toBe(['notes' => 'La voz la grabó Ana'])
+                // no es una entrega: la pieza y el encargo siguen igual
+                ->and(CreativeBatchPiece::find(21)->file_id)->toBeNull()->and(CreativeBatch::find(1)->status)->toBe('production')
+                ->and(DB::table('creative_batch_deliveries')->count())->toBe(0);
+        });
+
+        it('lo que eligió antes de subir se queda con el archivo que sube después', function () {
+            ($this->pick)(['pieces' => [['id' => 21, 'style' => 'ugc', 'source' => 'own']]])->assertOk();
+            $a = ($this->send)(21);
+
+            expect(($this->draft)()['pieces'][21])->toMatchArray(['style' => 'ugc', 'source' => 'own'])->and(($this->draft)()['pieces'][21]['file']['id'])->toBe($a->id)
+                ->and(CreativePieceCheck::count())->toBe(1);
+        });
+
+        it('si cambia el archivo vale el último, con lo que ya había elegido; confirmar dos veces no lo repite', function () {
+            ($this->send)(21, 'uno');
+            ($this->pick)(['pieces' => [['id' => 21, 'style' => 'ugc']]]);
+            $b = ($this->send)(21, 'dos');
+            $this->postJson("/api/editor/files/{$b->id}/confirm")->assertOk();
+
+            expect(($this->draft)()['pieces'][21]['file']['id'])->toBe($b->id)->and(($this->draft)()['pieces'][21]['style'])->toBe('ugc')
+                ->and(CreativePieceCheck::count())->toBe(2);
+        });
+
+        it('dos archivos a la vez: vale el que eligió al final, aunque el primero termine después', function () {
+            $start = fn () => (new EditorWork())->uploadPiece(CreativeBatch::find(1), CreativeBatchPiece::find(21), User::find(10), 'final.mp4', 'video/mp4', 5);
+            [$first, $second] = [$start(), $start()];
+            foreach ([$second, $first] as $s) {
+                $this->call('PUT', $s['upload']['url'], [], [], [], ['CONTENT_TYPE' => 'video/mp4'], 'video')->assertNoContent();
+                Sanctum::actingAs(User::find(10));
+                $this->postJson("/api/editor/files/{$s['file']['id']}/confirm")->assertOk();
+            }
+
+            expect(($this->draft)()['pieces'][21]['file']['id'])->toBe($second['file']['id']);
+        });
+
+        it('la subida que se corta no queda en el borrador', function () {
+            $start = (new EditorWork())->uploadPiece(CreativeBatch::find(1), CreativeBatchPiece::find(21), User::find(10), 'final.mp4', 'video/mp4', 100);
+            Sanctum::actingAs(User::find(10));
+            $this->postJson("/api/editor/files/{$start['file']['id']}/confirm")->assertStatus(422);
+
+            expect(($this->draft)()['pieces'])->toBe([]);
+        });
+
+        it('al entregar, el borrador se cierra con lo que se entregó y no vuelve a salir', function () {
+            $old = ($this->send)(21, 'uno');
+            [$a, $b] = [($this->send)(21, 'dos'), ($this->send)(22, 'tres')];
+            ($this->hand)([['id' => 21, 'file_id' => $a->id, 'style' => 'ugc'], ['id' => 22, 'file_id' => $b->id, 'style' => 'testimonio']]);
+
+            $row = CreativePieceCheck::where('stored_file_id', $a->id)->first();
+            expect($row->delivered_at)->not->toBeNull()->and($row->version)->toBe(1)->and($row->answers)->toMatchArray(['style' => 'ugc', 'source' => 'own'])
+                ->and(CreativePieceCheck::where('stored_file_id', $old->id)->value('delivered_at'))->toBeNull()
+                ->and(($this->draft)())->toBeNull(); // en revisión no hay nada que entregar
+
+            // Se lo devuelven: el archivo que cambió antes de la V01 no aparece como si fuera la corrección
+            DB::table('creative_batch_deliveries')->update(['review' => 'returned']);
+            DB::table('creative_batches')->update(['status' => 'production']);
+            expect(($this->draft)()['pieces'])->toBe([]);
+        });
+
+        it('una corrección a medias no pisa lo que ya se había entregado', function () {
+            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+            ($this->hand)([['id' => 21, 'file_id' => $a->id, 'style' => 'ugc'], ['id' => 22, 'file_id' => $b->id, 'style' => 'ugc']]);
+            DB::table('creative_batch_deliveries')->update(['review' => 'returned']);
+            DB::table('creative_batches')->update(['status' => 'production']);
+            $c = ($this->send)(22, 'corregido');
+
+            expect(($this->draft)()['pieces'])->toHaveKeys([22])->not->toHaveKeys([21])->and(($this->draft)()['pieces'][22]['file']['id'])->toBe($c->id)
+                ->and(CreativeBatchPiece::find(22)->file_id)->toBe($b->id);
+            ($this->hand)([['id' => 21, 'style' => 'ugc'], ['id' => 22, 'file_id' => $c->id, 'style' => 'ugc']]);
+            expect(CreativePieceCheck::where('stored_file_id', $c->id)->first())->version->toBe(2)->delivered_at->not->toBeNull();
+        });
+
+        it('si se lo pasan a otro editor, ve lo que ya se subió; el de antes, ya no; el líder y el dueño, nunca', function () {
+            $a = ($this->send)(21);
+            expect(($this->draft)(1, 'Admin'))->toBeNull()->and(($this->draft)(11, 'Editor líder'))->toBeNull();
+            DB::table('creative_batches')->update(['editor_id' => 11]);
+
+            expect(($this->draft)(11)['pieces'][21]['file']['id'])->toBe($a->id)->and(($this->draft)(10))->toBeNull();
+            ($this->pick)(['pieces' => [['id' => 21, 'style' => 'ugc']]], 10)->assertForbidden();
+            ($this->hand)([['id' => 21, 'file_id' => $a->id, 'style' => 'ugc'], ['id' => 22, 'file_id' => ($this->send)(22, 'x', 11)->id, 'style' => 'ugc']], 11);
+            expect(CreativePieceCheck::where('stored_file_id', $a->id)->first())->editor_id->toBe(10)->delivered_at->not->toBeNull();
+        });
+
+        it('si se lo pasan a otro mientras subía, ese archivo no se mezcla con lo del nuevo', function () {
+            $start = (new EditorWork())->uploadPiece(CreativeBatch::find(1), CreativeBatchPiece::find(21), User::find(10), 'final.mp4', 'video/mp4', 5);
+            $this->call('PUT', $start['upload']['url'], [], [], [], ['CONTENT_TYPE' => 'video/mp4'], 'video')->assertNoContent();
+            DB::table('creative_batches')->update(['editor_id' => 11]);
+            Sanctum::actingAs(User::find(10));
+            $this->postJson("/api/editor/files/{$start['file']['id']}/confirm")->assertOk();
+
+            expect(CreativePieceCheck::count())->toBe(0);
+        });
+
+        it('con Drive queda guardado el enlace, y se cierra al entregar', function () {
+            config(['files.driver' => 'off']);
+            $link = 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/view';
+            ($this->pick)(['pieces' => [['id' => 21, 'link' => $link, 'style' => 'ugc', 'source' => 'own']]])->assertOk();
+            expect(($this->draft)()['pieces'][21])->toMatchArray(['link' => $link, 'file' => null, 'style' => 'ugc']);
+
+            ($this->hand)([['id' => 21, 'link' => $link, 'style' => 'ugc'], ['id' => 22, 'link' => $link, 'style' => 'ugc']]);
+            expect(CreativePieceCheck::whereNotNull('delivered_at')->pluck('link')->all())->toBe([$link]);
+        });
+
+        it('una pieza de otro encargo o un formato que no existe no se guardan', function () {
+            ($this->pick)(['pieces' => [['id' => 999, 'style' => 'ugc'], ['id' => 21, 'style' => 'cualquiera']]])->assertOk();
+
+            expect(CreativePieceCheck::pluck('creative_batch_piece_id')->all())->toBe([21])->and(($this->draft)()['pieces'][21]['style'])->toBeNull();
+        });
+
+        it('un batch ya hecho que se está cargando no deja borrador', function () {
+            DB::table('creative_batches')->update(['source' => 'imported']);
+            ($this->send)(21);
+
+            expect(CreativePieceCheck::count())->toBe(0);
+        });
+
+        it('10 piezas: las 10 quedan guardadas, cada una con lo suyo', function () {
+            DB::table('creative_batch_pieces')->insert(array_map(fn ($i) => ['id' => $i, 'creative_batch_id' => 1, 'number' => 436 + $i, 'position' => $i - 20], range(23, 30)));
+            $files = collect(range(21, 30))->mapWithKeys(fn ($id) => [$id => ($this->send)($id, "video {$id}")->id])->all();
+
+            expect(collect(($this->draft)()['pieces'])->map(fn ($p) => $p['file']['id'])->sortKeys()->all())->toBe($files);
+        });
+
+        it('sin la tabla todavía, se sube y se entrega como antes', function () {
+            Schema::drop('creative_piece_checks');
+            $a = ($this->send)(21);
+            ($this->pick)(['pieces' => [['id' => 21, 'style' => 'ugc']]])->assertOk()->assertJson(['saved' => false]);
+            ($this->hand)([['id' => 21, 'file_id' => $a->id, 'style' => 'ugc'], ['id' => 22, 'file_id' => ($this->send)(22)->id, 'style' => 'ugc']]);
+
+            expect(CreativeBatch::find(1)->status)->toBe('review');
+        });
     });
 
     it('apagado, se entrega con el enlace de Drive como siempre', function () {
