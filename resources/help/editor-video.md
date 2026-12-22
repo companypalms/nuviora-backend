@@ -79,8 +79,11 @@
 5. Antes de entregar puedes tocar "Comparar con REF…" para ver tu pieza al lado de la referencia.
 6. Elige el formato de cada pieza: Testimonio, UGC, Venta directa, Animación con IA, Entrevista, Demostración,
    Antes y después, Problema–solución, Imagen u Otro. El hook ya no se escribe.
-7. Arriba dice cuántas piezas están listas ("N de M listas"). Cuando estén todas, entrega.
-- En una corrección, sube solo las piezas que cambiaste.
+7. Llena la lista de esa pieza (está explicada abajo, en "La lista antes de entregar").
+8. Pasa a la siguiente con "Siguiente pieza". Arriba dice cuántas están listas ("1 de 3 piezas listas").
+9. Cuando estén todas, el botón de abajo dice "Entregar". Mientras falte algo, dice qué falta (por ejemplo "Faltan 3 puntos de
+   C0161") y, si lo tocas, te lleva ahí.
+- En una corrección, sube solo las piezas que cambiaste. La lista se llena solo en esas.
 - Videos: mp4, mov o webm, hasta 1 GB. También imágenes.
 - En el celular, "Entregar" se abre a pantalla completa.
 - Lo que subes y lo que eliges se guarda solo: el video, su formato, de dónde salió y la nota para tu líder. Puedes cerrar la
@@ -88,9 +91,31 @@
 - En tu encargo dice cuánto llevas ("2 de 3 archivos subidos"). Subir no es entregar: tu líder lo recibe solo cuando tocas
   "Entregar".
 - Mientras un video se está subiendo, no cierres. Si se corta el internet, ese se sube otra vez; los que ya terminaron quedan.
-- Si cambias el archivo de una pieza, vale el último que elegiste.
-- Si te pasan un encargo que otra persona ya había empezado, ves lo que ya subió.
+- Si cambias el archivo de una pieza, vale el último que elegiste. Su lista se conserva, menos "Lo vi completo, con sonido":
+  ese lo contestas otra vez, porque al exportar de nuevo se puede dañar otra parte.
+- Si te pasan un encargo que otra persona ya había empezado, ves lo que ya subió. La lista la llenas tú.
 - Si un video no sube (por ejemplo, se cortó el internet), vuelve a elegirlo en esa pieza.
+
+## La lista antes de entregar
+- Cada pieza tiene una lista corta para revisarla con calma antes de entregar. Aparece cuando subes el archivo. La de un video
+  tiene hasta 14 puntos; la de una imagen, 7. Sale la de lo que subiste.
+- En cada punto hay dos respuestas: "Cumple", o "Avisarle a mi líder" con una línea de por qué (10 letras o más).
+- "¿Cómo se hace bien?" explica cada punto.
+- ¿No puedes cumplir un punto? Toca "Avisarle a mi líder" y cuéntale por qué. Puedes entregar igual: el botón dice "Entregar con
+  1 nota para tu líder". Él lo ve al revisar.
+- Lo que contestas se guarda solo. Puedes cerrar y seguir después.
+- Los puntos de un video:
+  - Lo que se pidió: que hiciste lo que dice la orden; que los primeros 3 segundos usan el hook de la referencia, con nuestro
+    producto (solo si lleva un hook nuevo y salió de una referencia); y que todo el video habla de su ángulo.
+  - Lo que dice y muestra: que el producto es el nuestro, igual al de las fotos; que todo lo que dice está en la ficha; que
+    convence; que tiene las 4 partes de AIDA; y que no tiene logos, marcas de agua, textos ni precios de nadie.
+  - Cómo se ve: que cada toma muestra el problema, el producto, el uso o el resultado, y ninguna es de un banco de videos; que
+    ninguna toma pasa de 3 segundos sin un cambio; y que tiene subtítulos de todo lo que se dice, sin faltas.
+  - Cómo se oye: voz venezolana o neutra, clara, sin huecos de más de medio segundo; y música que no tapa la voz.
+  - Para terminar: que lo viste completo, con sonido.
+- Los puntos de una imagen: lo que dice la orden, que se entiende el ángulo, el producto, la información, sin logos ni precios,
+  que se lee completa en el celular y que no tiene deformaciones de IA.
+- Los puntos que dicen "Lo más importante" son el producto, las partes de AIDA y los logos, textos o precios.
 
 ## Después de entregar
 - Tu entrega queda en "Esperando revisión". La revisa el editor líder (en algunos casos, el dueño).
@@ -151,6 +176,9 @@
 - Hook: los primeros segundos del video, o lo primero que se ve y se lee en una imagen.
 - Hold rate: cuánta gente se queda viendo después del hook.
 - Call to action (llamado a comprar): la parte donde se invita a pedirlo.
+- AIDA: las 4 partes de un video que vende. Atención: algo que detiene a la gente. Interés: su problema. Deseo: cómo mejora su
+  vida con el producto. Acción: el llamado a comprar, decirle qué hacer.
+- Toma: cada pedazo de video entre un corte y otro.
 - Ángulo: el tema o el problema del que habla el video.
 - Buyer persona: la persona a la que le habla el video.
 - Formato: el estilo del video (UGC, Testimonio, Demostración…).
@@ -185,6 +213,8 @@
 - ¿Dónde están mis videos? En el sistema. En cada video, "bajar" lo descarga ya con su nombre.
 - ¿Por qué mi racha está en 0? Porque algo se entregó tarde. Vuelve a subir desde el día siguiente.
 - ¿Me equivoqué de archivo y ya entregué? Avísale al editor líder.
+- ¿No puedo cumplir un punto de la lista? Toca "Avisarle a mi líder", cuenta por qué y entrega igual.
+- ¿El botón no me deja entregar? Lee lo que dice y tócalo: te lleva a lo que falta.
 - ¿No entiendo lo que me pidieron? Mira "Ver todo el encargo"; si sigue sin estar claro, pregúntale al editor líder.
 - ¿Desapareció un encargo que tenía? Si el dueño pausó ese producto (por ejemplo, sin stock), sus encargos salen de tu
   lista y no cuentan como atrasados. Vuelven solos, con fecha nueva, cuando lo reactive.

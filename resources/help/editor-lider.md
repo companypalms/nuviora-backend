@@ -101,21 +101,29 @@
 ## Revisar una entrega
 1. En "Por revisar", toca la entrega (o "Revisar").
 2. Arriba están las piezas: gris = sin mirar, verde = está bien, amarillo = con cambios. Toca una para ir a ella.
-3. Debajo está "Lo que se pidió" en esa pieza: la orden en una frase, por qué y qué parte del video tenía que cambiar (en
+3. Si el editor te avisó algo de esa pieza, sale primero, en "Lo que el editor avisó": qué punto de su lista no pudo cumplir y
+   por qué, con lo más grave arriba. Las piezas con avisos lo dicen en su botón ("C0161 · 1 aviso"). Míralo y decide: "Está
+   bien" o "Cambiar algo". Avisar es lo correcto: no es una falla del editor.
+4. Debajo está "Lo que se pidió" en esa pieza: la orden en una frase, por qué y qué parte del video tenía que cambiar (en
    la barra, lo oscuro tenía que cambiar y lo gris tenía que quedar igual). Es la misma que leyó el editor. "Ver todo el
    encargo" muestra la hipótesis, el ángulo y el resto. Si se pidió un formato y el editor entregó otro, se nota: la orden
    dice el que se pidió y, debajo de su video, "Formato" dice el que entregó. En un video que ya estaba hecho y se cargó,
    dice que no tiene un encargo.
-4. En cada pieza: a la izquierda la referencia de la que salió (o el ganador, si es una variación; si fue idea propia, lo
+5. En cada pieza: a la izquierda la referencia de la que salió (o el ganador, si es una variación; si fue idea propia, lo
    dice) y a la derecha lo que entregó. Si el dueño escribió algo para esa pieza, también sale: arriba del video, "Lo que
    pidió el dueño en C0150", con sus motivos, su nota, su nota de voz y sus segundos. Toca un segundo (▶ 0:03) y el video
    va ahí, para comprobar que se corrigió.
-5. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido) para comparar segundo a segundo.
-6. "Marcar este segundo": pausa donde está el problema y tócalo; la nota queda con "seg. 0:03:".
-7. "Está bien" pasa sola a la pieza siguiente. "Cambiar algo" abre los motivos rápidos (No es lo que se pidió, No cumple
+6. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido) para comparar segundo a segundo.
+7. "Marcar este segundo": pausa donde está el problema y tócalo; la nota queda con "seg. 0:03:".
+8. "Está bien" pasa sola a la pieza siguiente. "Cambiar algo" abre los motivos rápidos (No es lo que se pidió, No cumple
    con el propósito, No sigue la referencia, Hook flojo, Texto mal puesto, Audio o música, Muy largo o lento) y una nota
    opcional.
-8. Al final: "Aprobar: a la banca" o "Devolver con el cambio".
+9. Al final: "Aprobar: a la banca" o "Devolver con el cambio".
+- Cada pieza llega con su lista hecha: la llena quien la hizo, punto por punto, antes de entregar. Lo que marcó "Cumple" lo dice
+  él: la última mirada es tuya.
+- Si no sale "Lo que el editor avisó", no avisó nada (o el archivo se subió antes de que existiera la lista).
+- Lo que entregas tú también lleva lista. Donde el editor te avisa a ti, tú le avisas al dueño: él lo ve cuando revisa el batch.
+  No frena nada: pasa directo a la banca igual.
 - El mensaje al editor se arma solo, con el código de cada pieza: "C0156: Hook flojo, Texto mal puesto. seg. 0:00: el
   texto no se lee".
 - Al terminar, el sistema ofrece revisar la siguiente. Si no queda nada: "Equipo al día".
@@ -240,6 +248,7 @@ computadora.
   hoy para no pausarse. Si el producto está en testeo, ese batch no es de la ronda: es para esa ciudad. Si no tiene ficha, es
   una variación de un creativo que funciona: el mismo mensaje, otro comienzo u otro formato.
 - ¿Por qué no aparece "Revisar" en algo que entregué yo? Porque lo tuyo no necesita revisión: va directo a la banca.
+- ¿Qué hago con algo que me avisó el editor? Mira esa parte del video. Si se puede dejar así, "Está bien"; si no, "Cambiar algo".
 - Un editor entregó algo que no es lo que se pidió: "Cambiar algo" → "No es lo que se pidió" y una nota corta.
 - El sistema pide un encargo que no tiene sentido: avísale al dueño; él lo puede descartar.
 - ¿Dónde está la banca? En el menú, "Banca". Ahí se cargan los batches ya hechos.

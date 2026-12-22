@@ -47,7 +47,9 @@ class PieceDrafts
             $now = self::current([$piece->id], $version)->get($piece->id);
             $row = $now !== null && $now->stored_file_id === null ? $now
                 : new CreativePieceCheck(['creative_batch_piece_id' => $piece->id, 'version' => $version, 'answers' => $now?->answers]);
-            $row->fill(['stored_file_id' => $file->id, 'link' => null, 'editor_id' => $actor->id, 'kind' => StoredFileRules::type($file->mime)])->save();
+            // Otro archivo de la misma persona: se queda con lo que ya había contestado, menos haberlo visto completo
+            $points = PieceChecks::ready() ? ['points' => (int) $now?->editor_id === (int) $actor->id ? PieceChecks::kept($now->points) : null] : [];
+            $row->fill($points + ['stored_file_id' => $file->id, 'link' => null, 'editor_id' => $actor->id, 'kind' => StoredFileRules::type($file->mime)])->save();
         });
     }
 
@@ -55,7 +57,7 @@ class PieceDrafts
      * Lo que eligió o escribió, sin entregar todavía. Solo llega lo que cambió. Quien llama ya comprobó que el encargo es suyo y
      * lo tiene tomado (EditorWork::saveDraft).
      *
-     * @param array{pieces?: list<array{id: int, style?: ?string, source?: ?string, reference_id?: ?int, link?: ?string}>, notes?: ?string, concept?: ?string, angle?: ?string} $data
+     * @param array{pieces?: list<array{id: int, style?: ?string, source?: ?string, reference_id?: ?int, link?: ?string, points?: ?array}>, notes?: ?string, concept?: ?string, angle?: ?string} $data
      */
     public static function save(CreativeBatch $batch, User $actor, array $data): void
     {
@@ -64,6 +66,10 @@ class PieceDrafts
         $rows = self::current($ids, $version);
         $change = function (int $pieceId, array $answers, array $fields = []) use ($rows, $version, $actor) {
             $row = $rows->get($pieceId) ?? new CreativePieceCheck(['creative_batch_piece_id' => $pieceId, 'version' => $version, 'editor_id' => $actor->id]);
+            if (PieceChecks::ready() && (int) $row->editor_id !== (int) $actor->id) {
+                $fields += ['points' => null]; // la checklist la llena quien entrega: la de otra persona no vale
+                $row->editor_id = $actor->id;
+            }
             $row->fill($fields + ['answers' => array_replace((array) $row->answers, $answers)])->save();
             $rows->put($pieceId, $row);
         };
@@ -75,15 +81,31 @@ class PieceDrafts
             $change((int) $p['id'], [
                 'style' => isset(EditorRules::deliveryStyles()[(string) ($p['style'] ?? '')]) ? $p['style'] : null,
                 'source' => $source, 'reference_id' => $source === 'reference' ? ((int) ($p['reference_id'] ?? 0) ?: null) : null,
-            ], array_key_exists('link', $p) ? ['link' => trim((string) $p['link']) ?: null] : []);
+            ], (array_key_exists('link', $p) ? ['link' => trim((string) $p['link']) ?: null] : [])
+                + (array_key_exists('points', $p) && PieceChecks::ready() ? ['points' => PieceChecks::clean($p['points'])] : []));
         }
         if ($ids !== [] && $general = array_intersect_key($data, array_flip(self::BATCH_FIELDS))) {
             $change($ids[0], $general);
         }
     }
 
-    /** Se entregó: los borradores de lo entregado quedan con su fecha y con lo que se eligió al final. Lo demás no se toca. */
-    public static function delivered(CreativeBatch $batch, int $version, array $rows): void
+    /** La fila de lo que se va a entregar de una pieza: la de ese archivo (no siempre es el último que subió) o, con Drive, su borrador. */
+    public static function rowOf(CreativeBatch $batch, int $pieceId, ?int $fileId): ?CreativePieceCheck
+    {
+        if (!self::ready()) {
+            return null;
+        }
+
+        return $fileId ? CreativePieceCheck::where('stored_file_id', $fileId)->whereNull('delivered_at')->first()
+            : self::current([$pieceId], self::nextVersion($batch))->get($pieceId);
+    }
+
+    /**
+     * Se entregó: los borradores de lo entregado quedan con su fecha y con lo que se eligió al final. Lo demás no se toca.
+     *
+     * @param array<int, array{kind: string, asked: array, points: array}> $checks la checklist de las piezas que la llevaban
+     */
+    public static function delivered(CreativeBatch $batch, int $version, array $rows, array $checks = [], ?User $actor = null): void
     {
         if (!self::ready()) {
             return;
@@ -92,8 +114,17 @@ class PieceDrafts
         foreach ($rows as $r) {
             // Con archivo, la fila de ese archivo (no siempre es el último que subió); con Drive, el borrador de la pieza
             $row = $r['file_id'] ? CreativePieceCheck::where('stored_file_id', $r['file_id'])->whereNull('delivered_at')->first() : $current->get($r['piece_id']);
+            $check = $checks[$r['piece_id']] ?? null;
+            if ($check !== null) {
+                // Si el borrador no se llegó a guardar, la checklist queda igual
+                $row ??= new CreativePieceCheck(['creative_batch_piece_id' => $r['piece_id'], 'stored_file_id' => $r['file_id'], 'answers' => []]);
+                $row->fill($check + ['editor_id' => $actor?->id]);
+            }
             $row?->fill(['link' => $r['link'], 'version' => $version, 'delivered_at' => now(),
                 'answers' => array_replace((array) $row->answers, ['style' => $r['style'], 'source' => $r['source'], 'reference_id' => $r['reference_id']])])->save();
+            if ($check !== null) {
+                PieceChecks::alert($row);
+            }
         }
     }
 
@@ -114,12 +145,18 @@ class PieceDrafts
             ->where('version', (int) $b->deliveries->max('version') + 1))]);
         $files = StoredFile::payloads($rows->flatMap(fn (Collection $r) => $r->pluck('stored_file_id'))->all());
 
-        return $mine->mapWithKeys(function (CreativeBatch $b) use ($rows, $files) {
+        $checklist = PieceChecks::on();
+        $uploaded = $checklist ? StoredFile::whereIn('id', array_keys($files))->pluck('created_at', 'id') : [];
+
+        return $mine->mapWithKeys(function (CreativeBatch $b) use ($rows, $files, $who, $checklist, $uploaded) {
             $general = array_filter(array_intersect_key((array) $rows[$b->id]->get($b->pieces->first()?->id)?->answers, array_flip(self::BATCH_FIELDS)), fn ($v) => $v !== null);
 
             return [$b->id => [
                 'pieces' => $rows[$b->id]->map(fn (CreativePieceCheck $c) => ['file' => $files[$c->stored_file_id] ?? null, 'link' => $c->link,
-                    'style' => $c->answers['style'] ?? null, 'source' => $c->answers['source'] ?? null, 'reference_id' => $c->answers['reference_id'] ?? null])->all(),
+                    'style' => $c->answers['style'] ?? null, 'source' => $c->answers['source'] ?? null, 'reference_id' => $c->answers['reference_id'] ?? null]
+                    + ($checklist ? ['points' => (int) $c->editor_id === (int) $who['id'] ? PieceChecks::clean($c->points) : [],
+                        // Subido antes de que existiera la checklist: se entrega sin ella
+                        'before' => PieceChecks::before($c->stored_file_id ? $uploaded[$c->stored_file_id] ?? null : $c->created_at)] : []))->all(),
                 'general' => $general ?: null,
             ]];
         })->all();

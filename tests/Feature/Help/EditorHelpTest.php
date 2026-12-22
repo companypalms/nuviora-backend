@@ -43,6 +43,8 @@ describe('Lo que sabe la IA de cada rol', function () {
         expect($says('Los precios suben', 'precio'))->toBeTrue()->and($says('cuesta $5', '$'))->toBeTrue()->and($says('Inventario', 'venta'))->toBeFalse();
         foreach (['lider', 'editor'] as $book) {
             $text = mb_strtolower(EditorHelp::bookText($book));
+            // El punto de la checklist que pide que el video no lleve precios: eso sí lo pueden leer
+            $text = preg_replace('/(logos|textos)( ni|,| o)( textos o)? precios/u', '', $text);
             foreach (['precio', 'costo', 'cpa', 'venta', 'presupuesto', 'gasto', 'ganancia', 'dinero', 'cliente', 'campaña', 'testeo', 'escalar',
                 'lo que sabemos', 'estrategia', 'análisis del día', 'cola y banca', 'ciudad', 'termafit', 'comprimax', 'posp', 'gymf',
                 'balanza', 'posparto', 'shopify', '$', '€', 'bs.', 'openai', 'contraseña', 'http'] as $word) {
