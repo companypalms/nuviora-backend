@@ -102,6 +102,18 @@
  * página mira sus propios colores, su letra y sus esquinas, se los manda a la ventana que la abrió y no hace nada más. Sin una
  * ventana que la haya abierto, esa dirección es una visita como cualquiera.
  */
+/*
+ * Nunca «Agotado» (dueño, 22/12/2026: «no debería aparecer agotado el producto, pues nunca»; Paso B de la misma ficha): con
+ * cfg.never_sold_out, el formulario ofrece siempre lo que sí se puede, con la misma regla del servidor
+ * (StorefrontRules::deliveryMode). En una ciudad con delivery: a domicilio si ahí alcanza; si no, y otra ciudad que manda
+ * encomiendas alcanza, encomienda pagada antes (el recuadro de MRW o Zoom, con su aviso antes de pagar); y si no, a domicilio solo
+ * al recibir, sin decirle nada distinto. En el resto del país, encomienda o nada (lo que no se puede enviar no sale).
+ * state.where es siempre el lugar que eligió; dest() y kind(), cómo le llega hoy: cambian con la oferta y la talla. La forma de
+ * pago de cada una se recuerda (follow): si vuelve a domicilio, vuelve la que tenía. Al pasar al pago, la entrega que aceptó se
+ * queda (state.held) aunque al volver del banco el stock sea otro. Si el servidor dice que no (422), trae lo que hay ahora (now):
+ * se vuelve a hacer la cuenta, ve la opción que sigue y toca otra vez el botón. Lo que quiso y no había en su ciudad se cuenta en
+ * silencio. Apagado, «En testeo» o con un servidor de antes, nada de esto corre.
+ */
 (function () {
   'use strict';
   if (window.__nuvioraForm) return;
@@ -624,7 +636,9 @@
 
   /* ---------- lo agotado: quien lo toca se cuenta (sin datos personales) ---------- */
   // Prendido por el servidor (un servidor de antes no lo manda: apagado)
-  function sold() { return !!(cfg && cfg.show_sold_out); }
+  function sold() { return !!(cfg && cfg.show_sold_out && !cfg.never_sold_out); }
+  // Nunca «Agotado» (dueño, 22/12/2026)
+  function never() { return !!(cfg && cfg.never_sold_out); }
   function wantKey(vid, city) { return P + '|' + (vid || 0) + '|' + (city || 0); }
   // ¿Ya se contó hoy en este navegador? Con mark, lo anota (la memoria del navegador nunca frena: si falla, solo esta página)
   function wantSeen(key, mark) {
@@ -641,9 +655,10 @@
     }
     return false;
   }
-  // Tocó algo agotado: se cuenta una vez por día (la vista previa no cuenta nada)
+  // Tocó algo agotado (o, con nunca «Agotado», eligió algo que no hay en su ciudad): se cuenta una vez por día (la vista previa no
+  // cuenta nada)
   function want(vid, city) {
-    if (PREVIEW || !sold()) return;
+    if (PREVIEW || !(sold() || never())) return;
     try {
       if (wantSeen(wantKey(vid, city), true)) return;
       soldQueue.push({ v: vid || 0, c: city || 0 });
@@ -1093,8 +1108,10 @@
     // 2B: stage (1 «Tus datos», 2 «Realiza tu pago»), reached (ya llegó al paso 2: desde ahí se guarda en el teléfono), paid (el
     // total en Bs cuando subió la foto: el B3), sending (el pedido va en camino: el botón dice «Enviando…»), checking (la revisión
     // antes de pagar)
+    // Nunca «Agotado»: homePay y awayPay (la forma de pago que tenía a domicilio y por encomienda), states (el estado que dijo, por
+    // ciudad, si no se sabe) y held (la entrega que aceptó al pasar al pago)
     var state = { offer: 0, wanted: 0, express: false, extra: false, where: null, payment: 'cod', company: null, receipt: null, account: null,
-      stage: 1, reached: false, paid: null, sending: false, checking: false };
+      stage: 1, reached: false, paid: null, sending: false, checking: false, homePay: null, awayPay: null, states: {}, held: null };
     cfg.offers.forEach(function (o, i) { if (o.is_default) state.offer = i; });
     state.wanted = state.offer;
     // La vista previa del paso 2 muestra el pago aunque «Pago por adelantado en tus ciudades con delivery» esté apagado
@@ -1154,7 +1171,7 @@
         el('div', { class: 'nvf-offer-main' }, [el('div', { class: 'nvf-offer-title', text: o.title }), o.badge ? el('span', { class: 'nvf-badge', text: o.badge }) : null, off]),
         el('div', { class: 'nvf-price' }, [bs(o.price_bs), o.saving_bs ? el('span', { class: 'nvf-saving', text: fill(t.saving, { ahorro: bs(o.saving_bs) }) }) : null])
       ]);
-      var pickOffer = function () { state.offer = i; state.wanted = i; touched('offer'); refreshStock(); update(); draftLater(); };
+      var pickOffer = function () { state.offer = i; state.wanted = i; cause = 'offer'; touched('offer'); refreshStock(); update(); draftLater(); };
       input.addEventListener('change', function () { if (state.offer !== i || state.wanted !== i) pickOffer(); });
       // Ofertas por ciudad: tocar la que el formulario ya le eligió (no hay «change»: ya estaba marcada) también la hace suya
       input.addEventListener('click', function () { if (byCity() && state.wanted !== i && !input.disabled) pickOffer(); });
@@ -1167,7 +1184,7 @@
         return el('option', { value: String(v.id), text: v.title });
       })));
       // Revisión en pantalla (16/12/2026): la talla que eligió el cliente (sizeWanted) vuelve sola si cambia a un lugar donde sí hay
-      size.addEventListener('change', function () { if (!soldSize()) { state.sizeWanted = size.value ? Number(size.value) : null; refreshStock(); update(); } });
+      size.addEventListener('change', function () { if (!soldSize()) { state.sizeWanted = size.value ? Number(size.value) : null; cause = 'size'; refreshStock(); update(); } });
     }
     var manyOffers = cfg.offers.length > 1;
     if (manyOffers) {
@@ -1175,10 +1192,15 @@
       form.appendChild(offers);
       if (size) form.appendChild(row('size', t.size_label, null, size, true));
     }
+    // Nunca «Agotado»: justo debajo de la oferta y la talla, si lo que acaba de tocar cambió cómo le llega (follow)
+    var cause = null, went = { kind: null, id: null };
+    var wayNote = never() ? el('div', { class: 'nvf-notice nvf-offer-note', role: 'status', hidden: true }) : null;
+    if (wayNote && manyOffers) form.appendChild(wayNote);
 
     // Paso: sus datos, con su estado o ciudad (de ahí sale cómo le llega)
     step(t.step_data);
     if (size && !manyOffers) form.appendChild(row('size', t.size_label, null, size, true));
+    if (wayNote && !manyOffers) form.appendChild(wayNote);
     var codNames = cfg.cities.map(function (x) { return x.name; });
     // .172: los grupos se llenan según el stock de la oferta y la talla elegidas (fillWhere)
     var wherePlaceholder = el('option', { value: '', text: t.where_placeholder });
@@ -1248,6 +1270,8 @@
     var codXSlot = codBox.appendChild(el('div')); // la venta extra
     if (extraBox) codXSlot.appendChild(extraBox);
     var codPay = pay.prepaid ? choices(codBox, [choice('pay', 'cod', t.pay_cod, t.pay_cod_note), choice('pay', 'pago_movil', t.pay_now, t.pay_now_note)]) : [];
+    // Nunca «Agotado»: había elegido pagar ahora y así solo se paga al recibir: se le dice (el pago nunca cambia callado)
+    var payNote = never() && pay.prepaid ? codBox.appendChild(el('div', { class: 'nvf-notice', role: 'status', hidden: true, text: t.pay_cod_note })) : null;
     var codPmSlot = codBox.appendChild(el('div'));
     if (cfg.express) {
       var expInput = el('input', { type: 'checkbox', name: 'express' });
@@ -1261,9 +1285,12 @@
 
     // Por encomienda (el resto del país): la empresa, la agencia de su estado, quien retira, y pagar ahora o con una asesora
     var courierBox = null, c = {}, courierPay = [], courierPmSlot = null, courierXSlot = null;
-    if (courierCfg) {
-      courierBox = form.appendChild(el('div', { class: 'nvf-branch', hidden: true }));
-      c.notice = courierBox.appendChild(el('div', { class: 'nvf-notice' }));
+    if (courierCfg) buildCourier();
+    // Nunca «Agotado»: también se arma después, si al confirmar el servidor dice que ahora va por encomienda y al abrir la página no
+    // había de dónde mandarla. Siempre antes de «Confirma tu pedido»
+    function buildCourier() {
+      courierBox = form.insertBefore(el('div', { class: 'nvf-branch', hidden: true }), confirmStep || null);
+      c.notice = courierBox.appendChild(el('div', { class: 'nvf-notice', role: never() ? 'status' : null }));
       courierBox.appendChild(el('div', { class: 'nvf-sub', text: t.courier_company_label }));
       var companies = courierBox.appendChild(el('div', { class: 'nvf-companies', role: 'radiogroup', 'aria-label': t.courier_company_label, 'data-field': 'company' }));
       c.companyNodes = courierCfg.companies.map(function (name) {
@@ -1273,6 +1300,14 @@
         companies.appendChild(node);
         return { node: node, input: input, name: name };
       });
+      // Nunca «Agotado»: si de su ciudad con delivery no se sabe el estado, se le pide aquí, antes de la oficina
+      if (never()) {
+        c.state = el('select', { name: 'state' }, [el('option', { value: '', text: t.courier_state_placeholder })]
+          .concat(STATES.map(function (x) { return el('option', { value: x, text: x }); })));
+        c.stateRow = courierBox.appendChild(row('state', t.courier_state_label, 'pin', c.state, true));
+        c.stateRow.hidden = true;
+        c.state.addEventListener('change', function () { if (state.where && state.where.kind === 'cod') state.states[state.where.id] = c.state.value; update(); });
+      }
       c.office = el('select', { name: 'office', disabled: true }, [el('option', { value: '', text: t.courier_office_placeholder })]);
       c.officeRow = courierBox.appendChild(row('office', fill(t.courier_office_label, { empresa: '' }), 'pin', c.office, true));
       c.officeRow.hidden = true;
@@ -1315,6 +1350,7 @@
       clearErr(c.officeRow._box, c.officeRow._err);
       var cached = c.offices[name];
       if (cached) return fillOffices(cached);
+      officeView();
       c.office.disabled = true;
       c.office.innerHTML = '';
       c.office.appendChild(el('option', { value: '', text: t.pm_loading }));
@@ -1324,7 +1360,9 @@
     }
     // Primero las agencias de su estado; las demás, por estado, si pide verlas (o si en su estado no hay)
     function fillOffices(list) {
-      var where = state.where && state.where.kind === 'courier' ? state.where.state : null;
+      var d = dest();
+      var where = d && d.kind === 'courier' ? d.state : null;
+      c.filledFor = where;
       var local = list.filter(function (o) { return o.state === where; });
       // 2B: la agencia que tenía guardada (volvió del banco); si es de otro estado, se ven todas
       var pending = c.pendingOffice;
@@ -1351,7 +1389,18 @@
       c.hint.hidden = c.missing;
       if (!list.length) setMissing(true);
       showAddress();
+      officeView();
       if (state.stage === 2) paySummary();
+    }
+    // Nunca «Agotado»: mientras no diga su estado, la oficina no sale (primero su estado, después las de ahí)
+    function officeView() {
+      if (!never()) return;
+      var wait = !c.stateRow.hidden && !c.state.value;
+      c.officeRow.hidden = wait || !state.company || c.missing;
+      c.textRow.hidden = wait || !state.company || !c.missing;
+      c.links.hidden = wait || !state.company;
+      c.hint.hidden = wait || !c.hint.textContent || c.missing;
+      if (wait) c.addr.hidden = true; else showAddress();
     }
     function showAddress() {
       var o = (c.offices[state.company] || []).filter(function (x) { return String(x.id) === c.office.value; })[0];
@@ -1368,6 +1417,7 @@
       c.allBtn.hidden = on || c.showAll;
       c.missingBtn.textContent = on ? t.courier_office_placeholder : t.courier_office_missing;
       showAddress();
+      officeView();
       if (on && !quiet) c.officeText.focus();
     }
 
@@ -1375,7 +1425,7 @@
     var pm = null;
     // 2B: el monto va primero y grande (es lo que copia para pagar); debajo, si cambió después de subir la foto, el aviso del B3.
     // En 2 pasos se suman los 3 pasos para pagar y el teléfono desde donde pagó (con «Es mi mismo WhatsApp»)
-    if (pay.prepaid || courierCfg) {
+    if (pay.prepaid || courierCfg || never()) {
       pm = { box: el('div', { class: 'nvf-pm', hidden: true, 'data-field': 'receipt' }) };
       pm.amount = el('b');
       pm.amountCopy = el('button', { type: 'button', class: 'nvf-copy', text: t.pm_copy, 'aria-label': t.pm_copy + ' ' + t.pm_amount });
@@ -1526,7 +1576,9 @@
       if (!v) state.where = null;
       else if (v.charAt(0) === 'c') state.where = { kind: 'cod', id: Number(v.slice(2)), name: f.where.options[f.where.selectedIndex].text };
       else state.where = { kind: 'courier', state: v.slice(2) };
-      if (state.where && auto !== true) once('lugar:' + place(state.where.kind)); // M1a (G4)
+      if (never()) { cause = 'where'; refreshStock(); } // nunca «Agotado»: cómo le llega depende también de su oferta y su talla
+      if (state.where && auto !== true) once('lugar:' + place(kind())); // M1a (G4)
+      if (never()) { update(); return; } // la forma de pago y las oficinas las lleva follow()
       // a domicilio se paga al recibir o ahora; por encomienda, ahora o con una asesora
       if (state.where && state.where.kind === 'cod' && state.payment === 'asesora') state.payment = 'cod';
       if (state.where && state.where.kind === 'courier' && state.payment === 'cod') state.payment = 'pago_movil';
@@ -1635,7 +1687,7 @@
         msg.textContent = text;
         return true;
       }
-      if (key === 'city' || key === 'state') key = 'where';
+      if (key === 'city' || (key === 'state' && !(c.stateRow && !c.stateRow.hidden))) key = 'where';
       if (key === 'office' && c.missing) key = 'office_text';
       var r = form.querySelector('[data-field="' + key + '"]');
       if (!r || !r._box) return false;
@@ -1678,7 +1730,42 @@
         pixel('InitiateCheckout', content(o.units, o.price_usd));
       }
     }
-    function kind() { return state.where ? state.where.kind : null; }
+    // Cómo le llega: 'cod' (a domicilio) o 'courier' (por encomienda). Con nunca «Agotado», una ciudad con delivery puede ir por
+    // encomienda (dest); si no, es el lugar que eligió
+    function kind() { var d = dest(); return d ? d.kind : null; }
+    function sizeId() { return size && size.value ? Number(size.value) : null; }
+    function cityOf(id) { return cfg.cities.filter(function (x) { return x.id === id; })[0]; }
+    // La entrega que aceptó al pasar al pago (held), para esa oferta y esa talla en ese lugar: pudo haber pagado así. Si vuelve del
+    // banco y el stock ya es otro, no se le cambia (el servidor deja entrar lo pagado, y una encomienda aceptada sigue valiendo)
+    function heldBy(units, vid) {
+      var h = state.held;
+      return h && f.where.value === h.place && units === h.units && vid === h.variant ? h.by : null;
+    }
+    // La regla de StorefrontRules::deliveryMode, para la ciudad con delivery elegida: 'home', 'courier' o 'home_no_stock' (null: sin
+    // ciudad, o con lo de antes)
+    function goesBy() {
+      var w = state.where;
+      if (!never() || !w || w.kind !== 'cod') return null;
+      var units = cfg.offers[state.offer].units, vid = sizeId();
+      var city = cityOf(w.id);
+      var by = heldBy(units, vid);
+      if (by === 'courier' && courierCfg) return 'courier';
+      if (by === 'cod' || !city || enough(city.stock, units, vid)) return 'home';
+      return shipped(units, vid) ? 'courier' : 'home_no_stock';
+    }
+    // ¿Alguna ciudad que manda encomiendas alcanza? (o es la encomienda que ya aceptó, del resto del país)
+    function shipped(units, vid) {
+      if (!courierCfg) return false;
+      if (enough(courierCfg.stock, units, vid)) return true;
+      return !!state.where && state.where.kind === 'courier' && heldBy(units, vid) === 'courier';
+    }
+    // A dónde va hoy: el lugar elegido o, si su ciudad va por encomienda, la encomienda a su estado (from: su ciudad)
+    function dest() {
+      var w = state.where;
+      if (goesBy() !== 'courier') return w;
+      var city = cityOf(w.id);
+      return { kind: 'courier', state: (city && city.state) || state.states[w.id] || null, from: w.id, name: w.name };
+    }
     function totals() {
       var o = cfg.offers[state.offer];
       var withExp = state.express && kind() === 'cod' && cfg.express;
@@ -1694,7 +1781,7 @@
     function extraHere() {
       var w = state.where;
       if (!cfg.extra || extraBroken || !w) return false;
-      var p = w.kind === 'courier' ? courierCfg : cfg.cities.filter(function (x) { return x.id === w.id; })[0];
+      var p = kind() === 'courier' ? courierCfg : cityOf(w.id);
       return !!(p && p.stock_x) && enough(p.stock_x, cfg.offers[state.offer].units, size && size.value ? Number(size.value) : null);
     }
     // Ya subió la foto de su pago móvil: la casilla ya no cambia el monto que pagó (revisión de la 2B: antes podía marcarla
@@ -1845,6 +1932,23 @@
       }
       // cada oferta: en gris la que en su lugar no alcanza (con su talla)
       var ok = offerNodes.map(function (n, i) { return !n.node.hidden && (!h || enough(h.stock, cfg.offers[i].units, vid)); });
+      markOffers(h, vid, ok, before);
+      // las tallas: «Agotada» la que no alcanza ni para la más chica (en su lugar o, sin lugar, en ninguna parte). Lo agotado: con
+      // show_sold_out se puede tocar (se cuenta y no queda elegida)
+      if (size) {
+        cfg.variants.forEach(function (v, i) {
+          var can = h ? enough(h.stock, min, v.id) : canSell(min, v.id);
+          var opt = size.options[i + 1];
+          opt.disabled = !can && !sold();
+          opt.setAttribute('data-sold', !can && sold() ? '1' : '');
+          opt.textContent = can ? v.title : v.title + ' · ' + t.size_sold_out;
+        });
+        if (size.value && sizeOff()) size.value = '';
+      }
+    }
+    // Las ofertas de su lugar: en gris las que no alcanzan (ok), la que queda elegida y, si no es la suya, el aviso (h: su lugar,
+    // vid: su talla, before: la que veía elegida)
+    function markOffers(h, vid, ok, before) {
       // Revisión en pantalla (16/12/2026): si en su lugar esa oferta sí alcanza con otra talla, lo que falta es su talla: se dice
       // la talla, no la ciudad (un servidor de antes no manda los textos nuevos: queda el de la ciudad)
       var gone2 = vid ? cfg.variants.filter(function (v) { return v.id === vid; })[0] : null;
@@ -1876,18 +1980,90 @@
           : fill(t.offer_changed, { lugar: h.name, oferta: cfg.offers[pick].title });
       }
       offerNote.hidden = !changed;
-      // las tallas: «Agotada» la que no alcanza ni para la más chica (en su lugar o, sin lugar, en ninguna parte). Lo agotado: con
-      // show_sold_out se puede tocar (se cuenta y no queda elegida)
-      if (size) {
-        cfg.variants.forEach(function (v, i) {
-          var can = h ? enough(h.stock, min, v.id) : canSell(min, v.id);
-          var opt = size.options[i + 1];
-          opt.disabled = !can && !sold();
-          opt.setAttribute('data-sold', !can && sold() ? '1' : '');
-          opt.textContent = can ? v.title : v.title + ' · ' + t.size_sold_out;
-        });
-        if (size.value && sizeOff()) size.value = '';
+    }
+    // Nunca «Agotado»: todas las ciudades con delivery y, si se puede enviar, el resto del país. En una ciudad (o sin lugar), todas
+    // las ofertas y las tallas: ninguna en gris. En el resto del país, lo que se puede enviar (ofertas por ciudad, regla 90): la
+    // oferta que no, en gris; la talla que no, no sale
+    function refreshNever() {
+      var before = state.offer;
+      var min = minUnits();
+      var home = cfg.cities.length > 0;
+      var ships = !!courierCfg && enough(courierCfg.stock, min, null);
+      // volvió del banco con su encomienda ya aceptada al resto del país y ya no hay: sale solo su estado, con su oferta y su talla
+      var held = !!courierCfg && !!state.held && state.held.by === 'courier' && state.held.place.charAt(0) === 's';
+      var only = ships || !held ? '' : state.held.place;
+      if (courierGroup._only !== only) {
+        courierGroup._only = only;
+        courierGroup.textContent = '';
+        STATES.forEach(function (x) { if (!only || only === 's:' + x) courierGroup.appendChild(el('option', { value: 's:' + x, text: x })); });
       }
+      fillWhere({ cities: cfg.cities, courier: ships || held }, null);
+      var rest = !!state.where && state.where.kind === 'courier';
+      var vid = sizeId();
+      if (size) {
+        var out = function (v) { return (rest || !home) && !shipped(min, v) && !(held && state.held.variant === v); };
+        // la que quería y no se podía enviar vuelve sola en un lugar donde sí
+        if (!vid && state.sizeWanted) {
+          if (!out(state.sizeWanted)) { clearBad('size'); vid = state.sizeWanted; }
+        } else if (vid && out(vid)) {
+          var gone = cfg.variants.filter(function (v) { return v.id === vid; })[0];
+          want(vid, cityNow());
+          state.sizeWanted = vid;
+          vid = null;
+          setTimeout(function () { bad('size', fill(t.size_not_shipped, { talla: gone ? gone.title : '' })); }, 0); // el change de la fila lo limpiaría antes
+        }
+        fillSizes(cfg.variants.filter(function (v) { return !out(v.id); }), vid);
+      }
+      offerNodes.forEach(function (n, i) { n.node.hidden = !home && !held && !shipped(cfg.offers[i].units, null); });
+      markOffers(rest ? here() : null, vid, offerNodes.map(function (n, i) { return !n.node.hidden && (!rest || shipped(cfg.offers[i].units, vid)); }), before);
+      // lo que quiso y no hay en su ciudad (ni para la oferta más chica) se cuenta en silencio, para el plan de compras
+      var city = state.where && !rest ? cityOf(state.where.id) : null;
+      if (city && (vid || !size) && !enough(city.stock, min, vid)) want(vid, city.id);
+    }
+    // Las tallas de la lista (solo se rehace si cambian: rehacerla cierra la lista en el teléfono)
+    var sizesNow = null;
+    function fillSizes(list, vid) {
+      var key = list.map(function (v) { return v.id; }).join();
+      if (key !== sizesNow) {
+        sizesNow = key;
+        while (size.options.length > 1) size.removeChild(size.lastChild);
+        list.forEach(function (v) { size.appendChild(el('option', { value: String(v.id), text: v.title })); });
+      }
+      size.value = vid ? String(vid) : '';
+    }
+    // Nunca «Agotado»: cambió cómo le llega (de domicilio a encomienda o al revés, por la ciudad, la oferta, la talla o el stock). La
+    // forma de pago de cada entrega se recuerda: la encomienda se paga antes y, si vuelve a domicilio, vuelve la que tenía. A quien
+    // ya pudo pagar nunca se le quita «pagar ahora» (la agencia le cobraría otra vez)
+    function follow() {
+      var w = state.where, k = kind();
+      if (k && k !== went.kind) {
+        var paid = (!!state.receipt || state.reached) && state.payment === 'pago_movil';
+        if (k === 'courier') {
+          state.homePay = state.payment;
+          if (!paid) state.payment = state.awayPay || 'pago_movil';
+        } else if (went.kind === 'courier') {
+          state.awayPay = state.payment;
+          if (!paid) state.payment = state.homePay || 'cod';
+        }
+      }
+      // el aviso, debajo de la oferta y la talla: solo si cambió por lo que tocó (al elegir la ciudad se lo dice el recuadro)
+      var same = !!w && w.kind === 'cod' && went.id === w.id;
+      if (k !== 'courier' || !same) wayNote.hidden = true;
+      else if ((cause === 'offer' || cause === 'size') && (went.kind === 'cod' || !wayNote.hidden)) {
+        var v = cfg.variants.filter(function (x) { return x.id === sizeId(); })[0];
+        wayNote.textContent = cause === 'size' && v ? fill(t.courier_changed_size, { talla: v.title }) : fill(t.courier_changed_offer, { oferta: cfg.offers[state.offer].title });
+        wayNote.hidden = false;
+      }
+      cause = null;
+      if (k) went.kind = k;
+      if (w) went.id = w.kind === 'cod' ? w.id : null;
+      if (k !== 'courier') return;
+      // su estado (si no se sabe el de su ciudad) y las oficinas de ahí
+      var d = dest(), city = d.from ? cityOf(d.from) : null;
+      c.stateRow.hidden = !(d.from && !(city && city.state));
+      if (!c.stateRow.hidden) c.state.value = d.state || '';
+      if (state.company && c.offices[state.company] && c.filledFor !== d.state) { c.showAll = false; fillOffices(c.offices[state.company]); }
+      officeView();
     }
     // Si lo nuevo falló: nada en gris ni apagado, y esa página sigue como antes
     function clearHere() {
@@ -1897,6 +2073,7 @@
       try { offerNote.hidden = true; } catch (e) { /* nada */ }
     }
     function refreshStock() {
+      if (never()) return refreshNever();
       if (byCity()) {
         try {
           refreshHere();
@@ -1936,6 +2113,7 @@
     }
     function list(names) { return names.length > 1 ? names.slice(0, -1).join(', ') + ' y ' + names[names.length - 1] : names.join(''); }
     function update() {
+      if (never()) { follow(); inheritedNow(); }
       offerNodes.forEach(function (n, i) { n.node.classList.toggle('is-on', i === state.offer); n.input.checked = i === state.offer; });
       syncExtra();
       var k = kind();
@@ -1944,9 +2122,14 @@
       codBox.hidden = k !== 'cod';
       if (courierBox) courierBox.hidden = k !== 'courier';
       if (k === 'cod') codNotice.textContent = fill(t.cod_notice, { ciudad: state.where.name });
-      if (k === 'courier') c.notice.textContent = fill(t.courier_notice, { estado: state.where.state, ciudades: list(codNames) });
+      if (k === 'courier') {
+        var d = dest();
+        var notice = d.from ? fill(t.courier_city_notice, { ciudad: d.name }) : fill(t.courier_notice, { estado: d.state, ciudades: list(codNames) });
+        if (c.notice.textContent !== notice) c.notice.textContent = notice; // (solo si cambia: el lector de pantalla lo repite)
+      }
       codPay.concat(courierPay).forEach(function (n) { n.node.classList.toggle('is-on', n.value === p); n.input.checked = n.value === p; });
       if (codPay.box) codPay.box.hidden = !canPayNow();
+      if (payNote) payNote.hidden = !(k === 'cod' && state.payment === 'pago_movil' && p === 'cod');
       // 2B: con pago móvil, el pago va en su propio paso; si deja de pagar ahora, vuelve al paso 1 (un solo paso, como siempre)
       var two = twoStep();
       if (!two && state.stage === 2) leavePay(); // (revisión) también saca del historial la entrada del paso 2
@@ -2018,7 +2201,7 @@
     function paySummary() {
       try {
         var x = totals();
-        var w = state.where;
+        var w = dest();
         var variant = size && size.value ? cfg.variants.filter(function (v) { return String(v.id) === size.value; })[0] : null;
         var oferta = x.offer.title + (state.extra && cfg.extra ? ' + ' + cfg.extra.units + ' ' + cfg.extra.name : '');
         var office = !w || w.kind !== 'courier' ? '' : c.missing ? c.officeText.value.trim() : (c.office.value ? c.office.options[c.office.selectedIndex].text : '');
@@ -2041,7 +2224,10 @@
       if (!k) errors.push(['where', t.error_where]);
       if (k === 'cod' && f.address.value.trim().length < 5) errors.push(['address', t.error_required]);
       if (k === 'courier') {
+        var noState = never() && !dest().state;
         if (!state.company) errors.push(['company', t.error_office]);
+        if (noState) errors.push(['state', t.error_where]); // nunca «Agotado»: primero su estado; la oficina, después
+        else if (!state.company) { /* ya está dicho */ }
         else if (!c.missing && !c.office.value && !(pendingOffice && c.pendingOffice)) errors.push(['office', t.error_office]);
         if (c.missing && c.officeText.value.trim().length < 4) errors.push(['office_text', t.error_office]);
         if (!idOk(c.id.value)) errors.push(['id_number', c.id.value.trim() ? t.error_id : t.error_required]);
@@ -2118,6 +2304,7 @@
       }
       busy(true);
       var courier = k === 'courier';
+      var to = dest();
       // .242: un objeto (se convierte a texto en cada envío): si la página lleva más de un día abierta, la firma se renueva
       var payload = {
         p: P, offer: x.offer.id, variant: size ? Number(size.value) : null, name: f.name.value.trim(), phone: f.phone.value.trim(),
@@ -2133,13 +2320,14 @@
         // (revisión) volvió del banco y el monto ya no era el que vio antes de pagar: lo que vio (el pedido lo anota para el equipo)
         seen_total: two && typeof state.seen === 'number' ? state.seen : null,
         courier: courier ? { company: state.company, office_id: c.missing ? null : Number(c.office.value) || null, office_text: c.missing ? c.officeText.value.trim() : null,
-          state: state.where.state, id_number: c.id.value.trim(), recipient_name: c.rName.value.trim() || null,
+          state: to.state, id_number: c.id.value.trim(), recipient_name: c.rName.value.trim() || null,
           recipient_phone: c.rPhone.value.trim() || null } : null,
         rate: cfg.rate, visitor: visitor, landing: first && first.landing, referrer: first && first.referrer, page: location.href,
         fbp: cookie('_fbp'), fbc: fbc(), hp: hp.value, ts: cfg.ts, sig: cfg.sig,
         // el formulario sin terminar: el código con el que volvió (el servidor revisa que sea suyo)
         recover: recoverCode
       };
+      if (courier && to.from) payload.from_city = to.from; // nunca «Agotado»: vive en una ciudad con delivery y su pedido va por encomienda
       if (TEAM) payload.equipo = 1; // M1a: el servidor no cuenta las fallas de esta visita
       // el chat en las landings: de qué lado de la comparación venía y su visitante del chat (solo si el chat está en el producto)
       if (cfg.chat) {
@@ -2249,6 +2437,7 @@
           // su oferta se quedan. Es un error de datos, no de conexión: también con pago móvil (el servidor no lo manda si ya pagó)
           if (r.status === 422 && r.j.extra_stock) {
             leavePay(); // 2B: la venta extra es del paso 1
+            if (never()) return extraGone(r.j);
             var at = !state.where ? null : state.where.kind === 'courier' ? courierCfg : cfg.cities.filter(function (x) { return x.id === state.where.id; })[0];
             var noExtra = function (p) { if (p && p.stock_x) p.stock_x = { all: 0, sizes: {} }; };
             noExtra(at);
@@ -2265,7 +2454,7 @@
           }
           if (r.status === 422 && r.j.stock) {
             // lo agotado: el servidor ya lo contó (no se vuelve a contar si después toca ese lugar o esa talla)
-            if (sold()) { try { wantSeen(wantKey(size && size.value ? Number(size.value) : 0, cityNow()), true); } catch (e) { /* nada */ } }
+            if (sold() || never()) { try { wantSeen(wantKey(size && size.value ? Number(size.value) : 0, cityNow()), true); } catch (e) { /* nada */ } }
             draftBlock('stock');
             noStock(r.j);
             return;
@@ -2393,6 +2582,7 @@
     // si se entera al tocar «CONTINUAR AL PAGO» (antes de pagar); en el paso 2, vuelve al paso 1 con su lugar en rojo
     function noStock(j) {
       leavePay();
+      if (never()) return stockMoved(j);
       var units = cfg.offers[state.offer].units;
       var vid = size && size.value ? Number(size.value) : null;
       var where = j.courier ? courierCfg : cfg.cities.filter(function (x) { return state.where && x.id === state.where.id; })[0];
@@ -2415,6 +2605,66 @@
       bad('where', fill(t.error_stock, { ciudad: j.city || '' }));
       track('error');
       try { f.where.focus(); } catch (e) { /* nada */ }
+    }
+    // Nunca «Agotado»: el servidor dijo que no, con lo que hay ahora (now). Se vuelve a hacer la cuenta y, si algo cambió para él (cómo
+    // le llega, su oferta, cómo paga), lo ve y toca otra vez el botón: nada se envía solo. Sin now (falló), lo que pidió ya no alcanza
+    function stockMoved(j) {
+      var seen = function () { return [f.where.value, goesBy(), state.offer, sizeId(), paying()].join('|'); };
+      var before = seen(), sizeBefore = sizeId(), kindBefore = kind();
+      if (!applyNow(j.now)) lowerHere();
+      refreshStock();
+      update();
+      track('error');
+      if (!state.where) { // el resto del país ya no se puede: que elija otro lugar
+        bad('where', t.courier_gone);
+        try { f.where.focus(); } catch (e) { /* nada */ }
+        return;
+      }
+      if (sizeBefore && !sizeId()) return; // la talla ya no se puede enviar: lo dice su campo (refreshNever)
+      msg.textContent = seen() === before ? t.stock_retry : t.stock_changed;
+      if (kind() !== kindBefore) { try { (kind() === 'courier' ? courierBox : codBox).scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { /* nada */ } }
+    }
+    function applyNow(now) {
+      state.held = null; // lo que había aceptado ya no vale
+      if (!now || !now.cities) return false;
+      now.cities.forEach(function (x) {
+        var city = cityOf(x.id);
+        if (city) { city.stock = x.stock; city.stock_x = x.stock_x; }
+      });
+      if (now.courier && courierCfg) {
+        courierCfg.stock = now.courier.stock;
+        courierCfg.stock_x = now.courier.stock_x;
+      } else if (now.courier && now.courier.companies && now.courier.companies.length) {
+        courierCfg = now.courier;
+        buildCourier();
+      } else if (courierCfg) {
+        courierCfg.stock = { all: 0, sizes: {} };
+        courierCfg.stock_x = { all: 0, sizes: {} };
+      }
+      return true;
+    }
+    function lowerHere() {
+      var units = cfg.offers[state.offer].units, vid = sizeId();
+      var p = kind() === 'courier' ? courierCfg : state.where && cityOf(state.where.id);
+      [p && p.stock, p && p.stock_x].forEach(function (s) {
+        if (!s) return;
+        var sizes = s.sizes || {};
+        if (vid) sizes[vid] = Math.min(sizes[vid] || 0, units - 1);
+        else { s.all = Math.min(s.all, units - 1); Object.keys(sizes).forEach(function (k) { sizes[k] = Math.min(sizes[k], units - 1); }); }
+      });
+    }
+    // Nunca «Agotado»: la venta extra ya no está: se la quitamos, se lo decimos y toca otra vez el botón
+    function extraGone(j) {
+      var before = kind();
+      var held = state.held;
+      if (!applyNow(j.now)) state.held = held;
+      var p = kind() === 'courier' ? courierCfg : state.where && cityOf(state.where.id);
+      if (p) p.stock_x = { all: 0, sizes: {} };
+      state.extra = false;
+      refreshStock();
+      update();
+      msg.textContent = fill(t.extra_gone, { extra: j.extra || (cfg.extra && cfg.extra.name) || '' }) + (kind() !== before ? ' ' + t.stock_changed : '');
+      track('error');
     }
     // .242 (tienda-5): la página pide una firma nueva (la tasa y lo demás no cambian: es lo que el cliente vio y pagó) y
     // vuelve a enviar a los 3,5 segundos (el servidor pide 3 desde la firma). Si no se puede, como un envío que falló.
@@ -2486,14 +2736,14 @@
     }
     function contactMessage() {
       var x = totals();
-      var w = state.where;
+      var w = dest();
       var variant = size && size.value ? cfg.variants.filter(function (v) { return String(v.id) === size.value; })[0] : null;
       var sizeName = variant ? variant.title : '';
       var addr = f.address.value.trim(), ref = f.reference.value.trim();
       var office = !w || w.kind !== 'courier' ? '' : c.missing ? c.officeText.value.trim() : (c.office.value ? c.office.options[c.office.selectedIndex].text : '');
       var entrega = !w ? '' : w.kind === 'cod'
         ? w.name + (addr ? ', ' + addr : '') + (ref ? ' (' + ref + ')' : '')
-        : (state.company || 'encomienda') + (office ? ', ' + office : '') + ', ' + w.state + (c.id.value.trim() ? ' · cédula ' + c.id.value.trim() : '');
+        : (state.company || 'encomienda') + (office ? ', ' + office : '') + (w.state ? ', ' + w.state : '') + (c.id.value.trim() ? ' · cédula ' + c.id.value.trim() : '');
       // con la venta extra, si la marcó (el monto ya la lleva)
       var oferta = x.offer.title + (state.extra && cfg.extra ? ' + ' + cfg.extra.units + ' ' + cfg.extra.name : '');
       return fill(t.send_contact_message, { nombre: f.name.value.trim(), telefono: f.phone.value.trim(), oferta: oferta,
@@ -2572,10 +2822,10 @@
     }
     // Lo que pregunta la revisión (lo mismo que decide si el pedido entraría)
     function checkBody() {
-      var w = state.where;
+      var w = dest();
       var courier = !!w && w.kind === 'courier';
       return { p: P, phone: f.phone.value.trim(), city: !w || courier ? null : w.id, offer: cfg.offers[state.offer].id,
-        variant: size && size.value ? Number(size.value) : null, payment: paying(), courier: courier ? { state: w.state } : null,
+        variant: size && size.value ? Number(size.value) : null, payment: paying(), courier: courier ? { state: w.state } : null, from_city: courier && w.from ? w.from : undefined,
         hp: hp.value, ts: cfg.ts, sig: cfg.sig, equipo: TEAM ? 1 : undefined }; // M1a (unión): el equipo no cuenta en el G1
     }
     // El paso 2: lo de su pedido, el monto, la cuenta, los pasos para pagar, la foto y el teléfono desde donde pagó. Lo del paso 1
@@ -2585,6 +2835,8 @@
       var first = state.stage !== 2;
       state.stage = 2;
       state.reached = true;
+      // nunca «Agotado»: la entrega que aceptó, para esa oferta y esa talla
+      if (never()) state.held = { place: f.where.value, units: cfg.offers[state.offer].units, variant: sizeId(), by: kind() };
       form.classList.add('is-pay');
       if (pm.same && pm.same.checked) f.payer.value = f.phone.value.trim();
       setProgress();
@@ -2653,6 +2905,7 @@
         store(KEEP_KEY, { at: Date.now(), stage: state.stage, contact: cfg.contact || null, m: g4Seen(), shown: typeof state.seen === 'number' ? state.seen : totals().total, d: {
           name: f.name.value, phone: f.phone.value, offer: o ? o.id : null, wanted: ow ? ow.id : null, variant: size && size.value ? Number(size.value) : null,
           where: f.where.value, address: f.address.value, reference: f.reference.value, express: !!state.express, extra: !!state.extra, payment: state.payment,
+          held: state.held, states: state.states, home_pay: state.homePay,
           company: state.company, office: c.office ? c.office.value : '', missing: !!c.missing, office_text: c.officeText ? c.officeText.value : '',
           id: c.id ? c.id.value : '', r_name: c.rName ? c.rName.value : '', r_phone: c.rPhone ? c.rPhone.value : '' } });
       } catch (e) { /* guardar nunca frena el formulario */ }
@@ -2669,8 +2922,21 @@
         var d = r.d;
         f.name.value = String(d.name || '');
         f.phone.value = String(d.phone || '');
+        // nunca «Agotado»: vuelve con la entrega que aceptó antes de ir a pagar, aunque ahora el stock sea otro (también si ya no hay
+        // de dónde mandar encomiendas: el recuadro se arma con la empresa que había elegido)
+        if (never()) {
+          if (d.states && typeof d.states === 'object') state.states = d.states;
+          if (d.held && typeof d.held.place === 'string' && (d.held.by === 'cod' || d.held.by === 'courier')) {
+            state.held = d.held;
+            if (d.held.by === 'courier' && !courierCfg && d.company) {
+              courierCfg = { companies: [String(d.company)], stock: { all: 0, sizes: {} }, city_id: null };
+              buildCourier();
+            }
+            refreshStock();
+          }
+        }
         var oi = -1;
-        cfg.offers.forEach(function (o, i) { if (oi < 0 && o.id === (d.wanted || d.offer)) oi = i; });
+        cfg.offers.forEach(function (o, i) { if (oi < 0 && o.id === (state.held ? d.offer : d.wanted || d.offer)) oi = i; });
         if (oi >= 0 && !offerNodes[oi].node.hidden) { state.offer = oi; state.wanted = oi; }
         if (size && d.variant) {
           size.value = String(d.variant);
@@ -2689,8 +2955,9 @@
         if (d.payment) state.payment = String(d.payment);
         // M1a (G4): su «Pagar ahora» ya se contó en la página de antes (no es pago:ahora_heredado); si vuelve a «al recibir», sí
         // cuenta pago:cambio_a_recibir y envio:al_recibir_tras_ahora
-        if (state.payment === 'pago_movil' && state.where && state.where.kind === 'cod') tappedNow = true;
-        if (courierCfg && state.where && state.where.kind === 'courier') {
+        if (state.payment === 'pago_movil' && kind() === 'cod') tappedNow = true;
+        if (never() && d.home_pay) state.homePay = String(d.home_pay);
+        if (courierCfg && kind() === 'courier') {
           c.id.value = String(d.id || '');
           if (d.r_name || d.r_phone) {
             c.rName.value = String(d.r_name || '');
@@ -2775,7 +3042,7 @@
         if (size && !size.value) {
           for (var i = 1; i < size.options.length; i++) { if (!size.options[i].disabled && size.options[i].getAttribute('data-sold') !== '1') { size.value = size.options[i].value; break; } }
         }
-        if (state.where.kind === 'courier' && courierCfg && !state.company) state.company = courierCfg.companies[0];
+        if (kind() === 'courier' && courierCfg && !state.company) state.company = courierCfg.companies[0];
         state.payment = 'pago_movil';
         update();
         showPay();
