@@ -131,6 +131,7 @@
 1. Pausa el video donde está el problema.
 2. Toca "Cambiar algo" y después toca solo lo que no cumple. Puedes tocar varios. El segundo en que va el video se guarda solo.
 3. Mira "Lo que va a leer el editor": ahí puedes tocar un segundo para volver a verlo, quitarlo, o "Agregar una nota".
+   Para cambiar un segundo, quítalo, pausa el video donde es y toca "Agregar el segundo". Un punto puede tener varios.
 4. Toca "Devolver con 1 cambio" (o los que sean).
 - Arriba salen de 1 a 3 frases de lo que se pidió en esa pieza (por ejemplo "Lo demás no quedó igual"). Debajo, los mismos puntos
   que revisó el editor, dichos al revés: "No es nuestro producto", "Lento", "Tomas de relleno", "Subtítulos", "Voz", "Música"…
