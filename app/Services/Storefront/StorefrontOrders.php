@@ -178,7 +178,7 @@ class StorefrontOrders
                 // las encomiendas se apagaron mientras pagaba: no es que se agotó
                 $in[!empty($in['courier']) && !StorefrontCatalog::courierOn($s) ? 'courier_off' : 'sold_out'] = $route['short'];
             }
-            $in = ['ship_city' => $route['city'], 'lives_in' => $route['lives_in'], 'pick_sender' => $route['pick_sender']] + $in;
+            $in = ['no_stock' => $route['no_stock'], 'ship_city' => $route['city'], 'lives_in' => $route['lives_in'], 'pick_sender' => $route['pick_sender']] + $in;
             // La venta extra: ¿todavía se puede y la tiene el mismo almacén que lleva el pedido?
             if (!empty($in['extra'])) {
                 $in = $this->checkExtra($product, $in);
@@ -274,9 +274,10 @@ class StorefrontOrders
      *    «Agotado», dueño, 22/12/2026) o si el producto está «En testeo» (.242, negocio-1). Con «Nunca decir «Agotado»» apagado,
      *    lo de antes: sin stock en su ciudad no vale (salvo «En testeo» al recibir).
      *  - lives_in: la ciudad con delivery del cliente de una encomienda (from_city) y si ahí no había, para el registro.
+     *  - no_stock: entra al recibir sin que haya donde le sirva: queda en «Sin Stock» (OrderIntake).
      *  - pick_sender: si el pedido nace con la agencia de esa ciudad que tiene el stock (sender) o como antes.
      *
-     * @return array{city: int, short: ?string, lives_in: ?array{id: int, empty: bool}, pick_sender: bool}
+     * @return array{city: int, short: ?string, lives_in: ?array{id: int, empty: bool}, no_stock: bool, pick_sender: bool}
      */
     private function route(Product $product, array $in, array $s): array
     {
@@ -304,6 +305,7 @@ class StorefrontOrders
 
         return ['city' => $courier ? ($city ?? ($always ?: (int) $from)) : $home, 'short' => $valid ? null : (string) City::whereKey($home ?? $always)->value('name'),
             'lives_in' => $from !== null ? ['id' => $from, 'empty' => !StorefrontRules::canDeliver($stock[$from] ?? null, $units, $variant)] : null,
+            'no_stock' => $never && !$courier && $mode === StorefrontRules::MODE_HOME_NO_STOCK,
             'pick_sender' => $s['never_sold_out'] && ($courier || !$testing)];
     }
 
@@ -777,7 +779,7 @@ class StorefrontOrders
         } catch (\Throwable $e) {
             report($e);
         }
-        $this->intake->finish($order);
+        $this->intake->finish($order, !empty($in['no_stock']));
         try {
             event(new OrderUpdated($order->fresh()));
         } catch (\Throwable $e) {

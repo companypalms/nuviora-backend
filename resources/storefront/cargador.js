@@ -1837,6 +1837,7 @@
       var on = paidElsewhere();
       if (on && !paidShown) showContact();
       else if (!on && paidShown && contactBox && !fails) contactBox.hidden = true;
+      if (!on && t.pay_seen && msg.textContent.indexOf(t.pay_seen) >= 0) msg.textContent = ''; // volvió a lo que se paga antes: ese aviso ya no es verdad
       paidShown = on;
       return on;
     }
@@ -2215,7 +2216,8 @@
       var waiting = state.checking ? t.continue_checking : state.sending ? t.button_sending : null;
       btnLabel.nodeValue = waiting ? waiting : first ? t.continue_button + ' · ' : second ? t.button : t.button + ' · ';
       btnTotal.textContent = waiting || second ? '' : bs(x.total);
-      btnNote.textContent = p === 'pago_movil' ? t.button_note_prepaid : p === 'asesora' ? t.button_note_advisor : t.button_note;
+      // Nunca «Agotado»: sin lugar elegido (el suyo ya no se puede) no se le dice «YA PAGUÉ»: todavía no sabe cómo paga
+      btnNote.textContent = never() && !kind() ? t.button_note : p === 'pago_movil' ? t.button_note_prepaid : p === 'asesora' ? t.button_note_advisor : t.button_note;
       btnNote.hidden = first || !!waiting;
       contNote.hidden = !first;
       btn.disabled = state.checking || state.sending;

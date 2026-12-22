@@ -379,6 +379,13 @@ describe('nunca «Agotado»: el alta deja el pedido en la agencia y el estado co
         expect(comoQuedoNA())->toBe([2, 21, null, 'Sin Stock']);
     });
 
+    it('la agencia de su ciudad no tiene bodega: «Sin Stock» igual, aunque el almacén principal del sistema tenga', function () {
+        DB::table('warehouses')->where('user_id', 21)->delete();
+        hayNA(0, 0);
+        mandarNA($this, ['city' => 2])->assertOk();
+        expect(comoQuedoNA())->toBe([2, 21, null, 'Sin Stock']);
+    });
+
     it('en una ciudad con centro logístico y sin agencias se mira su centro, no el almacén principal', function () {
         hayNA(0, 0, 0);
         mandarNA($this, ['city' => 3])->assertOk();

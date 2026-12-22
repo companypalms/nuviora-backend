@@ -286,6 +286,8 @@ test('422 en el resto del país y ya no hay de dónde: se va de la lista y elige
   p.set('office', '502').set('id_number', 'V-12345678');
   await p.submit();
   assert.deepEqual([p.places(), p.by('where').value, p.errors()], [['c:1', 'c:2'], '', [TEXTS.courier_gone]]);
+  // sin lugar elegido todavía no sabe cómo paga: el botón no le dice «YA PAGUÉ»
+  assert.equal(p.q('.nvf-btn').querySelector('small').textContent, TEXTS.button_note);
   p.clean();
 });
 
@@ -492,6 +494,7 @@ test('sin «pago por adelantado» en sus ciudades: vio la cuenta de la encomiend
     assert.deepEqual([p.msg(), p.sent().length], [TEXTS.pay_seen, 0]);
     p.offer(2); // vuelve a la suya: sigue con su pago
     assert.deepEqual([p.kind(), p.paying(), contacto(p)], ['courier', 'pago_movil', false]);
+    assert.equal(p.msg(), ''); // el aviso rojo de «se paga al recibir» ya no es verdad
     if (!photo) continue;
     await p.submit();
     await p.submit();
