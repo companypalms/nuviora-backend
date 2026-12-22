@@ -14,6 +14,7 @@ function cut(from, to) {
 }
 const block = cut('  /* ---------- los colores: cuentas', '  if (readColors()) return;');
 const c = new Function(`${block}; return { parseColor, toHex, contrast, lum, vivid, mainColor, palette, landingFont, landingDesign };`)();
+const lookAt = (document, getComputedStyle) => new Function('document', 'getComputedStyle', `${block}; return look();`)(document, getComputedStyle);
 const KEYS = ['title', 'button', 'button_text', 'background', 'text', 'label', 'border', 'field_icon_bg', 'offer_selected', 'offer_selected_bg', 'badge',
   'badge_text', 'summary_bg', 'express_bg', 'express_border', 'error'];
 
@@ -27,6 +28,7 @@ function readableAll(p) {
     for (const k of ['title', 'text', 'label', 'offer_selected']) assert.ok(c.contrast(p[k], back) >= 4.5, `${k} ${p[k]} sobre ${back}`);
   }
   assert.ok(c.contrast(p.error, p.background) >= 4.5, 'los errores se leen');
+  assert.ok(c.contrast(p.border, p.background) >= 1.4, `el borde ${p.border} se ve sobre ${p.background}`);
   assert.ok(c.contrast(p.button_text, p.button) >= 4.5);
   assert.ok(c.contrast(p.badge_text, p.badge) >= 4.5);
 }
@@ -47,7 +49,7 @@ test('Cervimax: el azul de sus títulos y etiquetas, letra blanca en el botón, 
   assert.equal(r.radius, 14);
   readableAll(r.colors);
   // las cajas y los bordes, del mismo azul, muy claros (la landing usa #F3F9FF y #D9E6F4)
-  assert.ok(c.lum(r.colors.summary_bg) > 0.88 && c.lum(r.colors.border) > 0.7);
+  assert.ok(c.lum(r.colors.summary_bg) > 0.88 && c.lum(r.colors.border) > 0.65);
 });
 
 test('una landing negra con dorado: fondo oscuro, letra clara y botón dorado con letra oscura', () => {
@@ -63,8 +65,8 @@ test('una landing negra con dorado: fondo oscuro, letra clara y botón dorado co
 });
 
 test('colores difíciles (amarillo, naranja, azul marino sobre negro, rojo): todo se lee', () => {
-  for (const main of ['#FFD600', '#FF6600', '#D93025', '#0B1F3A', '#00B8A9', '#7B2CBF']) {
-    for (const back of ['#FFFFFF', '#FAF5EE', '#0A0A0A', '#14213D']) readableAll(c.palette(main, back, null));
+  for (const main of ['#FFD600', '#F4A6B7', '#E8B4B8', '#014A9A', '#5C4033', '#FF6600', '#D93025', '#0B1F3A', '#00B8A9', '#7B2CBF']) {
+    for (const back of ['#FFFFFF', '#FAF5EE', '#0A0A0A', '#14213D', '#0B2447']) readableAll(c.palette(main, back, null));
   }
   // el amarillo queda en el botón tal cual; el título se oscurece lo necesario
   const p = c.palette('#FFD600', '#FFFFFF', null);
@@ -77,6 +79,41 @@ test('una página sin color (blanco, negro y grises), o vacía: ok false', () =>
   const grays = [text('rgb(0, 0, 0)', 80, 30, 900, true), text('rgb(93, 117, 143)', 80), fill('rgb(243, 249, 255)', 90000), fill('rgb(17, 24, 39)', 9000, true), text('rgb(245, 222, 179)', 5)];
   assert.deepEqual(c.landingDesign({ samples: grays, back: '#FFFFFF', ink: null, font: 'Arial', radius: 8 }), { ok: false });
   assert.deepEqual(c.landingDesign({ samples: [], back: '#FFFFFF', ink: null, font: '', radius: null }), { ok: false });
+});
+
+test('una marca apagada (azul marino, marrón, verde oscuro, oro rosa, pastel) también cuenta, y un precio suelto no le gana', () => {
+  for (const [hex, price] of [['#1B2A41', '#D93025'], ['#5C4033', '#2EA44F'], ['#2F4F3F', '#D93025'], ['#E8B4B8', '#D93025'], ['#F8C8DC', '#D93025'], ['#C8A2C8', '#D93025'], ['#A8D5BA', '#D93025']]) {
+    const page = [text(hex, 35, 28, 700, true), text(hex, 35, 28, 700, true), fill(hex, 14000, true), text(price, 6, 20, 700, true), text('rgb(93, 117, 143)', 80)];
+    assert.equal(c.mainColor(page), hex);
+  }
+  // con botones de un color vivo, ese
+  assert.equal(c.mainColor([text('#1B2A41', 35, 28, 700, true), text('#1B2A41', 35, 28, 700, true), fill('#FF6600', 14000, true)]), '#FF6600');
+  // títulos negros y un solo precio rojo: no hay color de marca. El gris azulado de los textos tampoco es
+  const black = [text('#000000', 40, 30, 800, true), text('#000000', 40, 30, 800, true), fill('#111111', 14000, true)];
+  assert.equal(c.mainColor([...black, text('#D93025', 6, 20, 700, true)]), null);
+  assert.equal(c.mainColor([...black, text('rgb(93, 117, 143)', 80), text('rgb(93, 117, 143)', 80)]), null);
+});
+
+test('el bloque en una franja del color de la marca: tarjeta blanca con el botón de ese color; una página oscura sigue oscura', () => {
+  for (const main of ['#014A9A', '#0B5D3B', '#C2185B', '#B71C1C']) {
+    const r = c.landingDesign({ samples: [text(main, 40, 28, 800, true)], back: main, page: '#FFFFFF', ink: '#FFFFFF', font: '', radius: null });
+    assert.equal(r.colors.background, '#FFFFFF');
+    assert.equal(r.colors.button, main);
+    readableAll(r.colors);
+  }
+  const strip = (page) => c.landingDesign({ samples: [text('#FF6600', 40, 28, 800, true)], back: '#0B2447', page, ink: null, font: '', radius: null }).colors.background;
+  assert.equal(strip('#FFFFFF'), '#FFFFFF');
+  assert.equal(strip('#0B2447'), '#0B2447');
+});
+
+test('la letra se lee de donde va el formulario; sin el bloque, la del body', () => {
+  const html = { css: {} };
+  const body = { css: { fontFamily: 'Assistant' }, parentElement: html, querySelectorAll: () => [] };
+  const section = { css: { fontFamily: 'Poppins' }, parentElement: body };
+  const at = (mount) => lookAt({ body, documentElement: html, getElementById: () => mount }, (x) => x.css);
+  assert.equal(at({ parentElement: section }).font, 'Poppins');
+  assert.equal(at(null).font, 'Assistant');
+  assert.equal(at(null).page, '#FFFFFF');
 });
 
 test('rgba, transparentes y formatos nuevos: lo transparente no cuenta y lo raro no rompe', () => {
@@ -161,6 +198,22 @@ test('la tarjeta: el formulario y «gracias», con un borde y una sombra que tam
   assert.ok(css.endsWith('#nuviora-pedido .nvf{border:0}'));
   // con los colores de siempre, los campos, los dibujos y los enlaces quedan como estaban
   assert.match(css, /--nvf-field:#fff;--nvf-ico-ink:#222;--nvf-link:#0A6CFF;/);
+});
+
+test('en el teléfono el nombre de la oferta tiene lugar: puede partirse y, en los más angostos, el precio va abajo', () => {
+  const css = cssOf({ colors: BASE, font: null, radius: 10 });
+  assert.match(css.slice(css.indexOf('@media (max-width:480px)')), /\.nvf-offer-title\{font-size:13px;overflow-wrap:anywhere\}/);
+  assert.match(css.slice(css.indexOf('@media (max-width:340px)')), /\.nvf-price\{flex:1 0 100%\}/);
+});
+
+test('si el estilo propio le quita la tarjeta al formulario (Cerofrizz), «gracias» tampoco la lleva', () => {
+  const flat = (s) => new Function('getComputedStyle', `${cut('  function isFlat(', '  var ICONS = {')}; return isFlat({});`)(() => s);
+  assert.equal(flat({ boxShadow: 'none', borderTopWidth: '0px' }), true);
+  assert.equal(flat({ boxShadow: 'none', borderTopWidth: '1px' }), false);
+  assert.equal(flat({ boxShadow: 'rgba(0, 0, 0, 0.1) 0px 1px 3px 0px', borderTopWidth: '0px' }), false);
+  const css = cssOf({ colors: BASE, font: null, radius: 10, css: '#nuviora-pedido > .nvf-done{border:2px solid red}' });
+  assert.ok(css.lastIndexOf('.nvf-flat{') > css.indexOf('@supports'));
+  assert.ok(css.lastIndexOf('.nvf-flat{') < css.indexOf('#nuviora-pedido > .nvf-done'));
 });
 
 test('la letra propia sale con CSS válido; con fondo oscuro los campos no quedan con letra clara sobre blanco', () => {

@@ -164,19 +164,27 @@
     var max = Math.max(c[0], c[1], c[2]), d = max - Math.min(c[0], c[1], c[2]);
     return d >= 150 || ((d >= 70 || (d >= 40 && d / max >= 0.5)) && lum(hex) <= 0.82);
   }
+  // Un color apagado (azul marino, marrón, verde oscuro, oro rosa, pastel): se parece a un gris azulado de texto, así que solo
+  // cuenta como de marca donde va la marca: títulos, precios, botones y etiquetas
+  function soft(hex) {
+    var c = parseColor(hex);
+    var max = Math.max(c[0], c[1], c[2]), d = max - Math.min(c[0], c[1], c[2]);
+    return d >= 30 && d / max >= 0.18 && lum(hex) <= 0.82;
+  }
   // samples: lo que se ve en la página, [{ kind: 'text' | 'fill', color, chars, size, weight, area, strong }]. El color principal:
   // el de marca que más se repite, contando más los títulos, los precios, los botones y las etiquetas. null = la página no tiene
   function mainColor(samples) {
-    var groups = [];
+    var groups = [], strong = 0;
     samples.forEach(function (s) {
       var c = parseColor(s.color);
       if (!c || c[3] < 0.5) return;
       var hex = toHex(c);
-      if (!vivid(hex)) return;
       var w = s.kind === 'fill' ? Math.sqrt(Math.min(s.area || 0, 90000)) * (s.strong ? 3 : 1)
         : Math.min(s.chars || 0, 80) * Math.pow((s.size || 16) / 16, 2) * (s.weight >= 600 ? 1.5 : 1) * (s.strong ? 1.5 : 1);
+      if (s.strong && lum(hex) <= 0.82) strong += w; // también los negros y los grises; lo casi blanco no
+      if (!vivid(hex) && !(s.strong && soft(hex))) return;
       var g = groups.filter(function (x) { return x.hex === hex; })[0];
-      if (!g) groups.push(g = { hex: hex, own: 0, total: 0 });
+      if (!g) groups.push(g = { hex: hex, vivid: vivid(hex), own: 0, total: 0 });
       g.own += w;
     });
     // los casi iguales (el mismo azul un poco más claro) suman juntos; queda el que más se ve de ellos
@@ -187,8 +195,14 @@
         if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) <= 30) g.total += x.own;
       });
     });
-    groups.sort(function (a, b) { return b.total - a.total || b.own - a.own; });
-    return groups.length && groups[0].total >= 15 ? groups[0].hex : null;
+    // un precio rojo suelto no es la marca: tiene que pesar algo al lado de los títulos y los botones. Y gana el vivo, salvo que
+    // sea muy poco al lado del apagado
+    groups = groups.filter(function (g) { return g.total >= 15 && g.total >= strong * 0.05; })
+      .sort(function (a, b) { return b.total - a.total || b.own - a.own; });
+    var live = groups.filter(function (g) { return g.vivid; })[0];
+    var calm = groups.filter(function (g) { return !g.vivid; })[0];
+    var best = live && calm ? (live.total >= calm.total * 0.1 ? live : calm) : live || calm;
+    return best ? best.hex : null;
   }
   // El color, más oscuro o más claro solo lo necesario para leerse sobre todos esos fondos
   function readable(hex, backs, min) {
@@ -208,17 +222,27 @@
     var base = dark ? '#F5F5F5' : '#222222';
     var text = readable(ink && contrast(ink, bg) >= 7 ? toHex(parseColor(ink)) : base, backs, 7);
     var title = readable(main, backs, 4.5);
+    // el borde se tiene que ver tanto como el de siempre (#D9D9D9 sobre blanco): con un color muy claro, sale del título
+    var border = tint(0.15);
+    for (var k = 0.1; k <= 1 && contrast(border, bg) < 1.4; k += 0.02) border = mix(bg, title, k);
     var button = dark ? readable(main, [bg], 3) : main;
     var on = contrast('#FFFFFF', button) >= 4.5 ? '#FFFFFF' : contrast('#111111', button) >= 4.5 ? '#111111' : '#000000';
-    return { title: title, button: button, button_text: on, background: bg, text: text, label: readable(mix(text, main, 0.3), backs, 4.5), border: tint(0.15),
+    return { title: title, button: button, button_text: on, background: bg, text: text, label: readable(mix(text, main, 0.3), backs, 4.5), border: border,
       field_icon_bg: tint(0.1), offer_selected: title, offer_selected_bg: tint(0.08), badge: button, badge_text: on, summary_bg: tint(0.05),
       express_bg: tint(0.08), express_border: title, error: dark ? readable('#FF6B61', backs, 4.5) : '#D93025' };
+  }
+  // El fondo de la tarjeta: el de donde va el formulario, salvo que sea una franja del color de la marca (casi igual al principal,
+  // o un color en una página clara): ahí va blanca, para que los campos, las cajas y el botón se distingan
+  function cardBack(back, page, main) {
+    var a = parseColor(back), b = parseColor(main);
+    var near = Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) <= 60;
+    return near || (vivid(back) && lum(page || '#FFFFFF') >= 0.18) ? '#FFFFFF' : back;
   }
   // Todo junto: lo que se vio en la página → lo que recibe el panel
   function landingDesign(seen) {
     var main = mainColor(seen.samples);
     if (!main) return { ok: false };
-    return { ok: true, colors: palette(main, seen.back, seen.ink), font: landingFont(seen.font), radius: seen.radius };
+    return { ok: true, colors: palette(main, cardBack(seen.back, seen.page, main), seen.ink), font: landingFont(seen.font), radius: seen.radius };
   }
   // Lo que más pesa de una lista [[valor, peso]]; null si está vacía
   function heaviest(list) {
@@ -236,6 +260,9 @@
       var b = parseColor(getComputedStyle(n).backgroundColor);
       if (b && b[3] >= 0.9) { back = toHex(b); break; }
     }
+    // el de la página entera (sin color = blanco)
+    var page = [document.body, document.documentElement].map(function (x) { return parseColor(getComputedStyle(x).backgroundColor); })
+      .filter(function (x) { return x && x[3] >= 0.9; })[0];
     var all = document.body.querySelectorAll('*');
     for (var i = 0; i < all.length && i < 6000; i++) {
       var e = all[i];
@@ -272,7 +299,9 @@
       if (panel) back = panel;
     }
     var most = heaviest(radii);
-    return { samples: samples, back: back, ink: heaviest(inks), font: getComputedStyle(document.body).fontFamily, radius: most === null ? null : Number(most) };
+    // la letra, la de donde va el formulario (la que heredaría): la del body puede ser la del tema y no la de la landing
+    return { samples: samples, back: back, page: page ? toHex(page) : '#FFFFFF', ink: heaviest(inks),
+      font: getComputedStyle((mount && mount.parentElement) || document.body).fontFamily, radius: most === null ? null : Number(most) };
   }
   // ¿La abrió el panel para leer sus colores? Entonces los manda y no hace nada más (ni formulario, ni eventos, ni contadores;
   // Releasit queda como está). El número tiene que venir y tiene que haber una ventana que la abrió
@@ -979,9 +1008,22 @@
       '#nuviora-pedido form.nvf.is-two .nvf-step .nvf-step-n{display:none}' +
       '#nuviora-pedido .nvf-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}' +
       '@media (max-width:480px){#nuviora-pedido .nvf{padding:18px 14px}#nuviora-pedido .nvf-title{font-size:21px}#nuviora-pedido .nvf-row{grid-template-columns:32% minmax(0,1fr);gap:10px}#nuviora-pedido .nvf-row.no-label,#nuviora-pedido .nvf-pm .nvf-row{grid-template-columns:minmax(0,1fr)}' +
+      // la tarjeta le quita ancho a la oferta: foto y letra más chicas, para que el nombre no pise el precio
+      '#nuviora-pedido .nvf-offer{gap:8px;padding:10px}#nuviora-pedido .nvf-offer img{width:44px;height:44px}#nuviora-pedido .nvf-offer-title{font-size:13px;overflow-wrap:anywhere}#nuviora-pedido .nvf-price{font-size:14.5px}' +
       '#nuviora-pedido .nvf-ico{width:40px}#nuviora-pedido .nvf-box input,#nuviora-pedido .nvf-box select{padding-left:10px;padding-right:8px}#nuviora-pedido .nvf-box select{padding-right:32px}}' +
-      '@media (max-width:340px){#nuviora-pedido .nvf-row{grid-template-columns:1fr}#nuviora-pedido .nvf-err{grid-column:1}}' +
+      '@media (max-width:340px){#nuviora-pedido .nvf-row{grid-template-columns:1fr}#nuviora-pedido .nvf-err{grid-column:1}' +
+      // en los más angostos, el precio de la oferta va abajo del nombre
+      '#nuviora-pedido .nvf-offer{flex-wrap:wrap;row-gap:4px}#nuviora-pedido .nvf-price{flex:1 0 100%}#nuviora-pedido .nvf-saving{display:inline-block;margin-left:8px}}' +
+      '#nuviora-pedido .nvf-flat{margin:0 auto;border:0;box-shadow:none}' +
       (c.css || '');
+  }
+  // ¿El estilo propio le quitó la tarjeta al formulario (la pone en la caja de afuera, como Cerofrizz)? Entonces «gracias» va igual,
+  // sin otra tarjeta adentro (.nvf-flat, que va antes del estilo propio: ese sigue mandando)
+  function isFlat(node) {
+    try {
+      var s = getComputedStyle(node);
+      return s.boxShadow === 'none' && !(parseFloat(s.borderTopWidth) > 0);
+    } catch (e) { return false; }
   }
   var ICONS = {
     name: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 2c-4 0-8 2-8 5v2h16v-2c0-3-4-5-8-5z"/></svg>',
@@ -2719,7 +2761,7 @@
       var text = res.duplicate ? fill(res.changed ? t.repeat_changed_text : t.repeat_text, { pedido: res.order })
         : (paid ? (res.after_hours ? fill(t.thanks_prepaid_closed, { horario: res.hours || '', cuando: res.when || '' }) : t.thanks_prepaid_open)
           : (advisor ? t.thanks_advisor : t.thanks_text));
-      var box = el('div', { class: 'nvf-done', role: 'status' }, [
+      var box = el('div', { class: 'nvf-done' + (isFlat(form) ? ' nvf-flat' : ''), role: 'status' }, [
         el('h3', { text: fill(paid ? t.thanks_prepaid_title : t.thanks_title, { pedido: res.order }) }),
         el('p', { text: text }),
         res.whatsapp && (res.duplicate ? res.changed : (paid || advisor)) ? el('p', { class: 'nvf-done-sub', text: t.thanks_go_whatsapp }) : null
