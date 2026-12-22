@@ -86,7 +86,7 @@ final class EditorTeam
         // .99: lo de un producto en pausa, en liquidación o abandonado está en espera: no es carga de nadie
         // .95: un batch ya hecho que el líder está cargando a la banca no es un encargo
         $open = ProductModes::withoutHeld(CreativeBatch::whereIn('status', ['approved', 'production'])->whereIn('editor_id', $ids))
-            ->where(fn ($q) => $q->whereNull('source')->orWhere('source', '!=', 'imported'))
+            ->withoutLoading()
             ->selectRaw('editor_id, count(*) as n')->groupBy('editor_id')->pluck('n', 'editor_id');
         $last = DB::table('creative_batch_deliveries')->whereIn('editor_id', $ids)->where('created_at', '>=', "{$date} 00:00:00")
             ->selectRaw('editor_id, max(created_at) as at')->groupBy('editor_id')->pluck('at', 'editor_id');

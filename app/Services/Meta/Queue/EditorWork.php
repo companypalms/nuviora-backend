@@ -201,7 +201,7 @@ class EditorWork
         if (self::who($actor)['role'] !== EditorRules::LEADER) {
             throw new HttpResponseException(response()->json(['status' => false, 'message' => 'Cargar batches ya hechos lo hace el editor líder.'], 403));
         }
-        if ($batch->source !== 'imported' || $batch->status !== 'production') {
+        if (!$batch->isLoading()) {
             throw ValidationException::withMessages(['batch' => 'Este batch ya no se está cargando: vuelve a abrir la pantalla.']);
         }
     }
