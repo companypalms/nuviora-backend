@@ -9,7 +9,8 @@ use Illuminate\Notifications\Notification;
  * `.89`: un aviso de Meta Ads y los editores en la campanita (en el momento y guardado): al dueño, "ya llegó a la banca:
  * lánzalo hoy en…" (meta_ready); al editor líder, "este batch está atrasado y se necesita" (editor_late).
  * tienda-11 (dueño, 14/12/2026): también, a los Admin activos, la landing que no abre (store_down) y el dominio por vencer
- * (store_domain). El tipo llega al panel en el aviso en vivo (broadcastType), así cada uno sale con su color.
+ * (store_domain); y (nunca «Agotado», dueño, 22/12/2026) la campaña del Resto de Venezuela que hay que apagar
+ * (courier_campaign). El tipo llega al panel en el aviso en vivo (broadcastType), así cada uno sale con su color.
  */
 class MetaWorkNotification extends Notification
 {

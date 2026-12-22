@@ -724,6 +724,8 @@ describe('El chat en las landings, paso 1: lo mismo que el formulario (15/12/202
     });
 
     it('tienda-8: una ciudad sin agencia activa o sin stock no sale como «pagas al recibir»', function () {
+        // lo de antes: con «Nunca decir «Agotado»» apagado (dueño, 22/12/2026)
+        Setting::set('storefront_form', ['never_sold_out' => false]);
         expect(($this->facts)())->cities->toBe(['Caracas', 'Valencia'])->other_cities->toBe(['Barquisimeto', 'Maracay'])->courier->toBeNull();
 
         DB::table('city_agency')->where('city_id', 2)->update(['is_active' => false]);
@@ -748,7 +750,8 @@ describe('El chat en las landings, paso 1: lo mismo que el formulario (15/12/202
     });
 
     it('.242: un producto «En testeo» sin stock sale en todas sus ciudades al recibir, como en el formulario; pagar ahora solo donde hay stock', function () {
-        Setting::set('storefront_form', ['prepaid_enabled' => true]);
+        // lo de antes: con «Nunca decir «Agotado»» apagado (dueño, 22/12/2026)
+        Setting::set('storefront_form', ['prepaid_enabled' => true, 'never_sold_out' => false]);
         // Caracas con 1 (no alcanza para la oferta de 2) y Valencia sin stock
         DB::table('inventories')->where('warehouse_id', 100)->update(['quantity' => 1]);
         DB::table('inventories')->where('warehouse_id', 110)->update(['quantity' => 0]);
@@ -778,12 +781,77 @@ describe('El chat en las landings, paso 1: lo mismo que el formulario (15/12/202
             ->and($facts['cities'])->toBe($form());
 
         // con «Productos en testeo sin stock: dejar pedir igual» apagado, como el formulario: hoy no se puede pedir
-        Setting::set('storefront_form', ['prepaid_enabled' => true, 'testing_no_stock' => false]);
+        Setting::set('storefront_form', ['prepaid_enabled' => true, 'testing_no_stock' => false, 'never_sold_out' => false]);
         \Illuminate\Support\Facades\Cache::flush();
         $facts = ($this->facts)();
         expect($facts)->cities->toBe([])->available->toBeFalse()
             ->and($facts['cities'])->toBe($form())
             ->and(StoreChatRules::howLines($facts)[0])->toStartWith('Hoy no hay unidades para pedirlo en la página');
+    });
+
+    it('nunca «Agotado» (dueño, 22/12/2026): el chat dice al recibir solo donde de verdad se paga al recibir, igual que el formulario', function () {
+        $hay = function (int $caracas, int $valencia) {
+            DB::table('inventories')->where('warehouse_id', 100)->update(['quantity' => $caracas]);
+            DB::table('inventories')->where('warehouse_id', 110)->update(['quantity' => $valencia]);
+            \Illuminate\Support\Facades\Cache::flush();
+
+            return ($this->facts)();
+        };
+        Setting::set('storefront_form', ['prepaid_enabled' => true, 'courier_enabled' => true, 'courier_origin_city_id' => 1, 'courier_city_ids' => [2]]);
+
+        // no hay en Valencia y sí en Caracas: Valencia va por encomienda, y no está entre las que «no tienen delivery»
+        $facts = $hay(5, 0);
+        expect($facts)->cities->toBe(['Caracas'])->courier_cities->toBe(['Valencia'])->other_cities->toBe(['Barquisimeto', 'Maracay'])
+            ->prepaid_cities->toBe(['Caracas'])->courier_when->toBe([])->courier_only->toBeNull()
+            ->and(array_column($facts['offers'], 'units'))->toBe([1, 2])
+            ->and(StoreChatRules::howLines($facts))->toContain('En Valencia hoy va por encomienda, como al resto del país: se paga antes, no al recibir.');
+
+        // al revés: la encomienda sale de Valencia, que también las manda
+        expect($hay(0, 5))->cities->toBe(['Valencia'])->courier_cities->toBe(['Caracas'])->courier->toBe(['MRW', 'Zoom']);
+
+        // en Caracas alcanza para 1 y no para 2: con 2 va por encomienda desde Valencia
+        $facts = $hay(1, 5);
+        expect($facts)->cities->toBe(['Caracas', 'Valencia'])->courier_when->toBe(['Caracas' => [['sizes' => null, 'units' => [2]]]])
+            ->and(StoreChatRules::howLines($facts))->toContain('En Caracas va por encomienda, pagada antes y no al recibir, si pide: 2 unidades.');
+
+        // al resto del país solo se le puede mandar 1; en las ciudades, 2 se piden al recibir
+        $facts = $hay(1, 1);
+        expect($facts)->courier_only->toBe([['sizes' => null, 'units' => [1]]])->courier_when->toBe([])
+            ->and(array_column($facts['offers'], 'units'))->toBe([1, 2]);
+
+        // en ninguna parte: a domicilio y al recibir, sin pagar ahora ni encomienda; nunca «agotado»
+        $facts = $hay(0, 0);
+        expect($facts)->cities->toBe(['Caracas', 'Valencia'])->courier_cities->toBe([])->courier->toBeNull()->prepaid_cities->toBe([])->available->toBeTrue()
+            ->and(StoreChatRules::howLines($facts)[0])->toBe('Delivery a domicilio con pago al recibir en: Caracas y Valencia.')
+            ->and(mb_strtolower(StoreChatRules::data($facts)))->not->toContain('agotad')->not->toContain('no hay unidades');
+
+        // con las encomiendas apagadas, igual: sus ciudades al recibir
+        Setting::set('storefront_form', []);
+        expect($hay(5, 0))->cities->toBe(['Caracas', 'Valencia'])->courier_cities->toBe([])->courier->toBeNull();
+    });
+
+    it('nunca «Agotado»: las tallas salen todas; en la ciudad donde no hay una, esa va por encomienda', function () {
+        DB::table('product_variants')->insert([['id' => 70, 'product_id' => 1, 'title' => 'M', 'is_active' => true], ['id' => 71, 'product_id' => 1, 'title' => 'L', 'is_active' => true],
+            ['id' => 72, 'product_id' => 1, 'title' => 'XL', 'is_active' => true]]);
+        DB::table('inventories')->update(['quantity' => 50]);
+        foreach ([[100, 70, 5], [110, 70, 1], [110, 71, 5]] as [$w, $v, $n]) { // M en las dos (1 en Valencia), L solo en Valencia, XL en ninguna
+            DB::table('inventory_variants')->insert(['warehouse_id' => $w, 'product_id' => 1, 'variant_id' => $v, 'quantity' => $n]);
+        }
+        Setting::set('storefront_form', ['courier_enabled' => true, 'courier_origin_city_id' => 1, 'courier_city_ids' => [2]]);
+        \Illuminate\Support\Facades\Cache::flush();
+
+        $facts = ($this->facts)();
+        expect($facts)->sizes->toBe(['on' => ['M', 'L', 'XL'], 'out' => []])->cities->toBe(['Caracas', 'Valencia'])
+            ->courier_when->toBe(['Caracas' => [['sizes' => ['L'], 'units' => null]], 'Valencia' => [['sizes' => ['M'], 'units' => [2]]]])
+            ->courier_only->toBe([['sizes' => ['M', 'L'], 'units' => null]])
+            // las mismas ciudades que recibe la página
+            ->and([...$facts['cities'], ...$facts['courier_cities']])->toBe(array_column(app(\App\Services\Storefront\StorefrontCatalog::class)->config(Product::find(1), 520, null, false)['cities'], 'name'))
+            ->and(StoreChatRules::data($facts))->toContain('Tallas: M, L y XL.')->toContain('si pide: la talla L.')->not->toContain('gotad');
+
+        // apagado, como antes: XL agotada
+        Setting::set('storefront_form', ['courier_enabled' => true, 'courier_origin_city_id' => 1, 'never_sold_out' => false]);
+        \Illuminate\Support\Facades\Cache::flush();
+        expect(($this->facts)())->sizes->toBe(['on' => ['M', 'L'], 'out' => ['XL']])->courier_when->toBe([])->courier_cities->toBe([]);
     });
 
     it('el precio con la tasa de la página; si no viene, la última que mandó la landing; si no, la del sistema (nunca la tasa a la IA)', function () {

@@ -311,7 +311,8 @@ class ReminderFacts
     }
 
     /**
-     * tienda-11 y tienda-12: la landing que no abre, el dominio por vencer y los tests de landing perdidos sin confirmar. Si una
+     * tienda-11 y tienda-12: la landing que no abre, el dominio por vencer y los tests de landing perdidos sin confirmar; y (nunca
+     * «Agotado») la campaña prendida al Resto de Venezuela de un producto que no se puede mandar por encomienda. Si una
      * parte falla, esa tarea no sale y las demás sí.
      */
     public function storeFacts(CarbonImmutable $now): array
@@ -324,6 +325,11 @@ class ReminderFacts
         }
         try {
             $facts['store_domains'] = app(\App\Services\Storefront\StoreDomains::class)->forCalendar($now);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        try {
+            $facts['courier_campaigns'] = app(\App\Services\Storefront\CourierCampaigns::class)->forCalendar($now);
         } catch (\Throwable $e) {
             report($e);
         }

@@ -375,7 +375,9 @@ class OrderController extends Controller
                 'parent_order'          => $order->parentOrder,
                 'return_orders'         => $order->returnOrders,
                 'receipts_gallery'      => $order->paymentReceipts->toArray(),
-            ]
+            // El Delivery Express que va en el total (dueño, 22/12/2026: «el sistema está mostrando un monto distinto»): solo al Admin y
+            // al Gerente; a los demás la clave ni les llega (regla 16 de la tienda)
+            ] + (in_array($user->role?->description, ['Admin', 'Gerente'], true) ? ['express_fee' => $order->express_fee] : []),
         ]);
     }
     /**

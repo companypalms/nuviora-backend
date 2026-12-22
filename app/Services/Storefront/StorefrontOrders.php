@@ -22,11 +22,14 @@ use App\Models\Status;
 use App\Models\StorefrontExtra;
 use App\Models\StorefrontOrder;
 use App\Services\Assignment\AssignOrderService;
+use App\Services\Inventory\StockCheck;
+use App\Services\Logistics\Centers;
 use App\Services\Orders\OrderIntake;
 use App\Services\Orders\OrderSources;
 use App\Services\Payments\PaymentAccounts;
 use App\Services\Payments\PayerPhone;
 use App\Services\Payments\ReceiptFingerprint;
+use App\Support\SchemaCheck;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -66,6 +69,11 @@ use RuntimeException;
  * El formulario en 2 pasos (2A, dueño 21/12/2026): el pago por adelantado guarda el teléfono desde donde pagó (payer_phone; si un
  * cargador viejo no lo manda, entra igual). En un reenvío, uno distinto va en la nota del cambio y no pisa el del pago. Nunca va
  * a Meta, a n8n ni al borrador.
+ *
+ * Nunca «Agotado» (dueño, 22/12/2026): cómo le llega al cliente y de qué ciudad sale lo decide route(), una sola vez por pedido y
+ * con el stock sin caché, con la regla de la página (StorefrontRules::deliveryMode). Sin stock donde le sirva, el pedido al
+ * recibir entra igual y OrderIntake lo pasa a «Sin Stock»; si en otra ciudad que manda encomiendas sí hay, uno a domicilio no
+ * entra: la página le ofrece la encomienda y él la acepta. Nunca se le cambia la forma de pago.
  */
 class StorefrontOrders
 {
@@ -103,7 +111,7 @@ class StorefrontOrders
      *     rate: mixed, visitor: ?string, landing: ?string, referrer: ?string, page: ?string, fbp: ?string, fbc: ?string,
      *     payment?: string, account?: ?int, receipt?: ?array{bytes: string, ext: string},
      *     courier?: ?array{company: string, office_id: ?int, office_text: ?string, state: string, recipient_name: string, recipient_id: string, recipient_phone: string},
-     *     extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float, recover?: ?string, payer_phone?: ?string, seen_total?: ?float} $in
+     *     from_city?: ?int, extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float, recover?: ?string, payer_phone?: ?string, seen_total?: ?float} $in
      * @param array{ip: ?string, ua: ?string} $meta
      * @return array{order: Order, storefront: StorefrontOrder, duplicate: bool, changed?: bool, payment?: string}
      */
@@ -162,19 +170,19 @@ class StorefrontOrders
             // .172: ¿todavía hay? Otro cliente pudo llevarse lo último mientras este llenaba el formulario. Si no ha pagado, no
             // entra; si ya pagó, entra igual con el aviso para la vendedora. .242 (negocio-1): un producto «En testeo» que
             // se paga al recibir (a domicilio) entra igual, sin aviso: OrderIntake::finish lo pasa a «Sin Stock», como uno de Releasit
-            if (($short = $this->soldOut($product, $in, $s)) !== null) {
-                $testing = empty($in['courier']) && ($in['payment'] ?? StorefrontOrder::COD) === StorefrontOrder::COD
-                    && StorefrontCatalog::sellsWithoutStock((int) $product->id, $s);
-                if (!$testing && ($in['payment'] ?? null) !== StorefrontOrder::PREPAID) {
-                    throw new StorefrontNoStock($short);
+            // Nunca «Agotado»: la ciudad de donde sale se decide aquí y la usa todo el pedido
+            $route = $this->route($product, $in, $s);
+            if ($route['short'] !== null) {
+                if (($in['payment'] ?? null) !== StorefrontOrder::PREPAID || $route['city'] === 0) {
+                    throw new StorefrontNoStock($route['short']);
                 }
-                if (!$testing) {
-                    $in['sold_out'] = $short;
-                }
+                // las encomiendas se apagaron mientras pagaba: no es que se agotó
+                $in[!empty($in['courier']) && !StorefrontCatalog::courierOn($s) ? 'courier_off' : 'sold_out'] = $route['short'];
             }
+            $in = ['no_stock' => $route['no_stock'], 'ship_city' => $route['city'], 'lives_in' => $route['lives_in'], 'pick_sender' => $route['pick_sender']] + $in;
             // La venta extra: ¿todavía se puede y la tiene el mismo almacén que lleva el pedido?
             if (!empty($in['extra'])) {
-                $in = $this->checkExtra($product, $in, $s);
+                $in = $this->checkExtra($product, $in);
             }
 
             // El formulario sin terminar (5A): si volvió con su código, el pedido se une a su borrador y, si llega sin las marcas
@@ -241,11 +249,8 @@ class StorefrontOrders
             // al cliente, el mismo texto para los dos topes; el de verdad queda adentro (previous) para el G1 del M1a
             throw new StorefrontLimit(self::LIMIT_DAY, 0, $e);
         }
-        if (($short = $this->soldOut($product, $in, $s)) !== null) {
-            $testing = empty($in['courier']) && $in['payment'] === StorefrontOrder::COD && StorefrontCatalog::sellsWithoutStock((int) $product->id, $s);
-            if (!$testing) {
-                throw new StorefrontNoStock($short);
-            }
+        if (($short = $this->route($product, $in, $s)['short']) !== null) {
+            throw new StorefrontNoStock($short);
         }
     }
 
@@ -260,14 +265,82 @@ class StorefrontOrders
         }
     }
 
-    /** `.172`: el nombre de la ciudad que ya no puede entregar este pedido (la del cliente, o la de las encomiendas), o null. */
-    private function soldOut(Product $product, array $in, array $s): ?string
+    /**
+     * De qué ciudad sale este pedido y si hoy es una opción válida, con el stock sin caché. La usan el pedido (place), que se queda
+     * con esa ciudad, y la revisión antes de pagar (check).
+     *  - city: la del cliente; en una encomienda, la que elige bestOrigin (con la venta extra, primero la que tiene las dos cosas en
+     *    un mismo almacén) o, si ninguna alcanza, la de siempre.
+     *  - short: null si vale; si no, la ciudad que no alcanza (la del cliente, o la de siempre de las encomiendas). A domicilio vale
+     *    si su ciudad alcanza. Si no alcanza, solo al recibir, y solo si tampoco hay cómo mandárselo por encomienda (nunca
+     *    «Agotado», dueño, 22/12/2026) o si el producto está «En testeo» (.242, negocio-1). Con «Nunca decir «Agotado»» apagado,
+     *    lo de antes: sin stock en su ciudad no vale (salvo «En testeo» al recibir).
+     *  - lives_in: la ciudad con delivery del cliente de una encomienda (from_city) y si ahí no había, para el registro.
+     *  - no_stock: entra al recibir sin que haya donde le sirva: queda en «Sin Stock» (OrderIntake).
+     *  - pick_sender: si el pedido nace con la agencia de esa ciudad que tiene el stock (sender) o como antes.
+     *
+     * @return array{city: int, short: ?string, lives_in: ?array{id: int, empty: bool}, no_stock: bool, pick_sender: bool}
+     */
+    private function route(Product $product, array $in, array $s): array
     {
-        $cityId = !empty($in['courier']) ? $s['courier_origin_city_id'] : $in['city'];
+        $courier = !empty($in['courier']);
+        $testing = StorefrontCatalog::sellsWithoutStock((int) $product->id, $s);
+        $never = $s['never_sold_out'] && !$testing;
+        $origins = $courier || $never ? StorefrontCatalog::courierOrigins($s) : [];
+        $home = $courier ? null : (int) $in['city'];
+        $from = $courier && $s['never_sold_out'] && !empty($in['from_city']) ? (int) $in['from_city'] : null;
         $offer = $in['offer'] ? ProductOffer::where('product_id', $product->id)->where('is_active', true)->find($in['offer']) : null;
-        $stock = app(StorefrontStock::class)->byCity((int) $product->id, [(int) $cityId], true)[(int) $cityId] ?? null;
+        $units = $offer?->units ?? 1;
+        $variant = $in['variant'] ?? null;
+        $reader = app(StorefrontStock::class);
+        $stock = $reader->byCity((int) $product->id, [...array_filter([$home, $from]), ...$origins], true);
+        $withExtra = null;
+        if ($courier && !empty($in['extra']) && ($row = StorefrontExtra::where('product_id', $product->id)->first())) {
+            $sold = array_values(array_diff($origins, StorefrontCatalog::notSoldIn((int) $row->extra_product_id)));
+            $withExtra = $reader->byCityWith((int) $product->id, (int) $row->extra_product_id, (int) $row->units, $sold, true);
+        }
+        ['mode' => $mode, 'city' => $city] = StorefrontRules::deliveryMode($home, $units, $variant, $stock, $origins, $withExtra);
+        $cod = ($in['payment'] ?? StorefrontOrder::COD) === StorefrontOrder::COD;
+        $valid = $courier ? $mode === StorefrontRules::MODE_COURIER
+            : $mode === StorefrontRules::MODE_HOME || ($mode === StorefrontRules::MODE_HOME_NO_STOCK && $cod && ($never || $testing));
+        $always = (int) $s['courier_origin_city_id'];
 
-        return StorefrontRules::canDeliver($stock, $offer?->units ?? 1, $in['variant'] ?? null) ? null : (string) City::whereKey($cityId)->value('name');
+        return ['city' => $courier ? ($city ?? ($always ?: (int) $from)) : $home, 'short' => $valid ? null : (string) City::whereKey($home ?? $always)->value('name'),
+            'lives_in' => $from !== null ? ['id' => $from, 'empty' => !StorefrontRules::canDeliver($stock[$from] ?? null, $units, $variant)] : null,
+            'no_stock' => $never && !$courier && $mode === StorefrontRules::MODE_HOME_NO_STOCK,
+            'pick_sender' => $s['never_sold_out'] && ($courier || !$testing)];
+    }
+
+    /**
+     * Nunca «Agotado»: con qué agencia (o con qué centro logístico) nace el pedido en la ciudad de donde sale, para que OrderIntake
+     * lo ponga en el estado correcto. StorefrontStock cuenta todas las agencias activas y el centro de la ciudad, pero el alta mira
+     * solo la agencia principal (o el almacén principal del sistema, si la ciudad no tiene): sin esto, un pedido con stock en otra
+     * agencia fuera de su horario quedaría en «Sin Stock», y uno sin stock podría quedar «Nuevo».
+     *
+     * El centro, si tiene todo el pedido o si nadie lo tiene (sin agencia y con su almacén, como al reubicar un pedido:
+     * OrderRelocation); si no, la agencia que lo tiene (la principal primero y después la de más %, como AgencyRouter::provisional);
+     * sin stock, la principal si sigue activa. Al despachar, el reparto de siempre vuelve a elegir (AgencyRouter::pick).
+     *
+     * @param list<array{0: int, 1: ?int, 2: int}> $lines producto, talla y cuántos
+     * @return array{agency_id: ?int, warehouse_id?: int}
+     */
+    private function sender(City $city, array $lines): array
+    {
+        $center = app(Centers::class)->forCity((int) $city->id);
+        $centerWarehouse = $center?->warehouse_id ? (int) $center->warehouse_id : null;
+        $agencies = DB::table('city_agency')->join('users', 'users.id', '=', 'city_agency.agency_id')->where('city_agency.city_id', $city->id)
+            ->where('city_agency.is_active', true)->whereNull('users.deactivated_at')->orderBy('city_agency.agency_id')->get(['city_agency.*'])
+            ->sortByDesc(fn ($r) => (int) $r->agency_id === (int) $city->agency_id ? INF : (float) ($r->weight ?? 0))->pluck('agency_id')->map(fn ($v) => (int) $v)->values();
+        $warehouses = DB::table('warehouses')->whereIn('user_id', $agencies->all() ?: [0])->where('is_active', true)->orderByDesc('id')->pluck('id', 'user_id')
+            ->map(fn ($v) => (int) $v)->all();
+        $checks = app(StockCheck::class)->inWarehouses(new Order(), array_values(array_unique([...array_filter([$centerWarehouse]), ...array_values($warehouses)])),
+            collect($lines)->map(fn ($l, $i) => ['id' => $i + 1, 'product_id' => $l[0], 'variant_id' => $l[1], 'quantity' => $l[2]]));
+        $has = fn (?int $warehouse) => $warehouse !== null && ($checks[$warehouse]['ok'] ?? false);
+        $agency = $agencies->first(fn (int $id) => $has($warehouses[$id] ?? null));
+        if ($centerWarehouse !== null && ($has($centerWarehouse) || $agency === null)) {
+            return ['agency_id' => null, 'warehouse_id' => $centerWarehouse];
+        }
+
+        return ['agency_id' => $agency ?? $agencies->first() ?? $city->agency_id];
     }
 
     /**
@@ -278,9 +351,9 @@ class StorefrontOrders
      * vio (no se sabe a qué precio la pagó); si no, entra igual con el aviso de por qué: que se agotó (salvo si ya se agotó el
      * principal: ese aviso basta) o, si había, que se dejó de ofrecer.
      */
-    private function checkExtra(Product $product, array $in, array $s): array
+    private function checkExtra(Product $product, array $in): array
     {
-        $cityId = (int) (!empty($in['courier']) ? $s['courier_origin_city_id'] : $in['city']);
+        $cityId = (int) $in['ship_city']; // la ciudad de donde sale, la misma del pedido (route)
         $row = StorefrontExtra::where('product_id', $product->id)->first();
         $extra = $row ? Product::find($row->extra_product_id) : null;
         $same = $extra !== null && (empty($in['extra_id']) || (int) $in['extra_id'] === (int) $extra->id);
@@ -508,8 +581,8 @@ class StorefrontOrders
         // .169: una encomienda se paga ahora (pago móvil) o con una asesora
         $payment = $in['payment'] ?? ($courier ? StorefrontOrder::PREPAID : StorefrontOrder::COD);
         $prepaid = $payment === StorefrontOrder::PREPAID;
-        // Una encomienda sale de la ciudad que eligió el dueño (su agencia y su stock); el cliente retira en su oficina
-        $city = City::findOrFail($courier ? $s['courier_origin_city_id'] : $in['city']);
+        // Una encomienda sale de una ciudad que manda encomiendas (su agencia y su stock: route); el cliente retira en su oficina
+        $city = City::findOrFail($in['ship_city']);
         $offer = $in['offer'] ? ProductOffer::where('product_id', $product->id)->where('is_active', true)->findOrFail($in['offer']) : null;
         $variant = $in['variant'] ? ProductVariant::where('product_id', $product->id)->where('is_active', true)->findOrFail($in['variant']) : null;
         // .223: la Binance del sistema de este momento queda en el pedido, para compararla con la de la landing (PrepaidState::rateHold)
@@ -558,17 +631,26 @@ class StorefrontOrders
             $client = Client::create($address + ['phone' => $phone, 'customer_id' => StorefrontRules::orderId($n), 'customer_number' => StorefrontRules::orderName($n)]);
         }
 
+        // Nunca «Agotado»: la agencia de esa ciudad que tiene el pedido (apagado o en testeo a domicilio, la principal, como antes)
+        $sender = !empty($in['pick_sender']) ? $this->sender($city, [[(int) $product->id, $variant ? (int) $variant->id : null, (int) $units],
+            ...($extraRow ? [[(int) $extraProduct->id, null, (int) $extraRow->units]] : [])]) : ['agency_id' => $city->agency_id];
         $name = StorefrontRules::orderName($n);
         $order = OrderIntake::deferring(fn () => Order::create([
             'order_id' => StorefrontRules::orderId($n), 'name' => $name, 'order_number' => $name, 'currency' => 'USD',
             'current_total_price' => $totalUsd, 'processed_at' => now(), 'client_id' => $client->id, 'shop_id' => $s['shop_id'],
-            'city_id' => $city->id, 'agency_id' => $city->agency_id, 'province_id' => Province::where('name', $city->name)->value('id'),
+            'city_id' => $city->id, 'province_id' => Province::where('name', $city->name)->value('id'),
             'status_id' => Status::where('description', OrderStatus::NUEVO)->value('id') ?? 1, 'express_fee' => $express,
-        ] + ($prepaid ? ['prepaid_at' => now(), 'cash_received' => $totalUsd, 'change_amount' => 0] : [])
+        ] + ['agency_id' => $sender['agency_id']] + ($prepaid ? ['prepaid_at' => now(), 'cash_received' => $totalUsd, 'change_amount' => 0] : [])
           + ($courier ? ['courier_shipment' => true, 'courier_recipient_name' => $courier['recipient_name'], 'courier_recipient_id_number' => $courier['recipient_id'],
-              'courier_recipient_phone' => $courier['recipient_phone'], 'courier_company' => $courier['company'], 'courier_office' => $office] : [])));
-        // La oficina donde el motorizado deja el paquete (la del dueño por empresa); si no está, la pone la vendedora (.112)
-        if ($courier && ($dropoff = $s['courier_dropoff'][$courier['company']] ?? '') !== '') {
+              'courier_recipient_phone' => $courier['recipient_phone'], 'courier_company' => $courier['company'], 'courier_office' => $office]
+              + (isset($in['lives_in']['id']) && SchemaCheck::hasColumn('orders', 'courier_from_city_id') ? ['courier_from_city_id' => (int) $in['lives_in']['id']] : []) : [])));
+        // El almacén del centro logístico (sin él, el alta miraría el almacén principal del sistema)
+        if (isset($sender['warehouse_id'])) {
+            $order->forceFill(['warehouse_id' => $sender['warehouse_id']])->saveQuietly();
+        }
+        // La oficina donde el motorizado deja el paquete (la del dueño por empresa); si no está, la pone la vendedora (.112). Es de la
+        // ciudad de siempre: si la encomienda sale de otra, también la pone la vendedora
+        if ($courier && (int) $city->id === (int) $s['courier_origin_city_id'] && ($dropoff = $s['courier_dropoff'][$courier['company']] ?? '') !== '') {
             $order->forceFill(['location' => $dropoff])->saveQuietly();
         }
 
@@ -604,7 +686,13 @@ class StorefrontOrders
         }
         if ($courier) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_courier',
-                'description' => "Encomienda por {$courier['company']}: retira en {$office}. Sale de {$city->name}."]);
+                'description' => "Encomienda por {$courier['company']}: retira en {$office}. Sale de {$city->name}." . self::livesIn($in['lives_in'] ?? null),
+                // su ciudad: ahí cuenta en los números (courier_from_city_id), porque la trajo la campaña de esa ciudad
+                'properties' => ['from_city_id' => $in['lives_in']['id'] ?? null, 'ship_city_id' => (int) $city->id]]);
+        }
+        if (!empty($in['courier_off'])) {
+            OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_sold_out',
+                'description' => 'Las encomiendas se apagaron mientras el cliente pagaba: mándale igual la suya o devuélvele el pago.']);
         }
         if (!empty($in['sold_out'])) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_sold_out',
@@ -660,6 +748,17 @@ class StorefrontOrders
             'description' => 'Pagó por adelantado por pago móvil desde el formulario de la tienda (el comprobante está en el pedido). No se le cobra al entregar.']);
     }
 
+    /** Nunca «Agotado»: para el registro del pedido, que el cliente de esta encomienda vive en una ciudad con delivery (y por qué no va a domicilio). */
+    private static function livesIn(?array $from): string
+    {
+        $name = $from !== null ? (string) City::whereKey($from['id'])->value('name') : '';
+        if ($name === '') {
+            return '';
+        }
+
+        return $from['empty'] ? " El cliente está en {$name}: ahí no había, va por encomienda." : " El cliente está en {$name}.";
+    }
+
     /** La oficina donde retira, como queda escrita en la orden (la de la lista o la que escribió el cliente). */
     private function office(array $courier): string
     {
@@ -682,7 +781,7 @@ class StorefrontOrders
         } catch (\Throwable $e) {
             report($e);
         }
-        $this->intake->finish($order);
+        $this->intake->finish($order, !empty($in['no_stock']));
         try {
             event(new OrderUpdated($order->fresh()));
         } catch (\Throwable $e) {

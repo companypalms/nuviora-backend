@@ -244,11 +244,13 @@ test('unión: confirmo_sin_pago no se cuenta si esta página ya confirmó en el 
 });
 
 test('unión: quien ya vio la cuenta puede seguir pagando ahora aunque se haya agotado; con la marca vieja no se envía con ninguna forma de pago', () => {
-  assert.match(src, /function canPayNow\(\) \{ return PREVIEW_PAY \|\| stocked\(\) \|\| !!state\.receipt \|\| state\.reached; \}/);
+  // (nunca «Agotado», 22/12/2026: con el interruptor apagado, igual que siempre: reached; prendido, lo corre nunca-agotado.test.js)
+  assert.match(src, /function canPayNow\(\) \{ return PREVIEW_PAY \|\| stocked\(\) \|\| mayHavePaid\(\); \}/);
+  assert.match(src, /return !!state\.receipt \|\| \(never\(\) \? heldBy\([^\n]+\) !== null : state\.reached\);/);
   const submit = cut("    form.addEventListener('submit', function (e) {", '    // M1a (G4): el camino del pago');
   assert.match(submit, /\n\s+if \(maybeSent\(\)\) \{\n\s+showMaybeSent\(\);/);
   const check = cut('    function goPay(shown) {', '    // Lo que pregunta la revisión');
-  assert.match(check, /if \(r\.status === 422 && r\.j\.stock\) \{\n\s+if \(state\.reached\) return toPay\(\);/);
+  assert.match(check, /if \(r\.status === 422 && r\.j\.stock\) \{\n\s+if \(mayHavePaid\(\)\) return toPay\(\);/);
 });
 
 test('unión: si la configuración no carga y en el teléfono quedó que ya vio la cuenta o mandó un pago, no sale Releasit', () => {

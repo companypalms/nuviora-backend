@@ -2,14 +2,20 @@
 
 namespace App\Console\Commands;
 
+use App\Services\Storefront\CourierCampaigns;
 use App\Services\Storefront\StoreWatch;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Throwable;
 
 /**
  * tienda-11 (dueño, 14/12/2026): cada 10 minutos, el vigilante abre la landing de cada producto con campañas prendidas y avisa
  * si alguna no abre (Storefront\StoreWatch). Con --dry-run solo dice qué abre y qué no: no guarda ni avisa. Solo abre las
  * páginas como un visitante: nunca cambia nada en Shopify ni en Meta.
+ *
+ * Nunca «Agotado» (dueño, 22/12/2026): en la misma vuelta, y antes de abrir nada, mira si un producto que no se puede mandar por
+ * encomienda tiene una campaña prendida al Resto de Venezuela (Storefront\CourierCampaigns). Cada uno con su interruptor: si uno
+ * falla o está apagado, el otro corre igual.
  */
 class StoreWatchCommand extends Command
 {
@@ -17,8 +23,19 @@ class StoreWatchCommand extends Command
 
     protected $description = 'Tienda: abre las landings con campañas prendidas y avisa si alguna no abre';
 
-    public function handle(StoreWatch $watch): int
+    public function handle(StoreWatch $watch, CourierCampaigns $campaigns): int
     {
+        try {
+            $c = $campaigns->run(CarbonImmutable::now(), (bool) $this->option('dry-run'));
+            foreach ($c['short'] as $product) {
+                $this->line("{$product} · no hay para mandar por encomienda y su campaña del Resto de Venezuela sigue prendida");
+            }
+            if ($c['notified'] > 0) {
+                $this->line("Avisos de campañas: {$c['notified']}");
+            }
+        } catch (Throwable $e) {
+            report($e);
+        }
         $r = $watch->run(CarbonImmutable::now(), (bool) $this->option('dry-run'));
         if (!$r['enabled']) {
             $this->line('Apagado: «La landing no abre» está apagado en «Tu día» › «Recordatorios fijos». No se revisó ninguna landing.');

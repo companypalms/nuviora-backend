@@ -202,7 +202,8 @@ class OrderEconomics
         $orders = DB::table('orders')->whereIn('id', $ids)->get(array_merge([
             'id', 'status_id', 'created_at', 'delivered_at', 'updated_at', 'current_total_price', 'refunded_usd', 'city_id',
             'agency_id', 'is_exchange', 'is_return', 'parent_order_id', 'was_shipped', 'courier_shipment',
-        ], \App\Support\SchemaCheck::hasColumn('orders', 'unreported_sale_at') ? ['unreported_sale_at'] : []))->keyBy('id');
+        ], \App\Support\SchemaCheck::hasColumn('orders', 'unreported_sale_at') ? ['unreported_sale_at'] : [],
+            \App\Support\SchemaCheck::hasColumn('orders', 'courier_from_city_id') ? ['courier_from_city_id'] : []))->keyBy('id');
         $this->zoneId = CourierZone::id();
         $this->courierFee = $this->zoneId !== null ? CourierZone::feeUsd() : null;
         if ($orders->isEmpty()) {
@@ -335,8 +336,9 @@ class OrderEconomics
             'outcome' => $outcome,
             'status_id' => $o->status_id,
             'product_id' => $main?->product_id,
-            // .174: la encomienda cuenta en la zona "Resto de Venezuela"
-            'city_id' => CourierZone::financeCity((bool) $o->courier_shipment, $o->city_id !== null ? (int) $o->city_id : null, $this->zoneId),
+            // .174: la encomienda cuenta en la zona "Resto de Venezuela"; si el cliente es de una ciudad con delivery, en la suya
+            'city_id' => CourierZone::financeCity((bool) $o->courier_shipment, $o->city_id !== null ? (int) $o->city_id : null, $this->zoneId,
+                ($o->courier_from_city_id ?? null) !== null ? (int) $o->courier_from_city_id : null),
             'agency_id' => $o->agency_id,
             'units_main' => (int) $lines->where('is_upsell', false)->sum('quantity'),
             'units_upsell' => (int) $upsellLines->sum('quantity'),

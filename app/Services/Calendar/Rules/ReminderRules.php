@@ -4,6 +4,7 @@ namespace App\Services\Calendar\Rules;
 
 use App\Services\Calendar\CalendarSettings;
 use App\Services\Editors\CommissionRules;
+use App\Services\Storefront\CourierCampaignRules;
 use App\Services\Storefront\StoreWatchRules;
 use Carbon\CarbonImmutable;
 
@@ -40,6 +41,8 @@ use Carbon\CarbonImmutable;
  *   salió, o (.251) una entrega de la caja del centro que no dice a qué cuenta entró.
  * - (.263) La IA en WhatsApp, etapa E («La IA atiende a todos»): «La IA dejó de atender un tema», solo el día que el freno
  *   apagó solo un tema porque empeoró (más pedidos que se caen, quejas o pases a una persona). Todos los días, también el domingo.
+ * - Nunca «Agotado» (dueño, 22/12/2026): «Apaga la campaña del Resto de Venezuela de X», solo si no hay para mandar por encomienda.
+ *   Todos los días, también el domingo.
  */
 final class ReminderRules
 {
@@ -151,6 +154,16 @@ final class ReminderRules
             'title' => 'La landing no abre',
             'help' => 'Cada 10 minutos, de día y de noche, el sistema abre la landing de cada producto con campañas prendidas. Si no abre en dos revisiones seguidas (no responde, da error, pide contraseña o muestra una página que no es tu tienda), te avisa aquí y en la campanita: mientras no abra, los anuncios gastan sin traer pedidos. Se tilda sola cuando vuelve a abrir y se va si apagas sus anuncios; si la tildas y después se cae otra, vuelve a salir. Sale también el domingo y no cuenta para tu racha: no es trabajo tuyo. Si lo apagas, el sistema deja de revisar tus landings.',
             'link' => '/meta-ads/landings',
+        ],
+        // Nunca «Agotado» (dueño, 22/12/2026: «me debe aparecer una alerta y una tarea en mi calendario… para apagar la campaña que
+        // va al resto de venezuela»): solo sale si un producto no se puede mandar por encomienda y su campaña del Resto de
+        // Venezuela sigue prendida (o si hoy se resolvió: tildada sola). Como «La landing no abre», los anuncios gastan sin traer
+        // pedidos: también el domingo, y no cuenta para la racha. Apagado, Storefront\CourierCampaigns no mira ni suena
+        'courier_campaign' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'all_days', 'accumulates' => false, 'auto' => true, 'streak' => false,
+            'title' => 'Apagar la campaña del Resto de Venezuela',
+            'help' => 'Cuando ninguna ciudad que manda encomiendas tiene un producto, el resto del país no lo puede pedir en tu tienda. Si su campaña del Resto de Venezuela sigue prendida, gasta sin traer pedidos: te avisa aquí y una vez en la campanita para que la apagues en Meta (el sistema no apaga nada solo). Se tilda sola cuando apagas la campaña o vuelve a haber; si la tildas y después pasa con otro producto, vuelve a salir. Sale también el domingo y no cuenta para tu racha. No avisa de un producto «En testeo» que se pide sin stock, ni con las encomiendas apagadas.',
+            'link' => '/meta-ads',
         ],
         // tienda-11: el aviso 30, 7 y 1 día antes de que venza el dominio de la tienda, o una vez si en 7 días no se pudo leer la
         // fecha (solo sale el día del aviso). Lo marca el dueño (auto false: no dice «se tilda solo»). Apagado,
@@ -800,6 +813,11 @@ final class ReminderRules
                 }
                 StoreWatchRules::fillDown($out, $facts['store_watch'] ?? null, $today, $facts['zone'] ?? CalendarSettings::BUSINESS_ZONE,
                     $facts['business_zone'] ?? CalendarSettings::BUSINESS_ZONE);
+                break;
+
+            case 'courier_campaign': // nunca «Agotado»: lo de ahora (CourierCampaigns::forCalendar), solo hoy
+                CourierCampaignRules::fill($out, $isToday ? ($facts['courier_campaigns'] ?? null) : null,
+                    $facts['zone'] ?? CalendarSettings::BUSINESS_ZONE, $facts['business_zone'] ?? CalendarSettings::BUSINESS_ZONE);
                 break;
 
             case 'store_domain':

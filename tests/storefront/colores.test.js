@@ -283,7 +283,7 @@ test('se decide antes de pedir la configuración, contar, guardar o mirar si es 
 });
 
 // ---------- la tarjeta ----------
-const cssOf = new Function(`${block}; ${cut('  function css(c) {', '  var ICONS = {')}; return css;`)();
+const cssOf = new Function(`${block}; ${cut('  var PLAIN_CSS =', '  function css(c) {')}; ${cut('  function css(c) {', '  var ICONS = {')}; return css;`)();
 const BASE = { title: '#1A73E8', button: '#0A6CFF', button_text: '#FFFFFF', background: '#FFFFFF', text: '#333333', label: '#5F6368', border: '#D9D9D9',
   field_icon_bg: '#E5E5E5', offer_selected: '#2EA44F', offer_selected_bg: '#E3F5E8', badge: '#2EA44F', badge_text: '#FFFFFF', summary_bg: '#F3F3F3', express_bg: '#A8E6C1',
   express_border: '#2EA44F', error: '#D93025' };

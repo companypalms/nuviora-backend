@@ -47,6 +47,11 @@ use Illuminate\Support\Facades\DB;
  * interruptor (show_sold_out), las ciudades con delivery donde no alcanza ni la oferta más chica (cities_out) y, si las
  * encomiendas no tienen en su ciudad de origen, esa ciudad (courier_out). Un producto en testeo sin stock no tiene nada agotado.
  *
+ * Nunca «Agotado» (dueño, 22/12/2026): con never_sold_out, la página recibe todas las ciudades con delivery (cada una con lo que
+ * alcanza y su estado) y las encomiendas con lo más que tiene alguna de las ciudades que las mandan (courierOrigins); con eso y la
+ * misma regla (StorefrontRules::deliveryMode) sabe cómo le llega a cada cliente. No recibe nada «Agotado». Un producto «En testeo»
+ * sigue como antes (se pide igual en todas), y sus encomiendas también salen de cualquiera de ellas. Apagado, como antes.
+ *
  * El formulario por tienda (dueño, 22/12/2026: «se vende en meloon.store y Meloon usa otro píxel»): settings() son los ajustes
  * tal como se guardan; settingsFor() (por el producto) y settingsForOrder() (por la tienda del pedido) los dan con la tienda, el
  * píxel, la clave y el código de prueba que tocan. Para esas cuatro cosas nunca se usa settings() directo.
@@ -197,6 +202,11 @@ class StorefrontCatalog
         if (!empty($in['capi_token_clear'])) {
             $token = null;
         }
+        // Nunca «Agotado»: si cambia la ciudad de siempre y nadie marcó otra, la anterior no se queda marcada (un panel viejo no
+        // manda las casillas): las encomiendas salen solo de la nueva
+        if (!array_key_exists('courier_city_ids', $in) && $current['courier_city_ids'] === array_values(array_filter([$current['courier_origin_city_id']]))) {
+            $in['courier_city_ids'] = null;
+        }
         // El formulario por tienda: sin «stores» (un panel viejo o un guardado de otra parte), quedan las que estaban
         $stores = array_key_exists('stores', $in) ? self::storeTokens((array) $in['stores'], $current) : $current['stores'];
         $clean = StorefrontRules::settings(['capi_token' => $token, 'stores' => $stores, 'past_shops' => $current['past_shops']]
@@ -327,52 +337,43 @@ class StorefrontCatalog
         // (la página ofrece pagar ahora solo donde alcanza; donde no, al recibir, y el pedido entra a «Sin Stock»). La
         // encomienda sigue pidiendo stock en su ciudad de origen
         $origin = self::courierOn($s) ? (int) $s['courier_origin_city_id'] : null;
-        $units = array_column(array_filter($base['offers'], fn ($o) => $o['is_active']), 'units');
-        [$min, $cap] = $units ? [min($units), max($units)] : [1, 1];
-        $stock = app(StorefrontStock::class)->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...($origin !== null ? [$origin] : [])]);
         $open = self::sellsWithoutStock((int) $product->id, $s);
-        $cities = [];
-        foreach ($base['cities'] as $c) {
-            if ($open || StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min)) {
-                $cities[] = $c + ['stock' => StorefrontRules::stockShown($stock[$c['id']] ?? ['all' => 0, 'sizes' => []], $cap)];
-            }
-        }
-        $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min)
-            ? ['companies' => $s['courier_companies'], 'stock' => StorefrontRules::stockShown($stock[$origin], $cap), 'city_id' => $origin] : null;
+        $never = $s['never_sold_out'] && !$open;
+        ['cities' => $cities, 'courier' => $courier, 'min' => $min] = $this->places($product, $base, $s, $open);
         // Lo agotado (dueño, 14/12/2026): lo que no alcanza ni para la oferta más chica sale «Agotado» y se cuenta si lo tocan.
         // Un producto en testeo sin stock se pide igual: ahí no hay nada agotado. Recién publicado, lo que guardó el código de antes
         // (30 segundos) no trae sus textos: sin ellos, como antes (la página diría «Carabobo · undefined»)
-        $soldOut = $s['show_sold_out'] && !$open && array_diff(StorefrontRules::SOLD_OUT_TEXTS, array_keys((array) ($base['texts'] ?? []))) === [];
+        // Nunca «Agotado»: con el interruptor prendido no sale nada agotado
+        $soldOut = $s['show_sold_out'] && !$never && !$open && array_diff(StorefrontRules::SOLD_OUT_TEXTS, array_keys((array) ($base['texts'] ?? []))) === [];
         $inList = array_column($cities, 'id');
         $citiesOut = $soldOut ? array_values(array_map(fn ($c) => ['id' => (int) $c['id'], 'name' => $c['name']],
             array_filter($base['cities'], fn ($c) => !in_array($c['id'], $inList, true)))) : [];
         $express = $s['express_usd'] > 0 ? ['usd' => $s['express_usd'], 'bs' => $rate !== null ? StorefrontRules::bs($s['express_usd'], $rate) : null] : null;
-        // La venta extra: en cada lugar, lo del principal en los almacenes que también la tienen (0 donde no se vende). Recién
-        // publicado, lo guardado por el código de antes (30 segundos) no la trae: sin ella, como antes
+        // La venta extra: en cada lugar, lo del principal en los almacenes que también la tienen (places). Recién publicado, lo
+        // guardado por el código de antes (30 segundos) no la trae: sin ella, como antes
         $extra = $base['extra'] ?? null;
-        if ($extra !== null) {
-            $withX = app(StorefrontStock::class)->byCityWith((int) $product->id, $extra['id'], $extra['units'], [...array_column($cities, 'id'), ...($courier ? [$origin] : [])]);
-            $shownX = fn (int $id) => StorefrontRules::stockShown(in_array($id, $extra['not_sold_in'], true) || !isset($withX[$id])
-                ? ['all' => 0, 'sizes' => array_map(fn () => 0, $stock[$id]['sizes'] ?? [])] : $withX[$id], $cap);
-            foreach ($cities as $i => $c) {
-                $cities[$i]['stock_x'] = $shownX((int) $c['id']);
-            }
-            if ($courier !== null) {
-                $courier['stock_x'] = $shownX((int) $origin);
-            }
-        }
+        // El estilo del formulario (dueño, 22/12/2026). Recién publicado, lo guardado por el código de antes no lo trae: el de siempre.
+        // En «Profesional», los títulos que arma el sistema van sin mayúsculas
+        $style = $base['style'] ?? 'classic';
+        $calm = $style === 'pro';
+        $shown = fn (string $n) => $calm ? $n : mb_strtoupper($n);
 
         return [
             'enabled' => $this->enabledFor($product, $s),
             'product' => ['id' => (string) $product->product_id, 'name' => $name, 'image' => $base['image']],
             'rate' => $rate,
-            'offers' => StorefrontRules::offers($price, $base['offers'], $rate, mb_strtoupper($name)),
+            'offers' => StorefrontRules::offers($price, $base['offers'], $rate, $shown($name), $calm),
             'variants' => $base['variants'],
             'cities' => $cities,
             // .172: sin stock en ninguna parte, el formulario no sale (y Releasit sigue escondido: nadie puede pedir). .242:
-            // salvo un producto «En testeo» (no_stock_ok: todas sus ciudades salen, aunque no tengan stock)
-            'available' => $cities !== [] || $courier !== null,
+            // salvo un producto «En testeo» (no_stock_ok: todas sus ciudades salen, aunque no tengan stock). Nunca «Agotado»: sigue
+            // diciendo si hay en alguna parte: la página nueva muestra igual el formulario (never_sold_out con ciudades) y una de
+            // antes, todavía en caché, no lo muestra con la lista de lugares vacía
+            'available' => $courier !== null || ($never ? array_filter($cities, fn ($c) => StorefrontRules::canDeliver(['sizes' => (array) $c['stock']['sizes']] + $c['stock'], $min)) : $cities) !== [],
             'no_stock_ok' => $open,
+            // Nunca «Agotado»: la página hace la cuenta de StorefrontRules::deliveryMode con cities (todas las que tienen delivery) y
+            // courier (un servidor de antes no lo manda: la página hace como antes)
+            'never_sold_out' => $never,
             // Ofertas por ciudad: la página no pone nada en gris si no_stock_ok (un producto en testeo se pide igual)
             'offers_by_city' => $s['offers_by_city'],
             'min_units' => $min,
@@ -383,7 +384,9 @@ class StorefrontCatalog
             'cities_out' => $citiesOut,
             'courier_out' => $soldOut && $origin !== null && $courier === null ? ['city_id' => $origin] : null,
             'express' => $express,
-            'texts' => $base['texts'],
+            // Recién publicado, lo que guardó el código de antes (30 segundos) no trae los textos nuevos: los de entrada
+            'texts' => $base['texts'] + StorefrontRules::TEXTS,
+            'style' => $style,
             'colors' => $base['colors'],
             'font' => $base['font'],
             'radius' => $base['radius'],
@@ -395,7 +398,7 @@ class StorefrontCatalog
             'courier' => $courier,
             // La venta extra: la casilla antes del resumen (null = no tiene o está apagada)
             'extra' => $extra !== null ? ['id' => $extra['id'], 'name' => $extra['name'], 'image' => $extra['image']]
-                + StorefrontRules::extra($extra['price'], $extra, $rate, mb_strtoupper($extra['name'])) : null,
+                + StorefrontRules::extra($extra['price'], $extra, $rate, $shown($extra['name']), $calm) : null,
             // El formulario sin terminar (5A): si guarda el borrador (un servidor de antes no lo manda: la página no guarda nada)
             'abandoned' => ['on' => $s['abandoned_on']],
             // .242 (tienda-5): «Tu WhatsApp», para quien ya pagó con pago móvil y no puede enviar el formulario
@@ -403,6 +406,68 @@ class StorefrontCatalog
             'ts' => $ts = now()->timestamp,
             'sig' => StorefrontRules::sign($ts, (string) config('app.key')),
         ];
+    }
+
+    /**
+     * Lo que se puede entregar hoy en cada lugar, como lo recibe la página: las ciudades con delivery y las encomiendas, con lo que
+     * alcanza hasta la oferta más grande (nunca cuánto hay) y, con venta extra, lo que alcanza en los almacenes que también la
+     * tienen (stock_x: 0 donde no se vende). La usan la configuración (con la caché de un minuto) y el rechazo del pedido ($fresh).
+     *
+     * Nunca «Agotado» (dueño, 22/12/2026): con el interruptor (y sin estar «En testeo»), van todas las ciudades con delivery, con su
+     * estado. Las encomiendas: lo más que tiene alguna de las ciudades que las mandan (la página no sabe cuáles son).
+     *
+     * @return array{cities: list<array>, courier: ?array{companies: list<string>, stock: array, city_id: int, stock_x?: array}, min: int}
+     */
+    private function places(Product $product, array $base, array $s, bool $open, bool $fresh = false): array
+    {
+        $never = $s['never_sold_out'] && !$open;
+        $origins = self::courierOrigins($s);
+        $units = array_column(array_filter($base['offers'], fn ($o) => $o['is_active']), 'units');
+        [$min, $cap] = $units ? [min($units), max($units)] : [1, 1];
+        $reader = app(StorefrontStock::class);
+        $stock = $reader->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...$origins], $fresh);
+        $cities = [];
+        foreach ($base['cities'] as $c) {
+            if ($open || $never || StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min)) {
+                $cities[] = $c + ['stock' => StorefrontRules::stockShown($stock[$c['id']] ?? ['all' => 0, 'sizes' => []], $cap)]
+                    + ($never ? ['state' => StorefrontRules::stateOf($c['name'])] : []);
+            }
+        }
+        $most = StorefrontRules::mostStock(array_map(fn ($id) => $stock[$id] ?? null, $origins));
+        $courier = $origins !== [] && StorefrontRules::canDeliver($most, $min)
+            ? ['companies' => $s['courier_companies'], 'stock' => StorefrontRules::stockShown($most, $cap), 'city_id' => (int) $s['courier_origin_city_id']] : null;
+        $extra = $base['extra'] ?? null;
+        if ($extra !== null) {
+            $withX = $reader->byCityWith((int) $product->id, $extra['id'], $extra['units'], [...array_column($cities, 'id'), ...($courier ? $origins : [])], $fresh);
+            $x = fn (int $id) => in_array($id, $extra['not_sold_in'], true) || !isset($withX[$id])
+                ? ['all' => 0, 'sizes' => array_map(fn () => 0, $stock[$id]['sizes'] ?? [])] : $withX[$id];
+            foreach ($cities as $i => $c) {
+                $cities[$i]['stock_x'] = StorefrontRules::stockShown($x((int) $c['id']), $cap);
+            }
+            if ($courier !== null) {
+                $courier['stock_x'] = StorefrontRules::stockShown(StorefrontRules::mostStock(array_map($x, $origins)), $cap);
+            }
+        }
+
+        return ['cities' => $cities, 'courier' => $courier, 'min' => $min];
+    }
+
+    /**
+     * Nunca «Agotado»: lo que hay en este momento (sin caché), para la página de un cliente al que el servidor le acaba de decir
+     * que no: con eso vuelve a hacer la cuenta y le muestra la opción que sigue. null con el interruptor apagado o en un producto
+     * «En testeo» (la página hace como antes).
+     *
+     * @return ?array{cities: list<array{id: int, stock: array, stock_x?: array}>, courier: ?array}
+     */
+    public function stockNow(Product $product): ?array
+    {
+        $s = self::settingsFor($product);
+        if (!$s['never_sold_out'] || self::sellsWithoutStock((int) $product->id, $s)) {
+            return null;
+        }
+        $places = $this->places($product, $this->base($product), $s, false, true);
+
+        return ['cities' => array_map(fn ($c) => array_intersect_key($c, ['id' => 1, 'stock' => 1, 'stock_x' => 1]), $places['cities']), 'courier' => $places['courier']];
     }
 
     /**
@@ -416,9 +481,17 @@ class StorefrontCatalog
      * `.242` (negocio-1), igual que config() y el cargador: un producto «En testeo» con «Productos en testeo sin stock: dejar
      * pedir igual» sale en todas sus ciudades con delivery (al recibir), con todas sus ofertas y tallas (sin «Agotada»), sin
      * decirle al cliente que no hay stock; pagar ahora con pago móvil, solo en las ciudades con stock (prepaid_cities). La
-     * encomienda sigue pidiendo stock en su ciudad de origen.
+     * encomienda sigue pidiendo stock en alguna de las ciudades que las mandan.
      *
-     * @return array{form_on: bool, available: bool, cities: list<string>, no_stock: list<string>, no_stock_ok: bool, courier: ?list<string>,
+     * Nunca «Agotado» (dueño, 22/12/2026), con la misma regla del formulario (StorefrontRules::deliveryMode): cities son solo las
+     * ciudades donde de verdad se paga al recibir (hay, o no hay en ninguna parte y entra a «Sin Stock»); courier_cities, las que
+     * tienen delivery pero hoy van por encomienda pagada antes; courier_when, las ofertas o tallas que en una de cities van por
+     * encomienda; y courier_only, lo que sale por encomienda si no es todo (null). Ninguna talla sale agotada.
+     *
+     * @return array{form_on: bool, available: bool, never_sold_out: bool, cities: list<string>, courier_cities: list<string>,
+     *               courier_when: array<string, list<array{sizes: ?list<string>, units: ?list<int>}>>,
+     *               courier_only: ?list<array{sizes: ?list<string>, units: ?list<int>}>,
+     *               no_stock: list<string>, no_stock_ok: bool, courier: ?list<string>,
      *               prepaid: bool, prepaid_cities: list<string>, advisor: bool,
      *               offers: list<array{units: int, title: string, badge: ?string, discount_pct: float, price_bs: ?int, saving_bs: ?int}>,
      *               sizes: array{on: list<string>, out: list<string>}}
@@ -427,16 +500,40 @@ class StorefrontCatalog
     {
         $s = self::settings();
         $base = $this->base($product);
-        $origin = self::courierOn($s) ? (int) $s['courier_origin_city_id'] : null;
+        $origins = self::courierOrigins($s);
         $units = array_column(array_filter($base['offers'], fn ($o) => $o['is_active']), 'units');
         $min = $units ? min($units) : 1;
-        $stock = app(StorefrontStock::class)->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...($origin !== null ? [$origin] : [])]);
+        $stock = app(StorefrontStock::class)->byCity((int) $product->id, [...array_column($base['cities'], 'id'), ...$origins]);
         $open = self::sellsWithoutStock((int) $product->id, $s);
+        $never = $s['never_sold_out'] && !$open;
         $cities = [];
         $noStock = [];
         $stocked = [];
+        $courierCities = [];
+        $courierWhen = [];
+        // Nunca «Agotado»: de cada oferta y talla, si en ese lugar (null: el resto del país) va por encomienda
+        $byCourier = fn (?int $cityId) => self::combos($base['variants'], $units ?: [1],
+            fn (int $u, ?int $v) => StorefrontRules::deliveryMode($cityId, $u, $v, $stock, $origins)['mode'] === StorefrontRules::MODE_COURIER);
         foreach ($base['cities'] as $c) {
             $has = StorefrontRules::canDeliver($stock[$c['id']] ?? null, $min);
+            if ($never) {
+                $combos = $byCourier((int) $c['id']);
+                if ($combos['min']) {
+                    // ni la oferta más chica de ninguna talla se paga ahí al recibir
+                    $courierCities[] = $c['name'];
+
+                    continue;
+                }
+                $cities[] = $c['name'];
+                if ($has) {
+                    $stocked[] = $c['name'];
+                }
+                if ($combos['groups'] !== []) {
+                    $courierWhen[$c['name']] = $combos['groups'];
+                }
+
+                continue;
+            }
             if ($has) {
                 $stocked[] = $c['name'];
             }
@@ -447,12 +544,15 @@ class StorefrontCatalog
                 $noStock[] = $c['name'];
             }
         }
-        $courier = $origin !== null && StorefrontRules::canDeliver($stock[$origin] ?? null, $min) ? $s['courier_companies'] : null;
-        // los lugares donde se puede entregar hoy (las ciudades con delivery y la de las encomiendas), como el cargador
-        $places = array_values(array_filter([...array_map(fn ($c) => $stock[$c['id']] ?? null, $base['cities']), $courier !== null ? ($stock[$origin] ?? null) : null]));
-        $sellable = function (int $units, ?int $variantId = null) use ($places, $open, $cities): bool {
-            // .242: en testeo sin stock, con alguna ciudad con delivery salen todas las ofertas y tallas (canSell del cargador)
-            if ($open && $cities !== []) {
+        $most = StorefrontRules::mostStock(array_map(fn ($id) => $stock[$id] ?? null, $origins));
+        $courier = $origins !== [] && StorefrontRules::canDeliver($most, $min) ? $s['courier_companies'] : null;
+        $shipped = $never && $courier !== null ? $byCourier(null) : null;
+        // los lugares donde se puede entregar hoy (las ciudades con delivery y las de las encomiendas), como el cargador
+        $places = array_values(array_filter([...array_map(fn ($c) => $stock[$c['id']] ?? null, $base['cities']), $courier !== null ? $most : null]));
+        $sellable = function (int $units, ?int $variantId = null) use ($places, $open, $never, $base): bool {
+            // .242: en testeo sin stock, con alguna ciudad con delivery salen todas las ofertas y tallas (canSell del cargador).
+            // Nunca «Agotado»: igual, en una ciudad con delivery todo se puede pedir
+            if (($open || $never) && $base['cities'] !== []) {
                 return true;
             }
             foreach ($places as $p) {
@@ -474,14 +574,22 @@ class StorefrontCatalog
         }
         $sizes = ['on' => [], 'out' => []];
         foreach ($base['variants'] as $v) {
-            $sizes[$sellable($min, (int) $v['id']) ? 'on' : 'out'][] = $v['title'];
+            $on = $sellable($min, (int) $v['id']);
+            // Nunca «Agotado»: una talla que hoy no se puede pedir no se nombra
+            if ($on || !$never) {
+                $sizes[$on ? 'on' : 'out'][] = $v['title'];
+            }
         }
 
         return [
             'form_on' => $this->enabledFor($product, $s),
             // .172: sin stock en ninguna parte el formulario no sale
             'available' => $cities !== [] || $courier !== null,
+            'never_sold_out' => $never,
             'cities' => $cities,
+            'courier_cities' => $courierCities,
+            'courier_when' => $courierWhen,
+            'courier_only' => $shipped !== null && !$shipped['all'] ? $shipped['groups'] : null,
             'no_stock' => $noStock,
             'no_stock_ok' => $open,
             'courier' => $courier,
@@ -492,6 +600,38 @@ class StorefrontCatalog
             'offers' => $offers,
             'sizes' => $sizes,
         ];
+    }
+
+    /**
+     * Nunca «Agotado»: las ofertas y tallas que cumplen algo ($is), juntas para decirlas en una línea: las tallas con las mismas
+     * unidades van en un grupo; sizes null = todas las tallas (o no tiene) y units null = todas las ofertas. min: si la oferta más
+     * chica lo cumple en todas las tallas; all: si lo cumple todo.
+     *
+     * @param list<array{id: int, title: string}> $variants
+     * @param list<int> $units
+     * @param \Closure(int, ?int): bool $is
+     * @return array{groups: list<array{sizes: ?list<string>, units: ?list<int>}>, min: bool, all: bool}
+     */
+    private static function combos(array $variants, array $units, \Closure $is): array
+    {
+        $units = array_values(array_unique(array_map('intval', $units)));
+        sort($units);
+        $by = [];
+        $min = true;
+        foreach ($variants ?: [['id' => null, 'title' => '']] as $v) {
+            $yes = array_values(array_filter($units, fn (int $u) => $is($u, $v['id'] !== null ? (int) $v['id'] : null)));
+            $min = $min && in_array($units[0], $yes, true);
+            $by[implode(',', $yes)][] = $v['title'];
+        }
+        $groups = [];
+        foreach ($by as $key => $titles) {
+            if ((string) $key !== '') {
+                $yes = array_map('intval', explode(',', (string) $key));
+                $groups[] = ['sizes' => $variants === [] || count($by) === 1 ? null : $titles, 'units' => $yes === $units ? null : $yes];
+            }
+        }
+
+        return ['groups' => $groups, 'min' => $min, 'all' => $groups === [['sizes' => null, 'units' => null]]];
     }
 
     /** Lo del producto que no depende de la tasa (30 segundos). */
@@ -514,6 +654,7 @@ class StorefrontCatalog
                 'font' => StorefrontRules::font($design?->font),
                 'radius' => $design?->radius ?? 10,
                 'css' => StorefrontRules::css($design?->custom_css),
+                'style' => self::style((int) $product->id),
                 'extra' => self::extraFor($product),
             ];
         });
@@ -607,6 +748,23 @@ class StorefrontCatalog
             fn () => DB::table('product_profiles')->where('product_id', $productId)->value('phase') === 'testing');
     }
 
+    /**
+     * Nunca «Agotado» (dueño, 22/12/2026: «de donde haya: primero la ciudad de siempre; si no hay, la que tenga más»): las ciudades
+     * que mandan encomiendas, la de siempre primero. Vacío si las encomiendas están apagadas. Con «Nunca decir «Agotado»» apagado,
+     * solo la de siempre, como antes. Quien necesite el stock de las encomiendas usa esto, no courier_origin_city_id.
+     *
+     * @return list<int>
+     */
+    public static function courierOrigins(array $s): array
+    {
+        if (!self::courierOn($s)) {
+            return [];
+        }
+        $always = (int) $s['courier_origin_city_id'];
+
+        return $s['never_sold_out'] ? array_values(array_unique([$always, ...array_map('intval', (array) $s['courier_city_ids'])])) : [$always];
+    }
+
     /** `.168`: las encomiendas van si el dueño las prendió y eligió de qué ciudad salen. */
     public static function courierOn(array $s): bool
     {
@@ -673,6 +831,23 @@ class StorefrontCatalog
 
         return ['text' => StorefrontRules::hoursText($open, $close, $days) ?? 'en horario de oficina',
             'when' => StorefrontRules::whenText($now, StorefrontRules::nextOpening($now, $open, $days))];
+    }
+
+    /** El estilo del formulario de un producto: «pro» (Profesional) o «classic» (el de siempre). */
+    public static function style(int $productId): string
+    {
+        return StorefrontRules::styles(Setting::get(StorefrontRules::STYLES_SETTING))[$productId] ?? 'classic';
+    }
+
+    /** Guarda el estilo de un producto sin tocar el de los demás (dos guardados a la vez no se pisan). */
+    public static function saveStyle(int $productId, string $style): void
+    {
+        DB::transaction(function () use ($productId, $style) {
+            $row = Setting::where('key', StorefrontRules::STYLES_SETTING)->lockForUpdate()->first();
+            $styles = StorefrontRules::styles(json_decode((string) $row?->value, true));
+            unset($styles[$productId]);
+            Setting::set(StorefrontRules::STYLES_SETTING, (object) ($styles + ($style === 'pro' ? [$productId => 'pro'] : [])));
+        });
     }
 
     /** Después de cambiar ofertas o diseño, el formulario los toma enseguida. */

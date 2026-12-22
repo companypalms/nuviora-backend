@@ -39,12 +39,13 @@ use Illuminate\Support\Facades\DB;
  * - «¿Puedo?» (can): no sale, y la tanda termina, si ya pidió, tiene un pedido abierto, escribió por WhatsApp (o habló con una
  *   vendedora en las últimas 24 horas), dijo «No, gracias» (o tiene el marketing bloqueado), ya se le mandó ese mensaje (o los
  *   2, o el 1 no salió, o el 1 salió hoy, o su teléfono ya tuvo su tanda en 7 días, o hoy le llegó otra plantilla de marketing),
- *   no hay stock para su ciudad, el formulario ya no está prendido, tocó «Confirmar pedido» y no entró, pasaron más de 3 días,
+ *   no hay stock para su ciudad (con «Nunca decir «Agotado»»: no se le puede llevar ni mandar), el formulario ya no está prendido, tocó «Confirmar pedido» y no entró, pasaron más de 3 días,
  *   está apagado (o lo frenó el freno), se llegó al tope del día, la plantilla no está «Activa» en Meta, o (al mandar) es
  *   domingo, feriado o fuera de horario; y el grupo sin mensajes no recibe nada.
  * - Los mensajes: las plantillas de Meta formulario_sin_terminar_1 y _2 (Marketing, Español), con «Terminar mi pedido» (el
  *   enlace con su código) y «No, gracias». Sin montos, sin dólares ni la tasa, sin decir quién contesta (ni IA ni «una
- *   asesora») y sin urgencia inventada.
+ *   asesora») y sin urgencia inventada. Tampoco dicen cómo se paga: a quien hoy le toca una encomienda pagada antes no se le
+ *   promete pagar al recibir (se lo dice el formulario al volver).
  * - «No, gracias» para todo: ese teléfono no recibe nunca más estos mensajes, el chat no va a «Atención» y no se le busca
  *   vendedora (ni ahora ni al abrir). Lo mismo con el marketing bloqueado (131050).
  * - El freno: si en los últimos 50 con mensaje hay 10 o más «No, gracias», o la nota del número en Meta baja de verde, se apaga
@@ -385,6 +386,9 @@ final class AbandonedMessages
      * Si hay stock para lo que eligió: la oferta más chica (y su talla) en su ciudad o, si eligió el resto del país, en la ciudad
      * de las encomiendas. Sin lugar todavía: en alguna de las ciudades del formulario. Sin caché. Un producto «En testeo» con
      * «Productos en testeo sin stock: dejar pedir igual» sí puede (se testea sin mercancía).
+     *
+     * Nunca «Agotado» (dueño, 22/12/2026): en una ciudad con delivery siempre puede pedir (a domicilio, por encomienda o, si no
+     * hay en ninguna parte, al recibir); el resto del país, si alguna de las ciudades que mandan encomiendas alcanza.
      */
     private function hasStock(StorefrontDraft $d, array $s): bool
     {
@@ -393,15 +397,18 @@ final class AbandonedMessages
         }
         $units = ProductOffer::where('product_id', $d->product_id)->where('is_active', true)->pluck('units')->map(fn ($u) => (int) $u)->all();
         $min = $units !== [] ? min($units) : 1;
+        $cod = array_column(StorefrontCatalog::codCities((int) $d->product_id), 'id');
+        if ($s['never_sold_out'] && $d->city_id !== null) {
+            return in_array((int) $d->city_id, $cod, true);
+        }
         if ($d->city_id !== null) {
             $cities = [(int) $d->city_id];
         } elseif ($d->state !== null) {
-            if (!StorefrontCatalog::courierOn($s)) {
-                return false;
-            }
-            $cities = [(int) $s['courier_origin_city_id']];
+            $cities = StorefrontCatalog::courierOrigins($s); // vacío si las encomiendas están apagadas
+        } elseif ($s['never_sold_out'] && $cod !== []) {
+            return true;
         } else {
-            $cities = array_column(StorefrontCatalog::codCities((int) $d->product_id), 'id');
+            $cities = $s['never_sold_out'] ? StorefrontCatalog::courierOrigins($s) : $cod;
         }
         $stock = app(StorefrontStock::class)->byCity((int) $d->product_id, $cities, true);
         foreach ($cities as $id) {
