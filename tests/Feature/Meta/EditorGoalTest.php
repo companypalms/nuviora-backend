@@ -174,3 +174,20 @@ describe('Los números del panel', function () {
         expect($ana)->toBeNull(); // sin horario ni encargos con número, no hay nada que mostrar
     });
 });
+
+// 22/12/2026 (dueño: "Necesito que al editor no le aparezca eso de tu metas de hoy, 2 de 2"): la meta es del líder y del dueño
+describe('El editor de video no ve la meta', function () {
+    it('«Mis encargos»: le llega su horario y si está libre, no la meta ni cuántos lleva', function () {
+        DB::table('editor_schedules')->insert(['user_id' => $this->ana->id, 'days' => '[1,2,3,4,5]', 'start_time' => '08:00', 'end_time' => '17:00']);
+        $mine = collect(EditorTeam::today())->firstWhere('id', $this->ana->id);
+        expect(EditorTeam::ofMine($mine, false))->toHaveKeys(['schedule_text', 'free', 'open'])->not->toHaveKeys(['goal'])->not->toHaveKeys(['done'])
+            ->and(EditorTeam::ofMine($mine, true))->toMatchArray(['done' => 0, 'goal' => 2])
+            ->and(EditorTeam::ofMine(null, false))->toBeNull();
+    });
+
+    it('«Mis resultados»: el editor sin la meta ni el ritmo; el líder, con los dos', function () {
+        expect(array_keys(EditorKpis::inResults(false)))->toContain('batch_hours', 'idle_hours', 'on_time')
+            ->not->toContain('goal_days')->not->toContain('pace')->not->toContain('purchases')
+            ->and(array_keys(EditorKpis::inResults(true)))->toContain('goal_days', 'pace')->not->toContain('cpa_vs_c');
+    });
+});

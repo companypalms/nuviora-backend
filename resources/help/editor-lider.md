@@ -14,6 +14,9 @@
 - La meta mínima es de 2 batches por día por persona, también para ti. Si el dueño la cambia, todo dice la nueva.
 - Cuenta el día en que se entrega un batch por primera vez. Las correcciones no suman otro batch.
 - Se mide en los días del horario de cada uno, sin los días de permiso. Sin horario no se juzga.
+- Tus editores de video no ven la meta ni cuántos llevan: la ven solo tú y el dueño. Es el mínimo, no el final del día: si
+  alguien termina rápido, dale otro encargo para que siga trabajando mientras dure su horario.
+- La tuya sale en "Mis encargos", en "Tu meta de hoy": cuántos llevas ("1 de 2"), con una barrita por batch, y tu horario.
 - El horario de tus editores de video lo pones tú; el tuyo lo pone el dueño.
 
 ## El menú del líder
@@ -200,7 +203,10 @@ computadora.
 ## Los números del líder
 - En "Mis resultados" (y el dueño en su panel), de cada uno: días con la meta cumplida, ritmo contra la meta, horas por
   batch (en horas de su horario) y horas sin encargo (horas de su horario sin nada asignado: eso es tiempo que no le
-  diste trabajo, no culpa del editor). Sin horario dicen "Falta su horario".
+  diste trabajo, no culpa del editor). Sin horario dicen "Falta su horario". Los dos de la meta no los ven tus editores.
+- Días con la meta cumplida: de los días de trabajo que ya terminaron (sin los de permiso), en cuántos se entregó por
+  primera vez la meta o más. Hoy no cuenta hasta que termine.
+- Ritmo contra la meta: lo entregado contra la meta de los días de trabajo (100 % es justo la meta).
 - Racha al día: días seguidos sin entregas esperando su revisión más de 1 día. Un día sin nada para revisar no la corta.
 - Equipo a tiempo: encargos del equipo entregados por primera vez dentro del plazo, este mes.
 - Ganadores del equipo: creativos del equipo que ganaron este mes.

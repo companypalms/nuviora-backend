@@ -105,6 +105,14 @@ final class EditorTeam
         }, $editors);
     }
 
+    /** Lo de hoy que ve cada uno de sí mismo: el editor de video, su horario y si está libre; la meta y cuántos lleva, solo el líder. */
+    public static function ofMine(?array $mine, bool $leader): ?array
+    {
+        $keys = ['state', 'left', 'start', 'end', 'open', 'free', 'schedule_text', ...($leader ? ['done', 'goal'] : [])];
+
+        return $mine === null ? null : array_intersect_key($mine, array_flip($keys));
+    }
+
     /** Cuántos están libres ahora (para el número del menú del líder). */
     public static function freeCount(): int
     {
