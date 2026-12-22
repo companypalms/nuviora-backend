@@ -450,6 +450,8 @@ class EditorWork
                 'uploads' => $uploads, // .90: se entrega subiendo el archivo (no con Drive)
             ] + self::fields($b, $who);
             $out = self::withoutAiTexts($out, $b);
+            // La orden de cada pieza: la misma para el editor, el líder y el dueño
+            $out['pieces'] = self::withOrders($out['pieces'], $b, $out['angle_name']);
 
             return $out + ['brief' => QueueRules::brief($out)];
         })->values()->all();
@@ -494,7 +496,26 @@ class EditorWork
             // .141: un concepto nuevo con su referencia son "3 piezas nuevas del ángulo …", no "3 variaciones de hook de …"
             'iterates' => $b->iteratesId() ? (self::referenceName($b->reference) ?? 'el ganador') : null,
             'imported' => $b->source === 'imported', 'testing' => $b->testing_round !== null, 'rules' => $b->source === 'rules',
-            'pieces' => $b->pieces->map(fn (CreativeBatchPiece $p) => ['test' => $p->test, 'style' => $p->style, 'format' => $p->format])->all()]);
+            // el formato que se pidió, no el que se entregó ('style' lo cambia la entrega)
+            'pieces' => $b->pieces->map(fn (CreativeBatchPiece $p) => ['test' => $p->test, 'style' => $p->asked_style, 'format' => $p->format])->all()]);
+    }
+
+    /**
+     * Le agrega a cada pieza ya armada su orden ('order', PieceOrder): qué se pidió, por qué y qué parte del video cambia.
+     *
+     * @param list<array> $pieces las piezas como las ve la pantalla, en el orden de $b->pieces
+     */
+    public static function withOrders(array $pieces, CreativeBatch $b, ?string $angleName): array
+    {
+        $iterates = $b->iteratesId() ? (self::referenceName($b->reference) ?? 'el ganador') : null;
+        $orders = $b->pieces->mapWithKeys(fn (CreativeBatchPiece $p) => [$p->id => PieceOrder::of([
+            'kind' => $b->kind, 'test' => $p->test, 'rules' => $b->source === 'rules', 'imported' => $b->source === 'imported',
+            'iterates' => $iterates, 'angle' => $angleName ?: $b->angle_code, 'asked_style' => $p->asked_style,
+            'image' => $p->asked_style === 'imagen' || ($p->format ?: $b->format) === 'image',
+            'change' => $p->change, 'test_idea' => $b->test_idea,
+        ])])->all();
+
+        return array_map(fn (array $p) => $p + ['order' => $orders[$p['id']] ?? null], $pieces);
     }
 
     /**
