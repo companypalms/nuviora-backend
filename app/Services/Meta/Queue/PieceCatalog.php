@@ -86,6 +86,101 @@ final class PieceCatalog
         ], array_keys($g[1]), $g[1])], $groups);
     }
 
+    /** Cada formato con su artículo: "No se nota que es un testimonio". */
+    private const A_STYLE = ['testimonio' => 'un testimonio', 'animado' => 'una animación con IA', 'venta_directa' => 'una venta directa', 'demostracion' => 'una demostración',
+        'ugc' => 'UGC', 'antes_despues' => 'un antes y después', 'problema_solucion' => 'un problema–solución', 'entrevista' => 'una entrevista', 'imagen' => 'una imagen'];
+
+    /** Lo que no está en la lista: se escribe en la nota. */
+    public const OTHER = 'otra';
+
+    /**
+     * Lo mismo, dicho al revés: lo que toca quien revisa cuando la pieza no cumple (dueño, 22/12/2026, paso 5; los textos, en
+     * guias/trabajo/FICHA-DEVOLVER.md). Primero, lo que se pidió en esa pieza; después, lo de siempre.
+     *
+     * @param array $c lo mismo que groups()
+     * @param ?string $source de dónde salió la pieza: con «Idea propia» no hay referencia que seguir
+     * @return list<array{title: ?string, asks: list<array{key: string, point: string, label: string, text: ?string, short: string, help: ?string, grave: bool, options: list<array{key: string, label: string, text: string, short: string}>}>}>
+     *     label: lo que toca quien revisa; text: lo que lee el editor; short: lo que dice la campanita; options: si hay que decir cuál
+     */
+    public static function asks(string $kind, array $c, ?string $source = null): array
+    {
+        $image = $kind === 'image';
+        $key = $c['order'] ?? null;
+        $angle = trim((string) ($c['angle'] ?? '')) ?: null;
+        $helps = array_column(array_merge(...array_column(self::groups($kind, $c), 'points')), 'help', 'key') + ['hook' => 'Mira solo los primeros 3 segundos. ¿Te quedarías a ver el resto?'];
+        $ask = fn (string $ask, string $point, string $label, ?string $text = null, ?string $short = null, array $options = []) => [
+            'key' => $ask, 'point' => $point, 'label' => $label, 'text' => $text ?? $label,
+            'short' => $short ?? mb_strtolower(mb_substr($label, 0, 1)) . mb_substr($label, 1), 'help' => $helps[$point] ?? null,
+            'grave' => in_array($point, self::GRAVE, true), 'options' => $options,
+        ];
+        $groups = [['Lo que se pidió', self::orderAsks($ask, $key, $c, $angle, $image, $source)]];
+        $product = $ask('producto', 'producto', 'No es nuestro producto', 'El producto no es el nuestro o no se ve igual al de las fotos');
+        $foreign = $ask('ajeno', 'ajeno', 'Algo ajeno o un precio', 'Aparece un logo, una marca de agua, un texto de otro o un precio');
+        $info = $ask('informacion', 'informacion', 'Dice algo que no es', 'Dice algo que no está en la ficha');
+        if ($image) {
+            $groups[] = ['Lo demás', [$product, $foreign, $info,
+                $ask('angulo', 'angulo', 'No se entiende', 'El ángulo no se entiende sin explicarlo'),
+                $ask('legible', 'legible', 'No se lee', 'No se lee completo en el celular'),
+                $ask('limpia', 'limpia', 'Deforme', 'Tiene deformaciones de IA, errores o elementos de más'),
+            ]];
+        } else {
+            $part = fn (string $k, string $label, string $text) => ['key' => "aida_{$k}", 'label' => $label, 'text' => $text, 'short' => mb_strtolower(mb_substr($text, 0, 1)) . mb_substr($text, 1)];
+            $groups[] = ['Lo que dice y muestra', array_values(array_filter([$product, $foreign,
+                $ask('aida', 'aida', 'Le falta una parte', null, null, [
+                    $part('atencion', 'Atención', 'Le falta la atención'), $part('interes', 'Interés', 'Le falta el interés'),
+                    $part('deseo', 'Deseo', 'Le falta el deseo'), $part('llamado', 'Llamado', 'Le falta el llamado a comprar'),
+                ]),
+                // Si se pidió dejar el hook igual, no es del editor
+                in_array($key, ['after_hook', 'middle', 'close', 'click'], true) ? null : $ask('hook', 'hook', 'Hook flojo', 'El hook no detiene a la gente'),
+                $ask('angulo', 'angulo', 'Se sale del ángulo', 'Hay partes que hablan de otra cosa'),
+                $info,
+                $ask('convence', 'convence', 'No convence', 'Le falta fuerza: no da ganas de comprar'),
+            ]))];
+            $groups[] = ['Cómo se ve', [
+                $ask('ritmo', 'ritmo', 'Lento', 'Hay tomas de más de 3 segundos sin un cambio', 'tomas largas'),
+                $ask('tomas', 'tomas', 'Tomas de relleno', 'Hay tomas que no cuentan nada o son de un banco de videos'),
+                $ask('subtitulos', 'subtitulos', 'Subtítulos', 'Faltan subtítulos, tienen faltas o no se leen', 'los subtítulos'),
+            ]];
+            $groups[] = ['Cómo se oye', [
+                $ask('voz', 'voz', 'Voz', 'La voz no es clara, no suena venezolana o neutra, o tiene huecos', 'la voz'),
+                $ask('musica', 'musica', 'Música', 'Falta la música o tapa la voz', 'la música'),
+            ]];
+        }
+        $groups[] = [null, [array_replace($ask(self::OTHER, self::OTHER, 'Otra cosa'), ['text' => null])]];
+
+        return array_map(fn (array $g) => ['title' => $g[0], 'asks' => $g[1]], $groups);
+    }
+
+    /** Lo que se pidió en esa pieza, dicho al revés: de 1 a 3 frases. */
+    private static function orderAsks(\Closure $ask, ?string $key, array $c, ?string $angle, bool $image, ?string $source): array
+    {
+        $hook = $image ? 'Lo primero que se ve' : 'El hook';
+        $order = fn (string $k, string $label, ?string $short = null) => $ask("orden_{$k}", 'orden', $label, null, $short);
+        // En una imagen no hay punto del hook: lo primero que se ve es parte de lo que se pidió
+        $first = fn (string $k, string $label) => $ask("hook_{$k}", $image ? 'orden' : 'hook', $label);
+        $follow = fn () => $source === 'own' ? null : $first('referencia', 'No sigue la referencia');
+        $rest = fn () => $order('resto', 'Lo demás no quedó igual');
+        $before = fn () => $order('antes', 'Lo de antes cambió');
+        $same = fn () => $order('mensaje', 'Ya no se entiende lo mismo');
+
+        return array_values(array_filter(match (true) {
+            $key === null => [$order('correccion', 'No corrigió lo que se le pidió')],
+            in_array($key, ['hook', 'fatigue', 'winner_hook'], true) => [$rest(), $first('referencia', "{$hook} no es " . ($image ? 'lo' : 'el') . ' de la referencia'),
+                $first('conecta', "{$hook} no conecta con lo que sigue")],
+            $key === 'after_hook' => [$order('hook', "{$hook} cambió"), $order('directo', 'No va más rápido ni más directo'), $same()],
+            $key === 'middle' => [$order('inicio', 'El inicio cambió'), $order('medio', 'El medio sigue lento'), $same()],
+            $key === 'close' => [$before(), $order('cierre', 'El cierre sigue largo o llama tarde a comprar')],
+            $key === 'click' => [$before(), $order('llamado', 'El llamado es casi el mismo'), $order('hacer', 'No dice qué hacer')],
+            $key === 'format' => [$order('mensaje', 'No dice lo mismo'), $order('formato', isset(self::A_STYLE[$c['style'] ?? '']) ? 'No se nota que es ' . self::A_STYLE[$c['style']] : 'No se nota el formato que se pidió')],
+            $key === 'new_concept' => [$order('angulo', $angle ? "No habla de {$angle}" : 'No habla del ángulo del encargo'),
+                ($c['alone'] ?? false) ? null : $order('distinta', 'Se parece a otra pieza'), $follow()],
+            $key === 'new_angle' => [$order('angulo', ($angle ?? 'El ángulo') . ' no se entiende al principio', $angle ? "{$angle} no se entiende al principio" : null), $follow()],
+            $key === 'top_funnel' => [$order('problema', 'No empieza por el problema'), $order('inicio', 'No se entiende en los primeros segundos')],
+            (bool) ($c['varies'] ?? false) => [$order('cambio', 'No se nota qué cambió'), $order('mensaje', 'El mensaje cambió')],
+            default => [$order('encargo', 'No hace lo que dice el encargo')],
+        }));
+    }
+
     /** ¿Lleva un hook nuevo? Los que cambian solo el hook y todo lo que se hace desde cero. */
     private static function newHook(?string $order): bool
     {

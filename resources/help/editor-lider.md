@@ -114,23 +114,39 @@
    pidió el dueño en C0150", con sus motivos, su nota, su nota de voz y sus segundos. Toca un segundo (▶ 0:03) y el video
    va ahí, para comprobar que se corrigió.
 6. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido) para comparar segundo a segundo.
-7. "Marcar este segundo": pausa donde está el problema y tócalo; la nota queda con "seg. 0:03:".
-8. "Está bien" pasa sola a la pieza siguiente. "Cambiar algo" abre los motivos rápidos (No es lo que se pidió, No cumple
-   con el propósito, No sigue la referencia, Hook flojo, Texto mal puesto, Audio o música, Muy largo o lento) y una nota
-   opcional.
-9. Al final: "Aprobar: a la banca" o "Devolver con el cambio".
+7. "Está bien" pasa sola a la pieza siguiente. "Cambiar algo" abre los puntos para devolverla (abajo, en "Devolver una pieza").
+8. Al final: "Aprobar: a la banca" o "Devolver con 2 cambios".
 - Cada pieza llega con su lista hecha: la llena quien la hizo, punto por punto, antes de entregar. Lo que marcó "Cumple" lo dice
   él: la última mirada es tuya.
 - Si no sale "Lo que el editor avisó", no avisó nada (o el archivo se subió antes de que existiera la lista).
 - Lo que entregas tú también lleva lista. Donde el editor te avisa a ti, tú le avisas al dueño: él lo ve cuando revisa el batch.
   No frena nada: pasa directo a la banca igual.
-- El mensaje al editor se arma solo, con el código de cada pieza: "C0156: Hook flojo, Texto mal puesto. seg. 0:00: el
-  texto no se lee".
 - Al terminar, el sistema ofrece revisar la siguiente. Si no queda nada: "Equipo al día".
 - La primera vez que abres "Revisar" sale una guía corta que señala cada parte ("Siguiente", "Atrás" y "Saltar la guía"). Cuando
   entregas lo tuyo, "Entregar" tiene la suya. Para verlas de nuevo: "¿Dudas?" y "Ver la guía otra vez".
 - "¿Dudas?" también está arriba en esa ventana: puedes preguntar sin salir de la revisión.
 - En el celular, la ventana ocupa toda la pantalla y cada video tiene "Agrandar".
+
+## Devolver una pieza
+1. Pausa el video donde está el problema.
+2. Toca "Cambiar algo" y después toca solo lo que no cumple. Puedes tocar varios. El segundo en que va el video se guarda solo.
+3. Mira "Lo que va a leer el editor": ahí puedes tocar un segundo para volver a verlo, quitarlo, o "Agregar una nota".
+   Para cambiar un segundo, quítalo, pausa el video donde es y toca "Agregar el segundo". Un punto puede tener varios.
+4. Toca "Devolver con 1 cambio" (o los que sean).
+- Arriba salen de 1 a 3 frases de lo que se pidió en esa pieza (por ejemplo "Lo demás no quedó igual"). Debajo, los mismos puntos
+  que revisó el editor, dichos al revés: "No es nuestro producto", "Lento", "Tomas de relleno", "Subtítulos", "Voz", "Música"…
+- "Le falta una parte…" pregunta cuál: atención, interés, deseo o llamado a comprar.
+- "Otra cosa" es para lo que no está en la lista: ahí la nota es obligatoria.
+- También puedes tocar "Marcar este segundo" primero: lo próximo que toques queda en ese segundo.
+- Si el video no ha empezado o ya terminó, no se guarda ningún segundo.
+- Para devolver hay que tocar al menos un punto en una pieza. Un comentario general solo no alcanza: el editor no sabría cuál
+  corregir.
+- El mensaje se arma solo, con el código de cada pieza. El editor lo ve punto por punto, con "¿Cómo se hace bien?", y le llega a
+  la campanita.
+- El editor tiene que subir el archivo corregido de esa pieza. Las otras quedan como están. Si solo tocaste "Otra cosa", no se le
+  exige otro archivo.
+- Si la devolviste por error, avísale: puede volver a subir el mismo video y entregarlo otra vez.
+- "Pieza limpia": la que se aprueba en su primera entrega, sin que le devuelvas nada. El editor recibe un aviso cuando le sale.
 
 ## "Banca": lo que está listo para lanzar
 - En el menú, "Banca". Arriba: "Cargar un batch ya hecho".

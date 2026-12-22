@@ -95,8 +95,8 @@ class MetaQueueController extends Controller
     /** Aprobar (a la banca) o devolver con un comentario la entrega que espera revisión (paso 5a). Las del líder, solo aquí. */
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)
     {
-        $data = $request->validate(['approve' => 'required|boolean', 'comment' => 'nullable|string|max:2000']);
-        $work->review($batch, Auth::user(), (bool) $data['approve'], $data['comment'] ?? null);
+        $data = $request->validate(EditorWork::REVIEW_RULES);
+        $work->review($batch, Auth::user(), (bool) $data['approve'], $data['comment'] ?? null, $data['failures'] ?? null);
 
         return response()->json(['batch' => $this->presentOne($batch)]);
     }

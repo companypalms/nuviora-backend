@@ -208,8 +208,8 @@ class EditorQueueController extends Controller
 
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)
     {
-        $data = $request->validate(['approve' => 'required|boolean', 'comment' => 'nullable|string|max:2000']);
-        $work->review($batch, $request->user(), (bool) $data['approve'], $data['comment'] ?? null);
+        $data = $request->validate(EditorWork::REVIEW_RULES);
+        $work->review($batch, $request->user(), (bool) $data['approve'], $data['comment'] ?? null, $data['failures'] ?? null);
 
         return $this->one($request, $batch);
     }
