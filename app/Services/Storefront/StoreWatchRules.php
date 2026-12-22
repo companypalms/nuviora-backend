@@ -185,8 +185,16 @@ final class StoreWatchRules
             $byReason[trim((string) $r['reason'])][] = $r['product'];
         }
 
-        return implode(' ', array_map(fn (string $reason, array $products) => self::join($products) . ': ' . ($reason !== '' ? $reason : 'no se supo por qué.'),
+        return implode(' ', array_map(fn (string $reason, array $products) => self::join(self::counted($products)) . ': ' . ($reason !== '' ? $reason : 'no se supo por qué.'),
             array_map('strval', array_keys($byReason)), $byReason));
+    }
+
+    /** Un producto con varias landings sale una vez: «Comprimax (2 landings)». */
+    private static function counted(array $products): array
+    {
+        $times = array_count_values(array_map('strval', $products));
+
+        return array_map(fn (string $name, int $n) => $name . ($n > 1 ? " ({$n} landings)" : ''), array_map('strval', array_keys($times)), $times);
     }
 
     /** «40 min», «1 h», «1 h 20 min». */

@@ -110,6 +110,11 @@ describe('Los textos', function () {
         expect(StoreWatchRules::downBell([['product' => 'Comprimax', 'reason' => 'x']], '13:40', 'Portugal'))->toContain('desde las 13:40 (hora de Portugal)');
     });
 
+    it('un producto con dos landings sale una sola vez, con cuántas son', function () {
+        expect(StoreWatchRules::downBell([['product' => 'Comprimax', 'reason' => 'x.'], ['product' => 'BuniCare', 'reason' => 'x.'], ['product' => 'Comprimax', 'reason' => 'x.']], '9:40', 'Venezuela', 3))
+            ->toContain('Comprimax (2 landings) y BuniCare: x. Cuando');
+    });
+
     it('todas a la vez, solo si son más de una; y lo técnico de la página', function () {
         expect(StoreWatchRules::together(1, 1))->toBeFalse()->and(StoreWatchRules::together(2, 3))->toBeFalse()->and(StoreWatchRules::together(3, 3))->toBeTrue();
         expect(StoreWatchRules::detail(403, "<title>Access\n denied</title>", 'https://a.shop/p', 'https://a.shop/p'))->toBe('HTTP 403 · «Access denied»')
