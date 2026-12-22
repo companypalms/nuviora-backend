@@ -191,6 +191,29 @@ describe('nunca «Agotado»: lo que recibe la página', function () {
             ->and($log)->toContain('Las encomiendas se apagaron mientras el cliente pagaba')->not->toContain('Se agotó');
     });
 
+    it('la encomienda de un cliente con delivery en su ciudad la guarda en el pedido (cuenta ahí); la del resto del país, no', function () {
+        (require database_path('migrations/2026_12_22_100000_add_courier_from_city_to_orders.php'))->up();
+        (require database_path('migrations/2026_12_22_100000_add_courier_from_city_to_orders.php'))->up(); // dos veces: no la toca
+        app()->forgetInstance('schema-check:orders.courier_from_city_id');
+        hayNA(5, 0, 0);
+        mandarNA($this, encomiendaNA(3))->assertOk();
+        $o = Order::latest('id')->first();
+        expect([(int) $o->city_id, (int) $o->courier_from_city_id])->toBe([1, 3]);
+
+        mandarNA($this, encomiendaNA())->assertOk();
+        $o = Order::latest('id')->first();
+        expect((bool) $o->courier_shipment)->toBeTrue()->and($o->courier_from_city_id)->toBeNull();
+
+        mandarNA($this)->assertOk(); // a domicilio
+        expect(Order::latest('id')->first()->courier_from_city_id)->toBeNull();
+    });
+
+    it('sin la columna todavía (el código llegó antes que la migración), el pedido entra igual', function () {
+        hayNA(5, 0, 0);
+        mandarNA($this, encomiendaNA(3))->assertOk();
+        expect(Order::count())->toBe(1)->and(Schema::hasColumn('orders', 'courier_from_city_id'))->toBeFalse();
+    });
+
     it('la encomienda guarda, como dato, la ciudad con delivery del cliente', function () {
         hayNA(5, 0, 0);
         mandarNA($this, encomiendaNA(3))->assertOk();

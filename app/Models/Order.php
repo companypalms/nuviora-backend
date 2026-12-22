@@ -235,6 +235,7 @@ class Order extends Model
         'prepaid_at',
         'courier_company',
         'courier_office',
+        'courier_from_city_id',  // la ciudad con delivery del cliente de una encomienda que salió de otra (cuenta ahí en los números)
         'courier_guide_photo',
         'courier_guide_at',
         'exchange_reason',      // .249: por qué cambia el cliente (App\Constants\ReturnReasons); solo en una orden de cambio

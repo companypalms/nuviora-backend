@@ -29,6 +29,7 @@ use App\Services\Orders\OrderSources;
 use App\Services\Payments\PaymentAccounts;
 use App\Services\Payments\PayerPhone;
 use App\Services\Payments\ReceiptFingerprint;
+use App\Support\SchemaCheck;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -641,7 +642,8 @@ class StorefrontOrders
             'status_id' => Status::where('description', OrderStatus::NUEVO)->value('id') ?? 1, 'express_fee' => $express,
         ] + ['agency_id' => $sender['agency_id']] + ($prepaid ? ['prepaid_at' => now(), 'cash_received' => $totalUsd, 'change_amount' => 0] : [])
           + ($courier ? ['courier_shipment' => true, 'courier_recipient_name' => $courier['recipient_name'], 'courier_recipient_id_number' => $courier['recipient_id'],
-              'courier_recipient_phone' => $courier['recipient_phone'], 'courier_company' => $courier['company'], 'courier_office' => $office] : [])));
+              'courier_recipient_phone' => $courier['recipient_phone'], 'courier_company' => $courier['company'], 'courier_office' => $office]
+              + (isset($in['lives_in']['id']) && SchemaCheck::hasColumn('orders', 'courier_from_city_id') ? ['courier_from_city_id' => (int) $in['lives_in']['id']] : []) : [])));
         // El almacén del centro logístico (sin él, el alta miraría el almacén principal del sistema)
         if (isset($sender['warehouse_id'])) {
             $order->forceFill(['warehouse_id' => $sender['warehouse_id']])->saveQuietly();
@@ -685,7 +687,7 @@ class StorefrontOrders
         if ($courier) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_courier',
                 'description' => "Encomienda por {$courier['company']}: retira en {$office}. Sale de {$city->name}." . self::livesIn($in['lives_in'] ?? null),
-                // su ciudad, como dato: hoy la encomienda cuenta en el Resto de Venezuela aunque la trajo la campaña de su ciudad
+                // su ciudad: ahí cuenta en los números (courier_from_city_id), porque la trajo la campaña de esa ciudad
                 'properties' => ['from_city_id' => $in['lives_in']['id'] ?? null, 'ship_city_id' => (int) $city->id]]);
         }
         if (!empty($in['courier_off'])) {
