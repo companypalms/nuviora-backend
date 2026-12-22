@@ -1000,7 +1000,10 @@
       '& .nvf-box.is-bad{border-color:var(--nvf-err)}' +
       '& .nvf-box.is-bad:focus-within{box-shadow:0 0 0 1px var(--nvf-err)}' +
       '& .nvf-err,& .nvf-pm .nvf-row .nvf-err{margin-top:6px}' +
-      '& .nvf-wait{border:0;padding:0;font-size:13.5px;text-align:left}' +
+      '& .nvf-wait{padding:14px;font-size:13.5px;line-height:1.5}' +
+      '& .nvf-wait b{font-weight:600}' +
+      '& .nvf-tip{font-size:13.5px;margin-top:6px}' +
+      '& .nvf-try{font-size:14px}' +
       '& .nvf-notice{border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);background:var(--nvf-sum);padding:12px 14px;font-size:14px;line-height:1.5}' +
       '& .nvf-branch>.nvf-notice-ok{border:0;padding:0;background:none;color:var(--nvf-label);font-size:13.5px}' +
       '& .nvf-hint{margin:-6px 0 12px;font-size:13.5px}' +
@@ -1121,10 +1124,13 @@
     var field = contrast(v.text, '#FFFFFF') >= 3 ? '#fff' : v.background;
     var icon = contrast('#222222', v.field_icon_bg) >= 3 ? '#222' : v.text;
     var link = contrast(v.button, v.background) >= 3 ? v.button : v.title;
+    // «Ahorras…»: el color de la oferta elegida, más oscuro (o más claro) solo si con el suyo no se lee sobre la oferta
+    var save = parseColor(v.offer_selected) && parseColor(v.offer_selected_bg) && parseColor(v.background)
+      ? readable(v.offer_selected, [v.offer_selected_bg, v.background], 4.5) : v.offer_selected;
     return '#nuviora-pedido .nvf,#nuviora-pedido .nvf-done{--nvf-field:' + field + ';--nvf-ico-ink:' + icon + ';--nvf-link:' + link + ';--nvf-title:' + v.title + ';--nvf-btn:' + v.button + ';--nvf-btn-text:' + v.button_text + ';--nvf-bg:' + v.background +
       ';--nvf-text:' + v.text + ';--nvf-label:' + v.label + ';--nvf-border:' + v.border + ';--nvf-ico:' + v.field_icon_bg + ';--nvf-on:' + v.offer_selected +
       ';--nvf-on-bg:' + v.offer_selected_bg + ';--nvf-badge:' + v.badge + ';--nvf-badge-text:' + v.badge_text + ';--nvf-sum:' + v.summary_bg +
-      ';--nvf-exp:' + v.express_bg + ';--nvf-exp-border:' + v.express_border + ';--nvf-err:' + v.error + ';--nvf-radius:' + (c.radius || 10) + 'px;' +
+      ';--nvf-exp:' + v.express_bg + ';--nvf-exp-border:' + v.express_border + ';--nvf-err:' + v.error + ';--nvf-save:' + save + ';--nvf-radius:' + (c.radius || 10) + 'px;' +
       'font-family:' + font + ';color:var(--nvf-text);background:var(--nvf-bg);box-sizing:border-box;width:100%;max-width:640px;margin:12px auto 20px;padding:22px 18px;line-height:1.35;' +
       // la tarjeta (dueño, 22/12/2026): en un teléfono viejo, sin color-mix, el borde de siempre y una sombra gris
       'border:1px solid var(--nvf-border);border-radius:22px;box-shadow:0 1px 3px rgba(15,23,42,.08),0 12px 28px -8px rgba(15,23,42,.18)}' +
@@ -1142,7 +1148,7 @@
       '#nuviora-pedido .nvf-offer-title{font-weight:800;font-size:15px;text-transform:uppercase}' +
       '#nuviora-pedido .nvf-badge{display:inline-block;margin-top:6px;background:var(--nvf-badge);color:var(--nvf-badge-text);font-size:12px;font-weight:700;padding:3px 8px;border-radius:4px}' +
       '#nuviora-pedido .nvf-price{text-align:right;font-weight:800;font-size:16px;white-space:nowrap}' +
-      '#nuviora-pedido .nvf-saving{display:block;font-size:11.5px;font-weight:600;color:var(--nvf-on)}' +
+      '#nuviora-pedido .nvf-saving{display:block;font-size:11.5px;font-weight:600;color:var(--nvf-save)}' +
       /* Ofertas por ciudad: la oferta que en su lugar no hay, en gris (no se puede elegir). Su porqué («No disponible en …»)
          no se apaga: se tiene que leer */
       '#nuviora-pedido .nvf-offer.is-off{cursor:not-allowed}' +
@@ -1237,7 +1243,16 @@
       '#nuviora-pedido .nvf-step{display:flex;align-items:center;gap:10px;font-weight:800;font-size:16px;color:var(--nvf-title);margin:22px 0 12px}' +
       '#nuviora-pedido .nvf-title+.nvf-step{margin-top:6px}' +
       '#nuviora-pedido .nvf-step-n{width:28px;height:28px;border-radius:50%;background:var(--nvf-btn);color:var(--nvf-btn-text);display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:800;flex:none}' +
-      '#nuviora-pedido .nvf-wait{border:1.5px dashed var(--nvf-border);border-radius:var(--nvf-radius);padding:16px;color:var(--nvf-label);font-size:14px;text-align:center}' +
+      '#nuviora-pedido .nvf-wait{display:flex;align-items:center;gap:12px;border-radius:var(--nvf-radius);background:var(--nvf-sum);padding:14px 16px;color:var(--nvf-label);font-size:14px;line-height:1.45;text-align:left;margin-bottom:14px}' +
+      '#nuviora-pedido .nvf-wait svg{display:block;width:28px;height:28px;color:var(--nvf-link)}' +
+      '#nuviora-pedido .nvf-wait div{flex:1;min-width:0}' +
+      '#nuviora-pedido .nvf-wait b{display:block;color:var(--nvf-text);font-weight:700}' +
+      /* la línea debajo del WhatsApp, «Recibirlo en mi dirección», la empresa que falta y «Intentar de nuevo» */
+      '#nuviora-pedido .nvf-tip{grid-column:2;color:var(--nvf-label);font-size:13px;margin-top:-6px}' +
+      '#nuviora-pedido .nvf-try{margin:-4px 0 14px;font-size:14px;line-height:1.45}' +
+      '#nuviora-pedido .nvf-try .nvf-link,#nuviora-pedido .nvf-pm-fail .nvf-link{display:block;min-height:44px;margin:0;font-size:14px;text-align:left}' +
+      '#nuviora-pedido .nvf-companies.is-bad .nvf-company{border-color:var(--nvf-err)}' +
+      '#nuviora-pedido .nvf-companies+.nvf-err{margin:-6px 0 12px}' +
       '#nuviora-pedido .nvf-notice{border-radius:var(--nvf-radius);background:var(--nvf-sum);border-left:4px solid var(--nvf-btn);padding:12px 14px;font-size:14px;line-height:1.45;margin-bottom:14px}' +
       '#nuviora-pedido .nvf-notice-ok{border-left-color:var(--nvf-on)}' +
       '#nuviora-pedido .nvf-links{display:flex;flex-wrap:wrap;gap:4px 16px;margin-bottom:10px}' +
@@ -1284,7 +1299,7 @@
       '#nuviora-pedido .nvf-offer{gap:8px;padding:10px}#nuviora-pedido .nvf-offer img{width:44px;height:44px}#nuviora-pedido .nvf-offer-title{font-size:13px;overflow-wrap:anywhere}#nuviora-pedido .nvf-price{font-size:14.5px}' +
       '#nuviora-pedido .nvf-ico{width:40px}#nuviora-pedido .nvf-box input,#nuviora-pedido .nvf-box select{padding-left:10px;padding-right:8px}#nuviora-pedido .nvf-box select{padding-right:32px}}' +
       // en un teléfono, el nombre de cada campo va arriba: al lado, «Ingrese su WhatsApp» y «Elige tu estado o ciudad» salían cortados
-      '@media (max-width:430px){#nuviora-pedido .nvf-row{grid-template-columns:minmax(0,1fr);gap:6px;margin-bottom:12px}#nuviora-pedido .nvf-err{grid-column:1}}' +
+      '@media (max-width:430px){#nuviora-pedido .nvf-row{grid-template-columns:minmax(0,1fr);gap:6px;margin-bottom:12px}#nuviora-pedido .nvf-err,#nuviora-pedido .nvf-tip{grid-column:1}}' +
       '@media (max-width:340px){' +
       // en los más angostos, el precio de la oferta va abajo del nombre
       '#nuviora-pedido .nvf-offer{flex-wrap:wrap;row-gap:4px}#nuviora-pedido .nvf-price{flex:1 0 100%}#nuviora-pedido .nvf-saving{display:inline-block;margin-left:8px}}' +
@@ -1319,13 +1334,13 @@
     pay_cod: 'pro_pay_cod', pay_cod_note: 'pro_pay_cod_note', pay_now: 'pro_pay_now', pay_now_note: 'pro_pay_now_note', express_note: 'pro_express_note',
     button: 'pro_button', button_note: 'pro_button_cod', button_note_advisor: 'pro_button_advisor', continue_button: 'pro_continue', continue_note: 'pro_no_charge',
     footnote: 'pro_support', step_pay: 'pro_pay_title', pm_title: 'pro_copy_title', receipt_button: 'pro_photo', thanks_title: 'pro_thanks_title',
-    thanks_prepaid_title: 'pro_thanks_prepaid_title', error_extra: 'extra_gone' }; // el de siempre nombra «CONFIRMAR PEDIDO»
+    thanks_prepaid_title: 'pro_thanks_prepaid_title', error_extra: 'extra_gone' };
   function noEmoji(s) {
     return String(s).replace(/[\uD83C-\uD83E][\uDC00-\uDFFF]|[\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]/g, '').replace(/ {2,}/g, ' ').trim();
   }
   function proTexts(own) {
     var out = {};
-    Object.keys(own).forEach(function (k) { out[k] = typeof own[k] === 'string' && k !== 'send_contact_message' ? noEmoji(own[k]) : own[k]; });
+    Object.keys(own).forEach(function (k) { out[k] = typeof own[k] === 'string' && k.indexOf('send_contact_message') !== 0 ? noEmoji(own[k]) : own[k]; });
     var from = Object.assign({}, out);
     Object.keys(PRO_TEXTS).forEach(function (k) { if (typeof from[PRO_TEXTS[k]] === 'string') out[k] = from[PRO_TEXTS[k]]; });
     return out;
@@ -1411,7 +1426,7 @@
     // Paso: la oferta (solo si hay para elegir) y la talla
     var offers = el('div', { class: 'nvf-offers', role: 'radiogroup', 'aria-label': t.step_offer });
     var offerNodes = cfg.offers.map(function (o, i) {
-      var input = el('input', { type: 'radio', name: 'nvf-offer', value: String(i), 'aria-label': o.title });
+      var input = el('input', { type: 'radio', name: 'nvf-offer', value: String(i) }); // se llama como se ve: su título, la etiqueta y el precio
       var off = el('small', { class: 'nvf-offer-off', hidden: true }); // «No disponible en {lugar}»
       var node = el('label', { class: 'nvf-offer' }, [
         input,
@@ -1419,7 +1434,7 @@
         el('div', { class: 'nvf-offer-main' }, [el('div', { class: 'nvf-offer-title', text: o.title }), o.badge ? el('span', { class: 'nvf-badge', text: o.badge }) : null, off]),
         el('div', { class: 'nvf-price' }, [bs(o.price_bs), o.saving_bs ? el('span', { class: 'nvf-saving', text: fill(t.saving, { ahorro: bs(o.saving_bs) }) }) : null])
       ]);
-      var pickOffer = function () { state.offer = i; state.wanted = i; cause = 'offer'; touched('offer'); refreshStock(); update(); draftLater(); };
+      var pickOffer = function () { state.offer = i; state.wanted = i; cause = 'offer'; oldNews(); touched('offer'); refreshStock(); update(); draftLater(); };
       input.addEventListener('change', function () { if (state.offer !== i || state.wanted !== i) pickOffer(); });
       // Ofertas por ciudad: tocar la que el formulario ya le eligió (no hay «change»: ya estaba marcada) también la hace suya
       input.addEventListener('click', function () { if (byCity() && state.wanted !== i && !input.disabled) pickOffer(); });
@@ -1428,11 +1443,11 @@
     });
     var size = null;
     if (cfg.variants.length) {
-      size = el('select', { name: 'size', 'aria-label': t.size_label }, [el('option', { value: '', text: t.size_label })].concat(cfg.variants.map(function (v) {
+      size = el('select', { name: 'size', 'aria-label': t.size_label }, [el('option', { value: '', text: t.size_placeholder || t.size_label })].concat(cfg.variants.map(function (v) {
         return el('option', { value: String(v.id), text: v.title });
       })));
       // Revisión en pantalla (16/12/2026): la talla que eligió el cliente (sizeWanted) vuelve sola si cambia a un lugar donde sí hay
-      size.addEventListener('change', function () { if (!soldSize()) { state.sizeWanted = size.value ? Number(size.value) : null; cause = 'size'; refreshStock(); update(); } });
+      size.addEventListener('change', function () { if (!soldSize()) { state.sizeWanted = size.value ? Number(size.value) : null; cause = 'size'; oldNews(); refreshStock(); update(); } });
     }
     var manyOffers = cfg.offers.length > 1;
     // «Profesional»: con una sola oferta, qué está pidiendo, arriba (en el de siempre, una sola oferta no sale)
@@ -1472,30 +1487,49 @@
       reference: el('input', { name: 'reference', placeholder: t.reference_placeholder, maxlength: '250' })
     };
     form.appendChild(row('name', t.name_label, 'name', f.name, true));
-    form.appendChild(row('phone', t.phone_label, 'phone', f.phone, true));
+    var phoneRow = form.appendChild(row('phone', t.phone_label, 'phone', f.phone, true));
+    if (t.phone_hint) { // para qué se le pide: debajo del campo, siempre a la vista
+      phoneRow.insertBefore(el('div', { class: 'nvf-tip', id: 'nvf-phone-tip', text: t.phone_hint }), phoneRow._err);
+      f.phone.setAttribute('aria-describedby', 'nvf-phone-tip nvf-phone-err');
+    }
     form.appendChild(row('where', t.where_label, 'pin', f.where, true));
     // Ofertas por ciudad: si su oferta no alcanza en su lugar, aquí, debajo de lo último que tocó, le decimos cuál quedó
     var offerNote = form.appendChild(el('div', { class: 'nvf-notice nvf-offer-note', role: 'status', hidden: true }));
+    // Nunca «Agotado»: su talla no se puede enviar a ese lugar: también aquí, junto al lugar que acaba de tocar (refreshNever)
+    var sizeNote = never() && size ? form.appendChild(el('div', { class: 'nvf-notice nvf-offer-note', role: 'status', hidden: true })) : null;
     var hp = el('input', { name: 'website', tabindex: '-1', autocomplete: 'off' });
     form.appendChild(el('div', { class: 'nvf-hp', 'aria-hidden': 'true' }, [hp]));
 
     // Paso: la entrega y el pago (aparece cuando elige su estado o ciudad)
     step(t.step_delivery);
-    var waitBox = form.appendChild(el('div', { class: 'nvf-wait', text: t.delivery_wait }));
+    var waitBox = form.appendChild(el('div', { class: 'nvf-wait' }, [icon('truck'),
+      el('div', null, [t.delivery_wait_title ? el('b', { text: t.delivery_wait_title }) : null, el('span', { text: t.delivery_wait })])]));
     function choice(group, value, title, note) {
       var input = el('input', { type: 'radio', name: 'nvf-' + group, value: value });
       // el radio va al final: el texto tiene que ser el segundo hijo (la caja de siempre le da el ancho)
       var node = el('label', { class: 'nvf-ship', 'data-choice': group + ':' + value }, [el('span', { class: 'nvf-dot' }),
         el('span', null, [title, note ? el('small', { text: note }) : null]), input]);
-      input.addEventListener('change', function () { state.payment = value; touched('pay'); payTap(value); update(); });
+      input.addEventListener('change', function () { state.payment = value; oldNews(); touched('pay'); payTap(value); update(); });
       return { node: node, input: input, value: value };
     }
     function choices(parent, list) {
-      var box = parent.appendChild(el('div', { 'data-field': 'pay' }, [el('div', { class: 'nvf-sub' + (pro ? ' nvf-h' : ''), text: t.pay_label })]));
-      var group = box.appendChild(el('div', { class: 'nvf-ships', role: 'radiogroup', 'aria-label': t.pay_label }));
-      list.forEach(function (n) { group.appendChild(n.node); });
+      list.title = el('div', { class: 'nvf-sub' + (pro ? ' nvf-h' : '') });
+      var box = parent.appendChild(el('div', { 'data-field': 'pay' }, [list.title]));
+      list.group = box.appendChild(el('div', { class: 'nvf-ships', role: 'radiogroup' }));
+      list.forEach(function (n) { list.group.appendChild(n.node); });
+      payTitle(list);
       list.box = box; // .242: en testeo, donde no hay stock se esconde (solo al recibir)
       return list;
+    }
+
+    // «¿Cómo quieres pagar?» solo si hay para elegir
+    function payTitle(list) {
+      if (!list.title) return;
+      var one = list.filter(function (n) { return !n.node.hidden; }).length === 1;
+      var text = one && t.pay_label_one ? t.pay_label_one : t.pay_label;
+      if (list.title.textContent === text) return;
+      list.title.textContent = text;
+      list.group.setAttribute('aria-label', text);
     }
 
     // La venta extra: su casilla, escondida hasta que su lugar la tenga (syncExtra). Va en la rama de su lugar, justo antes de
@@ -1520,7 +1554,7 @@
 
     // A domicilio (en tus ciudades): la dirección, y pagar al recibir o ahora
     var codBox = form.appendChild(el('div', { class: 'nvf-branch', hidden: true }));
-    var codNotice = codBox.appendChild(el('div', { class: 'nvf-notice nvf-notice-ok' }));
+    var codNotice = codBox.appendChild(el('div', { class: 'nvf-notice nvf-notice-ok', role: 'status' }));
     codBox.appendChild(row('address', t.address_label, 'pin', f.address, true));
     codBox.appendChild(row('reference', pro ? t.pro_reference_label : null, 'pin', f.reference, false));
     var codSep = sep(codBox); // «Profesional»: solo si debajo hay algo (update)
@@ -1549,12 +1583,31 @@
     function buildCourier() {
       courierBox = form.insertBefore(el('div', { class: 'nvf-branch', hidden: true }), confirmStep || null);
       c.notice = courierBox.appendChild(el('div', { class: 'nvf-notice', role: never() ? 'status' : null }));
-      courierBox.appendChild(el('div', { class: 'nvf-sub', text: t.courier_company_label }));
-      var companies = courierBox.appendChild(el('div', { class: 'nvf-companies', role: 'radiogroup', 'aria-label': t.courier_company_label, 'data-field': 'company' }));
+      // vive en el estado de una ciudad con delivery que alcanza: se le ofrece llevárselo (tryCity). Nada cambia solo: puede ser de un
+      // pueblo del interior y seguir por encomienda
+      c.tryText = el('div');
+      c.tryBtn = el('button', { type: 'button', class: 'nvf-link', text: t.courier_try_city_button || '' });
+      c.tryBox = courierBox.appendChild(el('div', { class: 'nvf-try', hidden: true }, [c.tryText, c.tryBtn]));
+      c.tryBtn.addEventListener('click', function () {
+        var city = tryCity();
+        if (!city) return;
+        f.where.value = 'c:' + city.id;
+        if (f.where.value !== 'c:' + city.id) { f.where.value = 's:' + state.where.state; return; } // (no debería: no está en la lista)
+        oldNews();
+        typed('where', f.where);
+        pickWhere();
+        f.address.focus();
+      });
+      courierBox.appendChild(el('div', { class: 'nvf-sub', text: t.courier_company_label, hidden: courierCfg.companies.length === 1 })); // con una sola ya viene elegida
+      var companies = courierBox.appendChild(el('div', { class: 'nvf-companies', role: 'radiogroup', 'aria-label': t.courier_company_label, 'aria-describedby': 'nvf-company-err', 'data-field': 'company' }));
+      c.companies = companies;
+      c.companyErr = courierBox.appendChild(el('div', { class: 'nvf-err', id: 'nvf-company-err' }));
       c.companyNodes = courierCfg.companies.map(function (name) {
         var input = el('input', { type: 'radio', name: 'nvf-company', value: name });
         var node = el('label', { class: 'nvf-company' }, [input, el('span', { html: ICONS.truck }), el('b', { text: name }), el('small', { text: t.courier_free })]);
         input.addEventListener('change', function () { pickCompany(name); touched('company'); });
+        // la suya, otra vez (no hay «change»): si sus oficinas no cargaron, se piden de nuevo
+        input.addEventListener('click', function () { if (state.company === name && !c.offices[name] && !c.asking[name]) pickCompany(name); });
         companies.appendChild(node);
         return { node: node, input: input, name: name };
       });
@@ -1564,7 +1617,7 @@
           .concat(STATES.map(function (x) { return el('option', { value: x, text: x }); })));
         c.stateRow = courierBox.appendChild(row('state', t.courier_state_label, 'pin', c.state, true));
         c.stateRow.hidden = true;
-        c.state.addEventListener('change', function () { if (state.where && state.where.kind === 'cod') state.states[state.where.id] = c.state.value; update(); });
+        c.state.addEventListener('change', function () { if (state.where && state.where.kind === 'cod') state.states[state.where.id] = c.state.value; oldNews(); update(); });
       }
       c.office = el('select', { name: 'office', disabled: true }, [el('option', { value: '', text: t.courier_office_placeholder })]);
       c.officeRow = courierBox.appendChild(row('office', fill(t.courier_office_label, { empresa: '' }), 'pin', c.office, true));
@@ -1591,16 +1644,24 @@
       courierPay = choices(courierBox, [choice('cpay', 'pago_movil', t.pay_courier_now, t.pay_courier_now_note)].concat(pay.advisor
         ? [choice('cpay', 'asesora', t.pay_advisor, t.pay_advisor_note)] : []));
       courierPmSlot = courierBox.appendChild(el('div'));
-      c.offices = {};
+      c.offices = {}; // las que ya cargaron (nunca una lista vacía: se vuelve a pedir)
+      c.asking = {};
       c.missing = false;
+      c.missingAuto = false; // «No encuentro mi oficina» lo puso la página porque la lista no cargó
       c.showAll = false;
       c.office.addEventListener('change', showAddress);
-      c.allBtn.addEventListener('click', function () { c.showAll = true; fillOffices(c.offices[state.company] || []); c.office.focus(); });
-      c.missingBtn.addEventListener('click', function () { setMissing(!c.missing); });
+      c.allBtn.addEventListener('click', function () { c.showAll = true; if (c.offices[state.company]) fillOffices(c.offices[state.company]); c.office.focus(); });
+      c.missingBtn.addEventListener('click', function () {
+        setMissing(!c.missing);
+        if (!c.missing && !c.offices[state.company]) pickCompany(state.company); // la lista no cargó: se vuelve a pedir
+      });
       c.otherBtn.addEventListener('click', function () { c.rNameRow.hidden = false; c.rPhoneRow.hidden = false; c.otherBtn.hidden = true; c.rName.focus(); });
     }
     function pickCompany(name) {
+      if (state.company && state.company !== name) c.pendingOffice = null; // la oficina guardada era de la otra
       state.company = name;
+      companyOk();
+      if (c.missingAuto) setMissing(false); // la lista de la otra no cargó: esta, desde cero
       c.showAll = false;
       c.companyNodes.forEach(function (n) { n.node.classList.toggle('is-on', n.name === name); n.input.checked = n.name === name; });
       [c.officeRow, c.textRow].forEach(function (r) { r.querySelector('label').firstChild.textContent = fill(t.courier_office_label, { empresa: name }) + ' '; });
@@ -1612,10 +1673,45 @@
       officeView();
       c.office.disabled = true;
       c.office.innerHTML = '';
-      c.office.appendChild(el('option', { value: '', text: t.pm_loading }));
-      fetch(BASE + '/tienda/oficinas?empresa=' + encodeURIComponent(name)).then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (j) { c.offices[name] = (j && j.offices) || []; if (state.company === name) fillOffices(c.offices[name]); })
-        .catch(function () { c.offices[name] = []; if (state.company === name) fillOffices([]); });
+      c.office.appendChild(el('option', { value: '', text: t.courier_office_loading || t.pm_loading }));
+      if (c.asking[name]) return;
+      c.asking[name] = true;
+      fetch(BASE + '/tienda/oficinas?empresa=' + encodeURIComponent(name)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+        .then(function (j) {
+          c.asking[name] = false;
+          var ok = !!(j && j.offices && j.offices.length);
+          if (ok) c.offices[name] = j.offices;
+          if (state.company !== name) return;
+          if (ok) fillOffices(j.offices); else noOffices();
+        });
+    }
+    // No cargaron: que la escriba. No se guarda como «no hay»: si vuelve a tocar la empresa, se piden otra vez
+    function noOffices() {
+      c.office.innerHTML = '';
+      c.office.appendChild(el('option', { value: '', text: t.courier_office_placeholder }));
+      c.office.disabled = false;
+      if (!c.missing) setMissing(true, true, true);
+      if (state.stage === 2) paySummary();
+    }
+    // Falta la empresa: se le dice debajo de las empresas y el cursor va a la primera
+    function companyBad(text) {
+      c.companies.classList.add('is-bad');
+      c.companyErr.textContent = text;
+      c.companyErr.classList.add('is-on');
+      c.companyNodes[0].input.setAttribute('aria-invalid', 'true');
+    }
+    function companyOk() {
+      c.companies.classList.remove('is-bad');
+      c.companyErr.classList.remove('is-on');
+      c.companyNodes[0].input.removeAttribute('aria-invalid');
+    }
+    // El estado que eligió en «Resto del país» es el de una ciudad con delivery que alcanza para su oferta y su talla
+    function tryCity() {
+      var w = state.where;
+      if (!w || w.kind !== 'courier' || !t.courier_try_city || !t.courier_try_city_button) return null;
+      var units = cfg.offers[state.offer].units, vid = sizeId();
+      // (sin su estado, el nombre: en la tienda se llaman igual, «Carabobo»)
+      return cfg.cities.filter(function (x) { return (x.state || x.name) === w.state && enough(x.stock, units, vid); })[0] || null;
     }
     // Primero las agencias de su estado; las demás, por estado, si pide verlas (o si en su estado no hay)
     function fillOffices(list) {
@@ -1646,7 +1742,6 @@
       c.allBtn.hidden = all;
       c.hint.textContent = where && !local.length && list.length ? fill(t.courier_office_none, { empresa: state.company, estado: where }) : t.courier_office_hint;
       c.hint.hidden = c.missing;
-      if (!list.length) setMissing(true);
       showAddress();
       officeView();
       if (state.stage === 2) paySummary();
@@ -1668,8 +1763,10 @@
       c.addr.textContent = o ? (address && place && address.toUpperCase().slice(-place.length) === place.toUpperCase() ? address : [address, place].filter(Boolean).join(', ')) : '';
       c.addr.hidden = !o || c.missing;
     }
-    function setMissing(on, quiet) {
+    // auto: lo puso la página (la lista no cargó), no él: se quita solo cuando cargue
+    function setMissing(on, quiet, auto) {
       c.missing = on;
+      c.missingAuto = !!(on && auto);
       c.officeRow.hidden = on;
       c.hint.hidden = on;
       c.textRow.hidden = !on;
@@ -1724,19 +1821,20 @@
         pm.steps = pm.box.appendChild(el('ol', { class: 'nvf-pm-steps', hidden: true }, [el('li', { text: t.pay_step_1 }),
           keepsData ? el('li', { text: t.pay_step_2 }) : null, el('li', { text: t.pay_step_3 })]));
       }
-      pm.file = el('input', { type: 'file', accept: 'image/*', name: 'receipt', 'aria-label': t.receipt_label });
+      pm.file = el('input', { type: 'file', accept: 'image/*', name: 'receipt', 'aria-describedby': 'nvf-receipt-err' }); // se llama como se ve: «Subir foto…», «Cambiar foto»
       pm.uploadText = el('span', { text: t.receipt_button });
       pm.upload = pm.box.appendChild(el('label', { class: 'nvf-upload' }, [pm.file, el('span', { 'aria-hidden': 'true', html: ICONS.camera }),
         pro ? el('span', null, [pm.uploadText, el('small', { text: t.pro_photo_note })]) : pm.uploadText]));
       pm.preview = pm.box.appendChild(el('div', { class: 'nvf-preview', hidden: true }));
-      pm.err = pm.box.appendChild(el('div', { class: 'nvf-err', role: 'alert' }));
+      pm.err = pm.box.appendChild(el('div', { class: 'nvf-err', id: 'nvf-receipt-err', role: 'alert' }));
       pm.note = pm.box.appendChild(el('div', { class: 'nvf-pm-note', text: t.receipt_note }));
       if (pro) pm.note.hidden = true; // va debajo de «Confirmar mi pedido» (payNoteBelow)
       pm.file.addEventListener('change', function () {
         var file = pm.file.files && pm.file.files[0];
         touched('receipt');
         if (!file) return;
-        pm.uploadText.textContent = t.pm_loading;
+        pm.uploadText.textContent = t.receipt_loading || t.pm_loading;
+        pm.heard.textContent = '';
         pm.busy = true; // 2B (revisión): mientras se achica, «Confirmar» espera (no dice que falta la foto)
         compress(file, function (data) {
           pm.busy = false;
@@ -1758,7 +1856,9 @@
           pm.upload.classList.remove('is-bad');
           pm.err.classList.remove('is-on');
           pm.preview.hidden = false;
+          pm.heard.textContent = t.receipt_ready || ''; // el lector de pantalla
           pm.moved.hidden = true;
+          if (p2 && p2.hello) p2.hello.hidden = true; // «Qué bueno que volviste…»: ya la subió
           msg.textContent = '';
           syncExtra(); // la venta extra ya no cambia el monto que pagó
           update();
@@ -1801,15 +1901,45 @@
       fetch(BASE + '/tienda/pago?p=' + encodeURIComponent(P)).then(function (r) { return r.ok ? r.json() : null; })
         .then(function (j) {
           pm.loading = false;
-          pm.rows.innerHTML = '';
           // M1a: pago:sin_cuenta (y en el paso 2, paso2:sin_cuenta) no se cuentan aquí: puede cargar en el siguiente intento (ver
           // noAccount)
-          if (!j || !j.account) { pm.failed = true; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); return; }
+          if (!j || !j.account) return accountFailed();
+          accountBack();
           state.account = j.account;
           showAccount(j.account);
           sawAccount();
         })
-        .catch(function () { pm.loading = false; pm.failed = true; pm.rows.innerHTML = ''; pm.rows.appendChild(el('div', { class: 'nvf-pm-note', text: t.pm_error })); });
+        .catch(function () { if (!state.account) accountFailed(); });
+    }
+    // La cuenta no cargó: lo dice, con «Intentar de nuevo»; la primera vez lo intenta sola a los 3 segundos y, a la segunda, el
+    // WhatsApp (sin decir que pagó: contactMessage)
+    function accountFailed() {
+      pm.loading = false;
+      pm.failed = true;
+      pm.tries = (pm.tries || 0) + 1;
+      if (!pm.fail) {
+        pm.failText = el('div', { class: 'nvf-pm-note', role: 'status' });
+        pm.fail = el('div', { class: 'nvf-pm-fail' }, [pm.failText]);
+        if (t.pm_retry) {
+          pm.retry = pm.fail.appendChild(el('button', { type: 'button', class: 'nvf-link', text: t.pm_retry }));
+          pm.retry.addEventListener('click', function () { if (pm.loading) return; pm.failText.textContent = t.pm_loading; loadAccount(); });
+        }
+        pm.rows.innerHTML = '';
+        pm.rows.appendChild(pm.fail);
+      }
+      if (pm.failText.textContent !== t.pm_error) pm.failText.textContent = t.pm_error;
+      if (msg.textContent === t.pm_loading) msg.textContent = t.pm_error; // tocó «Confirmar» mientras cargaba
+      if (pm.tries === 1) setTimeout(function () { if (root === form && pmOnView()) loadAccount(); }, 3000);
+      else if (pmOnView()) { pm.helped = true; showContact(); }
+    }
+    // Cargó: se va el aviso y, si el WhatsApp solo salió por esto, también
+    function accountBack() {
+      pm.rows.innerHTML = '';
+      if (msg.textContent === t.pm_error || msg.textContent === t.pm_loading) msg.textContent = '';
+      if (!pm.fail) return;
+      pm.fail = null;
+      if (pm.helped && !fails && !paidElsewhere() && contactBox) contactBox.hidden = true;
+      pm.helped = false;
     }
     function showAccount(account) {
       account.details.forEach(function (d) {
@@ -1866,8 +1996,8 @@
     }
     // En «gracias», con el primero ya hecho. Con una asesora o en un pedido repetido no sale: ya lo dice su texto. Al recibir, sin
     // decir nunca si hay o no en su ciudad
-    function doneSteps(res, paid, advisor, preview) {
-      if (res.duplicate || advisor || typeof t.done_receipt !== 'string') return null;
+    function doneSteps(res, paid, advisor, preview, again) {
+      if (again || advisor || typeof t.done_receipt !== 'string') return null;
       if (paid) {
         return stepList([[t.done_receipt, sawOther() ? '' : fill(t.done_receipt_note, { monto: bs(totals().total) })],
           pro && !res.after_hours ? checks(t.pro_thanks_check, t.pro_thanks_check_note) : checks(t.next_check, t.next_check_note), arrives()], true);
@@ -1884,6 +2014,8 @@
     if (twoReady && pm) {
       p2 = form.appendChild(el('div', { class: 'nvf-pay2 nvf-p2keep', hidden: true, tabindex: '-1', role: 'region', 'aria-label': t.step_pay }));
       if (pro) { p2.appendChild(el('div', { class: 'nvf-p2-title', text: t.step_pay })); sep(p2); }
+      // volvió del banco con la página recargada: que no pague dos veces (showPay; se va al subir la foto)
+      if (t.pay_back) p2.hello = p2.appendChild(el('div', { class: 'nvf-notice nvf-notice-ok', role: 'status', hidden: true, text: t.pay_back }));
       p2.sum = p2.appendChild(el('div', { class: 'nvf-p2-sum' }));
       p2.what = p2.sum.appendChild(el('div'));
       if (pro) p2.what.hidden = true; // lo dice la primera línea de la cuenta
@@ -1938,14 +2070,20 @@
     // siempre de quién valida el pago
     var payNoteBelow = pro ? form.appendChild(el('div', { class: 'nvf-under nvf-p2keep', hidden: true, text: t.receipt_note })) : null;
     if (pro) {
-      form.appendChild(el('ul', { class: 'nvf-checks' }, [contNote].concat([t.pro_guarantee, t.footnote].filter(Boolean).map(function (x) {
+      form.appendChild(el('ul', { class: 'nvf-checks nvf-p2keep' }, [contNote].concat([t.pro_guarantee, t.footnote].filter(Boolean).map(function (x) {
         return el('li', null, [icon('check'), el('span', { text: x })]);
       }))));
     } else {
       form.appendChild(el('div', { class: 'nvf-foot nvf-p2keep', text: t.footnote }));
     }
 
-    f.where.addEventListener('change', function () { if (String(f.where.value).indexOf('x:') === 0) soldWhere(); else pickWhere(); });
+    // El aviso junto al botón era de lo que tenía antes: al cambiar el lugar, la oferta, la talla o cómo paga, se borra (con el pedido
+    // en camino, no: dice cómo va). «Puede que tu pedido ya haya entrado» se queda: sigue siendo verdad
+    function oldNews() {
+      if (state.sending || state.checking || (msg.textContent && msg.textContent === t.pay_maybe_sent && maybeSent())) return;
+      msg.textContent = '';
+    }
+    f.where.addEventListener('change', function () { oldNews(); if (String(f.where.value).indexOf('x:') === 0) soldWhere(); else pickWhere(); });
     // auto: lo eligió la página (su lugar recuperado con «Terminar mi pedido»), no el cliente: no cuenta lugar:*
     function pickWhere(auto) {
       var v = f.where.value;
@@ -1959,7 +2097,7 @@
       if (state.where && state.where.kind === 'cod' && state.payment === 'asesora') state.payment = 'cod';
       if (state.where && state.where.kind === 'courier' && state.payment === 'cod') state.payment = 'pago_movil';
       inheritedNow(); // M1a (G4): de la encomienda a domicilio con el pago móvil que quedó marcado
-      if (state.where && state.where.kind === 'courier' && state.company) { c.showAll = false; fillOffices(c.offices[state.company] || []); }
+      if (state.where && state.where.kind === 'courier' && state.company && c.offices[state.company]) { c.showAll = false; fillOffices(c.offices[state.company]); }
       if (byCity()) refreshStock(); // Ofertas por ciudad: las ofertas y las tallas siguen el lugar elegido
       update();
     }
@@ -2051,6 +2189,12 @@
       var input = r.querySelector('input,select');
       if (input) input.removeAttribute('aria-invalid');
     }
+    // Qué escribir en cada campo cuando el servidor no lo acepta (sin su texto nuevo, el de antes)
+    function fieldText(k) {
+      return ({ size: t.error_size, name: t.error_name, address: t.error_address, phone: t.error_phone, receipt: t.error_receipt, payer_phone: t.error_payer_phone,
+        id_number: t.error_id, office: t.error_office, company: t.error_company || t.error_office, city: t.error_where, where: t.error_where,
+        state: c.stateRow && !c.stateRow.hidden ? t.error_state || t.error_where : t.error_where })[k] || t.error_required;
+    }
     // .242: dice si lo pudo marcar (un campo que el formulario no tiene, como la oferta, no se puede)
     function bad(key, text) {
       if (key === 'receipt' && pm) {
@@ -2059,7 +2203,8 @@
         pm.err.classList.add('is-on');
         return true;
       }
-      if ((key === 'company' && courierBox) || key === 'pay') {
+      if (key === 'company' && courierBox) { companyBad(text); return true; }
+      if (key === 'pay') {
         msg.textContent = text;
         return true;
       }
@@ -2184,7 +2329,7 @@
       }
     }
     function paying() {
-      if (kind() === 'courier') return state.payment === 'asesora' && pay.advisor ? 'asesora' : 'pago_movil';
+      if (kind() === 'courier') return pay.advisor && (state.payment === 'asesora' || pay.no_courier) ? 'asesora' : 'pago_movil';
       return state.payment === 'pago_movil' && pay.prepaid && canPayNow() ? 'pago_movil' : 'cod';
     }
     // .242 (negocio-1): «Pagar ahora» se ofrece donde hay stock. Si ya subió la foto de su pago móvil, se queda aunque
@@ -2409,6 +2554,11 @@
           setTimeout(function () { bad('size', fill(t.size_not_shipped, { talla: gone ? gone.title : '' })); }, 0); // el change de la fila lo limpiaría antes
         }
         fillSizes(cfg.variants.filter(function (v) { return !out(v.id); }), vid);
+        // junto al lugar, mientras no elija otra
+        var lost = rest && !vid && state.sizeWanted && out(state.sizeWanted) ? cfg.variants.filter(function (v) { return v.id === state.sizeWanted; })[0] : null;
+        var lostText = lost ? fill(t.size_not_shipped, { talla: lost.title }) : '';
+        if (sizeNote.textContent !== lostText) sizeNote.textContent = lostText;
+        sizeNote.hidden = !lost;
       }
       offerNodes.forEach(function (n, i) { n.node.hidden = !home && !held && !shipped(cfg.offers[i].units, null); });
       markOffers(rest ? here() : null, vid, offerNodes.map(function (n, i) { return !n.node.hidden && (!rest || shipped(cfg.offers[i].units, vid)); }), before);
@@ -2510,6 +2660,8 @@
     function list(names) { return names.length > 1 ? names.slice(0, -1).join(', ') + ' y ' + names[names.length - 1] : names.join(''); }
     function update() {
       if (never()) { follow(); inheritedNow(); }
+      // con una sola empresa no hay nada que elegir
+      if (courierBox && !state.company && kind() === 'courier' && c.companyNodes.length === 1) pickCompany(c.companyNodes[0].name);
       offerNodes.forEach(function (n, i) { n.node.classList.toggle('is-on', i === state.offer); n.input.checked = i === state.offer; });
       syncExtra();
       var k = kind();
@@ -2517,14 +2669,30 @@
       waitBox.hidden = !!k;
       codBox.hidden = k !== 'cod';
       if (courierBox) courierBox.hidden = k !== 'courier';
-      if (k === 'cod') codNotice.textContent = fill(t.cod_notice, { ciudad: state.where.name });
+      if (k === 'cod') {
+        var home = fill(t.cod_notice, { ciudad: state.where.name });
+        if (codNotice.textContent !== home) codNotice.textContent = home;
+      }
+      // el título de siempre dice «paga al recibirlo»: por encomienda no es así
+      if (!pro) {
+        var title = k === 'courier' && t.title_courier && /recib/i.test(t.title) ? t.title_courier : t.title;
+        if (titleNode.textContent !== title) { titleNode.textContent = title; form.setAttribute('aria-label', title); }
+      }
       if (k === 'courier') {
         var d = dest();
         var notice = d.from ? fill(t.courier_city_notice, { ciudad: d.name }) : fill(t.courier_notice, { estado: d.state, ciudades: list(codNames) });
         if (c.notice.textContent !== notice) c.notice.textContent = notice; // (solo si cambia: el lector de pantalla lo repite)
+        var near = tryCity();
+        if (near) c.tryText.textContent = fill(t.courier_try_city, { ciudad: near.name });
+        c.tryBox.hidden = !near;
       }
       codPay.concat(courierPay).forEach(function (n) { n.node.classList.toggle('is-on', n.value === p); n.input.checked = n.value === p; });
-      if (codPay.box) codPay.box.hidden = !canPayNow();
+      // la que el servidor dijo que ya no se puede (payRefused) no sale
+      if (codPay.box) codPay.box.hidden = !pay.refused && (!canPayNow() || !pay.prepaid);
+      codPay.forEach(function (n) { n.node.hidden = n.value === 'pago_movil' && !!pay.refused; }); // queda a la vista cómo paga ahora
+      payTitle(codPay);
+      courierPay.forEach(function (n) { n.node.hidden = n.value === 'asesora' ? !pay.advisor : !!pay.no_courier; });
+      payTitle(courierPay);
       if (codSep) codSep.hidden = !((codPay.box && !codPay.box.hidden) || expBox || (extraBox && !extraBox.hidden));
       if (headline) proHeadline(k);
       if (payNote) payNote.hidden = !(k === 'cod' && state.payment === 'pago_movil' && p === 'cod');
@@ -2546,7 +2714,7 @@
       form.classList.toggle('is-two', !!progress && two); // con el avance arriba, los títulos van sin número (no hay dos «paso 1»)
       confirmStep.hidden = two;
       if (p2) p2.hidden = !(two && state.stage === 2);
-      shipLabel.textContent = k === 'courier' ? t.courier_shipping : t.delivery;
+      shipLabel.textContent = k === 'courier' ? t.courier_shipping : (!k && t.shipping_start) || t.delivery;
       var x = totals();
       if (subName) subName.textContent = times(productName(x.offer), x.offer.units);
       sub.textContent = bs(x.sub);
@@ -2569,9 +2737,10 @@
       // ya subió la foto de su pago y ahora paga al recibir (o con una asesora): que sepa que esa foto no se enviaría
       // (nunca «Agotado»: si «pagar ahora» no se le ofrece, el aviso no se lo pide)
       var elsewhere = paidElsewhereNow();
-      var paidText = (elsewhere ? t.pay_seen : t.pay_receipt_kept) || '';
+      // (si el servidor ya no aceptó su pago, no se le pide volver a esa forma: que no pague otra vez y nos escriba)
+      var paidText = (state.payRefused ? paidStop() : elsewhere ? t.pay_seen : t.pay_receipt_kept) || '';
       if (paidNote.textContent !== paidText) paidNote.textContent = paidText;
-      paidNote.hidden = !(paidText && (elsewhere || (state.receipt && k && p !== 'pago_movil')));
+      paidNote.hidden = !(paidText && (elsewhere || ((state.receipt || state.payRefused) && k && p !== 'pago_movil')));
       if (movedNote) movedNote.hidden = true;
       if (two) paySummary();
       setButton();
@@ -2583,10 +2752,20 @@
       var home = k ? k === 'cod' : cfg.cities.length > 0;
       var choose = !!pay.prepaid && (k ? canPayNow() : cfg.cities.some(function (x) { return enough(x.stock, o.units, sizeId()); }));
       if (!k && home && !choose && pay.prepaid && never() && courierCfg && enough(courierCfg.stock, o.units, sizeId())) home = false;
+      // sin elegir el lugar y pudiendo enviárselo: lo que vale para todos (si el dueño cambió su línea, el servidor manda la suya)
+      if (freeStart() && typeof t.pro_sub_start === 'string' && typeof t.pro_sub_start_cities === 'string') {
+        var all = cfg.cities.length > 0 && cfg.cities.every(function (x) { return enough(x.stock, o.units, sizeId()); });
+        var start = !t.pro_sub ? '' : all ? fill(t.pro_sub_start_cities, { ciudades: list(codNames) }) : t.pro_sub_start;
+        if (headline.textContent !== start) headline.textContent = start;
+        headline.hidden = !start;
+        return;
+      }
       var text = !t.pro_sub ? '' : !home ? fill(t.pro_sub_courier, { empresa: courierCfg ? courierCfg.companies.join(' o ') : t.place_courier }) : choose ? t.pro_sub : t.pro_sub_cod;
       if (headline.textContent !== text) headline.textContent = text;
       headline.hidden = !text;
     }
+    // Todavía no eligió el lugar y lo que pide se puede enviar: no se sabe cómo paga (ni el botón ni el subtítulo se lo dicen)
+    function freeStart() { return !kind() && !!courierCfg && enough(courierCfg.stock, cfg.offers[state.offer].units, sizeId()); }
     // 2B: el pago móvil en 2 pasos (con los textos nuevos; el de un servidor de antes sigue en uno)
     function twoStep() { return !!(twoReady && pm && p2 && kind() && paying() === 'pago_movil'); }
     // El B3: el total de ahora no es el que tenía cuando subió la foto
@@ -2610,8 +2789,8 @@
       // Nunca «Agotado»: sin lugar elegido (el suyo ya no se puede) no se le dice «YA PAGUÉ»: todavía no sabe cómo paga
       var noPlace = never() && !kind();
       btnNote.textContent = noPlace ? t.button_note : p === 'pago_movil' ? t.button_note_prepaid : p === 'asesora' ? t.button_note_advisor : t.button_note;
-      btnNote.hidden = first || !!waiting || (pro && p === 'pago_movil' && !noPlace);
-      contNote.hidden = !first;
+      btnNote.hidden = first || !!waiting || freeStart() || (pro && p === 'pago_movil' && !noPlace);
+      contNote.hidden = !first || !!state.receipt || state.reached; // quien ya vio la cuenta pudo haber pagado: «Todavía no pagas nada» sería falso
       btn.disabled = state.checking || state.sending;
       // (revisión) con «Puede que tu pedido ya haya entrado» a la vista, lo único que se ofrece es escribirnos
       btn.hidden = !!(second && p2 && !p2.maybe.hidden);
@@ -2650,19 +2829,19 @@
     function dataErrors(pendingOffice) {
       var errors = [];
       var k = kind();
-      if (size && !size.value) errors.push(['size', t.error_required]);
-      if (f.name.value.trim().length < 3) errors.push(['name', t.error_required]);
-      if (!phoneOk(f.phone.value)) errors.push(['phone', f.phone.value.trim() ? t.error_phone : t.error_required]);
+      if (size && !size.value) errors.push(['size', fieldText('size')]);
+      if (f.name.value.trim().length < 3) errors.push(['name', fieldText('name')]);
+      if (!phoneOk(f.phone.value)) errors.push(['phone', t.error_phone]);
       if (!k) errors.push(['where', t.error_where]);
-      if (k === 'cod' && f.address.value.trim().length < 5) errors.push(['address', t.error_required]);
+      if (k === 'cod' && f.address.value.trim().length < 5) errors.push(['address', fieldText('address')]);
       if (k === 'courier') {
         var noState = never() && !dest().state;
-        if (!state.company) errors.push(['company', t.error_office]);
-        if (noState) errors.push(['state', t.error_where]); // nunca «Agotado»: primero su estado; la oficina, después
+        if (!state.company) errors.push(['company', fieldText('company')]);
+        if (noState) errors.push(['state', fieldText('state')]); // nunca «Agotado»: primero su estado; la oficina, después
         else if (!state.company) { /* ya está dicho */ }
         else if (!c.missing && !c.office.value && !(pendingOffice && c.pendingOffice)) errors.push(['office', t.error_office]);
         if (c.missing && c.officeText.value.trim().length < 4) errors.push(['office_text', t.error_office]);
-        if (!idOk(c.id.value)) errors.push(['id_number', c.id.value.trim() ? t.error_id : t.error_required]);
+        if (!idOk(c.id.value)) errors.push(['id_number', t.error_id || t.error_required]);
       }
       return errors;
     }
@@ -2674,7 +2853,12 @@
       var photoBad = pm && pm.upload.classList.contains('is-bad') ? pm.file : null;
       // en el paso 2 la foto va antes que el teléfono del pago: el cursor, al primero que falta de arriba hacia abajo
       var firstBad = (state.stage === 2 && photoBad) || scope.querySelector('[aria-invalid="true"]') || photoBad;
-      if (firstBad) { firstBad.focus(); if (firstBad === (pm && pm.file)) pm.box.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      if (firstBad) { focusOn(firstBad); if (firstBad === (pm && pm.file)) pm.box.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    }
+    // El cursor al campo; las empresas (sus círculos no se ven) se traen a la pantalla enteras
+    function focusOn(input) {
+      input.focus();
+      if (c.companies && c.companyNodes[0].input === input) c.companies.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     // Lo del paso 2 (la foto y el teléfono desde donde pagó): lo demás es del paso 1
     var PAY_FIELDS = ['receipt', 'payer_phone'];
@@ -2698,7 +2882,14 @@
       once('envio:intento');
       noAccount();
       // (revisión) la foto todavía se está achicando: no falta, espera
-      if (k && paying() === 'pago_movil' && pm && pm.busy) { msg.textContent = t.pm_loading; return; }
+      if (k && paying() === 'pago_movil' && pm && pm.busy) { msg.textContent = t.receipt_loading || t.pm_loading; return; }
+      // la cuenta no cargó: no pudo pagar, así que no se le pide la foto (si la tiene, sí se envía: pagó antes de recargar)
+      if (k && paying() === 'pago_movil' && !state.receipt && !state.account && !errors.length) {
+        msg.textContent = pm.failed ? t.pm_error : t.pm_loading;
+        track('error');
+        loadAccount();
+        return;
+      }
       if (k && paying() === 'pago_movil' && !state.receipt) errors.push(['receipt', t.error_receipt]);
       if (two && !phoneOk(f.payer.value)) errors.push(['payer_phone', t.error_payer_phone]);
       if (errors.length) {
@@ -2901,31 +3092,35 @@
           if (r.status === 422 && r.j.fields) {
             // 2B: un dato del paso 1 que el servidor no acepta (la dirección, la oficina, la ciudad…): vuelve al paso 1 con ese campo
             // en rojo, sin perder la foto ni el teléfono del pago
-            if (r.j.fields.some(function (k) { return PAY_FIELDS.indexOf(k) < 0 && k !== 'offer'; })) leavePay();
+            var wrong = r.j.fields;
+            if (wrong.indexOf('pay') >= 0) {
+              if (payRefused()) return;
+              wrong = wrong.filter(function (k) { return k !== 'pay'; });
+              if (!wrong.length) return;
+            }
+            if (wrong.some(function (k) { return PAY_FIELDS.indexOf(k) < 0 && k !== 'offer'; })) leavePay();
             var marked = false;
-            r.j.fields.forEach(function (k) {
-              if (bad(k, ({ phone: t.error_phone, receipt: t.error_receipt, payer_phone: t.error_payer_phone, id_number: t.error_id, office: t.error_office,
-                company: t.error_office, city: t.error_where, state: t.error_where })[k] || t.error_required)) marked = true;
-            });
+            wrong.forEach(function (k) { if (bad(k, fieldText(k))) marked = true; });
             track('error');
             var firstBad = (state.stage === 2 && p2 ? p2 : form).querySelector('[aria-invalid="true"]');
-            if (firstBad) firstBad.focus();
+            if (firstBad) focusOn(firstBad);
             // .242: lo que el cliente no puede corregir aquí (la oferta cambió mientras tenía la página abierta)
-            if (!marked && prepaid) stuck(t.send_failed, true);
+            if (!marked && prepaid) stuck(failText(), true);
+            else if (!marked) { msg.textContent = t.stock_retry || t.send_failed; if (state.reached) showContact(); } // al recibir: que el botón no se quede mudo
             return;
           }
           // .242: muchos pedidos desde su conexión (el servidor lo cuenta). Píxel B: si el pedido ya llegó (hubo un 409), nunca Releasit
-          if (r.status === 429 && r.j.busy) { draftBlock('limite'); return safe ? stuck(t.send_busy, true) : landed ? sendAgain() : giveUp(); }
+          if (r.status === 429 && r.j.busy) { draftBlock('limite'); return safe ? stuck((state.receipt && t.send_failed_paid) || t.send_busy, true) : landed ? sendAgain() : giveUp(); }
           // el tope del día o el del teléfono (el servidor no guardó nada): quien ya pagó ve también el número para mandar su
-          // comprobante; al recibir, solo el mensaje, como antes
+          // comprobante; al recibir, solo el mensaje, como antes. Con la foto de su pago, que no pague otra vez (no «más tarde»)
           if (r.status === 429 && r.j.message) {
             draftBlock('limite');
-            if (prepaid) return stuck(r.j.message, true);
+            if (prepaid || state.receipt) return stuck(state.receipt ? paidStop() : r.j.message, true);
             msg.textContent = r.j.message;
             return;
           }
           // .242: ahora no se puede recibir (el formulario se apagó, o la firma nueva tampoco sirvió)
-          if (prepaid && (r.status === 404 || r.status === 422)) return stuck(r.j.message || t.send_failed, true);
+          if (prepaid && (r.status === 404 || r.status === 422)) return stuck(state.receipt ? paidStop() : r.j.message || failText(), true);
           var err = new Error('status ' + r.status);
           err.status = r.status;
           throw err;
@@ -2933,7 +3128,7 @@
         .catch(function (e) {
           if (timer) clearTimeout(timer);
           if (timedOut) once('envio:tiempo'); else if (e && e.network) once('envio:sin_respuesta'); else if (e && e.status >= 500) once('envio:error_servidor'); // M1a (G2)
-          if (prepaid && timedOut) return stuck(t.send_failed, false);
+          if (prepaid && timedOut) return stuck(failText(), false);
           // Píxel B: un error de esta misma página (no de la red ni del servidor) no se reintenta ni lleva a Releasit
           if (!e || (!e.network && !e.status)) return pageError(prepaid);
           if (e.network) netFailed = true;
@@ -2947,12 +3142,12 @@
             setTimeout(function () { send(payload, attempt + 1, renewed); }, waits[attempt]);
             return;
           }
-          if (prepaid) return stuck(t.send_failed, false);
+          if (prepaid) return stuck(failText(), false);
           if (landed) return sendAgain();
           // Píxel B: sin red, el primer envío pudo entrar: la primera tanda así deja el formulario («toca otra vez»: si entró,
           // contesta «repetido»); si la siguiente tanda tampoco tiene red, Releasit (el servidor puede estar caído)
           if (netFailed && netRounds++ < 1) return sendAgain();
-          if (safe) return stuck(t.send_failed, true);
+          if (safe) return stuck(failText(), true);
           giveUp();
         });
     }
@@ -2984,7 +3179,7 @@
       var paid = payload.payment === 'pago_movil';
       if (++savingTries > (paid ? SAVING_MAX_PAID : SAVING_MAX)) {
         savingTries = 0;
-        return paid ? stuck(text || t.send_failed, false) : sendAgain();
+        return paid ? stuck(text || failText(), false) : sendAgain();
       }
       busy(true);
       draftHold(true);
@@ -2996,10 +3191,35 @@
       savingTries = 0;
       busy(false);
       draftHold(false);
-      msg.textContent = t.send_failed;
+      msg.textContent = failText();
+    }
+    // Ya subió la foto de su pago: además, que no pague otra vez
+    function failText() { return state.receipt && t.send_failed_paid ? t.send_failed_paid : t.send_failed; }
+    // Pudo haber pagado y aquí no se puede registrar: que no pague otra vez y nos escriba (sin «Tu WhatsApp» no hay a dónde: el otro)
+    function paidStop() { return (cfg.contact && cfg.contact.number && t.pay_not_now_paid) || failText(); }
+    // El servidor ya no acepta esa forma de pago (se apagó con la página abierta). Si pudo haber pagado (vio la cuenta o subió su
+    // foto), no se le cambia nada: su comprobante, por WhatsApp (true). Si no, esa forma deja de salir y elige otra (false). Nunca se
+    // envía solo con la otra
+    function payRefused() {
+      if (state.reached || state.receipt) {
+        state.payRefused = true;
+        track('error');
+        stuck(paidStop(), true);
+        return true;
+      }
+      var p = paying(), away = kind() === 'courier', left = away ? p === 'pago_movil' && pay.advisor || p === 'asesora' && !pay.no_courier : p === 'pago_movil';
+      if (left) {
+        if (p === 'asesora') pay.advisor = false; else if (away) pay.no_courier = true; else { pay.prepaid = false; pay.refused = true; }
+        state.payment = away ? (p === 'asesora' ? 'pago_movil' : 'asesora') : 'cod';
+        update();
+      }
+      msg.textContent = t.pay_not_now || t.send_failed;
+      if (!left) showContact(); // no queda otra
+      track('error');
+      return false;
     }
     function pageError(prepaid) {
-      if (prepaid) return stuck(t.send_failed, false);
+      if (prepaid) return stuck(failText(), false);
       sendAgain();
     }
     // Cada evento una sola vez por navegador (su id: nuv-pedido-N, nuv-web-N); si no se puede guardar, una vez por página
@@ -3141,7 +3361,7 @@
           if (!n || !n.enabled || !n.ts || !n.sig) {
             busy(false);
             draftHold(false);
-            return safe ? stuck(t.send_failed, true) : landed ? sendAgain() : giveUp();
+            return safe ? stuck(failText(), true) : landed ? sendAgain() : giveUp();
           }
           cfg.ts = n.ts;
           cfg.sig = n.sig;
@@ -3154,9 +3374,9 @@
         .catch(function () {
           busy(false);
           draftHold(false);
-          if (prepaid) return stuck(t.send_failed, false);
+          if (prepaid) return stuck(failText(), false);
           if (landed) return sendAgain();
-          if (safe) return stuck(t.send_failed, true);
+          if (safe) return stuck(failText(), true);
           giveUp();
         });
     }
@@ -3208,8 +3428,12 @@
         : (state.company || 'encomienda') + (office ? ', ' + office : '') + (w.state ? ', ' + w.state : '') + (c.id.value.trim() ? ' · cédula ' + c.id.value.trim() : '');
       // con la venta extra, si la marcó (el monto ya la lleva)
       var oferta = x.offer.title + (state.extra && cfg.extra ? ' + ' + cfg.extra.units + ' ' + cfg.extra.name : '');
-      return fill(t.send_contact_message, { nombre: f.name.value.trim(), telefono: f.phone.value.trim(), oferta: oferta,
-        talla: sizeName ? ', talla ' + sizeName : '', entrega: entrega, monto: bs(x.total) });
+      // «Ya hice el pago móvil…» solo si subió la foto de su pago y va a pagar así (y con lo que pagó); si no, pide ayuda
+      var paid = paying() === 'pago_movil' && !!state.receipt;
+      var text = paid || !t.send_contact_message_check ? t.send_contact_message : t.send_contact_message_check;
+      if (!entrega) text = String(text).replace(/\s*Entrega:\s*\{entrega\}\.?/i, ''); // sin elegir el lugar
+      return fill(text, { nombre: f.name.value.trim(), telefono: f.phone.value.trim(), oferta: oferta,
+        talla: sizeName ? ', talla ' + sizeName : '', entrega: entrega, monto: bs(paid && state.paid !== null ? state.paid : x.total) });
     }
     /* ---------- el formulario en 2 pasos (2B): «Tus datos» → «Realiza tu pago» ---------- */
     // «CONTINUAR AL PAGO»: antes de mostrarle la cuenta, se le pregunta al servidor (sin crear nada) si su pedido entraría: los
@@ -3245,7 +3469,7 @@
         showPay(shown);
       };
       var blocked = function (text) {
-        msg.textContent = text;
+        msg.textContent = state.receipt ? paidStop() : text;
         if (state.reached) showContact();
       };
       fetch(BASE + '/tienda/revisar', { method: 'POST', body: asked, headers: { 'Content-Type': 'text/plain' }, signal: ctrl ? ctrl.signal : undefined })
@@ -3263,21 +3487,24 @@
             return noStock(r.j);
           }
           if (r.status === 422 && r.j.fields) {
-            var marked = false;
-            r.j.fields.forEach(function (k) {
-              if (bad(k, ({ phone: t.error_phone, city: t.error_where, state: t.error_where })[k] || t.error_required)) marked = true;
-            });
-            if (!marked) msg.textContent = t.error_required;
+            var marked = false, wrong = r.j.fields;
+            if (wrong.indexOf('pay') >= 0) {
+              if (payRefused()) return;
+              wrong = wrong.filter(function (k) { return k !== 'pay'; });
+              if (!wrong.length) return;
+            }
+            wrong.forEach(function (k) { if (bad(k, fieldText(k))) marked = true; });
+            if (!marked) { msg.textContent = t.stock_retry || t.send_failed; if (state.reached) showContact(); } // la oferta se apagó: no hay campo que corregir
             track('error');
             var firstBad = form.querySelector('[aria-invalid="true"]');
-            if (firstBad) firstBad.focus();
+            if (firstBad) focusOn(firstBad);
             return;
           }
           // el tope de su teléfono o el del día: se le dice antes de pagar (no se guardó nada)
           if (r.status === 429 && r.j.message) { draftBlock('limite'); return blocked(r.j.message); }
           // el formulario se apagó mientras llenaba: como cualquiera que todavía no pagó, Releasit (regla 12). (revisión) Quien ya
           // vio la cuenta pudo haber pagado: nunca Releasit, el mensaje y el WhatsApp
-          if (r.status === 404) return state.reached ? blocked(r.j.message || t.send_failed) : giveUp();
+          if (r.status === 404) return state.reached ? blocked(r.j.message || failText()) : giveUp();
           // (revisión) otra respuesta (un error del servidor): como si no contestara, sigue al pago (al confirmar se revisa otra vez)
           toPay();
         })
@@ -3310,6 +3537,7 @@
         movedText();
         nextSteps(); // y lo que sigue, sin prometer que no falta nada
       }
+      if (p2.hello && first) p2.hello.hidden = !(state.restored && !state.receipt && !maybeSent());
       if (maybeSent()) { showMaybeSent(); setButton(); }
       saveStep();
       // 2C: llegó al paso 2 (y si fue volviendo con la página recargada). El borrador queda «llegó al pago» y se refresca
@@ -3541,14 +3769,22 @@
       var paid = (res.payment || paying()) === 'pago_movil';
       var advisor = (res.payment || paying()) === 'asesora';
       // .242 (tienda-4): si lo volvió a enviar con algo distinto, lo guardamos y una asesora lo confirma por WhatsApp
-      var text = res.duplicate ? fill(res.changed ? t.repeat_changed_text : t.repeat_text, { pedido: res.order })
+      // el mismo pedido otra vez, sin cambios: ya lo tenemos (y no se le lleva solo a WhatsApp: pudo haber escrito ya). Solo si este
+      // navegador ya le había dado las gracias por él: con mala señal el pedido entra, la respuesta se pierde y el reintento contesta
+      // «repetido» sin que haya visto nada: para él es la primera vez (el texto, el salto a WhatsApp y el Lead de siempre)
+      var known = !preview && !!store('nvf-ok:' + res.order);
+      if (!preview) store('nvf-ok:' + res.order, 1);
+      var again = !!res.duplicate && (!!res.changed || known);
+      var same = again && !res.changed;
+      var text = again ? fill(!same ? t.repeat_changed_text : (res.whatsapp && t.repeat_done_text) || t.repeat_text, { pedido: res.order })
         : (paid ? (res.after_hours ? fill(t.thanks_prepaid_closed, { horario: res.hours || '', cuando: res.when || '' }) : t.thanks_prepaid_open)
-          : (advisor ? t.thanks_advisor : t.thanks_text));
+          : advisor ? (res.after_hours && res.when && t.thanks_advisor_closed ? fill(t.thanks_advisor_closed, { cuando: res.when, horario: res.hours || '' }) : t.thanks_advisor)
+            : !res.whatsapp && !preview && t.thanks_text_plain ? t.thanks_text_plain : t.thanks_text); // sin enlace no se le promete WhatsApp
       // La marca (22/12/2026): «Qué pasa después», con lo primero ya hecho. Quien pagó en horario lo lee ahí («Profesional»: su texto de
       // siempre va en el segundo paso); fuera de horario se queda el texto con el horario
-      var steps = doneSteps(res, paid, advisor, preview);
+      var steps = doneSteps(res, paid, advisor, preview, again);
       var title = paid ? t.thanks_prepaid_title : t.thanks_title;
-      var go = res.whatsapp && (res.duplicate ? res.changed : (paid || advisor)) ? el('p', { class: 'nvf-done-sub', text: t.thanks_go_whatsapp }) : null;
+      var go = res.whatsapp && (again ? res.changed : (paid || advisor)) ? el('p', { class: 'nvf-done-sub', text: t.thanks_go_whatsapp }) : null;
       var box = el('div', { class: 'nvf-done' + (pro ? ' is-pro' : '') + (isFlat(form) ? ' nvf-flat' : ''), role: 'status' }, [
         pro ? el('div', { class: 'nvf-ok', 'aria-hidden': 'true', html: ICONS.check }) : null,
         el('h3', { text: fill(title, { pedido: res.order }) }),
@@ -3570,7 +3806,7 @@
       box.scrollIntoView({ behavior: 'smooth', block: 'center' });
       chatLater(); // el botón «¿Dudas?» no tapa el de WhatsApp (también donde el navegador no avisa que el formulario cambió)
       // quien pagó por adelantado lee primero lo de su pago (y el horario, si es de noche)
-      if (res.whatsapp && !preview) setTimeout(function () { goWhatsapp(res); location.href = res.whatsapp; }, paid ? 6000 : 1800);
+      if (res.whatsapp && !preview && !same) setTimeout(function () { goWhatsapp(res); location.href = res.whatsapp; }, paid ? 6000 : 1800);
     }
     var wentWhatsapp = false;
     function goWhatsapp(res) {

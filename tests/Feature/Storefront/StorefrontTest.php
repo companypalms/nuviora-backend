@@ -3706,7 +3706,8 @@ describe('2C: el embudo del paso 2 y el borrador que llegó al pago', function (
 
         // (unión con el M1a) la cuenta que no carga se anota en los dos caminos de error, y se cuenta recién si sigue sin cargar al
         // confirmar o al irse (noAccount): pago:sin_cuenta y, en el paso 2, paso2:sin_cuenta, juntos
-        expect(substr_count($load, 'pm.failed = true;'))->toBe(2)
+        expect(substr_count($load, 'accountFailed()'))->toBe(2)
+            ->and(funcion2b($this->js, 'accountFailed'))->toContain('pm.failed = true;')->not->toContain("paso2('sin_cuenta')")
             ->and($load)->not->toContain("paso2('sin_cuenta')")
             ->and(funcion2b($this->js, 'noAccount'))->toContain("once('pago:sin_cuenta');")->toContain("if (state.stage === 2) paso2('sin_cuenta');")
             ->and($this->js)->toContain("paso2('continuar'); // 2C")

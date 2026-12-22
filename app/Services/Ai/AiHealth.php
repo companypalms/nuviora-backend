@@ -29,6 +29,7 @@ final class AiHealth
     public const AREAS = [
         'comprobante_de_pago' => 'comprobantes',
         'relectura' => 'comprobantes',
+        'guia_encomienda' => 'guías de encomiendas',
         'columnas_cierre' => 'cierres de agencias',
         'carreras_pdf' => 'cierres de agencias',
         'coincidencias_cierre' => 'cierres de agencias',

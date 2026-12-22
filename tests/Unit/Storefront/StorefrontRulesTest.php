@@ -2,6 +2,7 @@
 
 use App\Services\Orders\OrderSourceRules;
 use App\Services\Storefront\StorefrontKpis;
+use App\Services\Storefront\StorefrontOrders;
 use App\Services\Storefront\StorefrontRules;
 
 // .164 (dueño, 2026-11-19): nuestro formulario de pedido en la landing, igual al de Releasit (pago al recibir), con los
@@ -511,7 +512,7 @@ describe('La venta extra (2B)', function () {
         }
         expect(StorefrontRules::TEXTS['extra_box'])->toBe('(OPCIONAL) {titulo} por solo {precio}')
             ->and(StorefrontRules::TEXTS['extra_sum'])->toBe('Agregado')
-            ->and(StorefrontRules::TEXTS['error_extra'])->toBe('Se nos acaba de agotar {extra}. Lo quitamos de tu pedido: toca otra vez «CONFIRMAR PEDIDO».');
+            ->and(StorefrontRules::TEXTS['error_extra'])->toBe('{extra} ya no está disponible. Lo quitamos de tu pedido y de tu total: toca otra vez el botón para continuar.');
     });
 
     it('sameExtra(): es la que vio si coinciden las unidades y el precio (al centavo); una página que no lo manda, como antes', function () {
@@ -619,8 +620,8 @@ describe('Lo agotado se ve y se cuenta', function () {
 // Revisión en pantalla (16/12/2026): los textos de fábrica con sus tildes, y el aviso de la oferta cuando lo que falta es la talla
 describe('Revisión en pantalla: textos del formulario', function () {
     it('los de fábrica llevan sus tildes', function () {
-        expect(StorefrontRules::TEXTS['phone_label'])->toBe('Número de contacto')
-            ->and(StorefrontRules::TEXTS['address_placeholder'])->toBe('Urbanización, residencia, calle, etc.')
+        expect(StorefrontRules::TEXTS['phone_label'])->toBe('Tu WhatsApp')
+            ->and(StorefrontRules::TEXTS['address_placeholder'])->toBe('Urbanización, calle, casa o apto.')
             ->and(StorefrontRules::TEXTS['express_note'])->toBe('TU PEDIDO SE ENVIARÁ PRIMERO QUE TODOS LOS DEMÁS');
     });
 
@@ -639,7 +640,8 @@ describe('2B: los textos del formulario en 2 pasos', function () {
     it('existen, caben en «Textos» (300 letras), solo en bolívares y sin prometer lo que no es', function () {
         $keys = ['step_pay', 'continue_button', 'continue_note', 'continue_checking', 'back_button', 'pay_summary', 'pay_summary_where', 'pay_step_1',
             'pay_step_2', 'pay_step_3', 'payer_phone_label', 'payer_phone_placeholder', 'payer_phone_same', 'error_payer_phone', 'error_receipt_file',
-            'pay_amount_changed', 'button_sending', 'pay_amount_moved', 'pay_receipt_kept', 'pay_maybe_sent'];
+            'pay_amount_changed', 'button_sending', 'pay_amount_moved', 'pay_receipt_kept', 'pay_maybe_sent', 'pay_back', 'receipt_ready', 'send_failed_paid',
+            'pay_not_now', 'pay_not_now_paid', 'pm_error', 'pm_retry'];
         foreach ($keys as $k) {
             expect(StorefrontRules::TEXTS)->toHaveKey($k)
                 ->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
@@ -648,7 +650,7 @@ describe('2B: los textos del formulario en 2 pasos', function () {
         expect(StorefrontRules::TEXTS['pay_summary'])->toContain('{oferta}')->toContain('{talla}')
             ->and(StorefrontRules::TEXTS['pay_summary_where'])->toContain('{lugar}')
             // el B3, como lo define su plan
-            ->and(StorefrontRules::TEXTS['pay_amount_changed'])->toBe('El monto cambió después de subir tu comprobante: pagaste {pagado} y ahora son {ahora}. Vuelve a lo que tenías o sube el comprobante del monto nuevo.')
+            ->and(StorefrontRules::TEXTS['pay_amount_changed'])->toBe('Tu comprobante es de {pagado} y tu pedido ahora suma {ahora}. No pagues dos veces: vuelve a lo que habías elegido o, si ya pagaste {ahora}, cambia la foto.')
             ->and(StorefrontRules::TEXTS['pay_amount_moved'])->toContain('{antes}')->toContain('{ahora}')
             ->and(StorefrontRules::TEXTS['pay_maybe_sent'])->toStartWith('Puede que tu pedido ya haya entrado')
             // la frase de confianza no cambia (regla 62)
@@ -763,5 +765,33 @@ describe('nunca «Agotado»: la regla', function () {
             expect(StorefrontRules::TEXTS)->toHaveKey($k)->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
                 ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/agot|stock|no hay|USD|\$|tasa|d[oó]lar|\bIA\b/iu');
         }
+    });
+});
+
+// Los textos y las secuencias del formulario (dueño, 22/12/2026)
+describe('Los textos del formulario, revisados', function () {
+    it('la oficina es «oficina», la encomienda se paga «antes del envío» y ninguno promete plazos ni nombra la tasa', function () {
+        $textos = StorefrontRules::TEXTS;
+        foreach ($textos as $k => $texto) {
+            expect(mb_strlen($texto))->toBeLessThanOrEqual(300, $k)->and($texto)->not->toMatch('/agencia|en unos minutos|por adelantado|\btasa\b|\bUSD\b|\$/iu', $k);
+        }
+        foreach (['courier_notice', 'courier_city_notice', 'courier_changed_offer', 'courier_changed_size', 'pro_sub_courier'] as $k) {
+            expect($textos[$k])->toContain('Pagas tu pedido antes del envío.');
+        }
+        // sin comprobante no se dice que pagó; y lo que no cambia
+        expect($textos['send_contact_message_check'])->not->toMatch('/pagu|pago móvil|comprobante/iu')->toContain('{nombre}')->toContain('{entrega}')->toContain('{monto}')
+            ->and($textos['receipt_note'])->toBe('Nuestro equipo valida cada pago antes de enviar tu pedido.')
+            ->and($textos['pro_express_note'])->toBe('Tu pedido sale primero')
+            ->and($textos['delivery_wait'])->toBe('Dinos dónde quieres recibirlo y preparamos tu entrega.')
+            ->and(StorefrontOrders::LIMIT_PHONE)->toBe('Con este WhatsApp ya tenemos varios pedidos de hoy. Si quieres agregar otro, escríbenos en el chat de tu pedido y te ayudamos.')
+            ->and(StorefrontOrders::LIMIT_DAY)->toBe('En este momento no podemos recibir tu pedido. Inténtalo de nuevo más tarde, por favor.');
+    });
+
+    it('si el dueño cambió la línea de debajo del título, o la quitó, vale también antes de elegir el lugar', function () {
+        $t = StorefrontRules::texts(['pro_sub' => 'Envío gratis hoy']);
+        expect($t['pro_sub_start'])->toBe('Envío gratis hoy')->and($t['pro_sub_start_cities'])->toBe('Envío gratis hoy')
+            ->and(StorefrontRules::texts(['pro_sub' => ''])['pro_sub_start_cities'])->toBe('')
+            ->and(StorefrontRules::texts(['pro_sub' => 'X', 'pro_sub_start' => 'Mío'])['pro_sub_start'])->toBe('Mío')
+            ->and(StorefrontRules::texts([])['pro_sub_start'])->toBe('Envío gratis a toda Venezuela.');
     });
 });

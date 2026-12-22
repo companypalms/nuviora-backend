@@ -98,11 +98,11 @@ test('«Profesional» con varias ofertas: se elige la oferta, sin la franja del 
 test('la línea debajo del título siempre es cierta, y si el dueño la vacía no sale', async () => {
   const p = await page(config({ style: 'pro' }));
   const line = () => (visible(p.q('.nvf-headline')) ? p.q('.nvf-headline').textContent : null);
-  assert.equal(line(), TEXTS.pro_sub);
+  assert.equal(line(), 'Envío gratis a toda Venezuela. Pagas al recibir en Valencia.'); // sin elegir el lugar
   p.home();
   assert.equal(line(), TEXTS.pro_sub);
   p.set('where', 's:Lara');
-  assert.equal(line(), 'Envío gratis por MRW o Zoom. Se paga antes de enviarlo.');
+  assert.equal(line(), 'Envío gratis por MRW o Zoom. Pagas tu pedido antes del envío.');
   const cod = await page(config({ style: 'pro', pay: { prepaid: false, advisor: false }, courier: null }));
   assert.equal(cod.q('.nvf-headline').textContent, TEXTS.pro_sub_cod);
   const none = await page(config({ style: 'pro', texts: { pro_sub: '' } }));

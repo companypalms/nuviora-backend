@@ -27,7 +27,8 @@ class ReportExcel
 
     private const LEVELS = [
         'revenue' => 'Ingresos', 'revenue_main' => '  Ingreso principal', 'revenue_upsell' => '  Ingreso de upsells', 'revenue_refunded' => '  Reembolsado',
-        'cogs' => 'COGS', 'logistics' => 'Logística atribuible', 'delivery' => 'Delivery', 'commission_sellers' => 'Comisiones vendedoras',
+        'cogs' => 'COGS', 'logistics' => 'Logística atribuible', 'delivery' => 'Delivery',
+        'delivery_trips_cost' => '  Carreras', 'courier' => '  MRW y Zoom', 'courier_estimated' => '    MRW y Zoom, lo estimado', 'delivery_extra' => '  De más en el promedio de carreras', 'commission_sellers' => 'Comisiones vendedoras',
         'commission_leaders' => 'Comisión líderes', 'advertising' => 'Publicidad', 'other_variable' => 'Otros costes variables',
         'contribution' => 'Margen de contribución', 'fixed' => 'Gastos generales', 'operating_profit' => 'Beneficio operativo',
     ];
@@ -110,7 +111,7 @@ class ReportExcel
             $rows[] = $row;
         }
         $sheet = $this->sheet($book, $title, $rows);
-        $sheet->getStyle('D2:Q' . max(2, count($rows)))->getNumberFormat()->setFormatCode(self::MONEY);
+        $sheet->getStyle('D2:U' . max(2, count($rows)))->getNumberFormat()->setFormatCode(self::MONEY);
     }
 
     /** §49: cada orden del período (por su fecha de costo, §3 y §5) con todo lo que la compone. */
@@ -120,6 +121,7 @@ class ReportExcel
             'Orden', 'Tipo', 'Creada', 'Entregada', 'Fecha de costo', 'Resultado', 'Producto', 'Ciudad', 'Agencia', 'Ingreso principal', 'Ingreso upsells',
             'Reembolsado', 'Ingreso neto', 'COGS principal', 'COGS upsells', 'Origen del costo', 'Logística', 'Delivery', 'Delivery histórico (incluido)',
             'Comisión vendedora', 'Comisión upsells', 'Comisión líder', 'Repartidor propio', 'Contribución antes de publicidad', 'Líneas sin costo', 'Carreras sin costo',
+            'MRW o Zoom (dentro de Delivery)', 'De dónde sale',
         ]];
         DB::table('order_financials as f')->join('orders as o', 'o.id', '=', 'f.order_id')
             ->leftJoin('products as p', 'p.id', '=', 'f.product_id')->leftJoin('cities as c', 'c.id', '=', 'f.city_id')->leftJoin('users as a', 'a.id', '=', 'f.agency_id')
@@ -140,6 +142,9 @@ class ReportExcel
                         (float) $f->logistics_cost, (float) $f->delivery_cost, (float) $f->delivery_legacy_cost, (float) $f->commission_seller,
                         (float) $f->commission_upsell, (float) $f->commission_leader, (float) $f->commission_deliverer, round($net - $cost, 2),
                         (int) $f->cogs_missing_lines, (int) $f->delivery_missing_trips,
+                        (float) ($f->courier_cost ?? 0), match ($f->courier_cost_source ?? null) {
+                            null => '', CourierCosts::GUIDE => 'Leído de la guía', CourierCosts::CORRECTED => 'Corregido', CourierCosts::IN_REVIEW => 'Estimado (por revisar)', default => 'Estimado',
+                        },
                     ];
                 }
             });
@@ -147,6 +152,7 @@ class ReportExcel
         $last = max(2, count($rows));
         $sheet->getStyle("J2:O{$last}")->getNumberFormat()->setFormatCode(self::MONEY);
         $sheet->getStyle("Q2:X{$last}")->getNumberFormat()->setFormatCode(self::MONEY);
+        $sheet->getStyle("AA2:AA{$last}")->getNumberFormat()->setFormatCode(self::MONEY);
     }
 
     /** §24 a §28: los gastos manuales del período, lo que los recurrentes reparten en él y sus pagos. */

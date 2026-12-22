@@ -78,9 +78,31 @@ final class CourierZone
         return StorefrontCatalog::settings()['courier_origin_city_id'];
     }
 
-    /** El promedio que cobra MRW o Zoom por envío, en USD (null = el dueño todavía no lo puso). */
-    public static function feeUsd(): ?float
+    /**
+     * El promedio que cobra por envío esa empresa (MRW o Zoom), en USD: el suyo o, si está vacío, el de las dos («Costo de cada
+     * envío»). Sin empresa, el de las dos. Null = el dueño todavía no lo puso.
+     */
+    public static function feeUsd(?string $company = null): ?float
     {
-        return StorefrontCatalog::settings()['courier_fee_usd'];
+        $s = StorefrontCatalog::settings();
+
+        return $s['courier_fee_by_company'][$company] ?? $s['courier_fee_usd'];
+    }
+
+    /** Los promedios de una vez, para calcular muchos pedidos: el de las dos y el propio de cada empresa que lo tenga. */
+    public static function fees(): array
+    {
+        $s = StorefrontCatalog::settings();
+
+        return ['all' => $s['courier_fee_usd'], 'by_company' => array_filter($s['courier_fee_by_company'], fn ($v) => $v !== null)];
+    }
+
+    /**
+     * Si alguna encomienda puede contar $0: falta el promedio de las dos. Los propios no alcanzan, porque la vendedora puede dejar la
+     * empresa sin elegir. El panel (StoreFormPage) avisa con la misma condición.
+     */
+    public static function feeMissing(): bool
+    {
+        return self::fees()['all'] === null;
     }
 }

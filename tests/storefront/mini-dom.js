@@ -86,7 +86,8 @@ for (const k of ['hidden', 'disabled']) {
 
 export const tick = (ms = 0) => new Promise((ok) => setTimeout(ok, ms));
 
-// Abre una página con el formulario. answer(ruta, cuerpo) contesta como el servidor: [código, objeto], o null (sin red).
+// Abre una página con el formulario. answer(ruta, cuerpo) contesta como el servidor: [código, objeto], null (sin red) o una promesa
+// de eso (una respuesta lenta).
 // Las esperas cortas (los 3,5 segundos de la firma) corren enseguida; las de 4 segundos o más, nunca
 export async function open(config, { answer = () => null, storage = new Map(), preview = false, step = '', search = '', hash = '' } = {}) {
   const body = new Node('body'), head = new Node('head'), html = new Node('html');
@@ -115,7 +116,8 @@ export async function open(config, { answer = () => null, storage = new Map(), p
       const sent = o && o.body ? JSON.parse(o.body) : null;
       calls.push([path, sent]);
       const a = path.startsWith('/tienda/productos/') ? [200, structuredClone(config)] : answer(path, sent);
-      return a ? Promise.resolve({ ok: a[0] < 400, status: a[0], json: () => Promise.resolve(structuredClone(a[1])) }) : Promise.reject(new TypeError('red'));
+      const reply = (x) => (x ? Promise.resolve({ ok: x[0] < 400, status: x[0], json: () => Promise.resolve(structuredClone(x[1])) }) : Promise.reject(new TypeError('red')));
+      return a && a.then ? a.then(reply) : reply(a);
     },
     setTimeout: (fn, ms) => { if (ms >= 4000) return 0; return setTimeout(() => { if (ms > 0) clock += ms; fn(); }, 0); },
     clearTimeout, setInterval: () => 0, clearInterval() {}, getComputedStyle: () => ({ boxShadow: 'x', borderTopWidth: '1px' }), Date: Clock, console,
