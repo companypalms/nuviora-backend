@@ -42,16 +42,21 @@ final class Announcements
         // La checklist antes de entregar (PLAN-CALIDAD-DE-CREATIVOS, paso 4): una para cada rol, porque les cambia distinto
         'novedades-276-editor' => [EditorRules::EDITOR],
         'novedades-276-lider' => [EditorRules::LEADER],
+        // Devolver con los mismos puntos de la checklist (paso 5)
+        'novedades-277-editor' => [EditorRules::EDITOR],
+        'novedades-277-lider' => [EditorRules::LEADER],
     ];
 
     /** Los que cuentan un cambio, no cómo se trabaja: a quien entra a trabajar después de esa fecha no le salen (le basta la guía). */
-    public const ONLY_BEFORE = ['novedades-276-editor' => '2026-12-24', 'novedades-276-lider' => '2026-12-24'];
+    public const ONLY_BEFORE = ['novedades-276-editor' => '2026-12-24', 'novedades-276-lider' => '2026-12-24',
+        'novedades-277-editor' => '2026-12-26', 'novedades-277-lider' => '2026-12-26'];
 
     /**
      * La guía encima de la pantalla de verdad: cada parada con su clave y sus roles (el texto y lo que señala, en el panel:
      * src/components/guide/stops.ts). Va por parada para que, cuando un paso agregue una, quien ya hizo la guía vea solo esa.
      */
     public const GUIDES = [
+        'guia-entregar-corregir' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-subir' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-checklist' => [EditorRules::EDITOR, EditorRules::LEADER],
@@ -59,6 +64,7 @@ final class Announcements
         'guia-revisar-avisos' => [EditorRules::LEADER],
         'guia-revisar-mirar' => [EditorRules::LEADER],
         'guia-revisar-decidir' => [EditorRules::LEADER],
+        'guia-revisar-puntos' => [EditorRules::LEADER],
         'guia-revisar-cerrar' => [EditorRules::LEADER],
     ];
 

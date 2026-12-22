@@ -33,6 +33,7 @@ beforeEach(function () {
         $t->timestamps();
     });
     Schema::create('products', fn ($t) => [$t->id(), $t->string('title'), $t->string('showable_name')->nullable(), $t->timestamps()]);
+    Schema::create('ad_angles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->string('code'), $t->string('name')->nullable()]);
     Schema::create('creative_batches', function ($t) {
         $t->id();
         $t->unsignedBigInteger('product_id');
