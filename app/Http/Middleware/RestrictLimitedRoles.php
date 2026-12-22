@@ -13,7 +13,7 @@ use Symfony\Component\HttpFoundation\Response;
  * reprogramarla, pasársela a otro, tocar el catálogo… Aquí se invierte: todo les da 403 salvo esta lista.
  * - Rider: su app (/rider/*) y las dos llamadas de la entrega (§12.1): subir el comprobante y marcar "Entregado".
  * - Operador: su torre de control (/logistics/*) y subir la foto de la guía de una encomienda (.173, dueño 21/11).
- * - Los editores (Etapa 5, paso 5a): sus encargos (/editor/*).
+ * - Los editores (Etapa 5, paso 5a): sus encargos (/editor/*), y sus «Novedades» y su guía (/announcements/*: solo lo suyo).
  * - El editor de landings (paso 6b): sus encargos de landing (/landing-editor/*).
  * - Todos: su sesión y su perfil.
  * Cada ruta de la lista sigue con sus propios controles (rol, orden suya, centro suyo).
@@ -49,7 +49,7 @@ class RestrictLimitedRoles
             return $next($request);
         }
         if ($editor) {
-            return $request->is('api/editor/*') ? $next($request) : $this->deny('Tu usuario solo tiene acceso a tus encargos de video.');
+            return $request->is('api/editor/*', 'api/announcements/*') ? $next($request) : $this->deny('Tu usuario solo tiene acceso a tus encargos de video.');
         }
         if ($role === self::LANDING_EDITOR) {
             return $request->is('api/landing-editor/*') ? $next($request) : $this->deny('Tu usuario solo tiene acceso a tus encargos de landing.');

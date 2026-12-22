@@ -3,6 +3,7 @@
 namespace App\Services\Announcements;
 
 use App\Models\User;
+use App\Services\Meta\Queue\EditorRules;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -15,8 +16,11 @@ use Illuminate\Support\Facades\Schema;
  * panel (src/components/announcements/announcements.ts), con la misma clave.
  *
  * Para un aviso nuevo: una línea en LIST (la clave y sus roles) y su contenido en el panel.
- * Si es para el repartidor, el operador logístico o los editores: agregar también 'api/announcements/*' a COMMON en
- * App\Http\Middleware\RestrictLimitedRoles (hoy les da 403 y el aviso no saldría).
+ * Si es para el repartidor, el operador logístico o el editor de landings: darles también 'api/announcements/*' en
+ * App\Http\Middleware\RestrictLimitedRoles (hoy les da 403 y el aviso no saldría). El editor de video y el líder ya pasan.
+ *
+ * Las guías de los editores (GUIDES; PLAN-CALIDAD-DE-CREATIVOS, paso 3) usan la misma tabla: quién vio cada parada. No son
+ * avisos: no salen al entrar ni en la constancia de «Usuarios».
  */
 final class Announcements
 {
@@ -37,10 +41,28 @@ final class Announcements
         'novedades-231' => ['Agencia'],
     ];
 
-    /** Las claves que le tocan a ese rol, en orden. */
+    /**
+     * La guía encima de la pantalla de verdad: cada parada con su clave y sus roles (el texto y lo que señala, en el panel:
+     * src/components/guide/stops.ts). Va por parada para que, cuando un paso agregue una, quien ya hizo la guía vea solo esa.
+     */
+    public const GUIDES = [
+        'guia-entregar-subir' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-boton' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-revisar-mirar' => [EditorRules::LEADER],
+        'guia-revisar-decidir' => [EditorRules::LEADER],
+        'guia-revisar-cerrar' => [EditorRules::LEADER],
+    ];
+
+    /** Las claves de avisos que le tocan a ese rol, en orden. */
     public static function forRole(?string $role): array
     {
-        return array_keys(array_filter(self::LIST, fn (array $roles) => in_array($role, $roles, true)));
+        return self::keysFor(self::LIST, $role);
+    }
+
+    private static function keysFor(array $list, ?string $role): array
+    {
+        return array_keys(array_filter($list, fn (array $roles) => in_array($role, $roles, true)));
     }
 
     /**
@@ -50,7 +72,17 @@ final class Announcements
      */
     public static function pending(User $user): array
     {
-        $keys = self::forRole($user->role?->description);
+        return self::unread($user, self::forRole($user->role?->description));
+    }
+
+    /** Las paradas de la guía que esa persona todavía no vio, en orden (vacío para los demás roles o sin la tabla). */
+    public static function pendingGuides(User $user): array
+    {
+        return self::unread($user, self::keysFor(self::GUIDES, $user->role?->description));
+    }
+
+    private static function unread(User $user, array $keys): array
+    {
         $out = [];
         if ($keys !== [] && self::ready()) {
             $read = DB::table('announcement_reads')->where('user_id', $user->id)->whereIn('key', $keys)->pluck('key')->all();
@@ -61,11 +93,12 @@ final class Announcements
 
     /**
      * «Entendido»: el aviso queda leído por esa persona. Queda la primera vez; tocarlo otra vez no cambia la hora (la
-     * constancia es de cuándo lo leyó). null: ese aviso no existe o no es para su rol (no se guarda nada).
+     * constancia es de cuándo lo leyó). También una parada de la guía ya vista. null: no existe o no es para su rol (no se
+     * guarda nada).
      */
     public static function markRead(User $user, string $key): ?Carbon
     {
-        if (!in_array($key, self::forRole($user->role?->description), true) || !self::ready()) {
+        if (!in_array($key, self::keysFor(self::LIST + self::GUIDES, $user->role?->description), true) || !self::ready()) {
             return null; // .225: sin la tabla (la migración todavía no corrió) tampoco se guarda, sin error
         }
         DB::table('announcement_reads')->insertOrIgnore(['user_id' => $user->id, 'key' => $key, 'read_at' => now()]);
