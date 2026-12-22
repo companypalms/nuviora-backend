@@ -22,6 +22,7 @@ use App\Services\Storefront\PurchaseModes;
 use App\Services\Storefront\StorefrontKpis;
 use App\Services\Storefront\StorefrontStock;
 use App\Services\Storefront\StorefrontRules;
+use App\Services\StoreChat\LandingText;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -474,11 +475,33 @@ class StoreFormController extends Controller
             'offers' => ProductOffer::where('product_id', $p->id)->orderBy('position')->orderBy('id')->get(['id', 'units', 'discount_pct', 'title', 'badge', 'is_default', 'is_active']),
             'design' => ['texts' => (object) ($design?->texts ?? []), 'colors' => (object) ($design?->colors ?? []), 'font' => $design?->font, 'radius' => $design?->radius,
                 'custom_css' => $design?->custom_css],
+            // La estética (22/12/2026): la página que abre «Copiar los colores de mi landing» (null = el dueño la pega)
+            'landing_url' => $this->landingUrl($p),
             'cities' => StorefrontCatalog::codCities($p->id),
             // .171: desde cuándo manda el Purchase según cómo paga el cliente (null = apagado)
             'purchase_by_payment' => PurchaseModes::productSince($p->id),
             // .172: qué sale hoy en el formulario, con el stock de cada ciudad
             'stock' => $this->stockToday($p)] + $this->extraBlock($p);
+    }
+
+    /**
+     * La landing del producto, para «Copiar los colores de mi landing»: la página de sus últimos pedidos del formulario (ahí está
+     * el bloque) o, si no hay, la de más visitas de «Landings». Solo de «Direcciones de tu tienda» y sin UTM (queda `?view=`).
+     */
+    private function landingUrl(Product $p): ?string
+    {
+        $origins = StorefrontCatalog::settings()['allowed_origins'];
+        foreach (StorefrontOrder::where('product_id', $p->id)->orderByDesc('id')->limit(20)->get(['page_url', 'landing_url']) as $o) {
+            foreach ([$o->page_url, $o->landing_url] as $url) {
+                if ($url && ($target = LandingText::target((string) $url, $origins)) !== null) {
+                    return $target['fetch'];
+                }
+            }
+        }
+        // es una ayuda: si «Landings» no se puede leer, el dueño pega la dirección
+        $url = rescue(fn () => app(LandingText::class)->defaultUrl($p), null, false);
+
+        return $url ? LandingText::target((string) $url, $origins)['fetch'] ?? null : null;
     }
 
     /**

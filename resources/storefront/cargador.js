@@ -94,10 +94,217 @@
  * lleva equipo y el servidor no cuenta nada (?nvf_equipo=0 lo apaga); el pedido y Meta siguen igual. No es ?nvf_prueba=1 (la
  * vista previa, que no manda el pedido). Si algo de esto falla, el formulario sigue como antes.
  */
+/*
+ * La estética (dueño, 22/12/2026: «no tiene ningún tipo de borde ni sombra… los colores y la tipografía no son los mismos que el
+ * resto de la landing»; ficha PLAN-FORMULARIO-NUNCA-AGOTADO, Paso A): el formulario (el paso 1, el paso 2 y «gracias») va en una
+ * tarjeta con borde y sombra del color de su título, así cada producto la tiene de su color sin tocar lo guardado. Y «Copiar los
+ * colores de mi landing» (en el panel): el panel abre la landing en otra ventana con ?nvf_colores=<un número al azar>; esta
+ * página mira sus propios colores, su letra y sus esquinas, se los manda a la ventana que la abrió y no hace nada más. Sin una
+ * ventana que la haya abierto, esa dirección es una visita como cualquiera.
+ */
 (function () {
   'use strict';
   if (window.__nuvioraForm) return;
   window.__nuvioraForm = true;
+
+  /* ---------- los colores: cuentas ---------- */
+  // "#ABC", "#AABBCC", "rgb(…)", "rgba(…)" o "color(srgb …)" → [rojo, verde, azul, cuánto tapa (0 a 1)]; lo demás, null
+  function parseColor(v) {
+    v = String(v || '').trim();
+    var h = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v);
+    if (h) {
+      h = h[1].length === 3 ? h[1].replace(/./g, '$&$&') : h[1];
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+    }
+    var m = /^(rgba?|color)\((?:srgb\s+)?([^()]+)\)$/i.exec(v);
+    if (!m) return null;
+    var n = m[2].split(/[\s,\/]+/).filter(Boolean).map(function (x) { return x.slice(-1) === '%' ? parseFloat(x) / 100 : parseFloat(x); });
+    if (n.length < 3 || n.some(function (x) { return !isFinite(x); })) return null;
+    var k = m[1].toLowerCase() === 'color' ? 255 : 1;
+    return [n[0] * k, n[1] * k, n[2] * k, n.length > 3 ? Math.max(0, Math.min(1, n[3])) : 1];
+  }
+  function toHex(c) {
+    return '#' + c.slice(0, 3).map(function (x) { return ('0' + Math.max(0, Math.min(255, Math.round(x))).toString(16)).slice(-2); }).join('').toUpperCase();
+  }
+  // a con un poco de b (k de 0 a 1), en #RRGGBB
+  function mix(a, b, k) {
+    var x = parseColor(a), y = parseColor(b);
+    return toHex([0, 1, 2].map(function (i) { return x[i] + (y[i] - x[i]) * k; }));
+  }
+  function lum(v) {
+    var c = parseColor(v) || [0, 0, 0];
+    var f = [0, 1, 2].map(function (i) { var x = c[i] / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); });
+    return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
+  }
+  // Cuánto se distingue un color de otro (WCAG, de 1 a 21; 4,5 = se lee bien)
+  function contrast(a, b) {
+    var x = lum(a), y = lum(b);
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  }
+
+  /* ---------- «Copiar los colores de mi landing» ---------- */
+  // Lo que no es de la landing: nuestro formulario, Releasit, la barra de Shopify, los botones de pago, los chats y los avisos
+  var NOT_LANDING = '#nuviora-pedido,[id^="_rsi"],[class*="_rsi"],[id*="releasit" i],[class*="releasit" i],[id*="rsi-cod"],[class*="rsi-cod"],'
+    + '#PBarNextFrameWrapper,#preview-bar-iframe,[id*="preview-bar" i],.shopify-payment-button,shopify-accelerated-checkout,#shopify-chat,'
+    + '[id*="chat-widget" i],[class*="chat-widget" i],[id*="chat-button" i],[class*="chat-button" i],[id*="whatsapp" i],[class*="whatsapp" i],[id*="tidio" i],[id*="cookie" i],[class*="cookie" i],'
+    + '#shopify-pc__banner,svg,iframe,script,style,noscript,template';
+  // Letras de Google con los gruesos que pide el formulario (400, 600, 700 y 800). Otra: se deja vacía y usa la de la página
+  var GOOGLE_FONTS = ['Albert Sans', 'Archivo', 'Assistant', 'Baloo 2', 'Barlow', 'Be Vietnam Pro', 'Bricolage Grotesque', 'Catamaran', 'DM Sans', 'Dosis',
+    'EB Garamond', 'Encode Sans', 'Epilogue', 'Exo 2', 'Figtree', 'Fira Sans', 'Geist', 'Heebo', 'Inter', 'Inter Tight', 'Jost', 'Kanit', 'Karla', 'Lexend',
+    'Manrope', 'Maven Pro', 'Merriweather Sans', 'Montserrat', 'Mulish', 'Noto Sans', 'Nunito', 'Nunito Sans', 'Onest', 'Open Sans', 'Outfit', 'Overpass',
+    'Playfair Display', 'Plus Jakarta Sans', 'Poppins', 'Prompt', 'Public Sans', 'Raleway', 'Red Hat Display', 'Roboto', 'Rubik', 'Saira', 'Sarabun', 'Sora',
+    'Source Sans 3', 'Urbanist', 'Work Sans'];
+  function landingFont(family) {
+    var f = String(family || '').split(',')[0].replace(/["']/g, '').trim().toLowerCase();
+    return GOOGLE_FONTS.filter(function (x) { return x.toLowerCase() === f; })[0] || null;
+  }
+  // Un color de marca: ni blanco, ni negro, ni gris (tampoco los casi)
+  function vivid(hex) {
+    var c = parseColor(hex);
+    var max = Math.max(c[0], c[1], c[2]), d = max - Math.min(c[0], c[1], c[2]);
+    return d >= 150 || ((d >= 70 || (d >= 40 && d / max >= 0.5)) && lum(hex) <= 0.82);
+  }
+  // samples: lo que se ve en la página, [{ kind: 'text' | 'fill', color, chars, size, weight, area, strong }]. El color principal:
+  // el de marca que más se repite, contando más los títulos, los precios, los botones y las etiquetas. null = la página no tiene
+  function mainColor(samples) {
+    var groups = [];
+    samples.forEach(function (s) {
+      var c = parseColor(s.color);
+      if (!c || c[3] < 0.5) return;
+      var hex = toHex(c);
+      if (!vivid(hex)) return;
+      var w = s.kind === 'fill' ? Math.sqrt(Math.min(s.area || 0, 90000)) * (s.strong ? 3 : 1)
+        : Math.min(s.chars || 0, 80) * Math.pow((s.size || 16) / 16, 2) * (s.weight >= 600 ? 1.5 : 1) * (s.strong ? 1.5 : 1);
+      var g = groups.filter(function (x) { return x.hex === hex; })[0];
+      if (!g) groups.push(g = { hex: hex, own: 0, total: 0 });
+      g.own += w;
+    });
+    // los casi iguales (el mismo azul un poco más claro) suman juntos; queda el que más se ve de ellos
+    groups.forEach(function (g) {
+      var a = parseColor(g.hex);
+      groups.forEach(function (x) {
+        var b = parseColor(x.hex);
+        if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) <= 30) g.total += x.own;
+      });
+    });
+    groups.sort(function (a, b) { return b.total - a.total || b.own - a.own; });
+    return groups.length && groups[0].total >= 15 ? groups[0].hex : null;
+  }
+  // El color, más oscuro o más claro solo lo necesario para leerse sobre todos esos fondos
+  function readable(hex, backs, min) {
+    var to = lum(backs[0]) > 0.18 ? '#000000' : '#FFFFFF';
+    for (var k = 0; k <= 1; k += 0.05) {
+      var c = mix(hex, to, k);
+      if (backs.every(function (b) { return contrast(c, b) >= min; })) return c;
+    }
+    return to;
+  }
+  // Los 16 colores del formulario (StorefrontRules::COLORS) a partir del principal, del fondo y de la letra de la página
+  function palette(main, back, ink) {
+    var dark = lum(back) < 0.18;
+    var bg = dark ? back : '#FFFFFF';
+    var tint = function (k) { return mix(bg, main, dark ? k * 1.6 : k); };
+    var backs = [bg, tint(0.05), tint(0.08), tint(0.1)];
+    var base = dark ? '#F5F5F5' : '#222222';
+    var text = readable(ink && contrast(ink, bg) >= 7 ? toHex(parseColor(ink)) : base, backs, 7);
+    var title = readable(main, backs, 4.5);
+    var button = dark ? readable(main, [bg], 3) : main;
+    var on = contrast('#FFFFFF', button) >= 4.5 ? '#FFFFFF' : contrast('#111111', button) >= 4.5 ? '#111111' : '#000000';
+    return { title: title, button: button, button_text: on, background: bg, text: text, label: readable(mix(text, main, 0.3), backs, 4.5), border: tint(0.15),
+      field_icon_bg: tint(0.1), offer_selected: title, offer_selected_bg: tint(0.08), badge: button, badge_text: on, summary_bg: tint(0.05),
+      express_bg: tint(0.08), express_border: title, error: dark ? readable('#FF6B61', backs, 4.5) : '#D93025' };
+  }
+  // Todo junto: lo que se vio en la página → lo que recibe el panel
+  function landingDesign(seen) {
+    var main = mainColor(seen.samples);
+    if (!main) return { ok: false };
+    return { ok: true, colors: palette(main, seen.back, seen.ink), font: landingFont(seen.font), radius: seen.radius };
+  }
+  // Lo que más pesa de una lista [[valor, peso]]; null si está vacía
+  function heaviest(list) {
+    var sum = {}, best = null;
+    list.forEach(function (x) { sum[x[0]] = (sum[x[0]] || 0) + x[1]; if (best === null || sum[x[0]] > sum[best]) best = String(x[0]); });
+    return best;
+  }
+  // Mira la página ya cargada: solo colores, letra y esquinas; nunca lo que dice ni nada de quien la abre
+  function look() {
+    var samples = [], inks = [], radii = [], panels = [];
+    // el fondo de donde va el formulario: el primero de afuera que tape
+    var mount = document.getElementById('nuviora-pedido');
+    var back = '#FFFFFF';
+    for (var n = mount ? mount.parentElement : document.body; n; n = n.parentElement) {
+      var b = parseColor(getComputedStyle(n).backgroundColor);
+      if (b && b[3] >= 0.9) { back = toHex(b); break; }
+    }
+    var all = document.body.querySelectorAll('*');
+    for (var i = 0; i < all.length && i < 6000; i++) {
+      var e = all[i];
+      if (e.closest(NOT_LANDING)) continue;
+      var r = e.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) continue;
+      var c = getComputedStyle(e);
+      if (c.visibility === 'hidden' || Number(c.opacity) < 0.3) continue;
+      var said = '';
+      for (var k = e.firstChild; k; k = k.nextSibling) if (k.nodeType === 3) said += k.nodeValue;
+      var chars = (said.match(/[A-Za-z0-9\u00C0-\u024F]/g) || []).length; // las estrellas de las reseñas no cuentan
+      var button = /^(button|input)$/i.test(e.tagName) || /(^|[\s_-])(btn|button)/i.test(String(e.className));
+      var size = parseFloat(c.fontSize) || 16, weight = parseInt(c.fontWeight, 10) || 400, area = r.width * r.height;
+      if (chars && c.textDecorationLine !== 'line-through') {
+        samples.push({ kind: 'text', color: c.color, chars: chars, size: size, weight: weight,
+          strong: button || /^(h[1-6]|strong|b)$/i.test(e.tagName) || /price|precio/i.test(String(e.className)) });
+        var ink = parseColor(c.color);
+        if (ink && ink[3] === 1 && size >= 13 && size <= 20 && !vivid(toHex(ink))) inks.push([toHex(ink), Math.min(chars, 200)]);
+      }
+      // el fondo, también el primero de un degradado
+      var fill = parseColor(c.backgroundColor);
+      if (!fill || fill[3] < 0.5) fill = parseColor((/gradient/.test(c.backgroundImage) && /rgba?\([^)]*\)/.exec(c.backgroundImage) || [])[0]);
+      var solid = !!fill && fill[3] >= 0.5;
+      if (solid) samples.push({ kind: 'fill', color: toHex(fill), area: area, strong: button || (chars > 0 && area < 40000) });
+      // las esquinas y el fondo de las cajas (no de las píldoras ni de los círculos)
+      var round = Math.round(parseFloat(c.borderTopLeftRadius) || 0);
+      if (round >= 4 && round <= 30 && round < Math.min(r.width, r.height) / 2 - 1 && area > 6000 && (solid || parseFloat(c.borderTopWidth) > 0)) {
+        radii.push([round, 1]);
+        if (solid && fill[3] >= 0.9) panels.push([toHex(fill), Math.sqrt(area)]);
+      }
+    }
+    if (lum(back) < 0.18) { // página oscura: el fondo de sus cajas, si también son oscuras
+      var panel = heaviest(panels.filter(function (x) { return lum(x[0]) < 0.18 && !vivid(x[0]); }));
+      if (panel) back = panel;
+    }
+    var most = heaviest(radii);
+    return { samples: samples, back: back, ink: heaviest(inks), font: getComputedStyle(document.body).fontFamily, radius: most === null ? null : Number(most) };
+  }
+  // ¿La abrió el panel para leer sus colores? Entonces los manda y no hace nada más (ni formulario, ni eventos, ni contadores;
+  // Releasit queda como está). El número tiene que venir y tiene que haber una ventana que la abrió
+  function readColors() {
+    var m = /[?&]nvf_colores=([A-Za-z0-9]{16,64})(?:&|$)/.exec(location.search);
+    var opener = null;
+    try { opener = window.opener; } catch (e) { /* nada */ }
+    if (!m || !opener || opener === window) return false;
+    var sent = false;
+    var go = function () {
+      if (sent) return;
+      sent = true;
+      var out;
+      try { out = landingDesign(look()); } catch (e) { out = { ok: false }; }
+      out.nvf_colores = m[1];
+      out.page = location.origin + location.pathname;
+      var told = false;
+      // «*»: el panel puede estar en otra dirección, y lo que va es solo lo que cualquiera ve en esta página
+      try { opener.postMessage(out, '*'); told = true; } catch (e) { /* se dice abajo */ }
+      try {
+        document.body.appendChild(el('div', { role: 'status', style: 'position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;max-width:420px;margin:0 auto;'
+          + 'padding:14px 16px;border-radius:10px;background:#1C2230;color:#fff;font:600 15px/1.4 system-ui,sans-serif;text-align:center',
+          text: out.ok && told ? 'Listo: ya puedes volver al panel.' : 'No pudimos leer los colores de esta página. Vuelve al panel.' }));
+      } catch (e) { /* nada */ }
+    };
+    // con la página ya cargada o, si una foto o un video no termina, a los 10 segundos
+    if (document.readyState === 'complete') setTimeout(go, 300);
+    else window.addEventListener('load', function () { setTimeout(go, 300); });
+    setTimeout(go, 10000);
+    return true;
+  }
+  if (readColors()) return;
 
   var BASE = window.__NUVIORA_BASE__ || '';
   var script = document.currentScript || (function () {
@@ -603,16 +810,27 @@
   }
 
   /* ---------- el diseño ---------- */
+  // Si se cambia aquí, cambia también en el panel (storeForm.ts, previewCss)
   function css(c) {
     var v = c.colors;
-    var font = c.font ? "'" + c.font + "', " : '';
-    return '#nuviora-pedido .nvf{--nvf-title:' + v.title + ';--nvf-btn:' + v.button + ';--nvf-btn-text:' + v.button_text + ';--nvf-bg:' + v.background +
+    // «'Poppins', inherit» no es CSS válido y el navegador lo tira: la letra propia nunca se aplicaba
+    var font = c.font ? "'" + c.font + "', sans-serif" : 'inherit';
+    // Con un fondo oscuro la letra es clara: los campos van con ese fondo y no en blanco, el dibujo de cada campo toma el color de
+    // la letra y los enlaces el del título si el del botón no se ve. Con los colores de siempre, todo queda igual
+    var field = contrast(v.text, '#FFFFFF') >= 3 ? '#fff' : v.background;
+    var icon = contrast('#222222', v.field_icon_bg) >= 3 ? '#222' : v.text;
+    var link = contrast(v.button, v.background) >= 3 ? v.button : v.title;
+    return '#nuviora-pedido .nvf,#nuviora-pedido .nvf-done{--nvf-field:' + field + ';--nvf-ico-ink:' + icon + ';--nvf-link:' + link + ';--nvf-title:' + v.title + ';--nvf-btn:' + v.button + ';--nvf-btn-text:' + v.button_text + ';--nvf-bg:' + v.background +
       ';--nvf-text:' + v.text + ';--nvf-label:' + v.label + ';--nvf-border:' + v.border + ';--nvf-ico:' + v.field_icon_bg + ';--nvf-on:' + v.offer_selected +
       ';--nvf-on-bg:' + v.offer_selected_bg + ';--nvf-badge:' + v.badge + ';--nvf-badge-text:' + v.badge_text + ';--nvf-sum:' + v.summary_bg +
       ';--nvf-exp:' + v.express_bg + ';--nvf-exp-border:' + v.express_border + ';--nvf-err:' + v.error + ';--nvf-radius:' + (c.radius || 10) + 'px;' +
-      'font-family:' + font + 'inherit;color:var(--nvf-text);background:var(--nvf-bg);box-sizing:border-box;width:100%;max-width:640px;margin:0 auto;padding:16px 0;line-height:1.35}' +
+      'font-family:' + font + ';color:var(--nvf-text);background:var(--nvf-bg);box-sizing:border-box;width:100%;max-width:640px;margin:12px auto 20px;padding:22px 18px;line-height:1.35;' +
+      // la tarjeta (dueño, 22/12/2026): en un teléfono viejo, sin color-mix, el borde de siempre y una sombra gris
+      'border:1px solid var(--nvf-border);border-radius:22px;box-shadow:0 1px 3px rgba(15,23,42,.08),0 12px 28px -8px rgba(15,23,42,.18)}' +
+      '@supports (color:color-mix(in srgb,red 10%,blue)){#nuviora-pedido .nvf,#nuviora-pedido .nvf-done{border-color:color-mix(in srgb,var(--nvf-title) 20%,var(--nvf-bg));' +
+      'box-shadow:0 1px 3px color-mix(in srgb,var(--nvf-title) 12%,transparent),0 12px 28px -8px color-mix(in srgb,var(--nvf-title) 30%,transparent)}}' +
       '#nuviora-pedido .nvf *{box-sizing:border-box;font-family:inherit}' +
-      '#nuviora-pedido .nvf-title{color:var(--nvf-title);font-weight:700;font-size:20px;text-align:center;margin:0 0 14px}' +
+      '#nuviora-pedido .nvf-title{color:var(--nvf-title);font-weight:800;font-size:22px;line-height:1.25;text-align:center;text-wrap:balance;margin:0 0 16px}' +
       '#nuviora-pedido .nvf-offers{display:flex;flex-direction:column;gap:12px;margin-bottom:16px}' +
       '#nuviora-pedido .nvf-offer{display:flex;align-items:center;gap:12px;border:1.5px solid var(--nvf-border);border-radius:var(--nvf-radius);padding:10px 12px;cursor:pointer;background:var(--nvf-bg)}' +
       '#nuviora-pedido .nvf-offer.is-on{border-color:var(--nvf-on);background:var(--nvf-on-bg);box-shadow:0 0 0 1px var(--nvf-on)}' +
@@ -637,11 +855,12 @@
       '#nuviora-pedido .nvf-row>label{color:var(--nvf-label);font-weight:600;font-size:15px}' +
       '#nuviora-pedido .nvf-row.no-label{grid-template-columns:1fr}' +
       '#nuviora-pedido .nvf-req{color:var(--nvf-err)}' +
-      '#nuviora-pedido .nvf-box{display:flex;border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);overflow:hidden;background:#fff}' +
+      '#nuviora-pedido .nvf-box{display:flex;border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);overflow:hidden;background:var(--nvf-field)}' +
       '#nuviora-pedido .nvf-ico{width:52px;flex:none;display:flex;align-items:center;justify-content:center;background:var(--nvf-ico)}' +
-      '#nuviora-pedido .nvf-ico svg{width:20px;height:20px;fill:#222}' +
+      '#nuviora-pedido .nvf-ico svg{width:20px;height:20px;fill:var(--nvf-ico-ink)}' +
       '#nuviora-pedido .nvf-box input,#nuviora-pedido .nvf-box select{flex:1;min-width:0;border:0;outline:0;padding:14px 16px;font-size:16px;color:var(--nvf-text);background:transparent;-webkit-appearance:none;appearance:none}' +
-      '#nuviora-pedido .nvf-box select{background-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%278%27%3E%3Cpath d=%27M1 1l5 5 5-5%27 fill=%27none%27 stroke=%27%23333%27 stroke-width=%272%27/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 14px center;padding-right:36px;cursor:pointer}' +
+      '#nuviora-pedido .nvf-box select{background-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%278%27%3E%3Cpath d=%27M1 1l5 5 5-5%27 fill=%27none%27 stroke=%27%23777%27 stroke-width=%272%27/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 14px center;padding-right:36px;cursor:pointer}' +
+      '#nuviora-pedido .nvf-box option,#nuviora-pedido .nvf-box optgroup{background-color:var(--nvf-field)}' +
       '#nuviora-pedido .nvf-box:focus-within{border-color:var(--nvf-btn);box-shadow:0 0 0 2px var(--nvf-btn)}' +
       '#nuviora-pedido .nvf-box.is-bad{border-color:var(--nvf-err)}' +
       '#nuviora-pedido .nvf-err{grid-column:2;color:var(--nvf-err);font-size:13px;margin-top:-6px;display:none}' +
@@ -670,7 +889,7 @@
       '#nuviora-pedido .nvf-msg{color:var(--nvf-err);font-size:14px;text-align:center;margin-top:10px}' +
       '#nuviora-pedido .nvf-foot{text-align:center;font-size:12.5px;font-weight:600;margin-top:14px;color:var(--nvf-label)}' +
       '#nuviora-pedido .nvf-hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}' +
-      '#nuviora-pedido .nvf-done{text-align:center;padding:28px 16px;border:1px solid var(--nvf-border);border-radius:var(--nvf-radius)}' +
+      '#nuviora-pedido .nvf-done{text-align:center;padding:28px 18px}' +
       '#nuviora-pedido .nvf-done h3{color:var(--nvf-title);font-size:21px;margin:0 0 10px}' +
       '#nuviora-pedido .nvf-done a{display:inline-block;margin-top:16px;background:#25D366;color:#fff;font-weight:800;padding:14px 22px;border-radius:999px;text-decoration:none}' +
       '#nuviora-pedido .nvf-done .nvf-done-sub{font-size:13.5px;color:var(--nvf-label);margin-top:10px}' +
@@ -695,7 +914,7 @@
       '#nuviora-pedido .nvf-company:focus-within{outline:2px solid var(--nvf-on);outline-offset:2px}' +
       '#nuviora-pedido .nvf-hint{font-size:12.5px;color:var(--nvf-label);margin:-6px 0 6px}' +
       '#nuviora-pedido .nvf-office-addr{font-size:12.5px;text-transform:uppercase;color:var(--nvf-label);margin:-4px 0 10px}' +
-      '#nuviora-pedido .nvf-link{background:none;border:0;padding:0;color:var(--nvf-btn);font-size:13px;font-weight:600;text-decoration:underline;cursor:pointer;margin:0 0 10px}' +
+      '#nuviora-pedido .nvf-link{background:none;border:0;padding:0;color:var(--nvf-link);font-size:13px;font-weight:600;text-decoration:underline;cursor:pointer;margin:0 0 10px}' +
       '#nuviora-pedido .nvf-pm{border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);background:var(--nvf-sum);padding:14px;margin:-6px 0 16px}' +
       '#nuviora-pedido .nvf-pm-title{font-weight:800;margin-bottom:8px}' +
       '#nuviora-pedido .nvf-pm-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--nvf-border)}' +
@@ -759,6 +978,8 @@
       // 2B (revisión): con el avance «① Tus datos ② Realiza tu pago» arriba, los títulos de siempre van sin su número
       '#nuviora-pedido form.nvf.is-two .nvf-step .nvf-step-n{display:none}' +
       '#nuviora-pedido .nvf-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}' +
+      '@media (max-width:480px){#nuviora-pedido .nvf{padding:18px 14px}#nuviora-pedido .nvf-title{font-size:21px}#nuviora-pedido .nvf-row{grid-template-columns:32% minmax(0,1fr);gap:10px}#nuviora-pedido .nvf-row.no-label,#nuviora-pedido .nvf-pm .nvf-row{grid-template-columns:minmax(0,1fr)}' +
+      '#nuviora-pedido .nvf-ico{width:40px}#nuviora-pedido .nvf-box input,#nuviora-pedido .nvf-box select{padding-left:10px;padding-right:8px}#nuviora-pedido .nvf-box select{padding-right:32px}}' +
       '@media (max-width:340px){#nuviora-pedido .nvf-row{grid-template-columns:1fr}#nuviora-pedido .nvf-err{grid-column:1}}' +
       (c.css || '');
   }
