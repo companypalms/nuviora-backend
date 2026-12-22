@@ -25,9 +25,8 @@ function readableAll(p) {
   assert.deepEqual(Object.keys(p).sort(), [...KEYS].sort());
   for (const k of KEYS) assert.match(p[k], /^#[0-9A-F]{6}$/, k);
   for (const back of [p.background, p.summary_bg, p.offer_selected_bg, p.express_bg]) {
-    for (const k of ['title', 'text', 'label', 'offer_selected']) assert.ok(c.contrast(p[k], back) >= 4.5, `${k} ${p[k]} sobre ${back}`);
+    for (const k of ['title', 'text', 'label', 'offer_selected', 'error']) assert.ok(c.contrast(p[k], back) >= 4.5, `${k} ${p[k]} sobre ${back}`);
   }
-  assert.ok(c.contrast(p.error, p.background) >= 4.5, 'los errores se leen');
   assert.ok(c.contrast(p.border, p.background) >= 1.4, `el borde ${p.border} se ve sobre ${p.background}`);
   assert.ok(c.contrast(p.button_text, p.button) >= 4.5);
   assert.ok(c.contrast(p.badge_text, p.badge) >= 4.5);
@@ -44,7 +43,6 @@ test('Cervimax: el azul de sus títulos y etiquetas, letra blanca en el botón, 
   assert.equal(r.colors.button, '#014A9A');
   assert.equal(r.colors.button_text, '#FFFFFF');
   assert.equal(r.colors.background, '#FFFFFF');
-  assert.equal(r.colors.error, '#D93025');
   assert.equal(r.font, 'Poppins');
   assert.equal(r.radius, 14);
   readableAll(r.colors);
@@ -120,7 +118,8 @@ test('la letra se lee de donde va el formulario; sin el bloque, la del body', ()
 function pageOf({ body = 'rgb(255, 255, 255)', section = 'rgba(0, 0, 0, 0)', boxes }) {
   const base = { visibility: 'visible', opacity: '1', color: 'rgb(34, 34, 34)', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', fontSize: '16px',
     fontWeight: '400', textDecorationLine: 'none', borderTopLeftRadius: '0px', borderTopWidth: '0px', fontFamily: 'Poppins' };
-  const box = ([tagName, className, said, width, height, css]) => ({ tagName, className, css: { ...base, ...css }, closest: () => null,
+  const box = ([tagName, className, said, width, height, css, href]) => ({ tagName, className, css: { ...base, ...css }, textContent: said, getAttribute: () => href,
+    closest(s) { return (s === 'a[href]' && href) || (s.startsWith('a,button') && /^(A|BUTTON)$/.test(tagName)) ? this : null; },
     getBoundingClientRect: () => ({ width, height }), firstChild: said ? { nodeType: 3, nodeValue: said, nextSibling: null } : null });
   const html = { css: base };
   const strip = box(['SECTION', '', '', 390, 900, { backgroundColor: section }]);
@@ -130,7 +129,8 @@ function pageOf({ body = 'rgb(255, 255, 255)', section = 'rgba(0, 0, 0, 0)', box
   return c.landingDesign(lookAt({ body: page, documentElement: html, getElementById: () => ({ parentElement: strip }) }, (x) => x.css));
 }
 const h2 = (color, tag = 'H2') => [tag, '', 'Descansa mejor desde la primera noche', 350, 70, { color, fontSize: '28px', fontWeight: '700' }];
-const cta = (backgroundColor, said = 'Pedir ahora') => ['A', 'btn', said, 340, 50, { color: 'rgb(255, 255, 255)', backgroundColor, borderTopLeftRadius: '10px' }];
+const cta = (backgroundColor, said = 'Pedir ahora', href = '#nuviora-pedido') => ['A', 'btn', said, 340, 50, { color: 'rgb(255, 255, 255)', backgroundColor, borderTopLeftRadius: '10px' }, href];
+const panel = (backgroundColor, color = 'rgb(255, 255, 255)') => ['DIV', '', 'Envío gratis y pagas al recibir en tu casa', 350, 100, { color, backgroundColor }];
 const badge = (backgroundColor, fontSize = '14px') => ['SPAN', 'tag', '-50% OFF', 90, 30, { color: 'rgb(255, 255, 255)', backgroundColor, fontSize, fontWeight: '700' }];
 
 test('el formulario en una franja azul de una página blanca, con un botón negro redondeado: tarjeta blanca, no negra', () => {
@@ -162,10 +162,58 @@ test('el verde de un botón de WhatsApp no es la marca, salvo que también sea e
     const write = cta(green, 'Escríbenos');
     assert.equal(pageOf({ boxes: [h2('rgb(92, 64, 51)'), write] }).colors.button, '#5C4033');
     assert.deepEqual(pageOf({ boxes: [h2('rgb(0, 0, 0)'), cta('rgb(17, 17, 17)'), write] }), { ok: false });
-    assert.deepEqual(pageOf({ boxes: [h2('rgb(0, 0, 0)'), h2('rgb(0, 0, 0)'), h2(green)] }), { ok: false });
+    // por el enlace, aunque no lo diga; y un botón con solo el ícono
+    for (const href of ['https://wa.me/58412', 'https://api.whatsapp.com/send?phone=58412', 'whatsapp://send']) {
+      assert.deepEqual(pageOf({ boxes: [h2('rgb(0, 0, 0)'), cta(green, 'Hablar con una asesora', href)] }), { ok: false });
+    }
+    if (green !== 'rgb(32, 200, 95)') {
+      assert.deepEqual(pageOf({ boxes: [h2('rgb(0, 0, 0)'), ['BUTTON', '', '', 60, 60, { backgroundColor: green }]] }), { ok: false });
+      assert.deepEqual(pageOf({ boxes: [h2('rgb(0, 0, 0)'), h2('rgb(0, 0, 0)'), h2(green)] }), { ok: false });
+    }
     assert.equal(pageOf({ boxes: [h2(green), cta('rgb(17, 17, 17)')] }).colors.button, c.toHex(c.parseColor(green)));
     assert.equal(pageOf({ boxes: [h2(green), h2(green), write] }).colors.button, c.toHex(c.parseColor(green)));
   }
+});
+
+test('títulos negros y botones de pedir verdes, también el de WhatsApp: ese verde, aunque haya rojo, azul o beige', () => {
+  const black = [h2('rgb(17, 17, 17)'), h2('rgb(17, 17, 17)'), h2('rgb(17, 17, 17)')];
+  const price = ['SPAN', 'price', '$28,00', 120, 40, { color: 'rgb(225, 29, 29)', fontSize: '28px', fontWeight: '700' }];
+  for (const hex of ['#22C55E', '#25D366', '#0B5D3B', '#0F8B7D']) {
+    const green = `rgb(${c.parseColor(hex).slice(0, 3).join(', ')})`;
+    const buttons = Array(3).fill(cta(green));
+    for (const more of [[], [price, badge('rgb(203, 26, 26)'), badge('rgb(203, 26, 26)')], [panel('rgb(29, 78, 216)')], Array(4).fill(panel('rgb(232, 201, 160)', 'rgb(17, 17, 17)')),
+      [cta('rgb(37, 211, 102)', 'Escríbenos por WhatsApp')]]) {
+      const r = pageOf({ boxes: [...black, ...buttons, ...more] });
+      assert.equal(r.colors?.button, hex);
+      readableAll(r.colors);
+    }
+  }
+});
+
+test('los botones deciden antes que las cajas, las etiquetas y los precios', () => {
+  for (const [body, cta1, boxed, want] of [['rgb(10, 25, 47)', 'rgb(255, 102, 0)', 'rgb(17, 45, 87)', '#FF6600'], ['rgb(26, 11, 46)', 'rgb(236, 72, 153)', 'rgb(59, 26, 94)', '#EC4899'],
+    ['rgb(6, 40, 28)', 'rgb(212, 175, 55)', 'rgb(14, 74, 52)', '#D4AF37'], ['rgb(10, 10, 10)', 'rgb(255, 214, 0)', 'rgb(74, 13, 13)', '#FFD600']]) {
+    const r = pageOf({ body, boxes: [h2('rgb(255, 255, 255)'), h2('rgb(255, 255, 255)'), ...Array(6).fill(cta(cta1)), ...Array(10).fill(panel(boxed))] });
+    assert.equal(r.colors.button, want);
+    readableAll(r.colors);
+  }
+  const red = 'rgb(225, 29, 29)';
+  const black = [h2('rgb(17, 17, 17)'), h2('rgb(17, 17, 17)')];
+  const price = ['SPAN', 'price', '$28,00', 120, 40, { color: red, fontSize: '28px', fontWeight: '700' }];
+  assert.equal(pageOf({ boxes: [...black, cta('rgb(37, 99, 235)'), cta('rgb(37, 99, 235)'), price, ...Array(6).fill(badge(red))] }).colors.button, '#2563EB');
+  assert.equal(pageOf({ boxes: [...black, cta('rgb(123, 44, 191)'), panel(red), price, badge(red)] }).colors.button, '#7B2CBF');
+  assert.equal(pageOf({ boxes: [...black, cta('rgb(211, 47, 47)'), ...Array(8).fill(panel('rgb(255, 224, 102)', 'rgb(17, 17, 17)'))] }).colors.button, '#D32F2F');
+  // sin color en los títulos ni en los botones, la etiqueta de la marca sí vale
+  assert.equal(pageOf({ boxes: [...black, ...Array(3).fill(badge('rgb(1, 74, 154)'))] }).colors.button, '#014A9A');
+});
+
+test('títulos gris pizarra y botones de color: el de los botones; un botón chico de otro color no le gana a los de la marca', () => {
+  const slate = Array(8).fill(h2('rgb(51, 65, 85)'));
+  for (const [rgb, hex] of [['rgb(249, 115, 22)', '#F97316'], ['rgb(37, 99, 235)', '#2563EB']]) {
+    assert.equal(pageOf({ boxes: [...slate, cta(rgb), cta(rgb)] }).colors.button, hex);
+  }
+  const small = ['BUTTON', '', 'Ver más', 90, 30, { color: 'rgb(255, 255, 255)', backgroundColor: 'rgb(217, 48, 37)' }];
+  assert.equal(pageOf({ boxes: [...slate, cta('rgb(51, 65, 85)'), cta('rgb(51, 65, 85)'), small] }).colors.button, '#334155');
 });
 
 test('rgba, transparentes y formatos nuevos: lo transparente no cuenta y lo raro no rompe', () => {

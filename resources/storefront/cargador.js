@@ -171,19 +171,20 @@
     var max = Math.max(c[0], c[1], c[2]), d = max - Math.min(c[0], c[1], c[2]);
     return d >= 30 && d / max >= 0.18 && lum(hex) <= 0.82;
   }
-  // Los verdes de WhatsApp (y los casi iguales): un botón para escribir no es el color de la marca
+  // Los verdes de WhatsApp: un botón para escribir no es el color de la marca (los que dicen que son de WhatsApp ya los salta
+  // look()). Casi exactos: un verde común de «Pedir ahora» (#22C55E) no es de estos
   function whatsappGreen(hex) {
     var a = parseColor(hex);
     return ['#25D366', '#128C7E', '#075E54'].some(function (x) {
       var b = parseColor(x);
-      return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) <= 40;
+      return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) <= 12;
     });
   }
   // samples: lo que se ve en la página, [{ kind: 'text' | 'fill', color, chars, size, weight, area, strong, place }]. El color principal:
   // el de marca que más se repite, contando más los títulos, los precios, los botones y las etiquetas. null = la página no tiene.
   // place: 'title', 'button' u 'other' (un precio, una etiqueta); sin él, lo que resalta es un título (letra) o un botón (fondo)
   function mainColor(samples) {
-    var groups = [], strong = 0, titles = 0;
+    var groups = [], strong = 0, titles = 0, buttons = 0;
     samples.forEach(function (s) {
       var c = parseColor(s.color);
       if (!c || c[3] < 0.5) return;
@@ -192,6 +193,7 @@
         : Math.min(s.chars || 0, 80) * Math.pow((s.size || 16) / 16, 2) * (s.weight >= 600 ? 1.5 : 1) * (s.strong ? 1.5 : 1);
       var place = s.place || (s.strong ? (s.kind === 'fill' ? 'button' : 'title') : 'other');
       if (place === 'title' && lum(hex) <= 0.82) titles += w;
+      if (place === 'button' && s.kind === 'fill' && lum(hex) <= 0.82) buttons += w;
       if (s.strong && lum(hex) <= 0.82) strong += w; // también los negros y los grises; lo casi blanco no
       if (!vivid(hex) && !(s.strong && soft(hex))) return;
       var g = groups.filter(function (x) { return x.hex === hex; })[0];
@@ -213,18 +215,21 @@
       g.main = g.title + g.button;
     });
     // un precio rojo suelto no es la marca: tiene que pesar algo al lado de los títulos y los botones. Un verde de WhatsApp solo
-    // cuenta si está en los títulos y en los botones, o si es el de la mayoría de los títulos
-    groups = groups.filter(function (g) { return g.total >= 15 && g.total >= strong * 0.05 && (!whatsappGreen(g.hex) || (g.title > 0 && (g.button > 0 || g.title >= titles * 0.5))); })
-      .sort(function (a, b) { return b.total - a.total || b.own - a.own; });
+    // cuenta si está en los títulos y en los botones, o si es el de la mayoría de los títulos o de los botones
+    groups = groups.filter(function (g) {
+      return g.total >= 15 && g.total >= strong * 0.05 && (!whatsappGreen(g.hex) || (g.title > 0 && (g.button > 0 || g.title >= titles * 0.5))
+        || (g.button > 0 && g.button >= buttons * 0.5));
+    }).sort(function (a, b) { return b.total - a.total || b.own - a.own; });
     if (!groups.length) return null;
-    // Entre uno vivo y uno apagado deciden los títulos y los botones (no los precios ni las etiquetas): gana el vivo si ahí pesa al
-    // menos la mitad que el apagado
-    var top = function (alive) {
-      return groups.filter(function (g) { return g.vivid === alive; }).sort(function (a, b) { return b.main - a.main || b.total - a.total || b.own - a.own; })[0];
-    };
-    var live = top(true), calm = top(false);
-    if (!live || !calm || !(live.main + calm.main)) return groups[0].hex;
-    return (live.main >= calm.main * 0.5 ? live : calm).hex;
+    // Deciden los títulos y los botones; los precios, las etiquetas y las cajas, solo si ningún color está ahí
+    var placed = groups.filter(function (g) { return g.main >= 15 && g.main >= (titles + buttons) * 0.05; })
+      .sort(function (a, b) { return b.main - a.main || b.total - a.total || b.own - a.own; });
+    if (!placed.length) return groups[0].hex;
+    var live = placed.filter(function (g) { return g.vivid; })[0], calm = placed.filter(function (g) { return !g.vivid; })[0];
+    if (!live || !calm) return placed[0].hex;
+    // Entre uno vivo y uno apagado gana el vivo si es el de la mayoría de los botones (títulos gris pizarra, botones naranja) o si
+    // pesa al menos la mitad que el apagado
+    return ((live.button > calm.button && live.button >= buttons * 0.5) || live.main >= calm.main * 0.5 ? live : calm).hex;
   }
   // El color, más oscuro o más claro solo lo necesario para leerse sobre todos esos fondos
   function readable(hex, backs, min) {
@@ -251,7 +256,7 @@
     var on = contrast('#FFFFFF', button) >= 4.5 ? '#FFFFFF' : contrast('#111111', button) >= 4.5 ? '#111111' : '#000000';
     return { title: title, button: button, button_text: on, background: bg, text: text, label: readable(mix(text, main, 0.3), backs, 4.5), border: border,
       field_icon_bg: tint(0.1), offer_selected: title, offer_selected_bg: tint(0.08), badge: button, badge_text: on, summary_bg: tint(0.05),
-      express_bg: tint(0.08), express_border: title, error: dark ? readable('#FF6B61', backs, 4.5) : '#D93025' };
+      express_bg: tint(0.08), express_border: title, error: readable(dark ? '#FF6B61' : '#D93025', backs, 4.5) };
   }
   // El fondo de la tarjeta: el de donde va el formulario, salvo que sea una franja del color de la marca (casi igual al principal,
   // o un color en una página clara): ahí va blanca, para que los campos, las cajas y el botón se distingan
@@ -272,6 +277,14 @@
     list.forEach(function (x) { sum[x[0]] = (sum[x[0]] || 0) + x[1]; if (best === null || sum[x[0]] > sum[best]) best = String(x[0]); });
     return best;
   }
+  // Un botón para escribir por WhatsApp (por su enlace o por lo que dice), o algo de adentro: su verde no es de la marca
+  function isChat(e) {
+    var link = e.closest('a[href]');
+    if (link && /(^|\/\/|\.)(wa\.me|wa\.link|whatsapp\.com)\/|^whatsapp:/i.test(link.getAttribute('href'))) return true;
+    var b = e.closest('a,button,[role="button"],[class*="btn" i],[class*="button" i]');
+    var said = b ? String(b.textContent || '').trim() : '';
+    return said.length <= 60 && /whats\s?app|escr[ií]benos/i.test(said);
+  }
   // Mira la página ya cargada: solo colores, letra y esquinas; nunca lo que dice ni nada de quien la abre
   function look() {
     var samples = [], inks = [], radii = [], panels = [];
@@ -288,7 +301,7 @@
     var all = document.body.querySelectorAll('*');
     for (var i = 0; i < all.length && i < 6000; i++) {
       var e = all[i];
-      if (e.closest(NOT_LANDING)) continue;
+      if (e.closest(NOT_LANDING) || isChat(e)) continue;
       var r = e.getBoundingClientRect();
       if (r.width < 4 || r.height < 4) continue;
       var c = getComputedStyle(e);
@@ -296,7 +309,8 @@
       var said = '';
       for (var k = e.firstChild; k; k = k.nextSibling) if (k.nodeType === 3) said += k.nodeValue;
       var chars = (said.match(/[A-Za-z0-9\u00C0-\u024F]/g) || []).length; // las estrellas de las reseñas no cuentan
-      var button = /^(button|input)$/i.test(e.tagName) || /(^|[\s_-])(btn|button)/i.test(String(e.className));
+      // un botón con algo escrito: las flechas, los puntos y los íconos sueltos no dicen de qué color son los de pedir
+      var button = (/^(button|input)$/i.test(e.tagName) || /(^|[\s_-])(btn|button)/i.test(String(e.className))) && /[A-Za-z\u00C0-\u024F]/.test(e.textContent || e.value || '');
       var size = parseFloat(c.fontSize) || 16, weight = parseInt(c.fontWeight, 10) || 400, area = r.width * r.height;
       // un precio o un descuento («$28», «-50% OFF»: con números y sin palabras) no es un título, aunque sea grande
       var price = /price|precio/i.test(String(e.className)) || (/\d/.test(said) && !/[A-Za-z\u00C0-\u024F]{4}/.test(said));
@@ -307,11 +321,11 @@
         var ink = parseColor(c.color);
         if (ink && ink[3] === 1 && size >= 13 && size <= 20 && !vivid(toHex(ink))) inks.push([toHex(ink), Math.min(chars, 200)]);
       }
-      // el fondo, también el primero de un degradado
+      // el fondo, también el primero de un degradado. Resaltan los botones y las etiquetas chicas; una caja con texto, no
       var fill = parseColor(c.backgroundColor);
       if (!fill || fill[3] < 0.5) fill = parseColor((/gradient/.test(c.backgroundImage) && /rgba?\([^)]*\)/.exec(c.backgroundImage) || [])[0]);
       var solid = !!fill && fill[3] >= 0.5;
-      if (solid) samples.push({ kind: 'fill', color: toHex(fill), area: area, place: place, strong: button || (chars > 0 && area < 40000) });
+      if (solid) samples.push({ kind: 'fill', color: toHex(fill), area: area, place: place, strong: button || (chars > 0 && area < 6000) });
       // las esquinas y el fondo de las cajas (no de las píldoras ni de los círculos)
       var round = Math.round(parseFloat(c.borderTopLeftRadius) || 0);
       if (round >= 4 && round <= 30 && round < Math.min(r.width, r.height) / 2 - 1 && area > 6000 && (solid || parseFloat(c.borderTopWidth) > 0)) {
