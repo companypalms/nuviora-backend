@@ -27,6 +27,9 @@ final class StorefrontRules
 {
     public const SETTING = 'storefront_form';
 
+    /** El formulario por tienda: las otras tiendas van en su propia fila, que una versión anterior no conoce y por eso no borra. */
+    public const STORES_SETTING = 'storefront_stores';
+
     public const CONTENT_FORMATS = ['shopify' => 'shopify_{REGION}_{producto}_{variante}', 'product' => '{producto}', 'variant' => '{variante}'];
 
     /** El mensaje de WhatsApp del dueño en Releasit (19/11). */
