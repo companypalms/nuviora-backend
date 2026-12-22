@@ -125,7 +125,7 @@ final class PieceOrder
     }
 
     /** "UGC", "testimonio", "animación con IA"; null si no se sabe cuál se pidió. */
-    private static function styleName(?string $style): ?string
+    public static function styleName(?string $style): ?string
     {
         $label = $style === 'otro' ? null : PieceRules::formatLabel($style);
 

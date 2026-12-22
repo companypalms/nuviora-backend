@@ -13,6 +13,7 @@ use App\Services\Meta\Queue\EditorFacts;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Meta\Queue\EditorTeam;
 use App\Services\Meta\Queue\EditorWork;
+use App\Services\Meta\Queue\PieceChecks;
 use App\Services\Meta\Queue\PieceDrafts;
 use App\Services\Meta\Queue\QueueProposer;
 use App\Services\Metrics\Period;
@@ -140,6 +141,10 @@ class EditorQueueController extends Controller
             'pieces.*.reference_id' => 'nullable|integer',
             'pieces.*.hook' => 'nullable|string|max:300',
             'pieces.*.style' => 'nullable|string|max:30', // .133: el formato de cada pieza (EditorWork lo revisa)
+            // Lo que contestó de su checklist (PieceChecks)
+            'pieces.*.points' => 'nullable|array',
+            'pieces.*.points.*.state' => 'required|in:ok,note',
+            'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
         ], [
             'concept.required' => 'Escribe el concepto del batch.',
             'angle.required' => 'Escribe el ángulo que usaste.',
@@ -184,6 +189,9 @@ class EditorQueueController extends Controller
             'pieces.*.source' => 'nullable|string|in:reference,own,iteration',
             'pieces.*.reference_id' => 'nullable|integer',
             'pieces.*.style' => 'nullable|string|max:30',
+            'pieces.*.points' => 'sometimes|nullable|array',
+            'pieces.*.points.*.state' => 'required|in:ok,note',
+            'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
         ]);
 
         return response()->json(['saved' => $work->saveDraft($batch, $request->user(), $data)]);

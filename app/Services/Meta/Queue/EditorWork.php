@@ -248,6 +248,9 @@ class EditorWork
             $sourceOf = fn (CreativeBatchPiece $p) => $batch->iteratesId() ? 'iteration' : (($given->get($p->id)['source'] ?? null) ?: $p->source);
             $refOf = fn (CreativeBatchPiece $p) => $sourceOf($p) === 'reference' ? ((int) ($given->get($p->id)['reference_id'] ?? 0) ?: (int) $p->source_reference_id) : null;
             $refs = \App\Models\CreativeReference::whereIn('id', $pieces->map($refOf)->filter()->values())->get()->keyBy('id');
+            // La checklist (PieceChecks): solo la llevan los archivos nuevos
+            $lists = PieceChecks::on() ? PieceChecks::lists($batch->load('pieces'), self::angleName($batch), self::who($actor)['role'] === EditorRules::LEADER) : [];
+            $checks = [];
             $errors = [];
             if ($given->keys()->diff($pieces->pluck('id'))->isNotEmpty()) {
                 $errors['pieces'] = 'Hay piezas que no son de este encargo: vuelve a abrirlo.';
@@ -273,6 +276,22 @@ class EditorWork
                 } elseif ($source === 'iteration' && !$batch->iteratesId()) {
                     $errors["pieces.{$i}.source"] = "{$name}: este encargo no es la iteración de un ganador: elige una referencia o «Idea propia».";
                 }
+                $file = $ready->get($fileOf($p));
+                $link = trim((string) ($g['link'] ?? ''));
+                if ($lists === [] || ($files ? !$file || (int) $file->id === (int) $p->file_id : $link === trim((string) $p->link))) {
+                    continue; // no cambió: sigue con lo que ya se había contestado
+                }
+                $draft = PieceDrafts::rowOf($batch, (int) $p->id, $file?->id);
+                if (PieceChecks::before($files ? $file->created_at : $draft?->created_at)) {
+                    continue; // se subió antes de que existiera la checklist
+                }
+                $kind = ($files ? \App\Services\Files\StoredFileRules::type($file->mime) === 'image' : ($g['style'] ?? null) === 'imagen') ? 'image' : 'video';
+                $check = PieceChecks::answered($lists[$p->id][$kind], $source, $g['points'] ?? ((int) $draft?->editor_id === (int) $actor->id ? $draft->points : null));
+                if ($check['problem'] !== null) {
+                    $errors["pieces.{$i}.points"] = "{$name}: {$check['problem']}";
+                }
+                $checks[$p->id] = ['kind' => $kind, 'points' => $check['points'],
+                    'asked' => ['test' => $p->test ?: $batch->kind, 'iterates' => $batch->iteratesId(), 'style' => $p->asked_style, 'angle' => $batch->angle_code]];
             }
             if ($errors) {
                 throw ValidationException::withMessages($errors);
@@ -300,7 +319,7 @@ class EditorWork
             $batch->forceFill(['status' => $own ? 'bank' : 'review', 'status_at' => $now, 'status_by' => $actor->id,
                 'started_at' => $batch->started_at ?? $now, 'delivered_at' => $batch->delivered_at ?? $now])->save();
 
-            PieceDrafts::delivered($batch, $delivery->version, $rows);
+            PieceDrafts::delivered($batch, $delivery->version, $rows, $checks, $actor);
 
             return $delivery;
         });
@@ -423,13 +442,14 @@ class EditorWork
         $uploads = FileStore::on();
         // Lo que quien mira ya subió y eligió en lo suyo, sin entregar todavía
         $drafts = PieceDrafts::of($batches, $who);
+        $checklist = PieceChecks::on();
 
         // .69: el editor no ve precios ni montos en ningún texto (la ficha, la oferta, lo que escribió la IA, la referencia)
         $clean = fn (?string $v) => QueueRules::withoutPrices($v);
         // .139: lo de los productos Regulares va después de lo de los Buenos (a igual fecha); el líder ve por qué, sin números
         $ranks = ProductWorthBoard::ranks();
 
-        return self::sorted($batches, $ranks)->map(function (CreativeBatch $b) use ($angles, $refs, $scripts, $profiles, $who, $clean, $allAngles, $photos, $strategy, $pieceFiles, $uploads, $ranks, $drafts) {
+        return self::sorted($batches, $ranks)->map(function (CreativeBatch $b) use ($angles, $refs, $scripts, $profiles, $who, $clean, $allAngles, $photos, $strategy, $pieceFiles, $uploads, $ranks, $drafts, $checklist) {
             $task = self::task($b, $angles["{$b->product_id}:{$b->angle_code}"] ?? null);
             // .128: en una variación de las reglas, el editor y el líder leen la hipótesis fija (BatchTask), no la de la IA
             $plain = $b->source === 'rules' && $b->kind === 'iteration';
@@ -473,6 +493,11 @@ class EditorWork
             $out['pieces'] = self::withOrders($out['pieces'], $b, $out['angle_name']);
             $out['pieces'] = array_map(fn (array $p) => $p + ['draft' => $drafts[$b->id]['pieces'][$p['id']] ?? null], $out['pieces']);
             $out['draft'] = $drafts[$b->id]['general'] ?? null;
+            // Lo que se revisa antes de entregar, solo para quien la va a entregar
+            if ($checklist && $out['can']['deliver']) {
+                $lists = PieceChecks::lists($b, $out['angle_name'], $who['role'] === EditorRules::LEADER);
+                $out['pieces'] = array_map(fn (array $p) => $p + ['checklist' => $lists[$p['id']] ?? null], $out['pieces']);
+            }
 
             return $out + ['brief' => QueueRules::brief($out)];
         })->values()->all();
@@ -508,6 +533,17 @@ class EditorWork
         $code = str_contains((string) $c->tracking_id, ':') ? substr((string) $c->tracking_id, strpos((string) $c->tracking_id, ':') + 1) : $c->tracking_id;
 
         return ($c->label ?: $code ?: $c->creative_code) ?: null;
+    }
+
+    /** ¿Alguien lo tiene que revisar? El líder, o el dueño cuando ya llegó a la banca. */
+    private static function reviewing(CreativeBatch $b): bool
+    {
+        return $b->status === 'review' || ($b->status === 'bank' && $b->owner_review === 'pending');
+    }
+
+    private static function angleName(CreativeBatch $b): ?string
+    {
+        return $b->angle_code ? AdAngle::where('product_id', $b->product_id)->where('code', $b->angle_code)->value('name') : null;
     }
 
     /** `.99`: qué hay que hacer en el encargo (BatchTask), con lo que ya trae. */
@@ -587,6 +623,8 @@ class EditorWork
             'by' => $b->sentBackUser ? self::name($b->sentBackUser) : null,
             'editor_id' => $b->sent_back_editor_id, 'editor' => $b->sentBackEditor ? self::name($b->sentBackEditor) : null,
         ] : null;
+        // Lo que avisó el editor de cada pieza, para quien la revisa
+        $alerts = self::reviewing($b) && in_array($who['role'], [EditorRules::LEADER, 'Admin'], true) ? PieceChecks::alertsOf($b) : null;
         $redone = $sent !== null && $b->deliveries->contains(fn (CreativeBatchDelivery $d) => $d->created_at > $b->sent_back_at);
 
         return [
@@ -608,7 +646,7 @@ class EditorWork
                 'concept' => $d->concept, 'angle' => $d->angle, 'notes' => $d->notes,
                 'pieces' => array_map(fn ($p) => $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
                     'source_label' => ReferenceLibrary::SOURCES[$p['source'] ?? ''] ?? null,
-                    'style_label' => PieceRules::formatLabel($p['style'] ?? null)], (array) $d->pieces), // .133: el formato que eligió
+                    'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []), (array) $d->pieces), // .133: el formato que eligió
                 'review' => $d->review, 'review_label' => self::REVIEWS[$d->review] ?? $d->review, 'reviewed_by' => $d->reviewer ? self::name($d->reviewer) : null,
                 'reviewed_at' => $d->reviewed_at?->toIso8601String(), 'comment' => $d->comment,
             ])->values()->all(),
@@ -650,8 +688,7 @@ class EditorWork
     public static function iteration(CreativeBatch $b): ?array
     {
         // .219: y mientras espera la revisión del dueño en la banca
-        $reviewing = in_array($b->status, ['approved', 'production', 'review'], true) || ($b->status === 'bank' && $b->owner_review === 'pending');
-        if (!$b->reference_creative_id || !$reviewing) {
+        if (!$b->reference_creative_id || !(in_array($b->status, ['approved', 'production'], true) || self::reviewing($b))) {
             return null;
         }
         $creative = MetaCreative::find($b->reference_creative_id, ['id', 'label', 'creative_code', 'tracking_id', 'angle_code']);

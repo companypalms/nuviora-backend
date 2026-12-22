@@ -17,6 +17,7 @@ use App\Services\Files\R2Store;
 use App\Services\Files\SigV4;
 use App\Services\Files\StoredFileRules;
 use App\Services\Files\Uploads;
+use App\Services\Meta\Decisions\DecisionSettings;
 use App\Services\Meta\Products\ProductModes;
 use App\Services\Meta\Products\ProductProfileRules;
 use App\Services\Meta\Queue\BatchQueue;
@@ -530,6 +531,192 @@ describe('Las entregas con archivo', function () {
             ($this->hand)([['id' => 21, 'file_id' => $a->id, 'style' => 'ugc'], ['id' => 22, 'file_id' => ($this->send)(22)->id, 'style' => 'ugc']]);
 
             expect(CreativeBatch::find(1)->status)->toBe('review');
+        });
+    });
+
+    describe('La checklist', function () {
+        beforeEach(function () {
+            Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
+            (require database_path('migrations/2026_12_22_300000_create_creative_piece_checks_table.php'))->up();
+            Schema::table('creative_batch_pieces', fn ($t) => $t->string('asked_style')->nullable());
+            foreach (['up', 'up'] as $run) {
+                (require database_path('migrations/2026_12_22_400000_add_checklist_to_creative_piece_checks.php'))->{$run}(); // se puede correr dos veces
+            }
+            DB::table('ad_angles')->insert(['product_id' => 5, 'code' => 'POSP', 'name' => 'Posparto']);
+            DB::table('creative_batches')->update(['kind' => 'new_concept']);
+            DB::table('roles')->insert(['id' => 3, 'description' => 'Editor líder']);
+            DB::table('users')->insert(['id' => 12, 'names' => 'Luz', 'role_id' => 3]);
+            $this->send = function (int $pieceId, int $userId = 10, string $mime = 'video/mp4', string $content = 'video'): StoredFile {
+                $start = (new EditorWork())->uploadPiece(CreativeBatch::find(1), CreativeBatchPiece::find($pieceId), User::find($userId), $mime === 'video/mp4' ? 'final.mp4' : 'final.png', $mime, strlen($content));
+                $this->call('PUT', $start['upload']['url'], [], [], [], ['CONTENT_TYPE' => $mime], $content)->assertNoContent();
+                Sanctum::actingAs(User::find($userId));
+                $this->postJson("/api/editor/files/{$start['file']['id']}/confirm")->assertOk();
+
+                return StoredFile::find($start['file']['id']);
+            };
+            $this->all = fn (string $kind = 'video', array $change = []) => array_replace(array_fill_keys($kind === 'image'
+                ? ['orden', 'angulo', 'producto', 'informacion', 'ajeno', 'legible', 'limpia']
+                : ['orden', 'hook', 'angulo', 'producto', 'informacion', 'convence', 'aida', 'ajeno', 'tomas', 'ritmo', 'subtitulos', 'voz', 'musica', 'visto'], ['state' => 'ok']), $change);
+            $this->pick = function (int $pieceId, ?array $points, int $userId = 10) {
+                Sanctum::actingAs(User::find($userId));
+
+                return $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => $pieceId, 'style' => 'ugc', 'source' => 'reference', 'reference_id' => 7, 'points' => $points]]]);
+            };
+            DB::table('creative_references')->insert(['id' => 7, 'number' => 7]);
+            // Entregar con lo que ya se guardó (sin mandar la lista otra vez), o con la que venga en cada pieza
+            $this->hand = fn (array $pieces, int $userId = 10) => (new EditorWork())->deliver(CreativeBatch::find(1), User::find($userId), ['concept' => 'C', 'angle' => 'POSP', 'notes' => null,
+                'pieces' => array_map(fn ($p) => $p + ['style' => 'ugc', 'source' => 'reference', 'reference_id' => 7], $pieces)]);
+            $this->errors = function (callable $do): array {
+                try {
+                    $do();
+                } catch (ValidationException $e) {
+                    return array_map(fn ($m) => $m[0], $e->errors());
+                }
+
+                return [];
+            };
+            $this->back = function () {
+                DB::table('creative_batch_deliveries')->update(['review' => 'returned']);
+                DB::table('creative_batches')->update(['status' => 'production']);
+            };
+            $this->alerts = fn (string $role, int $id) => array_map(fn ($p) => $p['alerts'] ?? null,
+                EditorWork::fields(CreativeBatch::with(['pieces', 'deliveries'])->find(1), ['id' => $id, 'role' => $role])['deliveries'][0]['pieces']);
+        });
+
+        it('sin la lista no se entrega, y dice cuánto falta de cada pieza', function () {
+            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+            ($this->pick)(21, array_slice(($this->all)(), 0, 11))->assertOk();
+            $errors = ($this->errors)(fn () => ($this->hand)([['id' => 21, 'file_id' => $a->id], ['id' => 22, 'file_id' => $b->id]]));
+
+            expect($errors)->toBe(['pieces.0.points' => 'C0457: faltan 3 puntos de su lista.',
+                'pieces.1.points' => 'C0458: faltan 14 puntos de su lista. Si no la ves, recarga la página: lo que subiste sigue ahí.'])
+                ->and(CreativeBatch::find(1)->status)->toBe('production')->and(DB::table('creative_batch_deliveries')->count())->toBe(0);
+        });
+
+        it('avisar sin decir por qué no alcanza; con el porqué se entrega y le sale a quien revisa, lo grave primero', function () {
+            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+            ($this->pick)(22, ($this->all)());
+            ($this->pick)(21, ($this->all)('video', ['ritmo' => ['state' => 'note', 'reason' => 'no'], 'producto' => ['state' => 'note', 'reason' => 'La faja se ve más clara']]));
+            $go = fn () => ($this->hand)([['id' => 21, 'file_id' => $a->id], ['id' => 22, 'file_id' => $b->id]]);
+            expect(($this->errors)($go))->toBe(['pieces.0.points' => 'C0457: cuenta por qué en «Ninguna toma pasa de 3 segundos sin un cambio» (10 letras o más).']);
+
+            ($this->pick)(21, ($this->all)('video', ['ritmo' => ['state' => 'note', 'reason' => 'La demostración dura 5 segundos'], 'producto' => ['state' => 'note', 'reason' => 'La faja se ve más clara']]));
+            $go();
+            expect(CreativeBatch::find(1)->status)->toBe('review')
+                ->and(($this->alerts)('Editor líder', 12))->toBe([[
+                    ['point' => 'producto', 'label' => 'El producto', 'grave' => true, 'reason' => 'La faja se ve más clara'],
+                    ['point' => 'ritmo', 'label' => 'El ritmo', 'grave' => false, 'reason' => 'La demostración dura 5 segundos'],
+                ], []])
+                ->and(($this->alerts)('Admin', 1)[0])->toHaveCount(2)
+                ->and(($this->alerts)('Editor de video', 11))->toBe([null, null]); // otro editor no lo ve
+            $row = CreativePieceCheck::where('stored_file_id', $a->id)->first();
+            expect($row->kind)->toBe('video')->and($row->asked)->toMatchArray(['angle' => 'POSP'])->and($row->points)->toHaveCount(14);
+        });
+
+        it('la lista que va en la misma entrega vale, aunque el borrador no se haya guardado', function () {
+            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+            CreativePieceCheck::query()->delete();
+            ($this->hand)([['id' => 21, 'file_id' => $a->id, 'points' => ($this->all)('video', ['voz' => ['state' => 'note', 'reason' => 'Tiene acento colombiano']])], ['id' => 22, 'file_id' => $b->id, 'points' => ($this->all)()]]);
+
+            expect(CreativePieceCheck::whereNotNull('delivered_at')->count())->toBe(2)->and(($this->alerts)('Admin', 1)[0][0]['reason'])->toBe('Tiene acento colombiano');
+        });
+
+        it('en una imagen, la lista de imagen, aunque se haya pedido un video', function () {
+            [$a, $b] = [($this->send)(21, 10, 'image/png', 'foto'), ($this->send)(22)];
+            ($this->pick)(22, ($this->all)());
+            ($this->pick)(21, ($this->all)('image'));
+            ($this->hand)([['id' => 21, 'file_id' => $a->id], ['id' => 22, 'file_id' => $b->id]]);
+
+            expect(CreativePieceCheck::where('stored_file_id', $a->id)->first())->kind->toBe('image')->points->toHaveCount(7);
+        });
+
+        it('con «Idea propia» no se pregunta por el hook de la referencia', function () {
+            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+            $points = array_diff_key(($this->all)(), ['hook' => 1]);
+            $own = fn ($id, $file) => ['id' => $id, 'file_id' => $file->id, 'source' => 'own', 'reference_id' => null, 'points' => $points];
+            ($this->hand)([$own(21, $a), $own(22, $b)]);
+
+            expect(CreativeBatch::find(1)->status)->toBe('review');
+        });
+
+        it('se lo devuelven: la lista es solo de la pieza que cambió, y lo avisado de la otra sigue', function () {
+            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+            ($this->hand)([['id' => 21, 'file_id' => $a->id, 'points' => ($this->all)('video', ['musica' => ['state' => 'note', 'reason' => 'No encontré una libre de derechos']])], ['id' => 22, 'file_id' => $b->id, 'points' => ($this->all)()]]);
+            ($this->back)();
+            $c = ($this->send)(22, 10, 'video/mp4', 'corregido');
+            $go = fn (array $points = []) => ($this->hand)([['id' => 21], ['id' => 22, 'file_id' => $c->id] + $points]);
+            expect(($this->errors)($go))->toHaveKeys(['pieces.1.points'])->not->toHaveKeys(['pieces.0.points']);
+
+            $go(['points' => ($this->all)()]);
+            expect(($this->alerts)('Editor líder', 12))->toBe([[['point' => 'musica', 'label' => 'La música', 'grave' => false, 'reason' => 'No encontré una libre de derechos']], []]);
+        });
+
+        it('otro archivo antes de entregar: se conserva lo contestado, menos haberlo visto completo', function () {
+            ($this->send)(21);
+            ($this->pick)(21, ($this->all)());
+            ($this->send)(21, 10, 'video/mp4', 'otro');
+            $points = PieceDrafts::of(CreativeBatch::with(['pieces', 'deliveries'])->get(), ['id' => 10, 'role' => 'Editor de video'])[1]['pieces'][21]['points'];
+
+            expect($points)->toHaveCount(13)->not->toHaveKey('visto');
+        });
+
+        it('el encargo pasa a otra persona: encuentra el archivo, pero la lista la llena ella', function () {
+            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+            ($this->pick)(21, ($this->all)());
+            ($this->pick)(22, ($this->all)());
+            DB::table('creative_batches')->update(['editor_id' => 11]);
+            $draft = fn () => PieceDrafts::of(CreativeBatch::with(['pieces', 'deliveries'])->get(), ['id' => 11, 'role' => 'Editor de video'])[1]['pieces'][21];
+            expect($draft()['file']['id'])->toBe($a->id)->and($draft()['points'])->toBe([]);
+            expect(($this->errors)(fn () => ($this->hand)([['id' => 21, 'file_id' => $a->id], ['id' => 22, 'file_id' => $b->id]], 11)))->toHaveCount(2);
+
+            // Elige algo sin tocar la lista: la de la persona anterior no vuelve
+            Sanctum::actingAs(User::find(11));
+            $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => 21, 'style' => 'testimonio']]])->assertOk();
+            expect($draft()['points'])->toBe([]);
+            ($this->pick)(21, ['orden' => ['state' => 'ok']], 11)->assertOk();
+            expect($draft()['points'])->toBe(['orden' => ['state' => 'ok']]);
+        });
+
+        it('lo que se subió antes de esta versión, y con el interruptor apagado, se entrega como siempre', function () {
+            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+            $go = fn () => ($this->hand)([['id' => 21, 'file_id' => $a->id], ['id' => 22, 'file_id' => $b->id]]);
+            DB::table('stored_files')->where('id', $a->id)->update(['created_at' => now()->subDay()]);
+            expect(($this->errors)($go))->toHaveKeys(['pieces.1.points'])->not->toHaveKeys(['pieces.0.points']);
+            expect(PieceDrafts::of(CreativeBatch::with(['pieces', 'deliveries'])->get(), ['id' => 10, 'role' => 'Editor de video'])[1]['pieces'])
+                ->{21}->before->toBeTrue()->{22}->before->toBeFalse();
+
+            (new DecisionSettings())->save(['piece_checklist' => false]);
+            $go();
+            expect(CreativeBatch::find(1)->status)->toBe('review')->and(DB::table('creative_piece_alerts')->count())->toBe(0);
+        });
+
+        it('lo del líder también la lleva, y pasa directo a la banca con lo que avisó', function () {
+            DB::table('creative_batches')->update(['editor_id' => 12]);
+            [$a, $b] = [($this->send)(21, 12), ($this->send)(22, 12)];
+            expect(($this->errors)(fn () => ($this->hand)([['id' => 21, 'file_id' => $a->id], ['id' => 22, 'file_id' => $b->id]], 12)))->toHaveCount(2);
+            ($this->hand)([['id' => 21, 'file_id' => $a->id, 'points' => ($this->all)('video', ['aida' => ['state' => 'note', 'reason' => 'Le falta el llamado a comprar']])], ['id' => 22, 'file_id' => $b->id, 'points' => ($this->all)()]], 12);
+
+            expect(CreativeBatch::find(1)->status)->toBe('bank')->and(DB::table('creative_piece_alerts')->first())->point->toBe('aida')->level->toBe('grave');
+        });
+
+        it('con Drive también, y si el enlace no cambió no se pide otra vez', function () {
+            config(['files.driver' => 'off']);
+            $link = fn (string $id) => "https://drive.google.com/file/d/{$id}aaaaaaaaaaaaaaaaaaaaaaaaa/view";
+            $go = fn (array $a, array $b) => ($this->hand)([['id' => 21, 'link' => $link('A')] + $a, ['id' => 22, 'link' => $link('B'), 'style' => 'imagen'] + $b]);
+            expect(($this->errors)(fn () => $go([], [])))->toHaveCount(2);
+            $go(['points' => ($this->all)('video', ['voz' => ['state' => 'note', 'reason' => 'Suena un poco bajita']])], ['points' => ($this->all)('image')]);
+            expect(($this->alerts)('Admin', 1)[0])->toHaveCount(1);
+
+            ($this->back)();
+            $go([], []);
+            expect(CreativeBatch::find(1)->status)->toBe('review')->and(($this->alerts)('Admin', 1)[0])->toHaveCount(1);
+        });
+
+        it('una respuesta que no existe no se guarda', function () {
+            ($this->send)(21);
+            ($this->pick)(21, ['orden' => ['state' => 'aprobado']])->assertStatus(422);
+            ($this->pick)(21, ['orden' => ['state' => 'ok'], 'inventado' => ['state' => 'ok']])->assertOk();
+            expect(CreativePieceCheck::first()->points)->toBe(['orden' => ['state' => 'ok']]);
         });
     });
 

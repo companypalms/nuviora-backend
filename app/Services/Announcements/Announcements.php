@@ -39,7 +39,13 @@ final class Announcements
         'novedades-230' => ['Agencia'],
         // .231: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su nombre y «Sin devolver, no sale»)
         'novedades-231' => ['Agencia'],
+        // La checklist antes de entregar (PLAN-CALIDAD-DE-CREATIVOS, paso 4): una para cada rol, porque les cambia distinto
+        'novedades-276-editor' => [EditorRules::EDITOR],
+        'novedades-276-lider' => [EditorRules::LEADER],
     ];
+
+    /** Los que cuentan un cambio, no cómo se trabaja: a quien entra a trabajar después de esa fecha no le salen (le basta la guía). */
+    public const ONLY_BEFORE = ['novedades-276-editor' => '2026-12-24', 'novedades-276-lider' => '2026-12-24'];
 
     /**
      * La guía encima de la pantalla de verdad: cada parada con su clave y sus roles (el texto y lo que señala, en el panel:
@@ -48,7 +54,9 @@ final class Announcements
     public const GUIDES = [
         'guia-entregar-subir' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-checklist' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-boton' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-revisar-avisos' => [EditorRules::LEADER],
         'guia-revisar-mirar' => [EditorRules::LEADER],
         'guia-revisar-decidir' => [EditorRules::LEADER],
         'guia-revisar-cerrar' => [EditorRules::LEADER],
@@ -58,6 +66,13 @@ final class Announcements
     public static function forRole(?string $role): array
     {
         return self::keysFor(self::LIST, $role);
+    }
+
+    /** Los de esa persona: los de su rol, sin los que son de antes de que entrara a trabajar. */
+    public static function forUser(User $user): array
+    {
+        return array_values(array_filter(self::forRole($user->role?->description), fn (string $key) => !isset(self::ONLY_BEFORE[$key])
+            || $user->created_at === null || $user->created_at->lt(self::ONLY_BEFORE[$key])));
     }
 
     private static function keysFor(array $list, ?string $role): array
@@ -72,7 +87,7 @@ final class Announcements
      */
     public static function pending(User $user): array
     {
-        return self::unread($user, self::forRole($user->role?->description));
+        return self::unread($user, self::forUser($user));
     }
 
     /** Las paradas de la guía que esa persona todavía no vio, en orden (vacío para los demás roles o sin la tabla). */
@@ -98,7 +113,7 @@ final class Announcements
      */
     public static function markRead(User $user, string $key): ?Carbon
     {
-        if (!in_array($key, self::keysFor(self::LIST + self::GUIDES, $user->role?->description), true) || !self::ready()) {
+        if (!in_array($key, [...self::forUser($user), ...self::keysFor(self::GUIDES, $user->role?->description)], true) || !self::ready()) {
             return null; // .225: sin la tabla (la migración todavía no corrió) tampoco se guarda, sin error
         }
         DB::table('announcement_reads')->insertOrIgnore(['user_id' => $user->id, 'key' => $key, 'read_at' => now()]);
@@ -118,7 +133,7 @@ final class Announcements
     {
         $latest = [];
         foreach ($users as $user) {
-            $keys = self::forRole($user->role?->description);
+            $keys = self::forUser($user);
             if ($keys !== [] && $user->deactivated_at === null) {
                 $latest[$user->id] = end($keys);
             }
