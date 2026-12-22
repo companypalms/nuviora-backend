@@ -80,6 +80,13 @@
 - En una corrección, sube solo las piezas que cambiaste.
 - Videos: mp4, mov o webm, hasta 1 GB. También imágenes.
 - En el celular, "Entregar" se abre a pantalla completa.
+- Lo que subes y lo que eliges se guarda solo: el video, su formato, de dónde salió y la nota para tu líder. Puedes cerrar la
+  ventana y seguir después, también en otra computadora, sin subirlo otra vez.
+- En tu encargo dice cuánto llevas ("2 de 3 archivos subidos"). Subir no es entregar: tu líder lo recibe solo cuando tocas
+  "Entregar".
+- Mientras un video se está subiendo, no cierres. Si se corta el internet, ese se sube otra vez; los que ya terminaron quedan.
+- Si cambias el archivo de una pieza, vale el último que elegiste.
+- Si te pasan un encargo que otra persona ya había empezado, ves lo que ya subió.
 - Si un video no sube (por ejemplo, se cortó el internet), vuelve a elegirlo en esa pieza.
 
 ## Después de entregar

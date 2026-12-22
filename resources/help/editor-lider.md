@@ -7,6 +7,8 @@
 - Lo que entrega el líder no necesita revisión: pasa directo a la banca, a su nombre.
 - Mientras una entrega espera su revisión, no puede llegar a la banca: hay que revisar rápido.
 - El líder también hace todo lo que hace un editor de video (Mis encargos, Entregar, Referencias, Mis resultados).
+- Lo que un editor sube y elige sin tocar "Entregar" queda guardado, pero no te llega ni lo ves hasta que lo entrega. Si le
+  pasas su encargo a otro editor, el nuevo encuentra lo que ya se había subido.
 - Que nadie del equipo se quede sin trabajo: cuando un editor (o tú) termina lo suyo dentro de su horario, te sale la
   misión de asignarle otro. El editor no elige el siguiente: se lo das tú.
 
