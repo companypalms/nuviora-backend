@@ -517,7 +517,7 @@
         done = document.execCommand('copy') !== false;
       } catch (e) { done = false; }
       try { if (a && a.parentNode) a.parentNode.removeChild(a); button.focus({ preventScroll: true }); } catch (e) { /* nada */ }
-      if (done) ok(); else if (said) said(false);
+      if (done) ok(); else if (said) said(false, button);
     }
     try {
       if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(ok, old);
@@ -964,7 +964,9 @@
     var v = c.colors, r = proRadius(c.radius);
     // el borde de los campos se ve un poco más que las líneas
     var line = parseColor(v.border) && parseColor(v.text) ? mix(v.border, v.text, 0.2) : v.border;
-    return ('@.is-pro{--nvf-radius:' + r.field + 'px;--nvf-card:' + r.card + 'px;--nvf-line:' + line + ';padding:20px 18px 22px;border:1px solid var(--nvf-border);border-radius:var(--nvf-card);' +
+    // la etiqueta de la oferta: su color, más oscuro (o más claro) solo si con el suyo no se lee
+    var badge = parseColor(v.badge) && parseColor(v.badge_text) ? readable(v.badge, [v.badge_text], 4.5) : v.badge;
+    return ('@.is-pro{--nvf-radius:' + r.field + 'px;--nvf-card:' + r.card + 'px;--nvf-line:' + line + ';--nvf-badge:' + badge + ';padding:20px 18px 22px;border:1px solid var(--nvf-border);border-radius:var(--nvf-card);' +
       'box-shadow:0 1px 2px rgba(20,38,61,.05);line-height:1.5;font-size:15px;font-weight:400;text-align:left;max-width:480px;overflow:hidden}' +
       // el avance: dos barras
       '& .nvf-bar{display:flex;gap:8px;list-style:none;margin:0 0 16px;padding:0;font-size:13px;line-height:1.5;color:var(--nvf-label)}' +
@@ -974,12 +976,13 @@
       '& .nvf-title,& .nvf-p2-title{color:var(--nvf-text);font-weight:600;font-size:20px;line-height:1.3;text-align:left;text-transform:none;margin:0}' +
       '& .nvf-headline{color:var(--nvf-label);font-size:13.5px;margin-top:2px}' +
       '& .nvf-sep{height:0;margin:20px -18px;border-top:1px solid var(--nvf-border)}' +
-      '& .nvf-strip{display:flex;gap:12px;align-items:center;margin:20px -18px;padding:14px 18px;background:var(--nvf-sum);border:solid var(--nvf-border);border-width:1px 0}' +
+      '& .nvf-strip{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;margin:20px -18px;padding:14px 18px;background:var(--nvf-sum);border:solid var(--nvf-border);border-width:1px 0}' +
       '& .nvf-strip img{width:52px;height:52px;object-fit:cover;border-radius:var(--nvf-radius);border:1px solid var(--nvf-border);flex:none}' +
-      '& .nvf-strip div{flex:1;min-width:0;overflow-wrap:anywhere}' +
+      // con letra grande, el precio baja a otra línea antes de partir una palabra (un teléfono viejo sin min-content, como antes)
+      '& .nvf-strip div{flex:1;flex:1 1 min-content;min-width:0;overflow-wrap:break-word}' +
       '& .nvf-strip b{display:block;font-weight:600;font-size:14.5px;line-height:1.35}' +
       '& .nvf-strip small{display:block;font-size:13.5px;color:var(--nvf-label)}' +
-      '& .nvf-strip strong{font-weight:600;white-space:nowrap}' +
+      '& .nvf-strip strong{margin-left:auto;font-weight:600;white-space:nowrap}' +
       // los títulos de cada bloque
       '& .nvf-step{display:none}' +
       '& .nvf-step.is-kept,& .nvf-h{display:block;color:var(--nvf-text);font-weight:600;font-size:16px;line-height:1.5;margin:0 0 12px}' +
@@ -1015,9 +1018,9 @@
       '& .nvf-offer{align-items:center;flex-wrap:nowrap}' +
       '& .nvf-offer img{width:48px;height:48px;border-radius:var(--nvf-radius)}' +
       '& .nvf-offer-title{font-weight:600;font-size:14.5px;line-height:1.35;text-transform:none;overflow-wrap:anywhere}' +
-      '& .nvf-badge{font-weight:500;font-size:12px;border-radius:4px}' +
+      '& .nvf-badge{max-width:100%;font-weight:500;font-size:12px;border-radius:4px}' +
       '& .nvf-price{flex:none;font-weight:600;font-size:15px}' +
-      '& .nvf-saving{display:block;margin:0;font-weight:500;font-size:12.5px}' +
+      '& .nvf-saving{display:block;margin:0;font-weight:500;font-size:12.5px;color:var(--nvf-text)}' +
       '& label.nvf-ship:not(.is-on) .nvf-dot,& .nvf-dot{width:20px;height:20px;margin-top:1px;border:1.5px solid var(--nvf-label);background:var(--nvf-bg)}' +
       '& label.nvf-ship.is-on .nvf-dot{border:6px solid var(--nvf-on)}' +
       '& .nvf-ship span:nth-child(2){font-weight:600}' +
@@ -1033,10 +1036,12 @@
       '& .nvf-extra{padding:0 0 20px}' +
       '& .nvf-express input,& .nvf-extra input,& .nvf-same input{width:22px;height:22px;margin:0;accent-color:var(--nvf-link)}' +
       '& .nvf-express:focus-within,& .nvf-extra:focus-within{outline:0}' +
-      '& .nvf-express>div,& .nvf-extra-main{flex:1;min-width:0;font-size:15px;overflow-wrap:anywhere}' +
+      '& .nvf-express{flex-wrap:wrap;gap:0 12px}' +
+      '& .nvf-express>div,& .nvf-extra-main{flex:1;flex:1 1 min-content;min-width:0;font-size:15px;overflow-wrap:break-word}' +
       '& .nvf-express b,& .nvf-extra b{font-weight:600}' +
       '& .nvf-express small,& .nvf-extra small{margin-top:0;font-size:13.5px;font-weight:400;text-transform:none;color:var(--nvf-label)}' +
       '& .nvf-express strong,& .nvf-extra strong{font-weight:600;white-space:nowrap}' +
+      '& .nvf-express strong{margin-left:auto}' +
       '& .nvf-extra strong{display:block;margin-top:2px}' +
       // la cuenta
       '& .nvf-sum{margin:0;padding:0;border-radius:0;background:none}' +
@@ -1102,7 +1107,8 @@
       '&.nvf-done .nvf-next-list{max-width:none;margin:0}' +
       '& .nvf-ok{display:grid;place-items:center;width:44px;height:44px;margin-bottom:14px;border-radius:50%;background:#E6F3EC;color:#1B7F4B}' +
       '& .nvf-ok svg{width:24px;height:24px}' +
-      '@media (max-width:340px){& .nvf-offer{flex-wrap:wrap}& .nvf-saving{display:inline-block;margin-left:8px}& .nvf-strip{flex-wrap:wrap}}'
+      // en un teléfono, el precio y el ahorro van debajo del nombre: al lado lo dejaban en una columna muy angosta
+      '@media (max-width:400px){& .nvf-offer{flex-wrap:wrap;row-gap:4px}& .nvf-price{flex:1 0 100%}& .nvf-saving{display:inline-block;margin-left:8px}}'
     ).replace('@.is-pro', '#nuviora-pedido ' + proAt().replace(')', '') .replace(':where(', '') ).replace(/&(?=[\s.])/g, '#nuviora-pedido ' + proAt());
   }
   // Si se cambia aquí, cambia también en el panel (storeForm.ts, previewCss)
@@ -1695,9 +1701,11 @@
       // lo que oye el lector de pantalla al copiar y, si el navegador no deja, el aviso (los datos siguen a la vista)
       pm.heard = el('div', { class: 'nvf-sr', role: 'status' });
       pm.noCopy = el('div', { class: 'nvf-pm-alert', role: 'alert', hidden: true });
-      pm.said = function (good) {
+      pm.said = function (good, button) {
         pm.heard.textContent = good ? t.pm_copied : '';
         if (good === null) return;
+        // (revisión) justo debajo de lo que tocó: más abajo no lo veía
+        if (!good && button) { var at = button === pm.all ? button : button.parentNode; at.parentNode.insertBefore(pm.noCopy, at.nextSibling); }
         pm.noCopy.textContent = good ? '' : t.copy_failed || '';
         pm.noCopy.hidden = good || !t.copy_failed;
       };
@@ -1838,28 +1846,31 @@
     // rows: [[título, detalle], …]; done: el primero ya pasó
     function stepList(rows, done) {
       return el('ol', { class: 'nvf-next-list' }, rows.map(function (x, i) {
-        return el('li', { class: done && !i ? 'is-done' : '' }, [el('b', { text: x[0] }), done && !i ? el('span', { class: 'nvf-sr', text: '(listo) ' }) : null, el('span', { text: x[1] })]);
+        return el('li', { class: done && !i ? 'is-done' : '' }, [el('b', { text: x[0] }), done && !i ? el('span', { class: 'nvf-sr', text: '(listo) ' }) : null, x[1] ? el('span', { text: x[1] }) : null]);
       }));
     }
     // Quien pagó: a domicilio se lo llevamos; por encomienda lo retira en la oficina de la empresa que eligió
     function arrives() {
-      return kind() === 'courier' ? [fill(t.next_courier, { empresa: state.company || t.place_courier }), t.next_courier_note] : [t.next_home, t.next_home_note];
+      return kind() === 'courier' ? [fill(t.next_courier, { empresa: state.company || t.place_courier }), t.next_courier_note] : [t.next_home, sawOther() ? '' : t.next_home_note];
     }
+    // (revisión) Volvió del banco y el monto ya era otro: no sabemos cuál pagó. No se le dice cuánto pagó ni que no paga nada más
+    function sawOther() { return typeof state.seen === 'number' && state.seen !== totals().total; }
+    function checks(title, note) { return [title, sawOther() && t.next_check_moved ? t.next_check_moved : note]; }
     function nextSteps() {
       if (!p2 || !p2.next) return;
       var last = arrives();
-      if (p2.next._last === last[0]) return; // solo si cambia (el lector de pantalla)
-      p2.next._last = last[0];
+      if (p2.next._last === last.join()) return; // solo si cambia (el lector de pantalla)
+      p2.next._last = last.join();
       if (p2.next.lastChild !== p2.next.firstChild) p2.next.removeChild(p2.next.lastChild);
-      p2.next.appendChild(stepList([[t.next_receipt, t.next_receipt_note], [t.next_check, t.next_check_note], last], false));
+      p2.next.appendChild(stepList([[t.next_receipt, t.next_receipt_note], checks(t.next_check, t.next_check_note), last], false));
     }
     // En «gracias», con el primero ya hecho. Con una asesora o en un pedido repetido no sale: ya lo dice su texto. Al recibir, sin
     // decir nunca si hay o no en su ciudad
     function doneSteps(res, paid, advisor, preview) {
       if (res.duplicate || advisor || typeof t.done_receipt !== 'string') return null;
       if (paid) {
-        return stepList([[t.done_receipt, fill(t.done_receipt_note, { monto: bs(totals().total) })],
-          pro && !res.after_hours ? [t.pro_thanks_check, t.pro_thanks_check_note] : [t.next_check, t.next_check_note], arrives()], true);
+        return stepList([[t.done_receipt, sawOther() ? '' : fill(t.done_receipt_note, { monto: bs(totals().total) })],
+          pro && !res.after_hours ? checks(t.pro_thanks_check, t.pro_thanks_check_note) : checks(t.next_check, t.next_check_note), arrives()], true);
       }
       return stepList([[t.done_order, fill(t.done_order_note, { pedido: res.order })]].concat(res.whatsapp || preview ? [[t.done_confirm, t.done_confirm_note]] : [],
         [[t.next_home, t.done_home_note]]), true);
@@ -1882,7 +1893,10 @@
         var n = p2.acct.appendChild(el('div', { class: k === 'total' ? 'nvf-acct-total' : '' }, [el('span'), el('b')]));
         return { node: n, label: n.firstChild, value: n.lastChild };
       });
-      if (pro) p2.sum.appendChild(p2.acct);
+      if (pro) {
+        p2.sum.appendChild(p2.acct);
+        [pm.changed, pm.moved].forEach(function (n) { p2.sum.appendChild(n); }); // el monto cambió: se dice al lado del total
+      }
       p2.where = p2.sum.appendChild(el('div', { class: 'nvf-p2-where' }));
       if (!pro) p2.sum.appendChild(p2.acct);
       p2.back = p2.sum.appendChild(el('button', { type: 'button', class: 'nvf-link' }, [pro ? null : el('span', { 'aria-hidden': 'true', text: '« ' }), t.back_button]));
@@ -2548,6 +2562,8 @@
         // (revisión) solo si cambia: un aviso reescrito en cada toque, el lector de pantalla lo repite
         var changedText = moved ? fill(t.pay_amount_changed, { pagado: bs(state.paid), ahora: bs(x.total) }) : '';
         if (pm.changed.textContent !== changedText) pm.changed.textContent = changedText;
+        // (revisión) volvió con otro monto y después cambió su pedido: el aviso dice el de ahora, el mismo del total
+        if (!pm.moved.hidden) movedText();
       }
       // ya subió la foto de su pago y ahora paga al recibir (o con una asesora): que sepa que esa foto no se enviaría
       // (nunca «Agotado»: si «pagar ahora» no se le ofrece, el aviso no se lo pide)
@@ -3288,8 +3304,8 @@
       // volvió (recargó la página o el navegador se cerró mientras pagaba) y el monto ya no es el que vio: se le dice
       if (typeof shown === 'number' && shown !== totals().total && t.pay_amount_moved) {
         state.seen = shown; // (revisión) va con el pedido: el equipo sabe que vio otro monto antes de pagar
-        pm.moved.textContent = fill(t.pay_amount_moved, { antes: bs(shown), ahora: bs(totals().total) });
-        pm.moved.hidden = false;
+        movedText();
+        nextSteps(); // y lo que sigue, sin prometer que no falta nada
       }
       if (maybeSent()) { showMaybeSent(); setButton(); }
       saveStep();
@@ -3337,6 +3353,11 @@
       progress._two.className = two ? 'is-on' : '';
       if (two) { progress._two.setAttribute('aria-current', 'step'); progress._one.removeAttribute('aria-current'); }
       else { progress._one.setAttribute('aria-current', 'step'); progress._two.removeAttribute('aria-current'); }
+    }
+    function movedText() {
+      var text = sawOther() ? fill(t.pay_amount_moved, { antes: bs(state.seen), ahora: bs(totals().total) }) : '';
+      if (pm.moved.textContent !== text) pm.moved.textContent = text;
+      pm.moved.hidden = !text;
     }
     // Lo del paso 1, guardado en este teléfono mientras va al banco (2 horas; nunca la foto ni el teléfono del pago). Se borra al
     // entrar el pedido

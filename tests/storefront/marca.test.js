@@ -29,8 +29,8 @@ const DETAILS = [{ label: 'Banco', value: 'Banco X (0000)' }, { label: 'Teléfon
 const OFFICES = [{ id: 502, name: 'MRW Lara', state: 'Lara', city: 'Barquisimeto' }];
 const visible = (n) => { for (let x = n; x; x = x.parentNode) if (x.hidden) return false; return !!n; };
 
-async function page(cfg, { order = {}, copies = true } = {}) {
-  const w = await open(cfg, { answer: (path) => {
+async function page(cfg, { order = {}, copies = true, storage } = {}) {
+  const w = await open(cfg, { storage, answer: (path) => {
     if (path.startsWith('/tienda/oficinas')) return [200, { offices: OFFICES }];
     if (path.startsWith('/tienda/pago')) return [200, { account: { id: 9, details: DETAILS } }];
     if (path === '/tienda/pedidos') return [200, { ok: true, order: 'WEB-2', whatsapp: 'https://wa.me/1', after_hours: false, ...order }];
@@ -158,6 +158,41 @@ for (const style of ['classic', 'pro']) {
     assert.ok(!old.all('.nvf-pm-alert').some((n) => visible(n) && n.textContent));
   });
 
+  test(`${style}: el aviso de que no dejó copiar sale justo debajo de lo que tocó`, async () => {
+    const p = await page(config({ style }), { copies: false });
+    await p.pay();
+    const notice = () => p.all('.nvf-pm-alert').find((n) => n.textContent === TEXTS.copy_failed);
+    p.q('.nvf-copy-all').fire('click'); await p.settle();
+    assert.equal(p.q('.nvf-copy-all').nextSibling, notice());
+    p.all('.nvf-copy')[3].fire('click'); await p.settle();
+    assert.equal(p.all('.nvf-pm-row')[3].nextSibling, notice());
+    assert.equal(visible(notice()), true);
+  });
+
+  test(`${style}: volvió del banco y el monto ya era otro: ni le dice cuánto pagó ni que no paga nada más`, async () => {
+    const storage = new Map();
+    await (await page(config({ style }), { storage })).pay();
+    const up = (price) => ({ offers: [{ ...OFFERS[0], price_bs: price }] });
+    const p = await page(config({ style, ...up(40250) }), { storage });
+    const notice = (root) => root.querySelectorAll('.nvf-pm-alert').find((n) => visible(n) && n.textContent);
+    assert.equal(notice(p.q('form')).textContent, 'El monto a pagar se actualizó: ahora es Bs 40.250. Si ya pagaste Bs 38.850, sube ese comprobante y te escribimos por WhatsApp si falta algo.');
+    if (style === 'pro') assert.equal(notice(p.q('.nvf-p2-sum')), notice(p.q('form'))); // al lado del total
+    const want = [[TEXTS.next_receipt, TEXTS.next_receipt_note, false], [TEXTS.next_check, TEXTS.next_check_moved, false], [TEXTS.next_home, TEXTS.next_home, false]]; // la última, sin detalle
+    assert.deepEqual(p.steps('.nvf-next'), want);
+    // cambia su pedido: el aviso dice el total de ahora
+    p.q('.nvf-pay2').querySelector('.nvf-link').fire('click'); await p.settle();
+    p.check('.nvf-express'); await p.submit();
+    assert.match(notice(p.q('form')).textContent, /ahora es Bs 42\.470\. Si ya pagaste Bs 38\.850/);
+    await p.photo();
+    assert.deepEqual(p.steps('.nvf-next'), want);
+    await p.submit();
+    assert.equal(p.calls.find((x) => x[0] === '/tienda/pedidos')[1].seen_total, 38850);
+    const text = p.q('.nvf-done').textContent;
+    assert.match(text, /Comprobante recibido/);
+    assert.ok(text.includes(TEXTS.next_check_moved));
+    assert.doesNotMatch(text, /Bs \d|no pagas nada más/);
+  });
+
   test(`${style}: qué pasa después, a domicilio: antes de confirmar y en «gracias»`, async () => {
     const p = await page(config({ style }));
     await p.pay();
@@ -212,9 +247,9 @@ test('con una asesora no sale la lista: lo dice su texto', async () => {
 test('el estilo «Profesional» va antes del estilo propio, no le gana, y sus esquinas son de 8 y 12 como mucho', () => {
   const src = readFileSync(process.env.CARGADOR || new URL('../../resources/storefront/cargador.js', import.meta.url), 'utf8');
   const cut = (a, b) => src.slice(src.indexOf(a), src.indexOf(b, src.indexOf(a)));
-  const make = (supports) => new Function('CSS', `${cut('  function parseColor(v) {', '  function vivid')}; ${cut('  var PLAIN_CSS =', '  var ICONS = {')}; return css;`)({ supports: () => supports });
+  const make = (supports) => new Function('CSS', `${cut('  function parseColor(v) {', '  function vivid')}; ${cut('  function readable(', '  // Los 16 colores')}; ${cut('  var PLAIN_CSS =', '  var ICONS = {')}; return css;`)({ supports: () => supports });
   const css = make(true);
-  const COLORS = { border: '#DDDDDD', text: '#222222' };
+  const COLORS = { border: '#DDDDDD', text: '#222222', badge: '#2EA44F', badge_text: '#FFFFFF' };
   const own = '#nuviora-pedido .nvf-btn{background:red}';
   const s = css({ colors: COLORS, radius: 22, style: 'pro', css: own });
   assert.ok(s.endsWith(own));
@@ -224,6 +259,10 @@ test('el estilo «Profesional» va antes del estilo propio, no le gana, y sus es
   assert.match(css({ colors: COLORS, radius: 0, style: 'pro' }), /--nvf-radius:0px;--nvf-card:0px;/);
   assert.match(s, /#nuviora-pedido :where\(\.is-pro\) \.nvf-btn\{/);
   assert.doesNotMatch(s.slice(s.indexOf('.is-pro{')), /&[ .]|undefined|NaN|uppercase|dashed/); // la única mayúscula que hay es la de siempre, antes
+  // la etiqueta: el verde de siempre con letra blanca no se lee (3,2 a 1): más oscuro; el azul de Cervimax queda igual
+  assert.match(s, /\.is-pro\{[^}]*--nvf-badge:#25833F;/);
+  assert.match(css({ colors: { ...COLORS, badge: '#004A97' }, radius: 8, style: 'pro' }), /\.is-pro\{[^}]*--nvf-badge:#004A97;/);
+  assert.match(s, /:where\(\.is-pro\) \.nvf-saving\{[^}]*color:var\(--nvf-text\)/);
   // un teléfono viejo sin :where()
   assert.doesNotMatch(make(false)({ colors: COLORS, radius: 8, style: 'pro' }), /:where\(\.is-pro\)/);
   assert.equal(css({ colors: COLORS, radius: 8, style: 'classic' }), css({ colors: COLORS, radius: 8 }));

@@ -356,6 +356,8 @@ final class StorefrontRules
         'next_receipt_note' => 'Te damos el número de tu pedido.',
         'next_check' => 'Nuestro equipo valida tu pago',
         'next_check_note' => 'Te lo confirmamos por WhatsApp.',
+        // volvió del banco y el monto ya era otro: no se sabe cuál pagó
+        'next_check_moved' => 'Te lo confirmamos por WhatsApp. Si falta algo, te escribimos.',
         'next_home' => 'Te llevamos tu pedido',
         'next_home_note' => 'Al recibir no pagas nada más.',
         'next_courier' => 'Enviamos tu pedido por {empresa}',
