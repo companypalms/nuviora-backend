@@ -1,0 +1,218 @@
+<?php
+
+use App\Models\AccountPayable;
+use App\Models\AgencyClosureRow;
+use App\Models\AgencyWeeklyClosure;
+use App\Models\User;
+use App\Services\Delivery\Closures\ClosureGap;
+use App\Services\Delivery\Closures\ClosureMatcher;
+use App\Services\Delivery\Closures\ClosureProcessor;
+use App\Services\Delivery\Closures\ClosureReview;
+use App\Services\Inventory\Watch\TheftAlarms;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\Sanctum;
+use Tests\Support\CarrerasBase;
+use Tests\Support\PedidosBase;
+
+// Dueño, 22/12/2026 (FICHA-COSTOS-ENCOMIENDAS, paso 2): en el cierre de la semana, las encomiendas de un día son una sola carrera. Sus
+// filas se comparan juntas con el precio del viaje, la cobre la agencia en una fila o repartida, y nunca se paga dos veces.
+
+beforeEach(function () {
+    Carbon::setTestNow('2026-12-22 10:00:00'); // martes; la semana es del 21 al 27
+    CarrerasBase::esquema();
+    Sanctum::actingAs(User::find(1));
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+/** La diferencia por partes suma lo mismo que lo que cobran menos lo que calcula el sistema. */
+function cieBrecha(AgencyWeeklyClosure $c): float
+{
+    return round(array_sum(array_column(ClosureGap::parts($c->rows()->with('discrepancy')->get()
+        ->map(fn ($r) => ['kind' => $r->discrepancy?->kind, 'reported' => $r->reported_cost, 'expected' => $r->expected_cost])->all()), 'amount')), 2);
+}
+
+it('las filas de una misma carrera se comparan juntas', function (int $n, array $montos, array $casos, float $sistema, ?float $ajuste = null) {
+    CarrerasBase::ajuste($ajuste);
+    $o = CarrerasBase::salen($n);
+    $c = CarrerasBase::cierre(array_map(fn ($m, $i) => [$o[$i], $m], $montos, array_keys($montos)));
+
+    expect(CarrerasBase::casos($c))->toEqual($casos)->and($c->expected_total)->toBe($sistema)
+        ->and($c->status)->toBe($casos === [] ? 'listo_pago' : 'pendiente_revision')
+        ->and($c->summary['trips_without_row'])->toBe(0)
+        ->and(round($c->reported_total - $c->expected_total, 2))->toBe(round(array_sum($montos) - $sistema, 2))
+        ->and(abs(round(array_sum($montos) - $sistema, 2)) < 0.005 ? 0.0 : cieBrecha($c))->toBe(round(array_sum($montos) - $sistema, 2));
+    if ($casos === []) {
+        expect($c->final_approved_total)->toBe(round(array_sum($montos), 2));
+    }
+})->with([
+    'una fila de $3' => [4, [3.0], [], 3.0],
+    '4 de $0,75' => [4, [0.75, 0.75, 0.75, 0.75], [], 3.0],
+    '4 de $3' => [4, [3.0, 3.0, 3.0, 3.0], [[3, 'duplicate', 3.0], [4, 'duplicate', 3.0], [5, 'duplicate', 3.0]], 3.0],
+    'una de $3 y 3 vacías' => [4, [null, 3.0, null, null], [], 3.0],
+    '3 de $0,75' => [4, [0.75, 0.75, 0.75], [[2, 'amount', -0.75]], 3.0],
+    'una de $0 y una de $5' => [4, [0.0, 5.0], [[3, 'amount', 2.0]], 3.0],
+    '4 de $1' => [4, [1.0, 1.0, 1.0, 1.0], [[2, 'amount', 1.0]], 3.0],
+    '7 de $0,43' => [7, [0.43, 0.43, 0.43, 0.43, 0.43, 0.43, 0.43], [], 3.0],
+    '$10 entre 3, 3 filas de $3,33' => [3, [3.33, 3.33, 3.33], [], 10.0, 10.0],
+    'ninguna con monto' => [2, [null, null], [[2, 'amount', null]], 3.0],
+    'las demás suman más que el viaje' => [3, [5.0, 2.0, 2.0], [[2, 'amount', 2.0], [3, 'duplicate', 2.0], [4, 'duplicate', 2.0]], 3.0],
+]);
+
+it('4 de $1: con «Agencia» se pagan $4; con «Sistema», $3', function () {
+    $o = CarrerasBase::salen(4);
+    $c = CarrerasBase::cierre(array_map(fn ($x) => [$x, 1.0], $o));
+    $d = $c->discrepancies()->first();
+    app(ClosureReview::class)->resolve($d, 'agency', null, null, 1);
+    expect($c->fresh()->final_approved_total)->toBe(4.0);
+    app(ClosureReview::class)->reopen($d->fresh(), 1);
+    app(ClosureReview::class)->resolve($d->fresh(), 'system', null, null, 1);
+    expect($c->fresh()->final_approved_total)->toBe(3.0)->and(CarrerasBase::costos($o))->toBe([0.75, 0.75, 0.75, 0.75]);
+});
+
+it('4 de $3 resueltas con «Sistema»: se pagan $3 y cada pedido lleva $0,75 definitivo', function () {
+    $o = CarrerasBase::salen(4);
+    $c = CarrerasBase::cierre(array_map(fn ($x) => [$x, 3.0], $o));
+    expect($c->discrepancies()->first()->reason)->toBe('Las encomiendas de ese día son una sola carrera de $3,00, y ya se cobra en la fila 2.');
+    foreach ($c->discrepancies()->get() as $d) {
+        $this->postJson("/api/delivery/closure-discrepancies/{$d->id}/resolve", ['option' => 'system'])->assertOk();
+    }
+
+    expect($c->fresh()->status)->toBe('listo_pago')->and($c->fresh()->final_approved_total)->toBe(3.0)->and(CarrerasBase::costos($o))->toBe([0.75, 0.75, 0.75, 0.75])
+        ->and(DB::table('order_financials')->pluck('delivery_final_trips')->map(fn ($v) => (int) $v)->all())->toBe([1, 1, 1, 1]);
+});
+
+it('aprobado en $5: $1,25 cada uno, y el cierre, el P&L, la revisión de los números y la caja suman $5', function () {
+    $o = CarrerasBase::salen(4);
+    $c = CarrerasBase::cierre([[$o[0], 5.0]]);
+    expect($c->discrepancies()->first()->reason)->toBe('Las encomiendas de ese día son una sola carrera de $3,00. La agencia cobra $5,00.')
+        ->and(CarrerasBase::delivery())->toBe([3.0, 3.0]); // provisional
+    CarrerasBase::costos($o);
+    DB::table('order_financials')->update(['stale_at' => null]);
+    app(ClosureReview::class)->approveAll($c, null, null, 1);
+    expect(DB::table('order_financials')->whereNotNull('stale_at')->count())->toBe(4); // se recalculan todos, no solo el de la fila
+
+    expect(CarrerasBase::costos($o))->toBe([1.25, 1.25, 1.25, 1.25])->and($c->fresh()->final_approved_total)->toBe(5.0)->and(CarrerasBase::delivery())->toBe([5.0, 5.0])
+        ->and(AccountPayable::where('source_id', $c->id)->value('amount'))->toBe(5.0);
+    $this->getJson("/api/finance/profitability/orders/{$o[3]->id}")->assertOk()->assertJsonPath('trips.0.cost', 1.25)
+        ->assertJsonPath('trips.0.source', 'Definitivo: su parte de lo aprobado en el cierre del 21/12 al 27/12');
+    $c->fresh()->update(['status' => 'pagado']);
+    expect(CarrerasBase::delivery())->toBe([5.0, 5.0]);
+});
+
+it('la fila de una encomienda que se anuló la pagan las que quedan', function () {
+    $o = CarrerasBase::salen(2);
+    $c = CarrerasBase::cierre([[$o[0], 5.0]]);
+    CarrerasBase::pasar($o[0], 'Asignado a repartidor');
+    app(ClosureReview::class)->approveAll($c, null, null, 1);
+
+    expect(CarrerasBase::costos($o))->toBe([0.0, 5.0])->and(CarrerasBase::delivery())->toBe([5.0, 5.0]);
+});
+
+it('enlazar a mano compara otra vez el viaje entero, y pide reabrir el caso resuelto de otra de sus filas', function () {
+    $o = CarrerasBase::salen(3);
+    $c = CarrerasBase::cierre([[$o[0], 5.0], ['MRW', 3.0], ['Zoom', 1.0]]);
+    expect(CarrerasBase::casos($c))->toEqual([[2, 'amount', 2.0], [3, 'unmatched', null], [4, 'unmatched', null]]);
+    [$f1, $f2, $f3] = $c->rows()->get()->all();
+    $link = fn (AgencyClosureRow $r, $order) => $this->postJson("/api/delivery/closure-rows/{$r->id}/link", ['trip_id' => CarrerasBase::carrera($order)->id]);
+
+    $link($f2, $o[1])->assertOk();
+    expect(CarrerasBase::casos($c))->toEqual([[2, 'duplicate', 5.0], [4, 'unmatched', null]]);
+    app(ClosureReview::class)->resolve($f1->fresh()->discrepancy, 'system', null, null, 1);
+    $link($f3, $o[2])->assertStatus(422)->assertJsonPath('message', 'Reabre primero el caso de la fila 2: va en la misma carrera de encomiendas.');
+    expect($f3->fresh()->match_status)->toBe('unmatched');
+    app(ClosureReview::class)->reopen($f1->fresh()->discrepancy, 1);
+    $link($f3, $o[2])->assertOk();
+    expect(CarrerasBase::casos($c))->toEqual([[2, 'duplicate', 5.0], [4, 'duplicate', 1.0]])->and($c->fresh()->expected_total)->toBe(3.0);
+});
+
+it('una carrera de encomiendas cobrada en otro cierre no se paga otra vez, aunque la fila sea de otro de sus pedidos', function () {
+    $o = CarrerasBase::salen(2);
+    CarrerasBase::cierre([[$o[0], 3.0]]);
+    $otro = AgencyWeeklyClosure::create(['agency_id' => 5, 'period_start' => '2026-12-28', 'period_end' => '2027-01-03', 'status' => 'pendiente_revision']);
+    $file = DB::table('agency_closure_files')->insertGetId(['closure_id' => $otro->id, 'version' => 1, 'path' => 'x', 'original_name' => 'x.csv']);
+    $row = AgencyClosureRow::create(['closure_id' => $otro->id, 'file_id' => $file, 'position' => 2, 'raw_data' => [], 'reported_cost' => 3, 'match_status' => 'unmatched', 'is_current' => true]);
+    app(ClosureReview::class)->link($row, CarrerasBase::carrera($o[1]), 1, app(ClosureMatcher::class));
+
+    expect(CarrerasBase::casos($otro))->toEqual([[2, 'duplicate', 3.0]])->and($otro->discrepancies()->first()->reason)->toBe('Esta carrera ya se cobró en el cierre de la semana 21/12–27/12.');
+});
+
+it('aprobado o pagado: no se anula, y el que vuelve queda «No salió» sin mover dinero ni alarmas', function (string $estado) {
+    $o = CarrerasBase::salen(3);
+    $c = CarrerasBase::cierre([[$o[0], 3.0]]);
+    $c->update(['status' => $estado]);
+    $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($o[0])->id . '/void', ['reason' => 'No salió'])->assertStatus(422)
+        ->assertJsonPath('message', 'El cierre de esa semana ya está aprobado: esta carrera ya no se cambia.');
+    $this->getJson("/api/orders/{$o[0]->id}/trips")->assertJsonPath('data.trips.0.courier_run.frozen', true);
+
+    CarrerasBase::pasar($o[1], 'Asignado a repartidor');
+    $o[2]->update(['courier_shipment' => false]);
+    expect(CarrerasBase::carrera($o[1])->result)->toBe('no_salio')->and($o[1]->fresh()->status_id)->toBe(PedidosBase::estado('Asignado a repartidor'))
+        ->and(CarrerasBase::partes())->toBe([1.0, 1.0, 1.0])->and(CarrerasBase::ganancias())->toBe([1.0, 1.0, 1.0])->and(CarrerasBase::costos($o))->toBe([1.0, 1.0, 1.0]);
+    $departed = (new ReflectionMethod(TheftAlarms::class, 'departed'))->invoke(null, DB::table('agency_trips'));
+    expect($departed->pluck('order_id')->all())->toBe([$o[0]->id, $o[2]->id]);
+
+    // la que sale después, con esa semana ya aprobada, es una carrera normal
+    [$d] = CarrerasBase::salen(1);
+    expect(CarrerasBase::carrera($d)->courier_run)->toBeNull()->and(CarrerasBase::carrera($d)->price_usd)->toBe(3.0)->and(CarrerasBase::partes())->toBe([1.0, 1.0, 1.0, 3.0]);
+})->with(['listo_pago', 'pagado']);
+
+it('sin archivo, el provisional es una carrera y se cuenta una', function () {
+    CarrerasBase::salen(4);
+    Carbon::setTestNow('2026-12-29 10:00:00');
+    app(ClosureProcessor::class)->openWeeks();
+    $c = AgencyWeeklyClosure::first();
+    expect($c->trips_count)->toBe(1)->and($c->provisionalTotal())->toBe(3.0);
+
+    $this->postJson('/api/delivery/closures', ['agency_id' => 6, 'week' => '2026-12-22'])->assertOk();
+    expect(AgencyWeeklyClosure::where('agency_id', 6)->value('trips_count'))->toBe(0);
+});
+
+it('una fila que solo dice «MRW» nunca se aprueba sola', function () {
+    CarrerasBase::salen(2);
+    $c = CarrerasBase::cierre([['MRW', 3.0]]);
+
+    expect(CarrerasBase::casos($c))->toEqual([[2, 'unmatched', null]])->and($c->status)->toBe('pendiente_revision')->and($c->summary['trips_without_row'])->toBe(1);
+});
+
+it('una encomienda sola se compara con la carrera ($3), no con el tarifario por distancia', function () {
+    [$o] = CarrerasBase::salen(1);
+    DB::table('order_delivery_routes')->insert(['id' => 1, 'order_id' => $o->id, 'agency_id' => 5, 'calculation_status' => 'calculated', 'expected_cost' => 2.5]);
+    DB::table('agency_trips')->update(['delivery_route_id' => 1]);
+
+    expect(CarrerasBase::casos(CarrerasBase::cierre([[$o, 2.5]])))->toEqual([[2, 'amount', -0.5]])->and(CarrerasBase::costos([$o]))->toBe([3.0]);
+});
+
+it('la tolerancia de la agencia vale para el viaje entero, y los domicilios siguen fila por fila', function () {
+    $o = CarrerasBase::salen(2);
+    [$casa] = CarrerasBase::salen(1, ['courier_shipment' => false]);
+    $c = CarrerasBase::cierre([[$o[0], 1.7], [$casa, 3.0], [$o[1], 1.7]], 0.5);
+
+    expect(CarrerasBase::casos($c))->toEqual([[3, 'no_expected', null]])->and($c->expected_total)->toBe(3.0);
+});
+
+it('la pantalla del cierre dice el viaje de cada fila, y al enlazar, el precio del viaje', function () {
+    $o = CarrerasBase::salen(2);
+    $c = CarrerasBase::cierre([[$o[0], 3.0], ['MRW', 1.0]]);
+    $run = ['number' => 1, 'total_usd' => 3, 'orders' => [$o[0]->name, $o[1]->name]];
+
+    $trips = $this->getJson("/api/delivery/closures/{$c->id}/trips")->assertOk()->json('trips');
+    expect($trips[1]['courier_run'])->toEqual($run)->and($trips[1]['expected_cost'])->toEqual(3);
+    $rows = $this->getJson("/api/delivery/closures/{$c->id}")->assertOk()->json('rows');
+    expect($rows[0]['courier_run'])->toEqual($run)->and($rows[1]['courier_run'])->toBeNull();
+});
+
+it('el archivo de la agencia, de punta a punta: reparte lo que quedó pendiente y compara', function () {
+    config(['queue.default' => 'no-existe']);
+    $o = CarrerasBase::salen(2); // la cola no corrió: siguen en $3 cada una
+    expect(CarrerasBase::partes())->toBe([3.0, 3.0]);
+    config(['queue.default' => 'sync']);
+    Illuminate\Support\Facades\Storage::fake('local');
+    $c = AgencyWeeklyClosure::create(['agency_id' => 5, 'period_start' => '2026-12-21', 'period_end' => '2026-12-27', 'status' => 'pendiente_archivo']);
+    $csv = "Orden,Fecha,Cliente,Monto\n" . implode("\n", array_map(fn ($x) => "{$x->name},22/12/2026,Maria Prueba,3", $o)) . "\n";
+    app(ClosureProcessor::class)->upload($c, Illuminate\Http\UploadedFile::fake()->createWithContent('cierre.csv', $csv), 1, false);
+
+    expect($c->fresh()->processing_error)->toBeNull()->and(CarrerasBase::casos($c->fresh()))->toEqual([[3, 'duplicate', 3.0]])
+        ->and($c->fresh()->expected_total)->toBe(3.0)->and(CarrerasBase::partes())->toBe([1.5, 1.5]);
+});
