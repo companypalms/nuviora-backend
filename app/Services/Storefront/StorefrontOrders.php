@@ -78,9 +78,9 @@ use RuntimeException;
 class StorefrontOrders
 {
     /** Lo que el cliente no puede corregir (el formulario lo dice tal cual). */
-    public const LIMIT_PHONE = 'Ya recibimos tus pedidos de hoy. Una asesora te escribe por WhatsApp.';
+    public const LIMIT_PHONE = 'Con este WhatsApp ya tenemos varios pedidos de hoy. Si quieres agregar otro, escríbenos en el chat de tu pedido y te ayudamos.';
 
-    public const LIMIT_DAY = 'No pudimos recibir tu pedido en este momento.';
+    public const LIMIT_DAY = 'En este momento no podemos recibir tu pedido. Inténtalo de nuevo más tarde, por favor.';
 
     /**
      * Píxel B (D2; plan del pago anticipado, Paso P): otro envío del mismo teléfono y producto se está guardando (el candado está

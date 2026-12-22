@@ -201,7 +201,7 @@ test('sin el estado de su ciudad, se le pide antes de la oficina', async () => {
   assert.equal(visible(p.by('office')), false);
   p.set('id_number', 'V-12345678');
   await p.submit();
-  assert.deepEqual(p.errors(), [TEXTS.error_where]);
+  assert.deepEqual(p.errors(), [TEXTS.error_state]);
   assert.equal(p.sent('/tienda/revisar').length, 0);
   p.set('state', 'Lara');
   assert.equal(visible(p.by('office')), true);
