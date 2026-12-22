@@ -304,6 +304,8 @@ test('en el teléfono el nombre de la oferta tiene lugar: puede partirse y, en l
   const css = cssOf({ colors: BASE, font: null, radius: 10 });
   assert.match(css.slice(css.indexOf('@media (max-width:480px)')), /\.nvf-offer-title\{font-size:13px;overflow-wrap:anywhere\}/);
   assert.match(css.slice(css.indexOf('@media (max-width:340px)')), /\.nvf-price\{flex:1 0 100%\}/);
+  // hasta 430 px, el nombre de cada campo va arriba: al lado, lo escrito en gris salía cortado
+  assert.match(css.slice(css.indexOf('@media (max-width:430px)')), /^@media \(max-width:430px\)\{#nuviora-pedido \.nvf-row\{grid-template-columns:minmax\(0,1fr\)/);
 });
 
 test('si el estilo propio le quita la tarjeta al formulario (Cerofrizz), «gracias» tampoco la lleva', () => {

@@ -1052,7 +1052,9 @@
       // la tarjeta le quita ancho a la oferta: foto y letra más chicas, para que el nombre no pise el precio
       '#nuviora-pedido .nvf-offer{gap:8px;padding:10px}#nuviora-pedido .nvf-offer img{width:44px;height:44px}#nuviora-pedido .nvf-offer-title{font-size:13px;overflow-wrap:anywhere}#nuviora-pedido .nvf-price{font-size:14.5px}' +
       '#nuviora-pedido .nvf-ico{width:40px}#nuviora-pedido .nvf-box input,#nuviora-pedido .nvf-box select{padding-left:10px;padding-right:8px}#nuviora-pedido .nvf-box select{padding-right:32px}}' +
-      '@media (max-width:340px){#nuviora-pedido .nvf-row{grid-template-columns:1fr}#nuviora-pedido .nvf-err{grid-column:1}' +
+      // en un teléfono, el nombre de cada campo va arriba: al lado, «Ingrese su WhatsApp» y «Elige tu estado o ciudad» salían cortados
+      '@media (max-width:430px){#nuviora-pedido .nvf-row{grid-template-columns:minmax(0,1fr);gap:6px;margin-bottom:12px}#nuviora-pedido .nvf-err{grid-column:1}}' +
+      '@media (max-width:340px){' +
       // en los más angostos, el precio de la oferta va abajo del nombre
       '#nuviora-pedido .nvf-offer{flex-wrap:wrap;row-gap:4px}#nuviora-pedido .nvf-price{flex:1 0 100%}#nuviora-pedido .nvf-saving{display:inline-block;margin-left:8px}}' +
       '#nuviora-pedido .nvf-flat{margin:0 auto;border:0;box-shadow:none}' +
