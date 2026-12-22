@@ -11,7 +11,10 @@
 - También hay un buscador para encontrar una pantalla.
 - Pantallas: "Mis encargos", "Referencias" y "Mis resultados".
 - En la computadora, la flecha de arriba abre el menú con los nombres.
-- El botón "¿Dudas?", abajo a la derecha, abre esta ayuda.
+- El botón "¿Dudas?", abajo a la derecha, abre esta ayuda. En la ventana de "Entregar" está arriba: puedes preguntar sin salir y
+  sin perder lo que llevas.
+- La primera vez que abres "Entregar" sale una guía corta que señala cada parte. "Siguiente" avanza, "Atrás" vuelve y "Saltar
+  la guía" la quita. Para verla de nuevo: "¿Dudas?" y "Ver la guía otra vez".
 
 ## Tu horario y tu siguiente encargo
 - Trabajas durante tu horario. No hay un número de encargos que, al llegar a él, cierre tu día: si terminas lo tuyo antes de
@@ -70,16 +73,23 @@
 ## Entregar
 1. En el encargo, toca "Entregar" (o "Entregar de nuevo" si te lo devolvieron).
 2. En cada pieza, toca la zona del archivo y elige el video. Se nombra solo, como su anuncio (por ejemplo "C0153 ABCD").
-3. Elige "¿De dónde salió?" (obligatorio): una referencia de la biblioteca o "Idea propia". Si el encargo es la
+3. Elige "¿De dónde salió?": una referencia de la biblioteca o "Idea propia". Si el encargo es la
    iteración (variación) de un ganador, no eliges nada: ya dice "Iteración (variación) de C0146 ABCD" y no se cambia.
 4. Si la referencia no está, toca "¿No está en la biblioteca? Súbela".
 5. Antes de entregar puedes tocar "Comparar con REF…" para ver tu pieza al lado de la referencia.
-6. Elige el formato de cada pieza (obligatorio): Testimonio, UGC, Venta directa, Animación con IA, Entrevista, Demostración,
+6. Elige el formato de cada pieza: Testimonio, UGC, Venta directa, Animación con IA, Entrevista, Demostración,
    Antes y después, Problema–solución, Imagen u Otro. El hook ya no se escribe.
 7. Arriba dice cuántas piezas están listas ("N de M listas"). Cuando estén todas, entrega.
 - En una corrección, sube solo las piezas que cambiaste.
 - Videos: mp4, mov o webm, hasta 1 GB. También imágenes.
 - En el celular, "Entregar" se abre a pantalla completa.
+- Lo que subes y lo que eliges se guarda solo: el video, su formato, de dónde salió y la nota para tu líder. Puedes cerrar la
+  ventana y seguir después, también en otra computadora, sin subirlo otra vez.
+- En tu encargo dice cuánto llevas ("2 de 3 archivos subidos"). Subir no es entregar: tu líder lo recibe solo cuando tocas
+  "Entregar".
+- Mientras un video se está subiendo, no cierres. Si se corta el internet, ese se sube otra vez; los que ya terminaron quedan.
+- Si cambias el archivo de una pieza, vale el último que elegiste.
+- Si te pasan un encargo que otra persona ya había empezado, ves lo que ya subió.
 - Si un video no sube (por ejemplo, se cortó el internet), vuelve a elegirlo en esa pieza.
 
 ## Después de entregar
@@ -106,7 +116,7 @@
 - Es la biblioteca de anuncios que ya funcionan (de otros anunciantes, de Meta, TikTok, Instagram…): videos e
   imágenes. Casi todos los creativos salen de una referencia.
 - "Subir una referencia", en 5 pasos:
-  1. El producto y su ángulo. El ángulo es obligatorio: toca uno de los de la ficha o "Otro ángulo" si no va con
+  1. El producto y su ángulo. Elige siempre el ángulo: toca uno de los de la ficha o "Otro ángulo" si no va con
      ninguno, y escribe en pocas palabras cuál es.
   2. El video o la imagen.
   3. El link de donde salió.
@@ -134,6 +144,20 @@
 - El archivo se llama igual que su creativo y se nombra solo.
 - Referencia: REF + número, por ejemplo "REF0001".
 - Los números nunca se repiten. No hay que renombrar nada a mano.
+
+## Las palabras del oficio
+- Pieza: cada video o imagen de un encargo.
+- Batch: el grupo de piezas de un encargo.
+- Hook: los primeros segundos del video, o lo primero que se ve y se lee en una imagen.
+- Hold rate: cuánta gente se queda viendo después del hook.
+- Call to action (llamado a comprar): la parte donde se invita a pedirlo.
+- Ángulo: el tema o el problema del que habla el video.
+- Buyer persona: la persona a la que le habla el video.
+- Formato: el estilo del video (UGC, Testimonio, Demostración…).
+- UGC: un video que parece grabado por una persona en su casa, con su teléfono.
+- Referencia: un anuncio que ya funcionó y que sirve de ejemplo.
+- Variación o iteración: una versión nueva de un creativo que ya existe, donde cambia solo una parte.
+- Banca: donde esperan los batches aprobados hasta que se lanzan.
 
 ## "Mis resultados" y tu juego
 - "¿Cómo me va?": tu racha a tiempo, cuántos te aprobaron a la primera y tus ganadores del mes.

@@ -7,6 +7,8 @@
 - Lo que entrega el líder no necesita revisión: pasa directo a la banca, a su nombre.
 - Mientras una entrega espera su revisión, no puede llegar a la banca: hay que revisar rápido.
 - El líder también hace todo lo que hace un editor de video (Mis encargos, Entregar, Referencias, Mis resultados).
+- Lo que un editor sube y elige sin tocar "Entregar" queda guardado, pero no te llega ni lo ves hasta que lo entrega. Si le
+  pasas su encargo a otro editor, el nuevo encuentra lo que ya se había subido.
 - Que nadie del equipo se quede sin trabajo: cuando un editor (o tú) termina lo suyo dentro de su horario, te sale la
   misión de asignarle otro. El editor no elige el siguiente: se lo das tú.
 
@@ -115,8 +117,11 @@
    opcional.
 8. Al final: "Aprobar: a la banca" o "Devolver con el cambio".
 - El mensaje al editor se arma solo, con el código de cada pieza: "C0156: Hook flojo, Texto mal puesto. seg. 0:00: el
-  número de la balanza no se lee".
+  texto no se lee".
 - Al terminar, el sistema ofrece revisar la siguiente. Si no queda nada: "Equipo al día".
+- La primera vez que abres "Revisar" sale una guía corta que señala cada parte ("Siguiente", "Atrás" y "Saltar la guía"). Cuando
+  entregas lo tuyo, "Entregar" tiene la suya. Para verlas de nuevo: "¿Dudas?" y "Ver la guía otra vez".
+- "¿Dudas?" también está arriba en esa ventana: puedes preguntar sin salir de la revisión.
 - En el celular, la ventana ocupa toda la pantalla y cada video tiene "Agrandar".
 
 ## "Banca": lo que está listo para lanzar

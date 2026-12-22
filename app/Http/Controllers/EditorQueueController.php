@@ -13,6 +13,7 @@ use App\Services\Meta\Queue\EditorFacts;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Meta\Queue\EditorTeam;
 use App\Services\Meta\Queue\EditorWork;
+use App\Services\Meta\Queue\PieceDrafts;
 use App\Services\Meta\Queue\QueueProposer;
 use App\Services\Metrics\Period;
 use App\Services\Metrics\Readers\TeamReader;
@@ -161,8 +162,31 @@ class EditorQueueController extends Controller
     {
         abort_unless(in_array($file->kind, ['piece', 'reference'], true), 404); // .92: también el video de una referencia
         $file = $uploads->confirm($file, $request->user());
+        try {
+            PieceDrafts::uploaded($file, $request->user()); // queda guardado aunque cierre la ventana sin entregar
+        } catch (\Throwable $e) {
+            report($e); // el archivo ya subió: se puede entregar igual
+        }
 
         return response()->json(['file' => $file->payload()]);
+    }
+
+    /** Lo que va eligiendo antes de entregar (el formato, de dónde salió, el enlace, la nota): queda guardado aunque cierre. */
+    public function draft(Request $request, CreativeBatch $batch, EditorWork $work)
+    {
+        $data = $request->validate([
+            'concept' => 'sometimes|nullable|string|max:255',
+            'angle' => 'sometimes|nullable|string|max:120',
+            'notes' => 'sometimes|nullable|string|max:2000',
+            'pieces' => 'sometimes|array|max:10',
+            'pieces.*.id' => 'required|integer',
+            'pieces.*.link' => 'sometimes|nullable|string|max:1000',
+            'pieces.*.source' => 'nullable|string|in:reference,own,iteration',
+            'pieces.*.reference_id' => 'nullable|integer',
+            'pieces.*.style' => 'nullable|string|max:30',
+        ]);
+
+        return response()->json(['saved' => $work->saveDraft($batch, $request->user(), $data)]);
     }
 
     public function assign(Request $request, CreativeBatch $batch, EditorWork $work)

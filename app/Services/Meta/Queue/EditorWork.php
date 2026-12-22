@@ -139,6 +139,21 @@ class EditorWork
         ], $mime, $size, $actor);
     }
 
+    /** Lo que va eligiendo el editor antes de entregar (PieceDrafts). False: todavía no hay dónde guardarlo. */
+    public function saveDraft(CreativeBatch $batch, User $actor, array $data): bool
+    {
+        if (!PieceDrafts::ready()) {
+            return false;
+        }
+        DB::transaction(function () use ($batch, $actor, $data) {
+            $batch = CreativeBatch::lockForUpdate()->findOrFail($batch->id);
+            $this->authorize('deliver', $actor, $batch);
+            PieceDrafts::save($batch, $actor, $data);
+        });
+
+        return true;
+    }
+
     /** `.95`: el video de una pieza de un batch ya hecho que se está cargando (solo el líder). */
     public function uploadImport(CreativeBatch $batch, CreativeBatchPiece $piece, User $actor, string $name, string $mime, int $size): array
     {
@@ -285,6 +300,8 @@ class EditorWork
             $batch->forceFill(['status' => $own ? 'bank' : 'review', 'status_at' => $now, 'status_by' => $actor->id,
                 'started_at' => $batch->started_at ?? $now, 'delivered_at' => $batch->delivered_at ?? $now])->save();
 
+            PieceDrafts::delivered($batch, $delivery->version, $rows);
+
             return $delivery;
         });
         if ($delivery->review === 'approved') {
@@ -404,13 +421,15 @@ class EditorWork
         $strategy = StoredFile::filesOf($productIds, 'strategy');
         $pieceFiles = StoredFile::payloads($batches->flatMap(fn (CreativeBatch $b) => $b->pieces->pluck('file_id'))->all());
         $uploads = FileStore::on();
+        // Lo que quien mira ya subió y eligió en lo suyo, sin entregar todavía
+        $drafts = PieceDrafts::of($batches, $who);
 
         // .69: el editor no ve precios ni montos en ningún texto (la ficha, la oferta, lo que escribió la IA, la referencia)
         $clean = fn (?string $v) => QueueRules::withoutPrices($v);
         // .139: lo de los productos Regulares va después de lo de los Buenos (a igual fecha); el líder ve por qué, sin números
         $ranks = ProductWorthBoard::ranks();
 
-        return self::sorted($batches, $ranks)->map(function (CreativeBatch $b) use ($angles, $refs, $scripts, $profiles, $who, $clean, $allAngles, $photos, $strategy, $pieceFiles, $uploads, $ranks) {
+        return self::sorted($batches, $ranks)->map(function (CreativeBatch $b) use ($angles, $refs, $scripts, $profiles, $who, $clean, $allAngles, $photos, $strategy, $pieceFiles, $uploads, $ranks, $drafts) {
             $task = self::task($b, $angles["{$b->product_id}:{$b->angle_code}"] ?? null);
             // .128: en una variación de las reglas, el editor y el líder leen la hipótesis fija (BatchTask), no la de la IA
             $plain = $b->source === 'rules' && $b->kind === 'iteration';
@@ -452,6 +471,8 @@ class EditorWork
             $out = self::withoutAiTexts($out, $b);
             // La orden de cada pieza: la misma para el editor, el líder y el dueño
             $out['pieces'] = self::withOrders($out['pieces'], $b, $out['angle_name']);
+            $out['pieces'] = array_map(fn (array $p) => $p + ['draft' => $drafts[$b->id]['pieces'][$p['id']] ?? null], $out['pieces']);
+            $out['draft'] = $drafts[$b->id]['general'] ?? null;
 
             return $out + ['brief' => QueueRules::brief($out)];
         })->values()->all();

@@ -36,12 +36,17 @@ describe('Lo que sabe la IA de cada rol', function () {
     });
 
     it('los libros no tienen nada del negocio: ni productos, ni plata, ni campañas, ni cómo decide el sistema', function () {
+        // Antes no fallaba nunca (toContain tomaba el mensaje como otra palabra). Palabra entera, también en plural. El dueño
+        // (22/12/2026) deja las que nombran lo que ellos ya ven en su pantalla: «Venta directa», la ciudad de un anuncio…
+        $allowed = ['editor' => ['venta', 'estrategia', 'ciudad'], 'lider' => ['venta', 'estrategia', 'ciudad', 'campaña', 'testeo']];
+        $says = fn (string $text, string $word) => preg_match('/(?<!\p{L})' . preg_quote($word, '/') . (preg_match('/\p{L}$/u', $word) ? '(s|es)?(?!\p{L})' : '') . '/iu', $text) === 1;
+        expect($says('Los precios suben', 'precio'))->toBeTrue()->and($says('cuesta $5', '$'))->toBeTrue()->and($says('Inventario', 'venta'))->toBeFalse();
         foreach (['lider', 'editor'] as $book) {
             $text = mb_strtolower(EditorHelp::bookText($book));
-            foreach (['precio', 'cpa', 'venta', 'presupuesto', 'gasto', 'ganancia', 'dinero', 'cliente', 'campaña', 'testeo', 'escalar',
+            foreach (['precio', 'costo', 'cpa', 'venta', 'presupuesto', 'gasto', 'ganancia', 'dinero', 'cliente', 'campaña', 'testeo', 'escalar',
                 'lo que sabemos', 'estrategia', 'análisis del día', 'cola y banca', 'ciudad', 'termafit', 'comprimax', 'posp', 'gymf',
                 'balanza', 'posparto', 'shopify', '$', '€', 'bs.', 'openai', 'contraseña', 'http'] as $word) {
-                expect($text)->not->toContain($word, "El libro {$book} dice «{$word}»");
+                expect($says($text, $word) && !in_array($word, $allowed[$book], true))->toBeFalse("El libro {$book} dice «{$word}»");
             }
         }
     });
