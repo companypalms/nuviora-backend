@@ -10,6 +10,7 @@ use App\Services\Storefront\StorefrontCatalog;
 use App\Services\Storefront\StorefrontDelivered;
 use App\Services\Storefront\StorefrontRules;
 use App\Services\StoreChat\StoreChatFacts;
+use App\Services\StoreChat\StoreChatReport;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -238,10 +239,38 @@ describe('Cada evento al píxel de su tienda, con su clave', function () {
         expect(StorefrontCatalog::settingsForOrder(StorefrontOrder::first())['pixel_id'])->toBe(PIXEL_B);
     });
 
-    it('si una tienda quitada pasa a ser «Tu tienda», deja de estar entre las quitadas', function () {
+    it('Meloon pasa a ser «Tu tienda»: trae su píxel, su clave y su código, y la anterior no cae en su píxel', function () {
+        alEntregar();
+        alEntregar(7);
         meloon();
-        StorefrontCatalog::saveSettings(['stores' => [], 'shop_id' => 5]);
-        expect(StorefrontCatalog::settings()['past_shops'])->toBe([]);
+        pedirT($this)->assertOk(); // de Meloon
+        pedirT($this, '7558816', ['offer' => 33])->assertOk(); // de la 4
+        StorefrontCatalog::saveSettings(['stores' => [], 'shop_id' => 5, 'pixel_id' => PIXEL_A, 'capi_test_code' => 'TESTA', 'capi_token' => '']);
+        $s = StorefrontCatalog::settings();
+        expect([$s['pixel_id'], StorefrontCatalog::capiToken(), $s['capi_test_code'], $s['past_shops']])->toBe([PIXEL_B, 'EAAclave-falsa-B', 'TESTB', [4]]);
+        Order::orderBy('id')->get()->each(fn ($o) => StorefrontDelivered::handle($o));
+
+        // los dos «pedido hecho» de cuando entraron y, al entregar, solo el de Meloon, a Meloon
+        expect(array_slice(haciaMeta(), 2))->toBe([['Purchase', PIXEL_B, 'EAAclave-falsa-B']]);
+    });
+
+    it('las dos tiendas cambian de lugar: cada una sigue con lo suyo, y lo nuevo que se escriba manda', function () {
+        meloon();
+        StorefrontCatalog::saveSettings(['shop_id' => 5, 'stores' => [['shop_id' => 4, 'product_ids' => [7], 'pixel_id' => PIXEL_A]]]);
+        $s = StorefrontCatalog::settings();
+        expect([$s['pixel_id'], StorefrontCatalog::capiToken(), $s['past_shops']])->toBe([PIXEL_B, 'EAAclave-falsa-B', []])
+            ->and([$s['stores'][0]['pixel_id'], StorefrontCatalog::capiToken($s['stores'][0])])->toBe([PIXEL_A, 'EAAclave-falsa-A']);
+
+        StorefrontCatalog::saveSettings(['shop_id' => 4, 'stores' => [], 'pixel_id' => '3333333333', 'capi_token' => 'EAAclave-falsa-C']);
+        $s = StorefrontCatalog::settings();
+        expect([$s['pixel_id'], StorefrontCatalog::capiToken(), $s['past_shops']])->toBe(['3333333333', 'EAAclave-falsa-C', [5]]);
+    });
+
+    it('«Tu tienda» pasa a una que nunca fue otra tienda: el píxel y la clave quedan, como siempre', function () {
+        meloon();
+        StorefrontCatalog::saveSettings(['shop_id' => 6]);
+        $s = StorefrontCatalog::settings();
+        expect([$s['pixel_id'], StorefrontCatalog::capiToken(), $s['past_shops']])->toBe([PIXEL_A, 'EAAclave-falsa-A', []]);
     });
 });
 
@@ -282,6 +311,30 @@ describe('Los ajustes del panel', function () {
             ->and(StorefrontCatalog::settings()['express_usd'])->toBe(3.0);
         // y tampoco deja poner como «Tu tienda» una que ya es otra
         guardarT($this, ['shop_id' => 5], ['stores'])->assertStatus(422)->assertJsonPath('message', '«Meloon» no puede ser «Tu tienda» y otra tienda a la vez: elige una distinta.');
+    });
+
+    it('una pantalla abierta desde antes no borra una tienda que no conocía: pide recargar', function () {
+        meloon();
+        $before = StorefrontCatalog::settings()['stores'];
+        $message = 'Las otras tiendas cambiaron en otra pantalla. Recarga esta página y vuelve a hacer el cambio: así no se borra ninguna.';
+        guardarT($this, ['stores' => [['shop_id' => 6, 'product_ids' => [7]]], 'stores_loaded' => []])->assertStatus(422)->assertJsonPath('message', $message);
+        guardarT($this, ['stores' => [], 'stores_loaded' => [6]])->assertStatus(422);
+        expect(StorefrontCatalog::settings()['stores'])->toBe($before);
+        // con las que sí están guardadas, se guarda
+        guardarT($this, ['stores' => [], 'stores_loaded' => [5]])->assertOk()->assertJsonPath('settings.stores', [])->assertJsonMissingPath('settings.stores_loaded');
+    });
+
+    it('una tienda ya quitada no se pone como «Tu tienda» con el píxel o la clave de la anterior', function () {
+        meloon();
+        guardarT($this, ['stores' => []])->assertOk();
+        $message = '«Meloon» fue otra tienda y su píxel y su clave ya no están guardados: escríbelos en «Meta» (o borra los que hay) antes de ponerla como «Tu tienda». Los de ahora son de otra tienda.';
+        guardarT($this, ['shop_id' => 5])->assertStatus(422)->assertJsonPath('message', $message);
+        guardarT($this, ['shop_id' => 5, 'pixel_id' => PIXEL_B])->assertStatus(422);
+        guardarT($this, ['shop_id' => 5, 'capi_token' => 'EAAclave-falsa-B'])->assertStatus(422);
+        guardarT($this, ['shop_id' => 5, 'pixel_id' => PIXEL_B, 'capi_token' => 'EAAclave-falsa-B'])->assertOk()->assertJsonPath('settings.pixel_id', PIXEL_B);
+        expect(StorefrontCatalog::capiToken())->toBe('EAAclave-falsa-B')->and(StorefrontCatalog::settings()['past_shops'])->toBe([4]);
+        // y borrando lo que hay, también
+        guardarT($this, ['shop_id' => 4, 'pixel_id' => '', 'capi_token_clear' => true])->assertOk()->assertJsonPath('settings.capi_set', false);
     });
 
     it('la clave se queda con su tienda: sin escribirla sigue, se cambia, se borra, y nunca pasa a otra', function () {
@@ -366,4 +419,14 @@ it('«La tasa de hoy»: cada tienda la suya, y el chat usa la de la tienda de su
 
     $rate = fn (?int $id) => StoreChatFacts::rate(null, CarbonImmutable::now(), $id ? \App\Models\Product::find($id) : null)['rate'];
     expect([$rate(8), $rate(7), $rate(null)])->toBe([300.0, 240.0, 240.0]);
+});
+
+it('la tasa de «Chat de la tienda»: una línea por cada otra tienda, con la de su landing', function () {
+    $rates = fn () => (new ReflectionMethod(StoreChatReport::class, 'storeRates'))->invoke(app(StoreChatReport::class), CarbonImmutable::now());
+    expect($rates())->toBe([]);
+    meloon();
+    $this->get('/tienda/productos/7558816?tasa=240')->assertOk();
+    expect($rates()[0]['used'])->toBe('system'); // su landing todavía no mandó la suya: no se toma la de la otra
+    $this->get('/tienda/productos/7764021?tasa=300')->assertOk();
+    expect($rates())->toHaveCount(1)->and($rates()[0])->toMatchArray(['shop_id' => 5, 'shop' => 'Meloon', 'used' => 'saved', 'used_rate' => 300.0]);
 });

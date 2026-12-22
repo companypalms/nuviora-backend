@@ -191,6 +191,9 @@ class StoreFormController extends Controller
             'stores.*.capi_token' => 'nullable|string|max:600',
             'stores.*.capi_token_clear' => 'sometimes|boolean',
             'stores.*.capi_test_code' => 'nullable|string|max:40',
+            // las tiendas que esa pantalla tenía al abrirse: si ya no son las guardadas, no se pisa lo de la otra pantalla
+            'stores_loaded' => 'sometimes|array',
+            'stores_loaded.*' => 'integer',
         ], [
             'stores.max' => 'Puedes tener hasta ' . StorefrontRules::STORES_MAX . ' tiendas más.',
             'stores.*.shop_id.*' => 'Elige cuál es la otra tienda.',
@@ -214,6 +217,10 @@ class StoreFormController extends Controller
         $noShopify = Product::whereIn('id', $data['product_ids'])->whereNull('product_id')->exists();
         abort_if($noShopify, 422, 'Ese producto no está unido a Shopify todavía: pásale su link a tu asistente.');
         $before = StorefrontCatalog::settings();
+        abort_if(isset($data['stores'], $data['stores_loaded'])
+            && collect($data['stores_loaded'])->map(fn ($id) => (int) $id)->sort()->values()->all() !== collect($before['stores'])->pluck('shop_id')->sort()->values()->all(),
+            422, 'Las otras tiendas cambiaron en otra pantalla. Recarga esta página y vuelve a hacer el cambio: así no se borra ninguna.');
+        $this->checkDefault($data, $before);
         $this->checkStores($data['stores'] ?? $before['stores'], !empty($data['shop_id']) ? (int) $data['shop_id'] : null, isset($data['stores']));
         $saved = StorefrontCatalog::saveSettings($data + ['releasit_selector' => '', 'pixel_id' => '', 'capi_test_code' => '']);
         Cache::forget('storefront:kpis:' . implode(',', $saved['product_ids']));
@@ -265,6 +272,22 @@ class StoreFormController extends Controller
         }
         abort_if($owner !== [] && Product::whereIn('id', array_keys($owner))->whereNull('product_id')->exists(), 422,
             'Uno de los productos de la otra tienda no está unido a Shopify todavía: pásale su link a tu asistente.');
+    }
+
+    /**
+     * El formulario por tienda: una tienda que se quitó ya no tiene guardados su píxel ni su clave. Para ponerla como «Tu tienda»
+     * hay que escribirlos (o borrar los que hay): los de la tienda anterior no le sirven.
+     */
+    private function checkDefault(array $data, array $before): void
+    {
+        $shopId = (int) ($data['shop_id'] ?? 0);
+        if ($shopId === $before['shop_id'] || !in_array($shopId, $before['past_shops'], true)) {
+            return;
+        }
+        $samePixel = $before['pixel_id'] !== '' && (string) ($data['pixel_id'] ?? '') === $before['pixel_id'];
+        $sameKey = $before['capi_token'] !== null && trim((string) ($data['capi_token'] ?? '')) === '' && empty($data['capi_token_clear']);
+        abort_if($samePixel || $sameKey, 422, '«' . Shop::whereKey($shopId)->value('name') . '» fue otra tienda y su píxel y su clave ya no están guardados: escríbelos en «Meta» '
+            . '(o borra los que hay) antes de ponerla como «Tu tienda». Los de ahora son de otra tienda.');
     }
 
     /** El formulario por tienda: «La tasa de hoy» de cada una de las otras tiendas. */

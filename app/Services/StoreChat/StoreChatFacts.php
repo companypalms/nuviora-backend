@@ -102,7 +102,7 @@ class StoreChatFacts
      *
      * @return array{rate: ?float, source: ?string, at: ?string, fresh: bool}
      */
-    public static function rate(mixed $pageRate, CarbonImmutable $now, ?Product $product = null): array
+    public static function rate(mixed $pageRate, CarbonImmutable $now, Product|int|null $product = null): array
     {
         if (StorefrontRules::rate($pageRate, 0.0) !== null) {
             return ['rate' => StorefrontRules::rate($pageRate, 0.0), 'source' => 'page', 'at' => $now->toDateTimeString(), 'fresh' => true];

@@ -5,8 +5,10 @@ namespace App\Services\StoreChat;
 use App\Models\Product;
 use App\Models\ProductProfile;
 use App\Models\Setting;
+use App\Models\Shop;
 use App\Models\StoreChatConversation;
 use App\Models\StoreChatMessage;
+use App\Services\Storefront\StorefrontCatalog;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -46,6 +48,8 @@ class StoreChatReport
             'settings' => $settings,
             'mode' => $this->chat->mode(),
             'rate' => $this->rate($now),
+            // El formulario por tienda: la misma línea para cada otra tienda (el chat de sus productos usa la tasa de su landing)
+            'store_rates' => $this->storeRates($now),
             'today' => ['answers' => $this->chat->answeredToday(), 'cap' => $settings['daily_answers']],
             'cost' => $this->cost($now, $settings['daily_answers']),
             // .161: los clientes que dejaron su WhatsApp
@@ -179,15 +183,25 @@ class StoreChatReport
      *
      * @return array{binance: ?float, at: ?string, fresh: bool, used: ?string, used_rate: ?float, used_at: ?string, used_fresh: bool}
      */
-    private function rate(CarbonImmutable $now): array
+    private function rate(CarbonImmutable $now, ?int $productId = null): array
     {
         $rate = Setting::get('rate_binance_usd');
         $at = Setting::get('rate_updated_at');
         $at = is_string($at) && $at !== '' ? $at : null;
-        $used = StoreChatFacts::rate(null, $now);
+        $used = StoreChatFacts::rate(null, $now, $productId);
 
         return ['binance' => is_numeric($rate) && (float) $rate > 0 ? (float) $rate : null, 'at' => $at, 'fresh' => StoreChatRules::rateFresh($at, $now),
             'used' => $used['source'], 'used_rate' => $used['rate'], 'used_at' => $used['at'], 'used_fresh' => $used['fresh']];
+    }
+
+    /** El formulario por tienda: la tasa con que el chat da los precios en cada otra tienda (vacío si no hay ninguna). */
+    private function storeRates(CarbonImmutable $now): array
+    {
+        $stores = array_filter(StorefrontCatalog::settings()['stores'], fn ($store) => $store['product_ids'] !== []);
+        $names = $stores === [] ? [] : Shop::whereIn('id', array_column($stores, 'shop_id'))->pluck('name', 'id');
+
+        return array_values(array_map(fn ($store) => ['shop_id' => $store['shop_id'], 'shop' => $names[$store['shop_id']] ?? null]
+            + $this->rate($now, $store['product_ids'][0]), $stores));
     }
 
     /** Las preguntas que no supo responder (o que la revisión paró) de los últimos 30 días, las más nuevas primero (sin los exámenes). */

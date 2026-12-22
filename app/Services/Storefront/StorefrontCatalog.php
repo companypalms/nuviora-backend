@@ -134,7 +134,7 @@ class StorefrontCatalog
     public static function saveSettings(array $in): array
     {
         $current = self::settings();
-        $token = $current['capi_token'];
+        [$in, $token, $replaced] = self::newDefault($in, $current);
         if (array_key_exists('capi_token', $in)) {
             $new = trim((string) $in['capi_token']);
             $token = $new === '' ? $token : Crypt::encryptString($new);
@@ -143,11 +143,11 @@ class StorefrontCatalog
             $token = null;
         }
         // El formulario por tienda: sin «stores» (un panel viejo o un guardado de otra parte), quedan las que estaban
-        $stores = array_key_exists('stores', $in) ? self::storeTokens((array) $in['stores'], $current['stores']) : $current['stores'];
+        $stores = array_key_exists('stores', $in) ? self::storeTokens((array) $in['stores'], $current) : $current['stores'];
         $clean = StorefrontRules::settings(['capi_token' => $token, 'stores' => $stores, 'past_shops' => $current['past_shops']]
             + array_diff_key($in, ['capi_token' => 1, 'capi_token_clear' => 1]) + $current);
         // Las tiendas que se quitaron se recuerdan (sus pedidos ya no mandan nada a Meta), salvo que vuelvan a estar puestas
-        $clean['past_shops'] = array_values(array_diff(array_unique([...$current['past_shops'], ...array_column($current['stores'], 'shop_id')]),
+        $clean['past_shops'] = array_values(array_diff(array_unique([...$current['past_shops'], ...array_column($current['stores'], 'shop_id'), ...$replaced]),
             array_column($clean['stores'], 'shop_id'), [$clean['shop_id']]));
         Setting::set(StorefrontRules::SETTING, $clean);
         self::refresh();
@@ -156,12 +156,37 @@ class StorefrontCatalog
     }
 
     /**
+     * El formulario por tienda: cuando «Tu tienda» pasa a ser una que era otra tienda, el píxel, la clave y el código generales son
+     * los de la tienda anterior y no pueden recibir sus pedidos. Se usan los que esa tienda tenía (salvo los que lleguen distintos);
+     * si ya se había quitado, no quedan guardados y entra sin ellos. La anterior pierde los suyos si no queda como otra tienda: se
+     * recuerda, para que sus pedidos no caigan en el píxel de la nueva. Con cualquier otra tienda, «Meta» sigue igual, como siempre.
+     *
+     * @return array{0: array, 1: ?string, 2: list<int>} lo que llegó con lo de Meta puesto, la clave (cifrada) y la tienda que deja de tener la suya
+     */
+    private static function newDefault(array $in, array $current): array
+    {
+        $shopId = (int) ($in['shop_id'] ?? 0);
+        $own = array_column($current['stores'], null, 'shop_id')[$shopId] ?? null;
+        if ($shopId === 0 || $shopId === $current['shop_id'] || ($own === null && !in_array($shopId, $current['past_shops'], true))) {
+            return [$in, $current['capi_token'], []];
+        }
+        foreach (['pixel_id', 'capi_test_code'] as $key) {
+            if (!array_key_exists($key, $in) || (string) $in[$key] === $current[$key]) {
+                $in[$key] = $own[$key] ?? '';
+            }
+        }
+
+        return [$in, $own['capi_token'] ?? null, array_filter([$current['shop_id']])];
+    }
+
+    /**
      * El formulario por tienda: la clave de cada tienda se queda con SU tienda (por su número, nunca por su lugar en la lista):
-     * si no llega una nueva ni se pide borrarla, la que tenía esa misma tienda; una tienda recién puesta entra sin clave.
+     * si no llega una nueva ni se pide borrarla, la que tenía esa misma tienda (también si hasta hoy era «Tu tienda»); una tienda
+     * recién puesta entra sin clave.
      */
     private static function storeTokens(array $stores, array $current): array
     {
-        $saved = array_column($current, 'capi_token', 'shop_id');
+        $saved = array_column([...$current['stores'], $current], 'capi_token', 'shop_id');
 
         return array_map(function ($store) use ($saved) {
             $store = (array) $store;

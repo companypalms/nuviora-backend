@@ -323,6 +323,7 @@ describe('La página del dueño', function () {
         $this->getJson('/api/store-chat')->assertOk()
             ->assertJsonPath('settings.enabled', false)
             ->assertJsonPath('rate', ['binance' => 520, 'at' => '2026-11-18 08:00:00', 'fresh' => true, 'used' => 'system', 'used_rate' => 520, 'used_at' => '2026-11-18 08:00:00', 'used_fresh' => true])
+            ->assertJsonPath('store_rates', [])
             ->assertJsonPath('products', [['id' => 1, 'name' => 'Solo Brillo®', 'price_bs' => 15600, 'price_issue' => null, 'enabled' => false, 'last_exam' => null, 'landings' => []]])
             ->assertJsonPath('unanswered.0.question', '¿Tiene garantía?')
             ->assertJsonPath('unanswered.0.test', true)
