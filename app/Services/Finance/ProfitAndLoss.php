@@ -6,6 +6,7 @@ use App\Models\City;
 use App\Models\Product;
 use App\Models\Setting;
 use App\Services\Meta\MetaAdsData;
+use App\Support\SchemaCheck;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -36,6 +37,13 @@ class ProfitAndLoss
         'revenue_main', 'revenue_upsell', 'revenue_refunded', 'cogs_main', 'cogs_upsell', 'logistics_cost', 'delivery_cost', 'delivery_legacy_cost',
         'commission_seller', 'commission_upsell', 'commission_leader', 'commission_deliverer', 'commission_other', 'cogs_missing_lines',
         'delivery_trips', 'delivery_final_trips', 'delivery_missing_trips',
+    ];
+
+    /** La parte de delivery_cost que es de MRW o Zoom, cuánta es real (leída o corregida) y cuántos pedidos están «Por revisar». */
+    private const COURIER_SUMS = [
+        'courier_cost' => 'SUM(courier_cost)',
+        'courier_real' => "SUM(CASE WHEN courier_cost_source IN ('guide', 'corrected') THEN courier_cost ELSE 0 END)",
+        'courier_review' => "SUM(CASE WHEN courier_cost_source = 'review' THEN 1 ELSE 0 END)",
     ];
 
     public function __construct(private ExpenseLedger $expenses, private MetaAdsData $meta, private Shrinkage $shrinkage)
@@ -103,12 +111,14 @@ class ProfitAndLoss
             $key = ($product ?? '-') . '|' . ($city ?? '-');
             $cells[$key] ??= ['product_id' => $product, 'city_id' => $city, 'orders_delivered' => 0, 'orders_not_delivered' => 0,
                 'advertising' => 0.0, 'other_variable' => 0.0, 'purchases' => 0.0, 'shrinkage' => 0.0, 'shrinkage_provisional' => 0,
-                'cogs_catalog_orders' => 0, 'delivery_fill' => 0.0] + array_fill_keys(self::ORDER_SUMS, 0.0);
+                'cogs_catalog_orders' => 0, 'delivery_fill' => 0.0, 'delivery_fill_extra' => 0.0] + array_fill_keys(self::ORDER_SUMS, 0.0) + array_fill_keys(array_keys(self::COURIER_SUMS), 0.0);
 
             return $key;
         };
 
-        $select = implode(', ', array_map(fn ($c) => "SUM({$c}) AS {$c}", self::ORDER_SUMS));
+        $courier = SchemaCheck::hasColumn('order_financials', 'courier_cost');
+        $select = implode(', ', [...array_map(fn ($c) => "SUM({$c}) AS {$c}", self::ORDER_SUMS),
+            ...array_map(fn ($sql, $c) => ($courier ? $sql : '0') . " AS {$c}", self::COURIER_SUMS, array_keys(self::COURIER_SUMS))]);
         $rows = DB::table('order_financials')->whereBetween('created_date', [$from->toDateString(), $to->toDateString()])
             ->groupBy('product_id', 'city_id')
             ->selectRaw("product_id, city_id, SUM(outcome = 'delivered') AS orders_delivered, SUM(outcome = 'not_delivered') AS orders_not_delivered,
@@ -116,14 +126,16 @@ class ProfitAndLoss
             ->get();
         foreach ($rows as $r) {
             $k = $cell($r->product_id !== null ? (int) $r->product_id : null, $r->city_id !== null ? (int) $r->city_id : null);
-            foreach (array_merge(self::ORDER_SUMS, ['orders_delivered', 'orders_not_delivered', 'cogs_catalog_orders']) as $c) {
+            foreach (array_merge(self::ORDER_SUMS, array_keys(self::COURIER_SUMS), ['orders_delivered', 'orders_not_delivered', 'cogs_catalog_orders']) as $c) {
                 $cells[$k][$c] += (float) $r->{$c};
             }
         }
         // `.49`: las carreras sin costo, al promedio de una carrera de su ciudad
         $average = TripCostAverage::forPanel($to->toDateString());
+        $tripsOnly = TripCostAverage::tripsOnlyForPanel($to->toDateString());
         foreach ($cells as $k => $c) {
             $cells[$k]['delivery_fill'] = TripCostAverage::fill((int) $c['delivery_missing_trips'], $c['city_id'], $average);
+            $cells[$k]['delivery_fill_extra'] = TripCostAverage::extra((int) $c['delivery_missing_trips'], $c['city_id'], $average, $tripsOnly);
         }
         foreach ($this->meta->dailySpend($from->toDateString(), $to->toDateString(), ['product', 'city']) as $s) {
             $k = $cell((int) $s['product_id'], (int) $s['city_id']);
@@ -147,7 +159,7 @@ class ProfitAndLoss
     private function add(array $cells): array
     {
         $sum = ['orders_delivered' => 0, 'orders_not_delivered' => 0, 'advertising' => 0.0, 'other_variable' => 0.0, 'purchases' => 0.0,
-            'shrinkage' => 0.0, 'shrinkage_provisional' => 0, 'cogs_catalog_orders' => 0, 'delivery_fill' => 0.0] + array_fill_keys(self::ORDER_SUMS, 0.0);
+            'shrinkage' => 0.0, 'shrinkage_provisional' => 0, 'cogs_catalog_orders' => 0, 'delivery_fill' => 0.0, 'delivery_fill_extra' => 0.0] + array_fill_keys(self::ORDER_SUMS, 0.0) + array_fill_keys(array_keys(self::COURIER_SUMS), 0.0);
         foreach ($cells as $c) {
             foreach ($sum as $k => $v) {
                 $sum[$k] += $c[$k];
@@ -164,6 +176,9 @@ class ProfitAndLoss
         $cogs = round($s['cogs_main'] + $s['cogs_upsell'], 2);
         $logistics = round($s['logistics_cost'], 2);
         $delivery = round($s['delivery_cost'] + $s['commission_deliverer'] + $s['delivery_fill'], 2);
+        $courier = round($s['courier_cost'], 2);
+        $courierReal = round($s['courier_real'], 2);
+        $extra = round($s['delivery_fill_extra'], 2);
         $sellers = round($s['commission_seller'] + $s['commission_upsell'], 2);
         $leaders = round($s['commission_leader'], 2);
         $advertising = round($s['advertising'], 2);
@@ -180,6 +195,14 @@ class ProfitAndLoss
             'cogs' => $cogs,
             'logistics' => $logistics,
             'delivery' => $delivery,
+            // «Delivery» abierto (las partes suman lo mismo): las carreras y lo que cobró MRW o Zoom, real y estimado. Aparte, lo que
+            // sobra en el promedio de las carreras sin costo por llevar también lo de MRW o Zoom: casi siempre 0
+            'delivery_trips_cost' => round($delivery - $courier - $extra, 2),
+            'delivery_extra' => $extra,
+            'courier' => $courier,
+            'courier_real' => $courierReal,
+            'courier_estimated' => round($courier - $courierReal, 2),
+            'courier_review' => (int) $s['courier_review'],
             'delivery_legacy' => round($s['delivery_legacy_cost'], 2),
             'commission_sellers' => $sellers,
             'commission_leaders' => $leaders,

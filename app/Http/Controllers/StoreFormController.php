@@ -184,6 +184,9 @@ class StoreFormController extends Controller
             'courier_dropoff' => 'sometimes|array',
             'courier_dropoff.*' => 'nullable|string|max:500',
             'courier_fee_usd' => 'sometimes|nullable|numeric|min:0|max:100', // .174
+            // el promedio propio de MRW o de Zoom (un panel viejo no lo manda: queda el que estaba)
+            'courier_fee_by_company' => 'sometimes|array:' . implode(',', StorefrontRules::COURIERS),
+            'courier_fee_by_company.*' => 'nullable|numeric|min:0|max:100',
             'whatsapp_message_prepaid' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_advisor' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_courier' => 'sometimes|nullable|string|max:1000',

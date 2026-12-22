@@ -6,9 +6,12 @@ use App\Constants\OrderStatus;
 use App\Models\AgencyClosureRow;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\OrderDeliveryRoute;
+use App\Services\Finance\CourierCosts;
 use App\Services\Finance\PurchaseCost;
 use App\Services\Finance\TripCostAverage;
 use App\Services\Metrics\Period;
+use App\Services\Orders\CourierZone;
+use App\Support\SchemaCheck;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
@@ -111,7 +114,8 @@ class CheckReader
      * El envío de todos los pedidos creados en el período, entregados o no: cada carrera no anulada con su costo aprobado
      * en un cierre listo para pago o pagado; si no, el esperado de su ruta calculada; si no, $0. Antes de las carreras,
      * lo que se le pagaba a la agencia por la orden (si salió). Y la comisión del repartidor propio, si se entregó. Desde
-     * la `.49`, cada carrera sin costo cuenta el promedio de su ciudad (el mismo que usa el panel).
+     * la `.49`, cada carrera sin costo cuenta el promedio de su ciudad (el mismo que usa el panel). Y lo que cobró MRW o Zoom
+     * por cada encomienda entregada (22/12/2026).
      */
     public function shipping(Period $period): float
     {
@@ -127,10 +131,15 @@ class CheckReader
             ->groupBy('t.order_id')
             ->selectRaw('t.order_id, SUM(CASE WHEN ap.matched_trip_id IS NOT NULL THEN ap.cost
                 WHEN r.calculation_status = ? AND r.expected_cost IS NOT NULL THEN r.expected_cost ELSE 0 END) AS cost,
-                SUM(ap.matched_trip_id IS NULL AND NOT (r.calculation_status <=> ? AND r.expected_cost IS NOT NULL)) AS missing',
+                SUM(ap.matched_trip_id IS NULL AND NOT COALESCE(r.calculation_status = ? AND r.expected_cost IS NOT NULL, 0)) AS missing',
                 [OrderDeliveryRoute::CALCULATED, OrderDeliveryRoute::CALCULATED])
             ->get()->keyBy('order_id');
-        $cities = DB::table('orders')->whereIn('id', $trips->keys())->pluck('city_id', 'id');
+        // La ciudad en la que cuenta cada pedido, no la de donde salió: la encomienda, en Resto de Venezuela o en la del cliente
+        $zone = CourierZone::id();
+        $from = SchemaCheck::hasColumn('orders', 'courier_from_city_id') ? 'courier_from_city_id' : 'NULL';
+        $cities = DB::table('orders')->whereIn('id', $trips->keys())->selectRaw("id, city_id, courier_shipment, {$from} AS from_city")->get()
+            ->mapWithKeys(fn ($o) => [$o->id => CourierZone::financeCity((bool) $o->courier_shipment, $o->city_id !== null ? (int) $o->city_id : null, $zone,
+                $o->from_city !== null ? (int) $o->from_city : null)]);
         $average = TripCostAverage::forPanel($period->toDate());
         $legacy = DB::table('earnings as e')->join('orders as o', 'o.id', '=', 'e.order_id')
             ->whereIn('e.order_id', (clone $orders))->where('e.role_type', 'agencia')->where('o.was_shipped', true)
@@ -151,7 +160,20 @@ class CheckReader
             $total += round((float) $amount, 2);
         }
 
-        return round($total, 2);
+        return round($total + $this->couriers($period, $delivered, $zone !== null), 2);
+    }
+
+    /** Lo que cobró MRW o Zoom por las encomiendas entregadas: lo leído de la guía o corregido y, si no, el promedio. */
+    private function couriers(Period $period, int $delivered, bool $zone): float
+    {
+        $company = SchemaCheck::hasColumn('orders', 'courier_company') ? 'o.courier_company' : 'NULL';
+        $orders = $this->orders($period)->where('o.courier_shipment', true)->whereRaw($this->deliveredSql(), [$delivered])
+            ->selectRaw("o.id, {$company} AS company")->get();
+        $rows = CourierCosts::ready() ? DB::table('order_courier_costs as c')->whereIn('c.order_id', $this->orders($period)->select('o.id'))
+            ->get(['c.order_id', 'c.status', 'c.amount_usd', 'c.corrected_at', 'c.estimates'])->keyBy('order_id') : collect();
+        $fees = $zone ? CourierZone::fees() : ['all' => null, 'by_company' => []];
+
+        return $orders->sum(fn ($o) => CourierCosts::value($rows[$o->id] ?? null, $fees['by_company'][$o->company] ?? $fees['all'], $o->company)['usd']);
     }
 
     /** Todo lo gastado en Meta esos días, campaña por campaña, sin importar si está clasificada. */
