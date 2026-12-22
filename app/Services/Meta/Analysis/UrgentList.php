@@ -1133,10 +1133,12 @@ final class UrgentList
      */
     public static function stockOut(int $productId, array $o, ?string $campaign, string $short): array
     {
+        // el Resto de Venezuela no tiene agencia: sus encomiendas salen de las ciudades que las mandan
+        $zone = $o['city'] === \App\Services\Orders\CourierZone::NAME;
         $pause = 'en Ads Manager, pausa la campaña' . ($campaign ? ' ' . self::q($campaign) : '') . '.';
         $title = $o['liquidation'] ? 'Se acabó el stock y la campaña sigue prendida: pausa la campaña' : 'Sin stock y la campaña sigue prendida: manda stock o pausa la campaña';
         $steps = $o['liquidation'] ? [ucfirst($pause)]
-            : ['Si el stock llega pronto: mándalo a la agencia de ' . ($o['city'] ?? 'esa ciudad') . ' y regístralo en Inventario.', "Si no: {$pause}"];
+            : ['Si el stock llega pronto: mándalo a ' . ($zone ? 'una ciudad que manda encomiendas' : 'la agencia de ' . ($o['city'] ?? 'esa ciudad')) . ' y regístralo en Inventario.', "Si no: {$pause}"];
         $w = $o['waiting'];
         $in = $o['incoming'];
         $coming = $in ? array_filter([$in['transit'] > 0 ? "{$in['transit']} en traslado" : null, $in['purchase'] > 0 ? "{$in['purchase']} por recibir del proveedor"
@@ -1146,6 +1148,7 @@ final class UrgentList
             match (true) {
                 $o['liquidation'] => 'en liquidación no se repone',
                 $w !== null => ($w['orders'] === 1 ? '1 pedido espera' : "{$w['orders']} pedidos esperan") . ' stock desde el ' . date('d/m', strtotime($w['since'])),
+                $zone => 'hoy no se le puede mandar a nadie del resto del país',
                 default => 'los pedidos que entren se quedan esperando stock',
             },
             $coming && !$o['liquidation'] ? 'vienen ' . ($in['transit'] + $in['purchase']) . ' unidades' : null,

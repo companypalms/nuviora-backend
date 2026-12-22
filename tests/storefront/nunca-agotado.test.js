@@ -420,6 +420,146 @@ test('apagado o con un servidor de antes: lo de antes (lo agotado se ve y se cue
   assert.equal(p.by('state'), undefined);
 });
 
+const CONTACT = { number: '+584141112233', text: '0414 1112233' };
+const contacto = (p) => { const n = p.q('.nvf-contact-box'); return !!n && visible(n); };
+
+test('ya vio la cuenta y elige algo que no hay en ninguna parte (otra ciudad o más unidades): no se le deja pagar antes; se le dice y ve el WhatsApp', async () => {
+  // Caracas tiene 1, Valencia nada y ninguna ciudad manda encomiendas
+  const cities = { 1: stock(0), 2: stock(1) };
+  const cfg = () => config({ home: cities[1], other: cities[2], ship: null, contact: CONTACT });
+  const now = { cities: [{ id: 1, stock: cities[1] }, { id: 2, stock: cities[2] }], courier: null };
+  for (const change of [(p) => p.where('c:1'), (p) => p.offer(3)]) {
+    const p = await page(cfg(), { check: (b) => (b.city === 2 && b.offer === 101 ? [200, { ok: true }] : reject(now)) });
+    p.person().where('c:2').set('address', 'Av. Bolívar 12').pay('pago_movil');
+    await p.submit();
+    assert.ok(visible(p.q('.nvf-pay2')));
+    change(p);
+    assert.deepEqual([p.canPayNow(), p.paying(), visible(p.q('.nvf-pay2')), contacto(p)], [false, 'cod', false, true]);
+    assert.ok(p.notices().includes(TEXTS.pay_seen));
+    await p.submit(); // el primer toque se lo dice; no envía nada
+    assert.deepEqual([p.msg(), p.sent().length], [TEXTS.pay_seen, 0]);
+    p.clean();
+    await p.submit(); // lo leyó y lo quiere así: al recibir, nunca pagado
+    assert.deepEqual([p.sent().length, p.sent()[0].payment, p.sent()[0].receipt], [1, 'cod', null]);
+  }
+  // y si vuelve a lo que aceptó, sigue pagando como antes (pudo haber pagado), aunque ahora el servidor diga que se agotó
+  let gone = false;
+  const p = await page(cfg(), { check: () => (gone ? reject({ ...now, cities: [now.cities[0], { id: 2, stock: stock(0) }] }) : [200, { ok: true }]) });
+  p.person().where('c:2').set('address', 'Av. Bolívar 12').pay('pago_movil');
+  await p.submit();
+  p.where('c:1').where('c:2');
+  assert.deepEqual([p.paying(), contacto(p), p.notices().includes(TEXTS.pay_seen)], ['pago_movil', false, false]);
+  gone = true;
+  await p.submit();
+  assert.ok(visible(p.q('.nvf-pay2')));
+});
+
+test('ya vio la cuenta, cambia a otra que la página creía que había y la revisión dice que no: no ve la cuenta, ve por qué', async () => {
+  const now = { cities: [{ id: 1, stock: stock(0) }, { id: 2, stock: stock(1) }], courier: null };
+  const p = await page(config({ home: stock(3), other: stock(3), ship: null, contact: CONTACT }), { check: (b) => (b.city === 2 ? [200, { ok: true }] : reject(now)) });
+  p.person().where('c:2').set('address', 'Av. Bolívar 12').pay('pago_movil');
+  await p.submit();
+  p.q('.nvf-pay2').querySelector('.nvf-link').fire('click'); // «Cambiar mis datos»
+  p.where('c:1');
+  assert.equal(p.paying(), 'pago_movil');
+  await p.submit();
+  assert.deepEqual([visible(p.q('.nvf-pay2')), p.paying(), contacto(p), p.sent().length], [false, 'cod', true, 0]);
+  assert.match(p.msg(), new RegExp(TEXTS.pay_seen.slice(0, 40)));
+  p.clean();
+});
+
+test('con el interruptor apagado, haber visto la cuenta sigue valiendo para cualquier ciudad, como antes', async () => {
+  const p = await page(config({ never_sold_out: false, home: stock(3), other: stock(1), ship: null }), { check: () => [200, { ok: true }] });
+  p.person().where('c:2').set('address', 'Av. Bolívar 12').pay('pago_movil');
+  await p.submit();
+  p.where('c:1');
+  assert.deepEqual([p.canPayNow(), p.paying()], [true, 'pago_movil']);
+});
+
+test('sin «pago por adelantado» en sus ciudades: vio la cuenta de la encomienda (con o sin foto) y vuelve a domicilio: no se cobra al recibir en silencio', async () => {
+  for (const photo of [true, false]) {
+    const p = await page(config({ home: stock(1), pay: { prepaid: false, advisor: true }, contact: CONTACT }));
+    p.person().where('c:1').set('address', 'Av. Bolívar 12').offer(2);
+    await p.office();
+    await p.submit();
+    assert.ok(visible(p.q('.nvf-pay2')));
+    if (photo) await p.photo();
+    p.offer(1);
+    assert.deepEqual([p.kind(), p.paying(), contacto(p)], ['cod', 'cod', true]);
+    assert.ok(p.notices().includes(TEXTS.pay_seen));
+    assert.ok(!p.notices().includes(TEXTS.pay_receipt_kept)); // no le pide tocar una opción que no está
+    await p.submit();
+    assert.deepEqual([p.msg(), p.sent().length], [TEXTS.pay_seen, 0]);
+    p.offer(2); // vuelve a la suya: sigue con su pago
+    assert.deepEqual([p.kind(), p.paying(), contacto(p)], ['courier', 'pago_movil', false]);
+    if (!photo) continue;
+    await p.submit();
+    await p.submit();
+    assert.deepEqual([p.sent()[0].payment, !!p.sent()[0].receipt], ['pago_movil', true]);
+  }
+});
+
+test('resto del país: al confirmar su talla ya no se puede enviar: lo lee también junto al botón y el cursor va a la talla', async () => {
+  const p = await page(config({ sizes: true, home: stock(3, 3, 3), ship: stock(3, 3, 3) }), { check: () => reject(NOW(stock(3, 3, 3), stock(3, 3, 0)), true) });
+  p.person().where('s:Lara').size(M);
+  await p.office('Lara').catch(() => {}); // (sin «Tu estado»: ya lo eligió)
+  p.set('office', '502').set('id_number', 'V-12345678');
+  await p.submit();
+  assert.deepEqual([p.msg(), p.errors(), p.by('size').value], [T('size_not_shipped', { talla: 'M' }), [T('size_not_shipped', { talla: 'M' })], '']);
+  assert.equal(p.by('size').focused, true);
+});
+
+test('al confirmar cambia cómo le llega: el aviso también va arriba del recuadro al que lo lleva, y se quita cuando toca algo', async () => {
+  const p = await page(config(), { orders: () => reject(NOW(stock(0), stock(3))) });
+  p.person().where('c:1').set('address', 'Av. Bolívar 12');
+  await p.submit();
+  assert.ok(p.notices().includes(TEXTS.stock_changed));
+  const kids = p.q('form').children;
+  const at = kids.findIndex((x) => x.textContent === TEXTS.stock_changed);
+  assert.ok(kids[at + 1].querySelector('[name="id_number"]')); // justo antes de la encomienda
+  p.pay('asesora');
+  assert.ok(!p.notices().includes(TEXTS.stock_changed));
+});
+
+test('el borrador: tras un «no» con otra opción no queda bloqueado; si ya no hay cómo enviárselo, sí (con su estado)', async () => {
+  const blocks = (p) => p.calls.filter((c) => c[0] === '/tienda/borrador' && c[1].blocked).map((c) => [c[1].blocked, c[1].state]);
+  const p = await page(config({ abandoned: { on: true } }), { orders: () => reject(NOW(stock(0), stock(3))) });
+  p.person().where('c:1').set('address', 'Av. Bolívar 12');
+  await p.submit();
+  assert.equal(p.kind(), 'courier');
+  assert.deepEqual(blocks(p), []);
+  const q = await page(config({ abandoned: { on: true } }), { check: () => reject(NOW(stock(3), null), true) });
+  q.person().where('s:Lara');
+  q.radio('nvf-company', 'MRW');
+  await q.settle();
+  q.set('office', '502').set('id_number', 'V-12345678');
+  await q.submit();
+  assert.deepEqual(blocks(q), [['stock', 'Lara']]);
+});
+
+test('sin stock en ninguna parte: available dice que no hay (para las páginas de antes) y esta muestra el formulario igual', async () => {
+  const p = await page(config({ home: stock(0), other: stock(0), ship: null, available: false }));
+  assert.deepEqual(p.places(), ['c:1', 'c:2']);
+  const q = await page(config({ home: stock(0), other: stock(0), ship: null, available: false, never_sold_out: false }));
+  assert.equal(q.q('form'), null);
+});
+
+test('volvió del banco con lo que guardó la página de antes de esta versión: su pago sigue valiendo para lo que tenía', async () => {
+  const storage = new Map();
+  const a = await page(config(), { storage });
+  a.person().where('c:1').set('address', 'Av. Bolívar 12').pay('pago_movil');
+  await a.submit();
+  const key = [...storage.keys()].find((k) => storage.get(k).includes('"held"'));
+  const old = JSON.parse(storage.get(key));
+  for (const k of ['held', 'states', 'home_pay']) delete old.d[k];
+  storage.set(key, JSON.stringify(old));
+  const b = await page(config({ home: stock(0), ship: null }), { storage, check: () => reject(NOW(stock(0), null)) });
+  await b.settle();
+  await b.photo();
+  await b.submit();
+  assert.deepEqual([b.sent()[0]?.city, b.sent()[0]?.payment], [1, 'pago_movil']);
+});
+
 // Todas las combinaciones, en cualquier orden: después de cada toque, la página y lo que envía son lo que manda la regla
 test('mil caminos al azar: la entrega, el pago y el pedido siempre coinciden con la regla y con lo que se ve', async () => {
   let seed = 20261222;

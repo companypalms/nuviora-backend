@@ -242,6 +242,18 @@ describe('.137: campaña prendida en una ciudad sin stock', function () {
             ->and($d['plan']['alarms'])->toContain('Sin stock en Carabobo: pide al proveedor.');
     });
 
+    // Nunca «Agotado» (dueño, 22/12/2026)
+    it('sin stock pero hoy vende por encomienda desde otra ciudad: no pide pausar, solo avisa, y sigue subiendo', function () use ($meta, $daily, $sinStock) {
+        $d = decisionesFlexi($meta(), $sinStock + ['ships_from_other' => true, 'sizes_out' => ['S', 'M']], $daily);
+
+        expect($d['plan']['stock_out'])->toBe([])
+            ->and($d['campaigns'][CARABOBO]['action']['key'])->toBe('scale')
+            ->and($d['plan']['alarms'])->toContain('En Carabobo no hay: hoy va por encomienda, pagada antes. Manda stock para volver a cobrar al recibir.')
+            ->and(implode(' ', $d['plan']['alarms']) . $d['campaigns'][CARABOBO]['action']['proposal'])->not->toContain('pausa')->not->toContain('Sin stock');
+        $d = decisionesFlexi($meta('liquidation'), $sinStock + ['ships_from_other' => true], $daily);
+        expect($d['plan']['alarms'])->toContain('En Carabobo no hay: hoy va por encomienda, pagada antes.'); // no se repone
+    });
+
     it('En testeo pero con stock en otra ciudad: sí es misión', function () use ($meta, $daily, $sinStock) {
         $d = decisionesFlexi($meta(), $sinStock, $daily, [], ['phase' => 'testing']);
 

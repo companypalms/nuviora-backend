@@ -361,8 +361,10 @@ class StorefrontCatalog
             'variants' => $base['variants'],
             'cities' => $cities,
             // .172: sin stock en ninguna parte, el formulario no sale (y Releasit sigue escondido: nadie puede pedir). .242:
-            // salvo un producto «En testeo» (no_stock_ok: todas sus ciudades salen, aunque no tengan stock)
-            'available' => $cities !== [] || $courier !== null,
+            // salvo un producto «En testeo» (no_stock_ok: todas sus ciudades salen, aunque no tengan stock). Nunca «Agotado»: sigue
+            // diciendo si hay en alguna parte: la página nueva muestra igual el formulario (never_sold_out con ciudades) y una de
+            // antes, todavía en caché, no lo muestra con la lista de lugares vacía
+            'available' => $courier !== null || ($never ? array_filter($cities, fn ($c) => StorefrontRules::canDeliver(['sizes' => (array) $c['stock']['sizes']] + $c['stock'], $min)) : $cities) !== [],
             'no_stock_ok' => $open,
             // Nunca «Agotado»: la página hace la cuenta de StorefrontRules::deliveryMode con cities (todas las que tienen delivery) y
             // courier (un servidor de antes no lo manda: la página hace como antes)

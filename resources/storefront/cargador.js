@@ -1557,6 +1557,9 @@
     ]));
     // 2B: ya subió la foto de su pago y ahora eligió pagar al recibir (o con una asesora): se le dice
     var paidNote = form.appendChild(el('div', { class: 'nvf-notice', role: 'status', hidden: true }));
+    // Nunca «Agotado»: al confirmar cambió cómo le llega: el aviso, arriba del recuadro al que se lo lleva (stockMoved). Sin role: el
+    // lector de pantalla ya lee el mismo texto debajo del botón
+    var movedNote = never() ? el('div', { class: 'nvf-notice', hidden: true }) : null;
     var btnTotal = el('span');
     var btnLabel = document.createTextNode(t.button + ' · ');
     var btnNote = el('small', { text: t.button_note });
@@ -1817,7 +1820,26 @@
     // (unión, revisión del envío) Lo mismo si ya vio la cuenta (reached): pudo haber pagado. Al volver del banco con la página
     // recargada no hay foto (no se guarda) y, si mientras tanto se agotó, sin esto quedaba «al recibir» sin avisarle (la agencia
     // le cobraría otra vez). El servidor deja entrar el pago por adelantado agotado, con el aviso para la vendedora
-    function canPayNow() { return PREVIEW_PAY || stocked() || !!state.receipt || state.reached; }
+    // Nunca «Agotado» (dueño, 22/12/2026): ahora todas las ciudades, ofertas y tallas se pueden elegir, así que haber visto la cuenta
+    // solo vale para la entrega que aceptó al verla (held). Si después elige algo que no hay en ninguna parte, eso no se paga antes
+    function canPayNow() { return PREVIEW_PAY || stocked() || mayHavePaid(); }
+    function mayHavePaid() {
+      return !!state.receipt || (never() ? heldBy(cfg.offers[state.offer].units, sizeId()) !== null : state.reached);
+    }
+    // Nunca «Agotado»: ya vio la cuenta (o subió su foto) y lo que eligió ahora solo se paga al recibir. Si ya pagó, la agencia le
+    // cobraría otra vez: se le dice, ve el WhatsApp y el primer toque del botón no lo envía (seenKey: ya lo leyó para eso)
+    function paidElsewhere() {
+      return never() && !PREVIEW && (state.reached || !!state.receipt) && kind() === 'cod' && paying() === 'cod' && !(pay.prepaid && canPayNow());
+    }
+    var paidShown = false, seenKey = null;
+    function choiceKey() { return [f.where.value, cfg.offers[state.offer].units, sizeId()].join('|'); }
+    function paidElsewhereNow() {
+      var on = paidElsewhere();
+      if (on && !paidShown) showContact();
+      else if (!on && paidShown && contactBox && !fails) contactBox.hidden = true;
+      paidShown = on;
+      return on;
+    }
     // .242 (negocio-1): a domicilio, si la ciudad elegida tiene para la oferta y la talla. En un producto en testeo
     // (no_stock_ok) salen también las ciudades sin stock: ahí solo se paga al recibir (no se cobra antes lo que no tenemos)
     function stocked() {
@@ -2166,8 +2188,12 @@
         if (pm.changed.textContent !== changedText) pm.changed.textContent = changedText;
       }
       // ya subió la foto de su pago y ahora paga al recibir (o con una asesora): que sepa que esa foto no se enviaría
-      if (paidNote.textContent !== (t.pay_receipt_kept || '')) paidNote.textContent = t.pay_receipt_kept || '';
-      paidNote.hidden = !(t.pay_receipt_kept && state.receipt && k && p !== 'pago_movil');
+      // (nunca «Agotado»: si «pagar ahora» no se le ofrece, el aviso no se lo pide)
+      var elsewhere = paidElsewhereNow();
+      var paidText = (elsewhere ? t.pay_seen : t.pay_receipt_kept) || '';
+      if (paidNote.textContent !== paidText) paidNote.textContent = paidText;
+      paidNote.hidden = !(paidText && (elsewhere || (state.receipt && k && p !== 'pago_movil')));
+      if (movedNote) movedNote.hidden = true;
       if (two) paySummary();
       setButton();
     }
@@ -2288,6 +2314,13 @@
       if (maybeSent()) {
         showMaybeSent();
         setButton();
+        return;
+      }
+      // Nunca «Agotado»: ya vio la cuenta y esto se paga al recibir: el primer toque se lo dice; el segundo lo envía
+      if (paidElsewhere() && seenKey !== choiceKey()) {
+        seenKey = choiceKey();
+        msg.textContent = t.pay_seen;
+        track('error');
         return;
       }
       typed('submit');
@@ -2455,7 +2488,7 @@
           if (r.status === 422 && r.j.stock) {
             // lo agotado: el servidor ya lo contó (no se vuelve a contar si después toca ese lugar o esa talla)
             if (sold() || never()) { try { wantSeen(wantKey(size && size.value ? Number(size.value) : 0, cityNow()), true); } catch (e) { /* nada */ } }
-            draftBlock('stock');
+            if (!never()) draftBlock('stock'); // nunca «Agotado»: solo si no le queda otra opción (stockMoved)
             noStock(r.j);
             return;
           }
@@ -2610,22 +2643,44 @@
     // le llega, su oferta, cómo paga), lo ve y toca otra vez el botón: nada se envía solo. Sin now (falló), lo que pidió ya no alcanza
     function stockMoved(j) {
       var seen = function () { return [f.where.value, goesBy(), state.offer, sizeId(), paying()].join('|'); };
-      var before = seen(), sizeBefore = sizeId(), kindBefore = kind();
+      var before = seen(), sizeBefore = sizeId(), kindBefore = kind(), whereBefore = state.where;
       if (!applyNow(j.now)) lowerHere();
       refreshStock();
       update();
       track('error');
       if (!state.where) { // el resto del país ya no se puede: que elija otro lugar
+        // el borrador queda «bloqueado» solo aquí (con el estado que había elegido): en los demás casos puede seguir y, si se va,
+        // le llega «Terminar mi pedido»
+        state.where = whereBefore;
+        draftBlock('stock');
+        state.where = null;
         bad('where', t.courier_gone);
+        if (state.reached) showContact(); // pudo haber pagado otra entrega
         try { f.where.focus(); } catch (e) { /* nada */ }
         return;
       }
-      if (sizeBefore && !sizeId()) return; // la talla ya no se puede enviar: lo dice su campo (refreshNever)
-      msg.textContent = seen() === before ? t.stock_retry : t.stock_changed;
-      if (kind() !== kindBefore) { try { (kind() === 'courier' ? courierBox : codBox).scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { /* nada */ } }
+      if (sizeBefore && !sizeId()) { // la talla ya no se puede enviar: lo dice su campo (refreshNever), y aquí y con el cursor en ella
+        var gone = cfg.variants.filter(function (v) { return v.id === sizeBefore; })[0];
+        msg.textContent = fill(t.size_not_shipped, { talla: gone ? gone.title : '' });
+        setTimeout(function () { try { size.focus(); } catch (e) { /* nada */ } }, 0); // después de marcar el campo
+        return;
+      }
+      var text = seen() === before ? t.stock_retry : t.stock_changed;
+      if (paidElsewhere()) { text += ' ' + t.pay_seen; seenKey = choiceKey(); } // ya vio la cuenta y ahora se paga al recibir: lo lee ya
+      msg.textContent = text;
+      if (kind() !== kindBefore) {
+        try {
+          var box = kind() === 'courier' ? courierBox : codBox;
+          movedNote.textContent = text;
+          movedNote.hidden = false;
+          form.insertBefore(movedNote, box);
+          movedNote.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch (e) { /* nada */ }
+      }
     }
     function applyNow(now) {
-      state.held = null; // lo que había aceptado ya no vale
+      // lo que había aceptado ya no vale, si es lo que acaba de pedir (si pidió otra cosa, por la de antes pudo haber pagado)
+      if (heldBy(cfg.offers[state.offer].units, sizeId()) !== null) state.held = null;
       if (!now || !now.cities) return false;
       now.cities.forEach(function (x) {
         var city = cityOf(x.id);
@@ -2722,6 +2777,7 @@
         track('contact');
         flush();
       }
+      contactBox.hidden = false;
       contactBox.innerHTML = '';
       contactBox.appendChild(el('div', { text: fill(t.send_contact, { numero: cfg.contact.text }) }));
       var digits = String(cfg.contact.number).replace(/\D+/g, '');
@@ -2793,10 +2849,11 @@
           // entraría; o la firma ya tiene más de un día (el envío pide otra); o muchas revisiones desde su conexión: al pago
           if ((r.status === 200 && r.j.ok) || (r.status === 422 && r.j.expired) || (r.status === 429 && r.j.busy)) return toPay();
           // se agotó mientras llenaba: que elija otra cosa (todavía no pagó). (unión, revisión del envío) Quien ya vio la cuenta
-          // pudo haber pagado: sigue al pago (el pedido pagado entra igual, con el aviso «se agotó» para la vendedora)
+          // pudo haber pagado: sigue al pago (el pedido pagado entra igual, con el aviso «se agotó» para la vendedora). Nunca
+          // «Agotado»: solo si es la entrega que aceptó al ver la cuenta; otra que no se puede mandar no se cobra antes
           if (r.status === 422 && r.j.stock) {
-            if (state.reached) return toPay();
-            draftBlock('stock');
+            if (mayHavePaid()) return toPay();
+            if (!never()) draftBlock('stock');
             return noStock(r.j);
           }
           if (r.status === 422 && r.j.fields) {
@@ -2926,6 +2983,11 @@
         // de dónde mandar encomiendas: el recuadro se arma con la empresa que había elegido)
         if (never()) {
           if (d.states && typeof d.states === 'object') state.states = d.states;
+          // lo guardó la página de antes de esta versión (sin held): lo que tenía elegido al ver la cuenta
+          if (d.held === undefined && d.payment === 'pago_movil' && /^[cs]:/.test(String(d.where))) {
+            var paidOffer = cfg.offers.filter(function (o) { return o.id === d.offer; })[0];
+            if (paidOffer) d.held = { place: String(d.where), units: paidOffer.units, variant: d.variant ? Number(d.variant) : null, by: String(d.where).charAt(0) === 's' ? 'courier' : 'cod' };
+          }
           if (d.held && typeof d.held.place === 'string' && (d.held.by === 'cod' || d.held.by === 'courier')) {
             state.held = d.held;
             if (d.held.by === 'courier' && !courierCfg && d.company) {
@@ -3283,7 +3345,9 @@
         }
         // .172: sin stock en ninguna parte no sale nada, ni Releasit (dueño: "no sale agotado ni nada")
         // M1a (G2): las visitas que no vieron el formulario
-        if (c.available === false && !PREVIEW) { cfg = c; hideReleasit(); once('carga:agotado'); return; }
+        // Nunca «Agotado»: sin stock en ninguna parte sí sale (se pide al recibir). available sigue diciendo que no hay para que una
+        // página de antes, todavía en caché, no muestre un formulario sin ningún lugar para elegir
+        if (c.available === false && !(c.never_sold_out && c.cities.length) && !PREVIEW) { cfg = c; hideReleasit(); once('carga:agotado'); return; }
         if (!c.cities.length && !c.courier && !PREVIEW) { once('carga:sin_lugar'); return; }
         cfg = c;
         cfgAt = Date.now();

@@ -276,7 +276,9 @@ class StorefrontController extends Controller
         $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
         // .168: la encomienda (otra ciudad del país) se paga por adelantado; la asesora puede no dar la dirección. .169: en la
         // encomienda, el pago es ahora con pago móvil o con una asesora (llena sus datos y paga por WhatsApp)
-        $c = is_array($in['courier'] ?? null) && StorefrontCatalog::courierOn($s) ? $in['courier'] : null;
+        // Nunca «Agotado»: si las encomiendas se apagaron con la página abierta, el pedido sigue siendo una encomienda: sin pagar no
+        // entra, como sin stock, y con lo que hay ahora (la página le ofrece lo que sigue); ya pagado entra con su nota (place)
+        $c = is_array($in['courier'] ?? null) && ($s['never_sold_out'] || StorefrontCatalog::courierOn($s)) ? $in['courier'] : null;
         $payment = (string) ($in['payment'] ?? ($c ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
         $advisor = $s['advisor_enabled'] ? [StorefrontOrder::ADVISOR] : [];
         $allowed = $c ? [StorefrontOrder::PREPAID, ...$advisor]
@@ -359,7 +361,9 @@ class StorefrontController extends Controller
             // de compras (su talla y la ciudad de donde salía: la suya, o la de origen de las encomiendas). Nunca «Agotado»: la del
             // cliente también si iba por encomienda desde una ciudad con delivery
             $wanted = $c ? (($s['never_sold_out'] ? $fromCity : null) ?? (int) $s['courier_origin_city_id']) : (int) ($in['city'] ?? 0);
-            rescue(fn () => app(StorefrontSoldOut::class)->rejected($product, !empty($in['variant']) ? (int) $in['variant'] : null, $wanted, (string) $request->ip()), null, true);
+            if (!$c || StorefrontCatalog::courierOn($s)) { // con las encomiendas apagadas no es que falte stock
+                rescue(fn () => app(StorefrontSoldOut::class)->rejected($product, !empty($in['variant']) ? (int) $in['variant'] : null, $wanted, (string) $request->ip()), null, true);
+            }
 
             return $this->json($request, ['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => $e->city,
                 'courier' => !empty($in['courier'])] + $this->now($product), 422);
@@ -421,7 +425,7 @@ class StorefrontController extends Controller
             return $robot;
         }
         $s = StorefrontCatalog::settings();
-        $courier = is_array($in['courier'] ?? null) && StorefrontCatalog::courierOn($s);
+        $courier = is_array($in['courier'] ?? null) && ($s['never_sold_out'] || StorefrontCatalog::courierOn($s)); // como el pedido (receive)
         $payment = (string) ($in['payment'] ?? ($courier ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
         $cities = array_column(StorefrontCatalog::codCities((int) $product->id), 'id');
         // Las mismas formas de pago que acepta el pedido (order): si no la aceptaría, se dice antes de que pague

@@ -172,10 +172,11 @@ class StorefrontOrders
             // Nunca «Agotado»: la ciudad de donde sale se decide aquí y la usa todo el pedido
             $route = $this->route($product, $in, $s);
             if ($route['short'] !== null) {
-                if (($in['payment'] ?? null) !== StorefrontOrder::PREPAID) {
+                if (($in['payment'] ?? null) !== StorefrontOrder::PREPAID || $route['city'] === 0) {
                     throw new StorefrontNoStock($route['short']);
                 }
-                $in['sold_out'] = $route['short'];
+                // las encomiendas se apagaron mientras pagaba: no es que se agotó
+                $in[!empty($in['courier']) && !StorefrontCatalog::courierOn($s) ? 'courier_off' : 'sold_out'] = $route['short'];
             }
             $in = ['ship_city' => $route['city'], 'lives_in' => $route['lives_in'], 'pick_sender' => $route['pick_sender']] + $in;
             // La venta extra: ¿todavía se puede y la tiene el mismo almacén que lleva el pedido?
@@ -301,7 +302,7 @@ class StorefrontOrders
             : $mode === StorefrontRules::MODE_HOME || ($mode === StorefrontRules::MODE_HOME_NO_STOCK && $cod && ($never || $testing));
         $always = (int) $s['courier_origin_city_id'];
 
-        return ['city' => $courier ? ($city ?? $always) : $home, 'short' => $valid ? null : (string) City::whereKey($home ?? $always)->value('name'),
+        return ['city' => $courier ? ($city ?? ($always ?: (int) $from)) : $home, 'short' => $valid ? null : (string) City::whereKey($home ?? $always)->value('name'),
             'lives_in' => $from !== null ? ['id' => $from, 'empty' => !StorefrontRules::canDeliver($stock[$from] ?? null, $units, $variant)] : null,
             'pick_sender' => $s['never_sold_out'] && ($courier || !$testing)];
     }
@@ -681,7 +682,13 @@ class StorefrontOrders
         }
         if ($courier) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_courier',
-                'description' => "Encomienda por {$courier['company']}: retira en {$office}. Sale de {$city->name}." . self::livesIn($in['lives_in'] ?? null)]);
+                'description' => "Encomienda por {$courier['company']}: retira en {$office}. Sale de {$city->name}." . self::livesIn($in['lives_in'] ?? null),
+                // su ciudad, como dato: hoy la encomienda cuenta en el Resto de Venezuela aunque la trajo la campaña de su ciudad
+                'properties' => ['from_city_id' => $in['lives_in']['id'] ?? null, 'ship_city_id' => (int) $city->id]]);
+        }
+        if (!empty($in['courier_off'])) {
+            OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_sold_out',
+                'description' => 'Las encomiendas se apagaron mientras el cliente pagaba: mándale igual la suya o devuélvele el pago.']);
         }
         if (!empty($in['sold_out'])) {
             OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_sold_out',

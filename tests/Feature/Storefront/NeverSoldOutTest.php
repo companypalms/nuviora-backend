@@ -174,6 +174,30 @@ describe('nunca «Agotado»: la tabla del dueño, casilla por casilla', function
 });
 
 describe('nunca «Agotado»: lo que recibe la página', function () {
+    it('las encomiendas se apagan con la página abierta: sin pagar, la opción que sigue; ya pagada, entra con su nota y no se cuenta', function () {
+        hayNA(5, 0, 0);
+        StorefrontCatalog::saveSettings(['courier_enabled' => false]);
+        Cache::flush();
+        foreach (['/tienda/revisar', '/tienda/pedidos'] as $url) {
+            mandarNA($this, encomiendaNA(3, ['payment' => 'asesora', 'receipt' => null]), $url)->assertStatus(422)
+                ->assertJson(['fields' => ['where'], 'stock' => true, 'courier' => true, 'now' => ['courier' => null]]);
+        }
+        expect(Order::count())->toBe(0)->and(DB::table('storefront_sold_out')->count())->toBe(0);
+
+        mandarNA($this, encomiendaNA(3))->assertOk();
+        $o = Order::latest('id')->first();
+        $log = DB::table('order_activity_logs')->where('order_id', $o->id)->pluck('description')->implode(' ');
+        expect((int) $o->city_id)->toBe(1)->and(StorefrontOrder::latest('id')->first()->payment)->toBe('pago_movil')
+            ->and($log)->toContain('Las encomiendas se apagaron mientras el cliente pagaba')->not->toContain('Se agotó');
+    });
+
+    it('la encomienda guarda, como dato, la ciudad con delivery del cliente', function () {
+        hayNA(5, 0, 0);
+        mandarNA($this, encomiendaNA(3))->assertOk();
+        $p = json_decode(DB::table('order_activity_logs')->where('action', 'storefront_courier')->value('properties'), true);
+        expect($p)->toBe(['from_city_id' => 3, 'ship_city_id' => 1]);
+    });
+
     it('todas las ciudades con delivery, con su estado; las encomiendas, lo más que tiene alguna de las que las mandan; nada agotado', function () {
         hayNA(1, 40, 0);
         $c = configNA($this);
@@ -192,7 +216,8 @@ describe('nunca «Agotado»: lo que recibe la página', function () {
 
         hayNA(0, 0, 0);
         $c = configNA($this);
-        expect([count($c['cities']), $c['courier'], $c['available']])->toBe([3, null, true]);
+        // available sigue diciendo que no hay: la página nueva lo muestra igual; una de antes, en caché, no sale con la lista vacía
+        expect([count($c['cities']), $c['courier'], $c['available'], $c['never_sold_out']])->toBe([3, null, false, true]);
     });
 
     it('con tallas y venta extra: lo más de cada talla, y stock_x en 0 donde la venta extra no se vende', function () {

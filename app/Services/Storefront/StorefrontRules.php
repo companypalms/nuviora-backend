@@ -174,7 +174,7 @@ final class StorefrontRules
      * qué cambió la entrega.
      */
     public const NEVER_SOLD_OUT_TEXTS = ['courier_city_notice', 'courier_changed_offer', 'courier_changed_size', 'courier_state_label', 'courier_state_placeholder',
-        'size_not_shipped', 'stock_changed', 'stock_retry', 'courier_gone', 'extra_gone'];
+        'size_not_shipped', 'stock_changed', 'stock_retry', 'courier_gone', 'extra_gone', 'pay_seen'];
 
     /**
      * Los textos del formulario de Releasit del dueño (captura del 19/11); cada producto puede cambiar los suyos.
@@ -224,6 +224,8 @@ final class StorefrontRules
         'stock_changed' => 'La entrega de tu pedido cambió. Revísala y toca otra vez el botón para confirmar.',
         'stock_retry' => 'No pudimos confirmar tu pedido. Revisa tu entrega y tu forma de pago, y toca otra vez el botón.',
         'extra_gone' => '{extra} ya no está disponible. Lo quitamos de tu pedido: toca otra vez el botón para confirmar.',
+        // ya vio la cuenta para pagar (o subió su foto) y cambió a algo que solo se paga al recibir: que no pague dos veces
+        'pay_seen' => 'Este pedido se paga al recibir. Si ya hiciste el pago móvil, vuelve a lo que habías elegido o escríbenos antes de confirmar.',
         'name_label' => 'Nombre y apellido',
         'name_placeholder' => 'Nombre completo',
         'phone_label' => 'Número de contacto',
