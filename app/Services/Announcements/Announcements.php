@@ -43,13 +43,13 @@ final class Announcements
         'novedades-276-editor' => [EditorRules::EDITOR],
         'novedades-276-lider' => [EditorRules::LEADER],
         // Devolver con los mismos puntos de la checklist (paso 5)
-        'novedades-277-editor' => [EditorRules::EDITOR],
-        'novedades-277-lider' => [EditorRules::LEADER],
+        'novedades-278-editor' => [EditorRules::EDITOR],
+        'novedades-278-lider' => [EditorRules::LEADER],
     ];
 
     /** Los que cuentan un cambio, no cómo se trabaja: a quien entra a trabajar después de esa fecha no le salen (le basta la guía). */
     public const ONLY_BEFORE = ['novedades-276-editor' => '2026-12-24', 'novedades-276-lider' => '2026-12-24',
-        'novedades-277-editor' => '2026-12-26', 'novedades-277-lider' => '2026-12-26'];
+        'novedades-278-editor' => '2026-12-26', 'novedades-278-lider' => '2026-12-26'];
 
     /**
      * La guía encima de la pantalla de verdad: cada parada con su clave y sus roles (el texto y lo que señala, en el panel:
