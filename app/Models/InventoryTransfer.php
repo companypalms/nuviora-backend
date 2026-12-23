@@ -38,7 +38,7 @@ class InventoryTransfer extends Model
         'dispatched_at', 'dispatched_by', 'received_at', 'received_by', 'cancelled_at', 'cancelled_by', 'cancel_reason', 'created_by',
         // .204: la agencia lo cuenta y lo firma
         'count_required', 'counted_at', 'counted_by', 'count_ip', 'count_extra', 'received_on_behalf_reason',
-        // .295: va en un viaje del chofer, y el primer conteo de la agencia cuando no dio igual
+        // .298: va en un viaje del chofer, y el primer conteo de la agencia cuando no dio igual
         'driver_trip_id', 'first_count', 'first_count_at',
     ];
 
@@ -137,7 +137,7 @@ class InventoryTransfer extends Model
             'awaiting_count' => $this->count_required && $this->counted_at === null && $this->status === self::IN_TRANSIT,
             'counted_at' => $this->counted_at?->format('Y-m-d H:i'),
             'received_on_behalf_reason' => $this->received_on_behalf_reason,
-            'driver_trip_id' => $this->driver_trip_id ? (int) $this->driver_trip_id : null, // .295: lo lleva el chofer
+            'driver_trip_id' => $this->driver_trip_id ? (int) $this->driver_trip_id : null, // .298: lo lleva el chofer
         ];
     }
 }

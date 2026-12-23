@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
 
-// .295 (dueño, 23/12/2026, «Sí, apruebo la ficha»): el viaje del chofer entre ciudades, con sus tres firmas (inventario › regla 120).
+// .298 (dueño, 23/12/2026, «Sí, apruebo la ficha»): el viaje del chofer entre ciudades, con sus tres firmas (inventario › regla 120).
 // La ruta: Valencia (4, agencia 6) → Maracay (3, agencia 5) → Caracas (2, agencia 4) y vuelta.
 
 beforeEach(function () {

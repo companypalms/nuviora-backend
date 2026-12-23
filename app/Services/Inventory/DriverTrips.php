@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * .295 El viaje del chofer entre ciudades (dueño, 23/12/2026: «que él tenga un manual en su rol que le explique paso a paso qué
+ * .298 El viaje del chofer entre ciudades (dueño, 23/12/2026: «que él tenga un manual en su rol que le explique paso a paso qué
  * debe hacer… como si fuera para un señor de 80 años»; «Sí, apruebo la ficha», guias/trabajo/FICHA-CHOFER.md; inventario › regla 120).
  *
  * El dueño arma el viaje con los traslados que ya pueden salir y el orden de la ruta. El chofer hace un paso a la vez:

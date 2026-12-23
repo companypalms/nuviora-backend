@@ -8,7 +8,7 @@ use App\Models\InventoryTransfer;
 use App\Services\Metrics\Period;
 use Illuminate\Support\Facades\DB;
 
-/** .295: lo que se lee de los viajes del chofer para sus indicadores (las cuentas, en Metrics\Team\DriverKpis). Solo lee. */
+/** .298: lo que se lee de los viajes del chofer para sus indicadores (las cuentas, en Metrics\Team\DriverKpis). Solo lee. */
 class DriverTripFacts
 {
     /**

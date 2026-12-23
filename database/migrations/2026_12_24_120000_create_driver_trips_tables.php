@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * .295 (dueño, 23/12/2026: «Sí, apruebo la ficha», guias/trabajo/FICHA-CHOFER.md): el rol «Chofer» y sus viajes entre ciudades.
+ * .298 (dueño, 23/12/2026: «Sí, apruebo la ficha», guias/trabajo/FICHA-CHOFER.md): el rol «Chofer» y sus viajes entre ciudades.
  * Un viaje junta los traslados que ya pueden salir, en el orden de la ruta. Cada parada guarda lo que el chofer recogió, lo que
  * entregó y lo que contestó la agencia que entrega. Solo agrega: un rol, cuatro tablas y columnas que pueden ir vacías.
  */

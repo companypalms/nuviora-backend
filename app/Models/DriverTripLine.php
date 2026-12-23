@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-/** .295: un producto (y talla) de un traslado que va en el viaje: lo que decía el plan y lo que el chofer firmó. */
+/** .298: un producto (y talla) de un traslado que va en el viaje: lo que decía el plan y lo que el chofer firmó. */
 class DriverTripLine extends Model
 {
     protected $guarded = ['id'];

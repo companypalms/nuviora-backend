@@ -126,7 +126,7 @@ class InventoryTransferController extends Controller
             : "Entran a {$name} cuando lo marques \"Recibido\" (Inventario › Traslados).";
     }
 
-    /** .295: el que va en un viaje del chofer sale desde el viaje (ahí firma lo que se lleva). */
+    /** .298: el que va en un viaje del chofer sale desde el viaje (ahí firma lo que se lleva). */
     private function onTrip(InventoryTransfer $transfer): ?JsonResponse
     {
         return in_array($transfer->status, InventoryTransfer::NOT_DISPATCHED, true) && DriverTrips::isOnOpenTrip($transfer)

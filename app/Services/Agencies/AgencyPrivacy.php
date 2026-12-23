@@ -78,7 +78,7 @@ final class AgencyPrivacy
         // Un traslado que reparte una compra: la agencia solo sabe que todavía no sale (waiting_purchase), no el número de la
         // compra ni cómo va (con eso preguntaría por ella y llegaría al proveedor). El panel le dice «Todavía no sale».
         $row['purchase_id'] = null;
-        $row['driver_trip_id'] = null; // .295: el viaje del chofer pasa por otras agencias
+        $row['driver_trip_id'] = null; // .298: el viaje del chofer pasa por otras agencias
         $row['purchase_status'] = null;
 
         return $row;

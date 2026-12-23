@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-/** .295: una parada del viaje del chofer. */
+/** .298: una parada del viaje del chofer. */
 class DriverTripStop extends Model
 {
     protected $guarded = ['id'];

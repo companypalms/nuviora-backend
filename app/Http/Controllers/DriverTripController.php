@@ -14,7 +14,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
- * .295: el viaje del chofer entre ciudades. Tres puertas: el chofer (/driver, solo su viaje), el dueño (/driver-trips) y la
+ * .298: el viaje del chofer entre ciudades. Tres puertas: el chofer (/driver, solo su viaje), el dueño (/driver-trips) y la
  * agencia que entrega (/custody/pickups: «¿Es así?»). Las reglas, en App\Services\Inventory\DriverTrips.
  */
 class DriverTripController extends Controller

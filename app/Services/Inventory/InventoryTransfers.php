@@ -125,7 +125,7 @@ class InventoryTransfers
     }
 
     /**
-     * Sale del origen: cada línea pasa a "En tránsito" (§15). .295: $signed = lo lleva el chofer: si va a una agencia, ella lo
+     * Sale del origen: cada línea pasa a "En tránsito" (§15). .298: $signed = lo lleva el chofer: si va a una agencia, ella lo
      * cuenta y lo firma siempre (también con su interruptor apagado): son las tres firmas del viaje.
      */
     public function dispatch(InventoryTransfer $transfer, bool $signed = false): InventoryTransfer
@@ -218,7 +218,7 @@ class InventoryTransfers
     }
 
     /**
-     * .295: el chofer tocó «Me equivoqué» después de «Sí, me las llevo»: la mercancía vuelve al origen y el traslado queda
+     * .298: el chofer tocó «Me equivoqué» después de «Sí, me las llevo»: la mercancía vuelve al origen y el traslado queda
      * pendiente, con las cantidades del plan. Solo si nadie lo ha contado.
      *
      * @param array<int, array{product_id: int, variant_id: ?int, quantity: int}> $lines lo que decía el plan

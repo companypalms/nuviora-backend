@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-/** .295: un viaje del chofer entre ciudades. Las reglas, en App\Services\Inventory\DriverTrips. */
+/** .298: un viaje del chofer entre ciudades. Las reglas, en App\Services\Inventory\DriverTrips. */
 class DriverTrip extends Model
 {
     public const PLANNED = 'planned';

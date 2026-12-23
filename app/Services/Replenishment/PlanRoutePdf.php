@@ -66,7 +66,7 @@ class PlanRoutePdf
         $visits = [];
         $others = [];
         foreach ($moves as $m) {
-            $legs = DriverTrips::legs($path, $m['from'], $m['to']); // .295: la misma cuenta que el viaje del chofer
+            $legs = DriverTrips::legs($path, $m['from'], $m['to']); // .298: la misma cuenta que el viaje del chofer
             [$pick, $drop] = $legs ?? [null, null];
             if ($legs === null) {
                 $others[] = $m;

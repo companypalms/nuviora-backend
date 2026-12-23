@@ -74,7 +74,7 @@ class Receipts
         'transfer_over' => ['add', 'ignore'],
         'purchase_diff' => ['counted', 'invoice'],
         'count_short' => ['found', 'lost', 'charge', 'wait'], // .205: lo que faltó en un conteo
-        'pickup_short' => ['found', 'lost', 'charge', 'wait'], // .295: la agencia dice que le dio más piezas al chofer
+        'pickup_short' => ['found', 'lost', 'charge', 'wait'], // .298: la agencia dice que le dio más piezas al chofer
     ];
 
     public const LABELS = [
@@ -289,7 +289,7 @@ class Receipts
     public function countTransfer(InventoryTransfer $transfer, array $counts, int $by, ?string $ip, ?string $agent = null): array
     {
         $counted = $this->countedMap($counts);
-        // .295: lo trae el chofer y no da igual: cuentan juntos otra vez, y vale la segunda (sin decir cuántas vienen)
+        // .298: lo trae el chofer y no da igual: cuentan juntos otra vez, y vale la segunda (sin decir cuántas vienen)
         if (DriverTrips::askRecount($transfer, $counted)) {
             return ['ok' => false, 'recount' => true, 'message' => 'No da igual con lo que trae el chofer. Cuéntenlas juntos otra vez y firma de nuevo.'];
         }
@@ -310,7 +310,7 @@ class Receipts
             $from = (string) ($t->fromWarehouse?->name ?? 'el origen');
             $left = $t->dispatched_at ?? $t->created_at;
             $issues = 0;
-            $driverId = DriverTrips::driverOf($t); // .295: lo que falta es de quien lo llevaba, no de la agencia que lo recibe
+            $driverId = DriverTrips::driverOf($t); // .298: lo que falta es de quien lo llevaba, no de la agencia que lo recibe
             foreach ($t->lines as $line) {
                 $sent = (int) $line->quantity;
                 $got = (int) $line->counted_quantity;

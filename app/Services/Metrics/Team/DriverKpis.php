@@ -9,7 +9,7 @@ use App\Services\Metrics\Period;
 use App\Services\Metrics\Readers\TeamReader;
 
 /**
- * .295: el chofer entre ciudades (los indicadores de la ficha que aprobó el dueño el 23/12/2026). PHP puro. Sale de los viajes
+ * .298: el chofer entre ciudades (los indicadores de la ficha que aprobó el dueño el 23/12/2026). PHP puro. Sale de los viajes
  * que terminó en el período (Inventory\DriverTripFacts).
  *
  * Las reglas:

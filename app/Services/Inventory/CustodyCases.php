@@ -630,7 +630,7 @@ class CustodyCases
     public function openReceipt(string $kind, int $warehouseId, ?int $agencyId, int $productId, ?int $variantId, int $qty, string $why, ?Carbon $leftAt,
         ?int $transferId = null, ?int $purchaseId = null, ?int $driverId = null): CustodyCase
     {
-        $case = new CustodyCase(($driverId ? ['driver_id' => $driverId] : []) + [ // .295: lo llevaba el chofer
+        $case = new CustodyCase(($driverId ? ['driver_id' => $driverId] : []) + [ // .298: lo llevaba el chofer
             'kind' => $kind,
             'order_id' => null,
             'transfer_id' => $transferId,
@@ -2046,7 +2046,7 @@ class CustodyCases
                 return ['ok' => false, 'message' => $result['message']];
             }
             $case->status = match ($decision) { 'charge' => 'charged', 'driver' => 'driver', default => 'lost' };
-            if ($decision === 'charge' && !$case->agency_id) { // .295: lo llevaba el chofer y el dueño decide que fue la agencia de esa bodega
+            if ($decision === 'charge' && !$case->agency_id) { // .298: lo llevaba el chofer y el dueño decide que fue la agencia de esa bodega
                 $case->agency_id = self::agencyOf((int) $case->warehouse_id);
             }
             // CLIENTE (revisión): si la venta no reportada de ese pedido ya se cobró, la pieza va con ese mismo cobro (no dos veces)
@@ -2172,7 +2172,7 @@ class CustodyCases
         }
         $keys = Receipts::DECISIONS[$case->kind] ?? array_keys(self::DECISIONS);
 
-        // .295: lo que llevaba el chofer también puede quedar a su nombre (el sistema no le descuenta nada: solo lo anota)
+        // .298: lo que llevaba el chofer también puede quedar a su nombre (el sistema no le descuenta nada: solo lo anota)
         return $case->driver_id ? array_values(array_unique(['found', 'driver', ...$keys])) : $keys;
     }
 
@@ -2403,7 +2403,7 @@ class CustodyCases
         // S1: también la pieza «Por confirmar» que no volvió (no se puede descontar: sigue apartada para su pedido)
         // P1S2 (S2): la que llegó dañada sí volvió (está en la bodega): no sale como «no volvió» mientras se decide
         $cases = CustodyCase::whereIn('status', ['late', 'missing'])->when(self::p1s2Ready(), fn ($d) => $d->whereNull('damaged_at'))
-            ->whereIn('kind', [...self::IN_REVIEW_KINDS, self::HOLD])->whereNotNull('agency_id')->get(); // .295: sin lo que llevaba el chofer
+            ->whereIn('kind', [...self::IN_REVIEW_KINDS, self::HOLD])->whereNotNull('agency_id')->get(); // .298: sin lo que llevaba el chofer
         $owed = $this->owedMissing(); // revisión de la .224: lo que falta porque el pedido volvió a salir sin la pieza del motorizado
         $charges = \App\Support\SchemaCheck::hasTable('agency_charges') ? \App\Models\AgencyCharge::where('status', 'pending')->get() : collect();
         $isCharge = fn ($c) => ($c->kind ?? 'charge') === 'charge';
@@ -2609,7 +2609,7 @@ class CustodyCases
         return match (true) {
             $case->kind === 'transfer_short' && $sent !== null && $got !== null => "{$label}: la agencia contó {$got} de {$sent}",
             $case->kind === 'transfer_over' && $sent !== null && $got !== null => "{$label}: la agencia contó {$got} y salieron {$sent}",
-            $case->kind === 'pickup_short' => "{$label}: faltó cuando el chofer recogió", // .295
+            $case->kind === 'pickup_short' => "{$label}: faltó cuando el chofer recogió", // .298
             $case->kind === 'transfer_over' && $line === null => "{$label}: la agencia contó {$case->quantity} que no venían en el traslado",
             default => $label,
         };
@@ -2667,12 +2667,12 @@ class CustodyCases
                 'quantity' => $partner->remaining()] : null,
             'client' => (string) ($order?->client?->first_name ?? ''),
             'agency_id' => (int) $c->agency_id,
-            // .295: lo que llevaba el chofer no es de la agencia (agency_id vacío): aquí solo dice en qué bodega faltó
+            // .298: lo que llevaba el chofer no es de la agencia (agency_id vacío): aquí solo dice en qué bodega faltó
             'agency' => (string) (User::whereKey($c->agency_id ?? ($c->driver_id ? self::agencyOf((int) $c->warehouse_id) : null))->value('names') ?? ''),
             // .224: quién tenía la pieza al abrirse (null: «Sin motorizado anotado»). Arreglo de la .232 (.237): con su nombre de hoy
             // («Pedro G.» si la agencia lo corrigió), el mismo que dicen la barra y «Mis motorizados»
             'rider' => $this->riderLabel($c),
-            'driver' => $c->driver_id ? (string) (User::whereKey($c->driver_id)->value('names') ?? '') : null, // .295
+            'driver' => $c->driver_id ? (string) (User::whereKey($c->driver_id)->value('names') ?? '') : null, // .298
             'product' => $this->pieceLabel($c->product_id, null),
             'size' => $c->variant_id ? (string) ProductVariant::whereKey($c->variant_id)->value('title') : null,
             'remaining' => $c->remaining(),

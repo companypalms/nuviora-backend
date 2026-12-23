@@ -15,7 +15,7 @@ use Symfony\Component\HttpFoundation\Response;
  * - Operador: su torre de control (/logistics/*) y subir la foto de la guía de una encomienda (.173, dueño 21/11).
  * - Los editores (Etapa 5, paso 5a): sus encargos (/editor/*), y sus «Novedades» y su guía (/announcements/*: solo lo suyo).
  * - El editor de landings (paso 6b): sus encargos de landing (/landing-editor/*).
- * - El chofer entre ciudades (.295): su viaje (/driver/*). Ni pedidos, ni inventario, ni precios.
+ * - El chofer entre ciudades (.298): su viaje (/driver/*). Ni pedidos, ni inventario, ni precios.
  * - Todos: su sesión y su perfil.
  * Cada ruta de la lista sigue con sus propios controles (rol, orden suya, centro suyo).
  */
