@@ -2,6 +2,7 @@
 
 namespace App\Services\Replenishment;
 
+use App\Services\Inventory\DriverTrips;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Illuminate\Support\Facades\DB;
@@ -65,17 +66,9 @@ class PlanRoutePdf
         $visits = [];
         $others = [];
         foreach ($moves as $m) {
-            $pick = array_search($m['from'], $path, true);
-            $drop = null;
-            if ($pick !== false) {
-                foreach ($path as $i => $w) {
-                    if ($i > $pick && $w === $m['to']) {
-                        $drop = $i;
-                        break;
-                    }
-                }
-            }
-            if ($pick === false || $drop === null) {
+            $legs = DriverTrips::legs($path, $m['from'], $m['to']); // .295: la misma cuenta que el viaje del chofer
+            [$pick, $drop] = $legs ?? [null, null];
+            if ($legs === null) {
                 $others[] = $m;
                 continue;
             }

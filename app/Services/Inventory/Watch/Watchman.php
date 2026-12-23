@@ -341,7 +341,7 @@ class Watchman
         $origins = $transfers->isEmpty() ? collect()
             : DB::table('inventory_transfers')->whereIn('id', $transfers->pluck('transfer_id')->unique()->all())->pluck('from_warehouse_id', 'id');
         // Revisión del cierre (fidelidad 4): lo que el dueño ya dio por «Apareció» no faltó en el origen ni en el camino
-        $fromOrigin = $transfers->reject(fn (CustodyCase $c) => $c->status === 'found');
+        $fromOrigin = $transfers->reject(fn (CustodyCase $c) => $c->status === 'found' || $c->driver_id); // .295: ni lo que llevaba el chofer
         foreach ($fromOrigin->groupBy(fn (CustodyCase $c) => (int) ($origins[$c->transfer_id] ?? 0)) as $origin => $group) {
             $count = $group->pluck('transfer_id')->unique()->count();
             $to = $group->pluck('agency_id')->filter()->unique()->count();

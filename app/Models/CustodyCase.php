@@ -27,6 +27,7 @@ class CustodyCase extends Model
         // P1S2: la «Falta» apartada (P1) y lo que llegó dañado, con su foto (S2)
         'owed_held', 'owed_held_at', 'owed_wait_until', 'damaged_at', 'photo_path', 'photo_at',
         'owed_out_due', 'photo_sha1', // revisión de la P1S2
+        'driver_id', // .295: lo que falta y lo llevaba el chofer (sin agencia hasta que decida el dueño)
     ];
 
     protected $casts = [

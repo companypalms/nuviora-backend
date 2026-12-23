@@ -63,7 +63,7 @@ class Receipts
     public const PLEDGE = 'Recibí y conté estas piezas. Desde ahora respondo por ellas: lo que falte o no vuelva se descuenta al precio de venta.';
 
     /** Lo que no cuadró al recibir. */
-    public const KINDS = ['transfer_short', 'transfer_over', 'purchase_short', 'purchase_diff'];
+    public const KINDS = ['transfer_short', 'transfer_over', 'purchase_short', 'purchase_diff', 'pickup_short'];
 
     /** Las decisiones del dueño, por tipo (las de siempre las resuelve CustodyCases::decide). */
     public const DECISIONS = [
@@ -74,6 +74,7 @@ class Receipts
         'transfer_over' => ['add', 'ignore'],
         'purchase_diff' => ['counted', 'invoice'],
         'count_short' => ['found', 'lost', 'charge', 'wait'], // .205: lo que faltó en un conteo
+        'pickup_short' => ['found', 'lost', 'charge', 'wait'], // .295: la agencia dice que le dio más piezas al chofer
     ];
 
     public const LABELS = [
@@ -288,6 +289,10 @@ class Receipts
     public function countTransfer(InventoryTransfer $transfer, array $counts, int $by, ?string $ip, ?string $agent = null): array
     {
         $counted = $this->countedMap($counts);
+        // .295: lo trae el chofer y no da igual: cuentan juntos otra vez, y vale la segunda (sin decir cuántas vienen)
+        if (DriverTrips::askRecount($transfer, $counted)) {
+            return ['ok' => false, 'recount' => true, 'message' => 'No da igual con lo que trae el chofer. Cuéntenlas juntos otra vez y firma de nuevo.'];
+        }
         // .205: lo que estaba en 0 en la agencia ya es cierto (desde ahí todo lo que entra se cuenta y se firma)
         foreach ($transfer->lines()->pluck('product_id')->unique() as $productId) {
             app(StockCounts::class)->verifyEmpty((int) $transfer->to_warehouse_id, (int) $productId);
@@ -305,6 +310,7 @@ class Receipts
             $from = (string) ($t->fromWarehouse?->name ?? 'el origen');
             $left = $t->dispatched_at ?? $t->created_at;
             $issues = 0;
+            $driverId = DriverTrips::driverOf($t); // .295: lo que falta es de quien lo llevaba, no de la agencia que lo recibe
             foreach ($t->lines as $line) {
                 $sent = (int) $line->quantity;
                 $got = (int) $line->counted_quantity;
@@ -312,8 +318,9 @@ class Receipts
                 if ($got < $sent) {
                     $n = $sent - $got;
                     $this->stock->intoReview($to, (int) $line->product_id, $variantId, $n, "Traslado #{$t->id}: la agencia contó {$got} de {$sent}");
-                    $this->custody->openReceipt('transfer_short', $to, $agencyId, (int) $line->product_id, $variantId, $n,
-                        "Traslado #{$t->id} desde {$from}: la agencia contó {$got} de {$sent}", $left, transferId: (int) $t->id);
+                    $this->custody->openReceipt('transfer_short', $to, $driverId ? null : $agencyId, (int) $line->product_id, $variantId, $n,
+                        "Traslado #{$t->id} desde {$from}: " . ($driverId ? "el chofer firmó {$sent} y la agencia contó {$got}" : "la agencia contó {$got} de {$sent}"),
+                        $left, transferId: (int) $t->id, driverId: $driverId);
                     $issues++;
                 } elseif ($got > $sent) {
                     $this->custody->openReceipt('transfer_over', $to, $agencyId, (int) $line->product_id, $variantId, $got - $sent,

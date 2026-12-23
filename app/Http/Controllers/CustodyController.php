@@ -388,7 +388,8 @@ class CustodyController extends Controller
             ? $receipts->countTransfer($item, $data['counts'], (int) Auth::id(), $request->ip(), $request->userAgent())
             : $receipts->countPurchase($item, $data['counts'], (int) Auth::id(), $request->ip(), $request->userAgent());
 
-        return response()->json(['status' => $result['ok'], 'message' => $result['message']], $result['ok'] ? 200 : 422);
+        // .295: recount = lo trae el chofer y no dio igual: la ventana se queda abierta para contar otra vez
+        return response()->json(['status' => $result['ok'], 'message' => $result['message'], 'data' => ['recount' => $result['recount'] ?? false]], $result['ok'] ? 200 : 422);
     }
 
     /**

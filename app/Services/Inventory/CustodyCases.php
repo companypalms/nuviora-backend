@@ -52,7 +52,7 @@ class CustodyCases
     public const OPEN = ['pending', 'extended', 'late', 'missing'];
 
     /** .204: los casos cuyas piezas esperan en revisión en la agencia (un sobrante o una compra sin decidir no están en el stock). */
-    public const IN_REVIEW_KINDS = ['return', 'exchange', 'transfer_short', 'purchase_short', 'count_short'];
+    public const IN_REVIEW_KINDS = ['return', 'exchange', 'transfer_short', 'purchase_short', 'count_short', 'pickup_short'];
 
     /** Lo por devolver de verdad (lo que salió con el motorizado); lo demás es de una recepción (.204). */
     public const RETURN_KINDS = ['return', 'exchange'];
@@ -248,7 +248,7 @@ class CustodyCases
      */
     public static function restocksOnArrival(CustodyCase $case): bool
     {
-        if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short', 'count_short'], true)) {
+        if (in_array($case->kind, ['return', 'transfer_short', 'purchase_short', 'count_short', 'pickup_short'], true)) {
             return true;
         }
         if ($case->kind !== 'exchange' || !$case->order_id || !$case->variant_id) {
@@ -628,9 +628,9 @@ class CustodyCases
      * llama Inventory\Receipts, con las piezas ya en revisión si faltaron.
      */
     public function openReceipt(string $kind, int $warehouseId, ?int $agencyId, int $productId, ?int $variantId, int $qty, string $why, ?Carbon $leftAt,
-        ?int $transferId = null, ?int $purchaseId = null): CustodyCase
+        ?int $transferId = null, ?int $purchaseId = null, ?int $driverId = null): CustodyCase
     {
-        $case = new CustodyCase([
+        $case = new CustodyCase(($driverId ? ['driver_id' => $driverId] : []) + [ // .295: lo llevaba el chofer
             'kind' => $kind,
             'order_id' => null,
             'transfer_id' => $transferId,
@@ -2040,12 +2040,15 @@ class CustodyCases
         } else {
             $n = $case->remaining();
             $result = $this->review->resolve($case->warehouse_id, $case->product_id, $case->variant_id ? ProductVariant::find($case->variant_id) : null,
-                $n, 'discard', ($decision === 'charge' ? 'Se descuenta a la agencia' : 'Pérdida') . ': '
+                $n, 'discard', match ($decision) { 'charge' => 'Se descuenta a la agencia', 'driver' => 'Es del chofer', default => 'Pérdida' } . ': '
                 . ($case->order_id ? 'no volvió' : ($case->count_id ? 'faltó en el conteo' : 'faltó al recibir')) . ' (' . $this->sourceLabel($case) . ').');
             if (!$result['ok']) {
                 return ['ok' => false, 'message' => $result['message']];
             }
-            $case->status = $decision === 'charge' ? 'charged' : 'lost';
+            $case->status = match ($decision) { 'charge' => 'charged', 'driver' => 'driver', default => 'lost' };
+            if ($decision === 'charge' && !$case->agency_id) { // .295: lo llevaba el chofer y el dueño decide que fue la agencia de esa bodega
+                $case->agency_id = self::agencyOf((int) $case->warehouse_id);
+            }
             // CLIENTE (revisión): si la venta no reportada de ese pedido ya se cobró, la pieza va con ese mismo cobro (no dos veces)
             if ($decision === 'charge' && !$coveredBy) {
                 $coveredBy = \App\Services\Clients\UnreportedSales::saleChargeFor($case);
@@ -2066,12 +2069,13 @@ class CustodyCases
             'found' => $case->kind === self::HOLD ? 'El dueño: ya volvió a la bodega (sigue apartada para su pedido).' : 'El dueño: apareció, vuelve a la venta.',
             'lost' => 'El dueño: pérdida (sale del stock como merma).',
             'charge' => 'El dueño: se le descuenta a la agencia en su cierre.',
+            'driver' => 'El dueño: queda a nombre del chofer (sale del stock como merma).',
             'wait' => 'El dueño: esperar. Vuelve a preguntarle el ' . $this->when($case->wait_until) . '.',
         };
         $this->event($case, 'decided', $text . ($note && $decision !== 'found' ? " {$note}" : ''), $by);
         $case->save();
         // CLIENTE (S5): lo retenido por esta pieza en el cierre de la agencia se suelta (o se le devuelve) al decidirla
-        if ($decision !== 'wait' && AgencyHolds::enabled()) {
+        if ($decision !== 'wait' && $case->agency_id && AgencyHolds::enabled()) {
             app(AgencyHolds::class)->syncAgency((int) $case->agency_id);
         }
 
@@ -2163,7 +2167,13 @@ class CustodyCases
     /** Lo que el dueño puede decidir de esta pieza (S1: la que sigue apartada para su pedido, sin mover el stock). */
     public static function decisionsFor(CustodyCase $case): array
     {
-        return $case->kind === self::HOLD ? self::HOLD_DECISIONS : (Receipts::DECISIONS[$case->kind] ?? array_keys(self::DECISIONS));
+        if ($case->kind === self::HOLD) {
+            return self::HOLD_DECISIONS;
+        }
+        $keys = Receipts::DECISIONS[$case->kind] ?? array_keys(self::DECISIONS);
+
+        // .295: lo que llevaba el chofer también puede quedar a su nombre (el sistema no le descuenta nada: solo lo anota)
+        return $case->driver_id ? array_values(array_unique(['found', 'driver', ...$keys])) : $keys;
     }
 
     /** El nombre de la decisión, como lo lee el dueño (S1: «Ya volvió» en la pieza por confirmar). */
@@ -2177,7 +2187,7 @@ class CustodyCases
             return self::restocksOnArrival($case) ? 'Está buena, a la venta' : 'Queda en revisión'; // .249: el cambio por talla, a la venta
         }
 
-        return self::DECISIONS[$decision] ?? Receipts::LABELS[$decision] ?? $decision;
+        return $decision === 'driver' ? 'Es del chofer' : (self::DECISIONS[$decision] ?? Receipts::LABELS[$decision] ?? $decision);
     }
 
     /**
@@ -2393,7 +2403,7 @@ class CustodyCases
         // S1: también la pieza «Por confirmar» que no volvió (no se puede descontar: sigue apartada para su pedido)
         // P1S2 (S2): la que llegó dañada sí volvió (está en la bodega): no sale como «no volvió» mientras se decide
         $cases = CustodyCase::whereIn('status', ['late', 'missing'])->when(self::p1s2Ready(), fn ($d) => $d->whereNull('damaged_at'))
-            ->whereIn('kind', [...self::IN_REVIEW_KINDS, self::HOLD])->get();
+            ->whereIn('kind', [...self::IN_REVIEW_KINDS, self::HOLD])->whereNotNull('agency_id')->get(); // .295: sin lo que llevaba el chofer
         $owed = $this->owedMissing(); // revisión de la .224: lo que falta porque el pedido volvió a salir sin la pieza del motorizado
         $charges = \App\Support\SchemaCheck::hasTable('agency_charges') ? \App\Models\AgencyCharge::where('status', 'pending')->get() : collect();
         $isCharge = fn ($c) => ($c->kind ?? 'charge') === 'charge';
@@ -2476,7 +2486,7 @@ class CustodyCases
     public static function openFor(int $warehouseId, int $productId, ?int $variantId): int
     {
         $cases = (int) CustodyCase::whereIn('status', self::OPEN)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
-            ->whereIn('kind', ['return', 'exchange', 'transfer_short', 'purchase_short', 'count_short'])
+            ->whereIn('kind', self::IN_REVIEW_KINDS)
             ->when($variantId, fn ($q) => $q->where('variant_id', $variantId))
             ->sum(DB::raw('quantity - quantity_back'));
         if (!self::p1s2Ready()) {
@@ -2599,6 +2609,7 @@ class CustodyCases
         return match (true) {
             $case->kind === 'transfer_short' && $sent !== null && $got !== null => "{$label}: la agencia contó {$got} de {$sent}",
             $case->kind === 'transfer_over' && $sent !== null && $got !== null => "{$label}: la agencia contó {$got} y salieron {$sent}",
+            $case->kind === 'pickup_short' => "{$label}: faltó cuando el chofer recogió", // .295
             $case->kind === 'transfer_over' && $line === null => "{$label}: la agencia contó {$case->quantity} que no venían en el traslado",
             default => $label,
         };
@@ -2623,7 +2634,7 @@ class CustodyCases
         }
         $qty = (int) ($e['qty'] ?? 0);
         $fixed = ['El dueño: apareció, vuelve a la venta.', 'El dueño: pérdida (sale del stock como merma).',
-            'El dueño: se le descuenta a la agencia en su cierre.', 'El dueño: no se suman (se quedan fuera del sistema).', 'El dueño: esperar.'];
+            'El dueño: se le descuenta a la agencia en su cierre.', 'El dueño: queda a nombre del chofer (sale del stock como merma).', 'El dueño: no se suman (se quedan fuera del sistema).', 'El dueño: esperar.'];
 
         return match (true) {
             ($e['decision'] ?? null) === 'origin' => "El dueño: se quedó en el origen ({$qty}), vuelve a la venta en el almacén de origen.",
@@ -2660,6 +2671,7 @@ class CustodyCases
             // .224: quién tenía la pieza al abrirse (null: «Sin motorizado anotado»). Arreglo de la .232 (.237): con su nombre de hoy
             // («Pedro G.» si la agencia lo corrigió), el mismo que dicen la barra y «Mis motorizados»
             'rider' => $this->riderLabel($c),
+            'driver' => $c->driver_id ? (string) (User::whereKey($c->driver_id)->value('names') ?? '') : null, // .295
             'product' => $this->pieceLabel($c->product_id, null),
             'size' => $c->variant_id ? (string) ProductVariant::whereKey($c->variant_id)->value('title') : null,
             'remaining' => $c->remaining(),
