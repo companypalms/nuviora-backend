@@ -1754,6 +1754,7 @@ describe('Las entregas con archivo', function () {
 
     it('.94: el juego del editor: racha a tiempo, aprobados a la primera y ganadores del mes', function () {
         $this->travelTo('2026-11-20 12:00:00');
+        Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
         DB::table('creative_batches')->insert([
             ['id' => 2, 'product_id' => 5, 'number' => 111, 'status' => 'bank', 'editor_id' => 10, 'due_date' => '2026-11-19', 'delivered_at' => '2026-11-19 15:00:00'],
             ['id' => 3, 'product_id' => 5, 'number' => 112, 'status' => 'bank', 'editor_id' => 10, 'due_date' => '2026-11-18', 'delivered_at' => '2026-11-18 09:00:00'],

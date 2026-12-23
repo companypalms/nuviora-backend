@@ -47,29 +47,11 @@ final class EditorTeam
     }
 
     /**
-     * Los batches que cada uno entregó por primera vez (la V01), por día.
-     *
-     * @return array<int, array<string, int>>
-     */
-    public static function firstDeliveries(array $ids, string $from, string $to): array
-    {
-        $out = [];
-        $rows = DB::table('creative_batch_deliveries')->where('version', 1)->whereIn('editor_id', $ids ?: [0])
-            ->whereBetween('created_at', ["{$from} 00:00:00", "{$to} 23:59:59"])->get(['editor_id', 'created_at']);
-        foreach ($rows as $r) {
-            $day = substr((string) $r->created_at, 0, 10);
-            $out[(int) $r->editor_id][$day] = ($out[(int) $r->editor_id][$day] ?? 0) + 1;
-        }
-
-        return $out;
-    }
-
-    /**
-     * Cómo está hoy cada editor: su horario, si está trabajando, cuánto le queda, lo que entregó por primera vez hoy contra
-     * la meta, lo que tiene por entregar y si está libre (desde cuándo).
+     * Cómo está hoy cada editor: su horario, si está trabajando, cuánto le queda, lo que le aprobaron de lo que entregó hoy contra
+     * la meta, lo que espera revisión, lo que tiene por entregar y si está libre (desde cuándo).
      *
      * @return list<array{id: int, name: string, leader: bool, schedule: ?array, schedule_text: ?string, state: string, left: ?int, start: ?string, end: ?string,
-     *     done: int, goal: int, open: int, free: bool, free_since: ?string}>
+     *     done: int, review: int, goal: int, open: int, free: bool, free_since: ?string}>
      */
     public static function today(): array
     {
@@ -82,7 +64,7 @@ final class EditorTeam
         $date = substr($now, 0, 10);
         $schedules = self::schedules($ids);
         $off = self::daysOff($ids, $date, $date);
-        $done = self::firstDeliveries($ids, $date, $date);
+        $counts = EditorGoals::counts($ids, $date, $date);
         // .99: lo de un producto en pausa, en liquidación o abandonado está en espera: no es carga de nadie
         // .95: un batch ya hecho que el líder está cargando a la banca no es un encargo
         $open = ProductModes::withoutHeld(CreativeBatch::whereIn('status', ['approved', 'production'])->whereIn('editor_id', $ids))
@@ -92,14 +74,14 @@ final class EditorTeam
             ->selectRaw('editor_id, max(created_at) as at')->groupBy('editor_id')->pluck('at', 'editor_id');
         $goal = self::goal();
 
-        return array_map(function ($e) use ($schedules, $off, $done, $open, $last, $now, $date, $goal) {
+        return array_map(function ($e) use ($schedules, $off, $counts, $open, $last, $now, $date, $goal) {
             $s = $schedules[$e['id']] ?? null;
             $st = EditorPaceRules::now($s, $off[$e['id']] ?? [], $now);
             $n = (int) ($open[$e['id']] ?? 0);
             $free = EditorPaceRules::free($st['state'], $n);
 
             return $e + ['schedule' => $s, 'schedule_text' => EditorPaceRules::describe($s)] + $st + [
-                'done' => (int) ($done[$e['id']][$date] ?? 0), 'goal' => $goal, 'open' => $n, 'free' => $free,
+                'done' => (int) ($counts['done'][$e['id']][$date] ?? 0), 'review' => (int) ($counts['waiting'][$e['id']][$date] ?? 0), 'goal' => $goal, 'open' => $n, 'free' => $free,
                 'free_since' => $free ? EditorPaceRules::freeSince($s, $now, isset($last[$e['id']]) ? (string) $last[$e['id']] : null) : null,
             ];
         }, $editors);
@@ -108,7 +90,7 @@ final class EditorTeam
     /** Lo de hoy que ve cada uno de sí mismo: el editor de video, su horario y si está libre; la meta y cuántos lleva, solo el líder. */
     public static function ofMine(?array $mine, bool $leader): ?array
     {
-        $keys = ['state', 'left', 'start', 'end', 'open', 'free', 'schedule_text', ...($leader ? ['done', 'goal'] : [])];
+        $keys = ['state', 'left', 'start', 'end', 'open', 'free', 'schedule_text', ...($leader ? ['done', 'review', 'goal'] : [])];
 
         return $mine === null ? null : array_intersect_key($mine, array_flip($keys));
     }
@@ -135,7 +117,7 @@ final class EditorTeam
     }
 
     /**
-     * Cómo va el equipo contra la meta en los últimos 14 días (sin hoy).
+     * Cómo va el equipo contra la meta en los últimos 14 días (sin hoy, ni los días con algo por revisar).
      *
      * @return array{done: int, goal: int, pct: ?float, from: string, to: string}|null
      */
@@ -150,10 +132,15 @@ final class EditorTeam
         $from = now(config('app.timezone'))->subDays(self::PACE_DAYS)->toDateString();
         $schedules = self::schedules($ids);
         $off = self::daysOff($ids, $from, $to);
-        $done = self::firstDeliveries($ids, $from, $to);
-        $rows = array_map(fn ($id) => ['schedule' => $schedules[$id] ?? null, 'off' => $off[$id] ?? [], 'done' => (int) array_sum($done[$id] ?? [])], $ids);
+        ['done' => $done, 'waiting' => $waiting] = EditorGoals::counts($ids, $from, $to);
+        $goal = self::goal();
+        $rows = array_map(function ($id) use ($schedules, $off, $done, $waiting, $goal) {
+            $undecided = EditorGoals::undecided($done[$id] ?? [], $waiting[$id] ?? [], $goal);
 
-        return EditorPaceRules::teamPace($rows, self::goal(), $from, $to) + ['from' => $from, 'to' => $to];
+            return ['schedule' => $schedules[$id] ?? null, 'off' => [...($off[$id] ?? []), ...$undecided], 'done' => (int) array_sum(array_diff_key($done[$id] ?? [], array_flip($undecided)))];
+        }, $ids);
+
+        return EditorPaceRules::teamPace($rows, $goal, $from, $to) + ['from' => $from, 'to' => $to];
     }
 
     /**

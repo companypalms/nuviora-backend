@@ -3,6 +3,7 @@
 namespace App\Services\Metrics\Team;
 
 use App\Services\Meta\Queue\EditorFacts;
+use App\Services\Meta\Queue\EditorGoals;
 use App\Services\Meta\Queue\EditorPaceRules;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Meta\Queue\QueueRules;
@@ -36,13 +37,13 @@ final class EditorKpis extends TeamRole
             'format' => 'percent',
             'better' => 'higher',
             'card' => true,
-            'help' => 'De los días de su horario que ya terminaron (sin los de permiso), en cuántos entregó por primera vez la meta de batches o más. Las correcciones no suman otro batch. Sin horario no se mide.',
+            'help' => 'De los días de su horario que ya terminaron (sin los de permiso), en cuántos llegó a la meta de batches aprobados. Cada batch suma una vez, el día en que se entregó lo que se aprobó. Un día con algo por revisar todavía no se cuenta. Sin horario no se mide.',
         ],
         'pace' => [
             'label' => 'Ritmo contra la meta',
             'format' => 'percent',
             'better' => 'higher',
-            'help' => 'Lo que entregó por primera vez contra la meta de sus días de trabajo: 100 % es justo la meta. Abajo dice cuántos batches hizo por día trabajado.',
+            'help' => 'Los batches que le aprobaron contra la meta de sus días de trabajo: 100 % es justo la meta. Abajo dice cuántos le aprobaron por día trabajado.',
         ],
         'batch_hours' => [
             'label' => 'Horas por batch',
@@ -199,14 +200,19 @@ final class EditorKpis extends TeamRole
             if ($e['schedule'] === null) {
                 continue;
             }
-            $days = EditorPaceRules::workDays($e['schedule'], $e['off'], substr($pace['from'], 0, 10), $pace['until']);
-            $g = EditorPaceRules::goalDays($e['first'], $days, $goal);
+            // Un día con algo por revisar no se juzga hasta que se revise
+            $undecided = EditorGoals::undecided($e['first'], $e['waiting'] ?? [], $goal);
+            $first = array_diff_key($e['first'], array_flip($undecided));
+            $all = EditorPaceRules::workDays($e['schedule'], $e['off'], substr($pace['from'], 0, 10), $pace['until']);
+            $days = array_values(array_diff($all, $undecided));
+            $g = EditorPaceRules::goalDays($first, $days, $goal);
             $hours = EditorPaceRules::batchHours($e['spans'], $e['schedule'], $e['off']);
             $bump((int) $id, 'scheduled');
             $bump((int) $id, 'work_days', $g['days']);
             $bump((int) $id, 'met_days', $g['met']);
+            $bump((int) $id, 'undecided', count($all) - count($days));
             $bump((int) $id, 'goal_want', $goal * $g['days']);
-            $bump((int) $id, 'first_done', array_sum(array_filter($e['first'], fn ($day) => $day <= $pace['until'], ARRAY_FILTER_USE_KEY)));
+            $bump((int) $id, 'first_done', array_sum(array_filter($first, fn ($day) => $day <= $pace['until'], ARRAY_FILTER_USE_KEY)));
             $bump((int) $id, 'span_hours', array_sum($hours));
             $bump((int) $id, 'spans', count($hours));
             $bump((int) $id, 'idle', EditorPaceRules::idleHours($e['busy'], $e['schedule'], $e['off'], $pace['from'], $pace['to']));
@@ -309,7 +315,7 @@ final class EditorKpis extends TeamRole
     {
         return ['delivered' => 0, 'on_time' => 0, 'reviewed' => 0, 'returned' => 0, 'tested' => 0, 'winners' => 0, 'spend' => 0.0, 'purchases' => 0.0,
             'spend_with_c' => 0.0, 'allowed' => 0.0, 'profit' => 0.0, 'profit_rows' => 0,
-            'scheduled' => 0, 'work_days' => 0, 'met_days' => 0, 'goal_want' => 0, 'first_done' => 0, 'span_hours' => 0.0, 'spans' => 0, 'idle' => 0.0];
+            'scheduled' => 0, 'work_days' => 0, 'met_days' => 0, 'undecided' => 0, 'goal_want' => 0, 'first_done' => 0, 'span_hours' => 0.0, 'spans' => 0, 'idle' => 0.0];
     }
 
     private static function values(array $r, int $goal = 2): array
@@ -334,8 +340,8 @@ final class EditorKpis extends TeamRole
             ],
             // Sin montos: estos textos también los ven los editores
             'details' => [
-                'goal_days' => $timed ? "{$r['met_days']} de " . self::plural((int) $r['work_days'], 'día de trabajo', 'días de trabajo') : 'Falta su horario',
-                'pace' => $perDay !== null ? str_replace('.', ',', (string) round($perDay, 1)) . " batches por día trabajado; la meta es {$goal}" : 'Falta su horario',
+                'goal_days' => $timed ? "{$r['met_days']} de " . self::plural((int) $r['work_days'], 'día de trabajo', 'días de trabajo') . ($r['undecided'] > 0 ? " · {$r['undecided']} por revisar" : '') : 'Falta su horario',
+                'pace' => $perDay !== null ? str_replace('.', ',', (string) round($perDay, 1)) . " batches aprobados por día trabajado; la meta es {$goal}" : 'Falta su horario',
                 'batch_hours' => $r['spans'] > 0 ? 'En ' . self::plural((int) $r['spans'], 'batch', 'batches') : ($timed ? 'Todavía sin entregas' : 'Falta su horario'),
                 'idle_hours' => $timed ? 'En su horario' : 'Falta su horario',
                 'on_time' => "{$r['on_time']} de " . self::plural((int) $r['delivered'], 'encargo', 'encargos'),
