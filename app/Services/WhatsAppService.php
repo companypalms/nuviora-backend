@@ -218,7 +218,7 @@ class WhatsAppService
             $code === 130472 => 'el número del cliente está en una prueba de Meta que frena los mensajes de marketing.',
             $code === 132000 => 'la plantilla no tiene la cantidad de variables correcta.',
             $code === 132001 => 'la plantilla no existe o no está aprobada en ese idioma.',
-            $code === 132005 => 'el texto de la plantilla con las variables pasa del largo permitido.',
+            $code === 132005 => 'el texto es más largo de lo que WhatsApp permite en esa plantilla (el título, 60 letras). Escríbelo más corto.',
             $code === 131008 && str_contains($detail, 'parameter of type text') => 'falta llenar una variable de la plantilla.',
             $code === 131051 => 'no admite este tipo de mensaje.',
             $code === 131056 => 'demasiados mensajes seguidos a este número. Espera un momento y reintenta.',
