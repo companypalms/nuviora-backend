@@ -25,6 +25,7 @@ use App\Services\Meta\Queue\EditorGame;
 use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\LateBatches;
 use App\Services\Meta\Queue\PieceDrafts;
+use App\Services\Meta\Queue\OwnerReview;
 use App\Services\Meta\Queue\PieceFailures;
 use App\Services\Meta\Queue\QueueRules;
 use App\Services\Meta\Queue\ReferenceLibrary;
@@ -894,6 +895,113 @@ describe('Las entregas con archivo', function () {
                 DB::table('creative_batches')->update(['editor_id' => 11]);
                 ($this->review)(false, [['piece_id' => 21, 'ask' => 'voz']]);
                 expect(\App\Models\CreativePieceFailure::first()->editor_id)->toBe(10)->and(($this->told)(11))->toHaveCount(1)->and(($this->told)(10))->toBe([]);
+            });
+
+            // Paso 6: el dueño devuelve desde la banca con los mismos puntos
+            describe('Lo que devuelve el dueño', function () {
+                beforeEach(function () {
+                    Schema::table('creative_batches', fn ($t) => [$t->timestamp('sent_back_at')->nullable(), $t->unsignedBigInteger('sent_back_by')->nullable(), $t->text('sent_back_note')->nullable(),
+                        $t->json('sent_back_pieces')->nullable(), $t->unsignedBigInteger('sent_back_editor_id')->nullable(), $t->integer('position')->nullable()]);
+                    Schema::create('meta_analyses', fn ($t) => [$t->id(), $t->date('date'), $t->unsignedSmallInteger('version')->default(1), $t->json('urgent')->nullable(), $t->timestamps()]);
+                    Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamps()]);
+                    (require database_path('migrations/2026_12_11_100000_create_creative_owner_reviews.php'))->up();
+                    foreach ([1, 2] as $_) {
+                        (require database_path('migrations/2026_12_23_100000_add_leader_missed_to_creative_piece_failures.php'))->up(); // se puede correr dos veces
+                    }
+                    $this->owner = fn (bool $approve, array $pieces = [], array $more = []) => (new OwnerReview())->decide(CreativeBatch::find(1), User::find(1), ['approve' => $approve, 'pieces' => $pieces] + $more, new EditorWork());
+                });
+
+                it('ve los puntos de cada pieza (sin «Otra cosa») y lo que avisó el editor', function () {
+                    ($this->give)(['voz' => ['state' => 'note', 'reason' => 'Tiene acento colombiano']]);
+                    ($this->review)(true, []);
+                    $b = (new OwnerReview())->one(CreativeBatch::find(1), User::find(1));
+                    expect($b['owner_review'])->toBe('pending')->and($b['review_delivery']['pieces'][0]['asks'])->toHaveCount(4)
+                        ->and(array_column($b['review_delivery']['pieces'][0]['alerts'], 'point'))->toBe(['voz']);
+                    expect((new OwnerReview())->queue(User::find(1))['batches'][0]['review_delivery']['pieces'][1]['asks'][0]['asks'][0]['label'])->toBe('No habla de Posparto');
+                });
+
+                it('lo que toca queda como falla de quien lo hizo y «se le pasó al líder»; la nota no se copia', function () {
+                    [$a] = ($this->give)(['voz' => ['state' => 'note', 'reason' => 'Tiene acento colombiano']]);
+                    ($this->review)(true, []);
+                    $this->travel(5)->minutes();
+                    ($this->owner)(false, [
+                        ['piece_id' => 21, 'verdict' => 'change', 'failures' => [['ask' => 'ritmo', 'marks' => [['from' => 7.24, 'to' => 9.1]]], ['ask' => 'voz']], 'note' => 'Habla con Lara', 'note_for' => 'leader'],
+                        ['piece_id' => 22, 'verdict' => 'ok'],
+                    ]);
+                    $rows = \App\Models\CreativePieceFailure::orderBy('id')->get();
+                    expect($rows)->toHaveCount(2)->and($rows[0])->point->toBe('ritmo')->by->toBe('owner')->editor_id->toBe(10)->reviewer_id->toBe(1)->said->toBe('ok')->leader_missed->toBeTrue()
+                        ->note->toBeNull()->marks->toBe([['from' => 7.2, 'to' => 9.1]])->and($rows[1])->point->toBe('voz')->said->toBe('note');
+                    $b = CreativeBatch::find(1);
+                    expect($b)->status->toBe('approved')->owner_review->toBe('returned')->sent_back_note->toContain('0:07–0:09')->sent_back_note->not->toContain('Lara');
+
+                    // Quien lo corrige ve lo mismo que con el líder: el punto, el segundo, cómo se hace bien y su video
+                    DB::table('creative_batches')->update(['editor_id' => 10]);
+                    $f = ($this->fields)();
+                    expect($f['returned']['failures']['pieces'])->toHaveCount(1)->and($f['returned']['failures']['pieces'][0])->new_file->toBeTrue()->file->id->toBe($a->id)
+                        ->and($f['returned']['failures']['general'])->toBeNull()
+                        ->and($f['owner_notes']['pieces'][0]['items'][0])->toMatchArray(['ask' => 'ritmo', 'said' => 'ok', 'grave' => false])->and($f['owner_notes']['pieces'][0]['items'][0]['help'])->toContain('uno, dos, tres')
+                        ->and($f['owner_notes']['pieces'][0]['note'])->toBeNull();
+                    expect(($this->errors)(fn () => ($this->hand)([['id' => 21], ['id' => 22]])))->toBe(['pieces.0.file' => 'C0457: te la devolvieron. Sube el archivo corregido.']);
+                    $c = ($this->send)(21, 10, 'video/mp4', 'corregido');
+                    ($this->hand)([['id' => 21, 'file_id' => $c->id, 'points' => ($this->all)()], ['id' => 22]]);
+                    expect(CreativeBatch::find(1)->status)->toBe('review')->and(PieceFailures::outcomes(10)[21]['state'])->toBe('dirty')->and(PieceFailures::outcomes(10)[22]['state'])->toBe('clean');
+                });
+
+                it('si él ya lo había avisado, no le corta las limpias', function () {
+                    ($this->give)(['voz' => ['state' => 'note', 'reason' => 'Tiene acento colombiano']]);
+                    ($this->review)(true, []);
+                    $this->travel(5)->minutes();
+                    ($this->owner)(false, [['piece_id' => 21, 'verdict' => 'change', 'failures' => [['ask' => 'voz']]]]);
+                    DB::table('creative_batches')->update(['editor_id' => 10]);
+                    $this->travel(5)->minutes();
+                    $c = ($this->send)(21, 10, 'video/mp4', 'corregido');
+                    ($this->hand)([['id' => 21, 'file_id' => $c->id, 'points' => ($this->all)()], ['id' => 22]]);
+                    ($this->review)(true, []);
+                    expect(PieceFailures::outcomes(10)[21]['state'])->toBe('known')->and(PieceFailures::streak(PieceFailures::outcomes(10)))->toBe(1);
+                });
+
+                it('solo con una nota también se devuelve: queda «Otra cosa», sin pedir archivo nuevo', function () {
+                    ($this->give)();
+                    ($this->review)(true, []);
+                    ($this->owner)(false, [['piece_id' => 21, 'verdict' => 'change', 'note' => 'No me convence', 'note_for' => 'both']]);
+                    expect(\App\Models\CreativePieceFailure::first())->point->toBe('otra')->note->toBeNull()->by->toBe('owner');
+                    DB::table('creative_batches')->update(['editor_id' => 10]);
+                    expect(($this->fields)())->returned->failures->toBeNull()->owner_notes->pieces->{0}->note->toBe('No me convence');
+                    ($this->hand)([['id' => 21], ['id' => 22]]);
+                    expect(CreativeBatch::find(1)->status)->toBe('review');
+                });
+
+                it('un punto que no es de esa pieza no pasa y no guarda nada', function () {
+                    ($this->give)();
+                    ($this->review)(true, []);
+                    expect(fn () => ($this->owner)(false, [['piece_id' => 21, 'verdict' => 'change', 'failures' => [['ask' => 'inventado']]]]))->toThrow(ValidationException::class)
+                        ->and(CreativeBatch::find(1)->status)->toBe('bank')->and(DB::table('creative_piece_failures')->count())->toBe(0)->and(DB::table('creative_owner_reviews')->count())->toBe(0);
+                });
+
+                it('ya aprobado, lo puede devolver mientras siga en la banca; aprobarlo otra vez, no', function () {
+                    ($this->give)();
+                    ($this->review)(true, []);
+                    ($this->owner)(true);
+                    expect(fn () => ($this->owner)(true))->toThrow(ValidationException::class, 'ya lo revisaste');
+                    ($this->owner)(false, [['piece_id' => 21, 'verdict' => 'change', 'failures' => [['ask' => 'producto']]]]);
+                    expect(CreativeBatch::find(1)->status)->toBe('approved');
+                    expect(fn () => (new OwnerReview())->one(CreativeBatch::find(1), User::find(1)))->toThrow(ValidationException::class, 'salió de la banca');
+                });
+
+                it('lo que hizo el líder cuenta como limpio cuando el dueño lo aprueba, y ahí se le avisa', function () {
+                    DB::table('creative_batches')->update(['editor_id' => 12]);
+                    ($this->give)([], [], 12);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank')->and(PieceFailures::outcomes(12))->toBe([])->and(($this->told)(12))->toBe([]);
+                    ($this->owner)(true);
+                    expect(PieceFailures::streak(PieceFailures::outcomes(12)))->toBe(2)->and(($this->told)(12))->toBe(['C0457 y C0458 salieron limpias. Van 2 seguidas.']);
+                });
+
+                it('lo que hizo el líder y devuelve el dueño: su falla, sin «se le pasó»', function () {
+                    DB::table('creative_batches')->update(['editor_id' => 12]);
+                    ($this->give)([], [], 12);
+                    ($this->owner)(false, [['piece_id' => 21, 'verdict' => 'change', 'failures' => [['ask' => 'voz']]]]);
+                    expect(\App\Models\CreativePieceFailure::first())->editor_id->toBe(12)->leader_missed->toBeFalse()->and(PieceFailures::outcomes(12)[21]['state'] ?? 'dirty')->toBe('dirty');
+                });
             });
 
             it('una entrega sin checklist no cuenta como limpia', function () {

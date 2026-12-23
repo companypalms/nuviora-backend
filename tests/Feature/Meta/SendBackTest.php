@@ -147,7 +147,7 @@ describe('.148: devolver al líder un batch de la banca', function () use ($devo
         $devolver();
         $lider = $encargo('Editor líder', 20);
         expect($lider['sent_back'])->toMatchArray(['note' => 'Los videos son de otro producto, no de BuniCare.', 'pieces' => ['C0199', 'C0201'], 'by' => 'Jose', 'editor_id' => 10, 'editor' => 'Lara'])
-            ->and($lider['returned'])->toBe(['version' => 'V01', 'comment' => "Los videos son de otro producto, no de BuniCare.\nPiezas a corregir: C0199, C0201.", 'by' => 'Jose'])
+            ->and($lider['returned'])->toBe(['version' => 'V01', 'comment' => "Los videos son de otro producto, no de BuniCare.\nPiezas a corregir: C0199, C0201.", 'by' => 'Jose', 'failures' => null])
             ->and($lider['can']['assign'])->toBeTrue();
 
         // El líder se lo pasa a Otro: lo ve en sus encargos como devuelto

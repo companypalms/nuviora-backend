@@ -7,6 +7,7 @@ use App\Models\StoredFile;
 use App\Services\Files\Uploads;
 use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\OwnerReview;
+use App\Services\Meta\Queue\PieceFailures;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -21,6 +22,12 @@ class OwnerReviewController extends Controller
         return response()->json($review->queue($request->user()));
     }
 
+    /** Un batch de la banca, para devolverlo al líder desde la misión de lanzarlo. */
+    public function show(Request $request, CreativeBatch $batch, OwnerReview $review)
+    {
+        return response()->json(['batch' => $review->one($batch, $request->user())]);
+    }
+
     public function decide(Request $request, CreativeBatch $batch, OwnerReview $review, EditorWork $work)
     {
         $for = ['nullable', Rule::in(array_keys(OwnerReview::AUDIENCES))];
@@ -31,6 +38,12 @@ class OwnerReviewController extends Controller
             'pieces.*.verdict' => ['required', Rule::in(['ok', 'change'])],
             'pieces.*.reasons' => 'array|max:12',
             'pieces.*.reasons.*' => 'string|max:60',
+            // Los puntos que tocó, con sus segundos (la nota va aparte, con su «para quién es»)
+            'pieces.*.failures' => 'nullable|array|max:40',
+            'pieces.*.failures.*.ask' => 'required|string|max:30',
+            'pieces.*.failures.*.marks' => 'nullable|array|max:' . PieceFailures::MARKS_MAX,
+            'pieces.*.failures.*.marks.*.from' => 'required|numeric|min:0|max:36000',
+            'pieces.*.failures.*.marks.*.to' => 'nullable|numeric|min:0|max:36000',
             'pieces.*.note' => 'nullable|string|max:' . OwnerReview::NOTE_MAX,
             'pieces.*.note_for' => $for,
             'pieces.*.marks' => 'array|max:' . OwnerReview::MARKS_MAX,

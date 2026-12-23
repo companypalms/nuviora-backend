@@ -777,6 +777,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // .219 «Revisa los batches nuevos»: lo que llegó a la banca, revisado por el dueño (aprobar o devolver, con notas de voz)
         Route::middleware('role:Admin')->group(function () {
             Route::get('/owner-review', [\App\Http\Controllers\OwnerReviewController::class, 'index']);
+            Route::get('/owner-review/{batch}', [\App\Http\Controllers\OwnerReviewController::class, 'show'])->whereNumber('batch');
             Route::post('/owner-review/{batch}', [\App\Http\Controllers\OwnerReviewController::class, 'decide'])->whereNumber('batch');
             Route::post('/owner-review/{batch}/voice', [\App\Http\Controllers\OwnerReviewController::class, 'voice'])->whereNumber('batch')->middleware('throttle:60,1');
             Route::post('/owner-review/files/{file}/confirm', [\App\Http\Controllers\OwnerReviewController::class, 'confirm'])->whereNumber('file');

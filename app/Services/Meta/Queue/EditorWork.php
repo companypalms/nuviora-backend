@@ -257,7 +257,7 @@ class EditorWork
             $lists = PieceChecks::on() ? PieceChecks::lists($batch->load('pieces'), self::angleName($batch), self::who($actor)['role'] === EditorRules::LEADER) : [];
             $checks = [];
             // Lo que se devolvió pide su archivo corregido
-            $redo = PieceFailures::needFile($batch->deliveries()->first());
+            $redo = PieceFailures::needFile($batch, $batch->deliveries()->first());
             $errors = [];
             if ($given->keys()->diff($pieces->pluck('id'))->isNotEmpty()) {
                 $errors['pieces'] = 'Hay piezas que no son de este encargo: vuelve a abrirlo.';
@@ -356,7 +356,7 @@ class EditorWork
             $this->authorize('review', $actor, $batch, $pending?->editor_id);
             $comment = trim((string) $comment);
             if ($failures !== null) {
-                $rows = PieceFailures::parse($batch, $pending, StoredFile::payloads(array_column((array) $pending->pieces, 'file_id')), self::angleName($batch), $failures);
+                $rows = PieceFailures::parse($batch, (array) $pending->pieces, StoredFile::payloads(array_column((array) $pending->pieces, 'file_id')), self::angleName($batch), $failures);
                 if (!$approve && $rows === []) {
                     throw ValidationException::withMessages(['failures' => 'Toca lo que no cumple en la pieza que hay que corregir.']);
                 }
@@ -571,7 +571,7 @@ class EditorWork
         return $b->status === 'review' || ($b->status === 'bank' && $b->owner_review === 'pending');
     }
 
-    private static function angleName(CreativeBatch $b): ?string
+    public static function angleName(CreativeBatch $b): ?string
     {
         return $b->angle_code ? AdAngle::where('product_id', $b->product_id)->where('code', $b->angle_code)->value('name') : null;
     }
@@ -657,7 +657,7 @@ class EditorWork
         $alerts = self::reviewing($b) && in_array($who['role'], [EditorRules::LEADER, 'Admin'], true) ? PieceChecks::alertsOf($b) : null;
         // Las frases que puede tocar quien la revisa, y lo que hay que corregir de lo devuelto
         $can = array_combine(EditorRules::ACTIONS, array_map(fn ($a) => EditorRules::can($a, $who, $state), EditorRules::ACTIONS));
-        $asks = $can['review'] && $pending ? PieceFailures::asks($b, $pending, $files, self::angleName($b)) : [];
+        $asks = $can['review'] && $pending ? PieceFailures::asks($b, (array) $pending->pieces, $files, self::angleName($b)) : [];
         $redone = $sent !== null && $b->deliveries->contains(fn (CreativeBatchDelivery $d) => $d->created_at > $b->sent_back_at);
 
         return [
@@ -670,7 +670,8 @@ class EditorWork
                 $b->status === 'production' && $last?->review === 'returned' => ['version' => $last->label(), 'comment' => $last->comment,
                     'by' => $last->reviewer ? self::name($last->reviewer) : null, 'failures' => PieceFailures::present($b, $last, $files, self::angleName($b))],
                 $sent !== null && !$redone && in_array($b->status, ['approved', 'production'], true) => ['version' => $last?->label() ?? 'V01',
-                    'comment' => $sent['note'] . ($sent['pieces'] ? "\nPiezas a corregir: " . implode(', ', $sent['pieces']) . '.' : ''), 'by' => $sent['by'] ?? 'el dueño'],
+                    'comment' => $sent['note'] . ($sent['pieces'] ? "\nPiezas a corregir: " . implode(', ', $sent['pieces']) . '.' : ''), 'by' => $sent['by'] ?? 'el dueño',
+                    'failures' => $last ? PieceFailures::present($b, $last, $files, self::angleName($b)) : null],
                 default => null,
             },
             'sent_back' => $sent,

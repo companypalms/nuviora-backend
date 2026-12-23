@@ -43,14 +43,15 @@ final class PieceFailures
     /**
      * Las frases que puede tocar quien revisa, por pieza de una entrega.
      *
+     * @param list<array> $rows las piezas de la entrega (con un batch cargado, que no tiene entrega, las del batch)
      * @param array<int, array{mime?: ?string}> $files el archivo de cada una, por id (StoredFile::payloads)
      * @return array<int, list<array>> pieza => PieceCatalog::asks
      */
-    public static function asks(CreativeBatch $b, CreativeBatchDelivery $d, array $files, ?string $angleName): array
+    public static function asks(CreativeBatch $b, array $rows, array $files, ?string $angleName): array
     {
         $contexts = PieceChecks::contexts($b, $angleName);
         $out = [];
-        foreach ((array) $d->pieces as $row) {
+        foreach ($rows as $row) {
             $id = (int) ($row['piece_id'] ?? 0);
             if (isset($contexts[$id])) {
                 $out[$id] = PieceCatalog::asks(self::kind($row, $files[$row['file_id'] ?? 0]['mime'] ?? null), $contexts[$id], $row['source'] ?? null);
@@ -66,7 +67,7 @@ final class PieceFailures
         $out = [];
         foreach (array_merge(...array_column($groups, 'asks')) as $a) {
             foreach ($a['options'] ?: [[]] as $o) {
-                $row = array_replace($a, $o);
+                $row = array_replace($a, $o, $o === [] ? [] : ['label' => $o['text']]); // «Le falta el interés», no «Interés»
                 $out[$row['key']] = $row;
             }
         }
@@ -78,12 +79,12 @@ final class PieceFailures
      * Lo que tocó quien revisa, comprobado, en el orden de las piezas y de las frases.
      *
      * @param list<array{piece_id: int, ask: string, note?: ?string, marks?: list<array{from: float, to?: ?float}>}> $given
-     * @return list<array{piece_id: int, code: string, kind: string, point: string, ask: string, text: string, short: string, note: ?string, marks: list<array>}>
+     * @return list<array{piece_id: int, code: string, kind: string, point: string, ask: string, label: string, text: string, short: string, help: ?string, note: ?string, marks: list<array>}>
      */
-    public static function parse(CreativeBatch $b, CreativeBatchDelivery $d, array $files, ?string $angleName, array $given): array
+    public static function parse(CreativeBatch $b, array $pieces, array $files, ?string $angleName, array $given): array
     {
-        $asks = array_map(fn (array $g) => self::flat($g), self::asks($b, $d, $files, $angleName));
-        $rows = collect((array) $d->pieces)->keyBy('piece_id');
+        $asks = array_map(fn (array $g) => self::flat($g), self::asks($b, $pieces, $files, $angleName));
+        $rows = collect($pieces)->keyBy('piece_id');
         $found = [];
         foreach ($given as $i => $g) {
             $id = (int) ($g['piece_id'] ?? 0);
@@ -102,7 +103,7 @@ final class PieceFailures
                 $marks[] = ['from' => $from, 'to' => isset($m['to']) && (float) $m['to'] > $from ? round((float) $m['to'], 1) : null];
             }
             $found[$id][$ask['key']] = ['piece_id' => $id, 'code' => $code, 'kind' => self::kind($rows[$id], $files[$rows[$id]['file_id'] ?? 0]['mime'] ?? null),
-                'point' => $ask['point'], 'ask' => $ask['key'], 'text' => (string) ($ask['text'] ?? $ask['label']), 'short' => $ask['short'],
+                'point' => $ask['point'], 'ask' => $ask['key'], 'label' => $ask['label'], 'text' => (string) ($ask['text'] ?? $ask['label']), 'short' => $ask['short'], 'help' => $ask['help'],
                 'note' => $note !== '' ? $note : null, 'marks' => $marks];
         }
         $out = [];
@@ -141,15 +142,33 @@ final class PieceFailures
         $pieces = collect((array) $d->pieces)->keyBy('piece_id');
         $deliveries = $b->deliveries()->reorder('version')->get();
         $by = EditorWork::who($reviewer)['role'] === EditorRules::ADMIN ? 'owner' : 'leader';
+        // El dueño devuelve de la banca lo que el líder le había aprobado a otro
+        $missed = $by === 'owner' && $d->review === 'approved' && $d->reviewed_by !== null && (int) $d->reviewed_by !== (int) $d->editor_id
+            && EditorWork::who(User::with('role')->find($d->reviewed_by) ?? $reviewer)['role'] === EditorRules::LEADER;
+        $extra = $missed && Schema::hasColumn('creative_piece_failures', 'leader_missed') ? ['leader_missed' => true] : [];
         foreach ($rows as $r) {
-            $p = $pieces[$r['piece_id']];
+            $p = $pieces->get($r['piece_id']);
+            if ($p === null) {
+                continue;
+            }
             $check = self::checkOf($p);
             // Sin checklist: quien entregó ese archivo la primera vez
             $maker = $check?->editor_id ?? $deliveries->first(fn (CreativeBatchDelivery $x) => collect((array) $x->pieces)->contains(fn ($q) => self::sameFile($q, $p)))?->editor_id;
-            CreativePieceFailure::create(array_intersect_key($r, array_flip(['kind', 'point', 'ask', 'text', 'note', 'marks'])) + [
+            CreativePieceFailure::create($extra + array_intersect_key($r, array_flip(['kind', 'point', 'ask', 'text', 'note', 'marks'])) + [
                 'creative_batch_id' => $b->id, 'creative_batch_piece_id' => $r['piece_id'], 'delivery_id' => $d->id, 'check_id' => $check?->id, 'editor_id' => $maker,
-                'by' => $by, 'reviewer_id' => $reviewer->id, 'said' => PieceChecks::clean($check?->points)[$r['point']]['state'] ?? null]);
+                'by' => $by, 'reviewer_id' => $reviewer->id, 'said' => self::answered($check, $r['point'])]);
         }
+    }
+
+    /** Lo que había contestado de ese punto quien entregó el archivo: ok, note o nada. */
+    public static function said(array $piece, string $point): ?string
+    {
+        return self::answered(self::checkOf($piece), $point);
+    }
+
+    private static function answered(?CreativePieceCheck $check, string $point): ?string
+    {
+        return PieceChecks::clean($check?->points)[$point]['state'] ?? null;
     }
 
     private static function sameFile(array $a, array $b): bool
@@ -178,14 +197,21 @@ final class PieceFailures
 
     /**
      * Las piezas que tienen que cambiar de archivo antes de volver a entregar: las devueltas en la última entrega. Si solo se tocó
-     * «Otra cosa», puede ser algo que no está en el archivo (el formato que eligió) y no se exige.
+     * «Otra cosa», puede ser algo que no está en el archivo (el formato que eligió) y no se exige. Vale igual para lo que devolvió el
+     * dueño desde la banca, mientras nadie lo haya entregado otra vez.
      *
      * @return list<int>
      */
-    public static function needFile(?CreativeBatchDelivery $last): array
+    public static function needFile(CreativeBatch $b, ?CreativeBatchDelivery $last): array
     {
-        return $last?->review === 'returned' && self::ready() && PieceChecks::on()
+        return $last !== null && ($last->review === 'returned' || self::sentBack($b, $last)) && self::ready() && PieceChecks::on()
             ? CreativePieceFailure::where('delivery_id', $last->id)->where('point', '!=', PieceCatalog::OTHER)->distinct()->pluck('creative_batch_piece_id')->map(fn ($id) => (int) $id)->all() : [];
+    }
+
+    /** ¿Esa entrega es la que el dueño devolvió desde la banca, y todavía no hay otra? */
+    private static function sentBack(CreativeBatch $b, CreativeBatchDelivery $last): bool
+    {
+        return $b->sent_back_at !== null && in_array($b->status, ['approved', 'production'], true) && $last->created_at <= $b->sent_back_at;
     }
 
     /**
@@ -197,18 +223,19 @@ final class PieceFailures
      */
     public static function present(CreativeBatch $b, CreativeBatchDelivery $d, array $files, ?string $angleName): ?array
     {
-        $rows = self::ready() ? self::of($d) : collect();
+        // Lo que el dueño dejó solo en una nota o en su voz ya se ve con su revisión (OwnerReview::notesFor), a quien él dijo
+        $rows = self::ready() ? self::of($d)->reject(fn (CreativePieceFailure $f) => $f->by === 'owner' && $f->ask === PieceCatalog::OTHER && $f->note === null)->values() : collect();
         if ($rows->isEmpty()) {
             return null;
         }
-        $asks = array_map(fn (array $g) => self::flat($g), self::asks($b, $d, $files, $angleName));
-        $need = self::needFile($d);
+        $asks = array_map(fn (array $g) => self::flat($g), self::asks($b, (array) $d->pieces, $files, $angleName));
+        $need = self::needFile($b, $d);
         $text = self::text($rows->map(fn ($f) => $f->only(['code', 'ask', 'text', 'note']) + ['marks' => (array) $f->marks])->all());
         $sent = collect((array) $d->pieces)->keyBy('piece_id');
 
         return [
             // Lo que se escribió para todo el encargo: lo que sigue a lo armado
-            'general' => str_starts_with((string) $d->comment, $text) ? (trim(mb_substr((string) $d->comment, mb_strlen($text))) ?: null) : null,
+            'general' => $d->review === 'returned' && str_starts_with((string) $d->comment, $text) ? (trim(mb_substr((string) $d->comment, mb_strlen($text))) ?: null) : null,
             'pieces' => $rows->groupBy('creative_batch_piece_id')->map(fn (Collection $g, int $id) => [
                 'piece_id' => $id, 'code' => $g[0]->code, 'file' => $files[$sent[$id]['file_id'] ?? 0] ?? null, 'link' => $sent[$id]['link'] ?? null,
                 'new_file' => in_array($id, $need, true),
@@ -247,12 +274,15 @@ final class PieceFailures
             if (!self::ready() || !PieceChecks::ready() || $b->deliveries()->where('review', 'approved')->where('id', '!=', $d->id)->exists()) {
                 return;
             }
+            // Lo del líder entra directo a la banca: se le dice cuando lo aprueba el dueño
+            if (self::ownOf($d) && !self::ownerSaw($b, $d)) {
+                return;
+            }
             $codes = array_column((array) $d->pieces, 'code', 'piece_id');
             $makers = CreativePieceCheck::whereIn('creative_batch_piece_id', array_keys($codes))->where('version', 1)->whereNotNull('delivered_at')->whereNotNull('points')->distinct()->pluck('editor_id')->filter();
             foreach ($makers as $id) {
                 $editor = self::active((int) $id);
-                // Lo del líder solo lo puede decir el dueño (paso 6)
-                if ($editor === null || EditorWork::who($editor)['role'] === EditorRules::LEADER) {
+                if ($editor === null) {
                     continue;
                 }
                 $all = self::outcomes((int) $id);
@@ -273,6 +303,7 @@ final class PieceFailures
      *  - clean: se aprobó el mismo archivo de su primera entrega, sin ninguna falla. Que devuelvan el encargo por otra pieza no la ensucia.
      *  - known: solo se la devolvieron por algo que él mismo había avisado: ni suma ni corta.
      *  - dirty: lo demás (también si el dueño la devolvió después de aprobada).
+     * La del líder se decide cuando la mira el dueño: antes nadie más la vio.
      *
      * @return array<int, array{state: string, at: string}> pieza => cómo le fue y cuándo se supo
      */
@@ -288,7 +319,9 @@ final class PieceFailures
         $deliveries = CreativeBatchDelivery::whereIn('creative_batch_id', $batchIds)->orderBy('version')->get()->groupBy('creative_batch_id');
         $failures = CreativePieceFailure::whereIn('creative_batch_piece_id', $checks->keys())->orderBy('id')->get()->groupBy('creative_batch_piece_id');
         $batches = CreativeBatch::whereIn('id', $batchIds)->get()->keyBy('id');
-        $owner = Schema::hasTable('creative_owner_reviews') ? CreativeOwnerReview::whereIn('creative_batch_id', $batchIds)->where('verdict', 'returned')->orderBy('id')->get()->groupBy('creative_batch_id') : collect();
+        $reviews = Schema::hasTable('creative_owner_reviews') ? CreativeOwnerReview::whereIn('creative_batch_id', $batchIds)->orderBy('id')->get() : collect();
+        $owner = $reviews->where('verdict', 'returned')->groupBy('creative_batch_id');
+        $seen = $reviews->where('verdict', 'approved')->groupBy('creative_batch_id');
         $out = [];
         foreach ($checks as $id => $check) {
             $piece = $pieces->get($id);
@@ -297,23 +330,28 @@ final class PieceFailures
             }
             $batch = $batches->get($piece->creative_batch_id);
             $mine = $failures->get($id, collect());
-            // Lo que devolvió el dueño desde la banca: hasta el paso 6 no queda como falla, sino en su revisión o en el encargo
+            // Lo que devolvió el dueño desde la banca sin tocar puntos (antes de la .279): está en su revisión o en el encargo
             $sent = $owner->get($piece->creative_batch_id, collect())->first(fn (CreativeOwnerReview $r) => collect((array) $r->pieces)
                 ->contains(fn ($p) => (int) ($p['piece_id'] ?? 0) === (int) $id && ($p['verdict'] ?? null) === 'change'))?->created_at;
             if ($sent === null && $batch?->sent_back_at !== null && in_array($piece->code(), (array) $batch->sent_back_pieces, true)) {
                 $sent = $batch->sent_back_at;
             }
-            $sent = $sent !== null && $sent->gte($check->delivered_at) ? $sent : null;
+            $sent = $sent !== null && $sent->gte($check->delivered_at) && !$mine->contains(fn (CreativePieceFailure $f) => $f->by === 'owner') ? $sent : null;
             $bad = $mine->first(fn (CreativePieceFailure $f) => $f->said !== 'note')?->created_at;
             $all = $deliveries->get($piece->creative_batch_id, collect());
             $approved = $all->first(fn (CreativeBatchDelivery $d) => $d->review === 'approved');
+            $when = $approved?->reviewed_at;
+            if ($approved !== null && self::ownOf($approved)) {
+                $when = $seen->get($piece->creative_batch_id, collect())->first(fn (CreativeOwnerReview $r) => $r->created_at >= $approved->created_at)?->created_at;
+                $approved = $when === null ? null : $approved;
+            }
             $kept = $approved !== null && collect((array) $approved->pieces)->contains(fn ($p) => self::sameFile($p, ['piece_id' => $id, 'file_id' => $check->stored_file_id, 'link' => $check->link]));
             $row = match (true) {
                 $bad !== null || $sent !== null => ['dirty', collect([$bad, $sent])->filter()->min()],
                 $approved === null => null, // en revisión, o devuelto por otra pieza
-                $mine->isNotEmpty() => ['known', $approved->reviewed_at],
-                $kept => ['clean', $approved->reviewed_at],
-                default => ['dirty', $approved->reviewed_at], // cambió de archivo: se devolvió sin tocar puntos
+                $mine->isNotEmpty() => ['known', $when],
+                $kept => ['clean', $when],
+                default => ['dirty', $when], // cambió de archivo: se devolvió sin tocar puntos
             };
             if ($row !== null) {
                 $out[(int) $id] = ['state' => $row[0], 'at' => (string) $row[1]?->toIso8601String()];
@@ -321,6 +359,17 @@ final class PieceFailures
         }
 
         return $out;
+    }
+
+    /** La hizo el líder y se aprobó sola. */
+    private static function ownOf(CreativeBatchDelivery $d): bool
+    {
+        return $d->review === 'approved' && $d->reviewed_by !== null && (int) $d->reviewed_by === (int) $d->editor_id;
+    }
+
+    private static function ownerSaw(CreativeBatch $b, CreativeBatchDelivery $d): bool
+    {
+        return Schema::hasTable('creative_owner_reviews') && CreativeOwnerReview::where('creative_batch_id', $b->id)->where('verdict', 'approved')->where('created_at', '>=', $d->created_at)->exists();
     }
 
     /** Las limpias seguidas, desde la última que no lo fue. */

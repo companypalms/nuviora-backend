@@ -274,7 +274,7 @@ describe('.219: aprobar o devolver al líder', function () use ($llega, $opina, 
     it('lo hace solo el dueño (las rutas son de Admin)', function () {
         $routes = collect(Route::getRoutes()->getRoutes())->filter(fn ($r) => str_starts_with($r->uri(), 'api/meta/owner-review'));
 
-        expect($routes)->toHaveCount(4)->and($routes->every(fn ($r) => in_array('role:Admin', $r->gatherMiddleware(), true)))->toBeTrue();
+        expect($routes)->toHaveCount(5)->and($routes->every(fn ($r) => in_array('role:Admin', $r->gatherMiddleware(), true)))->toBeTrue();
     });
 });
 
