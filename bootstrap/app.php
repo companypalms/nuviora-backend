@@ -22,6 +22,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->prepend(\Illuminate\Http\Middleware\HandleCors::class);
         $middleware->alias([
             'api_key'      => \App\Http\Middleware\ApiKeyMiddleware::class,
+            'espia_key'    => \App\Http\Middleware\EspiaKeyMiddleware::class,
             'agency.gate'  => \App\Http\Middleware\EnforceAgencyChatGate::class,
             'role'         => \App\Http\Middleware\EnsureRole::class,
             'order.access' => \App\Http\Middleware\EnsureOrderAccess::class,

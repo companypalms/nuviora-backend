@@ -72,6 +72,10 @@ Route::middleware('api_key')->prefix('external/whatsapp')->group(function () {
     Route::get('sin-terminar', [\App\Http\Controllers\External\ExternalWhatsAppController::class, 'abandoned']);
 });
 
+// --- La calculadora de precio del espía de competencia: solo totales, solo lectura, con su clave propia ---
+Route::get('external/espia/calculadora', \App\Http\Controllers\External\ExternalPriceCalculatorController::class)
+    ->middleware(['throttle:10,1,espia', 'espia_key']);
+
 // Endpoints (limited.roles: el rider y el operador logístico solo llegan a lo suyo; ver RestrictLimitedRoles)
 Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(function () {
     Route::get('/kanban-data', [OrderController::class, 'kanban']);
