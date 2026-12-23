@@ -149,15 +149,15 @@ final class PieceMeasures
 
     /**
      * Los tramos con voz, de lo que escribe el programa que la reconoce ("Speech segment 0: start = 0.29, end = 2.21"). Unas versiones los dan
-     * en segundos y otras en centésimas.
+     * en segundos (0.29) y otras en centésimas, siempre enteras (29.00): la que instala comando-detector-de-voz.txt, la 1.9.6.
      *
      * @return list<array{0: float, 1: float}>
      */
-    public static function speech(string $output, float $seconds): array
+    public static function speech(string $output): array
     {
         preg_match_all('/start\s*=\s*([\d.]+)\s*,\s*end\s*=\s*([\d.]+)/', $output, $m, PREG_SET_ORDER);
         $rows = array_map(fn (array $r) => [(float) $r[1], (float) $r[2]], $m);
-        $scale = $rows !== [] && end($rows)[1] > $seconds * 1.5 + 1 ? 100 : 1;
+        $scale = array_filter($rows, fn (array $r) => fmod($r[0], 1) != 0 || fmod($r[1], 1) != 0) === [] ? 100 : 1;
 
         return array_map(fn (array $r) => [round($r[0] / $scale, 2), round($r[1] / $scale, 2)], $rows);
     }
