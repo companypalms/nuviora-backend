@@ -93,6 +93,11 @@ class OrderController extends Controller
             'payments.*.rate' => 'nullable|numeric|min:0', // se acepta, pero no se usa: la tasa la pone el sistema (abajo)
         ]);
 
+        // Dueño, 23/12/2026: una encomienda nunca se paga en efectivo (nadie, tampoco el Admin)
+        if ($order->courier_shipment && ($why = \App\Services\Orders\DeliveryCase::courierPaymentBlock($request->payments))) {
+            return response()->json(['status' => false, 'message' => $why], 422);
+        }
+
         // 2. Obtener las tasas de cambio activas
         $activeCurrencies = \App\Models\Currency::whereHas('status', function($q) {
             $q->where('description', '=', 'Activo');
@@ -1697,6 +1702,12 @@ class OrderController extends Controller
                 $request->attributes->remove(self::LOCK_HELD);
                 $lock->release();
             }
+        }
+        // Dueño, 23/12/2026: con pagos en efectivo no puede pasar a encomienda (una que ya lo era sí corrige sus datos)
+        if ($data['courier_shipment'] && !$order->courier_shipment
+            && ($bad = \App\Services\Orders\DeliveryCase::notForCourier($order->payments()->get(['method'])))) {
+            return response()->json(['status' => false, 'message' => 'Este pedido tiene pagos que una encomienda no acepta (' . implode(', ', $bad)
+                . '). Una encomienda se paga antes de salir y solo con dinero digital: primero corrige los pagos y después márcala.'], 422);
         }
         $before = $order->only(['courier_shipment', 'courier_recipient_name', 'courier_recipient_id_number', 'courier_recipient_phone', 'courier_company', 'courier_office']);
         $order->fill([

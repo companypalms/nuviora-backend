@@ -111,6 +111,29 @@ final class DeliveryCase
         return $change;
     }
 
+    /**
+     * Dueño, 23/12/2026: «Una encomienda no debería poder ser pagada en efectivo. Solamente se puede pagar con dinero digital».
+     * Zelle no está: hoy no lo tenemos activo («no lo tomes en cuenta»). El día que se active, se agrega aquí y en su gemela del
+     * panel (courierMethods.ts).
+     */
+    public const COURIER_METHODS = ['PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES', 'BINANCE', 'ZINLI', 'PAYPAL'];
+
+    /** Los nombres de los métodos de estos pagos que una encomienda no acepta (vacío: todo bien). @return list<string> */
+    public static function notForCourier(iterable $payments): array
+    {
+        return collect($payments)->map(fn ($p) => (string) data_get($p, 'method'))->reject(fn ($m) => in_array($m, self::COURIER_METHODS, true))
+            ->unique()->map(fn ($m) => \App\Services\Payments\ReceiptChecker::PAYMENT_LABEL[$m] ?? $m)->values()->all();
+    }
+
+    /** Por qué no se guardan estos pagos en una encomienda, o null. */
+    public static function courierPaymentBlock(iterable $payments): ?string
+    {
+        $bad = self::notForCourier($payments);
+
+        return $bad === [] ? null : 'Una encomienda se paga antes de salir y solo con dinero digital: pago móvil, transferencia, Binance, Zinli o PayPal. No acepta: '
+            . implode(', ', $bad) . '.';
+    }
+
     /** Los pagos en billetes: con todos así, el pedido lo cobra quien entrega. */
     public const CASH = ['DOLARES_EFECTIVO', 'BOLIVARES_EFECTIVO', 'EUROS_EFECTIVO'];
 

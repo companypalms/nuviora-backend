@@ -798,7 +798,7 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
             expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
         }
         $courier = ($this->web)(['courier_shipment' => true]);
-        ($this->pagar)($courier, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        ($this->pagar)($courier, [['method' => 'BINANCE', 'amount' => 20]])->assertOk();
         expect(Order::find($courier->id)->prepaid_at)->not->toBeNull()->and($log($order))->toBe([])->and($log($courier))->toBe([]);
     });
 
@@ -849,7 +849,8 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
         Sanctum::actingAs($this->gigi);
         foreach (['DOLARES_EFECTIVO' => true, 'PAGOMOVIL' => false] as $method => $loses) {
             $order = ($this->web)(['courier_shipment' => true]);
-            ($this->pagar)($order, [['method' => $method, 'amount' => 20]])->assertOk();
+            // una de antes del 23/12/2026: hoy «Guardar Pagos» ya no deja efectivo en una encomienda
+            DB::table('order_payments')->where('order_id', $order->id)->update(['method' => $method]);
             expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
             $res = $this->putJson("/api/orders/{$order->id}/courier", ['courier_shipment' => false])->assertOk();
             expect(Order::find($order->id)->prepaid_at === null)->toBe($loses)
@@ -874,5 +875,55 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
         Sanctum::actingAs($this->gigi);
         ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertStatus(500);
         expect(Order::find($order->id)->prepaid_at)->not->toBeNull()->and($log($order))->toBe([]);
+    });
+});
+
+// Dueño, 23/12/2026: «Una encomienda no debería poder ser pagada en efectivo. Solamente se puede pagar con dinero digital, ya sea
+// Binance, pago móvil, transferencia… Zelle no lo tenemos activo ahorita, así que no lo tomes en cuenta, Zinli, etc.»
+describe('una encomienda se paga solo con dinero digital', function () {
+    $datos = ['courier_shipment' => true, 'courier_recipient_name' => 'María Prueba', 'courier_recipient_id_number' => 'V-12345678', 'courier_recipient_phone' => '04241234567'];
+
+    it('«Guardar Pagos» no acepta efectivo ni Zelle, solo ni mezclado, tampoco del Admin, y no toca los pagos que tenía', function (array $payments, string $bad) {
+        $order = efectivoEsv(['PAGOMOVIL' => 20], ['courier_shipment' => true, 'prepaid_at' => now()->subHour()]);
+        foreach ([$this->gigi, $this->admin] as $user) {
+            Sanctum::actingAs($user);
+            ($this->pagar)($order, $payments)->assertStatus(422)->assertJsonPath('message',
+                "Una encomienda se paga antes de salir y solo con dinero digital: pago móvil, transferencia, Binance, Zinli o PayPal. No acepta: {$bad}.");
+        }
+        expect(pagosEsv($order))->toBe(['PAGOMOVIL:20.00'])->and(Order::find($order->id)->prepaid_at)->not->toBeNull()
+            ->and(DB::table('order_updates')->where('order_id', $order->id)->count())->toBe(0);
+    })->with([
+        'dólares' => [[['method' => 'DOLARES_EFECTIVO', 'amount' => 20]], 'Dólares efectivo'],
+        'bolívares' => [[['method' => 'BOLIVARES_EFECTIVO', 'amount' => 20]], 'Bolívares efectivo'],
+        'euros' => [[['method' => 'EUROS_EFECTIVO', 'amount' => 20]], 'Euros efectivo'],
+        'Zelle' => [[['method' => 'ZELLE', 'amount' => 20]], 'Zelle'],
+        'mezclado' => [[['method' => 'PAGOMOVIL', 'amount' => 15], ['method' => 'DOLARES_EFECTIVO', 'amount' => 5]], 'Dólares efectivo'],
+    ]);
+
+    it('sí acepta los digitales activos', function (string $method) {
+        $order = efectivoEsv(['PAGOMOVIL' => 20], ['courier_shipment' => true]);
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => $method, 'amount' => 20]])->assertOk();
+        expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
+    })->with(['PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES', 'BINANCE', 'ZINLI', 'PAYPAL']);
+
+    it('un pedido con efectivo no pasa a encomienda hasta corregir los pagos; sin pagos, sí', function () use ($datos) {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
+        Sanctum::actingAs($this->gigi);
+        $this->putJson("/api/orders/{$order->id}/courier", $datos)->assertStatus(422)->assertJsonPath('message',
+            'Este pedido tiene pagos que una encomienda no acepta (Dólares efectivo). Una encomienda se paga antes de salir y solo con dinero digital: primero corrige los pagos y después márcala.');
+        expect((bool) Order::find($order->id)->courier_shipment)->toBeFalse();
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+        $this->putJson("/api/orders/{$order->id}/courier", $datos)->assertOk();
+        expect((bool) Order::find($order->id)->courier_shipment)->toBeTrue();
+
+        $this->putJson('/api/orders/' . efectivoEsv([])->id . '/courier', $datos)->assertOk();
+    });
+
+    it('una encomienda de antes, en efectivo, todavía corrige los datos de quien recibe', function () use ($datos) {
+        $order = efectivoEsv(['DOLARES_EFECTIVO' => 20], ['courier_shipment' => true]);
+        Sanctum::actingAs($this->gigi);
+        $this->putJson("/api/orders/{$order->id}/courier", ['courier_recipient_name' => 'Ana Prueba'] + $datos)->assertOk();
+        expect(Order::find($order->id)->courier_recipient_name)->toBe('Ana Prueba');
     });
 });
