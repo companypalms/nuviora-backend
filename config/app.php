@@ -125,4 +125,8 @@ return [
 
     'external_api_key' => env('EXTERNAL_API_KEY'),
 
+    // La calculadora de precio del espía de competencia: solo abre GET /api/external/espia/calculadora. Es otra clave, nunca la
+    // de n8n (esa puede mandar WhatsApp). Vacía, esa dirección siempre contesta 401.
+    'espia_api_key' => env('ESPIA_API_KEY'),
+
 ];

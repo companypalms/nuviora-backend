@@ -419,6 +419,51 @@ class FinancialCpa
      */
     private function cells(CarbonInterface $from, CarbonInterface $to, array $tripCost, array $starts = [], bool $spread = false): array
     {
+        $cells = $this->cohort($from, $to, $tripCost, $starts);
+        // §64: "otros costes variables": los gastos del producto o de la ciudad y la merma (2d), repartidos (panel-y-reportes-3)
+        $items = array_merge($this->expenses->forRange($from, $to)['items'], $this->shrinkage->forRange($from, $to)['items']);
+        $out = self::spread($cells, $items, $spread);
+
+        return ['cells' => $out['cells'], 'product_only' => $out['product_only']];
+    }
+
+    /**
+     * Las sumas de una o varias cohortes, sin repartir gastos ni guardar nada, para la calculadora de precio del espía
+     * (PriceCalculatorFacts): los mismos pedidos, la misma parte de Meta y el mismo relleno de carreras que el C y el BE. Cada
+     * rango puede ser de un solo producto. Además: 'dispatched' (los que salieron a la calle) y 'commissions' (sin la del
+     * repartidor, que ya va en 'delivery').
+     *
+     * @param list<array{0: CarbonInterface, 1: CarbonInterface, 2?: ?int}> $ranges [desde, hasta, producto]
+     * @return array{products: int, trip_cost_known: bool, ...} trip_cost_known: hay alguna carrera con costo para el promedio
+     */
+    public function cohortTotals(array $ranges, ?CarbonInterface $today = null): array
+    {
+        $tripCost = $this->tripCost(...self::window($today, self::longDays()));
+        $starts = $this->metaStarts();
+        $sum = array_diff_key(self::emptyCell(0, 0), ['product_id' => 1, 'city_id' => 1]) + ['dispatched' => 0, 'commissions' => 0.0];
+        $products = [];
+        foreach ($ranges as $range) {
+            foreach ($this->cohort($range[0], $range[1], $tripCost, $starts, $range[2] ?? null, true) as $c) {
+                foreach ($sum as $k => $v) {
+                    $sum[$k] = $v + ($c[$k] ?? 0);
+                }
+                if ($c['created'] > 0) {
+                    $products[$c['product_id']] = true;
+                }
+            }
+        }
+
+        return $sum + ['products' => count($products), 'trip_cost_known' => $tripCost['all'] > 0];
+    }
+
+    /**
+     * Los pedidos que cuentan de la cohorte y su parte de Meta, por producto + ciudad, sin los gastos (los suma cells). Con
+     * $extras, también 'dispatched' y 'commissions' (cohortTotals); sin él, la consulta de siempre.
+     *
+     * @return array<string, array>
+     */
+    private function cohort(CarbonInterface $from, CarbonInterface $to, array $tripCost, array $starts = [], ?int $productId = null, bool $extras = false): array
+    {
         $cells = [];
         $cell = function (int $product, int $city) use (&$cells): string {
             $key = "{$product}|{$city}";
@@ -435,8 +480,19 @@ class FinancialCpa
         $courier = SchemaCheck::hasColumn('order_financials', 'courier_cost')
             ? "SUM(courier_cost) AS courier, SUM(CASE WHEN courier_cost_source IN ('guide', 'corrected') THEN courier_cost ELSE 0 END) AS courier_real"
             : '0 AS courier, 0 AS courier_real';
+        $fields = ['created', 'delivered', 'closed', 'revenue', 'cogs', 'variable', 'missing_trips', 'delivery', 'courier', 'courier_real'];
+        $more = '';
+        if ($extras) {
+            // Salió a la calle: lo entregado, lo que tiene una carrera de agencia que no se anuló (se abre al pasar a «En ruta») y lo que
+            // se llevó un repartidor propio, que no abre carrera de agencia (was_shipped, sin agencia)
+            $more = ", SUM(kind = 'normal' AND (outcome = 'delivered' OR delivery_trips > 0 OR EXISTS (SELECT 1 FROM orders o
+                    WHERE o.id = order_financials.order_id AND o.was_shipped = 1 AND o.agency_id IS NULL))) AS dispatched,
+                SUM(commission_seller + commission_upsell + commission_leader + commission_other) AS commissions";
+            array_push($fields, 'dispatched', 'commissions');
+        }
         $rows = DB::table('order_financials')->whereBetween('created_date', [$from->toDateString(), $to->toDateString()])
-            ->whereNotNull('product_id')->whereNotNull('city_id')->groupBy('product_id', 'city_id', 'created_date', 'stuck')
+            ->whereNotNull('product_id')->whereNotNull('city_id')->when($productId !== null, fn ($q) => $q->where('product_id', $productId))
+            ->groupBy('product_id', 'city_id', 'created_date', 'stuck')
             ->selectRaw("product_id, city_id, created_date, {$stuck} AS stuck,
                 SUM(kind = 'normal') AS created, SUM(kind = 'normal' AND outcome = 'delivered') AS delivered,
                 SUM(kind = 'normal' AND outcome IN ('delivered', 'not_delivered')) AS closed,
@@ -445,7 +501,7 @@ class FinancialCpa
                 SUM(cogs_main + cogs_upsell + logistics_cost + delivery_cost + commission_deliverer + commission_seller + commission_upsell
                     + commission_leader + commission_other) AS variable,
                 SUM(delivery_cost + commission_deliverer) AS delivery, {$courier},
-                SUM(delivery_missing_trips) AS missing_trips", [$sinStock, ...$long])
+                SUM(delivery_missing_trips) AS missing_trips{$more}", [$sinStock, ...$long])
             ->get();
         foreach ($rows as $r) {
             $start = $starts["{$r->product_id}|{$r->city_id}"] ?? null;
@@ -457,8 +513,8 @@ class FinancialCpa
                 $cells[$k]['sin_stock'] += (int) $r->created;
                 continue;
             }
-            foreach (['created', 'delivered', 'closed', 'revenue', 'cogs', 'variable', 'missing_trips', 'delivery', 'courier', 'courier_real'] as $f) {
-                $cells[$k][$f] += (float) $r->{$f};
+            foreach ($fields as $f) {
+                $cells[$k][$f] = ($cells[$k][$f] ?? 0) + (float) $r->{$f};
             }
             // Una carrera sin costo no es gratis: lo que cuesta en promedio una carrera en esa ciudad
             $fill = (int) $r->missing_trips * ($tripCost['cities'][(int) $r->city_id] ?? $tripCost['all']);
@@ -468,6 +524,9 @@ class FinancialCpa
             $cells[$k]['delivery_extra'] += TripCostAverage::extra((int) $r->missing_trips, (int) $r->city_id, $tripCost, $tripCost['trips_only'] ?? $tripCost);
         }
         foreach ($this->meta->dailySpend($from->toDateString(), $to->toDateString(), ['product', 'city']) as $s) {
+            if ($productId !== null && (int) $s['product_id'] !== $productId) {
+                continue;
+            }
             $k = $cell((int) $s['product_id'], (int) $s['city_id']);
             $cells[$k]['purchases'] += (float) ($s['purchases'] ?? 0);
             $cells[$k]['spend'] += (float) $s['spend'];
@@ -482,11 +541,8 @@ class FinancialCpa
             }
         }
         unset($c);
-        // §64: "otros costes variables": los gastos del producto o de la ciudad y la merma (2d), repartidos (panel-y-reportes-3)
-        $items = array_merge($this->expenses->forRange($from, $to)['items'], $this->shrinkage->forRange($from, $to)['items']);
-        $out = self::spread($cells, $items, $spread);
 
-        return ['cells' => $out['cells'], 'product_only' => $out['product_only']];
+        return $cells;
     }
 
     /** «Delivery» de una celda, abierto en «Carreras» y «MRW y Zoom» (y lo que sobra en el promedio, casi siempre 0): ya van dentro de V. */
