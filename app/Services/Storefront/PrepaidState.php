@@ -4,6 +4,7 @@ namespace App\Services\Storefront;
 
 use App\Constants\OrderStatus;
 use App\Models\Order;
+use App\Models\OrderActivityLog;
 use App\Models\OrderPayment;
 use App\Models\ReceiptCheck;
 use App\Models\StorefrontOrder;
@@ -17,6 +18,9 @@ use App\Models\StorefrontOrder;
  * revisión automática apagada), también antes de "escríbele que ya confirmamos". Y si se valida cuando ya pasaron los 3 días
  * en que el sistema le escribe (por ejemplo, aprobado tarde), "escríbele que ya confirmamos" en vez de "en unos minutos le llega".
  * Lo mismo si se valida con el pedido ya entregado (dueño, 14/12): el sistema ya no le manda el "ya confirmamos".
+ *
+ * `.286` (dueño, 23/12/2026, «Sí, apruebo la ficha»): si no hay stock, el recuadro lo dice: no_stock (el sistema le escribe solo
+ * cuando llegue), no_stock_sent (ya se le dijo «preparamos tu envío») y no_stock_seller (le escribe la vendedora).
  *
  * `.234` (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»; 15/12/2026: «Solo yo… soy el único que tiene ese
  * poder»): con la tasa rara, el pedido no se marca «Entregado» hasta que el Admin apruebe el pago (needsRateApproval,
@@ -41,7 +45,12 @@ final class PrepaidState
         $holdFront = self::needsRateApproval((int) $order->id);
         $hold = $holdFront !== null;
         $delivered = $order->status?->description === OrderStatus::ENTREGADO;
+        // .286: sin stock; el que ya lo esperó tiene hasta STOCK_DAYS para que el sistema le escriba solo
+        $short = !$delivered && in_array($receipt, ['ok', 'manual'], true) && PrepaidMessages::short($order);
+        $waited = $front?->confirm_status === null && $front?->created_at?->gte(now()->subDays(PrepaidMessages::STOCK_DAYS))
+            && ($short || OrderActivityLog::where('order_id', $order->id)->where('action', PrepaidMessages::NO_STOCK)->exists());
         $state = match (true) {
+            $short && $front?->confirm_status === 'sent' => 'no_stock_sent',
             $front?->confirm_status === 'sent' => 'confirmed',  // ya se le avisó por WhatsApp
             // .223: la tasa se alejó: la aprueba el Admin («Aprobar el pago»). .234: «todavía no se puede marcar Entregado»
             // no vale para uno que la agencia ya entregó antes de esta versión (la .223 no frenaba): ese sigue como «review»
@@ -49,10 +58,11 @@ final class PrepaidState
             $hold && !$delivered => 'rate',
             // .234 (el punto 1 que dejó la .223): ya entregado y sin problema en el comprobante: no hace falta escribirle
             $delivered && in_array($receipt, ['ok', 'manual'], true) => 'delivered',
+            $short => $receipt === 'ok' && $waited ? 'no_stock' : 'no_stock_seller',
             $front?->confirm_status === 'seller', $receipt === 'manual' => 'seller', // validado sin poder avisarle, o sin revisión automática
             $receipt === 'review' => 'review',                  // el comprobante tiene un problema
             // .223: validado (p. ej., aprobado tarde) cuando ya pasaron los días en que el sistema le escribe: se lo confirma ella
-            $receipt === 'ok' && $front?->created_at?->lt(now()->subDays(PrepaidMessages::DAYS)) => 'seller',
+            $receipt === 'ok' && !$waited && $front?->created_at?->lt(now()->subDays(PrepaidMessages::DAYS)) => 'seller',
             $receipt === 'ok' => 'validated',                   // validado: el aviso sale en unos minutos
             default => 'validating',
         };

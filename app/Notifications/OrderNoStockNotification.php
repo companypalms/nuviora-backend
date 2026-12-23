@@ -6,6 +6,7 @@ use App\Models\Order;
 use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Notification;
 
+/** `.286`: el pedido pagado por adelantado que se quedó sin stock (Storefront\PrepaidMessages::noStock). */
 class OrderNoStockNotification extends Notification
 {
     public $order;
@@ -39,7 +40,7 @@ class OrderNoStockNotification extends Notification
             'message'  => $this->message,
             'type'     => 'no_stock',
             'url'      => '/orders?id=' . $this->order->id,
-            'sound'    => 'alert_sound',
+            'sound'    => 'waiting_sound',
         ]);
     }
 }

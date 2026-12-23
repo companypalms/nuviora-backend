@@ -9,6 +9,7 @@ use App\Models\OrderTrackingComprehensiveLog;
 use App\Models\OrderUpdate;
 use App\Models\Status;
 use App\Models\User;
+use App\Services\Business\BusinessService;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Inventory\OrderStock;
 use Illuminate\Support\Carbon;
@@ -25,7 +26,8 @@ use Illuminate\Support\Facades\Log;
  * - Cuenta desde la última vez que entró a "Sin Stock" (order_tracking_comprehensive_logs); sin ese registro, desde su
  *   última actualización (nunca antes de tiempo).
  * - No se cancelan solos los que ya tienen el dinero del cliente: pago por adelantado, pagos anotados o un cambio. Se
- *   quedan, y el calendario del dueño los muestra ("Pedidos pagados que esperan stock") para que decida.
+ *   quedan, y el calendario del dueño los muestra ("Pedidos pagados detenidos") para que decida. `.286`: ahí también sale el
+ *   que tiene «✅ Ya pagó» desde el primer día en "Sin Stock", o con más de STUCK_DAYS sin pasar a la agencia (paidWaiting).
  * - Como el cierre de la jornada: en bloque, sin pasar por los observers (n8n no se entera: al cliente no se le escribe),
  *   con su línea en el historial, el motivo, el cambio de estado y el stock al día. Conserva su vendedora, pero no le
  *   cuenta en sus cancelaciones (SellerKpis).
@@ -33,6 +35,9 @@ use Illuminate\Support\Facades\Log;
 class StaleSinStock
 {
     public const DAYS = 30;
+
+    /** `.286`: cuántos días puede llevar pagado sin pasar a la agencia antes de salir en «Tu día». */
+    public const STUCK_DAYS = 2;
 
     /**
      * Los pedidos que llevan más de DAYS días en "Sin Stock": los que se cancelan y los que ya pagaron (no se tocan).
@@ -127,14 +132,37 @@ class StaleSinStock
     }
 
     /**
-     * Los que ya pagaron y llevan más de DAYS días esperando, para el calendario del dueño: el pedido, los días y el
-     * producto.
+     * Los que ya pagaron y están detenidos, para el calendario del dueño: el pedido, los días, el producto y por qué.
+     * - Los que se salvaron de la cancelación: más de DAYS días en "Sin Stock" (también con pagos anotados, o un cambio).
+     * - `.286` (dueño, 23/12/2026, «Sí, apruebo la ficha»), los que tienen «✅ Ya pagó» (prepaid_at): en "Sin Stock" desde el
+     *   primer día, o pagados hace más de STUCK_DAYS y todavía sin pasar a la agencia. El cierre ya no los cancela: sin esto
+     *   darían vueltas sin que nadie lo sepa. Los que el cliente programó para otro día no salen; «Reprogramado para hoy», solo
+     *   si un cierre ya lo pasó a mañana.
      *
-     * @return list<array{id: int, name: string, days: int, product: string}>
+     * @return list<array{id: int, name: string, days: int, product: string, why: string}>
      */
     public function paidWaiting(): array
     {
         ['paid' => $paid, 'days' => $days] = $this->stale();
+        $why = $paid->mapWithKeys(fn (Order $o) => [$o->id => 'Sin stock'])->all();
+
+        $ids = Status::whereIn('description', [OrderStatus::SIN_STOCK, OrderStatus::NUEVO, OrderStatus::REPROGRAMADO_HOY, ...BusinessService::RESET_AT_CLOSE])
+            ->pluck('description', 'id');
+        $prepaid = Order::whereNotNull('prepaid_at')->whereIn('status_id', $ids->keys())->whereNotIn('id', $paid->pluck('id'))
+            ->get(['id', 'name', 'status_id', 'prepaid_at']);
+        $moved = OrderActivityLog::whereIn('order_id', $prepaid->filter(fn (Order $o) => $ids[$o->status_id] === OrderStatus::REPROGRAMADO_HOY)->pluck('id'))
+            ->where('action', 'closing_rescheduled')->pluck('order_id', 'order_id');
+        foreach ($prepaid as $o) {
+            $status = $ids[$o->status_id];
+            if ($status !== OrderStatus::SIN_STOCK) {
+                $days[$o->id] = (int) floor($o->prepaid_at->diffInDays(now()));
+                if ($o->prepaid_at->gt(now()->subDays(self::STUCK_DAYS)) || ($status === OrderStatus::REPROGRAMADO_HOY && !isset($moved[$o->id]))) {
+                    continue;
+                }
+            }
+            $why[$o->id] = $status === OrderStatus::SIN_STOCK ? 'Sin stock' : "Sin pasar a la agencia (en «{$status}»)";
+            $paid->push($o);
+        }
         if ($paid->isEmpty()) {
             return [];
         }
@@ -148,6 +176,7 @@ class StaleSinStock
             'name' => (string) $o->name,
             'days' => $days[$o->id],
             'product' => (string) ($products[$o->id] ?? ''),
+            'why' => $why[$o->id],
         ])->values()->all();
     }
 

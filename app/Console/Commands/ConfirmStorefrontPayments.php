@@ -22,7 +22,7 @@ class ConfirmStorefrontPayments extends Command
         foreach ($r['items'] as $line) {
             $this->line("- {$line}");
         }
-        $this->line("Avisos fuera de horario: {$r['ack']} | confirmados: {$r['confirmed']} | para la vendedora: {$r['seller']} | esperando: {$r['waiting']}");
+        $this->line("Avisos fuera de horario: {$r['ack']} | confirmados: {$r['confirmed']} | para la vendedora: {$r['seller']} | pagados sin stock: {$r['no_stock']} | esperando: {$r['waiting']}");
 
         return self::SUCCESS;
     }

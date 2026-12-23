@@ -22,8 +22,8 @@ use Illuminate\Support\Facades\Log;
 class BusinessService
 {
     /**
-     * Al cierre vuelven a "Nuevo" sin vendedora (o se cancelan si ya habían llegado así a otro cierre y nunca se
-     * confirmaron: OrderStateRules::closingCancels, .222).
+     * Al cierre vuelven a "Nuevo" sin vendedora (o se cancelan si ya habían llegado así a otro cierre, nunca se
+     * confirmaron y no han pagado: OrderStateRules::closingCancels, .222 y .286).
      */
     public const RESET_AT_CLOSE = [
         'Asignado a vendedor',
@@ -175,9 +175,10 @@ class BusinessService
 
     /**
      * pedidos-8: los pedidos de la tienda que movería el cierre, ahora, en sus cuatro grupos (regla 24):
-     * - cancel: en RESET_AT_CLOSE, ya llegaron así a otro cierre y nunca se confirmaron (OrderStateRules::closingCancels);
+     * - cancel: en RESET_AT_CLOSE, ya llegaron así a otro cierre, nunca se confirmaron y no han pagado
+     *   (OrderStateRules::closingCancels);
      * - reset y reset_confirmed: los demás de RESET_AT_CLOSE, que vuelven a «Nuevo» (con la marca, o sin ella si ya se
-     *   confirmaron una vez: pedidos-1);
+     *   confirmaron una vez, pedidos-1, o si ya pagaron por adelantado, .286);
      * - tomorrow: «Reprogramado para hoy», que pasa a mañana a las 9:00;
      * - release: RELEASED_AT_CLOSE con vendedora, que la sueltan hasta su día.
      * Los estados no se cruzan entre grupos: leerlos todos antes de cambiar nada da lo mismo que leerlos de a uno. Ninguno
@@ -192,14 +193,14 @@ class BusinessService
         // ni vuelve a «Nuevo»: sigue al abrir, con su hora de espera (Attention\ConfirmByButton)
         $toProcess = Order::where('shop_id', $shopId)->whereIn('status_id', $ids(self::RESET_AT_CLOSE))
             ->whereNotIn('id', \App\Services\Attention\ConfirmByButton::activeOrderIds())
-            ->get(['id', 'reset_count', 'received_at', 'status_id', 'agent_id']);
+            ->get(['id', 'reset_count', 'received_at', 'prepaid_at', 'status_id', 'agent_id']);
         $cancels = fn ($o) => OrderStateRules::closingCancels($o);
         $stays = $toProcess->reject($cancels);
 
         return [
             'cancel'          => $toProcess->filter($cancels)->values(),
-            'reset'           => $stays->filter(fn ($o) => empty($o->received_at))->values(),
-            'reset_confirmed' => $stays->filter(fn ($o) => !empty($o->received_at))->values(),
+            'reset'           => $stays->reject(fn ($o) => OrderStateRules::closingKeeps($o))->values(),
+            'reset_confirmed' => $stays->filter(fn ($o) => OrderStateRules::closingKeeps($o))->values(),
             'tomorrow'        => Order::where('shop_id', $shopId)->whereIn('status_id', $ids(['Reprogramado para hoy']))
                 ->get(['id', 'status_id', 'agent_id', 'scheduled_for']),
             'release'         => Order::where('shop_id', $shopId)->whereIn('status_id', $ids(self::RELEASED_AT_CLOSE))->whereNotNull('agent_id')
@@ -630,7 +631,7 @@ class BusinessService
 
             if ($resetStatusIds->isNotEmpty()) {
                 // .222 (pedidos-1): solo se cancela lo que nunca se confirmó. Lo que ya fue a la agencia y volvió sin
-                // resolverse vuelve a "Nuevo" sin la marca, cada vez que pase.
+                // resolverse vuelve a "Nuevo" sin la marca, cada vez que pase. .286: y lo que ya pagó por adelantado.
                 $toCancel         = $groups['cancel'];
                 $toReset          = $groups['reset'];
                 $toResetConfirmed = $groups['reset_confirmed'];
@@ -674,10 +675,10 @@ class BusinessService
                         'status_id'   => $nuevoId,
                         'reset_count' => 0,
                     ]);
-                    $this->logClose($toResetConfirmed, fn ($o) => "Volvió a 'Nuevo' sin vendedora al cierre de la jornada: no se resolvió hoy (estaba en '{$this->statusName($o->status_id)}'" . $this->withSeller($o) . '). Mañana se reparte de nuevo. Ya se había confirmado una vez: el cierre no lo cancela.', 'closing_reset', $nuevoId);
+                    $this->logClose($toResetConfirmed, fn ($o) => "Volvió a 'Nuevo' sin vendedora al cierre de la jornada: no se resolvió hoy (estaba en '{$this->statusName($o->status_id)}'" . $this->withSeller($o) . '). Mañana se reparte de nuevo. ' . ($o->received_at ? 'Ya se había confirmado una vez' : 'El cliente ya pagó por adelantado') . ': el cierre no lo cancela.', 'closing_reset', $nuevoId);
                     $this->syncStock($toResetConfirmed);
                     $done['to_new'] += $toResetConfirmed->count();
-                    Log::info("Shop $shopId: Reseteadas {$toResetConfirmed->count()} órdenes a 'Nuevo' (ya confirmadas: no se cancelan).");
+                    Log::info("Shop $shopId: Reseteadas {$toResetConfirmed->count()} órdenes a 'Nuevo' (ya confirmadas o ya pagadas: no se cancelan).");
                 }
             }
 

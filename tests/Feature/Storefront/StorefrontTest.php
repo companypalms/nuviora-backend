@@ -60,6 +60,9 @@ beforeEach(function () {
     Schema::create('warehouses', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->boolean('is_active')->default(true), $t->timestamps()]);
     Schema::create('inventories', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->integer('quantity')->default(0),
         $t->integer('reserved_stock')->default(0), $t->integer('defective_stock')->default(0), $t->integer('blocked_stock')->default(0), $t->json('sizes_stock')->nullable(), $t->timestamps()]);
+    // .286: «Ya pagó» mira si alcanza el stock antes de prometer el envío (Order::hasStock)
+    Schema::create('inventory_movements', fn ($t) => [$t->id(), $t->string('reference_type')->nullable(), $t->unsignedBigInteger('reference_id')->nullable(),
+        $t->string('movement_type')->nullable(), $t->integer('quantity')->default(0), $t->timestamps()]);
     Schema::create('inventory_variants', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id'),
         $t->integer('quantity')->default(0), $t->integer('defective_stock')->default(0), $t->timestamps()]);
     Schema::create('product_city_availability', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('city_id'), $t->boolean('is_available')->default(true), $t->timestamps()]);
@@ -1185,6 +1188,118 @@ describe('.168: lo que le escribe el sistema al que pagó por adelantado', funct
         ($this->correr)();
 
         expect($this->sent)->toBe(['pago_confirmado_domicilio']);
+    });
+
+    // .286 (dueño, 23/12/2026, «Sí, apruebo la ficha»): sin mercancía no se le promete el envío
+    describe('.286: sin stock', function () {
+        beforeEach(function () {
+            DB::table('statuses')->insert([['id' => 6, 'description' => 'Sin Stock'], ['id' => 7, 'description' => 'Llamado 1']]);
+            DB::table('receipt_checks')->update(['status' => 'ok']);
+            Schema::table('users', fn ($t) => Schema::hasColumn('users', 'deactivated_at') ?: $t->timestamp('deactivated_at')->nullable());
+            Illuminate\Support\Facades\Notification::fake();
+            $this->pedido = fn (array $x) => DB::table('orders')->where('id', $this->front->order_id)->update($x);
+            $this->dia = function () {
+                DB::table('business_days')->updateOrInsert(['shop_id' => 4, 'date' => today()->toDateString()], ['open_at' => now()]);
+                ($this->correr)();
+            };
+            $this->avisos = fn (int $user) => Illuminate\Support\Facades\Notification::sent(User::find($user), App\Notifications\OrderNoStockNotification::class);
+            $this->recuadro = fn () => App\Services\Storefront\PrepaidState::of(Order::first())['state'];
+        });
+
+        it('espera, avisa una sola vez a su vendedora y sale solo al volver el stock, también al quinto día', function () {
+            ($this->pedido)(['status_id' => 6, 'agent_id' => 2]);
+            foreach (range(1, 10) as $n) {
+                ($this->dia)();
+                $this->travel(5)->minutes();
+            }
+            expect($this->sent)->toBe([])->and($this->front->fresh()->confirm_status)->toBeNull()->and($this->front->fresh()->confirm_due_at)->toBeNull()
+                ->and(($this->avisos)(2))->toHaveCount(1)->and(($this->avisos)(1))->toHaveCount(0)
+                ->and(($this->avisos)(2)->first()->message)->toBe('WEB-1 ya pagó, pero no hay stock. Escríbele: su pago llegó bien; ofrécele esperar o devolverle el dinero.')
+                ->and(DB::table('order_activity_logs')->where('action', 'storefront_confirm_no_stock')->count())->toBe(1)
+                ->and(($this->recuadro)())->toBe('no_stock');
+
+            $this->travel(5)->days();
+            ($this->dia)();
+            ($this->pedido)(['status_id' => 7]);
+            expect(($this->recuadro)())->toBe('validated');
+            ($this->dia)();
+            expect($this->sent)->toBe([]);
+            $this->travel(16)->minutes();
+            ($this->dia)();
+            ($this->dia)();
+            expect($this->sent)->toBe(['pago_confirmado_domicilio'])->and(($this->recuadro)())->toBe('confirmed');
+        });
+
+        it('por encomienda igual, y si se cancela no sale nada', function () {
+            ($this->pedido)(['status_id' => 6, 'agent_id' => 2, 'courier_shipment' => true]);
+            ($this->dia)();
+            ($this->pedido)(['status_id' => 3]);
+            $this->travel(20)->minutes();
+            ($this->dia)();
+            expect($this->sent)->toBe([])->and($this->front->fresh()->confirm_status)->toBe('skip')->and(($this->avisos)(2))->toHaveCount(1);
+        });
+
+        it('si se agota en los 5 a 15 minutos y el tablero todavía no lo pasó a «Sin Stock», tampoco sale', function () {
+            ($this->pedido)(['status_id' => 7, 'agent_id' => 2]);
+            ($this->dia)();
+            expect($this->front->fresh()->confirm_due_at)->not->toBeNull();
+            DB::table('inventories')->update(['quantity' => 0]);
+            $this->travel(16)->minutes();
+            ($this->dia)();
+            expect($this->sent)->toBe([])->and($this->front->fresh()->confirm_due_at)->toBeNull()->and(($this->avisos)(2))->toHaveCount(1);
+        });
+
+        it('el que ya guarda su pieza en la agencia no se frena, aunque no quede más', function () {
+            DB::table('statuses')->insert(['id' => 8, 'description' => 'Asignar a agencia']);
+            DB::table('inventories')->update(['quantity' => 0]);
+            ($this->pedido)(['status_id' => 8, 'agent_id' => 2]);
+            ($this->dia)();
+            $this->travel(16)->minutes();
+            ($this->dia)();
+            expect($this->sent)->toBe(['pago_confirmado_domicilio']);
+        });
+
+        it('ya le dijimos «preparamos tu envío» y después se agotó: avisa con ese texto, sin repetirle el mensaje ni pedirle la ubicación', function () {
+            ($this->pedido)(['status_id' => 7, 'agent_id' => 2]);
+            ($this->dia)();
+            $this->travel(16)->minutes();
+            ($this->dia)();
+            ($this->pedido)(['status_id' => 6]);
+            expect(($this->recuadro)())->toBe('no_stock_sent');
+            $this->travel(3)->hours();
+            ($this->dia)();
+            ($this->dia)();
+            expect($this->sent)->toBe(['pago_confirmado_domicilio'])->and(($this->avisos)(2))->toHaveCount(1)
+                ->and(($this->avisos)(2)->first()->message)->toContain('le dijimos que preparábamos su envío, pero se quedó sin stock');
+            ($this->pedido)(['status_id' => 7]);
+            ($this->dia)();
+            expect($this->sent)->toBe(['pago_confirmado_domicilio', 'recordatorio_ubicacion']);
+        });
+
+        it('sin vendedora, o con ella desactivada, le avisa al Admin; con la tienda cerrada espera a que abra', function () {
+            ($this->pedido)(['status_id' => 6, 'agent_id' => 2]);
+            DB::table('users')->where('id', 2)->update(['deactivated_at' => now()]);
+            ($this->correr)();
+            expect(($this->avisos)(1))->toHaveCount(0);
+            ($this->dia)();
+            expect(($this->avisos)(1))->toHaveCount(1)->and(($this->avisos)(2))->toHaveCount(0)
+                ->and(DB::table('order_activity_logs')->where('action', 'storefront_confirm_no_stock')->value('description'))->toContain('al Admin');
+        });
+
+        it('el comprobante con problema o la tasa rara van primero; con la revisión apagada, le escribe la vendedora', function () {
+            ($this->pedido)(['status_id' => 6, 'agent_id' => 2]);
+            DB::table('receipt_checks')->update(['status' => 'fail']);
+            ($this->dia)();
+            expect(($this->avisos)(2))->toHaveCount(0)->and(($this->recuadro)())->toBe('review');
+
+            config(['services.receipt_checks.mode' => 'off']);
+            ($this->dia)();
+            expect(($this->avisos)(2))->toHaveCount(1)->and($this->front->fresh()->confirm_status)->toBeNull()
+                ->and(($this->recuadro)())->toBe('no_stock_seller');
+            ($this->pedido)(['status_id' => 7]);
+            ($this->dia)();
+            expect($this->front->fresh()->confirm_status)->toBe('seller')->and($this->sent)->toBe([]);
+        });
     });
 
     it('validado con la tienda cerrada: espera a que abra (y ahí 5 a 15 minutos)', function () {

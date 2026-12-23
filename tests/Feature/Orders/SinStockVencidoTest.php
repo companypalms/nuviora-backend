@@ -109,9 +109,35 @@ it('lo pagado que espera sale en el calendario del dueño; si no hay, no sale', 
     $facts = ['sin_stock_paid' => app(StaleSinStock::class)->paidWaiting()];
     $o = ReminderRules::occurrence('sin_stock_paid', $hoy, $hoy, $facts);
 
-    expect($o['title'])->toBe('2 pedidos pagados esperan stock hace más de 30 días')
-        ->and($o['lines'][0])->toBe(['label' => '#3', 'value' => '40 días', 'note' => 'Cervimax'])
+    expect($o['title'])->toBe('2 pedidos pagados están detenidos')
+        ->and($o['lines'][0])->toBe(['label' => '#3', 'value' => '40 días', 'note' => 'Sin stock · Cervimax'])
         ->and($o['hidden'] ?? false)->toBeFalse();
+});
+
+// .286 (dueño, 23/12/2026): el cierre ya no cancela lo pagado; «Tu día» le muestra lo que no avanza
+it('.286: lo «Ya pagó» sale desde el primer día sin stock, o con más de 2 días sin pasar a la agencia', function () {
+    DB::table('statuses')->insert([['id' => 4, 'description' => 'Llamado 1'], ['id' => 5, 'description' => 'Asignar a agencia'],
+        ['id' => 6, 'description' => 'Programado para otro dia'], ['id' => 7, 'description' => 'Reprogramado para hoy']]);
+    $pedido = fn (int $id, int $estado, ?int $horas) => DB::table('orders')->insert(['id' => $id, 'name' => "#{$id}", 'status_id' => $estado, 'agent_id' => 7,
+        'prepaid_at' => $horas === null ? null : now()->subHours($horas), 'created_at' => now()->subDays(9), 'updated_at' => now()]);
+    enSinStockHace(1, 0, ['prepaid_at' => now()]);   // sin stock desde hoy
+    enSinStockHace(2, 5);                            // sin stock y sin pagar: no
+    $pedido(3, 4, 73);                               // pagó hace 3 días y sigue en Llamado 1
+    $pedido(4, 4, 47);                               // todavía no pasan 2 días
+    $pedido(5, 5, 200);                              // ya está en la agencia
+    $pedido(6, 6, 200);                              // el cliente lo pidió para otro día
+    $pedido(7, 7, 200);                              // hoy es su día
+    $pedido(8, 7, 200);                              // era para hoy y un cierre ya lo pasó a mañana
+    DB::table('order_activity_logs')->insert(['order_id' => 8, 'action' => 'closing_rescheduled']);
+    $pedido(9, 3, null);                             // sin pagar
+
+    $waiting = app(StaleSinStock::class)->paidWaiting();
+    expect(array_column($waiting, 'why', 'id'))->toBe([8 => 'Sin pasar a la agencia (en «Reprogramado para hoy»)', 3 => 'Sin pasar a la agencia (en «Llamado 1»)', 1 => 'Sin stock']);
+    $hoy = now()->toDateString();
+    $o = ReminderRules::occurrence('sin_stock_paid', $hoy, $hoy, ['sin_stock_paid' => $waiting]);
+    expect($o['title'])->toBe('3 pedidos pagados están detenidos')->and($o['lines'][2])->toBe(['label' => '#1', 'value' => 'hoy', 'note' => 'Sin stock · Cervimax']);
+    // y la limpieza de los 30 días sigue igual
+    expect(app(StaleSinStock::class)->run())->toBe(['cancelled' => 0, 'paid' => 0]);
 });
 
 it('no le cuenta a la vendedora en sus cancelaciones y en Pérdidas tiene su nombre', function () {
