@@ -1203,6 +1203,35 @@ describe('Las entregas con archivo', function () {
                     expect($b['mark']['key'])->toBe('sample')->and($b['review_delivery']['pieces'][0]['trial'])->toHaveCount(1);
                 });
 
+                it('si se apagan los avisos, el que quedó sin contestar no frena la entrega', function () {
+                    ($this->on)();
+                    ($this->show)('toma_larga');
+                    [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                    ($this->measure)($a->id, $this->long);
+                    ($this->measure)($b->id);
+                    expect(($this->errors)(fn () => ($this->hand)([($this->file)(21, $a), ($this->file)(22, $b)])))->toHaveKey('pieces.0.alerts');
+                    (new DecisionSettings())->save(['piece_measure' => false]);
+                    expect(($this->watch)()['alerts'])->toBe([]);
+                    ($this->hand)([($this->file)(21, $a), ($this->file)(22, $b)]);
+                    expect(CreativeBatch::find(1)->status)->toBe('review');
+                });
+
+                it('lo que un trabajo cortado dejó en el servidor se borra una hora después', function () {
+                    $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'nuv_img_prueba';
+                    is_dir($dir) || mkdir($dir);
+                    [$old, $new] = array_map(fn ($n) => sys_get_temp_dir() . DIRECTORY_SEPARATOR . "nuv_pieza_{$n}", ['prueba1', 'prueba2']);
+                    file_put_contents($old, 'x');
+                    file_put_contents($new, 'x');
+                    file_put_contents($dir . DIRECTORY_SEPARATOR . '001.jpg', 'x');
+                    touch($old, time() - 7200);
+                    touch($dir, time() - 7200);
+                    clearstatcache();
+                    PieceMeasurer::sweep();
+                    clearstatcache();
+                    expect([is_file($old), is_dir($dir), is_file($new)])->toBe([false, false, true]);
+                    unlink($new);
+                });
+
                 it('un aviso solo le sale al editor con 30 videos juzgados, y solo pasa a rojo si acierta', function () {
                     $try = fn (array $d) => ($this->errors)(fn () => PieceWatch::set('toma_larga', $d));
                     expect($try(['show' => 'all'])['show'])->toContain('faltan 30 videos')->and($try(['red' => true])['red'])->toContain('9 de cada 10');
@@ -1401,6 +1430,28 @@ describe('Las entregas con archivo', function () {
                         expect(CreativePieceCheck::where('stored_file_id', $c->id)->first())->ai_status->toBe('skipped')->and(CreativePieceCheck::where('stored_file_id', $c->id)->first()->ai_usage)->toBe(['why' => 'month']);
                         ($this->hand)([($this->file)(21, $c), ($this->file)(22, $b)]);
                         expect(($this->fields)('Editor líder', 12)['deliveries'][0]['pieces'][0]['alerts'][0])->toMatchArray(['code' => 'logo_ajeno', 'unchecked' => true]);
+                    });
+
+                    it('un video demasiado grande no se mira, y no deja a nadie esperando', function () {
+                        ($this->on)();
+                        $a = ($this->send)(21);
+                        StoredFile::whereKey($a->id)->update(['size' => PieceMeasurer::MAX_BYTES + 1]);
+                        ($this->measure)($a->id);
+                        ($this->look)($a->id);
+                        expect(CreativePieceCheck::first())->measure_status->toBe('skipped')->ai_status->toBe('skipped');
+                        Queue::assertPushedOn('creatives-ai', ReviewPieceFile::class);
+                    });
+
+                    it('lo que se pagó cuenta para el mes aunque la respuesta venga mal o el trabajo se corte', function () {
+                        $a = ($this->send)(21);
+                        Http::swap(new \Illuminate\Http\Client\Factory());
+                        Http::fake(fn ($r) => str_contains($r->url(), 'audio') ? Http::response(['text' => 'hola'])
+                            : Http::response(['output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => 'esto no es']]]], 'usage' => ['input_tokens' => 1000000, 'output_tokens' => 0]]));
+                        ($this->look)($a->id);
+                        expect(CreativePieceCheck::first())->ai_status->toBe('failed')->and(CreativePieceCheck::first()->ai_usage['usd'])->toBe(1.2);
+                        CreativePieceCheck::query()->update(['ai_status' => 'pending']); // se cortó por tiempo después de pagar
+                        (new ReviewPieceFile((int) CreativePieceCheck::value('id')))->failed(null);
+                        expect(CreativePieceCheck::first())->ai_status->toBe('failed')->and(PieceReviewer::month()['usd'])->toBe(1.2);
                     });
 
                     it('sin el precio de un modelo no se enciende; y si la IA falla, se entrega igual', function () {
@@ -1620,6 +1671,26 @@ describe('Las entregas con archivo', function () {
                     expect(EditorWork::iteration(CreativeBatch::find(1))['file']['name'])->toBe('Original Faja playa.mp4');
                     ($this->go)(['hook_reference_id' => 7], ['hook_reference_id' => 7]);
                     expect(CreativeBatch::find(1)->status)->toBe('review');
+                });
+
+                it('un batch cargado que se devuelve no pide referencia ni original: ya estaba hecho', function () {
+                    ($this->original)();
+                    DB::table('creative_batches')->update(['source' => 'imported']);
+                    [$x, $y] = [($this->send)(21), ($this->send)(22)];
+                    DB::table('creative_batch_pieces')->where('id', 21)->update(['file_id' => $x->id, 'source' => null, 'source_reference_id' => null]);
+                    DB::table('creative_batch_pieces')->where('id', 22)->update(['file_id' => $y->id, 'source' => null, 'source_reference_id' => null]);
+                    DB::table('creative_batches')->where('id', 1)->update(['status' => 'production', 'editor_id' => 10]);
+                    $new = ($this->send)(21, 10, 'video/mp4', 'corregido');
+                    $errors = ($this->errors)(fn () => ($this->hand)([['id' => 21, 'file_id' => $new->id, 'source' => 'own', 'reference_id' => null, 'points' => ($this->all)()], ['id' => 22, 'file_id' => $y->id, 'source' => 'own', 'reference_id' => null]]));
+                    expect($errors)->toBe([])->and(CreativeBatch::find(1)->status)->toBe('review');
+                });
+
+                it('el link que sirve no lo cambia cualquiera; el líder sí', function () {
+                    DB::table('creative_references')->where('id', 7)->update(['uploaded_by' => 11]);
+                    ($this->prove)(10, ['link' => 'https://www.facebook.com/ads/library/?id=999'])->assertOk();
+                    expect(CreativeReference::find(7)->link)->toContain('id=7');
+                    ($this->prove)(12, ['link' => 'https://www.facebook.com/ads/library/?id=999'])->assertOk();
+                    expect(CreativeReference::find(7)->link)->toContain('id=999');
                 });
 
                 it('«No lo encuentro» entrega igual, y quien revisa lee por qué', function () {

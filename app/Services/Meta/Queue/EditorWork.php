@@ -305,7 +305,8 @@ class EditorWork
                 } elseif ($source === 'iteration' && !$batch->iteratesId()) {
                     $errors["pieces.{$i}.source"] = "{$name}: este encargo no es la iteración de un ganador: elige una referencia o «Idea propia».";
                 }
-                if ($source === 'own' && !$image && HookSource::ready() && $p->source !== 'own') {
+                // Lo entregado antes sin decirlo (los batches cargados) tampoco se pregunta: se puede dejar como «Idea propia»
+                if ($source === 'own' && !$image && HookSource::ready() && $p->source !== 'own' && !($delivered && $p->source === null)) {
                     $errors["pieces.{$i}.source"] = "{$name}: un video siempre sale de una referencia. Elige cuál, o súbela a la biblioteca.";
                 }
                 if (!$image && !$delivered && HookSource::asks($batch, $p) && !$refs->has($hookOf($p))) {

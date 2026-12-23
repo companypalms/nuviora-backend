@@ -40,8 +40,10 @@ class MeasurePieceFile implements ShouldQueue
         if ($file === null || $check->measure_status !== 'pending') {
             return;
         }
+        PieceMeasurer::sweep();
         if ($file->size > PieceMeasurer::MAX_BYTES) {
             $this->finish($check, 'skipped', ['skip' => 'big']);
+            PieceWatch::review($check->fresh()); // la IA tampoco lo mira, pero lo cierra: nadie se queda esperando
 
             return;
         }

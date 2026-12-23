@@ -10,7 +10,6 @@ use App\Models\User;
 use App\Services\Files\StoredFileRules;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * El borrador de una entrega (dueño, 22/12/2026, paso 2 de PLAN-CALIDAD-DE-CREATIVOS: "lo que se sube queda guardado, aunque
@@ -26,7 +25,7 @@ class PieceDrafts
     /** La tabla existe (si el código llega antes que su migración, se entrega como siempre, sin borrador). */
     public static function ready(): bool
     {
-        return Schema::hasTable('creative_piece_checks');
+        return SchemaMemo::has('creative_piece_checks');
     }
 
     /** Terminó de subir el archivo de una pieza: queda en su borrador, con lo que ya había elegido. */

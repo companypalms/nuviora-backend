@@ -10,7 +10,6 @@ use App\Models\User;
 use App\Services\Files\FileStore;
 use App\Services\Files\Uploads;
 use Illuminate\Http\Exceptions\HttpResponseException;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * De dónde salió el hook, y el video original que se varía (dueño, 22/12/2026, paso 12 de PLAN-CALIDAD-DE-CREATIVOS). En una variación de
@@ -24,7 +23,7 @@ final class HookSource
 
     public static function ready(): bool
     {
-        return Schema::hasColumn('creative_batch_pieces', 'hook_reference_id');
+        return SchemaMemo::has('creative_batch_pieces', 'hook_reference_id');
     }
 
     /** ¿Tiene que decir de dónde sacó el hook? En las demás se puede decir, si salió de otro video. */
@@ -43,7 +42,9 @@ final class HookSource
     public static function needsOriginal(CreativeBatch $b, ?array $iteration): bool
     {
         return self::ready() && FileStore::on() && $b->iteratesId() !== null && $iteration !== null && $iteration['file'] === null
-            && $b->original_missing_at === null && !$b->deliveries()->exists();
+            && $b->original_missing_at === null && !$b->deliveries()->exists()
+            // Un batch cargado no tiene entregas, pero sus piezas ya están hechas
+            && !$b->pieces->contains(fn (CreativeBatchPiece $p) => $p->file_id !== null || $p->link !== null);
     }
 
     /** El enlace para subir el original: quien tiene un encargo que lo varía, o el líder. */

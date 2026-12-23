@@ -42,6 +42,22 @@ class PieceMeasurer
         return $path !== '' && is_file($path) ? $path : null;
     }
 
+    /** Si un trabajo se corta por tiempo no alcanza a borrar lo suyo: el que sigue borra lo que tenga más de una hora. */
+    public static function sweep(): void
+    {
+        foreach (glob(sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'nuv_*') ?: [] as $old) {
+            if ((int) @filemtime($old) > time() - 3600) {
+                continue;
+            }
+            if (is_dir($old)) {
+                array_map('unlink', glob($old . DIRECTORY_SEPARATOR . '*') ?: []);
+                @rmdir($old);
+            } else {
+                @unlink($old);
+            }
+        }
+    }
+
     /**
      * El archivo en este servidor, mientras se usa: el de esta PC, o una copia que se borra al terminar.
      *

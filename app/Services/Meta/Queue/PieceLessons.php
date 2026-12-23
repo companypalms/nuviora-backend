@@ -8,7 +8,6 @@ use App\Models\CreativePointLesson;
 use App\Models\User;
 use App\Services\Meta\Decisions\DecisionSettings;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -28,7 +27,7 @@ final class PieceLessons
 
     public static function ready(): bool
     {
-        return Schema::hasTable('creative_point_lessons');
+        return SchemaMemo::has('creative_point_lessons');
     }
 
     /** @return array{repeat: int, window: int, short: int} */

@@ -85,7 +85,7 @@ class CreativeReferenceController extends Controller
             'origin' => 'nullable|string|max:12', 'started_on' => 'nullable|date_format:Y-m-d', 'copies' => 'nullable|integer|min:0|max:1000000',
             'views' => 'nullable|integer|min:0|max:100000000000', 'reason' => 'nullable|string|max:' . ReferenceProof::REASON_MAX,
             'link' => 'nullable|string|max:1000', 'preview' => 'sometimes|boolean',
-        ], ['started_on.date_format' => 'Revisa la fecha.', 'copies.*' => 'Escribe solo el número de copias.', 'views.*' => 'Escribe solo el número de vistas.']);
+        ], ['started_on.date_format' => 'Revisa la fecha.', 'copies.max' => 'Son demasiados anuncios: ¿no serán las vistas?', 'copies.*' => 'Escribe solo el número de copias.', 'views.*' => 'Escribe solo el número de vistas.']);
         $result = ReferenceProofs::save($reference, $request->user(), $data, (bool) ($data['preview'] ?? false));
 
         return response()->json(['result' => $result] + (($data['preview'] ?? false) ? [] : ['reference' => $this->one($request, $reference)]));

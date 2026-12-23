@@ -41,6 +41,9 @@ class PieceReviewer
     /** Lo gastado en esta revisión. */
     public array $usage = ['usd' => 0.0, 'calls' => []];
 
+    /** Qué hacer con lo gastado después de cada llamada. */
+    public ?\Closure $onSpent = null;
+
     public function __construct(private PieceMeasurer $measurer)
     {
     }
@@ -295,16 +298,19 @@ T;
 
     private function ask(array $content, string $instructions, string $name, array $schema, string $model): array
     {
-        $r = ImageReader::send($content, $instructions, $name, $schema, $model, 120);
-        $this->spent($name, $model, (float) StoreChatCost::usd($model, $r['input_tokens'], $r['cached_tokens'], $r['output_tokens']), ['in' => $r['input_tokens'], 'out' => $r['output_tokens']]);
+        // Se cobra aunque la respuesta venga mal
+        $paid = fn (?int $in, ?int $cached, ?int $out) => $this->spent($name, $model, (float) StoreChatCost::usd($model, $in, $cached, $out), ['in' => $in, 'out' => $out]);
 
-        return $r['data'];
+        return ImageReader::send($content, $instructions, $name, $schema, $model, 120, $paid)['data'];
     }
 
     private function spent(string $what, string $model, float $usd, array $more = []): void
     {
         $this->usage['usd'] = round($this->usage['usd'] + $usd, 5);
         $this->usage['calls'][] = ['what' => $what, 'model' => $model, 'usd' => round($usd, 5)] + $more;
+        if ($this->onSpent) {
+            ($this->onSpent)($this->usage);
+        }
     }
 
     /** Lo que dice la voz. */

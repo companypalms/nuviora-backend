@@ -10,7 +10,6 @@ use App\Models\Setting;
 use App\Services\Meta\Decisions\DecisionSettings;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * La checklist de cada pieza (dueño, 22/12/2026, paso 4 de PLAN-CALIDAD-DE-CREATIVOS): antes de entregar, quien la hizo contesta
@@ -31,7 +30,7 @@ final class PieceChecks
     /** Están la tabla y las columnas (si el código llega antes que su migración, se entrega como siempre). */
     public static function ready(): bool
     {
-        return Schema::hasTable('creative_piece_alerts');
+        return SchemaMemo::has('creative_piece_alerts');
     }
 
     public static function on(): bool

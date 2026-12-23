@@ -8,7 +8,6 @@ use App\Models\StoredFile;
 use App\Models\User;
 use App\Services\Files\StoredFileRules;
 use App\Services\Files\Uploads;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -49,7 +48,7 @@ final class PieceExamples
 
     public static function ready(): bool
     {
-        return Schema::hasTable('creative_point_examples');
+        return SchemaMemo::has('creative_point_examples');
     }
 
     /** ¿Ese punto existe en un video, o en una imagen? */

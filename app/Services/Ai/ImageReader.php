@@ -48,9 +48,10 @@ final class ImageReader
      * La llamada, con lo que haya que mandar (textos e imágenes en orden). La usa también la revisión de los creativos (PieceReviewer).
      *
      * @param list<array> $content
+     * @param ?callable(?int, ?int, ?int): void $paid lo que cobró (entrada, en caché, salida), aunque la respuesta venga mal
      * @return array{data: array, model: string, response_id: ?string, input_tokens: ?int, output_tokens: ?int, cached_tokens: ?int}
      */
-    public static function send(array $content, string $instructions, string $name, array $schema, string $model, int $timeout = 60): array
+    public static function send(array $content, string $instructions, string $name, array $schema, string $model, int $timeout = 60, ?callable $paid = null): array
     {
         $key = config('services.openai.key');
         if (!$key) {
@@ -82,6 +83,9 @@ final class ImageReader
         }
 
         $json = $response->json();
+        if ($paid) {
+            $paid($json['usage']['input_tokens'] ?? null, $json['usage']['input_tokens_details']['cached_tokens'] ?? null, $json['usage']['output_tokens'] ?? null);
+        }
         $text = null;
         foreach ($json['output'] ?? [] as $item) {
             if (($item['type'] ?? null) !== 'message') {

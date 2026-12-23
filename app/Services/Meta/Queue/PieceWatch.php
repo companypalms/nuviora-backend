@@ -13,7 +13,6 @@ use App\Models\StoredFile;
 use App\Models\User;
 use App\Services\Meta\Decisions\DecisionSettings;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -48,7 +47,7 @@ final class PieceWatch
 
     public static function ready(): bool
     {
-        return PieceChecks::ready() && Schema::hasColumn('creative_piece_alerts', 'code');
+        return PieceChecks::ready() && SchemaMemo::has('creative_piece_alerts', 'code');
     }
 
     public static function measures(): bool
@@ -234,7 +233,12 @@ final class PieceWatch
         if ($check === null || !self::ready() || $check->measure_status === null && $check->ai_status === null) {
             return null;
         }
-        if (self::waiting($check, self::visible())) {
+        $visible = self::visible();
+        // Con todo apagado el editor no ve ningún aviso: tampoco se le pide contestar los de antes
+        if ($visible === []) {
+            return null;
+        }
+        if (self::waiting($check, $visible)) {
             return 'todavía se está revisando. Dale un momento: lo que llevas sigue ahí.';
         }
         $n = self::toEditor($check)->whereNull('editor_answer')->count();

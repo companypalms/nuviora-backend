@@ -42,7 +42,10 @@ class ReviewPieceFile implements ShouldQueue
 
             return;
         }
+        PieceMeasurer::sweep();
         $reviewer = new PieceReviewer($measurer);
+        // Lo gastado se anota en cada llamada: si se corta a la mitad, igual cuenta para el tope del mes
+        $reviewer->onSpent = fn (array $usage) => $check->forceFill(['ai_usage' => $usage, 'ai_at' => now()])->save();
         try {
             $measurer->with($file, function (string $path) use ($check, $reviewer) {
                 $hash = $check->file_hash ?? hash_file('sha256', $path);
@@ -77,7 +80,7 @@ class ReviewPieceFile implements ShouldQueue
     {
         $check = CreativePieceCheck::find($this->checkId);
         if ($check?->ai_status === 'pending') {
-            $this->finish($check, 'failed', ['why' => 'time']);
+            $this->finish($check, 'failed', ['why' => 'time'] + (array) $check->ai_usage);
         }
     }
 }

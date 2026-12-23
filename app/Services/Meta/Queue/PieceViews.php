@@ -5,7 +5,6 @@ namespace App\Services\Meta\Queue;
 use App\Models\CreativeBatch;
 use App\Models\CreativePieceCheck;
 use App\Models\User;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -23,7 +22,7 @@ final class PieceViews
 
     public static function ready(): bool
     {
-        return PieceChecks::ready() && Schema::hasColumn('creative_piece_checks', 'reviewer_seen_pct');
+        return PieceChecks::ready() && SchemaMemo::has('creative_piece_checks', 'reviewer_seen_pct');
     }
 
     /**

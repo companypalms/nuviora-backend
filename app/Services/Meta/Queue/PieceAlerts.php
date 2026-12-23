@@ -5,7 +5,6 @@ namespace App\Services\Meta\Queue;
 use App\Models\CreativeBatch;
 use App\Models\CreativePieceAlert;
 use App\Models\User;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -19,7 +18,7 @@ final class PieceAlerts
     /** Están las columnas (si el código llega antes que su migración, se revisa como antes). */
     public static function ready(): bool
     {
-        return PieceChecks::ready() && Schema::hasColumn('creative_piece_alerts', 'verdict');
+        return PieceChecks::ready() && SchemaMemo::has('creative_piece_alerts', 'verdict');
     }
 
     /**

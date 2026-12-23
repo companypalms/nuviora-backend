@@ -4,7 +4,6 @@ namespace App\Services\Meta\Queue;
 
 use App\Models\CreativeBatch;
 use App\Models\CreativePieceCheck;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * La última mirada (dueño, 22/12/2026, paso 10 de PLAN-CALIDAD-DE-CREATIVOS): el editor ve su video completo y con sonido, y mientras
@@ -20,9 +19,12 @@ final class PieceLook
     /** Los puntos de la checklist que ya no se marcan a mano. */
     public const REPLACES = ['aida', PieceCatalog::SEEN];
 
+    /** Más corto que en los demás puntos: las tres partes van juntas en un solo aviso, que guarda hasta 500 letras. */
+    public const REASON_MAX = 140;
+
     public static function on(): bool
     {
-        return PieceChecks::ready() && Schema::hasColumn('creative_piece_checks', 'aida');
+        return PieceChecks::ready() && SchemaMemo::has('creative_piece_checks', 'aida');
     }
 
     /**
@@ -37,7 +39,7 @@ final class PieceLook
         foreach (array_keys(self::PARTS) as $key) {
             $p = $look['aida'][$key] ?? null;
             if (is_array($p) && ($p['none'] ?? false)) {
-                $aida[$key] = ['none' => true, 'reason' => mb_substr(trim((string) ($p['reason'] ?? '')), 0, PieceChecks::REASON_MAX)];
+                $aida[$key] = ['none' => true, 'reason' => mb_substr(trim((string) ($p['reason'] ?? '')), 0, self::REASON_MAX)];
             } elseif (is_array($p) && is_numeric($p['at'] ?? null) && $p['at'] > 0) {
                 $aida[$key] = ['at' => round(min(36000, (float) $p['at']), 1)];
             }

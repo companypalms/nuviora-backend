@@ -31,7 +31,7 @@ final class PieceFailures
     /** La tabla existe (si el código llega antes que su migración, se devuelve igual, con el comentario). */
     public static function ready(): bool
     {
-        return Schema::hasTable('creative_piece_failures');
+        return SchemaMemo::has('creative_piece_failures');
     }
 
     /** ¿Ese archivo es un video o una imagen? Con Drive no se sabe: manda el formato que eligió. */

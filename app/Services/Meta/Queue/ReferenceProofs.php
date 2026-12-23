@@ -8,7 +8,6 @@ use App\Services\Meta\Decisions\DecisionSettings;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -19,7 +18,7 @@ final class ReferenceProofs
 {
     public static function ready(): bool
     {
-        return Schema::hasColumn('creative_references', 'proof_at');
+        return SchemaMemo::has('creative_references', 'proof_at');
     }
 
     /** @return array{days: int, copies: int, views: int} */
@@ -115,6 +114,10 @@ final class ReferenceProofs
                 throw ValidationException::withMessages(['proof' => "{$r->code()} ya tiene su prueba. Si algo no está bien, dile a tu líder."]);
             }
             $link = trim((string) ($data['link'] ?? '')) ?: (string) $r->link;
+            // Un link que sirve lo cambia solo quien la subió o el líder: los demás ponen la prueba de ese
+            if (ReferenceLibrary::validLink((string) $r->link) && !in_array($r->verified, ['no', 'dead'], true) && (int) $r->uploaded_by !== (int) $actor->id && EditorWork::who($actor)['role'] === EditorRules::EDITOR) {
+                $link = (string) $r->link;
+            }
             $errors = ReferenceProof::errors($data, $limits, $today, ReferenceLibrary::validLink($link));
             $key = isset($errors['link']) ? null : ReferenceLibrary::linkKey($link);
             if ($key !== null && $same = CreativeReference::whereNull('archived_at')->where('id', '!=', $r->id)->where('link_key', $key)->first()) {

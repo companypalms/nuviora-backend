@@ -11,7 +11,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Lo que se sabe de las tablas dura lo que dura la petición (o el trabajo de la cola)
+        $this->app->scoped(\App\Services\Meta\Queue\SchemaMemo::class);
     }
 
     /**
