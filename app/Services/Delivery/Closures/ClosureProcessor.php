@@ -180,6 +180,7 @@ class ClosureProcessor
             $this->runs->syncWeek($closure); // las carreras de encomiendas, repartidas antes de comparar
             // La IA puede tardar: se empareja fuera de la transacción
             $match = $this->matcher->match($closure, $rows);
+            $this->runs->syncWeek($closure); // otra vez: si salió una mientras tanto y el cierre cuadra, ya no se podría repartir
 
             DB::transaction(function () use ($closure, $file, $read, $rows, $match) {
                 $file->update([
