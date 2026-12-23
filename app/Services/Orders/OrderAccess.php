@@ -12,6 +12,7 @@ use App\Models\User;
  *  - Agencia: los de su agencia, nunca los cancelados.
  *  - Repartidor: los suyos.
  *  - Operador logístico: los que pasan por su centro (logística propia, §3).
+ *  - Chofer entre ciudades (.298): ninguno.
  *  - Otros roles internos: permitido (como hasta ahora).
  */
 final class OrderAccess
@@ -45,6 +46,10 @@ final class OrderAccess
 
         if ($role === 'repartidor') {
             return (int) $order->deliverer_id === (int) $user->id;
+        }
+
+        if ($role === 'chofer') {
+            return false;
         }
 
         // Logística propia (§3): el operador, las órdenes que pasan por su centro

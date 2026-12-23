@@ -69,6 +69,9 @@ return [
         ]
     ],
 
+    // .295: el chofer entre ciudades no ve ni mueve pedidos. Sin esta entrada tendría todo permitido.
+    'Chofer' => ['visible_columns' => [], 'transitions' => []],
+
     // §3: el operador escala a ventas lo comercial (§13) y puede cerrar una entrega; la salida la marca su pantalla.
     // Sin esta entrada tendría todo permitido.
     'Operador logístico' => [

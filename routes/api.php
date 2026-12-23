@@ -312,6 +312,24 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/inventory-transfers/forgotten', [\App\Http\Controllers\InventoryTransferController::class, 'forgotten']);
     });
 
+    // ── .295: el viaje del chofer entre ciudades ──
+    Route::middleware('role:Chofer')->prefix('driver')->group(function () {
+        Route::get('/trip', [\App\Http\Controllers\DriverTripController::class, 'mine']);
+        Route::post('/act', [\App\Http\Controllers\DriverTripController::class, 'act']);
+    });
+    Route::middleware('role:Admin')->prefix('driver-trips')->group(function () {
+        Route::get('/', [\App\Http\Controllers\DriverTripController::class, 'index']);
+        Route::post('/', [\App\Http\Controllers\DriverTripController::class, 'store']);
+        Route::put('/call', [\App\Http\Controllers\DriverTripController::class, 'setCall']);
+        Route::post('/{trip}/act', [\App\Http\Controllers\DriverTripController::class, 'actFor'])->whereNumber('trip');
+        Route::post('/{trip}/cancel', [\App\Http\Controllers\DriverTripController::class, 'cancel'])->whereNumber('trip');
+    });
+    // La agencia que entrega contesta «El chofer dice que se llevó… ¿Es así?»
+    Route::middleware('role:Agencia')->group(function () {
+        Route::get('/custody/pickups', [\App\Http\Controllers\DriverTripController::class, 'questions']);
+        Route::post('/custody/pickups/{stop}/answer', [\App\Http\Controllers\DriverTripController::class, 'answer'])->whereNumber('stop');
+    });
+
     // ── Reparto de órdenes por grupos (fase 4) ────────────────────────────────
     Route::middleware('role:Admin,Gerente,Master')->group(function () {
         Route::get('/assignment/overview',          [AssignmentController::class, 'overview']);
