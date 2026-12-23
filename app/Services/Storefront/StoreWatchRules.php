@@ -13,7 +13,8 @@ use Carbon\CarbonImmutable;
  * fillDomain.
  *
  * - Una landing abre si responde en menos de TIMEOUT segundos, sin error, sin pedir contraseña y con una página de Shopify.
- *   Un 429 (Shopify frena las visitas seguidas) no concluye nada: no se cuenta como caída.
+ * - Shopify frena las visitas automáticas de dos maneras: su filtro contra robots (403 de Cloudflare, «Verificando tu conexión»)
+ *   o un 429 («demasiadas visitas»). Ninguna es una caída: es «no se pudo revisar» («blocked»). Si dura BLIND_HOURS, un solo aviso tranquilo (dueño, 23/12/2026: 11 landings «caídas» que abrían bien).
  * - Se da por caída si no abre en dos vueltas seguidas (confirmsDown): un tropiezo de un minuto no avisa.
  * - El dominio que se compra es el de la dirección sin «www.» ni subdominios («tienda.nuviora.shop» → «nuviora.shop»); los
  *   *.myshopify.com son de Shopify y no se miran.
@@ -38,6 +39,18 @@ final class StoreWatchRules
     /** La misma landing que vuelve a caer antes de esto no hace sonar otra vez la campanita (minutos). */
     public const QUIET_MINUTES = 60;
 
+    /**
+     * Shopify frena la revisión: después de estas horas sin poder revisar una landing sale el aviso tranquilo. Es también cuánto
+     * se sostiene una caída de verdad que ya no se puede comprobar.
+     */
+    public const BLIND_HOURS = 3;
+
+    /** El aviso tranquilo no se repite antes de estos días, y solo si en el medio se pudieron revisar todas. */
+    public const BLIND_QUIET_DAYS = 7;
+
+    /** Con lo que Cloudflare marca la página de su filtro: «cf-mitigated: challenge». */
+    public const CHALLENGE_HEADER = 'cf-mitigated';
+
     /** Un dominio sin fecha de vencimiento durante estos días sale una vez en «Tu día» para mirarla a mano. */
     public const UNKNOWN_DAYS = 7;
 
@@ -54,7 +67,7 @@ final class StoreWatchRules
     public const IANA_URL = 'https://data.iana.org/rdap/dns.json';
     public const IANA_CACHE_DAYS = 7;
 
-    /** Un navegador común: así Shopify no la trata como un robot raro (si da 403, cambiar esto). */
+    /** Cómo se presenta. Cambiarlo no quita el filtro contra robots (23/12/2026): el camino es la firma oficial de Shopify. */
     public const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 NuvioraVigilante';
 
     /** Las terminaciones de tres pedazos que se compran enteras («ejemplo.com.ve»). */
@@ -66,7 +79,11 @@ final class StoreWatchRules
         'password' => 'La tienda está cerrada con contraseña.',
         'missing' => 'La página no existe (error 404): ¿se borró el producto o cambió su dirección?',
         'not_shop' => 'Abre una página que no es tu tienda (puede ser la del dominio vencido).',
+        'blocked' => 'No se pudo revisar: Shopify frenó la revisión automática.',
     ];
+
+    /** Lo que quedó escrito, antes de reconocer el filtro, en las landings que se dieron por caídas por su culpa. */
+    private const OLD_BLOCKED = 'Respondió con error 403.';
 
     /**
      * La dirección que se abre: la de Meta tal cual (con «www.» y el puerto, si los trae) sin los parámetros, salvo «view»,
@@ -96,20 +113,22 @@ final class StoreWatchRules
     }
 
     /**
-     * Qué pasó al abrirla. null: no concluye (429). Si no: ['ok' => true] o ['ok' => false, 'kind' => …, 'reason' => …].
+     * Qué pasó al abrirla. ['ok' => true] o ['ok' => false, 'kind' => …, 'reason' => …]; si Shopify frena la revisión
+     * (su filtro contra robots o un 429), ['ok' => null, 'kind' => 'blocked', …]: ni abre ni no abre, no se pudo revisar.
      *
      * @param ?string $error 'timeout' o 'connect' si no llegó ninguna respuesta
-     * @return ?array{ok: bool, kind: string, reason: ?string}
+     * @param ?string $mitigated la cabecera CHALLENGE_HEADER de la respuesta
+     * @return array{ok: ?bool, kind: string, reason: ?string}
      */
-    public static function verdict(?int $status, string $body, ?string $finalPath, ?string $error): ?array
+    public static function verdict(?int $status, string $body, ?string $finalPath, ?string $error, ?string $mitigated = null): array
     {
         if ($error !== null) {
             $kind = $error === 'timeout' ? 'timeout' : 'connect';
 
             return ['ok' => false, 'kind' => $kind, 'reason' => self::REASONS[$kind]];
         }
-        if ($status === 429) {
-            return null;
+        if ($status === 429 || strtolower(trim((string) $mitigated)) === 'challenge') {
+            return ['ok' => null, 'kind' => 'blocked', 'reason' => self::REASONS['blocked']];
         }
         $fail = fn (string $kind, ?string $reason = null) => ['ok' => false, 'kind' => $kind, 'reason' => $reason ?? self::REASONS[$kind]];
         if ($finalPath !== null && preg_match('#/password/?$#i', $finalPath)) {
@@ -136,6 +155,22 @@ final class StoreWatchRules
     {
         return $state === 'failing' && $failingSince !== null && $failingSince < $now
             && $now->getTimestamp() - $failingSince->getTimestamp() <= self::CONFIRM_MINUTES * 60;
+    }
+
+    /**
+     * Si Shopify frena la revisión, si lo que ya se sabía de la landing se sostiene: un primer fallo, mientras la vuelta
+     * siguiente todavía lo pueda confirmar; una caída de verdad, hasta BLIND_HOURS desde la última vez que se pudo revisar. La
+     * que cayó por el propio freno no se sostiene.
+     */
+    public static function holds(?string $state, ?string $lastError, ?\DateTimeInterface $failingSince, ?\DateTimeInterface $lastChecked, \DateTimeInterface $now): bool
+    {
+        $age = fn (?\DateTimeInterface $d) => $d === null ? PHP_INT_MAX : $now->getTimestamp() - $d->getTimestamp();
+
+        return $lastError !== self::OLD_BLOCKED && match ($state) {
+            'failing' => $age($failingSince) <= self::CONFIRM_MINUTES * 60,
+            'down' => $age($lastChecked) < self::BLIND_HOURS * 3600,
+            default => false,
+        };
     }
 
     /** Si no abre ninguna de las que se revisan (con una sola no se puede saber si es la página o la tienda entera). */
@@ -177,6 +212,33 @@ final class StoreWatchRules
         return 'No abren ' . count($rows) . " landings {$when}. " . self::why($rows) . ' Sus anuncios siguen gastando: revisa la tienda.';
     }
 
+    /**
+     * El aviso tranquilo: Shopify frena la revisión. No dice que estén caídas ni manda a apagar nada.
+     *
+     * @param list<string> $products el producto de cada landing que no se puede revisar
+     * @param int $watched cuántas se revisan
+     * @param string $when «las 9:20» o «el lunes 21/12 a las 9:20»
+     */
+    public static function blindBell(array $products, int $watched, string $when, string $zoneLabel): string
+    {
+        $n = count($products);
+        $which = match (true) {
+            $n === 1 => "la landing de {$products[0]}",
+            $n === $watched => "ninguna de tus {$watched} landings",
+            default => "{$n} de tus {$watched} landings (" . self::join(self::counted($products)) . ')',
+        };
+
+        return "El sistema no puede revisar {$which} desde {$when} (hora de {$zoneLabel}): Shopify frena las visitas automáticas."
+            . ' No quiere decir que ' . ($n === 1 ? 'esté caída' : 'estén caídas') . ': no apagues campañas por esto. Abre '
+            . ($n === 1 ? 'la landing' : 'una') . ' en tu teléfono para salir de dudas. Mientras siga así, si se cae de verdad, el sistema no te puede avisar.';
+    }
+
+    /** «las 13:40» si es de hoy; si no, «el lunes 14/12 a las 23:40». Las dos horas, ya en la zona en que se dicen. */
+    public static function sinceText(CarbonImmutable $at, bool $today): string
+    {
+        return $today ? 'las ' . $at->format('G:i') : 'el ' . Schedule::dayName($at->toDateString()) . ' a las ' . $at->format('G:i');
+    }
+
     /** «Comprimax y BuniCare: Respondió con error 503. DrainBlast: La página no existe…»: las que fallan por lo mismo, juntas. */
     private static function why(array $rows): string
     {
@@ -214,12 +276,24 @@ final class StoreWatchRules
      * «La landing de X no abre» en «Tu día» (ReminderRules::occurrence). $watch es StoreWatch::forCalendar: las que no abren
      * y las que volvieron a abrir hoy, con las horas en la del negocio ($businessZone); se dicen en la del dueño ($zone).
      *
-     * @param ?array{down: list<array>, recovered: list<array>} $watch
+     * Si no hay ninguna caída y Shopify frena la revisión («blind»), el aviso tranquilo, que marca el dueño.
+     *
+     * @param ?array{down: list<array>, recovered: list<array>, blind?: ?array{text: string, rows: list<array>}} $watch
      */
     public static function fillDown(array &$out, ?array $watch, string $today, string $zone, string $businessZone): void
     {
         $down = $watch['down'] ?? [];
         $recovered = $watch['recovered'] ?? [];
+        $blind = $watch['blind'] ?? null;
+        if ($down === [] && $blind !== null) {
+            $out['title'] = 'El sistema no puede revisar tus landings';
+            $out['details'] = $blind['text'];
+            $out['link'] = null;
+            $out['actions'] = [['label' => 'Entendido', 'mark' => 'done']];
+            $out['lines'] = array_map(fn (array $r) => ['label' => $r['product'], 'value' => 'Sin revisar', 'note' => $r['url']], $blind['rows']);
+
+            return;
+        }
         if ($down === [] && $recovered === []) {
             $out['hidden'] = true;
 
@@ -227,13 +301,7 @@ final class StoreWatchRules
         }
         $zoneLabel = CalendarSettings::ZONES[$zone] ?? CalendarSettings::ZONES[CalendarSettings::BUSINESS_ZONE];
         $local = fn (string $at) => CarbonImmutable::parse($at, $businessZone)->setTimezone($zone);
-        // «las 13:40» si es de hoy; si no, «el lunes 14/12 a las 23:40»
-        $since = function (string $at) use ($local, $today, $businessZone) {
-            $d = $local($at);
-
-            return CarbonImmutable::parse($at, $businessZone)->toDateString() === $today ? 'las ' . $d->format('G:i')
-                : 'el ' . Schedule::dayName($d->toDateString()) . ' a las ' . $d->format('G:i');
-        };
+        $since = fn (string $at) => self::sinceText($local($at), CarbonImmutable::parse($at, $businessZone)->toDateString() === $today);
         $name = fn (array $r) => $r['product'] . ($r['landing'] !== '' && $r['landing'] !== $r['product'] ? ' · ' . $r['landing'] : '');
         $lines = [
             ...array_map(fn (array $r) => ['label' => $name($r), 'value' => 'No abre',
