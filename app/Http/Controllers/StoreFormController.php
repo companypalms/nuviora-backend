@@ -642,7 +642,7 @@ class StoreFormController extends Controller
     {
         $s = StorefrontCatalog::settings();
 
-        return StorefrontOrder::with(['order:id,name,status_id,created_at,courier_company,shop_id,prepaid_at', 'order.shop:id,name', 'order.status:id,description', 'product:id,title,showable_name', 'draft:id,status'])
+        return StorefrontOrder::with(['order:id,name,status_id,created_at,courier_company,courier_shipment,shop_id,prepaid_at', 'order.shop:id,name', 'order.status:id,description', 'product:id,title,showable_name', 'draft:id,status'])
             ->whereIn('product_id', $ids ?: [0])->whereNotNull('order_id')->latest('id')->limit(30)->get()
             ->map(fn ($f) => $this->storeOf($f, $s) + ['id' => $f->id, 'order_id' => $f->order_id, 'name' => $f->order?->name, 'at' => $f->created_at?->toDateTimeString(),
                 'product' => $f->product?->showable_name ?: $f->product?->title, 'units' => $f->units, 'total_bs' => $f->total_bs, 'total_usd' => $f->total_usd,
@@ -658,7 +658,7 @@ class StoreFormController extends Controller
                 // mandando por la cola); lo dice el servidor, no la hora del navegador (el dueño puede estar en Portugal)
                 'placed_error' => $f->placed_capi_error, 'recent' => (bool) $f->created_at?->gt(now()->subMinutes(10)),
                 // Pagó por adelantado y pasó a efectivo (23/12/2026): se cobra al entregar
-                'to_cash' => $f->payment === StorefrontOrder::PREPAID && $f->order && !$f->order->prepaid_at,
+                'to_cash' => $f->payment === StorefrontOrder::PREPAID && $f->order && !$f->order->prepaid_at && !$f->order->courier_shipment,
                 'courier' => $f->order?->courier_company, 'confirm' => $f->confirm_status, 'after_hours' => (bool) $f->after_hours,
                 // .223: las dos tasas y, si se alejaron más de 5 %, si falta revisar el pago (pending) o ya se revisó (done). "Ya se
                 // revisó" solo cuando el pago quedó bien o aprobado: si volvieron a guardar el pago con la tasa de hoy, el aviso de la

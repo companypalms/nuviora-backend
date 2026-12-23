@@ -283,7 +283,7 @@ class OrderController extends Controller
     /** 23/12/2026: cambió «Ya pagó» (si se cobra o no al entregar): el tablero y la ventana abiertos de la agencia lo ven al momento. */
     private function tellPrepaidChanged(Order $order): void
     {
-        rescue(fn () => event(new \App\Events\OrderUpdated($order->fresh())));
+        rescue(fn () => event(new \App\Events\OrderUpdated($order->fresh('payments')))); // con los pagos: la plantilla de la agencia sale de ellos
     }
 
     /** .60: el Admin cambia a mano la cuenta de pago móvil de una orden (por ejemplo, si el banco le bloqueó una). */

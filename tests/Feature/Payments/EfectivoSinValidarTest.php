@@ -864,7 +864,8 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
         ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
         Illuminate\Support\Facades\Event::assertNotDispatched(App\Events\OrderUpdated::class);
         ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
-        Illuminate\Support\Facades\Event::assertDispatched(App\Events\OrderUpdated::class, fn ($e) => $e->order->id === $order->id && $e->order->prepaid_at === null);
+        Illuminate\Support\Facades\Event::assertDispatched(App\Events\OrderUpdated::class, fn ($e) => $e->order->id === $order->id && $e->order->prepaid_at === null
+            && $e->order->payments->pluck('method')->all() === ['DOLARES_EFECTIVO'] && !str_contains(json_encode($e->broadcastWith()), 'payer_phone'));
     });
 
     it('si el guardado falla a la mitad, sigue «Ya pagó»', function () use ($log) {
