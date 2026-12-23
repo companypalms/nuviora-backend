@@ -188,16 +188,17 @@ it('todo lo que está en revisión pasa a bueno, también lo que tenía una tarj
         ->and(app(InventoryReset::class)->askAgain($riders))->toBe(0);
     expect(app(CustodyCases::class)->arrive($case, 1, false, 4)['ok'])->toBeTrue()->and(riStock(60, 601))->toBe([5, 0]);
 
-    // Lo que la agencia dijo que nunca le llegó no se vende: no está
+    // También lo que la agencia contó de menos al recibir una compra (los 60 Cervimax)
     $stock->intoReview(2, 50, null, 2, 'faltó al recibir');
     CustodyCase::create(['quantity' => 2] + $base + ['kind' => 'purchase_short', 'product_id' => 50, 'status' => 'pending']);
     DB::table('settings')->where('key', InventoryReset::STATE)->delete();
-    expect(riTick('2026-12-23 12:02:00')['good'])->toBe(0)->and(riStock(50))->toBe([20, 2]);
+    expect(riTick('2026-12-23 12:02:00')['good'])->toBe(2)->and(riStock(50))->toBe([20, 0])
+        ->and(Setting::get(InventoryReset::STATE)['cases']['riders'])->toBe([]);
 
     // Lo que un motorizado deba después sigue su camino normal: no se da por bueno solo
     $stock->intoReview(2, 50, null, 1, 'no volvió');
     CustodyCase::create($base + ['kind' => 'return', 'product_id' => 50, 'status' => 'pending']);
-    expect(riTick('2026-12-23 12:05:00')['good'])->toBe(0)->and(riStock(50))->toBe([20, 3]);
+    expect(riTick('2026-12-23 12:05:00')['good'])->toBe(0)->and(riStock(50))->toBe([20, 1]);
 });
 
 it('una talla nunca dice más de lo que queda del producto: un pedido sin talla ya apartó esas piezas', function () {

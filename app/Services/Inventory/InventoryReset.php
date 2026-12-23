@@ -215,14 +215,11 @@ class InventoryReset
         return $done;
     }
 
-    /** Contado de menos al recibir: la agencia dice que esas piezas no llegaron. */
-    private const NOT_ARRIVED = ['purchase_short', 'transfer_short'];
-
     /**
      * Las piezas en revisión que tienen una tarjeta abierta (con el motorizado, un faltante, una dañada): el dueño las da por buenas. Usa
      * las mismas decisiones del panel («Apareció», «Está buena, a la venta»), así que cada tarjeta queda con su historia y se le suelta a la
-     * agencia lo retenido por ella. Si alguna no se deja, sigue como estaba. Lo que la agencia contó de menos al recibir una compra o un
-     * traslado (NOT_ARRIVED) no: según ella nunca llegó («lo que diga la agencia que tiene es lo que debemos tomar como que tiene»).
+     * agencia lo retenido por ella. Si alguna no se deja, sigue como estaba. También lo que la agencia contó de menos al recibir una
+     * compra (el dueño, 23/12/2026, por los 60 Cervimax de Caracas: «Sí están… Ellos contaron mal»).
      *
      * Las que podía tener un motorizado se anotan (riders): al abrir el conteo se le vuelve a preguntar a la agencia (askAgain).
      *
@@ -253,7 +250,7 @@ class InventoryReset
                 }
             }
         };
-        $each('tarjeta', CustodyCase::whereIn('status', CustodyCases::OPEN)->whereIn('kind', array_diff(CustodyCases::IN_REVIEW_KINDS, self::NOT_ARRIVED))->orderBy('id')->pluck('id')->all(),
+        $each('tarjeta', CustodyCase::whereIn('status', CustodyCases::OPEN)->whereIn('kind', CustodyCases::IN_REVIEW_KINDS)->orderBy('id')->pluck('id')->all(),
             function (CustodyCase $case, int &$n) use ($by, $note, &$done) {
                 $n = $case->remaining();
                 $rider = in_array($case->kind, CustodyCases::RETURN_KINDS, true) && $case->damaged_at === null && CustodyCases::restocksOnArrival($case);
