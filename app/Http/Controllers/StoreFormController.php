@@ -16,6 +16,8 @@ use App\Models\StorefrontOrder;
 use App\Services\Finance\PurchaseCost;
 use App\Services\Storefront\MetaCapi;
 use App\Services\Storefront\PrepaidState;
+use App\Services\Storefront\ShopifyPermit;
+use App\Services\Storefront\ShopifyPermitRules;
 use App\Services\Storefront\StorefrontCatalog;
 use App\Services\Storefront\StorefrontDrafts;
 use App\Services\Storefront\PurchaseModes;
@@ -53,6 +55,9 @@ use Illuminate\Support\Str;
  *
  * Nunca «Agotado» (dueño, 22/12/2026): el interruptor «Nunca decir «Agotado»», las ciudades con «Puede mandar encomiendas» y, en
  * cada producto, «Hoy sale en» con todas las ciudades que las mandan.
+ *
+ * El permiso de Shopify (dueño, 23/12/2026): la firma de cada dominio, para que Shopify deje pasar al vigilante y al chat. Se guarda
+ * cifrada, y ni ella ni un pedazo vuelve a la pantalla, a un error o a la auditoría (Storefront\ShopifyPermit).
  */
 class StoreFormController extends Controller
 {
@@ -101,6 +106,8 @@ class StoreFormController extends Controller
             // .181: lo que le escribe el sistema al cliente de los casos nuevos sale con estas plantillas de Meta
             'templates' => array_values(StorefrontRules::TEMPLATES),
             'experiment' => $kpis->experiment($ids),
+            // El permiso de Shopify: cómo está el de cada dominio, sin la firma (si falla, la pantalla sale sin esta parte)
+            'shopify_permits' => rescue(fn () => app(ShopifyPermit::class)->panel(), null),
             // El formulario sin terminar (5A): la tarjeta «Formularios sin terminar»
             'abandoned' => StorefrontDrafts::card($ids),
             // La 5B: los mensajes de WhatsApp (si Meta no contesta, la tarjeta sale sin esta parte)
@@ -275,6 +282,37 @@ class StoreFormController extends Controller
 
         return response()->json(['message' => $saved['enabled'] ? 'Guardado. El formulario está prendido.' : 'Guardado. El formulario está apagado.',
             'settings' => StorefrontCatalog::publicSettings($saved)]);
+    }
+
+    /** «Permiso de Shopify»: guarda la firma de un dominio. Antes la prueba; si Shopify no la acepta, no se guarda. */
+    public function savePermit(Request $request, ShopifyPermit $permit)
+    {
+        $data = $request->validate(['host' => 'required|string|max:253', 'input' => 'required|string|max:' . ShopifyPermitRules::MAX,
+            'signature' => 'required|string|max:' . ShopifyPermitRules::MAX], [
+                '*.required' => 'Faltan los dos valores: «Signature-Input» y «Signature».',
+                '*' => 'Eso no parece una firma de Shopify: cópiala otra vez, con su botón de copiar.',
+            ]);
+        $saved = $permit->save(strtolower($data['host']), $data['input'], $data['signature']);
+
+        return $saved['error'] !== null ? response()->json(['message' => $saved['error']], 422)
+            : response()->json(['message' => $saved['message'], 'permits' => $permit->panel()]);
+    }
+
+    /** «Probar ahora». */
+    public function testPermit(Request $request, ShopifyPermit $permit)
+    {
+        $data = $request->validate(['host' => 'required|string|max:253']);
+
+        return response()->json($permit->test(strtolower($data['host'])) + ['permits' => $permit->panel()]);
+    }
+
+    /** «Quitar el permiso»: el sistema vuelve a abrir las landings de ese dominio sin firma. */
+    public function removePermit(Request $request, ShopifyPermit $permit)
+    {
+        $data = $request->validate(['host' => 'required|string|max:253']);
+        $permit->remove(strtolower($data['host']));
+
+        return response()->json(['message' => "Quitado el permiso de {$data['host']}.", 'permits' => $permit->panel()]);
     }
 
     /**

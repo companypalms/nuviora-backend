@@ -52,6 +52,7 @@ final class DayPlan
         'store_down' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: la landing que no abre
         'courier_campaign' => ['priority' => 'alta', 'minutes' => 5], // nunca «Agotado»: la campaña del Resto de Venezuela sin nada que mandar
         'store_domain' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: el dominio por vencer
+        'store_permit' => ['priority' => 'alta', 'minutes' => 5], // el permiso de Shopify por vencer
         'sin_stock_paid' => ['priority' => 'alta', 'minutes' => 10],
         'nuevo_con_vendedora' => ['priority' => 'alta', 'minutes' => 5], // .222
         'payment_accounts_off' => ['priority' => 'alta', 'minutes' => 5], // .244: órdenes con una cuenta desactivada

@@ -8,6 +8,7 @@ use App\Models\MetaAdLandingChange;
 use App\Models\Product;
 use App\Services\Meta\Landings\LandingRules;
 use App\Services\Meta\Landings\LandingUrl;
+use App\Services\Storefront\ShopifyPermit;
 use App\Services\Storefront\StorefrontCatalog;
 use App\Services\Storefront\StorefrontRules;
 use Illuminate\Support\Facades\Cache;
@@ -239,9 +240,15 @@ class LandingText
     {
         try {
             $response = null;
+            $permit = app(ShopifyPermit::class);
             for ($hop = 0; $hop <= self::REDIRECTS; $hop++) {
-                $response = Http::timeout(self::TIMEOUT_SECONDS)->connectTimeout(5)->withoutRedirecting()
-                    ->withHeaders(['Accept' => 'text/html', 'User-Agent' => 'Mozilla/5.0 (compatible; NuvioraTienda/1.0)'])->get($fetch);
+                // Con el permiso de Shopify de ese dominio, si tiene; si no se lo aceptan, otra vez sin él
+                $get = fn (?array $permits) => Http::withMiddleware($permit->middleware($permits))->timeout(self::TIMEOUT_SECONDS)->connectTimeout(5)
+                    ->withoutRedirecting()->withHeaders(['Accept' => 'text/html', 'User-Agent' => 'Mozilla/5.0 (compatible; NuvioraTienda/1.0)'])->get($fetch);
+                $response = $get(null);
+                if ($permit->refused($response->status(), $fetch)) {
+                    $response = $get([]);
+                }
                 if (!$response->redirect()) {
                     break;
                 }

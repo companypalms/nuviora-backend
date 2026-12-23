@@ -1067,6 +1067,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::middleware('role:Admin')->prefix('store-form')->group(function () {
         Route::get('/', [\App\Http\Controllers\StoreFormController::class, 'index']);
         Route::put('/settings', [\App\Http\Controllers\StoreFormController::class, 'saveSettings']);
+        // El permiso de Shopify de cada dominio (dueño, 23/12/2026): guardar la firma, probarla o quitarla; nunca se devuelve
+        Route::put('/shopify-permit', [\App\Http\Controllers\StoreFormController::class, 'savePermit'])->middleware('throttle:20,1');
+        Route::post('/shopify-permit/test', [\App\Http\Controllers\StoreFormController::class, 'testPermit'])->middleware('throttle:20,1');
+        Route::delete('/shopify-permit', [\App\Http\Controllers\StoreFormController::class, 'removePermit']);
         // El formulario sin terminar (5B): los mensajes de WhatsApp, su tope, su precio y el grupo sin mensajes
         Route::put('/sin-terminar', [\App\Http\Controllers\StoreFormController::class, 'saveAbandoned']);
         Route::put('/products/{product}/offers', [\App\Http\Controllers\StoreFormController::class, 'saveOffers'])->whereNumber('product');
