@@ -17,6 +17,7 @@ use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\HookSource;
 use App\Services\Meta\Queue\PieceChecks;
 use App\Services\Meta\Queue\PieceDrafts;
+use App\Services\Meta\Queue\PieceLessons;
 use App\Services\Meta\Queue\QueueProposer;
 use App\Services\Metrics\Period;
 use App\Services\Metrics\Readers\TeamReader;
@@ -61,6 +62,8 @@ class EditorQueueController extends Controller
             'pending' => $pending,
             // .175: la meta, cómo va quien mira hoy y, para el líder, su equipo (con el horario) y lo que se puede adelantar
             // El editor de video recibe su horario y si está libre, nunca la meta ni cuántos lleva
+            // Con quién conviene hablar: a alguien se le repitió el mismo punto
+            'talks' => $leader ? PieceLessons::talks() : [],
             'goal' => $leader ? EditorTeam::goal() : null,
             'me_today' => EditorTeam::ofMine($mine, $leader),
             'team' => $leader ? self::withSchedules($team, $user) : [],

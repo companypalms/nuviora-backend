@@ -57,6 +57,7 @@ final class Announcements
      */
     public const GUIDES = [
         'guia-entregar-corregir' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-cuida' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-subir' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-mirar' => [EditorRules::EDITOR, EditorRules::LEADER],

@@ -781,6 +781,14 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
             Route::post('/owner-review/{batch}', [\App\Http\Controllers\OwnerReviewController::class, 'decide'])->whereNumber('batch');
             Route::post('/owner-review/{batch}/voice', [\App\Http\Controllers\OwnerReviewController::class, 'voice'])->whereNumber('batch')->middleware('throttle:60,1');
             Route::post('/owner-review/files/{file}/confirm', [\App\Http\Controllers\OwnerReviewController::class, 'confirm'])->whereNumber('file');
+            // Los ejemplos de cada punto (paso 13 de PLAN-CALIDAD-DE-CREATIVOS): los pone y los quita el dueño, y aprueba los del líder
+            Route::get('/examples', [\App\Http\Controllers\PieceLessonsController::class, 'index']);
+            Route::post('/examples', [\App\Http\Controllers\PieceLessonsController::class, 'store']);
+            Route::post('/examples/upload', [\App\Http\Controllers\PieceLessonsController::class, 'upload'])->middleware('throttle:30,1');
+            Route::post('/examples/files/{file}/confirm', [\App\Http\Controllers\PieceLessonsController::class, 'confirm'])->whereNumber('file');
+            Route::post('/examples/{example}/approve', [\App\Http\Controllers\PieceLessonsController::class, 'approve'])->whereNumber('example');
+            Route::delete('/examples/{example}', [\App\Http\Controllers\PieceLessonsController::class, 'archive'])->whereNumber('example');
+            Route::post('/queue/{batch}/example', [\App\Http\Controllers\PieceLessonsController::class, 'fromReview'])->whereNumber('batch');
         });
         // .57: lo que "Subir a Meta" va a crear (el simulacro: no escribe nada en Meta)
         Route::post('/queue/{batch}/upload-plan', [\App\Http\Controllers\MetaQueueController::class, 'uploadPlan'])->whereNumber('batch')->middleware('throttle:20,1');
@@ -911,6 +919,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/queue/{batch}/review', [\App\Http\Controllers\EditorQueueController::class, 'review'])->whereNumber('batch');
         // El líder vio completa una pieza (paso 9 de PLAN-CALIDAD-DE-CREATIVOS). Al dueño no se le exige: no tiene gemela
         Route::post('/queue/{batch}/pieces/{piece}/seen', [\App\Http\Controllers\EditorQueueController::class, 'seen'])->whereNumber(['batch', 'piece']);
+        // Los ejemplos y lo que a cada uno le conviene cuidar (pasos 13 y 14)
+        Route::post('/queue/{batch}/example', [\App\Http\Controllers\PieceLessonsController::class, 'fromReview'])->whereNumber('batch');
+        Route::post('/lessons/{lesson}/pass', [\App\Http\Controllers\PieceLessonsController::class, 'pass'])->whereNumber('lesson');
+        Route::post('/lessons/{lesson}/talked', [\App\Http\Controllers\PieceLessonsController::class, 'talked'])->whereNumber('lesson');
         // .95: el líder carga a la banca los batches ya hechos (de antes del sistema)
         Route::get('/imports/options', [\App\Http\Controllers\EditorImportController::class, 'options']);
         Route::post('/imports', [\App\Http\Controllers\EditorImportController::class, 'store'])->middleware('throttle:30,1');

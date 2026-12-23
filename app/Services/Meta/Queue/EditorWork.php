@@ -133,6 +133,7 @@ class EditorWork
     {
         $this->authorize('deliver', $actor, $batch);
         abort_unless((int) $piece->creative_batch_id === (int) $batch->id, 404, 'Esa pieza no es de este encargo: vuelve a abrirlo.');
+        PieceLessons::gate($batch, $actor);
         // .91: sin botón "Empezar" (regla 11: lo que el sistema puede saber solo, no lleva botón): el primer archivo lo empieza
         if ($batch->status === 'approved') {
             $now = now();
@@ -267,7 +268,8 @@ class EditorWork
             $refs = \App\Models\CreativeReference::whereIn('id', $pieces->map($refOf)->merge($pieces->map($hookOf))->filter()->values())->get()->keyBy('id');
             $unproven = ReferenceProofs::problems($refs);
             // La checklist (PieceChecks): solo la llevan los archivos nuevos
-            $lists = PieceChecks::on() ? PieceChecks::lists($batch->load('pieces'), self::angleName($batch), self::who($actor)['role'] === EditorRules::LEADER) : [];
+            $short = PieceLessons::short((int) $actor->id);
+            $lists = PieceChecks::on() ? PieceChecks::lists($batch->load('pieces'), self::angleName($batch), self::who($actor)['role'] === EditorRules::LEADER, $short) : [];
             $checks = [];
             // Lo que se devolvió pide su archivo corregido
             $redo = PieceFailures::needFile($batch, $batch->deliveries()->first());
@@ -336,7 +338,7 @@ class EditorWork
                     $errors["pieces.{$i}.look"] = "{$name}: {$problem}";
                 }
                 $checks[$p->id] = $look + ['kind' => $kind, 'points' => $check['points'],
-                    'asked' => ['test' => $p->test ?: $batch->kind, 'iterates' => $batch->iteratesId(), 'style' => $p->asked_style, 'angle' => $batch->angle_code]];
+                    'asked' => ['test' => $p->test ?: $batch->kind, 'iterates' => $batch->iteratesId(), 'style' => $p->asked_style, 'angle' => $batch->angle_code]] + ($short ? ['short' => true] : []);
             }
             if ($errors) {
                 throw ValidationException::withMessages($errors);
@@ -518,13 +520,18 @@ class EditorWork
         // Lo que quien mira ya subió y eligió en lo suyo, sin entregar todavía
         $drafts = PieceDrafts::of($batches, $who);
         $checklist = PieceChecks::on();
+        // Lo que aprendió de sus propias piezas: qué cuidar, qué mirar antes de empezar y si su lista es la corta
+        $mine = PieceLessons::ready() ? PieceFailures::outcomes((int) $who['id']) : [];
+        $care = PieceLessons::ready() ? PieceLessons::care((int) $who['id'], $mine) : null;
+        $waiting = PieceLessons::waiting((int) $who['id']);
+        $short = PieceLessons::short((int) $who['id'], $mine);
 
         // .69: el editor no ve precios ni montos en ningún texto (la ficha, la oferta, lo que escribió la IA, la referencia)
         $clean = fn (?string $v) => QueueRules::withoutPrices($v);
         // .139: lo de los productos Regulares va después de lo de los Buenos (a igual fecha); el líder ve por qué, sin números
         $ranks = ProductWorthBoard::ranks();
 
-        return self::sorted($batches, $ranks)->map(function (CreativeBatch $b) use ($angles, $refs, $scripts, $profiles, $who, $clean, $allAngles, $photos, $strategy, $pieceFiles, $uploads, $ranks, $drafts, $checklist) {
+        return self::sorted($batches, $ranks)->map(function (CreativeBatch $b) use ($angles, $refs, $scripts, $profiles, $who, $clean, $allAngles, $photos, $strategy, $pieceFiles, $uploads, $ranks, $drafts, $checklist, $care, $waiting, $short) {
             $task = self::task($b, $angles["{$b->product_id}:{$b->angle_code}"] ?? null);
             // .128: en una variación de las reglas, el editor y el líder leen la hipótesis fija (BatchTask), no la de la IA
             $plain = $b->source === 'rules' && $b->kind === 'iteration';
@@ -572,8 +579,12 @@ class EditorWork
             $out['draft'] = $drafts[$b->id]['general'] ?? null;
             // Lo que se revisa antes de entregar, solo para quien la va a entregar
             if ($checklist && $out['can']['deliver']) {
-                $lists = PieceChecks::lists($b, $out['angle_name'], $who['role'] === EditorRules::LEADER);
+                $lists = PieceChecks::lists($b, $out['angle_name'], $who['role'] === EditorRules::LEADER, $short);
                 $out['pieces'] = array_map(fn (array $p) => $p + ['checklist' => $lists[$p['id']] ?? null], $out['pieces']);
+            }
+            if ($care !== null && $out['can']['deliver']) {
+                $out['care'] = $care[$b->pieces->isNotEmpty() && $b->pieces->every(fn (CreativeBatchPiece $p) => ($p->asked_style ?: $p->style) === 'imagen') ? 'image' : 'video'];
+                $out['lesson'] = PieceLessons::before($b, $waiting, (bool) array_filter($out['pieces'], fn (array $p) => ($p['draft']['file'] ?? null) || ($p['draft']['link'] ?? null)));
             }
 
             return $out + ['brief' => QueueRules::brief($out)];

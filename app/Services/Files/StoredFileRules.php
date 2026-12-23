@@ -12,12 +12,13 @@ use Illuminate\Support\Str;
  * - el documento de estrategia del producto: pdf, Word o texto (hasta 50 MB). Solo lo ve el dueño;
  * - `.92` una referencia de la biblioteca: un video o una imagen, como una pieza;
  * - el video original que se varía, si no estaba en el sistema: como una pieza;
+ * - un ejemplo de un punto de la checklist: como una pieza;
  * - `.219` una nota de voz del dueño al revisar un batch: audio (webm, ogg, m4a o mp3, hasta 25 MB).
  */
 final class StoredFileRules
 {
     public const KINDS = ['piece' => 'Pieza', 'photo' => 'Foto del producto', 'strategy' => 'Documento de estrategia', 'reference' => 'Referencia', 'voice' => 'Nota de voz',
-        'original' => 'Video original'];
+        'original' => 'Video original', 'example' => 'Ejemplo'];
 
     public const VIDEOS = ['video/mp4' => 'mp4', 'video/quicktime' => 'mov', 'video/webm' => 'webm'];
 
@@ -38,7 +39,7 @@ final class StoredFileRules
     public const AUDIO_MAX = 25 * 1024 * 1024;
 
     /** Lo que acepta cada clase de archivo. */
-    private const ACCEPTS = ['piece' => ['video', 'image'], 'photo' => ['image'], 'strategy' => ['document'], 'reference' => ['video', 'image'], 'voice' => ['audio'], 'original' => ['video', 'image']];
+    private const ACCEPTS = ['piece' => ['video', 'image'], 'photo' => ['image'], 'strategy' => ['document'], 'reference' => ['video', 'image'], 'voice' => ['audio'], 'original' => ['video', 'image'], 'example' => ['video', 'image']];
 
     /** video, image, document, audio u other. */
     public static function type(string $mime): string
@@ -77,6 +78,7 @@ final class StoredFileRules
                 'piece' => 'Sube el video (mp4, mov o webm) o la imagen (jpg, png o webp) de la pieza.',
                 'reference' => 'Sube el video (mp4, mov o webm) o la imagen (jpg, png o webp) de la referencia.',
                 'original' => 'Sube el video (mp4, mov o webm) o la imagen (jpg, png o webp) del original.',
+                'example' => 'Sube el video (mp4, mov o webm) o la imagen (jpg, png o webp) del ejemplo.',
                 'photo' => 'Las fotos van en jpg, png o webp.',
                 'voice' => 'La nota de voz va en audio (webm, ogg, m4a o mp3).',
                 default => 'El documento de estrategia va en pdf, Word o texto.',
@@ -113,6 +115,7 @@ final class StoredFileRules
             'photo' => "productos/{$p}/fotos/" . Str::lower(Str::random(12)) . ".{$ext}",
             'reference' => 'referencias/' . Str::lower(Str::random(16)) . ".{$ext}", // .92
             'original' => 'originales/' . Str::lower(Str::random(16)) . ".{$ext}",
+            'example' => 'ejemplos/' . Str::lower(Str::random(16)) . ".{$ext}",
             'voice' => "creativos/{$p}/" . ($slug($batch) ?: 'B') . '/notas-de-voz/' . Str::lower(Str::random(12)) . ".{$ext}", // .219
             default => "productos/{$p}/estrategia/" . (($slug(pathinfo($name, PATHINFO_FILENAME)) ?: 'estrategia') . '-' . Str::lower(Str::random(8))) . ".{$ext}",
         };

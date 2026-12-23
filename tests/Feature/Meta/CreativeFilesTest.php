@@ -26,6 +26,8 @@ use App\Services\Meta\Queue\EditorGame;
 use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\LateBatches;
 use App\Services\Meta\Queue\PieceDrafts;
+use App\Services\Meta\Queue\PieceExamples;
+use App\Services\Meta\Queue\PieceLessons;
 use App\Services\Meta\Queue\OwnerReview;
 use App\Services\Meta\Queue\PieceFailures;
 use App\Services\Meta\Queue\QueueRules;
@@ -1294,6 +1296,122 @@ describe('Las entregas con archivo', function () {
             });
 
             // Pasos 8 y 9: la segunda vuelta y verlo completo
+            describe('Lo que aprende', function () {
+                beforeEach(function () {
+                    foreach ([1, 2] as $_) {
+                        (require database_path('migrations/2026_12_23_700000_create_creative_point_lessons.php'))->up(); // se puede correr dos veces
+                    }
+                    Schema::hasTable('product_profiles') || Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamps()]);
+                    $this->fail = fn (int $id, string $point, int $editor = 10, array $more = []) => DB::table('creative_piece_failures')->insert($more + ['creative_batch_id' => $id, 'creative_batch_piece_id' => $id * 100,
+                        'delivery_id' => DB::table('creative_batch_deliveries')->where('creative_batch_id', $id)->value('id'), 'editor_id' => $editor, 'kind' => 'video', 'point' => $point, 'ask' => $point, 'text' => 'x', 'by' => 'leader', 'said' => 'ok', 'created_at' => now()]);
+                    $this->names = fn (array $care, string $kind = 'video') => array_column($care[$kind], 'name');
+                    // El próximo encargo, sin tocar
+                    $this->fresh = function () {
+                        DB::table('creative_batches')->insert(['id' => 90, 'product_id' => 5, 'number' => 300, 'status' => 'approved', 'angle_code' => 'POSP', 'editor_id' => 10]);
+                        DB::table('creative_batch_pieces')->insert(['id' => 9000, 'creative_batch_id' => 90, 'number' => 700, 'position' => 1]);
+
+                        return CreativeBatch::find(90);
+                    };
+                    $this->open = fn () => EditorWork::present(CreativeBatch::with(EditorWork::WITH)->whereKey(90)->get(), ['id' => 10, 'role' => 'Editor de video'])[0];
+                });
+
+                it('«Cuida esto»: con pocas piezas, lo que más se devuelve en el equipo, sin decir de quién', function () {
+                    expect(($this->names)(PieceLessons::care(10)))->toBe(['El ritmo', 'La voz'])->and(($this->names)(PieceLessons::care(10), 'image'))->toBe(['El producto', 'Que se lea']);
+                    ($this->past)(30, 'clean', now()->subDay());
+                    ($this->fail)(30, 'musica', 11);
+                    ($this->fail)(30, 'otra', 11);
+                    $care = PieceLessons::care(10);
+                    expect($care['mine'])->toBeFalse()->and(($this->names)($care))->toBe(['La música', 'El ritmo'])
+                        ->and($care['video'][0])->toMatchArray(['point' => 'musica', 'kind' => 'video', 'good' => ['caption' => 'La música va por debajo: la voz se entiende.', 'clip' => null]]);
+                });
+
+                it('con 10 piezas revisadas, lo suyo: cuenta piezas, no veces, y no lo que él avisó', function () {
+                    foreach (range(30, 40) as $i) { // la 30 es la número 11: ya no cuenta
+                        ($this->past)($i, 'clean', now()->subDays(60 - $i));
+                    }
+                    ($this->fail)(30, 'hook');
+                    foreach ([31, 32] as $i) {
+                        ($this->fail)($i, 'subtitulos');
+                    }
+                    foreach ([1, 2, 3] as $_) {
+                        ($this->fail)(33, 'tomas');
+                    }
+                    ($this->fail)(34, 'producto', 10, ['said' => 'note']);
+                    ($this->fail)(35, 'musica', 11);
+                    $care = PieceLessons::care(10);
+                    expect($care['mine'])->toBeTrue()->and(($this->names)($care))->toBe(['Los subtítulos', 'Las tomas'])->and($care['image'])->toBe([]);
+                });
+
+                it('a la tercera vez ve los ejemplos antes de subir, y el líder sabe con quién hablar', function () {
+                    foreach ([31, 32, 33] as $i) {
+                        ($this->past)($i, 'clean', now()->subDays(40 - $i));
+                    }
+                    ($this->fail)(31, 'ritmo');
+                    ($this->fail)(32, 'ritmo');
+                    ($this->fail)(33, 'ritmo', 10, ['said' => 'note']); // la avisó: no cuenta
+                    PieceLessons::detect([10]);
+                    expect(PieceLessons::talks())->toBe([])->and(($this->fresh)()->id)->toBe(90)->and(($this->open)())->toMatchArray(['lesson' => null]);
+                    ($this->past)(34, 'clean', now());
+                    ($this->fail)(34, 'ritmo');
+                    PieceLessons::detect([10, 10]);
+                    PieceLessons::detect([10]); // la cuenta empezó de cero
+                    expect(PieceLessons::talks())->toHaveCount(1)->and(PieceLessons::talks()[0])->toMatchArray(['name' => 'Lara', 'point' => 'El ritmo', 'times' => 3, 'nth' => 1])
+                        ->and(($this->open)()['lesson'])->toMatchArray(['point' => 'ritmo', 'times' => 3]);
+                    $up = fn () => (new EditorWork())->uploadPiece(CreativeBatch::find(90), CreativeBatchPiece::find(9000), User::find(10), 'x.mp4', 'video/mp4', 1000);
+                    expect(($this->errors)($up))->toHaveKey('lesson')->and(CreativeBatch::find(90)->status)->toBe('approved');
+                    $lesson = \App\Models\CreativePointLesson::first();
+                    expect(fn () => PieceLessons::pass($lesson, User::find(11)))->toThrow(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+                    PieceLessons::pass($lesson, User::find(10));
+                    expect($up()['file']['id'])->toBeInt()->and(($this->open)()['lesson'])->toBeNull();
+                    PieceLessons::talked($lesson->fresh(), User::find(12));
+                    expect(PieceLessons::talks())->toBe([]);
+                });
+
+                it('devolver lo anota solo, y la segunda vez en el mes se dice', function () {
+                    \App\Models\CreativePointLesson::create(['user_id' => 10, 'point' => 'voz', 'kind' => 'video', 'times' => 3, 'asked_at' => now()->subDays(9), 'talked_at' => now()->subDays(8)]);
+                    foreach ([31, 32] as $i) {
+                        ($this->past)($i, 'dirty', now()->subDays(40 - $i));
+                    }
+                    DB::table('creative_piece_failures')->update(['created_at' => now()->subDay()]);
+                    \App\Models\CreativePointLesson::query()->update(['passed_at' => now()]);
+                    ($this->give)();
+                    ($this->review)(false, [['piece_id' => 21, 'ask' => 'voz']]);
+                    expect(PieceLessons::talks()[0])->toMatchArray(['point' => 'La voz', 'times' => 3, 'nth' => 2]);
+                });
+
+                it('con 10 limpias seguidas, la lista corta; una falla la devuelve entera', function () {
+                    foreach (range(31, 40) as $i) {
+                        ($this->past)($i, 'clean', now()->subDays(60 - $i));
+                    }
+                    ($this->past)(41, 'known', now()); // solo lo que él mismo avisó: no corta
+                    ($this->fresh)();
+                    $keys = fn () => array_column(array_merge(...array_column(($this->open)()['pieces'][0]['checklist']['video'], 'points')), 'key');
+                    expect(($this->open)()['pieces'][0]['checklist']['short'])->toBeTrue()->and($keys())->toBe(['orden', 'producto', 'convence', 'aida', 'ajeno', 'visto']);
+                    $file = StoredFile::create(['driver' => 'local', 'path' => 'x9', 'name' => 'x.mp4', 'mime' => 'video/mp4', 'size' => 5, 'status' => 'ready', 'kind' => 'piece', 'creative_batch_piece_id' => 9000, 'version' => 1, 'uploaded_by' => 10]);
+                    (new EditorWork())->deliver(CreativeBatch::find(90), User::find(10), ['concept' => 'C', 'angle' => 'A', 'pieces' => [['id' => 9000, 'file_id' => $file->id, 'style' => 'ugc', 'source' => 'own',
+                        'points' => array_fill_keys(['orden', 'producto', 'convence', 'aida', 'ajeno', 'visto'], ['state' => 'ok'])]]]);
+                    expect(CreativePieceCheck::where('creative_batch_piece_id', 9000)->first()->short)->toBeTrue();
+                    ($this->past)(42, 'dirty', now()->addSecond());
+                    expect(PieceLessons::short(10))->toBeFalse();
+                });
+
+                it('«Usar como ejemplo»: lo del líder espera al dueño; el nuevo reemplaza al de antes', function () {
+                    [$a, $b] = ($this->give)();
+                    $add = fn (int $who, array $d = [], ?int $batch = 1) => PieceExamples::add(User::find($who), $d + ['point' => 'ritmo', 'side' => 'bad', 'file_id' => $a->id, 'from' => 7, 'to' => 11.5], $batch ? CreativeBatch::find($batch) : null);
+                    $row = $add(12);
+                    expect(PieceExamples::of('ritmo', 'video')['bad']['clip'])->toBeNull()->and(PieceExamples::all()['waiting'][0])->toMatchArray(['name' => 'El ritmo', 'side' => 'bad', 'caption' => 'La misma toma se queda 6 segundos.']);
+                    PieceExamples::approve($row);
+                    $clip = PieceExamples::of('ritmo', 'video')['bad'];
+                    expect(array_keys($clip['clip']))->toBe(['type', 'url', 'from', 'to'])->and($clip['clip'])->toMatchArray(['type' => 'video', 'from' => 7.0, 'to' => 11.5]);
+                    $new = $add(1, ['file_id' => $b->id, 'caption' => 'Se queda quieta.']);
+                    expect(PieceExamples::of('ritmo', 'video')['bad']['caption'])->toBe('Se queda quieta.')->and($row->fresh()->archived_at)->not->toBeNull();
+                    PieceExamples::archive($new);
+                    expect(PieceExamples::of('ritmo', 'video')['bad']['clip'])->toBeNull();
+                    expect(($this->errors)(fn () => $add(12, ['to' => 40])))->toHaveKey('to')->and(($this->errors)(fn () => $add(12, ['point' => 'legible'])))->toHaveKey('point')
+                        ->and(($this->errors)(fn () => $add(1, [], null)))->toHaveKey('file_id');
+                });
+            });
+
             describe('Verlo completo', function () {
                 beforeEach(function () {
                     Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamps()]);

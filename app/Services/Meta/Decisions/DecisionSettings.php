@@ -205,6 +205,10 @@ class DecisionSettings
         'ref_days' => [30, 1, 365],
         'ref_copies' => [5, 1, 1000],
         'ref_views' => [500000, 1000, 1000000000],
+        // Lo que se repite (paso 14): el mismo punto en estas piezas de sus últimas tantas; y las limpias seguidas que acortan su lista
+        'piece_repeat' => [3, 2, 10],
+        'piece_repeat_window' => [10, 3, 50],
+        'piece_short_after' => [10, 3, 100],
     ];
 
     /** Se puede apagar sin publicar: los estados vuelven a quedar como estén. */

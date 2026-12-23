@@ -174,7 +174,7 @@ describe('La guía encima de la pantalla', function () {
         DB::table('roles')->insert([['id' => 5, 'description' => 'Editor líder'], ['id' => 6, 'description' => 'Editor de video']]);
         $this->leader = ($this->make)('Luz', 5);
         $this->editor = ($this->make)('Eva', 6);
-        $this->deliver = ['guia-entregar-corregir', 'guia-entregar-subir', 'guia-entregar-origen', 'guia-entregar-mirar', 'guia-entregar-checklist', 'guia-entregar-boton'];
+        $this->deliver = ['guia-entregar-corregir', 'guia-entregar-cuida', 'guia-entregar-subir', 'guia-entregar-origen', 'guia-entregar-mirar', 'guia-entregar-checklist', 'guia-entregar-boton'];
     });
 
     it('el editor tiene la de entregar; el líder, además, la de revisar; los demás, ninguna', function () {
@@ -199,7 +199,7 @@ describe('La guía encima de la pantalla', function () {
         expect(DB::table('announcement_reads')->count())->toBe(1);
 
         Sanctum::actingAs($this->leader);
-        $this->getJson('/api/announcements/guides')->assertJsonCount(14, 'data');
+        $this->getJson('/api/announcements/guides')->assertJsonCount(15, 'data');
     });
 
     it('no es un aviso: no sale al entrar ni en la constancia de «Usuarios»', function () {

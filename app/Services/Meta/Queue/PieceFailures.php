@@ -171,6 +171,7 @@ final class PieceFailures
                 'creative_batch_id' => $b->id, 'creative_batch_piece_id' => $r['piece_id'], 'delivery_id' => $d->id, 'check_id' => $check?->id, 'editor_id' => $r['maker'] ?? $maker,
                 'by' => $by, 'reviewer_id' => $reviewer->id, 'said' => $r['said'] ?? self::answered($check, $r['point'])]);
         }
+        self::safely(fn () => PieceLessons::detect(CreativePieceFailure::where('delivery_id', $d->id)->pluck('editor_id')->all()));
     }
 
     /** Lo que había contestado de ese punto quien entregó el archivo: ok, note o nada. */

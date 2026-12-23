@@ -51,11 +51,13 @@ final class PieceChecks
      * La lista de cada pieza del encargo, de video y de imagen: vale la del archivo que suba.
      *
      * @param bool $own la entrega el líder
-     * @return array<int, array{video: list<array>, image: list<array>, look: bool}> look: el video lleva la última mirada (PieceLook)
+     * @param bool $short la lista corta (PieceLessons)
+     * @return array<int, array{video: list<array>, image: list<array>, look: bool, short: bool}> look: el video lleva la última mirada (PieceLook)
      */
-    public static function lists(CreativeBatch $b, ?string $angleName, bool $own): array
+    public static function lists(CreativeBatch $b, ?string $angleName, bool $own, bool $short = false): array
     {
-        return array_map(fn (array $c) => ['video' => PieceCatalog::groups('video', $c), 'image' => PieceCatalog::groups('image', $c), 'look' => $c['look']], self::contexts($b, $angleName, $own));
+        return array_map(fn (array $c) => ['video' => PieceCatalog::groups('video', $c + ['short' => $short]), 'image' => PieceCatalog::groups('image', $c + ['short' => $short]), 'look' => $c['look'], 'short' => $short],
+            self::contexts($b, $angleName, $own));
     }
 
     /**
