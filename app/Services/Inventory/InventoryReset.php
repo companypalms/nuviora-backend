@@ -56,8 +56,6 @@ class InventoryReset
     public const COUNT_HOURS = [8, 20];
     /** Los productos que se movieron en este tiempo se cuentan aunque el sistema diga 0. */
     public const RECENT_DAYS = 60;
-    /** Cuántos días se sigue recordando a quien no firmó. */
-    public const REMIND_DAYS = 3;
 
     public const TO_SELLER = [OrderStatus::ASIGNAR_A_AGENCIA, OrderStatus::NOVEDADES, OrderStatus::NOVEDAD_SOLUCIONADA, OrderStatus::PENDIENTE_AGENCIA];
 
@@ -126,7 +124,7 @@ class InventoryReset
             $out['good'] += $this->reviewToGood()['pieces'];
             $this->askAgain($state['cases']['riders'] ?? []);
             $out['opened'] = $this->openCounts($plan['due']);
-        } elseif (!empty($state['opened_at']) && $now->lt($plan['count']->copy()->addDays(self::REMIND_DAYS))) {
+        } elseif (!empty($state['opened_at'])) { // hasta que firme, aunque pasen los días (dueño, 23/12/2026)
             $out['reminded'] = $this->remind();
         }
 
@@ -468,7 +466,7 @@ class InventoryReset
                 continue;
             }
             $this->notify([$c->agency_id], 'Falta tu inventario', $c->status === 'recount' ? 'Hay productos que no cuadraron: míralos y cuéntalos otra vez.'
-                : 'Todavía no has firmado tu inventario completo de hoy.');
+                : 'Todavía no has firmado tu inventario completo. Hasta que lo firmes, no te llegan pedidos nuevos.');
             $c->update(['last_reminder_at' => $now, 'reminders' => $c->reminders + 1]);
             $n++;
         }

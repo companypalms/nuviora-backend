@@ -95,12 +95,21 @@ class StockCounts
      * Revisión de la S10 (regresiones 2, trampa 7): el conteo corto de la pregunta de un número no se pierde: el nuevo lleva sus
      * productos y su nota (lo que debería haber, que solo ve el dueño). Lo que el dueño anota por la agencia (owner) se firma en
      * el momento y no cancela el conteo corto.
+     *
+     * 23/12/2026 (dueño, el inventario completo: «no se les quita hasta que ellos cuenten y firmen»): ningún otro conteo lo reemplaza. El
+     * pedido por el dueño o el sorpresa se le suman; lo que el dueño anota por la agencia lo cierra solo si trae todos sus productos.
      */
     public function open(int $warehouseId, string $kind, Carbon $opensAt, Carbon $dueAt, ?array $productIds = null, ?string $note = null): StockCount
     {
         return DB::transaction(function () use ($warehouseId, $kind, $opensAt, $dueAt, $productIds, $note) {
+            $reset = $kind === InventoryReset::KIND ? null : $this->pendingReset($warehouseId);
+            if ($reset && $kind !== 'owner') {
+                return $this->addTo($reset, $productIds ?? [], $note);
+            }
+            $whole = $reset && array_diff($reset->lines()->pluck('product_id')->map(fn ($id) => (int) $id)->unique()->all(), $productIds ?? []) === [];
             $before = StockCount::where('warehouse_id', $warehouseId)->whereIn('status', ['open', 'recount'])
-                ->when($kind === 'owner', fn ($q) => $q->where('kind', '<>', 'check'))->lockForUpdate()->get();
+                ->when($kind === 'owner', fn ($q) => $q->where('kind', '<>', 'check'))
+                ->when($reset && !$whole, fn ($q) => $q->where('id', '<>', $reset->id))->lockForUpdate()->get();
             StockCount::whereIn('id', $before->pluck('id')->all() ?: [0])->update(['status' => 'cancelled']);
             $checks = $before->where('kind', 'check');
             $carry = $checks->isEmpty() ? []
@@ -112,6 +121,29 @@ class StockCounts
 
             return $count;
         });
+    }
+
+    /** El inventario completo que la agencia todavía no firma en ese almacén. */
+    private function pendingReset(int $warehouseId): ?StockCount
+    {
+        return StockCount::where('warehouse_id', $warehouseId)->where('kind', InventoryReset::KIND)->whereIn('status', ['open', 'recount'])
+            ->lockForUpdate()->orderByDesc('id')->first();
+    }
+
+    /** Suma productos al inventario completo. En la segunda vuelta ya se contaron todos: solo queda la nota. */
+    private function addTo(StockCount $reset, array $productIds, ?string $note): StockCount
+    {
+        $missing = array_values(array_diff(array_map('intval', $productIds), $reset->lines()->pluck('product_id')->map(fn ($id) => (int) $id)->all()));
+        if ($reset->status === 'open' && $missing) {
+            foreach ($this->linesFor((int) $reset->warehouse_id, $missing) as [$productId, $variantId]) {
+                $reset->lines()->create(['product_id' => $productId, 'variant_id' => $variantId]);
+            }
+        }
+        if ($note) {
+            $reset->update(['note' => mb_substr(trim(($reset->note ? "{$reset->note} · " : '') . $note), 0, 500)]);
+        }
+
+        return $reset;
     }
 
     /** Crea el conteo con sus líneas, sin tocar los demás. $also: productos que van aunque el almacén ya no los tenga. */
@@ -398,7 +430,10 @@ class StockCounts
         if ($zero && $now->dayOfWeekIso === self::WEEKDAY && !$zero->isSameDay($now)) {
             foreach (self::agencyWarehouses() as $w => $agencyId) {
                 [$opens, $due] = self::weeklyWindow(User::find($agencyId), $now);
-                if ($now->lt($opens) || StockCount::where('warehouse_id', $w)->where('kind', 'weekly')->where('opens_at', $opens)->exists()) {
+                // 23/12/2026: con el inventario completo sin firmar, o firmado hoy, no se le pide otro conteo encima
+                if ($now->lt($opens) || StockCount::where('warehouse_id', $w)->where('kind', 'weekly')->where('opens_at', $opens)->exists()
+                    || StockCount::where('warehouse_id', $w)->where('kind', InventoryReset::KIND)
+                        ->where(fn ($q) => $q->whereIn('status', ['open', 'recount'])->orWhere('accepted_at', '>=', $now->copy()->startOfDay()))->exists()) {
                     continue;
                 }
                 $this->open((int) $w, 'weekly', $opens, $due);

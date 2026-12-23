@@ -653,6 +653,11 @@ class OrderController extends Controller
                 return response()->json(['status' => false, 'message' => $cancelledProblem], 403);
             }
 
+            // 23/12/2026 (dueño): nada sale a la agencia ni a la calle mientras ella no firme su inventario (Inventory\InventoryPause)
+            if ($waits = app(\App\Services\Inventory\InventoryPause::class)->blocks($order, $newStatusRaw)) {
+                return response()->json(['status' => false, 'message' => $waits], 422);
+            }
+
             // 🛡️ RESTRICCIÓN DE FLUJO POR ROL (Rule Enforcement)
             $userRole = Auth::user()->role?->description;
             // Roles exentos de validación de flujo
@@ -2331,6 +2336,10 @@ class OrderController extends Controller
         // pedidos-6: en "Nuevo" ella no lo ve; pasa a "Asignado a vendedor" también si se elige la misma vendedora
         // (con otra, también lo hace OrderStateObserver)
         $wasNew = $order->status?->description === OrderStatus::NUEVO;
+        // 23/12/2026 (dueño): ningún pedido pasa a una vendedora mientras la agencia de su ciudad no firme su inventario
+        if ($wasNew && !$order->agent_id && ($waits = app(\App\Services\Inventory\InventoryPause::class)->orderStop($order))) {
+            return response()->json(['status' => false, 'message' => "Todavía no se puede asignar: {$waits}. Cuando lo firme, se reparte solo."], 422);
+        }
         $order->agent_id = $agent->id;
         if ($wasNew && ($assigned = Status::where('description', OrderStatus::ASIGNADO_VENDEDOR)->value('id'))) {
             $order->status_id = $assigned;

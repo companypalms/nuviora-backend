@@ -94,6 +94,11 @@ final class OrderStateRules
         return $nuevo ? Order::where('status_id', $nuevo)->whereNotNull('agent_id')->count() : 0;
     }
 
+    public static function newStatusId(): ?int
+    {
+        return self::newAndAssigned()['nuevo'];
+    }
+
     /**
      * Los ids de "Nuevo" y "Asignado a vendedor", una vez (once: las pruebas lo vacían entre caso y caso, y cada archivo
      * de prueba siembra los estados con sus propios ids).

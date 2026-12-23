@@ -606,7 +606,7 @@ class ExternalWhatsAppController extends Controller
                 'is_working' => $agency->agency_is_working !== false,
                 'works_now' => app(WorkingHours::class)->agencyWorks($agency),
                 // 1 = lunes … 7 = domingo: [desde, hasta] o null (ese día no trabaja); null entero = sin horario
-                'schedule' => WorkingHours::weekSchedule($agency),
+                'schedule' => app(\App\Services\Inventory\InventoryPause::class)->schedule($order, $agency),
                 'hours_label' => WorkingHours::agencyHoursLabel($agency),
             ] : null,
             'rates' => [

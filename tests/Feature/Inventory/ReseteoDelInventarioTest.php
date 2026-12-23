@@ -245,3 +245,18 @@ it('no se firma con piezas de motorizados sin contestar, y la ventana de la mañ
     app(CustodyCases::class)->answer(CustodyCase::first(), false, false, array_key_first(CustodyCases::REASONS), 'x', 4);
     expect(app(StockCounts::class)->submit($count, $rows, 4, null)->status)->not->toBe('open');
 });
+
+it('ningún otro conteo borra el inventario sin firmar: ni el del sábado, ni el pedido, ni uno parcial del dueño', function () {
+    $counts = app(StockCounts::class);
+    $open = fn (int $w) => $counts->open($w, 'reset', now()->subHours(3), now()->subHour(), [50]);
+    $reset = $open(2);
+    $counts->tick(); // sábado 19:30: la hora del conteo de la semana
+    expect($reset->fresh()->status)->toBe('open')->and(StockCount::where('warehouse_id', 2)->where('kind', 'weekly')->exists())->toBeFalse()
+        ->and(StockCount::where('warehouse_id', 3)->where('kind', 'weekly')->exists())->toBeTrue();
+    expect($counts->requestSpot(2, [50, 60], 'x')->id)->toBe($reset->id)->and($reset->lines()->where('product_id', 60)->count())->toBe(2);
+    $counts->ownerEntry(2, [['product_id' => 50, 'variant_id' => null, 'quantity' => 20]], 'x', 1);
+    expect($reset->fresh()->status)->toBe('open');
+    // El dueño anotó todo lo que faltaba: la ciudad ya no espera
+    $counts->ownerEntry(2, [['product_id' => 50, 'variant_id' => null, 'quantity' => 20], ['product_id' => 60, 'variant_id' => 601, 'quantity' => 5], ['product_id' => 60, 'variant_id' => 602, 'quantity' => 5]], 'x', 1);
+    expect($reset->fresh()->status)->toBe('cancelled')->and(app(\App\Services\Inventory\InventoryPause::class)->agencies())->toBe([]);
+});

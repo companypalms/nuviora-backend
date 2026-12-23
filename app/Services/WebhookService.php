@@ -28,6 +28,11 @@ class WebhookService
      */
     public function trigger(string $eventType, $data)
     {
+        // 23/12/2026 (dueño): mientras la agencia no firme su inventario, n8n no se entera de lo que le escribe al cliente; se le avisa al firmar
+        if ($eventType === 'order.status_changed' && $data instanceof Order && app(\App\Services\Inventory\InventoryPause::class)->holdWebhook($data)) {
+            return;
+        }
+
         $webhooks = Webhook::where('event_type', $eventType)
             ->where('is_active', true)
             ->get();

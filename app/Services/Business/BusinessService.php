@@ -764,6 +764,12 @@ class BusinessService
                     
                 $updatedCount = 0;
                 foreach ($ordersToUpdate as $order) {
+                    // 23/12/2026 (dueño): su agencia no ha firmado el inventario: sigue programado, sin vendedora y sin mensaje, y
+                    // queda anotado; pasa cuando firme (WorkingHours::release)
+                    if (app(\App\Services\Inventory\InventoryPause::class)->orderStop($order) !== null) {
+                        app(\App\Services\Agencies\WorkingHours::class)->holdIfStopped($order);
+                        continue;
+                    }
                     // Un choque con otra escritura se reintenta; si igual falla, se sigue con las demás
                     try {
                         \App\Support\DbRetry::onConflict(fn () => $order->update([

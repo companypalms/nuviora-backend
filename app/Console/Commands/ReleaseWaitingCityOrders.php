@@ -18,6 +18,11 @@ class ReleaseWaitingCityOrders extends Command
 
     public function handle(WorkingHours $hours): int
     {
+        // 23/12/2026 (dueño): primero se avisa a n8n de los que esperaban la firma del inventario («Nuevo»), y después se reparten
+        $told = app(\App\Services\Inventory\InventoryPause::class)->release();
+        if ($told > 0) {
+            Log::info("agencies:release-waiting: {$told} avisos a n8n al firmar la agencia su inventario.");
+        }
         $released = $hours->release();
         if ($released > 0) {
             Log::info("agencies:release-waiting: {$released} órdenes repartidas al volver a trabajar su ciudad.");
