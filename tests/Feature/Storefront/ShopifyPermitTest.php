@@ -242,6 +242,21 @@ describe('La pantalla', function () {
         permisoGuardar($this)->assertOk()->assertJsonPath('permits.0.state', 'untested');
     });
 
+    it('la que ya sirve no se pierde: si la nueva no se puede probar, queda la de antes', function () {
+        permisoGuardar($this)->assertOk();
+        $this->acepta['nuviora.shop'] = permisoFirma('nueva')[1];
+        $this->pagina = 503;
+        expect(permisoGuardar($this, 'nueva', vence: '2027-06-01 09:00:00')->assertStatus(422)->json('message'))->toContain('No la guardé todavía')->toContain('La que tenías sigue puesta.');
+        expect(app(ShopifyPermit::class)->panel()[0]['expires_on'])->toBe('2027-03-14');
+        $this->pagina = 200;
+        permisoGuardar($this, 'nueva', vence: '2027-06-01 09:00:00')->assertOk()->assertJsonPath('permits.0.expires_on', '2027-06-01');
+    });
+
+    it('si el dominio manda a otro, no la guarda y dice para cuál crearla', function () {
+        $this->manda = [PERMISO_LANDING => 'https://www.nuviora.shop/products/comprimax'];
+        expect(permisoGuardar($this)->assertStatus(422)->json('message'))->toContain('crea la firma para www.nuviora.shop');
+    });
+
     it('solo acepta dominios de tus anuncios o de «Direcciones de tu tienda»', function () {
         permisoGuardar($this, 'buena', 'otra-pagina.com')->assertStatus(422)->assertJsonPath('message', 'Ese dominio no es de tus anuncios ni está en «Direcciones de tu tienda».');
         $this->putJson('/api/store-form/shopify-permit', ['host' => 'nuviora.shop'])->assertStatus(422);

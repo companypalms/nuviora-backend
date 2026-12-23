@@ -183,7 +183,8 @@ class ShopifyPermit
     }
 
     /**
-     * Guarda la firma de un dominio. Antes la prueba: si Shopify no la acepta, no se guarda y queda la que estaba.
+     * Guarda la firma de un dominio. Antes la prueba: si Shopify no la acepta, no se guarda. La que ya sirve solo se cambia por una que
+     * abrió: si ahora no se puede probar, queda la de antes.
      *
      * @return array{error: ?string, message: string}
      */
@@ -200,9 +201,16 @@ class ShopifyPermit
         }
         $probe = $this->probe($host, $new);
         $had = $this->state($host);
+        $kept = in_array($had, ['none', 'expired'], true) ? '' : ' La que tenías sigue puesta.';
         if ($probe['result'] === 'refused') {
             return ['error' => "Shopify no aceptó esa firma, así que no la guardé. Mira que sea para {$host} (con y sin «www.» son distintas) y que los dos valores sean de la misma firma."
-                . (in_array($had, ['none', 'expired'], true) ? '' : ' La que tenías sigue puesta.'), 'message' => ''];
+                . $kept, 'message' => ''];
+        }
+        if ($probe['result'] === 'moved') {
+            return ['error' => "No la guardé: {$probe['message']}" . $kept, 'message' => ''];
+        }
+        if (in_array($had, ['ok', 'untested'], true) && !in_array($probe['result'], ['works', 'open'], true)) {
+            return ['error' => "No la guardé todavía. {$probe['message']}{$kept}", 'message' => ''];
         }
         $before = $this->all()[$host] ?? null;
         DB::transaction(function () use ($host, $new) {
