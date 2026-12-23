@@ -563,3 +563,15 @@ it('pedidos-8: el roster que se guardó después del cierre se respeta, y un cie
         ->and(marca222($p['D']))->toMatchArray(['status' => 'Reprogramado para hoy', 'agent_id' => 8])
         ->and($p['D']->fresh()->scheduled_for->toDateTimeString())->toBe('2026-12-14 09:00:00');
 });
+
+it('pregunta 124: si un choque deshace la reapertura entera, se ve el error y no «N pedidos volvieron»', function () {
+    $p = jornadaP8();
+    cerrarPorErrorP8();
+    $pdo = new PDOException('SQLSTATE[40001]: 1213 Deadlock found when trying to get lock');
+    $pdo->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock'];
+    Order::updating(fn () => throw new Illuminate\Database\QueryException('mysql', 'update', [], $pdo));
+
+    reabrirP8($this)->assertStatus(500);
+    expect(BusinessDay::where('shop_id', 1)->first()->close_at)->not->toBeNull()
+        ->and(marca222($p['A'])['status'])->toBe('Nuevo');
+});

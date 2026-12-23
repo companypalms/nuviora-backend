@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\Status;
 use App\Models\User;
+use App\Support\DbRetry;
 use DomainException;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -175,6 +176,9 @@ class AgencyTrips
         try {
             return app(\App\Services\Delivery\DeliveryRoutes::class)->refresh($order, 'carrera')?->id;
         } catch (\Throwable $e) {
+            if (DbRetry::undidTransaction($e)) {
+                throw $e;
+            }
             report($e);
             return null;
         }

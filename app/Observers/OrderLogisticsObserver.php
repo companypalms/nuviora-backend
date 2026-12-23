@@ -9,6 +9,7 @@ use App\Models\Status;
 use App\Services\Agencies\AgencyTrips;
 use App\Services\Agencies\CourierRuns;
 use App\Services\Inventory\OrderStock;
+use App\Support\DbRetry;
 use Illuminate\Support\Facades\Auth;
 
 /**
@@ -46,6 +47,9 @@ class OrderLogisticsObserver
         try {
             $fn();
         } catch (\Throwable $e) {
+            if (DbRetry::undidTransaction($e)) {
+                throw $e; // el cambio de la orden también se deshizo
+            }
             report($e);
             try {
                 OrderActivityLog::create([

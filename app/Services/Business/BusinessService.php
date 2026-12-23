@@ -411,6 +411,9 @@ class BusinessService
                     // Cada pedido en su propio punto de guardado: si uno falla a mitad, no queda a medias y los demás siguen
                     [$outcome, $wasCancelled] = DB::transaction(fn () => $this->restoreOne($log, $st, $closedAt, $userId));
                 } catch (\Throwable $e) {
+                    if (\App\Support\DbRetry::undidTransaction($e)) {
+                        throw $e; // el choque deshizo la reapertura entera: que se vea el error y se repita, no «N pedidos devueltos»
+                    }
                     report($e);
                     [$outcome, $wasCancelled] = ['skipped', false];
                 }
