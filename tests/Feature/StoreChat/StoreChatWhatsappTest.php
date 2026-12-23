@@ -298,8 +298,8 @@ describe('Lo que no lleva plantilla', function () {
         expect($note)->order_id->toBe(71)
             ->and($note->message)->toBe('💬 El cliente preguntó en el chat de la página de Solo Brillo®: «¿Sirve para baño?». El chat no supo '
                 . 'responderle y le dijo que le escribimos por WhatsApp: le escribe la vendedora del pedido.');
-        // el «Historial» del panel (OrderUpdatesList.tsx) esconde las notas que dicen «AUTOMÁTICO» o empiezan con uno de estos
-        // emojis: la de la duda tiene que verse (Fallas viejas 17/12, 1)
+        // el «Historial» del panel (orderNotes.ts) esconde las notas que empiezan con «AUTOMÁTICO:» (después del emoji) o con uno de
+        // estos emojis: la de la duda tiene que verse (Fallas viejas 17/12, 1)
         $hidden = ['➕', '🗑️', '🛠️', '🚨', '✅', '⚠️', '🚛', '📦', '🔔', '📅', '🕒', '⏳'];
         expect(mb_strtoupper($note->message))->not->toContain('AUTOMÁTICO')
             ->and(collect($hidden)->contains(fn ($e) => str_starts_with(trim($note->message), $e)))->toBeFalse();

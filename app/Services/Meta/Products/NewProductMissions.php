@@ -113,11 +113,11 @@ class NewProductMissions
         // Fallas viejas 17/12, 2: si su producto dejó de estar activo (en pausa, en liquidación o abandonado) antes de lanzarse,
         // la misión lo suelta y vuelve a elegir, como cuando se saca de la cola (ProductQueue::left): la estrategia y los
         // creativos se vuelven a marcar solos con el nuevo; lo que marcó el dueño (buscar y la landing) se queda.
-        // Revisión: «ya se lanzó» es también lo que la misión usa más abajo para darse por publicada (sus batches en «testing» o
-        // «tested»): la campaña puede no tener todavía su producto en meta_campaigns. Con eso no lo suelta y se cierra publicada.
+        // Revisión: «ya se lanzó» es también tener algún batch de su ronda en Meta («testing» o «tested»), aunque le falte otro: la
+        // campaña puede no tener todavía su producto en meta_campaigns.
         if ($m->product_id !== null && $m->status === 'open' && $m->publish_done_at === null
             && ProductModes::modeOf((int) $m->product_id) !== 'normal' && !DB::table('meta_campaigns')->where('product_id', $m->product_id)->exists()
-            && !array_intersect($this->batchStatuses((int) $m->product_id), ['testing', 'tested'])) {
+            && !$this->inMeta((int) $m->product_id)) {
             $m->forceFill(['product_id' => null, 'strategy_done_at' => null, 'creatives_done_at' => null])->save();
         }
         $changes = [];
@@ -264,6 +264,14 @@ class NewProductMissions
         }
 
         return CreativeBatch::whereIn('id', $ids)->pluck('status')->all();
+    }
+
+    /** ¿Algún batch de su ronda de testeo ya está en Meta? No pide que estén todos los lugares de la ronda (batchStatuses sí). */
+    private function inMeta(int $productId): bool
+    {
+        $round = (int) ProductProfile::where('product_id', $productId)->value('testing_round');
+
+        return $round > 0 && CreativeBatch::where('product_id', $productId)->where('testing_round', $round)->whereIn('status', ['testing', 'tested'])->exists();
     }
 
     private function name(?int $productId): ?string

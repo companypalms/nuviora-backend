@@ -373,6 +373,20 @@ describe('La misión semanal usa la cola', function () {
         $m->refresh();
         expect($m->product_id)->toBe(30)->and($m->status)->toBe('done')->and($m->publish_done_at)->not->toBeNull();
     });
+
+    it('con un solo batch en testeo y el otro descartado tampoco lo suelta: ya está en Meta', function () {
+        productoTaller154(30, 'Releev', ['bank', 'bank']);
+        productoTaller154(31, 'Glowmax', ['bank', 'bank']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30);
+        DB::table('creative_batches')->where('number', 300)->update(['status' => 'testing']);
+        DB::table('creative_batches')->where('number', 301)->update(['status' => 'discarded']);
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'paused']);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30)->and($m->status)->toBe('open');
+    });
 });
 
 // .177 (dueño, 2026-11-26): "necesito que a él le aparezcan todos los productos que vamos a montar… le debe aparecer por
