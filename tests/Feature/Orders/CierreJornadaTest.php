@@ -180,6 +180,23 @@ it('la ruta vieja assign-agency pone la fecha de confirmación solo al pasar a �
         ->and($llamado->fresh()->received_at)->not->toBeNull();
 });
 
+// 23/12/2026: sus euros en efectivo se seguirían sin validar y se le cargarían a una agencia que nunca los cobró (dinero › 109)
+it('al pedido que ya mueve el centro logístico no se le pone agencia: ni con la ruta vieja ni con «autoasignar logística»', function () {
+    Sanctum::actingAs(PedidosBase::rol('Admin'));
+    PedidosBase::rol('Agencia', 'Rapidito', 10);
+    PedidosBase::stock(10, 50, 5);
+    DB::table('cities')->insert(['id' => 77, 'name' => 'Ciudad 77', 'agency_id' => 10]);
+    $delCentro = PedidosBase::pedidoEn('Asignar a agencia', ['agent_id' => 7, 'city_id' => 77, 'agency_id' => null]);
+    PedidosBase::linea($delCentro, 50);
+    DB::table('logistics_orders')->insert(['order_id' => $delCentro->id, 'center_id' => 1, 'status' => 'en_ruta']);
+    $libre = PedidosBase::pedidoEn('Llamado 1', ['agent_id' => 7, 'city_id' => 77, 'agency_id' => null]);
+
+    $this->putJson("/api/orders/{$delCentro->id}/assign-agency", ['agency_id' => 10])->assertStatus(403)
+        ->assertJsonPath('message', 'Lo está manejando el centro logístico: cámbialo desde la Torre de control.');
+    $this->postJson('/api/orders/auto-assign-logistics')->assertOk()->assertJsonPath('message', 'Se han auto-asignado 1 órdenes exitosamente.');
+    expect($delCentro->fresh()->agency_id)->toBeNull()->and((int) $libre->fresh()->agency_id)->toBe(10);
+});
+
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 // pedidos-8: el aviso antes de cerrar y «Reabrir jornada» (plan-229.md, «pedidos-8»; secciones/pedidos-y-reparto › reglas
 // 17, 24 y 70). La tienda 1 abre a las 08:00 con Gigi (7) y Lola (8) en el roster y Ana (9) sacada de él. Se cierra a las

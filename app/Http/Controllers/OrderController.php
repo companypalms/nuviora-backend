@@ -806,7 +806,7 @@ class OrderController extends Controller
                 ], 422);
             }
             // Efectivo sin validar, regla 106 (revisión; dueño 17/12/2026: «sí debe pedir comprobante… la agencia debe montar el
-            // comprobante»): en un pedido pagado solo en dólares y/o bolívares en efectivo la revisión ya no frena, así que la foto
+            // comprobante»): en un pedido pagado solo en efectivo (cashOnly) la revisión ya no frena, así que la foto
             // tiene que ser nueva: subida después del último cambio de pagos (no vale la de la vendedora ni la del formulario)
             $cashOnly = \App\Services\Payments\ReceiptChecker::cashOnly($order);
             if ($cashOnly && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
@@ -2356,7 +2356,8 @@ class OrderController extends Controller
         ]);
 
         // .149: la misma regla que "Cambiar ciudad o agencia" (antes cualquier vendedora con acceso al pedido)
-        if ($stop = OrderRelocation::stop(OrderRelocation::who(Auth::user(), $order), $order->status?->description, !$order->agency_id)) {
+        if ($stop = OrderRelocation::stop(OrderRelocation::who(Auth::user(), $order), $order->status?->description, !$order->agency_id)
+            ?? app(OrderRelocation::class)->centerStop($order)) {
             return response()->json(['status' => false, 'message' => $stop], 403);
         }
 
@@ -3948,7 +3949,8 @@ class OrderController extends Controller
                 }
             }
             
-            if ($cityId && isset($cities[$cityId])) {
+            // El que ya mueve el centro logístico lo lleva un repartidor propio: no se le pone agencia (como al pasar a «En ruta»)
+            if ($cityId && isset($cities[$cityId]) && !app(\App\Services\Logistics\LogisticsOrders::class)->active($order)) {
                 // Asignar el agency_id configurado en la ciudad/provincia
                 $order->agency_id = $cities[$cityId]->agency_id;
                 $order->save();

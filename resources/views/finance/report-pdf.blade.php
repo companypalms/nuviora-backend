@@ -185,7 +185,7 @@
 
 <div class="avoid">
 <h2>Liquidez</h2>
-<p class="muted" style="margin: 0 0 4px;">Foto de la caja al generar el reporte. Los Bs se pasan a USD con la tasa de Binance{{ !empty($cash['binance_rate']) ? ' (Bs ' . number_format($cash['binance_rate'], 2, ',', '.') . ')' : '' }}: es aproximado.</p>
+<p class="muted" style="margin: 0 0 4px;">Foto de la caja al generar el reporte. Los Bs se pasan a USD con la tasa de Binance{{ !empty($cash['binance_rate']) ? ' (Bs ' . number_format($cash['binance_rate'], 2, ',', '.') . ')' : '' }} y los euros con la del BCV: es aproximado.</p>
 <table class="kpis">
     <tr>
         <td><div class="kpi"><div class="label">Caja disponible</div><div class="value">≈ {{ $money($cash['available_usd'] ?? null) }}</div></div></td>

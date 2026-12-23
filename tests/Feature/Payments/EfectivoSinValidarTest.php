@@ -15,7 +15,7 @@ use Tests\Support\PedidosBase;
 
 // Efectivo sin validar, paso 1 (dueño, 17/12/2026: «solo los pedidos que sean en dólares en efectivo o en bolívares en efectivo,
 // no me pida la validación del comprobante… sí debe pedir comprobante… nada de truquitos»; la ficha
-// guias/trabajo/PLAN-EFECTIVO-SIN-VALIDAR.md, con sus respuestas de las 19:45: 2, 3 y 4 las recomendadas, los euros fuera).
+// guias/trabajo/PLAN-EFECTIVO-SIN-VALIDAR.md, con sus respuestas de las 19:45: 2, 3 y 4 las recomendadas). 23/12/2026: los euros de un pedido con agencia, también.
 // Cada truco de la ficha tiene aquí su prueba. En la base en memoria; OpenAI no se llama (las lecturas se guardan a mano) y los
 // candados que esperan no esperan de verdad (Sleep::fake, con el reloj).
 
@@ -362,8 +362,8 @@ describe('regla 106: un pedido solo en dólares y/o bolívares en efectivo no te
         entregarEsv($this, $order)->assertStatus(422)->assertJson(['message' => 'No se puede marcar como entregado sin un comprobante de pago']);
     });
 
-    it('no son solo efectivo y siguen como hoy: euros (pregunta 1), mixto (pregunta 4), un método raro y sin pagos', function (array $payments) {
-        $order = efectivoEsv($payments);
+    it('no son solo efectivo y siguen como hoy: euros sin agencia, mixto (pregunta 4), un método raro y sin pagos', function (array $payments, array $extra = []) {
+        $order = efectivoEsv($payments, $extra);
         $check = CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
 
         expect(App\Services\Payments\ReceiptChecker::cashOnly($order))->toBeFalse()
@@ -373,16 +373,17 @@ describe('regla 106: un pedido solo en dólares y/o bolívares en efectivo no te
         $r = entregarEsv($this, $order)->assertStatus(422);
         expect($r->json('receipt_check_block'))->toBeTrue();
     })->with([
-        'solo euros' => [['EUROS_EFECTIVO' => 20]],
-        'dólares y euros' => [['DOLARES_EFECTIVO' => 10, 'EUROS_EFECTIVO' => 10]],
+        'solo euros, de un repartidor propio' => [['EUROS_EFECTIVO' => 20], ['agency_id' => null]],
+        'dólares y euros, de un repartidor propio' => [['DOLARES_EFECTIVO' => 10, 'EUROS_EFECTIVO' => 10], ['agency_id' => null]],
+        'euros y pago móvil, con agencia' => [['EUROS_EFECTIVO' => 10, 'PAGOMOVIL' => 10]],
         'mixto con pago móvil' => [['DOLARES_EFECTIVO' => 10, 'PAGOMOVIL' => 10]],
         'método raro' => [['EFECTIVO_USD' => 20]],
         'en minúsculas' => [['dolares_efectivo' => 20]],
         'sin pagos' => [[]],
     ]);
 
-    it('la regla en PHP (cashOnly) y la de la consulta de la cola (whereNotCashOnly) dicen lo mismo', function (array $payments, bool $cashOnly) {
-        $order = efectivoEsv($payments);
+    it('la regla en PHP (cashOnly) y la de la consulta de la cola (whereNotCashOnly) dicen lo mismo', function (array $payments, bool $cashOnly, array $extra = []) {
+        $order = efectivoEsv($payments, $extra);
         $notInQuery = App\Services\Payments\ReceiptChecker::whereNotCashOnly(Order::whereKey($order->id))->exists();
 
         expect(App\Services\Payments\ReceiptChecker::cashOnly($order))->toBe($cashOnly)
@@ -391,8 +392,13 @@ describe('regla 106: un pedido solo en dólares y/o bolívares en efectivo no te
         'solo dólares' => [['DOLARES_EFECTIVO' => 20], true],
         'solo bolívares' => [['BOLIVARES_EFECTIVO' => 20], true],
         'los dos' => [['DOLARES_EFECTIVO' => 10, 'BOLIVARES_EFECTIVO' => 10], true],
-        'con euros' => [['DOLARES_EFECTIVO' => 10, 'EUROS_EFECTIVO' => 10], false],
-        'solo euros' => [['EUROS_EFECTIVO' => 20], false],
+        'con euros, con agencia' => [['DOLARES_EFECTIVO' => 10, 'EUROS_EFECTIVO' => 10], true],
+        'solo euros, con agencia' => [['EUROS_EFECTIVO' => 20], true],
+        'con euros, sin agencia' => [['DOLARES_EFECTIVO' => 10, 'EUROS_EFECTIVO' => 10], false, ['agency_id' => null]],
+        'solo euros, sin agencia' => [['EUROS_EFECTIVO' => 20], false, ['agency_id' => null]],
+        'solo dólares, sin agencia' => [['DOLARES_EFECTIVO' => 20], true, ['agency_id' => null]],
+        'euros con algo digital, con agencia' => [['EUROS_EFECTIVO' => 10, 'ZELLE' => 10], false],
+        'euros en minúsculas, con agencia' => [['euros_efectivo' => 20], false],
         'con algo digital' => [['BOLIVARES_EFECTIVO' => 10, 'ZELLE' => 10], false],
         'solo digital' => [['PAGOMOVIL' => 20], false],
         'un método raro' => [['EFECTIVO_USD' => 20], false],
@@ -400,6 +406,26 @@ describe('regla 106: un pedido solo en dólares y/o bolívares en efectivo no te
         'con un espacio' => [['DOLARES_EFECTIVO ' => 20], false],
         'sin pagos' => [[], false],
     ]);
+
+    it('solo en euros, con agencia: no pasa por «Por aprobar», pide la foto nueva y se entrega; si se le quita la agencia, se valida', function () {
+        $order = efectivoEsv(['EUROS_EFECTIVO' => 20]);
+        Sanctum::actingAs($this->agencia);
+        expect(entregarEsv($this, $order)->assertStatus(422)->json('receipt_check_block'))->toBeNull(); // sin foto
+
+        $check = CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
+        $queue = fn () => app(App\Services\Payments\ApprovalQueues::class)->receipts()->pluck('id')->all();
+        expect($queue())->toBe([]);
+        DB::table('orders')->where('id', $order->id)->update(['agency_id' => null]);
+        expect($queue())->toBe([$check->id]);
+        DB::table('orders')->where('id', $order->id)->update(['agency_id' => 20]);
+
+        entregarEsv($this, $order)->assertOk();
+    });
+
+    it('la nota «antes/ahora» dice los euros en euros', function () {
+        expect(App\Services\Payments\ReceiptChecker::paymentsText([['method' => 'EUROS_EFECTIVO', 'amount' => 25], ['method' => 'DOLARES_EFECTIVO', 'amount' => 15]]))
+            ->toBe('Euros efectivo €25,00 + Dólares efectivo $15,00');
+    });
 
     it('el truco sin aprobación: efectivo con una foto cualquiera y después pago móvil: vuelve a frenar y a la cola (truco 2)', function () {
         $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
@@ -442,7 +468,7 @@ describe('regla 106: un pedido solo en dólares y/o bolívares en efectivo no te
     it('en MySQL la cola compara exacto con CAST(… AS BINARY), no con «BINARY columna» (obsoleto); en SQLite, la columna', function () {
         // las pruebas corren en SQLite: esto revisa la consulta que se manda a MySQL, sin conectarse
         $sql = fn (string $connection) => App\Services\Payments\ReceiptChecker::whereNotCashOnly(Order::on($connection))->toSql();
-        expect($sql('mysql'))->toContain('CAST(order_payments.method AS BINARY) NOT IN (?, ?)')->not->toContain('BINARY order_payments')
+        expect($sql('mysql'))->toContain('CAST(order_payments.method AS BINARY) NOT IN (?, ?)', 'CAST(order_payments.method AS BINARY) <> ?')->not->toContain('BINARY order_payments')
             ->and($sql(config('database.default')))->toContain('order_payments.method NOT IN (?, ?)')->not->toContain('BINARY');
     });
 
@@ -702,7 +728,7 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
     })->with([
         'como llegó del formulario' => [[]],
         'mixto' => [[['method' => 'PAGOMOVIL', 'amount' => 10], ['method' => 'DOLARES_EFECTIVO', 'amount' => 10]]],
-        'en euros' => [[['method' => 'EUROS_EFECTIVO', 'amount' => 20]]],
+        'en euros y pago móvil' => [[['method' => 'PAGOMOVIL', 'amount' => 10], ['method' => 'EUROS_EFECTIVO', 'amount' => 10]]],
     ]);
 
     it('pasado a dólares en efectivo: el teléfono se descarta, queda «antes/ahora» sin el número, y ni el capture del cliente ni su reenvío sirven para entregar', function () {
@@ -793,7 +819,8 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
         Sanctum::actingAs($this->gigi);
         $order = ($this->web)();
         foreach ([[['method' => 'PAGOMOVIL', 'amount' => 20]], [['method' => 'ZELLE', 'amount' => 20]],
-            [['method' => 'PAGOMOVIL', 'amount' => 15], ['method' => 'DOLARES_EFECTIVO', 'amount' => 5]]] as $payments) {
+            [['method' => 'PAGOMOVIL', 'amount' => 15], ['method' => 'DOLARES_EFECTIVO', 'amount' => 5]],
+            [['method' => 'PAGOMOVIL', 'amount' => 15], ['method' => 'EUROS_EFECTIVO', 'amount' => 5]]] as $payments) {
             ($this->pagar)($order, $payments)->assertOk();
             expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
         }

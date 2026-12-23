@@ -214,7 +214,7 @@ describe('El efectivo de las agencias (como Liquidación de Agencias)', function
                 'total_change_ves' => 100, 'balance_usd' => 45, 'balance_ves' => 900, 'count_trips' => 3, 'total_shipping_cost' => 9,
                 'order_details' => [['order_id' => 1], ['order_id' => 2]]]),
             $agencia(8, 'Centro', ['count_delivered' => 4, 'total_collected_usd' => 120, 'balance_usd' => 120, 'order_details' => [['order_id' => 3]]]),
-        ], [], [
+        ], [
             ['agency_id' => 8, 'currency' => 'USD', 'balance' => 80.5],
             ['agency_id' => 8, 'currency' => 'VES', 'balance' => 1200],
             ['agency_id' => 7, 'currency' => 'VES', 'balance' => 0],
@@ -235,23 +235,26 @@ describe('El efectivo de las agencias (como Liquidación de Agencias)', function
         expect($s['total'])->toMatchArray(['entregadas' => 6, 'saldo_del_periodo' => '$165,00 y Bs 900,00', 'carreras' => 3]);
         expect($s['today'])->toBe(['todas_las_agencias' => '$80,50 y Bs 1.200,00', 'repartidores_propios' => '$85,00']);
         expect($s['rows'][0])->toMatchArray(['name' => 'Centro', 'group' => 'Hoy tiene $80,50 y Bs 1.200,00']);
-        expect($s['rows'][1]['values'])->toBe(['delivered' => 2, 'usd' => 45.0, 'ves' => 900.0, 'trips' => 9.0]);
+        expect($s['rows'][1]['values'])->toBe(['delivered' => 2, 'usd' => 45.0, 'ves' => 900.0, 'eur' => 0.0, 'trips' => 9.0]);
     });
 
-    it('los euros en efectivo van aparte, con su aviso, y sin ellos no se mencionan', function () use ($agencia) {
+    it('los euros van aparte y en euros, y sin ellos no se mencionan', function () use ($agencia) {
         $s = AgencyCashTool::summarize([
-            $agencia(7, 'Rápido', ['count_delivered' => 2, 'order_details' => [['order_id' => 1], ['order_id' => 2]]]),
-            $agencia(8, 'Centro', ['count_delivered' => 1, 'order_details' => [['order_id' => 3]]]),
-        ], [2 => 20.0, 9 => 99.0], []);
+            $agencia(8, 'Centro', ['count_delivered' => 1]),
+            $agencia(7, 'Rápido', ['count_delivered' => 2, 'total_collected_eur' => 20, 'balance_eur' => 20]),
+        ], [['agency_id' => 7, 'currency' => 'EUR', 'balance' => 20]]);
 
-        expect($s['agencies'][0]['euros_en_efectivo'])->toStartWith('$20,00 registrados como "Euros efectivo"');
-        expect($s['agencies'][1])->not->toHaveKey('euros_en_efectivo');
-        expect($s['total']['euros_en_efectivo'])->toStartWith('$20,00');
-        expect($s['today'])->toBe([]);
+        // la que solo tiene euros va primero que la que no tiene nada, y no sale en cero
+        expect($s['agencies'][0])->toMatchArray(['agencia' => 'Rápido', 'efectivo_cobrado' => '$0,00, Bs 0,00 y €20,00',
+            'saldo_del_periodo' => '$0,00, Bs 0,00 y €20,00', 'tiene_hoy_sin_entregar' => '€20,00']);
+        expect($s['agencies'][1]['saldo_del_periodo'])->toBe('$0,00 y Bs 0,00');
+        expect($s['total']['saldo_del_periodo'])->toBe('$0,00, Bs 0,00 y €20,00');
+        expect($s['rows'][0]['values']['eur'])->toBe(20.0);
+        expect($s['today'])->toBe(['todas_las_agencias' => '€20,00']);
     });
 
     it('sin agencias en esas fechas, nada que mostrar', function () {
-        expect(AgencyCashTool::summarize([], [], []))->toBe(['agencies' => [], 'total' => ['entregadas' => 0, 'efectivo_cobrado' => '$0,00 y Bs 0,00',
+        expect(AgencyCashTool::summarize([], []))->toBe(['agencies' => [], 'total' => ['entregadas' => 0, 'efectivo_cobrado' => '$0,00 y Bs 0,00',
             'vueltos_que_dieron' => '$0,00 y Bs 0,00', 'saldo_del_periodo' => '$0,00 y Bs 0,00'], 'rows' => [], 'today' => []]);
     });
 });

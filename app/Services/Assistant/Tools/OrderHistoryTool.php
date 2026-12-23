@@ -63,7 +63,7 @@ class OrderHistoryTool implements Tool
             'cancelada' => self::date($order->cancelled_at),
             'programada_para' => self::date($order->scheduled_for),
             'novedad' => $order->novedad_type ? trim($order->novedad_type . ': ' . Present::mask((string) $order->novedad_description)) : null,
-            'pagos' => $order->payments->map(fn ($p) => "{$p->method}: " . Present::value((float) $p->amount, 'money'))->all() ?: null,
+            'pagos' => $order->payments->map(fn ($p) => "{$p->method}: " . ($p->method === 'EUROS_EFECTIVO' ? '€' . number_format((float) $p->amount, 2, ',', '.') : Present::value((float) $p->amount, 'money')))->all() ?: null,
             'motivo_de_cancelacion' => ($c = $order->cancellations->first())
                 ? LossRules::reasonLabel($c->category ?: 'sin_lista') . ($c->reason ? ' — ' . mb_strimwidth(Present::mask((string) $c->reason), 0, 300, '…') : '')
                 : null,

@@ -325,7 +325,7 @@ class FinanceCashController extends Controller
     {
         abort_unless($agency->role?->description === 'Agencia', 404);
         $data = $request->validate([
-            'currency' => ['required', Rule::in(['USD', 'VES'])],
+            'currency' => ['required', Rule::in(['USD', 'VES', 'EUR'])],
             'occurred_on' => 'required|date|before_or_equal:today',
             'delivered' => 'nullable|numeric|min:0|max:9999999999',
             'to_account_id' => 'nullable|integer|exists:financial_accounts,id',
@@ -434,6 +434,9 @@ class FinanceCashController extends Controller
             'amount' => 'nullable|numeric|min:0.01|max:9999999999',
         ], ['financial_account_id.required' => 'Elige la cuenta de donde salió.']);
         $account = FinancialAccount::findOrFail($data['financial_account_id']);
+        if (!in_array($account->currency, CashLedger::OUT_CURRENCIES, true)) {
+            return response()->json(['message' => 'Un reembolso sale de una cuenta en dólares, USDT o bolívares, no en euros.'], 422);
+        }
         CashLedger::assertAccount($account->id, $account->currency, $refund->refunded_at->toDateString());
 
         $before = ['account' => $refund->financial_account_id, 'amount' => $refund->amount, 'currency' => $refund->currency];
