@@ -49,9 +49,10 @@ class EditorGame
 
     /**
      * Racha a tiempo de un editor: cada día en que vencía algo suyo está bien si todo lo de ese día se entregó por primera
-     * vez a tiempo. Lo que venció y no se entregó corta la racha; lo de hoy sin entregar todavía no.
+     * vez a tiempo. Lo que venció y no se entregó corta la racha; lo de hoy sin entregar todavía no. Si esa entrega se la devolvieron, el día
+     * no suma ni corta (paso 15 de PLAN-CALIDAD-DE-CREATIVOS).
      *
-     * @param list<array{due: string, delivered: ?string}> $batches due = el plazo, delivered = la primera entrega (fecha)
+     * @param list<array{due: string, delivered: ?string, returned?: bool}> $batches due = el plazo, delivered = la primera entrega (fecha), returned = se la devolvieron
      * @return array<string, bool|null>
      */
     public static function onTimeDays(array $batches, string $today): array
@@ -63,10 +64,12 @@ class EditorGame
                 continue;
             }
             $ok = $b['delivered'] !== null ? substr($b['delivered'], 0, 10) <= $due : ($due < $today ? false : null);
+            $ok = $ok === true && ($b['returned'] ?? false) ? null : $ok;
             // Un día con algo tarde queda mal; con algo de hoy todavía sin entregar, en curso (salvo que ya esté mal)
+            $before = array_key_exists($due, $days) ? $days[$due] : true;
             $days[$due] = match (true) {
-                ($days[$due] ?? true) === false || $ok === false => false,
-                ($days[$due] ?? true) === null || $ok === null => null,
+                $before === false || $ok === false => false,
+                $before === null || $ok === null => null,
                 default => true,
             };
         }
@@ -143,7 +146,11 @@ class EditorGame
     /** @return list<array{due: string, delivered: ?string}> */
     private static function dueRows($batches): array
     {
-        return $batches->map(fn ($b) => ['due' => $b->due_date->toDateString(),
+        $returned = DB::table('creative_batch_deliveries')->whereIn('creative_batch_id', $batches->pluck('id'))->where(['version' => 1, 'review' => 'returned'])->pluck('created_at', 'creative_batch_id');
+        $since = $returned->isEmpty() ? null : EditorGoals::since(); // lo de antes no se recalcula
+        $returned = $since === null ? collect() : $returned->filter(fn ($at) => (string) $at >= $since);
+
+        return $batches->map(fn ($b) => ['returned' => $returned->has($b->id), 'due' => $b->due_date->toDateString(),
             'delivered' => $b->delivered_at?->setTimezone(config('app.timezone'))->toDateString()])->values()->all();
     }
 

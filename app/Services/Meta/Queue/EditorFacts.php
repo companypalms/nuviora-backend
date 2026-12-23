@@ -51,16 +51,18 @@ class EditorFacts
             // .175: el ritmo de cada uno contra la meta (su horario, sus permisos, sus primeras entregas y sus ratos con encargo)
             'goal' => EditorTeam::goal(),
             'pace' => $this->pace($period, $editorIds),
+            // Las piezas limpias y lo que dijo que cumplía (paso 22 de PLAN-CALIDAD-DE-CREATIVOS)
+            'quality' => PieceResults::quality($period, $editorIds ?? array_column(EditorWork::editors(), 'id')),
         ];
     }
 
     /**
-     * `.175`: lo del ritmo de cada editor en el período: su horario (el de ahora), sus días de permiso, sus primeras entregas
-     * (V01) por día, de dónde a dónde fue cada batch (desde lo último entre que se lo asignaron y su entrega anterior, hasta su
+     * `.175`: lo del ritmo de cada editor en el período: su horario (el de ahora), sus días de permiso, lo que suma para la
+     * meta y lo que espera revisión por día (EditorGoals), de dónde a dónde fue cada batch (desde lo último entre que se lo asignaron y su entrega anterior, hasta su
      * primera entrega) y los ratos en que tuvo algo asignado por entregar (de la asignación a la entrega, y de una devolución a
      * la entrega siguiente). "until" es el último día ya terminado: hoy no cuenta para la meta hasta que se acabe.
      *
-     * @return array{from: string, to: string, until: string, editors: array<int, array{schedule: ?array, off: list<string>, first: array<string, int>,
+     * @return array{from: string, to: string, until: string, editors: array<int, array{schedule: ?array, off: list<string>, first: array<string, int>, waiting: array<string, int>,
      *     spans: list<array{start: string, end: string}>, busy: list<array{0: string, 1: string}>}>}
      */
     private function pace(Period $period, ?array $editorIds): array
@@ -77,8 +79,9 @@ class EditorFacts
         }
         $schedules = EditorTeam::schedules($ids);
         $off = EditorTeam::daysOff($ids, $period->start->toDateString(), $period->end->toDateString());
+        ['done' => $done, 'waiting' => $waiting] = EditorGoals::counts($ids, $period->start->toDateString(), $period->end->toDateString());
         foreach ($ids as $id) {
-            $out['editors'][$id] = ['schedule' => $schedules[$id] ?? null, 'off' => $off[$id] ?? [], 'first' => [], 'spans' => [], 'busy' => []];
+            $out['editors'][$id] = ['schedule' => $schedules[$id] ?? null, 'off' => $off[$id] ?? [], 'first' => $done[$id] ?? [], 'waiting' => $waiting[$id] ?? [], 'spans' => [], 'busy' => []];
         }
         // Las entregas (con dos semanas antes, para saber la anterior de cada una)
         $deliveries = CreativeBatchDelivery::with('batch:id,editor_id,assigned_at')->whereIn('editor_id', $ids)
@@ -89,8 +92,6 @@ class EditorFacts
             $e = (int) $d->editor_id;
             $at = $d->created_at->format($fmt);
             if ((int) $d->version === 1 && $at >= $from) {
-                $day = substr($at, 0, 10);
-                $out['editors'][$e]['first'][$day] = ($out['editors'][$e]['first'][$day] ?? 0) + 1;
                 $assigned = $d->batch && (int) $d->batch->editor_id === $e && $d->batch->assigned_at ? $d->batch->assigned_at->format($fmt) : null;
                 $start = max(array_filter([$prev[$e] ?? null, $assigned !== null && $assigned < $at ? $assigned : null]) ?: [null]);
                 if ($start !== null) {

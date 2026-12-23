@@ -14,7 +14,10 @@
 
 ## La meta de cada día
 - La meta mínima es de 2 batches por día por persona, también para ti. Si el dueño la cambia, todo dice la nueva.
-- Cuenta el día en que se entrega un batch por primera vez. Las correcciones no suman otro batch.
+- Suma lo aprobado, en el día en que se entregó lo que se aprobó. Si un batch se entregó el lunes, lo devolviste y lo corrigieron el
+  martes, suma el martes. Cada batch suma una sola vez.
+- Lo que espera revisión se ve aparte ("1 en revisión") y ese día no se juzga hasta que lo revises. Por eso conviene revisar rápido.
+- Lo tuyo suma al entregar. Si el dueño te lo devuelve, deja de sumar hasta que se corrija.
 - Se mide en los días del horario de cada uno, sin los días de permiso. Sin horario no se juzga.
 - Tus editores de video no ven la meta ni cuántos llevan: la ven solo tú y el dueño. Es el mínimo, no el final del día: si
   alguien termina rápido, dale otro encargo para que siga trabajando mientras dure su horario.
@@ -62,6 +65,8 @@
   antiguo: el anuncio, el conjunto de anuncios (que dice el batch y el ángulo) y la ciudad, hasta 3 lugares, y su ángulo.
   Si el sistema no sabe dónde está en Meta, dice solo su nombre y su ángulo.
 - "Por revisar": todas las entregas que esperan. Tocar una abre la ventana de revisar.
+- "Con quién hablar": si a alguien le devuelves varias veces el mismo punto, sale aquí con su nombre y cuál es. Esa persona ya va a ver
+  un ejemplo antes de su próximo encargo: pregúntale qué se le hace difícil y toca "Ya hablé".
 - "¿Alcanza el equipo?": dice si el equipo llega a tiempo con lo que hace falta, si cada uno cumple su meta en los días
   de su horario. "De dónde sale" dice también cómo va el equipo contra la meta en las últimas 2 semanas ("entregó 30 de
   40: va al 75 % de su meta"). Si dice que falta gente aun cumpliendo la meta, hay que avisarle al dueño.
@@ -101,9 +106,10 @@
 ## Revisar una entrega
 1. En "Por revisar", toca la entrega (o "Revisar").
 2. Arriba están las piezas: gris = sin mirar, verde = está bien, amarillo = con cambios. Toca una para ir a ella.
-3. Si el editor te avisó algo de esa pieza, sale primero, en "Lo que el editor avisó": qué punto de su lista no pudo cumplir y
-   por qué, con lo más grave arriba. Las piezas con avisos lo dicen en su botón ("C0161 · 1 aviso"). Míralo y decide: "Está
-   bien" o "Cambiar algo". Avisar es lo correcto: no es una falla del editor.
+3. Si hay algo grave (el producto, algo ajeno, o una parte de AIDA que falta), sale primero, en "Decide esto primero":
+   qué es, en qué segundo y lo que contó el editor. Toca "Se queda así" o "Que lo corrija" (si el aviso lo dio el sistema, también
+   "El aviso se equivocó"). Lo demás que el editor avisó o dejó así sale abajo, en "Lo demás que quedó así", y no obliga a decidir.
+   Las piezas con avisos lo dicen en su botón ("C0161 · 1 aviso"). Avisar es lo correcto: no es una falla del editor.
 4. Debajo está "Lo que se pidió" en esa pieza: la orden en una frase, por qué y qué parte del video tenía que cambiar (en
    la barra, lo oscuro tenía que cambiar y lo gris tenía que quedar igual). Es la misma que leyó el editor. "Ver todo el
    encargo" muestra la hipótesis, el ángulo y el resto. Si se pidió un formato y el editor entregó otro, se nota: la orden
@@ -113,9 +119,22 @@
    dice) y a la derecha lo que entregó. Si el dueño escribió algo para esa pieza, también sale: arriba del video, "Lo que
    pidió el dueño en C0150", con sus motivos, su nota, su nota de voz y sus segundos. Toca un segundo (▶ 0:03) y el video
    va ahí, para comprobar que se corrigió.
-6. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido) para comparar segundo a segundo.
-7. "Está bien" pasa sola a la pieza siguiente. "Cambiar algo" abre los puntos para devolverla (abajo, en "Devolver una pieza").
-8. Al final: "Aprobar: a la banca" o "Devolver con 2 cambios".
+6. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido). "Ver solo lo que cambia" muestra en los dos solo
+   la parte que tenía que cambiar. En una pieza de hook, a la izquierda sale primero "De donde salió el hook" y, con un toque, "El
+   original". Debajo de lo entregado, "Ir a": Atención, Interés, Deseo y Llamado a comprar te llevan a cada parte.
+7. Mira la pieza completa, con sonido, a velocidad 1,5 o menos. Si algo no cumple, toca el punto (abajo, en "Devolver una pieza").
+8. Si es la primera vez que alguien usa esa referencia, compruébala: "Abrir el original" y después "Es verdad", "No es verdad" o "El
+   link no abre". Se hace una sola vez por referencia. "No es verdad" devuelve la pieza.
+9. El botón de abajo siempre dice qué sigue, y si lo tocas te lleva ahí: "Decide lo grave", "Te falta ver 0:18", "Comprueba de dónde
+   salió", "Está bien, siguiente pieza" y, al final, "Aprobar: a la banca" o "Devolver con 2 cambios".
+- En una corrección, arriba sale "Lo que se pidió cambiar", con lo de antes al lado. Solo ves las piezas que cambiaron y las que no
+  llegaste a ver completas.
+- Una pieza que ya viste completa no se te pide otra vez, aunque cierres la ventana.
+- Si el navegador no puede mostrar un video, bájalo y míralo en tu programa: el botón te deja decirlo.
+- "El sistema está aprendiendo. ¿Acertó?": son avisos en prueba. Toca "Acertó" o "Se equivocó". No frenan nada y el editor no los
+  vio. Con eso el dueño decide cuáles encender.
+- "Usar como ejemplo": si un pedazo enseña bien un punto (o enseña lo que no conviene), márcalo. Se ve cuando el dueño diga que sí,
+  sin decir de quién es.
 - Cada pieza llega con su lista hecha: la llena quien la hizo, punto por punto, antes de entregar. Lo que marcó "Cumple" lo dice
   él: la última mirada es tuya.
 - Si no sale "Lo que el editor avisó", no avisó nada (o el archivo se subió antes de que existiera la lista).
@@ -129,10 +148,12 @@
 
 ## Devolver una pieza
 1. Pausa el video donde está el problema.
-2. Toca "Cambiar algo" y después toca solo lo que no cumple. Puedes tocar varios. El segundo en que va el video se guarda solo.
+2. En "Toca solo lo que no cumple", toca el punto. Puedes tocar varios. El segundo en que va el video se guarda solo.
 3. Mira "Lo que va a leer el editor": ahí puedes tocar un segundo para volver a verlo, quitarlo, o "Agregar una nota".
    Para cambiar un segundo, quítalo, pausa el video donde es y toca "Agregar el segundo". Un punto puede tener varios.
 4. Toca "Devolver con 1 cambio" (o los que sean).
+- Para devolver también se mira la pieza completa: así lo dices todo de una sola vez. La excepción es cuando no se hizo lo que se pidió
+  o no es nuestro producto: como se rehace entera, puedes devolverla ya.
 - Arriba salen de 1 a 3 frases de lo que se pidió en esa pieza (por ejemplo "Lo demás no quedó igual"). Debajo, los mismos puntos
   que revisó el editor, dichos al revés: "No es nuestro producto", "Lento", "Tomas de relleno", "Subtítulos", "Voz", "Música"…
 - "Le falta una parte…" pregunta cuál: atención, interés, deseo o llamado a comprar.
@@ -233,9 +254,12 @@ computadora.
 - En "Mis resultados" (y el dueño en su panel), de cada uno: días con la meta cumplida, ritmo contra la meta, horas por
   batch (en horas de su horario) y horas sin encargo (horas de su horario sin nada asignado: eso es tiempo que no le
   diste trabajo, no culpa del editor). Sin horario dicen "Falta su horario". Los dos de la meta no los ven tus editores.
-- Días con la meta cumplida: de los días de trabajo que ya terminaron (sin los de permiso), en cuántos se entregó por
-  primera vez la meta o más. Hoy no cuenta hasta que termine.
-- Ritmo contra la meta: lo entregado contra la meta de los días de trabajo (100 % es justo la meta).
+- Días con la meta cumplida: de los días de trabajo que ya terminaron (sin los de permiso), en cuántos se llegó a la meta con lo
+  aprobado. Hoy no cuenta hasta que termine, ni un día con algo esperando revisión.
+- Ritmo contra la meta: lo aprobado contra la meta de los días de trabajo (100 % es justo la meta).
+- Piezas limpias: de sus piezas, cuántas se aprobaron en su primera entrega, sin nada que corregir.
+- "Le conviene cuidar": en qué punto le puedes ayudar a cada uno.
+- "Se te pasaron": piezas que aprobaste y el dueño devolvió. Míralas para la próxima revisión.
 - Racha al día: días seguidos sin entregas esperando su revisión más de 1 día. Un día sin nada para revisar no la corta.
 - Equipo a tiempo: encargos del equipo entregados por primera vez dentro del plazo, este mes.
 - Ganadores del equipo: creativos del equipo que ganaron este mes.
@@ -264,8 +288,12 @@ computadora.
   hoy para no pausarse. Si el producto está en testeo, ese batch no es de la ronda: es para esa ciudad. Si no tiene ficha, es
   una variación de un creativo que funciona: el mismo mensaje, otro comienzo u otro formato.
 - ¿Por qué no aparece "Revisar" en algo que entregué yo? Porque lo tuyo no necesita revisión: va directo a la banca.
-- ¿Qué hago con algo que me avisó el editor? Mira esa parte del video. Si se puede dejar así, "Está bien"; si no, "Cambiar algo".
-- Un editor entregó algo que no es lo que se pidió: "Cambiar algo" → "No es lo que se pidió" y una nota corta.
+- ¿Qué hago con algo que me avisó el editor? Mira esa parte del video. Si se puede dejar así, "Se queda así"; si no, "Que lo corrija".
+- Un editor entregó algo que no es lo que se pidió: toca la frase de arriba que no se cumplió (por ejemplo "Lo demás no quedó igual") y
+  deja una nota corta.
+- ¿Por qué no me deja aprobar? Lee el botón: dice qué falta (decidir algo grave, terminar de ver un video o comprobar una referencia).
+- ¿Un aviso me llegó después de entregar lo mío? Sale en "Avisos de lo que ya entregaste". Si tiene razón, toca "Hay que corregirlo": al
+  dueño le sale para devolvértelo.
 - El sistema pide un encargo que no tiene sentido: avísale al dueño; él lo puede descartar.
 - ¿Dónde está la banca? En el menú, "Banca". Ahí se cargan los batches ya hechos.
 - ¿Por qué no veo un producto nuevo en la cola? Ya salió: en "Productos" está en "En testeo" y sus encargos están en "Sin

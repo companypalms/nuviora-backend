@@ -19,8 +19,16 @@ final class PieceCatalog
         'orden' => 'Lo que se pidió', 'hook' => 'El hook', 'angulo' => 'El ángulo', 'producto' => 'El producto', 'informacion' => 'La información',
         'convence' => 'Que convenza', 'aida' => 'Las partes de AIDA', 'ajeno' => 'Logos, textos o precios', 'tomas' => 'Las tomas', 'ritmo' => 'El ritmo',
         'subtitulos' => 'Los subtítulos', 'voz' => 'La voz', 'musica' => 'La música', 'visto' => 'Verlo completo', 'legible' => 'Que se lea',
-        'limpia' => 'Que se vea limpia',
+        'limpia' => 'Que se vea limpia', 'origen' => 'De dónde salió', 'archivo' => 'El archivo',
     ];
+
+    /** La prueba de la referencia no era verdad (ReferenceProofs): no está en la checklist, sale al comprobarla. */
+    public const ORIGIN = 'origen';
+
+    public const ORIGIN_HELP = 'Abre el original y corrige desde cuándo está activo y cuántas copias tiene. O elige otra referencia.';
+
+    /** La lista corta, de quien lleva muchas limpias seguidas (PieceLessons). La última mirada va siempre. */
+    public const SHORT = ['orden', 'producto', 'convence', 'aida', 'ajeno', self::SEEN];
 
     private const PRODUCT = 'El producto es el nuestro, igual al de las fotos';
 
@@ -30,9 +38,10 @@ final class PieceCatalog
      * La lista de una pieza, en grupos.
      *
      * @param string $kind video o image (según el archivo que subió, no según lo que decía el encargo)
-     * @param array{order: ?string, angle?: ?string, style?: ?string, varies?: bool, alone?: bool, own?: bool} $c order: la clave de su
+     * @param array{order: ?string, angle?: ?string, style?: ?string, varies?: bool, alone?: bool, own?: bool, look?: bool, short?: bool} $c order: la clave de su
      *     orden (PieceOrder), null si no se le pidió nada; varies: es la variación de un creativo; alone: el encargo tiene una sola
-     *     pieza; own: la entrega el líder (no tiene a quién avisarle más que al dueño)
+     *     pieza; own: la entrega el líder (no tiene a quién avisarle más que al dueño); look: lleva la última mirada (PieceLook), que
+     *     reemplaza las partes de AIDA y «Lo vi completo»; short: la lista corta
      * @return list<array{title: ?string, points: list<array{key: string, label: string, help: string, grave: bool, reference: bool}>}>
      */
     public static function groups(string $kind, array $c): array
@@ -79,6 +88,14 @@ final class PieceCatalog
             ]],
         ];
 
+        if ($c['short'] ?? false) {
+            $groups = array_map(fn (array $g) => [$g[0], array_intersect_key($g[1], array_flip(self::SHORT))], $groups);
+        }
+        if ($c['look'] ?? false) {
+            $groups = array_map(fn (array $g) => [$g[0], array_diff_key($g[1], array_flip(PieceLook::REPLACES))], $groups);
+        }
+        $groups = array_values(array_filter($groups, fn (array $g) => $g[1] !== []));
+
         return array_map(fn (array $g) => ['title' => $g[0], 'points' => array_map(fn (string $key, array $p) => [
             'key' => $key, 'label' => $p[0], 'help' => $p[1], 'grave' => in_array($key, self::GRAVE, true),
             // Solo si salió de una referencia: con «Idea propia» no hay con qué compararlo
@@ -107,9 +124,9 @@ final class PieceCatalog
         $image = $kind === 'image';
         $key = $c['order'] ?? null;
         $angle = trim((string) ($c['angle'] ?? '')) ?: null;
-        $helps = array_column(array_merge(...array_column(self::groups($kind, $c), 'points')), 'help', 'key') + ['hook' => 'Mira solo los primeros 3 segundos. ¿Te quedarías a ver el resto?'];
+        $helps = array_column(array_merge(...array_column(self::groups($kind, ['look' => false] + $c), 'points')), 'help', 'key') + ['hook' => 'Mira solo los primeros 3 segundos. ¿Te quedarías a ver el resto?'];
         $ask = fn (string $ask, string $point, string $label, ?string $text = null, ?string $short = null, array $options = []) => [
-            'key' => $ask, 'point' => $point, 'label' => $label, 'text' => $text ?? $label,
+            'key' => $ask, 'point' => $point, 'name' => self::NAMES[$point] ?? null, 'label' => $label, 'text' => $text ?? $label,
             'short' => $short ?? mb_strtolower(mb_substr($label, 0, 1)) . mb_substr($label, 1), 'help' => $helps[$point] ?? null,
             'grave' => in_array($point, self::GRAVE, true), 'options' => $options,
         ];

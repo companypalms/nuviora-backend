@@ -96,7 +96,7 @@ class MetaQueueController extends Controller
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)
     {
         $data = $request->validate(EditorWork::REVIEW_RULES);
-        $work->review($batch, Auth::user(), (bool) $data['approve'], $data['comment'] ?? null, $data['failures'] ?? null);
+        $work->review($batch, Auth::user(), (bool) $data['approve'], $data['comment'] ?? null, $data['failures'] ?? null, $data['verdicts'] ?? null);
 
         return response()->json(['batch' => $this->presentOne($batch)]);
     }

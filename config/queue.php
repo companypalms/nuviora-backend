@@ -43,6 +43,16 @@ return [
             'after_commit' => false,
         ],
 
+        // Medir un video y mirarlo con la IA puede tardar varios minutos: su propia conexión, para que nadie lo lance dos veces (retry_after)
+        'creatives' => [
+            'driver' => 'database',
+            'connection' => env('DB_QUEUE_CONNECTION'),
+            'table' => env('DB_QUEUE_TABLE', 'jobs'),
+            'queue' => 'creatives',
+            'retry_after' => 900,
+            'after_commit' => true,
+        ],
+
         'beanstalkd' => [
             'driver' => 'beanstalkd',
             'host' => env('BEANSTALKD_QUEUE_HOST', 'localhost'),

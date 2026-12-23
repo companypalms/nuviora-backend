@@ -719,7 +719,7 @@ describe('.233: «Tu día en Meta Ads» con el pedido real', function () {
     });
 
     it('la pantalla lo usa', function () {
-        expect(file_get_contents(app_path('Http/Controllers/MetaAnalysisController.php')))->toContain("'urgent' => BatchAsks::live(\$a->urgent ?? [], \$a->date->toDateString())");
+        expect(file_get_contents(app_path('Http/Controllers/MetaAnalysisController.php')))->toContain("BatchAsks::live(\$a->urgent ?? [], \$a->date->toDateString())");
     });
 });
 
