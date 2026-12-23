@@ -145,6 +145,8 @@ try {
     Schedule::command('inventory:foto-diaria')->dailyAt('23:55')->withoutOverlapping(30);
     // .205 (dueño, 05/12/2026: "que cuenten todos los sábados al finalizar la jornada"): el conteo de cada agencia
     Schedule::command('inventory:conteos')->everyFifteenMinutes()->withoutOverlapping(10);
+    // El reseteo del inventario (dueño, 23/12/2026): el aviso, el cierre de las 11:30 p. m. y el inventario completo de la mañana siguiente
+    Schedule::command('inventory:reseteo')->everyFiveMinutes()->withoutOverlapping(30);
     // .207 (dueño, 05/12/2026: "que el agente de ia vea cualquier cosa sospechosa y me haga un reporte en mi calendario"): el
     // vigilante del inventario, después de la revisión del libro (03:40)
     Schedule::command('inventory:vigilar')->dailyAt('04:30')->withoutOverlapping(60);

@@ -50,6 +50,15 @@ final class Announcements
         'novedades-279-lider' => [EditorRules::LEADER],
     ];
 
+    /**
+     * Los que solo sirven unos días (el reseteo del inventario; dueño, 23/12/2026): sus roles, desde cuándo y hasta cuándo salen. Van antes
+     * que los demás, porque son para hoy. leaders: de las vendedoras, solo la que lidera un grupo.
+     */
+    public const TEMPORARY = [
+        'reseteo-inventario-agencia' => ['roles' => ['Agencia'], 'from' => '2026-12-23 00:00:00', 'until' => '2026-12-24 07:00:00'],
+        'reseteo-inventario-lider' => ['roles' => ['Vendedor'], 'from' => '2026-12-23 00:00:00', 'until' => '2026-12-26 12:00:00', 'leaders' => true],
+    ];
+
     /** Los que cuentan un cambio, no cómo se trabaja: a quien entra a trabajar después de esa fecha no le salen (le basta la guía). */
     public const ONLY_BEFORE = ['novedades-276-editor' => '2026-12-24', 'novedades-276-lider' => '2026-12-24',
         'novedades-278-editor' => '2026-12-26', 'novedades-278-lider' => '2026-12-26',
@@ -88,8 +97,12 @@ final class Announcements
     /** Los de esa persona: los de su rol, sin los que son de antes de que entrara a trabajar. */
     public static function forUser(User $user): array
     {
-        return array_values(array_filter(self::forRole($user->role?->description), fn (string $key) => !isset(self::ONLY_BEFORE[$key])
-            || $user->created_at === null || $user->created_at->lt(self::ONLY_BEFORE[$key])));
+        $role = $user->role?->description;
+        $today = array_filter(self::TEMPORARY, fn (array $t) => in_array($role, $t['roles'], true) && now()->gte($t['from']) && now()->lt($t['until'])
+            && (empty($t['leaders']) || $user->ledGroup() !== null));
+
+        return [...array_keys($today), ...array_values(array_filter(self::forRole($role), fn (string $key) => !isset(self::ONLY_BEFORE[$key])
+            || $user->created_at === null || $user->created_at->lt(self::ONLY_BEFORE[$key])))];
     }
 
     private static function keysFor(array $list, ?string $role): array

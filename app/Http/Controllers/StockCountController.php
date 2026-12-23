@@ -36,7 +36,7 @@ class StockCountController extends Controller
         $count = $this->counts->submit($count, $data['counts'], (int) Auth::id(), $request->ip());
         $message = match ($count->status) {
             'recount' => 'Firmado. Algunas líneas no cuadran: cuéntalas una vez más.',
-            'accepted' => 'Firmado: todo cuadró.',
+            'accepted' => $count->kind === \App\Services\Inventory\InventoryReset::KIND ? 'Listo: tu inventario quedó firmado.' : 'Firmado: todo cuadró.',
             default => 'Firmado. El dueño lo revisa.',
         };
 
