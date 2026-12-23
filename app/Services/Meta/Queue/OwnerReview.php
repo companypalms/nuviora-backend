@@ -100,6 +100,7 @@ final class OwnerReview
             $said = $last ? array_merge(...array_map($alerts, (array) $last->pieces ?: [[]])) : [];
             $own = $last !== null && $last->editor_id !== null && (int) $last->editor_id === (int) $last->reviewed_by;
             $out[$b->id] = match (true) {
+                array_filter($said, fn (array $a) => ($a['answer'] ?? null) === 'asked') !== [] => ['key' => 'grave', 'label' => 'El líder pide que se lo devuelvas', 'rank' => 0],
                 array_filter($said, fn (array $a) => $a['grave']) !== [] => ['key' => 'grave', 'label' => 'Pasó con algo grave', 'rank' => 0],
                 // Primero lo que dejó con algo sin corregir
                 $own => ['key' => 'leader', 'label' => 'Lo hizo el líder: nadie más lo vio', 'rank' => $said !== [] ? 1 : 2],
@@ -160,7 +161,7 @@ final class OwnerReview
             foreach ((array) ($b->deliveries->first()?->pieces ?? []) as $p) {
                 foreach (array_filter($alerts($p), fn (array $a) => $a['grave']) as $a) {
                     $out[(string) $b->code()]['id'] = (int) $b->id;
-                    $out[(string) $b->code()]['lines'][] = ($p['code'] ?? $b->code()) . ' · ' . $a['label'] . ($a['reason'] ? ": «{$a['reason']}»" : '');
+                    $out[(string) $b->code()]['lines'][] = ($p['code'] ?? $b->code()) . ' · ' . ($a['text'] ?? $a['label']) . (($a['spans'] ?? []) ? ' (' . self::markLabel($a['spans'][0] + ['note' => null]) . ')' : '') . ($a['reason'] ? ": «{$a['reason']}»" : '');
                 }
             }
         }
@@ -174,6 +175,8 @@ final class OwnerReview
         return match (true) {
             $a['verdict'] === 'keep' => 'El líder dijo que se queda así',
             $a['verdict'] === 'ai_wrong' => 'El líder dijo que la IA se equivocó',
+            ($a['answer'] ?? null) === 'asked' => 'El líder pide que se lo devuelvas',
+            $a['late'] ?? false => 'Llegó después',
             $own => 'Lo hizo el líder',
             default => 'Nadie lo decidió',
         };

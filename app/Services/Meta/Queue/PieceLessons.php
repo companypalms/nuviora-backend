@@ -74,7 +74,8 @@ final class PieceLessons
         $ready = PieceFailures::ready();
         $points = self::ranked(match (true) {
             !$ready => collect(),
-            $mine => self::failures()->where('editor_id', $editorId)->whereIn('creative_batch_piece_id', $ids)->get(),
+            // Lo suyo: lo que le devolvieron y lo que corrigió a tiempo por un aviso
+            $mine => self::failures()->where('editor_id', $editorId)->whereIn('creative_batch_piece_id', $ids)->get()->toBase()->merge(PieceWatch::fixedBy($editorId, $ids)),
             default => self::failures()->where('created_at', '>=', now()->subDays(self::TEAM_DAYS))->get(),
         });
         $out = ['mine' => $mine];

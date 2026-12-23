@@ -64,6 +64,8 @@ class EditorQueueController extends Controller
             // El editor de video recibe su horario y si está libre, nunca la meta ni cuántos lleva
             // Con quién conviene hablar: a alguien se le repitió el mismo punto
             'talks' => $leader ? PieceLessons::talks() : [],
+            // Lo suyo que ya está en la banca y al que le llegó un aviso después
+            'late_alerts' => $leader ? \App\Services\Meta\Queue\PieceWatch::lateOf($user) : [],
             'goal' => $leader ? EditorTeam::goal() : null,
             'me_today' => EditorTeam::ofMine($mine, $leader),
             'team' => $leader ? self::withSchedules($team, $user) : [],

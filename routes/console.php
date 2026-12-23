@@ -113,6 +113,12 @@ try {
     // por conversación (cada uno hasta 2 minutos). Termina cuando no hay nada; nunca corre solo de noche
     Schedule::command('queue:work --queue=attention --stop-when-empty --tries=1 --timeout=120 --max-time=600')
         ->everyMinute()->withoutOverlapping(15)->runInBackground();
+    // Medir los videos de los creativos y mirarlos con la IA (PLAN-CALIDAD-DE-CREATIVOS, pasos 17 y 19): su propia conexión, porque un trabajo
+    // puede tardar minutos. Con los dos apagados en los ajustes, no hay nada en la fila. De a un video por fila
+    Schedule::command('queue:work creatives --queue=creatives --stop-when-empty --tries=1 --timeout=300 --max-time=540')
+        ->everyMinute()->withoutOverlapping(15)->runInBackground();
+    Schedule::command('queue:work creatives --queue=creatives-ai --stop-when-empty --tries=1 --timeout=420 --max-time=540')
+        ->everyMinute()->withoutOverlapping(18)->runInBackground();
     // Finanzas (Módulo 4 de Fran): la economía de cada orden se recalcula al minuto de cualquier cambio, y cada noche
     // se marcan todas por si algún cambio no pasó por los observers
     Schedule::command('finance:rebuild')->everyMinute()->withoutOverlapping(10)->runInBackground();

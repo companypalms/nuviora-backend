@@ -53,6 +53,8 @@ final class AiHealth
         'sugerencia_respuesta' => 'sugerencias a las vendedoras',
         'respuesta_sola' => 'la IA que atiende sola de noche',
         'respuesta_siempre' => 'la IA que atiende a todos',
+        'revision_creativo' => 'revisión de los creativos',
+        'segunda_mirada_creativo' => 'revisión de los creativos',
     ];
 
     private const HOST = 'api.openai.com';

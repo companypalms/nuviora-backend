@@ -122,6 +122,7 @@ final class PieceChecks
     /** Se entregó: cada punto con nota queda como un aviso para quien revisa. */
     public static function alert(CreativePieceCheck $check): void
     {
+        PieceWatch::delivered($check);
         if (PieceLook::on() && $why = PieceLook::missing($check->aida)) {
             CreativePieceAlert::create(['check_id' => $check->id, 'point' => 'aida', 'origin' => 'self', 'level' => 'grave', 'editor_reason' => $why]);
         }
@@ -138,6 +139,8 @@ final class PieceChecks
      * sigue con su archivo y con lo que se avisó de él.
      *
      * @param CreativeBatch|Collection<int, CreativeBatch> $b
+     * Los que salen solos (PieceWatch) traen además qué se vio y en qué segundos; los que están en prueba no salen aquí.
+     *
      * @return callable(array): list<array{id: int, point: string, label: string, grave: bool, reason: ?string, origin: string, verdict: ?string, decided_by: ?int}> de una pieza de una entrega
      */
     public static function alertsOf(CreativeBatch|Collection $b): callable
@@ -146,11 +149,11 @@ final class PieceChecks
         $by = [];
         if (self::ready()) {
             $checks = CreativePieceCheck::whereIn('creative_batch_piece_id', ($b instanceof CreativeBatch ? $b->pieces : $b->flatMap->pieces)->pluck('id'))->whereNotNull('delivered_at')->get()->keyBy('id');
-            foreach (CreativePieceAlert::whereIn('check_id', $checks->keys())->orderBy('id')->get()->sortBy(fn ($a) => $a->level === 'grave' ? 0 : 1) as $a) {
+            foreach (CreativePieceAlert::whereIn('check_id', $checks->keys())->orderBy('id')->get()->where('shown_to', '!=', 'leader')->sortBy(fn ($a) => ['grave' => 0, 'red' => 1][$a->level] ?? 2) as $a) {
                 $c = $checks[$a->check_id];
-                $by[$key($c->stored_file_id, $c->creative_batch_piece_id, $c->link)][$a->point] = ['id' => $a->id, 'point' => $a->point,
+                $by[$key($c->stored_file_id, $c->creative_batch_piece_id, $c->link)][$a->code ? "a{$a->id}" : $a->point] = ['id' => $a->id, 'point' => $a->point,
                     'label' => PieceCatalog::NAMES[$a->point] ?? $a->point, 'grave' => $a->level === 'grave', 'reason' => $a->editor_reason,
-                    'origin' => $a->origin, 'verdict' => $a->verdict, 'decided_by' => $a->verdict_by];
+                    'origin' => $a->origin, 'verdict' => $a->verdict, 'decided_by' => $a->verdict_by] + PieceWatch::extra($a);
             }
         }
 

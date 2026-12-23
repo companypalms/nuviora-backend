@@ -324,6 +324,12 @@ class EditorWork
                     continue; // no cambió: sigue con lo que ya se había contestado
                 }
                 $draft = PieceDrafts::rowOf($batch, (int) $p->id, $file?->id);
+                if (in_array((int) $p->id, $redo, true) && PieceWatch::sameAsReturned($draft, (int) $p->file_id)) {
+                    $errors["pieces.{$i}.file"] = "{$name}: es el mismo video que te devolvieron. Sube el corregido.";
+                }
+                if ($problem = PieceWatch::problem($draft)) {
+                    $errors["pieces.{$i}.alerts"] = "{$name}: {$problem}";
+                }
                 if (PieceChecks::before($files ? $file->created_at : $draft?->created_at)) {
                     continue; // se subió antes de que existiera la checklist
                 }
@@ -756,6 +762,8 @@ class EditorWork
         $round = $can['review'] && $pending ? self::round($b, $pending, $files) : fn () => [];
         // Dónde empieza cada parte del video: quien lo revisa salta a cada una
         $parts = in_array($who['role'], [EditorRules::LEADER, 'Admin'], true) && self::reviewing($b) ? PieceLook::of($b) : null;
+        // Los avisos en prueba, aparte: quien revisa dice si acertaron
+        $trial = $alerts !== null || ($who['role'] === EditorRules::ADMIN && $b->status === 'bank') ? PieceWatch::trialOf($b) : null;
         $redone = $sent !== null && $b->deliveries->contains(fn (CreativeBatchDelivery $d) => $d->created_at > $b->sent_back_at);
 
         return [
@@ -779,7 +787,7 @@ class EditorWork
                 'pieces' => array_map(fn ($p) => $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
                     'hook_reference' => $refs[$p['hook_reference_id'] ?? 0] ?? null,
                     'source_label' => ReferenceLibrary::SOURCES[$p['source'] ?? ''] ?? null,
-                    'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []) + ($parts ? ['parts' => $parts($p)] : [])
+                    'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []) + ($trial ? ['trial' => $trial($p)] : []) + ($parts ? ['parts' => $parts($p)] : [])
                     + ($d->id === $pending?->id && isset($asks[$p['piece_id'] ?? 0]) ? ['asks' => $asks[$p['piece_id']]] : [])
                     + ($d->id === $pending?->id ? $round($p) : []), (array) $d->pieces), // .133: el formato que eligió
                 'review' => $d->review, 'review_label' => self::REVIEWS[$d->review] ?? $d->review, 'reviewed_by' => $d->reviewer ? self::name($d->reviewer) : null,

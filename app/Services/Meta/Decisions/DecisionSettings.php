@@ -209,6 +209,13 @@ class DecisionSettings
         'piece_repeat' => [3, 2, 10],
         'piece_repeat_window' => [10, 3, 50],
         'piece_short_after' => [10, 3, 100],
+        // Lo que se mide de cada video (pasos 17 y 18): la toma más larga y el espacio sin voz que se aceptan, y cuánto se espera para entregar
+        'piece_shot_max' => [3, 1, 30],
+        'piece_gap_max' => [0.5, 0.1, 5],
+        'piece_wait_min' => [10, 1, 60],
+        'piece_alerts_max' => [5, 1, 10],
+        // Lo más que gasta la IA que mira los creativos en un mes, en dólares (paso 19)
+        'piece_ai_month_usd' => [40, 0, 1000],
     ];
 
     /** Se puede apagar sin publicar: los estados vuelven a quedar como estén. */
@@ -216,7 +223,9 @@ class DecisionSettings
         // .219: cada batch que llega a la banca queda «por revisar» para el dueño en «Tu día» (apagado: no sale nada)
         'owner_review' => true,
         // La checklist antes de entregar (PLAN-CALIDAD-DE-CREATIVOS, paso 4). Apagada: se entrega sin ella
-        'piece_checklist' => true];
+        'piece_checklist' => true,
+        // Medir los videos, que los mire la IA, y que lo que dice la IA le llegue al editor (pasos 17, 19 y 20). Empiezan apagados: PieceWatch
+        'piece_measure' => false, 'piece_ai' => false, 'piece_ai_editor' => false];
 
     public function get(): array
     {

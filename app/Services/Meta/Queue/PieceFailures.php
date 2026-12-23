@@ -134,7 +134,7 @@ final class PieceFailures
     }
 
     /** Lo que no cumple a partir de un punto que avisó el editor y se pidió corregir (PieceAlerts). */
-    public static function fromPoint(CreativeBatch $b, array $pieces, array $files, ?string $angleName, int $pieceId, string $point, string $label): array
+    public static function fromPoint(CreativeBatch $b, array $pieces, array $files, ?string $angleName, int $pieceId, string $point, string $label, array $spans = []): array
     {
         $row = collect($pieces)->firstWhere('piece_id', $pieceId);
         // «Le falta una parte»: no se sabe cuál, así que se dice entera
@@ -143,7 +143,7 @@ final class PieceFailures
 
         return ['piece_id' => $pieceId, 'code' => (string) ($row['code'] ?? 'Pieza'), 'kind' => self::kind($row, $files[$row['file_id'] ?? 0]['mime'] ?? null), 'point' => $point,
             'ask' => $ask['key'] ?? $point, 'label' => $ask['label'] ?? $text, 'text' => $text, 'short' => $ask['short'] ?? mb_strtolower(mb_substr($text, 0, 1)) . mb_substr($text, 1),
-            'help' => $ask['help'] ?? null, 'note' => null, 'marks' => []];
+            'help' => $ask['help'] ?? null, 'note' => null, 'marks' => array_slice($spans, 0, self::MARKS_MAX)];
     }
 
     /** Se devolvió: queda cada falla, con quién hizo ese archivo y lo que había contestado de ese punto. */

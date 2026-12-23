@@ -81,6 +81,9 @@ final class PieceAlerts
         }
         $asked = array_filter($alerts, fn (array $a) => ($new[$a['id']] ?? null) === 'fix' && !isset($touched[$a['piece_id'] . ':' . $a['point']]));
 
-        return [...$rows, ...array_map(fn (array $a) => PieceFailures::fromPoint($b, $pieces, $files, $angleName, $a['piece_id'], $a['point'], $a['label']), array_values($asked))];
+        // Dos avisos del mismo punto en la misma pieza son una sola falla, con los segundos de los dos
+        $byPoint = collect($asked)->groupBy(fn (array $a) => $a['piece_id'] . ':' . $a['point'])->map(fn ($g) => $g[0] + ['at' => $g->flatMap(fn (array $a) => $a['spans'] ?? [])->all()])->values();
+
+        return [...$rows, ...$byPoint->map(fn (array $a) => PieceFailures::fromPoint($b, $pieces, $files, $angleName, $a['piece_id'], $a['point'], $a['text'] ?? $a['label'], $a['at']))->all()];
     }
 }

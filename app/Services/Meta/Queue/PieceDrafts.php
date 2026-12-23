@@ -36,12 +36,12 @@ class PieceDrafts
         if ($piece === null || !self::ready()) {
             return;
         }
-        DB::transaction(function () use ($file, $actor, $piece) {
+        $row = DB::transaction(function () use ($file, $actor, $piece) {
             $batch = CreativeBatch::lockForUpdate()->find($piece->creative_batch_id);
             // Un batch ya hecho que se está cargando no es un encargo; y si se lo pasaron a otro mientras subía, no se mezcla
             if ($batch === null || $batch->isLoading() || (int) $batch->editor_id !== (int) $actor->id
                 || CreativePieceCheck::where('stored_file_id', $file->id)->exists()) {
-                return;
+                return null;
             }
             $version = (int) $file->version;
             $now = self::current([$piece->id], $version)->get($piece->id);
@@ -50,7 +50,12 @@ class PieceDrafts
             // Otro archivo de la misma persona: se queda con lo que ya había contestado, menos haberlo visto completo
             $points = PieceChecks::ready() ? ['points' => (int) $now?->editor_id === (int) $actor->id ? PieceChecks::kept($now->points) : null] : [];
             $row->fill($points + ['stored_file_id' => $file->id, 'link' => null, 'editor_id' => $actor->id, 'kind' => StoredFileRules::type($file->mime)])->save();
+
+            return $row;
         });
+        if ($row !== null) {
+            PieceWatch::start($row); // se mide y se mira aparte: nadie espera por esto
+        }
     }
 
     /**
@@ -148,15 +153,16 @@ class PieceDrafts
         $files = StoredFile::payloads($rows->flatMap(fn (Collection $r) => $r->pluck('stored_file_id'))->all());
 
         $checklist = PieceChecks::on();
+        $watch = PieceWatch::of($rows->flatten(1)->filter(fn (CreativePieceCheck $c) => (int) $c->editor_id === (int) $who['id']));
         $uploaded = $checklist ? StoredFile::whereIn('id', array_keys($files))->pluck('created_at', 'id') : [];
 
-        return $mine->mapWithKeys(function (CreativeBatch $b) use ($rows, $files, $who, $checklist, $uploaded) {
+        return $mine->mapWithKeys(function (CreativeBatch $b) use ($rows, $files, $who, $checklist, $uploaded, $watch) {
             $general = array_filter(array_intersect_key((array) $rows[$b->id]->get($b->pieces->first()?->id)?->answers, array_flip(self::BATCH_FIELDS)), fn ($v) => $v !== null);
 
             return [$b->id => [
                 'pieces' => $rows[$b->id]->map(fn (CreativePieceCheck $c) => ['file' => $files[$c->stored_file_id] ?? null, 'link' => $c->link,
                     'style' => $c->answers['style'] ?? null, 'source' => $c->answers['source'] ?? null, 'reference_id' => $c->answers['reference_id'] ?? null,
-                    'hook_reference_id' => $c->answers['hook_reference_id'] ?? null]
+                    'hook_reference_id' => $c->answers['hook_reference_id'] ?? null, 'watch' => $watch[$c->id] ?? null]
                     + ($checklist ? ['points' => (int) $c->editor_id === (int) $who['id'] ? PieceChecks::clean($c->points) : [],
                         'look' => PieceLook::on() && (int) $c->editor_id === (int) $who['id'] ? PieceLook::clean($c->only(['aida', 'seen_pct', 'seen_by_hand'])) : null,
                         // Subido antes de que existiera la checklist: se entrega sin ella
