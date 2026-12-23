@@ -95,7 +95,7 @@ final class MoneyRules
 
     public const PRODUCTS_HELP = 'Lo que dejó cada producto (el principal del pedido) antes de los gastos del negocio: lo vendido menos el costo de sus pedidos y su publicidad.';
 
-    public const RECEIVABLES_HELP = 'El efectivo de pedidos entregados que cada agencia (y los repartidores propios, juntos) todavía no te entregó. Es lo de ahora mismo. Sale de Finanzas › Caja: los bolívares van a la tasa de Binance.';
+    public const RECEIVABLES_HELP = 'El efectivo de pedidos entregados que cada agencia (y los repartidores propios, juntos) todavía no te entregó. Es lo de ahora mismo. Sale de Finanzas › Caja: los bolívares van a la tasa de Binance y los euros a la del BCV de hoy.';
 
     private const MONEY_KEYS = ['revenue', 'product', 'commissions', 'shipping', 'ads', 'expenses'];
 

@@ -13,7 +13,9 @@ use App\Services\Meta\Products\ProductProfiles;
 use App\Services\Meta\Products\TestingPhase;
 use App\Services\StoreChat\StoreChatCost;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
+use Throwable;
 
 /**
  * La IA que mira un creativo recién subido (dueño, 22/12/2026, paso 19 de PLAN-CALIDAD-DE-CREATIVOS): primero lo que dice la voz, después el
@@ -332,7 +334,15 @@ T;
     /** Hasta 3 fotos de nuestro producto. @return list<string> */
     private function photos(int $productId): array
     {
-        return StoredFile::where(['product_id' => $productId, 'kind' => 'photo', 'status' => 'ready'])->orderBy('id')->limit(3)->get()->map(fn (StoredFile $f) => $this->measurer->with($f, fn (string $p) => $this->measurer->small($p)))->filter()->values()->all();
+        return StoredFile::where(['product_id' => $productId, 'kind' => 'photo', 'status' => 'ready'])->orderBy('id')->limit(3)->get()->map(function (StoredFile $f) {
+            try {
+                return $this->measurer->with($f, fn (string $p) => $this->measurer->small($p));
+            } catch (Throwable $e) {
+                Log::warning("La foto {$f->id} no se pudo leer para la IA: " . $e->getMessage()); // sin ella, se mira lo demás
+
+                return null;
+            }
+        })->filter()->values()->all();
     }
 
     /** Los primeros 3 segundos de donde salió el hook. @return array<string, string> */

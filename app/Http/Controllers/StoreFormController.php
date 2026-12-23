@@ -642,7 +642,7 @@ class StoreFormController extends Controller
     {
         $s = StorefrontCatalog::settings();
 
-        return StorefrontOrder::with(['order:id,name,status_id,created_at,courier_company,shop_id', 'order.shop:id,name', 'order.status:id,description', 'product:id,title,showable_name', 'draft:id,status'])
+        return StorefrontOrder::with(['order:id,name,status_id,created_at,courier_company,courier_shipment,shop_id,prepaid_at', 'order.shop:id,name', 'order.status:id,description', 'product:id,title,showable_name', 'draft:id,status'])
             ->whereIn('product_id', $ids ?: [0])->whereNotNull('order_id')->latest('id')->limit(30)->get()
             ->map(fn ($f) => $this->storeOf($f, $s) + ['id' => $f->id, 'order_id' => $f->order_id, 'name' => $f->order?->name, 'at' => $f->created_at?->toDateTimeString(),
                 'product' => $f->product?->showable_name ?: $f->product?->title, 'units' => $f->units, 'total_bs' => $f->total_bs, 'total_usd' => $f->total_usd,
@@ -657,6 +657,8 @@ class StoreFormController extends Controller
                 // .223 (tienda-3): por qué no llegó el "pedido hecho", y si es de los últimos 10 minutos (todavía se está
                 // mandando por la cola); lo dice el servidor, no la hora del navegador (el dueño puede estar en Portugal)
                 'placed_error' => $f->placed_capi_error, 'recent' => (bool) $f->created_at?->gt(now()->subMinutes(10)),
+                // Pagó por adelantado y pasó a efectivo (23/12/2026): se cobra al entregar
+                'to_cash' => $f->payment === StorefrontOrder::PREPAID && $f->order && !$f->order->prepaid_at && !$f->order->courier_shipment,
                 'courier' => $f->order?->courier_company, 'confirm' => $f->confirm_status, 'after_hours' => (bool) $f->after_hours,
                 // .223: las dos tasas y, si se alejaron más de 5 %, si falta revisar el pago (pending) o ya se revisó (done). "Ya se
                 // revisó" solo cuando el pago quedó bien o aprobado: si volvieron a guardar el pago con la tasa de hoy, el aviso de la
@@ -664,7 +666,8 @@ class StoreFormController extends Controller
                 'rate' => $f->rate, 'system_rate' => $f->system_rate, 'rate_gap_pct' => StorefrontRules::rateGap($f->rate, $f->system_rate),
                 // .234 (dueño, 14/12/2026: «Que no se entregue sin mi aprobación»): en cualquier modo de la revisión (también
                 // apagada), «pending» hasta que el Admin apruebe el pago («Aprobar el pago», aquí o en el pedido)
-                'rate_review' => $f->payment === StorefrontOrder::PREPAID && StorefrontRules::rateOff($f->rate, $f->system_rate)
+                // Pasado a efectivo (ya no está «Ya pagó»): no hay pago que aprobar
+                'rate_review' => $f->payment === StorefrontOrder::PREPAID && $f->order?->prepaid_at && StorefrontRules::rateOff($f->rate, $f->system_rate)
                     ? (PrepaidState::needsRateApproval((int) $f->order_id) === null ? 'done' : 'pending') : null])->all();
     }
 

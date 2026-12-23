@@ -86,6 +86,9 @@ beforeEach(function () {
     Schema::create('currencies', fn ($t) => [$t->id(), $t->string('description'), $t->decimal('value', 14, 4), $t->unsignedBigInteger('status_id')->nullable(), $t->timestamps()]);
     Schema::create('shops', fn ($t) => [$t->id(), $t->string('name')->default(''), $t->boolean('auto_schedule_enabled')->default(false), $t->timestamps()]);
     Schema::create('settings', fn ($t) => [$t->id(), $t->string('key'), $t->text('value')->nullable(), $t->timestamps()]);
+    // Efectivo sin validar (paso 1): «Guardar Pagos» deja la nota «antes/ahora» cuando cambian los pagos
+    Schema::create('order_updates', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('user_id')->nullable(),
+        $t->text('message'), $t->string('image_path')->nullable(), $t->timestamps()]);
     Schema::create('order_activity_logs', function ($t) {
         $t->id();
         $t->unsignedBigInteger('order_id')->nullable();

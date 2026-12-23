@@ -72,7 +72,7 @@ class CashLedger
     /** .250: un vuelto sin método (como los de la app del repartidor). */
     public const CHANGE_NO_METHOD = 'sin decir por dónde';
 
-    /** .250: las monedas de las que puede salir un vuelto o un pago al equipo elegidos a mano (nunca euros). */
+    /** .250: las monedas de las que puede salir un vuelto o un pago al equipo elegidos a mano, o un reembolso (nunca euros). */
     public const OUT_CURRENCIES = ['VES', 'USD', 'USDT'];
 
     /** @var array<int, ?FinancialAccount> por company_account_id */
@@ -250,6 +250,11 @@ class CashLedger
             'USD' => [round($cash['net_usd'], 2), round($cash['net_usd'], 2)],
             'VES' => [round($cash['net_ves'], 2), round($cash['collected_ves_usd'] - $cash['change_ves_usd'], 2)],
         ];
+        // Los euros, en euros y €1 por $1 (dueño, 16/12/2026). Solo los que cobró una agencia: los de los repartidores propios
+        // todavía no se cuentan (no hay cómo anotar que los entregaron)
+        if ($order->agency_id) {
+            $parts['EUR'] = [round($cash['net_eur'], 2), round($cash['net_eur'], 2)];
+        }
         foreach ($parts as $currency => [$amount, $usd]) {
             if (abs($amount) < 0.005) {
                 continue;
@@ -602,7 +607,7 @@ class CashLedger
         $legs = [];
         $account = $r ? ($r->financial_account_id ? FinancialAccount::find($r->financial_account_id)
             : (($kind = OrderRefund::METHOD_KIND[$r->method ?? ''] ?? null) ? $this->accountOfMethod($kind) : null)) : null;
-        if ($r && $account && $r->refunded_at && $this->counts($account, $r->refunded_at->toDateString())) {
+        if ($r && $account && in_array($account->currency, self::OUT_CURRENCIES, true) && $r->refunded_at && $this->counts($account, $r->refunded_at->toDateString())) {
             $usd = (float) $r->amount_usd;
             if ($r->amount !== null && $r->currency) {
                 [$amount, $rate] = [(float) $r->amount, (float) ($r->rate ?: 1)];
@@ -824,12 +829,16 @@ class CashLedger
         return $this->byCompanyAccount[$companyAccountId];
     }
 
-    /** La cuenta de la caja de un método del Módulo 1: la de su única cuenta activa (o la que comparten todas). */
+    /**
+     * La cuenta de la caja de un método del Módulo 1: la de su única cuenta activa (o la que comparten todas). La usan un
+     * vuelto y un reembolso para saber de dónde salen: nunca de una en euros (restaría los dólares como si fueran euros).
+     */
     private function accountOfMethod(string $kind): ?FinancialAccount
     {
         if (!array_key_exists($kind, $this->byMethod)) {
             $ids = CompanyAccount::where('method', $kind)->where('is_active', true)->pluck('financial_account_id')->unique();
-            $this->byMethod[$kind] = $ids->count() === 1 && $ids->first() ? FinancialAccount::find($ids->first()) : null;
+            $account = $ids->count() === 1 && $ids->first() ? FinancialAccount::find($ids->first()) : null;
+            $this->byMethod[$kind] = $account && in_array($account->currency, self::OUT_CURRENCIES, true) ? $account : null;
         }
 
         return $this->byMethod[$kind];

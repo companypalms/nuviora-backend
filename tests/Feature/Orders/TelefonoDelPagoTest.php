@@ -156,14 +156,16 @@ it('si al volver a guardar ya no queda ningún pago móvil, se descarta (no se p
     expect(DB::table('order_activity_logs')->get()->toJson())->not->toContain('4247654321');
 });
 
-it('la agencia guarda los pagos: su respuesta no lo trae y el teléfono sigue en la base', function () {
+it('la agencia ya no guarda los pagos (efectivo sin validar, pregunta 2): 403 sin el teléfono, y el pago y el teléfono siguen en la base', function () {
     Schema::create('currencies', fn ($t) => [$t->id(), $t->string('description'), $t->decimal('value', 14, 4), $t->unsignedBigInteger('status_id')->nullable(), $t->timestamps()]);
     Sanctum::actingAs($this->agencia);
+    $before = DB::table('order_payments')->get()->toJson();
 
-    $res = $this->putJson('/api/orders/701/payment', ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 50, 'rate' => 300]]])->assertOk();
+    $res = $this->putJson('/api/orders/701/payment', ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 1, 'rate' => 300]]])->assertForbidden();
 
     sinTelefonoDelPago($res->getContent());
-    expect(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321');
+    expect(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321')
+        ->and(DB::table('order_payments')->get()->toJson())->toBe($before);
 });
 
 it('el repartidor: la lista y el tablero del panel no los puede pedir; al subir el comprobante de la entrega, la respuesta no lo trae', function () {

@@ -52,8 +52,27 @@ describe('Cuándo una landing abre', function () {
             ->and(StoreWatchRules::verdict(null, '', null, 'timeout')['kind'])->toBe('timeout');
     });
 
-    it('un 429 (Shopify frena las visitas seguidas) no concluye nada', function () {
-        expect(StoreWatchRules::verdict(429, '', null, null))->toBeNull();
+    it('un 429 (Shopify frena las visitas seguidas) no dice que no abra: no se pudo revisar', function () {
+        expect(StoreWatchRules::verdict(429, '', null, null)['ok'])->toBeNull();
+    });
+});
+
+describe('El filtro contra robots de Shopify (dueño, 23/12/2026)', function () {
+    it('no es que abra ni que no abra: no se pudo revisar; sin su cabecera, un 403 sigue siendo un error', function () {
+        $filtro = ['ok' => null, 'kind' => 'blocked', 'reason' => 'No se pudo revisar: Shopify frenó la revisión automática.'];
+        expect(StoreWatchRules::verdict(403, '<title>Verifying your connection...</title>', '/products/x', null, 'challenge'))->toBe($filtro)
+            ->and(StoreWatchRules::verdict(429, '', '/products/x', null, 'Challenge'))->toBe($filtro)
+            ->and(StoreWatchRules::verdict(403, '', '/products/x', null, '')['reason'])->toBe('Respondió con error 403.')
+            ->and(StoreWatchRules::verdict(200, 'shopify', '/products/x', null, '')['ok'])->toBeTrue();
+    });
+
+    it('el aviso tranquilo: una, algunas o todas', function () {
+        expect(StoreWatchRules::blindBell(['Comprimax'], 3, 'las 9:20', 'Portugal'))
+            ->toStartWith('El sistema no puede revisar la landing de Comprimax desde las 9:20 (hora de Portugal):')
+            ->toContain('No quiere decir que esté caída')
+            ->and(StoreWatchRules::blindBell(['Comprimax', 'Comprimax', 'BuniCare'], 5, 'las 9:20', 'Portugal'))
+            ->toContain('3 de tus 5 landings (Comprimax (2 landings) y BuniCare)')
+            ->and(StoreWatchRules::blindBell(['Comprimax', 'BuniCare'], 2, 'las 9:20', 'Portugal'))->toContain('ninguna de tus 2 landings');
     });
 });
 
