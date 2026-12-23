@@ -6,6 +6,7 @@ use App\Services\Finance\PriceCalculatorFacts;
 use App\Services\Finance\Shrinkage;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Schema;
 
 // La calculadora de precio del espía (dueño, 23/12/2026): GET /api/external/espia/calculadora. En una base en memoria, hoy es
@@ -284,4 +285,14 @@ it('suma lo mismo que el C y el BE (FinancialCpa::levels), que no cambia', funct
         expect((float) $totals[$k])->toEqualWithDelta((float) $level[$k], 0.0001);
     }
     expect($level['variable'])->toEqualWithDelta(25.0, 0.0001); // 17,50 de envío y 7,50 de comisiones
+});
+
+// Una copia de los ajustes tiene todas las claves: nunca puede entrar en un «git add -A». El ejemplo, sin claves, sí se guarda.
+it('git no guarda ninguna copia del .env, pero sí el .env.example', function () {
+    $ignored = fn (string $file) => Process::path(base_path())->run(['git', 'check-ignore', '--no-index', '-q', $file])->exitCode();
+
+    foreach (['.env', '.env.antes-espia', '.env.backup', '.env.production.local'] as $file) {
+        expect($ignored($file))->toBe(0, $file);
+    }
+    expect($ignored('.env.example'))->toBe(1);
 });
