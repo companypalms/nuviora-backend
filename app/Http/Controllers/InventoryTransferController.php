@@ -7,6 +7,7 @@ use App\Models\ProductVariant;
 use App\Models\Warehouse;
 use App\Services\Agencies\AgencyPrivacy;
 use App\Services\Calendar\Calendar;
+use App\Services\Inventory\DriverTrips;
 use App\Services\Inventory\InventoryTransfers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -125,8 +126,19 @@ class InventoryTransferController extends Controller
             : "Entran a {$name} cuando lo marques \"Recibido\" (Inventario › Traslados).";
     }
 
+    /** .298: el que va en un viaje del chofer sale desde el viaje (ahí firma lo que se lleva). */
+    private function onTrip(InventoryTransfer $transfer): ?JsonResponse
+    {
+        return in_array($transfer->status, InventoryTransfer::NOT_DISPATCHED, true) && DriverTrips::isOnOpenTrip($transfer)
+            ? response()->json(['success' => false, 'message' => 'Este traslado va en el viaje del chofer. Haz el paso desde el viaje, en «En camino».'], 422) : null;
+    }
+
     public function send(InventoryTransfer $transfer): JsonResponse
     {
+        if ($blocked = $this->onTrip($transfer)) {
+            return $blocked;
+        }
+
         return $this->step(fn () => $this->transfers->dispatch($transfer), 'El traslado salió: va en tránsito.');
     }
 
@@ -138,6 +150,9 @@ class InventoryTransferController extends Controller
     public function receive(Request $request, InventoryTransfer $transfer): JsonResponse
     {
         $data = $request->validate(['reason' => 'nullable|string|max:500', 'dispatch_too' => 'nullable|boolean']);
+        if ($blocked = $this->onTrip($transfer)) {
+            return $blocked;
+        }
         if ($request->boolean('dispatch_too') && in_array($transfer->status, InventoryTransfer::NOT_DISPATCHED, true)) {
             return $this->step(fn () => DB::transaction(fn () => $this->transfers->receive($this->transfers->dispatch($transfer), $data['reason'] ?? null)),
                 'Listo: el traslado salió y llegó; las unidades ya están en el destino.');

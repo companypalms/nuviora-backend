@@ -124,10 +124,13 @@ class InventoryTransfers
         });
     }
 
-    /** Sale del origen: cada línea pasa a "En tránsito" (§15). */
-    public function dispatch(InventoryTransfer $transfer): InventoryTransfer
+    /**
+     * Sale del origen: cada línea pasa a "En tránsito" (§15). .298: $signed = lo lleva el chofer: si va a una agencia, ella lo
+     * cuenta y lo firma siempre (también con su interruptor apagado): son las tres firmas del viaje.
+     */
+    public function dispatch(InventoryTransfer $transfer, bool $signed = false): InventoryTransfer
     {
-        return DB::transaction(function () use ($transfer) {
+        return DB::transaction(function () use ($transfer, $signed) {
             $transfer = $this->locked($transfer, InventoryTransfer::NOT_DISPATCHED, 'Este traslado ya salió o se canceló.');
             if ($transfer->purchase_id) {
                 $purchase = InventoryPurchase::find($transfer->purchase_id);
@@ -149,7 +152,7 @@ class InventoryTransfers
                     ['reference_type' => InventoryTransfer::REFERENCE, 'reference_id' => $transfer->id]);
                 $line->update(['dispatch_movement_id' => $movement->id]);
             }
-            $count = Receipts::needsCount((int) $transfer->to_warehouse_id);
+            $count = Receipts::needsCount((int) $transfer->to_warehouse_id) || ($signed && CustodyCases::agencyOf((int) $transfer->to_warehouse_id) !== null);
             $transfer->update(['status' => InventoryTransfer::IN_TRANSIT, 'dispatched_at' => now(), 'dispatched_by' => auth()->id(),
                 'count_required' => $count]);
             InventoryAuditLog::record('transfer_dispatched', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot());
@@ -211,6 +214,32 @@ class InventoryTransfers
                 'Contado y firmado por la agencia');
 
             return ['transfer' => $this->fresh($transfer), 'extra' => $extra];
+        });
+    }
+
+    /**
+     * .298: el chofer tocó «Me equivoqué» después de «Sí, me las llevo»: la mercancía vuelve al origen y el traslado queda
+     * pendiente, con las cantidades del plan. Solo si nadie lo ha contado.
+     *
+     * @param array<int, array{product_id: int, variant_id: ?int, quantity: int}> $lines lo que decía el plan
+     */
+    public function bringBack(InventoryTransfer $transfer, array $lines, string $reason): InventoryTransfer
+    {
+        return DB::transaction(function () use ($transfer, $lines, $reason) {
+            $transfer = $this->locked($transfer, [InventoryTransfer::IN_TRANSIT], 'Este traslado ya se recibió o se canceló.');
+            if ($transfer->counted_at !== null || $transfer->first_count_at !== null) {
+                throw ValidationException::withMessages(['status' => 'La agencia ya lo contó.']);
+            }
+            $before = $transfer->snapshot();
+            $this->fromTransit($transfer, (int) $transfer->from_warehouse_id, 'No salió, vuelve a', 'receive_movement_id');
+            foreach ($this->mergeLines($lines) as $line) {
+                $transfer->lines()->updateOrCreate(['product_id' => $line['product_id'], 'variant_id' => $line['variant_id']],
+                    ['quantity' => $line['quantity'], 'dispatch_movement_id' => null, 'receive_movement_id' => null]);
+            }
+            $transfer->update(['status' => InventoryTransfer::PENDING, 'dispatched_at' => null, 'dispatched_by' => null, 'count_required' => false]);
+            InventoryAuditLog::record('transfer_brought_back', 'inventory_transfer', $transfer->id, $before, $this->fresh($transfer)->snapshot(), $reason);
+
+            return $this->fresh($transfer);
         });
     }
 

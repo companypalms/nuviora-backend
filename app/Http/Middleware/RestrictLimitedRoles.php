@@ -15,6 +15,7 @@ use Symfony\Component\HttpFoundation\Response;
  * - Operador: su torre de control (/logistics/*) y subir la foto de la guía de una encomienda (.173, dueño 21/11).
  * - Los editores (Etapa 5, paso 5a): sus encargos (/editor/*), y sus «Novedades» y su guía (/announcements/*: solo lo suyo).
  * - El editor de landings (paso 6b): sus encargos de landing (/landing-editor/*).
+ * - El chofer entre ciudades (.298): su viaje (/driver/*). Ni pedidos, ni inventario, ni precios.
  * - Todos: su sesión y su perfil.
  * Cada ruta de la lista sigue con sus propios controles (rol, orden suya, centro suyo).
  */
@@ -30,12 +31,13 @@ class RestrictLimitedRoles
     private const OPERATOR = 'operador logístico';
     private const EDITORS = ['editor líder', 'editor de video'];
     private const LANDING_EDITOR = 'editor de landings';
+    private const DRIVER = 'chofer';
 
     public function handle(Request $request, Closure $next): Response
     {
         $role = strtolower((string) $request->user()?->role?->description);
         $editor = in_array($role, self::EDITORS, true);
-        if ($role !== self::RIDER && $role !== self::OPERATOR && !$editor && $role !== self::LANDING_EDITOR) {
+        if ($role !== self::RIDER && $role !== self::OPERATOR && !$editor && $role !== self::LANDING_EDITOR && $role !== self::DRIVER) {
             return $next($request);
         }
 
@@ -53,6 +55,9 @@ class RestrictLimitedRoles
         }
         if ($role === self::LANDING_EDITOR) {
             return $request->is('api/landing-editor/*') ? $next($request) : $this->deny('Tu usuario solo tiene acceso a tus encargos de landing.');
+        }
+        if ($role === self::DRIVER) {
+            return $request->is('api/driver/*') ? $next($request) : $this->deny('Tu usuario solo tiene acceso a tu viaje.');
         }
         if ($role === self::RIDER) {
             if ($request->is('api/rider/*')) {

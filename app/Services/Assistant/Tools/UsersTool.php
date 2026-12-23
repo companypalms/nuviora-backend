@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 class UsersTool implements Tool
 {
     private const ROLES = ['admin' => 'Admin', 'gerente' => 'Gerente', 'master' => 'Master', 'vendedoras' => 'Vendedor', 'repartidores' => 'Repartidor',
-        'agencias' => 'Agencia', 'operadoras' => 'Operador logístico', 'editor_lider' => 'Editor líder', 'editores' => 'Editor de video', 'editores_landing' => 'Editor de landings'];
+        'agencias' => 'Agencia', 'operadoras' => 'Operador logístico', 'editor_lider' => 'Editor líder', 'editores' => 'Editor de video', 'editores_landing' => 'Editor de landings', 'choferes' => 'Chofer'];
 
     public function name(): string
     {
