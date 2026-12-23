@@ -382,9 +382,26 @@ describe('las guías', function () {
     it('sin saber si es de MRW o de Zoom, queda detenida', function () {
         pagoPedido(101, null, 'MRW', ['courier_company' => null]);
         pagoCorregir(101, 6);
-        expect(pagoDetenida(101))->toMatchArray(['company' => null, 'text' => 'Falta decir si es de MRW o de Zoom.']);
+        expect(pagoDetenida(101))->toMatchArray(['company' => null, 'text' => 'Falta decir si es de MRW o de Zoom: elígela en el pedido, en «Detalle» › «Empresa», y guarda los datos de la encomienda.']);
         DB::table('orders')->where('id', 101)->update(['courier_company' => 'Zoom']);
         expect(pagoGrupo('Zoom')['usd'])->toBe(6);
+    });
+
+    it('sin empresa y corregida a $0: no hay nada que pagar y no queda detenida', function () {
+        pagoPedido(101, null, 'MRW', ['courier_company' => null]);
+        pagoCorregir(101, 0);
+        expect(pagoVer())->toMatchArray(['groups' => [], 'held' => []]);
+    });
+
+    it('la guía es de otra empresa y el pedido no dice cuál: al corregir su monto sale de la lista y no se le paga a MRW ni a Zoom', function () {
+        pagoPedido(101, pagoUsd(6, '5550101', 'otra'), 'MRW', ['courier_company' => null]);
+        expect(pagoDetenida(101))->toMatchArray(['company' => null, 'reading' => false, 'text' => 'La guía no es de MRW ni de Zoom. Al corregir el monto sale de esta lista; '
+            . 'lo que pagaste se anota abajo, en «Nuevo movimiento» › «Ajuste de saldo».']);
+        pagoCorregir(101, 6);
+        expect(pagoVer())->toMatchArray(['groups' => [], 'held' => []]);
+        // si sí era de MRW, se elige en el pedido y entra
+        DB::table('orders')->where('id', 101)->update(['courier_company' => 'MRW']);
+        expect(pagoGrupo()['usd'])->toBe(6)->and(pagoVer()['held'])->toBe([]);
     });
 
     it('el pedido se canceló: igual se paga, la ganancia no cambia y dice cuánto es', function () {
@@ -468,6 +485,21 @@ describe('después de pagar', function () {
         $this->postJson('/api/finance/courier-payments/' . CourierPayment::sole()->id . '/refresh', ['expected_amount' => 3800])->assertOk()
             ->assertExactJson(['message' => 'Caja actualizada: salen Bs 3.800,00 de Banesco en vez de Bs 3.600,00.']);
         expect(pagoSaldo())->toBe(6200.0);
+    });
+
+    it('la Binance cambia el mismo día: la guía en dólares que nadie tocó sigue en los bolívares que se pagaron', function () {
+        pagoTres();
+        pagar()->assertCreated();
+        Carbon::setTestNow('2026-12-23 18:00:00');
+        CajaBase::tasas(205, 235);
+        pagoCorregir(102, 1200, 'VES');
+        expect(pagoVer()['changed'][0])->toMatchArray(['amount' => 3600, 'now_amount' => 3800, 'now_usd' => 19]);
+        $this->postJson('/api/finance/courier-payments/' . CourierPayment::sole()->id . '/refresh', ['expected_amount' => 3800])->assertOk();
+        expect(pagoSaldo())->toBe(6200.0)->and(pagoVer()['changed'])->toBe([]);
+        // y una sin pagar también vale lo de cuando se leyó; la que se lee ahora, la tasa de ahora
+        $this->postJson('/api/finance/courier-payments/' . CourierPayment::whereNull('voided_at')->sole()->id . '/void', ['reason' => 'x'])->assertOk();
+        pagoPedido(108, pagoUsd(2, '5550108'));
+        expect(collect(pagoGrupo()['guides'])->pluck('ves', 'order_id')->all())->toEqual([101 => 1300, 102 => 1200, 103 => 1300, 108 => 410]);
     });
 
     it('si la foto nueva quedó por revisar, o es otra guía del mismo monto, dice qué pedido mirar y no deja actualizar', function (array $lectura, string $texto) {

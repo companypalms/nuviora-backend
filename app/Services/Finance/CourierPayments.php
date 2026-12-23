@@ -42,6 +42,8 @@ class CourierPayments
     private const COMPANY = 'company';
 
     private const CHANGED = 'Las guías cambiaron mientras mirabas. Revisa la suma y confirma otra vez.';
+    /** Lo que se le agrega a la guía de otra empresa (Tealca…) en un pedido sin empresa: esta tarjeta no la paga. */
+    private const NOT_OURS = ' Al corregir el monto sale de esta lista; lo que pagaste se anota abajo, en «Nuevo movimiento» › «Ajuste de saldo».';
     private const NO_RATE = 'Falta la tasa Binance de ese día: elige una cuenta en dólares.';
 
     /** @var array<string, ?float> la Binance de cada día y el promedio de cada empresa, para no preguntarlos por cada guía */
@@ -73,7 +75,8 @@ class CourierPayments
                 ->map(fn (Collection $list) => $this->group($list))->sort(fn ($a, $b) => $b['day'] <=> $a['day'] ?: $a['company'] <=> $b['company'])->values()->all(),
             'held' => $guides->filter(fn ($g) => $g['stop'] !== null)->sortByDesc('day')->map(fn ($g) => [
                 'order_id' => $g['order_id'], 'order' => $g['order'], 'company' => $g['company'], 'day' => $g['day'],
-                'reading' => $g['stop'] === self::READING, 'text' => $g['text'], 'profit_usd' => $g['counts'] === 'yes' ? $g['usd'] / 100 : null,
+                'reading' => $g['stop'] === self::READING, 'text' => $g['text'] . ($g['not_ours'] ? self::NOT_OURS : ''),
+                'profit_usd' => $g['counts'] === 'yes' ? $g['usd'] / 100 : null,
             ])->values()->all(),
             'changed' => $this->changed(),
             'last_accounts' => collect(StorefrontRules::COURIERS)->mapWithKeys(fn ($c) => [$c => $this->lastAccount($c)])->all(),
@@ -290,7 +293,7 @@ class CourierPayments
 
     /**
      * Lo que suman hoy las guías de un pago, y las que hay que revisar antes de saberlo. Los dólares que se pasan a bolívares van con
-     * la tasa del día de ese pago.
+     * la tasa que quedó guardada con la guía o, si no hay, con la del día de ese pago.
      *
      * @return array{guides: Collection<int, array>, usd: int, amount: ?int, reading: bool, review: list<array>}
      */
@@ -331,8 +334,11 @@ class CourierPayments
         $company = in_array($company, StorefrontRules::COURIERS, true) ? $company : null;
         $real = in_array($value['source'], CourierCosts::REAL, true);
         $inVes = $real && $row->currency === 'VES';
-        $rate = $inVes ? null : $this->rate($rateDay ?? $day);
-        [$stop, $text] = $this->stop($o, $row, $value['source'], $company);
+        // La tasa que quedó guardada al leer la guía: si la Binance de ese mismo día cambia después, lo que se pagó no cambia
+        $kept = $dated && ($rateDay ?? $day) === $day ? ($row->dated['rate'] ?? null) : null;
+        $rate = $inVes ? null : ($kept !== null ? (float) $kept : $this->rate($rateDay ?? $day));
+        $notOurs = $company === null && $row?->guide_company === 'otra';
+        [$stop, $text] = $this->stop($o, $row, $value, $company, $notOurs);
 
         return [
             'order_id' => $o->id, 'order' => (string) ($o->name ?: "#{$o->id}"), 'company' => $company, 'day' => $day, 'guide_number' => $row?->guide_number,
@@ -340,13 +346,20 @@ class CourierPayments
             'approx' => !$inVes, 'source_label' => CourierCosts::label($value['source'], $row?->corrected_role), 'counts' => CourierCosts::counts($o),
             // las dos corregidas a mano suman las dos, como en la ganancia; solo se avisa
             'same_guide_as' => $stop === null && $value['source'] === CourierCosts::CORRECTED ? CourierCosts::repeatedIn($row) : null,
-            'stop' => $stop, 'text' => $text,
+            'stop' => $stop, 'text' => $text, 'not_ours' => $notOurs,
         ];
     }
 
-    /** El primer motivo por el que esa guía no se puede pagar todavía. @return array{0: ?string, 1: ?string} */
-    private function stop(Order $o, ?OrderCourierCost $row, string $source, ?string $company): array
+    /**
+     * El primer motivo por el que esa guía no se puede pagar todavía. La que de verdad costó $0 no espera la empresa (no hay nada que
+     * pagar), y la que se sabe que es de otra empresa tampoco: no se le paga a MRW ni a Zoom.
+     *
+     * @param array{usd: float, source: string} $value
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function stop(Order $o, ?OrderCourierCost $row, array $value, ?string $company, bool $notOurs): array
     {
+        $source = $value['source'];
         $before = CourierCosts::replacedPending($row);
 
         return match (true) {
@@ -358,15 +371,15 @@ class CourierPayments
             $source === CourierCosts::IN_REVIEW => ['review', implode(' ', array_column($row->reasons ?? [], 'text'))
                 . (in_array('repeated', array_column($row->reasons ?? [], 'key'), true) ? ' Si fue un solo cobro, corrige este pedido a $0.' : '')],
             !in_array($source, CourierCosts::REAL, true) => ['estimated', 'No se sabe cuánto cobró: corrígelo en el pedido.'],
-            $company === null => [self::COMPANY, 'Falta decir si es de MRW o de Zoom.'],
+            $company === null && !$notOurs && $value['usd'] > 0 => [self::COMPANY, 'Falta decir si es de MRW o de Zoom: elígela en el pedido, en «Detalle» › «Empresa», y guarda los datos de la encomienda.'],
             default => [null, null],
         };
     }
 
-    /** Lista para pagar: sin nada que la detenga y con algo que pagar (la que de verdad costó $0 no sale). */
+    /** Lista para pagar: de MRW o Zoom, sin nada que la detenga y con algo que pagar (la que de verdad costó $0 no sale). */
     private static function payable(array $g): bool
     {
-        return $g['stop'] === null && $g['usd'] > 0;
+        return $g['stop'] === null && $g['company'] !== null && $g['usd'] > 0;
     }
 
     /** Lo que suman en bolívares, en centavos. Null = a alguna le falta la tasa. */
