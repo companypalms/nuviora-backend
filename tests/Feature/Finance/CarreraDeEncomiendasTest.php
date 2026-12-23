@@ -2,6 +2,7 @@
 
 use App\Models\AgencyTrip;
 use App\Models\Order;
+use App\Models\OrderActivityLog;
 use App\Models\User;
 use App\Services\Agencies\CourierRuns;
 use App\Services\Clients\UnreportedSales;
@@ -359,6 +360,44 @@ describe('«Salió en otro viaje»', function () {
         ($this->mover)($o[2], 2)->assertStatus(422)->assertJsonPath('message', 'Ese viaje ya no tiene pedidos: recarga la página.');
         ($this->mover)($o[2], null)->assertOk();
         expect(CarrerasBase::carrera($o[2])->courier_run)->toBe(3);
+    });
+
+    it('si el viaje 1 queda vacío, el otro pasa a ser el 1: la que sale después va con ellas y sigue siendo una sola carrera', function () {
+        [$a, $b] = CarrerasBase::salen(2);
+        ($this->mover)($a, null)->assertOk();
+        ($this->mover)($b, 2)->assertOk()->assertJsonPath('data.trips.0.courier_run.number', 1);
+        expect(CarrerasBase::partes())->toBe([1.5, 1.5])
+            ->and(DB::table('order_activity_logs')->where('order_id', $b->id)->latest('id')->value('description'))->toBe("Pasó al viaje 1 de encomiendas de ese día, con {$a->name}: $3,00 en total, en partes iguales.");
+        CarrerasBase::ajuste(6);
+        CarrerasBase::salen(1);
+
+        expect(CarrerasBase::partes())->toBe([1.0, 1.0, 1.0])->and(CourierRuns::countTrips(AgencyTrip::all()))->toBe(1);
+    });
+
+    it('mover también avisa a los números de un viaje que no se movió y seguía sin repartir', function () {
+        $o = CarrerasBase::salen(3);
+        ($this->mover)($o[1], null)->assertOk(); // viaje 2
+        ($this->mover)($o[2], null)->assertOk(); // viaje 3
+        config(['queue.default' => 'no-existe']);
+        [$e] = CarrerasBase::salen(1);
+        expect(CarrerasBase::costos([$o[0], $e]))->toBe([3.0, 3.0]);
+        DB::table('order_financials')->update(['stale_at' => null]);
+        ($this->mover)($o[2], 2)->assertOk();
+
+        // marcados para recalcular: los dos que se movieron y los dos del viaje 1
+        expect(CarrerasBase::partes())->toBe([1.5, 1.5, 1.5, 1.5])
+            ->and(DB::table('order_financials')->whereNotNull('stale_at')->orderBy('order_id')->pluck('order_id')->all())->toEqual([$o[0]->id, $o[1]->id, $o[2]->id, $e->id]);
+    });
+
+    it('el historial del pedido se escribe al confirmar: con las carreras bloqueadas no pide el candado del pedido', function () {
+        [$a] = CarrerasBase::salen(2);
+        $nivel = null;
+        OrderActivityLog::creating(function () use (&$nivel) {
+            $nivel = DB::transactionLevel();
+        });
+        ($this->mover)($a, null)->assertOk();
+
+        expect($nivel)->toBe(0);
     });
 
     it('la que vuelve y sale otra vez el mismo día: su segunda salida se separa y se pagan las dos', function () {

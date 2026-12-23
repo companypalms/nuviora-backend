@@ -361,18 +361,28 @@ it('la que quedó «No salió» y sale otro día es su primera entrega, no una r
 describe('«Salió en otro viaje», con el cierre', function () {
     beforeEach(fn () => $this->mover = fn ($o, ?int $run) => $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($o)->id . '/courier-run', ['run' => $run]));
 
-    it('dos filas de $3 y se separa una: el caso se va y el sistema calcula $6; al devolverla no se puede, ya quedó aprobado', function () {
+    it('dos filas de $3 y se separa una: el caso se va y el sistema calcula $6; mover no aprueba el cierre, y se puede devolver', function () {
         $o = CarrerasBase::salen(3);
         $c = CarrerasBase::cierre([[$o[0], 3.0], [$o[1], 3.0]]);
         expect(CarrerasBase::casos($c))->toEqual([[3, 'duplicate', 3.0]]);
-        ($this->mover)($o[1], null)->assertOk();
+        $avisa = 'Listo: las carreras se repartieron de nuevo. Ya no quedan casos en el cierre de la semana 21–27 diciembre: falta que lo apruebes.';
+        ($this->mover)($o[1], null)->assertOk()->assertJsonPath('message', $avisa);
+        expect(CarrerasBase::casos($c))->toBe([])->and($c->fresh()->status)->toBe('pendiente_revision')->and($c->fresh()->final_approved_total)->toBeNull()->and($c->fresh()->approved_by)->toBeNull();
 
+        // se equivocó: la devuelve, y el cobro vuelve a ser doble
+        ($this->mover)($o[1], 1)->assertOk()->assertJsonPath('message', 'Listo: las carreras se repartieron de nuevo.');
+        expect(CarrerasBase::casos($c))->toEqual([[3, 'duplicate', 3.0]])->and($c->fresh()->expected_total)->toBe(3.0);
+
+        // era de verdad otro viaje: la separa y aprueba el cierre con su botón
+        ($this->mover)($o[1], null)->assertOk();
+        $this->getJson("/api/delivery/closures/{$c->id}")->assertJsonPath('closure.approve_all', ['cases' => 0, 'reported' => 0, 'total' => 6]);
+        $this->postJson("/api/delivery/closures/{$c->id}/approve", ['option' => 'agency'])->assertOk();
         $c->refresh();
-        expect(CarrerasBase::casos($c))->toBe([])->and($c->expected_total)->toBe(6.0)->and($c->final_approved_total)->toBe(6.0)->and($c->status)->toBe('listo_pago')
+        expect($c->expected_total)->toBe(6.0)->and($c->final_approved_total)->toBe(6.0)->and($c->status)->toBe('listo_pago')
             ->and($c->approved_by)->toEqual(1)->and($c->trips_count)->toBe(2)->and($c->summary['trips_without_row'])->toBe(0)
             ->and(CarrerasBase::costos($o))->toBe([1.5, 3.0, 1.5])->and(CarrerasBase::delivery())->toBe([6.0, 6.0]);
         // queda en el historial de ese cierre
-        expect(DB::table('delivery_audit_logs')->where('after->closure_id', $c->id)->where('action', 'courier_trip_moved')->count())->toBe(1);
+        expect(DB::table('delivery_audit_logs')->where('after->closure_id', $c->id)->where('action', 'courier_trip_moved')->count())->toBe(3);
         ($this->mover)($o[1], 1)->assertStatus(422);
     });
 
@@ -427,7 +437,7 @@ describe('«Salió en otro viaje», con el cierre', function () {
         expect($c->fresh()->status)->toBe('pendiente_archivo')->and($c->fresh()->trips_count)->toBe(2)->and($c->fresh()->provisionalTotal())->toBe(6.0);
     });
 
-    it('al irse el último caso, toda la semana queda repartida antes de aprobarse', function () {
+    it('al aprobar después de separar, toda la semana queda repartida', function () {
         config(['queue.default' => 'no-existe']);
         $o = CarrerasBase::salen(2);
         $c = CarrerasBase::cierre([[$o[0], 3.0], [$o[1], 3.0]]);
@@ -435,6 +445,7 @@ describe('«Salió en otro viaje», con el cierre', function () {
         CarrerasBase::salen(2);
         expect(CarrerasBase::partes('2026-12-23'))->toBe([3.0, 3.0]);
         ($this->mover)($o[1], null)->assertOk();
+        app(ClosureReview::class)->approveAll($c->fresh(), null, null, 1);
 
         expect($c->fresh()->status)->toBe('listo_pago')->and(CarrerasBase::partes())->toBe([3.0, 3.0, 1.5, 1.5]);
     });
@@ -456,9 +467,40 @@ describe('«Salió en otro viaje», con el cierre', function () {
         $c = CarrerasBase::cierre($alReves ? array_reverse($filas) : $filas);
         $antes ?: ($this->mover)($x, null)->assertOk();
 
-        expect(CarrerasBase::casos($c))->toBe([])->and($c->fresh()->expected_total)->toBe(6.0)->and($c->fresh()->final_approved_total)->toBe(6.0)
+        expect(CarrerasBase::casos($c))->toBe([])->and($c->fresh()->expected_total)->toBe(6.0)->and($c->fresh()->status)->toBe($antes ? 'listo_pago' : 'pendiente_revision')
             ->and($c->fresh()->summary['trips_without_row'])->toBe(0);
     })->with(['antes' => true, 'después' => false])->with(['en ese orden' => false, 'al revés' => true]);
+
+    it('la que salió dos veces y se cobra en una sola fila: separada antes o después del archivo, el sistema calcula lo mismo', function (bool $antes, bool $alReves, int $salida, float $cobra) {
+        [$x, $a] = CarrerasBase::salen(2);
+        CarrerasBase::pasar($x, 'Novedades');
+        CarrerasBase::pasar($x, 'En ruta');
+        $ids = DB::table('agency_trips')->where('order_id', $x->id)->orderBy('id')->pluck('id');
+        $separar = fn () => $this->postJson("/api/agency-trips/{$ids[$salida]}/courier-run", ['run' => null])->assertOk();
+        $antes ? $separar() : null;
+        $filas = [[$x, $cobra], [$a, 3.0]];
+        $c = CarrerasBase::cierre($alReves ? array_reverse($filas) : $filas);
+        $antes ?: $separar();
+
+        expect(CarrerasBase::casos($c))->toEqual($cobra === 3.0 ? [] : [[$alReves ? 3 : 2, 'amount', $cobra - 3]])->and($c->fresh()->expected_total)->toBe(6.0)
+            ->and($c->fresh()->summary['trips_without_row'])->toBe(0);
+        if (!$antes) { // devolverla deja un solo viaje, cobrado dos veces
+            $this->postJson("/api/agency-trips/{$ids[$salida]}/courier-run", ['run' => 1])->assertOk();
+            expect($c->fresh()->expected_total)->toBe(3.0)->and(CarrerasBase::casos($c))->toHaveCount(1);
+        }
+    })->with(['antes' => true, 'después' => false])->with(['en ese orden' => false, 'al revés' => true])->with(['la primera' => 0, 'la segunda' => 1])->with(['cobra $3' => 3.0, 'cobra $2' => 2.0]);
+
+    it('la fila enlazada a mano no cambia de salida al separar', function () {
+        [$x, $a] = CarrerasBase::salen(2);
+        CarrerasBase::pasar($x, 'Novedades');
+        CarrerasBase::pasar($x, 'En ruta');
+        $primera = App\Models\AgencyTrip::where('order_id', $x->id)->first();
+        $c = CarrerasBase::cierre([[$x, 3.0], [$a, 3.0]]);
+        app(ClosureReview::class)->link($c->rows()->first(), $primera, 1, app(ClosureMatcher::class));
+        ($this->mover)($x, null)->assertOk();
+
+        expect($c->rows()->first()->matched_trip_id)->toBe($primera->id)->and(CarrerasBase::casos($c))->toEqual([[3, 'duplicate', 3.0]]);
+    });
 
     it('dos cierres pendientes que cobran el mismo viaje: se paga en el primero; separadas, cada uno paga el suyo', function () {
         $o = CarrerasBase::salen(2);
