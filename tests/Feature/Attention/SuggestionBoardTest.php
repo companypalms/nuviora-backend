@@ -63,6 +63,7 @@ it('prenderla, apagarla y cambiar el tope queda en la auditoría', function () {
 });
 
 it('el marcador: tal cual, cambiadas e ignoradas de los últimos 30 días, por tema; lo de hoy y lo que frenó la revisión', function () {
+    config(['services.openai.prices' => []]);
     $cuando = sugTema('¿Cuándo llega?', 'Te llega hoy mismo.');
     $caro = sugTema('Está caro', 'Lo pagas al recibirlo.', 'corrected', 1, null, 'Lo revisas y lo pagas al recibirlo.', 'objection');
     sugTema('Por aprobar', 'x', 'pending');
