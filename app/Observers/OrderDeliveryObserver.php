@@ -8,6 +8,7 @@ use App\Models\Status;
 use App\Models\Warehouse;
 use App\Services\Delivery\DeliveryRoutes;
 use App\Services\Delivery\OrderLocations;
+use App\Support\DbRetry;
 use Illuminate\Support\Facades\Auth;
 
 /**
@@ -16,7 +17,8 @@ use Illuminate\Support\Facades\Auth;
  * - cada cambio de ubicación queda en el historial y se resuelven las coordenadas (§7, §19);
  * - la ruta y el costo esperado se calculan al pasar a la agencia y se rehacen si cambian la agencia, el almacén o la
  *   ubicación (§8, §16 a §18).
- * Si algo de esto falla, la orden se guarda igual: el error queda en el log (como el stock y las carreras).
+ * Si algo de esto falla, la orden se guarda igual: el error queda en el log (como el stock y las carreras) y la ruta que falte la
+ * crea `delivery:retry` en la hora siguiente. La excepción: un choque que ya deshizo la transacción de la orden.
  */
 class OrderDeliveryObserver
 {
@@ -85,6 +87,9 @@ class OrderDeliveryObserver
         try {
             $fn();
         } catch (\Throwable $e) {
+            if (DbRetry::undidTransaction($e)) {
+                throw $e; // el cambio del pedido también se deshizo: no se puede seguir como si se hubiera guardado
+            }
             report($e);
         }
     }

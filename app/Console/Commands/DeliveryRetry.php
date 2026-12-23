@@ -9,12 +9,13 @@ use App\Models\OrderDeliveryRoute;
 use App\Models\Status;
 use App\Services\Delivery\DeliveryRoutes;
 use App\Services\Delivery\MapsLinkResolver;
+use App\Services\Delivery\MissingRoutes;
 use App\Services\Delivery\PlusCode;
 use Illuminate\Console\Command;
 
 /**
  * Reintento automático (Módulo 3 de Fran, §42): las rutas con error de Google y las ubicaciones con enlace corto que
- * no se pudieron abrir. Corre cada hora; la cola ya reintentó antes unos minutos después del fallo.
+ * no se pudieron abrir. También crea la ruta de los pedidos que se quedaron sin la de su agencia (MissingRoutes). Corre cada hora; la cola ya reintentó antes unos minutos después del fallo.
  */
 class DeliveryRetry extends Command
 {
@@ -22,7 +23,7 @@ class DeliveryRetry extends Command
 
     protected $description = 'Reintenta las rutas con error de Google y los enlaces de ubicación pendientes (Módulo 3)';
 
-    public function handle(): int
+    public function handle(MissingRoutes $missing): int
     {
         $routes = OrderDeliveryRoute::where('calculation_status', OrderDeliveryRoute::ERROR)
             ->where('attempts', '<', (int) $this->option('max-attempts'))
@@ -41,7 +42,8 @@ class DeliveryRetry extends Command
         foreach ($short as $order) {
             ResolveOrderLocation::dispatch($order->id);
         }
-        $this->info("Rutas reintentadas: {$routes->count()}. Enlaces reintentados: {$short->count()}.");
+        $made = $missing->repair();
+        $this->info("Rutas reintentadas: {$routes->count()}. Enlaces reintentados: {$short->count()}. Rutas que faltaban: {$made['routes']}. Carreras enlazadas: {$made['trips']}.");
 
         return self::SUCCESS;
     }
