@@ -178,15 +178,15 @@ describe('.219: lo que llega a la banca queda por revisar para el dueño', funct
         $llega(2);
         $list = OwnerReview::waiting([7 => 'BuniCare']);
         expect($list)->toBe([
-            ['id' => 1, 'code' => 'B0133', 'product' => 'BuniCare', 'pieces' => 3, 'kind' => 'Iteración'],
-            ['id' => 2, 'code' => 'B0134', 'product' => 'BuniCare', 'pieces' => 1, 'kind' => 'Cargado'],
+            ['id' => 2, 'code' => 'B0134', 'product' => 'BuniCare', 'pieces' => 1, 'kind' => 'Cargado', 'mark' => 'Cargado sin checklist'],
+            ['id' => 1, 'code' => 'B0133', 'product' => 'BuniCare', 'pieces' => 3, 'kind' => 'Iteración', 'mark' => null],
         ]);
 
         $out = ['title' => '', 'details' => '', 'link' => null, 'actions' => [], 'lines' => [], 'auto_done' => false, 'auto_note' => null];
         MetaReminderRules::fill('meta_owner_review', $out, '2026-12-11', '2026-12-11', ['meta_work' => ['owner_review' => $list]]);
         expect($out['title'])->toBe('Revisa los batches nuevos (2)')
             ->and($out['details'])->toBe('Llegaron 2 batches a la banca (4 piezas). Míralos antes de publicarlos; si no los revisas, no pasa nada: se lanzan igual.')
-            ->and($out['lines'][0])->toBe(['label' => 'B0133 · BuniCare', 'value' => '3 piezas', 'note' => 'Iteración'])
+            ->and($out['lines'][1])->toBe(['label' => 'B0133 · BuniCare', 'value' => '3 piezas', 'note' => 'Iteración'])
             ->and($out['actions'])->toBe([['label' => 'Revisar los 2', 'review' => true]]);
 
         DB::table('creative_batches')->where('id', 1)->update(['status' => 'testing']);
@@ -274,7 +274,7 @@ describe('.219: aprobar o devolver al líder', function () use ($llega, $opina, 
     it('lo hace solo el dueño (las rutas son de Admin)', function () {
         $routes = collect(Route::getRoutes()->getRoutes())->filter(fn ($r) => str_starts_with($r->uri(), 'api/meta/owner-review'));
 
-        expect($routes)->toHaveCount(4)->and($routes->every(fn ($r) => in_array('role:Admin', $r->gatherMiddleware(), true)))->toBeTrue();
+        expect($routes)->toHaveCount(5)->and($routes->every(fn ($r) => in_array('role:Admin', $r->gatherMiddleware(), true)))->toBeTrue();
     });
 });
 

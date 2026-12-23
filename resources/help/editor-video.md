@@ -51,6 +51,8 @@
   formato (y al revés). Si ves dos encargos con el mismo título, son dos encargos distintos: mira su código (B0…).
 - Orden: primero lo que te devolvieron, después lo atrasado, después por fecha.
 - Si te lo devolvieron, arriba ves "Qué corregir", con el código de cada pieza.
+- "Cuida esto" son los 2 puntos que más te conviene mirar en tu próxima pieza. Toca uno y ves un ejemplo de lo que está bien y uno de
+  lo que no. Si todavía tienes pocas piezas, son los que más ayudan a todos.
 - Si al asignarte eligieron una referencia sugerida, la ves en el encargo con su video ("Parte de esta referencia").
 - Si el encargo es la iteración (variación) de un ganador, "Ver todo el encargo" lo dice: "Iteración (variación) de este
   ganador", con su nombre (el de su anuncio en Meta, por ejemplo "CRE002-FLEX-FAS-BATCH005"). Si el ganador se hizo en
@@ -73,13 +75,15 @@
 ## Entregar
 1. En el encargo, toca "Entregar" (o "Entregar de nuevo" si te lo devolvieron).
 2. En cada pieza, toca la zona del archivo y elige el video. Se nombra solo, como su anuncio (por ejemplo "C0153 ABCD").
-3. Elige "¿De dónde salió?": una referencia de la biblioteca o "Idea propia". Si el encargo es la
-   iteración (variación) de un ganador, no eliges nada: ya dice "Iteración (variación) de C0146 ABCD" y no se cambia.
+3. Elige "¿De dónde salió?": la referencia de la que partiste (está explicado abajo, en "De dónde salió"). Si el encargo es
+   la iteración (variación) de un ganador, ya dice "Variación de C0146 ABCD" y no se cambia; si lo que cambia es el hook,
+   solo dices de dónde sacaste el hook nuevo.
 4. Si la referencia no está, toca "¿No está en la biblioteca? Súbela".
 5. Antes de entregar puedes tocar "Comparar con REF…" para ver tu pieza al lado de la referencia.
 6. Elige el formato de cada pieza: Testimonio, UGC, Venta directa, Animación con IA, Entrevista, Demostración,
    Antes y después, Problema–solución, Imagen u Otro. El hook ya no se escribe.
-7. Llena la lista de esa pieza (está explicada abajo, en "La lista antes de entregar").
+7. Mira tu video completo ahí mismo y toca el botón cuando empiece cada parte (abajo, en "Mira tu video completo"). Después
+   llena la lista de esa pieza ("La lista antes de entregar").
 8. Pasa a la siguiente con "Siguiente pieza". Arriba dice cuántas están listas ("1 de 3 piezas listas").
 9. Cuando estén todas, el botón de abajo dice "Entregar". Mientras falte algo, dice qué falta (por ejemplo "Faltan 3 puntos de
    C0161") y, si lo tocas, te lleva ahí.
@@ -92,14 +96,55 @@
 - En tu encargo dice cuánto llevas ("2 de 3 archivos subidos"). Subir no es entregar: tu líder lo recibe solo cuando tocas
   "Entregar".
 - Mientras un video se está subiendo, no cierres. Si se corta el internet, ese se sube otra vez; los que ya terminaron quedan.
-- Si cambias el archivo de una pieza, vale el último que elegiste. Su lista se conserva, menos "Lo vi completo, con sonido":
-  ese lo contestas otra vez, porque al exportar de nuevo se puede dañar otra parte.
+- Si cambias el archivo de una pieza, vale el último que elegiste. Su lista se conserva, pero el video nuevo se mira completo otra
+  vez, porque al exportar de nuevo se puede dañar otra parte.
 - Si te pasan un encargo que otra persona ya había empezado, ves lo que ya subió. La lista la llenas tú.
 - Si un video no sube (por ejemplo, se cortó el internet), vuelve a elegirlo en esa pieza.
 
+## De dónde salió
+- Un video siempre parte de una referencia que ya funcionó. En una imagen también puedes elegir "Idea propia".
+- La primera vez que alguien usa una referencia, el sistema pregunta por qué es un ganador. Se contesta una sola vez y sirve para
+  todos:
+  1. "¿De dónde lo sacaste?": Biblioteca de anuncios, TikTok, Instagram u Otro, y el link del original.
+  2. "¿Qué viste ahí?": desde qué fecha está activo, cuántos anuncios la usan o cuántas vistas tiene. Con una alcanza; con dos es
+     mejor.
+- Enseguida te dice cómo está: "Probado", "Probado a medias" (y qué dato falta) o que con eso no se sabe si vende. En el último
+  caso puedes usarla igual: cuenta en una línea por qué.
+- Las vistas solas no alcanzan para "Probado": muchas vistas no siempre es muchas ventas.
+- "¿El hook también sale de este video?": viene en "Sí". Si el hook salió de otro, toca "No, de otro" y elígelo.
+- Tu líder abre el original y dice si es verdad. Si no coincide, la referencia lo dice y hay que corregir los datos antes de usarla
+  en otra pieza.
+- Si el video original que estás variando no está en el sistema, te pide "Sube el original, una sola vez": así se ve al lado del
+  tuyo y nadie lo vuelve a buscar. Si no lo encuentras, toca "No lo encuentro" y cuenta por qué.
+
+## Mira tu video completo
+- Al subir un video, lo miras completo y con sonido dentro de "Entregar". Mientras corre, toca el botón grande cuando empiece cada
+  parte: "Aquí empieza el interés", "Aquí empieza el deseo" y "Aquí llama a comprar". La atención siempre empieza en 0:00.
+- Sirve para que tú mismo veas si falta una parte. Tu líder usa esas marcas para ir directo a cada una.
+- Cuenta lo que se ve con sonido, a velocidad 1,5 o menos y sin adelantar. Si te vas a otra pestaña, se pausa. Dice cuánto te
+  falta: "Viste el 60 %. Te faltan 8 segundos".
+- Si te equivocas en una marca, quítala o ponla otra vez.
+- "No tiene esta parte" también es una respuesta: cuentas por qué y tu líder lo ve.
+- "Ver lo que tapa Meta" oscurece las zonas donde Meta pone su botón y su texto. Es un consejo: pon los subtítulos fuera de ahí.
+- Si el navegador no puede mostrar tu video, lo mejor es exportarlo en mp4 y subirlo otra vez. Si no puedes, míralo en tu programa,
+  toca "Lo vi completo en mi programa" y escribe en qué segundo empieza cada parte.
+
+## Los avisos de tu video
+- El sistema puede revisar tu video apenas lo subes. Dice "Revisando tu video…" y mientras tanto sigues llenando lo demás.
+- Cuando termina ves "Tu video, toma por toma". Si encuentra algo, lo dice con su segundo, por ejemplo "La misma toma dura 5
+  segundos. Lo máximo son 3" y ▶ 0:04–0:09. Tócalo y tu video se abre ahí.
+- Tienes dos salidas:
+  1. "Subir el video corregido". Corregirlo ahora no cuenta en contra.
+  2. "Dejarlo así": elige "El aviso se equivocó" o "Es a propósito" y cuenta por qué en una línea. Tu líder lo lee y decide.
+- Si un aviso toca un punto de tu lista, ese punto espera a que lo contestes. Lo que se midió y está bien se marca solo.
+- "Sin avisos. La última palabra es tuya y de tu líder" quiere decir que no encontró nada. No es una aprobación: mira tu lista igual.
+- Si tarda, puedes entregar sin esperarlo. Si después sale algo, lo ve tu líder.
+- Puede que todavía no te salgan avisos: el dueño los enciende de a poco, cuando comprueba que aciertan.
+
 ## La lista antes de entregar
 - Cada pieza tiene una lista corta para revisarla con calma antes de entregar. Aparece cuando subes el archivo. La de un video
-  tiene hasta 14 puntos; la de una imagen, 7. Sale la de lo que subiste.
+  tiene hasta 12 puntos; la de una imagen, 7. Sale la de lo que subiste.
+- Con 10 piezas limpias seguidas, tu lista se acorta sola a lo más importante. Si te devuelven una, vuelve completa.
 - En cada punto hay dos respuestas: "Cumple", o "Avisarle a mi líder" con una línea de por qué (10 letras o más).
 - "¿Cómo se hace bien?" explica cada punto.
 - ¿No puedes cumplir un punto? Toca "Avisarle a mi líder" y cuéntale por qué. Puedes entregar igual: el botón dice "Entregar con
@@ -109,14 +154,14 @@
   - Lo que se pidió: que hiciste lo que dice la orden; que los primeros 3 segundos usan el hook de la referencia, con nuestro
     producto (solo si lleva un hook nuevo y salió de una referencia); y que todo el video habla de su ángulo.
   - Lo que dice y muestra: que el producto es el nuestro, igual al de las fotos; que todo lo que dice está en la ficha; que
-    convence; que tiene las 4 partes de AIDA; y que no tiene logos, marcas de agua, textos ni precios de nadie.
+    convence; y que no tiene logos, marcas de agua, textos ni precios de nadie.
   - Cómo se ve: que cada toma muestra el problema, el producto, el uso o el resultado, y ninguna es de un banco de videos; que
     ninguna toma pasa de 3 segundos sin un cambio; y que tiene subtítulos de todo lo que se dice, sin faltas.
   - Cómo se oye: voz venezolana o neutra, clara, sin huecos de más de medio segundo; y música que no tapa la voz.
-  - Para terminar: que lo viste completo, con sonido.
 - Los puntos de una imagen: lo que dice la orden, que se entiende el ángulo, el producto, la información, sin logos ni precios,
   que se lee completa en el celular y que no tiene deformaciones de IA.
-- Los puntos que dicen "Lo más importante" son el producto, las partes de AIDA y los logos, textos o precios.
+- Los puntos que dicen "Lo más importante" son el producto y los logos, textos o precios. Las 4 partes de AIDA las marcas al mirar
+  tu video completo.
 
 ## Después de entregar
 - Tu entrega queda en "Esperando revisión". La revisa el editor líder (en algunos casos, el dueño).
@@ -135,6 +180,9 @@
 - Si solo sale "Otra cosa", puede ser algo que no está en el video (por ejemplo, el formato que elegiste): ahí no hace falta otro
   archivo. Lee la nota.
 - Si no entiendes algo o crees que es un error, háblalo con tu líder.
+- Sube un video nuevo, no el mismo que te devolvieron.
+- Si el mismo punto te lo piden varias veces, en tu próximo encargo ves dos ejemplos antes de subir: uno de lo que está bien y uno de
+  lo que no. Míralos y toca "Listo, lo cuido". Es para que la próxima te salga a la primera.
 
 ## Piezas limpias
 - Una pieza limpia es la que se aprueba en su primera entrega, sin que te devuelvan nada. Te llega a la campanita: "C0161 salió
@@ -168,6 +216,8 @@
   3. El link de donde salió.
   4. El tipo (UGC, Testimonio, Demostración, Antes y después, Animado u Otro).
   5. Por qué la elegiste.
+- Por qué es un ganador (desde cuándo está activa, cuántos anuncios la usan o cuántas vistas tiene) se contesta la primera vez que
+  alguien la usa en una pieza.
 - Queda con su número, por ejemplo "REF0001". El archivo se nombra solo.
 - "Subir varias": para subir muchas del mismo producto y ángulo de una vez.
   1. Elige el producto y el ángulo (o "Otro ángulo" y cuál es).
@@ -213,8 +263,9 @@
 - Lo que ganó esta semana.
 - El período con 3 botones: 7 días, Este mes, Mes pasado.
 - Cada creativo con su resultado en palabras: Ganó, Perdió, Empate, En test o Por lanzar.
+- "Tus piezas": cuántas limpias seguidas llevas y cuántas te salieron limpias en el período. Al lado, "Cuida esto".
 - Racha a tiempo: días seguidos entregando a tiempo todo lo que vencía ese día. Un día sin nada que entregar no la corta;
-  entregar tarde sí. Vuelve a subir desde el día siguiente.
+  entregar tarde sí. Vuelve a subir desde el día siguiente. Si te devuelven lo que entregaste un día, ese día no suma ni corta.
 - A la primera: encargos que se aprobaron sin devolverte nada.
 - Ganadores: tus creativos que ganaron este mes.
 - Horas por batch: lo que tardas en promedio en cada batch, contando solo las horas de tu horario, desde que te lo
@@ -234,6 +285,9 @@
 - ¿Dónde están mis videos? En el sistema. En cada video, "bajar" lo descarga ya con su nombre.
 - ¿Por qué mi racha está en 0? Porque algo se entregó tarde. Vuelve a subir desde el día siguiente.
 - ¿Me equivoqué de archivo y ya entregué? Avísale al editor líder.
+- ¿Un aviso dice algo que no es verdad? Toca "Dejarlo así", elige "El aviso se equivocó" y cuenta por qué. Puedes entregar igual.
+- ¿Por qué dice que no he visto mi video, si ya lo vi? Porque se vio sin sonido, muy rápido o adelantando. Dale play otra vez: ahí
+  dice cuánto falta.
 - ¿No puedo cumplir un punto de la lista? Toca "Avisarle a mi líder", cuenta por qué y entrega igual.
 - ¿El botón no me deja entregar? Lee lo que dice y tócalo: te lleva a lo que falta.
 - ¿No entiendo lo que me pidieron? Mira "Ver todo el encargo"; si sigue sin estar claro, pregúntale al editor líder.

@@ -9,7 +9,7 @@ use App\Models\CreativePieceCheck;
 use App\Models\Setting;
 use App\Services\Meta\Decisions\DecisionSettings;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Collection;
 
 /**
  * La checklist de cada pieza (dueño, 22/12/2026, paso 4 de PLAN-CALIDAD-DE-CREATIVOS): antes de entregar, quien la hizo contesta
@@ -30,7 +30,7 @@ final class PieceChecks
     /** Están la tabla y las columnas (si el código llega antes que su migración, se entrega como siempre). */
     public static function ready(): bool
     {
-        return Schema::hasTable('creative_piece_alerts');
+        return SchemaMemo::has('creative_piece_alerts');
     }
 
     public static function on(): bool
@@ -50,24 +50,26 @@ final class PieceChecks
      * La lista de cada pieza del encargo, de video y de imagen: vale la del archivo que suba.
      *
      * @param bool $own la entrega el líder
-     * @return array<int, array{video: list<array>, image: list<array>}>
+     * @param bool $short la lista corta (PieceLessons)
+     * @return array<int, array{video: list<array>, image: list<array>, look: bool, short: bool}> look: el video lleva la última mirada (PieceLook)
      */
-    public static function lists(CreativeBatch $b, ?string $angleName, bool $own): array
+    public static function lists(CreativeBatch $b, ?string $angleName, bool $own, bool $short = false): array
     {
-        return array_map(fn (array $c) => ['video' => PieceCatalog::groups('video', $c), 'image' => PieceCatalog::groups('image', $c)], self::contexts($b, $angleName, $own));
+        return array_map(fn (array $c) => ['video' => PieceCatalog::groups('video', $c + ['short' => $short]), 'image' => PieceCatalog::groups('image', $c + ['short' => $short]), 'look' => $c['look'], 'short' => $short],
+            self::contexts($b, $angleName, $own));
     }
 
     /**
      * Lo que hay que saber de cada pieza para armar sus frases (PieceCatalog).
      *
-     * @return array<int, array{order: ?string, angle: ?string, style: ?string, varies: bool, alone: bool, own: bool}>
+     * @return array<int, array{order: ?string, angle: ?string, style: ?string, varies: bool, alone: bool, own: bool, look: bool}>
      */
     public static function contexts(CreativeBatch $b, ?string $angleName, bool $own = false): array
     {
         $orders = array_column(EditorWork::withOrders($b->pieces->map(fn (CreativeBatchPiece $p) => ['id' => $p->id])->all(), $b, $angleName), 'order', 'id');
 
         return $b->pieces->mapWithKeys(fn (CreativeBatchPiece $p) => [$p->id => ['order' => $orders[$p->id]['key'] ?? null, 'angle' => $angleName ?: $b->angle_code,
-            'style' => $p->asked_style, 'varies' => (bool) $b->iteratesId(), 'alone' => $b->pieces->count() === 1, 'own' => $own]])->all();
+            'style' => $p->asked_style, 'varies' => (bool) $b->iteratesId(), 'alone' => $b->pieces->count() === 1, 'own' => $own, 'look' => PieceLook::on()]])->all();
     }
 
     /** Lo contestado, limpio: solo puntos que existen y las dos respuestas que hay. */
@@ -76,7 +78,7 @@ final class PieceChecks
         $out = [];
         foreach (is_array($points) ? $points : [] as $key => $p) {
             $state = is_array($p) ? ($p['state'] ?? null) : null;
-            if (isset(PieceCatalog::NAMES[$key]) && in_array($state, ['ok', 'note'], true)) {
+            if (isset(PieceCatalog::NAMES[$key]) && $key !== PieceCatalog::ORIGIN && in_array($state, ['ok', 'note'], true)) {
                 $out[$key] = $state === 'ok' ? ['state' => 'ok'] : ['state' => 'note', 'reason' => mb_substr(trim((string) ($p['reason'] ?? '')), 0, self::REASON_MAX)];
             }
         }
@@ -119,6 +121,10 @@ final class PieceChecks
     /** Se entregó: cada punto con nota queda como un aviso para quien revisa. */
     public static function alert(CreativePieceCheck $check): void
     {
+        PieceWatch::delivered($check);
+        if (PieceLook::on() && $why = PieceLook::missing($check->aida)) {
+            CreativePieceAlert::create(['check_id' => $check->id, 'point' => 'aida', 'origin' => 'self', 'level' => 'grave', 'editor_reason' => $why]);
+        }
         foreach (self::clean($check->points) as $key => $p) {
             if ($p['state'] === 'note') {
                 CreativePieceAlert::create(['check_id' => $check->id, 'point' => $key, 'origin' => 'self',
@@ -131,18 +137,22 @@ final class PieceChecks
      * Lo que avisó el editor en cada archivo entregado del encargo, lo más grave primero. La pieza que no cambió en una corrección
      * sigue con su archivo y con lo que se avisó de él.
      *
-     * @return callable(array): list<array{point: string, label: string, grave: bool, reason: ?string}> de una pieza de una entrega
+     * @param CreativeBatch|Collection<int, CreativeBatch> $b
+     * Los que salen solos (PieceWatch) traen además qué se vio y en qué segundos; los que están en prueba no salen aquí.
+     *
+     * @return callable(array): list<array{id: int, point: string, label: string, grave: bool, reason: ?string, origin: string, verdict: ?string, decided_by: ?int}> de una pieza de una entrega
      */
-    public static function alertsOf(CreativeBatch $b): callable
+    public static function alertsOf(CreativeBatch|Collection $b): callable
     {
         $key = fn (?int $fileId, mixed $pieceId, ?string $link) => $fileId ? "f{$fileId}" : "p{$pieceId}:{$link}";
         $by = [];
         if (self::ready()) {
-            $checks = CreativePieceCheck::whereIn('creative_batch_piece_id', $b->pieces->pluck('id'))->whereNotNull('delivered_at')->get()->keyBy('id');
-            foreach (CreativePieceAlert::whereIn('check_id', $checks->keys())->orderBy('id')->get()->sortBy(fn ($a) => $a->level === 'grave' ? 0 : 1) as $a) {
+            $checks = CreativePieceCheck::whereIn('creative_batch_piece_id', ($b instanceof CreativeBatch ? $b->pieces : $b->flatMap->pieces)->pluck('id'))->whereNotNull('delivered_at')->get()->keyBy('id');
+            foreach (CreativePieceAlert::whereIn('check_id', $checks->keys())->orderBy('id')->get()->where('shown_to', '!=', 'leader')->sortBy(fn ($a) => ['grave' => 0, 'red' => 1][$a->level] ?? 2) as $a) {
                 $c = $checks[$a->check_id];
-                $by[$key($c->stored_file_id, $c->creative_batch_piece_id, $c->link)][$a->point] = ['point' => $a->point,
-                    'label' => PieceCatalog::NAMES[$a->point] ?? $a->point, 'grave' => $a->level === 'grave', 'reason' => $a->editor_reason];
+                $by[$key($c->stored_file_id, $c->creative_batch_piece_id, $c->link)][$a->code ? "a{$a->id}" : $a->point] = ['id' => $a->id, 'point' => $a->point,
+                    'label' => PieceCatalog::NAMES[$a->point] ?? $a->point, 'grave' => $a->level === 'grave', 'reason' => $a->editor_reason,
+                    'origin' => $a->origin, 'verdict' => $a->verdict, 'decided_by' => $a->verdict_by] + PieceWatch::extra($a);
             }
         }
 

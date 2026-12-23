@@ -55,6 +55,12 @@ class CourierCosts
         return SchemaCheck::hasTable('order_courier_costs');
     }
 
+    /** Si ya se puede guardar la guía anterior de un pedido (su columna llega con la migración de «Pagado a MRW y Zoom»). */
+    private static function keepsReplaced(): bool
+    {
+        return SchemaCheck::hasColumn('order_courier_costs', 'replaced');
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // Cuánto cuenta (lo usa OrderEconomics)
 
@@ -125,7 +131,8 @@ class CourierCosts
     /**
      * Se subió (o se cambió) la foto de la guía: se manda a leer en segundo plano. Nunca frena la subida: si algo falla aquí, queda en
      * el log y cuenta el promedio. Lo que corrigió una persona no se toca: de la foto nueva solo se lee el número de guía, para que la
-     * misma guía no cuente también en otro pedido.
+     * misma guía no cuente también en otro pedido. La guía que ya se había leído se guarda en `replaced`: si la nueva es otra, por la de
+     * antes también cobraron.
      */
     public function photoUploaded(Order $order): void
     {
@@ -135,15 +142,22 @@ class CourierCosts
             }
             $read = (bool) config('services.openai.key');
             $id = OrderCourierCost::firstOrCreate(['order_id' => $order->id])->id;
-            // En una sola orden: una corrección que entra a la vez no se pierde
-            $changed = OrderCourierCost::whereKey($id)->whereNull('corrected_at')->update([
-                'photo' => $order->courier_guide_photo, 'status' => $read ? OrderCourierCost::PENDING : OrderCourierCost::OFF,
-                'amount' => null, 'currency' => null, 'rate' => null, 'amount_usd' => null, 'guide_company' => null, 'guide_number' => null,
-                'reasons' => null, 'read' => null, 'read_at' => null, 'updated_at' => now(),
-            ]);
-            if ($changed === 0) {
-                OrderCourierCost::whereKey($id)->update(['guide_company' => null, 'guide_number' => null, 'updated_at' => now()]);
-            } else {
+            // Con la fila apartada: una corrección que entra a la vez no se pierde
+            $corrected = DB::transaction(function () use ($id, $order, $read) {
+                $row = OrderCourierCost::whereKey($id)->lockForUpdate()->firstOrFail();
+                $clean = ['guide_company' => null, 'guide_number' => null, 'updated_at' => now()];
+                if ($row->corrected_at === null) {
+                    $clean += ['photo' => $order->courier_guide_photo, 'status' => $read ? OrderCourierCost::PENDING : OrderCourierCost::OFF,
+                        'amount' => null, 'currency' => null, 'rate' => null, 'amount_usd' => null, 'reasons' => null, 'read' => null, 'read_at' => null];
+                    if ($row->guide_number !== null && self::keepsReplaced()) {
+                        $clean['replaced'] = json_encode(self::withReplaced($row));
+                    }
+                }
+                OrderCourierCost::whereKey($id)->update($clean);
+
+                return $row->corrected_at !== null;
+            });
+            if (!$corrected) {
                 OrderEconomics::markStale($order->id);
             }
             if ($read) {
@@ -152,6 +166,38 @@ class CourierCosts
         } catch (\Throwable $e) {
             report($e);
         }
+    }
+
+    /** Las guías que tuvo antes ese pedido, con la que se va a borrar (un número que ya estaba se reemplaza). */
+    private static function withReplaced(OrderCourierCost $row): array
+    {
+        $dated = ($row->dated['number'] ?? null) === $row->guide_number ? $row->dated['day'] : null;
+
+        return [...self::withoutNumber($row->replaced, $row->guide_number), ['number' => $row->guide_number, 'company' => $row->guide_company,
+            'day' => $dated ?? ($row->read_at ?? now())->toDateString(), 'amount' => $row->amount, 'currency' => $row->currency, 'rate' => $row->rate,
+            'usd' => $row->status === OrderCourierCost::READ ? $row->amount_usd : null, 'at' => now()->toDateTimeString()]];
+    }
+
+    private static function withoutNumber(?array $replaced, string $number): array
+    {
+        return array_values(array_filter($replaced ?? [], fn ($r) => ($r['number'] ?? null) !== $number));
+    }
+
+    /**
+     * Las guías de antes que todavía hay que sumar: las que llegaron después de la última corrección (corregir el pedido las resuelve).
+     *
+     * @return list<array{number: string, usd: ?float}>
+     */
+    public static function replacedPending(?OrderCourierCost $row): array
+    {
+        return array_values(array_filter($row?->replaced ?? [], fn ($r) => $row->corrected_at === null || Carbon::parse($r['at'])->gt($row->corrected_at)));
+    }
+
+    /** Si la IA todavía está leyendo su guía. */
+    public static function isReading(?OrderCourierCost $row): bool
+    {
+        return $row !== null && $row->corrected_at === null && $row->status === OrderCourierCost::PENDING
+            && (bool) $row->updated_at?->gt(now()->subMinutes(self::READING_MINUTES));
     }
 
     /** Si esa foto todavía espera su lectura: sigue siendo la del pedido. */
@@ -184,6 +230,9 @@ class CourierCosts
             $dated = self::dated($row, $read['number'], $order);
             if ($read['number'] !== null && !in_array('el número de guía', $read['unsure'], true)) {
                 $row->dated = $dated;
+            }
+            if ($read['number'] !== null && $row->replaced) {
+                $row->replaced = self::withoutNumber($row->replaced, $read['number']) ?: null; // era una foto mejor de la misma guía
             }
             if ($row->corrected_at !== null) {
                 $row->save();
@@ -236,7 +285,7 @@ class CourierCosts
     }
 
     /** El otro pedido que ya tiene ese número de guía (si en uno no se vio la empresa, igual es la misma guía). Null = ninguno. */
-    private static function repeatedIn(OrderCourierCost $row): ?string
+    public static function repeatedIn(OrderCourierCost $row): ?string
     {
         if ($row->guide_number === null) {
             return null;
@@ -406,12 +455,12 @@ class CourierCosts
             // sin promedio puesto y sin guía leída no hay ningún número: nunca se dice que costó $0
             'missing' => !$real && $fee === null && self::kept($row, $company) === null,
             'counts' => self::counts($order),
-            'reading' => $row?->status === OrderCourierCost::PENDING && !$corrected && $row->updated_at?->gt(now()->subMinutes(self::READING_MINUTES)),
+            'reading' => self::isReading($row),
             'note' => match (true) {
                 $real, $row === null => null,
                 $row->status === OrderCourierCost::OFF => 'La lectura automática de guías está apagada.',
                 $row->status === OrderCourierCost::ERROR => 'La IA no pudo leer la guía.',
-                $row->status === OrderCourierCost::PENDING && !$row->updated_at?->gt(now()->subMinutes(self::READING_MINUTES)) => 'La guía todavía no se pudo leer.',
+                $row->status === OrderCourierCost::PENDING && !self::isReading($row) => 'La guía todavía no se pudo leer.',
                 default => null,
             },
             'reasons' => $corrected ? [] : array_column($row?->reasons ?? [], 'text'),

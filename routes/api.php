@@ -642,6 +642,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('/orders/{order}/costs', [\App\Http\Controllers\OrderCostController::class, 'show'])->middleware('role:Admin,Gerente');
     Route::put('/orders/{order}/courier-cost', [\App\Http\Controllers\OrderCostController::class, 'correct'])->middleware('role:Admin,Gerente');
     Route::post('/agency-trips/{trip}/void', [\App\Http\Controllers\AgencyTripController::class, 'void'])->middleware('role:Admin,Master');
+    // «Salió en otro viaje»: la encomienda pasa a otra carrera de ese día (solo el Admin)
+    Route::post('/agency-trips/{trip}/courier-run', [\App\Http\Controllers\AgencyTripController::class, 'courierRun'])->middleware('role:Admin');
 
     /**---------------------
      * WAREHOUSES
@@ -777,9 +779,22 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // .219 «Revisa los batches nuevos»: lo que llegó a la banca, revisado por el dueño (aprobar o devolver, con notas de voz)
         Route::middleware('role:Admin')->group(function () {
             Route::get('/owner-review', [\App\Http\Controllers\OwnerReviewController::class, 'index']);
+            Route::get('/owner-review/{batch}', [\App\Http\Controllers\OwnerReviewController::class, 'show'])->whereNumber('batch');
             Route::post('/owner-review/{batch}', [\App\Http\Controllers\OwnerReviewController::class, 'decide'])->whereNumber('batch');
             Route::post('/owner-review/{batch}/voice', [\App\Http\Controllers\OwnerReviewController::class, 'voice'])->whereNumber('batch')->middleware('throttle:60,1');
             Route::post('/owner-review/files/{file}/confirm', [\App\Http\Controllers\OwnerReviewController::class, 'confirm'])->whereNumber('file');
+            // Los ejemplos de cada punto (paso 13 de PLAN-CALIDAD-DE-CREATIVOS): los pone y los quita el dueño, y aprueba los del líder
+            Route::get('/piece-alerts', [\App\Http\Controllers\PieceWatchController::class, 'index']);
+            Route::get('/piece-results', [\App\Http\Controllers\PieceWatchController::class, 'results']);
+            Route::put('/piece-alerts/{code}', [\App\Http\Controllers\PieceWatchController::class, 'set'])->where('code', '[a-z_]+');
+            Route::post('/piece-alerts/{alert}/judge', [\App\Http\Controllers\PieceWatchController::class, 'judge'])->whereNumber('alert');
+            Route::get('/examples', [\App\Http\Controllers\PieceLessonsController::class, 'index']);
+            Route::post('/examples', [\App\Http\Controllers\PieceLessonsController::class, 'store']);
+            Route::post('/examples/upload', [\App\Http\Controllers\PieceLessonsController::class, 'upload'])->middleware('throttle:30,1');
+            Route::post('/examples/files/{file}/confirm', [\App\Http\Controllers\PieceLessonsController::class, 'confirm'])->whereNumber('file');
+            Route::post('/examples/{example}/approve', [\App\Http\Controllers\PieceLessonsController::class, 'approve'])->whereNumber('example');
+            Route::delete('/examples/{example}', [\App\Http\Controllers\PieceLessonsController::class, 'archive'])->whereNumber('example');
+            Route::post('/queue/{batch}/example', [\App\Http\Controllers\PieceLessonsController::class, 'fromReview'])->whereNumber('batch');
         });
         // .57: lo que "Subir a Meta" va a crear (el simulacro: no escribe nada en Meta)
         Route::post('/queue/{batch}/upload-plan', [\App\Http\Controllers\MetaQueueController::class, 'uploadPlan'])->whereNumber('batch')->middleware('throttle:20,1');
@@ -847,6 +862,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/references', [\App\Http\Controllers\CreativeReferenceController::class, 'index']);
         Route::get('/references/{reference}/uses', [\App\Http\Controllers\CreativeReferenceController::class, 'uses'])->whereNumber('reference');
         Route::delete('/references/{reference}', [\App\Http\Controllers\CreativeReferenceController::class, 'archive'])->whereNumber('reference');
+        // Por qué es un ganador, y si es verdad (paso 11 de PLAN-CALIDAD-DE-CREATIVOS)
+        Route::post('/references/{reference}/proof', [\App\Http\Controllers\CreativeReferenceController::class, 'proof'])->whereNumber('reference')->middleware('throttle:120,1');
+        Route::post('/references/{reference}/verify', [\App\Http\Controllers\CreativeReferenceController::class, 'verify'])->whereNumber('reference');
         // .66: lo que sabemos de cada producto
         Route::get('/memory', [\App\Http\Controllers\MetaMemoryController::class, 'index']);
         Route::post('/memory/{product}/summarize', [\App\Http\Controllers\MetaMemoryController::class, 'summarize'])->middleware('throttle:10,1');
@@ -887,6 +905,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // .90: cada pieza se sube al almacén (no más enlaces de Drive) y se confirma al terminar
         Route::post('/queue/{batch}/pieces/{piece}/upload', [\App\Http\Controllers\EditorQueueController::class, 'upload'])
             ->whereNumber(['batch', 'piece'])->middleware('throttle:60,1');
+        // El video original que se varía, si no estaba en el sistema (paso 12)
+        Route::post('/creatives/{creative}/original', [\App\Http\Controllers\EditorQueueController::class, 'original'])->whereNumber('creative')->middleware('throttle:30,1');
+        Route::post('/queue/{batch}/original-missing', [\App\Http\Controllers\EditorQueueController::class, 'originalMissing'])->whereNumber('batch');
         Route::post('/files/{file}/confirm', [\App\Http\Controllers\EditorQueueController::class, 'confirm'])->whereNumber('file');
         // Lo que elige antes de entregar queda guardado (paso 2 de PLAN-CALIDAD-DE-CREATIVOS)
         Route::put('/queue/{batch}/draft', [\App\Http\Controllers\EditorQueueController::class, 'draft'])->whereNumber('batch')->middleware('throttle:120,1');
@@ -897,8 +918,21 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/references/bulk', [\App\Http\Controllers\CreativeReferenceController::class, 'bulk'])->middleware('throttle:30,1'); // .97: subir varias
         Route::get('/references/{reference}/uses', [\App\Http\Controllers\CreativeReferenceController::class, 'uses'])->whereNumber('reference');
         Route::delete('/references/{reference}', [\App\Http\Controllers\CreativeReferenceController::class, 'archive'])->whereNumber('reference');
+        // Por qué es un ganador, y si es verdad (paso 11 de PLAN-CALIDAD-DE-CREATIVOS)
+        Route::post('/references/{reference}/proof', [\App\Http\Controllers\CreativeReferenceController::class, 'proof'])->whereNumber('reference')->middleware('throttle:120,1');
+        Route::post('/references/{reference}/verify', [\App\Http\Controllers\CreativeReferenceController::class, 'verify'])->whereNumber('reference');
         Route::put('/queue/{batch}/editor', [\App\Http\Controllers\EditorQueueController::class, 'assign'])->whereNumber('batch');
         Route::post('/queue/{batch}/review', [\App\Http\Controllers\EditorQueueController::class, 'review'])->whereNumber('batch');
+        // El líder vio completa una pieza (paso 9 de PLAN-CALIDAD-DE-CREATIVOS). Al dueño no se le exige: no tiene gemela
+        Route::post('/queue/{batch}/pieces/{piece}/seen', [\App\Http\Controllers\EditorQueueController::class, 'seen'])->whereNumber(['batch', 'piece']);
+        // Los ejemplos y lo que a cada uno le conviene cuidar (pasos 13 y 14)
+        Route::post('/queue/{batch}/example', [\App\Http\Controllers\PieceLessonsController::class, 'fromReview'])->whereNumber('batch');
+        Route::post('/lessons/{lesson}/pass', [\App\Http\Controllers\PieceLessonsController::class, 'pass'])->whereNumber('lesson');
+        // Los avisos que salen solos de cada archivo (pasos 17 a 20): cómo va, qué contesta quien lo hizo y si acertó, para el líder
+        Route::get('/queue/{batch}/watch', [\App\Http\Controllers\PieceWatchController::class, 'watch'])->whereNumber('batch');
+        Route::post('/alerts/{alert}/answer', [\App\Http\Controllers\PieceWatchController::class, 'answer'])->whereNumber('alert');
+        Route::post('/alerts/{alert}/judge', [\App\Http\Controllers\PieceWatchController::class, 'judge'])->whereNumber('alert');
+        Route::post('/lessons/{lesson}/talked', [\App\Http\Controllers\PieceLessonsController::class, 'talked'])->whereNumber('lesson');
         // .95: el líder carga a la banca los batches ya hechos (de antes del sistema)
         Route::get('/imports/options', [\App\Http\Controllers\EditorImportController::class, 'options']);
         Route::post('/imports', [\App\Http\Controllers\EditorImportController::class, 'store'])->middleware('throttle:30,1');
@@ -1209,6 +1243,11 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/center-cash/{movement}/account', [\App\Http\Controllers\FinanceCashController::class, 'centerCashAccount'])->whereNumber('movement');
         Route::post('/team-payments', [\App\Http\Controllers\FinanceTeamPaymentController::class, 'store']);
         Route::post('/team-payments/{payment}/void', [\App\Http\Controllers\FinanceTeamPaymentController::class, 'void'])->whereNumber('payment');
+        // «Pagado a MRW y Zoom»: lo que se pagó por las guías de cada día sale de la caja, y la ganancia no cambia
+        Route::get('/courier-payments', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'index']);
+        Route::post('/courier-payments', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'store']);
+        Route::post('/courier-payments/{payment}/refresh', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'refresh'])->whereNumber('payment');
+        Route::post('/courier-payments/{payment}/void', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'void'])->whereNumber('payment');
         Route::post('/recurring-expenses/{recurring}/payments', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPay']);
         Route::post('/recurring-payments/{payment}/void', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPaymentVoid']);
     });

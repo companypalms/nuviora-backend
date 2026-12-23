@@ -55,6 +55,10 @@ class ReferenceLibrary
     {
         $p = parse_url(trim($link)) ?: [];
         parse_str($p['query'] ?? '', $q);
+        // La Biblioteca de anuncios: el mismo anuncio con otro país o filtro es el mismo
+        if (preg_match('#/ads/library/?$#', (string) ($p['path'] ?? '')) && !empty($q['id'])) {
+            return hash('sha256', 'ads-library:' . $q['id']);
+        }
         $q = array_filter($q, fn ($k) => !str_starts_with((string) $k, 'utm_') && $k !== 'fbclid', ARRAY_FILTER_USE_KEY);
         ksort($q);
         $host = preg_replace('/^(www\.|m\.)/', '', strtolower((string) ($p['host'] ?? '')));
@@ -109,8 +113,10 @@ class ReferenceLibrary
             ->groupBy('source_reference_id')->get()->keyBy('id');
         $angles = TestingPhase::anglesMany($refs->pluck('product_id')->filter()->unique()->values()->all());
         $results = self::seesResults($who);
+        $proofs = ReferenceProofs::present($refs, $who);
+        $hooks = self::hookUses($ids);
 
-        return $refs->map(function (CreativeReference $r) use ($stats, $angles, $results, $who) {
+        return $refs->map(function (CreativeReference $r) use ($stats, $angles, $results, $who, $proofs, $hooks) {
             $s = $stats->get($r->id);
             $angle = collect($angles[$r->product_id] ?? [])->firstWhere('code', $r->angle_code);
 
@@ -123,9 +129,9 @@ class ReferenceLibrary
                 'angle_code' => $r->angle_code, 'angle_name' => $angle['name'] ?? null, 'angle_other' => $r->angle_other, // .97
                 'file' => $file, 'format' => in_array($file['type'] ?? null, ['video', 'image'], true) ? $file['type'] : null, // .97: video o imagen
                 'uploaded_by' => $r->uploader ? trim($r->uploader->names . ' ' . ($r->uploader->surnames ?? '')) : null,
-                'created_at' => $r->created_at?->toIso8601String(), 'uses' => (int) ($s->uses ?? 0),
+                'created_at' => $r->created_at?->toIso8601String(), 'uses' => (int) ($s->uses ?? 0) + ($hooks[$r->id] ?? 0),
                 'can_archive' => self::seesResults($who),
-            ] + ($results ? ['results' => ['won' => (int) ($s->won ?? 0), 'lost' => (int) ($s->lost ?? 0), 'tie' => (int) ($s->tie ?? 0)]] : []);
+            ] + (isset($proofs[$r->id]) ? ['proof' => $proofs[$r->id]] : []) + ($results ? ['results' => ['won' => (int) ($s->won ?? 0), 'lost' => (int) ($s->lost ?? 0), 'tie' => (int) ($s->tie ?? 0)]] : []);
         })->values()->all();
     }
 
@@ -316,7 +322,7 @@ class ReferenceLibrary
     public static function uses(CreativeReference $ref, array $who): array
     {
         $pieces = CreativeBatchPiece::with(['batch:id,number,product_id,angle_code,status,editor_id', 'batch.product:id,title,showable_name', 'batch.editor:id,names,surnames'])
-            ->where('source_reference_id', $ref->id)->orderByDesc('id')->get();
+            ->where(fn ($q) => $q->where('source_reference_id', $ref->id)->when(HookSource::ready(), fn ($q) => $q->orWhere('hook_reference_id', $ref->id)))->orderByDesc('id')->get();
         $files = StoredFile::payloads($pieces->pluck('file_id')->all());
         $results = self::seesResults($who);
 
@@ -347,15 +353,34 @@ class ReferenceLibrary
             ->sortBy('name')->values()->all();
     }
 
-    /** Los códigos y el video de unas referencias, por id (para mostrar de dónde salió cada pieza). */
-    public static function brief(array $ids): array
+    /** Cuántas piezas usan solo su hook (las que además salieron de ella ya se cuentan). */
+    private static function hookUses(array $ids): array
+    {
+        return $ids === [] || !HookSource::ready() ? [] : DB::table('creative_batch_pieces')->whereIn('hook_reference_id', $ids)
+            ->where(fn ($q) => $q->whereNull('source_reference_id')->orWhereColumn('source_reference_id', '!=', 'hook_reference_id'))
+            ->groupBy('hook_reference_id')->selectRaw('hook_reference_id as id, count(*) as n')->pluck('n', 'id')->map(fn ($n) => (int) $n)->all();
+    }
+
+    /**
+     * Los códigos y el video de unas referencias, por id (para mostrar de dónde salió cada pieza). Con quien mira, además su prueba y en
+     * cuántas piezas se usó.
+     */
+    public static function brief(array $ids, ?array $who = null): array
     {
         $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
 
-        return $ids === [] ? [] : CreativeReference::with('file')->whereIn('id', $ids)->get()
+        if ($ids === []) {
+            return [];
+        }
+        $refs = CreativeReference::with('file')->whereIn('id', $ids)->get();
+        $proofs = $who !== null ? ReferenceProofs::present($refs, $who) : [];
+        $uses = $proofs === [] ? [] : DB::table('creative_batch_pieces')->whereIn('source_reference_id', $ids)->groupBy('source_reference_id')->selectRaw('source_reference_id as id, count(*) as n')->pluck('n', 'id')->all();
+        $hooks = $proofs === [] ? [] : self::hookUses($ids);
+
+        return $refs
             ->mapWithKeys(fn (CreativeReference $r) => [$r->id => ['id' => $r->id, 'code' => $r->code(), 'type_label' => self::TYPES[$r->type] ?? $r->type,
                 'link' => $r->link, 'file' => $r->file?->status === 'ready' ? $r->file->payload() : null,
                 // .93: por qué la eligieron, para tenerlo al comparar
-                'why' => $r->why]])->all();
+                'why' => $r->why] + (isset($proofs[$r->id]) ? ['proof' => $proofs[$r->id], 'uses' => (int) ($uses[$r->id] ?? 0) + ($hooks[$r->id] ?? 0)] : [])])->all();
     }
 }

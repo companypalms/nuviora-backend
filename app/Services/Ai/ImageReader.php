@@ -18,7 +18,7 @@ final class ImageReader
      * Manda la imagen (del disco público) con las instrucciones y el JSON Schema, y devuelve lo leído y lo que se gastó.
      * $detail: "high" (la imagen reducida) u "original" (completa: más tokens, lee mejor los dígitos chicos).
      *
-     * @return array{data: array, model: string, response_id: ?string, input_tokens: ?int, output_tokens: ?int}
+     * @return array{data: array, model: string, response_id: ?string, input_tokens: ?int, output_tokens: ?int, cached_tokens: ?int}
      */
     public static function ask(?string $path, string $instructions, string $prompt, string $name, array $schema, string $detail, string $model,
         int $timeout = 60, string $missing = 'No se encontró la imagen.'): array
@@ -38,6 +38,25 @@ final class ImageReader
         }
         $dataUrl = 'data:' . $mime . ';base64,' . base64_encode($disk->get($path));
 
+        return self::send([
+            ['type' => 'input_text', 'text' => $prompt],
+            ['type' => 'input_image', 'image_url' => $dataUrl, 'detail' => $detail],
+        ], $instructions, $name, $schema, $model, $timeout);
+    }
+
+    /**
+     * La llamada, con lo que haya que mandar (textos e imágenes en orden). La usa también la revisión de los creativos (PieceReviewer).
+     *
+     * @param list<array> $content
+     * @param ?callable(?int, ?int, ?int): void $paid lo que cobró (entrada, en caché, salida), aunque la respuesta venga mal
+     * @return array{data: array, model: string, response_id: ?string, input_tokens: ?int, output_tokens: ?int, cached_tokens: ?int}
+     */
+    public static function send(array $content, string $instructions, string $name, array $schema, string $model, int $timeout = 60, ?callable $paid = null): array
+    {
+        $key = config('services.openai.key');
+        if (!$key) {
+            throw new RuntimeException('Falta OPENAI_API_KEY en el .env.');
+        }
         $response = Http::withToken($key)
             ->acceptJson()
             ->timeout($timeout)
@@ -48,10 +67,7 @@ final class ImageReader
                 'instructions' => $instructions,
                 'input' => [[
                     'role' => 'user',
-                    'content' => [
-                        ['type' => 'input_text', 'text' => $prompt],
-                        ['type' => 'input_image', 'image_url' => $dataUrl, 'detail' => $detail],
-                    ],
+                    'content' => $content,
                 ]],
                 'text' => ['format' => [
                     'type' => 'json_schema',
@@ -67,6 +83,9 @@ final class ImageReader
         }
 
         $json = $response->json();
+        if ($paid) {
+            $paid($json['usage']['input_tokens'] ?? null, $json['usage']['input_tokens_details']['cached_tokens'] ?? null, $json['usage']['output_tokens'] ?? null);
+        }
         $text = null;
         foreach ($json['output'] ?? [] as $item) {
             if (($item['type'] ?? null) !== 'message') {
@@ -92,6 +111,7 @@ final class ImageReader
             'response_id' => $json['id'] ?? null,
             'input_tokens' => $json['usage']['input_tokens'] ?? null,
             'output_tokens' => $json['usage']['output_tokens'] ?? null,
+            'cached_tokens' => $json['usage']['input_tokens_details']['cached_tokens'] ?? null,
         ];
     }
 }

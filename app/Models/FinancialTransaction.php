@@ -37,6 +37,8 @@ class FinancialTransaction extends Model
     // .250 (dinero-13): lo que se le paga al equipo. Son salidas del negocio, pero no gastos: la ganancia no cambia
     public const TEAM_PAYMENT = 'team_payment';                   // comisiones de las vendedoras y del líder de editores
     public const RIDER_PAYMENT = 'rider_payment';                 // lo que la operadora le pagó a un repartidor propio
+    // Tampoco es un gasto: cada encomienda ya resta su envío en la ganancia
+    public const COURIER_PAYMENT = 'courier_payment';             // lo que se le pagó a MRW o a Zoom por las guías de un día
 
     public const KIND_LABEL = [
         self::CUSTOMER_PAYMENT => 'Pago de cliente',
@@ -61,6 +63,7 @@ class FinancialTransaction extends Model
         self::RECEIVABLE_COLLECTION => 'Cobro de una cuenta por cobrar',
         self::TEAM_PAYMENT => 'Pago al equipo (comisiones)',
         self::RIDER_PAYMENT => 'Pago a repartidores propios',
+        self::COURIER_PAYMENT => 'Pago a MRW o Zoom',
     ];
 
     /** Movimientos entre cuentas de la empresa: no son entradas ni salidas del negocio (§39, §41). */

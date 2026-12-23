@@ -144,6 +144,17 @@ describe('.189: los anuncios, conjuntos y campañas', function () {
         Notification::assertNotSentTo(User::find(2), MetaWorkNotification::class);
     });
 
+    // Fallas viejas 17/12, 3 (dueño: «el Master deja de recibir los avisos de Meta»): llevan a «Análisis de campañas», que es
+    // solo del Admin; al Master le salía «403 — No autorizado» al tocarlos
+    it('el aviso le llega al Admin, no al Master', function () {
+        DB::table('roles')->insert(['id' => 3, 'description' => 'Master']);
+        DB::table('users')->insert(['id' => 3, 'names' => 'Master', 'role_id' => 3]);
+        anuncio189('240001', 'C0100 COMPRIMAX', 'DISAPPROVED');
+        leer189();
+        expect(campanita189())->toBe(['Meta: 1 anuncio rechazado (C0100 COMPRIMAX).']);
+        Notification::assertNotSentTo(User::find(3), MetaWorkNotification::class);
+    });
+
     it('cuando se arregla, se cierra y la campanita dice «Se arregló»', function () {
         anuncio189('240001', 'C0100 COMPRIMAX', 'DISAPPROVED');
         leer189();

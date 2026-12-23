@@ -67,6 +67,15 @@ return [
 
     // Revisión de comprobantes de pago con IA (Fran, 2026-10-03). Modo: off (no revisa), observe (revisa y
     // muestra el resultado sin bloquear) o enforce (además no deja entregar si el comprobante no cuadra).
+    // Los programas que miden los videos de los creativos (PLAN-CALIDAD-DE-CREATIVOS, paso 17). Los instala el dueño en el servidor con
+    // comandos/comando-programas-de-video.txt. Sin ffmpeg y ffprobe no se puede encender; sin el de la voz se mide todo menos la voz con música
+    'video' => [
+        'ffmpeg'    => env('VIDEO_FFMPEG', '/usr/bin/ffmpeg'),
+        'ffprobe'   => env('VIDEO_FFPROBE', '/usr/bin/ffprobe'),
+        'vad'       => env('VIDEO_VAD', '/usr/local/bin/whisper-vad-speech-segments'),
+        'vad_model' => env('VIDEO_VAD_MODEL', '/usr/local/share/nuviora/ggml-silero.bin'),
+    ],
+
     'openai' => [
         'key'           => env('OPENAI_API_KEY'),
         'receipt_model' => env('OPENAI_RECEIPT_MODEL', 'gpt-6-luna'),
@@ -89,6 +98,9 @@ return [
         'help_model' => env('OPENAI_HELP_MODEL', env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna')),
         // .55: los videos de los creativos ganadores (por defecto, el mismo de la voz)
         'video_transcribe_model' => env('OPENAI_VIDEO_TRANSCRIBE_MODEL', env('OPENAI_TRANSCRIBE_MODEL', 'gpt-transcribe')),
+        // La IA que mira los creativos (PLAN-CALIDAD-DE-CREATIVOS, paso 19): la que los mira todos y la más fuerte, que mira otra vez solo lo grave
+        'creative_model' => env('OPENAI_CREATIVE_MODEL', 'gpt-6-luna'),
+        'creative_second_model' => env('OPENAI_CREATIVE_SECOND_MODEL', 'gpt-6-sol'),
         // .158: el chat de la tienda (respuestas cortas a clientes, sin herramientas: uno de los económicos)
         'store_chat_model' => env('OPENAI_STORE_CHAT_MODEL', env('OPENAI_HELP_MODEL', env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna'))),
         // El chat en las landings (ia-3, la parte del chat): el precio de cada modelo en dólares por millón de tokens, para
@@ -96,6 +108,8 @@ return [
         // de dónde salió (la página oficial de precios de OpenAI o la cuenta del dueño). Un modelo sin precio muestra sus
         // tokens y «sin precio». La forma (los números NO son un precio real):
         // 'nombre-del-modelo' => ['input' => 0.00, 'cached' => 0.00, 'output' => 0.00, 'date' => 'AAAA-MM-DD', 'source' => 'de dónde salió'],
+        // El de la voz puede cobrar por minuto: ['minute' => 0.00, 'date' => …, 'source' => …]
+        // La IA que mira los creativos no se puede encender sin el precio de sus tres modelos: su tope del mes no se podría cumplir
         'prices' => [],
     ],
     // El asistente del dueño (Etapa 4): se puede apagar sin publicar y tiene un límite de mensajes por día

@@ -7,6 +7,7 @@ use App\Models\AgencyClosureRow;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\CompanyAccount;
+use App\Models\CourierPayment;
 use App\Models\Expense;
 use App\Models\ReceivableCollection;
 use App\Models\RecurringExpensePayment;
@@ -24,6 +25,7 @@ use App\Models\ReconciliationItem;
 use App\Models\RiderPayout;
 use App\Models\Status;
 use App\Models\TeamPayment;
+use App\Services\Agencies\CourierRuns;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 
@@ -66,11 +68,18 @@ class FinanceTriggers
         }
 
         // §19: el costo aprobado de una carrera cambia con su fila del cierre y con el estado del cierre
-        AgencyClosureRow::saved(fn (AgencyClosureRow $row) => self::mark([$row->matched_order_id, $row->getOriginal('matched_order_id')]));
+        AgencyClosureRow::saved(function (AgencyClosureRow $row) {
+            self::mark([$row->matched_order_id, $row->getOriginal('matched_order_id')]);
+            // La carrera de encomiendas la pagan todos sus pedidos, no solo el de la fila (la carrera de ahora y la de antes)
+            if ($trips = array_filter([$row->matched_trip_id, $row->getOriginal('matched_trip_id')])) {
+                self::markRuns(DB::table('agency_trips')->whereIn('id', $trips)->select('id'));
+            }
+        });
         AgencyWeeklyClosure::saved(function (AgencyWeeklyClosure $closure) {
             if ($closure->wasChanged('status')) {
-                self::safely(fn () => OrderEconomics::markStaleWhere(DB::table('agency_closure_rows')
-                    ->where('closure_id', $closure->id)->whereNotNull('matched_order_id')->select('matched_order_id')));
+                self::safely(fn () => OrderEconomics::markStale(DB::table('agency_closure_rows')
+                    ->where('closure_id', $closure->id)->whereNotNull('matched_order_id')->pluck('matched_order_id')->all()));
+                self::markRuns(DB::table('agency_closure_rows')->where('closure_id', $closure->id)->whereNotNull('matched_trip_id')->select('matched_trip_id'));
             }
         });
 
@@ -108,6 +117,8 @@ class FinanceTriggers
         // .250 (dinero-13): los pagos al equipo y a los repartidores propios salen de su cuenta al momento
         TeamPayment::saved(fn (TeamPayment $p) => self::safely(fn () => app(CashLedger::class)->syncTeamPayment($p)));
         RiderPayout::saved(fn (RiderPayout $p) => self::safely(fn () => app(CashLedger::class)->syncRiderPayout($p)));
+        // Lo pagado a MRW y a Zoom por las guías de un día
+        CourierPayment::saved(fn (CourierPayment $p) => self::safely(fn () => app(CashLedger::class)->syncCourierPayment($p)));
         AgencyWeeklyClosure::saved(function (AgencyWeeklyClosure $closure) {
             if ($closure->wasChanged(['status', 'final_approved_total']) || $closure->wasRecentlyCreated) {
                 self::safely(fn () => app(AgencyCash::class)->syncClosure($closure));
@@ -127,6 +138,12 @@ class FinanceTriggers
     private static function mark(array $orderIds): void
     {
         self::safely(fn () => OrderEconomics::markStale(array_filter($orderIds)));
+    }
+
+    /** Todos los pedidos de las carreras de encomiendas de estas carreras (ids). */
+    private static function markRuns(\Illuminate\Database\Query\Builder $tripIds): void
+    {
+        self::safely(fn () => CourierRuns::ready() ? OrderEconomics::markStale(app(CourierRuns::class)->mates($tripIds)->pluck('m.order_id')->all()) : null);
     }
 
     /** Una consulta pequeña, solo cuando cambia el estado (sin caché: en las pruebas cambian los ids). */

@@ -279,6 +279,17 @@ describe('la limpieza del punto cero', function () {
         expect(DB::table('inventory_movements')->count())->toBe($movimientos);
     });
 
+    // Fallas viejas 17/12, 1: la nota con la duda del chat copia lo que escribió el cliente, que puede decir «automático»
+    it('la duda de un cliente que dice «automático» cuenta como que alguien lo tocó; un aviso del sistema, no', function () {
+        $note = fn (string $m) => DB::table('order_updates')->insert(['order_id' => 14, 'user_id' => 1, 'message' => $m, 'created_at' => now()->subDays(2)]);
+        $forgotten = fn () => app(PuntoCero::class)->plan(['#13'])['forgotten']->map(fn ($h) => $h['order']->id)->all();
+
+        $note('🚫 AUTOMÁTICO: se canceló por falta de stock.');
+        expect($forgotten())->toBe([14]);
+        $note('💬 El cliente preguntó en el chat de la página de Solo Brillo: «¿El apagado es AUTOMÁTICO?».');
+        expect($forgotten())->toBe([]);
+    });
+
     it('lo hace sin sumarle nada a la agencia, cancela el olvidado y enciende las reglas', function () {
         [$brillo, $comprimax, $talla] = $this->stockAntes;
         $result = app(PuntoCero::class)->run(['13']);

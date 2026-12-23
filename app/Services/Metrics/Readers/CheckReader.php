@@ -6,6 +6,7 @@ use App\Constants\OrderStatus;
 use App\Models\AgencyClosureRow;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\OrderDeliveryRoute;
+use App\Services\Agencies\CourierRuns;
 use App\Services\Finance\CourierCosts;
 use App\Services\Finance\PurchaseCost;
 use App\Services\Finance\TripCostAverage;
@@ -115,7 +116,7 @@ class CheckReader
      * en un cierre listo para pago o pagado; si no, el esperado de su ruta calculada; si no, $0. Antes de las carreras,
      * lo que se le pagaba a la agencia por la orden (si salió). Y la comisión del repartidor propio, si se entregó. Desde
      * la `.49`, cada carrera sin costo cuenta el promedio de su ciudad (el mismo que usa el panel). Y lo que cobró MRW o Zoom
-     * por cada encomienda entregada (22/12/2026).
+     * por cada encomienda entregada (22/12/2026). Las encomiendas del día van en una sola carrera: cada pedido, su parte.
      */
     public function shipping(Period $period): float
     {
@@ -128,12 +129,14 @@ class CheckReader
         $trips = DB::table('agency_trips as t')->leftJoin('order_delivery_routes as r', 'r.id', '=', 't.delivery_route_id')
             ->leftJoinSub($approved, 'ap', 'ap.matched_trip_id', '=', 't.id')
             ->whereNull('t.voided_at')->whereIn('t.order_id', $orders)
+            ->when(CourierRuns::ready(), fn ($q) => $q->whereNull('t.courier_run'))
             ->groupBy('t.order_id')
             ->selectRaw('t.order_id, SUM(CASE WHEN ap.matched_trip_id IS NOT NULL THEN ap.cost
                 WHEN r.calculation_status = ? AND r.expected_cost IS NOT NULL THEN r.expected_cost ELSE 0 END) AS cost,
                 SUM(ap.matched_trip_id IS NULL AND NOT COALESCE(r.calculation_status = ? AND r.expected_cost IS NOT NULL, 0)) AS missing',
                 [OrderDeliveryRoute::CALCULATED, OrderDeliveryRoute::CALCULATED])
             ->get()->keyBy('order_id');
+        $shared = $this->courierRuns(clone $orders);
         // La ciudad en la que cuenta cada pedido, no la de donde salió: la encomienda, en Resto de Venezuela o en la del cliente
         $zone = CourierZone::id();
         $from = SchemaCheck::hasColumn('orders', 'courier_from_city_id') ? 'courier_from_city_id' : 'NULL';
@@ -151,8 +154,8 @@ class CheckReader
             ->groupBy('e.order_id')->selectRaw('e.order_id, SUM(e.amount_usd) AS amount')->pluck('amount', 'order_id');
 
         $total = 0.0;
-        foreach ($trips->keys()->merge($legacy->keys())->unique() as $id) {
-            $total += round((float) ($trips[$id]->cost ?? 0) + round((float) ($legacy[$id] ?? 0), 2), 2);
+        foreach ($trips->keys()->merge($legacy->keys())->merge(array_keys($shared))->unique() as $id) {
+            $total += round((float) ($trips[$id]->cost ?? 0) + ($shared[$id] ?? 0) + round((float) ($legacy[$id] ?? 0), 2), 2);
             $city = $cities[$id] ?? null;
             $total += TripCostAverage::fill((int) ($trips[$id]->missing ?? 0), $city !== null ? (int) $city : null, $average);
         }
@@ -161,6 +164,20 @@ class CheckReader
         }
 
         return round($total + $this->couriers($period, $delivered, $zone !== null), 2);
+    }
+
+    /** Lo de cada pedido en las carreras de encomiendas. @return array<int, float> */
+    private function courierRuns(Builder $orders): array
+    {
+        $out = [];
+        $trips = CourierRuns::ready() ? DB::table('agency_trips')->whereIn('order_id', $orders)->whereNull('voided_at')->whereNotNull('courier_run')->pluck('order_id', 'id') : collect();
+        foreach ($trips->chunk(1000) as $chunk) {
+            foreach (app(CourierRuns::class)->costs($chunk->keys()->all()) as $id => $c) {
+                $out[$chunk[$id]] = ($out[$chunk[$id]] ?? 0) + $c['cost'];
+            }
+        }
+
+        return $out;
     }
 
     /** Lo que cobró MRW o Zoom por las encomiendas entregadas: lo leído de la guía o corregido y, si no, el promedio. */

@@ -9,6 +9,7 @@ use App\Models\InventoryLot;
 use App\Models\OrderDeliveryRoute;
 use App\Models\OrderFinancial;
 use App\Models\Setting;
+use App\Services\Agencies\CourierRuns;
 use App\Services\Orders\CourierZone;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -58,19 +59,27 @@ class OrderEconomics
 
     private ?array $statusIds = null;
 
-    /** Marca órdenes para recalcular (las crea en la tabla si no estaban). Lo llaman los observers. */
+    /**
+     * Marca órdenes para recalcular (las crea en la tabla si no estaban). Lo llaman los observers. Va al confirmar y nunca dentro de la
+     * transacción de otro: dos marcas a la vez chocan en MySQL (1213) y se llevaban el cambio de estado o la carrera del pedido.
+     * Si chocan, se repite. Nunca lanza.
+     */
     public static function markStale(int|array $orderIds): void
     {
         $ids = array_values(array_unique(array_filter(array_map('intval', (array) $orderIds))));
         if ($ids === []) {
             return;
         }
-        $now = self::stamp();
-        DB::table('order_financials')->upsert(
-            array_map(fn ($id) => ['order_id' => $id, 'stale_at' => $now], $ids),
-            ['order_id'],
-            ['stale_at']
-        );
+        sort($ids); // siempre en el mismo orden: dos listas a la vez no se cruzan
+        $mark = function () use ($ids) {
+            $now = self::stamp();
+            DB::table('order_financials')->upsert(
+                array_map(fn ($id) => ['order_id' => $id, 'stale_at' => $now], $ids),
+                ['order_id'],
+                ['stale_at']
+            );
+        };
+        DB::afterCommit(fn () => rescue(fn () => retry(5, $mark, 50, fn (\Throwable $e) => str_contains($e->getMessage(), 'Deadlock'))));
     }
 
     /** Todas las órdenes de una consulta (ids de órdenes), sin traerlas a memoria: un costo de producto nuevo, la noche. */
@@ -235,6 +244,9 @@ class OrderEconomics
             ->whereIn('t.order_id', $ids)->whereNull('t.voided_at')
             ->get(['t.id', 't.order_id', 't.earning_id', 't.trip_date', 'r.calculation_status', 'r.expected_cost'])->groupBy('order_id');
         $tripIds = $trips->flatten(1)->pluck('id')->all();
+        // Las encomiendas del día van en una sola carrera: cada una, su parte
+        $runs = app(CourierRuns::class)->costs($tripIds);
+        $trips->flatten(1)->each(fn ($t) => $t->run = $runs[$t->id] ?? null);
         $tripEarningIds = array_flip($trips->flatten(1)->pluck('earning_id')->filter()->all());
         // §19: el costo aprobado de cada carrera en un cierre listo para pago o pagado
         $approved = $tripIds === [] ? collect() : DB::table('agency_closure_rows as cr')
@@ -343,7 +355,10 @@ class OrderEconomics
         $final = 0;
         $noCost = 0;
         foreach ($trips as $t) {
-            if (isset($approved[$t->id])) {
+            if ($t->run !== null) {
+                $delivery += $t->run['cost'];
+                $final += $t->run['final'] ? 1 : 0;
+            } elseif (isset($approved[$t->id])) {
                 $delivery += (float) $approved[$t->id];
                 $final++;
             } elseif ($t->calculation_status === OrderDeliveryRoute::CALCULATED && $t->expected_cost !== null) {

@@ -7,7 +7,10 @@ use App\Services\Files\FileStore;
 use App\Services\Files\Uploads;
 use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\ReferenceLibrary;
+use App\Services\Meta\Queue\ReferenceProof;
+use App\Services\Meta\Queue\ReferenceProofs;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 /**
  * `.92`: la biblioteca de referencias. La usan los editores (/editor/references: ver, subir; el líder también quita) y el
@@ -30,6 +33,7 @@ class CreativeReferenceController extends Controller
             'products' => ReferenceLibrary::productOptions(),
             'types' => ReferenceLibrary::TYPES,
             'uploads' => FileStore::on(),
+            'origins' => ReferenceProof::ORIGINS,
         ]);
     }
 
@@ -73,6 +77,33 @@ class CreativeReferenceController extends Controller
         return response()->json(['references' => ReferenceLibrary::present(collect($refs)->map->fresh(['file', 'product', 'uploader']), $who)]);
     }
 
+
+    /** Por qué se dice que es un ganador (ReferenceProofs). Con "preview", solo el color, mientras escribe. */
+    public function proof(Request $request, CreativeReference $reference)
+    {
+        $data = $request->validate([
+            'origin' => 'nullable|string|max:12', 'started_on' => 'nullable|date_format:Y-m-d', 'copies' => 'nullable|integer|min:0|max:1000000',
+            'views' => 'nullable|integer|min:0|max:100000000000', 'reason' => 'nullable|string|max:' . ReferenceProof::REASON_MAX,
+            'link' => 'nullable|string|max:1000', 'preview' => 'sometimes|boolean',
+        ], ['started_on.date_format' => 'Revisa la fecha.', 'copies.max' => 'Son demasiados anuncios: ¿no serán las vistas?', 'copies.*' => 'Escribe solo el número de copias.', 'views.*' => 'Escribe solo el número de vistas.']);
+        $result = ReferenceProofs::save($reference, $request->user(), $data, (bool) ($data['preview'] ?? false));
+
+        return response()->json(['result' => $result] + (($data['preview'] ?? false) ? [] : ['reference' => $this->one($request, $reference)]));
+    }
+
+    /** Quien revisa abrió el original: «Es verdad», «No es verdad» o «El link no abre». */
+    public function verify(Request $request, CreativeReference $reference)
+    {
+        $data = $request->validate(['verdict' => ['required', Rule::in(array_keys(ReferenceProof::VERDICTS))]]);
+        ReferenceProofs::verify($reference, $request->user(), $data['verdict']);
+
+        return response()->json(['reference' => $this->one($request, $reference)]);
+    }
+
+    private function one(Request $request, CreativeReference $reference): array
+    {
+        return ReferenceLibrary::present(collect([$reference->fresh(['file', 'product', 'uploader'])]), EditorWork::who($request->user()))[0];
+    }
 
     /** En qué creativos se usó. */
     public function uses(Request $request, CreativeReference $reference)

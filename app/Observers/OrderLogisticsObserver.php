@@ -7,6 +7,7 @@ use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\Status;
 use App\Services\Agencies\AgencyTrips;
+use App\Services\Agencies\CourierRuns;
 use App\Services\Inventory\OrderStock;
 use Illuminate\Support\Facades\Auth;
 
@@ -24,6 +25,10 @@ class OrderLogisticsObserver
                 $from = $order->getOriginal('status_id');
                 app(AgencyTrips::class)->onStatusChange($order, $from ? (int) $from : null, (int) $order->status_id);
             });
+        }
+
+        if ($order->wasChanged('courier_shipment')) {
+            $this->safely($order, 'la carrera de encomiendas', fn () => app(CourierRuns::class)->onMark($order));
         }
 
         if ($order->wasChanged(['status_id', 'agency_id', 'warehouse_id'])) {

@@ -1,0 +1,446 @@
+<?php
+
+namespace App\Services\Finance;
+
+use App\Models\CourierPayment;
+use App\Models\CourierPaymentOrder;
+use App\Models\FinancialAccount;
+use App\Models\FinancialAuditLog;
+use App\Models\Order;
+use App\Models\OrderCourierCost;
+use App\Models\Setting;
+use App\Models\User;
+use App\Services\Calendar\Rules\ExpenseRules;
+use App\Services\Orders\CourierZone;
+use App\Services\Storefront\StorefrontRules;
+use App\Support\SchemaCheck;
+use Closure;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * «Pagado a MRW y Zoom» (dueño, 22/12/2026; FICHA-COSTOS-ENCOMIENDAS, paso 3): lo que se le pagó a cada empresa por las guías de un
+ * día sale de la cuenta que dice el dueño (CashLedger::syncCourierPayment). No es un gasto y la ganancia no cambia: cada pedido ya
+ * resta su envío (OrderEconomics).
+ * - Un pago por empresa y por día de las guías, con todas las que están listas. Nadie escribe el monto: si está mal, se corrige la
+ *   guía en su pedido.
+ * - Solo sale lo que de verdad cobraron (leído de la guía o corregido). Con el promedio, la guía queda detenida.
+ * - Si después se corrige una guía pagada, la caja no cambia sola: se avisa, y «Actualizar la caja» anula el pago y hace otro.
+ * Las sumas van en centavos enteros.
+ */
+class CourierPayments
+{
+    private const START = 'finance.courier_pay_start';
+
+    /** Por qué está detenida una guía (el texto lo arma stop()). */
+    private const READING = 'reading';
+    private const COMPANY = 'company';
+    private const UNMARKED = 'unmarked';
+
+    private const CHANGED = 'Las guías cambiaron mientras mirabas. Revisa la suma y confirma otra vez.';
+    /** Lo que se le agrega a la guía de otra empresa (Tealca…) en un pedido sin empresa: esta tarjeta no la paga. */
+    private const NOT_OURS = ' Al corregir el monto sale de esta lista; lo que pagaste se anota abajo, en «Nuevo movimiento» › «Ajuste de saldo».';
+    private const NO_RATE = 'Falta la tasa Binance de ese día: elige una cuenta en dólares.';
+
+    /** @var array<string, ?float> la Binance de cada día y el promedio de cada empresa, para no preguntarlos por cada guía */
+    private array $rates = [];
+    private array $fees = [];
+
+    /** Si ya corrió su migración (el código puede llegar antes). */
+    public static function ready(): bool
+    {
+        return SchemaCheck::hasTable('courier_payments') && SchemaCheck::hasTable('courier_payment_orders')
+            && SchemaCheck::hasColumn('order_courier_costs', 'replaced');
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Lo que se ve en la tarjeta
+
+    public function payload(): array
+    {
+        if (!self::ready()) {
+            return ['ready' => false];
+        }
+        $guides = $this->unpaid();
+
+        return [
+            'ready' => true,
+            'start' => self::start(),
+            'today' => now()->toDateString(),
+            'groups' => $guides->filter(fn ($g) => self::payable($g))->groupBy(fn ($g) => "{$g['day']}|{$g['company']}")
+                ->map(fn (Collection $list) => $this->group($list))->sort(fn ($a, $b) => $b['day'] <=> $a['day'] ?: $a['company'] <=> $b['company'])->values()->all(),
+            'held' => $guides->filter(fn ($g) => $g['stop'] !== null)->sortByDesc('day')->map(fn ($g) => [
+                'order_id' => $g['order_id'], 'order' => $g['order'], 'company' => $g['company'], 'day' => $g['day'],
+                'reading' => $g['stop'] === self::READING, 'text' => $g['text'] . ($g['not_ours'] ? self::NOT_OURS : ''),
+                'profit_usd' => $g['counts'] === 'yes' ? $g['usd'] / 100 : null,
+            ])->values()->all(),
+            'changed' => $this->changed(),
+            'last_accounts' => collect(StorefrontRules::COURIERS)->mapWithKeys(fn ($c) => [$c => $this->lastAccount($c)])->all(),
+        ];
+    }
+
+    /** @param Collection<int, array> $list las guías listas de una empresa y un día */
+    private function group(Collection $list): array
+    {
+        $ves = self::vesOf($list);
+
+        return [
+            'company' => $list->first()['company'], 'day' => $list->first()['day'], 'usd' => $list->sum('usd') / 100, 'ves' => $ves === null ? null : $ves / 100,
+            'ves_approx' => $list->where('approx', true)->pluck('order')->values()->all(),
+            'not_delivered_usd' => $list->where('counts', 'no')->sum('usd') / 100,
+            'guides' => $list->map(fn ($g) => ['order_id' => $g['order_id'], 'order' => $g['order'], 'guide_number' => $g['guide_number'], 'usd' => $g['usd'] / 100,
+                'ves' => $g['ves'] === null ? null : $g['ves'] / 100, 'source_label' => $g['source_label'], 'counts' => $g['counts'],
+                'same_guide_as' => $g['same_guide_as']])->values()->all(),
+        ];
+    }
+
+    /** Los pagos vivos que ya no coinciden con sus guías. Solo mira los que tienen una guía tocada después de pagarla o un pedido que ya no es encomienda. */
+    private function changed(): array
+    {
+        $touched = CourierPayment::with(['account:id,name', 'lines'])->whereNull('voided_at')->whereExists(fn ($q) => $q->selectRaw('1')
+            ->from('courier_payment_orders as l')->join('orders as o', 'o.id', '=', 'l.active_order_id')->leftJoin('order_courier_costs as c', 'c.order_id', '=', 'o.id')
+            ->whereColumn('l.courier_payment_id', 'courier_payments.id')
+            ->where(fn ($w) => $w->whereColumn('c.updated_at', '>=', 'courier_payments.created_at')->orWhere('o.courier_shipment', false)))
+            ->orderByDesc('guide_day')->orderBy('company')->orderBy('id')->get();
+
+        return $touched->map(function (CourierPayment $p) {
+            $now = $this->nowOf($p);
+            if ($now['review'] === [] && ($now['reading'] || $now['usd'] === self::cents($p->amount_usd))) {
+                return null;
+            }
+            $known = $now['review'] === [];
+
+            return ['id' => $p->id, 'company' => $p->company, 'day' => $p->guide_day->toDateString(), 'account' => $p->account?->name, 'currency' => $p->currency,
+                'amount' => $p->amount, 'amount_usd' => $p->amount_usd, 'now_amount' => $known && $now['amount'] !== null ? $now['amount'] / 100 : null,
+                'now_usd' => $known ? $now['usd'] / 100 : null, 'review' => $now['review']];
+        })->filter()->values()->all();
+    }
+
+    /** La cuenta del último pago vivo a esa empresa, si todavía sirve. */
+    private function lastAccount(string $company): ?int
+    {
+        $a = CourierPayment::with('account')->where('company', $company)->whereNull('voided_at')->orderByDesc('id')->first()?->account;
+
+        return $a && $a->is_active && !$a->isAgencyCash() && in_array($a->currency, CashLedger::OUT_CURRENCIES, true) ? $a->id : null;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Registrar, actualizar y anular
+
+    /**
+     * «Registrar pago». $data: company, guide_day, order_ids, financial_account_id, paid_at y expected_amount (ya validados en el
+     * controlador). order_ids no elige las guías: comprueba que el dueño vio la misma lista.
+     *
+     * @return string lo que se le dice al dueño
+     */
+    public function register(array $data, User $by): string
+    {
+        self::assertReady();
+
+        return $this->locked($data['company'], array_map('intval', $data['order_ids']), function (array $orderIds) use ($data, $by) {
+            $list = $this->unpaid()->filter(fn ($g) => self::payable($g) && $g['company'] === $data['company'] && $g['day'] === $data['guide_day']);
+            if ($list->pluck('order_id')->sort()->values()->all() !== $orderIds) {
+                self::fail('order_ids', self::CHANGED);
+            }
+            $account = self::account((int) $data['financial_account_id'], $data['paid_at']);
+            $payment = $this->create($data['company'], $data['guide_day'], $data['paid_at'], $account, $list, (float) $data['expected_amount'], $by);
+
+            return 'Pago registrado: ' . ExpenseRules::amount($payment->amount, $payment->currency) . " a {$payment->company}, desde {$account->name}.";
+        });
+    }
+
+    /** «Actualizar la caja»: se corrigió una guía pagada. Anula el pago y hace otro igual, con los montos de hoy. */
+    public function refresh(int $id, float $expected, User $by): string
+    {
+        self::assertReady();
+        $old = CourierPayment::findOrFail($id);
+
+        return $this->locked($old->company, $old->lines()->pluck('order_id')->all(), function () use ($id, $expected, $by) {
+            $p = $this->alive($id, 'expected_amount');
+            $now = $this->nowOf($p);
+            if ($now['reading'] || $now['review'] !== []) {
+                self::fail('expected_amount', 'Una de esas guías está por revisar: corrígela en su pedido antes de actualizar la caja.');
+            }
+            if ($now['usd'] === self::cents($p->amount_usd)) {
+                self::fail('expected_amount', 'La caja ya coincide con esas guías.');
+            }
+            $list = $now['guides']->filter(fn ($g) => $g['usd'] > 0); // las que quedaron en $0 no llevan línea
+            if ($list->isEmpty()) {
+                if (self::cents($expected) !== 0) {
+                    self::fail('expected_amount', self::CHANGED);
+                }
+                $this->cancel($p, 'Se corrigió una guía', $by);
+
+                return 'Pago anulado: esas guías quedaron en $0.';
+            }
+            $account = self::account((int) $p->financial_account_id, $p->paid_at->toDateString());
+            $this->cancel($p, 'Se corrigió una guía', $by);
+            $new = $this->create($p->company, $p->guide_day->toDateString(), $p->paid_at->toDateString(), $account, $list, $expected, $by);
+
+            return 'Caja actualizada: salen ' . ExpenseRules::amount($new->amount, $new->currency) . " de {$account->name} en vez de " . ExpenseRules::amount($p->amount, $p->currency) . '.';
+        });
+    }
+
+    /** Anular con el motivo: el dinero vuelve a la caja y las guías, a la lista. */
+    public function void(int $id, string $reason, User $by): void
+    {
+        self::assertReady();
+        $this->locked(CourierPayment::findOrFail($id)->company, [], fn () => $this->cancel($this->alive($id, 'reason'), $reason, $by));
+    }
+
+    /**
+     * De a un pago por empresa, y en una sola transacción. Lo primero que hace es apartar las filas de esos pedidos: quien esté
+     * corrigiendo una guía termina antes, y lo que se lee después ya lo trae.
+     *
+     * @param list<int> $orderIds
+     * @param Closure(list<int>): mixed $do recibe los pedidos en orden
+     */
+    private function locked(string $company, array $orderIds, Closure $do): mixed
+    {
+        sort($orderIds);
+        try {
+            return Cache::lock("courier-pay:{$company}", 15)->block(5, fn () => DB::transaction(function () use ($orderIds, $do) {
+                if ($orderIds !== []) {
+                    OrderCourierCost::whereIn('order_id', $orderIds)->orderBy('order_id')->lockForUpdate()->get(['id']);
+                }
+
+                return $do($orderIds);
+            }));
+        } catch (LockTimeoutException) {
+            self::fail('company', 'Se está registrando otro pago. Intenta de nuevo.');
+        } catch (UniqueConstraintViolationException) {
+            self::fail('order_ids', 'Una de esas guías ya está pagada.');
+        }
+    }
+
+    /** @param Collection<int, array> $list */
+    private function create(string $company, string $day, string $paidAt, FinancialAccount $account, Collection $list, float $expected, User $by): CourierPayment
+    {
+        $usd = (int) $list->sum('usd');
+        $amount = $account->currency === 'VES' ? self::vesOf($list) : $usd;
+        if ($amount === null) {
+            self::fail('financial_account_id', self::NO_RATE);
+        }
+        if ($amount !== self::cents($expected)) {
+            self::fail('expected_amount', self::CHANGED);
+        }
+        $payment = CourierPayment::create([
+            'company' => $company, 'guide_day' => $day, 'guides_count' => $list->count(), 'amount' => $amount / 100, 'currency' => $account->currency,
+            'rate' => $account->currency === 'VES' ? round($amount / $usd, 4) : null, 'amount_usd' => $usd / 100, 'paid_at' => $paidAt,
+            'financial_account_id' => $account->id, 'recorded_by' => $by->id,
+        ]);
+        foreach ($list as $g) {
+            $payment->lines()->create(['order_id' => $g['order_id'], 'active_order_id' => $g['order_id'], 'guide_number' => $g['guide_number'], 'usd' => $g['usd'] / 100]);
+        }
+        FinancialAuditLog::record('courier_payment_created', 'courier_payment', $payment->id, null, self::snapshot($payment), null, $by->id);
+
+        return $payment;
+    }
+
+    private function cancel(CourierPayment $p, string $reason, User $by): void
+    {
+        $before = self::snapshot($p);
+        $p->update(['voided_at' => now(), 'void_reason' => mb_substr($reason, 0, 500), 'voided_by' => $by->id]);
+        CourierPaymentOrder::where('courier_payment_id', $p->id)->update(['active_order_id' => null, 'updated_at' => now()]);
+        FinancialAuditLog::record('courier_payment_voided', 'courier_payment', $p->id, $before, self::snapshot($p), $reason, $by->id);
+    }
+
+    /** El pago, apartado y sin anular (dos toques seguidos: el segundo se entera aquí). */
+    private function alive(int $id, string $field): CourierPayment
+    {
+        $p = CourierPayment::whereKey($id)->lockForUpdate()->firstOrFail();
+        if ($p->voided_at) {
+            self::fail($field, 'Ese pago ya estaba anulado.');
+        }
+
+        return $p;
+    }
+
+    /** La cuenta de donde salió: de la caja, activa, abierta ese día y nunca en euros. */
+    private static function account(int $id, string $date): FinancialAccount
+    {
+        $account = FinancialAccount::find($id);
+        if (!$account) {
+            self::fail('financial_account_id', 'Esa cuenta ya no existe: elige otra.');
+        }
+        if (!in_array($account->currency, CashLedger::OUT_CURRENCIES, true)) {
+            self::fail('financial_account_id', 'Elige una cuenta en bolívares, en dólares o en USDT.');
+        }
+        CashLedger::assertAccount($account->id, $account->currency, $date);
+
+        return $account;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Las guías
+
+    /** Las guías sin pagar desde el día del arranque, listas o detenidas. No importa el estado del pedido: la empresa ya cobró. */
+    private function unpaid(): Collection
+    {
+        $start = self::start() . ' 00:00:00';
+        $orders = Order::with('status:id,description')->where('courier_shipment', true)->whereNotNull('courier_guide_photo')->where('courier_guide_at', '>=', $start)
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('courier_payment_orders as l')->whereColumn('l.active_order_id', 'orders.id'))
+            // una encomienda vieja a la que le cambian la foto no es nueva: su guía ya se pagó por fuera
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('order_activity_logs as a')->whereColumn('a.order_id', 'orders.id')
+                ->where('a.action', 'courier_guide')->where('a.created_at', '<', $start))
+            ->orderBy('id')->get();
+
+        return $this->guides($orders);
+    }
+
+    /**
+     * Lo que suman hoy las guías de un pago, y las que hay que revisar antes de saberlo. Los dólares que se pasan a bolívares van con
+     * la tasa que quedó guardada con la guía o, si no hay, con la del día de ese pago.
+     *
+     * @return array{guides: Collection<int, array>, usd: int, amount: ?int, reading: bool, review: list<array>}
+     */
+    private function nowOf(CourierPayment $p): array
+    {
+        $lines = $p->lines->keyBy('order_id');
+        $guides = $this->guides(Order::with('status:id,description')->whereIn('id', $lines->keys())->orderBy('id')->get(), $p->guide_day->toDateString());
+        foreach ($lines->whereNotIn('order_id', $guides->pluck('order_id')) as $l) { // el pedido ya no existe: lo que se pagó por él no cambia
+            $guides->push(['order_id' => $l->order_id, 'order' => "#{$l->order_id}", 'guide_number' => $l->guide_number, 'usd' => self::cents($l->usd),
+                'ves' => $p->rate ? self::cents($l->usd * $p->rate) : null, 'stop' => null, 'text' => null]);
+        }
+
+        return [
+            'guides' => $guides, 'usd' => (int) $guides->sum('usd'), 'amount' => $p->currency === 'VES' ? self::vesOf($guides) : (int) $guides->sum('usd'),
+            'reading' => $guides->contains('stop', self::READING),
+            // a quién se le pagó ya se sabe: que hoy le falte la empresa no cambia nada
+            'review' => $guides->reject(fn ($g) => in_array($g['stop'], [null, self::READING, self::COMPANY], true))->map(fn ($g) => ['order_id' => $g['order_id'],
+                'order' => $g['order'], 'text' => $g['text'], 'paid_usd' => $lines[$g['order_id']]->usd])->values()->all(),
+        ];
+    }
+
+    /** @param Collection<int, Order> $orders */
+    private function guides(Collection $orders, ?string $rateDay = null): Collection
+    {
+        $this->rates = $this->fees = [];
+        $rows = OrderCourierCost::whereIn('order_id', $orders->pluck('id'))->get()->keyBy('order_id');
+
+        return $orders->map(fn (Order $o) => $this->guide($o, $rows->get($o->id), $rateDay))->values()->toBase();
+    }
+
+    /** Una guía: cuánto cobraron, de qué día es y, si no se puede pagar todavía, por qué. Los montos, en centavos. */
+    private function guide(Order $o, ?OrderCourierCost $row, ?string $rateDay): array
+    {
+        $value = CourierCosts::value($row, $this->fee($o->courier_company), $o->courier_company);
+        $dated = $row?->guide_number !== null && ($row->dated['number'] ?? null) === $row->guide_number;
+        $day = $dated ? Carbon::parse($row->dated['day'])->toDateString() : ($o->courier_guide_at ?? now())->toDateString();
+        $company = $o->courier_company ?? $row?->guide_company;
+        $company = in_array($company, StorefrontRules::COURIERS, true) ? $company : null;
+        $real = in_array($value['source'], CourierCosts::REAL, true);
+        $inVes = $real && $row->currency === 'VES';
+        // La tasa que quedó guardada al leer la guía: si la Binance de ese mismo día cambia después, lo que se pagó no cambia
+        $kept = $dated && ($rateDay ?? $day) === $day ? ($row->dated['rate'] ?? null) : null;
+        $rate = $inVes ? null : ($kept !== null ? (float) $kept : $this->rate($rateDay ?? $day));
+        $notOurs = $company === null && $row?->guide_company === 'otra';
+        [$stop, $text] = $this->stop($o, $row, $value, $company, $notOurs);
+
+        return [
+            'order_id' => $o->id, 'order' => (string) ($o->name ?: "#{$o->id}"), 'company' => $company, 'day' => $day, 'guide_number' => $row?->guide_number,
+            'usd' => self::cents($value['usd']), 'ves' => $inVes ? self::cents($row->amount) : ($rate !== null ? self::cents($value['usd'] * $rate) : null),
+            'approx' => !$inVes, 'source_label' => CourierCosts::label($value['source'], $row?->corrected_role), 'counts' => CourierCosts::counts($o),
+            // las dos corregidas a mano suman las dos, como en la ganancia; solo se avisa
+            'same_guide_as' => $stop === null && $value['source'] === CourierCosts::CORRECTED ? CourierCosts::repeatedIn($row) : null,
+            'stop' => $stop, 'text' => $text, 'not_ours' => $notOurs,
+        ];
+    }
+
+    /**
+     * El primer motivo por el que esa guía no se puede pagar todavía. La que de verdad costó $0 no espera la empresa (no hay nada que
+     * pagar), y la que se sabe que es de otra empresa tampoco: no se le paga a MRW ni a Zoom.
+     *
+     * @param array{usd: float, source: string} $value
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function stop(Order $o, ?OrderCourierCost $row, array $value, ?string $company, bool $notOurs): array
+    {
+        $source = $value['source'];
+        $before = CourierCosts::replacedPending($row);
+
+        return match (true) {
+            // solo en un pago ya hecho: sin la casilla, ese envío deja de restar en la ganancia
+            !$o->courier_shipment && $value['usd'] > 0 => [self::UNMARKED, 'Ya no está marcado como encomienda y su envío no resta en la ganancia. Márcalo otra vez o, si ese pago no iba, anúlalo.'],
+            CourierCosts::isReading($row) => [self::READING, 'Se está leyendo la guía.'],
+            $source === CourierCosts::CORRECTED && $row->photo !== $o->courier_guide_photo => ['photo', 'La foto es de después de la corrección: revisa el monto.'],
+            $before !== [] => ['replaced', 'Antes tuvo ' . (count($before) > 1 ? 'las guías ' : 'la guía ')
+                . implode(' y ', array_map(fn ($r) => $r['number'] . (($r['usd'] ?? null) !== null ? ' (' . ExpenseRules::amount((float) $r['usd'], 'USD') . ')' : ''), $before))
+                . '. Corrige el pedido con lo que se pagó en total.'],
+            $source === CourierCosts::IN_REVIEW => ['review', implode(' ', array_column($row->reasons ?? [], 'text'))
+                . (in_array('repeated', array_column($row->reasons ?? [], 'key'), true) ? ' Si fue un solo cobro, corrige este pedido a $0.' : '')],
+            !in_array($source, CourierCosts::REAL, true) => ['estimated', 'No se sabe cuánto cobró: corrígelo en el pedido.'],
+            $company === null && !$notOurs && $value['usd'] > 0 => [self::COMPANY, 'Falta decir si es de MRW o de Zoom: elígela en el pedido, en «Detalle» › «Empresa», y guarda los datos de la encomienda.'],
+            default => [null, null],
+        };
+    }
+
+    /** Lista para pagar: de MRW o Zoom, sin nada que la detenga y con algo que pagar (la que de verdad costó $0 no sale). */
+    private static function payable(array $g): bool
+    {
+        return $g['stop'] === null && $g['company'] !== null && $g['usd'] > 0;
+    }
+
+    /** Lo que suman en bolívares, en centavos. Null = a alguna le falta la tasa. */
+    private static function vesOf(Collection $list): ?int
+    {
+        return $list->contains(fn ($g) => $g['ves'] === null && $g['usd'] > 0) ? null : (int) $list->sum('ves');
+    }
+
+    private function rate(string $day): ?float
+    {
+        if (!array_key_exists($day, $this->rates)) {
+            $this->rates[$day] = CourierCosts::rateOn(Carbon::parse($day));
+        }
+
+        return $this->rates[$day];
+    }
+
+    /** El promedio de hoy de esa empresa, igual que en el pedido. */
+    private function fee(?string $company): ?float
+    {
+        $key = $company ?? 'all';
+        if (!array_key_exists($key, $this->fees)) {
+            $this->fees[$key] = CourierZone::id() !== null ? CourierZone::feeUsd($company) : null;
+        }
+
+        return $this->fees[$key];
+    }
+
+    /** Desde qué día cuenta: el de su migración. */
+    private static function start(): string
+    {
+        return (string) Setting::get(self::START, now()->toDateString());
+    }
+
+    private static function cents(float $v): int
+    {
+        return (int) round($v * 100);
+    }
+
+    private static function assertReady(): void
+    {
+        if (!self::ready()) {
+            self::fail('company', 'Todavía no se puede registrar: falta actualizar la base de datos.');
+        }
+    }
+
+    private static function fail(string $field, string $message): never
+    {
+        throw ValidationException::withMessages([$field => $message]);
+    }
+
+    private static function snapshot(CourierPayment $p): array
+    {
+        return [
+            'company' => $p->company, 'guide_day' => $p->guide_day->toDateString(), 'amount' => $p->amount, 'currency' => $p->currency, 'rate' => $p->rate,
+            'amount_usd' => $p->amount_usd, 'paid_at' => $p->paid_at->toDateString(), 'financial_account_id' => $p->financial_account_id,
+            'orders' => $p->lines()->pluck('usd', 'order_id')->all(), 'voided_at' => $p->voided_at?->toDateTimeString(), 'void_reason' => $p->void_reason,
+        ];
+    }
+}

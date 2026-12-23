@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 class CreativePieceFailure extends Model
 {
     protected $fillable = ['creative_batch_id', 'creative_batch_piece_id', 'delivery_id', 'check_id', 'editor_id', 'kind', 'point', 'ask', 'text', 'by',
-        'reviewer_id', 'said', 'note', 'marks'];
+        'reviewer_id', 'said', 'note', 'marks', 'leader_missed'];
 
-    protected $casts = ['marks' => 'array'];
+    protected $casts = ['marks' => 'array', 'leader_missed' => 'boolean'];
 }

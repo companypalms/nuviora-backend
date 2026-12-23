@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * Lo que cobró MRW o Zoom (22/12/2026): la base de CourierCostsTest y CourierCostReportsTest. La de la caja, con los números de cada
+ * Lo que cobró MRW o Zoom (22/12/2026): la base de CourierCostsTest, CourierCostReportsTest y CourierPaymentsTest. La de la caja, con los números de cada
  * pedido (order_financials) con sus migraciones de verdad y lo que leen el P&L y el CPA. OpenAI es de mentira (Http::fake) y las
  * fotos van a un disco de mentira. En la base en memoria: no toca la base local.
  */
@@ -33,10 +33,15 @@ final class CostosBase
         (require database_path('migrations/2026_12_22_100000_add_courier_from_city_to_orders.php'))->up();
         Schema::table('orders', fn ($t) => $t->decimal('refunded_usd', 10, 2)->default(0));
         Schema::table('order_products', fn ($t) => [$t->boolean('is_upsell')->default(false), $t->decimal('refunded_usd', 10, 2)->default(0)]);
-        Schema::create('order_delivery_routes', fn ($t) => [$t->id(), $t->string('calculation_status')->nullable(), $t->decimal('expected_cost', 10, 2)->nullable()]);
-        Schema::create('agency_weekly_closures', fn ($t) => [$t->id(), $t->string('status')->nullable(), $t->timestamps()]);
-        Schema::create('agency_closure_rows', fn ($t) => [$t->id(), $t->unsignedBigInteger('closure_id'), $t->unsignedBigInteger('matched_trip_id')->nullable(),
-            $t->string('match_status')->nullable(), $t->boolean('is_current')->default(true), $t->decimal('approved_cost', 10, 2)->nullable(), $t->timestamps()]);
+        // La ruta, con lo que leen los cierres; los cierres, con sus migraciones de verdad
+        Schema::create('order_delivery_routes', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->unsignedBigInteger('agency_id')->nullable(),
+            $t->string('calculation_status')->nullable(), $t->decimal('expected_cost', 10, 2)->nullable(), $t->decimal('distance_km', 10, 3)->nullable(),
+            $t->unsignedBigInteger('agency_tariff_id')->nullable(), $t->unsignedBigInteger('agency_tariff_range_id')->nullable(), $t->string('error')->nullable(),
+            $t->date('tariff_date')->nullable(), $t->boolean('is_active')->default(true), $t->timestamps()]);
+        foreach (['2026_10_10_090000_create_agency_closures_tables', '2026_10_12_160000_add_distance_review_to_delivery_routes',
+            '2026_10_15_190000_add_manual_total_to_agency_weekly_closures', '2026_12_05_235500_create_agency_charges'] as $file) {
+            (require database_path("migrations/{$file}.php"))->up();
+        }
         Schema::create('order_status_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('to_status_id')->nullable(), $t->timestamps()]);
         Schema::table('inventory_movements', fn ($t) => $t->dropColumn('details')); // la agrega la migración de los lotes
         foreach (['2026_10_13_120000_create_cpa_and_margin_tables', '2026_10_13_150000_create_inventory_lots_tables',
@@ -65,10 +70,12 @@ final class CostosBase
 
     public static function migrar(): void
     {
-        $m = require database_path('migrations/2026_12_22_210000_create_order_courier_costs.php');
-        $m->up();
-        $m->up(); // tiene que poder correr otra vez sin romperse
-        foreach (['order_courier_costs', 'order_financials.courier_cost'] as $k) {
+        foreach (['2026_12_22_210000_create_order_courier_costs', '2026_12_23_200000_create_courier_payments'] as $file) {
+            $m = require database_path("migrations/{$file}.php");
+            $m->up();
+            $m->up(); // tiene que poder correr otra vez sin romperse
+        }
+        foreach (['order_courier_costs', 'order_financials.courier_cost', 'order_courier_costs.replaced', 'courier_payments', 'courier_payment_orders'] as $k) {
             app()->forgetInstance("schema-check:{$k}");
         }
     }

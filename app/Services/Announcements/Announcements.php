@@ -45,11 +45,15 @@ final class Announcements
         // Devolver con los mismos puntos de la checklist (paso 5)
         'novedades-278-editor' => [EditorRules::EDITOR],
         'novedades-278-lider' => [EditorRules::LEADER],
+        // El resto del plan (pasos 6 a 22): una sola por rol
+        'novedades-279-editor' => [EditorRules::EDITOR],
+        'novedades-279-lider' => [EditorRules::LEADER],
     ];
 
     /** Los que cuentan un cambio, no cómo se trabaja: a quien entra a trabajar después de esa fecha no le salen (le basta la guía). */
     public const ONLY_BEFORE = ['novedades-276-editor' => '2026-12-24', 'novedades-276-lider' => '2026-12-24',
-        'novedades-278-editor' => '2026-12-26', 'novedades-278-lider' => '2026-12-26'];
+        'novedades-278-editor' => '2026-12-26', 'novedades-278-lider' => '2026-12-26',
+        'novedades-279-editor' => '2026-12-28', 'novedades-279-lider' => '2026-12-28'];
 
     /**
      * La guía encima de la pantalla de verdad: cada parada con su clave y sus roles (el texto y lo que señala, en el panel:
@@ -57,15 +61,22 @@ final class Announcements
      */
     public const GUIDES = [
         'guia-entregar-corregir' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-cuida' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-subir' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-avisos' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-mirar' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-checklist' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-boton' => [EditorRules::EDITOR, EditorRules::LEADER],
-        'guia-revisar-avisos' => [EditorRules::LEADER],
-        'guia-revisar-mirar' => [EditorRules::LEADER],
-        'guia-revisar-decidir' => [EditorRules::LEADER],
+        'guia-revisar-corregir' => [EditorRules::LEADER],
+        'guia-revisar-grave' => [EditorRules::LEADER],
+        'guia-revisar-orden' => [EditorRules::LEADER],
+        'guia-revisar-comparar' => [EditorRules::LEADER],
         'guia-revisar-puntos' => [EditorRules::LEADER],
-        'guia-revisar-cerrar' => [EditorRules::LEADER],
+        'guia-revisar-origen' => [EditorRules::LEADER],
+        'guia-revisar-avisos' => [EditorRules::LEADER],
+        'guia-revisar-prueba' => [EditorRules::LEADER],
+        'guia-revisar-boton' => [EditorRules::LEADER],
     ];
 
     /** Las claves de avisos que le tocan a ese rol, en orden. */
