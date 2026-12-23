@@ -182,7 +182,7 @@ describe('La guía encima de la pantalla', function () {
         $this->getJson('/api/announcements/guides')->assertOk()->assertExactJson(['status' => true, 'data' => $this->deliver]);
         Sanctum::actingAs($this->leader);
         $this->getJson('/api/announcements/guides')->assertOk()
-            ->assertJsonPath('data', [...$this->deliver, 'guia-revisar-grave', 'guia-revisar-avisos', 'guia-revisar-mirar', 'guia-revisar-decidir', 'guia-revisar-puntos', 'guia-revisar-cerrar']);
+            ->assertJsonPath('data', [...$this->deliver, 'guia-revisar-corregir', 'guia-revisar-grave', 'guia-revisar-orden', 'guia-revisar-comparar', 'guia-revisar-puntos', 'guia-revisar-avisos', 'guia-revisar-boton']);
         foreach ([$this->admin, $this->seller, $this->pyp] as $user) {
             Sanctum::actingAs($user);
             $this->getJson('/api/announcements/guides')->assertForbidden();
@@ -195,11 +195,11 @@ describe('La guía encima de la pantalla', function () {
         $this->postJson('/api/announcements/guia-entregar-subir/read')->assertOk();
         $this->postJson('/api/announcements/guia-entregar-subir/read')->assertOk();
         $this->getJson('/api/announcements/guides')->assertJsonPath('data', array_values(array_diff($this->deliver, ['guia-entregar-subir'])));
-        $this->postJson('/api/announcements/guia-revisar-mirar/read')->assertNotFound(); // esa es del líder
+        $this->postJson('/api/announcements/guia-revisar-comparar/read')->assertNotFound(); // esa es del líder
         expect(DB::table('announcement_reads')->count())->toBe(1);
 
         Sanctum::actingAs($this->leader);
-        $this->getJson('/api/announcements/guides')->assertJsonCount(11, 'data');
+        $this->getJson('/api/announcements/guides')->assertJsonCount(12, 'data');
     });
 
     it('no es un aviso: no sale al entrar ni en la constancia de «Usuarios»', function () {

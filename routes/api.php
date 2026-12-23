@@ -900,6 +900,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::delete('/references/{reference}', [\App\Http\Controllers\CreativeReferenceController::class, 'archive'])->whereNumber('reference');
         Route::put('/queue/{batch}/editor', [\App\Http\Controllers\EditorQueueController::class, 'assign'])->whereNumber('batch');
         Route::post('/queue/{batch}/review', [\App\Http\Controllers\EditorQueueController::class, 'review'])->whereNumber('batch');
+        // El líder vio completa una pieza (paso 9 de PLAN-CALIDAD-DE-CREATIVOS). Al dueño no se le exige: no tiene gemela
+        Route::post('/queue/{batch}/pieces/{piece}/seen', [\App\Http\Controllers\EditorQueueController::class, 'seen'])->whereNumber(['batch', 'piece']);
         // .95: el líder carga a la banca los batches ya hechos (de antes del sistema)
         Route::get('/imports/options', [\App\Http\Controllers\EditorImportController::class, 'options']);
         Route::post('/imports', [\App\Http\Controllers\EditorImportController::class, 'store'])->middleware('throttle:30,1');

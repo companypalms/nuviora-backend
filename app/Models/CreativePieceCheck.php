@@ -10,7 +10,8 @@ use Illuminate\Database\Eloquent\Model;
  */
 class CreativePieceCheck extends Model
 {
-    protected $fillable = ['creative_batch_piece_id', 'stored_file_id', 'link', 'version', 'editor_id', 'kind', 'asked', 'points', 'answers', 'delivered_at'];
+    protected $fillable = ['creative_batch_piece_id', 'stored_file_id', 'link', 'version', 'editor_id', 'kind', 'asked', 'points', 'answers', 'delivered_at',
+        'reviewer_seen_pct', 'reviewer_seen_at', 'reviewer_seen_by_hand'];
 
-    protected $casts = ['answers' => 'array', 'asked' => 'array', 'points' => 'array', 'version' => 'integer', 'delivered_at' => 'datetime'];
+    protected $casts = ['answers' => 'array', 'asked' => 'array', 'points' => 'array', 'version' => 'integer', 'delivered_at' => 'datetime', 'reviewer_seen_at' => 'datetime', 'reviewer_seen_by_hand' => 'boolean'];
 }

@@ -206,6 +206,15 @@ class EditorQueueController extends Controller
         return $this->one($request, $batch);
     }
 
+    /** El líder terminó de ver una pieza (PieceViews): queda guardado en ese archivo. */
+    public function seen(Request $request, CreativeBatch $batch, CreativeBatchPiece $piece, EditorWork $work)
+    {
+        $data = $request->validate(['pct' => 'required|integer|min:0|max:100', 'by_hand' => 'sometimes|boolean']);
+        $work->seen($batch, $request->user(), (int) $piece->id, (int) $data['pct'], (bool) ($data['by_hand'] ?? false));
+
+        return response()->json(['saved' => true]);
+    }
+
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)
     {
         $data = $request->validate(EditorWork::REVIEW_RULES);

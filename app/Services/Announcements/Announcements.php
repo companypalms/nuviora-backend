@@ -61,12 +61,13 @@ final class Announcements
         'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-checklist' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-boton' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-revisar-corregir' => [EditorRules::LEADER],
         'guia-revisar-grave' => [EditorRules::LEADER],
-        'guia-revisar-avisos' => [EditorRules::LEADER],
-        'guia-revisar-mirar' => [EditorRules::LEADER],
-        'guia-revisar-decidir' => [EditorRules::LEADER],
+        'guia-revisar-orden' => [EditorRules::LEADER],
+        'guia-revisar-comparar' => [EditorRules::LEADER],
         'guia-revisar-puntos' => [EditorRules::LEADER],
-        'guia-revisar-cerrar' => [EditorRules::LEADER],
+        'guia-revisar-avisos' => [EditorRules::LEADER],
+        'guia-revisar-boton' => [EditorRules::LEADER],
     ];
 
     /** Las claves de avisos que le tocan a ese rol, en orden. */

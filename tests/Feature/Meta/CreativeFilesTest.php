@@ -1076,6 +1076,85 @@ describe('Las entregas con archivo', function () {
                 });
             });
 
+            // Pasos 8 y 9: la segunda vuelta y verlo completo
+            describe('Verlo completo', function () {
+                beforeEach(function () {
+                    Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamps()]);
+                    foreach ([1, 2] as $_) {
+                        (require database_path('migrations/2026_12_23_300000_add_reviewer_seen_to_creative_piece_checks.php'))->up(); // se puede correr dos veces
+                    }
+                    ($this->give)();
+                    $this->see = fn (int $piece, int $pct = 100, bool $byHand = false, int $userId = 12) => (new EditorWork())->seen(CreativeBatch::find(1), User::find($userId), $piece, $pct, $byHand);
+                    $this->judge = fn (bool $approve, array $failures = [], int $userId = 12) => (new EditorWork())->review(CreativeBatch::find(1), User::find($userId), $approve, null, $failures, []);
+                    $this->shown = fn () => array_column(EditorWork::fields(CreativeBatch::with(['pieces', 'deliveries'])->find(1), ['id' => 12, 'role' => 'Editor líder'])['deliveries'][0]['pieces'], null, 'piece_id');
+                });
+
+                it('el líder no aprueba ni devuelve sin haber visto completo cada video', function () {
+                    ($this->see)(21);
+                    ($this->see)(22, 94);
+                    expect(($this->errors)(fn () => ($this->judge)(true))['seen'])->toStartWith('C0458: falta verla completa')
+                        ->and(($this->errors)(fn () => ($this->judge)(false, [['piece_id' => 21, 'ask' => 'voz']]))['seen'])->toStartWith('C0458')
+                        ->and(($this->shown)()[21]['seen'])->toBe(['needed' => true, 'done' => true, 'by_hand' => false])->and(($this->shown)()[22]['seen']['done'])->toBeFalse();
+                    ($this->see)(22, 95);
+                    ($this->see)(22, 3); // verlo otra vez a medias no borra lo visto
+                    ($this->judge)(true);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank');
+                });
+
+                it('la pieza que se rehace entera no hace falta terminar de verla', function () {
+                    ($this->see)(22);
+                    ($this->judge)(false, [['piece_id' => 21, 'ask' => 'producto']]);
+                    expect(CreativeBatch::find(1)->status)->toBe('production');
+                });
+
+                it('si el navegador no puede mostrarlo, vale decir que lo vio en su programa', function () {
+                    ($this->see)(21, 0, true);
+                    ($this->see)(22);
+                    ($this->judge)(true);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank')->and((bool) CreativePieceCheck::where('creative_batch_piece_id', 21)->value('reviewer_seen_by_hand'))->toBeTrue();
+                });
+
+                it('al dueño no se le exige, y el editor no puede decir que la vio el líder', function () {
+                    expect(fn () => ($this->see)(21, 100, false, 10))->toThrow(\Illuminate\Http\Exceptions\HttpResponseException::class);
+                    ($this->judge)(true, [], 1);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank');
+                });
+
+                it('una imagen no se pide', function () {
+                    CreativePieceCheck::query()->update(['kind' => 'image']);
+                    ($this->judge)(true);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank');
+                });
+
+                it('en la segunda vuelta sale lo de antes, y lo que no cambió y ya vio no se revisa otra vez', function () {
+                    ($this->see)(21);
+                    ($this->see)(22);
+                    ($this->judge)(false, [['piece_id' => 22, 'ask' => 'voz', 'marks' => [['from' => 4.2]]]]);
+                    $c = ($this->send)(22, 10, 'video/mp4', 'corregido');
+                    ($this->hand)([['id' => 21], ['id' => 22, 'file_id' => $c->id, 'points' => ($this->all)()]]);
+                    [$a, $b] = [($this->shown)()[21], ($this->shown)()[22]];
+                    expect($a['skip'])->toBeTrue()->and($a['before']['same'])->toBeTrue()->and($a['before']['fix'])->toBeNull()
+                        ->and($b['skip'])->toBeFalse()->and($b['seen']['done'])->toBeFalse()->and($b['before'])->toMatchArray(['version' => 'V01', 'same' => false])
+                        ->and($b['before']['file'])->not->toBeNull()->and($b['before']['fix']['items'][0])->toMatchArray(['ask' => 'voz', 'marks' => [['from' => 4.2, 'to' => null]]]);
+                    ($this->see)(22);
+                    ($this->judge)(true);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank');
+                });
+
+                it('lo que no cambió pero no se vio completo, o tiene algo grave sin decidir, sí se revisa', function () {
+                    ($this->see)(22);
+                    ($this->judge)(false, [['piece_id' => 21, 'ask' => 'producto']]); // la 21 no se terminó de ver
+                    $c = ($this->send)(21, 10, 'video/mp4', 'corregido');
+                    ($this->hand)([['id' => 21, 'file_id' => $c->id, 'points' => ($this->all)()], ['id' => 22]]);
+                    expect(($this->shown)()[22]['skip'])->toBeTrue();
+                    CreativePieceAlert::create(['check_id' => CreativePieceCheck::where('creative_batch_piece_id', 22)->value('id'), 'point' => 'ajeno', 'origin' => 'self', 'level' => 'grave', 'editor_reason' => 'Se ve un logo']);
+                    expect(($this->shown)()[22]['skip'])->toBeFalse();
+                    CreativePieceAlert::query()->delete();
+                    CreativePieceCheck::where('creative_batch_piece_id', 22)->update(['reviewer_seen_pct' => 40]);
+                    expect(($this->shown)()[22]['skip'])->toBeFalse();
+                });
+            });
+
             it('el orden del dueño: lo grave, lo del líder, la muestra del día, lo cargado y lo demás', function () {
                 Schema::table('creative_batches', fn ($t) => [$t->string('owner_review', 12)->nullable(), $t->timestamp('owner_review_at')->nullable()]);
                 (require database_path('migrations/2026_12_23_200000_add_verdict_to_creative_piece_alerts.php'))->up();

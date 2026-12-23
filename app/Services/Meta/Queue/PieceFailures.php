@@ -184,14 +184,14 @@ final class PieceFailures
         return PieceChecks::clean($check?->points)[$point]['state'] ?? null;
     }
 
-    private static function sameFile(array $a, array $b): bool
+    public static function sameFile(array $a, array $b): bool
     {
         return (int) ($a['piece_id'] ?? 0) === (int) ($b['piece_id'] ?? 0)
             && (($b['file_id'] ?? null) ? (int) ($a['file_id'] ?? 0) === (int) $b['file_id'] : ($a['link'] ?? null) === ($b['link'] ?? null));
     }
 
     /** La revisión del editor de ese archivo, si la llevaba. */
-    private static function checkOf(array $piece): ?CreativePieceCheck
+    public static function checkOf(array $piece): ?CreativePieceCheck
     {
         return PieceChecks::ready() ? CreativePieceCheck::whereNotNull('delivered_at')->where(fn ($q) => ($piece['file_id'] ?? null) ? $q->where('stored_file_id', $piece['file_id'])
             : $q->whereNull('stored_file_id')->where('creative_batch_piece_id', $piece['piece_id'])->where('link', $piece['link'] ?? null))->latest('id')->first() : null;
