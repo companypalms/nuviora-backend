@@ -14,6 +14,9 @@ use App\Models\Status;
  *   que ya habían ido a la agencia y volvían sin resolverse (de una novedad a "Programado para mas tarde", por ejemplo).
  * - La marca se borra al confirmarse (clearClosingMark, en OrderStateObserver: cualquier camino que guarde con Eloquent).
  *   Los cambios en bloque con el query builder, como el cierre, no pasan por ahí.
+ * .286 (dueño, 23/12/2026, «Sí, apruebo la ficha»): el que ya pagó por adelantado (prepaid_at, «✅ Ya pagó») se trata igual que
+ * uno confirmado (closingKeeps): antes el segundo cierre lo cancelaba con el dinero del cliente, sin avisarle a nadie. Vale
+ * también si su comprobante tiene un problema: ese lo decide una persona. No se le pone received_at: es el reloj de la agencia.
  * .222 (pedidos-6): un pedido en "Nuevo" con vendedora no lo ve nadie: ella no tiene esa columna y el reparto lo salta
  * porque ya tiene vendedora.
  * - El "Nuevo" que recibe vendedora pasa a "Asignado a vendedor" (sellerLeavesNew, en OrderStateObserver): a mano, en
@@ -23,16 +26,25 @@ use App\Models\Status;
  */
 final class OrderStateRules
 {
-    /** El cierre de la jornada lo cancela: ya llegó así a otro cierre y nunca se confirmó. Sirve con un Order o una fila. */
-    public static function closingCancels(object $order): bool
+    /**
+     * El cierre de la jornada nunca lo cancela: ya se confirmó una vez, o ya pagó por adelantado (.286). Sirve con un Order o
+     * una fila, que tiene que traer received_at y prepaid_at.
+     */
+    public static function closingKeeps(object $order): bool
     {
-        return (int) ($order->reset_count ?? 0) > 0 && empty($order->received_at);
+        return !empty($order->received_at) || !empty($order->prepaid_at);
     }
 
-    /** Ya se confirmó: la marca «Día anterior» se borra (no guarda). */
+    /** El cierre de la jornada lo cancela: ya llegó así a otro cierre, nunca se confirmó y no ha pagado (closingKeeps). */
+    public static function closingCancels(object $order): bool
+    {
+        return (int) ($order->reset_count ?? 0) > 0 && !self::closingKeeps($order);
+    }
+
+    /** Ya se confirmó o ya pagó: la marca «Día anterior» se borra (no guarda). */
     public static function clearClosingMark(Order $order): void
     {
-        if ((int) $order->reset_count > 0 && !empty($order->received_at)) {
+        if ((int) $order->reset_count > 0 && self::closingKeeps($order)) {
             $order->reset_count = 0;
         }
     }
