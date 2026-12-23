@@ -808,9 +808,9 @@ class OrderController extends Controller
             // de ahora (sin llamar a la IA). La lectura de la IA guarda su resultado sin el candado del pedido y podía dejarlo
             // calculado con los pagos de un segundo antes (un «Verificado» de $10 cuando el pedido ya dice $40). Con un comprobante
             // «Revisando» sin aprobar no: ese ya frena por sí solo, y comparar ahora le pondría el resultado de su lectura vieja
-            // (la de antes de «Revisar otra vez») en lugar de esperar la nueva. (revisión) Ni en un pedido solo en efectivo: ahí la
+            // (la de antes de «Revisar otra vez») en lugar de esperar la nueva. Con uno «Sin revisar» (la IA falló) tampoco, por lo mismo. (revisión) Ni en un pedido solo en efectivo: ahí la
             // revisión no decide nada (deliveryBlockMessage no lo frena) y comparar con otros pedidos es un costo en cada entrega
-            if (!$cashOnly && !\App\Models\ReceiptCheck::where('order_id', $order->id)->where('status', \App\Models\ReceiptCheck::PENDING)->whereNull('reviewed_at')->exists()) {
+            if (!$cashOnly && !\App\Models\ReceiptCheck::where('order_id', $order->id)->whereIn('status', [\App\Models\ReceiptCheck::PENDING, \App\Models\ReceiptCheck::ERROR])->whereNull('reviewed_at')->exists()) {
                 app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
             }
             if ($blocked = app(\App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order, $role !== 'Repartidor', $role)) {

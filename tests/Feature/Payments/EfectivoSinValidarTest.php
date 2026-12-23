@@ -276,6 +276,25 @@ describe('«Entregado» vuelve a comparar antes de decidir (truco 22)', function
         expect($r->json('message'))->toContain('se está revisando')
             ->and($check->fresh()->status)->toBe(ReceiptCheck::PENDING);
     });
+
+    it('si «Revisar otra vez» falló («Sin revisar»), sigue frenando: no le pone el resultado de su lectura vieja', function () {
+        // tenía una lectura buena («Verificado»); la segunda lectura falló: queda «Sin revisar», pero conserva la vieja
+        $order = CB::pedido('En ruta', ['agent_id' => 7, 'agency_id' => 20]);
+        $check = CB::revision($order, 'pending');
+        app(App\Services\Payments\ReceiptChecker::class)->record($check, ['data' => CB::leido(['monto' => 800])]);
+        expect($check->fresh()->status)->toBe(ReceiptCheck::OK);
+        $check->fresh()->forceFill(['status' => ReceiptCheck::ERROR, 'error' => 'OpenAI no respondió'])->save();
+
+        Sanctum::actingAs($this->agencia);
+        $r = $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado'])->assertStatus(422);
+        expect($r->json('message'))->toContain('no se pudo revisar')
+            ->and($check->fresh()->status)->toBe(ReceiptCheck::ERROR);
+        // aprobado por administración, ya no frena
+        Sanctum::actingAs($this->admin);
+        $this->postJson("/api/orders/{$order->id}/receipt-checks/{$check->id}/approve")->assertOk();
+        Sanctum::actingAs($this->agencia);
+        $this->putJson("/api/orders/{$order->id}/status", ['status' => 'Entregado'])->assertOk();
+    });
 });
 
 /** Un pedido «En ruta» de $20 de Gigi, de la agencia 20, con esos pagos (método => monto) guardados hace una hora. */
