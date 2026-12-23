@@ -59,6 +59,7 @@ final class Announcements
         'guia-entregar-corregir' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-cuida' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-subir' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-avisos' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-mirar' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-checklist' => [EditorRules::EDITOR, EditorRules::LEADER],
@@ -70,6 +71,7 @@ final class Announcements
         'guia-revisar-puntos' => [EditorRules::LEADER],
         'guia-revisar-origen' => [EditorRules::LEADER],
         'guia-revisar-avisos' => [EditorRules::LEADER],
+        'guia-revisar-prueba' => [EditorRules::LEADER],
         'guia-revisar-boton' => [EditorRules::LEADER],
     ];
 

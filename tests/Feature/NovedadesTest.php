@@ -174,7 +174,7 @@ describe('La guía encima de la pantalla', function () {
         DB::table('roles')->insert([['id' => 5, 'description' => 'Editor líder'], ['id' => 6, 'description' => 'Editor de video']]);
         $this->leader = ($this->make)('Luz', 5);
         $this->editor = ($this->make)('Eva', 6);
-        $this->deliver = ['guia-entregar-corregir', 'guia-entregar-cuida', 'guia-entregar-subir', 'guia-entregar-origen', 'guia-entregar-mirar', 'guia-entregar-checklist', 'guia-entregar-boton'];
+        $this->deliver = ['guia-entregar-corregir', 'guia-entregar-cuida', 'guia-entregar-subir', 'guia-entregar-avisos', 'guia-entregar-origen', 'guia-entregar-mirar', 'guia-entregar-checklist', 'guia-entregar-boton'];
     });
 
     it('el editor tiene la de entregar; el líder, además, la de revisar; los demás, ninguna', function () {
@@ -182,7 +182,7 @@ describe('La guía encima de la pantalla', function () {
         $this->getJson('/api/announcements/guides')->assertOk()->assertExactJson(['status' => true, 'data' => $this->deliver]);
         Sanctum::actingAs($this->leader);
         $this->getJson('/api/announcements/guides')->assertOk()
-            ->assertJsonPath('data', [...$this->deliver, 'guia-revisar-corregir', 'guia-revisar-grave', 'guia-revisar-orden', 'guia-revisar-comparar', 'guia-revisar-puntos', 'guia-revisar-origen', 'guia-revisar-avisos', 'guia-revisar-boton']);
+            ->assertJsonPath('data', [...$this->deliver, 'guia-revisar-corregir', 'guia-revisar-grave', 'guia-revisar-orden', 'guia-revisar-comparar', 'guia-revisar-puntos', 'guia-revisar-origen', 'guia-revisar-avisos', 'guia-revisar-prueba', 'guia-revisar-boton']);
         foreach ([$this->admin, $this->seller, $this->pyp] as $user) {
             Sanctum::actingAs($user);
             $this->getJson('/api/announcements/guides')->assertForbidden();
@@ -199,7 +199,7 @@ describe('La guía encima de la pantalla', function () {
         expect(DB::table('announcement_reads')->count())->toBe(1);
 
         Sanctum::actingAs($this->leader);
-        $this->getJson('/api/announcements/guides')->assertJsonCount(15, 'data');
+        $this->getJson('/api/announcements/guides')->assertJsonCount(17, 'data');
     });
 
     it('no es un aviso: no sale al entrar ni en la constancia de «Usuarios»', function () {

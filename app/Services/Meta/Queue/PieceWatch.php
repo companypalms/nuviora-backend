@@ -354,6 +354,12 @@ final class PieceWatch
         return $check;
     }
 
+    /** ¿Dejó así un aviso de ese punto, a propósito y contando por qué? */
+    public static function explained(CreativePieceCheck $check, string $point): bool
+    {
+        return self::ready() && CreativePieceAlert::where('check_id', $check->id)->where('point', $point)->where('editor_answer', 'kept')->where('editor_cause', 'on_purpose')->exists();
+    }
+
     /** En prueba: «Acertó» o «Se equivocó». */
     public static function judge(CreativePieceAlert $a, User $actor, bool $hit): void
     {

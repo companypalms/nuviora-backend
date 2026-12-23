@@ -182,6 +182,11 @@ final class PieceFailures
 
     private static function answered(?CreativePieceCheck $check, string $point): ?string
     {
+        // Dejó un aviso así a propósito y contó por qué: lo avisó, igual que con una nota
+        if ($check && PieceWatch::explained($check, $point)) {
+            return 'note';
+        }
+
         return ($point === 'aida' && $check ? PieceLook::said($check) : null) ?? PieceChecks::clean($check?->points)[$point]['state'] ?? null;
     }
 

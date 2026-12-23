@@ -1228,7 +1228,7 @@ describe('Las entregas con archivo', function () {
                     expect($al)->toMatchArray(['label' => 'El ritmo', 'grave' => false, 'reason' => 'Es el testimonio entero', 'cause' => 'Es a propósito', 'late' => false, 'origin' => 'measured']);
                     (new EditorWork())->review(CreativeBatch::find(1), User::find(12), false, null, [], [['alert_id' => $id, 'verdict' => 'fix']]);
                     $f = \App\Models\CreativePieceFailure::first();
-                    expect($f)->point->toBe('ritmo')->marks->toBe([['from' => 4, 'to' => 9]]);
+                    expect($f)->point->toBe('ritmo')->said->toBe('note')->marks->toBe([['from' => 4, 'to' => 9]]);
 
                     // El mismo archivo otra vez: no se puede entregar, y conserva su aviso
                     $again = ($this->send)(21);
