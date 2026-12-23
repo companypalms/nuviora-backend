@@ -67,7 +67,8 @@ class CityStock
             $list = ($variants->get($id) ?? collect())->map(fn (ProductVariant $v) => [
                 'id' => $v->id,
                 'title' => $v->title,
-                'available' => (int) ($variantStock->get($v->id)?->sum('useful_stock') ?? 0),
+                // .291: nunca más que el total del producto en ese almacén (una línea sin talla baja el total y no la talla)
+                'available' => self::capped($variantStock->get($v->id), $stock->get($id))->sum(),
             ])->values()->all();
             $out[] = [
                 'product_id' => $product->id,
@@ -95,7 +96,27 @@ class CityStock
             return 0;
         }
 
-        return (int) InventoryVariant::whereIn('warehouse_id', $warehouseIds)->where('variant_id', $variantId)->get()
-            ->max('useful_stock');
+        return self::bestByVariant($warehouseIds, [$variantId])[$variantId] ?? 0;
+    }
+
+    /** Lo que tiene de cada variante el almacén que más tiene. @return array<int, int> variant_id => piezas útiles */
+    public static function bestByVariant(array $warehouseIds, array $variantIds): array
+    {
+        $rows = InventoryVariant::whereIn('warehouse_id', $warehouseIds)->whereIn('variant_id', $variantIds)->get();
+        $totals = Inventory::whereIn('warehouse_id', $warehouseIds)->whereIn('product_id', $rows->pluck('product_id')->unique())->get()->groupBy('product_id');
+
+        return $rows->groupBy('variant_id')->map(fn (Collection $list) => (int) self::capped($list, $totals->get($list[0]->product_id))->max())->all();
+    }
+
+    /**
+     * .291: lo útil de una talla en cada almacén, sin pasar del total útil de su producto ahí (como StockCheck). Un pedido sin talla
+     * aparta del total y no de la talla: sin este tope, la pantalla decía que quedaban piezas ya comprometidas.
+     *
+     * @param  Collection<int, InventoryVariant>|null  $sizes
+     * @param  Collection<int, Inventory>|null  $totals  los del mismo producto
+     */
+    private static function capped(?Collection $sizes, ?Collection $totals): Collection
+    {
+        return ($sizes ?? collect())->map(fn ($v) => min($v->useful_stock, (int) ($totals?->where('warehouse_id', $v->warehouse_id)->sum('useful_stock') ?? 0)));
     }
 }

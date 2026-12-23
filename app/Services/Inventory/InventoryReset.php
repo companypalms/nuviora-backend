@@ -4,6 +4,7 @@ namespace App\Services\Inventory;
 
 use App\Constants\OrderStatus;
 use App\Models\Inventory;
+use App\Models\CustodyCase;
 use App\Models\InventoryAuditLog;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
@@ -93,6 +94,15 @@ class InventoryReset
             Setting::set(self::STATE, $state);
             $out['good'] += $this->reviewToGood()['pieces'];
         }
+        // 23/12/2026, el dueño con urgencia: «todo lo que esté en estatus de revisión… disponible para la agencia utilizarlo y venderlo».
+        // También las que tenían una tarjeta abierta. Una sola vez, antes del cierre
+        if (empty($state['cases_at']) && $now->lt($plan['close'])) {
+            $state['cases_at'] = $now->format('Y-m-d H:i:s');
+            Setting::set(self::STATE, $state);
+            $state['cases'] = $this->casesToGood();
+            Setting::set(self::STATE, $state);
+            $out['good'] += $state['cases']['pieces'] + $this->reviewToGood()['pieces'];
+        }
         if ($now->lt($plan['close']) && $now->isSameDay($plan['close'])) {
             $hour = collect(self::WARN_HOURS)->filter(fn ($h) => $now->hour >= $h)->max();
             if ($hour !== null && $now->hour === $hour && ($state['warned'] ?? null) !== $hour) {
@@ -114,6 +124,7 @@ class InventoryReset
             $state['opened_at'] = $now->format('Y-m-d H:i:s');
             Setting::set(self::STATE, $state);
             $out['good'] += $this->reviewToGood()['pieces'];
+            $this->askAgain($state['cases']['riders'] ?? []);
             $out['opened'] = $this->openCounts($plan['due']);
         } elseif (!empty($state['opened_at']) && $now->lt($plan['count']->copy()->addDays(self::REMIND_DAYS))) {
             $out['reminded'] = $this->remind();
@@ -202,6 +213,112 @@ class InventoryReset
         }
 
         return $done;
+    }
+
+    /** Contado de menos al recibir: la agencia dice que esas piezas no llegaron. */
+    private const NOT_ARRIVED = ['purchase_short', 'transfer_short'];
+
+    /**
+     * Las piezas en revisión que tienen una tarjeta abierta (con el motorizado, un faltante, una dañada): el dueño las da por buenas. Usa
+     * las mismas decisiones del panel («Apareció», «Está buena, a la venta»), así que cada tarjeta queda con su historia y se le suelta a la
+     * agencia lo retenido por ella. Si alguna no se deja, sigue como estaba. Lo que la agencia contó de menos al recibir una compra o un
+     * traslado (NOT_ARRIVED) no: según ella nunca llegó («lo que diga la agencia que tiene es lo que debemos tomar como que tiene»).
+     *
+     * Las que podía tener un motorizado se anotan (riders): al abrir el conteo se le vuelve a preguntar a la agencia (askAgain).
+     *
+     * @return array{pieces:int, cases:int, failed:int, riders:array<int,int>}
+     */
+    public function casesToGood(): array
+    {
+        $done = ['pieces' => 0, 'cases' => 0, 'failed' => 0, 'riders' => []];
+        $by = (int) User::active()->whereHas('role', fn ($q) => $q->where('description', 'Admin'))->orderBy('id')->value('id');
+        $note = '23/12/2026: el dueño dio por bueno todo lo que estaba en revisión.';
+        $each = function (string $what, $ids, callable $do) use (&$done) {
+            foreach ($ids as $id) {
+                try {
+                    $n = 0;
+                    $res = DB::transaction(function () use ($id, $do, &$n) {
+                        return $do(CustodyCase::findOrFail($id), $n);
+                    });
+                    if ($res['ok']) {
+                        $done['cases']++;
+                        $done['pieces'] += $n;
+                    } else {
+                        $done['failed']++;
+                        Log::warning("inventory:reseteo: {$what} {$id}: {$res['message']}");
+                    }
+                } catch (\Throwable $e) {
+                    $done['failed']++;
+                    report($e);
+                }
+            }
+        };
+        $each('tarjeta', CustodyCase::whereIn('status', CustodyCases::OPEN)->whereIn('kind', array_diff(CustodyCases::IN_REVIEW_KINDS, self::NOT_ARRIVED))->orderBy('id')->pluck('id')->all(),
+            function (CustodyCase $case, int &$n) use ($by, $note, &$done) {
+                $n = $case->remaining();
+                $rider = in_array($case->kind, CustodyCases::RETURN_KINDS, true) && $case->damaged_at === null && CustodyCases::restocksOnArrival($case);
+                $res = $this->custody->decide($case, 'found', $by, $note);
+                if ($res['ok'] && $rider) {
+                    $done['riders'][$case->id] = $n;
+                }
+
+                return $res;
+            });
+        $each('falta', CustodyCase::where('owed_state', 'missing')->where('owed_held', '>', 0)->orderBy('id')->pluck('id')->all(),
+            function (CustodyCase $case, int &$n) use ($by, $note) {
+                $n = (int) $case->owed_held;
+
+                return $this->custody->decideOwed($case, 'found', $by, $note);
+            });
+        if ($done['cases'] || $done['failed']) {
+            Log::info('inventory:reseteo: tarjetas en revisión a bueno', $done);
+        }
+
+        return $done;
+    }
+
+    /**
+     * Al abrir el conteo: por cada pieza que el 23 se puso a la venta y la podía tener un motorizado, la agencia vuelve a decir si llegó. Si
+     * todavía no llegó, su tarjeta sigue abierta y entra al stock el día que la traiga (cerrada, volvía después del conteo y nadie la
+     * sumaba). La que ya se vendió o cuyo pedido volvió a salir se queda como está.
+     *
+     * @param  array<int, int>  $riders  id de la tarjeta => piezas
+     */
+    public function askAgain(array $riders): int
+    {
+        $asked = 0;
+        foreach ($riders as $id => $n) {
+            try {
+                $asked += DB::transaction(function () use ($id, $n) {
+                    $case = CustodyCase::whereKey($id)->lockForUpdate()->first();
+                    if (!$case || $case->status !== 'found' || ($order = Order::find($case->order_id)) === null) {
+                        return 0;
+                    }
+                    if (in_array(Status::whereKey($order->status_id)->value('description'), OrderStatus::DEDUCTION_STATUSES, true)) {
+                        return 0;
+                    }
+                    $free = $case->variant_id
+                        ? CityStock::bestByVariant([(int) $case->warehouse_id], [(int) $case->variant_id])[(int) $case->variant_id] ?? 0
+                        : (int) (Inventory::where('warehouse_id', $case->warehouse_id)->where('product_id', $case->product_id)->first()?->useful_stock ?? 0);
+                    if ($free < $n) {
+                        return 0;
+                    }
+                    app(OrderStock::class)->intoReview((int) $case->warehouse_id, (int) $case->product_id, $case->variant_id ? (int) $case->variant_id : null, $n,
+                        "Inventario completo: la agencia dice si llegó (pedido {$order->number_label}).");
+                    $case->fill(['status' => 'pending', 'decision' => null, 'decided_at' => null, 'decided_by' => null, 'decision_note' => null,
+                        'confirmed_at' => null, 'confirmed_by' => null]);
+                    $case->quantity_back = max(0, (int) $case->quantity_back - $n);
+                    $this->custody->addEvent($case, 'asked_again', 'Inventario completo: se le vuelve a preguntar a la agencia si esta pieza ya llegó.', null, ['qty' => $n]);
+                    $case->save();
+
+                    return 1;
+                });
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return $asked;
     }
 
     // ── El cierre ──────────────────────────────────────────────────────────────

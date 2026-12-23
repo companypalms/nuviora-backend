@@ -226,10 +226,10 @@ it('el mismo pedido que ya lleva sigue (de «Asignado a repartidor» a «En ruta
     $vuelto = s7Pedido('Asignar a agencia', ['name' => '#777']);
     CustodyCase::create(['kind' => 'street_hold', 'order_id' => $vuelto->id, 'warehouse_id' => 1, 'agency_id' => 10, 'product_id' => 50, 'quantity' => 1,
         'status' => 'late', 'late_at' => now()->subHours(3), 'rider_name' => 'Pedro', 'agency_rider_id' => $this->pedro->id]);
+    // …para un pedido nuevo sí lo frena (antes de volver a sacar el suyo: .291, al asignarlo ya se cierra su «Por confirmar»)
+    s7Sale($this, s7Pedido(), $this->pedro->id)->assertStatus(422);
     $res = s7Sale($this, $vuelto, $this->pedro->id);
     expect($res->json('rider_blocked'))->toBeNull();
-    // …pero para un pedido nuevo, sí
-    s7Sale($this, s7Pedido(), $this->pedro->id)->assertStatus(422);
 });
 
 it('solo frena a la agencia: el Admin saca el pedido con el mismo motorizado', function () {

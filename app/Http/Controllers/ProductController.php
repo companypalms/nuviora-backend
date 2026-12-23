@@ -41,11 +41,12 @@ class ProductController extends Controller
         if ($request->query('paginate') === 'false') {
             return response()->json([
                 'status' => true,
-                'data'   => $query->get()
+                'data'   => $this->withAvailable($query->get())
             ]);
         }
 
         $paginated = $query->paginate($request->get('per_page', 20));
+        $this->withAvailable($paginated->getCollection());
 
         return response()->json([
             'status' => true,
@@ -57,6 +58,21 @@ class ProductController extends Controller
                 'last_page'    => $paginated->lastPage(),
             ],
         ]);
+    }
+
+    /**
+     * .291 (dueño, 23/12/2026: «dice que todavía quedan 8 y realmente no quedan»): lo que de verdad se puede vender de cada producto. El
+     * «stock» de siempre suma todo el país con lo que está en revisión y lo que viene en camino. La agencia, solo lo de sus bodegas.
+     */
+    private function withAvailable(\Illuminate\Support\Collection $products): \Illuminate\Support\Collection
+    {
+        $own = \App\Services\Agencies\AgencyPrivacy::isAgency(Auth::user()) ? (int) Auth::id() : null;
+        $rows = \App\Models\Inventory::whereIn('product_id', $products->pluck('id'))
+            ->whereHas('warehouse', fn ($w) => $w->where('is_active', true)->where('code', '<>', \App\Models\Warehouse::TRANSIT_CODE)
+                ->when($own, fn ($q) => $q->where('user_id', $own)))
+            ->get()->groupBy('product_id');
+
+        return $products->each(fn (Product $p) => $p->setAttribute('available_now', (int) ($rows->get($p->id)?->sum('useful_stock') ?? 0)));
     }
 
     /** `.153`: los líderes de editores activos (cada uno es un grupo), para elegir el grupo de un producto. */

@@ -630,11 +630,11 @@ describe('revisión de la .224: los huecos de «se quita sola»', function () {
     it('Admin o Gerente sin nombre: el motorizado anotado al empezar esta salida vale aunque el pedido use la pieza después', function () {
         mdPedido(1, ['Asignar a agencia', 'En ruta', 'Cancelado'], 'Pedro');
         Carbon::setTestNow('2026-12-07 16:00:00');
-        mdSale(1, 'Asignado a repartidor', 'Pedro'); // desde «Cancelado»: el pedido todavía no tiene la pieza
-        expect(mdCaso(1)->owed_state)->toBeNull();
+        mdSale(1, 'Asignado a repartidor', 'Pedro'); // .291: desde «Cancelado» ya vuelve a apartar la pieza (la que Pedro tenía)
+        expect(mdCaso(1)->owed_state)->toBe('closed')->and(mdCaso(1)->owed_closed_how)->toBe('same_rider');
 
         Carbon::setTestNow('2026-12-07 16:05:00');
-        mdPasa(1, 'En ruta'); // sin escribir nombre: sigue Pedro (anotado a las 4:00); aquí el pedido vuelve a usar la pieza
+        mdPasa(1, 'En ruta'); // sin escribir nombre: sigue Pedro (anotado a las 4:00) y la pieza no se cuenta otra vez
         expect(mdCaso(1)->owed_state)->toBe('closed')->and(mdCaso(1)->owed_closed_how)->toBe('same_rider');
     });
 

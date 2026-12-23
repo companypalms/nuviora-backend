@@ -163,16 +163,50 @@ it('si el servidor estuvo caído toda la noche, el cierre ya no corre al día si
     expect(riTick('2026-12-24 09:00:00')['closed'])->toBeNull();
 });
 
-it('lo que está en revisión se da por bueno; lo que tiene un caso abierto (no está en el estante o llegó dañado) se queda', function () {
+it('todo lo que está en revisión pasa a bueno, también lo que tenía una tarjeta abierta; una sola vez', function () {
     riPlan();
     $stock = app(OrderStock::class);
     $stock->intoReview(2, 50, null, 4, 'revisar');
     $stock->intoReview(2, 60, 601, 3, 'revisar');
-    CustodyCase::create(['kind' => 'return', 'order_id' => 1, 'warehouse_id' => 2, 'agency_id' => 4, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 1, 'status' => 'pending']);
-    expect(riTick('2026-12-23 12:00:00')['good'])->toBe(6)
-        ->and(riStock(50))->toBe([20, 0])->and(riStock(60, 601))->toBe([5, 1])->and(riStock(60))->toBe([10, 1])
-        ->and(riTick('2026-12-23 12:05:00')['good'])->toBe(0)
+    DB::table('orders')->insert(['id' => 1, 'name' => '#1', 'status_id' => 6, 'agency_id' => 4]);
+    $base = ['order_id' => 1, 'warehouse_id' => 2, 'agency_id' => 4, 'quantity' => 1];
+    CustodyCase::create($base + ['kind' => 'return', 'product_id' => 60, 'variant_id' => 601, 'status' => 'pending']);      // con el motorizado
+    CustodyCase::create($base + ['kind' => 'count_short', 'product_id' => 50, 'status' => 'missing']);                         // faltó en un conteo
+    CustodyCase::create($base + ['kind' => 'return', 'product_id' => 50, 'status' => 'missing', 'damaged_at' => now()]);      // llegó dañada
+    CustodyCase::create($base + ['kind' => 'return', 'product_id' => 50, 'status' => 'returned', 'owed_state' => 'missing', 'owed_qty' => 1, 'owed_held' => 1]);
+    expect(riTick('2026-12-23 12:00:00')['good'])->toBe(7)
+        ->and(riStock(50))->toBe([20, 0])->and(riStock(60, 601))->toBe([5, 0])->and(riStock(60))->toBe([10, 0])
+        ->and(CustodyCase::whereIn('status', CustodyCases::OPEN)->count())->toBe(0)
+        ->and(CustodyCase::where('owed_state', 'missing')->count())->toBe(0)
         ->and(array_filter(app(LedgerCheck::class)->findings(), fn ($f) => str_starts_with($f['key'], 'ledger|')))->toBe([]);
+
+    // Al abrir el conteo se le vuelve a preguntar solo por la que podía tener un motorizado (la dañada y la que faltó en un conteo, no)
+    $riders = Setting::get(InventoryReset::STATE)['cases']['riders'];
+    expect(array_map('intval', array_values($riders)))->toBe([1])->and(app(InventoryReset::class)->askAgain($riders))->toBe(1);
+    $case = CustodyCase::where('status', 'pending')->sole();
+    expect($case->variant_id)->toBe(601)->and($case->remaining())->toBe(1)->and(riStock(60, 601))->toBe([5, 1])
+        ->and(app(InventoryReset::class)->askAgain($riders))->toBe(0);
+    expect(app(CustodyCases::class)->arrive($case, 1, false, 4)['ok'])->toBeTrue()->and(riStock(60, 601))->toBe([5, 0]);
+
+    // Lo que la agencia dijo que nunca le llegó no se vende: no está
+    $stock->intoReview(2, 50, null, 2, 'faltó al recibir');
+    CustodyCase::create(['quantity' => 2] + $base + ['kind' => 'purchase_short', 'product_id' => 50, 'status' => 'pending']);
+    DB::table('settings')->where('key', InventoryReset::STATE)->delete();
+    expect(riTick('2026-12-23 12:02:00')['good'])->toBe(0)->and(riStock(50))->toBe([20, 2]);
+
+    // Lo que un motorizado deba después sigue su camino normal: no se da por bueno solo
+    $stock->intoReview(2, 50, null, 1, 'no volvió');
+    CustodyCase::create($base + ['kind' => 'return', 'product_id' => 50, 'status' => 'pending']);
+    expect(riTick('2026-12-23 12:05:00')['good'])->toBe(0)->and(riStock(50))->toBe([20, 3]);
+});
+
+it('una talla nunca dice más de lo que queda del producto: un pedido sin talla ya apartó esas piezas', function () {
+    DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 60)->update(['quantity' => 3]); // 10 menos 7 vendidas sin decir la talla
+    expect(App\Services\Inventory\CityStock::bestByVariant([2], [601, 602]))->toBe([601 => 3, 602 => 3])
+        ->and(app(App\Services\Inventory\CityStock::class)->bestVariantStock([2], 601))->toBe(3)
+        ->and(App\Services\Inventory\CityStock::bestByVariant([], [601]))->toBe([]);
+    $row = app(App\Services\Inventory\CityStock::class)->forWarehouses([2], [60])[0];
+    expect($row['total'])->toBe(3)->and(array_column($row['variants'], 'available'))->toBe([3, 3]);
 });
 
 it('la agencia cuenta a ciegas; si no cuadra ve el número y las pistas; se acepta solo, sin faltantes para el dueño', function () {
