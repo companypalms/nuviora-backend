@@ -52,7 +52,7 @@
 - Orden: primero lo que te devolvieron, después lo atrasado, después por fecha.
 - Si te lo devolvieron, arriba ves "Qué corregir", con el código de cada pieza.
 - "Cuida esto" son los 2 puntos que más te conviene mirar en tu próxima pieza. Toca uno y ves un ejemplo de lo que está bien y uno de
-  lo que no. Si todavía tienes pocas piezas, son los que más ayudan a todo el equipo.
+  lo que no. Si todavía tienes pocas piezas, son los que más ayudan a todos.
 - Si al asignarte eligieron una referencia sugerida, la ves en el encargo con su video ("Parte de esta referencia").
 - Si el encargo es la iteración (variación) de un ganador, "Ver todo el encargo" lo dice: "Iteración (variación) de este
   ganador", con su nombre (el de su anuncio en Meta, por ejemplo "CRE002-FLEX-FAS-BATCH005"). Si el ganador se hizo en

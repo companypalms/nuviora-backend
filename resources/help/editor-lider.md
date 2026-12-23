@@ -106,7 +106,7 @@
 ## Revisar una entrega
 1. En "Por revisar", toca la entrega (o "Revisar").
 2. Arriba están las piezas: gris = sin mirar, verde = está bien, amarillo = con cambios. Toca una para ir a ella.
-3. Si hay algo grave (el producto, un logo o un precio, o una parte de AIDA que falta), sale primero, en "Decide esto primero":
+3. Si hay algo grave (el producto, algo ajeno, o una parte de AIDA que falta), sale primero, en "Decide esto primero":
    qué es, en qué segundo y lo que contó el editor. Toca "Se queda así" o "Que lo corrija" (si el aviso lo dio el sistema, también
    "El aviso se equivocó"). Lo demás que el editor avisó o dejó así sale abajo, en "Lo demás que quedó así", y no obliga a decidir.
    Las piezas con avisos lo dicen en su botón ("C0161 · 1 aviso"). Avisar es lo correcto: no es una falla del editor.
