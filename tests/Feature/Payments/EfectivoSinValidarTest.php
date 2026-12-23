@@ -334,7 +334,7 @@ function fotosEsv(): array
     ];
 }
 
-describe('regla 103: un pedido solo en dólares y/o bolívares en efectivo no te pide validar la foto', function () {
+describe('regla 106: un pedido solo en dólares y/o bolívares en efectivo no te pide validar la foto', function () {
     it('no frena «Entregado», no entra en «Por aprobar» ni en «Tu día», y el freno y la cola dicen lo mismo', function (array $payments, string $status, array $issues, array $extra) {
         $order = efectivoEsv($payments);
         $check = CB::revision($order, $status, $issues, $extra);
@@ -507,7 +507,7 @@ describe('regla 103: un pedido solo en dólares y/o bolívares en efectivo no te
     });
 });
 
-describe('regla 103: la foto del cobro en efectivo tiene que ser nueva (truco 23)', function () {
+describe('regla 106: la foto del cobro en efectivo tiene que ser nueva (truco 23)', function () {
     it('pasado a efectivo con solo la foto de antes: 422; la del reenvío del formulario no cuenta; una nueva de la agencia, sí; guardar lo mismo no pide otra', function () {
         // un pedido que la vendedora pasó de pago móvil (con su capture) a dólares en efectivo
         $order = efectivoEsv(['PAGOMOVIL' => 20]);

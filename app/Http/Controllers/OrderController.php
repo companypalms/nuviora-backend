@@ -805,7 +805,7 @@ class OrderController extends Controller
                     'message' => 'No se puede marcar como entregado sin un comprobante de pago',
                 ], 422);
             }
-            // Efectivo sin validar, regla 103 (revisión; dueño 17/12/2026: «sí debe pedir comprobante… la agencia debe montar el
+            // Efectivo sin validar, regla 106 (revisión; dueño 17/12/2026: «sí debe pedir comprobante… la agencia debe montar el
             // comprobante»): en un pedido pagado solo en dólares y/o bolívares en efectivo la revisión ya no frena, así que la foto
             // tiene que ser nueva: subida después del último cambio de pagos (no vale la de la vendedora ni la del formulario)
             $cashOnly = \App\Services\Payments\ReceiptChecker::cashOnly($order);
@@ -3461,7 +3461,7 @@ class OrderController extends Controller
         // candado en la pantalla). El repetido dentro de la misma orden sí lo borra quien ve la orden
         $check = $receipt->check;
         if ($check && \App\Services\Payments\ReceiptChecker::adminOnlyDelete($check) && Auth::user()?->role?->description !== 'Admin') {
-            // Efectivo sin validar (paso 1, revisión): en un pedido solo en efectivo no se aprueba nada (regla 103), así que no
+            // Efectivo sin validar (paso 1, revisión): en un pedido solo en efectivo no se aprueba nada (regla 106), así que no
             // se le dice que pida aprobarlo: lo que le hace falta para entregar es una foto nueva del cobro
             return response()->json(['status' => false, 'message' => \App\Services\Payments\ReceiptChecker::cashOnly($order)
                 ? 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. En un pedido solo en efectivo no hace falta aprobarlo: para entregar basta una foto nueva del cobro.'
