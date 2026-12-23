@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Models\OrderDeliveryRoute;
 use App\Models\Status;
 use App\Models\Warehouse;
+use App\Support\DbRetry;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -57,9 +58,14 @@ class DeliveryRoutes
 
     /**
      * Pone al día la ruta activa de la orden. Devuelve la ruta (la de siempre si nada cambió), o null si la orden todavía
-     * no está con una agencia.
+     * no está con una agencia. $tariffDate: el día del tarifario de una ruta nueva (hoy, si no se dice).
+     *
+     * Con muchos pedidos a la vez, cada uno aparta solo su fila (pregunta 124, 23/12/2026). Antes se buscaba la ruta con un
+     * candado aunque no hubiera ninguna: MySQL aparta entonces el hueco donde irían las nuevas, y dos pedidos se bloqueaban
+     * entre sí (error 1213) y se quedaban sin ruta. Si aun así chocan, se repite; dentro de otra transacción no se puede
+     * repetir (la base ya la deshizo entera): el error sale para que quien la abrió la repita o avise.
      */
-    public function refresh(Order $order, string $reason, ?int $userId = null): ?OrderDeliveryRoute
+    public function refresh(Order $order, string $reason, ?int $userId = null, ?string $tariffDate = null): ?OrderDeliveryRoute
     {
         if (!$order->agency_id || (!$this->inAgencyStage($order) && !$this->wentOut($order))) {
             return null;
@@ -83,8 +89,9 @@ class DeliveryRoutes
             default => OrderDeliveryRoute::PENDING,
         };
 
-        [$route, $calculate] = DB::transaction(function () use ($order, $reason, $userId, $inputs, $status) {
-            $active = OrderDeliveryRoute::where('order_id', $order->id)->where('is_active', true)->lockForUpdate()->latest('id')->first();
+        $save = function () use ($order, $reason, $userId, $inputs, $status, $tariffDate) {
+            Order::whereKey($order->id)->lockForUpdate()->first(['id']); // el turno: de a uno por pedido
+            $active = $this->lockActive((int) $order->id);
             if ($active && self::sameInputs($active, $inputs)) {
                 if (!$active->hasDistance() && $active->maps_url !== $inputs['maps_url']) {
                     $active->update(['maps_url' => $inputs['maps_url']]);
@@ -107,10 +114,10 @@ class DeliveryRoutes
 
             $destinationChanged = $active && !self::samePoint($active->destination_lat, $active->destination_lng, $inputs['destination_lat'], $inputs['destination_lng']);
             $afterAttempt = $used && $destinationChanged;
-            $active?->update(['is_active' => false, 'superseded_at' => now()]);
+            // Primero la nueva: si no se pudiera guardar, el pedido se queda con la que tenía
             $route = OrderDeliveryRoute::create($inputs + [
                 'order_id' => $order->id,
-                'tariff_date' => now(config('app.timezone'))->toDateString(),
+                'tariff_date' => $tariffDate ?? now(config('app.timezone'))->toDateString(),
                 'calculation_status' => $status,
                 'reason' => $reason,
                 'created_by' => $userId,
@@ -118,9 +125,12 @@ class DeliveryRoutes
                 // almacén → B). No queda para revisar: es otra carrera, con su propio costo.
                 'review_note' => $afterAttempt ? 'Dirección nueva después de un intento: es otra carrera desde el almacén, y se pagan las dos.' : null,
             ]);
+            $active?->update(['is_active' => false, 'superseded_at' => now()]);
 
             return [$route, $status === OrderDeliveryRoute::PENDING];
-        });
+        };
+        // Dentro de otra transacción va sin un punto de guardado propio: después de un choque ya no existe y taparía el error
+        [$route, $calculate] = DB::transactionLevel() > 0 ? $save() : DbRetry::onConflict(fn () => DB::transaction($save));
 
         if ($calculate) {
             // Con la cola "database", el trabajo se guarda en la misma transacción que la orden: el worker no lo ve
@@ -129,6 +139,20 @@ class DeliveryRoutes
         }
 
         return $route;
+    }
+
+    /** La ruta activa del pedido, apartada por su id: así no se aparta nada cuando no hay ninguna. */
+    private function lockActive(int $orderId): ?OrderDeliveryRoute
+    {
+        $active = fn () => OrderDeliveryRoute::where('order_id', $orderId)->where('is_active', true)->latest('id');
+        $id = $active()->value('id');
+        if (!$id) {
+            return null;
+        }
+        $route = OrderDeliveryRoute::whereKey($id)->lockForUpdate()->first();
+
+        // Otro la reemplazó mientras se esperaba el turno: la que vale ahora
+        return $route?->is_active ? $route : $active()->lockForUpdate()->first();
     }
 
     /** Consulta a Google y pone el precio (lo llama la cola). §42: si Google falla, no se inventa la distancia. */
