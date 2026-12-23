@@ -180,15 +180,24 @@ class ClosureMatcher
         foreach (collect($later)->sortBy(fn ($l) => $l[0]->row_date === null ? 1 : 0) as [$row, $orderId, $method]) {
             $charged = $this->trips->only(array_keys($this->taken))->whereNotNull('courier_run')->map(fn (AgencyTrip $t) => CourierRuns::key($t))->flip();
             $free = $this->trips->where('order_id', $orderId)->reject(fn (AgencyTrip $t) => isset($this->taken[$t->id]));
-            // Las del día de la fila, si hay (pueden ser varias: «Salió en otro viaje»). Entre esas, la que lleva justo lo que cobra la
-            // fila; si no, una de un viaje que nadie cobra todavía; si no, la primera libre
+            // Las del día de la fila, si hay (pueden ser varias: «Salió en otro viaje»)
             $sameDay = $free->filter(fn (AgencyTrip $t) => $row->row_date !== null && $t->trip_date->isSameDay($row->row_date));
-            $free = $sameDay->isNotEmpty() ? $sameDay : $free;
-            $trip = $free->first(fn (AgencyTrip $t) => $row->reported_cost !== null && $t->courier_run !== null && abs((float) $t->price_usd - (float) $row->reported_cost) < 0.005)
-                ?? $free->first(fn (AgencyTrip $t) => $t->courier_run === null || !$charged->has(CourierRuns::key($t)))
-                ?? $sameDay->first();
+            $trip = self::pickRun($row, $sameDay->isNotEmpty() ? $sameDay : $free, $charged);
             $trip ? $this->link($row, $trip, $method, AgencyClosureRow::MATCHED) : $this->linkToOrder($row, $orderId, $method);
         }
+    }
+
+    /**
+     * En cuál de sus salidas libres se cobra la fila: la que lleva justo lo que cobra; si no, una de un viaje que nadie cobra todavía; si
+     * no, la primera. ClosureReview la usa otra vez cuando una encomienda cambia de viaje: el resultado no depende de qué fue primero.
+     * @param Collection<int, AgencyTrip> $free
+     * @param Collection<string, mixed> $charged los viajes que ya cobra otra fila (CourierRuns::key)
+     */
+    public static function pickRun(AgencyClosureRow $row, Collection $free, Collection $charged): ?AgencyTrip
+    {
+        return $free->first(fn (AgencyTrip $t) => $row->reported_cost !== null && $t->courier_run !== null && abs((float) $t->price_usd - (float) $row->reported_cost) < 0.005)
+            ?? $free->first(fn (AgencyTrip $t) => $t->courier_run === null || !$charged->has(CourierRuns::key($t)))
+            ?? $free->first();
     }
 
     /** La primera carrera libre de esa orden en la semana; si ya están todas tomadas, la última (cobro repetido). */

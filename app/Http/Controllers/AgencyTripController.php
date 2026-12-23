@@ -46,14 +46,17 @@ class AgencyTripController extends Controller
     {
         $data = $request->validate(['run' => 'present|nullable|integer|min:1'], array_fill_keys(['run.present', 'run.integer', 'run.min'], 'Elige en cuál viaje salió.'));
         try {
-            $this->runs->move($trip, isset($data['run']) ? (int) $data['run'] : null, (int) Auth::id());
+            $weeks = $this->runs->move($trip, isset($data['run']) ? (int) $data['run'] : null, (int) Auth::id());
         } catch (DomainException $e) {
             return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
         } catch (LockTimeoutException) {
             return response()->json(['status' => false, 'message' => 'Ese viaje se está repartiendo en este momento: intenta otra vez en unos segundos.'], 422);
         }
 
-        return response()->json(['status' => true, 'message' => 'Viaje cambiado.', 'data' => $this->ofOrder(Order::findOrFail($trip->order_id))]);
+        $message = 'Listo: las carreras se repartieron de nuevo.'
+            . ($weeks ? ' Ya no quedan casos en el cierre de la semana ' . implode(' ni en el de la ', $weeks) . ': falta que lo apruebes.' : '');
+
+        return response()->json(['status' => true, 'message' => $message, 'data' => $this->ofOrder(Order::findOrFail($trip->order_id))]);
     }
 
     /** POST /agency-trips/{trip}/void { reason } — solo Admin/Master: deja de pagarse, pero queda a la vista. */
