@@ -1076,6 +1076,69 @@ describe('Las entregas con archivo', function () {
                 });
             });
 
+            // Paso 10: la última mirada
+            describe('La última mirada', function () {
+                beforeEach(function () {
+                    Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamps()]);
+                    foreach ([1, 2] as $_) {
+                        (require database_path('migrations/2026_12_23_400000_add_last_look_to_creative_piece_checks.php'))->up(); // se puede correr dos veces
+                    }
+                    $this->points = array_diff_key(($this->all)(), ['aida' => 1, 'visto' => 1]);
+                    $this->marked = ['interes' => ['at' => 4.2], 'deseo' => ['at' => 12], 'llamado' => ['at' => 21.5], 'total' => 27];
+                    $this->look = fn (array $aida = [], int $pct = 100, bool $byHand = false) => ['aida' => array_replace($this->marked, $aida), 'seen_pct' => $pct, 'seen_by_hand' => $byHand];
+                    $this->files = [21 => ($this->send)(21), 22 => ($this->send)(22)];
+                    $this->go = fn (?array $a, ?array $b = null) => ($this->hand)(array_map(fn ($id, $look) => ['id' => $id, 'file_id' => $this->files[$id]->id, 'points' => $this->points] + ($look ? ['look' => $look] : []),
+                        [21, 22], [$a, $b ?? ($this->look)()]));
+                    $this->row = fn (int $piece) => array_column(EditorWork::fields(CreativeBatch::with(['pieces', 'deliveries'])->find(1), ['id' => 12, 'role' => 'Editor líder'])['deliveries'][0]['pieces'], null, 'piece_id')[$piece];
+                });
+
+                it('sin verlo completo, o sin decir dónde empieza cada parte, no se entrega', function () {
+                    $say = fn (?array $look) => ($this->errors)(fn () => ($this->go)($look))['pieces.0.look'] ?? null;
+                    expect($say(null))->toContain('falta verlo completo')->toContain('recarga la página')
+                        ->and($say(($this->look)([], 94)))->toBe('C0457: falta verlo completo, con sonido.')
+                        ->and($say(['aida' => ['interes' => ['at' => 4]], 'seen_pct' => 100]))->toBe('C0457: falta marcar dónde empieza el deseo, o decir que no lo tiene.')
+                        ->and($say(($this->look)(['deseo' => ['at' => 4.2]])))->toContain('el deseo tiene que empezar después')
+                        ->and($say(($this->look)(['deseo' => ['none' => true, 'reason' => 'no']])))->toContain('cuenta por qué no tiene el deseo')
+                        ->and($say(($this->look)()))->toBeNull()->and(CreativeBatch::find(1)->status)->toBe('review');
+                });
+
+                it('quien revisa ve dónde empieza cada parte', function () {
+                    ($this->go)(($this->look)());
+                    expect(($this->row)(21)['parts'])->toMatchArray(['close' => 21.5, 'total' => 27.0, 'by_hand' => false])
+                        ->and(array_column(($this->row)(21)['parts']['parts'], 'at', 'key'))->toBe(['atencion' => 0.0, 'interes' => 4.2, 'deseo' => 12.0, 'llamado' => 21.5]);
+                });
+
+                it('«No tiene esta parte» entrega igual y le sale al líder como lo más grave', function () {
+                    ($this->go)(($this->look)(['deseo' => ['none' => true, 'reason' => 'Dura muy poco']]));
+                    $a = CreativePieceAlert::get();
+                    expect($a)->toHaveCount(1)->and($a[0])->point->toBe('aida')->level->toBe('grave')->editor_reason->toBe('No tiene el deseo: Dura muy poco')
+                        ->and(\App\Services\Meta\Queue\PieceFailures::said(CreativeBatch::find(1)->deliveries()->first()->pieces[0], 'aida'))->toBe('note')
+                        ->and(\App\Services\Meta\Queue\PieceFailures::said(CreativeBatch::find(1)->deliveries()->first()->pieces[1], 'aida'))->toBe('ok');
+                });
+
+                it('si su navegador no puede mostrarlo, lo vio en su programa y escribe los segundos', function () {
+                    ($this->go)(($this->look)([], 0, true));
+                    expect(($this->row)(21)['parts']['by_hand'])->toBeTrue();
+                });
+
+                it('lo marcado se guarda antes de entregar, y otro archivo empieza de nuevo', function () {
+                    Sanctum::actingAs(User::find(10));
+                    $save = fn (array $piece) => $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => 21, 'style' => 'ugc', 'source' => 'reference', 'reference_id' => 7] + $piece]])->assertOk();
+                    $save(['points' => $this->points]);
+                    $save(['look' => ($this->look)()]);
+                    $draft = fn () => \App\Services\Meta\Queue\PieceDrafts::of(CreativeBatch::with(['pieces', 'deliveries'])->get(), ['id' => 10, 'role' => 'Editor de video'])[1]['pieces'][21];
+                    expect($draft()['look']['seen_pct'])->toBe(100)->and($draft()['look']['aida']['llamado']['at'])->toBe(21.5)->and($draft()['points'])->toHaveCount(12);
+                    $this->files[21] = ($this->send)(21);
+                    expect($draft()['look'])->toBe(['aida' => [], 'seen_pct' => 0, 'seen_by_hand' => false])->and($draft()['points'])->toHaveCount(12);
+                });
+
+                it('una imagen no la lleva', function () {
+                    $this->files[21] = ($this->send)(21, 10, 'image/png', 'foto');
+                    ($this->hand)([['id' => 21, 'file_id' => $this->files[21]->id, 'points' => ($this->all)('image')], ['id' => 22, 'file_id' => $this->files[22]->id, 'points' => $this->points, 'look' => ($this->look)()]]);
+                    expect(CreativeBatch::find(1)->status)->toBe('review');
+                });
+            });
+
             // Pasos 8 y 9: la segunda vuelta y verlo completo
             describe('Verlo completo', function () {
                 beforeEach(function () {

@@ -181,7 +181,7 @@ final class PieceFailures
 
     private static function answered(?CreativePieceCheck $check, string $point): ?string
     {
-        return PieceChecks::clean($check?->points)[$point]['state'] ?? null;
+        return ($point === 'aida' && $check ? PieceLook::said($check) : null) ?? PieceChecks::clean($check?->points)[$point]['state'] ?? null;
     }
 
     public static function sameFile(array $a, array $b): bool

@@ -301,7 +301,12 @@ class EditorWork
                 if ($check['problem'] !== null) {
                     $errors["pieces.{$i}.points"] = "{$name}: {$check['problem']}";
                 }
-                $checks[$p->id] = ['kind' => $kind, 'points' => $check['points'],
+                $look = $kind === 'video' && $lists[$p->id]['look']
+                    ? PieceLook::clean($g['look'] ?? ((int) $draft?->editor_id === (int) $actor->id ? $draft->only(['aida', 'seen_pct', 'seen_by_hand']) : null)) : [];
+                if ($look !== [] && $problem = PieceLook::problem($look)) {
+                    $errors["pieces.{$i}.look"] = "{$name}: {$problem}";
+                }
+                $checks[$p->id] = $look + ['kind' => $kind, 'points' => $check['points'],
                     'asked' => ['test' => $p->test ?: $batch->kind, 'iterates' => $batch->iteratesId(), 'style' => $p->asked_style, 'angle' => $batch->angle_code]];
             }
             if ($errors) {
@@ -703,6 +708,8 @@ class EditorWork
         $can = array_combine(EditorRules::ACTIONS, array_map(fn ($a) => EditorRules::can($a, $who, $state), EditorRules::ACTIONS));
         $asks = $can['review'] && $pending ? PieceFailures::asks($b, (array) $pending->pieces, $files, self::angleName($b)) : [];
         $round = $can['review'] && $pending ? self::round($b, $pending, $files) : fn () => [];
+        // Dónde empieza cada parte del video: quien lo revisa salta a cada una
+        $parts = in_array($who['role'], [EditorRules::LEADER, 'Admin'], true) && self::reviewing($b) ? PieceLook::of($b) : null;
         $redone = $sent !== null && $b->deliveries->contains(fn (CreativeBatchDelivery $d) => $d->created_at > $b->sent_back_at);
 
         return [
@@ -725,7 +732,7 @@ class EditorWork
                 'concept' => $d->concept, 'angle' => $d->angle, 'notes' => $d->notes,
                 'pieces' => array_map(fn ($p) => $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
                     'source_label' => ReferenceLibrary::SOURCES[$p['source'] ?? ''] ?? null,
-                    'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : [])
+                    'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []) + ($parts ? ['parts' => $parts($p)] : [])
                     + ($d->id === $pending?->id && isset($asks[$p['piece_id'] ?? 0]) ? ['asks' => $asks[$p['piece_id']]] : [])
                     + ($d->id === $pending?->id ? $round($p) : []), (array) $d->pieces), // .133: el formato que eligió
                 'review' => $d->review, 'review_label' => self::REVIEWS[$d->review] ?? $d->review, 'reviewed_by' => $d->reviewer ? self::name($d->reviewer) : null,
@@ -788,6 +795,8 @@ class EditorWork
             'code' => preg_match('/^C\d+$/i', (string) $creative->creative_code) ? $creative->creative_code : $name,
             'angle' => $angle,
             'file' => $file,
+            // Dónde empieza cada parte del original, si el que lo hizo las marcó
+            'parts' => PieceLook::ofFile($fileId),
             'video_note' => $file ? null : self::driveNote($name, $angle, self::whereInMeta($creative->id)),
             'thumbnail' => $ref['thumbnail'] ?? null,
             'texts' => QueueRules::withoutPricesIn($ref['texts'] ?? []),

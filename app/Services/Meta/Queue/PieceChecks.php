@@ -51,24 +51,24 @@ final class PieceChecks
      * La lista de cada pieza del encargo, de video y de imagen: vale la del archivo que suba.
      *
      * @param bool $own la entrega el líder
-     * @return array<int, array{video: list<array>, image: list<array>}>
+     * @return array<int, array{video: list<array>, image: list<array>, look: bool}> look: el video lleva la última mirada (PieceLook)
      */
     public static function lists(CreativeBatch $b, ?string $angleName, bool $own): array
     {
-        return array_map(fn (array $c) => ['video' => PieceCatalog::groups('video', $c), 'image' => PieceCatalog::groups('image', $c)], self::contexts($b, $angleName, $own));
+        return array_map(fn (array $c) => ['video' => PieceCatalog::groups('video', $c), 'image' => PieceCatalog::groups('image', $c), 'look' => $c['look']], self::contexts($b, $angleName, $own));
     }
 
     /**
      * Lo que hay que saber de cada pieza para armar sus frases (PieceCatalog).
      *
-     * @return array<int, array{order: ?string, angle: ?string, style: ?string, varies: bool, alone: bool, own: bool}>
+     * @return array<int, array{order: ?string, angle: ?string, style: ?string, varies: bool, alone: bool, own: bool, look: bool}>
      */
     public static function contexts(CreativeBatch $b, ?string $angleName, bool $own = false): array
     {
         $orders = array_column(EditorWork::withOrders($b->pieces->map(fn (CreativeBatchPiece $p) => ['id' => $p->id])->all(), $b, $angleName), 'order', 'id');
 
         return $b->pieces->mapWithKeys(fn (CreativeBatchPiece $p) => [$p->id => ['order' => $orders[$p->id]['key'] ?? null, 'angle' => $angleName ?: $b->angle_code,
-            'style' => $p->asked_style, 'varies' => (bool) $b->iteratesId(), 'alone' => $b->pieces->count() === 1, 'own' => $own]])->all();
+            'style' => $p->asked_style, 'varies' => (bool) $b->iteratesId(), 'alone' => $b->pieces->count() === 1, 'own' => $own, 'look' => PieceLook::on()]])->all();
     }
 
     /** Lo contestado, limpio: solo puntos que existen y las dos respuestas que hay. */
@@ -120,6 +120,9 @@ final class PieceChecks
     /** Se entregó: cada punto con nota queda como un aviso para quien revisa. */
     public static function alert(CreativePieceCheck $check): void
     {
+        if (PieceLook::on() && $why = PieceLook::missing($check->aida)) {
+            CreativePieceAlert::create(['check_id' => $check->id, 'point' => 'aida', 'origin' => 'self', 'level' => 'grave', 'editor_reason' => $why]);
+        }
         foreach (self::clean($check->points) as $key => $p) {
             if ($p['state'] === 'note') {
                 CreativePieceAlert::create(['check_id' => $check->id, 'point' => $key, 'origin' => 'self',

@@ -120,6 +120,10 @@ class EditorQueueController extends Controller
         return array_map(fn ($e) => $e + ['can_edit' => (bool) ($extra[$e['id']]['can_edit'] ?? false), 'days_off' => $extra[$e['id']]['days_off'] ?? []], $team);
     }
 
+    /** La última mirada de cada video (PieceLook la limpia y dice qué falta). */
+    private const LOOK = ['pieces.*.look' => 'nullable|array', 'pieces.*.look.seen_pct' => 'nullable|integer|min:0|max:100', 'pieces.*.look.seen_by_hand' => 'nullable|boolean',
+        'pieces.*.look.aida' => 'nullable|array'];
+
     public function start(Request $request, CreativeBatch $batch, EditorWork $work)
     {
         $work->start($batch, $request->user());
@@ -145,7 +149,7 @@ class EditorQueueController extends Controller
             'pieces.*.points' => 'nullable|array',
             'pieces.*.points.*.state' => 'required|in:ok,note',
             'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
-        ], [
+        ] + self::LOOK, [
             'concept.required' => 'Escribe el concepto del batch.',
             'angle.required' => 'Escribe el ángulo que usaste.',
         ]);
@@ -192,7 +196,7 @@ class EditorQueueController extends Controller
             'pieces.*.points' => 'sometimes|nullable|array',
             'pieces.*.points.*.state' => 'required|in:ok,note',
             'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
-        ]);
+        ] + self::LOOK);
 
         return response()->json(['saved' => $work->saveDraft($batch, $request->user(), $data)]);
     }

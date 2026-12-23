@@ -59,6 +59,7 @@ final class Announcements
         'guia-entregar-corregir' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-subir' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-entregar-mirar' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-checklist' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-boton' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-revisar-corregir' => [EditorRules::LEADER],
