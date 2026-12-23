@@ -806,7 +806,7 @@ class OrderController extends Controller
                 ], 422);
             }
             // Efectivo sin validar, regla 106 (revisión; dueño 17/12/2026: «sí debe pedir comprobante… la agencia debe montar el
-            // comprobante»): en un pedido pagado solo en dólares y/o bolívares en efectivo la revisión ya no frena, así que la foto
+            // comprobante»): en un pedido pagado solo en efectivo (cashOnly) la revisión ya no frena, así que la foto
             // tiene que ser nueva: subida después del último cambio de pagos (no vale la de la vendedora ni la del formulario)
             $cashOnly = \App\Services\Payments\ReceiptChecker::cashOnly($order);
             if ($cashOnly && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {

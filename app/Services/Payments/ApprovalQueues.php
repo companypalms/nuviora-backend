@@ -35,7 +35,7 @@ class ApprovalQueues
      * Comprobantes sin revisar de órdenes que no se cancelaron ni se rechazaron: los de las últimas 2 semanas y, revisión del plan
      * .234 (15/12/2026), los más viejos de un pedido que todavía no se entregó (en «enforce» siguen frenando su entrega: si no
      * estuvieran aquí, nadie los vería).
-     * Efectivo sin validar, regla 106 (dueño, 17/12/2026): sin los de un pedido pagado solo en dólares y/o bolívares en efectivo
+     * Efectivo sin validar, regla 106 (dueño, 17/12/2026): sin los de un pedido pagado solo en efectivo (con agencia, también en euros)
      * (ReceiptChecker::whereNotCashOnly, con los pagos de ahora). Así tampoco cuentan en «Tu día», en «Revisar otra vez todos» ni
      * en «La IA falló N veces hoy», que usan esta misma cola. Si el pedido deja de ser solo en efectivo, vuelven solos.
      */

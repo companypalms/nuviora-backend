@@ -151,14 +151,15 @@ class ReceiptChecker
     /**
      * Efectivo sin validar, regla 106 (dueño, 17/12/2026: «solo los pedidos que sean en dólares en efectivo o en bolívares en
      * efectivo, no me pida la validación del comprobante… sí debe pedir comprobante»): los métodos de un pedido «solo en
-     * efectivo». Los «Euros efectivo» no, todavía: hoy no cuentan en lo que debe la agencia (secciones/dinero › regla 65) y el
-     * dueño pidió que cuenten (su propia ficha); cuando esté, entran aquí. No es ChangeRules::CASH_METHODS (ese tiene los euros).
+     * efectivo». Los «Euros efectivo» también, pero solo en un pedido con agencia (dueño, 23/12/2026): ahí cuentan en lo que ella
+     * debe. Los que cobra un repartidor propio todavía no se le cuentan a nadie, así que su foto se sigue validando.
      */
     public const CASH_NO_APPROVAL = ['DOLARES_EFECTIVO', 'BOLIVARES_EFECTIVO'];
+    private const EUROS = 'EUROS_EFECTIVO';
 
     /**
-     * Regla 106: el pedido está pagado solo en dólares y/o bolívares en efectivo (al menos un pago y ninguno de otro método,
-     * escrito exacto). Se mira SIEMPRE con los pagos de la base en este momento y nunca se guarda (ni como aprobación, ni como
+     * Regla 106: el pedido está pagado solo en efectivo (al menos un pago y ninguno de otro método, escrito exacto): dólares,
+     * bolívares y, si lo lleva una agencia, euros. Se mira SIEMPRE con los pagos de la base en este momento y nunca se guarda (ni como aprobación, ni como
      * estado del comprobante): si alguien pone «efectivo» un momento, sube una foto cualquiera y después cambia a pago móvil,
      * la foto vuelve a revisarse y a frenar como siempre. La misma regla, en una consulta: whereNotCashOnly (una prueba las
      * compara). $loaded: usar los pagos ya cargados con el pedido (la cola los carga en la misma consulta; sin eso, una consulta
@@ -172,7 +173,9 @@ class ReceiptChecker
             default => collect(),
         };
 
-        return $methods->isNotEmpty() && $methods->every(fn ($m) => in_array($m, self::CASH_NO_APPROVAL, true));
+        $cash = $order->agency_id !== null ? [...self::CASH_NO_APPROVAL, self::EUROS] : self::CASH_NO_APPROVAL;
+
+        return $methods->isNotEmpty() && $methods->every(fn ($m) => in_array($m, $cash, true));
     }
 
     /**
@@ -185,7 +188,10 @@ class ReceiptChecker
         $method = in_array($orders->getConnection()->getDriverName(), ['mysql', 'mariadb'], true) ? 'CAST(order_payments.method AS BINARY)' : 'order_payments.method';
 
         return $orders->where(fn ($q) => $q->whereDoesntHave('payments')
-            ->orWhereHas('payments', fn ($p) => $p->whereRaw("(order_payments.method IS NULL OR {$method} NOT IN (?, ?))", self::CASH_NO_APPROVAL)));
+            ->orWhereHas('payments', fn ($p) => $p->whereRaw(
+                "(order_payments.method IS NULL OR ({$method} NOT IN (?, ?) AND ({$method} <> ? OR orders.agency_id IS NULL)))",
+                [...self::CASH_NO_APPROVAL, self::EUROS],
+            )));
     }
 
     /**
@@ -745,7 +751,7 @@ class ReceiptChecker
         if ($hold = PrepaidState::deliveryHold($order, $role)) {
             return $hold;
         }
-        // Regla 106 (efectivo sin validar, dueño 17/12/2026): en un pedido pagado solo en dólares y/o bolívares en efectivo lo que
+        // Regla 106 (efectivo sin validar, dueño 17/12/2026): en un pedido pagado solo en efectivo (cashOnly) lo que
         // diga la revisión no frena, en ningún modo (lo que debe la agencia sale de los pagos anotados, no de la foto). La foto
         // sigue siendo obligatoria y tiene que ser nueva: eso lo pide «Entregado» (OrderController, hasFreshReceipt)
         if (self::cashOnly($order)) {
