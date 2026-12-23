@@ -413,6 +413,15 @@ it('.286: «Reabrir jornada» le devuelve a un «Ya pagó» su estado y su vende
     expect(marca222($pago))->toBe(['status' => 'Llamado 2', 'agent_id' => 7, 'reset_count' => 0]);
 });
 
+it('.286: si la versión de antes canceló a uno que ya pagó, al reabrir vuelve sin la marca', function () {
+    $order = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7, 'reset_count' => 1]);
+    cerrarPorErrorP8();
+    expect(marca222($order)['status'])->toBe('Cancelado');
+    DB::table('orders')->where('id', $order->id)->update(['prepaid_at' => '2026-12-14 10:00:00']);
+    reabrirP8($this)->assertOk();
+    expect(marca222($order))->toBe(['status' => 'Llamado 2', 'agent_id' => 7, 'reset_count' => 0]);
+});
+
 it('pedidos-8: un pedido que alguien movió después del cierre no se toca al reabrir', function () {
     $p = jornadaP8();
     cerrarPorErrorP8();

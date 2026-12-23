@@ -34,8 +34,9 @@ use App\Services\WhatsAppService;
  * entregó (dueño, 14/12: "ya tiene su producto"), el "ya confirmamos tu pago" no sale.
  * `.286` (dueño, 23/12/2026, «Sí, apruebo la ficha»): sin mercancía no se le promete el envío. En «Sin Stock», o si el stock no
  * alcanza (short), el "ya confirmamos… estamos preparando tu envío" espera hasta STOCK_DAYS y sale solo cuando llega; tampoco
- * salen el recordatorio de la ubicación ni el que le pide pagar con la asesora. Una sola vez por pedido (NO_STOCK) suena la
- * campanita de su vendedora, o la del Admin si no tiene: le ofrece esperar o devolverle el dinero (noStock).
+ * salen el recordatorio de la ubicación ni el que le pide pagar con la asesora. Suena la campanita de su vendedora, o la del
+ * Admin si no tiene, para que le ofrezca esperar o devolverle el dinero (noStock): una vez sin haberle prometido nada
+ * (NO_STOCK) y otra si ya se le dijo «preparamos tu envío» (NO_STOCK_PROMISED). También con la encomienda que cobró la vendedora.
  * `.234`: con la tasa rara, espera a que el Admin apruebe el pago (PrepaidState::needsRateApproval); y un «Revisando» que
  * administración aprobó ya no hace esperar (dinero-2).
  */
@@ -50,9 +51,16 @@ class PrepaidMessages
     /** `.286`: la línea del historial que dice que ya se avisó que no hay stock (una por pedido: es la marca). */
     public const NO_STOCK = 'storefront_confirm_no_stock';
 
-    /** `.286`: donde el pedido todavía no guarda su pieza y se mira si alcanza (guardada, su propia pieza la haría parecer agotada). */
-    private const UNRESERVED = [OrderStatus::NUEVO, OrderStatus::ASIGNADO_VENDEDOR, OrderStatus::LLAMADO_1, OrderStatus::LLAMADO_2,
-        OrderStatus::LLAMADO_3, OrderStatus::ESPERANDO_UBICACION];
+    /** `.286`: lo mismo, cuando ya se le había dicho «estamos preparando tu envío»: es otra situación y suena otra vez. */
+    public const NO_STOCK_PROMISED = 'storefront_promised_no_stock';
+
+    /** `.286`: a la encomienda con asesora no se le pidió el pago por falta de stock (sigue esperando hasta STOCK_DAYS). */
+    public const ADVISOR_NO_STOCK = 'storefront_advisor_no_stock';
+
+    /** `.286`: antes de la agencia, donde se mira si alcanza el stock. Si alguno ya guarda su pieza, hasStock() dice que sí. */
+    private const BEFORE_AGENCY = [OrderStatus::NUEVO, OrderStatus::ASIGNADO_VENDEDOR, OrderStatus::LLAMADO_1, OrderStatus::LLAMADO_2,
+        OrderStatus::LLAMADO_3, OrderStatus::ESPERANDO_UBICACION, OrderStatus::PROGRAMADO_MAS_TARDE, OrderStatus::PROGRAMADO_OTRO_DIA,
+        OrderStatus::REPROGRAMADO_HOY, OrderStatus::PENDIENTE_AGENCIA, 'Confirmado'];
 
     public function __construct(private WhatsAppService $whatsapp, private AssignOrderService $business)
     {
@@ -161,6 +169,7 @@ class PrepaidMessages
             $out['confirmed']++;
         }
         $this->soldOutAfter($out, $dryRun);
+        $this->sellerPaid($out, $dryRun);
         $this->advisors($out, $dryRun);
         $this->locationReminders($out, $dryRun);
 
@@ -179,19 +188,19 @@ class PrepaidMessages
             return true;
         }
 
-        return in_array($status, self::UNRESERVED, true) && ($now->agency_id || $now->warehouse_id) && !$now->hasStock();
+        return in_array($status, self::BEFORE_AGENCY, true) && ($now->agency_id || $now->warehouse_id) && !$now->hasStock();
     }
 
     /** `.286`: el "ya confirmamos" espera al stock (al llegar empiezan de nuevo los 5 a 15 minutos) y se avisa una vez, con la tienda abierta. */
-    private function waitForStock(StorefrontOrder $f, Order $order, bool $open, bool $promised, array &$out, bool $dryRun): void
+    private function waitForStock(?StorefrontOrder $f, Order $order, bool $open, bool $promised, array &$out, bool $dryRun): void
     {
-        if ($f->confirm_due_at && !$promised && !$dryRun) {
+        if ($f?->confirm_due_at && !$promised && !$dryRun) {
             $f->forceFill(['confirm_due_at' => null])->save();
         }
         $out['waiting']++;
         // Todavía en «Nuevo» y sin vendedora: el reparto lo pasa a «Sin Stock» (con vendedora, si hay en otra ciudad) y ahí se avisa
         if (!$open || (!$order->agent_id && $order->status?->description !== OrderStatus::SIN_STOCK)
-            || OrderActivityLog::where('order_id', $order->id)->where('action', self::NO_STOCK)->exists()) {
+            || OrderActivityLog::where('order_id', $order->id)->where('action', $promised ? self::NO_STOCK_PROMISED : self::NO_STOCK)->exists()) {
             return;
         }
         $out['items'][] = "{$order->name}: ya pagó y no hay stock";
@@ -202,11 +211,15 @@ class PrepaidMessages
     /** `.286`: la marca (primero, para que nunca se repita) y la campanita: a su vendedora, o a los Admin si no tiene una activa. */
     private function noStock(Order $order, bool $promised): void
     {
-        $text = $promised
-            ? "A {$order->name} le confirmamos el pago y le dijimos que preparábamos su envío, pero se quedó sin stock. Escríbele: ofrécele esperar o devolverle el dinero."
-            : "{$order->name} ya pagó, pero no hay stock. Escríbele: su pago llegó bien; ofrécele esperar o devolverle el dinero.";
+        // «Su pago llegó bien» solo si se comprobó: con uno sin revisar se podría devolver un dinero que nunca entró
+        $text = match (true) {
+            $promised => "A {$order->name} le confirmamos el pago y le dijimos que preparábamos su envío, pero se quedó sin stock. Escríbele: ofrécele esperar o devolverle el dinero.",
+            self::unchecked((int) $order->id) => "{$order->name} pagó por adelantado, pero no hay stock. Revisa su pago primero; si llegó bien, escríbele y ofrécele esperar o devolverle el dinero.",
+            self::state((int) $order->id) === 'ok' => "{$order->name} ya pagó, pero no hay stock. Escríbele: su pago llegó bien; ofrécele esperar o devolverle el dinero.",
+            default => "{$order->name} ya pagó, pero no hay stock. Escríbele: ofrécele esperar o devolverle el dinero.",
+        };
         $seller = $order->agent_id ? User::whereNull('deactivated_at')->find($order->agent_id) : null;
-        OrderActivityLog::create(['order_id' => $order->id, 'action' => self::NO_STOCK,
+        OrderActivityLog::create(['order_id' => $order->id, 'action' => $promised ? self::NO_STOCK_PROMISED : self::NO_STOCK,
             'description' => $text . ' (Aviso ' . ($seller ? 'a su vendedora' : 'al Admin: no tiene vendedora') . ').']);
         $to = $seller ? collect([$seller]) : User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->where('description', 'Admin'))->get();
         foreach ($to as $user) {
@@ -224,15 +237,43 @@ class PrepaidMessages
         $fronts = StorefrontOrder::with(['order.status'])->where('payment', StorefrontOrder::PREPAID)->whereIn('confirm_status', ['sent', 'seller'])
             ->where('created_at', '>=', now()->subDays(self::STOCK_DAYS))
             ->whereHas('order', fn ($q) => $q->whereNotNull('prepaid_at')->whereHas('status', fn ($q) => $q->where('description', OrderStatus::SIN_STOCK)))
-            ->whereNotIn('order_id', OrderActivityLog::where('action', self::NO_STOCK)->select('order_id'))->orderBy('id')->get();
+            ->where(fn ($q) => $q->where(fn ($q) => $q->where('confirm_status', 'sent')
+                    ->whereNotIn('order_id', OrderActivityLog::where('action', self::NO_STOCK_PROMISED)->select('order_id')))
+                ->orWhere(fn ($q) => $q->where('confirm_status', 'seller')
+                    ->whereNotIn('order_id', OrderActivityLog::where('action', self::NO_STOCK)->select('order_id'))))->orderBy('id')->get();
         foreach ($fronts as $f) {
             $order = $f->order;
-            if (PrepaidState::needsRateApproval((int) $order->id) !== null) {
+            if (self::state((int) $order->id) === 'review' || PrepaidState::needsRateApproval((int) $order->id) !== null) {
                 continue; // primero el pago
             }
             $open = !$order->shop_id || $this->business->isBusinessOpen($order->shop_id);
             $this->waitForStock($f, $order, $open, $f->confirm_status === 'sent', $out, $dryRun);
         }
+    }
+
+    /** `.286`: la encomienda que cobró la vendedora («✅ Ya pagó» sin el pago móvil del formulario) y se quedó sin stock: también se le avisa. */
+    private function sellerPaid(array &$out, bool $dryRun): void
+    {
+        $orders = Order::with('status')->whereNotNull('prepaid_at')->where('created_at', '>=', now()->subDays(self::STOCK_DAYS))
+            ->whereHas('status', fn ($q) => $q->where('description', OrderStatus::SIN_STOCK))
+            ->whereNotExists(fn ($q) => $q->from('storefront_orders')->whereColumn('storefront_orders.order_id', 'orders.id')->where('payment', StorefrontOrder::PREPAID))
+            ->whereNotIn('id', OrderActivityLog::where('action', self::NO_STOCK)->select('order_id'))->orderBy('id')->get();
+        foreach ($orders as $order) {
+            if (self::state((int) $order->id) !== 'review') {
+                $this->waitForStock(null, $order, !$order->shop_id || $this->business->isBusinessOpen($order->shop_id), false, $out, $dryRun);
+            }
+        }
+    }
+
+    /**
+     * `.286`: tiene «✅ Ya pagó», pero nadie comprobó que el dinero llegó: el comprobante tiene un problema o, en el pago móvil del
+     * formulario, todavía no se leyó o la revisión automática está apagada. La encomienda sin comprobantes la registró la vendedora.
+     */
+    public static function unchecked(int $orderId): bool
+    {
+        $state = self::state($orderId);
+
+        return $state === 'review' || ($state !== 'ok' && StorefrontOrder::where('order_id', $orderId)->where('payment', StorefrontOrder::PREPAID)->exists());
     }
 
     /**
@@ -243,7 +284,11 @@ class PrepaidMessages
     private function locationReminders(array &$out, bool $dryRun): void
     {
         $fronts = StorefrontOrder::with(['order.client', 'order.status'])->where('payment', StorefrontOrder::PREPAID)->where('confirm_status', 'sent')
-            ->whereBetween('confirm_sent_at', [now()->subDays(self::DAYS), now()->subHours(StorefrontRules::LOCATION_REMINDER_HOURS)])
+            ->where('confirm_sent_at', '<=', now()->subHours(StorefrontRules::LOCATION_REMINDER_HOURS))
+            // .286: el que esperó stock después de confirmarle, hasta STOCK_DAYS
+            ->where(fn ($q) => $q->where('confirm_sent_at', '>=', now()->subDays(self::DAYS))
+                ->orWhere(fn ($q) => $q->where('confirm_sent_at', '>=', now()->subDays(self::STOCK_DAYS))
+                    ->whereIn('order_id', OrderActivityLog::where('action', self::NO_STOCK_PROMISED)->select('order_id'))))
             ->whereHas('order', fn ($q) => $q->whereNotNull('prepaid_at')->where(fn ($q) => $q->whereNull('courier_shipment')->orWhere('courier_shipment', false))
                 ->where(fn ($q) => $q->whereNull('location')->orWhere('location', '')))
             ->orderBy('id')->get();
@@ -297,7 +342,11 @@ class PrepaidMessages
     {
         $fronts = StorefrontOrder::with(['order.client', 'order.status'])->where('payment', StorefrontOrder::ADVISOR)->whereNotNull('order_id')
             ->whereNull('confirm_status')->whereHas('order', fn ($q) => $q->where('courier_shipment', true))
-            ->whereBetween('created_at', [now()->subDays(self::DAYS), now()->subMinute()])->orderBy('id')->get();
+            ->where('created_at', '<=', now()->subMinute())
+            // .286: el que esperó stock, hasta STOCK_DAYS
+            ->where(fn ($q) => $q->where('created_at', '>=', now()->subDays(self::DAYS))
+                ->orWhere(fn ($q) => $q->where('created_at', '>=', now()->subDays(self::STOCK_DAYS))
+                    ->whereIn('order_id', OrderActivityLog::where('action', self::ADVISOR_NO_STOCK)->select('order_id'))))->orderBy('id')->get();
         foreach ($fronts as $f) {
             $order = $f->order;
             if (in_array($order->status?->description, [OrderStatus::CANCELADO, OrderStatus::RECHAZADO], true)) {
@@ -314,6 +363,10 @@ class PrepaidMessages
             }
             if (self::short($order)) {
                 $out['waiting']++; // .286 (dueño, 23/12/2026): no se le pide pagar algo que no hay
+                if (!$dryRun && !OrderActivityLog::where('order_id', $order->id)->where('action', self::ADVISOR_NO_STOCK)->exists()) {
+                    OrderActivityLog::create(['order_id' => $order->id, 'action' => self::ADVISOR_NO_STOCK,
+                        'description' => 'No hay stock: todavía no se le mandó el WhatsApp para pagar con una asesora. Sale solo si llega el stock (hasta ' . self::STOCK_DAYS . ' días).']);
+                }
                 continue;
             }
             $out['items'][] = "{$order->name}: una asesora te ayuda a hacer el pago";

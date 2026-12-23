@@ -682,6 +682,35 @@ describe('.169: la encomienda pagada con una asesora', function () {
             ->and(StorefrontOrder::first()->confirm_status)->toBe('advisor');
     });
 
+    // .286 (dueño, 23/12/2026): no se le pide pagar algo que no hay
+    it('.286: sin stock no se le pide el pago; si llega al quinto día, sale una vez', function () {
+        $sent = [];
+        $this->mock(App\Services\WhatsAppService::class, function ($m) use (&$sent) {
+            $m->shouldReceive('sendTemplate')->andReturnUsing(function ($to, $name) use (&$sent) {
+                $sent[] = $name;
+
+                return ['messages' => [['id' => 'wamid.' . count($sent)]]];
+            });
+        });
+        DB::table('statuses')->insert(['id' => 6, 'description' => 'Sin Stock']);
+        enviar164($this, ['city' => null, 'address' => null, 'payment' => 'asesora',
+            'courier' => ['company' => 'MRW', 'office_id' => 70, 'state' => 'Barinas', 'id_number' => '12345678']])->assertOk();
+        $dia = function () {
+            DB::table('business_days')->updateOrInsert(['shop_id' => 4, 'date' => today()->toDateString()], ['open_at' => now()]);
+            app(App\Services\Storefront\PrepaidMessages::class)->run();
+        };
+        DB::table('orders')->update(['status_id' => 6]);
+        $this->travel(2)->minutes();
+        $dia();
+        $dia();
+        expect($sent)->toBe([])->and(DB::table('order_activity_logs')->where('action', 'storefront_advisor_no_stock')->count())->toBe(1);
+        $this->travel(5)->days();
+        DB::table('orders')->update(['status_id' => 1]);
+        $dia();
+        $dia();
+        expect($sent)->toBe(['pedido_encomienda_asesora']);
+    });
+
     it('sin la asesora prendida, la encomienda solo se paga ahora; y "al recibir" no vale en una encomienda', function () {
         expect(enviar164($this, ['city' => null, 'payment' => 'cod', 'courier' => ['company' => 'MRW', 'office_id' => 70, 'id_number' => '12345678']])
             ->assertStatus(422)->json('fields'))->toContain('pay');
@@ -1249,6 +1278,53 @@ describe('.168: lo que le escribe el sistema al que pagó por adelantado', funct
             expect($this->sent)->toBe([])->and($this->front->fresh()->confirm_due_at)->toBeNull()->and(($this->avisos)(2))->toHaveCount(1);
         });
 
+        it('programado y agotado, tampoco sale; si ya guarda su pieza, sí', function (string $estado) {
+            DB::table('statuses')->insert(['id' => 9, 'description' => $estado]);
+            DB::table('inventories')->update(['quantity' => 0]);
+            ($this->pedido)(['status_id' => 9, 'agent_id' => 2]);
+            ($this->dia)();
+            $this->travel(16)->minutes();
+            ($this->dia)();
+            expect($this->sent)->toBe([])->and(($this->avisos)(2))->toHaveCount(1);
+            DB::table('inventory_movements')->insert(['reference_type' => 'Order', 'reference_id' => $this->front->order_id, 'movement_type' => 'out', 'quantity' => 1]);
+            ($this->dia)();
+            $this->travel(16)->minutes();
+            ($this->dia)();
+            expect($this->sent)->toBe(['pago_confirmado_domicilio']);
+        })->with(['Programado para otro dia', 'Programado para mas tarde', 'Reprogramado para hoy', 'Confirmado', 'Pendiente de asignación a agencia']);
+
+        it('esperó, llegó el stock, se le prometió y volvió a agotarse: suena otra vez, con el otro texto', function () {
+            ($this->pedido)(['status_id' => 6, 'agent_id' => 2]);
+            ($this->dia)();
+            ($this->pedido)(['status_id' => 7]);
+            ($this->dia)();
+            $this->travel(16)->minutes();
+            ($this->dia)();
+            ($this->pedido)(['status_id' => 6]);
+            ($this->dia)();
+            ($this->dia)();
+            expect($this->sent)->toBe(['pago_confirmado_domicilio'])->and(($this->avisos)(2))->toHaveCount(2)
+                ->and(($this->avisos)(2)->last()->message)->toContain('le dijimos que preparábamos su envío');
+            // y si el stock tarda más de 3 días, la ubicación se le pide al llegar
+            $this->travel(5)->days();
+            ($this->pedido)(['status_id' => 7]);
+            ($this->dia)();
+            expect($this->sent)->toBe(['pago_confirmado_domicilio', 'recordatorio_ubicacion']);
+        });
+
+        it('la encomienda que cobró la vendedora también avisa una vez, y su recuadro lo dice', function () {
+            StorefrontOrder::query()->update(['payment' => 'asesora', 'confirm_status' => 'seller']);
+            DB::table('receipt_checks')->delete();
+            ($this->pedido)(['status_id' => 6, 'agent_id' => 2, 'courier_shipment' => true]);
+            ($this->dia)();
+            ($this->dia)();
+            expect(($this->avisos)(2))->toHaveCount(1)->and($this->sent)->toBe([])
+                ->and(($this->avisos)(2)->first()->message)->toBe('WEB-1 ya pagó, pero no hay stock. Escríbele: ofrécele esperar o devolverle el dinero.')
+                ->and(($this->recuadro)())->toBe('no_stock_seller');
+            ($this->pedido)(['status_id' => 7]);
+            expect(($this->recuadro)())->toBe('registered');
+        });
+
         it('el que ya guarda su pieza en la agencia no se frena, aunque no quede más', function () {
             DB::table('statuses')->insert(['id' => 8, 'description' => 'Asignar a agencia']);
             DB::table('inventories')->update(['quantity' => 0]);
@@ -1295,6 +1371,8 @@ describe('.168: lo que le escribe el sistema al que pagó por adelantado', funct
             config(['services.receipt_checks.mode' => 'off']);
             ($this->dia)();
             expect(($this->avisos)(2))->toHaveCount(1)->and($this->front->fresh()->confirm_status)->toBeNull()
+                // nadie lo comprobó: no puede decir «su pago llegó bien»
+                ->and(($this->avisos)(2)->first()->message)->toContain('Revisa su pago primero')->not->toContain('llegó bien;')
                 ->and(($this->recuadro)())->toBe('no_stock_seller');
             ($this->pedido)(['status_id' => 7]);
             ($this->dia)();

@@ -511,7 +511,7 @@ class BusinessService
                 $order->update($active
                     ? ['status_id' => $old, 'cancelled_at' => null]
                     : ['status_id' => $st['Nuevo'], 'agent_id' => null, 'cancelled_at' => null]);
-                $mark(1);
+                $mark(OrderStateRules::closingKeeps($order) ? 0 : 1); // .286: el que ya pagó no vuelve con la marca
                 DB::table('order_cancellations')->where('id', $cancel->id)->update([
                     'status' => 'rejected', 'reviewed_by' => $userId, 'reviewed_at' => now(), 'response_note' => self::REOPEN_NOTE, 'updated_at' => now(),
                 ]);

@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\Business\BusinessService;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Inventory\OrderStock;
+use App\Services\Storefront\PrepaidMessages;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -136,8 +137,9 @@ class StaleSinStock
      * - Los que se salvaron de la cancelación: más de DAYS días en "Sin Stock" (también con pagos anotados, o un cambio).
      * - `.286` (dueño, 23/12/2026, «Sí, apruebo la ficha»), los que tienen «✅ Ya pagó» (prepaid_at): en "Sin Stock" desde el
      *   primer día, o pagados hace más de STUCK_DAYS y todavía sin pasar a la agencia. El cierre ya no los cancela: sin esto
-     *   darían vueltas sin que nadie lo sepa. Los que el cliente programó para otro día no salen; «Reprogramado para hoy», solo
-     *   si un cierre ya lo pasó a mañana.
+     *   darían vueltas sin que nadie lo sepa. Los que el cliente programó para otro día no salen, y los días cuentan desde la
+     *   última fecha que pidió (order_postponements); «Reprogramado para hoy», solo si el último cierre lo pasó a mañana.
+     * - Si nadie comprobó su pago (PrepaidMessages::unchecked), lo dice: devolver un dinero que no entró sería peor.
      *
      * @return list<array{id: int, name: string, days: int, product: string, why: string}>
      */
@@ -146,21 +148,31 @@ class StaleSinStock
         ['paid' => $paid, 'days' => $days] = $this->stale();
         $why = $paid->mapWithKeys(fn (Order $o) => [$o->id => 'Sin stock'])->all();
 
-        $ids = Status::whereIn('description', [OrderStatus::SIN_STOCK, OrderStatus::NUEVO, OrderStatus::REPROGRAMADO_HOY, ...BusinessService::RESET_AT_CLOSE])
+        $ids = Status::whereIn('description', [OrderStatus::SIN_STOCK, OrderStatus::NUEVO, OrderStatus::REPROGRAMADO_HOY,
+            OrderStatus::PENDIENTE_AGENCIA, 'Confirmado', ...BusinessService::RESET_AT_CLOSE])
             ->pluck('description', 'id');
         $prepaid = Order::whereNotNull('prepaid_at')->whereIn('status_id', $ids->keys())->whereNotIn('id', $paid->pluck('id'))
-            ->get(['id', 'name', 'status_id', 'prepaid_at']);
+            ->get(['id', 'name', 'status_id', 'prepaid_at', 'received_at', 'scheduled_for']);
+        // El cierre lo pasó a mañana y nadie lo cambió después: la fecha es la que puso ese cierre
         $moved = OrderActivityLog::whereIn('order_id', $prepaid->filter(fn (Order $o) => $ids[$o->status_id] === OrderStatus::REPROGRAMADO_HOY)->pluck('id'))
-            ->where('action', 'closing_rescheduled')->pluck('order_id', 'order_id');
+            ->where('action', 'closing_rescheduled')->orderBy('id')->get(['order_id', 'properties'])->keyBy('order_id')
+            ->map(fn (OrderActivityLog $l) => data_get($l->properties, 'new_scheduled_for'));
+        $asked = DB::table('order_postponements')->whereIn('order_id', $prepaid->pluck('id'))->orderBy('id')->pluck('scheduled_for', 'order_id');
         foreach ($prepaid as $o) {
             $status = $ids[$o->status_id];
             if ($status !== OrderStatus::SIN_STOCK) {
-                $days[$o->id] = (int) floor($o->prepaid_at->diffInDays(now()));
-                if ($o->prepaid_at->gt(now()->subDays(self::STUCK_DAYS)) || ($status === OrderStatus::REPROGRAMADO_HOY && !isset($moved[$o->id]))) {
+                $since = Carbon::instance($o->prepaid_at)->max(Carbon::parse($asked[$o->id] ?? $o->prepaid_at));
+                if ($since->gt(now()->subDays(self::STUCK_DAYS)) || ($status === OrderStatus::REPROGRAMADO_HOY
+                    && (empty($moved[$o->id]) || $o->scheduled_for?->format('Y-m-d H:i:s') !== $moved[$o->id]))) {
                     continue;
                 }
+                $days[$o->id] = (int) floor($since->diffInDays(now()));
             }
-            $why[$o->id] = $status === OrderStatus::SIN_STOCK ? 'Sin stock' : "Sin pasar a la agencia (en «{$status}»)";
+            $why[$o->id] = match (true) {
+                $status === OrderStatus::SIN_STOCK => 'Sin stock',
+                $o->received_at !== null => "Volvió de la agencia sin entregarse (en «{$status}»)",
+                default => "Sin pasar a la agencia (en «{$status}»)",
+            };
             $paid->push($o);
         }
         if ($paid->isEmpty()) {
@@ -176,7 +188,7 @@ class StaleSinStock
             'name' => (string) $o->name,
             'days' => $days[$o->id],
             'product' => (string) ($products[$o->id] ?? ''),
-            'why' => $why[$o->id],
+            'why' => $why[$o->id] . ($o->prepaid_at && PrepaidMessages::unchecked((int) $o->id) ? ' · Revisa su pago' : ''),
         ])->values()->all();
     }
 

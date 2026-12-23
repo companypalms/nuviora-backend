@@ -38,7 +38,12 @@ final class PrepaidState
         $receipt = PrepaidMessages::state($order->id);
         // .173: la encomienda que cobró la vendedora (no fue el pago móvil del formulario): el sistema no le escribe al cliente
         if ($front?->payment !== StorefrontOrder::PREPAID) {
-            return ['at' => $order->prepaid_at->toDateTimeString(), 'state' => $receipt === 'review' ? 'review' : 'registered',
+            // .286: sin stock, le escribe ella (ya entregado, short() da false: su pieza salió)
+            return ['at' => $order->prepaid_at->toDateTimeString(), 'state' => match (true) {
+                $receipt === 'review' => 'review',
+                $order->status?->description !== OrderStatus::ENTREGADO && PrepaidMessages::short($order) => 'no_stock_seller',
+                default => 'registered',
+            },
                 'confirm_sent_at' => null, 'source' => 'seller'];
         }
         // .223; .234: mientras el Admin no apruebe el pago (volver a guardar los pagos ya no lo suelta)
@@ -48,7 +53,8 @@ final class PrepaidState
         // .286: sin stock; el que ya lo esperó tiene hasta STOCK_DAYS para que el sistema le escriba solo
         $short = !$delivered && in_array($receipt, ['ok', 'manual'], true) && PrepaidMessages::short($order);
         $waited = $front?->confirm_status === null && $front?->created_at?->gte(now()->subDays(PrepaidMessages::STOCK_DAYS))
-            && ($short || OrderActivityLog::where('order_id', $order->id)->where('action', PrepaidMessages::NO_STOCK)->exists());
+            && (($short && ($front->created_at->gte(now()->subDays(PrepaidMessages::DAYS)) || $order->status?->description === OrderStatus::SIN_STOCK))
+                || OrderActivityLog::where('order_id', $order->id)->where('action', PrepaidMessages::NO_STOCK)->exists());
         $state = match (true) {
             $short && $front?->confirm_status === 'sent' => 'no_stock_sent',
             $front?->confirm_status === 'sent' => 'confirmed',  // ya se le avisó por WhatsApp

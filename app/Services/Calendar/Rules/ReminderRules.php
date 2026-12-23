@@ -1083,12 +1083,15 @@ final class ReminderRules
                 }
                 $n = count($waiting);
                 $out['title'] = $n === 1 ? '1 pedido pagado está detenido' : "{$n} pedidos pagados están detenidos";
-                $out['details'] = 'El cliente ya pagó: el sistema no los cancela. Sin stock: espera la mercancía, o devuélvele el dinero y cancela el pedido. Sin pasar a la agencia: pregúntale a su vendedora qué falta.';
+                $out['details'] = 'El cliente ya pagó: el sistema no los cancela. Sin stock: espera la mercancía, o devuélvele el dinero y cancela el pedido. Sin pasar a la agencia, o si volvió de ella: pregúntale a su vendedora qué falta. Antes de devolver, comprueba que el pago llegó.';
                 $out['lines'] = array_map(fn (array $o) => [
                     'label' => '#' . ltrim($o['name'], '#'),
                     'value' => match ((int) $o['days']) { 0 => 'hoy', 1 => '1 día', default => $o['days'] . ' días' },
                     'note' => implode(' · ', array_filter([$o['why'] ?? '', $o['product']])) ?: null,
                 ], array_slice($waiting, 0, 20));
+                if ($n > 20) {
+                    $out['lines'][] = ['label' => 'Y ' . ($n - 20) . ' más', 'value' => '', 'note' => 'Míralos en Órdenes'];
+                }
                 $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
                 break;
 
