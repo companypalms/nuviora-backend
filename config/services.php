@@ -110,7 +110,12 @@ return [
         // 'nombre-del-modelo' => ['input' => 0.00, 'cached' => 0.00, 'output' => 0.00, 'date' => 'AAAA-MM-DD', 'source' => 'de dónde salió'],
         // El de la voz puede cobrar por minuto: ['minute' => 0.00, 'date' => …, 'source' => …]
         // La IA que mira los creativos no se puede encender sin el precio de sus tres modelos: su tope del mes no se podría cumplir
-        'prices' => [],
+        'prices' => [
+            'gpt-6-luna'     => ['input' => 0.10, 'cached' => 0.01, 'output' => 0.50, 'date' => '2026-12-23', 'source' => 'developers.openai.com/api/docs/pricing'],
+            'gpt-6-sol'      => ['input' => 2.00, 'cached' => 0.20, 'output' => 10.00, 'date' => '2026-12-23', 'source' => 'developers.openai.com/api/docs/pricing'],
+            'gpt-6.1-sol'    => ['input' => 2.00, 'cached' => 0.10, 'output' => 10.00, 'date' => '2026-12-23', 'source' => 'developers.openai.com/api/docs/pricing'],
+            'gpt-transcribe' => ['minute' => 0.0045, 'date' => '2026-12-23', 'source' => 'developers.openai.com/api/docs/pricing'],
+        ],
     ],
     // El asistente del dueño (Etapa 4): se puede apagar sin publicar y tiene un límite de mensajes por día
     'assistant' => [

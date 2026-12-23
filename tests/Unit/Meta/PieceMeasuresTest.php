@@ -61,7 +61,9 @@ it('un archivo acostado, borroso o sin sonido', function () use ($video, $base, 
 it('los tramos con voz, en segundos o en centésimas', function () {
     $a = "Detected 2 speech segments:\nSpeech segment 0: start = 0.29, end = 2.21\nSpeech segment 1: start = 3.30, end = 9.50\n";
     $b = "Speech segment 0: start = 29.00, end = 221.00\nSpeech segment 1: start = 330.00, end = 950.00\n";
-    expect(M::speech($a, 10))->toBe([[0.29, 2.21], [3.3, 9.5]])->and(M::speech($b, 10))->toBe(M::speech($a, 10))->and(M::speech('nada', 10))->toBe([]);
+    expect(M::speech($a))->toBe([[0.29, 2.21], [3.3, 9.5]])->and(M::speech($b))->toBe(M::speech($a))->and(M::speech('nada'))->toBe([])
+        // alguien habla solo el primer segundo de un video largo: sigue siendo un segundo, no cien
+        ->and(M::speech('Speech segment 0: start = 0.00, end = 100.00'))->toBe([[0.0, 1.0]]);
 });
 
 it('los espacios sin voz se ven aunque suene música, si está el programa que reconoce la voz', function () use ($video, $base, $limits, $codes) {
@@ -106,4 +108,13 @@ it('cada aviso tiene su punto, su nombre y qué hacer; ninguno dice qué poner n
         expect(PieceAlertCatalog::SHORT)->toHaveKey($code)->and($a['do'])->not->toBeEmpty()->and(App\Services\Meta\Queue\PieceCatalog::NAMES)->toHaveKey($a['point'])
             ->and(PieceAlertCatalog::text($code, ['n' => 1, 'part' => 'deseo', 'what' => ['mudo'], 'format' => 'testimonio']))->not->toContain('{')->not->toMatch('/obligatorio|error tuyo|incumpl/iu');
     }
+});
+
+it('los tres modelos que miran los creativos tienen su precio escrito, con su fecha y de dónde salió (sin eso no se encienden)', function () {
+    $config = require dirname(__DIR__, 3) . '/config/services.php';
+    $prices = $config['openai']['prices'];
+    foreach (['gpt-6-luna', 'gpt-6-sol', 'gpt-transcribe'] as $model) {
+        expect($prices)->toHaveKey($model)->and($prices[$model])->toHaveKeys(['date', 'source']);
+    }
+    expect($prices['gpt-transcribe']['minute'])->toBeGreaterThan(0)->and($prices['gpt-6-luna']['input'])->toBeLessThan($prices['gpt-6-sol']['input']);
 });

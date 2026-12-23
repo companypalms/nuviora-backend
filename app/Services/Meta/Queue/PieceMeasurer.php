@@ -107,7 +107,7 @@ class PieceMeasurer
         }
         $out = array_replace($about, $this->picture($path));
 
-        return $out + ['audio' => $about['sound'] ? PieceMeasures::sound(PieceMeasures::levels($this->audio($path)), $this->speech($path, $about['seconds'])) : null];
+        return $out + ['audio' => $about['sound'] ? PieceMeasures::sound(PieceMeasures::levels($this->audio($path)), $this->speech($path)) : null];
     }
 
     /** Lo que se ve, con su huella. Sirve también para el original que se varía. */
@@ -125,7 +125,7 @@ class PieceMeasurer
     }
 
     /** @return ?list<array{0: float, 1: float}> */
-    private function speech(string $path, float $seconds): ?array
+    private function speech(string $path): ?array
     {
         if (!self::hearsVoice()) {
             return null;
@@ -134,7 +134,7 @@ class PieceMeasurer
         try {
             $this->run('ffmpeg', ['-v', 'error', '-y', '-i', $path, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', $wav]);
 
-            return PieceMeasures::speech($this->run('vad', ['-f', $wav, '-vm', (string) config('services.video.vad_model'), '-vsd', '300', '--no-prints']), $seconds);
+            return PieceMeasures::speech($this->run('vad', ['-f', $wav, '-vm', (string) config('services.video.vad_model'), '-vsd', '300', '--no-prints']));
         } finally {
             @unlink($wav);
             @unlink(substr($wav, 0, -4));
