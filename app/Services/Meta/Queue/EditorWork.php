@@ -161,6 +161,14 @@ class EditorWork
         return true;
     }
 
+    /** No encontró el video original que se varía: queda el porqué, para quien revisa (HookSource). */
+    public function originalMissing(CreativeBatch $batch, User $actor, string $reason): void
+    {
+        abort_unless(HookSource::ready() && $batch->iteratesId() !== null, 404);
+        $this->authorize('deliver', $actor, $batch);
+        HookSource::missing($batch, $actor, $reason);
+    }
+
     /** `.95`: el video de una pieza de un batch ya hecho que se está cargando (solo el líder). */
     public function uploadImport(CreativeBatch $batch, CreativeBatchPiece $piece, User $actor, string $name, string $mime, int $size): array
     {
@@ -254,7 +262,10 @@ class EditorWork
             // .141: solo en una iteración (en un concepto nuevo, su creativo es la referencia y el editor dice de dónde salió)
             $sourceOf = fn (CreativeBatchPiece $p) => $batch->iteratesId() ? 'iteration' : (($given->get($p->id)['source'] ?? null) ?: $p->source);
             $refOf = fn (CreativeBatchPiece $p) => $sourceOf($p) === 'reference' ? ((int) ($given->get($p->id)['reference_id'] ?? 0) ?: (int) $p->source_reference_id) : null;
-            $refs = \App\Models\CreativeReference::whereIn('id', $pieces->map($refOf)->filter()->values())->get()->keyBy('id');
+            // De dónde salió el hook, si no es del mismo video (HookSource); en una corrección que no lo dice, sigue el de antes
+            $hookOf = fn (CreativeBatchPiece $p) => HookSource::ready() ? ((int) (array_key_exists('hook_reference_id', $given->get($p->id) ?? []) ? $given->get($p->id)['hook_reference_id'] : $p->hook_reference_id) ?: null) : null;
+            $refs = \App\Models\CreativeReference::whereIn('id', $pieces->map($refOf)->merge($pieces->map($hookOf))->filter()->values())->get()->keyBy('id');
+            $unproven = ReferenceProofs::problems($refs);
             // La checklist (PieceChecks): solo la llevan los archivos nuevos
             $lists = PieceChecks::on() ? PieceChecks::lists($batch->load('pieces'), self::angleName($batch), self::who($actor)['role'] === EditorRules::LEADER) : [];
             $checks = [];
@@ -264,9 +275,14 @@ class EditorWork
             if ($given->keys()->diff($pieces->pluck('id'))->isNotEmpty()) {
                 $errors['pieces'] = 'Hay piezas que no son de este encargo: vuelve a abrirlo.';
             }
+            if (HookSource::needsOriginal($batch, HookSource::ready() ? self::iteration($batch) : null)) {
+                $errors['original'] = 'Sube el video original, una sola vez. Si no lo encuentras, dinos por qué. Si no ves dónde, recarga la página.';
+            }
             foreach ($pieces->values() as $i => $p) {
                 $g = $given->get($p->id);
                 $name = $p->code() ?? 'Pieza ' . ($i + 1);
+                $image = $files ? \App\Services\Files\StoredFileRules::type((string) $ready->get($fileOf($p))?->mime) === 'image' : ($g['style'] ?? null) === 'imagen';
+                $delivered = $p->file_id !== null || $p->link !== null; // lo que ya se entregó antes no se pregunta otra vez
                 if ($files && (int) ($ready->get($fileOf($p))?->creative_batch_piece_id) !== (int) $p->id) {
                     $errors["pieces.{$i}.file"] = "{$name}: sube el video o la imagen de esta pieza.";
                 } elseif (!$files && EditorRules::driveFileId($g['link'] ?? null) === null) {
@@ -286,6 +302,19 @@ class EditorWork
                     $errors["pieces.{$i}.source"] = "{$name}: elige la referencia de la que salió (o «Idea propia»).";
                 } elseif ($source === 'iteration' && !$batch->iteratesId()) {
                     $errors["pieces.{$i}.source"] = "{$name}: este encargo no es la iteración de un ganador: elige una referencia o «Idea propia».";
+                }
+                if ($source === 'own' && !$image && HookSource::ready() && $p->source !== 'own') {
+                    $errors["pieces.{$i}.source"] = "{$name}: un video siempre sale de una referencia. Elige cuál, o súbela a la biblioteca.";
+                }
+                if (!$image && !$delivered && HookSource::asks($batch, $p) && !$refs->has($hookOf($p))) {
+                    $errors["pieces.{$i}.hook_reference"] = "{$name}: di de dónde sacaste el hook nuevo. Si no ves dónde, recarga la página.";
+                }
+                foreach (array_unique(array_filter([$refOf($p), $hookOf($p)])) as $id) {
+                    $problem = $unproven[$id] ?? null;
+                    // La que ya se había entregado antes de que esto existiera no se pide; la que no era verdad, siempre
+                    if ($problem !== null && ($refs[$id]->verified === 'no' || !in_array($id, [(int) $p->source_reference_id, (int) $p->hook_reference_id], true))) {
+                        $errors["pieces.{$i}.reference"] = "{$name}: {$problem}";
+                    }
                 }
                 $file = $ready->get($fileOf($p));
                 $link = trim((string) ($g['link'] ?? ''));
@@ -315,7 +344,8 @@ class EditorWork
 
             $rows = $pieces->map(fn (CreativeBatchPiece $p) => ['piece_id' => $p->id, 'code' => $p->code(),
                 'link' => $files ? null : trim($given[$p->id]['link']), 'file_id' => $files ? $fileOf($p) : null,
-                'style' => (string) $given[$p->id]['style'], 'source' => $sourceOf($p), 'reference_id' => $refOf($p)])->values()->all();
+                'style' => (string) $given[$p->id]['style'], 'source' => $sourceOf($p), 'reference_id' => $refOf($p)]
+                + (HookSource::ready() ? ['hook_reference_id' => $hookOf($p)] : []))->values()->all();
             $delivery = CreativeBatchDelivery::create([
                 'creative_batch_id' => $batch->id, 'version' => (int) $batch->deliveries()->max('version') + 1, 'editor_id' => $actor->id,
                 'concept' => trim($data['concept']), 'angle' => trim($data['angle']), 'notes' => trim((string) ($data['notes'] ?? '')) ?: null, 'pieces' => $rows,
@@ -323,7 +353,8 @@ class EditorWork
             foreach ($pieces as $i => $p) {
                 // .133: el formato que eligió el editor (el de verdad: así "Lo que sabemos" aprende qué formato funciona)
                 $p->forceFill(['link' => $rows[$i]['link'], 'file_id' => $rows[$i]['file_id'], 'style' => $rows[$i]['style'],
-                    'source' => $rows[$i]['source'], 'source_reference_id' => $rows[$i]['reference_id']])->save();
+                    'source' => $rows[$i]['source'], 'source_reference_id' => $rows[$i]['reference_id']]
+                    + (HookSource::ready() ? ['hook_reference_id' => $rows[$i]['hook_reference_id']] : []))->save();
             }
             $now = now();
             // .89 (dueño, 2026-11-03: "él mismo lo aprueba, pero debe quedar en el sistema que esos creativos los hizo él"):
@@ -368,6 +399,7 @@ class EditorWork
                 $rows = PieceFailures::parse($batch, (array) $pending->pieces, $files, $angleName, $failures);
             }
             $rows = PieceAlerts::decide($batch, (array) $pending->pieces, $actor, $approve, $verdicts, $rows, $files, $angleName);
+            $rows = ReferenceProofs::judge((array) $pending->pieces, self::who($actor), $approve, $rows);
             PieceViews::require($batch, (array) $pending->pieces, $actor, $approve, $rows);
             if ($failures !== null) {
                 if (!$approve && $rows === []) {
@@ -521,7 +553,9 @@ class EditorWork
                     'link' => $p->link, 'file' => $pieceFiles[$p->file_id] ?? null, 'hook' => $p->hook, 'style' => $p->style, 'test_label' => PieceRules::TESTS[$p->test] ?? null,
                     'style_label' => PieceRules::formatLabel($p->style), 'hypothesis' => $clean($p->hypothesis),
                     // .92: de dónde salió (para partir de lo mismo en una corrección)
-                    'source' => $p->source, 'reference_id' => $p->source_reference_id])->values()->all(),
+                    'source' => $p->source, 'reference_id' => $p->source_reference_id]
+                    // Una variación de hook dice además de dónde sacó el hook nuevo
+                    + (HookSource::ready() ? ['hook_reference_id' => $p->hook_reference_id, 'asks_hook' => HookSource::asks($b, $p)] : []))->values()->all(),
                 // .92: si es la iteración de un ganador, "Iteración de …" ya viene elegida en cada pieza
                 'iteration_of' => $b->iteratesId() ? (self::referenceName($b->reference) ?? 'el ganador') : null,
                 // .95: un batch ya hecho que cargó el líder (de antes del sistema, sin hipótesis)
@@ -596,7 +630,8 @@ class EditorWork
         return function (array $p) use ($seen, $alerts, $last, $was, $fixes, $files) {
             $now = $seen($p);
             $old = $was[$p['piece_id'] ?? 0] ?? null;
-            $same = $old !== null && PieceFailures::sameFile($old, $p) && (int) ($old['reference_id'] ?? 0) === (int) ($p['reference_id'] ?? 0);
+            $same = $old !== null && PieceFailures::sameFile($old, $p) && (int) ($old['reference_id'] ?? 0) === (int) ($p['reference_id'] ?? 0)
+                && (int) ($old['hook_reference_id'] ?? 0) === (int) ($p['hook_reference_id'] ?? 0);
             $fix = $fixes[$p['piece_id'] ?? 0] ?? null;
 
             return ['seen' => $now, 'before' => $old === null ? null : ['version' => $last->label(), 'same' => $same, 'fix' => $fix,
@@ -694,7 +729,7 @@ class EditorWork
         // .90: el archivo de cada pieza de cada entrega (para verlo ahí mismo)
         $files = StoredFile::payloads($b->deliveries->flatMap(fn (CreativeBatchDelivery $d) => array_column((array) $d->pieces, 'file_id'))->all());
         // .92: de qué referencia salió cada pieza (para verla al revisar)
-        $refs = ReferenceLibrary::brief($b->deliveries->flatMap(fn (CreativeBatchDelivery $d) => array_column((array) $d->pieces, 'reference_id'))->all());
+        $refs = ReferenceLibrary::brief($b->deliveries->flatMap(fn (CreativeBatchDelivery $d) => [...array_column((array) $d->pieces, 'reference_id'), ...array_column((array) $d->pieces, 'hook_reference_id')])->all(), $who);
         // .148: lo que devolvió el dueño desde la banca, hasta que vuelva a la banca; mientras nadie lo entregue de nuevo, es lo
         // que hay que corregir (si después el líder devuelve la corrección, manda lo que pidió el líder)
         $sent = $b->sent_back_at !== null && in_array($b->status, ['approved', 'production', 'review'], true) ? [
@@ -731,6 +766,7 @@ class EditorWork
                 'id' => $d->id, 'version' => $d->label(), 'editor' => $d->editor ? self::name($d->editor) : null, 'delivered_at' => $d->created_at?->toIso8601String(),
                 'concept' => $d->concept, 'angle' => $d->angle, 'notes' => $d->notes,
                 'pieces' => array_map(fn ($p) => $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
+                    'hook_reference' => $refs[$p['hook_reference_id'] ?? 0] ?? null,
                     'source_label' => ReferenceLibrary::SOURCES[$p['source'] ?? ''] ?? null,
                     'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []) + ($parts ? ['parts' => $parts($p)] : [])
                     + ($d->id === $pending?->id && isset($asks[$p['piece_id'] ?? 0]) ? ['asks' => $asks[$p['piece_id']]] : [])
@@ -771,7 +807,7 @@ class EditorWork
      * sistema, video_note dice su nombre completo y su ángulo para buscarlo ahí. Nada se pide a Meta. `.141`: en un concepto
      * nuevo es el video de su referencia (lo que ya funciona en ese ángulo), para verlo; no se varía.
      *
-     * @return array{code: ?string, angle: ?string, file: ?array, video_note: ?string, thumbnail: ?string, texts: list<string>, script: ?array}|null
+     * @return array{code: ?string, angle: ?string, file: ?array, video_note: ?string, creative_id: ?int, missing: ?string, thumbnail: ?string, texts: list<string>, script: ?array}|null
      */
     public static function iteration(CreativeBatch $b): ?array
     {
@@ -784,6 +820,7 @@ class EditorWork
             return null;
         }
         $fileId = preg_match('/^C(\d+)$/i', (string) $creative->creative_code, $m) ? CreativeBatchPiece::where('number', (int) $m[1])->value('file_id') : null;
+        $fileId = $fileId ?: HookSource::original($creative->id); // o el que subió quien lo está editando
         $file = $fileId ? (StoredFile::payloads([$fileId])[$fileId] ?? null) : null;
         $name = self::referenceName($creative);
         $angle = $creative->angle_code ?: $b->angle_code;
@@ -798,6 +835,9 @@ class EditorWork
             // Dónde empieza cada parte del original, si el que lo hizo las marcó
             'parts' => PieceLook::ofFile($fileId),
             'video_note' => $file ? null : self::driveNote($name, $angle, self::whereInMeta($creative->id)),
+            // Para subirlo una sola vez, o lo que contó quien no lo encontró
+            'creative_id' => HookSource::ready() ? $creative->id : null,
+            'missing' => HookSource::ready() && $file === null && $b->original_missing_at !== null ? (string) $b->original_missing_reason : null,
             'thumbnail' => $ref['thumbnail'] ?? null,
             'texts' => QueueRules::withoutPricesIn($ref['texts'] ?? []),
             'script' => QueueRules::withoutPricesIn($script),
@@ -898,7 +938,7 @@ class EditorWork
             . '": ahora no se puede ' . $verbs[$action] . '.']);
     }
 
-    private static function name(User $u): string
+    public static function name(User $u): string
     {
         return trim($u->names . ' ' . ($u->surnames ?? ''));
     }

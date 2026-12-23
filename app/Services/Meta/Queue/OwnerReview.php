@@ -307,7 +307,7 @@ final class OwnerReview
             }
             $delivery = $batch->deliveries()->first();
             $sent = array_column((array) $delivery?->pieces, null, 'piece_id');
-            $points = $this->points($batch, $delivery, $data['pieces'] ?? []);
+            $points = $this->points($batch, $delivery, $data['pieces'] ?? [], $owner);
             $rows = array_map(fn (array $r) => $r['verdict'] === 'change' ? self::withPoints($r, $points, $sent[$r['piece_id']] ?? ['piece_id' => $r['piece_id']]) : $r, $rows);
             $changed = array_values(array_filter($rows, fn ($r) => $r['verdict'] === 'change'));
             $general = trim((string) ($data['note'] ?? ''));
@@ -354,20 +354,24 @@ final class OwnerReview
      *
      * @return array<int, list<array>> pieza => filas de PieceFailures::parse
      */
-    private function points(CreativeBatch $b, ?CreativeBatchDelivery $delivery, array $given): array
+    private function points(CreativeBatch $b, ?CreativeBatchDelivery $delivery, array $given, User $owner): array
     {
         $touched = [];
+        $change = [];
         foreach ($given as $p) {
+            $change[(int) ($p['piece_id'] ?? 0)] = ($p['verdict'] ?? 'ok') === 'change';
             foreach (($p['verdict'] ?? 'ok') === 'change' ? (array) ($p['failures'] ?? []) : [] as $f) {
                 $touched[] = ['note' => null] + $f + ['piece_id' => (int) $p['piece_id']];
             }
         }
-        if ($touched === []) {
+        if (!array_filter($change)) {
             return [];
         }
         $rows = $delivery ? (array) $delivery->pieces : $b->pieces->map(fn (CreativeBatchPiece $p) => ['piece_id' => $p->id, 'code' => $p->code(), 'link' => $p->link,
             'file_id' => $p->file_id, 'style' => $p->style, 'source' => $p->source])->all();
         $found = PieceFailures::parse($b, $rows, StoredFile::payloads(array_column($rows, 'file_id')), EditorWork::angleName($b), $touched);
+        // Lo que dijo que no es verdad al comprobar una referencia, en las piezas que devuelve
+        $found = ReferenceProofs::judge(array_values(array_filter($rows, fn ($p) => $change[(int) $p['piece_id']] ?? false)), EditorWork::who($owner), false, $found);
 
         return collect($found)->groupBy('piece_id')->map(fn ($g) => $g->all())->all();
     }
@@ -378,7 +382,7 @@ final class OwnerReview
         $items = $points[$r['piece_id']] ?? [];
 
         return ['reasons' => array_values(array_unique([...array_column($items, 'label'), ...$r['reasons']])),
-            'items' => array_map(fn (array $i) => array_intersect_key($i, array_flip(['ask', 'point', 'label', 'text', 'help', 'marks'])) + ['said' => PieceFailures::said($row, $i['point'])], $items)] + $r;
+            'items' => array_map(fn (array $i) => array_intersect_key($i, array_flip(['ask', 'point', 'label', 'text', 'help', 'marks'])) + ['said' => $i['said'] ?? PieceFailures::said($row, $i['point'])], $items)] + $r;
     }
 
     /** Lo que queda como falla: cada punto y, si solo dejó una nota, un segundo o su voz, «Otra cosa» (la nota no se copia: es para quien él diga). */

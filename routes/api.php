@@ -848,6 +848,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/references', [\App\Http\Controllers\CreativeReferenceController::class, 'index']);
         Route::get('/references/{reference}/uses', [\App\Http\Controllers\CreativeReferenceController::class, 'uses'])->whereNumber('reference');
         Route::delete('/references/{reference}', [\App\Http\Controllers\CreativeReferenceController::class, 'archive'])->whereNumber('reference');
+        // Por qué es un ganador, y si es verdad (paso 11 de PLAN-CALIDAD-DE-CREATIVOS)
+        Route::post('/references/{reference}/proof', [\App\Http\Controllers\CreativeReferenceController::class, 'proof'])->whereNumber('reference')->middleware('throttle:120,1');
+        Route::post('/references/{reference}/verify', [\App\Http\Controllers\CreativeReferenceController::class, 'verify'])->whereNumber('reference');
         // .66: lo que sabemos de cada producto
         Route::get('/memory', [\App\Http\Controllers\MetaMemoryController::class, 'index']);
         Route::post('/memory/{product}/summarize', [\App\Http\Controllers\MetaMemoryController::class, 'summarize'])->middleware('throttle:10,1');
@@ -888,6 +891,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // .90: cada pieza se sube al almacén (no más enlaces de Drive) y se confirma al terminar
         Route::post('/queue/{batch}/pieces/{piece}/upload', [\App\Http\Controllers\EditorQueueController::class, 'upload'])
             ->whereNumber(['batch', 'piece'])->middleware('throttle:60,1');
+        // El video original que se varía, si no estaba en el sistema (paso 12)
+        Route::post('/creatives/{creative}/original', [\App\Http\Controllers\EditorQueueController::class, 'original'])->whereNumber('creative')->middleware('throttle:30,1');
+        Route::post('/queue/{batch}/original-missing', [\App\Http\Controllers\EditorQueueController::class, 'originalMissing'])->whereNumber('batch');
         Route::post('/files/{file}/confirm', [\App\Http\Controllers\EditorQueueController::class, 'confirm'])->whereNumber('file');
         // Lo que elige antes de entregar queda guardado (paso 2 de PLAN-CALIDAD-DE-CREATIVOS)
         Route::put('/queue/{batch}/draft', [\App\Http\Controllers\EditorQueueController::class, 'draft'])->whereNumber('batch')->middleware('throttle:120,1');
@@ -898,6 +904,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/references/bulk', [\App\Http\Controllers\CreativeReferenceController::class, 'bulk'])->middleware('throttle:30,1'); // .97: subir varias
         Route::get('/references/{reference}/uses', [\App\Http\Controllers\CreativeReferenceController::class, 'uses'])->whereNumber('reference');
         Route::delete('/references/{reference}', [\App\Http\Controllers\CreativeReferenceController::class, 'archive'])->whereNumber('reference');
+        // Por qué es un ganador, y si es verdad (paso 11 de PLAN-CALIDAD-DE-CREATIVOS)
+        Route::post('/references/{reference}/proof', [\App\Http\Controllers\CreativeReferenceController::class, 'proof'])->whereNumber('reference')->middleware('throttle:120,1');
+        Route::post('/references/{reference}/verify', [\App\Http\Controllers\CreativeReferenceController::class, 'verify'])->whereNumber('reference');
         Route::put('/queue/{batch}/editor', [\App\Http\Controllers\EditorQueueController::class, 'assign'])->whereNumber('batch');
         Route::post('/queue/{batch}/review', [\App\Http\Controllers\EditorQueueController::class, 'review'])->whereNumber('batch');
         // El líder vio completa una pieza (paso 9 de PLAN-CALIDAD-DE-CREATIVOS). Al dueño no se le exige: no tiene gemela

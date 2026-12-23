@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\CreativeBatch;
 use App\Models\CreativeBatchPiece;
+use App\Models\MetaCreative;
 use App\Models\StoredFile;
 use App\Services\Editors\Commissions;
 use App\Services\Files\FileStore;
@@ -13,6 +14,7 @@ use App\Services\Meta\Queue\EditorFacts;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Meta\Queue\EditorTeam;
 use App\Services\Meta\Queue\EditorWork;
+use App\Services\Meta\Queue\HookSource;
 use App\Services\Meta\Queue\PieceChecks;
 use App\Services\Meta\Queue\PieceDrafts;
 use App\Services\Meta\Queue\QueueProposer;
@@ -143,6 +145,7 @@ class EditorQueueController extends Controller
             'pieces.*.file_id' => 'nullable|integer',
             'pieces.*.source' => 'nullable|string|in:reference,own,iteration', // .92
             'pieces.*.reference_id' => 'nullable|integer',
+            'pieces.*.hook_reference_id' => 'sometimes|nullable|integer',
             'pieces.*.hook' => 'nullable|string|max:300',
             'pieces.*.style' => 'nullable|string|max:30', // .133: el formato de cada pieza (EditorWork lo revisa)
             // Lo que contestó de su checklist (PieceChecks)
@@ -166,10 +169,27 @@ class EditorQueueController extends Controller
         return response()->json($work->uploadPiece($batch, $piece, $request->user(), $data['name'], (string) ($data['mime'] ?? ''), (int) $data['size']));
     }
 
+    /** El video original que se varía, si no está en el sistema: se sube una sola vez (HookSource). */
+    public function original(Request $request, MetaCreative $creative)
+    {
+        $data = $request->validate(['name' => 'required|string|max:255', 'mime' => 'nullable|string|max:120', 'size' => 'required|integer|min:1']);
+
+        return response()->json(HookSource::upload($creative, $request->user(), $data));
+    }
+
+    /** «No lo encuentro»: se entrega igual y el líder lee por qué. */
+    public function originalMissing(Request $request, CreativeBatch $batch, EditorWork $work)
+    {
+        $data = $request->validate(['reason' => 'required|string|min:10|max:300'], ['reason.*' => 'Cuenta en una línea por qué no aparece (10 letras o más).']);
+        $work->originalMissing($batch, $request->user(), trim($data['reason']));
+
+        return $this->one($request, $batch);
+    }
+
     /** `.90`: terminó de subir: se revisa que llegó y queda listo para entregar. */
     public function confirm(Request $request, StoredFile $file, Uploads $uploads)
     {
-        abort_unless(in_array($file->kind, ['piece', 'reference'], true), 404); // .92: también el video de una referencia
+        abort_unless(in_array($file->kind, ['piece', 'reference', 'original'], true), 404); // .92: también el video de una referencia; y el original que se varía
         $file = $uploads->confirm($file, $request->user());
         try {
             PieceDrafts::uploaded($file, $request->user()); // queda guardado aunque cierre la ventana sin entregar
@@ -192,6 +212,7 @@ class EditorQueueController extends Controller
             'pieces.*.link' => 'sometimes|nullable|string|max:1000',
             'pieces.*.source' => 'nullable|string|in:reference,own,iteration',
             'pieces.*.reference_id' => 'nullable|integer',
+            'pieces.*.hook_reference_id' => 'sometimes|nullable|integer',
             'pieces.*.style' => 'nullable|string|max:30',
             'pieces.*.points' => 'sometimes|nullable|array',
             'pieces.*.points.*.state' => 'required|in:ok,note',

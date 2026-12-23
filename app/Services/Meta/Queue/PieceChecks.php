@@ -77,7 +77,7 @@ final class PieceChecks
         $out = [];
         foreach (is_array($points) ? $points : [] as $key => $p) {
             $state = is_array($p) ? ($p['state'] ?? null) : null;
-            if (isset(PieceCatalog::NAMES[$key]) && in_array($state, ['ok', 'note'], true)) {
+            if (isset(PieceCatalog::NAMES[$key]) && $key !== PieceCatalog::ORIGIN && in_array($state, ['ok', 'note'], true)) {
                 $out[$key] = $state === 'ok' ? ['state' => 'ok'] : ['state' => 'note', 'reason' => mb_substr(trim((string) ($p['reason'] ?? '')), 0, self::REASON_MAX)];
             }
         }

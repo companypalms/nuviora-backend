@@ -168,8 +168,8 @@ final class PieceFailures
             // Sin checklist: quien entregó ese archivo la primera vez
             $maker = $check?->editor_id ?? $deliveries->first(fn (CreativeBatchDelivery $x) => collect((array) $x->pieces)->contains(fn ($q) => self::sameFile($q, $p)))?->editor_id;
             CreativePieceFailure::create($extra + array_intersect_key($r, array_flip(['kind', 'point', 'ask', 'text', 'note', 'marks'])) + [
-                'creative_batch_id' => $b->id, 'creative_batch_piece_id' => $r['piece_id'], 'delivery_id' => $d->id, 'check_id' => $check?->id, 'editor_id' => $maker,
-                'by' => $by, 'reviewer_id' => $reviewer->id, 'said' => self::answered($check, $r['point'])]);
+                'creative_batch_id' => $b->id, 'creative_batch_piece_id' => $r['piece_id'], 'delivery_id' => $d->id, 'check_id' => $check?->id, 'editor_id' => $r['maker'] ?? $maker,
+                'by' => $by, 'reviewer_id' => $reviewer->id, 'said' => $r['said'] ?? self::answered($check, $r['point'])]);
         }
     }
 
@@ -210,7 +210,7 @@ final class PieceFailures
 
     /**
      * Las piezas que tienen que cambiar de archivo antes de volver a entregar: las devueltas en la última entrega. Si solo se tocó
-     * «Otra cosa», puede ser algo que no está en el archivo (el formato que eligió) y no se exige. Vale igual para lo que devolvió el
+     * «Otra cosa», puede ser algo que no está en el archivo (el formato que eligió) y no se exige; la prueba de una referencia tampoco. Vale igual para lo que devolvió el
      * dueño desde la banca, mientras nadie lo haya entregado otra vez.
      *
      * @return list<int>
@@ -218,7 +218,7 @@ final class PieceFailures
     public static function needFile(CreativeBatch $b, ?CreativeBatchDelivery $last): array
     {
         return $last !== null && ($last->review === 'returned' || self::sentBack($b, $last)) && self::ready() && PieceChecks::on()
-            ? CreativePieceFailure::where('delivery_id', $last->id)->where('point', '!=', PieceCatalog::OTHER)->distinct()->pluck('creative_batch_piece_id')->map(fn ($id) => (int) $id)->all() : [];
+            ? CreativePieceFailure::where('delivery_id', $last->id)->whereNotIn('point', [PieceCatalog::OTHER, PieceCatalog::ORIGIN])->distinct()->pluck('creative_batch_piece_id')->map(fn ($id) => (int) $id)->all() : [];
     }
 
     /** ¿Esa entrega es la que el dueño devolvió desde la banca, y todavía no hay otra? */
@@ -253,7 +253,7 @@ final class PieceFailures
                 'piece_id' => $id, 'code' => $g[0]->code, 'file' => $files[$sent[$id]['file_id'] ?? 0] ?? null, 'link' => $sent[$id]['link'] ?? null,
                 'new_file' => in_array($id, $need, true),
                 'items' => $g->map(fn (CreativePieceFailure $f) => ['ask' => $f->ask, 'text' => $f->ask === PieceCatalog::OTHER ? null : $f->text, 'note' => $f->note,
-                    'marks' => (array) $f->marks, 'said' => $f->said, 'grave' => in_array($f->point, PieceCatalog::GRAVE, true), 'help' => $asks[$id][$f->ask]['help'] ?? null])->values()->all(),
+                    'marks' => (array) $f->marks, 'said' => $f->said, 'grave' => in_array($f->point, PieceCatalog::GRAVE, true), 'help' => $f->point === PieceCatalog::ORIGIN ? PieceCatalog::ORIGIN_HELP : ($asks[$id][$f->ask]['help'] ?? null)])->values()->all(),
             ])->values()->all(),
         ];
     }
@@ -342,7 +342,8 @@ final class PieceFailures
                 continue;
             }
             $batch = $batches->get($piece->creative_batch_id);
-            $mine = $failures->get($id, collect());
+            // La prueba de una referencia es de quien la puso: a quien solo la usó no le corta nada
+            [$others, $mine] = $failures->get($id, collect())->partition(fn (CreativePieceFailure $f) => $f->point === PieceCatalog::ORIGIN && (int) $f->editor_id !== $editorId);
             // Lo que devolvió el dueño desde la banca sin tocar puntos (antes de la .279): está en su revisión o en el encargo
             $sent = $owner->get($piece->creative_batch_id, collect())->first(fn (CreativeOwnerReview $r) => collect((array) $r->pieces)
                 ->contains(fn ($p) => (int) ($p['piece_id'] ?? 0) === (int) $id && ($p['verdict'] ?? null) === 'change'))?->created_at;
@@ -364,6 +365,7 @@ final class PieceFailures
                 $approved === null => null, // en revisión, o devuelto por otra pieza
                 $mine->isNotEmpty() => ['known', $when],
                 $kept => ['clean', $when],
+                $others->isNotEmpty() => ['known', $when],
                 default => ['dirty', $when], // cambió de archivo: se devolvió sin tocar puntos
             };
             if ($row !== null) {

@@ -57,7 +57,7 @@ class PieceDrafts
      * Lo que eligió o escribió, sin entregar todavía. Solo llega lo que cambió. Quien llama ya comprobó que el encargo es suyo y
      * lo tiene tomado (EditorWork::saveDraft).
      *
-     * @param array{pieces?: list<array{id: int, style?: ?string, source?: ?string, reference_id?: ?int, link?: ?string, points?: ?array, look?: ?array}>, notes?: ?string, concept?: ?string, angle?: ?string} $data
+     * @param array{pieces?: list<array{id: int, style?: ?string, source?: ?string, reference_id?: ?int, hook_reference_id?: ?int, link?: ?string, points?: ?array, look?: ?array}>, notes?: ?string, concept?: ?string, angle?: ?string} $data
      */
     public static function save(CreativeBatch $batch, User $actor, array $data): void
     {
@@ -81,6 +81,7 @@ class PieceDrafts
             $change((int) $p['id'], [
                 'style' => isset(EditorRules::deliveryStyles()[(string) ($p['style'] ?? '')]) ? $p['style'] : null,
                 'source' => $source, 'reference_id' => $source === 'reference' ? ((int) ($p['reference_id'] ?? 0) ?: null) : null,
+                'hook_reference_id' => (int) ($p['hook_reference_id'] ?? 0) ?: null,
             ], (array_key_exists('link', $p) ? ['link' => trim((string) $p['link']) ?: null] : [])
                 + (array_key_exists('points', $p) && PieceChecks::ready() ? ['points' => PieceChecks::clean($p['points'])] : [])
                 + (array_key_exists('look', $p) && PieceLook::on() ? PieceLook::clean($p['look']) : []));
@@ -122,7 +123,7 @@ class PieceDrafts
                 $row->fill($check + ['editor_id' => $actor?->id]);
             }
             $row?->fill(['link' => $r['link'], 'version' => $version, 'delivered_at' => now(),
-                'answers' => array_replace((array) $row->answers, ['style' => $r['style'], 'source' => $r['source'], 'reference_id' => $r['reference_id']])])->save();
+                'answers' => array_replace((array) $row->answers, ['style' => $r['style'], 'source' => $r['source'], 'reference_id' => $r['reference_id'], 'hook_reference_id' => $r['hook_reference_id'] ?? null])])->save();
             if ($check !== null) {
                 PieceChecks::alert($row);
             }
@@ -154,7 +155,8 @@ class PieceDrafts
 
             return [$b->id => [
                 'pieces' => $rows[$b->id]->map(fn (CreativePieceCheck $c) => ['file' => $files[$c->stored_file_id] ?? null, 'link' => $c->link,
-                    'style' => $c->answers['style'] ?? null, 'source' => $c->answers['source'] ?? null, 'reference_id' => $c->answers['reference_id'] ?? null]
+                    'style' => $c->answers['style'] ?? null, 'source' => $c->answers['source'] ?? null, 'reference_id' => $c->answers['reference_id'] ?? null,
+                    'hook_reference_id' => $c->answers['hook_reference_id'] ?? null]
                     + ($checklist ? ['points' => (int) $c->editor_id === (int) $who['id'] ? PieceChecks::clean($c->points) : [],
                         'look' => PieceLook::on() && (int) $c->editor_id === (int) $who['id'] ? PieceLook::clean($c->only(['aida', 'seen_pct', 'seen_by_hand'])) : null,
                         // Subido antes de que existiera la checklist: se entrega sin ella

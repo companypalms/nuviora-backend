@@ -67,6 +67,7 @@ final class Announcements
         'guia-revisar-orden' => [EditorRules::LEADER],
         'guia-revisar-comparar' => [EditorRules::LEADER],
         'guia-revisar-puntos' => [EditorRules::LEADER],
+        'guia-revisar-origen' => [EditorRules::LEADER],
         'guia-revisar-avisos' => [EditorRules::LEADER],
         'guia-revisar-boton' => [EditorRules::LEADER],
     ];

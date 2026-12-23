@@ -19,8 +19,13 @@ final class PieceCatalog
         'orden' => 'Lo que se pidió', 'hook' => 'El hook', 'angulo' => 'El ángulo', 'producto' => 'El producto', 'informacion' => 'La información',
         'convence' => 'Que convenza', 'aida' => 'Las partes de AIDA', 'ajeno' => 'Logos, textos o precios', 'tomas' => 'Las tomas', 'ritmo' => 'El ritmo',
         'subtitulos' => 'Los subtítulos', 'voz' => 'La voz', 'musica' => 'La música', 'visto' => 'Verlo completo', 'legible' => 'Que se lea',
-        'limpia' => 'Que se vea limpia',
+        'limpia' => 'Que se vea limpia', 'origen' => 'De dónde salió',
     ];
+
+    /** La prueba de la referencia no era verdad (ReferenceProofs): no está en la checklist, sale al comprobarla. */
+    public const ORIGIN = 'origen';
+
+    public const ORIGIN_HELP = 'Abre el original y corrige desde cuándo está activo y cuántas copias tiene. O elige otra referencia.';
 
     private const PRODUCT = 'El producto es el nuestro, igual al de las fotos';
 

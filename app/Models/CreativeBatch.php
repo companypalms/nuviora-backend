@@ -18,6 +18,7 @@ class CreativeBatch extends Model
         'sent_back_at', 'sent_back_by', 'sent_back_note', 'sent_back_pieces', 'sent_back_editor_id'];
 
     protected $casts = [
+        'original_missing_at' => 'datetime',
         'due_date' => 'date:Y-m-d',
         'proposed_on' => 'date:Y-m-d',
         'approved_at' => 'datetime',

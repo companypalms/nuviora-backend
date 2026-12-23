@@ -1139,6 +1139,160 @@ describe('Las entregas con archivo', function () {
                 });
             });
 
+            // Pasos 11 y 12: de dónde salió
+            describe('De dónde salió', function () {
+                beforeEach(function () {
+                    Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamps()]);
+                    foreach (['500000_add_proof_to_creative_references', '600000_add_hook_reference_and_original', '500000_add_proof_to_creative_references', '600000_add_hook_reference_and_original'] as $m) {
+                        (require database_path("migrations/2026_12_23_{$m}.php"))->up(); // se pueden correr dos veces
+                    }
+                    DB::table('creative_references')->where('id', 7)->update(['link' => 'https://www.facebook.com/ads/library/?id=7', 'link_key' => ReferenceLibrary::linkKey('https://www.facebook.com/ads/library/?id=7')]);
+                    $this->original = function () {
+                        Schema::create('meta_creatives', fn ($t) => [$t->id(), $t->string('label')->nullable(), $t->string('creative_code')->nullable(), $t->string('tracking_id')->nullable(), $t->string('angle_code')->nullable(), $t->string('video_id')->nullable(), $t->timestamps()]);
+                        Schema::create('meta_ads', fn ($t) => [$t->id(), $t->unsignedBigInteger('meta_creative_ref_id')->nullable(), $t->string('name')->nullable(), $t->string('adset_meta_id')->nullable(), $t->string('campaign_meta_id')->nullable(), $t->string('video_id')->nullable(), $t->timestamp('created_time')->nullable(), $t->string('thumbnail_url')->nullable(), $t->string('image_url')->nullable(), $t->string('ad_title')->nullable(), $t->text('ad_body')->nullable()]);
+                        Schema::create('meta_video_transcripts', fn ($t) => [$t->id(), $t->string('video_id')->nullable(), $t->text('hook')->nullable(), $t->text('text')->nullable(), $t->string('status')->nullable(), $t->timestamp('transcribed_at')->nullable(), $t->timestamps()]);
+                        Schema::create('meta_adsets', fn ($t) => [$t->id(), $t->string('meta_id'), $t->string('name')->nullable()]);
+                        Schema::create('meta_campaigns', fn ($t) => [$t->id(), $t->string('meta_id'), $t->unsignedBigInteger('city_id')->nullable()]);
+                        Schema::hasTable('cities') || Schema::create('cities', fn ($t) => [$t->id(), $t->string('name')->nullable()]);
+                        DB::table('meta_creatives')->insert(['id' => 50, 'label' => 'Faja playa', 'creative_code' => 'CRE050']);
+                        DB::table('creative_batches')->where('id', 1)->update(['kind' => 'iteration', 'reference_creative_id' => 50]);
+                    };
+                    $this->files = [21 => ($this->send)(21), 22 => ($this->send)(22)];
+                    $this->go = fn (array $a = [], array $b = [], int $userId = 10) => ($this->hand)([$a + ['id' => 21, 'file_id' => $this->files[21]->id, 'points' => ($this->all)()], $b + ['id' => 22, 'file_id' => $this->files[22]->id, 'points' => ($this->all)()]], $userId);
+                    $this->prove = function (int $userId = 10, array $data = [], int $id = 7) {
+                        Sanctum::actingAs(User::find($userId));
+
+                        return $this->postJson("/api/editor/references/{$id}/proof", $data + ['origin' => 'library', 'started_on' => now()->subDays(45)->toDateString(), 'copies' => 8]);
+                    };
+                    $this->verify = function (string $verdict, int $userId = 12) {
+                        Sanctum::actingAs(User::find($userId));
+
+                        return $this->postJson('/api/editor/references/7/verify', ['verdict' => $verdict]);
+                    };
+                    $this->judge = fn (bool $approve, array $failures = []) => (new EditorWork())->review(CreativeBatch::find(1), User::find(12), $approve, null, $failures, []);
+                    $this->shown = fn (string $role = 'Editor líder', int $id = 12) => EditorWork::fields(CreativeBatch::with(['pieces', 'deliveries'])->find(1), ['id' => $id, 'role' => $role])['deliveries'][0]['pieces'][0]['reference'];
+                });
+
+                it('sin decir por qué es un ganador no se entrega; con su prueba sí, y vale para siempre', function () {
+                    expect(($this->errors)(fn () => ($this->go)())['pieces.0.reference'])->toContain('falta decir por qué REF0007 es un ganador');
+                    ($this->prove)()->assertOk()->assertJsonPath('result.level', 'green')->assertJsonPath('reference.proof.title', 'Probado');
+                    ($this->go)();
+                    expect(CreativeBatch::find(1)->status)->toBe('review')
+                        ->and(($this->shown)())->toMatchArray(['uses' => 2])
+                        // el líder no ve el color hasta comprobarla
+                        ->and(($this->shown)()['proof'])->toMatchArray(['check' => true, 'level' => null])->and(($this->shown)()['proof']['title'])->toContain('45 días activo y 8 copias')
+                        ->and(($this->shown)('Editor de video', 10)['proof'])->toMatchArray(['check' => false, 'level' => 'green']);
+                });
+
+                it('mientras escribe solo dice el color, y en rojo pide el motivo', function () {
+                    ($this->prove)(10, ['preview' => true, 'started_on' => now()->subDays(12)->toDateString(), 'copies' => null])->assertOk()->assertJsonPath('result.level', 'red');
+                    expect(CreativeReference::find(7)->proof_at)->toBeNull();
+                    ($this->prove)(10, ['started_on' => now()->subDays(12)->toDateString(), 'copies' => null])->assertStatus(422)->assertJsonValidationErrors('reason');
+                    ($this->prove)(10, ['started_on' => now()->addDays(2)->toDateString()])->assertStatus(422)->assertJsonValidationErrors('started_on');
+                });
+
+                it('otro editor no la cambia si ya está puesta; una que ganó en Nuviora no se pide, y el editor no lee que ganó', function () {
+                    ($this->prove)()->assertOk();
+                    ($this->prove)(11)->assertStatus(422);
+                    DB::table('creative_references')->where('id', 7)->update(['proof_at' => null, 'proof_by' => null]);
+                    DB::table('creative_batch_pieces')->insert(['id' => 90, 'creative_batch_id' => 2, 'position' => 1, 'source_reference_id' => 7, 'result' => 'Ganó']);
+                    ($this->go)();
+                    expect(($this->shown)('Editor de video', 10)['proof']['title'])->toBe('Probado')->and(($this->shown)()['proof'])->toMatchArray(['title' => 'Probado: ya ganó en Nuviora', 'check' => false]);
+                });
+
+                it('el líder la comprueba una vez antes de aprobar', function () {
+                    ($this->prove)()->assertOk();
+                    ($this->go)();
+                    expect(($this->errors)(fn () => ($this->judge)(true))['references'])->toContain('abre el original de REF0007');
+                    ($this->verify)('yes', 10)->assertStatus(403);
+                    ($this->verify)('yes')->assertOk()->assertJsonPath('reference.proof.level', 'green');
+                    ($this->judge)(true);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank');
+                });
+
+                it('«No es verdad» devuelve, cuenta solo para quien la puso, no pide archivo nuevo y no se usa hasta corregirla', function () {
+                    ($this->prove)(11)->assertOk(); // la puso otra persona
+                    ($this->go)();
+                    ($this->verify)('no')->assertOk()->assertJsonPath('reference.proof.state', 'blocked');
+                    expect(($this->errors)(fn () => ($this->judge)(true))['references'])->toContain('no es verdad');
+                    ($this->judge)(false);
+                    $f = DB::table('creative_piece_failures')->get();
+                    expect($f)->toHaveCount(2)->and($f[0])->point->toBe('origen')->said->toBe('ok')->and((int) $f[0]->editor_id)->toBe(11)
+                        ->and(PieceFailures::outcomes(10))->toBe([]) // a quien la usó no le corta nada
+                        ->and(PieceFailures::needFile(CreativeBatch::find(1), CreativeBatch::find(1)->deliveries()->first()))->toBe([]);
+                    $again = fn () => ($this->hand)([['id' => 21], ['id' => 22]]);
+                    expect(($this->errors)($again)['pieces.0.reference'])->toContain('no coincide con el original');
+                    ($this->prove)()->assertOk(); // ahora la corrige cualquiera
+                    $again();
+                    expect(CreativeReference::find(7)->verified)->toBeNull();
+                    ($this->verify)('yes')->assertOk();
+                    ($this->judge)(true);
+                    expect(array_column(PieceFailures::outcomes(10), 'state'))->toBe(['clean', 'clean']);
+                });
+
+                it('«El link no abre» no frena', function () {
+                    ($this->prove)()->assertOk();
+                    ($this->go)();
+                    ($this->verify)('dead')->assertOk();
+                    ($this->judge)(true);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank');
+                });
+
+                it('«Idea propia» ya no existe en video; en imagen sigue', function () {
+                    ($this->prove)()->assertOk();
+                    $own = ['source' => 'own', 'reference_id' => null];
+                    expect(($this->errors)(fn () => ($this->go)($own))['pieces.0.source'])->toContain('un video siempre sale de una referencia');
+                    $this->files[21] = ($this->send)(21, 10, 'image/png', 'foto');
+                    ($this->go)($own + ['points' => ($this->all)('image')]);
+                    expect(CreativeBatch::find(1)->status)->toBe('review');
+                    DB::table('creative_batch_pieces')->where('id', 22)->update(['source' => 'own']); // la que ya venía así pasa
+                    ($this->back)();
+                    ($this->hand)([['id' => 21] + $own, ['id' => 22] + $own]);
+                    expect(CreativeBatch::find(1)->status)->toBe('review');
+                });
+
+                it('el hook puede salir de otra referencia, y también cuenta como usada', function () {
+                    DB::table('creative_references')->insert(['id' => 8, 'number' => 8, 'link' => 'https://a.test/8']);
+                    ($this->prove)()->assertOk();
+                    expect(($this->errors)(fn () => ($this->go)(['hook_reference_id' => 8]))['pieces.0.reference'])->toContain('REF0008');
+                    ($this->prove)(10, [], 8)->assertOk();
+                    ($this->go)(['hook_reference_id' => 8]);
+                    expect(CreativeBatchPiece::find(21)->hook_reference_id)->toBe(8)
+                        ->and(ReferenceLibrary::present(CreativeReference::whereKey(8)->get(), ['id' => 10, 'role' => 'Editor de video'])[0]['uses'])->toBe(1)
+                        ->and(ReferenceLibrary::uses(CreativeReference::find(8), ['id' => 10, 'role' => 'Editor de video']))->toHaveCount(1);
+                    ($this->back)();
+                    ($this->hand)([['id' => 21], ['id' => 22]]); // la V02 lo hereda
+                    expect(CreativeBatchPiece::find(21)->hook_reference_id)->toBe(8);
+                });
+
+                it('una variación de hook dice de dónde lo sacó, y pide el original si no está', function () {
+                    ($this->prove)()->assertOk();
+                    ($this->original)();
+                    DB::table('creative_batch_pieces')->where('creative_batch_id', 1)->update(['test' => 'hook']);
+                    $errors = ($this->errors)(fn () => ($this->go)());
+                    expect($errors)->toHaveKeys(['original', 'pieces.0.hook_reference', 'pieces.1.hook_reference']);
+                    Sanctum::actingAs(User::find(11));
+                    $this->postJson('/api/editor/creatives/50/original', ['name' => 'viejo.mp4', 'mime' => 'video/mp4', 'size' => 5])->assertStatus(403);
+                    Sanctum::actingAs(User::find(10));
+                    $up = $this->postJson('/api/editor/creatives/50/original', ['name' => 'viejo.mp4', 'mime' => 'video/mp4', 'size' => 5])->assertOk()->json();
+                    $this->call('PUT', $up['upload']['url'], [], [], [], ['CONTENT_TYPE' => 'video/mp4'], 'viejo')->assertNoContent();
+                    $this->postJson("/api/editor/files/{$up['file']['id']}/confirm")->assertOk();
+                    expect(EditorWork::iteration(CreativeBatch::find(1))['file']['name'])->toBe('Original Faja playa.mp4');
+                    ($this->go)(['hook_reference_id' => 7], ['hook_reference_id' => 7]);
+                    expect(CreativeBatch::find(1)->status)->toBe('review');
+                });
+
+                it('«No lo encuentro» entrega igual, y quien revisa lee por qué', function () {
+                    ($this->prove)()->assertOk();
+                    ($this->original)();
+                    Sanctum::actingAs(User::find(10));
+                    $this->postJson('/api/editor/queue/1/original-missing', ['reason' => 'no'])->assertStatus(422);
+                    (new EditorWork())->originalMissing(CreativeBatch::find(1), User::find(10), 'No aparece en el Drive viejo');
+                    ($this->go)();
+                    expect(EditorWork::iteration(CreativeBatch::find(1))['missing'])->toBe('No aparece en el Drive viejo');
+                });
+            });
+
             // Pasos 8 y 9: la segunda vuelta y verlo completo
             describe('Verlo completo', function () {
                 beforeEach(function () {

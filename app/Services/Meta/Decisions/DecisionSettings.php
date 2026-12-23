@@ -201,6 +201,10 @@ class DecisionSettings
         'landing_test_win_pct' => [15, 1, 100],       // gana o pierde si la compra cambia 15 % o más
         // Paso 6c — cuántos encargos de landing proponen las reglas por día (uno por landing, lo más grave primero)
         'landing_proposals_max' => [3, 0, 20],
+        // La prueba de una referencia (PLAN-CALIDAD-DE-CREATIVOS, paso 11): probada con estos días activa y estas copias; a medias con una sola señal
+        'ref_days' => [30, 1, 365],
+        'ref_copies' => [5, 1, 1000],
+        'ref_views' => [500000, 1000, 1000000000],
     ];
 
     /** Se puede apagar sin publicar: los estados vuelven a quedar como estén. */
