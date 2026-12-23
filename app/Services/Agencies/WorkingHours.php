@@ -9,6 +9,7 @@ use App\Models\OrderActivityLog;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\Assignment\AssignOrderService;
+use App\Services\Inventory\InventoryPause;
 use App\Services\InventoryService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -26,6 +27,7 @@ use Illuminate\Support\Facades\Log;
  *    (Setting SETTING_WAITING). Cuando la ciudad vuelve a trabajar (al encenderla o al llegar su hora) se reparte como
  *    siempre (release, cada minuto). Una en "Sin Stock" que recupera stock tampoco sale mientras tanto.
  *  - Las que ya tenían vendedora no se tocan.
+ *  - Una agencia que no ha firmado su inventario completo tampoco trabaja, y su ciudad espera (dueño, 23/12/2026: InventoryPause).
  *  - El horario puede ser por día de la semana (dueño, 2026-11-01: "Caracas de 9 a 7 de lunes a viernes, los sábados
  *    hasta las 5"; ninguna trabaja los domingos): users.agency_schedule. Sin él, el "desde/hasta" vale todos los días.
  */
@@ -62,6 +64,9 @@ class WorkingHours
         }
         if ($agency->agency_is_working === false) {
             return 'está apagada';
+        }
+        if (app(InventoryPause::class)->agencyWaits((int) $agency->id)) {
+            return 'todavía no ha firmado su inventario';
         }
         $at ??= now();
         if (is_array($agency->agency_schedule)) {
@@ -147,6 +152,9 @@ class WorkingHours
         if ($city->is_working === false) {
             return "{$city->name} está apagada";
         }
+        if ($why = app(InventoryPause::class)->cityStop($city)) {
+            return $why;
+        }
         $agencies = $city->agencies()->wherePivot('is_active', true)->get();
         if ($agencies->isNotEmpty() && !$agencies->contains(fn (User $a) => $this->agencyWorks($a, $at))) {
             return $agencies->count() === 1
@@ -160,6 +168,9 @@ class WorkingHours
     /** Si la orden no puede pasar a vendedora porque su ciudad no trabaja, el motivo; si puede, null. */
     public function orderStop(Order $order): ?string
     {
+        if ($why = app(InventoryPause::class)->orderStop($order)) {
+            return $why;
+        }
         $city = $this->router->cityFor($order);
 
         return $city ? $this->cityStop($city) : null;
@@ -244,7 +255,7 @@ class WorkingHours
                     if (!$order->agent_id && $order->status?->description === OrderStatus::SIN_STOCK) {
                         $assigner->assignOne($order);
                     }
-                } elseif (!$assigner->assignWaiting($order)) {
+                } elseif (!$assigner->assignWaiting($this->dueToday($order))) {
                     // .196 (dueño, 01/12/2026): sin vendedora todavía (por ejemplo, sin roster): sigue anotada y se vuelve
                     // a intentar al minuto siguiente. Antes salía de la lista igual y quedaba en "Nuevo" hasta las 09:00.
                     continue;
@@ -262,6 +273,18 @@ class WorkingHours
         }
 
         return count($done);
+    }
+
+    /** El programado que ya le tocaba y no pasó al abrir la tienda porque su agencia no había firmado (BusinessService): pasa ahora. */
+    private function dueToday(Order $order): Order
+    {
+        if ($order->status?->description === OrderStatus::PROGRAMADO_OTRO_DIA && $order->scheduled_for && $order->scheduled_for->toDateString() <= now()->toDateString()
+            && ($today = \App\Models\Status::where('description', OrderStatus::REPROGRAMADO_HOY)->value('id'))) {
+            $order->update(['status_id' => $today]);
+            $order->load('status');
+        }
+
+        return $order;
     }
 
     /** Dentro del horario. Sin horario, todo el día; solo "desde" o solo "hasta", desde o hasta esa hora. */

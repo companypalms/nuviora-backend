@@ -989,6 +989,9 @@ class ConfirmByButton
     /** Si hay quien lo entregue hoy: el centro logístico de su ciudad con stock, o una agencia de su ciudad trabajando con stock. */
     private function deliverable(Order $order): ?string
     {
+        if ($waits = app(\App\Services\Inventory\InventoryPause::class)->orderStop($order)) {
+            return mb_strtoupper(mb_substr($waits, 0, 1)) . mb_substr($waits, 1) . '.'; // 23/12/2026
+        }
         $center = app(Centers::class)->forOrder($order);
         if ($center) {
             return $center->warehouse_id && app(StockCheck::class)->at($order, (int) $center->warehouse_id)['ok']

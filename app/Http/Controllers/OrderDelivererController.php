@@ -31,6 +31,10 @@ class OrderDelivererController extends Controller
         if ($problem = CancelledLock::problem(Auth::user(), $order, OrderStatus::ASIGNADO_A_REPARTIDOR)) {
             return response()->json(['status' => false, 'message' => $problem], 403);
         }
+        // 23/12/2026 (dueño): nada sale mientras la agencia no firme su inventario
+        if ($waits = app(\App\Services\Inventory\InventoryPause::class)->blocks($order, OrderStatus::ASIGNADO_A_REPARTIDOR)) {
+            return response()->json(['status' => false, 'message' => $waits], 422);
+        }
 
         $request->validate([
             'deliverer_id' => 'required|exists:users,id',
