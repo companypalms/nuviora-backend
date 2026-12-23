@@ -26,11 +26,19 @@ final class ReturnReasons
         'otro' => 'Otro',
     ];
 
+    /**
+     * La devolución del dinero de un pedido pagado que no se entregó (dueño, 23/12/2026; Payments\UndeliveredRefunds). No está en la
+     * lista: no se elige, y «¿Por qué cambian o devuelven?» no la cuenta, porque el cliente no recibió nada.
+     */
+    public const UNDELIVERED = 'sin_entregar';
+
+    public const UNDELIVERED_LABEL = 'No se entregó';
+
     public const NONE_LABEL = 'Sin motivo (de antes)';
 
     /** El motivo en palabras; null si no tiene (lo de antes) o si no es de la lista. */
     public static function label(?string $reason): ?string
     {
-        return $reason !== null ? (self::LABELS[$reason] ?? null) : null;
+        return $reason === self::UNDELIVERED ? self::UNDELIVERED_LABEL : ($reason !== null ? (self::LABELS[$reason] ?? null) : null);
     }
 }

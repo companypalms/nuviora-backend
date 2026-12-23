@@ -232,6 +232,10 @@ class OrderController extends Controller
         if ($order->loadMissing('status')->status?->description === 'Entregado' && $role !== 'Admin') {
             return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
         }
+        // 23/12/2026: volver a guardar los pagos les pone la tasa de hoy y se pierden los Bs que hay que devolver
+        if (\App\Services\Payments\UndeliveredRefunds::locksPayments(Auth::user(), $order)) {
+            return response()->json(['status' => false, 'message' => \App\Services\Payments\UndeliveredRefunds::PAYMENTS_MESSAGE], 403);
+        }
 
         return null;
     }
@@ -448,7 +452,9 @@ class OrderController extends Controller
                 'name'                 => $order->name,
                 'currency'             => $order->currency,
                 'current_total_price'  => $order->current_total_price ?? $computedTotal,
-                'refunded_usd'         => (float) $order->refunded_usd, // devoluciones = reembolsos (tarea 3b)
+                // devoluciones = reembolsos (tarea 3b). A la agencia no le llega lo devuelto de un pedido que no se entregó (23/12/2026)
+                'refunded_usd'         => $user?->role?->description === 'Agencia' && \App\Services\Payments\UndeliveredRefunds::applies($order) ? 0.0 : (float) $order->refunded_usd,
+                'undelivered_refund'   => $user?->role?->description === 'Agencia' ? null : \App\Services\Payments\UndeliveredRefunds::summary($order, $user),
                 'client'               => $order->client,
                 // La ficha los necesita para mostrar el chat interno (Fran, 2026-10-02: no se veía en la orden)
                 'agent_id'             => $order->agent_id,
@@ -504,7 +510,7 @@ class OrderController extends Controller
                 // .173: la foto de la guía de MRW o Zoom (la sube la agencia o la operadora; sin ella no se entrega)
                 'courier_guide_photo_url'     => \App\Services\Orders\DeliveryCase::guidePhotoUrl($order),
                 'courier_guide_at'            => $order->courier_guide_at?->toDateTimeString(),
-                'prepaid'                     => \App\Services\Storefront\PrepaidState::of($order),
+                'prepaid'                     => \App\Services\Storefront\PrepaidState::forViewer($order, $user),
                 // .242 (tienda-4): «El cliente volvió a enviar el formulario» con lo que cambió (la agencia no lo ve)
                 'storefront_changes'          => $user?->role?->description === 'Agencia' ? [] : \App\Services\Storefront\StorefrontOrders::changesOf($order, $user),
                 'cash_received'        => $order->cash_received,
@@ -2051,6 +2057,7 @@ class OrderController extends Controller
             // 📦 Si la orden está en "Sin Stock", calcular en qué OTROS almacenes
             // sí hay stock útil suficiente, para que la vendedora pueda reasignar agencia.
             // .266: a la agencia y al repartidor no les llega (no reasignan, y nombraba a otra agencia y su ciudad)
+            $orderArray = $fieldUser ? \App\Services\Payments\UndeliveredRefunds::hideFromField($order, $orderArray) : $orderArray;
             $orderArray['stock_elsewhere'] = ($order->status?->description === \App\Constants\OrderStatus::SIN_STOCK && !$fieldUser)
                 ? $order->getStockAvailabilityElsewhere()
                 : [];
@@ -2260,6 +2267,7 @@ class OrderController extends Controller
                     $orderArray['bcv_rate'] = $bcvRate;
 
                     // 📦 Solo para la columna "Sin Stock": dónde sí hay stock útil. .266: nunca para la agencia ni el repartidor
+                    $orderArray = $fieldUser ? \App\Services\Payments\UndeliveredRefunds::hideFromField($order, $orderArray) : $orderArray;
                     $orderArray['stock_elsewhere'] = ($statusName === \App\Constants\OrderStatus::SIN_STOCK && !$fieldUser)
                         ? $order->getStockAvailabilityElsewhere()
                         : [];
@@ -3196,6 +3204,10 @@ class OrderController extends Controller
         if (CancelledLock::locked($user, $order)) {
             $allowedByFlow = StillWantsReopen::allows($user, $order) ? [StillWantsReopen::TARGET] : [];
         }
+        // Dueño, 23/12/2026: con el dinero devuelto no se reabre (tampoco el Admin): solo se puede pasar de «Cancelado» a «Rechazado»
+        if (\App\Services\Payments\UndeliveredRefunds::blocksReopen($order)) {
+            $allowedByFlow = array_values(array_intersect($allowedByFlow, \App\Services\Payments\UndeliveredRefunds::STATUSES));
+        }
 
         // Business validations
         $totalPaid = $order->payments->sum('amount');
@@ -3456,6 +3468,9 @@ class OrderController extends Controller
         $receipt = $order->paymentReceipts()->where('id', $receiptId)->first();
         if (!$receipt) {
             return response()->json(['status' => false, 'message' => 'Recibo no encontrado'], 404);
+        }
+        if (\App\Services\Payments\UndeliveredRefunds::locksPayments(Auth::user(), $order)) {
+            return response()->json(['status' => false, 'message' => \App\Services\Payments\UndeliveredRefunds::PAYMENTS_MESSAGE], 403);
         }
 
         // .234 (datos-3, dueño 14/12/2026): un «No cuadra» o una copia de otro pago solo lo borra el Admin (los demás ven un

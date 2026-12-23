@@ -4,13 +4,19 @@ namespace App\Http\Controllers;
 
 use App\Constants\OrderStatus;
 use App\Constants\ReturnReasons;
+use App\Models\FinancialAccount;
+use App\Models\FinancialAuditLog;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\OrderRefund;
 use App\Models\OrderUpdate;
+use App\Services\Finance\CashLedger;
+use App\Services\Payments\UndeliveredRefunds;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -22,6 +28,8 @@ use Illuminate\Validation\Rule;
  * .249 (negocio-6; dueño, 14/12/2026): cada reembolso dice por qué devuelve el cliente (reason: Talla, Defecto, No era lo
  * que esperaba u Otro, App\Constants\ReturnReasons); con «Otro», la nota es obligatoria. Se ve en la tarjeta «Devoluciones» y en
  * «Pérdidas» (secciones/panel-y-reportes › regla 80). Los de antes no tienen motivo.
+ * Dueño, 23/12/2026 («Sí, apruebo la ficha», FICHA-DEVOLVER-LO-PAGADO): también el dinero de un pedido pagado que terminó «Cancelado»
+ * o «Rechazado» (storeUndelivered; la regla, en Payments\UndeliveredRefunds). La anotan el Admin y el Gerente, y la anula el Admin.
  */
 class OrderRefundController extends Controller
 {
@@ -29,16 +37,24 @@ class OrderRefundController extends Controller
 
     public function index(Order $order): JsonResponse
     {
-        $refunds = $order->refunds()->with(['user:id,names', 'order:id,name'])->orderBy('refunded_at')->orderBy('id')->get();
+        $user = Auth::user();
+        $agency = $user?->role?->description === 'Agencia';
+        // A la agencia no le llega nada de lo devuelto de un pedido que no se entregó (hoy sí abre un «Rechazado» suyo)
+        $refunds = $order->refunds()->with(['user:id,names', 'voider:id,names', 'order:id,name'])->orderBy('refunded_at')->orderBy('id')->get()
+            ->reject(fn (OrderRefund $r) => $agency && $r->reason === ReturnReasons::UNDELIVERED);
+        $undelivered = $agency ? null : UndeliveredRefunds::summary($order, $user);
 
         return response()->json([
             'status' => true,
             'data' => [
                 // Revisión en pantalla (16/12/2026): a la agencia no le llega quién lo registró (es el nombre de la vendedora)
-                'refunds' => $refunds->map(fn ($r) => Auth::user()?->role?->description === 'Agencia'
+                'refunds' => $refunds->map(fn ($r) => $agency
                     ? ['user_name' => null] + $r->toPayload() : $r->toPayload())->values(),
-                'refunded_usd' => (float) $order->refunded_usd,
-                'refundable_usd' => $this->refundable($order),
+                'refunded_usd' => $agency ? round((float) $refunds->whereNull('voided_at')->sum('amount_usd'), 2) : (float) $order->refunded_usd,
+                'refundable_usd' => $undelivered ? $undelivered['remaining_usd'] : $this->refundable($order),
+                'undelivered' => $undelivered,
+                'accounts' => $undelivered ? UndeliveredRefunds::accounts($user) : null, // solo el Admin
+                'ves_methods' => UndeliveredRefunds::VES_METHODS,
                 'methods' => OrderRefund::METHODS,
             ],
         ]);
@@ -49,6 +65,9 @@ class OrderRefundController extends Controller
         abort_unless(in_array(Auth::user()->role?->description, self::ROLES, true), 403, 'No tienes permiso para registrar reembolsos.');
         if ($order->is_return || $order->is_exchange) {
             return response()->json(['status' => false, 'message' => 'Los reembolsos se registran en la orden original, no en un cambio.'], 422);
+        }
+        if (UndeliveredRefunds::applies($order)) {
+            return $this->storeUndelivered($request, $order);
         }
         if ($order->status?->description !== OrderStatus::ENTREGADO) {
             return response()->json(['status' => false, 'message' => 'Solo se pueden reembolsar órdenes entregadas.'], 422);
@@ -110,8 +129,165 @@ class OrderRefundController extends Controller
         ]);
     }
 
+    /** La devolución del dinero de un pedido pagado que no se entregó. */
+    private function storeUndelivered(Request $request, Order $order): JsonResponse
+    {
+        $user = Auth::user();
+        if (!in_array($user->role?->description, UndeliveredRefunds::ROLES, true)) {
+            return $this->no('La devolución de un pedido que no se entregó la anotan el Admin o el Gerente.', 403);
+        }
+        $data = $request->validate([
+            'amount_usd' => ['required', 'numeric', 'min:0.01', 'max:9999999'],
+            'method' => ['required', 'string', Rule::in(OrderRefund::METHODS)],
+            'amount_bs' => ['nullable', 'numeric', 'min:0.01', 'max:9999999999', Rule::requiredIf(in_array($request->input('method'), UndeliveredRefunds::VES_METHODS, true))],
+            'refunded_at' => ['required', 'date', 'before_or_equal:today'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+            'receipt' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240', Rule::requiredIf($request->input('method') !== 'Efectivo')],
+            'financial_account_id' => ['nullable', 'integer'],
+            'accept_not_in_cash' => ['nullable', 'boolean'],
+            'request_key' => ['nullable', 'string', 'max:60'],
+        ], [
+            'amount_usd.*' => 'Escribe cuánto se le devolvió.',
+            'method.*' => 'Elige por dónde se le devolvió.',
+            'amount_bs.*' => 'Escribe cuántos bolívares se le mandaron.',
+            'refunded_at.before_or_equal' => 'La fecha de la devolución no puede ser futura.',
+            'refunded_at.*' => 'Elige la fecha de la devolución.',
+            'receipt.required' => 'Sube la foto de la transferencia.',
+            'receipt.*' => 'La foto tiene que ser una imagen o un PDF de hasta 10 MB.',
+        ]);
+        // Si el teléfono la mandó dos veces (la misma ventana), cuenta una
+        $key = !empty($data['request_key']) ? "undelivered-refund:{$order->id}:{$data['request_key']}" : null;
+
+        return $this->locked($order, function () use ($request, $order, $data, $user, $key) {
+            $order = $order->fresh(['status', 'payments']); // lo que quedó si esperó al candado
+            if ($key && Cache::has($key)) {
+                return $this->no('Esa devolución ya quedó anotada.', 409);
+            }
+            $sum = UndeliveredRefunds::summary($order, $user);
+            if (!$sum) {
+                return $this->no('El pedido ya no está «Cancelado» ni «Rechazado».');
+            }
+            if (!$sum['paid']) {
+                return $this->no('No hay ningún pago del cliente en este pedido.');
+            }
+            if ($sum['blocked']) {
+                return $this->no($sum['blocked']);
+            }
+            if ($sum['admin_only'] && $user->role?->description !== 'Admin') {
+                return $this->no('Ese pago no está en la caja: esta devolución solo la puede anotar el Admin.', 403);
+            }
+            if ($sum['admin_only'] && empty($data['accept_not_in_cash'])) {
+                return $this->no('Este pago no está en la caja: confirma que quieres anotar la devolución igual.');
+            }
+            $usd = round((float) $data['amount_usd'], 2);
+            if ($usd > $sum['remaining_usd'] + 0.001) {
+                return $this->no($sum['remaining_usd'] > 0 ? 'La devolución no puede pasar de lo que queda por devolver ($' . number_format($sum['remaining_usd'], 2) . ').'
+                    : 'A este cliente ya se le devolvió todo lo que pagó.');
+            }
+            $account = null;
+            if ($user->role?->description === 'Admin' && !empty($data['financial_account_id'])) {
+                $account = FinancialAccount::find($data['financial_account_id']);
+                if (!$account || !$account->is_active || $account->isAgencyCash() || !in_array($account->currency, CashLedger::OUT_CURRENCIES, true)) {
+                    return $this->no('Esa cuenta no existe, está inactiva o no sirve para una devolución.');
+                }
+            }
+            $bs = !empty($data['amount_bs']) && in_array($data['method'], [...UndeliveredRefunds::VES_METHODS, 'Efectivo', 'Otro'], true) ? round((float) $data['amount_bs'], 2) : null;
+
+            $path = $request->hasFile('receipt') ? $request->file('receipt')->store('refunds', 'local') : null;
+            try {
+                $refund = DB::transaction(function () use ($order, $data, $path, $usd, $bs, $account) {
+                    $refund = OrderRefund::create([
+                        'order_id' => $order->id, 'amount_usd' => $usd, 'method' => $data['method'], 'refunded_at' => $data['refunded_at'],
+                        'notes' => $data['notes'] ?? null, 'reason' => ReturnReasons::UNDELIVERED, 'receipt_path' => $path, 'user_id' => Auth::id(),
+                        'financial_account_id' => $account?->id,
+                        // los Bs, siempre con su tasa: sin ella, una cuenta en dólares restaría los bolívares como si fueran dólares
+                        'amount' => $bs, 'currency' => $bs !== null ? 'VES' : null, 'rate' => $bs !== null ? round($bs / $usd, 4) : null,
+                    ]);
+                    $this->resum($order);
+                    OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'refund_undelivered',
+                        'description' => 'Se le devolvieron $' . number_format($usd, 2) . ($bs !== null ? ' (Bs ' . number_format($bs, 2, ',', '.') . ')' : '')
+                            . " al cliente por {$data['method']}: había pagado y el pedido no se entregó.",
+                        'properties' => ['refund_id' => $refund->id, 'accepted_not_in_cash' => !empty($data['accept_not_in_cash'])]]);
+
+                    return $refund;
+                });
+            } catch (\Throwable $e) {
+                if ($path) {
+                    Storage::disk('local')->delete($path);
+                }
+                throw $e;
+            }
+            if ($key) {
+                Cache::put($key, 1, now()->addDay());
+            }
+
+            return $this->done($order, $refund, 'Devolución anotada');
+        });
+    }
+
+    /** El Admin anula una devolución mal anotada de un pedido que no se entregó: la caja se corrige y el pedido se puede reabrir. */
+    public function void(Request $request, Order $order, OrderRefund $refund): JsonResponse
+    {
+        abort_unless($refund->order_id === $order->id, 404);
+        $data = $request->validate(['reason' => ['required', 'string', 'min:5', 'max:500']], ['reason.*' => 'Escribe por qué la anulas (mínimo 5 letras).']);
+
+        return $this->locked($order, function () use ($order, $refund, $data) {
+            $refund->refresh();
+            if ($refund->reason !== ReturnReasons::UNDELIVERED) {
+                return $this->no('Solo se anula la devolución de un pedido que no se entregó.');
+            }
+            if ($refund->voided_at) {
+                return $this->no('Esa devolución ya está anulada.');
+            }
+            DB::transaction(function () use ($order, $refund, $data) {
+                $refund->update(['voided_at' => now(), 'voided_by' => Auth::id(), 'void_reason' => trim($data['reason'])]);
+                $this->resum($order);
+                OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'refund_undelivered_voided',
+                    'description' => 'Se anuló la devolución de $' . number_format($refund->amount_usd, 2) . '. Motivo: ' . trim($data['reason']),
+                    'properties' => ['refund_id' => $refund->id]]);
+                FinancialAuditLog::record('refund_voided', 'order_refund', $refund->id, ['amount_usd' => $refund->amount_usd, 'method' => $refund->method], null, trim($data['reason']), Auth::id());
+            });
+
+            return $this->done($order, $refund, 'Devolución anulada');
+        });
+    }
+
+    /** El mismo candado que «Cambiar estado» y «Guardar Pagos»: dos toques, o reabrir en el mismo segundo, no se cruzan. */
+    private function locked(Order $order, callable $do): JsonResponse
+    {
+        $lock = Cache::lock("order-status:{$order->id}", 60);
+        try {
+            $lock->block(20);
+        } catch (LockTimeoutException $e) {
+            return $this->no('La orden se está actualizando. Intenta de nuevo en unos segundos.', 409);
+        }
+        try {
+            return $do();
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Lo devuelto del pedido: la suma de las que no están anuladas. */
+    private function resum(Order $order): void
+    {
+        $order->forceFill(['refunded_usd' => UndeliveredRefunds::refunded($order)])->saveQuietly();
+    }
+
+    private function done(Order $order, OrderRefund $refund, string $message): JsonResponse
+    {
+        return response()->json(['status' => true, 'message' => $message, 'data' => [
+            'refund' => $refund->fresh(['user:id,names', 'voider:id,names', 'order:id,name'])->toPayload(), 'refunded_usd' => (float) $order->fresh()->refunded_usd]]);
+    }
+
+    private function no(string $message, int $code = 422): JsonResponse
+    {
+        return response()->json(['status' => false, 'message' => $message], $code);
+    }
+
     public function receipt(Order $order, OrderRefund $refund)
     {
+        abort_if($refund->reason === ReturnReasons::UNDELIVERED && Auth::user()?->role?->description === 'Agencia', 403, 'No tienes permiso para ver ese comprobante.');
         abort_unless($refund->order_id === $order->id && $refund->receipt_path, 404);
         abort_unless(Storage::disk('local')->exists($refund->receipt_path), 404, 'El comprobante ya no está.');
 

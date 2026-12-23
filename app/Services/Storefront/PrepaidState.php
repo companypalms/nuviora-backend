@@ -8,6 +8,7 @@ use App\Models\OrderActivityLog;
 use App\Models\OrderPayment;
 use App\Models\ReceiptCheck;
 use App\Models\StorefrontOrder;
+use App\Services\Payments\UndeliveredRefunds;
 
 /**
  * `.168`: lo que ve la vendedora de un pedido pagado por adelantado en el formulario de la tienda: que ya pagó (no se le
@@ -28,6 +29,22 @@ use App\Models\StorefrontOrder;
  */
 final class PrepaidState
 {
+    /**
+     * Dueño, 23/12/2026 (devolver lo pagado): en un «Cancelado» o «Rechazado» no vale ninguno de los textos de of() («en unos
+     * minutos le llega», «NO COBRAR»): dice que no se entregó y, si ya se le devolvió dinero, cuánto. La agencia no ve lo devuelto.
+     */
+    public static function forViewer(Order $order, ?\App\Models\User $user): ?array
+    {
+        if (!$order->prepaid_at || !UndeliveredRefunds::applies($order)) {
+            return self::of($order);
+        }
+        $back = $user?->role?->description === 'Agencia' ? 0.0 : round((float) UndeliveredRefunds::live((int) $order->id)->sum('amount_usd'), 2);
+        $form = StorefrontOrder::where('order_id', $order->id)->where('payment', StorefrontOrder::PREPAID)->exists();
+
+        return ['at' => $order->prepaid_at->toDateTimeString(), 'state' => $back > 0 ? 'undelivered_refunded' : 'undelivered', 'confirm_sent_at' => null,
+            'source' => $form ? 'form' : 'seller', 'refunded_usd' => $back];
+    }
+
     /** @return ?array{at: string, state: string, confirm_sent_at: ?string, source: string, location_missing?: bool} */
     public static function of(Order $order): ?array
     {

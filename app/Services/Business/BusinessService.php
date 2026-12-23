@@ -503,7 +503,8 @@ class BusinessService
                 // vuelve a su estado con su vendedora (el cierre se la dejó) y con la marca, y su motivo «sistema» se anula
                 $cancel = DB::table('order_cancellations')->where('order_id', $order->id)->orderByDesc('id')->first(['id', 'source', 'status', 'created_at']);
                 if ($status !== (int) $st['Cancelado'] || !$old || !$cancel || $cancel->source !== 'system' || $cancel->status !== 'approved'
-                    || Carbon::parse($cancel->created_at)->lt($closedAt)) {
+                    || Carbon::parse($cancel->created_at)->lt($closedAt)
+                    || \App\Services\Payments\UndeliveredRefunds::blocksReopen($order->loadMissing('status'))) { // ya se le devolvió el dinero
                     return [$this->skipped($order, $log, $userId), true];
                 }
                 $current = $order->agent_id ? (int) $order->agent_id : null;
