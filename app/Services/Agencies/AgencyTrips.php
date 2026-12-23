@@ -114,13 +114,23 @@ class AgencyTrips
         if (!$done) {
             return $trip;
         }
-        $this->activity($trip, "Carrera anulada ({$reason}). " . ($trip->courier_run !== null
-            ? 'Su parte pasa a las demás encomiendas de ese viaje. Si iba sola, esa carrera ya no se paga.' : 'Ya no se le paga a la agencia.'));
+        $this->activity($trip, "Carrera anulada ({$reason}). " . match (true) {
+            $this->toReview($trip) => 'La agencia ya la cobró: en el cierre de esa semana se decide si se paga.',
+            $trip->courier_run !== null => 'Su parte pasa a las demás encomiendas de ese viaje. Si iba sola, esa carrera ya no se paga.',
+            default => 'Ya no se le paga a la agencia.',
+        });
         if ($trip->courier_run !== null) {
             $this->runs->request((int) $trip->agency_id, $trip->trip_date->toDateString());
         }
 
         return $trip;
+    }
+
+    /** La carrera se anuló, la agencia ya la había cobrado y su fila espera una decisión en el cierre. */
+    public function toReview(AgencyTrip $trip): bool
+    {
+        return SchemaCheck::hasTable('agency_closure_rows') && $this->runs->dead([(int) $trip->id])->isNotEmpty()
+            && AgencyClosureRow::where('matched_trip_id', $trip->id)->where('is_current', true)->whereHas('discrepancy', fn ($q) => $q->where('status', 'open'))->exists();
     }
 
     /**
@@ -129,25 +139,22 @@ class AgencyTrips
      */
     public function revive(AgencyTrip $trip): bool
     {
-        // Lo llama quien deshace un cobro: si el cierre cambió justo en ese instante, se intenta otra vez
-        $done = retry(3, function () use ($trip) {
-            $closureIds = $this->closuresOf($trip);
+        // Lo llama quien deshace un cobro (AgencyCharges::cancel), que lo intenta otra vez entero si el cierre cambió en ese instante
+        $closureIds = $this->closuresOf($trip);
+        $done = DB::transaction(function () use ($trip, $closureIds) {
+            $closures = $this->lockClosures($trip, $closureIds);
+            $date = $trip->trip_date->toDateString();
+            if ($trip->voided_at === null || ($trip->courier_run !== null && !$this->runs->lockWeek((int) $trip->agency_id, $date))) {
+                return false;
+            }
+            $wasDead = $this->runs->dead([(int) $trip->id])->isNotEmpty();
+            $earning = Earning::create(['order_id' => $trip->order_id, 'user_id' => $trip->agency_id, 'role_type' => 'agencia',
+                'amount_usd' => (float) $trip->price_usd, 'currency' => 'USD', 'rate' => 1, 'earning_date' => $trip->trip_date]);
+            $trip->update(['voided_at' => null, 'voided_by' => null, 'void_reason' => null, 'earning_id' => $earning->id]
+                + ($trip->courier_run !== null ? ['courier_run_usd' => $this->runs->price((int) $trip->agency_id, $date, (float) $trip->courier_run_usd)] : []));
+            $this->compareAgain($closures, $trip, $wasDead);
 
-            return DB::transaction(function () use ($trip, $closureIds) {
-                $closures = $this->lockClosures($trip, $closureIds);
-                $date = $trip->trip_date->toDateString();
-                if ($trip->voided_at === null || ($trip->courier_run !== null && !$this->runs->lockWeek((int) $trip->agency_id, $date))) {
-                    return false;
-                }
-                $wasDead = $this->runs->dead([(int) $trip->id])->isNotEmpty();
-                $earning = Earning::create(['order_id' => $trip->order_id, 'user_id' => $trip->agency_id, 'role_type' => 'agencia',
-                    'amount_usd' => (float) $trip->price_usd, 'currency' => 'USD', 'rate' => 1, 'earning_date' => $trip->trip_date]);
-                $trip->update(['voided_at' => null, 'voided_by' => null, 'void_reason' => null, 'earning_id' => $earning->id]
-                    + ($trip->courier_run !== null ? ['courier_run_usd' => $this->runs->price((int) $trip->agency_id, $date, (float) $trip->courier_run_usd)] : []));
-                $this->compareAgain($closures, $trip, $wasDead);
-
-                return true;
-            });
+            return true;
         });
         if ($done && $trip->courier_run !== null) {
             $this->runs->request((int) $trip->agency_id, $trip->trip_date->toDateString());

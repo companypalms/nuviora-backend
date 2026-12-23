@@ -19,6 +19,7 @@ use App\Services\Inventory\AgencyCharges;
 use App\Services\Inventory\AgencyHolds;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Payments\UndeliveredRefunds;
+use App\Support\DbRetry;
 use App\Support\SchemaCheck;
 use DomainException;
 use Illuminate\Support\Carbon;
@@ -378,6 +379,12 @@ class UnreportedSales
     }
 
     /** Deshacer el cobro (se deshizo su descuento antes de pagar el cierre): vuelve a «por decidir» y sus carreras se pagan otra vez. */
+    /** Los cierres que toca deshacer ese cobro: el de cada carrera que se anuló. @return int[] */
+    public function closuresToUndo(int $checkId): array
+    {
+        return $this->trips->closuresOfAll(AgencyTrip::whereIn('id', (array) DeliveryCheck::find($checkId)?->voided_trips)->get());
+    }
+
     public function undo(int $checkId, int $by): void
     {
         $c = DeliveryCheck::find($checkId);
@@ -403,7 +410,7 @@ class UnreportedSales
             $this->log($c, $order, 'Se deshizo el cobro de la venta no reportada: vuelve a estar por decidir.'
                 . ($late ? ' El cierre de esa semana ya está aprobado: ahí esa carrera no se le paga a la agencia.' : ''), $by);
         }
-        Calendar::forgetToday(); // vuelve a «Seguridad del inventario» al momento
+        DB::afterCommit(fn () => Calendar::forgetToday()); // vuelve a «Seguridad del inventario» al momento
     }
 
     /** Queda en el historial del pedido (la agencia no ve los pedidos cancelados; los rechazados sí: el texto no dice de dónde salió). */
@@ -413,6 +420,9 @@ class UnreportedSales
             OrderActivityLog::create(['order_id' => $order->id, 'user_id' => $by, 'action' => 'unreported_sale', 'description' => $text,
                 'properties' => ['delivery_check_id' => $c->id]]);
         } catch (\Throwable $e) {
+            if (DbRetry::undidTransaction($e)) {
+                throw $e;
+            }
             report($e);
         }
     }

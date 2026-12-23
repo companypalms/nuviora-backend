@@ -355,6 +355,8 @@ describe('la carrera anulada', function () {
         $c = CarrerasBase::cierre([[$o, 4.0], [$x, 5.0]]);
         comAnular($this, $o)->assertOk();
         comAprobar($this, $c, 5)->assertOk();
+        $this->artisan('cierres:otro-monto')->expectsOutputToContain('No hay ningún cierre con otro monto por corregir.')->assertSuccessful(); // una parte de $0 también está bien
+        expect(ClosureShares::split(5.0, [1 => 0.0, 2 => 5.0]))->toBe([1 => 0.0, 2 => 5.0]);
         expect(comPartes($c))->toBe([0.0, 5.0])->and(CarrerasBase::costos([$o, $x]))->toBe([0.0, 5.0]);
         DB::table('agency_trips')->where('order_id', $o->id)->update(['voided_at' => null]);
 
@@ -377,6 +379,53 @@ describe('la carrera anulada', function () {
         comAprobar($this, $c)->assertOk();
 
         expect((int) $salieron())->toBe(0)->and((int) DB::table('order_financials')->value('delivery_trips'))->toBe(1);
+    });
+
+    it('el pedido salió dos veces y la agencia cobró una: al anular la primera, la fila pasa a la que sigue viva', function (string $como) {
+        $o = comDomicilio(3);
+        $ruta = DB::table('agency_trips')->where('order_id', $o->id)->value('delivery_route_id');
+        CarrerasBase::pasar($o, 'Novedades');
+        CarrerasBase::pasar($o, 'En ruta');
+        [$uno, $dos] = AgencyTrip::where('order_id', $o->id)->orderBy('id')->get()->all();
+        DB::table('agency_trips')->where('id', $dos->id)->update(['delivery_route_id' => $ruta]);
+        $c = CarrerasBase::cierre($como === 'dos filas' ? [[$o, 3.0], [$o, 3.0], ['Otro', 1.0]] : [[$o, 3.0], ['Otro', 1.0]]);
+        $fila = $c->rows()->orderBy('position')->first();
+        expect((int) $fila->matched_trip_id)->toBe($uno->id);
+        if ($como === 'a mano') {
+            $fila->update(['match_status' => 'manually_matched']);
+        }
+        if ($como === 'cobrada en otro cierre') {
+            $otro = AgencyWeeklyClosure::create(['agency_id' => 5, 'period_start' => '2026-12-28', 'period_end' => '2027-01-03', 'status' => 'pendiente_revision']);
+            $f = DB::table('agency_closure_files')->insertGetId(['closure_id' => $otro->id, 'version' => 1, 'path' => 'y', 'original_name' => 'y.csv']);
+            AgencyClosureRow::create(['closure_id' => $otro->id, 'file_id' => $f, 'position' => 2, 'raw_data' => [], 'reported_cost' => 3, 'match_status' => 'matched',
+                'matched_trip_id' => $dos->id, 'matched_order_id' => $o->id, 'is_current' => true]);
+        }
+        $this->postJson("/api/agency-trips/{$uno->id}/void", ['reason' => 'No se hizo'])->assertOk()
+            ->assertJsonPath('message', $como === 'una fila' ? 'Carrera anulada' : 'Carrera anulada. La agencia ya la cobró: su fila quedó por revisar en el cierre de esa semana, y decides si se paga.');
+
+        $fila->refresh();
+        expect((int) $fila->matched_trip_id)->toBe($como === 'una fila' ? $dos->id : $uno->id)->and($fila->expected_cost)->toBe($como === 'una fila' ? 3.0 : 0.0);
+        if ($como === 'una fila') {
+            expect(CarrerasBase::casos($c))->toEqual([[3, 'unmatched', null]])->and($c->fresh()->summary['trips_without_row'])->toBe(0);
+            comAprobar($this, $c)->assertOk();
+            expect(CarrerasBase::costos([$o]))->toBe([3.0]);
+        }
+    })->with(['una fila', 'dos filas', 'a mano', 'cobrada en otro cierre']);
+
+    it('lo que se lee después: el Master sabe que decide el Admin, el historial no dice que no se paga, y el pedido muestra lo pagado', function () {
+        $o = comDomicilio(3);
+        $c = CarrerasBase::cierre([[$o, 3.0]]);
+        $id = CarrerasBase::carrera($o)->id;
+        Sanctum::actingAs(PedidosBase::rol('Master', 'Master', 9));
+        $c->update(['status' => 'pendiente_revision']);
+        comAnular($this, $o)->assertOk()->assertJsonPath('message', 'Carrera anulada. La agencia ya la cobró: su fila quedó por revisar en el cierre de esa semana, y el Admin decide si se paga.');
+        expect(DB::table('order_activity_logs')->where('description', 'like', 'Carrera anulada%')->value('description'))
+            ->toBe('Carrera anulada (No se hizo). La agencia ya la cobró: en el cierre de esa semana se decide si se paga.');
+        Sanctum::actingAs(User::find(1));
+        comAprobar($this, $c)->assertOk();
+        $this->getJson("/api/orders/{$o->id}/trips")->assertJsonPath('data.trips.0.id', $id)->assertJsonPath('data.trips.0.paid_usd', 3)->assertJsonPath('data.count', 0);
+        Sanctum::actingAs(User::find(9));
+        expect($this->getJson("/api/orders/{$o->id}/trips")->json('data.trips.0'))->not->toHaveKey('paid_usd');
     });
 
     it('volver a procesar el archivo da el mismo caso', function () {
@@ -436,6 +485,18 @@ describe('la venta no reportada que ya se cobró', function () {
         expect(CarrerasBase::carrera($o)->voided_at)->toBeNull()->and(CarrerasBase::ganancias())->toBe([3.0])->and(CarrerasBase::casos($c))->toEqual([[3, 'unmatched', null]])
             ->and($c->expected_total)->toBe(3.0)->and($c->trips_count)->toBe(1)->and($c->status)->toBe('pendiente_revision');
     })->with(['domicilio' => false, 'encomienda' => true]);
+
+    it('«Reabrir» en una pestaña vieja no borra lo aprobado', function () {
+        $o = comDomicilio(3);
+        $c = CarrerasBase::cierre([[$o, 3.0], ['Otro', 1.0]]);
+        $check = comVenta($o);
+        $viejo = $c->rows()->orderBy('position')->first()->discrepancy;
+        app(UnreportedSales::class)->undo($check->id, 1);
+        $this->postJson("/api/delivery/closure-discrepancies/{$viejo->id}/reopen")->assertStatus(422)->assertJsonPath('message', 'Ese caso cambió: recarga la página.');
+        comAprobar($this, $c)->assertOk();
+
+        expect($c->fresh()->final_approved_total)->toBe(4.0);
+    });
 
     it('al deshacer con el cierre ya aprobado: vuelve al pedido, ese cierre no la paga y el historial lo dice', function () {
         $o = comDomicilio(3);

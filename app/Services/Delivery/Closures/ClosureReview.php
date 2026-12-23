@@ -433,6 +433,11 @@ class ClosureReview
         $this->assertEditable($d->closure);
         DB::transaction(function () use ($d, $userId) {
             $this->lock($d->closure_id);
+            // Una pestaña vieja: ese caso ya se comparó otra vez (la carrera se anuló o volvió), o alguien lo reabrió
+            $d = $d->fresh();
+            if (!$d?->is_current || $d->status !== 'resolved') {
+                throw new RuntimeException('Ese caso cambió: recarga la página.');
+            }
             $before = $d->only(['status', 'resolution', 'approved_cost', 'reason']);
             $d->update(['status' => 'open', 'resolution' => null, 'approved_cost' => null, 'resolved_by' => null, 'resolved_at' => null]);
             $d->row->update(['approved_cost' => null]);
@@ -518,6 +523,7 @@ class ClosureReview
         }
         $rows = $this->rowsOf($closure, $tripIds);
         $this->pickAgain($rows, $tripIds);
+        $this->toLiving($closure, $rows);
         foreach ($rows as $row) {
             // La que estuvo anulada valía $0: si volvió, otra vez lo suyo
             $row->update(['expected_cost' => ClosureMatcher::expectedOf($row->trip()->first(), $row->route()->first())]);
@@ -544,6 +550,29 @@ class ClosureReview
             $taken[$trip->id] = $trip->id;
             if ((int) $row->matched_trip_id !== (int) $trip->id) {
                 $row->update(['matched_trip_id' => $trip->id, 'delivery_route_id' => ClosureMatcher::routeOf($trip)?->id]);
+            }
+        }
+    }
+
+    /**
+     * La carrera de una fila se anuló y el pedido tiene otra viva esa semana que nadie cobró: la fila pasa a esa, como al procesar el
+     * archivo con la carrera ya anulada. Las enlazadas a mano no se tocan.
+     */
+    private function toLiving(AgencyWeeklyClosure $closure, Collection $rows): void
+    {
+        $runs = app(CourierRuns::class);
+        $mine = $rows->where('match_status', AgencyClosureRow::MATCHED);
+        $dead = $runs->dead($mine->pluck('matched_trip_id')->map(fn ($id) => (int) $id)->all());
+        foreach ($mine->filter(fn (AgencyClosureRow $r) => $dead->has($r->matched_trip_id))->sortBy('position') as $row) {
+            $free = AgencyTrip::where('order_id', $row->matched_order_id)->where('agency_id', $closure->agency_id)->whereNull('voided_at')
+                ->whereBetween('trip_date', [$closure->period_start->toDateString(), $closure->period_end->toDateString() . ' 23:59:59'])
+                ->orderBy('started_at')->orderBy('id')->get();
+            // La cobra otra fila, de este cierre o de otro, o ya se cobra su viaje de encomiendas
+            $free = $free->reject(fn (AgencyTrip $t) => AgencyClosureRow::whereIn('matched_trip_id', $runs->members([(int) $t->id])->keys()->push((int) $t->id))
+                ->where('is_current', true)->whereIn('match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])->exists());
+            if ($trip = ClosureMatcher::pickRun($row, $free, collect())) {
+                $row->update(['matched_trip_id' => $trip->id, 'delivery_route_id' => ClosureMatcher::routeOf($trip)?->id]);
+                $row->unsetRelations();
             }
         }
     }

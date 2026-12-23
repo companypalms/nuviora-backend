@@ -6,6 +6,8 @@ use App\Models\AgencyCharge;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\CustodyCase;
 use App\Models\User;
+use App\Support\DbRetry;
+use DomainException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -71,12 +73,42 @@ class AgencyCharges
         if (($charge->delivery_check_id ?? null) && \App\Services\Clients\UnreportedSales::closedPieces((int) $charge->id)->isNotEmpty()) {
             throw ValidationException::withMessages(['charge' => 'Ese cobro también cerró la pieza que no volvió (salió del stock con él): no se puede deshacer.']);
         }
-        $charge->update(['status' => 'cancelled', 'closure_id' => null, 'cancelled_at' => now(), 'cancelled_by' => $by, 'cancel_reason' => $reason ? mb_substr($reason, 0, 300) : null]);
-        // CLIENTE (S5): deshacer el cobro de una venta no reportada la vuelve a «por decidir» (y sus carreras vuelven a pagarse)
-        if ($charge->delivery_check_id ?? null) {
-            app(\App\Services\Clients\UnreportedSales::class)->undo((int) $charge->delivery_check_id, $by);
+        // Todo junto o nada: si el cierre de esa semana cambia justo en ese instante, se intenta otra vez, y el cobro no queda deshecho a medias
+        try {
+            retry(3, fn () => $this->cancelNow($charge, $by, $reason), 150, fn (\Throwable $e) => self::retriable($e));
+        } catch (\Throwable $e) {
+            if (!self::retriable($e)) {
+                throw $e;
+            }
+            report($e);
+            throw ValidationException::withMessages(['charge' => 'El cierre de esa semana cambió mientras tanto: intenta otra vez.']);
         }
         $this->resync((int) $charge->agency_id);
+    }
+
+    private static function retriable(\Throwable $e): bool
+    {
+        // Laravel envuelve el choque en DeadlockException cuando la transacción era de adentro
+        return $e instanceof DomainException || DbRetry::isConflict($e) || ($e->getPrevious() && DbRetry::isConflict($e->getPrevious()));
+    }
+
+    private function cancelNow(AgencyCharge $charge, int $by, ?string $reason): void
+    {
+        $sales = ($charge->delivery_check_id ?? null) ? app(\App\Services\Clients\UnreportedSales::class) : null;
+        $closureIds = $sales?->closuresToUndo((int) $charge->delivery_check_id) ?? [];
+        DB::transaction(function () use ($charge, $by, $reason, $sales, $closureIds) {
+            // Primero los cierres (AgencyTrips), después el cobro, que se vuelve a leer
+            if ($closureIds !== []) {
+                AgencyWeeklyClosure::whereIn('id', $closureIds)->orderBy('id')->lockForUpdate()->get(['id']);
+            }
+            $charge->setRawAttributes(AgencyCharge::whereKey($charge->id)->lockForUpdate()->firstOrFail()->getAttributes(), true);
+            if ($charge->status !== 'pending') {
+                throw ValidationException::withMessages(['charge' => $charge->status === 'applied' ? 'Ese descuento ya se hizo: el cierre está pagado.' : 'Ese descuento ya estaba deshecho.']);
+            }
+            $charge->update(['status' => 'cancelled', 'closure_id' => null, 'cancelled_at' => now(), 'cancelled_by' => $by, 'cancel_reason' => $reason ? mb_substr($reason, 0, 300) : null]);
+            // CLIENTE (S5): deshacer el cobro de una venta no reportada la vuelve a «por decidir» (y sus carreras vuelven a pagarse)
+            $sales?->undo((int) $charge->delivery_check_id, $by);
+        });
     }
 
     /**

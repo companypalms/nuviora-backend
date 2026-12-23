@@ -84,6 +84,6 @@ class ClosureShares
             $parts[$id]++;
         }
 
-        return array_map(fn ($c) => $c / 100, $parts);
+        return array_map(fn ($c) => (float) ($c / 100), $parts); // siempre con decimales: 0 / 100 da un entero
     }
 }

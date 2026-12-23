@@ -2,11 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\AgencyClosureRow;
 use App\Models\AgencyTrip;
 use App\Models\Order;
 use App\Services\Agencies\AgencyTrips;
 use App\Services\Agencies\CourierRuns;
+use App\Services\Delivery\Closures\ClosureCosts;
 use App\Support\SchemaCheck;
 use DomainException;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -78,13 +78,12 @@ class AgencyTripController extends Controller
         if ($trip->courier_run !== null) {
             rescue(fn () => $this->runs->sync((int) $trip->agency_id, $date)); // que la pantalla quede bien al momento
         }
-        $toReview = SchemaCheck::hasTable('agency_closure_rows') && $this->runs->dead([(int) $trip->id])->isNotEmpty()
-            && AgencyClosureRow::where('matched_trip_id', $trip->id)->where('is_current', true)->whereHas('discrepancy', fn ($q) => $q->where('status', 'open'))->exists();
+        $who = Auth::user()?->role?->description === 'Admin' ? 'decides' : 'el Admin decide'; // los cierres son solo del Admin
 
         return response()->json([
             'status' => true,
             // La agencia ya la había cobrado en un cierre por revisar
-            'message' => $toReview ? 'Carrera anulada. La agencia ya la cobró: su fila quedó por revisar en el cierre de esa semana, y decides si se paga.' : 'Carrera anulada',
+            'message' => $trips->toReview($trip) ? "Carrera anulada. La agencia ya la cobró: su fila quedó por revisar en el cierre de esa semana, y {$who} si se paga." : 'Carrera anulada',
             'data' => $this->present(collect([$trip->fresh(['order:id,name,courier_shipment', 'agency:id,names', 'deliverer:id,names', 'voider:id,names'])]))[0],
         ]);
     }
@@ -92,7 +91,7 @@ class AgencyTripController extends Controller
     /**
      * Cada carrera, con el viaje de encomiendas en el que va (null = una carrera normal). Solo al Admin: los otros viajes de ese día, a los
      * que la puede pasar (courier_run.others). Una encomienda que todavía no va en ninguno los trae en courier_others.
-     * void_blocked: por qué ya no se puede anular (null = sí se puede).
+     * void_blocked: por qué ya no se puede anular (null = sí se puede). paid_usd (solo al Admin): lo que se le pagó por una anulada.
      */
     private function present(Collection $trips): Collection
     {
@@ -100,17 +99,20 @@ class AgencyTripController extends Controller
         $admin = CourierRuns::ready() && Auth::user()?->role?->description === 'Admin';
 
         $blocked = app(AgencyTrips::class)->blocked($trips);
+        $voided = $trips->whereNotNull('voided_at')->pluck('order_id')->unique()->values()->all();
+        $paid = $voided !== [] && Auth::user()?->role?->description === 'Admin' && SchemaCheck::hasTable('agency_closure_rows') ? ClosureCosts::paidVoided($voided) : collect();
 
-        return $trips->map(function (AgencyTrip $t) use ($runs, $admin, $blocked) {
+        return $trips->map(function (AgencyTrip $t) use ($runs, $admin, $blocked, $paid) {
             $date = $t->trip_date->toDateString();
             $run = $runs[$t->id] ?? null;
+            $extra = ['void_blocked' => $blocked[$t->id] ?? null] + (isset($paid[$t->id]) ? ['paid_usd' => (float) $paid[$t->id]->cost] : []);
             $others = $admin && !$t->voided_at ? array_values(array_filter($this->runs->ofDay((int) $t->agency_id, $date), fn ($r) => $r['number'] !== ($run['number'] ?? null))) : null;
             if ($run) {
-                return $t->toPayload() + ['void_blocked' => $blocked[$t->id] ?? null, 'courier_run' => $run + ['frozen' => $this->runs->frozen((int) $t->agency_id, $date)] + ($others !== null ? ['others' => $others] : [])];
+                return $t->toPayload() + $extra + ['courier_run' => $run + ['frozen' => $this->runs->frozen((int) $t->agency_id, $date)] + ($others !== null ? ['others' => $others] : [])];
             }
             $movable = $others !== null && $t->order?->courier_shipment && !$this->runs->frozen((int) $t->agency_id, $date, (int) $t->id);
 
-            return $t->toPayload() + ['void_blocked' => $blocked[$t->id] ?? null, 'courier_run' => null] + ($movable ? ['courier_others' => $others] : []);
+            return $t->toPayload() + $extra + ['courier_run' => null] + ($movable ? ['courier_others' => $others] : []);
         })->values();
     }
 }
