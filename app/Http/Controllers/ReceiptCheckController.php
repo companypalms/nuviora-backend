@@ -45,7 +45,7 @@ class ReceiptCheckController extends Controller
             'checks' => $checks,
             // revisión de la .234: el freno de la tasa rara dice a cada rol qué hacer (solo el Admin tiene «Aprobar el pago»)
             'delivery_block' => app(ReceiptChecker::class)->deliveryBlockMessage($order, true, Auth::user()?->role?->description),
-            // Efectivo sin validar, regla 101 (dueño, 17/12/2026): pagado solo en dólares y/o bolívares en efectivo. La revisión solo
+            // Efectivo sin validar, regla 103 (dueño, 17/12/2026): pagado solo en dólares y/o bolívares en efectivo. La revisión solo
             // informa (en gris) y no se aprueba; se calcula con los pagos de ahora
             'cash_only' => ReceiptChecker::cashOnly($order),
         ]);
@@ -125,7 +125,7 @@ class ReceiptCheckController extends Controller
 
     private function approveLocked(Order $order, ReceiptCheck $check, array $data)
     {
-        // Regla 101 (efectivo sin validar, dueño 17/12/2026): en un pedido pagado solo en dólares y/o bolívares en efectivo no se
+        // Regla 103 (efectivo sin validar, dueño 17/12/2026): en un pedido pagado solo en dólares y/o bolívares en efectivo no se
         // aprueba nada (no hace falta). Así nunca queda escrita una aprobación que después le sirva a un pago digital
         if (ReceiptChecker::cashOnly($order)) {
             return response()->json(['status' => false, 'message' => 'Es un pedido solo en efectivo: su comprobante no necesita aprobación.'], 422);

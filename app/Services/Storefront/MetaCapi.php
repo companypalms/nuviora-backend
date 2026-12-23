@@ -129,8 +129,9 @@ class MetaCapi
      */
     private function build(StorefrontOrder $front, string $event, ?int $time, ?string $testCode, ?string $eventId = null): ?array
     {
-        $s = StorefrontCatalog::settings();
-        $token = StorefrontCatalog::capiToken();
+        // El formulario por tienda: el píxel y la clave de la tienda con la que entró el pedido
+        $s = StorefrontCatalog::settingsForOrder($front);
+        $token = StorefrontCatalog::capiToken($s);
         if ($token === null || $s['pixel_id'] === '') {
             return null;
         }

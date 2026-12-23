@@ -167,3 +167,82 @@ it('la agencia no ve la lista de usuarios', function () {
     Sanctum::actingAs($this->pyp);
     $this->getJson('/api/users')->assertForbidden();
 });
+
+// La guía de los editores (PLAN-CALIDAD-DE-CREATIVOS, paso 3): en la misma tabla, pero no es un aviso
+describe('La guía encima de la pantalla', function () {
+    beforeEach(function () {
+        DB::table('roles')->insert([['id' => 5, 'description' => 'Editor líder'], ['id' => 6, 'description' => 'Editor de video']]);
+        $this->leader = ($this->make)('Luz', 5);
+        $this->editor = ($this->make)('Eva', 6);
+        $this->deliver = ['guia-entregar-corregir', 'guia-entregar-subir', 'guia-entregar-origen', 'guia-entregar-checklist', 'guia-entregar-boton'];
+    });
+
+    it('el editor tiene la de entregar; el líder, además, la de revisar; los demás, ninguna', function () {
+        Sanctum::actingAs($this->editor);
+        $this->getJson('/api/announcements/guides')->assertOk()->assertExactJson(['status' => true, 'data' => $this->deliver]);
+        Sanctum::actingAs($this->leader);
+        $this->getJson('/api/announcements/guides')->assertOk()
+            ->assertJsonPath('data', [...$this->deliver, 'guia-revisar-avisos', 'guia-revisar-mirar', 'guia-revisar-decidir', 'guia-revisar-puntos', 'guia-revisar-cerrar']);
+        foreach ([$this->admin, $this->seller, $this->pyp] as $user) {
+            Sanctum::actingAs($user);
+            $this->getJson('/api/announcements/guides')->assertForbidden();
+            $this->postJson('/api/announcements/guia-entregar-subir/read')->assertNotFound();
+        }
+    });
+
+    it('cada parada vista no vuelve a salir, solo a esa persona', function () {
+        Sanctum::actingAs($this->editor);
+        $this->postJson('/api/announcements/guia-entregar-subir/read')->assertOk();
+        $this->postJson('/api/announcements/guia-entregar-subir/read')->assertOk();
+        $this->getJson('/api/announcements/guides')->assertJsonPath('data', array_values(array_diff($this->deliver, ['guia-entregar-subir'])));
+        $this->postJson('/api/announcements/guia-revisar-mirar/read')->assertNotFound(); // esa es del líder
+        expect(DB::table('announcement_reads')->count())->toBe(1);
+
+        Sanctum::actingAs($this->leader);
+        $this->getJson('/api/announcements/guides')->assertJsonCount(10, 'data');
+    });
+
+    it('no es un aviso: no sale al entrar ni en la constancia de «Usuarios»', function () {
+        Sanctum::actingAs($this->editor);
+        $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-276-editor', 'novedades-278-editor']);
+        $this->postJson('/api/announcements/guia-entregar-subir/read')->assertOk();
+        Sanctum::actingAs($this->admin);
+        $rows = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
+        expect($rows['Eva']['announcement'])->toMatchArray(['key' => 'novedades-278-editor', 'read_at' => null]);
+    });
+
+    it('las bienvenidas de los editores: cada una para su rol, en orden, una sola vez, con su constancia', function () {
+        foreach ([[$this->editor, 'editor', 'lider'], [$this->leader, 'lider', 'editor']] as [$user, $mine, $other]) {
+            Sanctum::actingAs($user);
+            $this->getJson('/api/announcements/pending')->assertJsonPath('data', ["novedades-276-{$mine}", "novedades-278-{$mine}"]);
+            foreach (['276', '278'] as $n) {
+                $this->postJson("/api/announcements/novedades-{$n}-{$other}/read")->assertNotFound();
+            }
+            $this->postJson("/api/announcements/novedades-276-{$mine}/read")->assertOk();
+            $this->getJson('/api/announcements/pending')->assertJsonPath('data', ["novedades-278-{$mine}"]);
+            $this->postJson("/api/announcements/novedades-278-{$mine}/read")->assertOk();
+            $this->getJson('/api/announcements/pending')->assertJsonPath('data', []);
+        }
+        Sanctum::actingAs($this->admin);
+        $rows = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
+        expect($rows['Eva']['announcement']['read_at_text'])->toBe('15/12 7:10')->and($rows['Luz']['announcement']['read_at_text'])->toBe('15/12 7:10');
+    });
+
+    it('a quien entra a trabajar después no le sale la bienvenida, ni «Todavía no leyó» en «Usuarios»', function () {
+        Carbon::setTestNow('2026-12-30 08:00:00');
+        $new = ($this->make)('Nora', 6);
+        Sanctum::actingAs($new);
+        $this->getJson('/api/announcements/pending')->assertJsonPath('data', []);
+        $this->postJson('/api/announcements/novedades-276-editor/read')->assertNotFound();
+        $this->postJson('/api/announcements/novedades-278-editor/read')->assertNotFound();
+        $this->getJson('/api/announcements/guides')->assertJsonPath('data', $this->deliver); // la guía sí
+        Sanctum::actingAs($this->admin);
+        expect(collect($this->getJson('/api/users')->json('data.data'))->keyBy('names')['Nora']['announcement'])->toBeNull();
+    });
+
+    it('sin la tabla no sale la guía y no da error', function () {
+        Schema::drop('announcement_reads');
+        Sanctum::actingAs($this->editor);
+        $this->getJson('/api/announcements/guides')->assertOk()->assertJsonPath('data', []);
+    });
+});

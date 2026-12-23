@@ -102,6 +102,24 @@ describe('al quedar sin terminar', function () {
         });
     });
 
+    // 2C (revisión): el que llegó al pago (storefront_drafts.payment) no cambia lo que sale hacia n8n: ni el aviso ni la respuesta de
+    // «¿puedo?» llevan la forma de pago. Qué hacer con él lo decide la ficha de n8n del pago (regla 93): hasta entonces, hoy la regla
+    // 93 lo trata como a cualquiera (por eso el interruptor no se prende con el formulario en 2 pasos)
+    it('2C: el que llegó al pago: el aviso a n8n lleva solo el código, el producto y la hora, y «¿puedo?» no trae la forma de pago', function () {
+        Base::prender();
+        $d = Base::borrador(['status' => StorefrontDraft::ABIERTO, 'abandoned_at' => null, 'payment' => 'pago_movil']);
+
+        Artisan::call('tienda:sin-terminar');
+
+        $d->refresh();
+        expect([$d->status, $d->payment])->toBe(['sin_terminar', 'pago_movil']);
+        Http::assertSent(fn (HttpRequest $r) => $r->url() === Base::N8N && $r['event'] === 'storefront.abandoned'
+            && array_keys($r['data']) === ['codigo', 'producto', 'abandonado_at'] && !str_contains(json_encode($r->data()), 'pago_movil'));
+        $ask = st5bAsk($this, $d)->assertOk();
+        expect($ask->json())->not->toHaveKey('payment')
+            ->and($ask->getContent())->not->toContain('pago_movil');
+    });
+
     it('1 de cada 5 le toca el grupo sin mensajes (por su código): no recibe nada y no se avisa a n8n', function () {
         Base::prender();
         $d = Base::borrador(['status' => StorefrontDraft::ABIERTO, 'abandoned_at' => null, 'code' => Base::codigo(true)]);
@@ -228,7 +246,7 @@ describe('las 11 razones (la primera que pega es el motivo)', function () {
         expect(st5bWhy($d, 2))->toBeNull();
 
         // otro formulario del mismo teléfono (otro producto) que ya tuvo su tanda hace menos de 7 días
-        $this->travelBack();
+        Carbon::setTestNow('2026-12-15 10:00:00'); // no travelBack: vuelve al reloj de verdad, y desde el 22/12/2026 ya pasaron los 7 días
         $e = Base::borrador(['code' => Base::codigo(false, 300)]);
         expect(st5bWhy($e, 1))->toBe('tanda_reciente');
 
@@ -241,6 +259,7 @@ describe('las 11 razones (la primera que pega es el motivo)', function () {
     });
 
     it('6. no hay stock para su ciudad (ni la oferta más chica); un producto en testeo con «dejar pedir igual» sí', function () {
+        StorefrontCatalog::saveSettings(['never_sold_out' => false]); // lo de antes (dueño, 22/12/2026: nunca «Agotado»)
         DB::table('inventories')->where('warehouse_id', 120)->update(['quantity' => 0]);
         $d = Base::borrador();
         expect(st5bWhy($d))->toBe('sin_stock');
@@ -256,6 +275,37 @@ describe('las 11 razones (la primera que pega es el motivo)', function () {
 
         StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
         expect(st5bWhy($d))->toBeNull();
+    });
+
+    it('6. nunca «Agotado» (dueño, 22/12/2026): en una ciudad con delivery siempre puede pedir, aunque no haya en ninguna parte', function () {
+        DB::table('inventories')->update(['quantity' => 0]);
+        expect(st5bWhy(Base::borrador()))->toBeNull()
+            // sin elegir lugar todavía: elige una de sus ciudades
+            ->and(st5bWhy(Base::borrador(['city_id' => null, 'phone_last10' => '4141111111', 'phone' => '+584141111111', 'code' => Base::codigo(false, 100)])))->toBeNull();
+
+        // donde este producto no se vende (o sin agencia), no
+        $lara = Base::borrador(['city_id' => 4, 'phone_last10' => '4142222222', 'phone' => '+584142222222', 'code' => Base::codigo(false, 200)]);
+        expect(st5bWhy($lara))->toBe('sin_stock');
+    });
+
+    it('6. nunca «Agotado»: el resto del país, si alguna de las ciudades que mandan encomiendas alcanza para la oferta más chica', function () {
+        StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 1, 'courier_city_ids' => [2]]);
+        DB::table('inventories')->where('warehouse_id', 120)->update(['quantity' => 0]);
+        $d = Base::borrador(['city_id' => null, 'state' => 'Zulia']);
+        expect(st5bWhy($d))->toBeNull(); // sale de Carabobo
+
+        StorefrontCatalog::saveSettings(['never_sold_out' => false]); // apagado: solo la de siempre
+        expect(st5bWhy($d))->toBe('sin_stock');
+
+        StorefrontCatalog::saveSettings(['never_sold_out' => true]);
+        DB::table('inventories')->where('warehouse_id', 121)->update(['quantity' => 0]);
+        expect(st5bWhy($d))->toBe('sin_stock'); // ninguna alcanza: no se le puede mandar
+    });
+
+    it('nunca «Agotado»: los mensajes no prometen pagar al recibir (a quien le toca encomienda paga antes) ni dicen agotado', function () {
+        foreach ([...array_column(AbandonedMessages::TEMPLATES, 'text'), \App\Services\StoreChat\StoreChatWhatsapp::TEXT] as $text) {
+            expect(mb_strtolower($text))->not->toContain('recib')->not->toContain('pag')->not->toContain('agot');
+        }
     });
 
     it('7. el formulario (o «Guardar el formulario sin terminar») ya no está prendido para ese producto', function () {

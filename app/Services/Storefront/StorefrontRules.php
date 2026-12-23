@@ -22,10 +22,19 @@ namespace App\Services\Storefront;
  *
  * Lo agotado se ve y se cuenta (dueño, 14/12/2026: inventario-18 y negocio-7): su interruptor (show_sold_out, prendido de
  * entrada) y los textos de lo agotado que se puede tocar. Quién cuenta y cuándo: StorefrontSoldOut.
+ *
+ * Nunca «Agotado» (dueño, 22/12/2026: «no debería aparecer agotado el producto, pues nunca»): con «Nunca decir «Agotado»»
+ * (never_sold_out, prendido de entrada), el formulario ofrece siempre lo que sí se puede: a domicilio si su ciudad alcanza;
+ * encomienda pagada antes, si alcanza otra ciudad que manda encomiendas (courier_city_ids); y si no, a domicilio solo al recibir,
+ * y el pedido entra a «Sin Stock». La regla es una sola (deliveryMode y bestOrigin) y la usan la configuración, el pedido y la
+ * revisión; la página hace la misma cuenta con lo que recibe. Apagado, todo como antes (lo agotado de arriba).
  */
 final class StorefrontRules
 {
     public const SETTING = 'storefront_form';
+
+    /** El formulario por tienda: las otras tiendas van en su propia fila, que una versión anterior no conoce y por eso no borra. */
+    public const STORES_SETTING = 'storefront_stores';
 
     public const CONTENT_FORMATS = ['shopify' => 'shopify_{REGION}_{producto}_{variante}', 'product' => '{producto}', 'variant' => '{variante}'];
 
@@ -89,7 +98,7 @@ final class StorefrontRules
         'capi_test_code' => '', 'content_id_format' => 'shopify', 'content_region' => 'VE', 'send_initiate' => true, 'send_pageview' => false,
         'daily_max' => 500, 'prepaid_enabled' => false, 'advisor_enabled' => false, 'courier_enabled' => false, 'courier_companies' => self::COURIERS,
         'courier_origin_city_id' => null, 'courier_dropoff' => ['MRW' => '', 'Zoom' => ''], 'whatsapp_message_prepaid' => self::WHATSAPP_PREPAID,
-        'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null,
+        'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null, 'courier_fee_by_company' => [],
         // .242 (negocio-1): un producto «En testeo» sin stock se pide igual (al recibir), prendido de entrada; y el tope por
         // hora de una misma conexión (tienda-5), para subirlo sin versión nueva si «Técnico» muestra frenados
         'testing_no_stock' => true, 'ip_hour_max' => 20,
@@ -97,6 +106,9 @@ final class StorefrontRules
         'offers_by_city' => true,
         // Lo agotado se ve y se cuenta (dueño, 14/12/2026): «Mostrar lo agotado y contar a quien lo quiso», prendido de entrada
         'show_sold_out' => true,
+        // Nunca «Agotado» (dueño, 22/12/2026): prendido de entrada; y las ciudades con «Puede mandar encomiendas» (null = solo
+        // la de siempre, courier_origin_city_id)
+        'never_sold_out' => true, 'courier_city_ids' => null,
         // El formulario sin terminar (5A): «Guardar el formulario sin terminar», apagado de entrada
         'abandoned_on' => false,
         // El formulario sin terminar (5B): «Escribirle por WhatsApp (n8n)», apagado de entrada (no se prende sin las 2 plantillas
@@ -104,7 +116,14 @@ final class StorefrontRules
         // por cada mensaje de marketing (USD, lo pone el dueño de su factura; vacío = no se inventa el costo); el grupo sin
         // mensajes (1 de cada 5 hasta juntar 50); el freno que lo apagó solo; y el día en que el veredicto quedó listo
         'abandoned_whatsapp_on' => false, 'abandoned_whatsapp_since' => null, 'abandoned_daily_max' => 100, 'abandoned_price_usd' => null,
-        'abandoned_control' => true, 'abandoned_brake' => null, 'abandoned_verdict_at' => null];
+        'abandoned_control' => true, 'abandoned_brake' => null, 'abandoned_verdict_at' => null,
+        // El formulario por tienda (dueño, 22/12/2026): las otras tiendas, cada una con sus productos, su píxel, su clave (cifrada)
+        // y su código de prueba; un producto que no está en ninguna sigue con «Tu tienda». past_shops: las que fueron otra tienda y
+        // se quitaron (lo lleva el sistema): sus pedidos no mandan nada a Meta, para no caer en el píxel de otra
+        'stores' => [], 'past_shops' => []];
+
+    /** El formulario por tienda: cuántas tiendas más, además de «Tu tienda». */
+    public const STORES_MAX = 3;
 
     /** El formulario sin terminar (5A): tantos minutos sin tocar el formulario y sin pedido = «sin terminar». */
     public const ABANDONED_MINUTES = 15;
@@ -151,6 +170,13 @@ final class StorefrontRules
     public const SOLD_OUT_TEXTS = ['size_sold_out_msg', 'where_sold_out', 'where_sold_out_msg', 'where_sold_out_courier', 'courier_sold_out', 'courier_sold_out_msg'];
 
     /**
+     * Nunca «Agotado» (dueño, 22/12/2026): los textos que usa la página con never_sold_out. Ninguno dice que algo se agotó ni por
+     * qué cambió la entrega.
+     */
+    public const NEVER_SOLD_OUT_TEXTS = ['courier_city_notice', 'courier_changed_offer', 'courier_changed_size', 'courier_state_label', 'courier_state_placeholder',
+        'size_not_shipped', 'stock_changed', 'stock_retry', 'courier_gone', 'extra_gone', 'pay_seen'];
+
+    /**
      * Los textos del formulario de Releasit del dueño (captura del 19/11); cada producto puede cambiar los suyos.
      * `.169` (dueño, 2026-11-21): en pasos numerados (la oferta solo si hay varias); primero sus datos y su estado o ciudad,
      * y según eso la entrega y el pago: en las ciudades con delivery, pagar al recibir o ahora; en el resto del país, por
@@ -158,11 +184,13 @@ final class StorefrontRules
      */
     public const TEXTS = [
         'title' => 'PIDE EL TUYO Y PAGA AL RECIBIRLO 👇',
+        'title_courier' => 'PIDE EL TUYO CON ENVÍO GRATIS 👇',
         'step_offer' => 'Elige tu oferta',
         'step_data' => 'Tus datos',
         'step_delivery' => 'Entrega y pago',
         'step_confirm' => 'Confirma tu pedido',
         'size_label' => 'Talla',
+        'size_placeholder' => 'Elige tu talla',
         'size_sold_out' => 'Agotada',
         // Lo agotado se ve y se cuenta (dueño, 14/12/2026): lo que no alcanza ni para la oferta más chica sale «Agotada» o
         // «Agotado» y se puede tocar: no queda elegido, se le dice y se cuenta para el plan de compras (nunca cuánto stock hay)
@@ -182,55 +210,85 @@ final class StorefrontRules
         'offer_changed_size' => 'En talla {talla} hoy tenemos «{oferta}»: ya la elegimos por ti. Con otra talla puede haber más.',
         'size_not_here' => 'La talla {talla} se agotó en {lugar}: elige otra.',
         'place_courier' => 'envío por MRW o Zoom',
+        // Nunca «Agotado» (dueño, 22/12/2026): su ciudad tiene delivery, pero hoy su pedido va por encomienda. Se le dice antes de
+        // pagar (courier_city_notice) y, si cambió por la oferta o la talla que tocó, también (courier_changed_*)
+        'courier_city_notice' => '📦 En {ciudad} lo recibes con envío gratis por MRW o Zoom y lo retiras en la oficina que elijas. Pagas tu pedido antes del envío.',
+        'courier_changed_offer' => 'Con «{oferta}» tu envío es gratis por MRW o Zoom. Pagas tu pedido antes del envío.',
+        'courier_changed_size' => 'Con la talla {talla} tu envío es gratis por MRW o Zoom. Pagas tu pedido antes del envío.',
+        // si de su ciudad no se sabe el estado, se le pide antes de la oficina
+        'courier_state_label' => 'Tu estado',
+        'courier_state_placeholder' => 'Elige tu estado',
+        // resto del país: la talla que eligió no se puede enviar (se borra) y, al confirmar, ya no hay cómo enviarlo
+        'size_not_shipped' => 'La talla {talla} no la podemos enviar por MRW o Zoom por ahora: elige otra.',
+        'courier_gone' => 'Por ahora no podemos enviar este pedido a ese lugar. Si puedes recibirlo en otra ciudad, elígela aquí.',
+        'courier_try_city' => '¿Prefieres recibirlo en tu casa? En {ciudad} te lo llevamos gratis.',
+        'courier_try_city_button' => 'Recibirlo en mi dirección',
+        // al confirmar (o antes de pagar) cambió lo que se puede: ve la opción que sigue y vuelve a tocar el botón (stock_changed); si
+        // para él todo sigue igual, stock_retry
+        'stock_changed' => 'Actualizamos la entrega de tu pedido. Revísala y toca el botón para continuar.',
+        'stock_retry' => 'No pudimos confirmar tu pedido. Revisa tu entrega y tu forma de pago, y toca otra vez el botón.',
+        'extra_gone' => 'Tu pedido va sin {extra} y tu total ya está actualizado. Toca otra vez el botón para continuar.',
+        // ya vio la cuenta para pagar (o subió su foto) y cambió a algo que solo se paga al recibir: que no pague dos veces
+        'pay_seen' => 'Este pedido se paga al recibir. Si ya hiciste el pago móvil, vuelve a lo que habías elegido o escríbenos antes de confirmar.',
+        'pay_not_now' => 'Esa forma de pago no está disponible en este momento. Revisa cómo quedó tu pago y toca el botón para continuar.',
+        'pay_not_now_paid' => 'No pudimos registrar tu pago desde esta página. No pagues otra vez: escríbenos por WhatsApp con tu comprobante y te ayudamos.',
         'name_label' => 'Nombre y apellido',
         'name_placeholder' => 'Nombre completo',
-        'phone_label' => 'Número de contacto',
-        'phone_placeholder' => 'Ingrese su WhatsApp',
-        'where_label' => 'Estado o ciudad donde lo recibes',
+        'phone_label' => 'Tu WhatsApp',
+        'phone_placeholder' => 'Ej.: 0412 1234567',
+        'phone_hint' => 'Por aquí te escribimos sobre tu pedido.',
+        'where_label' => '¿Dónde quieres recibirlo?',
         'where_placeholder' => 'Elige tu estado o ciudad',
         'where_group_cod' => 'Delivery a domicilio',
         'where_group_courier' => 'Resto del país (envío por MRW o Zoom)',
-        'delivery_wait' => 'Elige tu estado o ciudad para ver cómo te llega tu pedido.',
+        'delivery_wait' => 'Dinos dónde quieres recibirlo y preparamos tu entrega.',
+        'delivery_wait_title' => 'Tu envío es gratis',
         'cod_notice' => '🚚 Te lo llevamos gratis a tu dirección en {ciudad}.',
-        'address_label' => 'Dirección de entrega (sea detallado)',
-        'address_placeholder' => 'Urbanización, residencia, calle, etc.',
+        'address_label' => 'Dirección de entrega',
+        'address_placeholder' => 'Urbanización, calle, casa o apto.',
         'reference_placeholder' => 'Puntos de referencia',
         'pay_label' => '¿Cómo quieres pagar?',
+        'pay_label_one' => 'Así pagas tu pedido',
         'pay_cod' => 'Pagar al recibir',
         'pay_cod_note' => 'Pagas cuando te llegue el pedido.',
         'pay_now' => 'Pagar ahora con pago móvil',
-        'pay_now_note' => 'Más fácil de coordinar: si no vas a estar, lo dejamos en vigilancia o con quien nos digas.',
-        'courier_notice' => 'Nuestro delivery es en {ciudades}. A {estado} te lo enviamos por MRW o Zoom, con envío gratis, y se paga por adelantado.',
-        'courier_company_label' => 'Empresa de envío',
+        'pay_now_note' => 'Al recibir no pagas nada más. Si no vas a estar, lo dejamos en vigilancia o con quien nos digas.',
+        'courier_notice' => '📦 A {estado} te lo enviamos gratis por MRW o Zoom y lo retiras en la oficina que elijas. Pagas tu pedido antes del envío.',
+        'courier_company_label' => 'Elige la empresa que prefieras',
         'courier_free' => 'Envío gratis',
-        'courier_office_label' => 'Agencia {empresa} donde retiras',
-        'courier_office_placeholder' => 'Elige la agencia',
-        'courier_office_hint' => '¿No ves tu ciudad? Elige la agencia más cercana a ti.',
-        'courier_office_none' => 'No hay agencias de {empresa} en {estado}: elige la más cercana a ti.',
-        'courier_office_all' => 'Ver agencias de otros estados',
-        'courier_office_missing' => 'No encuentro mi agencia',
-        'courier_office_text_placeholder' => 'Escribe la agencia y la ciudad',
-        'courier_id_label' => 'Cédula de quien retira',
+        'courier_office_label' => 'Oficina {empresa} donde retiras',
+        'courier_office_placeholder' => 'Elige tu oficina',
+        'courier_office_hint' => '¿No ves tu ciudad? Elige la oficina que te quede más cerca.',
+        'courier_office_none' => 'En {estado} no hay oficinas de {empresa}. Elige la que te quede más cerca.',
+        'courier_office_all' => 'Ver oficinas de otros estados',
+        'courier_office_missing' => 'No encuentro mi oficina',
+        'courier_office_text_placeholder' => 'Escribe la oficina y la ciudad',
+        'courier_office_loading' => 'Buscando las oficinas…',
+        'courier_id_label' => 'Cédula de quien retira (para la guía de envío)',
         'courier_id_placeholder' => 'V-12345678',
         'courier_other' => '¿Retira otra persona?',
         'courier_name_label' => 'Nombre de quien retira',
         'courier_phone_label' => 'Teléfono de quien retira',
         'pay_courier_now' => 'Pagar ahora con pago móvil',
-        'pay_courier_now_note' => 'Pagas aquí mismo y nos envías la foto del comprobante.',
-        'pay_advisor' => 'Hacer el pago con una asesora',
-        'pay_advisor_note' => 'Una asesora te escribe por WhatsApp, le haces el pago móvil y te confirma el envío.',
+        'pay_courier_now_note' => 'Pagas desde la app de tu banco y subes aquí el comprobante.',
+        'pay_advisor' => 'Pagar con ayuda de una asesora',
+        'pay_advisor_note' => 'Una asesora te acompaña por WhatsApp con tu pago móvil y te confirma el envío.',
         'pm_title' => 'Datos para tu pago móvil',
         'pm_amount' => 'Monto exacto a pagar',
         'pm_copy' => 'Copiar',
         'pm_copied' => 'Copiado',
         'pm_loading' => 'Cargando los datos del pago…',
-        'pm_error' => 'No pudimos cargar los datos del pago. Inténtalo de nuevo en un momento.',
+        'pm_error' => 'No pudimos mostrar los datos para pagar. Tu pedido sigue aquí: toca «Intentar de nuevo».',
+        'pm_retry' => 'Intentar de nuevo',
         'receipt_label' => 'Foto del comprobante de pago',
         'receipt_button' => 'Subir foto del comprobante',
         'receipt_change' => 'Cambiar foto',
+        'receipt_loading' => 'Preparando tu foto…',
+        'receipt_ready' => 'Tu foto está lista',
         'receipt_note' => 'Nuestro equipo valida cada pago antes de enviar tu pedido.',
         'subtotal' => 'Subtotal',
         'delivery' => 'Delivery',
+        'shipping_start' => 'Envío',
         'courier_shipping' => 'Envío por encomienda',
         'shipping_price' => 'Gratis',
         'total' => 'Total',
@@ -242,37 +300,163 @@ final class StorefrontRules
         'button' => 'CONFIRMAR PEDIDO',
         'button_note' => 'PAGAR AL RECIBIR',
         'button_note_prepaid' => 'YA PAGUÉ · ENVIAR COMPROBANTE',
-        'button_note_advisor' => 'HABLAR CON UNA ASESORA',
-        'footnote' => '* Nuestro equipo te atenderá por WhatsApp para finalizar el envío.',
+        'button_note_advisor' => 'UNA ASESORA TE AYUDA A PAGAR',
+        'footnote' => 'Te atendemos por WhatsApp',
         'saving' => 'Ahorras {ahorro}',
         'thanks_title' => '¡Listo! Recibimos tu pedido {pedido}',
         'thanks_text' => 'Ahora te llevamos a WhatsApp: envía el mensaje para confirmar tu pedido.',
+        'thanks_text_plain' => 'Gracias por tu confianza. Nuestro equipo te contactará para coordinar la entrega.',
         'thanks_prepaid_title' => '¡Listo! Recibimos tu pedido {pedido} y tu comprobante',
-        'thanks_prepaid_open' => 'Estamos validando tu pago. En unos minutos te llegará un WhatsApp de confirmación.',
+        'thanks_prepaid_open' => 'Estamos validando tu pago. Apenas lo confirmemos, te escribimos por WhatsApp.',
         'thanks_prepaid_closed' => 'Gracias por tu confianza. Nuestro horario de atención es {horario}. {cuando}, una asesora validará tu pago y procederá con tu envío. Te escribiremos por WhatsApp.',
-        'thanks_advisor' => 'Una asesora te escribirá por WhatsApp para hacer tu pago móvil y confirmar tu envío.',
-        'thanks_go_whatsapp' => 'Ahora te llevamos a WhatsApp: envía el mensaje para que podamos escribirte.',
+        'thanks_advisor' => 'Te escribiremos por WhatsApp: respóndenos ahí y una asesora te acompaña con tu pago móvil y confirma tu envío.',
+        'thanks_advisor_closed' => 'Tu pedido ya quedó registrado. {cuando}, te escribimos por WhatsApp y una asesora te acompaña con tu pago móvil.',
+        'thanks_go_whatsapp' => 'Ahora te llevamos a WhatsApp con tu mensaje ya escrito. Envíalo y seguimos contigo por ahí.',
         'thanks_button' => 'Enviar mensaje por WhatsApp',
-        'repeat_text' => 'Ya tenemos tu pedido {pedido}: no hace falta enviarlo otra vez.',
+        'repeat_text' => 'Tu pedido {pedido} ya está registrado. No tienes que hacerlo ni pagarlo dos veces.',
+        'repeat_done_text' => 'Todo está bien: ya tenemos tu pedido {pedido} y no se duplicó. Si aún no nos has escrito, envíanos el mensaje por WhatsApp.',
         // .242 (tienda-4): lo volvió a enviar con algo distinto (la foto de su pago, otra oferta, otro lugar…)
         'repeat_changed_text' => 'Ya tenemos tu pedido {pedido}. Guardamos lo que cambiaste y una asesora lo confirma contigo por WhatsApp.',
         // .242 (tienda-5): quien ya pagó con pago móvil nunca pasa a Releasit: el formulario se queda con sus datos y su
         // foto y, si sigue sin enviarse, le da el número de «Tu WhatsApp» con sus datos ya escritos
-        'send_failed' => 'No se pudo enviar: revisa tu conexión y toca otra vez.',
-        'send_busy' => 'Estamos recibiendo muchos pedidos desde tu conexión. Espera unos minutos y toca otra vez.',
-        'send_contact' => '¿No se envía? Escríbenos por WhatsApp al {numero} y mándanos la foto de tu comprobante con los datos de tu pedido.',
-        'send_contact_button' => 'Enviar mis datos por WhatsApp',
+        'send_failed' => 'Tu pedido todavía no se confirmó. Tus datos siguen aquí: revisa tu conexión y toca otra vez el botón.',
+        'send_failed_paid' => 'Tu pedido todavía no se confirmó. No pagues otra vez: tu foto y tus datos siguen aquí. Revisa tu conexión y toca otra vez el botón.',
+        'send_busy' => 'Estamos recibiendo muchos pedidos a la vez. Tus datos siguen aquí: espera unos minutos y toca otra vez el botón.',
+        'send_contact' => '¿Te ayudamos? Escríbenos por WhatsApp al {numero}: tus datos ya van escritos. Si ya pagaste, agrega la foto de tu comprobante.',
+        'send_contact_button' => 'Escribir por WhatsApp',
         'send_contact_message' => '*Mi pedido no se pudo enviar desde la página* Hola, soy {nombre} ({telefono}). Quiero {oferta}{talla}. Entrega: {entrega}. Ya hice el pago móvil de {monto}: te envío la foto del comprobante.',
+        'send_contact_message_check' => 'Hola, soy {nombre} ({telefono}). Necesito ayuda con mi pedido: {oferta}{talla}. Entrega: {entrega}. Total: {monto}.',
         'error_required' => 'Completa este dato',
-        'error_phone' => 'Escribe un número de WhatsApp de Venezuela (0414, 0424, 0412, 0416, 0426 o 0422)',
-        'error_where' => 'Elige tu estado o ciudad',
+        'error_size' => 'Elige tu talla',
+        'error_name' => 'Escribe tu nombre y apellido',
+        'error_address' => 'Escribe tu calle y casa o edificio, para llegar sin problemas',
+        'error_phone' => 'Revisa tu WhatsApp. Escríbelo así: 0414 1234567',
+        'error_where' => 'Dinos dónde quieres recibirlo',
+        'error_state' => 'Elige tu estado para mostrarte las oficinas cercanas',
+        'error_company' => 'Elige la empresa que te lo enviará',
         'error_receipt' => 'Sube la foto del comprobante de tu pago',
-        'error_id' => 'Escribe la cédula (solo números, por ejemplo V-12345678)',
-        'error_office' => 'Elige la agencia donde retiras',
+        'error_id' => 'Escribe la cédula de quien retira. Por ejemplo: V-12345678',
+        'error_office' => 'Elige la oficina donde retiras',
         'error_stock' => 'Se nos acaba de agotar en {ciudad}. Elige otra opción.',
         // La venta extra se agotó (o se apagó) mientras llenaba: se la quitamos y vuelve a tocar el botón
-        'error_extra' => 'Se nos acaba de agotar {extra}. Lo quitamos de tu pedido: toca otra vez «CONFIRMAR PEDIDO».',
+        'error_extra' => '{extra} ya no está disponible. Lo quitamos de tu pedido y de tu total: toca otra vez el botón para continuar.',
+        // El formulario en 2 pasos (2B, dueño 21/12/2026: «Paso 1… llena… todos sus datos… Paso 2, realiza el respectivo pago…
+        // siempre debemos generar confianza y seguridad al cliente»). Solo para quien paga por adelantado con pago móvil: en el paso
+        // 1, «CONTINUAR AL PAGO»; en el 2, lo de su pedido, el monto, la cuenta, los pasos para pagar, la foto y el teléfono desde
+        // donde pagó. Solo bolívares; nunca la IA ni promesas que no son («Nuestro equipo valida cada pago…» es receipt_note)
+        'step_pay' => 'Realiza tu pago',
+        'continue_button' => 'CONTINUAR AL PAGO',
+        'continue_note' => 'Todavía no pagas nada. En el siguiente paso ves los datos y pagas desde tu banco.',
+        'continue_checking' => 'Revisando tu pedido…',
+        'back_button' => 'Cambiar mis datos',
+        'pay_summary' => 'Tu pedido: {oferta}{talla}',
+        'pay_summary_where' => 'Lo recibes en: {lugar}',
+        'pay_step_1' => 'Copia los datos y haz el pago móvil desde la app de tu banco.',
+        'pay_step_2' => 'Cuando termines, vuelve a esta página: tus datos te esperan aquí.',
+        'pay_step_3' => 'Sube la foto del comprobante y confirma tu pedido.',
+        'pay_back' => 'Qué bueno que volviste. Tus datos siguen aquí. Si ya pagaste, no pagues otra vez: sube tu comprobante y confirma tu pedido.',
+        'payer_phone_label' => 'Teléfono desde donde pagaste (para ubicar tu pago)',
+        'payer_phone_placeholder' => 'Ej.: 0414 1234567',
+        'payer_phone_same' => 'Es mi mismo WhatsApp',
+        'error_payer_phone' => 'Escribe el teléfono desde donde hiciste el pago móvil (por ejemplo 0414 1234567)',
+        'error_receipt_file' => 'No pudimos usar ese archivo. Sube una foto o una captura de pantalla del comprobante.',
+        // El B3 (PLAN-PAGO-ANTICIPADO-LISTO): el total cambió después de subir la foto: no se envía hasta volver a lo que pagó o
+        // subir la foto del monto nuevo; y el botón dice «Enviando…» mientras envía
+        'pay_amount_changed' => 'Tu comprobante es de {pagado} y tu pedido ahora suma {ahora}. No pagues dos veces: vuelve a lo que habías elegido o, si ya pagaste {ahora}, cambia la foto.',
+        'button_sending' => 'Enviando…',
+        // Volvió del banco (la página se recargó) y el monto ya no es el que vio (cambió la tasa de la landing o la oferta)
+        'pay_amount_moved' => 'El monto a pagar se actualizó: ahora es {ahora}. Si ya pagaste {antes}, sube ese comprobante y te escribimos por WhatsApp si falta algo.',
+        // Subió la foto de su pago y después eligió pagar al recibir o con una asesora: esa foto no se enviaría
+        'pay_receipt_kept' => 'Ya subiste la foto de tu pago móvil. Si ya pagaste, elige pagar ahora con pago móvil para enviarla con tu pedido.',
+        // Lo envió hace más de 30 minutos y no le llegó la respuesta: no se envía otra vez (sería otro pedido); el WhatsApp de la regla 83
+        'pay_maybe_sent' => 'Puede que tu pedido ya haya entrado. Para no hacerlo dos veces, escríbenos por WhatsApp y te decimos si ya lo tenemos.',
+        // La cuenta, «Copiar todos» y «Qué pasa después» (dueño, 22/12/2026: «que tenga la opción de copiar todos los datos»; «el
+        // cliente debe saber qué va a pasar después de subir el comprobante»). En los dos estilos. Nada que no sea cierto: la
+        // encomienda no se «lleva», se retira; y al recibir no se habla de comprobante
+        'pay_total' => 'Total a pagar',
+        'copy_all' => 'Copiar todos los datos',
+        'copy_failed' => 'Tu teléfono no dejó copiar. Los datos están aquí: mantén presionado cada uno para copiarlo.',
+        'next_title' => 'Qué pasa después',
+        'next_receipt' => 'Recibimos tu comprobante',
+        'next_receipt_note' => 'Te damos el número de tu pedido.',
+        'next_check' => 'Nuestro equipo valida tu pago',
+        'next_check_note' => 'Te lo confirmamos por WhatsApp.',
+        // volvió del banco y el monto ya era otro: no se sabe cuál pagó
+        'next_check_moved' => 'Te lo confirmamos por WhatsApp. Si falta algo, te escribimos.',
+        'next_home' => 'Te llevamos tu pedido',
+        'next_home_note' => 'Te pediremos tu ubicación por WhatsApp. Al recibir no pagas nada más.',
+        'next_courier' => 'Enviamos tu pedido por {empresa}',
+        'next_courier_note' => 'Te mandamos la foto de la guía por WhatsApp y lo retiras en la oficina que elegiste.',
+        'done_receipt' => 'Comprobante recibido',
+        'done_receipt_note' => '{monto} por pago móvil.',
+        'done_order' => 'Pedido recibido',
+        'done_order_note' => 'Tu número de pedido es {pedido}.',
+        'done_confirm' => 'Confirmas por WhatsApp',
+        'done_confirm_note' => 'El mensaje ya va escrito: solo tienes que enviarlo.',
+        'done_home_note' => 'Pagas cuando lo recibes.',
+        // El estilo «Profesional» (dueño, 22/12/2026: «debe parecer algo de una marca profesional»): los suyos, sin emoji ni
+        // mayúsculas. Los que tienen uno de siempre que dice lo mismo toman el que cambió el dueño (PRO_FROM)
+        'pro_title' => 'Completa tu pedido',
+        'pro_sub' => 'Delivery gratis. Tú eliges cómo pagar.',
+        'pro_sub_start' => 'Envío gratis a toda Venezuela.',
+        'pro_sub_start_cities' => 'Envío gratis a toda Venezuela. Pagas al recibir en {ciudades}.',
+        'pro_sub_cod' => 'Delivery gratis. Pagas al recibir.',
+        'pro_sub_courier' => 'Envío gratis por {empresa}. Pagas tu pedido antes del envío.',
+        'pro_guarantee' => '',
+        'pro_support' => 'Te atendemos por WhatsApp',
+        'pro_no_charge' => 'Todavía no pagas nada: primero ves los datos',
+        'pro_continue' => 'Continuar al pago',
+        'pro_button' => 'Confirmar mi pedido',
+        'pro_button_cod' => 'Pagas al recibir',
+        'pro_button_advisor' => 'Una asesora te ayuda a pagar',
+        'pro_phone_label' => 'Tu WhatsApp',
+        'pro_phone_placeholder' => '0412 000 0000',
+        'pro_where_label' => '¿Dónde quieres recibirlo?',
+        'pro_address_label' => 'Dirección',
+        'pro_address_placeholder' => 'Urbanización, calle y casa',
+        'pro_reference_label' => 'Punto de referencia',
+        'pro_reference_placeholder' => 'Por ejemplo, frente a la plaza',
+        'pro_pay_cod' => 'Al recibir',
+        'pro_pay_cod_note' => 'Pagas cuando te lo entreguen',
+        'pro_pay_now' => 'Pago móvil ahora',
+        'pro_pay_now_note' => 'Al recibir no pagas nada más',
+        'pro_express' => 'Delivery Express',
+        'pro_express_note' => 'Tu pedido sale primero',
+        'pro_step_pay' => 'Tu pago',
+        'pro_pay_title' => 'Realiza tu pago móvil',
+        'pro_copy_title' => 'Copia los datos y paga desde tu banco',
+        'pro_photo_title' => 'Sube tu comprobante',
+        'pro_photo' => 'Elegir la foto',
+        'pro_photo_note' => 'La captura que te dio tu banco',
+        'pro_thanks_title' => 'Recibimos tu pedido',
+        'pro_thanks_prepaid_title' => 'Recibimos tu pedido y tu comprobante',
+        'pro_thanks_order' => 'Pedido {pedido}',
+        'pro_thanks_check' => 'Estamos validando tu pago',
+        'pro_thanks_check_note' => 'Apenas lo confirmemos, te escribimos por WhatsApp.',
     ];
+
+    /** El estilo del formulario de cada producto (dueño, 22/12/2026): el de siempre o el «Profesional». */
+    public const STYLES = ['classic', 'pro'];
+
+    /** Los productos con el estilo «Profesional»: {"<id>": "pro"}, en su propia fila de ajustes (sin migración). Falta = el de siempre. */
+    public const STYLES_SETTING = 'storefront_styles';
+
+    /** Los textos que se pueden dejar vacíos a propósito: esa línea no sale (los demás, vacíos, vuelven al de siempre). */
+    public const OPTIONAL_TEXTS = ['pro_sub', 'pro_guarantee', 'pro_support'];
+
+    /**
+     * «Profesional»: el texto de siempre que dice lo mismo. Si el dueño lo cambió en ese producto y no tocó el de «Profesional», se
+     * respeta el suyo. El título no (el suyo suele ser el de la oferta, con mayúsculas y emoji): tiene su propio campo.
+     */
+    public const PRO_FROM = ['pro_support' => 'footnote', 'pro_no_charge' => 'continue_note', 'pro_continue' => 'continue_button', 'pro_button' => 'button',
+        'pro_button_cod' => 'button_note', 'pro_button_advisor' => 'button_note_advisor', 'pro_phone_label' => 'phone_label',
+        'pro_phone_placeholder' => 'phone_placeholder', 'pro_where_label' => 'where_label', 'pro_address_label' => 'address_label',
+        'pro_address_placeholder' => 'address_placeholder', 'pro_reference_label' => 'reference_placeholder', 'pro_pay_cod' => 'pay_cod',
+        'pro_pay_cod_note' => 'pay_cod_note', 'pro_pay_now' => 'pay_now', 'pro_pay_now_note' => 'pay_now_note', 'pro_express_note' => 'express_note',
+        'pro_pay_title' => 'step_pay', 'pro_copy_title' => 'pm_title', 'pro_photo' => 'receipt_button', 'pro_thanks_title' => 'thanks_title',
+        'pro_thanks_prepaid_title' => 'thanks_prepaid_title', 'pro_thanks_check_note' => 'thanks_prepaid_open',
+        // sin elegir el lugar (dueño, 22/12/2026): si cambió la línea de su entrega, o la dejó vacía, vale también al empezar
+        'pro_sub_start' => 'pro_sub', 'pro_sub_start_cities' => 'pro_sub'];
 
     /** Los colores del formulario de Releasit del dueño; cada producto puede cambiar los suyos. */
     public const COLORS = ['title' => '#1A73E8', 'button' => '#0A6CFF', 'button_text' => '#FFFFFF', 'background' => '#FFFFFF', 'text' => '#333333',
@@ -290,15 +474,13 @@ final class StorefrontRules
         return [
             'enabled' => (bool) ($raw['enabled'] ?? $d['enabled']),
             'shop_id' => isset($raw['shop_id']) && (int) $raw['shop_id'] > 0 ? (int) $raw['shop_id'] : null,
-            'product_ids' => array_values(array_unique(array_filter(array_map('intval', (array) ($raw['product_ids'] ?? []))))),
+            'product_ids' => self::ids($raw['product_ids'] ?? []),
             'express_usd' => round(min(50, max(0, (float) ($raw['express_usd'] ?? $d['express_usd']))), 2),
             'whatsapp_number' => self::waNumber((string) ($raw['whatsapp_number'] ?? $d['whatsapp_number'])),
             'whatsapp_message' => mb_substr(trim((string) ($raw['whatsapp_message'] ?? '')) ?: $d['whatsapp_message'], 0, 1000),
             'allowed_origins' => array_slice($origins, 0, 10),
             'releasit_selector' => mb_substr(trim((string) ($raw['releasit_selector'] ?? '')), 0, 500),
-            'pixel_id' => preg_match('/^\d{6,20}$/', trim((string) ($raw['pixel_id'] ?? ''))) ? trim((string) $raw['pixel_id']) : '',
-            'capi_token' => is_string($raw['capi_token'] ?? null) && $raw['capi_token'] !== '' ? $raw['capi_token'] : null,
-            'capi_test_code' => mb_substr(preg_replace('/[^A-Za-z0-9]/', '', (string) ($raw['capi_test_code'] ?? '')), 0, 40),
+            ...self::meta($raw),
             'content_id_format' => array_key_exists($raw['content_id_format'] ?? '', self::CONTENT_FORMATS) ? $raw['content_id_format'] : $d['content_id_format'],
             'content_region' => preg_match('/^[A-Za-z]{2}$/', (string) ($raw['content_region'] ?? '')) ? strtoupper($raw['content_region']) : $d['content_region'],
             'send_initiate' => (bool) ($raw['send_initiate'] ?? $d['send_initiate']),
@@ -313,6 +495,12 @@ final class StorefrontRules
             // .174: lo que cobra MRW o Zoom por envío, en promedio (null = el dueño todavía no lo puso)
             'courier_fee_usd' => isset($raw['courier_fee_usd']) && is_numeric($raw['courier_fee_usd']) && (float) $raw['courier_fee_usd'] >= 0
                 ? round(min(100, (float) $raw['courier_fee_usd']), 2) : null,
+            // El promedio propio de cada empresa (null = vale el de las dos, courier_fee_usd)
+            'courier_fee_by_company' => array_combine(self::COURIERS, array_map(function ($c) use ($raw) {
+                $fee = ((array) ($raw['courier_fee_by_company'] ?? []))[$c] ?? null;
+
+                return is_numeric($fee) && (float) $fee >= 0 ? round(min(100, (float) $fee), 2) : null;
+            }, self::COURIERS)),
             ...array_combine(['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'],
                 array_map(fn ($k) => mb_substr(trim((string) ($raw[$k] ?? '')) ?: $d[$k], 0, 1000),
                     ['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'])),
@@ -323,6 +511,9 @@ final class StorefrontRules
             'offers_by_city' => (bool) ($raw['offers_by_city'] ?? $d['offers_by_city']),
             // Lo agotado: «Mostrar lo agotado y contar a quien lo quiso»
             'show_sold_out' => (bool) ($raw['show_sold_out'] ?? $d['show_sold_out']),
+            // Nunca «Agotado»: el interruptor y las ciudades que pueden mandar encomiendas (la de siempre va siempre y primero)
+            'never_sold_out' => (bool) ($raw['never_sold_out'] ?? $d['never_sold_out']),
+            'courier_city_ids' => self::ids([(int) ($raw['courier_origin_city_id'] ?? 0), ...(array) ($raw['courier_city_ids'] ?? [])]),
             // El formulario sin terminar (5A): «Guardar el formulario sin terminar»
             'abandoned_on' => (bool) ($raw['abandoned_on'] ?? $d['abandoned_on']),
             // El formulario sin terminar (5B): «Escribirle por WhatsApp (n8n)» y lo suyo
@@ -336,7 +527,45 @@ final class StorefrontRules
                 ? ['at' => self::moment($raw['abandoned_brake']['at']), 'reason' => mb_substr((string) ($raw['abandoned_brake']['reason'] ?? ''), 0, 40),
                     'text' => mb_substr((string) ($raw['abandoned_brake']['text'] ?? ''), 0, 300)] : null,
             'abandoned_verdict_at' => self::moment($raw['abandoned_verdict_at'] ?? null),
+            // El formulario por tienda
+            'stores' => self::stores($raw['stores'] ?? []),
+            'past_shops' => self::ids($raw['past_shops'] ?? []),
         ];
+    }
+
+    /** El píxel, la clave de la API de conversiones (ya cifrada) y el código de prueba de una tienda, limpios. */
+    private static function meta(array $raw): array
+    {
+        return [
+            'pixel_id' => preg_match('/^\d{6,20}$/', trim((string) ($raw['pixel_id'] ?? ''))) ? trim((string) $raw['pixel_id']) : '',
+            'capi_token' => is_string($raw['capi_token'] ?? null) && $raw['capi_token'] !== '' ? $raw['capi_token'] : null,
+            'capi_test_code' => mb_substr(preg_replace('/[^A-Za-z0-9]/', '', (string) ($raw['capi_test_code'] ?? '')), 0, 40),
+        ];
+    }
+
+    /** @return list<int> */
+    private static function ids(mixed $raw): array
+    {
+        return array_values(array_unique(array_filter(array_map('intval', (array) $raw), fn (int $id) => $id > 0)));
+    }
+
+    /**
+     * El formulario por tienda: las otras tiendas, limpias con las mismas reglas que «Tu tienda». Sin una tienda válida o
+     * repetida, no va.
+     *
+     * @return list<array{shop_id: int, product_ids: list<int>, pixel_id: string, capi_token: ?string, capi_test_code: string}>
+     */
+    private static function stores(mixed $raw): array
+    {
+        $out = [];
+        foreach ((array) $raw as $store) {
+            $shopId = is_array($store) ? (int) ($store['shop_id'] ?? 0) : 0;
+            if ($shopId > 0 && !isset($out[$shopId])) {
+                $out[$shopId] = ['shop_id' => $shopId, 'product_ids' => self::ids($store['product_ids'] ?? [])] + self::meta($store);
+            }
+        }
+
+        return array_slice(array_values($out), 0, self::STORES_MAX);
     }
 
     /**
@@ -380,10 +609,13 @@ final class StorefrontRules
         return $out;
     }
 
-    /** .242 (tienda-4): el título de una oferta como lo ve el cliente (sin título, «LLEVA 2 SOLO BRILLO»), igual que offers(). */
-    public static function offerTitle(?string $title, int $units, string $name): string
+    /**
+     * .242 (tienda-4): el título de una oferta como lo ve el cliente (sin título, «LLEVA 2 SOLO BRILLO»), igual que offers(). Con
+     * $calm (el estilo «Profesional»), sin mayúsculas: «Lleva 2 Solo Brillo».
+     */
+    public static function offerTitle(?string $title, int $units, string $name, bool $calm = false): string
     {
-        return trim((string) $title) ?: ($units === 1 ? "LLEVA 1 {$name}" : "LLEVA {$units} {$name}");
+        return trim((string) $title) ?: ($calm ? 'Lleva' : 'LLEVA') . " {$units} {$name}";
     }
 
     /**
@@ -704,18 +936,18 @@ final class StorefrontRules
      * @param list<array{id: int, units: int, discount_pct: float, title: ?string, badge: ?string, is_default: bool, is_active: bool}> $offers
      * @return list<array{id: ?int, units: int, title: string, badge: ?string, is_default: bool, price_usd: float, price_bs: ?int, saving_bs: ?int}>
      */
-    public static function offers(float $price, array $offers, ?float $rate, string $name): array
+    public static function offers(float $price, array $offers, ?float $rate, string $name, bool $calm = false): array
     {
         $list = array_values(array_filter($offers, fn ($o) => ($o['is_active'] ?? true) && (int) $o['units'] >= 1));
         if ($list === []) {
             $list = [['id' => null, 'units' => 1, 'discount_pct' => 0.0, 'title' => null, 'badge' => null, 'is_default' => true]];
         }
-        $out = array_map(function ($o) use ($price, $rate, $name) {
+        $out = array_map(function ($o) use ($price, $rate, $name, $calm) {
             $usd = self::offerUsd($price, (int) $o['units'], (float) $o['discount_pct']);
             $full = round($price * (int) $o['units'], 2);
 
             return ['id' => $o['id'] !== null ? (int) $o['id'] : null, 'units' => (int) $o['units'],
-                'title' => self::offerTitle($o['title'] ?? null, (int) $o['units'], $name),
+                'title' => self::offerTitle($o['title'] ?? null, (int) $o['units'], $name, $calm),
                 'badge' => trim((string) ($o['badge'] ?? '')) ?: null, 'is_default' => (bool) ($o['is_default'] ?? false), 'price_usd' => $usd,
                 'price_bs' => $rate !== null ? self::bs($usd, $rate) : null,
                 'saving_bs' => $rate !== null && $full > $usd ? self::bs($full, $rate) - self::bs($usd, $rate) : null];
@@ -738,7 +970,7 @@ final class StorefrontRules
      * @param array{units: int, discount_pct: float, title: ?string} $e
      * @return array{units: int, title: string, price_usd: float, price_bs: ?int, saving_bs: ?int}
      */
-    public static function extra(float $price, array $e, ?float $rate, string $name): array
+    public static function extra(float $price, array $e, ?float $rate, string $name, bool $calm = false): array
     {
         $units = max(1, (int) $e['units']);
         $pct = min(90, max(0, (float) $e['discount_pct']));
@@ -747,7 +979,8 @@ final class StorefrontRules
         $pctText = str_replace('.', ',', rtrim(rtrim(number_format($pct, 2, '.', ''), '0'), '.'));
 
         return ['units' => $units,
-            'title' => trim((string) ($e['title'] ?? '')) ?: "AGREGA {$units} {$name}" . ($pct > 0 ? " CON {$pctText} % DE DESCUENTO" : ''),
+            'title' => trim((string) ($e['title'] ?? '')) ?: ($calm ? "Agrega {$units} {$name}" . ($pct > 0 ? " con {$pctText} % de descuento" : '')
+                : "AGREGA {$units} {$name}" . ($pct > 0 ? " CON {$pctText} % DE DESCUENTO" : '')),
             'price_usd' => $usd, 'price_bs' => $rate !== null ? self::bs($usd, $rate) : null,
             'saving_bs' => $rate !== null && $full > $usd ? self::bs($full, $rate) - self::bs($usd, $rate) : null];
     }
@@ -833,14 +1066,144 @@ final class StorefrontRules
      */
     public static function canDeliver(?array $stock, int $units, ?int $variantId = null): bool
     {
-        if ($stock === null) {
-            return false;
-        }
+        return $stock !== null && self::unitsOf($stock, $variantId) >= $units;
+    }
+
+    /** Cuántas puede entregar: de esa talla; sin talla elegida, de la que más tenga; sin tallas, del producto. */
+    private static function unitsOf(array $stock, ?int $variantId): int
+    {
         if ($variantId !== null) {
-            return ($stock['sizes'][$variantId] ?? 0) >= $units;
+            return (int) ($stock['sizes'][$variantId] ?? 0);
         }
 
-        return ($stock['sizes'] === [] ? $stock['all'] : max(0, ...array_values($stock['sizes']))) >= $units;
+        return (int) ($stock['sizes'] === [] ? $stock['all'] : max(0, ...array_values($stock['sizes'])));
+    }
+
+    /** Nunca «Agotado»: cómo le llega el pedido al cliente (deliveryMode). */
+    public const MODE_HOME = 'home';
+
+    public const MODE_COURIER = 'courier';
+
+    public const MODE_HOME_NO_STOCK = 'home_no_stock';
+
+    public const MODE_NONE = 'none';
+
+    /**
+     * Nunca «Agotado» (dueño, 22/12/2026), la regla entera, en PHP puro: cómo le llega y de qué ciudad sale.
+     *  - En una ciudad con delivery ($cityId): si ahí alcanza, a domicilio (home). Si no, y alcanza en una ciudad que manda
+     *    encomiendas, encomienda pagada antes desde ella (courier). Si no alcanza en ninguna que le sirva, a domicilio y solo al
+     *    recibir: el pedido entra a «Sin Stock» (home_no_stock).
+     *  - En el resto del país ($cityId null): encomienda si alguna alcanza; si no, no se ofrece (none).
+     *
+     * @param array<int, ?array{all: int, sizes: array<int, int>}> $stock ciudad => lo que puede entregar
+     * @param list<int> $origins las ciudades que mandan encomiendas, la de siempre primero (vacío = encomiendas apagadas)
+     * @param ?array<int, ?array{all: int, sizes: array<int, int>}> $withExtra con la venta extra marcada: ciudad => lo del principal en los
+     *        almacenes que también la tienen (sin las ciudades donde no se vende)
+     * @return array{mode: string, city: ?int}
+     */
+    public static function deliveryMode(?int $cityId, int $units, ?int $variantId, array $stock, array $origins, ?array $withExtra = null): array
+    {
+        if ($cityId !== null && self::canDeliver($stock[$cityId] ?? null, $units, $variantId)) {
+            return ['mode' => self::MODE_HOME, 'city' => $cityId];
+        }
+        $origin = self::bestOrigin($origins, $units, $variantId, $stock, $withExtra);
+        if ($origin !== null) {
+            return ['mode' => self::MODE_COURIER, 'city' => $origin];
+        }
+
+        return $cityId !== null ? ['mode' => self::MODE_HOME_NO_STOCK, 'city' => $cityId] : ['mode' => self::MODE_NONE, 'city' => null];
+    }
+
+    /**
+     * Nunca «Agotado»: de qué ciudad sale una encomienda (dueño, 22/12/2026: «primero la ciudad de siempre; si no hay, la que
+     * tenga más»; si empatan, la primera de la lista), o null si ninguna alcanza. Con la venta extra marcada, primero las que
+     * tienen las dos cosas en un mismo almacén, con ese mismo orden. Los parámetros, como en deliveryMode.
+     */
+    public static function bestOrigin(array $origins, int $units, ?int $variantId, array $stock, ?array $withExtra = null): ?int
+    {
+        foreach ($withExtra !== null ? [$withExtra, $stock] : [$stock] as $from) {
+            $best = null;
+            foreach (array_values($origins) as $i => $id) {
+                if (!self::canDeliver($from[$id] ?? null, $units, $variantId)) {
+                    continue;
+                }
+                if ($i === 0) {
+                    return (int) $id;
+                }
+                if ($best === null || self::unitsOf($from[$id], $variantId) > self::unitsOf($from[$best], $variantId)) {
+                    $best = (int) $id;
+                }
+            }
+            if ($best !== null) {
+                return $best;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Nunca «Agotado»: lo que la página sabe de las encomiendas cuando pueden salir de varias ciudades: lo más que tiene
+     * alguna, del producto y de cada talla. Como el servidor elige la ciudad, eso basta para saber si alguna alcanza.
+     *
+     * @param list<?array{all: int, sizes: array<int, int>}> $stocks
+     * @return array{all: int, sizes: array<int, int>}
+     */
+    public static function mostStock(array $stocks): array
+    {
+        $out = ['all' => 0, 'sizes' => []];
+        foreach (array_filter($stocks) as $s) {
+            $out['all'] = max($out['all'], (int) $s['all']);
+            foreach ($s['sizes'] as $v => $n) {
+                $out['sizes'][$v] = max($out['sizes'][$v] ?? 0, (int) $n);
+            }
+        }
+
+        return $out;
+    }
+
+    /** Los estados de Venezuela, como los escriben la página y la lista de oficinas de MRW y Zoom. */
+    public const STATES = ['Amazonas', 'Anzoátegui', 'Apure', 'Aragua', 'Barinas', 'Bolívar', 'Carabobo', 'Cojedes', 'Delta Amacuro', 'Distrito Capital',
+        'Falcón', 'Guárico', 'La Guaira', 'Lara', 'Mérida', 'Miranda', 'Monagas', 'Nueva Esparta', 'Portuguesa', 'Sucre', 'Táchira', 'Trujillo',
+        'Yaracuy', 'Zulia'];
+
+    /** Las capitales y las ciudades grandes, con su estado (sin acentos). San Antonio, Santa Rita y otras que se repiten no van. */
+    private const CITY_STATES = [
+        'caracas' => 'Distrito Capital', 'gran caracas' => 'Distrito Capital', 'puerto ayacucho' => 'Amazonas',
+        'barcelona' => 'Anzoátegui', 'puerto la cruz' => 'Anzoátegui', 'lecheria' => 'Anzoátegui', 'lecherias' => 'Anzoátegui', 'el tigre' => 'Anzoátegui',
+        'anaco' => 'Anzoátegui', 'guanta' => 'Anzoátegui', 'san fernando de apure' => 'Apure', 'san fernando' => 'Apure', 'guasdualito' => 'Apure', 'maracay' => 'Aragua',
+        'turmero' => 'Aragua', 'cagua' => 'Aragua', 'la victoria' => 'Aragua', 'villa de cura' => 'Aragua', 'el limon' => 'Aragua', 'barinitas' => 'Barinas',
+        'ciudad bolivar' => 'Bolívar', 'ciudad guayana' => 'Bolívar', 'puerto ordaz' => 'Bolívar', 'san felix' => 'Bolívar', 'upata' => 'Bolívar',
+        'valencia' => 'Carabobo', 'puerto cabello' => 'Carabobo', 'guacara' => 'Carabobo', 'naguanagua' => 'Carabobo', 'san diego' => 'Carabobo', 'mariara' => 'Carabobo',
+        'tocuyito' => 'Carabobo', 'moron' => 'Carabobo', 'san carlos' => 'Cojedes', 'tinaquillo' => 'Cojedes', 'tucupita' => 'Delta Amacuro', 'coro' => 'Falcón',
+        'santa ana de coro' => 'Falcón', 'punto fijo' => 'Falcón', 'san juan de los morros' => 'Guárico', 'calabozo' => 'Guárico', 'valle de la pascua' => 'Guárico',
+        'zaraza' => 'Guárico', 'vargas' => 'La Guaira', 'maiquetia' => 'La Guaira', 'catia la mar' => 'La Guaira', 'barquisimeto' => 'Lara', 'cabudare' => 'Lara',
+        'carora' => 'Lara', 'el tocuyo' => 'Lara', 'quibor' => 'Lara', 'el vigia' => 'Mérida', 'tovar' => 'Mérida', 'ejido' => 'Mérida', 'los teques' => 'Miranda',
+        'guarenas' => 'Miranda', 'guatire' => 'Miranda', 'charallave' => 'Miranda', 'cua' => 'Miranda', 'ocumare del tuy' => 'Miranda', 'santa teresa del tuy' => 'Miranda',
+        'valles del tuy' => 'Miranda', 'altos mirandinos' => 'Miranda', 'san antonio de los altos' => 'Miranda', 'higuerote' => 'Miranda', 'petare' => 'Miranda',
+        'chacao' => 'Miranda', 'baruta' => 'Miranda', 'maturin' => 'Monagas', 'punta de mata' => 'Monagas', 'la asuncion' => 'Nueva Esparta', 'porlamar' => 'Nueva Esparta',
+        'pampatar' => 'Nueva Esparta', 'margarita' => 'Nueva Esparta', 'isla de margarita' => 'Nueva Esparta', 'guanare' => 'Portuguesa', 'acarigua' => 'Portuguesa',
+        'araure' => 'Portuguesa', 'acarigua araure' => 'Portuguesa', 'cumana' => 'Sucre', 'carupano' => 'Sucre', 'san cristobal' => 'Táchira', 'tariba' => 'Táchira',
+        'san antonio del tachira' => 'Táchira', 'rubio' => 'Táchira', 'valera' => 'Trujillo', 'bocono' => 'Trujillo', 'san felipe' => 'Yaracuy', 'yaritagua' => 'Yaracuy',
+        'chivacoa' => 'Yaracuy', 'maracaibo' => 'Zulia', 'cabimas' => 'Zulia', 'ciudad ojeda' => 'Zulia', 'san francisco' => 'Zulia', 'machiques' => 'Zulia',
+    ];
+
+    /**
+     * Nunca «Agotado»: el estado de Venezuela de una ciudad con delivery (la encomienda se retira en una oficina de su estado), sin
+     * mirar acentos, mayúsculas ni un «Estado» o «Edo.» delante. null si no se reconoce: la página se lo pregunta.
+     */
+    public static function stateOf(?string $name): ?string
+    {
+        $plain = fn (string $v) => trim((string) preg_replace('/[^a-z]+/', ' ', strtr(mb_strtolower($v),
+            ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n'])));
+        $key = (string) preg_replace('/^(estado|edo) /', '', $plain((string) $name));
+        foreach (self::STATES as $state) {
+            if ($plain($state) === $key) {
+                return $state;
+            }
+        }
+
+        return self::CITY_STATES[$key] ?? null;
     }
 
     /** `.172`: lo que ve la página: hasta la oferta más grande (alcanza o no; no dice cuánto stock hay). */
@@ -937,13 +1300,37 @@ final class StorefrontRules
         return ['landing_site' => $landing ?: $page, 'referring_site' => $referrer, 'source_name' => 'nuviora_form'];
     }
 
-    /** Los textos del formulario de un producto: los suyos sobre los de siempre (lo vacío vuelve al de siempre). */
+    /** Los productos con «Profesional», limpios (lo que no se entiende, fuera). @return array<int, string> */
+    public static function styles(mixed $raw): array
+    {
+        return array_filter(is_array($raw) ? $raw : [], fn ($v, $k) => $v === 'pro' && (int) $k > 0, ARRAY_FILTER_USE_BOTH);
+    }
+
+    /**
+     * Los textos propios que se guardan: sin los iguales a los de siempre (salvo uno de «Profesional» que tapa el que tomaría de
+     * PRO_FROM) y con los OPTIONAL_TEXTS que dejó vacíos a propósito.
+     */
+    public static function ownTexts(array $texts): array
+    {
+        $texts = array_map(fn ($v) => is_string($v) ? $v : '', array_intersect_key($texts, self::TEXTS));
+        $own = array_filter($texts, fn ($v, $k) => trim($v) !== '' && $v !== self::TEXTS[$k], ARRAY_FILTER_USE_BOTH);
+
+        return array_filter($texts, fn ($v, $k) => isset($own[$k])
+            || (trim($v) === '' ? in_array($k, self::OPTIONAL_TEXTS, true) && self::TEXTS[$k] !== '' : isset($own[self::PRO_FROM[$k] ?? ''])), ARRAY_FILTER_USE_BOTH);
+    }
+
+    /** Los textos del formulario de un producto: los suyos sobre los de siempre (lo vacío vuelve al de siempre, salvo OPTIONAL_TEXTS). */
     public static function texts(?array $own): array
     {
         $out = self::TEXTS;
         foreach ((array) $own as $k => $v) {
-            if (array_key_exists($k, self::TEXTS) && is_string($v) && trim($v) !== '') {
+            if (array_key_exists($k, self::TEXTS) && is_string($v) && (trim($v) !== '' || in_array($k, self::OPTIONAL_TEXTS, true))) {
                 $out[$k] = mb_substr(trim($v), 0, 300);
+            }
+        }
+        foreach (self::PRO_FROM as $pro => $classic) {
+            if ($out[$pro] === self::TEXTS[$pro] && !isset($own[$pro]) && $out[$classic] !== self::TEXTS[$classic]) {
+                $out[$pro] = $out[$classic];
             }
         }
 

@@ -106,6 +106,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     // .225 «Novedades»: el aviso que sale una sola vez al entrar. Cada persona pregunta y marca solo lo suyo (la sesión dice
     // quién es); qué aviso es para qué rol, en App\Services\Announcements\Announcements
     Route::get('announcements/pending', [\App\Http\Controllers\AnnouncementController::class, 'pending']);
+    Route::get('announcements/guides', [\App\Http\Controllers\AnnouncementController::class, 'guides'])
+        ->middleware('role:Editor líder,Editor de video'); // la guía de los editores
     Route::post('announcements/{key}/read', [\App\Http\Controllers\AnnouncementController::class, 'read'])->where('key', '[a-z0-9-]{1,64}');
     // Editar datos del usuario
     Route::put('user/{user}', [AuthController::class, 'edit_user_data']);
@@ -636,6 +638,9 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('/orders/{order}/refunds/{refund}/receipt', [\App\Http\Controllers\OrderRefundController::class, 'receipt'])->middleware('order.access');
     // Las carreras solo las ve el Admin; la agencia no (Fran, 2026-10-06)
     Route::get('/orders/{order}/trips', [\App\Http\Controllers\AgencyTripController::class, 'index'])->middleware('role:Admin,Master');
+    // Lo que cobró MRW o Zoom (Admin y Gerente) y «Lo que te deja este pedido» (el controlador lo manda solo al Admin)
+    Route::get('/orders/{order}/costs', [\App\Http\Controllers\OrderCostController::class, 'show'])->middleware('role:Admin,Gerente');
+    Route::put('/orders/{order}/courier-cost', [\App\Http\Controllers\OrderCostController::class, 'correct'])->middleware('role:Admin,Gerente');
     Route::post('/agency-trips/{trip}/void', [\App\Http\Controllers\AgencyTripController::class, 'void'])->middleware('role:Admin,Master');
 
     /**---------------------
@@ -883,6 +888,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/queue/{batch}/pieces/{piece}/upload', [\App\Http\Controllers\EditorQueueController::class, 'upload'])
             ->whereNumber(['batch', 'piece'])->middleware('throttle:60,1');
         Route::post('/files/{file}/confirm', [\App\Http\Controllers\EditorQueueController::class, 'confirm'])->whereNumber('file');
+        // Lo que elige antes de entregar queda guardado (paso 2 de PLAN-CALIDAD-DE-CREATIVOS)
+        Route::put('/queue/{batch}/draft', [\App\Http\Controllers\EditorQueueController::class, 'draft'])->whereNumber('batch')->middleware('throttle:120,1');
         // .92: la biblioteca de referencias (las suben los editores; el líder también las quita)
         Route::get('/references', [\App\Http\Controllers\CreativeReferenceController::class, 'index']);
         Route::post('/references/upload', [\App\Http\Controllers\CreativeReferenceController::class, 'upload'])->middleware('throttle:30,1');

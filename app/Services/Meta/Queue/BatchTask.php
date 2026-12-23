@@ -136,7 +136,7 @@ final class BatchTask
     }
 
     /** `.103`: "de C0146", y "del ganador" (no "de el ganador") cuando no se sabe su nombre. */
-    private static function de(string $of): string
+    public static function de(string $of): string
     {
         return str_starts_with($of, 'el ') ? 'del ' . substr($of, 3) : "de {$of}";
     }

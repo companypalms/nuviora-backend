@@ -72,6 +72,8 @@ return [
         'receipt_model' => env('OPENAI_RECEIPT_MODEL', 'gpt-6-luna'),
         // Respaldo para los comprobantes que el principal no lee con seguridad (Fran, 2026-10-09). Vacío lo apaga.
         'receipt_fallback_model' => env('OPENAI_RECEIPT_FALLBACK_MODEL', 'gpt-6-sol'),
+        // La foto de la guía de MRW o Zoom (cuánto cobró): el mismo de los comprobantes, con su mismo respaldo
+        'guide_model' => env('OPENAI_GUIDE_MODEL', env('OPENAI_RECEIPT_MODEL', 'gpt-6-luna')),
         // Cierres de las agencias (Módulo 3): leer el archivo y proponer coincidencias, nunca decidir montos (§48)
         'closure_model' => env('OPENAI_CLOSURE_MODEL', 'gpt-6-luna'),
         // Panel del dueño (2026-10-29): el análisis de los motivos de cancelación (Metrics\Insights\CancellationInsights)

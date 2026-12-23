@@ -102,6 +102,24 @@ class CreativeBatch extends Model
         return $this->kind === 'iteration' && $this->reference_creative_id ? (int) $this->reference_creative_id : null;
     }
 
+    /**
+     * Sin los batches ya hechos que el líder está cargando a la banca (sus videos todavía suben): no son un encargo de nadie
+     * (`.95`). Cargándose = en producción y sin ningún video guardado en sus piezas. Uno ya cargado que se devuelve sí es un
+     * encargo: sus piezas ya tienen su video (o su enlace).
+     */
+    public function scopeWithoutLoading($query)
+    {
+        return $query->where(fn ($q) => $q->whereNull('source')->orWhere('source', '!=', 'imported')->orWhere('status', '!=', 'production')
+            ->orWhereHas('pieces', fn ($p) => $p->where(fn ($p) => $p->whereNotNull('file_id')->orWhereNotNull('link'))));
+    }
+
+    /** El mismo criterio de withoutLoading, para un batch. */
+    public function isLoading(): bool
+    {
+        return $this->source === 'imported' && $this->status === 'production'
+            && !$this->pieces()->where(fn ($p) => $p->whereNotNull('file_id')->orWhereNotNull('link'))->exists();
+    }
+
     /** "B0123", o null si todavía no se aprobó. */
     public function code(): ?string
     {

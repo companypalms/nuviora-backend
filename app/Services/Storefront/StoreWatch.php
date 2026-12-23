@@ -4,6 +4,7 @@ namespace App\Services\Storefront;
 
 use App\Models\CalendarMark;
 use App\Models\Landing;
+use App\Models\LandingOutage;
 use App\Models\LandingWatch;
 use App\Models\StoreDomain;
 use App\Models\User;
@@ -32,6 +33,7 @@ use Throwable;
  *   tarea hoy, la marca se borra: vuelve a pendiente.
  * - Si fallan todas por conexión y la página de control tampoco responde, el problema es del servidor: no cambia nada.
  * - Una landing sin anuncios prendidos pasa a «off» y deja de revisarse.
+ * - El motivo de cada falla queda guardado aunque vuelva a abrir (landing_outages, 90 días; dueño, 22/12/2026).
  * - El interruptor es el recordatorio fijo «La landing no abre»: apagado, no se pide ninguna página.
  * Anota además el dominio de cada landing revisada (store_domains), para el aviso de su vencimiento (StoreDomains).
  */
@@ -106,7 +108,7 @@ class StoreWatch
     /**
      * Una vuelta. Con $dry solo dice qué abre y qué no: no guarda, no borra marcas ni avisa.
      *
-     * @return array{enabled: bool, offline: bool, checked: list<array{product: string, landing: string, url: string, ok: ?bool, reason: ?string}>, notified: int}
+     * @return array{enabled: bool, offline: bool, checked: list<array{product: string, landing: string, url: string, ok: ?bool, reason: ?string, detail: ?string}>, notified: int}
      */
     public function run(CarbonImmutable $now, bool $dry = false): array
     {
@@ -123,7 +125,7 @@ class StoreWatch
         }
         foreach ($targets as $id => $t) {
             $v = $verdicts[$id] ?? null;
-            $result['checked'][] = ['product' => $t['product'], 'landing' => $t['landing'], 'url' => $t['url'], 'ok' => $v['ok'] ?? null, 'reason' => $v['reason'] ?? null];
+            $result['checked'][] = ['product' => $t['product'], 'landing' => $t['landing'], 'url' => $t['url'], 'ok' => $v['ok'] ?? null, 'reason' => $v['reason'] ?? null, 'detail' => $v['detail'] ?? null];
         }
         // Si no abrió ninguna por falta de conexión y la página de control tampoco responde, el que no tiene internet es el servidor
         $all = array_filter($verdicts, fn ($v) => $v !== null);
@@ -144,15 +146,18 @@ class StoreWatch
     /**
      * «Tu día»: las que no abren y las que volvieron a abrir hoy, con las horas en la del negocio ("Y-m-d H:i:s").
      *
-     * @return array{down: list<array>, recovered: list<array>}
+     * «together»: no abre ninguna de las que se revisan (y son más de una).
+     *
+     * @return array{down: list<array>, recovered: list<array>, together: bool}
      */
     public function forCalendar(CarbonImmutable $now): array
     {
         $tz = config('app.timezone');
         $today = $now->setTimezone($tz)->toDateString();
         $at = fn ($d) => $d->copy()->setTimezone($tz)->format('Y-m-d H:i:s');
-        $out = ['down' => [], 'recovered' => []];
+        $out = ['down' => [], 'recovered' => [], 'together' => false];
         $rows = LandingWatch::with(['landing.product:id,title,showable_name', 'product:id,title,showable_name'])->whereIn('state', ['down', 'up', 'failing'])->get();
+        $why = $this->endedReasons($rows->pluck('landing_id')->all(), $now);
         foreach ($rows as $w) {
             $product = $w->product ?? $w->landing?->product;
             $base = ['product' => (string) (($product ? ($product->showable_name ?: $product->title) : null) ?: $w->landing?->label() ?: $w->url),
@@ -162,19 +167,33 @@ class StoreWatch
                 $out['down'][] = $base + ['reason' => $w->last_error, 'since' => $at($w->down_since)];
             } elseif ($w->state !== 'down' && $w->recovered_at !== null && $w->down_since !== null && $w->recovered_at->copy()->setTimezone($tz)->toDateString() === $today) {
                 $out['recovered'][] = $base + ['from' => $at($w->down_since), 'to' => $at($w->recovered_at),
-                    'minutes' => (int) round($w->down_since->diffInMinutes($w->recovered_at, true))];
+                    'minutes' => (int) round($w->down_since->diffInMinutes($w->recovered_at, true)), 'reason' => $why[$w->landing_id] ?? null];
             }
         }
+        $out['together'] = StoreWatchRules::together(count($out['down']), $rows->count());
         usort($out['down'], fn ($a, $b) => [$a['since'], $a['product']] <=> [$b['since'], $b['product']]);
         usort($out['recovered'], fn ($a, $b) => [$a['to'], $a['product']] <=> [$b['to'], $b['product']]);
 
         return $out;
     }
 
+    /** Por landing, por qué no abría la última vez que se cayó de verdad (con aviso) y volvió a abrir. */
+    private function endedReasons(array $landingIds, CarbonImmutable $now): array
+    {
+        if ($landingIds === [] || !LandingOutage::ready()) {
+            return [];
+        }
+
+        return LandingOutage::whereIn('landing_id', $landingIds)->whereNotNull('confirmed_at')->where('ended_at', '>=', $now->subDay())
+            ->orderBy('id')->pluck('reason', 'landing_id')->all();
+    }
+
     /**
      * Abre todas a la vez. Por landing: el veredicto (StoreWatchRules::verdict) o null si no concluye (429).
      *
-     * @return array<int, ?array{ok: bool, kind: string, reason: ?string}>
+     * «detail» es lo técnico (el código, a dónde llegó, el error de conexión), para poder averiguar después.
+     *
+     * @return array<int, ?array{ok: bool, kind: string, reason: ?string, detail?: string}>
      */
     private function open(array $targets): array
     {
@@ -195,12 +214,17 @@ class StoreWatch
                 $history = $r->header('X-Guzzle-Redirect-History');
                 $final = $history !== '' ? (string) last(array_map('trim', explode(',', $history))) : (string) ($r->effectiveUri() ?? $t['url']);
                 $out[$id] = StoreWatchRules::verdict($r->status(), (string) $r->body(), parse_url($final, PHP_URL_PATH) ?: null, null);
+                $detail = StoreWatchRules::detail($r->status(), (string) $r->body(), $t['url'], $final);
             } else {
                 // cURL 28 es «tardó demasiado»; pero si ni siquiera conectó (o no encontró el dominio), es «no se pudo conectar»
                 $message = strtolower($r instanceof Throwable ? $r->getMessage() : '');
                 $timeout = (str_contains($message, 'curl error 28') || str_contains($message, 'timed out'))
                     && !str_contains($message, 'connection timed out') && !str_contains($message, 'resolving timed out');
                 $out[$id] = StoreWatchRules::verdict(null, '', null, $timeout ? 'timeout' : 'connect');
+                $detail = $r instanceof Throwable ? trim(preg_replace('/\s*\(see https?:\S+\)/i', '', $r->getMessage())) : 'Sin respuesta';
+            }
+            if ($out[$id] !== null && !$out[$id]['ok']) {
+                $out[$id]['detail'] = mb_substr($detail, 0, 255);
             }
         }
 
@@ -229,6 +253,7 @@ class StoreWatch
         foreach ($targets as $id => $t) {
             /** @var LandingWatch $row */
             $row = $rows->get($id) ?? new LandingWatch(['landing_id' => $id, 'state' => 'off']);
+            $rows->put($id, $row);
             $before = $row->state;
             $row->fill(['product_id' => $t['product_id'], 'url' => mb_substr($t['url'], 0, 1000), 'domain' => $t['domain'], 'last_checked_at' => $now]);
             $v = $verdicts[$id] ?? null;
@@ -253,10 +278,14 @@ class StoreWatch
                 }
             }
             $row->save();
+            if ($v !== null) {
+                $this->remember($row, $v, $before, $now);
+            }
         }
         foreach ($rows as $id => $row) {
             if (!isset($targets[$id]) && $row->state !== 'off') {
                 $row->update(['state' => 'off']);
+                $this->closeOutage($id, $now);
                 $changed = true;
             }
         }
@@ -266,7 +295,8 @@ class StoreWatch
         if ($fell && CalendarMark::where('item_key', self::ITEM)->whereDate('occurs_on', $today)->exists()) {
             app(Calendar::class)->unmark(self::ITEM, $today);
         }
-        $sent = $bell !== [] ? $this->ring($bell, $now) : 0;
+        $down = $rows->only(array_keys($targets))->where('state', 'down')->count();
+        $sent = $bell !== [] ? $this->ring($bell, $now, StoreWatchRules::together($down, count($targets)) ? $down : 0) : 0;
         if ($changed) {
             Calendar::forgetToday();
         }
@@ -274,15 +304,60 @@ class StoreWatch
             StoreDomain::updateOrCreate(['domain' => $domain], ['last_seen_at' => $now]);
         }
 
+        if (LandingOutage::ready()) {
+            LandingOutage::where('failed_at', '<', $now->subDays(LandingOutage::KEEP_DAYS))->whereNotNull('ended_at')->delete();
+        }
+
         return $sent;
     }
 
-    /** La campanita: un solo aviso por vuelta a cada Admin activo, con la hora del primer fallo en «Tu hora». */
-    private function ring(array $bell, CarbonImmutable $now): int
+    /** Anota la falla: la abre en el primer fallo, suma el motivo si cambia, dice cuándo se confirmó y la cierra al volver a abrir. */
+    private function remember(LandingWatch $row, array $v, string $before, CarbonImmutable $now): void
+    {
+        if ($v['ok']) {
+            if ($before !== 'up') {
+                $this->closeOutage($row->landing_id, $now);
+            }
+
+            return;
+        }
+        if (!LandingOutage::ready()) {
+            return;
+        }
+        // Un primer fallo nuevo (el anterior quedó viejo sin confirmarse) empieza otra
+        if ($row->state === 'failing') {
+            $this->closeOutage($row->landing_id, $now);
+        }
+        $outage = LandingOutage::where('landing_id', $row->landing_id)->whereNull('ended_at')->latest('id')->first()
+            ?? new LandingOutage(['landing_id' => $row->landing_id, 'failed_at' => $row->failing_since ?? $row->down_since ?? $now, 'reasons' => []]);
+        $reasons = $outage->reasons;
+        if (($last = end($reasons)) === false || $last['reason'] !== $row->last_error) {
+            $reasons[] = ['at' => $now->toDateTimeString(), 'reason' => $row->last_error, 'detail' => $v['detail'] ?? null];
+        }
+        $outage->fill(['url' => $row->url, 'reason' => $row->last_error, 'reasons' => array_slice($reasons, -20)]);
+        if ($row->state === 'down' && $outage->confirmed_at === null) {
+            $outage->confirmed_at = $now;
+        }
+        $outage->save();
+    }
+
+    private function closeOutage(int $landingId, CarbonImmutable $now): void
+    {
+        if (LandingOutage::ready()) {
+            LandingOutage::where('landing_id', $landingId)->whereNull('ended_at')->update(['ended_at' => $now]);
+        }
+    }
+
+    /**
+     * La campanita: un solo aviso por vuelta a cada Admin activo, con la hora del primer fallo en «Tu hora».
+     *
+     * @param int $all cuántas se revisan, si no abre ninguna (0 = alguna abre)
+     */
+    private function ring(array $bell, CarbonImmutable $now, int $all): int
     {
         $zone = app(CalendarSettings::class)->timezone();
         $since = collect($bell)->map(fn (array $b) => $b['row']->down_since ?? $now)->min();
-        $text = StoreWatchRules::downBell($bell, CarbonImmutable::instance($since)->setTimezone($zone)->format('G:i'), CalendarSettings::ZONES[$zone]);
+        $text = StoreWatchRules::downBell($bell, CarbonImmutable::instance($since)->setTimezone($zone)->format('G:i'), CalendarSettings::ZONES[$zone], $all);
         $sent = 0;
         try {
             foreach (self::owners() as $owner) {

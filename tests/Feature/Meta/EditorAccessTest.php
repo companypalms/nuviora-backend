@@ -24,6 +24,7 @@ describe('El candado de los editores', function () {
     it('los dos editores llegan a sus encargos, a su sesión y a su perfil', function () {
         foreach (['Editor líder', 'Editor de video'] as $role) {
             foreach ([['GET', '/api/editor/queue'], ['GET', '/api/editor/summary'], ['POST', '/api/editor/queue/5/deliver'],
+                ['GET', '/api/announcements/pending'], ['GET', '/api/announcements/guides'], ['POST', '/api/announcements/guia-entregar-subir/read'],
                 ['GET', '/api/user/data'], ['POST', '/api/logout'], ['PUT', '/api/user/7/change/theme']] as [$method, $path]) {
                 expect(candado($role, $method, $path))->toBe(200, "{$role} {$method} {$path}");
             }
@@ -46,6 +47,7 @@ describe('El candado de los editores', function () {
         }
         expect(candado('Repartidor', 'GET', '/api/rider/today'))->toBe(200)
             ->and(candado('Repartidor', 'GET', '/api/editor/queue'))->toBe(403)
+            ->and(candado('Repartidor', 'GET', '/api/announcements/guides'))->toBe(403)
             ->and(candado('Operador logístico', 'GET', '/api/logistics/board'))->toBe(200)
             ->and(candado('Operador logístico', 'GET', '/api/editor/queue'))->toBe(403);
     });
@@ -56,7 +58,7 @@ describe('Las rutas', function () {
 
     it('las de los editores piden uno de los dos roles de editor', function () use ($routes) {
         $editor = $routes('api/editor/');
-        expect($editor)->toHaveCount(28); // con /editor/results del paso 5b; .90: subir y confirmar un archivo; .92: las 5 de la biblioteca de referencias; .95: las 5 de cargar batches ya hechos; .96: las 2 de la ayuda; .97: subir varias referencias; .99: la banca del líder; .153: la comisión del líder; .175: el horario, el permiso y adelantar; .177: los productos nuevos del líder
+        expect($editor)->toHaveCount(29); // el borrador de una entrega (.273); con /editor/results del paso 5b; .90: subir y confirmar un archivo; .92: las 5 de la biblioteca de referencias; .95: las 5 de cargar batches ya hechos; .96: las 2 de la ayuda; .97: subir varias referencias; .99: la banca del líder; .153: la comisión del líder; .175: el horario, el permiso y adelantar; .177: los productos nuevos del líder
         foreach ($editor as $r) {
             expect($r->gatherMiddleware())->toContain('role:Editor líder,Editor de video')->toContain('limited.roles');
         }

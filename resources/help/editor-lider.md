@@ -7,6 +7,8 @@
 - Lo que entrega el líder no necesita revisión: pasa directo a la banca, a su nombre.
 - Mientras una entrega espera su revisión, no puede llegar a la banca: hay que revisar rápido.
 - El líder también hace todo lo que hace un editor de video (Mis encargos, Entregar, Referencias, Mis resultados).
+- Lo que un editor sube y elige sin tocar "Entregar" queda guardado, pero no te llega ni lo ves hasta que lo entrega. Si le
+  pasas su encargo a otro editor, el nuevo encuentra lo que ya se había subido.
 - Que nadie del equipo se quede sin trabajo: cuando un editor (o tú) termina lo suyo dentro de su horario, te sale la
   misión de asignarle otro. El editor no elige el siguiente: se lo das tú.
 
@@ -14,6 +16,9 @@
 - La meta mínima es de 2 batches por día por persona, también para ti. Si el dueño la cambia, todo dice la nueva.
 - Cuenta el día en que se entrega un batch por primera vez. Las correcciones no suman otro batch.
 - Se mide en los días del horario de cada uno, sin los días de permiso. Sin horario no se juzga.
+- Tus editores de video no ven la meta ni cuántos llevan: la ven solo tú y el dueño. Es el mínimo, no el final del día: si
+  alguien termina rápido, dale otro encargo para que siga trabajando mientras dure su horario.
+- La tuya sale en "Mis encargos", en "Tu meta de hoy": cuántos llevas ("1 de 2"), con una barrita por batch, y tu horario.
 - El horario de tus editores de video lo pones tú; el tuyo lo pone el dueño.
 
 ## El menú del líder
@@ -45,6 +50,8 @@
   mejorar el hold rate de C0146", "3 variaciones de call to action de C0146", "3 variaciones de C0146: 1 de hook y 2 de
   formato", "3 piezas nuevas del ángulo ABCD" (un concepto nuevo de ese ángulo) o "3 piezas nuevas de un ángulo nuevo:
   ABCD". Debajo dice "Por qué hace falta".
+- Dentro del encargo está "Lo que se pide" en cada pieza: la orden en una frase, por qué y qué parte del video cambia (en
+  la barra, lo oscuro cambia y lo gris queda igual). Es la misma que leen el editor y el dueño.
 - En una variación también están "La hipótesis" y "Cómo hacerlo" (ideas generales). El sistema no dicta textos, frases ni
   speech: eso lo deciden los editores. El editor de video lee lo mismo que tú.
 - De un mismo creativo se pide una variación a la vez: mientras la anterior no tenga resultado (en producción, en la
@@ -93,22 +100,53 @@
 
 ## Revisar una entrega
 1. En "Por revisar", toca la entrega (o "Revisar").
-2. Arriba está "Lo que se busca": qué había que hacer, la hipótesis y el ángulo. "Ver todo el encargo" muestra el resto.
-3. Las piezas: gris = sin mirar, verde = está bien, amarillo = con cambios. Toca una para ir a ella.
-4. En cada pieza: a la izquierda la referencia de la que salió (o el ganador, si es una variación; si fue idea propia, lo
+2. Arriba están las piezas: gris = sin mirar, verde = está bien, amarillo = con cambios. Toca una para ir a ella.
+3. Si el editor te avisó algo de esa pieza, sale primero, en "Lo que el editor avisó": qué punto de su lista no pudo cumplir y
+   por qué, con lo más grave arriba. Las piezas con avisos lo dicen en su botón ("C0161 · 1 aviso"). Míralo y decide: "Está
+   bien" o "Cambiar algo". Avisar es lo correcto: no es una falla del editor.
+4. Debajo está "Lo que se pidió" en esa pieza: la orden en una frase, por qué y qué parte del video tenía que cambiar (en
+   la barra, lo oscuro tenía que cambiar y lo gris tenía que quedar igual). Es la misma que leyó el editor. "Ver todo el
+   encargo" muestra la hipótesis, el ángulo y el resto. Si se pidió un formato y el editor entregó otro, se nota: la orden
+   dice el que se pidió y, debajo de su video, "Formato" dice el que entregó. En un video que ya estaba hecho y se cargó,
+   dice que no tiene un encargo.
+5. En cada pieza: a la izquierda la referencia de la que salió (o el ganador, si es una variación; si fue idea propia, lo
    dice) y a la derecha lo que entregó. Si el dueño escribió algo para esa pieza, también sale: arriba del video, "Lo que
    pidió el dueño en C0150", con sus motivos, su nota, su nota de voz y sus segundos. Toca un segundo (▶ 0:03) y el video
    va ahí, para comprobar que se corrigió.
-5. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido) para comparar segundo a segundo.
-6. "Marcar este segundo": pausa donde está el problema y tócalo; la nota queda con "seg. 0:03:".
-7. "Está bien" pasa sola a la pieza siguiente. "Cambiar algo" abre los motivos rápidos (No es lo que se pidió, No cumple
-   con el propósito, No sigue la referencia, Hook flojo, Texto mal puesto, Audio o música, Muy largo o lento) y una nota
-   opcional.
-8. Al final: "Aprobar: a la banca" o "Devolver con el cambio".
-- El mensaje al editor se arma solo, con el código de cada pieza: "C0156: Hook flojo, Texto mal puesto. seg. 0:00: el
-  número de la balanza no se lee".
+6. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido) para comparar segundo a segundo.
+7. "Está bien" pasa sola a la pieza siguiente. "Cambiar algo" abre los puntos para devolverla (abajo, en "Devolver una pieza").
+8. Al final: "Aprobar: a la banca" o "Devolver con 2 cambios".
+- Cada pieza llega con su lista hecha: la llena quien la hizo, punto por punto, antes de entregar. Lo que marcó "Cumple" lo dice
+  él: la última mirada es tuya.
+- Si no sale "Lo que el editor avisó", no avisó nada (o el archivo se subió antes de que existiera la lista).
+- Lo que entregas tú también lleva lista. Donde el editor te avisa a ti, tú le avisas al dueño: él lo ve cuando revisa el batch.
+  No frena nada: pasa directo a la banca igual.
 - Al terminar, el sistema ofrece revisar la siguiente. Si no queda nada: "Equipo al día".
+- La primera vez que abres "Revisar" sale una guía corta que señala cada parte ("Siguiente", "Atrás" y "Saltar la guía"). Cuando
+  entregas lo tuyo, "Entregar" tiene la suya. Para verlas de nuevo: "¿Dudas?" y "Ver la guía otra vez".
+- "¿Dudas?" también está arriba en esa ventana: puedes preguntar sin salir de la revisión.
 - En el celular, la ventana ocupa toda la pantalla y cada video tiene "Agrandar".
+
+## Devolver una pieza
+1. Pausa el video donde está el problema.
+2. Toca "Cambiar algo" y después toca solo lo que no cumple. Puedes tocar varios. El segundo en que va el video se guarda solo.
+3. Mira "Lo que va a leer el editor": ahí puedes tocar un segundo para volver a verlo, quitarlo, o "Agregar una nota".
+   Para cambiar un segundo, quítalo, pausa el video donde es y toca "Agregar el segundo". Un punto puede tener varios.
+4. Toca "Devolver con 1 cambio" (o los que sean).
+- Arriba salen de 1 a 3 frases de lo que se pidió en esa pieza (por ejemplo "Lo demás no quedó igual"). Debajo, los mismos puntos
+  que revisó el editor, dichos al revés: "No es nuestro producto", "Lento", "Tomas de relleno", "Subtítulos", "Voz", "Música"…
+- "Le falta una parte…" pregunta cuál: atención, interés, deseo o llamado a comprar.
+- "Otra cosa" es para lo que no está en la lista: ahí la nota es obligatoria.
+- También puedes tocar "Marcar este segundo" primero: lo próximo que toques queda en ese segundo.
+- Si el video no ha empezado o ya terminó, no se guarda ningún segundo.
+- Para devolver hay que tocar al menos un punto en una pieza. Un comentario general solo no alcanza: el editor no sabría cuál
+  corregir.
+- El mensaje se arma solo, con el código de cada pieza. El editor lo ve punto por punto, con "¿Cómo se hace bien?", y le llega a
+  la campanita.
+- El editor tiene que subir el archivo corregido de esa pieza. Las otras quedan como están. Si solo tocaste "Otra cosa", no se le
+  exige otro archivo.
+- Si la devolviste por error, avísale: puede volver a subir el mismo video y entregarlo otra vez.
+- "Pieza limpia": la que se aprueba en su primera entrega, sin que le devuelvas nada. El editor recibe un aviso cuando le sale.
 
 ## "Banca": lo que está listo para lanzar
 - En el menú, "Banca". Arriba: "Cargar un batch ya hecho".
@@ -194,7 +232,10 @@ computadora.
 ## Los números del líder
 - En "Mis resultados" (y el dueño en su panel), de cada uno: días con la meta cumplida, ritmo contra la meta, horas por
   batch (en horas de su horario) y horas sin encargo (horas de su horario sin nada asignado: eso es tiempo que no le
-  diste trabajo, no culpa del editor). Sin horario dicen "Falta su horario".
+  diste trabajo, no culpa del editor). Sin horario dicen "Falta su horario". Los dos de la meta no los ven tus editores.
+- Días con la meta cumplida: de los días de trabajo que ya terminaron (sin los de permiso), en cuántos se entregó por
+  primera vez la meta o más. Hoy no cuenta hasta que termine.
+- Ritmo contra la meta: lo entregado contra la meta de los días de trabajo (100 % es justo la meta).
 - Racha al día: días seguidos sin entregas esperando su revisión más de 1 día. Un día sin nada para revisar no la corta.
 - Equipo a tiempo: encargos del equipo entregados por primera vez dentro del plazo, este mes.
 - Ganadores del equipo: creativos del equipo que ganaron este mes.
@@ -223,6 +264,7 @@ computadora.
   hoy para no pausarse. Si el producto está en testeo, ese batch no es de la ronda: es para esa ciudad. Si no tiene ficha, es
   una variación de un creativo que funciona: el mismo mensaje, otro comienzo u otro formato.
 - ¿Por qué no aparece "Revisar" en algo que entregué yo? Porque lo tuyo no necesita revisión: va directo a la banca.
+- ¿Qué hago con algo que me avisó el editor? Mira esa parte del video. Si se puede dejar así, "Está bien"; si no, "Cambiar algo".
 - Un editor entregó algo que no es lo que se pidió: "Cambiar algo" → "No es lo que se pidió" y una nota corta.
 - El sistema pide un encargo que no tiene sentido: avísale al dueño; él lo puede descartar.
 - ¿Dónde está la banca? En el menú, "Banca". Ahí se cargan los batches ya hechos.

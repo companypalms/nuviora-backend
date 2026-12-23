@@ -15,6 +15,19 @@ class CreativeBatchPiece extends Model
         // .81: qué prueba, el formato que prueba, su hipótesis, por qué ese formato y, al terminar el test, si ganó
         'test', 'style', 'hypothesis', 'reason', 'result', 'result_at'];
 
+    /**
+     * El formato que se pidió queda guardado aparte al crear la pieza: 'style' pasa a ser el que entregó el editor (`.133`) y, sin
+     * esto, se perdía lo que se había pedido.
+     */
+    protected static function booted(): void
+    {
+        static::creating(function (CreativeBatchPiece $p) {
+            if ($p->style !== null && $p->asked_style === null) {
+                $p->asked_style = $p->style;
+            }
+        });
+    }
+
     protected $casts = ['result_at' => 'datetime'];
 
     public function batch()

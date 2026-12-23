@@ -102,7 +102,8 @@ class EditorFacts
         // Los ratos con algo asignado por entregar
         $batches = CreativeBatch::with(['deliveries' => fn ($q) => $q->orderBy('version')->select(['id', 'creative_batch_id', 'version', 'created_at', 'review', 'reviewed_at'])])
             ->whereIn('editor_id', $ids)->whereNotNull('assigned_at')->where('assigned_at', '<=', $to)
-            ->where(fn ($q) => $q->whereNull('source')->orWhere('source', '!=', 'imported')) // .95: cargar uno ya hecho no es un encargo
+            // .95: cargar uno ya hecho no es un encargo; corregirlo cuando el dueño lo devuelve, sí
+            ->where(fn ($q) => $q->whereNull('source')->orWhere('source', '!=', 'imported')->orWhereNotNull('sent_back_at'))
             ->get(['id', 'editor_id', 'assigned_at', 'status', 'status_at']);
         foreach ($batches as $b) {
             $e = (int) $b->editor_id;

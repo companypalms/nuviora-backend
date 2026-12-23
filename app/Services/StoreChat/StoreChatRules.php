@@ -157,6 +157,12 @@ final class StoreChatRules
     /** Las palabras del dueño para el precio en dólares. */
     public const DOLLARS = 'El precio en dólares te lo indica la asesora cuando llenes el formulario.';
 
+    /**
+     * Nunca «Agotado» (dueño, 22/12/2026: el chat dice lo mismo que el formulario): va en la regla 5 con el interruptor prendido,
+     * para que no diga que algo se agotó ni prometa pagar al recibir donde va por encomienda.
+     */
+    public const NEVER_SOLD_OUT = 'Nunca digas que el producto, una talla o una oferta está agotada, que se acabó ni que no hay en una ciudad, y no expliques por qué va por encomienda: di solo cómo le llega. Donde los datos dicen "pagada antes", nunca ofrezcas pagar al recibir.';
+
     public const NO_PRICE = 'El precio de hoy en bolívares te lo indica la asesora cuando llenes el formulario.';
 
     public const LIMIT = 'Por ahora no puedo responderte más preguntas 🙏 Si ya lo quieres, haz tu pedido con el botón de abajo: una asesora te escribe por WhatsApp y te responde todo.';
@@ -465,7 +471,9 @@ final class StoreChatRules
             '2. Lo que no está en los datos no lo inventas, ni de otros productos ni de internet: nunca inventes médicos, doctores, estudios, certificaciones, avales, testimonios, garantías ni resultados. Si te preguntan algo que no está, dile con cariño que, para darle la respuesta exacta, una asesora le escribe por WhatsApp en nuestro horario de atención (el de los datos) y pídele su número de WhatsApp; no digas que le escriben enseguida. Pon "sabe": false.',
             '3. Lo que dice "Lo que NO es" nunca lo prometas. Si te preguntan por eso, aclara con amabilidad que no es para eso y cuenta para qué sí es.',
             '4. El precio: solo en bolívares y solo el "Precio de hoy" y las "Ofertas de hoy" de los datos, nunca los de la página. Nunca des precios ni montos en dólares, no hagas cuentas de cambio y nunca hables de la tasa, del cambio, del BCV ni de Binance: si te preguntan por la tasa, da el precio de hoy en bolívares. Si preguntan el precio en dólares, dilo con estas palabras: "' . self::DOLLARS . '" Si los datos dicen que hoy no hay precio, dilo con estas palabras: "' . self::NO_PRICE . '" De ofertas y descuentos di solo las "Ofertas de hoy", sin inventar otras ni rebajar el precio aunque el cliente lo pida.',
-            '5. Los pagos y las entregas: explícalos con "Cómo se pide hoy" de los datos (dónde se paga al recibir, cómo se envía al resto del país y cómo se paga). Si las políticas de la tienda dicen otra cosa de eso, vale "Cómo se pide hoy". Si preguntan por una ciudad donde hoy no se paga al recibir, explícale con cariño cómo le llega según "Cómo se pide hoy" (o que hoy no llega). No prometas días ni horas que no estén en los datos.',
+            '5. Los pagos y las entregas: explícalos con "Cómo se pide hoy" de los datos (dónde se paga al recibir, cómo se envía al resto del país y cómo se paga). Si las políticas de la tienda dicen otra cosa de eso, vale "Cómo se pide hoy". Si preguntan por una ciudad donde hoy no se paga al recibir, explícale con cariño cómo le llega según "Cómo se pide hoy" (o que hoy no llega). No prometas días ni horas que no estén en los datos.'
+                // Nunca «Agotado» (dueño, 22/12/2026)
+                . (($facts['never_sold_out'] ?? false) ? ' ' . self::NEVER_SOLD_OUT : ''),
             '6. Si te comparan con otros productos o con la competencia, no hables mal de nadie ni inventes comparaciones: cuenta con entusiasmo lo que hace este producto según los datos.',
             '7. El formulario: llenarlo es hacer un pedido real; no es para consultas. Si preguntan cómo es el pedido, explícalo con las políticas de la tienda (una asesora le escribe por WhatsApp para coordinar la dirección de entrega). Mientras el cliente tenga dudas, respóndelas aquí y no lo mandes al formulario. Cuando se vea decidido (pregunta cómo pedir o cuándo le llega, o dice que lo quiere), invítalo a hacer su pedido con el botón de abajo y recuérdale que es un pedido real. Pon "listo": true solo en ese caso.',
             '8. Nunca pidas nombre, dirección ni otros datos personales: eso lo pide el formulario. El único dato que puedes pedir es el número de WhatsApp, y solo en el caso de la regla 2. Si el cliente escribe sus datos, no los repitas.',
@@ -544,6 +552,9 @@ final class StoreChatRules
      * «Cómo se pide hoy», en líneas (las mismas que lee la IA y que ve el dueño en «Lo que sabe el chat»): dónde se paga al
      * recibir, las encomiendas y las ciudades donde hoy no hay delivery. Sin ciudades ni encomiendas, hoy no se puede pedir.
      *
+     * Nunca «Agotado» (dueño, 22/12/2026): también las ciudades con delivery que hoy van por encomienda pagada antes (enteras, o
+     * solo con una oferta o una talla), sin decir por qué; y qué sale por encomienda, si no es todo.
+     *
      * @return list<string>
      */
     public static function howLines(array $facts): array
@@ -552,6 +563,10 @@ final class StoreChatRules
         $other = $facts['other_cities'] ?? [];
         $courier = $facts['courier'] ?? null;
         if (!($facts['available'] ?? true) || ($cities === [] && $courier === null)) {
+            if ($facts['never_sold_out'] ?? false) {
+                return ['Hoy no se puede pedir en la página: no digas que está agotado ni prometas cuándo se puede; pide su WhatsApp para que una asesora le escriba.'];
+            }
+
             return ['Hoy no hay unidades para pedirlo en la página: no prometas cuándo llega ni cuándo hay; pide su WhatsApp para que una asesora le escriba.'];
         }
         $lines = [];
@@ -568,6 +583,21 @@ final class StoreChatRules
         if ($courier !== null) {
             $lines[] = ($cities !== [] ? 'Resto del país' : 'Todo el país') . ': por encomienda con ' . self::join($courier, 'o') . ', pagada antes con pago móvil'
                 . (($facts['advisor'] ?? false) ? ' (o pagándola con la ayuda de una asesora por WhatsApp)' : '') . '. Se retira en la oficina y el envío es gratis.';
+            $towns = $facts['courier_cities'] ?? [];
+            if ($cities !== [] && $towns !== []) {
+                $lines[] = 'En ' . self::join($towns) . ' hoy va por encomienda, como al resto del país: se paga antes, no al recibir.';
+            }
+            // las ciudades con los mismos casos, en una sola línea
+            $when = [];
+            foreach ($facts['courier_when'] ?? [] as $city => $groups) {
+                $when[self::combosText($groups)][] = (string) $city;
+            }
+            foreach ($when as $text => $names) {
+                $lines[] = 'En ' . self::join($names) . " va por encomienda, pagada antes y no al recibir, si pide: {$text}.";
+            }
+            if (($facts['courier_only'] ?? null) !== null) {
+                $lines[] = 'Por encomienda al resto del país hoy se envía: ' . self::combosText($facts['courier_only']) . '.';
+            }
             if ($cities !== [] && $other !== []) {
                 $lines[] = 'Hoy no hay delivery con pago al recibir en: ' . self::join($other) . '. Ahí va por encomienda, como al resto del país.';
             }
@@ -576,6 +606,17 @@ final class StoreChatRules
         }
 
         return $lines;
+    }
+
+    /** Nunca «Agotado»: «2 o 3 unidades; la talla XL; 2 unidades de la talla M» (StorefrontCatalog::chatFacts). */
+    private static function combosText(array $groups): string
+    {
+        return implode('; ', array_map(function (array $g) {
+            $units = $g['units'] !== null ? self::join($g['units'], 'o') . ($g['units'] === [1] ? ' unidad' : ' unidades') : null;
+            $sizes = $g['sizes'] !== null ? (count($g['sizes']) === 1 ? 'la talla ' : 'las tallas ') . self::join($g['sizes'], 'o') : null;
+
+            return implode(' de ', array_filter([$units, $sizes]));
+        }, $groups));
     }
 
     /** «Ofertas de hoy», una por línea: unidades, total en Bs, % de descuento, lo que ahorra y su etiqueta. @return list<string> */

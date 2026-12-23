@@ -166,6 +166,8 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_15_234000_create_storefront_extras.php'))->up();
     // El formulario sin terminar (5A): el borrador y el borrador de cada pedido (draft_id)
     (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
+    // 2C: el borrador marca «llegó al pago» (storefront_drafts.payment)
+    (require database_path('migrations/2026_12_21_120000_add_payment_to_storefront_drafts.php'))->up();
     // el chat de la tienda (conversaciones, examen, «Más detalles», «Por contactar», tokens) y lo de este paso: el lado de cada pedido
     (require database_path('migrations/2026_11_18_150000_create_store_chat_tables.php'))->up();
     (require database_path('migrations/2026_11_18_160000_create_store_chat_exam.php'))->up();
@@ -410,6 +412,22 @@ describe('La pregunta (POST /tienda/chat)', function () {
         expect(DB::table('storefront_events')->where('kind', 'chat_espera')->value('count'))->toBe(1);
         $this->travel(61)->seconds();
         chatPreguntar($this, ['sig' => 'falsa'])->assertStatus(422);
+    });
+
+    it('M1a: la pregunta del equipo (?nvf_equipo=1) se contesta igual pero no se cuenta (ni chat_ask ni chat_espera); la ventanita lleva la marca', function () {
+        Http::fake(['api.openai.com/*' => Http::response(chatIa('Hoy cuesta 8.394 Bs', true)), 'solobrillo.com/*' => Http::response('<html></html>')]);
+        $html = $this->get('/tienda/chat?p=7558816&v=vchat12345&equipo=1&o=' . urlencode('https://solobrillo.com'))->assertOk()->getContent();
+        expect($html)->toContain('"equipo":true');
+        expect($this->get('/tienda/chat?p=7558816&v=vchat12345&o=' . urlencode('https://solobrillo.com'))->getContent())->toContain('"equipo":false');
+
+        chatPreguntar($this, ['equipo' => 1])->assertOk();
+        foreach (range(1, 10) as $i) {
+            chatPreguntar($this, ['sig' => 'falsa', 'equipo' => 1], '10.0.0.3');
+        }
+        chatPreguntar($this, ['sig' => 'falsa', 'equipo' => 1], '10.0.0.3')->assertStatus(429);
+
+        expect(DB::table('storefront_events')->whereIn('kind', ['chat_ask', 'chat_espera'])->count())->toBe(0)
+            ->and(StoreChatConversation::count())->toBe(1);
     });
 
     it('tienda-21: y 100 por hora desde una misma conexión', function () {

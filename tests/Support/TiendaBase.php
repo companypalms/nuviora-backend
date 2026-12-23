@@ -77,6 +77,7 @@ final class TiendaBase
         (require database_path('migrations/2026_10_30_900000_create_landings_tables.php'))->up();
         (require database_path('migrations/2026_10_30_910000_create_landing_tasks_tables.php'))->up();
         (require database_path('migrations/2026_12_15_180000_create_landing_watch_and_store_domains.php'))->up();
+        (require database_path('migrations/2026_12_22_220000_create_landing_outages_table.php'))->up();
 
         DB::table('meta_ad_accounts')->insert(['id' => 1, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
         self::calendario();
@@ -313,5 +314,7 @@ final class TiendaBase
             $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason', 500)->nullable(),
             $t->timestamp('created_at')->nullable()]);
         (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
+        // 2C: el borrador marca «llegó al pago» (storefront_drafts.payment)
+        (require database_path('migrations/2026_12_21_120000_add_payment_to_storefront_drafts.php'))->up();
     }
 }

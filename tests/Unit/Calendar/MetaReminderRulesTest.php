@@ -387,6 +387,7 @@ describe('La ficha obligatoria: «Completa la ficha de …»', function () use (
         // .250 (dinero-9): 1 más, «Caja: … sin cuenta» (cash_without_account): 41 + 1 = 42
         // .258 (5B, el formulario sin terminar): 1 más, «Mensajes del formulario sin terminar» (abandoned_messages): 42 + 1 = 43
         // .263 (la IA en WhatsApp, etapa E): 1 más, «La IA dejó de atender un tema» (ai_topic_brake, el freno por tema): 43 + 1 = 44
-        expect(ReminderRules::RULES)->toHaveCount(44);
+        // nunca «Agotado» (dueño, 22/12/2026): 1 más, «Apagar la campaña del Resto de Venezuela» (courier_campaign): 44 + 1 = 45
+        expect(ReminderRules::RULES)->toHaveCount(45);
     });
 });

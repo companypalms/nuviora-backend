@@ -13,6 +13,8 @@ use App\Services\Meta\Queue\EditorFacts;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Meta\Queue\EditorTeam;
 use App\Services\Meta\Queue\EditorWork;
+use App\Services\Meta\Queue\PieceChecks;
+use App\Services\Meta\Queue\PieceDrafts;
 use App\Services\Meta\Queue\QueueProposer;
 use App\Services\Metrics\Period;
 use App\Services\Metrics\Readers\TeamReader;
@@ -28,9 +30,6 @@ use Illuminate\Http\Request;
  */
 class EditorQueueController extends Controller
 {
-    /** `.63`: lo que el editor no ve de sus resultados (números del negocio). */
-    private const HIDDEN_FROM_EDITORS = ['cpa_vs_c', 'purchases'];
-
     /** Los terminados (en banca, en test, testeados o descartados) que se siguen mostrando, en días. */
     private const RECENT_DAYS = 14;
 
@@ -59,8 +58,9 @@ class EditorQueueController extends Controller
             'editors' => $leader ? EditorWork::editorsWithLoad() : [],
             'pending' => $pending,
             // .175: la meta, cómo va quien mira hoy y, para el líder, su equipo (con el horario) y lo que se puede adelantar
-            'goal' => EditorTeam::goal(),
-            'me_today' => $mine ? array_intersect_key($mine, array_flip(['state', 'left', 'start', 'end', 'done', 'goal', 'open', 'free', 'schedule_text'])) : null,
+            // El editor de video recibe su horario y si está libre, nunca la meta ni cuántos lleva
+            'goal' => $leader ? EditorTeam::goal() : null,
+            'me_today' => EditorTeam::ofMine($mine, $leader),
             'team' => $leader ? self::withSchedules($team, $user) : [],
             'advance' => $leader ? EditorTeam::advance() : [],
             // .177: cuántos productos nuevos hay en la cola (los ve todos en "Productos nuevos")
@@ -141,6 +141,10 @@ class EditorQueueController extends Controller
             'pieces.*.reference_id' => 'nullable|integer',
             'pieces.*.hook' => 'nullable|string|max:300',
             'pieces.*.style' => 'nullable|string|max:30', // .133: el formato de cada pieza (EditorWork lo revisa)
+            // Lo que contestó de su checklist (PieceChecks)
+            'pieces.*.points' => 'nullable|array',
+            'pieces.*.points.*.state' => 'required|in:ok,note',
+            'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
         ], [
             'concept.required' => 'Escribe el concepto del batch.',
             'angle.required' => 'Escribe el ángulo que usaste.',
@@ -163,8 +167,34 @@ class EditorQueueController extends Controller
     {
         abort_unless(in_array($file->kind, ['piece', 'reference'], true), 404); // .92: también el video de una referencia
         $file = $uploads->confirm($file, $request->user());
+        try {
+            PieceDrafts::uploaded($file, $request->user()); // queda guardado aunque cierre la ventana sin entregar
+        } catch (\Throwable $e) {
+            report($e); // el archivo ya subió: se puede entregar igual
+        }
 
         return response()->json(['file' => $file->payload()]);
+    }
+
+    /** Lo que va eligiendo antes de entregar (el formato, de dónde salió, el enlace, la nota): queda guardado aunque cierre. */
+    public function draft(Request $request, CreativeBatch $batch, EditorWork $work)
+    {
+        $data = $request->validate([
+            'concept' => 'sometimes|nullable|string|max:255',
+            'angle' => 'sometimes|nullable|string|max:120',
+            'notes' => 'sometimes|nullable|string|max:2000',
+            'pieces' => 'sometimes|array|max:10',
+            'pieces.*.id' => 'required|integer',
+            'pieces.*.link' => 'sometimes|nullable|string|max:1000',
+            'pieces.*.source' => 'nullable|string|in:reference,own,iteration',
+            'pieces.*.reference_id' => 'nullable|integer',
+            'pieces.*.style' => 'nullable|string|max:30',
+            'pieces.*.points' => 'sometimes|nullable|array',
+            'pieces.*.points.*.state' => 'required|in:ok,note',
+            'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
+        ]);
+
+        return response()->json(['saved' => $work->saveDraft($batch, $request->user(), $data)]);
     }
 
     public function assign(Request $request, CreativeBatch $batch, EditorWork $work)
@@ -178,8 +208,8 @@ class EditorQueueController extends Controller
 
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)
     {
-        $data = $request->validate(['approve' => 'required|boolean', 'comment' => 'nullable|string|max:2000']);
-        $work->review($batch, $request->user(), (bool) $data['approve'], $data['comment'] ?? null);
+        $data = $request->validate(EditorWork::REVIEW_RULES);
+        $work->review($batch, $request->user(), (bool) $data['approve'], $data['comment'] ?? null, $data['failures'] ?? null);
 
         return $this->one($request, $batch);
     }
@@ -197,8 +227,7 @@ class EditorQueueController extends Controller
         $people = $reader->people(EditorRules::ROLES);
         $facts = (new EditorFacts())->read($period, $leader ? null : [$user->id]) + ['people' => $people];
         $computed = (new EditorKpis())->compute($facts, $period);
-        // .63 (decisión del dueño): el editor solo ve si su batch ganó, perdió o empató; ni compras ni CPA contra el objetivo
-        $metrics = array_diff_key(EditorKpis::withoutMoney(EditorKpis::METRICS), array_flip(self::HIDDEN_FROM_EDITORS));
+        $metrics = EditorKpis::inResults($leader);
         $strip = fn (?array $p) => ['values' => array_intersect_key($p['values'] ?? [], $metrics), 'details' => array_intersect_key($p['details'] ?? [], $metrics)];
         $names = array_map(fn ($p) => $p['name'], $people);
 
@@ -248,7 +277,7 @@ class EditorQueueController extends Controller
         $batches = CreativeBatch::whereNotNull('number')->where(fn ($q) => $q->whereIn('status', ['bank', 'testing'])
             ->orWhere(fn ($q) => $q->whereIn('status', ['tested', 'discarded'])->where('status_at', '>=', now()->subDays(self::RECENT_DAYS))))
             // un batch ya hecho mientras se suben sus videos todavía no está en la banca
-            ->where(fn ($q) => $q->whereNull('source')->orWhere('source', '!=', 'imported')->orWhere('status', '!=', 'production'))
+            ->withoutLoading()
             ->with(EditorWork::WITH)->get();
         $counts = [];
         foreach (CreativeBatch::whereNotNull('number')->whereIn('status', [...ProductModes::HOLD, 'bank', 'testing'])
@@ -290,7 +319,7 @@ class EditorQueueController extends Controller
         return ProductModes::withoutHeld(CreativeBatch::query())
             ->where('status', '!=', 'proposed')
             // .95: un batch ya hecho mientras se suben sus videos no es un encargo de nadie
-            ->where(fn ($q) => $q->whereNull('source')->orWhere('source', '!=', 'imported')->orWhere('status', '!=', 'production'))
+            ->withoutLoading()
             ->where(fn ($q) => $q->whereIn('status', ['approved', 'production', 'review', 'bank'])->orWhere('status_at', '>=', now()->subDays(self::RECENT_DAYS)))
             ->when($who['role'] !== EditorRules::LEADER, fn ($q) => $q->where('editor_id', $who['id']));
     }

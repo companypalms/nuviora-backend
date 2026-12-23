@@ -19,7 +19,13 @@ class AnnouncementController extends Controller
         return response()->json(['status' => true, 'data' => Announcements::pending($request->user()->loadMissing('role'))]);
     }
 
-    /** POST /announcements/{key}/read — «Entendido». Dos veces da lo mismo: queda la hora de la primera. */
+    /** GET /announcements/guides — las paradas de la guía que esta persona todavía no vio (solo los editores tienen). */
+    public function guides(Request $request): JsonResponse
+    {
+        return response()->json(['status' => true, 'data' => Announcements::pendingGuides($request->user()->loadMissing('role'))]);
+    }
+
+    /** POST /announcements/{key}/read — «Entendido», o una parada de la guía ya vista. Dos veces da lo mismo: queda la hora de la primera. */
     public function read(Request $request, string $key): JsonResponse
     {
         $at = Announcements::markRead($request->user()->loadMissing('role'), $key);
