@@ -642,6 +642,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('/orders/{order}/costs', [\App\Http\Controllers\OrderCostController::class, 'show'])->middleware('role:Admin,Gerente');
     Route::put('/orders/{order}/courier-cost', [\App\Http\Controllers\OrderCostController::class, 'correct'])->middleware('role:Admin,Gerente');
     Route::post('/agency-trips/{trip}/void', [\App\Http\Controllers\AgencyTripController::class, 'void'])->middleware('role:Admin,Master');
+    // «Salió en otro viaje»: la encomienda pasa a otra carrera de ese día (solo el Admin)
+    Route::post('/agency-trips/{trip}/courier-run', [\App\Http\Controllers\AgencyTripController::class, 'courierRun'])->middleware('role:Admin');
 
     /**---------------------
      * WAREHOUSES
@@ -1241,6 +1243,11 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/center-cash/{movement}/account', [\App\Http\Controllers\FinanceCashController::class, 'centerCashAccount'])->whereNumber('movement');
         Route::post('/team-payments', [\App\Http\Controllers\FinanceTeamPaymentController::class, 'store']);
         Route::post('/team-payments/{payment}/void', [\App\Http\Controllers\FinanceTeamPaymentController::class, 'void'])->whereNumber('payment');
+        // «Pagado a MRW y Zoom»: lo que se pagó por las guías de cada día sale de la caja, y la ganancia no cambia
+        Route::get('/courier-payments', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'index']);
+        Route::post('/courier-payments', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'store']);
+        Route::post('/courier-payments/{payment}/refresh', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'refresh'])->whereNumber('payment');
+        Route::post('/courier-payments/{payment}/void', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'void'])->whereNumber('payment');
         Route::post('/recurring-expenses/{recurring}/payments', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPay']);
         Route::post('/recurring-payments/{payment}/void', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPaymentVoid']);
     });

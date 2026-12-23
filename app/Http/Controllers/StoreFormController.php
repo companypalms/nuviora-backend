@@ -187,6 +187,7 @@ class StoreFormController extends Controller
             // el promedio propio de MRW o de Zoom (un panel viejo no lo manda: queda el que estaba)
             'courier_fee_by_company' => 'sometimes|array:' . implode(',', StorefrontRules::COURIERS),
             'courier_fee_by_company.*' => 'nullable|numeric|min:0|max:100',
+            'courier_trip_usd' => 'sometimes|nullable|numeric|min:0.01|max:100', // la carrera de las encomiendas del día
             'whatsapp_message_prepaid' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_advisor' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_courier' => 'sometimes|nullable|string|max:1000',
@@ -225,6 +226,7 @@ class StoreFormController extends Controller
         ], [
             'courier_city_ids.*' => 'Una de las ciudades de «Puede mandar encomiendas» ya no está en el sistema. Recarga la página y vuelve a marcarlas.',
             'stores_loaded.*' => self::STORES_CHANGED,
+            'courier_trip_usd.*' => 'El precio de la carrera de encomiendas va de $0,01 a $100. Déjalo vacío para usar la tarifa normal de la agencia.',
             'stores.max' => 'Puedes tener hasta ' . StorefrontRules::STORES_MAX . ' tiendas más.',
             'stores.*.shop_id.*' => 'Elige cuál es la otra tienda.',
             'stores.*.product_ids.*.*' => 'Uno de los productos de la otra tienda ya no está en el sistema: quítalo.',
@@ -256,7 +258,8 @@ class StoreFormController extends Controller
         // interruptores que se encienden al publicar; desde las ofertas por ciudad, también el suyo
         foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max',
             'offers_by_city' => 'storefront_offers_by_city', 'abandoned_on' => 'storefront_abandoned', 'show_sold_out' => 'storefront_show_sold_out',
-            'never_sold_out' => 'storefront_never_sold_out', 'courier_city_ids' => 'storefront_courier_cities'] as $key => $action) {
+            'never_sold_out' => 'storefront_never_sold_out', 'courier_city_ids' => 'storefront_courier_cities',
+            'courier_trip_usd' => 'storefront_courier_trip_usd'] as $key => $action) {
             if ($before[$key] !== $saved[$key]) {
                 \App\Models\InventoryAuditLog::record($action, 'setting', null, [$key => $before[$key]], [$key => $saved[$key]], 'Cambiado en «Formulario de la tienda» › «Ajustes».');
             }

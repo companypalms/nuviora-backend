@@ -6,6 +6,7 @@ use App\Models\AgencyClosureRow;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\OrderDeliveryRoute;
+use App\Services\Agencies\CourierRuns;
 use Illuminate\Support\Collection;
 use Throwable;
 
@@ -62,6 +63,7 @@ class ClosureMatcher
 
         // 1. Número de orden (§27.1)
         $byOrder = [];
+        $later = []; // las que salieron más de una vez en la semana, con encomiendas: al final (linkRuns)
         foreach ($rows as $row) {
             if ($row->order_key === null) {
                 continue;
@@ -74,7 +76,7 @@ class ClosureMatcher
             }
             $orders = collect($ids)->map(fn ($id) => $this->trips[$id]->order_id)->unique();
             if ($orders->count() === 1) {
-                $this->linkToOrder($row, $orders->first(), 'order_id');
+                $this->severalRuns($orders->first()) ? $later[$row->id] = [$row, $orders->first(), 'order_id'] : $this->linkToOrder($row, $orders->first(), 'order_id');
             } elseif ($orders->count() > 1) {
                 $this->possible($row, collect($ids), 'Ese número de orden coincide con ' . $orders->count() . ' órdenes de la semana (tiendas distintas).');
             } elseif (!$this->outsideWeek($row, $closure)) {
@@ -84,16 +86,18 @@ class ClosureMatcher
 
         // 2. Teléfono (§27.2)
         foreach ($rows as $row) {
-            if ($row->match_status !== AgencyClosureRow::UNMATCHED || $row->phone_key === null) {
+            if ($row->match_status !== AgencyClosureRow::UNMATCHED || $row->phone_key === null || isset($later[$row->id])) {
                 continue;
             }
             $orders = collect($byPhone[$row->phone_key] ?? [])->map(fn ($id) => $this->trips[$id]->order_id)->unique();
             if ($orders->count() === 1) {
-                $this->linkToOrder($row, $orders->first(), 'phone');
+                $this->severalRuns($orders->first()) ? $later[$row->id] = [$row, $orders->first(), 'phone'] : $this->linkToOrder($row, $orders->first(), 'phone');
             } elseif ($orders->count() > 1) {
                 $this->possible($row, collect($byPhone[$row->phone_key]), 'Ese teléfono tiene ' . $orders->count() . ' órdenes en la semana.');
             }
         }
+
+        $this->linkRuns($later);
 
         // 3. Nombre + fecha (§27.3): el nombre completo del archivo (dos palabras o más) está en el de un solo cliente con
         // carrera libre ese día; si ese día no hay ninguno, el día antes o el después (las agencias anotan a veces la fecha
@@ -158,6 +162,44 @@ class ClosureMatcher
         ];
     }
 
+    /** Una encomienda que salió más de una vez en la semana: hay que elegir en qué viaje se cobra. */
+    private function severalRuns(int $orderId): bool
+    {
+        $trips = $this->trips->where('order_id', $orderId);
+
+        // Dos salidas en el mismo viaje no son una duda: es una sola carrera
+        return CourierRuns::countTrips($trips) > 1 && $trips->contains(fn (AgencyTrip $t) => $t->courier_run !== null);
+    }
+
+    /**
+     * Las filas de esas, cuando las demás ya tienen la suya (y primero las que traen fecha): así se ve qué viaje falta por cobrar.
+     * @param array<int, array{0: AgencyClosureRow, 1: int, 2: string}> $later
+     */
+    private function linkRuns(array $later): void
+    {
+        foreach (collect($later)->sortBy(fn ($l) => $l[0]->row_date === null ? 1 : 0) as [$row, $orderId, $method]) {
+            $charged = $this->trips->only(array_keys($this->taken))->whereNotNull('courier_run')->map(fn (AgencyTrip $t) => CourierRuns::key($t))->flip();
+            $free = $this->trips->where('order_id', $orderId)->reject(fn (AgencyTrip $t) => isset($this->taken[$t->id]));
+            // Las del día de la fila, si hay (pueden ser varias: «Salió en otro viaje»)
+            $sameDay = $free->filter(fn (AgencyTrip $t) => $row->row_date !== null && $t->trip_date->isSameDay($row->row_date));
+            $trip = self::pickRun($row, $sameDay->isNotEmpty() ? $sameDay : $free, $charged);
+            $trip ? $this->link($row, $trip, $method, AgencyClosureRow::MATCHED) : $this->linkToOrder($row, $orderId, $method);
+        }
+    }
+
+    /**
+     * En cuál de sus salidas libres se cobra la fila: la que lleva justo lo que cobra; si no, una de un viaje que nadie cobra todavía; si
+     * no, la primera. ClosureReview la usa otra vez cuando una encomienda cambia de viaje: el resultado no depende de qué fue primero.
+     * @param Collection<int, AgencyTrip> $free
+     * @param Collection<string, mixed> $charged los viajes que ya cobra otra fila (CourierRuns::key)
+     */
+    public static function pickRun(AgencyClosureRow $row, Collection $free, Collection $charged): ?AgencyTrip
+    {
+        return $free->first(fn (AgencyTrip $t) => $row->reported_cost !== null && $t->courier_run !== null && abs((float) $t->price_usd - (float) $row->reported_cost) < 0.005)
+            ?? $free->first(fn (AgencyTrip $t) => $t->courier_run === null || !$charged->has(CourierRuns::key($t)))
+            ?? $free->first();
+    }
+
     /** La primera carrera libre de esa orden en la semana; si ya están todas tomadas, la última (cobro repetido). */
     private function linkToOrder(AgencyClosureRow $row, int $orderId, string $method): void
     {
@@ -180,7 +222,9 @@ class ClosureMatcher
             'matched_order_id' => $trip->order_id,
             'delivery_route_id' => $route?->id,
             // §41: el costo que la carrera ya tiene guardado; no se recalcula con el tarifario de hoy
-            'expected_cost' => $route && $route->calculation_status === OrderDeliveryRoute::CALCULATED ? $route->expected_cost : null,
+            // Las encomiendas del día son una sola carrera: el precio del viaje entero (ClosureReview::evaluateRun lo reparte)
+            'expected_cost' => $trip->courier_run !== null ? $trip->courier_run_usd
+                : ($route && $route->calculation_status === OrderDeliveryRoute::CALCULATED ? $route->expected_cost : null),
             'match_method' => $method,
             'match_status' => $status,
             'match_note' => null,

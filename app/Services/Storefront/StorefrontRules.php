@@ -99,6 +99,8 @@ final class StorefrontRules
         'daily_max' => 500, 'prepaid_enabled' => false, 'advisor_enabled' => false, 'courier_enabled' => false, 'courier_companies' => self::COURIERS,
         'courier_origin_city_id' => null, 'courier_dropoff' => ['MRW' => '', 'Zoom' => ''], 'whatsapp_message_prepaid' => self::WHATSAPP_PREPAID,
         'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null, 'courier_fee_by_company' => [],
+        // «Precio de la carrera de encomiendas (USD)» (dueño, 22/12/2026): vacío = la tarifa normal de la agencia (Agencies\CourierRuns)
+        'courier_trip_usd' => null,
         // .242 (negocio-1): un producto «En testeo» sin stock se pide igual (al recibir), prendido de entrada; y el tope por
         // hora de una misma conexión (tienda-5), para subirlo sin versión nueva si «Técnico» muestra frenados
         'testing_no_stock' => true, 'ip_hour_max' => 20,
@@ -501,6 +503,8 @@ final class StorefrontRules
 
                 return is_numeric($fee) && (float) $fee >= 0 ? round(min(100, (float) $fee), 2) : null;
             }, self::COURIERS)),
+            'courier_trip_usd' => is_numeric($raw['courier_trip_usd'] ?? null) && (float) $raw['courier_trip_usd'] > 0
+                ? round(min(100, (float) $raw['courier_trip_usd']), 2) : null,
             ...array_combine(['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'],
                 array_map(fn ($k) => mb_substr(trim((string) ($raw[$k] ?? '')) ?: $d[$k], 0, 1000),
                     ['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'])),

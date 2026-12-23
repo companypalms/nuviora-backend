@@ -6,6 +6,7 @@ use App\Models\CreativeBatch;
 use App\Models\MetaAnalysis;
 use App\Models\NewProductMission;
 use App\Models\Product;
+use App\Models\ProductAdSetting;
 use App\Models\ProductProfile;
 use App\Models\Setting;
 use App\Services\Meta\Queue\BatchAsks;
@@ -109,6 +110,16 @@ class NewProductMissions
     /** Las etapas que se marcan solas: qué producto es, su ficha, sus batches y si ya salió en Meta. */
     public function sync(NewProductMission $m): void
     {
+        // Fallas viejas 17/12, 2: si su producto dejó de estar activo (en pausa, en liquidación o abandonado) antes de lanzarse,
+        // la misión lo suelta y vuelve a elegir, como cuando se saca de la cola (ProductQueue::left): la estrategia y los
+        // creativos se vuelven a marcar solos con el nuevo; lo que marcó el dueño (buscar y la landing) se queda.
+        // Revisión: «ya se lanzó» es también tener algún batch de su ronda en Meta («testing» o «tested»), aunque le falte otro: la
+        // campaña puede no tener todavía su producto en meta_campaigns.
+        if ($m->product_id !== null && $m->status === 'open' && $m->publish_done_at === null
+            && ProductModes::modeOf((int) $m->product_id) !== 'normal' && !DB::table('meta_campaigns')->where('product_id', $m->product_id)->exists()
+            && !$this->inMeta((int) $m->product_id)) {
+            $m->forceFill(['product_id' => null, 'strategy_done_at' => null, 'creatives_done_at' => null])->save();
+        }
         $changes = [];
         $productId = $m->product_id ?? $this->fromQueue() ?? $this->newProductSince($m);
         if ($productId !== null && $m->product_id === null) {
@@ -202,12 +213,14 @@ class NewProductMissions
     /**
      * `.154` (dueño: "que use la cola"): el producto de la cola de productos por montar. Primero el que ya salió de la cola y
      * todavía no se lanzó (y no es de otra misión); si no hay, el primero de la cola al que no le falta nada (ese sale antes
-     * que los demás: ProductQueueRules::pick).
+     * que los demás: ProductQueueRules::pick). Fallas viejas 17/12, 2: solo uno activo (en modo normal), como la cola
+     * (creativos › regla 7); los de la cola ya se saltan si están parados (ProductQueueRules::notReady).
      */
     private function fromQueue(): ?int
     {
         $taken = NewProductMission::whereNotNull('product_id')->pluck('product_id')->map(fn ($v) => (int) $v)->all();
-        $released = ProductProfile::where('phase', 'testing')->whereNotNull('released_at')->whereNotIn('product_id', $taken ?: [0])->orderBy('released_at')->pluck('product_id');
+        $released = ProductProfile::where('phase', 'testing')->whereNotNull('released_at')->whereNotIn('product_id', array_merge($taken, self::notActive()) ?: [0])
+            ->orderBy('released_at')->pluck('product_id');
         foreach ($released as $id) {
             if (!DB::table('meta_campaigns')->where('product_id', $id)->exists()) {
                 return (int) $id;
@@ -218,10 +231,14 @@ class NewProductMissions
         return $first;
     }
 
-    /** El producto nuevo que entró a testeo después de abrir la misión: sin campañas en Meta todavía, o sus batches ya salieron. */
+    /**
+     * El producto nuevo que entró a testeo después de abrir la misión: sin campañas en Meta todavía, o sus batches ya salieron.
+     * Fallas viejas 17/12, 2: solo uno activo (en modo normal).
+     */
     private function newProductSince(NewProductMission $m): ?int
     {
-        $ids = ProductProfile::where('phase', 'testing')->where('testing_round', '>', 0)->where('phase_at', '>=', $m->created_at)->orderBy('phase_at')->pluck('product_id')->all();
+        $ids = ProductProfile::where('phase', 'testing')->where('testing_round', '>', 0)->where('phase_at', '>=', $m->created_at)
+            ->whereNotIn('product_id', self::notActive() ?: [0])->orderBy('phase_at')->pluck('product_id')->all();
         foreach ($ids as $id) {
             $before = DB::table('meta_campaigns')->where('product_id', $id)->where('created_at', '<', $m->created_at)->exists();
             if (!$before) {
@@ -230,6 +247,12 @@ class NewProductMissions
         }
 
         return null;
+    }
+
+    /** @return list<int> los productos que no están en modo normal (en pausa, en liquidación o abandonados); sin fila, normal */
+    private static function notActive(): array
+    {
+        return ProductAdSetting::where('mode', '!=', 'normal')->pluck('product_id')->map(fn ($v) => (int) $v)->all();
     }
 
     /** En qué va cada batch de su ronda de testeo. */
@@ -241,6 +264,14 @@ class NewProductMissions
         }
 
         return CreativeBatch::whereIn('id', $ids)->pluck('status')->all();
+    }
+
+    /** ¿Algún batch de su ronda de testeo ya está en Meta? No pide que estén todos los lugares de la ronda (batchStatuses sí). */
+    private function inMeta(int $productId): bool
+    {
+        $round = (int) ProductProfile::where('product_id', $productId)->value('testing_round');
+
+        return $round > 0 && CreativeBatch::where('product_id', $productId)->where('testing_round', $round)->whereIn('status', ['testing', 'tested'])->exists();
     }
 
     private function name(?int $productId): ?string

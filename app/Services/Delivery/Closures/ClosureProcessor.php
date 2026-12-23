@@ -10,6 +10,7 @@ use App\Models\AgencyClosureSetting;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\DeliveryAuditLog;
+use App\Services\Agencies\CourierRuns;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -27,7 +28,8 @@ use Throwable;
  */
 class ClosureProcessor
 {
-    public function __construct(private ClosureFileReader $reader, private ClosureMatcher $matcher, private ClosureReview $review)
+    public function __construct(private ClosureFileReader $reader, private ClosureMatcher $matcher, private ClosureReview $review,
+        private CourierRuns $runs)
     {
     }
 
@@ -49,7 +51,8 @@ class ClosureProcessor
             $start = self::weekStart($today)->subWeeks($i);
             $end = $start->copy()->endOfWeek(Carbon::SUNDAY);
             $counts = AgencyTrip::whereNull('voided_at')->whereBetween('trip_date', [$start->toDateString(), $end->toDateString()])
-                ->groupBy('agency_id')->selectRaw('agency_id, count(*) as n')->pluck('n', 'agency_id');
+                ->get(CourierRuns::ready() ? ['id', 'agency_id', 'trip_date', 'courier_run'] : ['id', 'agency_id'])
+                ->groupBy('agency_id')->map(fn ($trips) => CourierRuns::countTrips($trips)); // las encomiendas de un día, una
             foreach ($counts as $agencyId => $n) {
                 $closure = AgencyWeeklyClosure::firstOrCreate(
                     ['agency_id' => $agencyId, 'period_start' => $start->toDateString()],
@@ -174,8 +177,10 @@ class ClosureProcessor
                 });
             });
 
+            $this->runs->syncWeek($closure); // las carreras de encomiendas, repartidas antes de comparar
             // La IA puede tardar: se empareja fuera de la transacción
             $match = $this->matcher->match($closure, $rows);
+            $this->runs->syncWeek($closure); // otra vez: si salió una mientras tanto y el cierre cuadra, ya no se podría repartir
 
             DB::transaction(function () use ($closure, $file, $read, $rows, $match) {
                 $file->update([

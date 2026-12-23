@@ -14,6 +14,7 @@ use App\Models\OrderActivityLog;
 use App\Models\User;
 use App\Models\WhatsappMessage;
 use App\Services\Agencies\AgencyTrips;
+use App\Services\Agencies\CourierRuns;
 use App\Services\Calendar\Calendar;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Inventory\AgencyCharges;
@@ -350,7 +351,8 @@ class UnreportedSales
         }
         $trips = AgencyTrip::where('order_id', $c->order_id)->whereNull('voided_at')
             ->when($c->left_at, fn ($q) => $q->where(fn ($w) => $w->whereNull('started_at')->orWhere('started_at', '>=', Carbon::parse($c->left_at)->subMinute())))->get();
-        $approved = $trips->filter(fn (AgencyTrip $t) => SchemaCheck::hasTable('agency_weekly_closures') && AgencyWeeklyClosure::where('agency_id', $t->agency_id)
+        // la de encomiendas, también si su viaje se cobró en el cierre de otra semana
+        $approved = $trips->filter(fn (AgencyTrip $t) => ($t->courier_run !== null && app(CourierRuns::class)->frozen((int) $t->agency_id, $t->trip_date->toDateString())) || SchemaCheck::hasTable('agency_weekly_closures') && AgencyWeeklyClosure::where('agency_id', $t->agency_id)
             ->whereIn('status', [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID])
             ->whereDate('period_start', '<=', $t->trip_date)->whereDate('period_end', '>=', $t->trip_date)->exists())->values();
 
@@ -365,9 +367,19 @@ class UnreportedSales
             return;
         }
         foreach (AgencyTrip::whereIn('id', (array) $c->voided_trips)->whereNotNull('voided_at')->get() as $trip) {
+            $runs = app(CourierRuns::class);
+            $date = $trip->trip_date->toDateString();
+            // Iba en una carrera de encomiendas y ese cierre ya se aprobó: su parte ya la llevan las demás
+            if ($trip->courier_run !== null && $runs->frozen((int) $trip->agency_id, $date)) {
+                continue;
+            }
             $earning = Earning::create(['order_id' => $trip->order_id, 'user_id' => $trip->agency_id, 'role_type' => 'agencia',
                 'amount_usd' => (float) $trip->price_usd, 'currency' => 'USD', 'rate' => 1, 'earning_date' => $trip->trip_date]);
-            $trip->update(['voided_at' => null, 'voided_by' => null, 'void_reason' => null, 'earning_id' => $earning->id]);
+            $trip->update(['voided_at' => null, 'voided_by' => null, 'void_reason' => null, 'earning_id' => $earning->id]
+                + ($trip->courier_run !== null ? ['courier_run_usd' => $runs->price((int) $trip->agency_id, $date, (float) $trip->courier_run_usd)] : []));
+            if ($trip->courier_run !== null) {
+                $runs->request((int) $trip->agency_id, $date);
+            }
         }
         $c->update(['decision' => null, 'decided_at' => null, 'decided_by' => null, 'charge_id' => null, 'voided_trips' => null]);
         if (SchemaCheck::hasColumn('orders', 'unreported_sale_at')) {

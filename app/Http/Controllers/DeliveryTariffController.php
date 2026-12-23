@@ -244,7 +244,9 @@ class DeliveryTariffController extends Controller
         DeliveryAuditLog::record('route_distance_approved', 'order_delivery_route', $route->id,
             ['calculation_status' => OrderDeliveryRoute::DISTANCE_REVIEW], ['calculation_status' => OrderDeliveryRoute::CALCULATED, 'distance_km' => $route->distance_km, 'expected_cost' => $route->expected_cost], Auth::id());
 
-        return response()->json(['status' => true, 'message' => 'Distancia aprobada: la carrera cuenta con $' . number_format((float) $route->expected_cost, 2) . '.']);
+        // La encomienda no se paga por distancia: va en la carrera del día (Agencies\CourierRuns)
+        return response()->json(['status' => true, 'message' => $route->order?->courier_shipment ? 'Distancia aprobada.'
+            : 'Distancia aprobada: la carrera cuenta con $' . number_format((float) $route->expected_cost, 2) . '.']);
     }
 
     /** §42: reintento manual. Una ruta con error se vuelve a pedir; las demás se ponen al día con los datos de hoy. */

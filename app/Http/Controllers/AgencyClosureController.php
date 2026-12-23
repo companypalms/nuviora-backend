@@ -10,6 +10,7 @@ use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\DeliveryAuditLog;
 use App\Models\User;
+use App\Services\Agencies\CourierRuns;
 use App\Services\Delivery\Closures\ClosureGap;
 use App\Services\Delivery\Closures\ClosureList;
 use App\Services\Delivery\Closures\ClosureMatcher;
@@ -58,8 +59,8 @@ class AgencyClosureController extends Controller
             [
                 'period_end' => $start->copy()->addDays(6)->toDateString(),
                 'status' => AgencyWeeklyClosure::PENDING_FILE,
-                'trips_count' => AgencyTrip::where('agency_id', $data['agency_id'])->whereNull('voided_at')
-                    ->whereBetween('trip_date', [$start->toDateString(), $start->copy()->addDays(6)->toDateString()])->count(),
+                'trips_count' => CourierRuns::countTrips(AgencyTrip::where('agency_id', $data['agency_id'])->whereNull('voided_at')
+                    ->whereBetween('trip_date', [$start->toDateString(), $start->copy()->addDays(6)->toDateString()])->get()),
             ],
         );
 
@@ -78,6 +79,7 @@ class AgencyClosureController extends Controller
             'route.tariff:id,version,valid_from', 'route.range',
             'discrepancy.resolver:id,names',
         ])->get();
+        $runs = $this->courierRuns($rows->pluck('matched_trip_id'));
 
         return response()->json([
             'closure' => $list->present($closure, $setting) + [
@@ -112,7 +114,7 @@ class AgencyClosureController extends Controller
                     (int) ($closure->summary['trips_without_row'] ?? 0),
                 ),
             ],
-            'rows' => $rows->map(fn (AgencyClosureRow $r) => $this->presentRow($r)),
+            'rows' => $rows->map(fn (AgencyClosureRow $r) => $this->presentRow($r) + ['courier_run' => $runs[$r->matched_trip_id] ?? null]),
             'files' => $closure->files()->with('uploader:id,names')->get()->map(fn (AgencyClosureFile $f) => [
                 'id' => $f->id, 'version' => $f->version, 'name' => $f->original_name, 'is_current' => $f->is_current,
                 'uploaded_by' => $f->uploader?->names, 'uploaded_at' => $f->uploaded_at?->toDateTimeString(),
@@ -229,7 +231,9 @@ class AgencyClosureController extends Controller
         }
         $trips = $query->orderBy('trip_date')->orderBy('id')->limit(40)->get();
 
-        return response()->json(['trips' => $trips->map(function (AgencyTrip $t) use ($linked, $closure) {
+        $runs = $this->courierRuns($trips->pluck('id'));
+
+        return response()->json(['trips' => $trips->map(function (AgencyTrip $t) use ($linked, $closure, $runs) {
             $route = ClosureMatcher::routeOf($t);
             return [
                 'id' => $t->id,
@@ -240,7 +244,8 @@ class AgencyClosureController extends Controller
                 'trip_date' => $t->trip_date->toDateString(),
                 'in_week' => $t->trip_date->between($closure->period_start, $closure->period_end),
                 'result' => $t->result ? (AgencyTrip::RESULTS[$t->result] ?? $t->result) : 'En curso',
-                'expected_cost' => $route?->expected_cost,
+                'expected_cost' => isset($runs[$t->id]) ? $runs[$t->id]['total_usd'] : $route?->expected_cost,
+                'courier_run' => $runs[$t->id] ?? null,
                 'linked_row' => $linked[$t->id] ?? null,
             ];
         })]);
@@ -366,6 +371,12 @@ class AgencyClosureController extends Controller
     }
 
     // --- Presentación (cada cierre de la lista: Delivery\Closures\ClosureList, que también usa el asistente) ---
+
+    /** El viaje de encomiendas de cada carrera, con los nombres de sus pedidos (solo las que van en uno). */
+    private function courierRuns(\Illuminate\Support\Collection $tripIds): array
+    {
+        return array_map(fn ($run) => ['orders' => array_column($run['orders'], 'name')] + $run, app(CourierRuns::class)->present($tripIds->filter()->all()));
+    }
 
     private function presentRow(AgencyClosureRow $r): array
     {

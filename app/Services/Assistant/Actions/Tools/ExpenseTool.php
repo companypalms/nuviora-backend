@@ -113,6 +113,9 @@ class ExpenseTool extends ChangeTool
         if ($data['expense_date'] < $context->now->subDays(7)->toDateString()) {
             $warnings[] = 'La fecha es de hace más de una semana: revisa que sea la correcta.';
         }
+        if ($double = Expenses::doubleCountWarning($data['concept'])) {
+            $warnings[] = $double;
+        }
 
         return new Proposal(
             'Anotar un gasto',

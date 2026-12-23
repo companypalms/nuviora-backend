@@ -257,3 +257,27 @@ describe('Lo que ve OpenAI de las herramientas', function () {
             'analisis_campanas', 'campana_producto', 'creativos', 'angulos', 'cola_produccion');
     });
 });
+
+// 22/12/2026 («Pagado a MRW y Zoom»): el envío de un pedido ya se resta en ese pedido, y el de una compra va en la compra. Los mismos
+// avisos que «Registrar gasto» en el panel
+it('al proponer un gasto que ya cuenta en otra parte, la tarjeta lo avisa y deja anotarlo igual', function (string $concepto, ?string $aviso) {
+    Schema::create('expense_categories', fn ($t) => [$t->id(), $t->string('name'), $t->boolean('is_active')->default(true), $t->timestamps()]);
+    Schema::create('financial_accounts', fn ($t) => [$t->id(), $t->string('name'), $t->string('kind'), $t->string('currency'), $t->date('opening_date'),
+        $t->boolean('is_active')->default(true), $t->timestamps()]);
+    DB::table('expense_categories')->insert(['name' => 'Otros']);
+    DB::table('financial_accounts')->insert(['name' => 'Caja USD', 'kind' => 'cash', 'currency' => 'USD', 'opening_date' => '2026-01-01']);
+
+    $p = app(App\Services\Assistant\Actions\Tools\ExpenseTool::class)->propose(['concepto' => $concepto, 'categoria' => 'Otros', 'monto' => 6, 'moneda' => 'USD',
+        'fecha' => now()->toDateString(), 'pago' => 'pagado', 'cuenta' => 'Caja USD'], ($this->contexto)());
+
+    expect($p->warnings)->toBe(array_values(array_filter([$aviso])));
+})->with([
+    ['MRW', App\Services\Finance\Expenses::COURIER_WARNING],
+    ['zoom 23/12', App\Services\Finance\Expenses::COURIER_WARNING],
+    ['Pago Zoom', App\Services\Finance\Expenses::COURIER_WARNING],
+    ['Flete MRW de la compra', App\Services\Finance\Expenses::PURCHASE_WARNING],
+    ['MRW mercancía', App\Services\Finance\Expenses::PURCHASE_WARNING],
+    ['Aduana', App\Services\Finance\Expenses::PURCHASE_WARNING],
+    ['Zoomlion', null],
+    ['Gasolina', null],
+]);

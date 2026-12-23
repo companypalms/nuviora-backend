@@ -329,11 +329,11 @@ class MetaApply
         });
     }
 
-    /** La campanita, a Admin y Master. */
+    /** La campanita, al Admin. Fallas viejas 17/12, 3: el Master ya no (no abre «Análisis de campañas», adonde lleva). */
     public static function bell(string $message): void
     {
         try {
-            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin', 'Master']))->get() as $owner) {
+            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin']))->get() as $owner) {
                 $owner->notify(new MetaWorkNotification('meta_ready', $message, '/meta-ads/analisis'));
             }
         } catch (\Throwable $e) {

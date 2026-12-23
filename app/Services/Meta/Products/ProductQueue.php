@@ -250,7 +250,8 @@ class ProductQueue
         self::renumber(self::ids());
         $name = DB::table('products')->where('id', $productId)->get(['title', 'showable_name'])->map(fn ($x) => $x->showable_name ?: $x->title)->first() ?? 'El producto';
         try {
-            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin', 'Master']))->get() as $u) {
+            // Fallas viejas 17/12, 3: solo el Admin (el Master no abre «Productos por montar», adonde lleva el aviso)
+            foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin']))->get() as $u) {
                 $u->notify(new MetaWorkNotification('meta_ready', "Salió {$name} de tu cola de productos por montar: sus batches del testeo ya le llegan al editor líder.", '/meta-ads/por-montar'));
             }
         } catch (\Throwable $e) {

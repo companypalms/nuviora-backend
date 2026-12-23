@@ -102,7 +102,8 @@ class PuntoCero
             $touched = collect([
                 DB::table('order_activity_logs')->whereIn('order_id', $cids)->whereNotNull('user_id')->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id'),
                 DB::table('order_tracking_comprehensive_logs')->whereIn('order_id', $cids)->whereNotNull('user_id')->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id'),
-                DB::table('order_updates')->whereIn('order_id', $cids)->where('message', 'not like', '%AUTOMÁTICO%')->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id'),
+                // la marca del sistema va al principio, después del emoji: la duda de un cliente que dice «automático» sí cuenta (Fallas viejas 17/12, 1)
+                DB::table('order_updates')->whereIn('order_id', $cids)->where('message', 'not like', '_ AUTOMÁTICO:%')->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id'),
                 DB::table('whatsapp_messages')->whereIn('order_id', $cids)->where('is_from_client', true)->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id'),
             ]);
             $paid = DB::table('order_payments')->whereIn('order_id', $cids)->groupBy('order_id')->havingRaw('SUM(amount) > 0')->pluck('order_id', 'order_id');
