@@ -81,8 +81,9 @@ function rutActivas(Order $o)
 /** El error 1213 o el que se diga, como lo da la base. */
 function rutChoque(int $codigo = 1213): QueryException
 {
-    $pdo = new PDOException("SQLSTATE[40001]: {$codigo} choque");
-    $pdo->errorInfo = ['40001', $codigo, 'choque'];
+    $estado = $codigo === 1213 ? '40001' : 'HY000';
+    $pdo = new PDOException("SQLSTATE[{$estado}]: {$codigo} choque");
+    $pdo->errorInfo = [$estado, $codigo, 'choque'];
 
     return new QueryException('mysql', 'insert', [], $pdo);
 }
@@ -99,6 +100,29 @@ it('la ruta se crea una vez y, si cambia la agencia, la nueva reemplaza a la ant
     expect(rutActivas($o)->pluck('id')->all())->toBe([$segunda->id])
         ->and($segunda->agency_id)->toBe(6)
         ->and($primera->fresh()->superseded_at)->not->toBeNull();
+});
+
+it('primero aparta el pedido y busca la ruta por su id: nunca la aparta cuando no hay ninguna', function () {
+    // El candado no se ve en sqlite: se mira el orden y la forma de las consultas. Buscar con candado una ruta que no existe es lo que bloqueaba
+    DB::connection()->setQueryGrammar(new class(DB::connection()) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+        protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
+        {
+            return $value ? '/* candado */' : '';
+        }
+    });
+    $o = rutPedido();
+    $vistas = [];
+    DB::listen(function ($q) use (&$vistas) {
+        if (str_contains($q->sql, 'candado')) {
+            $vistas[] = [str_contains($q->sql, 'order_delivery_routes') ? 'ruta' : 'pedido', (bool) preg_match('/where "\w+"\."id" = \?/', $q->sql)];
+        }
+    });
+    app(DeliveryRoutes::class)->refresh($o, 'asignacion');
+    expect($vistas)->toBe([['pedido', true]]);
+
+    $vistas = [];
+    app(DeliveryRoutes::class)->refresh($o, 'asignacion');
+    expect($vistas)->toBe([['pedido', true], ['ruta', true]]);
 });
 
 it('un choque se repite; dentro de otra transacción, sale a la primera', function () {
