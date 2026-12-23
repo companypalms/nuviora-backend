@@ -478,6 +478,10 @@ describe('como la agencia propia', function () {
         $bodegas = $productos->flatMap(fn ($p) => collect($p['inventories'] ?? [])->pluck('warehouse_id'))->unique()->values()->all();
 
         expect($bodegas)->toBe([2]);
+        // .291: «Libres para vender» también es solo lo suyo (sin lo que está en revisión)
+        foreach ($productos as $p) {
+            expect($p['available_now'])->toBe((int) App\Models\Inventory::where('warehouse_id', 2)->where('product_id', $p['id'])->get()->sum('useful_stock'));
+        }
     });
 
     it('las direcciones que ninguna pantalla suya usa le dicen que no', function () {

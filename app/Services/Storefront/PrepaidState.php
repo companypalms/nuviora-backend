@@ -8,6 +8,7 @@ use App\Models\OrderActivityLog;
 use App\Models\OrderPayment;
 use App\Models\ReceiptCheck;
 use App\Models\StorefrontOrder;
+use App\Services\Payments\UndeliveredRefunds;
 
 /**
  * `.168`: lo que ve la vendedora de un pedido pagado por adelantado en el formulario de la tienda: que ya pagó (no se le
@@ -28,6 +29,20 @@ use App\Models\StorefrontOrder;
  */
 final class PrepaidState
 {
+    /**
+     * Dueño, 23/12/2026 (devolver lo pagado): lo mismo que of(), y en un «Cancelado» o «Rechazado», cuánto se le devolvió (solo a quien lo
+     * ve). El panel no muestra ahí los textos de of() («en unos minutos le llega», «NO COBRAR»), pero los guarda por si se reabre.
+     */
+    public static function forViewer(Order $order, ?\App\Models\User $user): ?array
+    {
+        $box = self::of($order);
+        if ($box === null || !UndeliveredRefunds::applies($order)) {
+            return $box;
+        }
+
+        return $box + ['refunded_usd' => UndeliveredRefunds::visibleTo($user) ? round((float) UndeliveredRefunds::live((int) $order->id)->sum('amount_usd'), 2) : 0.0];
+    }
+
     /** @return ?array{at: string, state: string, confirm_sent_at: ?string, source: string, location_missing?: bool} */
     public static function of(Order $order): ?array
     {

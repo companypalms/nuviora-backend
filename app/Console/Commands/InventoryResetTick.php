@@ -27,6 +27,11 @@ class InventoryResetTick extends Command
             $warehouses = $name('warehouses', 'name');
             $this->table(['Almacén', 'Producto', 'Se da por buena', 'Queda en revisión (tiene un caso)'], collect($reset->inReview())->groupBy(fn ($r) => "{$r['warehouse_id']}|{$r['product_id']}")
                 ->map(fn ($g) => [$warehouses[$g[0]['warehouse_id']] ?? '', $products[$g[0]['product_id']] ?? '', $g->sum('free'), $g->sum('kept')])->values()->all());
+            // Por qué sigue cada una: el motivo de su tarjeta
+            $this->table(['Almacén', 'Producto', 'Motivo', 'Estado', 'Piezas'], DB::table('custody_cases')->whereIn('status', \App\Services\Inventory\CustodyCases::OPEN)
+                ->whereIn('kind', \App\Services\Inventory\CustodyCases::IN_REVIEW_KINDS)->groupBy('warehouse_id', 'product_id', 'kind', 'status')
+                ->selectRaw('warehouse_id, product_id, kind, status, SUM(quantity - quantity_back) AS n')->get()
+                ->map(fn ($c) => [$warehouses[$c->warehouse_id] ?? '', $products[$c->product_id] ?? '', $c->kind, $c->status, (int) $c->n])->all());
             // Las compras de los últimos días que todavía no entraron a la venta: esperan el conteo de la agencia o no cuadraron
             $this->table(['Compra', 'Producto', 'Almacén', 'Piezas', 'Estado', 'Conteo'], DB::table('inventory_purchases')->where('created_at', '>=', now()->subDays(10))->where('status', 'pending')
                 ->orderBy('id')->get()->map(fn ($p) => [$p->id, $products[$p->product_id] ?? '', $warehouses[$p->warehouse_id] ?? '', $p->quantity, $p->status, $p->count_status ?? '—'])->all());

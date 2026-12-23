@@ -890,6 +890,12 @@ class ReceiptChecker
             || (($i['code'] ?? null) === 'destination' && $check->kind === 'pago_movil' && str_starts_with($i['text'] ?? '', self::MIXED_DESTINATION)));
     }
 
+    /** 23/12/2026: si tiene una duda que alguien debe mirar antes de darlo por bueno (también para devolver ese dinero). */
+    public static function doubtful(ReceiptCheck $check): bool
+    {
+        return self::blockingDoubt($check) !== null || self::unclear($check);
+    }
+
     // --- .234: qué frena, qué está atascado, quién borra y quién aprueba ---
 
     /**

@@ -60,6 +60,7 @@ class OrderUpdated implements ShouldBroadcast
 
         if ($field) {
             $orderArray['agent'] = null;
+            $orderArray = \App\Services\Payments\UndeliveredRefunds::hideFromField($order, $orderArray);
             $orderArray['stock_elsewhere'] = [];
             $orderArray['whatsapp_unread_count'] = 0;
 

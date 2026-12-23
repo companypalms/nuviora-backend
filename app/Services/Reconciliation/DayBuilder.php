@@ -223,6 +223,12 @@ class DayBuilder
     /** El mismo comprobante otra vez en la orden (misma referencia): cuenta una sola vez. */
     private function repeated(ReceiptCheck $check): bool
     {
+        return self::isDuplicate($check);
+    }
+
+    /** Si el comprobante lleva el aviso de repetido o de «posible duplicado»: su pago no entra a la conciliación ni a la caja. */
+    public static function isDuplicate(ReceiptCheck $check): bool
+    {
         return collect($check->issues ?? [])->contains(fn ($i) => ($i['code'] ?? null) === 'duplicate' && $i['level'] === 'warning');
     }
 
@@ -267,6 +273,14 @@ class DayBuilder
             'statement_source_id' => $account?->statement_source_id,
             'match_note' => 'El comprobante no tiene datos leídos para buscarlo en el extracto.',
         ];
+    }
+
+    /** La cuenta de la empresa a la que fue ese pago, como la va a poner la conciliación de su día, o null si no se sabe. */
+    public function accountOf(ReceiptCheck $check, Order $order, string $kind): ?CompanyAccount
+    {
+        $accounts = CompanyAccount::whereNotNull('method')->get();
+
+        return $check->company_account_id ? $accounts->firstWhere('id', $check->company_account_id) : $this->onlyAccount($accounts, $kind, $order);
     }
 
     /** Si el método tiene una sola cuenta activa, el pago fue a esa (§13). */

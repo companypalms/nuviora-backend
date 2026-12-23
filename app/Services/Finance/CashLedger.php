@@ -53,7 +53,7 @@ class CashLedger
     public const START_KEY = 'finance.cash_start_date';
 
     /** Los métodos del Módulo 1 que se pagan en bolívares. */
-    private const VES_KINDS = ['pago_movil', 'transferencia'];
+    public const VES_KINDS = ['pago_movil', 'transferencia'];
 
     /** El vuelto de la empresa, por el método del Módulo 1 por donde sale. */
     private const CHANGE_KIND = [
@@ -598,16 +598,16 @@ class CashLedger
 
     /**
      * §77: el reembolso sale de la cuenta que dijo el Admin o, si no, de la de su método (pago móvil → Banesco…). En bolívares,
-     * con el monto que se escribió o, si no, el USD a la tasa del pago de la orden (aproximado).
+     * con el monto que se escribió o, si no, el USD a la tasa del pago de la orden (aproximado). Una devolución anulada (la de un
+     * pedido que no se entregó) no saca nada: su movimiento se anula con ella.
      */
     public function syncRefund(OrderRefund|int $refund): void
     {
         $id = $refund instanceof OrderRefund ? $refund->id : $refund;
         $r = OrderRefund::with(['order:id,name', 'order.payments'])->find($id);
         $legs = [];
-        $account = $r ? ($r->financial_account_id ? FinancialAccount::find($r->financial_account_id)
-            : (($kind = OrderRefund::METHOD_KIND[$r->method ?? ''] ?? null) ? $this->accountOfMethod($kind) : null)) : null;
-        if ($r && $account && in_array($account->currency, self::OUT_CURRENCIES, true) && $r->refunded_at && $this->counts($account, $r->refunded_at->toDateString())) {
+        $account = $r ? $this->accountOfRefund($r) : null;
+        if ($r && !$r->voided_at && $account && in_array($account->currency, self::OUT_CURRENCIES, true) && $r->refunded_at && $this->counts($account, $r->refunded_at->toDateString())) {
             $usd = (float) $r->amount_usd;
             if ($r->amount !== null && $r->currency) {
                 [$amount, $rate] = [(float) $r->amount, (float) ($r->rate ?: 1)];
@@ -622,7 +622,31 @@ class CashLedger
             $legs[] = $this->outLeg($account, $r->refunded_at->toDateString(), $amount, $currency, $rate, $usd, Tx::CUSTOMER_REFUND,
                 'Reembolso de ' . ($r->order?->name ?? "la orden {$r->order_id}") . ($r->method ? " por {$r->method}" : ''), $r->order_id);
         }
-        $this->apply('refund', $id, $legs, !$r ? 'El reembolso ya no existe.' : 'El reembolso ya no dice de qué cuenta salió.');
+        $this->apply('refund', $id, $legs, match (true) {
+            !$r => 'El reembolso ya no existe.',
+            (bool) $r->voided_at => "Se anuló la devolución: {$r->void_reason}",
+            default => 'El reembolso ya no dice de qué cuenta salió.',
+        });
+    }
+
+    /** De qué cuenta sale un reembolso: la que dijo el Admin o, si no, la de su método. */
+    private function accountOfRefund(OrderRefund $r): ?FinancialAccount
+    {
+        return $r->financial_account_id ? FinancialAccount::find($r->financial_account_id) : $this->accountForRefundMethod($r->method);
+    }
+
+    /** La cuenta de la que sale sola una devolución por ese método, o null si hay que elegirla (efectivo, «Otro» o varias cuentas). */
+    public function accountForRefundMethod(?string $method): ?FinancialAccount
+    {
+        return ($kind = OrderRefund::METHOD_KIND[$method ?? ''] ?? null) ? $this->accountOfMethod($kind) : null;
+    }
+
+    /** Si es de antes del saldo inicial de su cuenta: ya está en ese saldo, no le falta cuenta. */
+    public function refundInOpening(OrderRefund $r): bool
+    {
+        $account = $this->accountOfRefund($r);
+
+        return $account !== null && $r->refunded_at !== null && !$this->counts($account, $r->refunded_at->toDateString());
     }
 
     /** §45: un cobro entra a su cuenta el día que se cobró. */

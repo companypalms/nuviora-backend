@@ -138,7 +138,7 @@ class EarningsService
     /** Reembolsos del período (devoluciones, tarea 3b), por la fecha en que se hicieron. */
     public function refunds(Carbon $from, Carbon $to): array
     {
-        $rows = \App\Models\OrderRefund::with(['order:id,name,agent_id', 'order.agent:id,names', 'user:id,names'])
+        $rows = \App\Models\OrderRefund::alive()->with(['order:id,name,agent_id', 'order.agent:id,names', 'user:id,names'])
             ->whereBetween('refunded_at', [$from->toDateString(), $to->toDateString()])
             ->orderBy('refunded_at')->orderBy('id')->get();
 

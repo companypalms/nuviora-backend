@@ -236,7 +236,7 @@ class ReceiptCheckController extends Controller
         app(ReceiptChecker::class)->evaluateOrder($order);
         rescue(fn () => Calendar::forgetToday(), null, false);
 
-        return response()->json(['status' => true, 'message' => 'Pago aprobado: ya se puede entregar.', 'prepaid' => PrepaidState::of($order->fresh('status'))]);
+        return response()->json(['status' => true, 'message' => 'Pago aprobado: ya se puede entregar.', 'prepaid' => PrepaidState::forViewer($order->fresh('status'), Auth::user())]);
     }
 
     /** .234 (P3): el modo de la revisión, para la pantalla. */

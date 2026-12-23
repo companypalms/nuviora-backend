@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\Status;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Orders\CancelledLock;
+use App\Services\Orders\OrderLock;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -15,6 +16,11 @@ class OrderDelivererController extends Controller
 {
     // PUT /orders/{order}/assign-deliverer
     public function assign(Request $request, Order $order)
+    {
+        return OrderLock::hold((int) $order->id, fn () => $this->assignLocked($request, $order->refresh())); // lo que quedó si esperó
+    }
+
+    private function assignLocked(Request $request, Order $order)
     {
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
@@ -50,6 +56,11 @@ class OrderDelivererController extends Controller
                 'status'  => false,
                 'message' => 'Ese repartidor trabaja para otra agencia.'
             ], 422);
+        }
+
+        // 23/12/2026: con el motorizado asignado ya aparta su pieza; sin stock no sale (como al pasarlo a la agencia). El Admin sí puede
+        if ($request->user()?->role?->description !== 'Admin' && !$order->hasStock()) {
+            return response()->json(['status' => false, 'message' => 'No hay suficiente stock en el almacén para procesar esta orden.'], 422);
         }
 
         // Cambiamos status a "Asignado a repartidor"

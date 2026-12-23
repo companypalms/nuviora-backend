@@ -15,6 +15,7 @@ use App\Models\FinancialAccount;
 use App\Models\FinancialAuditLog;
 use App\Models\FinancialTransaction as Tx;
 use App\Models\Order;
+use App\Constants\ReturnReasons;
 use App\Models\OrderRefund;
 use App\Models\ReconciliationItem;
 use App\Models\RiderPayout;
@@ -51,11 +52,13 @@ class FinanceCashController extends Controller
         $withoutAccount = ReconciliationItem::whereNull('company_account_id')->where('status', '!=', ReconciliationItem::NOT_RECEIVED)
             ->whereHas('day', fn ($q) => $q->where('date', '>', $start))->count();
         // §77: los reembolsos que no salen de ninguna cuenta (en efectivo, "Otro" o sin método): el Admin dice de cuál salieron
-        $refundsWithoutAccount = OrderRefund::with('order:id,name')->where('refunded_at', '>', $start)
+        // Ni las anuladas, ni las de antes del saldo inicial de su cuenta (ya están en ese saldo)
+        $refundsWithoutAccount = OrderRefund::alive()->with('order:id,name')->where('refunded_at', '>', $start)
             ->whereNotIn('id', Tx::whereNull('voided_at')->where('source_type', 'refund')->select('source_id'))
-            ->orderBy('refunded_at')->get()
+            ->orderBy('refunded_at')->get()->reject(fn (OrderRefund $r) => $ledger->refundInOpening($r))
             ->map(fn (OrderRefund $r) => ['id' => $r->id, 'order_id' => $r->order_id, 'order' => $r->order?->name, 'amount_usd' => $r->amount_usd,
-                'method' => $r->method, 'refunded_at' => $r->refunded_at?->toDateString()])->values();
+                'method' => $r->method, 'refunded_at' => $r->refunded_at?->toDateString(),
+                'amount_bs' => $r->currency === 'VES' ? (float) $r->amount : null])->values();
 
         return response()->json([
             'start_date' => $start,
@@ -433,6 +436,9 @@ class FinanceCashController extends Controller
             'financial_account_id' => 'required|integer|exists:financial_accounts,id',
             'amount' => 'nullable|numeric|min:0.01|max:9999999999',
         ], ['financial_account_id.required' => 'Elige la cuenta de donde salió.']);
+        if ($refund->voided_at) {
+            return response()->json(['message' => 'Esa devolución está anulada: no sale de ninguna cuenta.'], 422);
+        }
         $account = FinancialAccount::findOrFail($data['financial_account_id']);
         if (!in_array($account->currency, CashLedger::OUT_CURRENCIES, true)) {
             return response()->json(['message' => 'Un reembolso sale de una cuenta en dólares, USDT o bolívares, no en euros.'], 422);
@@ -441,12 +447,13 @@ class FinanceCashController extends Controller
 
         $before = ['account' => $refund->financial_account_id, 'amount' => $refund->amount, 'currency' => $refund->currency];
         $bolivares = $account->currency === 'VES' && !empty($data['amount']);
-        $refund->update([
-            'financial_account_id' => $account->id,
+        // Los Bs que ya decía la devolución (los escribe quien la anota) no se pierden al elegir la cuenta sin escribirlos otra vez
+        $keep = !$bolivares && $refund->currency === 'VES' && (float) $refund->amount > 0 && $refund->reason === ReturnReasons::UNDELIVERED;
+        $refund->update(['financial_account_id' => $account->id] + ($keep ? [] : [
             'amount' => $bolivares ? round((float) $data['amount'], 2) : null,
             'currency' => $bolivares ? 'VES' : null,
             'rate' => $bolivares && $refund->amount_usd > 0 ? round((float) $data['amount'] / $refund->amount_usd, 4) : null,
-        ]);
+        ]));
         FinancialAuditLog::record('refund_account_set', 'order_refund', $refund->id, $before,
             ['account' => $account->id, 'amount' => $refund->amount, 'currency' => $refund->currency], null, Auth::id());
 

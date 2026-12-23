@@ -79,6 +79,9 @@ class OrderStatus
      */
     public const DEDUCTION_STATUSES = [
         self::ASIGNAR_A_AGENCIA,
+        // 23/12/2026 (dueño: «revisa que no diga que quedan 8 cuando ya los tiene otro pedido»): con el motorizado asignado también aparta.
+        // Antes solo conservaba la pieza, y un pedido que la había soltado iba en la calle sin descontarla hasta «En ruta»
+        self::ASIGNADO_A_REPARTIDOR,
         self::EN_RUTA,
         self::ENTREGADO,
     ];
