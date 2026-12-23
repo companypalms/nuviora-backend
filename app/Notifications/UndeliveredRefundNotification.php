@@ -13,7 +13,7 @@ class UndeliveredRefundNotification extends Notification
 {
     use Queueable;
 
-    public function __construct(private int $orderId, private string $message)
+    public function __construct(private int $orderId, private string $orderName, private string $message)
     {
     }
 
@@ -29,6 +29,7 @@ class UndeliveredRefundNotification extends Notification
             'message' => $this->message,
             'type' => 'info',
             'order_id' => $this->orderId,
+            'order_name' => $this->orderName,
             'action_url' => '/orders',
         ];
     }

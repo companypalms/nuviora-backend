@@ -127,9 +127,11 @@ final class UndeliveredRefunds
      * Lo que falta por devolver, o null si nada. Sirve también antes de cancelar (el aviso de la ventana): no mira el estado del pedido.
      * - owed: ese dinero llegó y falta devolverlo;
      * - check: nadie ha comprobado que llegó (sin revisar, no apareció en el banco, o anotado sin comprobante): «Revisa si pagó».
+     * Se separa pago por pago: lo que llegó por un lado y la duda por otro. Lo ya devuelto baja primero lo que llegó y, si sobra, la duda.
      * doubt_usd: además, cuánto falta por comprobar cuando una parte llegó y la otra no se sabe. Un «No se recibió» no cuenta.
+     * not_found: ya se buscó y no apareció en el banco: se resuelve en «Conciliación».
      *
-     * @return ?array{kind: string, usd: float, doubt_usd: float}
+     * @return ?array{kind: string, usd: float, doubt_usd: float, not_found: bool}
      */
     public static function debt(Order $order, ?array $paid = null): ?array
     {
@@ -140,22 +142,25 @@ final class UndeliveredRefunds
         if ($paid['lines'] === [] || self::closed($order) !== null || self::saleProblem($order) !== null) {
             return null;
         }
-        $left = round(max(0, $paid['usd'] - self::refunded($order)), 2);
-        $doubt = round((float) collect($paid['lines'])->whereIn('state', ['unchecked', 'not_found'])->sum('usd'), 2);
+        $lines = collect($paid['lines']);
+        $arrived = (float) $lines->whereIn('state', ['bank', 'validated', 'no_cash'])->sum('usd');
+        // anotado sin comprobante también es duda: lo puede devolver el Admin, pero nadie ha visto que ese dinero llegó
+        $unsure = (float) $lines->whereIn('state', ['no_receipt', 'unchecked', 'not_found'])->sum('usd');
+        $back = self::refunded($order);
+        $left = round(max(0, $arrived - $back), 2);
+        $doubt = round(max(0, $unsure - max(0, $back - $arrived)), 2);
         if ($left > 0) {
-            // anotado sin comprobante: lo puede devolver el Admin, pero nadie ha visto que ese dinero llegó
-            return $paid['state'] === 'no_receipt' ? ['kind' => 'check', 'usd' => round($left + $doubt, 2), 'doubt_usd' => 0.0]
-                : ['kind' => 'owed', 'usd' => $left, 'doubt_usd' => $doubt];
+            return ['kind' => 'owed', 'usd' => $left, 'doubt_usd' => $doubt, 'not_found' => false];
         }
 
-        return $doubt > 0 ? ['kind' => 'check', 'usd' => $doubt, 'doubt_usd' => 0.0] : null;
+        return $doubt > 0 ? ['kind' => 'check', 'usd' => $doubt, 'doubt_usd' => 0.0, 'not_found' => $paid['state'] === 'not_found'] : null;
     }
 
     /**
      * Los pedidos «Cancelado» o «Rechazado» con dinero del cliente por devolver o por comprobar, para «Tu día»: todos, también los de
      * antes (decisión 4), primero los que ya se sabe que se deben y, en cada grupo, el que más lleva esperando.
      *
-     * @return list<array{id: int, name: string, kind: string, usd: float, doubt_usd: float, days: int, product: string}>
+     * @return list<array{id: int, name: string, kind: string, usd: float, doubt_usd: float, not_found: bool, days: int, product: string}>
      */
     public static function waiting(): array
     {
@@ -313,6 +318,8 @@ final class UndeliveredRefunds
             'can_void' => $role === 'Admin',
             // versión 2: lo que falta (por devolver o por comprobar), la última fecha y «No hay más que devolver»
             'debt' => $debt,
+            // charged: la venta se le cobró a la agencia; undecided: el cliente dice que sí lo recibió y falta decidirlo
+            'sale' => $order->unreported_sale_at ? 'charged' : (self::saleProblem($order) !== null ? 'undecided' : null),
             'last_refund_on' => self::live((int) $order->id)->max(fn (OrderRefund $r) => $r->refunded_at?->toDateString()),
             'closed' => $closed,
             'can_close' => $allowed && $debt !== null && SchemaCheck::hasColumn('orders', 'refund_closed_at'),

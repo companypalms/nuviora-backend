@@ -1133,18 +1133,23 @@ final class ReminderRules
                 $owed = array_values(array_filter($rows, fn (array $o) => $o['kind'] === 'owed'));
                 $n = count($owed);
                 $check = count($rows) - $n;
+                $lost = count(array_filter($rows, fn (array $o) => $o['kind'] === 'check' && ($o['not_found'] ?? false)));
+                $unseen = $check - $lost;
                 $out['title'] = match (true) {
                     $n === 1 => '1 cliente espera que le devuelvas su dinero',
                     $n > 1 => "{$n} clientes esperan que les devuelvas su dinero",
                     $check === 1 => 'Revisa si pagó el cliente de 1 pedido sin entregar',
                     default => "Revisa si pagaron los clientes de {$check} pedidos sin entregar",
                 };
-                $out['details'] = trim(($n > 0 ? 'Pagaron y no recibieron su pedido. Por devolver: ' . self::money((float) array_sum(array_column($owed, 'usd'))) . '. Abre cada pedido, devuélvele y anótalo ahí.' : '')
-                    . ($check > 0 ? ($n > 0 ? "\n" : '') . ($check === 1 ? 'De 1 nadie ha comprobado' : "De {$check} nadie ha comprobado") . ' que el dinero llegó: búscalo en el banco antes de devolver.' : ''));
+                $out['details'] = implode("\n", array_filter([
+                    $n > 0 ? 'Pagaron y no recibieron su pedido. Por devolver: ' . self::money((float) array_sum(array_column($owed, 'usd'))) . '. Abre cada pedido, devuélvele y anótalo ahí.' : null,
+                    $unseen > 0 ? "De {$unseen} nadie ha comprobado que el dinero llegó: búscalo en el banco antes de devolver." : null,
+                    $lost > 0 ? "De {$lost} el dinero no apareció en el banco: resuélvelo primero en «Conciliación»." : null,
+                ]));
                 $out['lines'] = array_map(fn (array $o) => [
                     'label' => '#' . ltrim($o['name'], '#'),
                     'value' => self::money((float) $o['usd']),
-                    'note' => implode(' · ', array_filter([$o['kind'] === 'check' ? 'Revisa si pagó' : null,
+                    'note' => implode(' · ', array_filter([$o['kind'] !== 'check' ? null : (($o['not_found'] ?? false) ? 'No apareció en el banco' : 'Revisa si pagó'),
                         match ((int) $o['days']) { 0 => 'desde hoy', 1 => 'hace 1 día', default => "hace {$o['days']} días" },
                         $o['doubt_usd'] > 0 ? 'y ' . self::money((float) $o['doubt_usd']) . ' por comprobar' : null, $o['product']])),
                     'order_id' => $o['id'], // la línea abre el pedido

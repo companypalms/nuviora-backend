@@ -251,7 +251,7 @@ class OrderRefundController extends Controller
             $seller = $order->agent_id ? User::find($order->agent_id) : null;
             $to = $seller && !$seller->isDeactivated() ? collect([$seller]) : User::whereHas('role', fn ($q) => $q->where('description', 'Admin'))->whereNull('deactivated_at')->get();
             foreach ($to as $user) {
-                rescue(fn () => $user->notify(new UndeliveredRefundNotification((int) $order->id, $text)));
+                rescue(fn () => $user->notify(new UndeliveredRefundNotification((int) $order->id, (string) $order->name, $text)));
             }
         });
     }

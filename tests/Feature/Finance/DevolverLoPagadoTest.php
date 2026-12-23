@@ -576,6 +576,35 @@ describe('que no se olvide', function () {
         expect(UndeliveredRefunds::waiting()[0] ?? null)->toMatchArray(['id' => $o->id, 'kind' => 'check', 'usd' => 10.0]);
     });
 
+    it('ya devuelto todo, no vuelve a salir aunque después el pago no aparezca en el banco; sin devolver, manda a «Conciliación»', function () {
+        $listo = ($this->pagado)();
+        Sanctum::actingAs($this->admin);
+        ($this->anotar)($listo)->assertOk();
+        $falta = ($this->pagado)();
+        ReconciliationItem::whereIn('order_id', [$listo->id, $falta->id])->update(['status' => ReconciliationItem::UNMATCHED[0]]);
+        expect(UndeliveredRefunds::waiting())->toHaveCount(1)->and(UndeliveredRefunds::waiting()[0])->toMatchArray(['id' => $falta->id, 'kind' => 'check', 'usd' => 20.0, 'not_found' => true]);
+        $t = ($this->tarea)();
+        expect($t['details'])->toBe('De 1 el dinero no apareció en el banco: resuélvelo primero en «Conciliación».')->and($t['lines'][0]['note'])->toStartWith('No apareció en el banco');
+    });
+
+    it('una parte llegó y otra se anotó sin comprobante: lo que llegó se debe y lo otro queda por comprobar', function () {
+        $o = ($this->pagado)(pedido: ['courier_shipment' => true]);
+        DB::table('order_payments')->where('order_id', $o->id)->delete();
+        DB::table('order_payments')->insert([['order_id' => $o->id, 'method' => 'PAGOMOVIL', 'amount' => 20, 'rate' => 40], ['order_id' => $o->id, 'method' => 'ZELLE', 'amount' => 10, 'rate' => 40]]);
+        expect(UndeliveredRefunds::waiting()[0])->toMatchArray(['kind' => 'owed', 'usd' => 20.0, 'doubt_usd' => 10.0]);
+        Sanctum::actingAs($this->admin);
+        ($this->anotar)($o, ['amount_usd' => 5, 'amount_bs' => 200, 'accept_not_in_cash' => 1])->assertOk();
+        expect(UndeliveredRefunds::waiting()[0])->toMatchArray(['kind' => 'owed', 'usd' => 15.0, 'doubt_usd' => 10.0]);
+    });
+
+    it('si el cliente dice que sí lo recibió, el recuadro lo sabe', function () {
+        $o = ($this->pagado)();
+        expect(($this->de)($o, $this->admin)['sale'])->toBeNull();
+        Schema::hasColumn('orders', 'unreported_sale_at') || Schema::table('orders', fn ($t) => $t->timestamp('unreported_sale_at')->nullable());
+        DB::table('orders')->where('id', $o->id)->update(['unreported_sale_at' => now()]);
+        expect(($this->de)($o, $this->admin))->toMatchArray(['sale' => 'charged', 'debt' => null]);
+    });
+
     it('los días cuentan desde que no se iba a entregar, también en uno viejo', function () {
         $o = ($this->pagado)();
         DB::table('orders')->where('id', $o->id)->update(['cancelled_at' => now()->subDays(40), 'updated_at' => now()->subDays(40)]);
