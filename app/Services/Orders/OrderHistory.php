@@ -25,8 +25,8 @@ class OrderHistory
     public function activityLogs(Order $order): Collection
     {
         return $order->activityLogs()
-            // 23/12/2026: la agencia no ve lo que se le devolvió al cliente de un pedido que no se entregó
-            ->when(auth()->user()?->role?->description === 'Agencia', fn ($q) => $q->where('action', 'not like', 'refund_undelivered%'))
+            // 23/12/2026: la agencia, el repartidor y el operador no ven lo que se le devolvió al cliente de un pedido que no se entregó
+            ->when(!\App\Services\Payments\UndeliveredRefunds::visibleTo(auth()->user()), fn ($q) => $q->where('action', 'not like', 'refund_undelivered%'))
             ->with('user:id,names,surnames,email')
             ->latest()
             ->get();

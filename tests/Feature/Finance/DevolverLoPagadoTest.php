@@ -53,7 +53,7 @@ beforeEach(function () {
         (require database_path("migrations/{$m}"))->up();
     }
     Schema::table('storefront_orders', fn ($t) => $t->unsignedBigInteger('total_bs')->nullable());
-    Schema::hasTable('currencies') || Schema::create('currencies', fn ($t) => [$t->id(), $t->string('description'), $t->decimal('value', 14, 4), $t->timestamps()]);
+    Schema::hasTable('currencies') || Schema::create('currencies', fn ($t) => [$t->id(), $t->string('description'), $t->decimal('value', 14, 4), $t->unsignedBigInteger('status_id')->nullable(), $t->timestamps()]);
     DB::table('currencies')->insert(['description' => 'binance_usd', 'value' => 500]);
 
     $cuenta = fn (string $n, string $c, string $k = 'bank') => FinancialAccount::forceCreate(['name' => $n, 'kind' => $k, 'currency' => $c, 'opening_balance' => 0,
@@ -350,8 +350,8 @@ describe('quién ve y quién hace', function () {
         Sanctum::actingAs($this->agencia);
         $this->getJson("/api/orders/{$o->id}/refunds")->assertOk()->assertJsonPath('data.refunds', [])->assertJsonPath('data.undelivered', null)->assertJsonPath('data.refunded_usd', 0);
         $this->getJson("/api/orders/{$o->id}/refunds/" . OrderRefund::first()->id . '/receipt')->assertForbidden();
-        expect(\App\Services\Storefront\PrepaidState::forViewer($o->fresh(), $this->agencia))->toMatchArray(['state' => 'undelivered', 'refunded_usd' => 0.0])
-            ->and(\App\Services\Storefront\PrepaidState::forViewer($o->fresh(), $this->vendedora))->toMatchArray(['state' => 'undelivered_refunded', 'refunded_usd' => 20.0])
+        expect(\App\Services\Storefront\PrepaidState::forViewer($o->fresh(), $this->agencia))->toMatchArray(['refunded_usd' => 0.0])
+            ->and(\App\Services\Storefront\PrepaidState::forViewer($o->fresh(), $this->vendedora))->toMatchArray(['refunded_usd' => 20.0])
             ->and(\App\Events\OrderUpdated::payload($o->fresh(['status', 'client', 'products']), true)['refunded_usd'])->toBe(0)
             ->and(app(\App\Services\Orders\OrderHistory::class)->activityLogs($o)->where('action', 'refund_undelivered')->count())->toBe(0);
     });
@@ -375,3 +375,118 @@ it('si el cliente dijo que sí lo recibió, primero se decide la venta no report
     Sanctum::actingAs($this->admin);
     ($this->anotar)($o)->assertStatus($deja ? 200 : 422);
 })->with([[null, false], ['wait', false], ['delivered', false], ['charge', false], ['false_alarm', true]]);
+
+// Revisión independiente (23/12/2026): lo que faltaba
+describe('la revisión', function () {
+    it('un comprobante con una duda que frena la entrega no vale hasta aprobarlo', function (array $leido, array $issues) {
+        $o = ($this->pagado)('Cancelado', 'warning', '2026-12-13', $leido, $issues);
+        expect(($this->de)($o, $this->admin)['state'])->toBe('unchecked')->and(($this->de)($o, $this->admin)['can_register'])->toBeFalse();
+        ReceiptCheck::where('order_id', $o->id)->update(['reviewed_at' => now(), 'reviewed_by' => 1]);
+        expect(($this->de)($o, $this->gerente)['can_register'])->toBeTrue();
+    })->with([
+        'el monto' => [[], [CB::aviso('amount', 'El monto no se lee bien', 'warn')]],
+        'sin poder comparar el monto' => [[], [CB::aviso('amount_unknown', 'No se pudo comparar el monto', 'warn')]],
+        'otra cuenta con dudas' => [[], [CB::aviso('destination', 'Revisa la foto: el teléfono no es el de la empresa', 'warn')]],
+        'una foto que no se ve bien' => [['extracted' => json_encode(['confianza' => 'baja'])], []],
+    ]);
+
+    it('un aviso que no frena (pagó de más) sigue como aceptado', function () {
+        expect(($this->de)(($this->pagado)('Cancelado', 'warning', '2026-12-13', [], [CB::aviso('overpaid', 'Pagó de más', 'warn')]), $this->gerente)['state'])->toBe('validated');
+    });
+
+    it('un pago móvil leído en «USD» son bolívares: 800 Bs no son $800', function () {
+        $s = ($this->de)(($this->pagado)('Cancelado', 'warning', '2026-12-13', ['currency' => 'USD'], [CB::aviso('currency', 'La moneda', 'warn')]), $this->admin);
+        expect($s['remaining_usd'])->toBe(20.0)->and($s['lines'][0]['bs'])->toBe(800.0);
+    });
+
+    it('pagó por dos vías y una foto no se leyó: cuentan las dos, y nunca más de lo anotado', function (string $otro, float $total) {
+        $o = CB::pedido('Cancelado', ['courier_shipment' => true]);
+        DB::table('order_payments')->where('order_id', $o->id)->delete();
+        DB::table('order_payments')->insert(['order_id' => $o->id, 'method' => 'BINANCE', 'amount' => $otro === 'aparte' ? 10 : 20, 'created_at' => now()]);
+        if ($otro === 'aparte') {
+            DB::table('order_payments')->insert(['order_id' => $o->id, 'method' => 'PAGOMOVIL', 'amount' => 10, 'rate' => 40, 'created_at' => now()]);
+        }
+        CB::revision($o, 'ok', [], ['amount' => $otro === 'aparte' ? 400 : 10000, 'currency' => 'VES', 'company_account_id' => 6, 'created_at' => '2026-12-13 09:00:00']);
+        CB::revision($o, 'fail', [], ['kind' => 'ilegible', 'amount' => null, 'reviewed_at' => now(), 'reviewed_by' => 1, 'created_at' => '2026-12-13 09:00:00']);
+        app(DayBuilder::class)->build(Carbon::parse('2026-12-13'));
+        $s = ($this->de)($o, $this->admin);
+        expect($s['remaining_usd'])->toBe($total)->and(collect($s['lines'])->count())->toBe($otro === 'aparte' ? 2 : 1);
+    })->with(['aparte' => ['aparte', 20.0], 'el mismo pago anotado con otro método' => ['mismo', 20.0]]);
+
+    it('un «No se recibió» no se pierde al borrar su comprobante', function () {
+        $o = ($this->pagado)();
+        ReconciliationItem::query()->update(['status' => ReconciliationItem::NOT_RECEIVED, 'receipt_check_id' => null, 'payment_receipt_id' => null]);
+        DB::table('receipt_checks')->delete();
+        expect(($this->de)($o, $this->admin)['state'])->toBe('not_received')->and(($this->de)($o, $this->admin)['can_register'])->toBeFalse();
+    });
+
+    it('ni al leerlo después: vale lo que el Admin resolvió sin datos', function () {
+        $o = ($this->pagado)();
+        ReconciliationItem::query()->update(['status' => ReconciliationItem::NOT_RECEIVED, 'receipt_check_id' => null]);
+        expect(($this->de)($o, $this->admin)['state'])->toBe('not_received');
+    });
+
+    it('una encomienda sin formulario: volver a guardar los pagos con otra tasa no cambia lo que pagó', function () {
+        $o = CB::pedido('Cancelado', ['courier_shipment' => true, 'agent_id' => 31]);
+        DB::table('order_payments')->where('order_id', $o->id)->delete();
+        DB::table('order_payments')->insert(['order_id' => $o->id, 'method' => 'PAGOMOVIL', 'amount' => 20, 'rate' => 40, 'created_at' => now()]);
+        CB::revision($o, 'ok', [], ['extracted' => json_encode(CB::leido(['fecha' => '2026-12-13'])), 'amount' => 800, 'currency' => 'VES', 'company_account_id' => 6, 'created_at' => '2026-12-13 09:00:00']);
+        app(DayBuilder::class)->build(Carbon::parse('2026-12-13'));
+        Sanctum::actingAs($this->gerente);
+        $this->putJson("/api/orders/{$o->id}/payment", ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 20]]])->assertOk();
+        expect((float) DB::table('order_payments')->where('order_id', $o->id)->value('rate'))->toBe(40.0)->and(($this->de)($o, $this->gerente)['remaining_usd'])->toBe(20.0);
+    });
+
+    it('una encomienda pagada a medias sin foto: la anota el Admin, confirmando', function () {
+        $o = CB::pedido('Cancelado', ['courier_shipment' => true]);
+        DB::table('order_payments')->where('order_id', $o->id)->delete();
+        DB::table('order_payments')->insert(['order_id' => $o->id, 'method' => 'PAGOMOVIL', 'amount' => 10, 'rate' => 40, 'created_at' => now()]);
+        $s = ($this->de)($o, $this->admin);
+        expect($s['state'])->toBe('no_receipt')->and($s['remaining_usd'])->toBe(10.0)->and($s['admin_only'])->toBeTrue()->and($s['can_register'])->toBeTrue()
+            ->and(($this->de)($o, $this->gerente)['can_register'])->toBeFalse();
+    });
+
+    it('parte en dólares y parte en Bs: dice cuánto fue en Bs', function () {
+        $o = CB::pedido('Cancelado', ['courier_shipment' => true]);
+        CB::revision($o, 'ok', [], ['amount' => 400, 'currency' => 'VES', 'company_account_id' => 6, 'created_at' => '2026-12-13 09:00:00', 'reference' => 'A1']);
+        CB::revision($o, 'ok', [], ['kind' => 'binance', 'amount' => 30, 'currency' => 'USDT', 'company_account_id' => 7, 'created_at' => '2026-12-13 09:00:00', 'reference' => 'B2']);
+        app(DayBuilder::class)->build(Carbon::parse('2026-12-13'));
+        $s = ($this->de)($o, $this->admin);
+        expect($s['paid_bs'])->toBe(400.0)->and($s['bs_left_usd'])->toBe($s['paid_bs_usd'])->and($s['remaining_usd'])->toBe(round(30 + $s['paid_bs_usd'], 2));
+    });
+
+    it('con los pagos anotados en efectivo, dice que se corrigen primero', function () {
+        $o = ($this->pagado)('Cancelado', 'fail', '2026-12-13', [], [CB::aviso('amount', 'x', 'fail')]);
+        DB::table('order_payments')->where('order_id', $o->id)->delete();
+        DB::table('order_payments')->insert(['order_id' => $o->id, 'method' => 'DOLARES_EFECTIVO', 'amount' => 20, 'created_at' => now()]);
+        expect(($this->de)($o, $this->admin)['lines'][0]['approve_problem'])->toBe(UndeliveredRefunds::CASH_MESSAGE);
+    });
+
+    it('el Master no lo saca de «Rechazado» pidiendo «Rechazado» otra vez', function () {
+        $o = ($this->pagado)('Rechazado');
+        Sanctum::actingAs($this->gerente);
+        ($this->anotar)($o)->assertOk();
+        Sanctum::actingAs($this->master);
+        $this->putJson("/api/orders/{$o->id}/status", ['status' => 'Rechazado'])->assertOk();
+        expect($o->fresh('status')->status->description)->toBe('Rechazado')->and(DB::table('order_rejection_reviews')->count())->toBe(0);
+    });
+
+    it('la agencia y el repartidor no ven lo devuelto en ninguna respuesta', function (string $rol) {
+        $o = ($this->pagado)('Rechazado', 'ok', '2026-12-13', [], [], ['deliverer_id' => 55]);
+        Sanctum::actingAs($this->gerente);
+        ($this->anotar)($o)->assertOk();
+        Sanctum::actingAs($rol === 'Agencia' ? $this->agencia : PedidosBase::rol('Repartidor', 'Repartidor 55', 55));
+        \Illuminate\Support\Facades\Queue::fake(); // la lectura de la foto nueva no importa aquí
+        $foto = $this->post("/api/orders/{$o->id}/payment-receipt", ['payment_receipt' => CB::foto('otra')], ['Accept' => 'application/json']);
+        expect($foto->getStatusCode())->toBe(200)->and((float) $foto->json('order.refunded_usd'))->toBe(0.0);
+        $aviso = $this->putJson("/api/orders/{$o->id}/reminder", ['reminder_at' => '2026-12-15 10:00:00']);
+        $lista = $this->getJson("/api/orders/{$o->id}/refunds");
+        if ($rol === 'Agencia') { // el repartidor ni siquiera entra a estas dos: solo tiene su pantalla
+            $aviso->assertOk();
+            $lista->assertOk();
+        }
+        expect((float) $aviso->json('order.refunded_usd'))->toBe(0.0)->and((float) $o->fresh()->refunded_usd)->toBe(20.0)
+            ->and($lista->json('data.refunds') ?? [])->toBe([])->and($lista->json('data.undelivered'))->toBeNull()->and((float) $lista->json('data.refunded_usd'))->toBe(0.0);
+        $this->getJson("/api/orders/{$o->id}/refunds/" . OrderRefund::first()->id . '/receipt')->assertStatus(403);
+    })->with(['Agencia', 'Repartidor']);
+});

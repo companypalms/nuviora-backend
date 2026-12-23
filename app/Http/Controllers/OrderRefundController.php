@@ -11,8 +11,8 @@ use App\Models\OrderActivityLog;
 use App\Models\OrderRefund;
 use App\Models\OrderUpdate;
 use App\Services\Finance\CashLedger;
+use App\Services\Orders\OrderLock;
 use App\Services\Payments\UndeliveredRefunds;
-use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -39,10 +39,11 @@ class OrderRefundController extends Controller
     {
         $user = Auth::user();
         $agency = $user?->role?->description === 'Agencia';
-        // A la agencia no le llega nada de lo devuelto de un pedido que no se entregó (hoy sí abre un «Rechazado» suyo)
+        $sees = UndeliveredRefunds::visibleTo($user);
+        // A la agencia, al repartidor y al operador no les llega nada de lo devuelto de un pedido que no se entregó
         $refunds = $order->refunds()->with(['user:id,names', 'voider:id,names', 'order:id,name'])->orderBy('refunded_at')->orderBy('id')->get()
-            ->reject(fn (OrderRefund $r) => $agency && $r->reason === ReturnReasons::UNDELIVERED);
-        $undelivered = $agency ? null : UndeliveredRefunds::summary($order, $user);
+            ->reject(fn (OrderRefund $r) => !$sees && $r->reason === ReturnReasons::UNDELIVERED);
+        $undelivered = !$sees ? null : UndeliveredRefunds::summary($order, $user);
 
         return response()->json([
             'status' => true,
@@ -50,7 +51,7 @@ class OrderRefundController extends Controller
                 // Revisión en pantalla (16/12/2026): a la agencia no le llega quién lo registró (es el nombre de la vendedora)
                 'refunds' => $refunds->map(fn ($r) => $agency
                     ? ['user_name' => null] + $r->toPayload() : $r->toPayload())->values(),
-                'refunded_usd' => $agency ? round((float) $refunds->whereNull('voided_at')->sum('amount_usd'), 2) : (float) $order->refunded_usd,
+                'refunded_usd' => !$sees ? round((float) $refunds->whereNull('voided_at')->sum('amount_usd'), 2) : (float) $order->refunded_usd,
                 'refundable_usd' => $undelivered ? $undelivered['remaining_usd'] : $this->refundable($order),
                 'undelivered' => $undelivered,
                 'accounts' => $undelivered ? UndeliveredRefunds::accounts($user) : null, // solo el Admin
@@ -196,6 +197,10 @@ class OrderRefundController extends Controller
             $path = $request->hasFile('receipt') ? $request->file('receipt')->store('refunds', 'local') : null;
             try {
                 $refund = DB::transaction(function () use ($order, $data, $path, $usd, $bs, $account) {
+                    // «Reabrir jornada» no usa el candado sino la fila del pedido: se toma y se mira otra vez
+                    if (!UndeliveredRefunds::applies(Order::with('status')->lockForUpdate()->findOrFail($order->id))) {
+                        return null;
+                    }
                     $refund = OrderRefund::create([
                         'order_id' => $order->id, 'amount_usd' => $usd, 'method' => $data['method'], 'refunded_at' => $data['refunded_at'],
                         'notes' => $data['notes'] ?? null, 'reason' => ReturnReasons::UNDELIVERED, 'receipt_path' => $path, 'user_id' => Auth::id(),
@@ -216,6 +221,11 @@ class OrderRefundController extends Controller
                     Storage::disk('local')->delete($path);
                 }
                 throw $e;
+            }
+            if (!$refund) {
+                $path && Storage::disk('local')->delete($path);
+
+                return $this->no('El pedido ya no está «Cancelado» ni «Rechazado».', 409);
             }
             if ($key) {
                 Cache::put($key, 1, now()->addDay());
@@ -255,17 +265,7 @@ class OrderRefundController extends Controller
     /** El mismo candado que «Cambiar estado» y «Guardar Pagos»: dos toques, o reabrir en el mismo segundo, no se cruzan. */
     private function locked(Order $order, callable $do): JsonResponse
     {
-        $lock = Cache::lock("order-status:{$order->id}", 60);
-        try {
-            $lock->block(20);
-        } catch (LockTimeoutException $e) {
-            return $this->no('La orden se está actualizando. Intenta de nuevo en unos segundos.', 409);
-        }
-        try {
-            return $do();
-        } finally {
-            $lock->release();
-        }
+        return OrderLock::hold((int) $order->id, $do);
     }
 
     /** Lo devuelto del pedido: la suma de las que no están anuladas. */
@@ -287,7 +287,7 @@ class OrderRefundController extends Controller
 
     public function receipt(Order $order, OrderRefund $refund)
     {
-        abort_if($refund->reason === ReturnReasons::UNDELIVERED && Auth::user()?->role?->description === 'Agencia', 403, 'No tienes permiso para ver ese comprobante.');
+        abort_if($refund->reason === ReturnReasons::UNDELIVERED && !UndeliveredRefunds::visibleTo(Auth::user()), 403, 'No tienes permiso para ver ese comprobante.');
         abort_unless($refund->order_id === $order->id && $refund->receipt_path, 404);
         abort_unless(Storage::disk('local')->exists($refund->receipt_path), 404, 'El comprobante ya no está.');
 

@@ -30,19 +30,17 @@ use App\Services\Payments\UndeliveredRefunds;
 final class PrepaidState
 {
     /**
-     * Dueño, 23/12/2026 (devolver lo pagado): en un «Cancelado» o «Rechazado» no vale ninguno de los textos de of() («en unos
-     * minutos le llega», «NO COBRAR»): dice que no se entregó y, si ya se le devolvió dinero, cuánto. La agencia no ve lo devuelto.
+     * Dueño, 23/12/2026 (devolver lo pagado): lo mismo que of(), y en un «Cancelado» o «Rechazado», cuánto se le devolvió (solo a quien lo
+     * ve). El panel no muestra ahí los textos de of() («en unos minutos le llega», «NO COBRAR»), pero los guarda por si se reabre.
      */
     public static function forViewer(Order $order, ?\App\Models\User $user): ?array
     {
-        if (!$order->prepaid_at || !UndeliveredRefunds::applies($order)) {
-            return self::of($order);
+        $box = self::of($order);
+        if ($box === null || !UndeliveredRefunds::applies($order)) {
+            return $box;
         }
-        $back = $user?->role?->description === 'Agencia' ? 0.0 : round((float) UndeliveredRefunds::live((int) $order->id)->sum('amount_usd'), 2);
-        $form = StorefrontOrder::where('order_id', $order->id)->where('payment', StorefrontOrder::PREPAID)->exists();
 
-        return ['at' => $order->prepaid_at->toDateTimeString(), 'state' => $back > 0 ? 'undelivered_refunded' : 'undelivered', 'confirm_sent_at' => null,
-            'source' => $form ? 'form' : 'seller', 'refunded_usd' => $back];
+        return $box + ['refunded_usd' => UndeliveredRefunds::visibleTo($user) ? round((float) UndeliveredRefunds::live((int) $order->id)->sum('amount_usd'), 2) : 0.0];
     }
 
     /** @return ?array{at: string, state: string, confirm_sent_at: ?string, source: string, location_missing?: bool} */

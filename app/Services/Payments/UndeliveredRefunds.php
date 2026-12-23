@@ -36,9 +36,14 @@ final class UndeliveredRefunds
     /** Quién la anota (decisión 1 de la ficha). La anula solo el Admin. */
     public const ROLES = ['Admin', 'Gerente'];
 
+    public const CASH_MESSAGE = 'Los pagos de este pedido están anotados en efectivo y el comprobante es de otro método. Corrige primero los pagos del pedido y después aprueba el comprobante.';
+
     public const REOPEN_MESSAGE = 'A este cliente ya se le devolvió dinero: el pedido no se puede reabrir, porque saldría sin cobrar. Haz un pedido nuevo.';
 
     public const PAYMENTS_MESSAGE = 'Este pedido no se entregó y tiene dinero del cliente: solo el Admin y el Gerente cambian sus pagos o borran sus comprobantes.';
+
+    /** Quién la ve: ni la agencia, ni el repartidor, ni el operador logístico (la ficha: «Nada»). */
+    public const VIEWERS = ['Admin', 'Gerente', 'Master', 'Vendedor'];
 
     /** Los métodos que se pagan en bolívares: la devolución dice cuántos salieron. */
     public const VES_METHODS = ['Pago móvil', 'Transferencia'];
@@ -47,6 +52,11 @@ final class UndeliveredRefunds
     public static function applies(Order $order): bool
     {
         return !$order->is_return && !$order->is_exchange && in_array($order->status?->description, self::STATUSES, true);
+    }
+
+    public static function visibleTo(?User $user): bool
+    {
+        return in_array($user?->role?->description, self::VIEWERS, true);
     }
 
     /** Las devoluciones vivas de cuando no se entregó. Las de un pedido entregado no cuentan: no frenan nada. */
@@ -84,7 +94,7 @@ final class UndeliveredRefunds
      * - unchecked: nadie lo comprobó; not_found: no apareció en el banco; not_received: el Admin dijo que no llegó.
      *
      * De dónde sale: lo leído en los comprobantes digitales, sin repetidos; si no se leyó, lo que guardó el formulario; si no, los
-     * pagos digitales anotados (con un comprobante, o de una encomienda «Ya pagó»). Nunca el total del pedido ni el efectivo.
+     * pagos digitales anotados (con un comprobante o de una encomienda). Si pagó por dos vías y una no se leyó, esa sale de lo anotado. Nunca el total del pedido ni el efectivo.
      *
      * @return array{lines: list<array>, state: ?string, usd: float, bs: float, bs_usd: float, later: bool}
      */
@@ -100,20 +110,23 @@ final class UndeliveredRefunds
         $digital = $order->payments->filter(fn ($p) => in_array(ReceiptChecker::METHOD_KIND[$p->method] ?? null, DayBuilder::DIGITAL, true));
 
         $lines = [];
+        $used = []; // cada fila de «Conciliación» vale para un solo pago
         $read = $checks->filter(fn (ReceiptCheck $c) => in_array($c->kind, DayBuilder::DIGITAL, true) && (float) $c->amount > 0 && !self::repeated($c));
         foreach ($read as $c) {
             $bs = self::isBs($c);
             $rate = $bs ? self::rate($front, $digital) : 1.0;
             $lines[] = self::line($c->kind, $bs ? round($c->amount / $rate, 2) : (float) $c->amount, $bs ? (float) $c->amount : null)
-                + self::arrival($order, $c, $items->firstWhere('receipt_check_id', $c->id), $c->kind);
+                + self::arrival($order, $c, self::itemOf($items, $c, $c->kind, $used), $c->kind);
         }
-        if ($lines === [] && ($unread = self::unread($order, $checks, $front, $digital)) !== null) {
-            $lines = $unread;
-            $check = $checks->first(fn (ReceiptCheck $c) => $c->isApproved()) ?? $checks->first();
-            foreach ($lines as $i => $line) {
-                $lines[$i] += self::arrival($order, $check, $check ? $items->first(fn (ReconciliationItem $it) => $it->receipt_check_id === $check->id
-                    || ($it->payment_receipt_id === $check->payment_receipt_id && self::family($it->method) === self::family($line['kind']))) : null, $line['kind']);
-            }
+        // lo que no se pudo leer: todo el pago, o la otra parte de uno que se hizo por dos vías
+        $photos = $checks->filter(fn (ReceiptCheck $c) => !$read->contains('id', $c->id) && !self::repeated($c)
+            && ($c->kind === null || in_array($c->kind, [...DayBuilder::DIGITAL, 'ilegible', 'otro'], true)));
+        $unread = $lines === [] ? self::unread($order, $photos, $front, $digital) : self::otherWay($order, $lines, $photos, $items, $digital);
+        foreach ($unread as $line) {
+            $family = self::family($line['kind']);
+            $check = $photos->first(fn (ReceiptCheck $c) => in_array($c->kind, DayBuilder::DIGITAL, true) && self::family($c->kind) === $family)
+                ?? $photos->first(fn (ReceiptCheck $c) => $c->isApproved()) ?? $photos->first();
+            $lines[] = $line + self::arrival($order, $check, self::itemOf($items, $check, $line['kind'], $used), $line['kind']);
         }
 
         $good = collect($lines)->whereIn('state', ['bank', 'validated', 'no_cash', 'no_receipt']);
@@ -143,16 +156,28 @@ final class UndeliveredRefunds
         $allowed = in_array($role, self::ROLES, true);
         $adminOnly = in_array($paid['state'], ['no_cash', 'no_receipt'], true);
         $blocked = $paid['lines'] !== [] ? self::blocked($order, $paid['state']) : null;
+        // «Aprobar» no sirve si los pagos quedaron anotados en efectivo (regla 106): se dice antes de que lo toque
+        $cash = ReceiptChecker::cashOnly($order, true);
+        $lines = array_map(fn (array $l) => match (true) {
+            !$allowed => array_diff_key($l, ['check_id' => 1, 'approve_problem' => 1]),
+            $cash => ['approve_problem' => self::CASH_MESSAGE] + $l,
+            default => ['approve_problem' => $role === 'Admin' ? null : $l['approve_problem']] + $l,
+        }, $paid['lines']);
+        $bsBack = (float) OrderRefund::alive()->where('order_id', $order->id)->where('currency', 'VES')->sum('amount_usd');
 
         return [
             'paid' => $paid['lines'] !== [],
             'state' => $paid['state'],
-            'lines' => array_map(fn (array $l) => $allowed ? $l : array_diff_key($l, ['check_id' => 1, 'approve_problem' => 1]), $paid['lines']),
+            'lines' => $lines,
             'paid_usd' => $paid['usd'],
             'remaining_usd' => $remaining,
             'refunded_usd' => $refunded,
             // los Bs que pagó por cada dólar: «los mismos bolívares que pagó» (decisión 2)
             'bs_per_usd' => $paid['bs_usd'] > 0 ? $paid['bs'] / $paid['bs_usd'] : null,
+            // cuánto pagó en Bs y cuántos dólares de eso faltan: si parte la pagó en dólares, los Bs no se ponen solos por todo
+            'paid_bs' => $paid['bs'],
+            'paid_bs_usd' => $paid['bs_usd'],
+            'bs_left_usd' => round(max(0, $paid['bs_usd'] - $bsBack), 2),
             'later' => $paid['later'],
             'blocked' => $blocked,
             'admin_only' => $adminOnly,
@@ -164,6 +189,16 @@ final class UndeliveredRefunds
             'can_void' => $role === 'Admin',
             'payer_phone' => $allowed && PayerPhone::stored() ? $order->payments->firstWhere('payer_phone', '!=', null)?->payer_phone : null,
         ];
+    }
+
+    /** El pedido que se le responde a quien no la ve: sin lo devuelto. Solo en la respuesta: no queda como un cambio por guardar. */
+    public static function hideFrom(?User $user, Order $order): Order
+    {
+        if ((float) $order->refunded_usd > 0 && !self::visibleTo($user) && self::applies($order->loadMissing('status'))) {
+            $order->setAttribute('refunded_usd', 0)->syncOriginalAttribute('refunded_usd');
+        }
+
+        return $order;
     }
 
     /** Lo que se le manda a la agencia o al repartidor (listas y avisos en vivo): sin lo devuelto de un pedido que no se entregó. */
@@ -214,24 +249,67 @@ final class UndeliveredRefunds
 
     // ---------------------------------------------------------------------------------------------------------------
 
-    /** Sin nada leído: lo que guardó el formulario o los pagos digitales anotados. Null si no hay señal de que haya pagado. */
-    private static function unread(Order $order, Collection $checks, ?StorefrontOrder $front, Collection $digital): ?array
+    /** Sin nada leído: lo que guardó el formulario o los pagos digitales anotados. Vacío si no hay señal de que haya pagado. */
+    private static function unread(Order $order, Collection $photos, ?StorefrontOrder $front, Collection $digital): array
     {
-        $photo = $checks->contains(fn (ReceiptCheck $c) => $c->kind === null || in_array($c->kind, [...DayBuilder::DIGITAL, 'ilegible'], true));
+        $photo = $photos->contains(fn (ReceiptCheck $c) => $c->kind !== 'otro' || $c->isApproved());
         if ($front && ($order->prepaid_at || $photo) && (float) $front->total_usd > 0) {
             return [self::line('pago_movil', (float) $front->total_usd, $front->total_bs !== null ? (float) $front->total_bs : null)];
         }
-        // El que paga al recibir también tiene pagos anotados: solo valen con una foto o en una encomienda «Ya pagó»
-        if ($digital->isEmpty() || (!$photo && !$order->prepaid_at)) {
-            return null;
+
+        // El que paga al recibir también tiene pagos anotados: solo valen con una foto o en una encomienda (se paga antes)
+        return $photo || $order->prepaid_at || $order->courier_shipment ? $digital->map(fn ($p) => self::noted($p))->values()->all() : [];
+    }
+
+    /**
+     * La otra parte del pago cuando una se leyó y la otra no: los pagos digitales anotados de otra vía, con su foto, su fila en
+     * «Conciliación» o en una encomienda. Nunca más de lo anotado: si el método anotado no es el de la foto, no se cuenta dos veces.
+     */
+    private static function otherWay(Order $order, array $lines, Collection $photos, Collection $items, Collection $digital): array
+    {
+        $families = array_map(fn (array $l) => self::family($l['kind']), $lines);
+        $sum = array_sum(array_column($lines, 'usd'));
+        $limit = (float) $digital->sum('amount') * 1.05;
+        $out = [];
+        foreach ($digital as $p) {
+            $line = self::noted($p);
+            $family = self::family($line['kind']);
+            $sign = $order->courier_shipment || $photos->contains(fn (ReceiptCheck $c) => $c->kind !== 'otro' || $c->isApproved())
+                || $items->contains(fn (ReconciliationItem $it) => $it->receipt_check_id === null && self::family($it->method) === $family);
+            if ($sign && !in_array($family, $families, true) && $sum + $line['usd'] <= $limit) {
+                $out[] = $line;
+                $sum += $line['usd'];
+            }
         }
 
-        return $digital->map(function ($p) {
-            $kind = ReceiptChecker::METHOD_KIND[$p->method];
-            $bs = in_array($kind, CashLedger::VES_KINDS, true) && (float) $p->rate > 0;
+        return $out;
+    }
 
-            return self::line($kind, (float) $p->amount, $bs ? round($p->amount * $p->rate, 2) : null);
-        })->values()->all();
+    /** Un pago digital anotado en el pedido, como línea. */
+    private static function noted(object $payment): array
+    {
+        $kind = ReceiptChecker::METHOD_KIND[$payment->method];
+        $bs = in_array($kind, CashLedger::VES_KINDS, true) && (float) $payment->rate > 0;
+
+        return self::line($kind, (float) $payment->amount, $bs ? round($payment->amount * $payment->rate, 2) : null);
+    }
+
+    /**
+     * La fila de «Conciliación» de este pago: la de su comprobante; si se leyó después o se borró, la que quedó sin él (así un «No se
+     * recibió» no se pierde). Como DayBuilder::oncePerPayment: lo que el Admin resolvió a mano ese día vale también para la foto nueva.
+     */
+    private static function itemOf(Collection $items, ?ReceiptCheck $check, string $kind, array &$used): ?ReconciliationItem
+    {
+        $free = $items->reject(fn (ReconciliationItem $it) => in_array($it->id, $used, true));
+        $loose = $free->filter(fn (ReconciliationItem $it) => $it->receipt_check_id === null && self::family($it->method) === self::family($kind));
+        $day = $check?->receipt?->created_at?->toDateString();
+        $item = ($check ? $free->firstWhere('receipt_check_id', $check->id) ?? $loose->firstWhere('payment_receipt_id', $check->payment_receipt_id) : null)
+            ?? $loose->first(fn (ReconciliationItem $it) => !$check || (in_array($it->status, ReconciliationItem::MANUAL, true) && $it->day?->date?->toDateString() === $day));
+        if ($item) {
+            $used[] = $item->id;
+        }
+
+        return $item;
     }
 
     private static function line(string $kind, float $usd, ?float $bs): array
@@ -256,6 +334,10 @@ final class UndeliveredRefunds
             return ['state' => 'no_receipt'] + $base;
         }
         if (!$check->isApproved() && !in_array($check->status, [ReceiptCheck::OK, ReceiptCheck::WARNING], true)) {
+            return ['state' => 'unchecked'] + $base;
+        }
+        // la misma duda que frena una entrega (la cuenta, el monto o una foto que no se ve bien): primero alguien mira el banco
+        if (!$check->isApproved() && ReceiptChecker::doubtful($check)) {
             return ['state' => 'unchecked'] + $base;
         }
         // el «posible duplicado» y el pago con la tasa rara tampoco valen hasta que alguien los apruebe
@@ -294,7 +376,8 @@ final class UndeliveredRefunds
 
     private static function isBs(ReceiptCheck $check): bool
     {
-        return $check->currency === 'VES' || ($check->currency === null && in_array($check->kind, CashLedger::VES_KINDS, true));
+        // el pago móvil y la transferencia son siempre bolívares, aunque la IA lea «USD» en la foto: 800 Bs no son $800
+        return in_array($check->kind, CashLedger::VES_KINDS, true) || $check->currency === 'VES';
     }
 
     /** La tasa con que pagó: la del formulario, que no cambia al volver a guardar los pagos; si no, la del pago anotado. */
