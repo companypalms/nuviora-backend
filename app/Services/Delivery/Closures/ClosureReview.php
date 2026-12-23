@@ -41,12 +41,13 @@ class ClosureReview
      * Compara estas filas: las de una carrera de encomiendas, juntas; las demás, una por una.
      * @param Collection<int, AgencyClosureRow> $rows
      * @param array<int, int> $seen carreras ya tomadas por otra fila de este cierre
+     * @param int[] $later cierres que se comparan después: lo que cobren ellos no cuenta todavía
      */
-    private function compare(AgencyWeeklyClosure $closure, Collection $rows, array $seen): void
+    private function compare(AgencyWeeklyClosure $closure, Collection $rows, array $seen, array $later = []): void
     {
         $setting = AgencyClosureSetting::for($closure->agency_id);
         $tripIds = $rows->pluck('matched_trip_id')->filter()->unique()->all();
-        $usedElsewhere = $this->tripsInOtherClosures($closure, $tripIds);
+        $usedElsewhere = $this->tripsInOtherClosures($closure, $tripIds, $later);
         $members = $this->runs->members($tripIds);
         $byRun = [];
         foreach ($rows as $row) {
@@ -59,7 +60,8 @@ class ClosureReview
         foreach ($byRun as $run => $group) {
             $trips = $members->where('run', $run);
             $price = round((float) ($trips->firstWhere('voided_at', null) ?? $trips->first())->courier_run_usd, 2);
-            $this->evaluateRun(collect($group), $price, $setting, $usedElsewhere[$group[0]->matched_trip_id] ?? null);
+            $which = $this->runs->several($trips->first()) ? 'ese viaje' : 'ese día';
+            $this->evaluateRun(collect($group), $price, $setting, $usedElsewhere[$group[0]->matched_trip_id] ?? null, $which);
         }
     }
 
@@ -68,8 +70,9 @@ class ClosureReview
      * repartida. Lo que espera el sistema en todas ellas suma siempre $price, y cada fila cuenta una sola vez.
      * @param Collection<int, AgencyClosureRow> $rows
      * @param ?string $elsewhere la semana del otro cierre donde ya se cobró
+     * @param string $which «ese día» o, si ese día hubo más de un viaje, «ese viaje»
      */
-    private function evaluateRun(Collection $rows, float $price, AgencyClosureSetting $setting, ?string $elsewhere): void
+    private function evaluateRun(Collection $rows, float $price, AgencyClosureSetting $setting, ?string $elsewhere, string $which): void
     {
         if ($elsewhere !== null) {
             foreach ($rows as $row) {
@@ -86,7 +89,7 @@ class ClosureReview
             ?? $charged->sortByDesc('reported_cost')->first() ?? $rows->first();
         $others = round($total - (float) $main->reported_cost, 2);
         $alone = $main->reported_cost !== null && $setting->withinTolerance($price, $main->reported_cost);
-        $one = 'Las encomiendas de ese día son una sola carrera de ' . CourierRuns::money($price);
+        $one = "Las encomiendas de {$which} son una sola carrera de " . CourierRuns::money($price);
         $amount = "{$one}. " . ($rows->count() > 1 ? "Entre sus {$rows->count()} filas la agencia cobra " : 'La agencia cobra ') . CourierRuns::money($total) . '.';
 
         $together = $charged->isNotEmpty() && $fits($total, $charged->count());
@@ -162,7 +165,7 @@ class ClosureReview
     }
 
     /** Las carreras que ya están en filas emparejadas de otro cierre de la agencia (un cobro repetido entre semanas). */
-    private function tripsInOtherClosures(AgencyWeeklyClosure $closure, array $tripIds): array
+    private function tripsInOtherClosures(AgencyWeeklyClosure $closure, array $tripIds, array $later): array
     {
         if (!$tripIds) {
             return [];
@@ -172,7 +175,7 @@ class ClosureReview
 
         $weeks = AgencyClosureRow::query()
             ->join('agency_weekly_closures as c', 'c.id', '=', 'agency_closure_rows.closure_id')
-            ->where('c.agency_id', $closure->agency_id)->where('c.id', '!=', $closure->id)
+            ->where('c.agency_id', $closure->agency_id)->whereNotIn('c.id', [$closure->id, ...$later])
             ->where('agency_closure_rows.is_current', true)
             ->whereIn('agency_closure_rows.match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])
             ->whereIn('agency_closure_rows.matched_trip_id', [...$tripIds, ...$members->keys()])
@@ -401,9 +404,8 @@ class ClosureReview
             $others = $closure->rows()->where('id', '!=', $row->id)->whereNotNull('matched_trip_id')
                 ->whereIn('match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])->get();
             $mates = $others->whereIn('matched_trip_id', $this->runs->members(array_filter([$row->matched_trip_id, $trip->id]))->keys()->all());
-            $resolved = AgencyClosureDiscrepancy::whereIn('closure_row_id', $mates->pluck('id'))->where('is_current', true)->where('status', 'resolved')->value('closure_row_id');
-            if ($resolved) {
-                throw new RuntimeException("Reabre primero el caso de la fila {$mates->firstWhere('id', $resolved)->position}: va en la misma carrera de encomiendas.");
+            if ($resolved = $this->resolvedRow($mates)) {
+                throw new RuntimeException("Reabre primero el caso de la fila {$resolved->position}: va en la misma carrera de encomiendas.");
             }
             $before = $row->only(['match_status', 'match_method', 'matched_trip_id', 'matched_order_id']);
             $matcher->link($row, $trip, 'manual', AgencyClosureRow::MANUAL);
@@ -415,6 +417,60 @@ class ClosureReview
                 $row->only(['match_status', 'match_method', 'matched_trip_id', 'matched_order_id']) + ['closure_id' => $closure->id], $userId);
             $this->refreshTotals($closure->fresh(), $userId);
         });
+    }
+
+    /**
+     * Las filas del cierre emparejadas con estas carreras.
+     * @param int[] $tripIds
+     * @return Collection<int, AgencyClosureRow>
+     */
+    public function rowsOf(AgencyWeeklyClosure $closure, array $tripIds): Collection
+    {
+        return $closure->rows()->whereIn('matched_trip_id', $tripIds)->whereIn('match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])->get();
+    }
+
+    /** La primera de estas filas con un caso ya resuelto. */
+    public function resolvedRow(Collection $rows): ?AgencyClosureRow
+    {
+        $ids = AgencyClosureDiscrepancy::whereIn('closure_row_id', $rows->pluck('id'))->where('is_current', true)->where('status', 'resolved')->pluck('closure_row_id');
+
+        return $rows->sortBy('position')->first(fn (AgencyClosureRow $r) => $ids->contains($r->id));
+    }
+
+    /**
+     * Una encomienda cambió de viaje (CourierRuns::move, en su transacción y con el cierre bloqueado): las filas de los dos viajes se
+     * comparan otra vez. Solo con el cierre pendiente de revisión.
+     * @param int[] $tripIds las carreras de los dos viajes
+     * @param int[] $later cierres que se comparan después de este
+     */
+    public function recompare(AgencyWeeklyClosure $closure, array $tripIds, int $userId, array $later): void
+    {
+        if ($closure->status !== AgencyWeeklyClosure::PENDING_REVIEW) {
+            return;
+        }
+        $rows = $this->rowsOf($closure, $tripIds);
+        $this->swapRows($rows);
+        AgencyClosureDiscrepancy::whereIn('closure_row_id', $rows->pluck('id'))->where('is_current', true)->update(['is_current' => false, 'updated_at' => now()]);
+        $this->compare($closure, $rows, [], $later);
+        $this->refreshTotals($closure->fresh(), $userId);
+    }
+
+    /**
+     * El pedido que salió dos veces y tiene dos filas: mientras iba en un solo viaje daba igual cuál era cuál. Si cada fila cobra justo lo
+     * de la otra carrera, se cambian. Las enlazadas a mano no se tocan.
+     */
+    private function swapRows(Collection $rows): void
+    {
+        $prices = AgencyTrip::whereIn('id', $rows->pluck('matched_trip_id'))->pluck('price_usd', 'id');
+        foreach ($rows->where('match_status', AgencyClosureRow::MATCHED)->groupBy('matched_order_id')->filter(fn ($same) => $same->count() === 2) as $same) {
+            [$a, $b] = $same->values()->all();
+            $fits = fn (AgencyClosureRow $row, AgencyClosureRow $of) => $row->reported_cost !== null && abs($row->reported_cost - $prices[$of->matched_trip_id]) < 0.005;
+            if ($fits($a, $b) && $fits($b, $a) && !$fits($a, $a)) {
+                $mine = $a->only(['matched_trip_id', 'delivery_route_id']);
+                $a->update($b->only(['matched_trip_id', 'delivery_route_id']));
+                $b->update($mine);
+            }
+        }
     }
 
     /** §37: el pago. Solo de un cierre listo para pago (caso 13: con casos abiertos no se puede). */

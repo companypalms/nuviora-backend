@@ -289,7 +289,7 @@ describe('las pantallas y los roles', function () {
         $o = CarrerasBase::salen(3);
         Sanctum::actingAs(User::find(1));
         $this->getJson("/api/orders/{$o[0]->id}/trips")->assertOk()->assertJsonPath('data.total_usd', 1)->assertJsonPath('data.trips.0.courier_run', ['number' => 1, 'total_usd' => 3,
-            'orders' => array_map(fn (Order $x) => ['id' => $x->id, 'name' => $x->name], $o), 'frozen' => false]);
+            'orders' => array_map(fn (Order $x) => ['id' => $x->id, 'name' => $x->name], $o), 'frozen' => false, 'others' => []]);
 
         config(['queue.default' => 'no-existe']); // aunque la cola no corra
         $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($o[0])->id . '/void', ['reason' => 'No salió'])->assertOk();
@@ -312,5 +312,120 @@ describe('las pantallas y los roles', function () {
         // la liquidación que ve la agencia no trae las carreras ni su viaje
         $s = app(EarningsService::class)->calculateAgencySettlement(Carbon::parse('2026-12-21'), Carbon::parse('2026-12-28'), 5)[0];
         expect(json_encode(EarningsService::withoutTrips($s)))->not->toContain('courier_run')->not->toContain('trip_details');
+    });
+});
+
+describe('«Salió en otro viaje»', function () {
+    beforeEach(function () {
+        Sanctum::actingAs(User::find(1));
+        $this->mover = fn (Order $o, ?int $run) => $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($o)->id . '/courier-run', ['run' => $run]);
+    });
+
+    it('separar 1 de 4 cuenta otra carrera ($6); devolverla deja $0,75 en cada una', function () {
+        $o = CarrerasBase::salen(4);
+        CarrerasBase::costos($o);
+        CarrerasBase::ajuste(6); // el viaje nuevo lleva el precio del viaje de donde sale, no el ajuste de ahora
+        config(['queue.default' => 'no-existe']); // reparte al momento, sin la cola
+        ($this->mover)($o[3], null)->assertOk()->assertJsonPath('data.total_usd', 3)->assertJsonPath('data.trips.0.courier_run', ['number' => 2, 'total_usd' => 3,
+            'orders' => [['id' => $o[3]->id, 'name' => $o[3]->name]], 'frozen' => false, 'others' => [['number' => 1, 'orders' => [$o[0]->name, $o[1]->name, $o[2]->name]]]]);
+
+        expect(CarrerasBase::partes())->toBe([1.0, 1.0, 1.0, 3.0])->and(CarrerasBase::ganancias())->toBe([1.0, 1.0, 1.0, 3.0])->and(CarrerasBase::costos($o))->toBe([1.0, 1.0, 1.0, 3.0])
+            ->and(CarrerasBase::delivery())->toBe([6.0, 6.0])->and(CourierRuns::countTrips(AgencyTrip::all()))->toBe(2)
+            ->and(DB::table('order_activity_logs')->where('order_id', $o[3]->id)->latest('id')->value('description'))->toBe('Salió en otro viaje: va sola en otra carrera de encomiendas de $3,00.');
+        $log = DB::table('delivery_audit_logs')->where('action', 'courier_trip_moved')->first();
+        expect([$log->subject_type, (int) $log->subject_id, (int) $log->user_id])->toBe(['agency_trip', CarrerasBase::carrera($o[3])->id, 1])
+            ->and(json_decode($log->before, true))->toBe(['courier_run' => 1])->and(json_decode($log->after, true)['courier_run'])->toBe(2);
+
+        ($this->mover)($o[3], 1)->assertOk();
+        expect(CarrerasBase::partes())->toBe([0.75, 0.75, 0.75, 0.75])->and(CarrerasBase::ganancias())->toBe([0.75, 0.75, 0.75, 0.75])->and(CarrerasBase::costos($o))->toBe([0.75, 0.75, 0.75, 0.75])
+            ->and(DB::table('order_activity_logs')->where('order_id', $o[3]->id)->latest('id')->value('description'))
+            ->toBe("Pasó al viaje 1 de encomiendas de ese día, con {$o[0]->name}, {$o[1]->name}, {$o[2]->name}: $3,00 en total, en partes iguales.");
+    });
+
+    it('dos en el viaje 2 llevan $1,50; la que sale después entra al viaje del día, y el número de un viaje vacío no se repite', function () {
+        $o = CarrerasBase::salen(4);
+        ($this->mover)($o[0], null)->assertOk();
+        ($this->mover)($o[1], 2)->assertOk();
+        expect(CarrerasBase::partes())->toBe([1.5, 1.5, 1.5, 1.5]);
+        CarrerasBase::salen(1);
+        expect(CarrerasBase::partes())->toBe([1.5, 1.5, 1.0, 1.0, 1.0]);
+
+        // la separada vuelve sin salir: la otra carga su viaje; si sale otra vez, va al viaje del día
+        CarrerasBase::pasar($o[0], 'Asignado a repartidor');
+        expect(CarrerasBase::partes())->toBe([3.0, 1.0, 1.0, 1.0]);
+        CarrerasBase::pasar($o[0], 'En ruta');
+        expect(CarrerasBase::carrera($o[0])->courier_run)->toBe(1)->and(CarrerasBase::partes())->toBe([3.0, 0.75, 0.75, 0.75, 0.75]);
+        CarrerasBase::pasar($o[1], 'Asignado a repartidor');
+        ($this->mover)($o[2], 2)->assertStatus(422)->assertJsonPath('message', 'Ese viaje ya no tiene pedidos: recarga la página.');
+        ($this->mover)($o[2], null)->assertOk();
+        expect(CarrerasBase::carrera($o[2])->courier_run)->toBe(3);
+    });
+
+    it('la que vuelve y sale otra vez el mismo día: su segunda salida se separa y se pagan las dos', function () {
+        [$a, $b] = CarrerasBase::salen(2);
+        CarrerasBase::pasar($a, 'Novedades');
+        CarrerasBase::pasar($a, 'En ruta');
+        expect(CarrerasBase::partes())->toBe([1.5, 1.5, 0.0]);
+        ($this->mover)($a, null)->assertOk()->assertJsonPath('data.total_usd', 4.5);
+
+        expect(CarrerasBase::partes())->toBe([1.5, 1.5, 3.0])->and(CarrerasBase::costos([$a, $b]))->toBe([4.5, 1.5]);
+    });
+
+    it('la que se marcó otro día se puede sumar al viaje, o contar aparte con el precio de ahora', function () {
+        [$tarde] = CarrerasBase::salen(1, ['courier_shipment' => false]);
+        [$o] = CarrerasBase::salen(1);
+        ($this->mover)($tarde, 1)->assertStatus(422)->assertJsonPath('message', 'Ese pedido no es una encomienda.');
+        $this->getJson("/api/orders/{$tarde->id}/trips")->assertJsonMissingPath('data.trips.0.courier_others');
+        Carbon::setTestNow('2026-12-23 10:00:00');
+        $tarde->update(['courier_shipment' => true]);
+        expect(CarrerasBase::carrera($tarde)->courier_run)->toBeNull();
+        $this->getJson("/api/orders/{$tarde->id}/trips")->assertJsonPath('data.trips.0.courier_run', null)->assertJsonPath('data.trips.0.courier_others', [['number' => 1, 'orders' => [$o->name]]]);
+
+        ($this->mover)($tarde, 1)->assertOk();
+        expect(CarrerasBase::partes())->toBe([1.5, 1.5]);
+        DB::table('agency_trips')->where('order_id', $tarde->id)->update(['courier_run' => null, 'courier_run_usd' => null]);
+        CarrerasBase::ajuste(4);
+        ($this->mover)($tarde, null)->assertOk();
+        expect(CarrerasBase::partes())->toBe([4.0, 3.0])->and(CarrerasBase::carrera($tarde)->courier_run)->toBe(2);
+    });
+
+    it('lo que no se puede, y por qué', function () {
+        [$a, $b] = CarrerasBase::salen(2);
+        ($this->mover)($a, 1)->assertStatus(422)->assertJsonPath('message', 'Ya va en ese viaje.');
+        ($this->mover)($a, 7)->assertStatus(422)->assertJsonPath('message', 'Ese viaje ya no tiene pedidos: recarga la página.');
+        $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($a)->id . '/courier-run', [])->assertStatus(422)->assertJsonPath('message', 'Elige en cuál viaje salió.');
+        ($this->mover)($a, null)->assertOk();
+        foreach ([$a, $b] as $sola) {
+            ($this->mover)($sola, null)->assertStatus(422)->assertJsonPath('message', 'Ya va sola.');
+        }
+        CarrerasBase::pasar($a, 'Asignado a repartidor');
+        ($this->mover)($a, 1)->assertStatus(422)->assertJsonPath('message', 'Esa carrera está anulada.');
+        // el viaje de otra agencia no se ve ni se elige
+        [$otra] = CarrerasBase::salen(1, ['agency_id' => 6]);
+        $this->getJson("/api/orders/{$otra->id}/trips")->assertJsonPath('data.trips.0.courier_run.others', []);
+
+        expect(CarrerasBase::partes())->toBe([3.0]);
+    });
+
+    it('solo el Admin: Master ve las carreras, sin los otros viajes', function () {
+        [$a, $b] = CarrerasBase::salen(2);
+        ($this->mover)($a, null)->assertOk();
+        foreach ([PedidosBase::rol('Master'), User::find(5), PedidosBase::rol('Gerente'), PedidosBase::rol('Vendedor')] as $i => $u) {
+            Sanctum::actingAs($u);
+            ($this->mover)($b, 2)->assertForbidden();
+            if ($i === 0) {
+                $this->getJson("/api/orders/{$b->id}/trips")->assertOk()->assertJsonPath('data.trips.0.courier_run.number', 1)->assertJsonMissingPath('data.trips.0.courier_run.others');
+            }
+        }
+        expect(CarrerasBase::partes())->toBe([3.0, 3.0]);
+    });
+
+    it('sin la migración, lo dice', function () {
+        [$a] = CarrerasBase::salen(1);
+        Schema::table('agency_trips', fn ($t) => $t->dropColumn(['courier_run', 'courier_run_usd']));
+        app()->forgetInstance('schema-check:agency_trips.courier_run');
+
+        ($this->mover)($a, null)->assertStatus(422)->assertJsonPath('message', 'Todavía no se puede: falta actualizar la base de datos.');
+        $this->getJson("/api/orders/{$a->id}/trips")->assertOk()->assertJsonMissingPath('data.trips.0.courier_others');
     });
 });

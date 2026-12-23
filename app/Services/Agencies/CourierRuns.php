@@ -6,11 +6,15 @@ use App\Jobs\SyncCourierRuns;
 use App\Models\AgencyClosureRow;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
+use App\Models\DeliveryAuditLog;
 use App\Models\Order;
+use App\Models\OrderActivityLog;
 use App\Models\User;
+use App\Services\Delivery\Closures\ClosureReview;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Storefront\StorefrontCatalog;
 use App\Support\SchemaCheck;
+use DomainException;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -23,6 +27,7 @@ use Illuminate\Support\Facades\DB;
  * - El viaje es agencia + día + número (agency_trips.courier_run). Sigue habiendo una fila por pedido y salida: su price_usd y su
  *   ganancia son su parte, y courier_run_usd es el precio del viaje entero.
  * - El pedido entra al viaje al abrir su carrera (AgencyTrips::open) y el reparto va después, por la cola: nada frena el despacho.
+ * - Si de verdad salió en otro viaje, el Admin la separa (move): ese viaje es otra carrera, con el número que sigue.
  * - Con el cierre de esa semana aprobado o pagado (o el de otra semana, si allí se cobró el viaje) no entra, no sale y no se reparte
  *   nada.
  * - Lo de antes no tiene viaje (courier_run null) y sigue como siempre.
@@ -86,21 +91,23 @@ class CourierRuns
         return $price > 0 ? ['courier_run' => 1, 'courier_run_usd' => $price] : [];
     }
 
-    /** Si el viaje de ese día ya no se mueve: el cierre que cubre ese día, o el de otra semana donde se cobró, está aprobado o pagado. */
-    public function frozen(int $agencyId, string $date): bool
+    /** Si el viaje de ese día ya no se mueve: el cierre que cubre ese día, o el de otra semana donde se cobró, está aprobado o pagado.
+     * $tripId: también esa carrera, aunque todavía no vaya en un viaje. */
+    public function frozen(int $agencyId, string $date, ?int $tripId = null): bool
     {
-        return in_array($this->closure($agencyId, $date)?->status, self::FROZEN, true) || $this->chargedIn($agencyId, $date) !== [];
+        return in_array($this->closure($agencyId, $date)?->status, self::FROZEN, true) || $this->chargedIn($agencyId, $date, $tripId) !== [];
     }
 
     /** Las carreras con viaje de ese día (también las anuladas) que tienen fila en un cierre aprobado o pagado, de cualquier semana. */
-    private function chargedIn(int $agencyId, string $date): array
+    private function chargedIn(int $agencyId, string $date, ?int $tripId = null): array
     {
         if (!self::ready() || !SchemaCheck::hasTable('agency_closure_rows')) {
             return [];
         }
 
         return DB::table('agency_trips as t')->join('agency_closure_rows as cr', 'cr.matched_trip_id', '=', 't.id')->join('agency_weekly_closures as c', 'c.id', '=', 'cr.closure_id')
-            ->where('t.agency_id', $agencyId)->whereBetween('t.trip_date', self::day($date))->whereNotNull('t.courier_run')
+            ->where('t.agency_id', $agencyId)->whereBetween('t.trip_date', self::day($date))
+            ->where(fn ($q) => $q->whereNotNull('t.courier_run')->when($tripId, fn ($w) => $w->orWhere('t.id', $tripId)))
             ->where('cr.is_current', true)->whereIn('cr.match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])
             ->whereIn('c.status', self::FROZEN)->pluck('t.id')->all();
     }
@@ -192,6 +199,118 @@ class CourierRuns
         }
     }
 
+    /**
+     * «Salió en otro viaje» (solo el Admin): la carrera pasa a otro viaje de esa agencia ese día ($run) o a uno nuevo, ella sola (null).
+     * Reparte los dos viajes y compara otra vez sus filas en los cierres pendientes de revisión.
+     *
+     * @throws DomainException con el porqué, si no se puede
+     */
+    public function move(AgencyTrip $trip, ?int $run, int $userId): void
+    {
+        if (!self::ready()) {
+            throw new DomainException('Todavía no se puede: falta actualizar la base de datos.');
+        }
+        $agencyId = (int) $trip->agency_id;
+        $date = $trip->trip_date->toDateString();
+        // Los cierres se buscan antes y se bloquean primero: así, lo que se lee después ya trae lo último
+        $closureIds = $this->closuresOf($agencyId, $date);
+        // Al irse el último caso, el cierre queda aprobado: que toda su semana esté repartida
+        AgencyWeeklyClosure::whereIn('id', $closureIds)->where('status', AgencyWeeklyClosure::PENDING_REVIEW)->get()->each(fn ($c) => $this->syncWeek($c));
+        $orders = Cache::lock("courier-run:{$agencyId}:{$date}", 60)
+            ->block(10, fn () => DB::transaction(fn () => $this->moveNow((int) $trip->id, $agencyId, $date, $run, $userId, $closureIds), 3));
+        OrderEconomics::markStale($orders);
+    }
+
+    /** @return int[] los pedidos de los dos viajes */
+    private function moveNow(int $tripId, int $agencyId, string $date, ?int $run, int $userId, array $closureIds): array
+    {
+        AgencyWeeklyClosure::whereIn('id', $closureIds)->orderBy('id')->lockForUpdate()->get(['id']);
+        $free = $this->lockWeek($agencyId, $date, $tripId);
+        if (array_diff($this->closuresOf($agencyId, $date), $closureIds) !== []) {
+            throw new DomainException('El cierre de esa semana cambió mientras tanto: intenta otra vez.');
+        }
+        $trips = DB::table('agency_trips')->whereIn('id', [...$this->live($agencyId, $date)->pluck('id'), $tripId])->orderBy('id')->lockForUpdate()
+            ->get(['id', 'order_id', 'courier_run', 'courier_run_usd', 'voided_at'])->whereNull('voided_at');
+        $me = $trips->firstWhere('id', $tripId) ?? throw new DomainException('Esa carrera está anulada.');
+        if (!$free) {
+            throw new DomainException('El cierre de esa semana ya está aprobado: esta carrera ya no se cambia.');
+        }
+        $order = Order::findOrFail($me->order_id);
+        if ($me->courier_run === null && !$order->courier_shipment) {
+            throw new DomainException('Ese pedido no es una encomienda.');
+        }
+
+        $from = $me->courier_run === null ? null : (int) $me->courier_run;
+        $all = DB::table('agency_trips')->where('agency_id', $agencyId)->whereBetween('trip_date', self::day($date)); // también las anuladas
+        if ($run === null) {
+            $origin = $from === null ? collect() : $trips->where('courier_run', $from);
+            if ($origin->count() === 1) {
+                throw new DomainException('Ya va sola.');
+            }
+            $to = max(1, (int) (clone $all)->max('courier_run')) + 1;
+            $price = $from !== null ? (float) $origin->first()->courier_run_usd : (float) ($this->priceNow() ?? app(AgencyTrips::class)->price($order, User::findOrFail($agencyId)));
+        } else {
+            $target = $trips->where('courier_run', $run);
+            if ($run === $from) {
+                throw new DomainException('Ya va en ese viaje.');
+            }
+            if ($target->isEmpty()) {
+                throw new DomainException('Ese viaje ya no tiene pedidos: recarga la página.');
+            }
+            $to = $run;
+            $price = (float) $target->first()->courier_run_usd;
+        }
+        if (round($price, 2) <= 0) {
+            throw new DomainException('Esa agencia no tiene precio por carrera: ponlo primero en su ficha o en «Formulario de la tienda».');
+        }
+
+        $both = (clone $all)->where(fn ($q) => $q->where('id', $tripId)->orWhereIn('courier_run', array_filter([$from, $to])))->get(['id', 'order_id']);
+        $tripIds = $both->pluck('id')->all();
+        $review = app(ClosureReview::class);
+        $closures = AgencyWeeklyClosure::whereIn('id', $closureIds)->orderBy('period_start')->get();
+        foreach ($closures as $closure) {
+            if ($row = $review->resolvedRow($review->rowsOf($closure, $tripIds))) {
+                throw new DomainException("Reabre primero el caso de la fila {$row->position} del cierre.");
+            }
+        }
+
+        DB::table('agency_trips')->where('id', $tripId)->update(['courier_run' => $to, 'courier_run_usd' => round($price, 2)]);
+        $this->share($agencyId, $date);
+
+        $mates = Order::whereIn('id', $trips->where('courier_run', $to)->pluck('order_id'))->where('id', '!=', $order->id)->orderBy('id')->pluck('name')->all();
+        OrderActivityLog::create([
+            'order_id' => $order->id, 'user_id' => $userId, 'action' => 'agency_trip', 'properties' => ['trip_id' => $tripId],
+            'description' => $run === null ? 'Salió en otro viaje: va sola en otra carrera de encomiendas de ' . self::money($price) . '.'
+                : "Pasó al viaje {$to} de encomiendas de ese día" . ($mates ? ', con ' . implode(', ', $mates) : '') . ': ' . self::money($price) . ' en total, en partes iguales.',
+        ]);
+        $week = $this->closure($agencyId, $date)?->id;
+        DeliveryAuditLog::record('courier_trip_moved', 'agency_trip', $tripId, ['courier_run' => $from],
+            ['courier_run' => $to, 'courier_run_usd' => round($price, 2), 'order' => $order->name, 'closure_id' => $week], $userId);
+
+        // Del más viejo al más nuevo: lo que cobran dos cierres se paga en el primero
+        foreach ($closures as $i => $closure) {
+            if ((int) $closure->id === (int) $week) {
+                $closure->update(['trips_count' => self::countTrips(AgencyTrip::where('agency_id', $agencyId)->whereNull('voided_at')
+                    ->whereBetween('trip_date', [$closure->period_start->toDateString(), $closure->period_end->toDateString() . ' 23:59:59'])->get())]);
+            }
+            $review->recompare($closure, $tripIds, $userId, $closures->slice($i + 1)->pluck('id')->all());
+        }
+
+        return $both->pluck('order_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
+    }
+
+    /** Los cierres que tocan las carreras de ese día: el de su semana y los que tienen filas de ellas. @return int[] */
+    private function closuresOf(int $agencyId, string $date): array
+    {
+        if (!SchemaCheck::hasTable('agency_closure_rows')) {
+            return [];
+        }
+        $ids = DB::table('agency_closure_rows as cr')->join('agency_trips as t', 't.id', '=', 'cr.matched_trip_id')->where('cr.is_current', true)
+            ->where('t.agency_id', $agencyId)->whereBetween('t.trip_date', self::day($date))->distinct()->pluck('cr.closure_id');
+
+        return $ids->push($this->closure($agencyId, $date)?->id)->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+    }
+
     /** @return int[] los pedidos a los que les cambió su parte */
     private function share(int $agencyId, string $date): array
     {
@@ -279,14 +398,14 @@ class CourierRuns
     }
 
     /** Bloquea el cierre de esa semana, si existe. False = el viaje ya no se mueve (frozen). */
-    private function lockWeek(int $agencyId, string $date): bool
+    private function lockWeek(int $agencyId, string $date, ?int $tripId = null): bool
     {
         $closure = $this->closure($agencyId, $date);
         if ($closure && in_array(DB::table('agency_weekly_closures')->where('id', $closure->id)->lockForUpdate()->value('status'), self::FROZEN, true)) {
             return false;
         }
 
-        return $this->chargedIn($agencyId, $date) === [];
+        return $this->chargedIn($agencyId, $date, $tripId) === [];
     }
 
     private function closure(int $agencyId, string $date): ?object
@@ -389,6 +508,24 @@ class CourierRuns
             'total_usd' => round((float) ($live->get($t->run)?->first() ?? $t)->courier_run_usd, 2),
             'orders' => ($live->get($t->run) ?? collect())->unique('order_id')->map(fn ($m) => ['id' => (int) $m->order_id, 'name' => $m->order_name])->values()->all(),
         ])->all();
+    }
+
+    /**
+     * Los viajes de esa agencia ese día con pedidos vivos: número y nombres de sus pedidos.
+     *
+     * @return list<array{number: int, orders: list<?string>}>
+     */
+    public function ofDay(int $agencyId, string $date): array
+    {
+        return !self::ready() ? [] : DB::table('agency_trips as t')->whereIn('t.id', $this->live($agencyId, $date)->select('id'))
+            ->leftJoin('orders as o', 'o.id', '=', 't.order_id')->orderBy('t.id')->get(['t.courier_run', 't.order_id', 'o.name'])->groupBy('courier_run')->sortKeys()
+            ->map(fn ($trips, $n) => ['number' => (int) $n, 'orders' => $trips->unique('order_id')->pluck('name')->values()->all()])->values()->all();
+    }
+
+    /** Si el día de esa carrera hubo más de un viaje con pedidos. */
+    public function several(object $trip): bool
+    {
+        return $this->live((int) $trip->agency_id, Carbon::parse($trip->trip_date)->toDateString())->distinct()->count('courier_run') > 1;
     }
 
     /** Cuántas carreras son para la agencia: un viaje cuenta 1. */

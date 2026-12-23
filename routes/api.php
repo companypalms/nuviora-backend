@@ -642,6 +642,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::get('/orders/{order}/costs', [\App\Http\Controllers\OrderCostController::class, 'show'])->middleware('role:Admin,Gerente');
     Route::put('/orders/{order}/courier-cost', [\App\Http\Controllers\OrderCostController::class, 'correct'])->middleware('role:Admin,Gerente');
     Route::post('/agency-trips/{trip}/void', [\App\Http\Controllers\AgencyTripController::class, 'void'])->middleware('role:Admin,Master');
+    // «Salió en otro viaje»: la encomienda pasa a otra carrera de ese día (solo el Admin)
+    Route::post('/agency-trips/{trip}/courier-run', [\App\Http\Controllers\AgencyTripController::class, 'courierRun'])->middleware('role:Admin');
 
     /**---------------------
      * WAREHOUSES
