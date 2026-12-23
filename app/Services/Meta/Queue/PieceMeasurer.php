@@ -165,10 +165,17 @@ class PieceMeasurer
         }
     }
 
-    /** Una foto, más chica, para la IA. */
+    /** Una foto, más chica, para la IA. Se lee directo: una foto no dura, y con `frames` (cada tantos segundos, desde el 0) no sale ninguna. */
     public function small(string $path): ?string
     {
-        return array_values($this->frames($path, 1, 1, 0, null, 640))[0] ?? null;
+        $tmp = tempnam(sys_get_temp_dir(), 'nuv_foto_');
+        try {
+            $this->run('ffmpeg', ['-v', 'error', '-y', '-i', $path, '-an', '-vf', 'scale=640:-2', '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', $tmp]);
+
+            return (string) file_get_contents($tmp) ?: null;
+        } finally {
+            @unlink($tmp);
+        }
     }
 
     /**
