@@ -1125,14 +1125,14 @@ final class ReminderRules
                 break;
 
             case 'refund_due':
-                $due = $isToday ? ($facts['refund_due'] ?? []) : [];
-                if ($due === []) {
+                $rows = $isToday ? ($facts['refund_due'] ?? []) : [];
+                if ($rows === []) {
                     $out['hidden'] = true;
                     break;
                 }
-                $owed = array_values(array_filter($due, fn (array $o) => $o['kind'] === 'owed'));
+                $owed = array_values(array_filter($rows, fn (array $o) => $o['kind'] === 'owed'));
                 $n = count($owed);
-                $check = count($due) - $n;
+                $check = count($rows) - $n;
                 $out['title'] = match (true) {
                     $n === 1 => '1 cliente espera que le devuelvas su dinero',
                     $n > 1 => "{$n} clientes esperan que les devuelvas su dinero",
@@ -1148,9 +1148,9 @@ final class ReminderRules
                         match ((int) $o['days']) { 0 => 'desde hoy', 1 => 'hace 1 día', default => "hace {$o['days']} días" },
                         $o['doubt_usd'] > 0 ? 'y ' . self::money((float) $o['doubt_usd']) . ' por comprobar' : null, $o['product']])),
                     'order_id' => $o['id'], // la línea abre el pedido
-                ], array_slice($due, 0, 20));
-                if (count($due) > 20) {
-                    $out['lines'][] = ['label' => 'Y ' . (count($due) - 20) . ' más', 'value' => '', 'note' => 'Salen cuando resuelvas los de arriba'];
+                ], array_slice($rows, 0, 20));
+                if (count($rows) > 20) {
+                    $out['lines'][] = ['label' => 'Y ' . (count($rows) - 20) . ' más', 'value' => '', 'note' => 'Salen cuando resuelvas los de arriba'];
                 }
                 $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
                 break;

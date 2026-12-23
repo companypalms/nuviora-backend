@@ -10,6 +10,9 @@ use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\OrderRefund;
 use App\Models\OrderUpdate;
+use App\Models\User;
+use App\Notifications\UndeliveredRefundNotification;
+use App\Services\Calendar\Calendar;
 use App\Services\Finance\CashLedger;
 use App\Services\Orders\OrderLock;
 use App\Services\Payments\UndeliveredRefunds;
@@ -29,7 +32,7 @@ use Illuminate\Validation\Rule;
  * que esperaba u Otro, App\Constants\ReturnReasons); con «Otro», la nota es obligatoria. Se ve en la tarjeta «Devoluciones» y en
  * «Pérdidas» (secciones/panel-y-reportes › regla 80). Los de antes no tienen motivo.
  * Dueño, 23/12/2026 («Sí, apruebo la ficha», FICHA-DEVOLVER-LO-PAGADO): también el dinero de un pedido pagado que terminó «Cancelado»
- * o «Rechazado» (storeUndelivered; la regla, en Payments\UndeliveredRefunds). La anotan el Admin y el Gerente, y la anula el Admin.
+ * o «Rechazado» (versión 2: el aviso a la vendedora y «No hay más que devolver», closeDebt) (storeUndelivered; la regla, en Payments\UndeliveredRefunds). La anotan el Admin y el Gerente, y la anula el Admin.
  */
 class OrderRefundController extends Controller
 {
