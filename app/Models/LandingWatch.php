@@ -6,8 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * Cómo está una landing con campañas prendidas (tienda-11): «up» (abre), «failing» (no abrió en una vuelta: todavía no se
- * avisa), «down» (no abre en dos vueltas seguidas: desde cuándo y por qué), «blocked» (el filtro contra robots de Shopify no
- * deja revisarla, desde failing_since: no se sabe si abre) u «off» (sus anuncios se apagaron: ya no se revisa). La escribe el vigilante cada 10 minutos (Storefront\StoreWatch).
+ * avisa), «down» (no abre en dos vueltas seguidas: desde cuándo y por qué), «blocked» (Shopify frena la revisión, desde
+ * failing_since: no se sabe si abre) u «off» (sus anuncios se apagaron: ya no se revisa). La escribe el vigilante cada 10 minutos (Storefront\StoreWatch).
  */
 class LandingWatch extends Model
 {

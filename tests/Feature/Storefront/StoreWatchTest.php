@@ -345,7 +345,8 @@ describe('Reintento y página de control', function () {
         $this->web[VIGIA_COMPRIMAX] = [429];
         vigiaVuelta($this, '10:10');
         expect(LandingWatch::sole()->state)->toBe('down')
-            ->and(LandingWatch::sole()->last_checked_at->format('H:i'))->toBe('10:10');
+            // esta vuelta no la pudo revisar: queda la hora de la última vez que sí
+            ->and(LandingWatch::sole()->last_checked_at->format('H:i'))->toBe('10:00');
     });
 });
 
@@ -480,14 +481,26 @@ describe('El filtro contra robots de Shopify no es una caída (dueño, 23/12/202
         Sleep::assertNeverSlept();
         expect(LandingWatch::pluck('state')->unique()->all())->toBe(['blocked'])
             ->and(LandingWatch::first()->failing_since->format('H:i'))->toBe('09:40')
-            ->and(LandingWatch::first()->last_error)->toBe('No se pudo revisar: Shopify le pidió al sistema comprobar que no es un robot.')
+            ->and(LandingWatch::first()->last_error)->toBe('No se pudo revisar: Shopify frenó la revisión automática.')
             ->and(vigiaAvisos($this->admin))->toBe([])
             ->and(vigiaAvisos($this->admin, 'store_blind'))->toBe([])
             ->and(vigiaTarea())->toBeNull()
             ->and(LandingOutage::count())->toBe(0);
         $this->artisan('tienda:vigilar --dry-run')
-            ->expectsOutputToContain('Comprimax · no se pudo revisar: Shopify pidió comprobar que no es un robot (HTTP 403 · «Verifying your connection...»)')
+            ->expectsOutputToContain('Comprimax · no se pudo revisar: Shopify frenó la revisión automática (HTTP 403 · «Verifying your connection...»)')
             ->assertSuccessful();
+    });
+
+    it('un 429 es lo mismo: la que estaba en rojo por el filtro sale, y a las 3 horas el aviso tranquilo', function () {
+        [$this->web[VIGIA_COMPRIMAX], $this->web[VIGIA_BUNICARE]] = [[403], [403]];
+        vigiaCae($this, '09:00');
+        [$this->web[VIGIA_COMPRIMAX], $this->web[VIGIA_BUNICARE]] = [[429], ['filtro']];
+        vigiaVuelta($this, '09:20');
+        expect(vigiaTarea())->toBeNull()
+            ->and(LandingWatch::pluck('state')->unique()->all())->toBe(['blocked'])
+            ->and(vigiaAvisos($this->admin, 'store_blind'))->toBe([]);
+        vigiaVuelta($this, '12:00');
+        expect(vigiaAvisos($this->admin, 'store_blind'))->toHaveCount(1);
     });
 
     it('un 403 que no es del filtro sí avisa, como siempre', function () {
@@ -503,18 +516,52 @@ describe('El filtro contra robots de Shopify no es una caída (dueño, 23/12/202
         vigiaVuelta($this, '12:30');
         expect(vigiaAvisos($this->admin, 'store_blind'))->toBe([]);
         vigiaVuelta($this, '12:40');
-        $texto = 'El sistema no puede revisar ninguna de tus 2 landings desde las 9:40 (hora de Venezuela): Shopify le pide comprobar que no es un robot.'
+        $texto = 'El sistema no puede revisar ninguna de tus 2 landings desde las 9:40 (hora de Venezuela): Shopify frena las visitas automáticas.'
             . ' No quiere decir que estén caídas: no apagues campañas por esto. Abre una en tu teléfono para salir de dudas.'
             . ' Mientras siga así, si se cae de verdad, el sistema no te puede avisar.';
         expect(vigiaAvisos($this->admin, 'store_blind'))->toBe([$texto])
             ->and(vigiaAvisos($this->otroAdmin, 'store_blind'))->toBe([$texto])
             ->and(vigiaAvisos($this->viejo, 'store_blind'))->toBe([])
             ->and(vigiaAvisos($this->gerente, 'store_blind'))->toBe([]);
+        // también en «Tu día», sin rojo y para marcar: la campanita solo muestra lo que llega con el panel abierto
+        $t = vigiaTarea();
+        expect($t['status'])->toBe('pending')
+            ->and($t['title'])->toBe('El sistema no puede revisar tus landings')
+            ->and($t['details'])->toBe($texto)
+            ->and($t['actions'])->toBe([['label' => 'Entendido', 'mark' => 'done']])
+            ->and(array_column($t['lines'], 'note'))->toBe([VIGIA_COMPRIMAX, VIGIA_BUNICARE]);
         vigiaVuelta($this, '18:00');
         $this->travelTo(CarbonImmutable::parse('2026-12-30 10:00:00'));
         app(StoreWatch::class)->run(CarbonImmutable::now());
         expect(vigiaAvisos($this->admin, 'store_blind'))->toHaveCount(1)
-            ->and(vigiaAvisos($this->admin))->toBe([]);
+            ->and(vigiaAvisos($this->admin))->toBe([])
+            ->and(vigiaTarea())->toBeNull();
+    });
+
+    it('en «Tu día» sigue al día siguiente solo si nadie lo marcó, y después no vuelve', function () {
+        vigiaVuelta($this, '20:00');
+        vigiaVuelta($this, '23:50');
+        $this->travelTo(CarbonImmutable::parse('2026-12-15 08:00:00'));
+        expect(vigiaTarea()['title'])->toBe('El sistema no puede revisar tus landings');
+        CalendarMark::create(['item_key' => 'rule:store_down', 'occurs_on' => '2026-12-14', 'status' => 'done', 'marked_by' => $this->admin->id]);
+        Calendar::forgetToday();
+        expect(vigiaTarea())->toBeNull();
+        CalendarMark::query()->delete();
+        $this->travelTo(CarbonImmutable::parse('2026-12-16 08:00:00'));
+        Calendar::forgetToday();
+        expect(vigiaTarea())->toBeNull();
+    });
+
+    it('marcado «Entendido», una caída de verdad lo vuelve a poner pendiente y en rojo', function () {
+        vigiaVuelta($this, '09:00');
+        vigiaVuelta($this, '12:00');
+        CalendarMark::create(['item_key' => 'rule:store_down', 'occurs_on' => '2026-12-14', 'status' => 'done', 'marked_by' => $this->admin->id]);
+        Calendar::forgetToday();
+        expect(vigiaTarea()['status'])->toBe('done');
+        $this->web[VIGIA_COMPRIMAX] = [503];
+        vigiaCae($this, '12:10');
+        expect(vigiaTarea()['status'])->toBe('pending')
+            ->and(vigiaTarea()['title'])->toBe('La landing de Comprimax no abre');
     });
 
     it('si se pudieron revisar y el filtro vuelve, otro aviso, pero no antes de 7 días', function () {
@@ -535,14 +582,14 @@ describe('El filtro contra robots de Shopify no es una caída (dueño, 23/12/202
             ->and(vigiaAvisos($this->admin, 'store_blind')[1])->toContain('desde el lunes 14/12 a las 14:00 (hora de Venezuela)');
     });
 
-    it('las que ya estaban en rojo por culpa del filtro salen de «Tu día» sin decir que volvieron a abrir, y sale el aviso tranquilo', function () {
+    it('las que ya estaban en rojo por culpa del filtro dejan de estarlo sin decir que volvieron a abrir, y sale el aviso tranquilo', function () {
         [$this->web[VIGIA_COMPRIMAX], $this->web[VIGIA_BUNICARE]] = [[403], [403]];
         vigiaCae($this, '09:00');
         expect(vigiaTarea()['title'])->toBe('No abre ninguna de tus 2 landings');
         [$this->web[VIGIA_COMPRIMAX], $this->web[VIGIA_BUNICARE]] = [['filtro'], ['filtro']];
         vigiaVuelta($this, '12:10');
         expect(LandingWatch::pluck('state')->unique()->all())->toBe(['blocked'])
-            ->and(vigiaTarea())->toBeNull()
+            ->and(vigiaTarea()['title'])->toBe('El sistema no puede revisar tus landings')
             ->and(LandingOutage::whereNull('ended_at')->count())->toBe(0)
             ->and(vigiaAvisos($this->admin, 'store_blind')[0])->toContain('desde las 9:00');
         [$this->web[VIGIA_COMPRIMAX], $this->web[VIGIA_BUNICARE]] = [['ok'], ['ok']];
@@ -563,7 +610,7 @@ describe('El filtro contra robots de Shopify no es una caída (dueño, 23/12/202
             ->and(vigiaTarea()['lines'][0]['note'])->toContain('Respondió con error 503.');
         vigiaVuelta($this, '12:50');
         expect(LandingWatch::where('state', 'blocked')->count())->toBe(1)
-            ->and(vigiaTarea())->toBeNull()
+            ->and(vigiaTarea()['title'])->toBe('El sistema no puede revisar tus landings')
             ->and(vigiaAvisos($this->admin))->toHaveCount(1)
             ->and(vigiaAvisos($this->admin, 'store_blind')[0])->toStartWith('El sistema no puede revisar la landing de Comprimax desde las 9:40');
     });

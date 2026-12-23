@@ -13,9 +13,8 @@ use Carbon\CarbonImmutable;
  * fillDomain.
  *
  * - Una landing abre si responde en menos de TIMEOUT segundos, sin error, sin pedir contraseña y con una página de Shopify.
- *   Un 429 (Shopify frena las visitas seguidas) no concluye nada: no se cuenta como caída.
- * - El filtro contra robots de Shopify (Cloudflare, «Verificando tu conexión») tampoco es una caída: es «no se pudo revisar»
- *   («blocked»). Si dura BLIND_HOURS, un solo aviso tranquilo (dueño, 23/12/2026: 11 landings «caídas» que abrían bien).
+ * - Shopify frena las visitas automáticas de dos maneras: su filtro contra robots (403 de Cloudflare, «Verificando tu conexión»)
+ *   o un 429 («demasiadas visitas»). Ninguna es una caída: es «no se pudo revisar» («blocked»). Si dura BLIND_HOURS, un solo aviso tranquilo (dueño, 23/12/2026: 11 landings «caídas» que abrían bien).
  * - Se da por caída si no abre en dos vueltas seguidas (confirmsDown): un tropiezo de un minuto no avisa.
  * - El dominio que se compra es el de la dirección sin «www.» ni subdominios («tienda.nuviora.shop» → «nuviora.shop»); los
  *   *.myshopify.com son de Shopify y no se miran.
@@ -41,8 +40,8 @@ final class StoreWatchRules
     public const QUIET_MINUTES = 60;
 
     /**
-     * El filtro contra robots: después de estas horas sin poder revisar una landing sale el aviso tranquilo. Es también cuánto
-     * se sostiene una caída de verdad que el filtro ya no deja comprobar.
+     * Shopify frena la revisión: después de estas horas sin poder revisar una landing sale el aviso tranquilo. Es también cuánto
+     * se sostiene una caída de verdad que ya no se puede comprobar.
      */
     public const BLIND_HOURS = 3;
 
@@ -80,7 +79,7 @@ final class StoreWatchRules
         'password' => 'La tienda está cerrada con contraseña.',
         'missing' => 'La página no existe (error 404): ¿se borró el producto o cambió su dirección?',
         'not_shop' => 'Abre una página que no es tu tienda (puede ser la del dominio vencido).',
-        'blocked' => 'No se pudo revisar: Shopify le pidió al sistema comprobar que no es un robot.',
+        'blocked' => 'No se pudo revisar: Shopify frenó la revisión automática.',
     ];
 
     /** Lo que quedó escrito, antes de reconocer el filtro, en las landings que se dieron por caídas por su culpa. */
@@ -114,25 +113,22 @@ final class StoreWatchRules
     }
 
     /**
-     * Qué pasó al abrirla. null: no concluye (429). Si no: ['ok' => true] o ['ok' => false, 'kind' => …, 'reason' => …]; con el
-     * filtro contra robots, ['ok' => null, 'kind' => 'blocked', …]: ni abre ni no abre, no se pudo revisar.
+     * Qué pasó al abrirla. ['ok' => true] o ['ok' => false, 'kind' => …, 'reason' => …]; si Shopify frena la revisión
+     * (su filtro contra robots o un 429), ['ok' => null, 'kind' => 'blocked', …]: ni abre ni no abre, no se pudo revisar.
      *
      * @param ?string $error 'timeout' o 'connect' si no llegó ninguna respuesta
      * @param ?string $mitigated la cabecera CHALLENGE_HEADER de la respuesta
-     * @return ?array{ok: ?bool, kind: string, reason: ?string}
+     * @return array{ok: ?bool, kind: string, reason: ?string}
      */
-    public static function verdict(?int $status, string $body, ?string $finalPath, ?string $error, ?string $mitigated = null): ?array
+    public static function verdict(?int $status, string $body, ?string $finalPath, ?string $error, ?string $mitigated = null): array
     {
         if ($error !== null) {
             $kind = $error === 'timeout' ? 'timeout' : 'connect';
 
             return ['ok' => false, 'kind' => $kind, 'reason' => self::REASONS[$kind]];
         }
-        if (strtolower(trim((string) $mitigated)) === 'challenge') {
+        if ($status === 429 || strtolower(trim((string) $mitigated)) === 'challenge') {
             return ['ok' => null, 'kind' => 'blocked', 'reason' => self::REASONS['blocked']];
-        }
-        if ($status === 429) {
-            return null;
         }
         $fail = fn (string $kind, ?string $reason = null) => ['ok' => false, 'kind' => $kind, 'reason' => $reason ?? self::REASONS[$kind]];
         if ($finalPath !== null && preg_match('#/password/?$#i', $finalPath)) {
@@ -162,9 +158,9 @@ final class StoreWatchRules
     }
 
     /**
-     * Con el filtro contra robots delante, si lo que ya se sabía de la landing se sostiene: un primer fallo, mientras la vuelta
+     * Si Shopify frena la revisión, si lo que ya se sabía de la landing se sostiene: un primer fallo, mientras la vuelta
      * siguiente todavía lo pueda confirmar; una caída de verdad, hasta BLIND_HOURS desde la última vez que se pudo revisar. La
-     * que cayó por el propio filtro no se sostiene.
+     * que cayó por el propio freno no se sostiene.
      */
     public static function holds(?string $state, ?string $lastError, ?\DateTimeInterface $failingSince, ?\DateTimeInterface $lastChecked, \DateTimeInterface $now): bool
     {
@@ -217,7 +213,7 @@ final class StoreWatchRules
     }
 
     /**
-     * El aviso tranquilo: el filtro contra robots no deja revisar. No dice que estén caídas ni manda a apagar nada.
+     * El aviso tranquilo: Shopify frena la revisión. No dice que estén caídas ni manda a apagar nada.
      *
      * @param list<string> $products el producto de cada landing que no se puede revisar
      * @param int $watched cuántas se revisan
@@ -232,7 +228,7 @@ final class StoreWatchRules
             default => "{$n} de tus {$watched} landings (" . self::join(self::counted($products)) . ')',
         };
 
-        return "El sistema no puede revisar {$which} desde {$when} (hora de {$zoneLabel}): Shopify le pide comprobar que no es un robot."
+        return "El sistema no puede revisar {$which} desde {$when} (hora de {$zoneLabel}): Shopify frena las visitas automáticas."
             . ' No quiere decir que ' . ($n === 1 ? 'esté caída' : 'estén caídas') . ': no apagues campañas por esto. Abre '
             . ($n === 1 ? 'la landing' : 'una') . ' en tu teléfono para salir de dudas. Mientras siga así, si se cae de verdad, el sistema no te puede avisar.';
     }
@@ -280,12 +276,24 @@ final class StoreWatchRules
      * «La landing de X no abre» en «Tu día» (ReminderRules::occurrence). $watch es StoreWatch::forCalendar: las que no abren
      * y las que volvieron a abrir hoy, con las horas en la del negocio ($businessZone); se dicen en la del dueño ($zone).
      *
-     * @param ?array{down: list<array>, recovered: list<array>} $watch
+     * Si no hay ninguna caída y Shopify frena la revisión («blind»), el aviso tranquilo, que marca el dueño.
+     *
+     * @param ?array{down: list<array>, recovered: list<array>, blind?: ?array{text: string, rows: list<array>}} $watch
      */
     public static function fillDown(array &$out, ?array $watch, string $today, string $zone, string $businessZone): void
     {
         $down = $watch['down'] ?? [];
         $recovered = $watch['recovered'] ?? [];
+        $blind = $watch['blind'] ?? null;
+        if ($down === [] && $blind !== null) {
+            $out['title'] = 'El sistema no puede revisar tus landings';
+            $out['details'] = $blind['text'];
+            $out['link'] = null;
+            $out['actions'] = [['label' => 'Entendido', 'mark' => 'done']];
+            $out['lines'] = array_map(fn (array $r) => ['label' => $r['product'], 'value' => 'Sin revisar', 'note' => $r['url']], $blind['rows']);
+
+            return;
+        }
         if ($down === [] && $recovered === []) {
             $out['hidden'] = true;
 
