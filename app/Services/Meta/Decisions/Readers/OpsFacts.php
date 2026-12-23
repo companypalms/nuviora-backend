@@ -150,9 +150,10 @@ class OpsFacts
             ->groupBy('product_id', 'city_id')->selectRaw('product_id, city_id, COUNT(*) n, SUM(units_main) units')->get()
             ->mapWithKeys(fn ($r) => ["{$r->product_id}|{$r->city_id}" => ['orders' => (int) $r->n, 'units' => (float) $r->units]]);
         $warehouses = $this->stock->warehousesByCity();
-        // .174: la zona "Resto de Venezuela" tiene el stock de la ciudad de donde salen las encomiendas
+        // .174: la zona "Resto de Venezuela" tiene el stock de las ciudades de donde salen las encomiendas (dueño, 22/12/2026: pueden
+        // ser varias, «de donde haya»)
         if (($zone = \App\Services\Orders\CourierZone::id()) !== null) {
-            $warehouses = \App\Services\Orders\CourierZone::withWarehouses($warehouses, $zone, \App\Services\Orders\CourierZone::originId());
+            $warehouses = \App\Services\Orders\CourierZone::withWarehouses($warehouses, $zone, \App\Services\Orders\CourierZone::originIds());
         }
         // .101: los pedidos que esperan stock ("Sin Stock") de los últimos 14 días, por producto y ciudad, y desde cuándo
         $waiting = DB::table('order_financials')->where('kind', 'normal')->whereIn('product_id', $productIds)
@@ -176,21 +177,29 @@ class OpsFacts
 
         foreach ($productIds as $pid) {
             $cities = [];
+            $form = null;
             foreach ($cityIds as $cid) {
                 $rows = $this->stock->forWarehouses($warehouses[$cid] ?? [], [$pid]);
                 $row = $rows[0] ?? null;
+                // Nunca «Agotado» (dueño, 22/12/2026): una ciudad sin stock puede estar vendiendo por encomienda desde otra; y al Resto
+                // de Venezuela solo se le manda si un mismo almacén alcanza, no la suma de varios. Lo dice el formulario (formNow)
+                $stock = (int) ($row['total'] ?? 0);
+                if ($stock <= 0 || $cid === $zone) {
+                    $form ??= self::formNow((int) $pid);
+                    $stock = $cid === $zone && $form['on'] && !$form['ships'] ? 0 : $stock;
+                }
                 $sold = $sales["{$pid}|{$cid}"] ?? ['orders' => 0, 'units' => 0.0];
                 $perDay = $sold['units'] / 7;
                 $cities[$cid] = [
                     'available' => !in_array("{$pid}|{$cid}", $unavailable, true),
-                    'stock' => $row['total'] ?? 0,
+                    'stock' => $stock,
                     'units_per_day' => round($perDay, 2),
-                    'days_of_stock' => $perDay > 0 ? round(($row['total'] ?? 0) / $perDay, 1) : null,
+                    'days_of_stock' => $perDay > 0 ? round($stock / $perDay, 1) : null,
                     'sizes_out' => array_values(array_map(fn ($v) => $v['title'], array_filter($row['variants'] ?? [], fn ($v) => $v['available'] <= 0))),
                     'waiting' => $waiting["{$pid}|{$cid}"] ?? null,
                     'incoming' => $incoming["{$pid}|{$cid}"] ?? null,
                     'version' => $versions["{$pid}|{$cid}"] ?? null,
-                ];
+                ] + ($stock <= 0 && $cid !== $zone && $form['ships'] && in_array((int) $cid, $form['cities'], true) ? ['ships_from_other' => true] : []);
             }
             $out[$pid] = ['price' => isset($prices[$pid]) ? (float) $prices[$pid] : null, 'price_change' => $this->priceChange($pid),
                 'cities' => $cities, 'version' => $versions["{$pid}|"] ?? null, 'phase' => (string) ($phases[$pid] ?? 'iterate'),
@@ -209,6 +218,25 @@ class OpsFacts
         }
 
         return $out;
+    }
+
+    /**
+     * Nunca «Agotado»: lo que el formulario de la tienda ofrece ahora de ese producto (StorefrontCatalog::stockNow, la misma cuenta):
+     * si alguna ciudad puede mandarlo por encomienda (ships) y las ciudades con delivery donde no hay nada. on: false si no aplica (no
+     * está en el formulario, está «En testeo», el interruptor está apagado o falló): todo como antes.
+     *
+     * @return array{on: bool, ships: bool, cities: list<int>}
+     */
+    private static function formNow(int $productId): array
+    {
+        $now = rescue(function () use ($productId) {
+            $product = \App\Models\Product::find($productId);
+            $catalog = app(\App\Services\Storefront\StorefrontCatalog::class);
+
+            return $product && $catalog->enabledFor($product) ? $catalog->stockNow($product) : null;
+        }, null, false);
+
+        return ['on' => $now !== null, 'ships' => ($now['courier'] ?? null) !== null, 'cities' => array_map(fn ($c) => (int) $c['id'], array_values(array_filter($now['cities'] ?? [], fn ($c) => (int) $c['stock']['all'] <= 0)))];
     }
 
     /**

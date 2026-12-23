@@ -153,6 +153,8 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_15_234000_create_storefront_extras.php'))->up();
     // El formulario sin terminar (5A): el borrador y el borrador de cada pedido (draft_id)
     (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
+    // 2C: el borrador marca «llegó al pago» (storefront_drafts.payment)
+    (require database_path('migrations/2026_12_21_120000_add_payment_to_storefront_drafts.php'))->up();
 
     Event::fake(); // también los observers del pedido (agencia, almacén, logística): aquí solo importa lo que guarda el formulario
     DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Vendedor'], ['id' => 3, 'description' => 'Agencia']]);
@@ -192,6 +194,12 @@ function pedido164(array $x = []): array
         'visitor' => 'v123', 'landing' => 'https://solobrillo.com/products/solo-brillo?utm_content=120210000000001&fbclid=abc', 'referrer' => 'https://m.facebook.com/',
         'page' => 'https://solobrillo.com/products/solo-brillo', 'fbp' => 'fb.1.1.2', 'fbc' => 'fb.1.1.abc', 'hp' => '', 'ts' => $ts,
         'sig' => StorefrontRules::sign($ts, (string) config('app.key'))];
+}
+
+/** «Nunca decir «Agotado»» apagado: el formulario tiene que quedar igual que en la .270 (dueño, 22/12/2026). */
+function comoAntes270(): void
+{
+    StorefrontCatalog::saveSettings(['never_sold_out' => false]);
 }
 
 function enviar164($test, array $x = [])
@@ -862,6 +870,7 @@ function stock172(int $warehouse, int $quantity, int $reserved = 0): void
 
 describe('.172: el formulario solo ofrece donde hay stock', function () {
     it('una ciudad sale solo si alguna agencia (o la logística propia) tiene; la página no ve más que la oferta más grande', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         stock172(120, 2, 1); // le queda 1
         stock172(121, 0);
         stock172(130, 40);
@@ -873,6 +882,7 @@ describe('.172: el formulario solo ofrece donde hay stock', function () {
     });
 
     it('las encomiendas salen solo si la ciudad de origen tiene; sin stock en ninguna parte no sale nada', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
         stock172(121, 0);
@@ -893,6 +903,7 @@ describe('.172: el formulario solo ofrece donde hay stock', function () {
     });
 
     it('con tallas cuenta la talla en el mismo almacén (el menor entre el producto y la talla)', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         DB::table('product_variants')->insert([['id' => 70, 'product_id' => 7, 'title' => 'XL', 'is_active' => true], ['id' => 71, 'product_id' => 7, 'title' => 'L', 'is_active' => true]]);
         stock172(121, 1);
         stock172(130, 0);
@@ -905,6 +916,7 @@ describe('.172: el formulario solo ofrece donde hay stock', function () {
     });
 
     it('al confirmar se revisa otra vez: sin pagar no entra (dice la ciudad); ya pagado entra con el aviso; el mismo pedido reenviado pasa', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         Illuminate\Support\Facades\Storage::fake('public');
         StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
@@ -2004,6 +2016,7 @@ describe('.242: el formulario no pierde pedidos', function () {
     });
 
     it('negocio-1: con el ajuste apagado, o si el producto no está en testeo, sin stock no sale nada (como antes)', function (string $phase, bool $on) {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         ($this->enTesteo)($phase);
         StorefrontCatalog::saveSettings(['testing_no_stock' => $on]);
         ($this->sinStock)();
@@ -2076,6 +2089,7 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
     });
 
     it('con «LLEVA 2» marcada y Carabobo con 1, Carabobo sale (alcanza la más chica) y la página sabe que manda la ciudad', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         stock172(121, 1);
         stock172(130, 0); // Aragua sin nada: no sale
         $c = $this->get('/tienda/productos/7558816')->assertOk()->json();
@@ -2089,6 +2103,7 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
     });
 
     it('la oferta más chica es la más chica de las activas: sin «LLEVA 1», Carabobo con 1 no sale', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         DB::table('product_offers')->where('id', 33)->update(['is_active' => false]);
         stock172(121, 1);
         $c = $this->get('/tienda/productos/7558816')->json();
@@ -2126,6 +2141,7 @@ describe('Ofertas por ciudad: manda la ciudad del cliente', function () {
     });
 
     it('al confirmar, el servidor revisa igual: «LLEVA 2» en Carabobo con 1 no entra (dice la ciudad); «LLEVA 1» sí', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish');
         stock172(121, 1);
@@ -2331,6 +2347,7 @@ describe('La venta extra (2B)', function () {
     });
 
     it('si la venta extra se agota mientras llena: sin pagar no entra (422 con su nombre); pagado entra con el aviso para la vendedora', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         Illuminate\Support\Facades\Storage::fake('public');
         Illuminate\Support\Facades\Bus::fake();
@@ -2631,6 +2648,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('la página recibe las ciudades agotadas (ni la oferta más chica alcanza) y el interruptor; apagado, nada agotado', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         $c = $this->get('/tienda/productos/7558816')->assertOk()->json();
 
         expect(array_column($c['cities'], 'name'))->toBe(['Aragua', 'Distrito Capital'])
@@ -2646,6 +2664,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('recién publicado, con los textos que guardó el código de antes (30 segundos), la página no recibe lo agotado: se ve como antes', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         // Revisión (16/12/2026): sin los textos nuevos, la página diría «Carabobo · undefined» y un aviso vacío
         StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
         $this->get('/tienda/productos/7558816')->assertOk(); // lo del producto queda guardado 30 segundos
@@ -2702,6 +2721,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('si las encomiendas no tienen en su ciudad de origen, la página lo sabe (y se cuenta en esa ciudad)', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         StorefrontCatalog::saveSettings(['courier_enabled' => true, 'courier_origin_city_id' => 2]);
         $c = $this->get('/tienda/productos/7558816')->json();
 
@@ -2717,6 +2737,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('el pedido que no entra porque se agotó al confirmar se cuenta (también apagado); el que ya pagó entra y no se cuenta', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         tablas168();
         Illuminate\Support\Facades\Storage::fake('public');
         Illuminate\Support\Facades\Bus::fake();
@@ -2738,6 +2759,7 @@ describe('Lo agotado se ve y se cuenta', function () {
     });
 
     it('un pedido sin tallas que no trae «variant» y se agotó: 422 con stock (no un error) y se cuenta', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish');
         stock172(120, 0);
@@ -2792,5 +2814,976 @@ describe('Lo agotado se ve y se cuenta', function () {
             ->and(DB::table('inventory_audit_logs')->pluck('action')->all())->toBe(['storefront_show_sold_out'])
             ->and($this->get('/tienda/productos/7558816')->json('show_sold_out'))->toBeFalse();
         $this->putJson('/api/store-form/settings', ['show_sold_out' => 'quizás'] + $saved)->assertStatus(422);
+    });
+});
+
+// Píxel B (plan del pago anticipado, Paso P; D2): con mala señal, el primer envío pudo entrar y el reintento choca con su candado.
+// El servidor contesta 409 «ya lo estamos guardando» (la tienda lo puede leer) y la página espera y vuelve a enviar: nunca lo
+// lleva a Releasit, que haría un segundo pedido y un segundo Purchase.
+describe('Píxel B: el mismo pedido mientras se está guardando', function () {
+    beforeEach(fn () => \App\Services\Storefront\StorefrontOrders::$lockWait = 0);
+    afterEach(fn () => \App\Services\Storefront\StorefrontOrders::$lockWait = 8);
+
+    it('con el candado tomado contesta 409 «ya lo estamos guardando», con el permiso de la tienda, y no crea otro pedido', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+
+        enviar164($this)->assertOk();
+        // otro envío de ese mismo teléfono y producto se está guardando
+        $lock = \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20);
+        expect($lock->get())->toBeTrue();
+
+        $r = enviar164($this)->assertStatus(409);
+        expect($r->json())->toBe(['ok' => false, 'saving' => true, 'message' => \App\Services\Storefront\StorefrontOrders::SAVING])
+            ->and($r->headers->get('Access-Control-Allow-Origin'))->toBe('https://solobrillo.com')
+            ->and(Order::count())->toBe(1)->and(StorefrontOrder::count())->toBe(1)
+            ->and(DB::table('order_activity_logs')->where('action', 'storefront_repeat')->count())->toBe(0);
+
+        // al soltar el candado, el mismo envío es «repetido» (la página no dispara nada con un repetido)
+        $lock->release();
+        $again = enviar164($this)->assertOk();
+        expect($again->json('duplicate'))->toBeTrue()->and($again->json('changed'))->toBeFalse()->and($again->json('order'))->toBe('WEB-1')
+            ->and(Order::count())->toBe(1);
+    });
+
+    it('el primer envío todavía guardándose: 409 y nada guardado; cuando entra, el reintento es el mismo pedido', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        $lock = \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20);
+        $lock->get();
+
+        enviar164($this)->assertStatus(409);
+        expect(Order::count())->toBe(0);
+
+        $lock->release();
+        expect(enviar164($this)->assertOk()->json('duplicate'))->toBeFalse()
+            ->and(enviar164($this)->assertOk()->json('duplicate'))->toBeTrue()
+            ->and(Order::count())->toBe(1);
+    });
+
+    it('otro teléfono no espera ese candado', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20)->get();
+
+        expect(enviar164($this, ['phone' => '0424-765.43.21'])->assertOk()->json('order'))->toBe('WEB-1');
+    });
+
+    it('el mismo teléfono con otro producto guardándose no espera ese candado', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        // el candado del mismo teléfono en otro producto (el 8)
+        \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:8', 20)->get();
+
+        expect(enviar164($this)->assertOk()->json('order'))->toBe('WEB-1');
+    });
+
+    it('el 409 no trae eventos ni cuenta nada: ni el embudo ni el borrador (los contadores del formulario en 2 pasos y el G4)', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        enviar164($this)->assertOk();
+        $events = DB::table('storefront_events')->orderBy('id')->get()->toArray();
+        $drafts = DB::table('storefront_drafts')->orderBy('id')->get()->toArray();
+        \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20)->get();
+
+        $r = enviar164($this)->assertStatus(409);
+        expect($r->json())->not->toHaveKey('events')->and($r->json())->not->toHaveKey('event')
+            ->and(DB::table('storefront_events')->orderBy('id')->get()->toArray())->toEqual($events)
+            ->and(DB::table('storefront_drafts')->orderBy('id')->get()->toArray())->toEqual($drafts);
+    });
+
+    it('un candado que se agota más adentro (no el del pedido) no contesta 409: el pedido no se pierde como «ya guardándose»', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once()->andThrow(new \Illuminate\Contracts\Cache\LockTimeoutException());
+
+        enviar164($this)->assertStatus(500);
+        // el pedido quedó guardado y el candado del pedido se soltó: el reenvío es «repetido»
+        expect(Order::count())->toBe(1)->and(enviar164($this)->assertOk()->json('duplicate'))->toBeTrue();
+    });
+
+    it('6 envíos seguidos del mismo pedido en un minuto (los reintentos de la página) no gastan el tope de la conexión', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        foreach (range(1, 6) as $i) {
+            enviar164($this)->assertOk();
+        }
+        // y el tope sigue para pedidos nuevos: con el primero, 5 en el minuto; el 6.º nuevo se frena
+        foreach (range(1, 4) as $i) {
+            enviar164($this, ['phone' => sprintf('0424%07d', $i)])->assertOk();
+        }
+        enviar164($this, ['phone' => '04240000005'])->assertStatus(429)->assertJson(['busy' => true]);
+        expect(Order::count())->toBe(5);
+    });
+
+    it('el reenvío del mismo pedido tiene su propio tope (un robot con un mismo teléfono se frena igual)', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        foreach (range(1, 31) as $i) {
+            enviar164($this)->assertOk();
+        }
+        enviar164($this)->assertStatus(429)->assertJson(['busy' => true]);
+    });
+
+    it('un «repetido» trae los mismos eventos (AddPaymentInfo y Purchase, con el mismo id): la página los dispara una sola vez', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        $first = enviar164($this)->assertOk()->json();
+        $again = enviar164($this)->assertOk()->json();
+
+        expect($first['events'])->toHaveCount(2)
+            ->and(array_column($first['events'], 'name'))->toBe(['AddPaymentInfo', 'Purchase'])
+            ->and($again['duplicate'])->toBeTrue()->and($again['changed'])->toBeFalse()
+            ->and($again['events'])->toBe($first['events'])->and($again['event'])->toBe($first['event']);
+    });
+
+    it('la transacción del pedido se cierra antes de avisar a n8n (si el candado venciera, el reenvío ya lo encuentra)', function () {
+        $this->sources->shouldReceive('record');
+        $base = DB::transactionLevel();
+        $seen = null;
+        $this->intake->shouldReceive('finish')->once()->andReturnUsing(function () use (&$seen) {
+            $seen = DB::transactionLevel();
+        });
+
+        enviar164($this)->assertOk();
+        expect($seen)->toBe($base)->and(\App\Services\Storefront\StorefrontOrders::LOCK_SECONDS)->toBeGreaterThanOrEqual(60);
+    });
+
+    it('si encolar los eventos a Meta falla, el pedido contesta bien igual y el reenvío los encola (una sola vez)', function () {
+        StorefrontCatalog::saveSettings(['pixel_id' => '1802353243804', 'capi_token' => 'EAAprueba']);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        $broken = Mockery::mock(\Illuminate\Contracts\Bus\QueueingDispatcher::class);
+        $broken->shouldReceive('dispatch')->andThrow(new RuntimeException('la cola no responde'));
+        app()->instance(\Illuminate\Contracts\Bus\Dispatcher::class, $broken);
+
+        expect(enviar164($this)->assertOk()->json('duplicate'))->toBeFalse();
+
+        Illuminate\Support\Facades\Bus::fake();
+        expect(enviar164($this)->assertOk()->json('duplicate'))->toBeTrue();
+        Illuminate\Support\Facades\Bus::assertDispatchedTimes(App\Jobs\SendStorefrontEvent::class, 2);
+        Illuminate\Support\Facades\Bus::assertDispatched(App\Jobs\SendStorefrontEvent::class, fn ($j) => $j->event === MetaCapi::PLACED);
+        Illuminate\Support\Facades\Bus::assertDispatched(App\Jobs\SendStorefrontEvent::class, fn ($j) => $j->event === MetaCapi::PURCHASE);
+
+        enviar164($this)->assertOk();
+        Illuminate\Support\Facades\Bus::assertDispatchedTimes(App\Jobs\SendStorefrontEvent::class, 2);
+    });
+
+    it('un pedido normal encola sus eventos una vez y el reenvío no los repite', function () {
+        StorefrontCatalog::saveSettings(['pixel_id' => '1802353243804', 'capi_token' => 'EAAprueba']);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish')->once();
+        Illuminate\Support\Facades\Bus::fake();
+
+        enviar164($this)->assertOk();
+        enviar164($this)->assertOk();
+        Illuminate\Support\Facades\Bus::assertDispatchedTimes(App\Jobs\SendStorefrontEvent::class, 2);
+    });
+});
+
+/** M1a: lo contado en storefront_events (tipo => cantidad), sin los del embudo de antes. */
+function contadoM1a(): array
+{
+    return DB::table('storefront_events')->where('product_id', 7)->orderBy('kind')->pluck('count', 'kind')->map(fn ($n) => (int) $n)->all();
+}
+
+function eventosM1a($test, array $body)
+{
+    return $test->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'], json_encode(['p' => '7558816'] + $body));
+}
+
+describe('M1a: los contadores de la medición (G1 a G5 y ?nvf_equipo=1)', function () {
+    it('G1: cada envío que no entra suma su motivo, por producto y por día', function () {
+        $old = now()->subSeconds(86401)->timestamp;
+        enviar164($this, ['hp' => 'http://spam'])->assertStatus(422);
+        enviar164($this, ['sig' => 'falsa'])->assertStatus(422);
+        enviar164($this, ['ts' => $old, 'sig' => StorefrontRules::sign($old, (string) config('app.key'))])->assertStatus(422);
+        enviar164($this, ['phone' => '0212-5551234'])->assertStatus(422);
+        enviar164($this, ['name' => 'A', 'address' => ''])->assertStatus(422);
+        enviar164($this, ['offer' => 999])->assertStatus(422);
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+        enviar164($this)->assertStatus(404);
+
+        // falla:robot: el campo escondido y la firma falsa desde la misma conexión, una vez
+        expect(contadoM1a())->toBe(['falla:apagado' => 1, 'falla:dato:address' => 1, 'falla:dato:name' => 1, 'falla:dato:phone' => 1,
+            'falla:firma_vieja' => 1, 'falla:oferta' => 1, 'falla:robot' => 1])
+            ->and(Order::count())->toBe(0);
+    });
+
+    it('G1 (revisión): un reintento automático de la página (intento > 0) y una firma que sigue vieja después de renovarla no suman otra vez', function () {
+        enviar164($this, ['phone' => '0212-5551234', 'intento' => 0])->assertStatus(422);
+        Illuminate\Support\Facades\Cache::flush(); // sin lo de «una vez por página»: lo que frena es el intento
+        enviar164($this, ['phone' => '0212-5551234', 'intento' => 1])->assertStatus(422);
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+        enviar164($this, ['intento' => 0])->assertStatus(404);
+        Illuminate\Support\Facades\Cache::flush();
+        enviar164($this, ['intento' => 1])->assertStatus(404);
+        StorefrontCatalog::saveSettings(['enabled' => true]);
+        $old = now()->subSeconds(86401)->timestamp;
+        enviar164($this, ['ts' => $old, 'sig' => StorefrontRules::sign($old, (string) config('app.key')), 'renovada' => 1])->assertStatus(422)->assertJson(['expired' => true]);
+
+        expect(contadoM1a())->toBe(['falla:apagado' => 1, 'falla:dato:phone' => 1]);
+    });
+
+    it('G1 (revisión): contra los inflados, cada motivo una vez por página (firma y conexión); falla:robot y falla:apagado una vez por conexión en el día', function () {
+        foreach (range(1, 3) as $i) {
+            enviar164($this, ['phone' => '0212-5551234'])->assertStatus(422);
+            enviar164($this, ['hp' => 'http://spam', 'sig' => 'falsa-' . $i])->assertStatus(422);
+        }
+        // otra página (otra firma) desde la misma conexión: su dato mal sí cuenta; el robot no
+        $ts = now()->subSeconds(20)->timestamp;
+        enviar164($this, ['phone' => '0212-5551234', 'ts' => $ts, 'sig' => StorefrontRules::sign($ts, (string) config('app.key'))])->assertStatus(422);
+        enviar164($this, ['hp' => 'http://spam', 'ts' => $ts])->assertStatus(422);
+        expect(contadoM1a())->toBe(['falla:dato:phone' => 2, 'falla:robot' => 1]);
+
+        // otra conexión
+        $this->withServerVariables(['REMOTE_ADDR' => '10.9.9.9']);
+        enviar164($this, ['hp' => 'http://spam'])->assertStatus(422);
+        enviar164($this, ['phone' => '0212-5551234'])->assertStatus(422);
+        expect(contadoM1a())->toBe(['falla:dato:phone' => 3, 'falla:robot' => 2]);
+        // otro día, otra vez
+        $this->travel(1)->days();
+        $ts = now()->subSeconds(20)->timestamp;
+        enviar164($this, ['hp' => 'http://spam', 'ts' => $ts, 'sig' => StorefrontRules::sign($ts, (string) config('app.key'))])->assertStatus(422);
+        expect(DB::table('storefront_events')->where('kind', 'falla:robot')->sum('count'))->toBe(3);
+    });
+
+    it('G1 (revisión): si contar falla, el pedido contesta exactamente igual', function () {
+        $bad = enviar164($this, ['phone' => '0212-5551234']);
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+        $off = enviar164($this);
+        StorefrontCatalog::saveSettings(['enabled' => true]);
+        Illuminate\Support\Facades\Cache::flush();
+        Illuminate\Support\Facades\Schema::rename('storefront_events', 'storefront_events_rota');
+
+        $bad2 = enviar164($this, ['phone' => '0212-5551234']);
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+        $off2 = enviar164($this);
+
+        expect($bad2->getStatusCode())->toBe(422)->and($bad2->json())->toBe($bad->json())
+            ->and($off2->getStatusCode())->toBe(404)->and($off2->json())->toBe($off->json());
+        Illuminate\Support\Facades\Schema::rename('storefront_events_rota', 'storefront_events');
+    });
+
+    it('G1: los topes del teléfono (3 en 24 horas) y del día, cada uno con su nombre', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        foreach (range(1, 3) as $i) {
+            enviar164($this)->assertOk();
+            $this->travel(31)->minutes();
+        }
+        enviar164($this)->assertStatus(429)->assertJson(['limit' => true]);
+        // el tope del día (10 como mínimo): 7 pedidos más de otros teléfonos, sin chocar con el tope de la conexión
+        StorefrontCatalog::saveSettings(['daily_max' => 10, 'ip_hour_max' => 50]);
+        foreach (range(1, 7) as $i) {
+            enviar164($this, ['phone' => sprintf('0424%07d', $i)])->assertOk();
+            $this->travel(2)->minutes();
+        }
+        enviar164($this, ['phone' => '04249999999'])->assertStatus(429)->assertJson(['limit' => true]);
+
+        expect(contadoM1a())->toBe(['falla:tope_dia' => 1, 'falla:tope_telefono' => 1]);
+    });
+
+    it('G1: se agotó al confirmar, la talla que falta y la venta extra agotada', function () {
+        comoAntes270(); // lo de antes: con «Nunca decir «Agotado»» apagado
+        tablas168();
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        stock172(120, 1);
+        enviar164($this)->assertStatus(422)->assertJson(['stock' => true]); // la oferta de 2
+
+        DB::table('products')->insert(['id' => 8, 'title' => 'TOALLA MICROFIBRA', 'showable_name' => 'Toalla Microfibra', 'product_id' => 7558900, 'price' => 10]);
+        costo2b(8, 5.0);
+        DB::table('inventories')->insert(['warehouse_id' => 120, 'product_id' => 8, 'quantity' => 0]);
+        extra2b();
+        enviar164($this, ['offer' => 33, 'extra' => true])->assertStatus(422)->assertJson(['extra_stock' => true]);
+
+        DB::table('product_variants')->insert(['id' => 70, 'product_id' => 7, 'title' => 'XL', 'shopify_variant_id' => 999, 'is_active' => true]);
+        enviar164($this, ['offer' => 33])->assertStatus(422)->assertJson(['fields' => ['size']]);
+
+        expect(contadoM1a())->toMatchArray(['falla:agotado' => 1, 'falla:dato:size' => 1, 'falla:extra_agotada' => 1]);
+    });
+
+    it('G1: un pedido que entra y su «repetido» no cuentan ninguna falla', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this)->assertOk();
+        enviar164($this)->assertOk()->assertJson(['duplicate' => true]);
+
+        expect(contadoM1a())->toBe([]);
+    });
+
+    it('G2 a G5: /tienda/eventos acepta los tipos nuevos; los falla:* solo los cuenta el servidor, y lo inventado se tira', function () {
+        $kinds = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'MEASURE'))->getValue();
+        foreach (array_chunk([...$kinds, 'error:phone', 'error:office_text', 'error:receipt'], 12) as $chunk) {
+            eventosM1a($this, ['kinds' => $chunk])->assertOk();
+        }
+        eventosM1a($this, ['kinds' => ['falla:robot', 'falla:tope_dia', 'pago:inventado', 'error:inventado', 'error:phone']])->assertOk();
+
+        $got = contadoM1a();
+        expect(array_keys($got))->toEqualCanonicalizing([...$kinds, 'error:phone', 'error:office_text', 'error:receipt'])
+            ->and($got['error:phone'])->toBe(2)
+            ->and(collect($got)->except('error:phone')->unique()->values()->all())->toBe([1]);
+    });
+
+    it('cada tipo que manda la página lo acepta el servidor, y cada tipo de la lista lo manda la página (uno que falta se pierde sin aviso)', function () {
+        $measure = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'MEASURE'))->getValue();
+        $fields = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'FIELDS'))->getValue();
+        $js = file_get_contents(resource_path('storefront/cargador.js'));
+        preg_match_all('/once\(([^;]*?)\);/', $js, $calls);
+        $literals = [];
+        foreach ($calls[1] as $call) {
+            preg_match_all("/'([a-z_]+:[a-z_:]*)'/", $call, $m);
+            array_push($literals, ...$m[1]);
+        }
+        // los que arma la página: 'lugar:' + place(...) (domicilio o encomienda), 'releasit:' + el motivo, 'error:' + el campo
+        foreach ($literals as $kind) {
+            if (str_ends_with($kind, ':')) {
+                expect(collect($measure)->contains(fn ($k) => str_starts_with($k, $kind)) || $kind === 'error:')->toBeTrue("{$kind} no arma ningún tipo de la lista");
+            } else {
+                expect($measure)->toContain($kind);
+            }
+        }
+        foreach ($measure as $kind) {
+            $prefix = preg_replace('/(domicilio|encomienda|carga|dibujo|envio)$/', '', $kind);
+            $built = $prefix !== $kind && in_array($prefix, $literals, true);
+            expect(in_array($kind, $literals, true) || $built)->toBeTrue("la página no manda {$kind}");
+        }
+        // Revisión: los pedazos que arma la página también se revisan (un error de escritura en el mapa de Releasit o en place()
+        // pasaría la revisión de arriba solo por el comienzo)
+        expect(preg_match("/once\('releasit:' \+ \(\{([^}]*)\}\[reason\] \|\| '([a-z]+)'\)\)/", $js, $map))->toBe(1);
+        preg_match_all("/(\w+): '([a-z_]+)'/", $map[1], $pairs, PREG_SET_ORDER);
+        $reasons = collect($pairs)->mapWithKeys(fn ($x) => [$x[1] => $x[2]]);
+        preg_match_all("/fallback\('([a-z]+)'\)/", $js, $called);
+        expect($reasons->keys()->all())->toEqualCanonicalizing(array_unique($called[1]))
+            ->and(array_map(fn ($v) => "releasit:{$v}", [...$reasons->values()->all(), $map[2]]))->each->toBeIn($measure);
+        expect(preg_match("/function place\(k\) \{ return k === 'courier' \? '([a-z]+)' : '([a-z]+)'; \}/", $js, $pl))->toBe(1);
+        foreach ([$pl[1], $pl[2]] as $where) {
+            expect(["lugar:{$where}", "pago:vio_datos:{$where}", "envio:ahora:{$where}"])->each->toBeIn($measure);
+        }
+        // los campos que la página marca con error (bad) están todos en la lista
+        preg_match_all("/errors\.push\(\['([a-z_]+)'/", $js, $bad);
+        expect(array_diff(array_unique($bad[1]), [...$fields, 'office_text']))->toBe([])
+            ->and($literals)->not->toContain('falla:robot');
+    });
+
+    it('?nvf_equipo=1: la visita del equipo no cuenta nada (ni fallas, ni embudo, ni lo agotado, ni el tope de la conexión); el pedido y su paso a WhatsApp siguen igual', function () {
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+        enviar164($this, ['hp' => 'http://spam', 'equipo' => 1])->assertStatus(422);
+        enviar164($this, ['phone' => '0212-5551234', 'equipo' => 1])->assertStatus(422);
+        $id = enviar164($this, ['equipo' => 1])->assertOk()->json('id');
+        eventosM1a($this, ['kinds' => ['view', 'envio:intento', 'pago:ahora', 'whatsapp'], 'order' => $id, 'equipo' => 1])->assertOk();
+        eventosM1a($this, ['kinds' => ['view'], 'soldout' => [['v' => 0, 'c' => 1]], 'equipo' => 1])->assertOk();
+        foreach (range(1, 5) as $i) {
+            enviar164($this, ['phone' => sprintf('0424%07d', $i), 'equipo' => 1]);
+        }
+        enviar164($this, ['phone' => '04240000099', 'equipo' => 1])->assertStatus(429)->assertJson(['busy' => true]);
+
+        expect(contadoM1a())->toBe([])
+            ->and(StorefrontOrder::find($id)->whatsapp_opened_at)->not->toBeNull();
+
+        // sin la marca, cuenta como siempre
+        eventosM1a($this, ['kinds' => ['view', 'envio:intento']])->assertOk();
+        expect(contadoM1a())->toBe(['envio:intento' => 1, 'view' => 1]);
+    });
+});
+
+// El formulario en 2 pasos, paso 2A (dueño, 21/12/2026, «Sí, las 9»): el servidor acepta y guarda el teléfono desde donde el
+// cliente hizo el pago móvil (payer_phone), y revisa antes de mostrarle la cuenta si su pedido entraría (tienda/revisar).
+
+/** Lo que manda la revisión antes de pagar (los datos del paso 1 que importan, con la misma firma del formulario). */
+function revisar2a($test, array $x = [])
+{
+    $body = array_intersect_key(pedido164($x), array_flip(['p', 'offer', 'variant', 'phone', 'city', 'hp', 'ts', 'sig'])) + ['payment' => 'pago_movil'];
+
+    return $test->call('POST', '/tienda/revisar', [], [], [], ['CONTENT_TYPE' => 'text/plain', 'HTTP_ORIGIN' => 'https://solobrillo.com'], json_encode(array_merge($body, $x)));
+}
+
+describe('2A: el teléfono desde donde pagó', function () {
+    beforeEach(function () {
+        tablas168();
+        (require database_path('migrations/2026_12_21_100000_add_payer_phone_to_order_payments.php'))->up();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake(); // con la cola 'sync' de las pruebas, AnalyzePaymentReceipt llamaría a OpenAI
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+    });
+
+    it('se guarda en su pago móvil, limpio (+58 y 10 dígitos); la respuesta pública no lo trae', function () {
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '0424 765.43.21'])->assertOk();
+
+        expect(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321')
+            ->and($r->getContent())->not->toContain('4247654321')
+            // nunca al borrador ni a las notas del pedido
+            ->and(DB::table('order_activity_logs')->pluck('description')->implode(' '))->not->toContain('4247654321');
+    });
+
+    it('si viene mal escrito, el error dice payer_phone (y no entra); si no viene, entra igual (cargador viejo en caché)', function () {
+        expect(enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '0212-555'])->assertStatus(422)->json('fields'))->toBe(['payer_phone'])
+            ->and(Order::count())->toBe(0);
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168])->assertOk();
+        enviar164($this, ['phone' => '04121112233', 'payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => ''])->assertOk();
+        expect(DB::table('order_payments')->count())->toBe(2)
+            ->and(DB::table('order_payments')->whereNotNull('payer_phone')->count())->toBe(0);
+    });
+
+    it('al recibir no se usa: no se valida ni se guarda', function () {
+        enviar164($this, ['payer_phone' => 'cualquier cosa'])->assertOk();
+
+        expect(Order::count())->toBe(1)->and(DB::table('order_payments')->count())->toBe(0);
+    });
+
+    it('sin la columna (el código llegó antes que su migración) el pedido pagado entra igual', function () {
+        Schema::table('order_payments', fn ($t) => $t->dropColumn('payer_phone'));
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04247654321'])->assertOk();
+        expect(DB::table('order_payments')->count())->toBe(1);
+    });
+
+    it('(unión con el Píxel B) el envío del paso 2 con la foto y el teléfono del pago: con el candado tomado, 409; al soltarlo, el mismo pedido sin cambios', function () {
+        \App\Services\Storefront\StorefrontOrders::$lockWait = 0;
+        try {
+            $pedido = ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04247654321'];
+            $lock = \Illuminate\Support\Facades\Cache::lock('tienda-pedido:4141234567:7', 20);
+            $lock->get();
+            // el primer envío todavía guardándose: 409 «ya lo estamos guardando» (la página espera y vuelve a enviar, nunca Releasit)
+            expect(enviar164($this, $pedido)->assertStatus(409)->json('saving'))->toBeTrue()
+                ->and(Order::count())->toBe(0)->and(DB::table('order_payments')->count())->toBe(0);
+            // la revisión antes de pagar (tienda/revisar) no usa ese candado: no crea nada
+            revisar2a($this)->assertOk();
+            $lock->release();
+
+            $first = enviar164($this, $pedido)->assertOk();
+            $again = enviar164($this, $pedido)->assertOk();
+            expect($first->json('duplicate'))->toBeFalse()
+                ->and($again->json('duplicate'))->toBeTrue()->and($again->json('changed'))->toBeFalse()
+                // el «repetido» trae los mismos eventos (la página los dispara una sola vez por navegador)
+                ->and($again->json('events'))->toBe($first->json('events'))
+                ->and(Order::count())->toBe(1)->and(DB::table('order_payments')->count())->toBe(1)
+                ->and(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321');
+        } finally {
+            \App\Services\Storefront\StorefrontOrders::$lockWait = 8;
+        }
+    });
+
+    it('en un reenvío, otro teléfono va en la nota del cambio y no pisa el del pago; el mismo no anota nada', function () {
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04247654321'])->assertOk();
+        $this->travel(5)->minutes();
+
+        // el mismo teléfono escrito de otra forma: es el mismo pedido, sin cambios
+        expect(enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '+58 424 7654321'])->assertOk()->json('changed'))->toBeFalse();
+
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
+        $rol = function (string $role) {
+            $u = new App\Models\User();
+            $u->setRelation('role', new App\Models\Role(['description' => $role]));
+
+            return $u;
+        };
+        $paraVendedora = App\Services\Storefront\StorefrontOrders::changesOf(Order::first(), $rol('Vendedor'));
+
+        expect($r->json('changed'))->toBeTrue()
+            ->and(Order::count())->toBe(1)
+            ->and(DB::table('order_payments')->count())->toBe(1)
+            ->and(DB::table('order_payments')->value('payer_phone'))->toBe('+584247654321')
+            // la línea de la nota no lleva el número; los números, aparte, solo para quien ve el teléfono del pago
+            ->and($paraVendedora[0]['changes'])->toBe([App\Services\Storefront\StorefrontOrders::PAYER_CHANGE])
+            ->and($paraVendedora[0]['payer_phone'])->toBe('+584161234567')
+            ->and($paraVendedora[0]['payer_was'])->toBe('+584247654321')
+            // el repartidor, el operador logístico o sin usuario: la línea sola, sin números
+            ->and(json_encode(App\Services\Storefront\StorefrontOrders::changesOf(Order::first(), $rol('Repartidor'))))->not->toContain('4161234567')
+            ->and(json_encode(App\Services\Storefront\StorefrontOrders::changesOf(Order::first(), $rol('Operador logístico'))))->not->toContain('4161234567')
+            ->and(json_encode(App\Services\Storefront\StorefrontOrders::changesOf(Order::first())))->not->toContain('4161234567')
+            // la descripción del historial (la lee el asistente) tampoco lo lleva
+            ->and(DB::table('order_activity_logs')->pluck('description')->implode(' '))->not->toContain('4161234567')
+            ->and(DB::table('order_activity_logs')->pluck('description')->implode(' '))->not->toContain('4247654321');
+
+        // lo mismo otra vez (la respuesta no llegó): no se repite la nota
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
+        expect(DB::table('order_activity_logs')->where('action', 'storefront_changed')->count())->toBe(1);
+
+        // otro teléfono más (la misma nota, otro número): sí se anota
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04261112233'])->assertOk();
+        expect(DB::table('order_activity_logs')->where('action', 'storefront_changed')->count())->toBe(2);
+    });
+
+    it('en un reenvío de un pedido que pagaba al recibir, el teléfono del pago va en la nota (no tenía ninguno)', function () {
+        enviar164($this)->assertOk();
+        $this->travel(5)->minutes();
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '04161234567'])->assertOk();
+
+        $admin = new App\Models\User();
+        $admin->setRelation('role', new App\Models\Role(['description' => 'Admin']));
+        $nota = App\Services\Storefront\StorefrontOrders::changesOf(Order::first(), $admin)[0];
+
+        expect($nota['changes'])->toContain(App\Services\Storefront\StorefrontOrders::PAYER_CHANGE)
+            ->and($nota['payer_phone'])->toBe('+584161234567')
+            ->and($nota['payer_was'])->toBeNull()
+            ->and(DB::table('order_payments')->count())->toBe(0);
+    });
+});
+
+describe('2A: la revisión antes de pagar (tienda/revisar)', function () {
+    beforeEach(function () {
+        tablas168();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+    });
+
+    it('si entraría: ok, sin crear nada (ni pedido, ni cliente, ni borrador, ni embudo, ni historial); solo la tienda lee la respuesta', function () {
+        $r = revisar2a($this)->assertOk();
+
+        expect($r->json())->toBe(['ok' => true])
+            ->and($r->headers->get('Access-Control-Allow-Origin'))->toBe('https://solobrillo.com')
+            ->and(Order::count())->toBe(0)
+            ->and(StorefrontOrder::count())->toBe(0)
+            ->and(DB::table('clients')->count())->toBe(0)
+            ->and(DB::table('storefront_drafts')->count())->toBe(0)
+            ->and(DB::table('storefront_events')->count())->toBe(0)
+            ->and(DB::table('order_activity_logs')->count())->toBe(0);
+    });
+
+    it('con el formulario apagado (o en otro producto): no, como el pedido', function () {
+        StorefrontCatalog::saveSettings(['enabled' => false]);
+
+        expect(revisar2a($this)->assertStatus(404)->json())->toBe(['ok' => false, 'message' => App\Services\Storefront\StorefrontOrders::LIMIT_DAY]);
+        StorefrontCatalog::saveSettings(['enabled' => true]);
+        revisar2a($this, ['p' => '999'])->assertStatus(404);
+    });
+
+    it('la misma firma del formulario: sin ella, con el campo escondido o enseguida, no; vieja de más de un día, que pida otra', function () {
+        revisar2a($this, ['sig' => 'otra'])->assertStatus(422);
+        revisar2a($this, ['hp' => 'robot'])->assertStatus(422);
+        $ya = now()->timestamp;
+        revisar2a($this, ['ts' => $ya, 'sig' => StorefrontRules::sign($ya, (string) config('app.key'))])->assertStatus(422);
+        $viejo = now()->subDays(2)->timestamp;
+        expect(revisar2a($this, ['ts' => $viejo, 'sig' => StorefrontRules::sign($viejo, (string) config('app.key'))])->assertStatus(422)->json('expired'))->toBeTrue();
+    });
+
+    it('teléfono o ciudad que no sirven: los campos, como el pedido', function () {
+        expect(revisar2a($this, ['phone' => '0212-555'])->assertStatus(422)->json('fields'))->toBe(['phone'])
+            ->and(revisar2a($this, ['city' => 4])->assertStatus(422)->json('fields'))->toBe(['city']);
+    });
+
+    it('los topes: con 3 pedidos de ese teléfono en 24 horas, o el tope del día lleno, se lo dice antes de pagar', function () {
+        horaDeTrabajo168(); // los 3 pedidos y los del tope, el mismo día
+        foreach (range(1, 3) as $i) {
+            enviar164($this)->assertOk();
+            $this->travel(31)->minutes();
+        }
+        // con el mismo cuerpo que el tope del día: a un extraño no le cuenta que ese número ya hizo 3 pedidos
+        $r = revisar2a($this)->assertStatus(429);
+        expect($r->json())->toBe(['ok' => false, 'message' => App\Services\Storefront\StorefrontOrders::LIMIT_DAY, 'limit' => true]);
+
+        // el tope del día (10 como mínimo): 7 pedidos más de otros teléfonos
+        StorefrontCatalog::saveSettings(['daily_max' => 10]);
+        foreach (range(1, 7) as $i) {
+            enviar164($this, ['phone' => "0412000000{$i}"])->assertOk();
+            $this->travel(1)->minutes(); // el tope de 5 pedidos por minuto desde una conexión
+        }
+        expect(revisar2a($this, ['phone' => '04121112233'])->assertStatus(429)->json('message'))->toBe(App\Services\Storefront\StorefrontOrders::LIMIT_DAY);
+    });
+
+    it('G1 (unión): un «no» de la revisión cuenta como el del pedido (el tope con su nombre de verdad), una vez por página; el equipo no', function () {
+        horaDeTrabajo168();
+        foreach (range(1, 3) as $i) {
+            enviar164($this)->assertOk();
+            $this->travel(31)->minutes();
+        }
+        $ts = now()->subSeconds(20)->timestamp;
+        $sig = StorefrontRules::sign($ts, (string) config('app.key'));
+        revisar2a($this, ['ts' => $ts, 'sig' => $sig, 'equipo' => 1])->assertStatus(429);
+        expect(contadoM1a())->toBe([]);
+
+        // al cliente, el mismo texto para los dos topes; en el G1, el tope del teléfono
+        expect(revisar2a($this, ['ts' => $ts, 'sig' => $sig])->assertStatus(429)->json('message'))->toBe(App\Services\Storefront\StorefrontOrders::LIMIT_DAY);
+        // el pedido de la misma página rechazado por lo mismo no suma otra vez
+        enviar164($this, ['ts' => $ts, 'sig' => $sig])->assertStatus(429);
+        revisar2a($this, ['phone' => '0212-555', 'ts' => $ts, 'sig' => $sig])->assertStatus(422);
+        expect(contadoM1a())->toBe(['falla:dato:phone' => 1, 'falla:tope_telefono' => 1]);
+    });
+
+    it('no le cuenta a un extraño si ese teléfono pidió hace poco: responde lo mismo que con un teléfono nuevo', function () {
+        enviar164($this)->assertOk();
+        $this->travel(5)->minutes();
+        $antes = DB::table('order_activity_logs')->count();
+
+        expect(revisar2a($this)->assertOk()->json())->toBe(revisar2a($this, ['phone' => '04121112233'])->assertOk()->json())
+            ->and(DB::table('order_activity_logs')->count())->toBe($antes)
+            ->and(StorefrontOrder::count())->toBe(1);
+
+        // con el producto agotado, los dos reciben lo mismo (antes, el que pidió hace poco pasaba)
+        foreach ([120, 121, 130] as $w) {
+            stock172($w, 0);
+        }
+        Illuminate\Support\Facades\Cache::flush();
+        expect(revisar2a($this)->assertStatus(422)->json())->toBe(revisar2a($this, ['phone' => '04121112233'])->assertStatus(422)->json());
+    });
+
+    it('la forma de pago y la talla, como el pedido: si al confirmar no entraría, se dice antes de pagar', function () {
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => false]);
+        expect(revisar2a($this)->assertStatus(422)->json('fields'))->toBe(['pay']);
+        expect(revisar2a($this, ['payment' => 'cod'])->assertOk()->json('ok'))->toBeTrue();
+
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        DB::table('product_variants')->insert(['id' => 70, 'product_id' => 7, 'title' => 'XL', 'is_active' => true]);
+        DB::table('inventory_variants')->insert(['warehouse_id' => 120, 'product_id' => 7, 'variant_id' => 70, 'quantity' => 10]); // la talla en stock
+        expect(revisar2a($this)->assertStatus(422)->json('fields'))->toBe(['size'])
+            ->and(revisar2a($this, ['variant' => 70])->assertOk()->json('ok'))->toBeTrue();
+    });
+
+    it('se agotó en su ciudad: se lo dice antes de pagar (aunque al confirmar el pagado entraría igual), sin contarlo como agotado (solo en el G1)', function () {
+        foreach ([120, 121, 130] as $w) {
+            stock172($w, 0);
+        }
+        Illuminate\Support\Facades\Cache::flush();
+
+        $r = revisar2a($this)->assertStatus(422);
+        // (unión) el «no» de la revisión cuenta en el G1 del M1a (falla:agotado), como el del pedido; lo agotado (plan de compras), no
+        expect($r->json())->toMatchArray(['ok' => false, 'fields' => ['where'], 'stock' => true, 'city' => 'Distrito Capital'])
+            ->and(contadoM1a())->toBe(['falla:agotado' => 1]);
+    });
+
+    it('tiene su propio tope por conexión, que la tienda puede leer', function () {
+        foreach (range(1, 10) as $i) {
+            revisar2a($this)->assertOk();
+        }
+        $r = revisar2a($this)->assertStatus(429);
+
+        expect($r->json())->toBe(['ok' => false, 'busy' => true])
+            ->and($r->headers->get('Access-Control-Allow-Origin'))->toBe('https://solobrillo.com');
+    });
+});
+
+// El formulario en 2 pasos, paso 2B (dueño, 21/12/2026, «Sí, las 9»): el cargador dibuja «Tus datos» y «Realiza tu pago» solo
+// para quien paga por adelantado. Aquí, lo del servidor (los textos, el embudo, el pedido del paso 2) y lo que se puede mirar del
+// cargador sin un navegador: los textos que usa, lo que manda y lo que guarda en el teléfono del cliente.
+
+/** El cuerpo de una función del cargador (desde su nombre hasta la llave que la cierra). */
+function funcion2b(string $js, string $name): string
+{
+    $at = strpos($js, "function {$name}(");
+    expect($at)->not->toBeFalse();
+    $open = strpos($js, '{', $at);
+    for ($i = $open, $depth = 0; $i < strlen($js); $i++) {
+        $depth += $js[$i] === '{' ? 1 : ($js[$i] === '}' ? -1 : 0);
+        if ($depth === 0) {
+            return substr($js, $at, $i - $at + 1);
+        }
+    }
+
+    return substr($js, $at);
+}
+
+describe('2B: el formulario en 2 pasos', function () {
+    beforeEach(function () {
+        $this->js = file_get_contents(resource_path('storefront/cargador.js'));
+    });
+
+    it('la configuración trae los textos del paso 2, y cada producto puede cambiar los suyos', function () {
+        $c = $this->get('/tienda/productos/7558816?tasa=100')->json();
+        expect($c['texts'])->toHaveKeys(['step_pay', 'continue_button', 'continue_note', 'back_button', 'pay_summary', 'pay_summary_where', 'pay_step_1',
+            'pay_step_2', 'pay_step_3', 'payer_phone_label', 'payer_phone_placeholder', 'payer_phone_same', 'error_payer_phone', 'error_receipt_file',
+            'pay_amount_changed', 'button_sending', 'pay_amount_moved', 'pay_receipt_kept', 'pay_maybe_sent', 'continue_checking'])
+            ->and($c['texts']['continue_button'])->toBe('CONTINUAR AL PAGO')
+            // la frase de confianza es la de siempre (regla 62): no se hizo más fuerte
+            ->and($c['texts']['receipt_note'])->toBe('Nuestro equipo valida cada pago antes de enviar tu pedido.');
+
+        Sanctum::actingAs(User::find(1));
+        $this->putJson('/api/store-form/products/7/design', ['texts' => ['continue_button' => 'SIGUE AL PAGO', 'payer_phone_same' => 'Pagué desde mi WhatsApp'],
+            'colors' => [], 'font' => null, 'radius' => 10, 'custom_css' => ''])->assertOk();
+        Illuminate\Support\Facades\Cache::flush();
+        $c = $this->get('/tienda/productos/7558816?tasa=100')->json();
+
+        expect($c['texts']['continue_button'])->toBe('SIGUE AL PAGO')->and($c['texts']['payer_phone_same'])->toBe('Pagué desde mi WhatsApp')
+            ->and($c['texts']['step_pay'])->toBe('Realiza tu pago');
+    });
+
+    it('el embudo cuenta el teléfono del pago (field:payer_phone); un tipo desconocido se sigue tirando', function () {
+        $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'], json_encode(['p' => '7558816', 'kinds' => ['field:payer_phone', 'field:otro']]));
+
+        expect(DB::table('storefront_events')->pluck('count', 'kind')->all())->toBe(['field:payer_phone' => 1]);
+    });
+
+    it('el cargador solo usa textos que existen en el servidor, y los del paso 2 son los que pide para dibujarlo', function () {
+        preg_match_all('/\bt\.([a-z_0-9]+)/', $this->js, $m);
+        // t.async y t.src son del código del píxel de Meta, no textos
+        $used = array_diff(array_unique($m[1]), ['async', 'src']);
+        expect(array_diff($used, array_keys(StorefrontRules::TEXTS)))->toBe([]);
+
+        preg_match('/var TWO_TEXTS = \[([^\]]+)\]/', $this->js, $two);
+        preg_match_all("/'([a-z_0-9]+)'/", $two[1], $keys);
+        expect($keys[1])->not->toBeEmpty()->and(array_diff($keys[1], array_keys(StorefrontRules::TEXTS)))->toBe([]);
+    });
+
+    it('el cargador revisa antes de mostrar la cuenta (no en un reenvío) y nunca vuelve a pedir la configuración entre los pasos', function () {
+        $go = funcion2b($this->js, 'goPay');
+        $show = funcion2b($this->js, 'showPay');
+
+        expect($go)->toContain("'/tienda/revisar'")->toContain('recentSend()')
+            ->and($go)->not->toContain('/tienda/productos/')->and($show)->not->toContain('/tienda/productos/')
+            // la cuenta se pide recién en el paso 2
+            ->and(funcion2b($this->js, 'update'))->toContain("show && (!two || state.stage === 2)) loadAccount()")
+            // ningún evento de Meta nuevo al pasar al pago
+            ->and($go)->not->toContain('pixel(')->and($show)->not->toContain('pixel(');
+    });
+
+    it('el cargador guarda en el teléfono lo del paso 1 sin la foto ni el teléfono del pago; el borrador tampoco lo lleva', function () {
+        $save = funcion2b($this->js, 'saveStep');
+
+        expect($save)->toContain('KEEP_KEY')->not->toContain('receipt')->not->toContain('payer')
+            ->and($this->js)->toContain("KEEP_MS = 2 * 3600 * 1000")
+            // se borra al entrar el pedido
+            ->and(funcion2b($this->js, 'done'))->toContain('unstore(KEEP_KEY)')->toContain('unstore(SENT_KEY)')
+            // el envío sin respuesta: una huella de su WhatsApp, nunca el número
+            ->and(funcion2b($this->js, 'sentMark'))->toContain('phoneMark(phone)')->not->toContain('phone: ')
+            ->and(funcion2b($this->js, 'draftData'))->not->toContain('payer');
+    });
+
+    it('el pedido del paso 2 (la foto y el teléfono del pago) responde los mismos eventos de Meta que hoy', function () {
+        tablas168();
+        (require database_path('migrations/2026_12_21_100000_add_payer_phone_to_order_payments.php'))->up();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+
+        $r = enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '0414 1234567'])->assertOk();
+
+        expect(array_column($r->json('events'), 'name'))->toBe(['AddPaymentInfo', 'Purchase'])
+            ->and(DB::table('order_payments')->value('payer_phone'))->toBe('+584141234567')
+            ->and($r->getContent())->not->toContain('payer_phone');
+    });
+});
+
+// 2B, las revisiones (atacante y cliente): volver del banco pasa por la revisión, lo guardado vence solo, el monto que vio antes de
+// recargar va al pedido, un 5xx no borra la marca del envío y quien ya vio la cuenta nunca va a Releasit
+describe('2B (revisión): volver del banco, lo guardado y el monto que vio', function () {
+    beforeEach(function () {
+        $this->js = file_get_contents(resource_path('storefront/cargador.js'));
+    });
+
+    it('al volver con el paso 2 guardado, pasa por la revisión (goPay) y no cuenta «start» otra vez', function () {
+        $restore = funcion2b($this->js, 'restoreStep');
+
+        expect($restore)->toContain('goPay(typeof r.shown')->not->toContain('showPay(')
+            ->toContain('started = true;');
+    });
+
+    it('la revisión espera los 3 segundos de la firma, revisa otra vez si cambió algo y quien ya vio la cuenta nunca va a Releasit', function () {
+        $go = funcion2b($this->js, 'goPay');
+
+        expect($go)->toContain('cfgAt + 3500 - Date.now()')
+            ->toContain('JSON.stringify(checkBody()) !== asked')
+            ->toContain('state.reached ? blocked(')
+            ->toContain('if (state.reached) showContact()')
+            // un error del servidor no deja al cliente trabado con «revisa tu conexión»: sigue al pago, como sin respuesta
+            ->not->toContain('msg.textContent = r.j.message || t.send_failed');
+    });
+
+    it('lo guardado del formulario vence solo (también el de otros productos) y la marca del envío no se borra con un 5xx', function () {
+        expect($this->js)->toContain("/^nvf_(p1|envio)_/")
+            ->and(funcion2b($this->js, 'send'))->toContain('r.status >= 400 && r.status < 500 && ((!hadSent && !landed) || (ownMark && decided))) unstore(SENT_KEY)')
+            // sin «Tu WhatsApp» tampoco se reenvía después de 30 minutos
+            ->and(funcion2b($this->js, 'maybeSent'))->not->toContain('cfg.contact')
+            // «atrás» después de «gracias» no queda en la entrada del paso 2
+            ->and(funcion2b($this->js, 'done'))->toContain('history.state.nvfPay) history.back()')
+            // la foto que el teléfono nunca termina de abrir: a los 15 segundos, el error
+            ->and(funcion2b($this->js, 'compress'))->toContain('15000');
+    });
+
+    it('el botón del paso 2 va sin el monto y el título «paga al recibirlo» no sale en el paso 2', function () {
+        expect(funcion2b($this->js, 'setButton'))->toContain("waiting || second || pro ? '' : bs(x.total)")
+            ->and($this->js)->toContain("el('div', { class: 'nvf-title', text: t.title })")
+            ->and(StorefrontRules::TEXTS['pay_amount_moved'])->not->toContain('nuestro equipo lo revisa');
+    });
+
+    it('el pedido anota el monto que vio antes de recargar si es otro; si es el mismo (o no lo manda), nada', function () {
+        tablas168();
+        (require database_path('migrations/2026_12_21_100000_add_payer_phone_to_order_payments.php'))->up();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'payer_phone' => '0414 1234567', 'seen_total' => 7000])->assertOk();
+        $total = (int) DB::table('storefront_orders')->value('total_bs');
+        $log = DB::table('order_activity_logs')->where('action', 'storefront_amount_seen')->value('description');
+
+        expect($total)->not->toBe(7000)
+            ->and($log)->toContain('Bs 7.000')->toContain(StorefrontRules::bsText($total))->not->toContain('$');
+    });
+
+    it('sin el monto visto, o con el mismo total, no se anota nada', function () {
+        tablas168();
+        (require database_path('migrations/2026_12_21_100000_add_payer_phone_to_order_payments.php'))->up();
+        Illuminate\Support\Facades\Storage::fake('public');
+        Illuminate\Support\Facades\Bus::fake();
+        StorefrontCatalog::saveSettings(['prepaid_enabled' => true]);
+        $this->sources->shouldReceive('record');
+        $this->intake->shouldReceive('finish');
+
+        enviar164($this, ['payment' => 'pago_movil', 'receipt' => RECIBO168, 'seen_total' => null])->assertOk();
+
+        expect(DB::table('order_activity_logs')->where('action', 'storefront_amount_seen')->exists())->toBeFalse();
+    });
+});
+
+// El formulario en 2 pasos, paso 2C: los contadores del paso 2 (paso2:*), detalle extra junto al G4 del M1a (que sigue prendido
+// también en 2 pasos: unión del 21/12/2026), y lo que el cargador manda al borrador mientras paga.
+describe('2C: el embudo del paso 2 y el borrador que llegó al pago', function () {
+    beforeEach(function () {
+        $this->js = file_get_contents(resource_path('storefront/cargador.js'));
+    });
+
+    it('el servidor acepta los paso2:* y también los del G4 (cada tipo una vez por envío) y sigue tirando lo que no conoce', function () {
+        $kinds = ['paso2:continuar', 'paso2:llego:domicilio', 'paso2:llego:encomienda', 'paso2:sin_cuenta', 'paso2:recargo', 'paso2:cambiar_datos', 'paso2:salio',
+            'paso2:volvio', 'paso2:foto', 'paso2:confirmo:domicilio', 'paso2:confirmo:encomienda', 'paso2:confirmo_sin_pago'];
+        $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'],
+            json_encode(['p' => '7558816', 'kinds' => [...$kinds, 'paso2:foto', 'paso2:otro']]));
+        // (unión con el M1a) los del G4, en otro envío (el servidor toma hasta 12 tipos por envío; la página manda de a 6)
+        $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'],
+            json_encode(['p' => '7558816', 'kinds' => ['pago:vio_datos:domicilio', 'paso2:inventado']]));
+
+        $got = DB::table('storefront_events')->pluck('count', 'kind')->all();
+        ksort($got);
+        $want = array_fill_keys([...$kinds, 'pago:vio_datos:domicilio'], 1);
+        ksort($want);
+        // los del G4 (pago:*, envio:*) del M1a también: siguen prendidos en el formulario en 2 pasos (unión del 21/12/2026)
+        expect($got)->toBe($want);
+    });
+
+    it('cada paso2 que usa el cargador está en la lista del servidor (si no, se tiraría sin aviso), y sale una vez por página', function () {
+        $events = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'EVENTS'))->getValue();
+        preg_match_all("/paso2\\('([a-z_:]+)'( \\+ paso2Place\\(\\))?\\)/", $this->js, $m, PREG_SET_ORDER);
+        $used = [];
+        foreach ($m as $x) {
+            foreach (!empty($x[2]) ? [$x[1] . 'domicilio', $x[1] . 'encomienda'] : [$x[1]] as $k) {
+                $used[] = "paso2:{$k}";
+            }
+        }
+        $used = array_unique($used);
+        $paso2 = array_values(array_filter($events, fn ($k) => str_starts_with($k, 'paso2:')));
+        sort($used);
+        sort($paso2);
+
+        expect($used)->toBe($paso2)
+            ->and(funcion2b($this->js, 'paso2'))->toContain('if (paso2Seen[what]) return;')
+            ->and(funcion2b($this->js, 'paso2Place'))->toContain("'encomienda'")->toContain("'domicilio'");
+    });
+
+    it('al llegar al paso 2 cuenta «llegó» (y «recargó» si volvió con la página recargada) y refresca el borrador; sin eventos de Meta', function () {
+        $show = funcion2b($this->js, 'showPay');
+
+        expect($show)->toContain("paso2('llego:' + paso2Place())")->toContain("if (state.restored) paso2('recargo')")
+            ->toContain('draftSend(false, null, true)')->not->toContain('pixel(')
+            ->and(funcion2b($this->js, 'restoreStep'))->toContain('state.restored = true')
+            // «Cambiar mis datos» lo cuenta el botón y «atrás», no los regresos por un error (leavePay)
+            ->and(funcion2b($this->js, 'leavePay'))->not->toContain('paso2(')
+            ->and($this->js)->toContain("if (state.stage === 2) paso2('cambiar_datos'); leavePay();");
+    });
+
+    it('el borrador lleva solo «llegó al pago» (nunca la foto ni el teléfono del pago) y se refresca sin reloj para el cliente', function () {
+        $data = funcion2b($this->js, 'draftData');
+        $send = funcion2b($this->js, 'draftSend');
+
+        expect($data)->toContain("payment: state.reached ? 'pago_movil' : null")->not->toContain('payer')->not->toContain('receipt')
+            ->and($send)->toContain('if (key === draft.last && !blocked && !fresh) return;')
+            // mientras el pedido va en camino, ningún borrador (tampoco el refresco)
+            ->and($send)->toContain('draft.sending && !blocked')
+            ->and($this->js)->toContain('}, 4 * 60 * 1000);')
+            ->and($this->js)->toContain("paso2('salio');");
+    });
+
+    it('(revisión) la cuenta que no carga, «Continuar al pago» y el pedido sin pagar ahora después de llegar al paso 2', function () {
+        $load = funcion2b($this->js, 'loadAccount');
+
+        // (unión con el M1a) la cuenta que no carga se anota en los dos caminos de error, y se cuenta recién si sigue sin cargar al
+        // confirmar o al irse (noAccount): pago:sin_cuenta y, en el paso 2, paso2:sin_cuenta, juntos
+        expect(substr_count($load, 'accountFailed()'))->toBe(2)
+            ->and(funcion2b($this->js, 'accountFailed'))->toContain('pm.failed = true;')->not->toContain("paso2('sin_cuenta')")
+            ->and($load)->not->toContain("paso2('sin_cuenta')")
+            ->and(funcion2b($this->js, 'noAccount'))->toContain("once('pago:sin_cuenta');")->toContain("if (state.stage === 2) paso2('sin_cuenta');")
+            ->and($this->js)->toContain("paso2('continuar'); // 2C")
+            ->and(strpos($this->js, "paso2('continuar');"))->toBeLessThan(strpos($this->js, "        goPay();\n"))
+            ->and($this->js)->toContain("else if (state.reached && !paso2Seen['confirmo:domicilio'] && !paso2Seen['confirmo:encomienda']) paso2('confirmo_sin_pago');")
+            // en la vista previa no se cuenta nada
+            ->and(funcion2b($this->js, 'track'))->toContain('if (PREVIEW) return;');
+    });
+
+    it('(revisión) al salir de la página en el paso 2 manda el borrador al momento (beacon, aunque nada cambie) y cuenta «salió» una vez; «atrás» cuenta solo en el paso 2', function () {
+        $i = strpos($this->js, '// 2C: en el paso 2, salir de la página');
+        expect($i)->not->toBeFalse();
+        $vis = substr($this->js, $i, 900);
+
+        expect($vis)->toContain("if (root === form && state.stage === 2) {")->toContain("paso2('salio');")
+            ->toContain('draftSend(true, null, true);')->toContain("if (paso2Seen.salio) paso2('volvio');")
+            ->and($this->js)->toContain("window.addEventListener('popstate', function () { if (root === form && state.stage === 2) { paso2('cambiar_datos'); showData(); } });");
+    });
+
+    it('(revisión) el borrador manda payment null mientras no llegó al paso 2 (el formulario de un paso o pagar al recibir)', function () {
+        expect(funcion2b($this->js, 'draftData'))->toContain("payment: state.reached ? 'pago_movil' : null")
+            // reached solo lo ponen el paso 2 y la vuelta del banco (que solo se guarda si había llegado)
+            ->and(substr_count($this->js, 'state.reached = true'))->toBe(2)
+            ->and(funcion2b($this->js, 'showPay'))->toContain('state.reached = true')
+            ->and(funcion2b($this->js, 'saveStep'))->toContain('if (!storable || !state.reached) return;');
+    });
+
+    it('(unión con el M1a) el «antes y después»: el G4 sigue prendido en 2 pasos y se compara consigo mismo; los paso2:* son extra', function () {
+        $events = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'EVENTS'))->getValue();
+        $measure = (new ReflectionClassConstant(App\Http\Controllers\StorefrontController::class, 'MEASURE'))->getValue();
+        // el G4 completo (PLAN-PAGO-ANTICIPADO-LISTO, fila G4) está en la lista del M1a, y los paso2:* en la del embudo
+        foreach (['pago:ahora', 'pago:vio_datos:domicilio', 'pago:vio_datos:encomienda', 'pago:sin_cuenta', 'pago:foto_ok', 'envio:ahora:domicilio',
+            'envio:ahora:encomienda', 'envio:al_recibir_tras_ahora'] as $g4) {
+            expect($measure)->toContain($g4);
+        }
+        foreach (['paso2:continuar', 'paso2:llego:domicilio', 'paso2:sin_cuenta', 'paso2:foto', 'paso2:confirmo:domicilio', 'paso2:confirmo_sin_pago'] as $k) {
+            expect($events)->toContain($k);
+        }
+        // en una página de 2 pasos salen en el mismo momento: envio:ahora:<lugar> y paso2:confirmo:<lugar>; pago:sin_cuenta y
+        // paso2:sin_cuenta; pago:foto_ok y paso2:foto (la foto solo se sube en el paso 2)
+        expect($this->js)->toMatch("/paidWith\\(paying\\(\\), k\\);[^\\n]*\\n\\s+if \\(two && state\\.stage === 2\\) paso2\\('confirmo:'/")
+            ->and(funcion2b($this->js, 'noAccount'))->toMatch("/once\\('pago:sin_cuenta'\\);\\s+if \\(state\\.stage === 2\\) paso2\\('sin_cuenta'\\);/");
+        // y los comentarios lo dicen: paso2:continuar NO es pago:ahora, ni paso2:confirmo_sin_pago es envio:al_recibir_tras_ahora
+        $src = file_get_contents(app_path('Http/Controllers/StorefrontController.php'));
+        expect($src)->toContain('NO es pago:ahora')->toContain('NO es')->toContain('envio:al_recibir_tras_ahora (ese es de quien tuvo')
+            ->not->toContain('= el G4 pago:ahora')->not->toContain('= el G4 envio:al_recibir_tras_ahora')
+            ->and($this->js)->not->toContain('paso2:continuar es su pago:ahora')
+            ->and(file_get_contents(app_path('Services/Storefront/StorefrontKpis.php')))->not->toContain('pago:ahora = paso2:continuar');
+    });
+
+    it('la nota del embudo suma el paso 2 (y no dice nada mientras nadie llegó)', function () {
+        expect(StorefrontKpis::payStepNote([]))->toBe('')
+            ->and(StorefrontKpis::payStepNote(['paso2:salio' => 3]))->toBe('');
+
+        $note = StorefrontKpis::payStepNote(['paso2:llego:domicilio' => 8, 'paso2:llego:encomienda' => 2, 'paso2:recargo' => 1, 'paso2:cambiar_datos' => 2,
+            'paso2:salio' => 7, 'paso2:volvio' => 5, 'paso2:foto' => 6, 'paso2:confirmo:domicilio' => 5, 'paso2:confirmo:encomienda' => 1]);
+
+        expect($note)->toContain('llegaron 10 (a domicilio 8, por encomienda 2)')->toContain('volvieron a cambiar sus datos 2')
+            ->toContain('salieron de la página (banco, otra app, recargaron o cerraron) 7')->toContain('volvieron sin recargar 5')->toContain('recargaron la página 1')
+            ->toContain('subieron la foto 6')->toContain('confirmaron 6')->toContain('se fueron sin confirmar 3')->toContain('dan una idea')
+            ->not->toContain('no les cargó la cuenta');
+
+        // (revisión) los que volvieron y pidieron sin pagar ahora no cuentan como «se fueron»; tocar «Continuar» y la cuenta que no cargó
+        $note = StorefrontKpis::payStepNote(['paso2:continuar' => 12, 'paso2:llego:domicilio' => 10, 'paso2:sin_cuenta' => 1, 'paso2:recargo' => 1,
+            'paso2:confirmo:domicilio' => 5, 'paso2:confirmo_sin_pago' => 2]);
+        expect($note)->toContain('tocaron «Continuar al pago» 12')->toContain('no les cargó la cuenta 1')
+            ->toContain('volvieron y pidieron sin pagar ahora 2')->toContain('se fueron sin confirmar 2');
+    });
+
+    it('«¿Funciona?» muestra el paso 2 en la nota del embudo', function () {
+        $w = ['orders' => 0, 'visits' => 0.0, 'meta_purchases' => 0.0, 'capi_sent' => 0, 'capi_failed' => 0, 'attributed' => 0, 'delivered' => 0, 'closed' => 0,
+            'duplicates' => 0, 'express' => 0, 'fallback' => 0, 'days' => 1, 'funnel' => ['view' => 20, 'submit' => 4], 'fields' => [],
+            'pay_step' => ['paso2:llego:domicilio' => 4, 'paso2:confirmo:domicilio' => 3]];
+        $b = ['orders' => 0, 'visits' => 0.0, 'attributed' => 0, 'delivered' => 0, 'closed' => 0, 'duplicates' => 0, 'express' => 0, 'products' => 0];
+        $funnel = collect(StorefrontKpis::evaluate($w, $b)['kpis'])->firstWhere('key', 'funnel');
+
+        expect($funnel['note'])->toContain('lo enviaron 4')->toContain('En el paso 2 (pagar por adelantado): tocaron «Continuar al pago» 0 · llegaron 4')->toContain('se fueron sin confirmar 1');
     });
 });

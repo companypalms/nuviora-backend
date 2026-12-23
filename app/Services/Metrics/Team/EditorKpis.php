@@ -279,6 +279,15 @@ final class EditorKpis extends TeamRole
         }, array_slice($list, 0, $limit));
     }
 
+    /**
+     * Los indicadores de "Mis resultados". `.63` (dueño): sin compras ni CPA contra el objetivo, para nadie. Y la meta diaria
+     * solo la ve el líder (dueño, 22/12/2026: "si él termina esos 2 rápido… el líder de edición le mande más trabajo").
+     */
+    public static function inResults(bool $leader): array
+    {
+        return array_diff_key(self::withoutMoney(self::METRICS), array_flip(['cpa_vs_c', 'purchases', ...($leader ? [] : ['goal_days', 'pace'])]));
+    }
+
     /** Lo mismo que ve el dueño, sin los dólares: para "Mis resultados" y "Resultados del equipo". */
     public static function withoutMoney(array $metrics): array
     {

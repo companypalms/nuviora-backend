@@ -5,6 +5,7 @@ namespace App\Services\Storefront;
 use App\Models\Product;
 use App\Models\ProductOffer;
 use App\Models\ProductVariant;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 
@@ -20,6 +21,11 @@ use Illuminate\Support\Facades\RateLimiter;
  *   distintas). La IP no se guarda: solo su huella, en la caché y por un día.
  * - rejected: el pedido que el servidor acaba de rechazar porque se agotó al confirmar (StorefrontNoStock). Siempre, aunque el
  *   interruptor esté apagado (ya pasó por la firma y el tope de pedidos).
+ *
+ * Nunca «Agotado» (dueño, 22/12/2026): con ese interruptor el cliente no ve nada agotado, pero se cuenta igual, aunque «Mostrar lo
+ * agotado…» esté apagado: la página manda, en silencio, la talla y la ciudad del cliente cuando ahí no alcanza ni la oferta más
+ * chica. El pedido rechazado se cuenta en la ciudad del cliente, y a la misma conexión no se le cuenta dos veces lo mismo (la
+ * página lo mandaría otra vez al ver que ahí ya no hay).
  *
  * Nada de datos personales. Lo lee el plan de compras (Replenishment\SoldOutDemand): solo informa.
  */
@@ -43,7 +49,7 @@ class StorefrontSoldOut
     public function record(Product $product, array $items, string $ip): int
     {
         $s = StorefrontCatalog::settings();
-        if (!$s['show_sold_out'] || !$this->catalog->enabledFor($product, $s) || StorefrontCatalog::sellsWithoutStock((int) $product->id, $s)) {
+        if ((!$s['show_sold_out'] && !$s['never_sold_out']) || !$this->catalog->enabledFor($product, $s) || StorefrontCatalog::sellsWithoutStock((int) $product->id, $s)) {
             return 0;
         }
         $pairs = [];
@@ -77,7 +83,11 @@ class StorefrontSoldOut
             if (!$soldOut) {
                 continue;
             }
-            $key = 'tienda-agotado:' . sha1($ip) . ":{$product->id}:{$v}:{$c}:{$today}";
+            $key = self::key($ip, (int) $product->id, $v, $c, $today);
+            // Nunca «Agotado»: el pedido que se le acaba de rechazar ya lo contó
+            if ($s['never_sold_out'] && Cache::pull("{$key}:rechazado") !== null) {
+                continue;
+            }
             if (RateLimiter::tooManyAttempts($key, self::MAX_PER_IP)) {
                 continue;
             }
@@ -92,8 +102,10 @@ class StorefrontSoldOut
     /**
      * El pedido que no entró porque se agotó al confirmar: su talla (si es de este producto) y la ciudad de la que salía (la del
      * cliente, o la de origen de las encomiendas). Sin revisar el stock ni el tope: el servidor lo acaba de rechazar.
+     *
+     * @param ?string $ip nunca «Agotado»: si esa conexión ya contó hoy esa talla y esa ciudad (lo mandó la página), no se cuenta otra vez
      */
-    public function rejected(Product $product, ?int $variant, int $cityId): void
+    public function rejected(Product $product, ?int $variant, int $cityId, ?string $ip = null): void
     {
         $s = StorefrontCatalog::settings();
         if (StorefrontCatalog::sellsWithoutStock((int) $product->id, $s)) {
@@ -101,7 +113,21 @@ class StorefrontSoldOut
         }
         $v = $variant !== null && in_array($variant, $this->variants((int) $product->id), true) ? $variant : 0;
         $c = in_array($cityId, $this->places((int) $product->id, $s), true) ? $cityId : 0;
-        $this->add((int) $product->id, $v, $c, now()->toDateString());
+        $today = now()->toDateString();
+        if ($s['never_sold_out'] && $ip !== null) {
+            $key = self::key($ip, (int) $product->id, $v, $c, $today);
+            if (RateLimiter::attempts($key) > 0) {
+                return;
+            }
+            RateLimiter::hit($key, 86400);
+            Cache::put("{$key}:rechazado", 1, 86400);
+        }
+        $this->add((int) $product->id, $v, $c, $today);
+    }
+
+    private static function key(string $ip, int $productId, int $variant, int $city, string $date): string
+    {
+        return 'tienda-agotado:' . sha1($ip) . ":{$productId}:{$variant}:{$city}:{$date}";
     }
 
     private function add(int $productId, int $variant, int $city, string $date): void
@@ -116,15 +142,12 @@ class StorefrontSoldOut
         return ProductVariant::where('product_id', $productId)->where('is_active', true)->pluck('id')->map(fn ($v) => (int) $v)->all();
     }
 
-    /** @return list<int> las ciudades con delivery del producto y, con las encomiendas prendidas, la de donde salen */
+    /** @return list<int> las ciudades con delivery del producto y, con las encomiendas prendidas, las de donde salen */
     private function places(int $productId, array $s): array
     {
         $ids = array_column(StorefrontCatalog::codCities($productId), 'id');
-        if (StorefrontCatalog::courierOn($s)) {
-            $ids[] = (int) $s['courier_origin_city_id'];
-        }
 
-        return array_values(array_unique(array_map('intval', $ids)));
+        return array_values(array_unique(array_map('intval', [...$ids, ...StorefrontCatalog::courierOrigins($s)])));
     }
 
     /** La oferta activa más chica (como StorefrontCatalog::config): con menos que eso, no hay nada que ofrecer. */

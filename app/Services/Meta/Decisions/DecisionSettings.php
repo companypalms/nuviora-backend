@@ -206,7 +206,9 @@ class DecisionSettings
     /** Se puede apagar sin publicar: los estados vuelven a quedar como estén. */
     public const SWITCHES = ['auto_statuses' => true,
         // .219: cada batch que llega a la banca queda «por revisar» para el dueño en «Tu día» (apagado: no sale nada)
-        'owner_review' => true];
+        'owner_review' => true,
+        // La checklist antes de entregar (PLAN-CALIDAD-DE-CREATIVOS, paso 4). Apagada: se entrega sin ella
+        'piece_checklist' => true];
 
     public function get(): array
     {

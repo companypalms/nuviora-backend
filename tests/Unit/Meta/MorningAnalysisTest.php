@@ -366,6 +366,11 @@ describe('.137: sin stock y la campaña sigue prendida', function () {
     });
 
     it('en liquidación no se repone: solo pausarla', function () use ($sinStock) {
+        // Nunca «Agotado» (22/12/2026): el Resto de Venezuela no tiene agencia ni pedidos esperando
+        $m = UrgentList::stockOut(9, $sinStock(['city' => 'Resto de Venezuela']), 'LOLI | RDV', 'Loli');
+        expect($m['steps'][0])->toBe('Si el stock llega pronto: mándalo a una ciudad que manda encomiendas y regístralo en Inventario.')
+            ->and($m['why'])->toContain('hoy no se le puede mandar a nadie del resto del país')->not->toContain('esperando stock');
+
         $m = UrgentList::stockOut(9, $sinStock(['liquidation' => true, 'budget' => null]), 'LOLI | CCS', 'Loli');
 
         expect($m['title'])->toBe('Se acabó el stock y la campaña sigue prendida: pausa la campaña')

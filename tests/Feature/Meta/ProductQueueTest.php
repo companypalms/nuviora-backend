@@ -380,7 +380,9 @@ describe('La misión semanal usa la cola', function () {
 describe('El editor líder ve toda la cola', function () {
     beforeEach(function () {
         Schema::table('creative_batches', fn ($t) => $t->string('source', 12)->nullable());
-        Schema::create('creative_batch_deliveries', function ($t) {
+        Schema::create('creative_batch_pieces', fn ($t) => [$t->id(), $t->unsignedBigInteger('creative_batch_id'), $t->unsignedInteger('position')->default(1),
+        $t->string('link', 1000)->nullable(), $t->unsignedBigInteger('file_id')->nullable(), $t->timestamps()]);
+    Schema::create('creative_batch_deliveries', function ($t) {
             $t->id();
             $t->unsignedBigInteger('creative_batch_id');
             $t->unsignedSmallInteger('version');

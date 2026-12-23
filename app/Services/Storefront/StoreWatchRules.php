@@ -138,19 +138,63 @@ final class StoreWatchRules
             && $now->getTimestamp() - $failingSince->getTimestamp() <= self::CONFIRM_MINUTES * 60;
     }
 
+    /** Si no abre ninguna de las que se revisan (con una sola no se puede saber si es la página o la tienda entera). */
+    public static function together(int $down, int $watched): bool
+    {
+        return $down > 1 && $down === $watched;
+    }
+
+    /** Lo técnico de una página que no abrió: el código, el título y, si la mandó a otra dirección, a cuál. */
+    public static function detail(int $status, string $body, string $url, string $final): string
+    {
+        $title = preg_match('#<title[^>]*>(.*?)</title>#is', $body, $m) ? trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($m[1])))) : '';
+
+        return implode(' · ', array_filter(["HTTP {$status}", $title !== '' ? '«' . mb_substr($title, 0, 80) . '»' : '',
+            $final !== '' && $final !== $url ? 'llegó a ' . preg_replace('/[?#].*$/', '', $final) : '']));
+    }
+
+    /** Qué mirar cuando fallan todas: lo mismo en la campanita y en «Tu día». */
+    private const TOGETHER = 'Cuando fallan todas, casi siempre es la tienda entera o la conexión, no cada página: abre una en tu teléfono.'
+        . ' Si te abre, espera a la próxima revisión (10 minutos) antes de apagar nada.';
+
     /**
-     * La campanita cuando una o varias landings dejan de abrir (en la hora de «Tu hora»).
+     * La campanita cuando una o varias landings dejan de abrir (en la hora de «Tu hora»), siempre con el motivo.
      *
      * @param list<array{product: string, reason: ?string}> $rows
+     * @param int $all cuántas se revisan, si no abre ninguna (0 = alguna abre)
      */
-    public static function downBell(array $rows, string $sinceHm, string $zoneLabel): string
+    public static function downBell(array $rows, string $sinceHm, string $zoneLabel, int $all = 0): string
     {
         $when = "desde las {$sinceHm} (hora de {$zoneLabel})";
-        if (count($rows) === 1) {
+        if (count($rows) === 1 && $all === 0) {
             return "La landing de {$rows[0]['product']} no abre {$when}: " . trim((string) $rows[0]['reason']) . ' Sus anuncios siguen gastando: revisa la tienda.';
         }
 
-        return 'No abren ' . count($rows) . " landings {$when}: " . self::join(array_column($rows, 'product')) . '. Sus anuncios siguen gastando: revisa la tienda.';
+        if ($all > 0) {
+            return "No abre ninguna de tus {$all} landings {$when}. " . self::why($rows) . ' ' . self::TOGETHER;
+        }
+
+        return 'No abren ' . count($rows) . " landings {$when}. " . self::why($rows) . ' Sus anuncios siguen gastando: revisa la tienda.';
+    }
+
+    /** «Comprimax y BuniCare: Respondió con error 503. DrainBlast: La página no existe…»: las que fallan por lo mismo, juntas. */
+    private static function why(array $rows): string
+    {
+        $byReason = [];
+        foreach ($rows as $r) {
+            $byReason[trim((string) $r['reason'])][] = $r['product'];
+        }
+
+        return implode(' ', array_map(fn (string $reason, array $products) => self::join(self::counted($products)) . ': ' . ($reason !== '' ? $reason : 'no se supo por qué.'),
+            array_map('strval', array_keys($byReason)), $byReason));
+    }
+
+    /** Un producto con varias landings sale una vez: «Comprimax (2 landings)». */
+    private static function counted(array $products): array
+    {
+        $times = array_count_values(array_map('strval', $products));
+
+        return array_map(fn (string $name, int $n) => $name . ($n > 1 ? " ({$n} landings)" : ''), array_map('strval', array_keys($times)), $times);
     }
 
     /** «40 min», «1 h», «1 h 20 min». */
@@ -195,7 +239,8 @@ final class StoreWatchRules
             ...array_map(fn (array $r) => ['label' => $name($r), 'value' => 'No abre',
                 'note' => trim((string) $r['reason']) . ' · desde ' . $since($r['since']) . ' · ' . $r['url']], $down),
             ...array_map(fn (array $r) => ['label' => $name($r), 'value' => 'Abre',
-                'note' => 'Sin abrir de ' . $local($r['from'])->format('G:i') . ' a ' . $local($r['to'])->format('G:i')], $recovered),
+                'note' => 'Sin abrir de ' . $local($r['from'])->format('G:i') . ' a ' . $local($r['to'])->format('G:i')
+                    . (($r['reason'] ?? null) ? ' · ' . $r['reason'] : '')], $recovered),
         ];
         $out['link'] = '/meta-ads/landings';
         $out['actions'] = [['label' => 'Ir a Landings', 'link' => '/meta-ads/landings']];
@@ -206,6 +251,11 @@ final class StoreWatchRules
             $out['details'] = ($one ? 'El sistema la abre cada 10 minutos y desde ' : 'El sistema las abre cada 10 minutos y desde ')
                 . $since($first) . " (hora de {$zoneLabel}) " . ($one ? 'no carga. Mientras no abra, sus anuncios' : 'no cargan. Mientras no abran, sus anuncios')
                 . ' gastan sin traer pedidos: revisa la tienda en Shopify y el dominio; si va a tardar, apaga sus campañas en Meta.';
+            if ($watch['together'] ?? false) {
+                $out['title'] = 'No abre ninguna de tus ' . count($down) . ' landings';
+                $out['details'] = 'El sistema las abre cada 10 minutos y desde ' . $since($first) . " (hora de {$zoneLabel}) no abre ninguna. " . self::TOGETHER
+                    . ' Si a ti tampoco te abre, revisa la tienda en Shopify y el dominio; si va a tardar, apaga sus campañas en Meta.';
+            }
             $out['lines'] = $lines;
 
             return;
@@ -220,7 +270,7 @@ final class StoreWatchRules
         $out['auto_done'] = true;
         // «cerca de»: las horas salen de una vuelta a la otra (cada 10 minutos)
         $out['auto_note'] = $one
-            ? 'Volvió a abrir a las ' . $local($last['to'])->format('G:i') . ' (estuvo cerca de ' . self::duration((int) $last['minutes']) . ' sin abrir).'
+            ? 'Volvió a abrir a las ' . $local($last['to'])->format('G:i') . ' (estuvo cerca de ' . self::duration((int) $last['minutes']) . ' sin abrir).' . (($last['reason'] ?? null) ? ' Motivo: ' . $last['reason'] : '')
             : 'Volvieron a abrir; la última, a las ' . $local($last['to'])->format('G:i') . '.';
         $out['lines'] = $one ? [] : $lines;
     }

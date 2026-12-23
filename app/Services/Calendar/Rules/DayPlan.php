@@ -50,6 +50,7 @@ final class DayPlan
         'ai_topic_brake' => ['priority' => 'alta', 'minutes' => 5], // la IA en WhatsApp, etapa E: un tema se apagó solo
         'store_chat_callbacks' => ['priority' => 'alta', 'minutes' => 10],
         'store_down' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: la landing que no abre
+        'courier_campaign' => ['priority' => 'alta', 'minutes' => 5], // nunca «Agotado»: la campaña del Resto de Venezuela sin nada que mandar
         'store_domain' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: el dominio por vencer
         'sin_stock_paid' => ['priority' => 'alta', 'minutes' => 10],
         'nuevo_con_vendedora' => ['priority' => 'alta', 'minutes' => 5], // .222

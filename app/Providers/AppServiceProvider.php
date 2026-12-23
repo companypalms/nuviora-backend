@@ -55,8 +55,26 @@ class AppServiceProvider extends ServiceProvider
                 \Illuminate\Cache\RateLimiting\Limit::perHour(\App\Services\StoreChat\StoreChatRules::IP_PER_HOUR)->by('ch' . $r->ip())->response($wait),
             ];
         });
+        // El formulario en 2 pasos (2A): la revisión antes de pagar (tienda/revisar), una por cada «CONTINUAR AL PAGO». Holgado
+        // como los demás (muchos teléfonos comparten la conexión); la respuesta la puede leer la tienda (checkBusy)
+        \Illuminate\Support\Facades\RateLimiter::for('tienda-revisar', function (\Illuminate\Http\Request $r) {
+            $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::checkBusy($request, $headers);
+
+            return [
+                \Illuminate\Cache\RateLimiting\Limit::perMinute(10)->by('rm' . $r->ip())->response($busy),
+                \Illuminate\Cache\RateLimiting\Limit::perHour(60)->by('rh' . $r->ip())->response($busy),
+            ];
+        });
         \Illuminate\Support\Facades\RateLimiter::for('tienda-pedidos', function (\Illuminate\Http\Request $r) {
             $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::busy($request, $headers);
+            // Píxel B (D2): el reenvío del mismo pedido (los reintentos de la página con mala señal) tiene su propio tope, holgado:
+            // si gastara el de 5 por minuto, la página caería en Releasit con el pedido ya hecho
+            if (($again = \App\Http\Controllers\StorefrontController::resendKey($r)) !== null) {
+                return [
+                    \Illuminate\Cache\RateLimiting\Limit::perMinute(30)->by('rm' . $again)->response($busy),
+                    \Illuminate\Cache\RateLimiting\Limit::perHour(120)->by('rh' . $again)->response($busy),
+                ];
+            }
 
             return [
                 \Illuminate\Cache\RateLimiting\Limit::perMinute(5)->by('m' . $r->ip())->response($busy),

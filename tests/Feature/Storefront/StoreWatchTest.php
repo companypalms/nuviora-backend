@@ -2,6 +2,7 @@
 
 use App\Models\CalendarDay;
 use App\Models\CalendarMark;
+use App\Models\LandingOutage;
 use App\Models\LandingWatch;
 use App\Models\Setting;
 use App\Models\StoreDomain;
@@ -27,12 +28,13 @@ use Tests\Support\TiendaBase;
 
 const VIGIA_COMPRIMAX = 'https://www.nuviora.shop/products/comprimax';
 const VIGIA_BUNICARE = 'https://www.nuviora.shop/products/bunicare';
+const VIGIA_DRAIN = 'https://www.nuviora.shop/products/drainblast';
 const VIGIA_CONTROL = 'https://www.google.com/generate_204';
 
 beforeEach(function () {
     TiendaBase::esquema();
     // Lo que contesta cada dirección: una lista, una respuesta por pedido (la última se repite)
-    $this->web = [VIGIA_COMPRIMAX => ['ok'], VIGIA_BUNICARE => ['ok'], VIGIA_CONTROL => [204]];
+    $this->web = [VIGIA_COMPRIMAX => ['ok'], VIGIA_BUNICARE => ['ok'], VIGIA_DRAIN => ['ok'], VIGIA_CONTROL => [204]];
     Http::preventStrayRequests();
     Http::fake(function (Request $request) {
         $url = preg_replace('/\?.*$/', '', $request->url());
@@ -189,18 +191,18 @@ describe('Abre y cae', function () {
         $t = vigiaTarea();
         expect($t['status'])->toBe('done')
             ->and($t['title'])->toBe('La landing de Comprimax volvió a abrir')
-            ->and($t['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir).');
+            ->and($t['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir). Motivo: Respondió con error 503.');
 
         // un fallo suelto después: «Tu día» sigue igual (ni pendiente ni otra hora)
         $this->web[VIGIA_COMPRIMAX] = [503];
         vigiaVuelta($this, '11:00');
         expect(LandingWatch::sole()->state)->toBe('failing')
-            ->and(vigiaTarea()['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir).');
+            ->and(vigiaTarea()['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir). Motivo: Respondió con error 503.');
         $this->web[VIGIA_COMPRIMAX] = ['ok'];
         vigiaVuelta($this, '11:10');
         expect(LandingWatch::sole()->recovered_at->format('H:i'))->toBe('10:10')
             ->and(LandingWatch::sole()->down_since->format('H:i'))->toBe('09:40')
-            ->and(vigiaTarea()['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir).')
+            ->and(vigiaTarea()['mark']['note'])->toBe('Volvió a abrir a las 10:10 (estuvo cerca de 30 min sin abrir). Motivo: Respondió con error 503.')
             ->and(vigiaAvisos($this->admin))->toHaveCount(1);
     });
 
@@ -349,10 +351,11 @@ describe('Reintento y página de control', function () {
 describe('Varias landings, anuncios apagados y el interruptor', function () {
     it('dos que caen en la misma vuelta: un solo aviso por Admin', function () {
         TiendaBase::anuncio('BuniCare', VIGIA_BUNICARE);
+        TiendaBase::anuncio('DrainBlast', VIGIA_DRAIN); // esta sí abre
         $this->web[VIGIA_COMPRIMAX] = [503];
         $this->web[VIGIA_BUNICARE] = [404];
         vigiaCae($this, '09:40');
-        expect(vigiaAvisos($this->admin))->toBe(['No abren 2 landings desde las 9:40 (hora de Venezuela): Comprimax y BuniCare. Sus anuncios siguen gastando: revisa la tienda.']);
+        expect(vigiaAvisos($this->admin))->toBe(['No abren 2 landings desde las 9:40 (hora de Venezuela). Comprimax: Respondió con error 503. BuniCare: La página no existe (error 404): ¿se borró el producto o cambió su dirección? Sus anuncios siguen gastando: revisa la tienda.']);
         expect(vigiaTarea()['title'])->toBe('2 landings no abren');
     });
 
@@ -409,6 +412,86 @@ describe('Varias landings, anuncios apagados y el interruptor', function () {
             ->assertSuccessful();
         TiendaBase::calendario([]);
         $this->artisan('tienda:vigilar')->expectsOutputToContain('Apagado')->assertSuccessful();
+    });
+});
+
+describe('El motivo de cada falla queda guardado (dueño, 22/12/2026)', function () {
+    it('desde el primer fallo hasta que vuelve a abrir, con cada motivo distinto y lo técnico', function () {
+        $this->web[VIGIA_COMPRIMAX] = [503];
+        vigiaVuelta($this, '09:40');
+        $o = LandingOutage::sole();
+        expect($o->failed_at->format('H:i'))->toBe('09:40')->and($o->confirmed_at)->toBeNull()->and($o->ended_at)->toBeNull()
+            ->and($o->reasons)->toBe([['at' => '2026-12-14 09:40:00', 'reason' => 'Respondió con error 503.', 'detail' => 'HTTP 503']]);
+
+        vigiaVuelta($this, '09:50');
+        $this->web[VIGIA_COMPRIMAX] = ['timeout'];
+        vigiaVuelta($this, '10:00');
+        $o = LandingOutage::sole();
+        expect($o->confirmed_at->format('H:i'))->toBe('09:50')
+            ->and($o->reason)->toBe('Tardó más de 15 segundos en responder.')
+            ->and(array_column($o->reasons, 'at'))->toBe(['2026-12-14 09:40:00', '2026-12-14 10:00:00'])
+            ->and($o->reasons[1]['detail'])->toBe('cURL error 28: Operation timed out after 15001 milliseconds');
+
+        $this->web[VIGIA_COMPRIMAX] = ['ok'];
+        vigiaVuelta($this, '10:10');
+        expect(LandingOutage::sole()->ended_at->format('H:i'))->toBe('10:10')
+            ->and(LandingOutage::sole()->reason)->toBe('Tardó más de 15 segundos en responder.')
+            ->and(LandingWatch::sole()->last_error)->toBeNull();
+    });
+
+    it('un tropiezo también queda, sin aviso; un primer fallo viejo empieza otra; anuncios apagados la cierran; a los 90 días se borra', function () {
+        $this->web[VIGIA_COMPRIMAX] = [503];
+        vigiaVuelta($this, '09:40');
+        vigiaVuelta($this, '11:00');
+        expect(LandingOutage::pluck('failed_at')->map->format('H:i')->all())->toBe(['09:40', '11:00'])
+            ->and(LandingOutage::whereNotNull('confirmed_at')->count())->toBe(0);
+
+        DB::table('meta_ads')->update(['effective_status' => 'PAUSED']);
+        vigiaVuelta($this, '11:10');
+        expect(LandingOutage::whereNull('ended_at')->count())->toBe(0);
+
+        $this->travelTo(CarbonImmutable::parse('2027-04-01 09:00:00'));
+        app(StoreWatch::class)->run(CarbonImmutable::now());
+        expect(LandingOutage::count())->toBe(0);
+    });
+
+    it('sin la tabla (el código llegó antes que su migración) el vigilante sigue igual', function () {
+        Illuminate\Support\Facades\Schema::drop('landing_outages');
+        $this->web[VIGIA_COMPRIMAX] = [503];
+        vigiaCae($this, '09:40');
+        $this->web[VIGIA_COMPRIMAX] = ['ok'];
+        vigiaVuelta($this, '10:00');
+        expect(vigiaAvisos($this->admin))->toHaveCount(1)
+            ->and(vigiaTarea()['mark']['note'])->toBe('Volvió a abrir a las 10:00 (estuvo cerca de 20 min sin abrir).');
+    });
+});
+
+describe('No abre ninguna (dueño, 22/12/2026)', function () {
+    it('si fallan todas, el aviso lo dice y manda a mirar la tienda, no cada página', function () {
+        TiendaBase::anuncio('BuniCare', VIGIA_BUNICARE);
+        $this->web[VIGIA_COMPRIMAX] = [403];
+        $this->web[VIGIA_BUNICARE] = [403];
+        vigiaCae($this, '09:40');
+        expect(vigiaAvisos($this->admin))->toBe(['No abre ninguna de tus 2 landings desde las 9:40 (hora de Venezuela). Comprimax y BuniCare: Respondió con error 403.'
+            . ' Cuando fallan todas, casi siempre es la tienda entera o la conexión, no cada página: abre una en tu teléfono.'
+            . ' Si te abre, espera a la próxima revisión (10 minutos) antes de apagar nada.']);
+        expect(vigiaTarea()['title'])->toBe('No abre ninguna de tus 2 landings')
+            ->and(vigiaTarea()['details'])->toContain('Si a ti tampoco te abre, revisa la tienda en Shopify');
+
+        // vuelve una: ya no son todas
+        $this->web[VIGIA_BUNICARE] = ['ok'];
+        vigiaVuelta($this, '10:00');
+        expect(vigiaTarea()['title'])->toBe('La landing de Comprimax no abre');
+    });
+
+    it('cae la que faltaba: ya no abre ninguna, aunque la otra se avisó antes', function () {
+        TiendaBase::anuncio('BuniCare', VIGIA_BUNICARE);
+        $this->web[VIGIA_COMPRIMAX] = [503];
+        vigiaCae($this, '09:40');
+        $this->web[VIGIA_BUNICARE] = [503];
+        vigiaCae($this, '10:00');
+        expect(vigiaAvisos($this->admin))->toHaveCount(2)
+            ->and(vigiaAvisos($this->admin)[1])->toStartWith('No abre ninguna de tus 2 landings');
     });
 });
 

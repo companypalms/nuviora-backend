@@ -3,8 +3,7 @@
 namespace App\Services\Payments;
 
 use App\Models\PaymentReceipt;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Storage;
+use App\Services\Ai\ImageReader;
 use RuntimeException;
 
 /**
@@ -15,8 +14,6 @@ use RuntimeException;
 class ReceiptReader
 {
     public const KINDS = ['pago_movil', 'transferencia', 'binance', 'zinli', 'zelle', 'paypal', 'efectivo', 'otro', 'ilegible'];
-
-    private const MIME = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
     /** Los datos con su propia confianza (Fran, 2026-10-09: "nivel de confianza de los campos"). */
     public const CONFIDENCE_FIELDS = ['monto', 'referencia', 'fecha', 'banco'];
@@ -144,77 +141,8 @@ TXT;
      */
     private function call(PaymentReceipt $receipt, string $instructions, string $prompt, string $name, array $schema, string $detail, ?string $model = null): array
     {
-        $key = config('services.openai.key');
-        if (!$key) {
-            throw new RuntimeException('Falta OPENAI_API_KEY en el .env.');
-        }
-
-        $disk = Storage::disk('public');
-        if (!$receipt->path || !$disk->exists($receipt->path)) {
-            throw new RuntimeException('No se encontró la imagen del comprobante.');
-        }
-        $mime = $disk->mimeType($receipt->path) ?: 'image/jpeg';
-        if (!in_array($mime, self::MIME, true)) {
-            throw new RuntimeException("Formato de imagen no soportado ({$mime}).");
-        }
-        $dataUrl = 'data:' . $mime . ';base64,' . base64_encode($disk->get($receipt->path));
-        $model ??= config('services.openai.receipt_model', 'gpt-6-luna');
-
-        $response = Http::withToken($key)
-            ->acceptJson()
-            ->timeout($this->timeout)
-            ->post('https://api.openai.com/v1/responses', [
-                'model' => $model,
-                'store' => false, // las fotos traen datos bancarios de los clientes
-                'reasoning' => ['effort' => 'none'],
-                'instructions' => $instructions,
-                'input' => [[
-                    'role' => 'user',
-                    'content' => [
-                        ['type' => 'input_text', 'text' => $prompt],
-                        ['type' => 'input_image', 'image_url' => $dataUrl, 'detail' => $detail],
-                    ],
-                ]],
-                'text' => ['format' => [
-                    'type' => 'json_schema',
-                    'name' => $name,
-                    'strict' => true,
-                    'schema' => $schema,
-                ]],
-            ]);
-
-        if ($response->failed()) {
-            $message = $response->json('error.message') ?? $response->body();
-            throw new RuntimeException('OpenAI respondió ' . $response->status() . ': ' . mb_strimwidth((string) $message, 0, 300));
-        }
-
-        $json = $response->json();
-        $text = null;
-        foreach ($json['output'] ?? [] as $item) {
-            if (($item['type'] ?? null) !== 'message') {
-                continue;
-            }
-            foreach ($item['content'] ?? [] as $content) {
-                if (($content['type'] ?? null) === 'refusal') {
-                    throw new RuntimeException('El modelo no quiso leer la imagen: ' . ($content['refusal'] ?? ''));
-                }
-                if (($content['type'] ?? null) === 'output_text') {
-                    $text = $content['text'];
-                }
-            }
-        }
-        $data = $text !== null ? json_decode($text, true) : null;
-        if (!is_array($data) || array_diff($schema['required'], array_keys($data))) {
-            throw new RuntimeException('Respuesta sin el formato esperado (estado ' . ($json['status'] ?? '?') . ').');
-        }
-
-        return [
-            'data' => $data,
-            'model' => $json['model'] ?? $model,
-            'response_id' => $json['id'] ?? null,
-            'input_tokens' => $json['usage']['input_tokens'] ?? null,
-            'output_tokens' => $json['usage']['output_tokens'] ?? null,
-        ];
+        return ImageReader::ask($receipt->path, $instructions, $prompt, $name, $schema, $detail,
+            $model ?? config('services.openai.receipt_model', 'gpt-6-luna'), $this->timeout, 'No se encontró la imagen del comprobante.');
     }
 
     /** JSON Schema estricto de la segunda lectura. */

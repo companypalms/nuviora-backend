@@ -95,8 +95,8 @@ class MetaQueueController extends Controller
     /** Aprobar (a la banca) o devolver con un comentario la entrega que espera revisión (paso 5a). Las del líder, solo aquí. */
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)
     {
-        $data = $request->validate(['approve' => 'required|boolean', 'comment' => 'nullable|string|max:2000']);
-        $work->review($batch, Auth::user(), (bool) $data['approve'], $data['comment'] ?? null);
+        $data = $request->validate(EditorWork::REVIEW_RULES);
+        $work->review($batch, Auth::user(), (bool) $data['approve'], $data['comment'] ?? null, $data['failures'] ?? null);
 
         return response()->json(['batch' => $this->presentOne($batch)]);
     }
@@ -404,6 +404,8 @@ class MetaQueueController extends Controller
                     'meta_names' => QueueRules::metaNames($b->number, $b->angle_code, $b->pieces->pluck('number')->all()),
                     'uploads' => \App\Services\Files\FileStore::on(), // .90
                 ] + EditorWork::fields($b, $who);
+
+                $out['pieces'] = EditorWork::withOrders($out['pieces'], $b, $out['angle_name']);
 
                 // .128: "Copiar encargo" dice lo mismo que lee el editor
                 return $out + ['brief' => QueueRules::brief(EditorWork::withoutAiTexts($out, $b))];

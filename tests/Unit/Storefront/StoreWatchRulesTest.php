@@ -104,8 +104,21 @@ describe('Los textos', function () {
         expect(StoreWatchRules::downBell([['product' => 'Comprimax', 'reason' => 'Respondió con error 503.']], '9:40', 'Venezuela'))
             ->toBe('La landing de Comprimax no abre desde las 9:40 (hora de Venezuela): Respondió con error 503. Sus anuncios siguen gastando: revisa la tienda.');
         expect(StoreWatchRules::downBell([['product' => 'Comprimax', 'reason' => 'x'], ['product' => 'BuniCare', 'reason' => 'y'], ['product' => 'DrainBlast', 'reason' => 'z']], '9:40', 'Venezuela'))
-            ->toBe('No abren 3 landings desde las 9:40 (hora de Venezuela): Comprimax, BuniCare y DrainBlast. Sus anuncios siguen gastando: revisa la tienda.');
+            ->toBe('No abren 3 landings desde las 9:40 (hora de Venezuela). Comprimax: x BuniCare: y DrainBlast: z Sus anuncios siguen gastando: revisa la tienda.');
+        expect(StoreWatchRules::downBell([['product' => 'Comprimax', 'reason' => 'x.'], ['product' => 'BuniCare', 'reason' => 'x.'], ['product' => 'DrainBlast', 'reason' => '']], '9:40', 'Venezuela'))
+            ->toContain('Comprimax y BuniCare: x. DrainBlast: no se supo por qué. Sus');
         expect(StoreWatchRules::downBell([['product' => 'Comprimax', 'reason' => 'x']], '13:40', 'Portugal'))->toContain('desde las 13:40 (hora de Portugal)');
+    });
+
+    it('un producto con dos landings sale una sola vez, con cuántas son', function () {
+        expect(StoreWatchRules::downBell([['product' => 'Comprimax', 'reason' => 'x.'], ['product' => 'BuniCare', 'reason' => 'x.'], ['product' => 'Comprimax', 'reason' => 'x.']], '9:40', 'Venezuela', 3))
+            ->toContain('Comprimax (2 landings) y BuniCare: x. Cuando');
+    });
+
+    it('todas a la vez, solo si son más de una; y lo técnico de la página', function () {
+        expect(StoreWatchRules::together(1, 1))->toBeFalse()->and(StoreWatchRules::together(2, 3))->toBeFalse()->and(StoreWatchRules::together(3, 3))->toBeTrue();
+        expect(StoreWatchRules::detail(403, "<title>Access\n denied</title>", 'https://a.shop/p', 'https://a.shop/p'))->toBe('HTTP 403 · «Access denied»')
+            ->and(StoreWatchRules::detail(200, '', 'https://a.shop/p', 'https://b.com/venta?x=1'))->toBe('HTTP 200 · llegó a https://b.com/venta');
     });
 
     it('la campanita del dominio', function () {

@@ -29,6 +29,12 @@ class Order extends Model
     ];
 
     /**
+     * El Delivery Express no viaja en ningún pedido convertido a datos (listas, tablero, avisos en vivo, n8n, app del repartidor):
+     * solo el Admin y el Gerente lo ven, en la ventana del pedido (OrderController::show; regla 16 de la tienda).
+     */
+    protected $hidden = ['express_fee'];
+
+    /**
      * .197: lo que una lista de órdenes ya leyó de una vez para esta orden (App\Services\Orders\OrderListData): su stock,
      * si ya se descontó, los WhatsApp sin leer, las tasas. Sin esto, cada dato se lee como siempre.
      */
@@ -229,6 +235,7 @@ class Order extends Model
         'prepaid_at',
         'courier_company',
         'courier_office',
+        'courier_from_city_id',  // la ciudad con delivery del cliente de una encomienda que salió de otra (cuenta ahí en los números)
         'courier_guide_photo',
         'courier_guide_at',
         'exchange_reason',      // .249: por qué cambia el cliente (App\Constants\ReturnReasons); solo en una orden de cambio

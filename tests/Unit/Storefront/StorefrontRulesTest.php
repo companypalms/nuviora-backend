@@ -2,6 +2,7 @@
 
 use App\Services\Orders\OrderSourceRules;
 use App\Services\Storefront\StorefrontKpis;
+use App\Services\Storefront\StorefrontOrders;
 use App\Services\Storefront\StorefrontRules;
 
 // .164 (dueño, 2026-11-19): nuestro formulario de pedido en la landing, igual al de Releasit (pago al recibir), con los
@@ -511,7 +512,7 @@ describe('La venta extra (2B)', function () {
         }
         expect(StorefrontRules::TEXTS['extra_box'])->toBe('(OPCIONAL) {titulo} por solo {precio}')
             ->and(StorefrontRules::TEXTS['extra_sum'])->toBe('Agregado')
-            ->and(StorefrontRules::TEXTS['error_extra'])->toBe('Se nos acaba de agotar {extra}. Lo quitamos de tu pedido: toca otra vez «CONFIRMAR PEDIDO».');
+            ->and(StorefrontRules::TEXTS['error_extra'])->toBe('{extra} ya no está disponible. Lo quitamos de tu pedido y de tu total: toca otra vez el botón para continuar.');
     });
 
     it('sameExtra(): es la que vio si coinciden las unidades y el precio (al centavo); una página que no lo manda, como antes', function () {
@@ -619,8 +620,8 @@ describe('Lo agotado se ve y se cuenta', function () {
 // Revisión en pantalla (16/12/2026): los textos de fábrica con sus tildes, y el aviso de la oferta cuando lo que falta es la talla
 describe('Revisión en pantalla: textos del formulario', function () {
     it('los de fábrica llevan sus tildes', function () {
-        expect(StorefrontRules::TEXTS['phone_label'])->toBe('Número de contacto')
-            ->and(StorefrontRules::TEXTS['address_placeholder'])->toBe('Urbanización, residencia, calle, etc.')
+        expect(StorefrontRules::TEXTS['phone_label'])->toBe('Tu WhatsApp')
+            ->and(StorefrontRules::TEXTS['address_placeholder'])->toBe('Urbanización, calle, casa o apto.')
             ->and(StorefrontRules::TEXTS['express_note'])->toBe('TU PEDIDO SE ENVIARÁ PRIMERO QUE TODOS LOS DEMÁS');
     });
 
@@ -631,5 +632,166 @@ describe('Revisión en pantalla: textos del formulario', function () {
                 ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/USD|\$|tasa|d[oó]lar/iu');
         }
         expect(StorefrontRules::texts(['offer_not_here_size' => 'No hay en {talla}'])['offer_not_here_size'])->toBe('No hay en {talla}');
+    });
+});
+
+// El formulario en 2 pasos (2B, dueño 21/12/2026): los textos de «Realiza tu pago», editables por producto
+describe('2B: los textos del formulario en 2 pasos', function () {
+    it('existen, caben en «Textos» (300 letras), solo en bolívares y sin prometer lo que no es', function () {
+        $keys = ['step_pay', 'continue_button', 'continue_note', 'continue_checking', 'back_button', 'pay_summary', 'pay_summary_where', 'pay_step_1',
+            'pay_step_2', 'pay_step_3', 'payer_phone_label', 'payer_phone_placeholder', 'payer_phone_same', 'error_payer_phone', 'error_receipt_file',
+            'pay_amount_changed', 'button_sending', 'pay_amount_moved', 'pay_receipt_kept', 'pay_maybe_sent', 'pay_back', 'receipt_ready', 'send_failed_paid',
+            'pay_not_now', 'pay_not_now_paid', 'pm_error', 'pm_retry'];
+        foreach ($keys as $k) {
+            expect(StorefrontRules::TEXTS)->toHaveKey($k)
+                ->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/USD|\$|tasa|d[oó]lar|\bIA\b|inteligencia|al instante|100 ?%|garantizad|certificad/iu');
+        }
+        expect(StorefrontRules::TEXTS['pay_summary'])->toContain('{oferta}')->toContain('{talla}')
+            ->and(StorefrontRules::TEXTS['pay_summary_where'])->toContain('{lugar}')
+            // el B3, como lo define su plan
+            ->and(StorefrontRules::TEXTS['pay_amount_changed'])->toBe('Tu comprobante es de {pagado} y tu pedido ahora suma {ahora}. No pagues dos veces: vuelve a lo que habías elegido o, si ya pagaste {ahora}, cambia la foto.')
+            ->and(StorefrontRules::TEXTS['pay_amount_moved'])->toContain('{antes}')->toContain('{ahora}')
+            ->and(StorefrontRules::TEXTS['pay_maybe_sent'])->toStartWith('Puede que tu pedido ya haya entrado')
+            // la frase de confianza no cambia (regla 62)
+            ->and(StorefrontRules::TEXTS['receipt_note'])->toBe('Nuestro equipo valida cada pago antes de enviar tu pedido.');
+    });
+});
+
+describe('El formulario por tienda: las otras tiendas', function () {
+    it('viene sin otras tiendas; las que hay se limpian como «Tu tienda», sin una tienda válida ni repetida, hasta 3', function () {
+        expect(StorefrontRules::settings([])['stores'])->toBe([])
+            ->and(StorefrontRules::settings([])['past_shops'])->toBe([])
+            ->and(StorefrontRules::settings(['stores' => 'x'])['stores'])->toBe([]);
+
+        $s = StorefrontRules::settings(['past_shops' => ['8', 8, 'x', 9], 'stores' => [
+            ['shop_id' => '5', 'product_ids' => ['8', 8, 'x'], 'pixel_id' => ' 2222222222 ', 'capi_token' => 'cifrada', 'capi_test_code' => 'TEST-5', 'otra' => 1],
+            ['product_ids' => [9]], 'x', ['shop_id' => 0],
+            ['shop_id' => 5, 'product_ids' => [10], 'pixel_id' => '3333333333'],
+            ['shop_id' => 6, 'pixel_id' => 'abc', 'capi_token' => ''],
+            ['shop_id' => 7], ['shop_id' => 8],
+        ]]);
+        expect($s['stores'])->toHaveCount(3)
+            ->and($s['stores'][0])->toBe(['shop_id' => 5, 'product_ids' => [8], 'pixel_id' => '2222222222', 'capi_token' => 'cifrada', 'capi_test_code' => 'TEST5'])
+            ->and($s['stores'][1])->toBe(['shop_id' => 6, 'product_ids' => [], 'pixel_id' => '', 'capi_token' => null, 'capi_test_code' => ''])
+            ->and($s['past_shops'])->toBe([8, 9]);
+    });
+});
+
+// Nunca «Agotado» (dueño, 22/12/2026; PLAN-FORMULARIO-NUNCA-AGOTADO, paso B)
+describe('nunca «Agotado»: la regla', function () {
+    /** Un lugar sin tallas con esas unidades; o con tallas (talla => unidades). */
+    $hay = fn (int|array $n) => is_array($n) ? ['all' => max(0, ...array_values($n)), 'sizes' => $n] : ['all' => $n, 'sizes' => []];
+
+    it('cada casilla de la tabla (ciudad 9; las encomiendas salen de la 1 y la 2)', function (?int $city, int $units, ?int $size, array $stock, array $origins, string $mode, ?int $from) use ($hay) {
+        expect(StorefrontRules::deliveryMode($city, $units, $size, array_map($hay, $stock), $origins))->toBe(['mode' => $mode, 'city' => $from]);
+    })->with([
+        'hay en su ciudad' => [9, 1, null, [9 => 1, 1 => 5, 2 => 5], [1, 2], 'home', 9],
+        'su ciudad también manda encomiendas: a domicilio' => [2, 1, null, [1 => 5, 2 => 1], [1, 2], 'home', 2],
+        'solo en otra: la de siempre primero, aunque la otra tenga más' => [9, 1, null, [9 => 0, 1 => 1, 2 => 50], [1, 2], 'courier', 1],
+        'la de siempre no alcanza para 2' => [9, 2, null, [9 => 1, 1 => 1, 2 => 2], [1, 2], 'courier', 2],
+        'solo donde no se mandan (la 3): como que no hay' => [9, 1, null, [9 => 0, 1 => 0, 2 => 0, 3 => 50], [1, 2], 'home_no_stock', 9],
+        'encomiendas apagadas' => [9, 1, null, [9 => 0, 1 => 50], [], 'home_no_stock', 9],
+        'no se sabe nada de ninguna' => [9, 1, null, [], [1, 2], 'home_no_stock', 9],
+        'resto del país, hay' => [null, 1, null, [1 => 0, 2 => 1], [1, 2], 'courier', 2],
+        'resto del país, no hay' => [null, 1, null, [1 => 0, 2 => 0], [1, 2], 'none', null],
+        'resto del país, encomiendas apagadas' => [null, 1, null, [1 => 9], [], 'none', null],
+        'su talla, en su ciudad' => [9, 1, 71, [9 => [70 => 0, 71 => 1]], [1, 2], 'home', 9],
+        'en su ciudad hay otra talla' => [9, 1, 71, [9 => [70 => 9, 71 => 0], 1 => [70 => 9, 71 => 0], 2 => [70 => 0, 71 => 1]], [1, 2], 'courier', 2],
+        'su talla en ninguna' => [9, 2, 71, [9 => [70 => 9, 71 => 1], 1 => [70 => 9, 71 => 1], 2 => [71 => 1]], [1, 2], 'home_no_stock', 9],
+        'sin elegir talla: la que más tenga' => [9, 2, null, [9 => [70 => 1, 71 => 1], 1 => [70 => 2, 71 => 0]], [1, 2], 'courier', 1],
+    ]);
+
+    it('de dónde sale: la de siempre; si no, la que tenga más de esa talla; si empatan, la primera; con la venta extra, primero la que tiene las dos', function () use ($hay) {
+        $stock = array_map($hay, [1 => 0, 2 => 3, 3 => 8, 4 => 8]);
+        expect(StorefrontRules::bestOrigin([1, 2, 3, 4], 1, null, $stock))->toBe(3)
+            ->and(StorefrontRules::bestOrigin([1, 2, 4, 3], 1, null, $stock))->toBe(4)
+            ->and(StorefrontRules::bestOrigin([1, 2], 4, null, $stock))->toBeNull()
+            ->and(StorefrontRules::bestOrigin([], 1, null, $stock))->toBeNull();
+
+        // cuenta su talla, no el producto
+        $sizes = array_map($hay, [1 => [70 => 0], 2 => [70 => 2, 71 => 50], 3 => [70 => 3, 71 => 0]]);
+        expect(StorefrontRules::bestOrigin([1, 2, 3], 1, 70, $sizes))->toBe(3)->and(StorefrontRules::bestOrigin([1, 2, 3], 1, 71, $sizes))->toBe(2);
+
+        // la venta extra: la de siempre tiene el principal, pero solo la 2 tiene las dos; si ninguna las tiene, como sin ella
+        $stock = array_map($hay, [1 => 5, 2 => 2, 3 => 9]);
+        expect(StorefrontRules::bestOrigin([1, 2, 3], 1, null, $stock, [1 => $hay(0), 2 => $hay(2)]))->toBe(2)
+            ->and(StorefrontRules::bestOrigin([1, 2, 3], 1, null, $stock, [1 => $hay(1), 2 => $hay(2)]))->toBe(1)
+            ->and(StorefrontRules::bestOrigin([1, 2, 3], 1, null, $stock, []))->toBe(1);
+    });
+
+    it('lo que ve la página de las encomiendas (lo más de cada talla) contesta lo mismo que mirar ciudad por ciudad', function () use ($hay) {
+        expect(StorefrontRules::mostStock([]))->toBe(['all' => 0, 'sizes' => []])->and(StorefrontRules::mostStock([null, $hay(2), $hay(5)]))->toBe(['all' => 5, 'sizes' => []]);
+        mt_srand(270);
+        for ($i = 0; $i < 300; $i++) {
+            $stock = [];
+            foreach ([1, 2, 3] as $id) {
+                $stock[$id] = $hay([70 => mt_rand(0, 3), 71 => mt_rand(0, 3)]);
+            }
+            foreach ([null, 70, 71] as $size) {
+                foreach ([1, 2, 3] as $units) {
+                    expect(StorefrontRules::canDeliver(StorefrontRules::mostStock($stock), $units, $size))->toBe(StorefrontRules::bestOrigin([1, 2, 3], $units, $size, $stock) !== null);
+                }
+            }
+        }
+    });
+
+    it('el estado de cada ciudad, sin mirar acentos ni mayúsculas; lo que no conoce, null', function () {
+        foreach (StorefrontRules::STATES as $state) {
+            expect(StorefrontRules::stateOf($state))->toBe($state)->and(StorefrontRules::stateOf('ESTADO ' . mb_strtoupper($state)))->toBe($state);
+        }
+        foreach (['Caracas' => 'Distrito Capital', 'VALENCIA' => 'Carabobo', 'Maracay' => 'Aragua', 'barquisimeto' => 'Lara', ' Maracaibo ' => 'Zulia', 'Mérida' => 'Mérida', 'tachira' => 'Táchira',
+            'San Cristóbal' => 'Táchira', 'Maturín' => 'Monagas', 'Edo. Bolivar' => 'Bolívar', 'Vargas' => 'La Guaira', 'Distrito  capital' => 'Distrito Capital',
+            'Bogotá' => null, '' => null, 'Resto de Venezuela' => null] as $name => $state) {
+            expect(StorefrontRules::stateOf($name))->toBe($state);
+        }
+        expect(StorefrontRules::STATES)->toHaveCount(24)->and(StorefrontRules::stateOf(null))->toBeNull();
+        // los mismos nombres que la lista de la página y la de las oficinas
+        preg_match('/var STATES = \[(.*?)\];/s', file_get_contents(__DIR__ . '/../../../resources/storefront/cargador.js'), $m);
+        preg_match_all("/'([^']+)'/", $m[1], $names);
+        expect($names[1])->toBe(StorefrontRules::STATES);
+    });
+
+    it('viene prendido y solo con la ciudad de siempre; las marcadas se limpian y la de siempre va primero', function () {
+        $s = StorefrontRules::settings([]);
+        expect($s['never_sold_out'])->toBeTrue()->and($s['courier_city_ids'])->toBe([]);
+        expect(StorefrontRules::settings(['courier_origin_city_id' => 4])['courier_city_ids'])->toBe([4])
+            ->and(StorefrontRules::settings(['courier_origin_city_id' => 4, 'courier_city_ids' => ['2', 4, 'x', 2, -1, 7]])['courier_city_ids'])->toBe([4, 2, 7])
+            ->and(StorefrontRules::settings(['never_sold_out' => false])['never_sold_out'])->toBeFalse();
+    });
+
+    it('sus textos caben, son solo en bolívares y no dicen que algo se agotó', function () {
+        foreach (StorefrontRules::NEVER_SOLD_OUT_TEXTS as $k) {
+            expect(StorefrontRules::TEXTS)->toHaveKey($k)->and(mb_strlen(StorefrontRules::TEXTS[$k]))->toBeLessThanOrEqual(300)
+                ->and(StorefrontRules::TEXTS[$k])->not->toMatch('/agot|stock|no hay|USD|\$|tasa|d[oó]lar|\bIA\b/iu');
+        }
+    });
+});
+
+// Los textos y las secuencias del formulario (dueño, 22/12/2026)
+describe('Los textos del formulario, revisados', function () {
+    it('la oficina es «oficina», la encomienda se paga «antes del envío» y ninguno promete plazos ni nombra la tasa', function () {
+        $textos = StorefrontRules::TEXTS;
+        foreach ($textos as $k => $texto) {
+            expect(mb_strlen($texto))->toBeLessThanOrEqual(300, $k)->and($texto)->not->toMatch('/agencia|en unos minutos|por adelantado|\btasa\b|\bUSD\b|\$/iu', $k);
+        }
+        foreach (['courier_notice', 'courier_city_notice', 'courier_changed_offer', 'courier_changed_size', 'pro_sub_courier'] as $k) {
+            expect($textos[$k])->toContain('Pagas tu pedido antes del envío.');
+        }
+        // sin comprobante no se dice que pagó; y lo que no cambia
+        expect($textos['send_contact_message_check'])->not->toMatch('/pagu|pago móvil|comprobante/iu')->toContain('{nombre}')->toContain('{entrega}')->toContain('{monto}')
+            ->and($textos['receipt_note'])->toBe('Nuestro equipo valida cada pago antes de enviar tu pedido.')
+            ->and($textos['pro_express_note'])->toBe('Tu pedido sale primero')
+            ->and($textos['delivery_wait'])->toBe('Dinos dónde quieres recibirlo y preparamos tu entrega.')
+            ->and(StorefrontOrders::LIMIT_PHONE)->toBe('Con este WhatsApp ya tenemos varios pedidos de hoy. Si quieres agregar otro, escríbenos en el chat de tu pedido y te ayudamos.')
+            ->and(StorefrontOrders::LIMIT_DAY)->toBe('En este momento no podemos recibir tu pedido. Inténtalo de nuevo más tarde, por favor.');
+    });
+
+    it('si el dueño cambió la línea de debajo del título, o la quitó, vale también antes de elegir el lugar', function () {
+        $t = StorefrontRules::texts(['pro_sub' => 'Envío gratis hoy']);
+        expect($t['pro_sub_start'])->toBe('Envío gratis hoy')->and($t['pro_sub_start_cities'])->toBe('Envío gratis hoy')
+            ->and(StorefrontRules::texts(['pro_sub' => ''])['pro_sub_start_cities'])->toBe('')
+            ->and(StorefrontRules::texts(['pro_sub' => 'X', 'pro_sub_start' => 'Mío'])['pro_sub_start'])->toBe('Mío')
+            ->and(StorefrontRules::texts([])['pro_sub_start'])->toBe('Envío gratis a toda Venezuela.');
     });
 });

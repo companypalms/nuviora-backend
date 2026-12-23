@@ -41,6 +41,7 @@ class OrderFinancial extends Model
         'cogs_is_provisional' => 'boolean',
         'delivery_cost' => 'float',
         'delivery_legacy_cost' => 'float',
+        'courier_cost' => 'float',
         'commission_seller' => 'float',
         'commission_upsell' => 'float',
         'commission_leader' => 'float',
@@ -59,6 +60,15 @@ class OrderFinancial extends Model
     public function netRevenue(): float
     {
         return round($this->revenue_main + $this->revenue_upsell - $this->revenue_refunded, 2);
+    }
+
+    /**
+     * Las carreras de la orden, con la comisión del repartidor propio: el delivery sin la parte de MRW o Zoom (courier_cost, que ya va
+     * dentro de delivery_cost).
+     */
+    public function tripsCost(): float
+    {
+        return round($this->delivery_cost - $this->courier_cost + $this->commission_deliverer, 2);
     }
 
     /** Todo lo que costó la orden, entregada o no (§5). */

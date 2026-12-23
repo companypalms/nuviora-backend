@@ -28,6 +28,9 @@
         ['− COGS', 'cogs', false, false],
         ['− Logística atribuible', 'logistics', false, false],
         ['− Delivery', 'delivery', false, false],
+        // «Delivery» abierto (un reporte guardado antes no lo trae, y sin encomiendas no hace falta)
+        ...(($c['courier'] ?? 0) > 0 ? [["\u{00A0}\u{00A0}Carreras", 'delivery_trips_cost', false, false], ["\u{00A0}\u{00A0}MRW y Zoom (" . $money($c['courier_real']) . ' real, ' . $money($c['courier_estimated']) . ' estimado)', 'courier', false, false]] : []),
+        ...(($c['delivery_extra'] ?? 0) > 0 ? [["\u{00A0}\u{00A0}De más en el promedio de carreras", 'delivery_extra', false, false]] : []),
         ['− Comisiones vendedoras', 'commission_sellers', false, false],
         ['− Comisión líderes', 'commission_leaders', false, false],
         ['− Publicidad', 'advertising', false, false],

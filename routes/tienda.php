@@ -12,6 +12,8 @@ Route::get('cargador.js', [StorefrontController::class, 'loader'])->middleware('
 Route::get('productos/{shopifyId}', [StorefrontController::class, 'config'])->whereNumber('shopifyId')->middleware('throttle:tienda-ver');
 Route::post('pedidos', [StorefrontController::class, 'order'])->middleware('throttle:tienda-pedidos');
 Route::post('eventos', [StorefrontController::class, 'events'])->middleware('throttle:tienda-ver');
+// El formulario en 2 pasos (2A): antes de mostrarle la cuenta, ¿su pedido entraría? (topes, apagado y stock, sin crear nada)
+Route::post('revisar', [StorefrontController::class, 'check'])->middleware('throttle:tienda-revisar');
 // .168: la cuenta de pago móvil para pagar por adelantado y las oficinas de MRW y Zoom
 Route::get('pago', [StorefrontController::class, 'account'])->middleware('throttle:tienda-ver');
 Route::get('oficinas', [StorefrontController::class, 'offices'])->middleware('throttle:tienda-ver');
