@@ -488,13 +488,18 @@ class WhatsappCrmController extends Controller
         $renderedBody = $request->body;
         $components   = [];
         $vars         = $request->vars ?? [];
+        $headerVars   = is_array($request->header_vars) ? $request->header_vars : null; // los del título, aparte (23/12/2026)
         $tpl          = null;
         $service      = new \App\Services\WhatsAppService();
 
         if ($request->filled('template_name')) {
             $tpl = \App\Models\WhatsappTemplate::where('name', $request->template_name)->first();
+            // El título largo se frena antes de crear el mensaje: Meta lo rechaza y el chat quedaba como contestado
+            if ($problem = \App\Models\WhatsappTemplate::headerProblem($tpl, is_array($vars) ? $vars : [], $headerVars)) {
+                return response()->json(['message' => $problem], 422);
+            }
             if ($tpl) {
-                $renderedBody = $tpl->render($vars);
+                $renderedBody = $tpl->render($vars, $headerVars);
             }
         }
 
@@ -511,7 +516,7 @@ class WhatsappCrmController extends Controller
         // Enviar via API de WhatsApp
         if ($request->filled('template_name')) {
             // .240 (whatsapp-14): armada igual que en el chat del pedido (WhatsappTemplate::sendComponents)
-            $components = \App\Models\WhatsappTemplate::sendComponents($tpl, is_array($vars) ? $vars : []);
+            $components = \App\Models\WhatsappTemplate::sendComponents($tpl, is_array($vars) ? $vars : [], $headerVars);
             $result = $service->sendTemplate($client->phone, $request->template_name, 'es', $components);
         } else {
             $result = $service->sendMessage($client->phone, $message->body);
