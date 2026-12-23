@@ -9,6 +9,7 @@ use App\Models\FinancialAuditLog;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\OrderCourierCost;
+use App\Models\OrderFinancial;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\Orders\CourierZone;
@@ -27,7 +28,8 @@ use InvalidArgumentException;
  * - «Corregido por el Admin» (o el Gerente): manda sobre todo lo demás; una foto nueva no lo cambia.
  * - «Estimado»: el promedio de esa empresa. Es lo que cuenta mientras se lee, si la IA falla o no hay clave, y si la lectura quedó
  *   «Por revisar» (reasons). Al entregarse, el promedio queda guardado con el pedido: cambiarlo después no lo toca.
- * OrderEconomics lo suma en delivery_cost, una sola vez, y guarda su parte en courier_cost.
+ * OrderEconomics lo suma en delivery_cost, una sola vez, y guarda su parte en courier_cost. Desde el 23/12/2026 (pregunta 120) también en
+ * el pedido que terminó sin entregarse, pero solo lo que cobraron de verdad (adds): ahí el promedio nunca cuenta.
  */
 class CourierCosts
 {
@@ -82,6 +84,21 @@ class CourierCosts
 
         return ['usd' => round(self::kept($row, $company) ?? $fee ?? 0.0, 2),
             'source' => $row?->status === OrderCourierCost::REVIEW ? self::IN_REVIEW : self::ESTIMATED];
+    }
+
+    /**
+     * Si lo del envío resta en la ganancia (PHP puro): la única regla, para OrderEconomics, la revisión de los números, el pedido y «Caja».
+     * Entregado: siempre, aunque sea el promedio. Cancelado o rechazado: solo lo que cobraron de verdad. Abierto: todavía no.
+     *
+     * @param string $outcome OrderEconomics::outcome()
+     */
+    public static function adds(string $outcome, string $source): bool
+    {
+        return match ($outcome) {
+            OrderFinancial::DELIVERED => true,
+            OrderFinancial::NOT_DELIVERED => in_array($source, self::REAL, true),
+            default => false,
+        };
     }
 
     /** El promedio con el que se entregó, el de esa empresa (null = no quedó guardado). */
@@ -423,14 +440,24 @@ class CourierCosts
     // ---------------------------------------------------------------------------------------------------------------
     // Lo que se ve en el pedido (solo Admin y Gerente)
 
-    /** Si lo del envío ya suma en los números: «yes» (entregada), «later» (todavía no) o «no» (no se entregó). */
-    public static function counts(Order $order): string
+    /** Cómo terminó el pedido, igual que en OrderEconomics::outcome(): la venta no reportada ya cobrada cuenta como entregada. */
+    public static function outcome(Order $order): string
     {
         $status = $order->status?->description;
 
         return match (true) {
-            $status === OrderStatus::ENTREGADO || $order->unreported_sale_at !== null => 'yes',
-            in_array($status, [OrderStatus::CANCELADO, OrderStatus::RECHAZADO], true) => 'no',
+            $status === OrderStatus::ENTREGADO || $order->unreported_sale_at !== null => OrderFinancial::DELIVERED,
+            in_array($status, [OrderStatus::CANCELADO, OrderStatus::RECHAZADO], true) => OrderFinancial::NOT_DELIVERED,
+            default => OrderFinancial::OPEN,
+        };
+    }
+
+    /** Lo mismo, para las pantallas: «yes» (entregado), «later» (no ha terminado) o «no» (no se entregó: resta solo lo que cobraron de verdad). */
+    public static function counts(Order $order): string
+    {
+        return match (self::outcome($order)) {
+            OrderFinancial::DELIVERED => 'yes',
+            OrderFinancial::NOT_DELIVERED => 'no',
             default => 'later',
         };
     }
@@ -455,6 +482,8 @@ class CourierCosts
             // sin promedio puesto y sin guía leída no hay ningún número: nunca se dice que costó $0
             'missing' => !$real && $fee === null && self::kept($row, $company) === null,
             'counts' => self::counts($order),
+            'adds' => self::adds(self::outcome($order), $value['source']),
+            'has_guide' => $order->courier_guide_photo !== null,
             'reading' => self::isReading($row),
             'note' => match (true) {
                 $real, $row === null => null,

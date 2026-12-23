@@ -404,11 +404,12 @@ describe('las guías', function () {
         expect(pagoGrupo()['usd'])->toBe(6)->and(pagoVer()['held'])->toBe([]);
     });
 
-    it('el pedido se canceló: igual se paga, la ganancia no cambia y dice cuánto es', function () {
+    it('el pedido se canceló: ya resta en la ganancia, y pagarlo no la cambia otra vez', function () {
         pagoSinPublicidad();
         pagoPedido(101, pagoUsd(6, '5550101'));
         DB::table('orders')->where('id', 101)->update(['status_id' => PedidosBase::estado('Cancelado'), 'delivered_at' => null]);
         $antes = pagoGanancia();
+        expect($antes['pyg']['company']['courier'])->toBe(6.0)->and($antes['pyg']['company']['contribution'])->toBe(-6.0);
         expect(pagoGrupo()['not_delivered_usd'])->toBe(6)->and(pagoGrupo()['guides'][0]['counts'])->toBe('no');
         pagar(['order_ids' => [101], 'expected_amount' => 6, 'financial_account_id' => $this->caja])->assertCreated();
         expect(pagoGanancia())->toEqual($antes)->and(pagoSaldo($this->caja))->toBe(-6.0);
@@ -421,6 +422,14 @@ describe('las guías', function () {
         DB::table('orders')->whereIn('id', [102, 104])->update(['courier_shipment' => false]);
         $r = pagoVer();
         expect(array_column($r['changed'][0]['review'], 'order_id'))->toBe([102])->and($r['groups'])->toBe([])->and(pagoSaldo())->toBe(6400.0);
+    });
+
+    it('detenida y sin entregar: dice lo que cuenta en la ganancia solo si es lo que cobraron de verdad', function () {
+        $o = pagoPedido(101, pagoUsd(6, '5550101'));
+        pagoFoto($o, pagoUsd(7, '7770101'));
+        pagoPedido(105, PAGO_SIN_PRECIO);
+        DB::table('orders')->update(['status_id' => PedidosBase::estado('Rechazado'), 'delivered_at' => null]);
+        expect(pagoDetenida(101)['profit_usd'])->toBe(7)->and(pagoDetenida(105)['profit_usd'])->toBeNull();
     });
 
     it('las de antes del inicio no salen, ni aunque después les cambien la foto', function () {

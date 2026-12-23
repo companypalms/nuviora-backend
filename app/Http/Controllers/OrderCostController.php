@@ -47,8 +47,8 @@ class OrderCostController extends Controller
 
         return response()->json(['status' => true, 'message' => match (CourierCosts::counts($order)) {
             'yes' => 'Guardado. El pedido ya cuenta con ese monto.',
-            'later' => 'Guardado. Se suma cuando el pedido se entregue.',
-            'no' => 'Guardado. No se suma, porque el pedido no se entregó.',
+            'later' => 'Guardado. Se suma cuando el pedido termine, se entregue o no.',
+            'no' => 'Guardado. Se suma aunque el pedido no se entregó: ya lo cobraron.',
         }, 'data' => $this->data($order->fresh())]);
     }
 

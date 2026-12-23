@@ -103,7 +103,7 @@ class NumbersCheck
             $c('revenue_money', 'Lo vendido (Dinero)', 'money', $money['revenue'], $raw['revenue_all'], 'Lo mismo, contando también los cambios.'),
             $c('product', 'Costo del producto', 'money', $money['product'], $freshProduct, 'Cada pedido calculado de nuevo ahora, con sus lotes y la última compra registrada.'),
             $c('commissions', 'Comisiones', 'money', $money['commissions'], $commissions, 'Las comisiones guardadas de cada pedido entregado y la parte de la líder.'),
-            $c('shipping', 'Envíos', 'money', $money['shipping'], $shipping, 'Cada carrera con su costo aprobado o el de su ruta, lo de antes de las carreras y el repartidor propio.'),
+            $c('shipping', 'Envíos', 'money', $money['shipping'], $shipping, 'Cada carrera con su costo aprobado o el de su ruta, lo de antes de las carreras, el repartidor propio y lo que cobró MRW o Zoom.'),
             $c('ads', 'Publicidad', 'money', $money['ads'], $ads, 'Todo lo gastado en Meta esos días, campaña por campaña.'),
             $c('expenses', 'Gastos', 'money', $money['expenses'], $expenses, 'El libro de gastos y la mercancía dada de baja de todo el período, de una vez.'),
             $c('profit', 'Ganancia', 'money', $money['profit'], $profit, 'Lo vendido menos todo lo anterior, con los números de este segundo camino.'),

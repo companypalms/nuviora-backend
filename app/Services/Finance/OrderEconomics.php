@@ -37,7 +37,7 @@ use Illuminate\Support\Facades\DB;
  * - `.174` (dueño, 2026-11-21): toda encomienda cuenta en la zona "Resto de Venezuela" (city_id de los números; la orden
  *   sigue en su ciudad de origen para operar) y lo que cobra MRW o Zoom va en su delivery_cost.
  * - Lo que cobra MRW o Zoom (dueño, 2026-12-22): lo leído de la guía o lo corregido; si no, el promedio de su empresa, que queda
- *   guardado al entregarse (CourierCosts). courier_cost dice qué parte de delivery_cost es, sin sumarla otra vez.
+ *   guardado al entregarse (CourierCosts). La que no se entregó resta solo lo que cobraron de verdad (23/12/2026). courier_cost dice qué parte de delivery_cost es, sin sumarla otra vez.
  */
 class OrderEconomics
 {
@@ -375,11 +375,12 @@ class OrderEconomics
         // §3 y §5: la entregada cuenta sus costos el día de la entrega; la que no, el día de su última carrera
         $lastTrip = collect([$trips->max('trip_date'), $legacyEarnings->max('earning_date')])->filter()->max();
 
-        // Lo que cobró MRW o Zoom: solo de una encomienda entregada
-        $courier = $o->courier_shipment && $delivered
+        // Lo que cobró MRW o Zoom: de la encomienda entregada y, si no se entregó, solo lo que cobraron de verdad (CourierCosts::adds)
+        $courier = $o->courier_shipment
             ? CourierCosts::value($this->courierRows[$o->id] ?? null, $this->courierFeeOf($o->courier_company ?? null), $o->courier_company ?? null)
             : ['usd' => null, 'source' => null];
-        $courierCost = CourierZone::fee((bool) $o->courier_shipment, $delivered, $courier['usd']);
+        $courierAdds = $courier['source'] !== null && CourierCosts::adds($outcome, $courier['source']);
+        $courierCost = CourierZone::fee((bool) $o->courier_shipment, $courierAdds, $courier['usd']);
 
         $sum = fn (string $role) => $delivered ? round($earnings->where('role_type', $role)->sum(fn ($e) => (float) $e->amount_usd), 2) : 0.0;
 
@@ -410,7 +411,7 @@ class OrderEconomics
             'cogs_missing_lines' => $cogs['missing'],
             'delivery_cost' => round($delivery + $legacy + $courierCost, 2),
             'courier_cost' => $courierCost,          // ya va dentro de delivery_cost
-            'courier_cost_source' => $courier['source'],
+            'courier_cost_source' => $courierAdds ? $courier['source'] : null,
             'delivery_trips' => $trips->count() + $legacyTrips,
             'delivery_final_trips' => $final + $legacyTrips, // lo pagado antes del Módulo 3 también es definitivo
             'delivery_missing_trips' => $noCost,

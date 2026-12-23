@@ -81,7 +81,7 @@ final class MoneyRules
         'revenue' => ['label' => 'Vendido', 'help' => 'Lo que suman los pedidos entregados de este período, con sus upsells, menos lo que se le devolvió al cliente.'],
         'product' => ['label' => 'Producto', 'help' => 'Lo que te costó la mercancía que se entregó, con lo que costó llevarla entre almacenes.'],
         'commissions' => ['label' => 'Comisiones', 'help' => 'Comisiones de las vendedoras, de los upsells y de las líderes por esas ventas.'],
-        'shipping' => ['label' => 'Envío', 'help' => 'Lo que se paga a agencias y repartidores por llevar los pedidos de este período, también por las entregas que fallaron. Si una carrera no tiene cierre aprobado, se usa su costo estimado.'],
+        'shipping' => ['label' => 'Envío', 'help' => 'Lo que se paga a agencias y repartidores por llevar los pedidos de este período, y lo que cobró MRW o Zoom por las encomiendas; también por las entregas que fallaron. Si una carrera no tiene cierre aprobado, se usa su costo estimado.'],
         'ads' => ['label' => 'Publicidad', 'help' => 'Lo gastado en Meta en esos días.'],
         'expenses' => ['label' => 'Gastos', 'help' => 'Gastos fijos repartidos por día (alquiler, sueldos, herramientas…), gastos puntuales con fecha en esos días y mercancía dada de baja.'],
         'profit' => ['label' => 'Ganancia', 'help' => 'Lo que queda: vendido menos todo lo anterior.'],

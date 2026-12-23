@@ -299,13 +299,13 @@ describe('lo que encontró la revisión', function () {
         expect(CourierZone::feeMissing())->toBeFalse();
     });
 
-    it('en un pedido que no se entregó dice que no se suma', function (string $estado, string $cuenta, string $mensaje) {
+    it('al corregir, dice cuándo suma según cómo terminó el pedido', function (string $estado, string $cuenta, string $mensaje) {
         $o = PedidosBase::pedidoEn($estado, ['courier_shipment' => true, 'courier_company' => 'MRW', 'city_id' => 103, 'agency_id' => 5]);
         Sanctum::actingAs($this->admin);
         $this->getJson("/api/orders/{$o->id}/costs")->assertJsonPath('data.courier.counts', $cuenta);
         $r = $this->putJson("/api/orders/{$o->id}/courier-cost", ['amount' => 6, 'currency' => 'USD', 'reason' => 'motivo'])->assertOk();
         expect($r->json('message'))->toContain($mensaje);
-    })->with([['Rechazado', 'no', 'No se suma'], ['En ruta', 'later', 'cuando el pedido se entregue'], ['Entregado', 'yes', 'ya cuenta']]);
+    })->with([['Rechazado', 'no', 'aunque el pedido no se entregó'], ['Cancelado', 'no', 'aunque el pedido no se entregó'], ['En ruta', 'later', 'se entregue o no'], ['Entregado', 'yes', 'ya cuenta']]);
 
     it('sin clave, el pedido dice que la lectura está apagada', function () {
         config(['services.openai.key' => null]);
@@ -313,6 +313,73 @@ describe('lo que encontró la revisión', function () {
         CostosBase::subir($this, $o);
         Sanctum::actingAs($this->gerente);
         $this->getJson("/api/orders/{$o->id}/costs")->assertJsonPath('data.courier.note', 'La lectura automática de guías está apagada.');
+    });
+});
+
+// Dueño, 23/12/2026 (pregunta 120; FICHA-CINCO-ARREGLOS-DE-DINERO, versión B): lo que cobró MRW o Zoom resta aunque el pedido no se entregue
+describe('el pedido que no se entregó', function () {
+    /** Una encomienda que terminó así, sin entregarse, con su guía (null = sin foto). */
+    function costoNoEntregado(string $estado, ?array $lectura): App\Models\Order
+    {
+        $o = PedidosBase::pedidoEn('En ruta', ['courier_shipment' => true, 'courier_company' => 'MRW', 'city_id' => 103, 'agency_id' => 5, 'was_shipped' => true]);
+        PedidosBase::linea($o, 50);
+        if ($lectura !== null) {
+            CostosBase::openAi(CostosBase::lectura($lectura));
+            CostosBase::subir(test(), $o)->assertOk(); // la foto se sube mientras va en camino
+        }
+        DB::table('orders')->where('id', $o->id)->update(['status_id' => PedidosBase::estado($estado)]);
+
+        return $o->fresh();
+    }
+
+    it('con la guía leída resta lo que cobraron, y nada más: ni venta, ni producto', function (string $estado) {
+        $o = costoNoEntregado($estado, []);
+        expect(costoCuenta($o))->toBe([6.5, 'guide', 6.5]);
+        $f = CostosBase::numeros($o);
+        expect([(float) $f->revenue_main, (float) $f->cogs_main, $f->outcome, $f->created_date])->toBe([0.0, 0.0, 'not_delivered', '2026-12-22']);
+        Sanctum::actingAs($this->admin);
+        $this->getJson("/api/orders/{$o->id}/costs")->assertJsonPath('data.courier.adds', true)->assertJsonPath('data.courier.counts', 'no')
+            ->assertJsonPath('data.courier.has_guide', true)->assertJsonPath('data.profit.courier', 6.5)->assertJsonPath('data.profit.result', -6.5);
+    })->with(['Rechazado', 'Cancelado']);
+
+    it('corregida resta lo corregido, y en $0 no resta', function () {
+        $o = costoNoEntregado('Rechazado', null);
+        costoCorregir($o, 5);
+        expect(costoCuenta($o))->toBe([5.0, 'corrected', 5.0]);
+        costoCorregir($o, 0);
+        expect(costoCuenta($o))->toBe([0.0, 'corrected', 0.0]);
+    });
+
+    it('dos guías, corregido con la suma: resta la suma, una vez', function () {
+        CostosBase::openAi(CostosBase::lectura(), CostosBase::lectura(['numero_guia' => 'MRW-777', 'monto' => 7, 'monto_tal_cual' => '$ 7,00']));
+        $o = costoNoEntregado('Rechazado', null);
+        CostosBase::subir($this, $o)->assertOk();
+        CostosBase::subir($this, $o)->assertOk();
+        costoCorregir($o, 13.5);
+        expect(costoCuenta($o))->toBe([13.5, 'corrected', 13.5]);
+    });
+
+    it('si no se sabe cuánto cobraron no resta nada, y nunca cuenta el promedio', function (?array $lectura, bool $foto) {
+        $o = costoNoEntregado('Rechazado', $lectura);
+        expect(costoCuenta($o))->toBe([0.0, null, 0.0]);
+        Sanctum::actingAs($this->admin);
+        $this->getJson("/api/orders/{$o->id}/costs")->assertJsonPath('data.courier.adds', false)->assertJsonPath('data.courier.has_guide', $foto)
+            ->assertJsonPath('data.profit.courier', 0)->assertJsonPath('data.profit.courier_source', null);
+    })->with(['sin foto' => [null, false], 'por revisar' => [['empresa' => 'Zoom'], true]]);
+
+    it('mientras está en camino no suma; al rechazarse sí, y si se entrega sigue igual', function () {
+        $o = costoNoEntregado('En ruta', []);
+        expect(costoCuenta($o))->toBe([0.0, null, 0.0]);
+        DB::table('orders')->where('id', $o->id)->update(['status_id' => PedidosBase::estado('Rechazado')]);
+        expect(costoCuenta($o))->toBe([6.5, 'guide', 6.5]);
+        DB::table('orders')->where('id', $o->id)->update(['status_id' => PedidosBase::estado('Entregado'), 'delivered_at' => now()]);
+        expect(costoCuenta($o))->toBe([6.5, 'guide', 6.5]);
+    });
+
+    it('si ya no es una encomienda, lo leído no resta', function () {
+        $o = costoNoEntregado('Rechazado', []);
+        DB::table('orders')->where('id', $o->id)->update(['courier_shipment' => false]);
+        expect(costoCuenta($o))->toBe([0.0, null, 0.0]);
     });
 });
 
