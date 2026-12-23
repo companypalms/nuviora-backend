@@ -40,7 +40,7 @@ class OrderCostController extends Controller
             'reason.*' => 'Escribe por qué lo corriges (hasta 255 letras).',
         ]);
         try {
-            $this->costs->correct($order, (float) $data['amount'], $data['currency'], trim($data['reason']), Auth::user());
+            $row = $this->costs->correct($order, (float) $data['amount'], $data['currency'], trim($data['reason']), Auth::user());
         } catch (InvalidArgumentException $e) {
             return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
         }
@@ -48,7 +48,7 @@ class OrderCostController extends Controller
         return response()->json(['status' => true, 'message' => match (CourierCosts::counts($order)) {
             'yes' => 'Guardado. El pedido ya cuenta con ese monto.',
             'later' => 'Guardado. Se suma cuando el pedido termine, se entregue o no.',
-            'no' => 'Guardado. Se suma aunque el pedido no se entregó: ya lo cobraron.',
+            'no' => (float) $row->amount_usd > 0 ? 'Guardado. Se suma aunque el pedido no se entregó: ya lo cobraron.' : 'Guardado. Este pedido no suma nada de envío.',
         }, 'data' => $this->data($order->fresh())]);
     }
 

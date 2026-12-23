@@ -13,7 +13,8 @@ use App\Services\Storefront\StorefrontCatalog;
  *   había: cuenta en la suya, cuya campaña la trajo (dueño, 22/12/2026: «cuéntalas en la ciudad del cliente»). Se siguen despachando desde su ciudad de origen (agencia, stock y motorizado: igual);
  * - su stock es el de la ciudad de donde salen las encomiendas (o, con «Nunca decir «Agotado»», el de todas las que tienen «Puede
  *   mandar encomiendas»: dueño, 22/12/2026);
- * - lo que cobra MRW o Zoom por envío (un promedio que pone el dueño) es un costo de cada encomienda despachada.
+ * - lo que cobra MRW o Zoom por envío (un promedio que pone el dueño) es un costo de cada encomienda entregada mientras no se sepa cuánto
+ *   cobraron de verdad; en la que no se entregó nunca cuenta (CourierCosts::adds).
  * No tiene agencias y no sale en las listas para operar (City::operational()).
  */
 final class CourierZone

@@ -346,8 +346,12 @@ describe('el pedido que no se entregó', function () {
         $o = costoNoEntregado('Rechazado', null);
         costoCorregir($o, 5);
         expect(costoCuenta($o))->toBe([5.0, 'corrected', 5.0]);
-        costoCorregir($o, 0);
-        expect(costoCuenta($o))->toBe([0.0, 'corrected', 0.0]);
+        Sanctum::actingAs($this->admin);
+        $r = $this->putJson("/api/orders/{$o->id}/courier-cost", ['amount' => 0, 'currency' => 'USD', 'reason' => 'Fue un solo cobro'])->assertOk();
+        expect(costoCuenta($o))->toBe([0.0, 'corrected', 0.0])->and($r->json('message'))->toBe('Guardado. Este pedido no suma nada de envío.')
+            // el historial no dice que antes contaba el promedio: no se sabía
+            ->and(array_column($r->json('data.courier.history'), 'before_usd'))->toEqual([5, null])
+            ->and(DB::table('order_activity_logs')->where('order_id', $o->id)->where('action', 'courier_cost_corrected')->orderBy('id')->value('description'))->toContain('(antes, no se sabía)');
     });
 
     it('dos guías, corregido con la suma: resta la suma, una vez', function () {

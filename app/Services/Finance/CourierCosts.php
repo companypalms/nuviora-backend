@@ -413,7 +413,11 @@ class CourierCosts
         $row = DB::transaction(function () use ($order, $amount, $currency, $reason, $user, $role) {
             $row = OrderCourierCost::where('order_id', $order->id)->lockForUpdate()->firstOrFail();
             $before = self::value($row, CourierZone::feeUsd($order->courier_company), $order->courier_company);
-            $beforeLabel = self::label($before['source'], $row->corrected_role);
+            $beforeText = self::money($before['usd']) . ', ' . lcfirst(self::label($before['source'], $row->corrected_role));
+            if (self::outcome($order) === OrderFinancial::NOT_DELIVERED && !self::adds(OrderFinancial::NOT_DELIVERED, $before['source'])) {
+                $before['usd'] = null; // sin entregarse, el promedio no contaba: antes no se sabía
+                $beforeText = 'no se sabía';
+            }
             $rate = $currency === 'VES' ? self::rateFor($row, $order) : null;
             $usd = self::usd($amount, $currency, $rate);
             if ($usd === null) {
@@ -427,8 +431,8 @@ class CourierCosts
             FinancialAuditLog::record('courier_cost_corrected', 'order', $order->id, $before,
                 ['usd' => $usd, 'source' => self::CORRECTED, 'amount' => round($amount, 2), 'currency' => $currency, 'rate' => $rate], $reason, $user->id);
             OrderActivityLog::create(['order_id' => $order->id, 'user_id' => $user->id, 'action' => 'courier_cost_corrected',
-                'description' => 'Corrigió lo que cobró ' . ($order->courier_company ?: 'MRW o Zoom') . ': ' . self::money($usd) . ' (antes, ' . self::money($before['usd'])
-                    . ', ' . lcfirst($beforeLabel) . "). Motivo: {$reason}"]);
+                'description' => 'Corrigió lo que cobró ' . ($order->courier_company ?: 'MRW o Zoom') . ': ' . self::money($usd) . ' (antes, ' . $beforeText
+                    . "). Motivo: {$reason}"]);
 
             return $row;
         });
@@ -503,7 +507,7 @@ class CourierCosts
             'photo_changed' => $corrected && $order->courier_guide_photo !== null && $row->photo !== $order->courier_guide_photo,
             'history' => FinancialAuditLog::with('user:id,names')->where('action', 'courier_cost_corrected')->where('subject_type', 'order')
                 ->where('subject_id', $order->id)->orderByDesc('id')->limit(20)->get()->map(fn (FinancialAuditLog $l) => [
-                    'at' => $l->created_at?->format('Y-m-d H:i'), 'user' => $l->user?->names, 'before_usd' => (float) ($l->before['usd'] ?? 0),
+                    'at' => $l->created_at?->format('Y-m-d H:i'), 'user' => $l->user?->names, 'before_usd' => isset($l->before['usd']) ? (float) $l->before['usd'] : null,
                     'after_usd' => (float) ($l->after['usd'] ?? 0), 'reason' => $l->reason])->all(),
         ];
     }
