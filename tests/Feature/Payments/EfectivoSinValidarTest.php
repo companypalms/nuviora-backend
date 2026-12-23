@@ -422,6 +422,11 @@ describe('regla 106: un pedido solo en dólares y/o bolívares en efectivo no te
         entregarEsv($this, $order)->assertOk();
     });
 
+    it('la nota «antes/ahora» dice los euros en euros', function () {
+        expect(App\Services\Payments\ReceiptChecker::paymentsText([['method' => 'EUROS_EFECTIVO', 'amount' => 25], ['method' => 'DOLARES_EFECTIVO', 'amount' => 15]]))
+            ->toBe('Euros efectivo €25,00 + Dólares efectivo $15,00');
+    });
+
     it('el truco sin aprobación: efectivo con una foto cualquiera y después pago móvil: vuelve a frenar y a la cola (truco 2)', function () {
         $order = efectivoEsv(['DOLARES_EFECTIVO' => 20]);
         $check = CB::revision($order, 'fail', [CB::aviso('kind', 'La imagen no parece un comprobante de pago ni una foto de billetes.', 'fail')], ['kind' => 'otro']);
@@ -814,7 +819,8 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
         Sanctum::actingAs($this->gigi);
         $order = ($this->web)();
         foreach ([[['method' => 'PAGOMOVIL', 'amount' => 20]], [['method' => 'ZELLE', 'amount' => 20]],
-            [['method' => 'PAGOMOVIL', 'amount' => 15], ['method' => 'DOLARES_EFECTIVO', 'amount' => 5]]] as $payments) {
+            [['method' => 'PAGOMOVIL', 'amount' => 15], ['method' => 'DOLARES_EFECTIVO', 'amount' => 5]],
+            [['method' => 'PAGOMOVIL', 'amount' => 15], ['method' => 'EUROS_EFECTIVO', 'amount' => 5]]] as $payments) {
             ($this->pagar)($order, $payments)->assertOk();
             expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
         }

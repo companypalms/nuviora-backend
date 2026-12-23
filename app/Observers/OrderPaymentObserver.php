@@ -18,10 +18,16 @@ class OrderPaymentObserver
             'order_id' => $orderPayment->order_id,
             'user_id' => auth()->id(),
             'action' => 'payment_added',
-            'description' => "Se añadió un pago de {$orderPayment->amount} {$orderPayment->order->currency} con el método '{$orderPayment->method}'",
+            'description' => "Se añadió un pago de {$orderPayment->amount} {$this->currency($orderPayment)} con el método '{$orderPayment->method}'",
             'properties' => $orderPayment->toArray()
         ]);
         $this->guardInTransit($orderPayment, 'agregó', "{$orderPayment->method} {$orderPayment->amount}");
+    }
+
+    /** Lo pagado en «Euros efectivo» son euros, no la moneda del pedido (secciones/dinero › regla 109). */
+    private function currency(OrderPayment $orderPayment): string
+    {
+        return $orderPayment->method === 'EUROS_EFECTIVO' ? 'EUR' : (string) $orderPayment->order->currency;
     }
 
     public function updated(OrderPayment $orderPayment): void
@@ -61,7 +67,7 @@ class OrderPaymentObserver
             'order_id' => $orderPayment->order_id,
             'user_id' => auth()->id(),
             'action' => 'payment_removed',
-            'description' => "Se eliminó el pago de {$orderPayment->amount} {$orderPayment->order->currency} con el método '{$orderPayment->method}'",
+            'description' => "Se eliminó el pago de {$orderPayment->amount} {$this->currency($orderPayment)} con el método '{$orderPayment->method}'",
             'properties' => $orderPayment->toArray()
         ]);
         $this->guardInTransit($orderPayment, 'quitó', "{$orderPayment->method} {$orderPayment->amount}");

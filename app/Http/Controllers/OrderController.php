@@ -2356,7 +2356,8 @@ class OrderController extends Controller
         ]);
 
         // .149: la misma regla que "Cambiar ciudad o agencia" (antes cualquier vendedora con acceso al pedido)
-        if ($stop = OrderRelocation::stop(OrderRelocation::who(Auth::user(), $order), $order->status?->description, !$order->agency_id)) {
+        if ($stop = OrderRelocation::stop(OrderRelocation::who(Auth::user(), $order), $order->status?->description, !$order->agency_id)
+            ?? app(OrderRelocation::class)->centerStop($order)) {
             return response()->json(['status' => false, 'message' => $stop], 403);
         }
 
@@ -3948,7 +3949,8 @@ class OrderController extends Controller
                 }
             }
             
-            if ($cityId && isset($cities[$cityId])) {
+            // El que ya mueve el centro logístico lo lleva un repartidor propio: no se le pone agencia (como al pasar a «En ruta»)
+            if ($cityId && isset($cities[$cityId]) && !app(\App\Services\Logistics\LogisticsOrders::class)->active($order)) {
                 // Asignar el agency_id configurado en la ciudad/provincia
                 $order->agency_id = $cities[$cityId]->agency_id;
                 $order->save();

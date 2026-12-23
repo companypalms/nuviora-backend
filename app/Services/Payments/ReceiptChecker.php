@@ -238,11 +238,11 @@ class ReceiptChecker
             ->sort()->values()->all();
     }
 
-    /** Los pagos en palabras, para la nota «antes/ahora»: «Dólares efectivo $40,00 + Pago móvil $10,00» (o «sin pagos»). */
+    /** Los pagos en palabras, para la nota «antes/ahora»: «Dólares efectivo $40,00 + Euros efectivo €10,00» (o «sin pagos»). */
     public static function paymentsText(iterable $payments): string
     {
         $parts = collect($payments)->map(fn ($p) => (self::PAYMENT_LABEL[data_get($p, 'method')] ?? (string) data_get($p, 'method'))
-            . ' $' . number_format((float) data_get($p, 'amount'), 2, ',', '.'))->all();
+            . (data_get($p, 'method') === self::EUROS ? ' €' : ' $') . number_format((float) data_get($p, 'amount'), 2, ',', '.'))->all();
 
         return $parts ? implode(' + ', $parts) : 'sin pagos';
     }

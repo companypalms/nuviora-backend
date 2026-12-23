@@ -148,6 +148,11 @@ describe('la caja: «Efectivo pendiente — Agencia (EUR)»', function () {
         expect(($this->partes)($o))->toEqual(['cash_usd' => ['USD', 40, 40]]);
     });
 
+    it('una encomienda vieja pagada en euros a la agencia cuenta igual que una en dólares', function () {
+        expect(($this->partes)(($this->entregado)(['EUROS_EFECTIVO' => 40], ['courier_shipment' => true])))->toEqual(['cash_eur' => ['EUR', 40, 40]])
+            ->and(($this->partes)(($this->entregado)(['DOLARES_EFECTIVO' => 40], ['courier_shipment' => true])))->toEqual(['cash_usd' => ['USD', 40, 40]]);
+    });
+
     it('los euros de un repartidor propio todavía no se cuentan (pregunta 3); sus dólares, como siempre', function () {
         $o = ($this->entregado)(['EUROS_EFECTIVO' => 25, 'DOLARES_EFECTIVO' => 15], ['agency_id' => null]);
 
@@ -192,6 +197,17 @@ describe('un reembolso o un vuelto nunca salen de una cuenta en euros (restaría
         expect(($this->saldo)($this->cajaUsd))->toBe(-10.0);
     });
 
+    it('un reembolso de antes, con una cuenta en euros ya guardada: el repaso lo saca de ella y vuelve a «sin cuenta»', function () {
+        $o = ($this->entregado)(['DOLARES_EFECTIVO' => 40]);
+        $refund = OrderRefund::create(['order_id' => $o->id, 'amount_usd' => 10, 'method' => 'Efectivo', 'refunded_at' => '2026-12-21']);
+        DB::table('order_refunds')->where('id', $refund->id)->update(['financial_account_id' => $this->cajaEur]);
+        app(CashLedger::class)->syncRefund($refund->id);
+        expect(($this->saldo)($this->cajaEur))->toBe(0.0);
+
+        Sanctum::actingAs($this->admin);
+        expect(collect($this->getJson('/api/finance/cash')->assertOk()->json('warnings.refunds_without_account'))->pluck('id')->all())->toBe([$refund->id]);
+    });
+
     it('si el método apunta a una cuenta en euros, no sale de ella (queda en la lista de «sin cuenta»)', function () {
         CajaBase::cuentaEmpresa('Zelle', 'zelle', 'USD', $this->cajaEur);
         $o = ($this->entregado)(['DOLARES_EFECTIVO' => 45], ['change_covered_by' => 'company', 'change_amount' => 5, 'change_amount_company' => 5, 'change_method_company' => 'ZELLE_DOLARES']);
@@ -199,5 +215,23 @@ describe('un reembolso o un vuelto nunca salen de una cuenta en euros (restaría
         app(CashLedger::class)->syncRefund($refund);
 
         expect(($this->saldo)($this->cajaEur))->toBe(0.0)->and(($this->partes)($o))->not->toHaveKey('change');
+    });
+});
+
+describe('el asistente', function () {
+    beforeEach(fn () => ($this->entregado)(['EUROS_EFECTIVO' => 40]));
+
+    it('«efectivo de las agencias»: la que solo tiene euros no sale en cero, y la tabla trae su columna', function () {
+        $r = app(App\Services\Assistant\Tools\AgencyCashTool::class)->run(['periodo' => null, 'desde' => '2026-12-20', 'hasta' => '2026-12-20', 'agencia' => null, 'grafico' => false]);
+        expect($r->data['agencias'][0])->toMatchArray(['saldo_del_periodo' => '$0,00, Bs 0,00 y €40,00', 'tiene_hoy_sin_entregar' => '€40,00'])
+            ->and(collect($r->display[0]['columns'])->firstWhere('key', 'eur'))->toBe(['key' => 'eur', 'label' => 'Saldo €', 'format' => 'eur'])
+            ->and($r->display[0]['rows'][0]['values']['eur'])->toBe(40.0);
+    });
+
+    it('«caja»: los euros de la agencia, en euros, también si falta la tasa del BCV', function () {
+        DB::table('settings')->where('key', 'rate_bcv_usd')->delete();
+        $r = app(App\Services\Assistant\Tools\CashTool::class)->run([]);
+        expect($r->data['efectivo_en_agencias'])->toBe([['agencia' => 'Efectivo pendiente — Centro (EUR)', 'monto' => '40,00 EUR']])
+            ->and($r->data['total_en_agencias'])->toBe(['40,00 EUR']);
     });
 });

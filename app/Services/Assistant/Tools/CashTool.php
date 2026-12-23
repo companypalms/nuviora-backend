@@ -21,7 +21,7 @@ class CashTool implements Tool
 
     public function description(): string
     {
-        return 'Cuánto dinero hay ahora en cada cuenta de la empresa (bancos, billeteras, efectivo; lo mismo de Finanzas › Caja), en su moneda y en dólares, con lo pendiente de confirmar; y cuánto efectivo de entregas tiene todavía cada agencia. Los bolívares se pasan a dólares con la tasa de hoy (aproximado). Para lo que cobraron las agencias en unas fechas (en dólares y en bolívares), usa efectivo_agencias.';
+        return 'Cuánto dinero hay ahora en cada cuenta de la empresa (bancos, billeteras, efectivo; lo mismo de Finanzas › Caja), en su moneda y en dólares, con lo pendiente de confirmar; y cuánto efectivo de entregas tiene todavía cada agencia. Los bolívares y los euros se pasan a dólares con la tasa de hoy (aproximado). Lo que tiene cada agencia se dice en su moneda: sus euros, en euros. Para lo que cobraron las agencias en unas fechas (en dólares, en bolívares y en euros), usa efectivo_agencias.';
     }
 
     public function parameters(): array
@@ -54,7 +54,9 @@ class CashTool implements Tool
                 'monto' => ExpenseRules::amount((float) $a['balance'], (string) $a['currency']),
                 'en_dolares' => $a['currency'] !== 'USD' && $a['balance_usd'] !== null ? Present::value((float) $a['balance_usd'], 'money') . ' (aprox.)' : null,
             ]))->all(),
-            'total_en_agencias' => Present::value((float) $agencies->sum('balance_usd'), 'money'),
+            'total_en_agencias' => $agencies->groupBy('currency')
+                ->map(fn ($rows, $currency) => ExpenseRules::amount((float) $rows->sum('balance'), (string) $currency))->values()->all(),
+            'total_en_agencias_en_dolares' => Present::value((float) $agencies->sum('balance_usd'), 'money') . ' (aprox., con las tasas de hoy)',
         ];
 
         return new ToolResult($data, [

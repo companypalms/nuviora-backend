@@ -168,7 +168,7 @@ class UserAccounts
             }
             $cash = (float) (app(TeamReader::class)->agencyCash()[$id] ?? 0);
             if ($cash >= 0.01) {
-                $lines[] = ['key' => 'cash', 'tone' => 'warning', 'text' => 'Tiene ' . self::usd($cash) . ' de órdenes entregadas sin entregar a la empresa (Finanzas › Caja).'];
+                $lines[] = ['key' => 'cash', 'tone' => 'warning', 'text' => 'Tiene ≈ ' . self::usd($cash) . ' de órdenes entregadas sin entregar a la empresa (Finanzas › Caja).'];
             }
             $alone = $this->citiesLeftWithout($target);
             if ($alone !== []) {

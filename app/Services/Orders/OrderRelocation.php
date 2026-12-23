@@ -99,7 +99,7 @@ final class OrderRelocation
     }
 
     /** Logística propia: si el centro ya lo está moviendo, se cambia desde la Torre de control. */
-    private function centerStop(Order $order): ?string
+    public function centerStop(Order $order): ?string
     {
         return app(LogisticsOrders::class)->active($order)
             ? 'Lo está manejando el centro logístico: cámbialo desde la Torre de control.' : null;
