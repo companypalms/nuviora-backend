@@ -60,13 +60,14 @@ final class UndeliveredRefunds
     }
 
     /** Las devoluciones vivas de cuando no se entregó. Las de un pedido entregado no cuentan: no frenan nada. */
-    public static function live(int $orderId): Collection
+    public static function live(int $orderId, bool $locked = false): Collection
     {
         if (!SchemaCheck::hasColumn('order_refunds', 'reason')) {
             return collect();
         }
 
-        return OrderRefund::alive()->where('order_id', $orderId)->where('reason', ReturnReasons::UNDELIVERED)->orderBy('id')->get();
+        return OrderRefund::alive()->where('order_id', $orderId)->where('reason', ReturnReasons::UNDELIVERED)
+            ->when($locked, fn ($q) => $q->lockForUpdate())->orderBy('id')->get();
     }
 
     /** Por qué este pedido no pasa a $target, o null. Vale para todos, también para el Admin: primero se anula la devolución. */
@@ -75,9 +76,10 @@ final class UndeliveredRefunds
         return !in_array($target, self::STATUSES, true) && self::blocksReopen($order) ? self::REOPEN_MESSAGE : null;
     }
 
-    public static function blocksReopen(Order $order): bool
+    /** $locked: dentro de una transacción larga («Reabrir jornada»), lee lo último guardado y no lo que había cuando empezó. */
+    public static function blocksReopen(Order $order, bool $locked = false): bool
     {
-        return self::applies($order) && self::live((int) $order->id)->isNotEmpty();
+        return self::applies($order) && self::live((int) $order->id, $locked)->isNotEmpty();
     }
 
     /** Si este usuario no puede cambiar los pagos ni borrar los comprobantes: se perdería cuánto pagó el cliente. */
@@ -115,18 +117,26 @@ final class UndeliveredRefunds
         foreach ($read as $c) {
             $bs = self::isBs($c);
             $rate = $bs ? self::rate($front, $digital) : 1.0;
+            $item = self::itemOf($items, $c, $c->kind, $used);
+            $used[] = $item?->id;
             $lines[] = self::line($c->kind, $bs ? round($c->amount / $rate, 2) : (float) $c->amount, $bs ? (float) $c->amount : null)
-                + self::arrival($order, $c, self::itemOf($items, $c, $c->kind, $used), $c->kind);
+                + self::arrival($order, $c, $item, $c->kind);
         }
         // lo que no se pudo leer: todo el pago, o la otra parte de uno que se hizo por dos vías
         $photos = $checks->filter(fn (ReceiptCheck $c) => !$read->contains('id', $c->id) && !self::repeated($c)
             && ($c->kind === null || in_array($c->kind, [...DayBuilder::DIGITAL, 'ilegible', 'otro'], true)));
         $unread = $lines === [] ? self::unread($order, $photos, $front, $digital) : self::otherWay($order, $lines, $photos, $items, $digital);
+        $mine = []; // sin leer, «Conciliación» tiene una sola fila para todos los pagos de esa vía: vale para cada uno de ellos
         foreach ($unread as $line) {
             $family = self::family($line['kind']);
-            $check = $photos->first(fn (ReceiptCheck $c) => in_array($c->kind, DayBuilder::DIGITAL, true) && self::family($c->kind) === $family)
-                ?? $photos->first(fn (ReceiptCheck $c) => $c->isApproved()) ?? $photos->first();
-            $lines[] = $line + self::arrival($order, $check, self::itemOf($items, $check, $line['kind'], $used), $line['kind']);
+            $same = fn (ReceiptCheck $c) => in_array($c->kind, DayBuilder::DIGITAL, true) && self::family($c->kind) === $family;
+            // primero la foto ya aprobada de esa vía, después la aprobada que no se sabe de cuál es, y luego la que nadie aprobó
+            $check = $photos->first(fn (ReceiptCheck $c) => $c->isApproved() && $same($c))
+                ?? $photos->first(fn (ReceiptCheck $c) => $c->isApproved() && !in_array($c->kind, DayBuilder::DIGITAL, true))
+                ?? $photos->first($same) ?? $photos->first(fn (ReceiptCheck $c) => $c->isApproved()) ?? $photos->first();
+            $item = self::itemOf($items, $check, $line['kind'], [...$used, ...array_values(array_diff_key($mine, [$family => 1]))]);
+            $mine[$family] = $item?->id;
+            $lines[] = $line + self::arrival($order, $check, $item, $line['kind']);
         }
 
         $good = collect($lines)->whereIn('state', ['bank', 'validated', 'no_cash', 'no_receipt']);
@@ -298,18 +308,14 @@ final class UndeliveredRefunds
      * La fila de «Conciliación» de este pago: la de su comprobante; si se leyó después o se borró, la que quedó sin él (así un «No se
      * recibió» no se pierde). Como DayBuilder::oncePerPayment: lo que el Admin resolvió a mano ese día vale también para la foto nueva.
      */
-    private static function itemOf(Collection $items, ?ReceiptCheck $check, string $kind, array &$used): ?ReconciliationItem
+    private static function itemOf(Collection $items, ?ReceiptCheck $check, string $kind, array $used): ?ReconciliationItem
     {
         $free = $items->reject(fn (ReconciliationItem $it) => in_array($it->id, $used, true));
         $loose = $free->filter(fn (ReconciliationItem $it) => $it->receipt_check_id === null && self::family($it->method) === self::family($kind));
         $day = $check?->receipt?->created_at?->toDateString();
-        $item = ($check ? $free->firstWhere('receipt_check_id', $check->id) ?? $loose->firstWhere('payment_receipt_id', $check->payment_receipt_id) : null)
-            ?? $loose->first(fn (ReconciliationItem $it) => !$check || (in_array($it->status, ReconciliationItem::MANUAL, true) && $it->day?->date?->toDateString() === $day));
-        if ($item) {
-            $used[] = $item->id;
-        }
 
-        return $item;
+        return ($check ? $free->firstWhere('receipt_check_id', $check->id) ?? $loose->firstWhere('payment_receipt_id', $check->payment_receipt_id) : null)
+            ?? $loose->first(fn (ReconciliationItem $it) => !$check || (in_array($it->status, ReconciliationItem::MANUAL, true) && $it->day?->date?->toDateString() === $day));
     }
 
     private static function line(string $kind, float $usd, ?float $bs): array
@@ -389,6 +395,14 @@ final class UndeliveredRefunds
 
         return (float) ($digital->first(fn ($p) => (float) $p->rate > 0 && in_array(ReceiptChecker::METHOD_KIND[$p->method] ?? null, CashLedger::VES_KINDS, true))?->rate
             ?: CashLedger::binanceRate()) ?: 1.0;
+    }
+
+    /** La tasa con que se pagó, para volver a guardar los pagos de un pedido sin entregar con otro método en bolívares. Null si no se sabe. */
+    public static function paidRate(Order $order): ?float
+    {
+        $front = SchemaCheck::hasTable('storefront_orders') ? (float) StorefrontOrder::where('order_id', $order->id)->where('payment', StorefrontOrder::PREPAID)->value('rate') : 0.0;
+
+        return ($front ?: (float) $order->payments()->where('rate', '>', 0)->orderBy('id')->value('rate')) ?: null;
     }
 
     private static function family(?string $kind): ?string

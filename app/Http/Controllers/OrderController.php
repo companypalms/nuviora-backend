@@ -121,6 +121,8 @@ class OrderController extends Controller
             // 23/12/2026 (devolver lo pagado): en un pedido que no se entregó, cada pago en Bs conserva la tasa con que se pagó. Con la de
             // hoy, los mismos bolívares valdrían otros dólares y cambiaría cuánto se le debe al cliente
             $paidRates = \App\Services\Payments\UndeliveredRefunds::applies($order) ? $order->payments()->where('rate', '>', 0)->pluck('rate', 'method') : collect();
+            // y si le corrigen el método (de bolívares en efectivo a pago móvil), también: son los mismos bolívares
+            $paidRate = \App\Services\Payments\UndeliveredRefunds::applies($order) ? \App\Services\Payments\UndeliveredRefunds::paidRate($order) : null;
 
             // El formulario en 2 pasos (2A): el teléfono desde donde el cliente hizo el pago móvil no se pierde al volver a guardar los
             // pagos (no se pide en esta pantalla): pasa al primer pago móvil nuevo. Si ya no queda ningún pago móvil (la vendedora lo
@@ -147,7 +149,7 @@ class OrderController extends Controller
                     'amount' => $paymentData['amount'],
                     // Si es Bs, la tasa del sistema (arriba). Si no, null.
                     'rate'   => in_array($paymentData['method'], ['BOLIVARES_EFECTIVO', 'PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES'], true)
-                                ? ($paidRates->get($paymentData['method']) ?? ($systemRate > 0 ? $systemRate : null))
+                                ? ($paidRates->get($paymentData['method']) ?? $paidRate ?? ($systemRate > 0 ? $systemRate : null))
                                 : null,
                     // Tasas de cambio del día
                     'usd_rate' => $usdRate,

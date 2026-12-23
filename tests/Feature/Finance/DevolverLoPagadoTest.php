@@ -437,6 +437,37 @@ describe('la revisión', function () {
         expect((float) DB::table('order_payments')->where('order_id', $o->id)->value('rate'))->toBe(40.0)->and(($this->de)($o, $this->gerente)['remaining_usd'])->toBe(20.0);
     });
 
+    it('corregir el método en bolívares conserva la tasa con que pagó', function (string $antes) {
+        $o = CB::pedido('Cancelado', ['courier_shipment' => true, 'agent_id' => 31]);
+        DB::table('order_payments')->where('order_id', $o->id)->delete();
+        DB::table('order_payments')->insert(['order_id' => $o->id, 'method' => $antes, 'amount' => 20, 'rate' => 40, 'created_at' => now()]);
+        Sanctum::actingAs($this->gerente);
+        $this->putJson("/api/orders/{$o->id}/payment", ['payments' => [['method' => 'PAGOMOVIL', 'amount' => 20]]])->assertOk();
+        expect((float) DB::table('order_payments')->where('order_id', $o->id)->value('rate'))->toBe(40.0);
+    })->with(['BOLIVARES_EFECTIVO', 'TRANSFERENCIA_BANCARIA_BOLIVARES']);
+
+    it('dos pagos de la misma vía sin leer: lo que se resolvió en «Conciliación» vale para los dos', function (string $estado, ?bool $puede) {
+        $o = CB::pedido('Cancelado', ['courier_shipment' => true]);
+        DB::table('order_payments')->where('order_id', $o->id)->delete();
+        foreach ([1, 2] as $i) {
+            DB::table('order_payments')->insert(['order_id' => $o->id, 'method' => 'PAGOMOVIL', 'amount' => 10, 'rate' => 40, 'created_at' => now()]);
+        }
+        CB::revision($o, 'fail', [], ['kind' => 'ilegible', 'amount' => null, 'reviewed_at' => now(), 'reviewed_by' => 1, 'created_at' => '2026-12-13 09:00:00']);
+        app(DayBuilder::class)->build(Carbon::parse('2026-12-13'));
+        expect(ReconciliationItem::count())->toBe(1);
+        ReconciliationItem::query()->update(['status' => $estado]);
+        $s = ($this->de)($o, $this->admin);
+        expect($s['lines'])->toHaveCount(2)->and($s['can_register'])->toBe($puede)->and(collect($s['lines'])->pluck('state')->unique())->toHaveCount(1);
+    })->with([[ReconciliationItem::NOT_RECEIVED, false], [ReconciliationItem::UNMATCHED[0], false], [ReconciliationItem::RESOLVED[0], true]]);
+
+    it('con dos fotos sin monto, vale la que ya se aprobó', function (string $otra) {
+        $o = ($this->pagado)('Cancelado', 'warning', '2026-12-13', ['amount' => null]);
+        CB::revision($o, 'fail', [], ['kind' => $otra, 'amount' => null, 'reviewed_at' => now(), 'reviewed_by' => 1, 'created_at' => '2026-12-14 09:00:00']);
+        ReconciliationItem::query()->delete();
+        $s = ($this->de)($o, $this->admin);
+        expect($s['lines'])->toHaveCount(1)->and($s['state'])->not->toBe('unchecked')->and($s['remaining_usd'])->toBe(20.0);
+    })->with(['ilegible', 'pago_movil']);
+
     it('una encomienda pagada a medias sin foto: la anota el Admin, confirmando', function () {
         $o = CB::pedido('Cancelado', ['courier_shipment' => true]);
         DB::table('order_payments')->where('order_id', $o->id)->delete();
