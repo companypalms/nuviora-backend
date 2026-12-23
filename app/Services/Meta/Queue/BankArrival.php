@@ -86,10 +86,10 @@ class BankArrival
         }
     }
 
-    /** El aviso al dueño (y a Master) en la campanita. */
+    /** El aviso al dueño en la campanita. Fallas viejas 17/12, 3: el Master ya no (no abre «Análisis de campañas», adonde lleva). */
     private static function tell(string $message): void
     {
-        foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin', 'Master']))->get() as $u) {
+        foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin']))->get() as $u) {
             $u->notify(new MetaWorkNotification('meta_ready', $message, '/meta-ads/analisis'));
         }
     }

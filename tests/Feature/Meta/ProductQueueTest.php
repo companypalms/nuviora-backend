@@ -210,6 +210,16 @@ describe('Cuándo sale el siguiente', function () {
         expect($this->queue->release([], $this->today, 1))->toBe(21);
     });
 
+    // Fallas viejas 17/12, 3 (dueño: «el Master deja de recibir los avisos de Meta»): «Productos por montar» es solo del Admin
+    it('el aviso «Salió X de tu cola…» le llega al Admin, no al Master (no puede abrir la pantalla)', function () {
+        $master = User::forceCreate(['names' => 'Master', 'email' => 'm@test', 'password' => 'x', 'role_id' => Role::forceCreate(['description' => 'Master'])->id]);
+        productoEnCola154(20, 'Termafit', 'queued', 1);
+        expect($this->queue->release([], $this->today, 1))->toBe(20);
+        Notification::assertSentTo($this->owner, MetaWorkNotification::class,
+            fn ($n) => $n->toDatabase($this->owner)['url'] === '/meta-ads/por-montar' && str_starts_with($n->toDatabase($this->owner)['message'], 'Salió Termafit'));
+        Notification::assertNotSentTo($master, MetaWorkNotification::class);
+    });
+
     it('sin nadie en la cola, no hace nada', function () {
         expect($this->queue->release([], $this->today, 1))->toBeNull()->and(Setting::get(ProductQueue::CHECK))->toBeNull();
     });
@@ -284,6 +294,98 @@ describe('La misión semanal usa la cola', function () {
         $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
         (new NewProductMissions())->sync($m);
         expect($m->refresh()->product_id)->toBeNull();
+    });
+
+    // Fallas viejas 17/12, 2: la misión eligió «Prueba Claude 243 Taller», que estaba abandonado (creativos › reglas 7 y 9)
+    it('solo toma un producto activo: uno salido y abandonado no, el activo sí', function () {
+        productoTaller154(30, 'Releev', ['bank', 'production']);
+        productoTaller154(31, 'Glowmax', ['bank', 'production']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'abandoned']);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(31);
+    });
+
+    it('uno en liquidación tampoco: ni salido de la cola ni puesto en testeo después de abrirla', function () {
+        productoTaller154(30, 'Releev', ['bank', 'production']);
+        productoTaller154(32, 'Lumina', ['bank', 'production'], released: false);
+        DB::table('product_ad_settings')->insert([['product_id' => 30, 'mode' => 'liquidation'], ['product_id' => 32, 'mode' => 'liquidation']]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        $m->forceFill(['created_at' => now()->subDays(4)])->save();
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBeNull();
+        // al reactivarlo puede volver a elegirse
+        DB::table('product_ad_settings')->where('product_id', 32)->update(['mode' => 'normal']);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(32);
+    });
+
+    it('si su producto se pausa antes de lanzarse, lo suelta y toma el siguiente; lo que marcó el dueño se queda', function () {
+        productoTaller154(30, 'Releev', ['bank', 'production']);
+        productoTaller154(31, 'Glowmax', ['bank', 'bank']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30);
+        $m->forceFill(['landing_done_at' => now()])->save();
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'paused']);
+
+        (new NewProductMissions())->sync($m);
+        $m->refresh();
+        expect($m->product_id)->toBe(31)->and($m->status)->toBe('open')
+            ->and($m->search_done_at)->not->toBeNull()->and($m->landing_done_at)->not->toBeNull()
+            // la estrategia y los creativos se vuelven a marcar solos, con el nuevo
+            ->and($m->strategy_done_at)->not->toBeNull()->and($m->creatives_done_at)->not->toBeNull();
+        // sin otro para tomar, espera
+        DB::table('product_ad_settings')->insert(['product_id' => 31, 'mode' => 'abandoned']);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBeNull()->and($m->strategy_done_at)->toBeNull()->and($m->creatives_done_at)->toBeNull()
+            ->and($m->landing_done_at)->not->toBeNull();
+    });
+
+    it('uno que ya se lanzó (con campañas) no lo suelta aunque se pause', function () {
+        productoTaller154(30, 'Releev', ['bank', 'production']);
+        productoTaller154(31, 'Glowmax', ['bank', 'bank']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30);
+        DB::table('meta_campaigns')->insert(['product_id' => 30]);
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'paused']);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30);
+    });
+
+    // Revisión: sus batches ya están en Meta («testing»), pero la campaña todavía no tiene su producto en meta_campaigns (se
+    // lee cada 30 minutos, o nunca si no se reconoce el nombre). Si se pausa en ese rato, la misión no lo suelta: se cierra
+    // como publicada, con su producto.
+    it('uno con sus batches ya en testeo no lo suelta aunque se pause sin campañas leídas: se cierra publicada', function () {
+        productoTaller154(30, 'Releev', ['bank', 'bank']);
+        productoTaller154(31, 'Glowmax', ['bank', 'bank']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30)->and($m->status)->toBe('open');
+        DB::table('creative_batches')->where('product_id', 30)->update(['status' => 'testing']);
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'paused']);
+        (new NewProductMissions())->sync($m);
+        $m->refresh();
+        expect($m->product_id)->toBe(30)->and($m->status)->toBe('done')->and($m->publish_done_at)->not->toBeNull();
+    });
+
+    it('con un solo batch en testeo y el otro descartado tampoco lo suelta: ya está en Meta', function () {
+        productoTaller154(30, 'Releev', ['bank', 'bank']);
+        productoTaller154(31, 'Glowmax', ['bank', 'bank']);
+        DB::table('product_profiles')->where('product_id', 30)->update(['released_at' => now()->subDays(2)]);
+        $m = NewProductMission::create(['status' => 'open', 'opened_on' => $this->today]);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30);
+        DB::table('creative_batches')->where('number', 300)->update(['status' => 'testing']);
+        DB::table('creative_batches')->where('number', 301)->update(['status' => 'discarded']);
+        DB::table('product_ad_settings')->insert(['product_id' => 30, 'mode' => 'paused']);
+        (new NewProductMissions())->sync($m);
+        expect($m->refresh()->product_id)->toBe(30)->and($m->status)->toBe('open');
     });
 });
 

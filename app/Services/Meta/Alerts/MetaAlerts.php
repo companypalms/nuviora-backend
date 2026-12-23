@@ -135,7 +135,7 @@ class MetaAlerts
     }
 
     /**
-     * La campanita: un solo mensaje con lo que se abrió y lo que se arregló desde la última vez, al dueño (Admin y Master).
+     * La campanita: un solo mensaje con lo que se abrió y lo que se arregló desde la última vez, al dueño (el Admin).
      * Lo que se abrió y se cerró sin que sonara no suena. @return bool si sonó
      */
     public function notify(): bool
@@ -150,7 +150,8 @@ class MetaAlerts
         $rows = fn ($list) => $list->map(fn (MetaAlert $a) => ['kind' => $a->kind, 'name' => $a->name,
             'account_name' => $a->account?->name, 'connection_name' => $a->connection?->name])->all();
         $message = AlertRules::bell($rows($opened), $rows($closed));
-        foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin', 'Master']))->get() as $owner) {
+        // Fallas viejas 17/12, 3: solo el Admin (el Master no abre «Análisis de campañas», adonde lleva el aviso)
+        foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->whereIn('description', ['Admin']))->get() as $owner) {
             $owner->notify(new MetaWorkNotification('meta_alert', $message, '/meta-ads/analisis'));
         }
         MetaAlert::whereKey($opened->modelKeys())->update(['notified_open_at' => $now]);
