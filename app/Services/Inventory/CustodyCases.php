@@ -2333,7 +2333,10 @@ class CustodyCases
      */
     public function morning(int $agencyId): array
     {
-        $cases = CustodyCase::where('agency_id', $agencyId)->where('due_at', '<', now()->startOfDay())->where('created_at', '<', now()->startOfDay())
+        // El inventario completo (23/12/2026): con él abierto pregunta por todas, aunque no hayan vencido (sin respuesta no se firma)
+        $reset = Setting::get(InventoryReset::SETTING) && \App\Models\StockCount::where('agency_id', $agencyId)->where('kind', InventoryReset::KIND)->where('status', 'open')->exists();
+        $cases = CustodyCase::where('agency_id', $agencyId)->when($reset, fn ($q) => $q->whereIn('kind', self::RIDER_KINDS),
+            fn ($q) => $q->where('due_at', '<', now()->startOfDay())->where('created_at', '<', now()->startOfDay()))
             ->where(fn ($q) => $q->where('status', 'pending')->orWhere(fn ($w) => $w->where('status', 'late')->whereNull('no_reason')))
             ->orderBy('due_at')->get();
         $street = collect(app(HoldRelease::class)->streetOverdue())

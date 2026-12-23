@@ -248,3 +248,19 @@ describe('La guía encima de la pantalla', function () {
         $this->getJson('/api/announcements/guides')->assertOk()->assertJsonPath('data', []);
     });
 });
+
+it('el aviso del reseteo sale solo en sus días: a las agencias y, de las vendedoras, solo a la líder', function () {
+    \Illuminate\Support\Facades\Schema::create('sales_groups', fn ($t) => [$t->id(), $t->string('name'), $t->boolean('is_active')->default(true), $t->softDeletes(), $t->timestamps()]);
+    \Illuminate\Support\Facades\Schema::create('sales_group_members', fn ($t) => [$t->id(), $t->unsignedBigInteger('sales_group_id'), $t->unsignedBigInteger('user_id'), $t->string('role'), $t->timestamp('ended_at')->nullable(), $t->timestamps()]);
+    $role = DB::table('roles')->where('description', 'Vendedor')->value('id') ?? DB::table('roles')->insertGetId(['description' => 'Vendedor']);
+    [$leader, $seller] = [($this->make)('Líder', $role), ($this->make)('Vendedora', $role)];
+    DB::table('sales_groups')->insert(['id' => 1, 'name' => 'Grupo']);
+    DB::table('sales_group_members')->insert([['sales_group_id' => 1, 'user_id' => $leader->id, 'role' => 'leader'], ['sales_group_id' => 1, 'user_id' => $seller->id, 'role' => 'member']]);
+    Carbon::setTestNow('2026-12-23 12:00:00');
+    expect(Announcements::pending($leader))->toBe(['reseteo-inventario-lider'])->and(Announcements::pending($seller))->toBe([])
+        ->and(Announcements::pending($this->pyp)[0])->toBe('reseteo-inventario-agencia');
+    Announcements::markRead($this->pyp, 'reseteo-inventario-agencia');
+    expect(Announcements::pending($this->pyp))->not->toContain('reseteo-inventario-agencia');
+    Carbon::setTestNow('2026-12-24 07:00:00');
+    expect(Announcements::pending($this->zoom))->not->toContain('reseteo-inventario-agencia');
+});
