@@ -6,6 +6,7 @@ use App\Models\CalendarMark;
 use App\Models\Landing;
 use App\Models\LandingOutage;
 use App\Models\LandingWatch;
+use App\Models\Setting;
 use App\Models\StoreDomain;
 use App\Models\User;
 use App\Notifications\MetaWorkNotification;
@@ -15,6 +16,7 @@ use App\Services\Meta\Landings\LandingUrl;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -31,6 +33,8 @@ use Throwable;
  *   caída desde el primer fallo: suena la campanita de los Admin activos (una por vuelta, con todas las nuevas; la misma no
  *   repite antes de 60 minutos) y sale en «Tu día» («La landing no abre»). Si el dueño ya había tildado o descartado esa
  *   tarea hoy, la marca se borra: vuelve a pendiente.
+ * - Si Shopify le muestra su filtro contra robots (StoreWatchRules::verdict, «blocked»), no es una caída: no suena en rojo ni
+ *   sale en «Tu día». Si alguna lleva BLIND_HOURS así, un solo aviso tranquilo a los Admin (tellBlind; dueño, 23/12/2026).
  * - Si fallan todas por conexión y la página de control tampoco responde, el problema es del servidor: no cambia nada.
  * - Una landing sin anuncios prendidos pasa a «off» y deja de revisarse.
  * - El motivo de cada falla queda guardado aunque vuelva a abrir (landing_outages, 90 días; dueño, 22/12/2026).
@@ -42,6 +46,9 @@ class StoreWatch
     public const RULE = 'store_down';
 
     public const ITEM = 'rule:' . self::RULE;
+
+    /** Si ya se avisó que el filtro contra robots no deja revisar: {"told_at": "…", "over": true si después se pudieron revisar todas}. */
+    public const BLIND_SETTING = 'store_watch_blind';
 
     public function enabled(): bool
     {
@@ -118,7 +125,7 @@ class StoreWatch
         }
         $targets = $this->targets();
         $verdicts = $this->open($targets);
-        $failed = array_keys(array_filter($verdicts, fn ($v) => $v !== null && !$v['ok']));
+        $failed = array_keys(array_filter($verdicts, fn ($v) => $v !== null && $v['ok'] === false));
         if ($failed !== []) {
             Sleep::for(StoreWatchRules::RETRY_SECONDS)->seconds();
             $verdicts = array_replace($verdicts, $this->open(array_intersect_key($targets, array_flip($failed))));
@@ -156,7 +163,7 @@ class StoreWatch
         $today = $now->setTimezone($tz)->toDateString();
         $at = fn ($d) => $d->copy()->setTimezone($tz)->format('Y-m-d H:i:s');
         $out = ['down' => [], 'recovered' => [], 'together' => false];
-        $rows = LandingWatch::with(['landing.product:id,title,showable_name', 'product:id,title,showable_name'])->whereIn('state', ['down', 'up', 'failing'])->get();
+        $rows = LandingWatch::with(['landing.product:id,title,showable_name', 'product:id,title,showable_name'])->whereIn('state', ['down', 'up', 'failing', 'blocked'])->get();
         $why = $this->endedReasons($rows->pluck('landing_id')->all(), $now);
         foreach ($rows as $w) {
             $product = $w->product ?? $w->landing?->product;
@@ -189,11 +196,12 @@ class StoreWatch
     }
 
     /**
-     * Abre todas a la vez. Por landing: el veredicto (StoreWatchRules::verdict) o null si no concluye (429).
+     * Abre todas a la vez. Por landing: el veredicto (StoreWatchRules::verdict; «ok» null si la frenó el filtro contra robots) o
+     * null si no concluye (429).
      *
      * «detail» es lo técnico (el código, a dónde llegó, el error de conexión), para poder averiguar después.
      *
-     * @return array<int, ?array{ok: bool, kind: string, reason: ?string, detail?: string}>
+     * @return array<int, ?array{ok: ?bool, kind: string, reason: ?string, detail?: string}>
      */
     private function open(array $targets): array
     {
@@ -213,7 +221,8 @@ class StoreWatch
             if ($r instanceof Response) {
                 $history = $r->header('X-Guzzle-Redirect-History');
                 $final = $history !== '' ? (string) last(array_map('trim', explode(',', $history))) : (string) ($r->effectiveUri() ?? $t['url']);
-                $out[$id] = StoreWatchRules::verdict($r->status(), (string) $r->body(), parse_url($final, PHP_URL_PATH) ?: null, null);
+                $out[$id] = StoreWatchRules::verdict($r->status(), (string) $r->body(), parse_url($final, PHP_URL_PATH) ?: null, null,
+                    $r->header(StoreWatchRules::CHALLENGE_HEADER));
                 $detail = StoreWatchRules::detail($r->status(), (string) $r->body(), $t['url'], $final);
             } else {
                 // cURL 28 es «tardó demasiado»; pero si ni siquiera conectó (o no encontró el dominio), es «no se pudo conectar»
@@ -223,7 +232,7 @@ class StoreWatch
                 $out[$id] = StoreWatchRules::verdict(null, '', null, $timeout ? 'timeout' : 'connect');
                 $detail = $r instanceof Throwable ? trim(preg_replace('/\s*\(see https?:\S+\)/i', '', $r->getMessage())) : 'Sin respuesta';
             }
-            if ($out[$id] !== null && !$out[$id]['ok']) {
+            if ($out[$id] !== null && $out[$id]['ok'] !== true) {
                 $out[$id]['detail'] = mb_substr($detail, 0, 255);
             }
         }
@@ -246,7 +255,8 @@ class StoreWatch
     /** Guarda cómo quedó cada landing, vuelve a dejar pendiente la tarea de hoy si cae una y avisa. Devuelve a cuántos avisó. */
     private function save(array $targets, array $verdicts, CarbonImmutable $now): int
     {
-        $rows = LandingWatch::all()->keyBy('landing_id');
+        // toBase: en una colección de Eloquent, only() busca por el id de la fila y aquí se busca por el de la landing
+        $rows = LandingWatch::all()->keyBy('landing_id')->toBase();
         $changed = false;
         $fell = false;
         $bell = [];
@@ -255,8 +265,14 @@ class StoreWatch
             $row = $rows->get($id) ?? new LandingWatch(['landing_id' => $id, 'state' => 'off']);
             $rows->put($id, $row);
             $before = $row->state;
+            $lastChecked = $row->last_checked_at;
             $row->fill(['product_id' => $t['product_id'], 'url' => mb_substr($t['url'], 0, 1000), 'domain' => $t['domain'], 'last_checked_at' => $now]);
             $v = $verdicts[$id] ?? null;
+            if (($v['kind'] ?? null) === 'blocked') {
+                $changed = $this->blocked($row, $v['reason'], $lastChecked, $now) || $changed;
+
+                continue;
+            }
             $reason = mb_substr((string) ($v['reason'] ?? ''), 0, 255);
             if ($v === null) {
                 // 429: no concluye nada
@@ -300,6 +316,7 @@ class StoreWatch
         if ($changed) {
             Calendar::forgetToday();
         }
+        $sent += $this->tellBlind($targets, $rows->only(array_keys($targets)), $now);
         foreach (array_unique(array_filter(array_column($targets, 'domain'))) as $domain) {
             StoreDomain::updateOrCreate(['domain' => $domain], ['last_seen_at' => $now]);
         }
@@ -309,6 +326,60 @@ class StoreWatch
         }
 
         return $sent;
+    }
+
+    /**
+     * El filtro contra robots no dejó revisarla. Lo que ya se sabía se sostiene un rato (StoreWatchRules::holds); si no, queda
+     * «blocked» desde la primera vez («failing_since»). Devuelve si «Tu día» cambia.
+     */
+    private function blocked(LandingWatch $row, string $reason, ?\DateTimeInterface $lastChecked, CarbonImmutable $now): bool
+    {
+        $before = $row->state;
+        if (StoreWatchRules::holds($before, $row->last_error, $row->failing_since, $lastChecked, $now)) {
+            // Una caída cuenta BLIND_HOURS desde la última vez que se pudo revisar: esta vuelta no la revisó
+            $row->fill($before === 'down' ? ['last_checked_at' => $lastChecked] : [])->save();
+
+            return false;
+        }
+        if ($before !== 'blocked') {
+            // La que cayó por el propio filtro lleva así desde entonces; no volvió a abrir: no se sabe
+            $row->fill(['state' => 'blocked', 'failing_since' => $before === 'down' ? ($row->down_since ?? $now) : $now]
+                + ($before === 'down' ? ['down_since' => null, 'recovered_at' => null] : []));
+            $this->closeOutage($row->landing_id, $now);
+        }
+        $row->fill(['last_error' => $reason])->save();
+
+        return $before === 'down';
+    }
+
+    /**
+     * El aviso tranquilo de que el filtro contra robots no deja revisar: cuando alguna lleva BLIND_HOURS así, uno solo a cada
+     * Admin activo. Otro, solo si en el medio se pudieron revisar todas y pasaron BLIND_QUIET_DAYS. Devuelve a cuántos avisó.
+     */
+    private function tellBlind(array $targets, Collection $rows, CarbonImmutable $now): int
+    {
+        $blocked = $rows->where('state', 'blocked');
+        $told = Setting::get(self::BLIND_SETTING);
+        $told = is_array($told) && isset($told['told_at']) ? $told : null;
+        if ($blocked->isEmpty()) {
+            if ($told !== null && !($told['over'] ?? false) && $rows->isNotEmpty() && $rows->every(fn (LandingWatch $w) => $w->state === 'up')) {
+                Setting::set(self::BLIND_SETTING, ['over' => true] + $told);
+            }
+
+            return 0;
+        }
+        $since = CarbonImmutable::instance($blocked->min('failing_since') ?? $now);
+        if ($since->gt($now->subHours(StoreWatchRules::BLIND_HOURS))
+            || ($told !== null && (!($told['over'] ?? false) || CarbonImmutable::parse($told['told_at'])->gt($now->subDays(StoreWatchRules::BLIND_QUIET_DAYS))))) {
+            return 0;
+        }
+        $zone = app(CalendarSettings::class)->timezone();
+        $at = $since->setTimezone($zone);
+        $text = StoreWatchRules::blindBell($blocked->map(fn (LandingWatch $w) => $targets[$w->landing_id]['product'])->values()->all(), count($targets),
+            StoreWatchRules::sinceText($at, $at->isSameDay($now->setTimezone($zone))), CalendarSettings::ZONES[$zone]);
+        Setting::set(self::BLIND_SETTING, ['told_at' => $now->toDateTimeString(), 'over' => false]);
+
+        return $this->notify('store_blind', $text);
     }
 
     /** Anota la falla: la abre en el primer fallo, suma el motivo si cambia, dice cuándo se confirmó y la cierra al volver a abrir. */
@@ -358,17 +429,25 @@ class StoreWatch
         $zone = app(CalendarSettings::class)->timezone();
         $since = collect($bell)->map(fn (array $b) => $b['row']->down_since ?? $now)->min();
         $text = StoreWatchRules::downBell($bell, CarbonImmutable::instance($since)->setTimezone($zone)->format('G:i'), CalendarSettings::ZONES[$zone], $all);
+        $sent = $this->notify('store_down', $text);
+        foreach ($bell as $b) {
+            $b['row']->update(['notified_down_at' => $now]);
+        }
+
+        return $sent;
+    }
+
+    /** El aviso a cada Admin activo. Devuelve a cuántos. */
+    private function notify(string $type, string $text): int
+    {
         $sent = 0;
         try {
             foreach (self::owners() as $owner) {
-                $owner->notify(new MetaWorkNotification('store_down', $text, '/calendario'));
+                $owner->notify(new MetaWorkNotification($type, $text, '/calendario'));
                 $sent++;
             }
         } catch (Throwable $e) {
             report($e);
-        }
-        foreach ($bell as $b) {
-            $b['row']->update(['notified_down_at' => $now]);
         }
 
         return $sent;

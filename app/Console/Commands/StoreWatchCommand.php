@@ -49,7 +49,8 @@ class StoreWatchCommand extends Command
             $this->line("{$c['product']} · " . match ($c['ok']) {
                 true => 'abre',
                 false => 'no abre: ' . $c['reason'] . ($c['detail'] ? " ({$c['detail']})" : ''),
-                null => 'no se pudo saber (la tienda pidió esperar): se mira en la próxima vuelta',
+                null => $c['reason'] !== null ? 'no se pudo revisar: Shopify pidió comprobar que no es un robot' . ($c['detail'] ? " ({$c['detail']})" : '')
+                    : 'no se pudo saber (la tienda pidió esperar): se mira en la próxima vuelta',
             } . " · {$c['url']}");
         }
         if ($r['offline']) {
