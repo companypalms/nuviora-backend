@@ -52,7 +52,7 @@ final class LossRules
             'format' => 'money',
             'better' => 'lower',
             'matures' => true,
-            'help' => 'Lo que se pagó (o se va a pagar) a agencias y repartidores por llevar pedidos de este período que no se entregaron: rechazados, o cancelados después de salir. Es dinero perdido.',
+            'help' => 'Lo que se pagó (o se va a pagar) a agencias y repartidores por llevar pedidos de este período que no se entregaron: rechazados, o cancelados después de salir. Incluye lo que cobró MRW o Zoom por esas encomiendas, cuando se sabe cuánto fue (leído de la guía o corregido). Es dinero perdido.',
         ],
         'refunded' => [
             'label' => 'Dinero devuelto a clientes',

@@ -77,7 +77,7 @@ class CourierPayments
             'held' => $guides->filter(fn ($g) => $g['stop'] !== null)->sortByDesc('day')->map(fn ($g) => [
                 'order_id' => $g['order_id'], 'order' => $g['order'], 'company' => $g['company'], 'day' => $g['day'],
                 'reading' => $g['stop'] === self::READING, 'text' => $g['text'] . ($g['not_ours'] ? self::NOT_OURS : ''),
-                'profit_usd' => $g['counts'] === 'yes' ? $g['usd'] / 100 : null,
+                'profit_usd' => $g['adds'] ? $g['usd'] / 100 : null,
             ])->values()->all(),
             'changed' => $this->changed(),
             'last_accounts' => collect(StorefrontRules::COURIERS)->mapWithKeys(fn ($c) => [$c => $this->lastAccount($c)])->all(),
@@ -346,6 +346,7 @@ class CourierPayments
             'order_id' => $o->id, 'order' => (string) ($o->name ?: "#{$o->id}"), 'company' => $company, 'day' => $day, 'guide_number' => $row?->guide_number,
             'usd' => self::cents($value['usd']), 'ves' => $inVes ? self::cents($row->amount) : ($rate !== null ? self::cents($value['usd'] * $rate) : null),
             'approx' => !$inVes, 'source_label' => CourierCosts::label($value['source'], $row?->corrected_role), 'counts' => CourierCosts::counts($o),
+            'adds' => CourierCosts::adds(CourierCosts::outcome($o), $value['source']),
             // las dos corregidas a mano suman las dos, como en la ganancia; solo se avisa
             'same_guide_as' => $stop === null && $value['source'] === CourierCosts::CORRECTED ? CourierCosts::repeatedIn($row) : null,
             'stop' => $stop, 'text' => $text, 'not_ours' => $notOurs,

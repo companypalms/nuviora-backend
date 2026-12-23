@@ -8,6 +8,7 @@ use App\Models\AgencyWeeklyClosure;
 use App\Models\OrderDeliveryRoute;
 use App\Services\Agencies\CourierRuns;
 use App\Services\Finance\CourierCosts;
+use App\Services\Finance\OrderEconomics;
 use App\Services\Finance\PurchaseCost;
 use App\Services\Finance\TripCostAverage;
 use App\Services\Metrics\Period;
@@ -116,7 +117,7 @@ class CheckReader
      * en un cierre listo para pago o pagado; si no, el esperado de su ruta calculada; si no, $0. Antes de las carreras,
      * lo que se le pagaba a la agencia por la orden (si salió). Y la comisión del repartidor propio, si se entregó. Desde
      * la `.49`, cada carrera sin costo cuenta el promedio de su ciudad (el mismo que usa el panel). Y lo que cobró MRW o Zoom
-     * por cada encomienda entregada (22/12/2026). Las encomiendas del día van en una sola carrera: cada pedido, su parte.
+     * por cada encomienda entregada (22/12/2026) y, si no se entregó, solo lo que cobraron de verdad (23/12/2026). Las encomiendas del día van en una sola carrera: cada pedido, su parte.
      */
     public function shipping(Period $period): float
     {
@@ -163,7 +164,7 @@ class CheckReader
             $total += round((float) $amount, 2);
         }
 
-        return round($total + $this->couriers($period, $delivered, $zone !== null), 2);
+        return round($total + $this->couriers($period, $zone !== null), 2);
     }
 
     /** Lo de cada pedido en las carreras de encomiendas. @return array<int, float> */
@@ -180,17 +181,25 @@ class CheckReader
         return $out;
     }
 
-    /** Lo que cobró MRW o Zoom por las encomiendas entregadas: lo leído de la guía o corregido y, si no, el promedio. */
-    private function couriers(Period $period, int $delivered, bool $zone): float
+    /**
+     * Lo que cobró MRW o Zoom. Las entregadas: lo leído de la guía o corregido y, si no, el promedio. Las canceladas o rechazadas: solo lo
+     * leído o corregido. Cada pedido, una vez.
+     */
+    private function couriers(Period $period, bool $zone): float
     {
         $company = SchemaCheck::hasColumn('orders', 'courier_company') ? 'o.courier_company' : 'NULL';
-        $orders = $this->orders($period)->where('o.courier_shipment', true)->whereRaw($this->deliveredSql(), [$delivered])
-            ->selectRaw("o.id, {$company} AS company")->get();
+        $unreported = $this->hasUnreportedSales() ? 'o.unreported_sale_at' : 'NULL';
+        $orders = $this->orders($period)->where('o.courier_shipment', true)
+            ->selectRaw("o.id, o.status_id, {$company} AS company, {$unreported} AS unreported_sale_at")->get();
         $rows = CourierCosts::ready() ? DB::table('order_courier_costs as c')->whereIn('c.order_id', $this->orders($period)->select('o.id'))
             ->get(['c.order_id', 'c.status', 'c.amount_usd', 'c.corrected_at', 'c.estimates'])->keyBy('order_id') : collect();
         $fees = $zone ? CourierZone::fees() : ['all' => null, 'by_company' => []];
 
-        return $orders->sum(fn ($o) => CourierCosts::value($rows[$o->id] ?? null, $fees['by_company'][$o->company] ?? $fees['all'], $o->company)['usd']);
+        return $orders->sum(function ($o) use ($rows, $fees) {
+            $value = CourierCosts::value($rows[$o->id] ?? null, $fees['by_company'][$o->company] ?? $fees['all'], $o->company);
+
+            return CourierCosts::adds(OrderEconomics::outcome((int) $o->status_id, $this->statusIds(), $o->unreported_sale_at), $value['source']) ? $value['usd'] : 0.0;
+        });
     }
 
     /** Todo lo gastado en Meta esos días, campaña por campaña, sin importar si está clasificada. */

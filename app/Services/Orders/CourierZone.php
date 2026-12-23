@@ -13,7 +13,8 @@ use App\Services\Storefront\StorefrontCatalog;
  *   había: cuenta en la suya, cuya campaña la trajo (dueño, 22/12/2026: «cuéntalas en la ciudad del cliente»). Se siguen despachando desde su ciudad de origen (agencia, stock y motorizado: igual);
  * - su stock es el de la ciudad de donde salen las encomiendas (o, con «Nunca decir «Agotado»», el de todas las que tienen «Puede
  *   mandar encomiendas»: dueño, 22/12/2026);
- * - lo que cobra MRW o Zoom por envío (un promedio que pone el dueño) es un costo de cada encomienda despachada.
+ * - lo que cobra MRW o Zoom por envío (un promedio que pone el dueño) es un costo de cada encomienda entregada mientras no se sepa cuánto
+ *   cobraron de verdad; en la que no se entregó nunca cuenta (CourierCosts::adds).
  * No tiene agencias y no sale en las listas para operar (City::operational()).
  */
 final class CourierZone
@@ -29,10 +30,10 @@ final class CourierZone
         return $courier && $zoneId !== null ? ($fromCityId ?? $zoneId) : $cityId;
     }
 
-    /** Lo que cobra MRW o Zoom por una encomienda despachada (sin el promedio puesto, 0: la zona avisa que falta). */
-    public static function fee(bool $courier, bool $shipped, ?float $feeUsd): float
+    /** Lo que resta por MRW o Zoom una encomienda, si ya cuenta (CourierCosts::adds; sin el promedio puesto, 0: la zona avisa que falta). */
+    public static function fee(bool $courier, bool $adds, ?float $feeUsd): float
     {
-        return $courier && $shipped ? round((float) ($feeUsd ?? 0), 2) : 0.0;
+        return $courier && $adds ? round((float) ($feeUsd ?? 0), 2) : 0.0;
     }
 
     /**

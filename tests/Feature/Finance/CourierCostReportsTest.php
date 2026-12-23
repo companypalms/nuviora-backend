@@ -159,7 +159,7 @@ it('una carrera sin costo en una encomienda: «Carreras» no lleva nada de MRW n
         ->toBe(['total' => 32.0, 'trips' => 6.0, 'courier' => 13.0, 'courier_real' => 8.0, 'courier_estimated' => 5.0, 'extra' => 13.0]);
 });
 
-it('la revisión de los números llega al mismo envío por el segundo camino: leída, estimada, corregida, sin entregar y en la ciudad del cliente', function () {
+it('la revisión de los números llega al mismo envío por el segundo camino: leída, estimada, corregida, sin entregar (con y sin guía), venta no reportada y en la ciudad del cliente', function () {
     CostosBase::migrar();
     $p = [reporteConCarrera(3), reporteConCarrera(null), reporteConCarrera(4), CostosBase::encomienda('Zoom'), reporteConCarrera(null, ['courier_from_city_id' => 104])];
     // un domicilio de la ciudad de donde salen, con otro precio: si buscara el promedio en esa ciudad, daría otro número
@@ -172,7 +172,21 @@ it('la revisión de los números llega al mismo envío por el segundo camino: le
         ['order_id' => $p[0]->id, 'status' => 'read', 'amount_usd' => 7.25, 'corrected_at' => null],
         ['order_id' => $p[2]->id, 'status' => 'review', 'amount_usd' => 6.1, 'corrected_at' => now()],
     ]);
+    // sin entregar: cada uno con lo suyo (leída, por revisar, corregida); un cambio; y la venta no reportada ya cobrada, una sola vez
+    foreach ([['Rechazado', 'read', 5.3, null, []], ['Cancelado', 'review', 9.9, null, []], ['Cancelado', 'review', 4.2, now(), []],
+        ['Rechazado', 'read', 3.1, null, ['is_exchange' => true]], ['En ruta', 'read', 8.8, null, []]] as [$estado, $status, $usd, $corregida, $x]) {
+        $o = PedidosBase::pedidoEn($estado, $x + ['courier_shipment' => true, 'courier_company' => 'Zoom', 'city_id' => 103, 'agency_id' => 5]);
+        DB::table('order_courier_costs')->insert(['order_id' => $o->id, 'status' => $status, 'amount_usd' => $usd, 'corrected_at' => $corregida]);
+    }
+    if (!Schema::hasColumn('orders', 'unreported_sale_at')) {
+        Schema::table('orders', fn ($t) => $t->timestamp('unreported_sale_at')->nullable());
+        app()->forgetInstance('schema-check:orders.unreported_sale_at');
+    }
+    $v = PedidosBase::pedidoEn('Cancelado', ['courier_shipment' => true, 'courier_company' => 'MRW', 'city_id' => 103, 'agency_id' => 5]);
+    DB::table('orders')->where('id', $v->id)->update(['unreported_sale_at' => now()]);
     CostosBase::numeros();
+    // 7,25 + 6,10 + el promedio de los otros tres entregados y de la venta no reportada + los tres sin entregar con monto real
+    expect(reportePyg()['courier'])->toBe(round(7.25 + 6.1 + 5 * 4 + 5.3 + 4.2 + 3.1, 2))->and(reportePyg()['courier_real'])->toBe(25.95);
     $period = App\Services\Metrics\Period::fromPreset('today', null, null, \Carbon\CarbonImmutable::now());
 
     expect(app(App\Services\Metrics\Readers\CheckReader::class)->shipping($period))->toBe(reportePyg()['delivery']);
