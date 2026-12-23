@@ -130,7 +130,8 @@ class AgencyTrips
     public function toReview(AgencyTrip $trip): bool
     {
         return SchemaCheck::hasTable('agency_closure_rows') && $this->runs->dead([(int) $trip->id])->isNotEmpty()
-            && AgencyClosureRow::where('matched_trip_id', $trip->id)->where('is_current', true)->whereHas('discrepancy', fn ($q) => $q->where('status', 'open'))->exists();
+            // en un viaje de encomiendas, la fila puede estar a nombre de otro de sus pedidos
+            && AgencyClosureRow::whereIn('matched_trip_id', $this->runs->members([(int) $trip->id])->keys()->push((int) $trip->id))->where('is_current', true)->whereHas('discrepancy', fn ($q) => $q->where('status', 'open'))->exists();
     }
 
     /**
@@ -141,7 +142,7 @@ class AgencyTrips
     {
         // Lo llama quien deshace un cobro (AgencyCharges::cancel), que lo intenta otra vez entero si el cierre cambió en ese instante
         $closureIds = $this->closuresOf($trip);
-        $done = DB::transaction(function () use ($trip, $closureIds) {
+        $work = function () use ($trip, $closureIds) {
             $closures = $this->lockClosures($trip, $closureIds);
             $date = $trip->trip_date->toDateString();
             if ($trip->voided_at === null || ($trip->courier_run !== null && !$this->runs->lockWeek((int) $trip->agency_id, $date))) {
@@ -155,7 +156,9 @@ class AgencyTrips
             $this->compareAgain($closures, $trip, $wasDead);
 
             return true;
-        });
+        };
+        // Dentro de la transacción de quien deshace, sin abrir otra: en MariaDB, un choque (1020) adentro saldría como otro error y no se repetiría
+        $done = DB::transactionLevel() > 0 ? $work() : DB::transaction($work);
         if ($done && $trip->courier_run !== null) {
             $this->runs->request((int) $trip->agency_id, $trip->trip_date->toDateString());
         }

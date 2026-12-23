@@ -342,7 +342,8 @@ describe('la carrera anulada', function () {
         $c = CarrerasBase::cierre([[$o[0], 5.0]]);
         comAnular($this, $o[0])->assertOk()->assertJsonPath('message', 'Carrera anulada');
         expect(CarrerasBase::casos($c))->toEqual([[2, 'amount', 2.0]]);
-        comAnular($this, $o[1])->assertOk();
+        // La fila está a nombre del otro pedido del viaje: igual lo dice
+        comAnular($this, $o[1])->assertOk()->assertJsonPath('message', 'Carrera anulada. La agencia ya la cobró: su fila quedó por revisar en el cierre de esa semana, y decides si se paga.');
         expect(CarrerasBase::casos($c))->toEqual([[2, 'amount', 5.0]])->and($c->fresh()->expected_total)->toBe(0.0);
         comAprobar($this, $c)->assertOk();
 
