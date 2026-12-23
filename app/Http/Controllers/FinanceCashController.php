@@ -51,14 +51,6 @@ class FinanceCashController extends Controller
         $unlinked = CompanyAccount::where('is_active', true)->whereNotNull('method')->whereNull('financial_account_id')->get(['id', 'name']);
         $withoutAccount = ReconciliationItem::whereNull('company_account_id')->where('status', '!=', ReconciliationItem::NOT_RECEIVED)
             ->whereHas('day', fn ($q) => $q->where('date', '>', $start))->count();
-        // §77: los reembolsos que no salen de ninguna cuenta (en efectivo, "Otro" o sin método): el Admin dice de cuál salieron
-        // Ni las anuladas, ni las de antes del saldo inicial de su cuenta (ya están en ese saldo)
-        $refundsWithoutAccount = OrderRefund::alive()->with('order:id,name')->where('refunded_at', '>', $start)
-            ->whereNotIn('id', Tx::whereNull('voided_at')->where('source_type', 'refund')->select('source_id'))
-            ->orderBy('refunded_at')->get()->reject(fn (OrderRefund $r) => $ledger->refundInOpening($r))
-            ->map(fn (OrderRefund $r) => ['id' => $r->id, 'order_id' => $r->order_id, 'order' => $r->order?->name, 'amount_usd' => $r->amount_usd,
-                'method' => $r->method, 'refunded_at' => $r->refunded_at?->toDateString(),
-                'amount_bs' => $r->currency === 'VES' ? (float) $r->amount : null])->values();
 
         return response()->json([
             'start_date' => $start,
@@ -80,7 +72,7 @@ class FinanceCashController extends Controller
             'warnings' => [
                 'unlinked' => $unlinked->pluck('name')->values(),
                 'items_without_account' => $withoutAccount,
-                'refunds_without_account' => $refundsWithoutAccount,
+                'refunds_without_account' => $missing->refunds(),
                 // .250 (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no salen
                 // de ninguna cuenta: el Admin dice de cuál salieron
                 'changes_without_account' => $missing->changes(),

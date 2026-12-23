@@ -54,6 +54,7 @@ final class DayPlan
         'store_domain' => ['priority' => 'alta', 'minutes' => 5], // tienda-11: el dominio por vencer
         'store_permit' => ['priority' => 'alta', 'minutes' => 5], // el permiso de Shopify por vencer
         'sin_stock_paid' => ['priority' => 'alta', 'minutes' => 10],
+        'refund_due' => ['priority' => 'alta', 'minutes' => 10], // el dinero de lo pagado que no se entregó
         'nuevo_con_vendedora' => ['priority' => 'alta', 'minutes' => 5], // .222
         'payment_accounts_off' => ['priority' => 'alta', 'minutes' => 5], // .244: órdenes con una cuenta desactivada
         'inventory_ledger' => ['priority' => 'alta', 'minutes' => 10],
