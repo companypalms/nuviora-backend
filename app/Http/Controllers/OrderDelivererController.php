@@ -58,6 +58,11 @@ class OrderDelivererController extends Controller
             ], 422);
         }
 
+        // 23/12/2026: con el motorizado asignado ya aparta su pieza; sin stock no sale (como al pasarlo a la agencia). El Admin sí puede
+        if ($request->user()?->role?->description !== 'Admin' && !$order->hasStock()) {
+            return response()->json(['status' => false, 'message' => 'No hay suficiente stock en el almacén para procesar esta orden.'], 422);
+        }
+
         // Cambiamos status a "Asignado a repartidor"
         $statusId = Status::where('description', 'Asignado a repartidor')->value('id');
 
