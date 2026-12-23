@@ -226,6 +226,7 @@ class StoreFormController extends Controller
         ], [
             'courier_city_ids.*' => 'Una de las ciudades de «Puede mandar encomiendas» ya no está en el sistema. Recarga la página y vuelve a marcarlas.',
             'stores_loaded.*' => self::STORES_CHANGED,
+            'courier_trip_usd.*' => 'El precio de la carrera de encomiendas va de $0,01 a $100. Déjalo vacío para usar la tarifa normal de la agencia.',
             'stores.max' => 'Puedes tener hasta ' . StorefrontRules::STORES_MAX . ' tiendas más.',
             'stores.*.shop_id.*' => 'Elige cuál es la otra tienda.',
             'stores.*.product_ids.*.*' => 'Uno de los productos de la otra tienda ya no está en el sistema: quítalo.',

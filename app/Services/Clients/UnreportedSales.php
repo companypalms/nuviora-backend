@@ -351,7 +351,8 @@ class UnreportedSales
         }
         $trips = AgencyTrip::where('order_id', $c->order_id)->whereNull('voided_at')
             ->when($c->left_at, fn ($q) => $q->where(fn ($w) => $w->whereNull('started_at')->orWhere('started_at', '>=', Carbon::parse($c->left_at)->subMinute())))->get();
-        $approved = $trips->filter(fn (AgencyTrip $t) => SchemaCheck::hasTable('agency_weekly_closures') && AgencyWeeklyClosure::where('agency_id', $t->agency_id)
+        // la de encomiendas, también si su viaje se cobró en el cierre de otra semana
+        $approved = $trips->filter(fn (AgencyTrip $t) => ($t->courier_run !== null && app(CourierRuns::class)->frozen((int) $t->agency_id, $t->trip_date->toDateString())) || SchemaCheck::hasTable('agency_weekly_closures') && AgencyWeeklyClosure::where('agency_id', $t->agency_id)
             ->whereIn('status', [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID])
             ->whereDate('period_start', '<=', $t->trip_date)->whereDate('period_end', '>=', $t->trip_date)->exists())->values();
 

@@ -81,7 +81,7 @@ class AgencyTrips
             }
         });
         $this->activity($trip, "Carrera anulada ({$reason}). " . ($trip->courier_run !== null
-            ? 'Su parte pasa a las demás encomiendas de ese viaje.' : 'Ya no se le paga a la agencia.'));
+            ? 'Su parte pasa a las demás encomiendas de ese viaje. Si iba sola, esa carrera ya no se paga.' : 'Ya no se le paga a la agencia.'));
         if ($trip->courier_run !== null) {
             $this->runs->request((int) $trip->agency_id, $trip->trip_date->toDateString());
         }
@@ -103,7 +103,9 @@ class AgencyTrips
         }
 
         // Si ya se le pagó un intento de esta orden (también las ganancias de antes de este registro), es re-entrega
-        $hadAttempt = Earning::where('order_id', $order->id)->where('role_type', 'agencia')->where('user_id', $agency->id)->exists();
+        // (la que quedó «No salió» conserva su pago, pero no fue un intento)
+        $hadAttempt = Earning::where('order_id', $order->id)->where('role_type', 'agencia')->where('user_id', $agency->id)
+            ->whereNotIn('id', AgencyTrip::where('order_id', $order->id)->where('result', 'no_salio')->whereNotNull('earning_id')->select('earning_id'))->exists();
         $type = $order->is_exchange ? 'cambio' : ($hadAttempt ? 'reentrega' : 'normal');
         $price = round($this->price($order, $agency), 2);
         // Módulo 3, §18: la carrera usa la ruta activa al salir (almacén → la dirección de ese momento)

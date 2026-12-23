@@ -30,7 +30,7 @@ describe('el reparto', function () {
     it('$3 entre 1, 2, 3, 4 y 7, y $10 entre 3', function () {
         expect(CourierRuns::splitCents(3, 1))->toEqual([3])->and(CourierRuns::splitCents(3, 2))->toEqual([1.5, 1.5])->and(CourierRuns::splitCents(3, 3))->toEqual([1, 1, 1])
             ->and(CourierRuns::splitCents(3, 4))->toEqual([0.75, 0.75, 0.75, 0.75])->and(CourierRuns::splitCents(3, 7))->toEqual([0.43, 0.43, 0.43, 0.43, 0.43, 0.43, 0.42])
-            ->and(CourierRuns::splitCents(10, 3))->toEqual([3.34, 3.33, 3.33]);
+            ->and(CourierRuns::splitCents(10, 3))->toEqual([3.34, 3.33, 3.33])->and(CourierRuns::splitCents(-3.01, 4))->toEqual([-0.76, -0.75, -0.75, -0.75]);
     });
 
     it('de $0,01 a $100 y de 1 a 60 pedidos, la suma siempre es exacta', function () {
@@ -192,6 +192,25 @@ describe('nunca frena el despacho', function () {
         expect(CarrerasBase::partes())->toBe([1.0, 1.0, 1.0]);
     });
 
+    it('el aviso a los números va al confirmar, y si choca en la base se repite: los costos no se quedan en $9', function () {
+        config(['queue.default' => 'no-existe']);
+        $o = CarrerasBase::salen(3);
+        expect(CarrerasBase::costos($o))->toBe([3.0, 3.0, 3.0]);
+        DB::table('order_financials')->update(['stale_at' => null]);
+        $choques = 1;
+        DB::beforeExecuting(function (string $sql) use (&$choques) {
+            if ($choques > 0 && str_starts_with($sql, 'insert into "order_financials"') && $choques--) {
+                throw new RuntimeException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock');
+            }
+        });
+        DB::transaction(function () {
+            app(CourierRuns::class)->sync(5, '2026-12-22');
+            expect(DB::table('order_financials')->whereNotNull('stale_at')->count())->toBe(0); // nunca dentro de la transacción de otro
+        });
+
+        expect($choques)->toBe(0)->and(DB::table('order_financials')->whereNotNull('stale_at')->count())->toBe(3)->and(CarrerasBase::costos($o))->toBe([1.0, 1.0, 1.0]);
+    });
+
     it('repartir dos veces no cambia nada', function () {
         CarrerasBase::salen(3);
         DB::table('order_financials')->update(['stale_at' => null]);
@@ -248,7 +267,8 @@ describe('los números', function () {
         CarrerasBase::salen(1, ['courier_shipment' => false]);
         $s = app(EarningsService::class)->calculateAgencySettlement(Carbon::parse('2026-12-21'), Carbon::parse('2026-12-28'))[0];
 
-        expect($s['total_shipping_cost'])->toBe(6.0)->and(collect($s['trip_details'])->pluck('courier_run')->all())->toBe([1, 1, 1, 1, null]);
+        expect($s['total_shipping_cost'])->toBe(6.0)->and(collect($s['trip_details'])->pluck('courier_run')->all())->toBe([1, 1, 1, 1, null])
+            ->and($s['count_trips'])->toBe(2); // las 4 encomiendas son una, igual que en el cierre
     });
 
     it('el promedio de Caracas no cambia al agregar 4 encomiendas de «Resto de Venezuela»', function () {
@@ -274,7 +294,7 @@ describe('las pantallas y los roles', function () {
         config(['queue.default' => 'no-existe']); // aunque la cola no corra
         $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($o[0])->id . '/void', ['reason' => 'No salió'])->assertOk();
         expect(CarrerasBase::partes())->toBe([1.5, 1.5])
-            ->and(DB::table('order_activity_logs')->where('order_id', $o[0]->id)->latest('id')->value('description'))->toBe('Carrera anulada (No salió). Su parte pasa a las demás encomiendas de ese viaje.');
+            ->and(DB::table('order_activity_logs')->where('order_id', $o[0]->id)->latest('id')->value('description'))->toBe('Carrera anulada (No salió). Su parte pasa a las demás encomiendas de ese viaje. Si iba sola, esa carrera ya no se paga.');
         $this->getJson("/api/orders/{$o[1]->id}/trips")->assertOk()->assertJsonCount(2, 'data.trips.0.courier_run.orders');
     });
 

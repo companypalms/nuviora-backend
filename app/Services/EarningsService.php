@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Services\Agencies\CourierRuns;
 use App\Services\Orders\ChangeRules;
 use App\Models\Order;
 use App\Models\Role;
@@ -255,7 +256,8 @@ class EarningsService
                     'count_delivered'     => $agencyOrders->where('status_id', $statusDeliveredId)->count(),
                     'count_in_transit'    => $agencyOrders->where('status_id', $statusTransitId)->count(),
                     'count_shipped'       => $agencyOrders->where('was_shipped', true)->count(),
-                    'count_trips'         => $trips->count(),
+                    // las encomiendas que salieron juntas son una carrera (igual que en el cierre)
+                    'count_trips'         => $trips->whereNull('trip_id')->count() + CourierRuns::countTrips($tripRows->whereIn('id', $trips->pluck('trip_id')->filter())),
                     'trips_by_type'       => $trips->countBy('type'),
                     'trips_by_result'     => $trips->countBy(fn ($t) => $t['result'] ?? 'en_curso'),
                     'total_shipping_cost' => round($trips->sum('amount_usd'), 2),

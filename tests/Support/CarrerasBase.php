@@ -150,7 +150,7 @@ final class CarrerasBase
 
     /**
      * El cierre de la semana del 21 al 27/12 con estas filas, emparejado y comparado como lo hace la cola.
-     * @param list<array{0: Order|string|null, 1: ?float}> $filas el pedido (o lo que escribió la agencia) y lo que cobra
+     * @param list<array{0: Order|string|null, 1: ?float, 2?: string}> $filas el pedido (o lo que escribió la agencia), lo que cobra y su fecha
      */
     public static function cierre(array $filas, float $tolerancia = 0, int $agencia = 5): AgencyWeeklyClosure
     {
@@ -161,7 +161,7 @@ final class CarrerasBase
         $file = DB::table('agency_closure_files')->insertGetId(['closure_id' => $c->id, 'version' => 1, 'path' => 'x', 'original_name' => 'x.csv']);
         $rows = collect($filas)->map(fn ($f, $i) => AgencyClosureRow::create(['closure_id' => $c->id, 'file_id' => $file, 'position' => $i + 2, 'raw_data' => [],
             'external_order_id' => $f[0] instanceof Order ? $f[0]->name : $f[0], 'order_key' => $f[0] instanceof Order ? ltrim($f[0]->name, '#') : null,
-            'client_name' => is_string($f[0]) ? $f[0] : null, 'reported_cost' => $f[1], 'match_status' => AgencyClosureRow::UNMATCHED, 'is_current' => true]));
+            'client_name' => is_string($f[0]) ? $f[0] : null, 'reported_cost' => $f[1], 'row_date' => $f[2] ?? null, 'match_status' => AgencyClosureRow::UNMATCHED, 'is_current' => true]));
         app(ClosureMatcher::class)->match($c, $rows);
         app(ClosureReview::class)->evaluate($c->fresh());
 

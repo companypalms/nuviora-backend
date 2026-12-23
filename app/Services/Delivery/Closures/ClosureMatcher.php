@@ -6,6 +6,7 @@ use App\Models\AgencyClosureRow;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\OrderDeliveryRoute;
+use App\Services\Agencies\CourierRuns;
 use Illuminate\Support\Collection;
 use Throwable;
 
@@ -62,6 +63,7 @@ class ClosureMatcher
 
         // 1. Número de orden (§27.1)
         $byOrder = [];
+        $later = []; // las que salieron más de una vez en la semana, con encomiendas: al final (linkRuns)
         foreach ($rows as $row) {
             if ($row->order_key === null) {
                 continue;
@@ -74,7 +76,7 @@ class ClosureMatcher
             }
             $orders = collect($ids)->map(fn ($id) => $this->trips[$id]->order_id)->unique();
             if ($orders->count() === 1) {
-                $this->linkToOrder($row, $orders->first(), 'order_id');
+                $this->severalRuns($orders->first()) ? $later[$row->id] = [$row, $orders->first(), 'order_id'] : $this->linkToOrder($row, $orders->first(), 'order_id');
             } elseif ($orders->count() > 1) {
                 $this->possible($row, collect($ids), 'Ese número de orden coincide con ' . $orders->count() . ' órdenes de la semana (tiendas distintas).');
             } elseif (!$this->outsideWeek($row, $closure)) {
@@ -84,16 +86,18 @@ class ClosureMatcher
 
         // 2. Teléfono (§27.2)
         foreach ($rows as $row) {
-            if ($row->match_status !== AgencyClosureRow::UNMATCHED || $row->phone_key === null) {
+            if ($row->match_status !== AgencyClosureRow::UNMATCHED || $row->phone_key === null || isset($later[$row->id])) {
                 continue;
             }
             $orders = collect($byPhone[$row->phone_key] ?? [])->map(fn ($id) => $this->trips[$id]->order_id)->unique();
             if ($orders->count() === 1) {
-                $this->linkToOrder($row, $orders->first(), 'phone');
+                $this->severalRuns($orders->first()) ? $later[$row->id] = [$row, $orders->first(), 'phone'] : $this->linkToOrder($row, $orders->first(), 'phone');
             } elseif ($orders->count() > 1) {
                 $this->possible($row, collect($byPhone[$row->phone_key]), 'Ese teléfono tiene ' . $orders->count() . ' órdenes en la semana.');
             }
         }
+
+        $this->linkRuns($later);
 
         // 3. Nombre + fecha (§27.3): el nombre completo del archivo (dos palabras o más) está en el de un solo cliente con
         // carrera libre ese día; si ese día no hay ninguno, el día antes o el después (las agencias anotan a veces la fecha
@@ -156,6 +160,30 @@ class ClosureMatcher
             'unmatched' => $rows->where('match_status', AgencyClosureRow::UNMATCHED)->count(),
             'ai_note' => $aiNote,
         ];
+    }
+
+    /** Una encomienda que salió más de una vez en la semana: hay que elegir en qué viaje se cobra. */
+    private function severalRuns(int $orderId): bool
+    {
+        $trips = $this->trips->where('order_id', $orderId);
+
+        return $trips->count() > 1 && $trips->contains(fn (AgencyTrip $t) => $t->courier_run !== null);
+    }
+
+    /**
+     * Las filas de esas, cuando las demás ya tienen la suya (y primero las que traen fecha): así se ve qué viaje falta por cobrar.
+     * @param array<int, array{0: AgencyClosureRow, 1: int, 2: string}> $later
+     */
+    private function linkRuns(array $later): void
+    {
+        foreach (collect($later)->sortBy(fn ($l) => $l[0]->row_date === null ? 1 : 0) as [$row, $orderId, $method]) {
+            $charged = $this->trips->only(array_keys($this->taken))->whereNotNull('courier_run')->map(fn (AgencyTrip $t) => CourierRuns::key($t))->flip();
+            $free = $this->trips->where('order_id', $orderId)->reject(fn (AgencyTrip $t) => isset($this->taken[$t->id]));
+            // La del día de la fila; si no, una de un viaje que nadie cobra todavía; si no, la primera libre
+            $trip = $free->first(fn (AgencyTrip $t) => $row->row_date !== null && $t->trip_date->isSameDay($row->row_date))
+                ?? $free->first(fn (AgencyTrip $t) => $t->courier_run === null || !$charged->has(CourierRuns::key($t)));
+            $trip ? $this->link($row, $trip, $method, AgencyClosureRow::MATCHED) : $this->linkToOrder($row, $orderId, $method);
+        }
     }
 
     /** La primera carrera libre de esa orden en la semana; si ya están todas tomadas, la última (cobro repetido). */

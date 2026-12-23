@@ -3,7 +3,10 @@
 use App\Models\AccountPayable;
 use App\Models\AgencyClosureRow;
 use App\Models\AgencyWeeklyClosure;
+use App\Models\DeliveryCheck;
 use App\Models\User;
+use App\Services\Agencies\CourierRuns;
+use App\Services\Clients\UnreportedSales;
 use App\Services\Delivery\Closures\ClosureGap;
 use App\Services\Delivery\Closures\ClosureMatcher;
 use App\Services\Delivery\Closures\ClosureProcessor;
@@ -215,4 +218,87 @@ it('el archivo de la agencia, de punta a punta: reparte lo que quedó pendiente 
 
     expect($c->fresh()->processing_error)->toBeNull()->and(CarrerasBase::casos($c->fresh()))->toEqual([[3, 'duplicate', 3.0]])
         ->and($c->fresh()->expected_total)->toBe(3.0)->and(CarrerasBase::partes())->toBe([1.5, 1.5]);
+});
+
+it('una que vuelve y sale otro día de la semana: cada fila va a su viaje, con o sin fecha y en cualquier orden', function (array $filas) {
+    [$x, $y] = CarrerasBase::salen(2);
+    CarrerasBase::pasar($x, 'Novedades');
+    Carbon::setTestNow('2026-12-23 10:00:00');
+    CarrerasBase::pasar($x, 'En ruta');
+    $c = CarrerasBase::cierre(array_map(fn ($f) => [$f[0] === 'x' ? $x : $y, 3.0, $f[1] ?? null], $filas));
+
+    expect(CarrerasBase::casos($c))->toBe([])->and($c->expected_total)->toBe(6.0)->and($c->status)->toBe('listo_pago')
+        ->and($c->summary['trips_without_row'])->toBe(0)->and(CarrerasBase::costos([$x, $y]))->toBe([4.5, 1.5]);
+})->with([
+    'con fecha' => [[['y', '2026-12-22'], ['x', '2026-12-23']]],
+    'con fecha, al revés' => [[['x', '2026-12-23'], ['y', '2026-12-22']]],
+    'sin fecha' => [[['y'], ['x']]],
+    'sin fecha, al revés' => [[['x'], ['y']]],
+]);
+
+it('la que salió dos días, cobrada los dos: una fila sin fecha y otra con la suya', function () {
+    [$x] = CarrerasBase::salen(1);
+    CarrerasBase::pasar($x, 'Novedades');
+    Carbon::setTestNow('2026-12-23 10:00:00');
+    CarrerasBase::pasar($x, 'En ruta');
+    $c = CarrerasBase::cierre([[$x, 3.0], [$x, 3.0, '2026-12-22'], [$x, 3.0]]);
+
+    expect(CarrerasBase::casos($c))->toEqual([[4, 'duplicate', 3.0]])->and($c->expected_total)->toBe(6.0);
+});
+
+it('un domicilio que salió dos días sigue como siempre: la primera carrera libre, en el orden del archivo', function () {
+    [$x] = CarrerasBase::salen(1, ['courier_shipment' => false]);
+    CarrerasBase::pasar($x, 'Novedades');
+    Carbon::setTestNow('2026-12-23 10:00:00');
+    CarrerasBase::pasar($x, 'En ruta');
+    $c = CarrerasBase::cierre([[$x, 3.0, '2026-12-23'], [$x, 3.0, '2026-12-22']]);
+
+    expect($c->rows()->orderBy('position')->pluck('matched_trip_id')->all())->toBe(DB::table('agency_trips')->orderBy('id')->pluck('id')->all());
+});
+
+it('un viaje cobrado en el cierre de otra semana, ya aprobado, tampoco se mueve', function () {
+    Carbon::setTestNow('2026-12-18 10:00:00');
+    [$a, $b] = CarrerasBase::salen(2);
+    Carbon::setTestNow('2026-12-22 10:00:00');
+    $c = CarrerasBase::cierre([['MRW', 3.0]]);
+    app(ClosureReview::class)->link($c->rows()->first(), CarrerasBase::carrera($a), 1, app(ClosureMatcher::class));
+    expect($c->fresh()->status)->toBe('listo_pago');
+    $c->fresh()->update(['status' => 'pagado']);
+
+    $this->getJson("/api/orders/{$a->id}/trips")->assertJsonPath('data.trips.0.courier_run.frozen', true);
+    // y una venta no reportada tampoco la anula: se suma al cobro, como las de una semana ya aprobada
+    [$anula, $aprobadas] = (new ReflectionMethod(UnreportedSales::class, 'tripsOf'))->invoke(app(UnreportedSales::class), new DeliveryCheck(['order_id' => $a->id]));
+    expect($anula)->toHaveCount(0)->and($aprobadas)->toHaveCount(1);
+    foreach ([$a, $b] as $o) {
+        $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($o)->id . '/void', ['reason' => 'No salió'])->assertStatus(422);
+        CarrerasBase::pasar($o, 'Asignado a repartidor');
+    }
+    expect(CarrerasBase::carrera($a)->result)->toBe('no_salio')->and(CarrerasBase::partes())->toBe([1.5, 1.5])->and(CarrerasBase::costos([$a, $b]))->toBe([1.5, 1.5]);
+});
+
+it('la que alcanza a entrar al viaje justo cuando se aprueba el cierre queda como una carrera normal', function () {
+    $o = CarrerasBase::salen(2);
+    CarrerasBase::cierre([[$o[0], 3.0]]); // cuadra: aprobado solo
+    Carbon::setTestNow('2026-12-22 10:00:05');
+    [$tarde] = CarrerasBase::salen(1);
+    // leyó «sin aprobar» antes de tiempo y nació dentro del viaje, con otro precio
+    DB::table('agency_trips')->where('order_id', $tarde->id)->update(['courier_run' => 1, 'courier_run_usd' => 6, 'price_usd' => 6]);
+    DB::table('earnings')->where('id', CarrerasBase::carrera($tarde)->earning_id)->update(['amount_usd' => 6]);
+    app(CourierRuns::class)->sync(5, '2026-12-22');
+
+    expect(CarrerasBase::carrera($tarde)->courier_run)->toBeNull()->and(CarrerasBase::partes())->toBe([1.5, 1.5, 3.0])->and(CarrerasBase::ganancias())->toBe([1.5, 1.5, 3.0])
+        ->and(CarrerasBase::carrera($o[0])->courier_run)->toBe(1);
+});
+
+it('la que quedó «No salió» y sale otro día es su primera entrega, no una re-entrega', function () {
+    [$o] = CarrerasBase::salen(1);
+    CarrerasBase::cierre([[$o, 3.0]]);
+    CarrerasBase::pasar($o, 'Asignado a repartidor');
+    Carbon::setTestNow('2026-12-29 10:00:00');
+    CarrerasBase::pasar($o, 'En ruta');
+    expect(CarrerasBase::carrera($o)->type)->toBe('normal');
+
+    CarrerasBase::pasar($o, 'Novedades');
+    CarrerasBase::pasar($o, 'En ruta');
+    expect(CarrerasBase::carrera($o)->type)->toBe('reentrega');
 });

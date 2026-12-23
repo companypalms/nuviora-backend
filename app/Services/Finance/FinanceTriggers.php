@@ -76,8 +76,8 @@ class FinanceTriggers
         });
         AgencyWeeklyClosure::saved(function (AgencyWeeklyClosure $closure) {
             if ($closure->wasChanged('status')) {
-                self::safely(fn () => OrderEconomics::markStaleWhere(DB::table('agency_closure_rows')
-                    ->where('closure_id', $closure->id)->whereNotNull('matched_order_id')->select('matched_order_id')));
+                self::safely(fn () => OrderEconomics::markStale(DB::table('agency_closure_rows')
+                    ->where('closure_id', $closure->id)->whereNotNull('matched_order_id')->pluck('matched_order_id')->all()));
                 self::markRuns(DB::table('agency_closure_rows')->where('closure_id', $closure->id)->whereNotNull('matched_trip_id')->select('matched_trip_id'));
             }
         });

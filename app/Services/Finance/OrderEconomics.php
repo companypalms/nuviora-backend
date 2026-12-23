@@ -59,19 +59,27 @@ class OrderEconomics
 
     private ?array $statusIds = null;
 
-    /** Marca órdenes para recalcular (las crea en la tabla si no estaban). Lo llaman los observers. */
+    /**
+     * Marca órdenes para recalcular (las crea en la tabla si no estaban). Lo llaman los observers. Va al confirmar y nunca dentro de la
+     * transacción de otro: dos marcas a la vez chocan en MySQL (1213) y se llevaban el cambio de estado o la carrera del pedido.
+     * Si chocan, se repite. Nunca lanza.
+     */
     public static function markStale(int|array $orderIds): void
     {
         $ids = array_values(array_unique(array_filter(array_map('intval', (array) $orderIds))));
         if ($ids === []) {
             return;
         }
-        $now = self::stamp();
-        DB::table('order_financials')->upsert(
-            array_map(fn ($id) => ['order_id' => $id, 'stale_at' => $now], $ids),
-            ['order_id'],
-            ['stale_at']
-        );
+        sort($ids); // siempre en el mismo orden: dos listas a la vez no se cruzan
+        $mark = function () use ($ids) {
+            $now = self::stamp();
+            DB::table('order_financials')->upsert(
+                array_map(fn ($id) => ['order_id' => $id, 'stale_at' => $now], $ids),
+                ['order_id'],
+                ['stale_at']
+            );
+        };
+        DB::afterCommit(fn () => rescue(fn () => retry(5, $mark, 50, fn (\Throwable $e) => str_contains($e->getMessage(), 'Deadlock'))));
     }
 
     /** Todas las órdenes de una consulta (ids de órdenes), sin traerlas a memoria: un costo de producto nuevo, la noche. */

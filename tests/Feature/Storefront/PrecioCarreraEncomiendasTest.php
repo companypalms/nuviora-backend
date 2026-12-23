@@ -29,7 +29,8 @@ it('un panel viejo que no lo manda no lo borra, y no acepta 0, negativos, más d
     $old = array_diff_key($this->getJson('/api/store-form')->json('settings'), ['courier_trip_usd' => 1]);
     $this->putJson('/api/store-form/settings', ['express_usd' => 3] + $old)->assertOk()->assertJsonPath('settings.courier_trip_usd', 5.5);
     foreach ([0, -1, 101, 'seis'] as $mal) {
-        ($this->guardar)(['courier_trip_usd' => $mal])->assertStatus(422);
+        ($this->guardar)(['courier_trip_usd' => $mal])->assertStatus(422)
+            ->assertJsonPath('message', 'El precio de la carrera de encomiendas va de $0,01 a $100. Déjalo vacío para usar la tarifa normal de la agencia.');
     }
 
     expect(StorefrontCatalog::settings()['courier_trip_usd'])->toBe(5.5);

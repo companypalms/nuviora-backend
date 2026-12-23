@@ -23,7 +23,8 @@ use Illuminate\Support\Facades\DB;
  * - El viaje es agencia + día + número (agency_trips.courier_run). Sigue habiendo una fila por pedido y salida: su price_usd y su
  *   ganancia son su parte, y courier_run_usd es el precio del viaje entero.
  * - El pedido entra al viaje al abrir su carrera (AgencyTrips::open) y el reparto va después, por la cola: nada frena el despacho.
- * - Con el cierre de esa semana aprobado o pagado no entra, no sale y no se reparte nada.
+ * - Con el cierre de esa semana aprobado o pagado (o el de otra semana, si allí se cobró el viaje) no entra, no sale y no se reparte
+ *   nada.
  * - Lo de antes no tiene viaje (courier_run null) y sigue como siempre.
  * Orden de los candados, en todo el sistema: el cierre, las carreras por id, las ganancias.
  */
@@ -40,11 +41,12 @@ class CourierRuns
     /** $total entre $n, al centavo: los primeros llevan el centavo que sobra. */
     public static function splitCents(float $total, int $n): array
     {
-        $cents = (int) round($total * 100);
+        $cents = (int) round(abs($total) * 100);
+        $sign = $total < 0 ? -1 : 1;
         $base = intdiv($cents, $n);
         $extra = $cents % $n;
 
-        return array_map(fn ($i) => ($base + ($i < $extra ? 1 : 0)) / 100, range(0, $n - 1));
+        return array_map(fn ($i) => $sign * ($base + ($i < $extra ? 1 : 0)) / 100, range(0, $n - 1));
     }
 
     /** «$3,00», para los textos. */
@@ -84,10 +86,23 @@ class CourierRuns
         return $price > 0 ? ['courier_run' => 1, 'courier_run_usd' => $price] : [];
     }
 
-    /** Si el cierre que cubre ese día ya está aprobado o pagado. */
+    /** Si el viaje de ese día ya no se mueve: el cierre que cubre ese día, o el de otra semana donde se cobró, está aprobado o pagado. */
     public function frozen(int $agencyId, string $date): bool
     {
-        return in_array($this->closure($agencyId, $date)?->status, self::FROZEN, true);
+        return in_array($this->closure($agencyId, $date)?->status, self::FROZEN, true) || $this->chargedIn($agencyId, $date) !== [];
+    }
+
+    /** Las carreras con viaje de ese día (también las anuladas) que tienen fila en un cierre aprobado o pagado, de cualquier semana. */
+    private function chargedIn(int $agencyId, string $date): array
+    {
+        if (!self::ready() || !SchemaCheck::hasTable('agency_closure_rows')) {
+            return [];
+        }
+
+        return DB::table('agency_trips as t')->join('agency_closure_rows as cr', 'cr.matched_trip_id', '=', 't.id')->join('agency_weekly_closures as c', 'c.id', '=', 'cr.closure_id')
+            ->where('t.agency_id', $agencyId)->whereBetween('t.trip_date', self::day($date))->whereNotNull('t.courier_run')
+            ->where('cr.is_current', true)->whereIn('cr.match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])
+            ->whereIn('c.status', self::FROZEN)->pluck('t.id')->all();
     }
 
     /** Pide el reparto de ese día (por la cola, al confirmar). Nunca lanza: si falla, lo hace el repaso. */
@@ -165,11 +180,7 @@ class CourierRuns
                     ->when($courier, fn ($q) => $q->whereNull('courier_run'), fn ($q) => $q->whereNotNull('courier_run'))->orderBy('id')->pluck('id');
                 $trips = $courier && $price <= 0 ? collect() : DB::table('agency_trips')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get(['id', 'earning_id', 'voided_at']);
                 foreach ($trips->whereNull('voided_at') as $t) {
-                    DB::table('agency_trips')->where('id', $t->id)->update($courier ? ['courier_run' => 1, 'courier_run_usd' => $price]
-                        : ['courier_run' => null, 'courier_run_usd' => null, 'price_usd' => $normal]);
-                    if (!$courier && $t->earning_id) {
-                        DB::table('earnings')->where('id', $t->earning_id)->update(['amount_usd' => $normal]);
-                    }
+                    $courier ? DB::table('agency_trips')->where('id', $t->id)->update(['courier_run' => 1, 'courier_run_usd' => $price]) : $this->takeOut($t, $normal);
                 }
 
                 return $trips->isNotEmpty();
@@ -185,7 +196,7 @@ class CourierRuns
     private function share(int $agencyId, string $date): array
     {
         if (!$this->lockWeek($agencyId, $date)) {
-            return [];
+            return $this->late($agencyId, $date);
         }
         // Se leen sin candado y se bloquean por id: un bloqueo por rango frenaría la salida de otra encomienda
         $ids = $this->live($agencyId, $date)->pluck('id');
@@ -214,6 +225,42 @@ class CourierRuns
         return array_map(fn ($c) => (int) $c[0]->order_id, array_values($changed));
     }
 
+    /** La carrera deja el viaje: vuelve a ser una normal, con su tarifa. */
+    private function takeOut(object $trip, float $normal): void
+    {
+        DB::table('agency_trips')->where('id', $trip->id)->update(['courier_run' => null, 'courier_run_usd' => null, 'price_usd' => $normal]);
+        if ($trip->earning_id) {
+            DB::table('earnings')->where('id', $trip->earning_id)->update(['amount_usd' => $normal]);
+        }
+    }
+
+    /**
+     * La que salió justo cuando se aprobaba el cierre de su semana y alcanzó a entrar al viaje: es una carrera normal, como toda la que
+     * sale después de aprobado. Solo la que nunca se repartió (sigue con el precio entero) y no está cobrada en ninguna fila.
+     *
+     * @return int[] sus pedidos
+     */
+    private function late(int $agencyId, string $date): array
+    {
+        $closure = $this->closure($agencyId, $date);
+        $approvedAt = $closure ? DB::table('agency_weekly_closures')->where('id', $closure->id)->value('approved_at') : null;
+        if ($approvedAt === null) {
+            return [];
+        }
+        $ids = $this->live($agencyId, $date)->where('started_at', '>=', $approvedAt)->whereColumn('price_usd', 'courier_run_usd')
+            ->whereNotIn('id', $this->chargedIn($agencyId, $date))->pluck('id');
+        $trips = DB::table('agency_trips')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get(['id', 'order_id', 'earning_id', 'voided_at'])->whereNull('voided_at');
+        $agency = User::find($agencyId);
+        foreach ($trips as $t) {
+            $order = Order::find($t->order_id);
+            if ($order && $agency) {
+                $this->takeOut($t, round(app(AgencyTrips::class)->price($order, $agency), 2));
+            }
+        }
+
+        return $trips->pluck('order_id')->map(fn ($id) => (int) $id)->values()->all();
+    }
+
     /**
      * La parte de cada carrera, por id. Se reparte entre pedidos: si uno salió dos veces en el mismo viaje, la primera lleva su parte y
      * la otra queda en $0.
@@ -231,12 +278,15 @@ class CourierRuns
         return $out;
     }
 
-    /** Bloquea el cierre de esa semana, si existe. False = está aprobado o pagado: no se toca nada. */
+    /** Bloquea el cierre de esa semana, si existe. False = el viaje ya no se mueve (frozen). */
     private function lockWeek(int $agencyId, string $date): bool
     {
         $closure = $this->closure($agencyId, $date);
+        if ($closure && in_array(DB::table('agency_weekly_closures')->where('id', $closure->id)->lockForUpdate()->value('status'), self::FROZEN, true)) {
+            return false;
+        }
 
-        return !$closure || !in_array(DB::table('agency_weekly_closures')->where('id', $closure->id)->lockForUpdate()->value('status'), self::FROZEN, true);
+        return $this->chargedIn($agencyId, $date) === [];
     }
 
     private function closure(int $agencyId, string $date): ?object
@@ -347,7 +397,8 @@ class CourierRuns
         return collect($trips)->map(fn ($t) => ($t->courier_run ?? null) !== null ? self::key($t) : "t{$t->id}")->unique()->count();
     }
 
-    private static function key(object $trip): string
+    /** La clave del viaje de una carrera: agencia, día y número. */
+    public static function key(object $trip): string
     {
         return "{$trip->agency_id}|" . Carbon::parse($trip->trip_date)->toDateString() . "|{$trip->courier_run}";
     }
