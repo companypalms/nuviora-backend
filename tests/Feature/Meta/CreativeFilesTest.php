@@ -1152,6 +1152,11 @@ describe('Las entregas con archivo', function () {
                             return ['0' => 'jpg0', '1' => 'jpg1'];
                         }
 
+                        public function small(string $path): ?string
+                        {
+                            return isset($this->m['photo_error']) ? throw new RuntimeException('ffmpeg: x') : 'jpg0';
+                        }
+
                         public function voice(string $path, callable $use): mixed
                         {
                             return $use($path);
@@ -1384,6 +1389,18 @@ describe('Las entregas con archivo', function () {
                         ($this->look)(($this->send)(21)->id);
                         $sent = Http::recorded()->map(fn ($x) => $x[0]->body())->implode("\n");
                         expect($sent)->toContain('Posparto')->toContain('Que salga la oferta')->toContain('"store":false')->not->toContain('$35')->not->toContain('Wilfredo');
+                    });
+
+                    it('una foto del producto que no se puede leer no deja al video sin mirar', function () {
+                        $product = CreativeBatch::whereHas('pieces', fn ($q) => $q->whereKey(21))->value('product_id');
+                        StoredFile::forceCreate(['kind' => 'photo', 'product_id' => $product, 'driver' => 'local', 'path' => 'productos/f.jpg', 'name' => 'f.jpg', 'mime' => 'image/jpeg', 'size' => 10, 'status' => 'ready']);
+                        ($this->look)(($this->send)(21)->id);
+                        expect(Http::recorded()->map(fn ($x) => $x[0]->body())->implode(''))->toContain('FOTO DE NUESTRO PRODUCTO')->and(CreativePieceCheck::first()->ai_status)->toBe('done');
+                        $before = Http::recorded()->count();
+                        $this->measurer->m = ['photo_error' => true];
+                        ($this->look)(($this->send)(22)->id);
+                        expect(CreativePieceCheck::latest('id')->first()->ai_status)->toBe('done')
+                            ->and(Http::recorded()->slice($before)->map(fn ($x) => $x[0]->body())->implode(''))->not->toContain('FOTO DE NUESTRO PRODUCTO');
                     });
 
                     it('lo grave se mira dos veces: si el modelo más fuerte no lo ve, no sale', function () {
