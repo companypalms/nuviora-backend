@@ -211,6 +211,10 @@ class StockCounts
             }
             $expected = $this->expected((int) $count->warehouse_id);
             $recount = $count->status === 'recount';
+            $reset = $count->kind === InventoryReset::KIND;
+            if ($reset && !$recount) {
+                $this->beforeReset($count, $given);
+            }
             $lines = $count->lines()->get();
             $pending = $recount ? $lines->filter(fn ($l) => $l->counted !== null && $l->recount === null && $l->counted !== $l->expected) : $lines;
             foreach ($pending as $line) {
@@ -238,19 +242,44 @@ class StockCounts
             $verified = Inventory::where('warehouse_id', $count->warehouse_id)->whereNotNull('verified_at')->pluck('product_id')->flip();
             foreach ($count->lines()->get() as $line) {
                 $line->final = $line->recount ?? $line->counted;
-                $line->expected = $expected["{$line->product_id}|" . (int) $line->variant_id] ?? 0;
+                // En el reseteo, lo que cuadró al primero ya está bien: una pieza que llegó mientras contaba otra vez lo demás no lo cambia
+                $line->expected = $reset && $line->recount === null ? (int) $line->expected : ($expected["{$line->product_id}|" . (int) $line->variant_id] ?? 0);
                 $line->diff = $line->final - $line->expected;
-                $line->was_verified = isset($verified[$line->product_id]);
+                // El reseteo es el punto de partida: lo que no cuadra se corrige, sin faltante (dueño, 23/12/2026)
+                $line->was_verified = !$reset && isset($verified[$line->product_id]);
                 $line->save();
             }
             $count->status = 'review';
             $count->save();
-            if ($count->lines()->where('diff', '<>', 0)->doesntExist()) {
+            // El reseteo se acepta solo (dueño, 23/12/2026: «que sea automático y no necesite de mí»)
+            if ($reset || $count->lines()->where('diff', '<>', 0)->doesntExist()) {
                 return $this->accept($count, $by);
             }
 
             return $count->fresh();
         });
+    }
+
+    /**
+     * El inventario completo (InventoryReset): antes de firmarlo, lo que se quedó con un motorizado tiene que tener respuesta (si no,
+     * al confirmarlo después se sumaría dos veces), y lo que la agencia tiene y no estaba en la lista entra al conteo.
+     */
+    private function beforeReset(StockCount $count, array $given): void
+    {
+        $waiting = DB::table('custody_cases')->where('warehouse_id', $count->warehouse_id)->whereIn('kind', CustodyCases::RIDER_KINDS)
+            ->where(fn ($q) => $q->where('status', 'pending')->orWhere(fn ($w) => $w->where('status', 'late')->whereNull('no_reason')))->count();
+        if ($waiting > 0) {
+            throw ValidationException::withMessages(['counts' => 'Primero contesta en «Por recibir» si ' . ($waiting === 1 ? 'volvió la pieza que tenía' : "volvieron las {$waiting} piezas que tenían")
+                . ' los motorizados. Después firmas: lo que escribiste no se pierde.']);
+        }
+        $have = $count->lines()->get()->mapWithKeys(fn ($l) => ["{$l->product_id}|" . (int) $l->variant_id => true]);
+        $extra = array_values(array_unique(array_map(fn ($k) => (int) explode('|', $k)[0], array_keys(array_diff_key($given, $have->all())))));
+        $known = Inventory::where('warehouse_id', $count->warehouse_id)->whereIn('product_id', $extra ?: [0])->pluck('product_id')->map(fn ($id) => (int) $id)->all();
+        foreach ($known ? $this->linesFor((int) $count->warehouse_id, $known) : [] as [$p, $v]) {
+            if (!isset($have["{$p}|" . (int) $v]) && array_key_exists("{$p}|" . (int) $v, $given)) {
+                $count->lines()->create(['product_id' => $p, 'variant_id' => $v]);
+            }
+        }
     }
 
     // ── El dueño ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -377,7 +406,7 @@ class StockCounts
                 $out['opened']++;
             }
         }
-        foreach (StockCount::whereIn('status', ['open', 'recount'])->where('due_at', '<', $now)->get() as $count) {
+        foreach (StockCount::whereIn('status', ['open', 'recount'])->where('kind', '<>', InventoryReset::KIND)->where('due_at', '<', $now)->get() as $count) { // el reseteo se recuerda solo (InventoryReset)
             if (!$enabled && !isset($switched[(int) $count->agency_id])) {
                 continue;
             }
@@ -422,13 +451,52 @@ class StockCounts
         return [[
             'id' => (int) $count->id,
             'kind' => $count->kind,
-            'label' => match ($count->kind) { 'weekly' => 'Conteo de la semana', 'check' => 'Conteo corto', default => 'Conteo que pidió el dueño' }, // S10: check
+            'label' => match ($count->kind) { 'weekly' => 'Conteo de la semana', 'check' => 'Conteo corto', InventoryReset::KIND => 'Inventario completo',
+                default => 'Conteo que pidió el dueño' }, // S10: check
             'status' => $count->status,
             'due' => self::near($count->due_at),
             'overdue' => $count->due_at !== null && $count->due_at->lt(now()),
-            'products' => $this->group($lines),
+            'products' => $count->kind === InventoryReset::KIND ? $this->withReset($count, $lines) : $this->group($lines),
+            'others' => $count->kind === InventoryReset::KIND && $count->status === 'open' ? $this->others($count, $lines) : [],
             'street' => $streetNow->map(fn ($o) => $o->number_label)->values()->all(),
         ]];
+    }
+
+    /**
+     * El inventario completo: en la segunda vuelta la agencia ve lo que dice el sistema, lo que contó y las pistas de cada producto, para
+     * que lo resuelva ella (dueño, 23/12/2026). La primera vez sigue a ciegas, como todos los conteos (regla 112).
+     */
+    private function withReset(StockCount $count, $lines): array
+    {
+        $groups = $this->group($lines);
+        if ($count->status !== 'recount') {
+            return $groups;
+        }
+        $by = $lines->keyBy(fn ($l) => "{$l->product_id}|" . (int) $l->variant_id);
+        try {
+            $hints = app(CountHints::class)->for($count, $lines);
+        } catch (\Throwable $e) { // sin pistas también se puede contar
+            report($e);
+            $hints = [];
+        }
+        foreach ($groups as &$g) {
+            $g['hints'] = $hints[$g['product_id']] ?? [];
+            foreach ($g['sizes'] as &$s) {
+                $l = $by["{$g['product_id']}|" . (int) $s['variant_id']];
+                $s += ['expected' => (int) $l->expected, 'counted' => (int) $l->counted];
+            }
+            unset($s);
+        }
+
+        return $groups;
+    }
+
+    /** Lo que esta bodega tuvo alguna vez y no está en la lista: «Tengo algo que no está en la lista». */
+    private function others(StockCount $count, $lines): array
+    {
+        $ids = Inventory::where('warehouse_id', $count->warehouse_id)->whereNotIn('product_id', $lines->pluck('product_id')->unique()->all() ?: [0])->pluck('product_id')->all();
+
+        return $ids ? $this->group(array_map(fn ($l) => (object) ['product_id' => $l[0], 'variant_id' => $l[1]], $this->linesFor((int) $count->warehouse_id, $ids))) : [];
     }
 
     /** Para la pantalla del dueño. */
@@ -568,7 +636,7 @@ class StockCounts
             'id' => (int) $c->id,
             'agency' => (string) ($names[$c->agency_id] ?? ''),
             'kind' => $c->kind,
-            'kind_label' => match ($c->kind) { 'weekly' => 'Conteo de la semana', 'spot' => 'Conteo pedido', 'check' => 'Conteo corto (pregunta de un número)',
+            'kind_label' => match ($c->kind) { 'weekly' => 'Conteo de la semana', 'spot' => 'Conteo pedido', 'check' => 'Conteo corto (pregunta de un número)', InventoryReset::KIND => 'Inventario completo',
                 default => 'Anotado por ti' },
             'status' => $c->status,
             'signed' => $c->submitted_at ? self::when($c->submitted_at) . ' · ' . ($names[$c->signed_by] ?? '') : null,
