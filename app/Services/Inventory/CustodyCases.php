@@ -2667,7 +2667,8 @@ class CustodyCases
                 'quantity' => $partner->remaining()] : null,
             'client' => (string) ($order?->client?->first_name ?? ''),
             'agency_id' => (int) $c->agency_id,
-            'agency' => (string) (User::whereKey($c->agency_id)->value('names') ?? ''),
+            // .295: lo que llevaba el chofer no es de la agencia (agency_id vacío): aquí solo dice en qué bodega faltó
+            'agency' => (string) (User::whereKey($c->agency_id ?? ($c->driver_id ? self::agencyOf((int) $c->warehouse_id) : null))->value('names') ?? ''),
             // .224: quién tenía la pieza al abrirse (null: «Sin motorizado anotado»). Arreglo de la .232 (.237): con su nombre de hoy
             // («Pedro G.» si la agencia lo corrigió), el mismo que dicen la barra y «Mis motorizados»
             'rider' => $this->riderLabel($c),

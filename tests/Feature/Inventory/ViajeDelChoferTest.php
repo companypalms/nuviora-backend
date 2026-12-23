@@ -114,6 +114,7 @@ beforeEach(function () {
     foreach ([4, 3, 2] as $i => $wh) {
         DB::table('replenishment_route_stops')->insert(['route_id' => 1, 'warehouse_id' => $wh, 'position' => $i]);
     }
+    App\Models\Setting::set(DriverTrips::SETTING_CALL, ['name' => 'Fran', 'phone' => '0414 0000000']);
     $this->withoutMiddleware(EnforceAgencyChatGate::class);
 });
 
@@ -150,7 +151,7 @@ function vcTap(string $action, array $d = []): TestResponse
     $stop = collect($visible['stops'])->first(fn ($s) => !$s['done'] && collect($visible['lines'])->contains(fn ($l) => !$l['gone']
         && (($l['pickup'] === $s['id'] && !$l['left']) || ($l['drop'] === $s['id'] && $l['left'] && $l['taken'] > 0))));
 
-    return test()->postJson('/api/driver/act', $d + ['trip_id' => $trip->id, 'action' => $action, 'stop_id' => $stop['id'] ?? null, 'key' => 'k' . ++$n . uniqid(), 'at' => now()->toIso8601String()]);
+    return test()->postJson('/api/driver/act', $d + ['trip_id' => $trip->id, 'action' => $action, 'stop_id' => $stop['id'] ?? null, 'key' => 'k' . ++$n . uniqid()]);
 }
 
 /** Recoge en Valencia: lo que le dieron de cada producto. */
@@ -255,10 +256,10 @@ it('sin internet: lo tocado antes llega después y sale lo que hay, con aviso al
     Carbon::setTestNow('2026-12-28 08:05:00');
     vcTap('take', ['item' => '50|0', 'quantity' => 8])->assertOk();
     vcTap('take', ['item' => '60|601', 'quantity' => 2])->assertOk();
-    $at = now()->toIso8601String();
     Carbon::setTestNow('2026-12-28 09:00:00');
     DB::table('inventories')->where('warehouse_id', 4)->where('product_id', 50)->update(['quantity' => 7]);
-    vcTap('leave', ['at' => $at])->assertOk();
+    vcTap('take', ['item' => '50|0', 'quantity' => 8, 'ago' => 3300])->assertOk(); // lo contó cuando todavía había 8
+    vcTap('leave', ['ago' => 3300])->assertOk();
     expect(vcStock(4, 50))->toBe([0, 0])->and(DriverTripStop::first()->done_at->format('H:i'))->toBe('08:05')
         ->and(DB::table('notifications')->where('notifiable_id', 1)->where('data', 'like', '%lleva piezas de m%')->count())->toBe(1);
     // en la parada siguiente no pudo ver la firma: sigue, y el dueño se entera
@@ -412,6 +413,10 @@ it('solo arma viajes con lo que puede ir', function () {
     $t = vcPending(4, 2, [[50, null, 5]]);
     $out = vcPending(1, 2, [[50, null, 1]]); // el almacén principal no está en la ruta
     vcAs(1);
+    test()->putJson('/api/driver-trips/call', ['name' => 'Fran', 'phone' => 'no sé'])->assertStatus(422);
+    App\Models\Setting::set(DriverTrips::SETTING_CALL, null);
+    test()->postJson('/api/driver-trips', ['driver_id' => 20, 'trip_date' => '2026-12-28', 'route_id' => 1, 'transfers' => [$t->id]])->assertStatus(422);
+    test()->putJson('/api/driver-trips/call', ['name' => 'Fran', 'phone' => '+58 414 0000000'])->assertOk();
     $new = fn (array $d = []) => test()->postJson('/api/driver-trips', $d + ['driver_id' => 20, 'trip_date' => '2026-12-28', 'route_id' => 1, 'transfers' => [$t->id]]);
     $new(['driver_id' => 4])->assertStatus(422);
     $new(['trip_date' => '2026-12-27'])->assertStatus(422);

@@ -219,6 +219,9 @@ class DriverTrips
         if (!self::drivers()->contains('id', $driverId)) {
             $fail('driver_id', 'Esa cuenta no es de un chofer activo.');
         }
+        if (self::call()['phone'] === '') { // su manual le dice «Toca Llamar» en casi todo: sin número, se queda solo en la calle
+            $fail('call', 'Primero escribe a quién llama el chofer si necesita ayuda.');
+        }
         $route = self::paths()[$routeId] ?? null;
         if (!$route) {
             $fail('route_id', 'Esa ruta no existe o está apagada.');
@@ -300,7 +303,7 @@ class DriverTrips
     /**
      * Un paso del viaje. Lo hace el chofer, o el dueño por él ($reason).
      *
-     * @param array{stop_id?: ?int, item?: ?string, quantity?: ?int, key?: ?string, at?: ?string, claimed?: bool} $d
+     * @param array{stop_id?: ?int, item?: ?string, quantity?: ?int, key?: ?string, ago?: ?int, claimed?: bool} $d
      */
     public function act(DriverTrip $trip, string $action, array $d, User $user, ?string $reason = null): DriverTrip
     {
@@ -315,7 +318,7 @@ class DriverTrips
                 if ($trip->status === DriverTrip::CANCELLED) {
                     self::stop('Este viaje se canceló. Toca «Llamar».');
                 }
-                $sign = ['user_id' => $user->id, 'on_behalf' => $reason !== null, 'reason' => $reason, 'client_key' => $key, 'at' => $this->momentOf($trip, $d['at'] ?? null)];
+                $sign = ['user_id' => $user->id, 'on_behalf' => $reason !== null, 'reason' => $reason, 'client_key' => $key, 'at' => $this->momentOf($trip, (int) ($d['ago'] ?? 0))];
                 if ($action === 'undo') {
                     $this->undo($trip, $sign);
 
@@ -333,7 +336,7 @@ class DriverTrips
                 }
                 $event = match ($action) {
                     'arrive' => $this->arrive($trip, $stop, $sign),
-                    'take' => $this->take($trip, $stop, (string) ($d['item'] ?? ''), (int) ($d['quantity'] ?? 0)),
+                    'take' => $this->take($trip, $stop, (string) ($d['item'] ?? ''), (int) ($d['quantity'] ?? 0), $sign),
                     'leave' => $this->leave($trip, $stop, $sign, $after),
                     'hand' => $this->hand($trip, $stop, (string) ($d['item'] ?? ''), $sign),
                     'recounted' => $this->recounted($stop),
@@ -375,7 +378,7 @@ class DriverTrips
     }
 
     /** «Sí, son 5» o «Son 3»: una sola pregunta por producto, aunque vaya a dos ciudades. Se reparte primero a la más cercana. */
-    private function take(DriverTrip $trip, DriverTripStop $stop, string $item, int $qty): ?array
+    private function take(DriverTrip $trip, DriverTripStop $stop, string $item, int $qty, array $sign): ?array
     {
         if (!$this->delivered($trip, $stop)) {
             self::stop('Primero termina de entregar.');
@@ -384,7 +387,8 @@ class DriverTrips
         if ($lines->isEmpty()) {
             self::stop('Ese producto no se recoge aquí.');
         }
-        $max = $this->expected($stop, $lines);
+        // guardado sin internet: ya se las llevó. Vale lo que contó (hasta lo del plan) y leave() avisa si el sistema tenía menos
+        $max = $this->isLate($sign) ? (int) $lines->sum('planned') : $this->expected($stop, $lines);
         if ($qty < 0 || $qty > $max) {
             self::stop("Lleva solo {$max}. Devuelve lo que sobra.");
         }
@@ -410,7 +414,7 @@ class DriverTrips
             self::stop('Primero termina de entregar.');
         }
         $lines = $this->pickups($trip, $stop);
-        $late = $sign['at']->lt(now()->subMinutes(self::LATE_MINUTES));
+        $late = $this->isLate($sign);
         $cut = [];
         foreach ($lines->groupBy(fn (DriverTripLine $l) => $l->item()) as $item => $group) {
             $max = $this->expected($stop, $group);
@@ -891,17 +895,18 @@ class DriverTrips
         };
     }
 
-    /** Cuándo lo tocó: la hora del teléfono, si tiene sentido (ni en el futuro ni antes del paso anterior). */
-    private function momentOf(DriverTrip $trip, ?string $at): Carbon
+    /** Cuándo lo tocó: hace $ago segundos (no la hora del teléfono, que puede estar mal), nunca antes del paso anterior. */
+    private function momentOf(DriverTrip $trip, int $ago): Carbon
     {
-        try {
-            $when = $at ? Carbon::parse($at)->setTimezone(config('app.timezone')) : now();
-        } catch (\Throwable) {
-            $when = now();
-        }
-        $last = $trip->events()->max('at');
+        $when = now()->subSeconds(max(0, $ago));
+        $last = Carbon::parse($trip->events()->max('at') ?? $trip->created_at);
 
-        return $when->gt(now()) || $when->lt(Carbon::parse($last ?? $trip->created_at)) ? now() : $when;
+        return $when->lt($last) ? $last : $when;
+    }
+
+    private function isLate(array $sign): bool
+    {
+        return $sign['at']->lt(now()->subMinutes(self::LATE_MINUTES));
     }
 
     private static function maps(Warehouse $w): ?string

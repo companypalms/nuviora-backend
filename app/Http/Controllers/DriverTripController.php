@@ -146,7 +146,7 @@ class DriverTripController extends Controller
             'item' => 'nullable|string|max:40',
             'quantity' => 'nullable|integer|min:0|max:100000',
             'key' => 'nullable|string|max:60',
-            'at' => 'nullable|date',
+            'ago' => 'nullable|integer|min:0|max:2592000', // hace cuántos segundos lo tocó (sin internet, se manda después)
             'claimed' => 'nullable|boolean',
         ]);
     }
