@@ -810,31 +810,62 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
         expect(Order::find($order->id)->prepaid_at)->toBeNull()->and($log($order))->toBe([]);
     });
 
-    it('si fue un error y vuelven los mismos pagos, vuelve «Ya pagó» con su hora de antes (también si el comprobante estaba aprobado)', function () use ($log) {
+    it('la marca falta solo mientras todo sea en billetes: con cualquier pago digital vuelve, con su hora de antes', function (array $back) use ($log) {
         $order = ($this->web)();
         $at = (string) Order::find($order->id)->prepaid_at;
-        CB::revision($order, 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')], ['reviewed_by' => 1, 'reviewed_at' => now()->subMinutes(30)]);
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 10], ['method' => 'DOLARES_EFECTIVO', 'amount' => 10]])->assertOk();
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        ($this->pagar)($order, [['method' => 'BOLIVARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        expect(Order::find($order->id)->prepaid_at)->toBeNull();
+        ($this->pagar)($order, $back)->assertOk()->assertJsonPath('message', 'Pagos guardados. El pedido quedó otra vez «✅ Ya pagó»: la agencia no cobra.');
+        expect((string) Order::find($order->id)->prepaid_at)->toBe($at)->and($log($order))->toBe(['form_prepaid_removed', 'form_prepaid_restored']);
+    })->with([
+        'el pago original' => [[['method' => 'PAGOMOVIL', 'amount' => 20]]],
+        'otro monto' => [[['method' => 'PAGOMOVIL', 'amount' => 12]]],
+        'Zelle' => [[['method' => 'ZELLE', 'amount' => 20]]],
+        'mixto' => [[['method' => 'PAGOMOVIL', 'amount' => 10], ['method' => 'DOLARES_EFECTIVO', 'amount' => 10]]],
+    ]);
+
+    it('la tasa rara no se salta pasando por efectivo: al volver a un pago digital, la sigue aprobando solo el Admin', function (string $mode, string $method) {
+        CB::modo($mode);
+        $order = ($this->web)();
+        DB::table('storefront_orders')->where('order_id', $order->id)->update(['rate' => 300]);
+        $check = CB::revision($order, 'ok', []);
         Sanctum::actingAs($this->gigi);
         ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
-        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 12]])->assertOk(); // no son los de antes
-        expect(Order::find($order->id)->prepaid_at)->toBeNull();
-        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk()
-            ->assertJsonPath('message', 'Pagos guardados. El pedido quedó otra vez «✅ Ya pagó»: la agencia no cobra.');
-        expect((string) Order::find($order->id)->prepaid_at)->toBe($at)
-            ->and($log($order))->toBe(['form_prepaid_removed', 'form_prepaid_restored']);
+        expect(App\Services\Storefront\PrepaidState::deliveryHold(Order::find($order->id)))->toBeNull(); // en efectivo no hay pago que aprobar
+        ($this->pagar)($order, [['method' => $method, 'amount' => 20]])->assertOk()
+            ->assertJsonPath('message', 'Pagos guardados. El pedido quedó otra vez «✅ Ya pagó»: la agencia no cobra. Ojo: su comprobante tenía algo por revisar. Si el cliente todavía no pagó, déjalo en efectivo.');
+
+        entregarEsv($this, $order)->assertStatus(422);
+        Sanctum::actingAs($this->gerente);
+        $this->postJson("/api/orders/{$order->id}/receipt-checks/{$check->id}/approve")->assertForbidden();
+        Sanctum::actingAs($this->admin);
+        $this->postJson("/api/orders/{$order->id}/prepaid-rate/approve")->assertOk();
+    })->with(['observe', 'enforce'])->with(['PAGOMOVIL', 'ZELLE']);
+
+    it('una encomienda web en efectivo que pasa a domicilio pierde «Ya pagó»; en pago móvil, no', function () {
+        Sanctum::actingAs($this->gigi);
+        foreach (['DOLARES_EFECTIVO' => true, 'PAGOMOVIL' => false] as $method => $loses) {
+            $order = ($this->web)(['courier_shipment' => true]);
+            ($this->pagar)($order, [['method' => $method, 'amount' => 20]])->assertOk();
+            expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
+            $res = $this->putJson("/api/orders/{$order->id}/courier", ['courier_shipment' => false])->assertOk();
+            expect(Order::find($order->id)->prepaid_at === null)->toBe($loses)
+                ->and($res->json('message'))->toBe('Ya no es envío por encomienda.' . ($loses ? ' Se quitó «✅ Ya pagó»: ahora la agencia le cobra al cliente al entregar.' : ''));
+        }
     });
 
-    it('no vuelve si el comprobante del cliente tenía un problema, ni si después subieron otra foto', function (string $case) {
+    it('el tablero de la agencia se entera al momento solo cuando cambia la marca', function () {
         $order = ($this->web)();
-        CB::revision($order, $case === 'problema' ? 'fail' : 'ok', $case === 'problema' ? [CB::aviso('amount', 'Monto insuficiente…', 'fail')] : []);
         Sanctum::actingAs($this->gigi);
-        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
-        if ($case === 'foto') {
-            DB::table('payment_receipts')->insert(['order_id' => $order->id, 'path' => 'payment_receipts/puerta.jpg', 'created_at' => now(), 'updated_at' => now()]);
-        }
+        Illuminate\Support\Facades\Event::fake([App\Events\OrderUpdated::class]);
         ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
-        expect(Order::find($order->id)->prepaid_at)->toBeNull();
-    })->with(['problema', 'foto']);
+        Illuminate\Support\Facades\Event::assertNotDispatched(App\Events\OrderUpdated::class);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        Illuminate\Support\Facades\Event::assertDispatched(App\Events\OrderUpdated::class, fn ($e) => $e->order->id === $order->id && $e->order->prepaid_at === null);
+    });
 
     it('si el guardado falla a la mitad, sigue «Ya pagó»', function () use ($log) {
         $order = ($this->web)();

@@ -167,7 +167,7 @@ class OrderController extends Controller
             // sabe que ya pagó. Si los pagos dejan de cubrir el total, se le quita
             $prepaid = \App\Services\Orders\DeliveryCase::syncPrepaid($order, $totalPaid);
             // Dueño, 23/12/2026: el del formulario a domicilio que pasa a efectivo deja de estar «Ya pagó» (la agencia cobra)
-            $formPrepaid = \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $before, $request->payments);
+            $formPrepaid = \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $request->payments);
             // .60: con un pago por pago móvil, la orden recibe su cuenta (la que menos Bs lleva hoy). Si falla, los pagos
             // igual quedan guardados: la cuenta se pide otra vez al volver a guardarlos
             try {
@@ -200,6 +200,9 @@ class OrderController extends Controller
         if ($changed) {
             rescue(fn () => \App\Services\Calendar\Calendar::forgetToday(), null, false); // «Tu día» cuenta la cola de comprobantes
         }
+        if ($formPrepaid !== null) {
+            $this->tellPrepaidChanged($order);
+        }
 
         $fresh = $order->fresh('payments');
         \App\Services\Payments\PayerPhone::reveal($fresh, \Illuminate\Support\Facades\Auth::user());
@@ -207,7 +210,7 @@ class OrderController extends Controller
         return response()->json(['status' => true, 'order' => $fresh] + match ($prepaid) {
             true => ['message' => 'Pagos guardados. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.'],
             false => ['message' => 'Pagos guardados. Ya no cubren el total: la encomienda dejó de estar «Ya pagó».'],
-            null => $formPrepaid !== null ? ['message' => $formPrepaid] : [],
+            null => $formPrepaid !== null ? ['message' => "Pagos guardados. {$formPrepaid}"] : [],
         });
     }
 
@@ -275,6 +278,12 @@ class OrderController extends Controller
                 . implode('; ', $who) . '). Si ' . ($many ? 'siguen bien, hay que aprobarlos' : 'sigue bien, hay que aprobarlo') . ' otra vez.']);
 
         return true;
+    }
+
+    /** 23/12/2026: cambió «Ya pagó» (si se cobra o no al entregar): el tablero y la ventana abiertos de la agencia lo ven al momento. */
+    private function tellPrepaidChanged(Order $order): void
+    {
+        rescue(fn () => event(new \App\Events\OrderUpdated($order->fresh())));
     }
 
     /** .60: el Admin cambia a mano la cuenta de pago móvil de una orden (por ejemplo, si el banco le bloqueó una). */
@@ -1672,6 +1681,23 @@ class OrderController extends Controller
             'courier_recipient_id_number.regex' => 'La cédula tiene que ser un número (por ejemplo, V-12345678).',
             'courier_recipient_phone.required_if' => 'Falta el teléfono de quien recibe la encomienda.',
         ]);
+        // 23/12/2026: pasar de encomienda a domicilio puede quitar «Ya pagó» (abajo): con el mismo candado que «Guardar Pagos»
+        if (!$request->attributes->get(self::LOCK_HELD)) {
+            $lock = Cache::lock("order-status:{$order->id}", 60);
+            try {
+                $lock->block(20);
+            } catch (LockTimeoutException $e) {
+                return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
+            }
+            try {
+                $request->attributes->set(self::LOCK_HELD, true);
+
+                return $this->updateCourier($request, $order->refresh());
+            } finally {
+                $request->attributes->remove(self::LOCK_HELD);
+                $lock->release();
+            }
+        }
         $before = $order->only(['courier_shipment', 'courier_recipient_name', 'courier_recipient_id_number', 'courier_recipient_phone', 'courier_company', 'courier_office']);
         $order->fill([
             'courier_shipment' => (bool) $data['courier_shipment'],
@@ -1690,10 +1716,16 @@ class OrderController extends Controller
         if ($before['courier_company'] !== $order->courier_company) {
             app(\App\Services\Finance\CourierCosts::class)->companyChanged($order);
         }
+        // 23/12/2026: una encomienda web «Ya pagó» con los pagos en efectivo, que ahora va a domicilio: la agencia cobra
+        $formPrepaid = !$order->courier_shipment && $before['courier_shipment']
+            ? DB::transaction(fn () => \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $order->payments()->get(['method']))) : null;
+        if ($formPrepaid !== null) {
+            $this->tellPrepaidChanged($order);
+        }
 
         return response()->json([
             'status' => true,
-            'message' => $order->courier_shipment ? 'Datos de la encomienda guardados.' : 'Ya no es envío por encomienda.',
+            'message' => $order->courier_shipment ? 'Datos de la encomienda guardados.' : trim("Ya no es envío por encomienda. {$formPrepaid}"),
             'order' => $this->hideAgentFromAgency($order->fresh(['client', 'agent', 'status'])),
         ]);
     }

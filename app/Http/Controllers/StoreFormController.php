@@ -657,6 +657,8 @@ class StoreFormController extends Controller
                 // .223 (tienda-3): por qué no llegó el "pedido hecho", y si es de los últimos 10 minutos (todavía se está
                 // mandando por la cola); lo dice el servidor, no la hora del navegador (el dueño puede estar en Portugal)
                 'placed_error' => $f->placed_capi_error, 'recent' => (bool) $f->created_at?->gt(now()->subMinutes(10)),
+                // Pagó por adelantado y pasó a efectivo (23/12/2026): se cobra al entregar
+                'to_cash' => $f->payment === StorefrontOrder::PREPAID && $f->order && !$f->order->prepaid_at,
                 'courier' => $f->order?->courier_company, 'confirm' => $f->confirm_status, 'after_hours' => (bool) $f->after_hours,
                 // .223: las dos tasas y, si se alejaron más de 5 %, si falta revisar el pago (pending) o ya se revisó (done). "Ya se
                 // revisó" solo cuando el pago quedó bien o aprobado: si volvieron a guardar el pago con la tasa de hoy, el aviso de la
