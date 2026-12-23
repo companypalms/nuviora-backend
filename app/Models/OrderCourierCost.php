@@ -27,6 +27,7 @@ class OrderCourierCost extends Model
         'dated' => 'array',
         'reasons' => 'array',
         'read' => 'array',
+        'replaced' => 'array', // las guías que tuvo antes ese pedido
         'read_at' => 'datetime',
         'corrected_at' => 'datetime',
     ];

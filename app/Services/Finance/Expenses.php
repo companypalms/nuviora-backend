@@ -32,8 +32,26 @@ class Expenses
         'valid_from.required' => 'Elige desde cuándo vale el monto.',
     ];
 
+    /** Va en «Costos de traerla» de su compra (regla 98): el mismo aviso de «Registrar gasto» (ExpenseDialog.tsx). */
+    public const PURCHASE_WARNING = '¿Es de una compra? Va en «Costos de traerla» de esa compra (al registrarla o recibirla, o en Finanzas › «Proveedores» › «Corregir costo»). Si lo anotas aquí, cuenta dos veces.';
+
+    /** El envío de un pedido ya se resta en ese pedido: el mismo aviso de «Registrar gasto» (ExpenseDialog.tsx). */
+    public const COURIER_WARNING = '¿Es el envío de un pedido? Ya está en cada pedido: regístralo en Finanzas › «Caja» › «Pagado a MRW y Zoom». Si lo anotas aquí, cuenta dos veces. Si trajo una compra, va en «Costos de traerla» de esa compra.';
+
     public function __construct(private OtherPayments $payments)
     {
+    }
+
+    /** Si por su concepto ese gasto ya cuenta en otra parte: qué se le avisa al dueño (no lo frena). Null = nada. */
+    public static function doubleCountWarning(string $concept): ?string
+    {
+        $courier = (bool) preg_match('/\b(mrw|zoom)\b/iu', $concept);
+
+        return match (true) {
+            preg_match('/flete|aduana|agente|nacionaliz/iu', $concept) || ($courier && preg_match('/compra|mercanc|proveedor/iu', $concept)) => self::PURCHASE_WARNING,
+            $courier => self::COURIER_WARNING,
+            default => null,
+        };
     }
 
     /**

@@ -7,6 +7,7 @@ use App\Models\AgencyClosureRow;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\CompanyAccount;
+use App\Models\CourierPayment;
 use App\Models\Expense;
 use App\Models\ReceivableCollection;
 use App\Models\RecurringExpensePayment;
@@ -116,6 +117,8 @@ class FinanceTriggers
         // .250 (dinero-13): los pagos al equipo y a los repartidores propios salen de su cuenta al momento
         TeamPayment::saved(fn (TeamPayment $p) => self::safely(fn () => app(CashLedger::class)->syncTeamPayment($p)));
         RiderPayout::saved(fn (RiderPayout $p) => self::safely(fn () => app(CashLedger::class)->syncRiderPayout($p)));
+        // Lo pagado a MRW y a Zoom por las guías de un día
+        CourierPayment::saved(fn (CourierPayment $p) => self::safely(fn () => app(CashLedger::class)->syncCourierPayment($p)));
         AgencyWeeklyClosure::saved(function (AgencyWeeklyClosure $closure) {
             if ($closure->wasChanged(['status', 'final_approved_total']) || $closure->wasRecentlyCreated) {
                 self::safely(fn () => app(AgencyCash::class)->syncClosure($closure));

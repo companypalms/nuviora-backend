@@ -5,6 +5,7 @@ namespace App\Services\Finance;
 use App\Constants\OrderStatus;
 use App\Models\CashMovement;
 use App\Models\CompanyAccount;
+use App\Models\CourierPayment;
 use App\Models\Currency;
 use App\Models\FinancialAccount;
 use App\Models\FinancialTransaction as Tx;
@@ -355,6 +356,23 @@ class CashLedger
     }
 
     /**
+     * Lo que se le pagó a MRW o a Zoom por las guías de un día sale de su cuenta el día que se pagó. No es gasto: la ganancia no
+     * cambia (cada encomienda ya resta su envío).
+     */
+    public function syncCourierPayment(CourierPayment|int $payment): void
+    {
+        $id = $payment instanceof CourierPayment ? $payment->id : $payment;
+        $p = CourierPayment::with('account')->find($id);
+        $reason = !$p ? 'El pago ya no existe.' : ($p->voided_at ? "Se anuló el pago: {$p->void_reason}" : null);
+        $legs = [];
+        if ($p && !$p->voided_at && $p->account && $this->counts($p->account, $p->paid_at->toDateString())) {
+            $legs[] = $this->outLeg($p->account, $p->paid_at->toDateString(), $p->amount, $p->currency, (float) $p->rate, $p->amount_usd, Tx::COURIER_PAYMENT,
+                "Pago a {$p->company}: {$p->guides_count} " . ($p->guides_count === 1 ? 'guía' : 'guías') . ' del ' . $p->guide_day->format('j/n'));
+        }
+        $this->apply('courier_payment', $id, $legs, $reason ?? 'El pago ya no dice de qué cuenta salió.');
+    }
+
+    /**
      * Lo que la operadora le pagó a un repartidor propio (regla 50) sale de la cuenta que dijo el Admin, el día que se pagó.
      * En bolívares, con los Bs que quedaron fijos al elegir la cuenta. Sin cuenta, no sale (está en «Pagos a repartidores sin
      * cuenta»).
@@ -697,6 +715,8 @@ class CashLedger
             // .250 (dinero-13): los pagos al equipo y a los repartidores propios
             'team_payment' => [TeamPayment::class, 'paid_at', 'syncTeamPayment'],
             'rider_payout' => [RiderPayout::class, 'pay_date', 'syncRiderPayout'],
+            // lo pagado a MRW y a Zoom (si ya corrió su migración)
+            ...(CourierPayments::ready() ? ['courier_payment' => [CourierPayment::class, 'paid_at', 'syncCourierPayment']] : []),
         ] as $type => [$class, $dateColumn, $method]) {
             $ids = $class::where($dateColumn, '>', $since)->pluck('id')
                 ->merge(Tx::whereNull('voided_at')->where('source_type', $type)->pluck('source_id'))->unique();
