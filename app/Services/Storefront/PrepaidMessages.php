@@ -58,6 +58,11 @@ class PrepaidMessages
                 $dryRun ?: $f->forceFill(['confirm_status' => 'skip', 'ack_sent_at' => $f->ack_sent_at ?? now()])->save();
                 continue;
             }
+            // 23/12/2026: pasó a efectivo y ya no está «Ya pagó»: no le sale «ya confirmamos tu pago». No se marca como atendido: si
+            // fue un error y la marca vuelve, el aviso sigue su camino
+            if (!$order->prepaid_at) {
+                continue;
+            }
             $open = !$order->shop_id || $this->business->isBusinessOpen($order->shop_id);
 
             // Fuera de horario: el aviso, un minuto después de pedir (una vez: si no sale, no se reintenta)
@@ -139,7 +144,7 @@ class PrepaidMessages
     {
         $fronts = StorefrontOrder::with(['order.client', 'order.status'])->where('payment', StorefrontOrder::PREPAID)->where('confirm_status', 'sent')
             ->whereBetween('confirm_sent_at', [now()->subDays(self::DAYS), now()->subHours(StorefrontRules::LOCATION_REMINDER_HOURS)])
-            ->whereHas('order', fn ($q) => $q->where(fn ($q) => $q->whereNull('courier_shipment')->orWhere('courier_shipment', false))
+            ->whereHas('order', fn ($q) => $q->whereNotNull('prepaid_at')->where(fn ($q) => $q->whereNull('courier_shipment')->orWhere('courier_shipment', false))
                 ->where(fn ($q) => $q->whereNull('location')->orWhere('location', '')))
             ->orderBy('id')->get();
         foreach ($fronts as $f) {

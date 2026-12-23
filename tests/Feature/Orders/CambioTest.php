@@ -586,3 +586,80 @@ it('(q3) un «Llegó» con una devolución buena y una dañada dice cada cosa (t
     'solo devoluciones' => [false, 'Listo: lo que llegó bien vuelve a la venta; lo dañado queda en revisión para el dueño.'],
     'y la del cambio por talla' => [true, 'Listo: lo que llegó bien y lo del cambio por talla vuelven a la venta; lo dañado queda en revisión para el dueño.'],
 ]);
+
+// Efectivo sin validar (paso 1, revisión; punto 10 y truco 9, dueño 17/12/2026)
+
+it('en un pedido normal la agencia no baja el precio ni cambia la cantidad (sí la talla); la vendedora sí', function () {
+    Schema::table('orders', fn ($t) => $t->boolean('has_modified_original_products')->default(false)); // lo marca el cambio de la vendedora
+    $pedido = PedidosBase::pedidoEn('En ruta', ['name' => '#55600', 'agent_id' => 31, 'agency_id' => 4, 'current_total_price' => 40]);
+    DB::table('order_products')->insert(['order_id' => $pedido->id, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 1, 'title' => 'Comprimax',
+        'name' => 'Comprimax - M', 'size' => 'M', 'price' => 40]);
+    $item = (int) DB::table('order_products')->where('order_id', $pedido->id)->value('id');
+    $freno = 'El precio y la cantidad los corrige la vendedora.';
+
+    Sanctum::actingAs($this->agencia);
+    foreach ([['price' => 20], ['quantity' => 2], ['price' => 20, 'variant_id' => 602], ['quantity' => 2, 'price' => 40]] as $cambiar) {
+        $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", $cambiar)->assertForbidden()->assertJsonPath('message', $freno);
+    }
+    $repartidor = PedidosBase::rol('Repartidor', 'Moto', 77);
+    Sanctum::actingAs($repartidor);
+    // al repartidor lo frena antes RestrictLimitedRoles (solo entrega): la condición del controlador es una defensa más
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 20])->assertForbidden()
+        ->assertJsonPath('message', 'Tu usuario solo tiene acceso a su pantalla de logística.');
+    $linea = DB::table('order_products')->where('id', $item)->first();
+    expect((float) $linea->price)->toBe(40.0)->and((int) $linea->quantity)->toBe(1)->and((int) $linea->variant_id)->toBe(601)
+        ->and((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(40.0);
+
+    // la talla sí (la pantalla se lo deja), y mandar el mismo precio y la misma cantidad no frena
+    Sanctum::actingAs($this->agencia);
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['variant_id' => 602, 'price' => '40.00', 'quantity' => 1])->assertOk();
+    expect((int) DB::table('order_products')->where('id', $item)->value('variant_id'))->toBe(602);
+
+    Sanctum::actingAs($this->vendedora);
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 20])->assertOk();
+    expect((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(20.0);
+});
+
+it('el precio y la cantidad: un rol fuera de la lista tampoco; y a la agencia, «20.004» no le cuenta como cambio', function () {
+    Schema::table('orders', fn ($t) => $t->boolean('has_modified_original_products')->default(false));
+    $pedido = PedidosBase::pedidoEn('En ruta', ['name' => '#55602', 'agent_id' => 31, 'agency_id' => 4, 'current_total_price' => 40]);
+    DB::table('order_products')->insert(['order_id' => $pedido->id, 'product_id' => 60, 'variant_id' => 601, 'quantity' => 1, 'title' => 'Comprimax',
+        'name' => 'Comprimax - M', 'size' => 'M', 'price' => 40]);
+    $item = (int) DB::table('order_products')->where('order_id', $pedido->id)->value('id');
+
+    // un rol que no está en la lista (existe «Shopify») no baja el precio
+    Sanctum::actingAs(PedidosBase::rol('Shopify', 'Integración', 78));
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['price' => 1])->assertForbidden()
+        ->assertJsonPath('message', 'El precio y la cantidad los corrige la vendedora.');
+    expect((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(40.0);
+
+    // la agencia cambia la talla y manda «40.004»: es el mismo precio, no un cambio (no se marca ni queda «precio de $40 a $40»)
+    Sanctum::actingAs($this->agencia);
+    $this->putJson("/api/orders/{$pedido->id}/upsell/{$item}", ['variant_id' => 602, 'price' => '40.004', 'quantity' => 1])->assertOk();
+    expect((int) DB::table('order_products')->where('id', $item)->value('variant_id'))->toBe(602)
+        ->and((bool) DB::table('orders')->where('id', $pedido->id)->value('has_modified_original_products'))->toBeFalse()
+        ->and(DB::table('order_updates')->where('order_id', $pedido->id)->where('message', 'like', '%precio de%')->exists())->toBeFalse();
+});
+
+it('en un pedido normal la agencia no quita el upsell de la vendedora ni agrega uno (pregunta 15 de la .265); la vendedora sí', function () {
+    // $20 de base y $20 de upsell: si la agencia lo quitara, el total bajaría a $20 y el vuelto a su cargo crecería (el truco 9)
+    $pedido = PedidosBase::pedidoEn('En ruta', ['name' => '#55601', 'agent_id' => 31, 'agency_id' => 4, 'current_total_price' => 40]);
+    DB::table('products')->insertOrIgnore(['id' => 61, 'name' => 'Faja', 'title' => 'Faja']);
+    DB::table('order_products')->insert(['order_id' => $pedido->id, 'product_id' => 61, 'quantity' => 1, 'title' => 'Faja', 'price' => 20]);
+    $upsell = DB::table('order_products')->insertGetId(['order_id' => $pedido->id, 'product_id' => 61, 'quantity' => 1, 'title' => 'Faja',
+        'price' => 20, 'is_upsell' => true, 'upsell_user_id' => 31]);
+
+    Sanctum::actingAs($this->agencia);
+    $this->deleteJson("/api/orders/{$pedido->id}/upsell/{$upsell}")->assertForbidden()
+        ->assertJsonPath('message', 'Los productos de un pedido los quita la vendedora o el dueño.');
+    // agregar uno a $0 (la pantalla no le ofrece «+ Upsell»): tampoco
+    $this->postJson("/api/orders/{$pedido->id}/upsell", ['product_id' => 61, 'quantity' => 3, 'price' => 0])->assertForbidden()
+        ->assertJsonPath('message', 'Los productos de un pedido los agrega la vendedora o el dueño.');
+    expect(DB::table('order_products')->where('order_id', $pedido->id)->count())->toBe(2)
+        ->and((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(40.0);
+
+    Sanctum::actingAs($this->vendedora);
+    $this->deleteJson("/api/orders/{$pedido->id}/upsell/{$upsell}")->assertOk();
+    expect(DB::table('order_products')->where('id', $upsell)->exists())->toBeFalse()
+        ->and((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(20.0);
+});
