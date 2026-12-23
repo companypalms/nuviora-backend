@@ -5,6 +5,8 @@ namespace App\Services\Orders;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\StorefrontOrder;
+use App\Services\Payments\ReceiptChecker;
+use App\Services\Storefront\PrepaidMessages;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\URL;
 
@@ -75,7 +77,7 @@ final class DeliveryCase
 
     /**
      * Si los pagos que se registraron dejan la encomienda "Ya pagó" (true), se lo quitan (false) o no cambian nada (null).
-     * Solo en encomiendas (dueño, 21/11: "sí, solo"); el pago por adelantado del formulario nunca se quita.
+     * Solo en encomiendas (dueño, 21/11: "sí, solo"); el pago por adelantado del formulario no se quita aquí (a domicilio y pasado a efectivo: syncFormPrepaid).
      */
     public static function prepaidByPayments(bool $courier, bool $prepaid, bool $fromForm, float $paid, float $total): ?bool
     {
@@ -108,5 +110,61 @@ final class DeliveryCase
                 : 'Los pagos ya no cubren el total de la encomienda: se quitó «Ya pagó».']);
 
         return $change;
+    }
+
+    /** Los pagos en billetes: con todos así, el pedido lo cobra quien entrega. */
+    public const CASH = ['DOLARES_EFECTIVO', 'BOLIVARES_EFECTIVO', 'EUROS_EFECTIVO'];
+
+    /** El historial: el pedido del formulario dejó de estar «Ya pagó» porque pasó a efectivo. */
+    public const FORM_PREPAID_OFF = 'form_prepaid_removed';
+
+    public const FORM_PREPAID_ON = 'form_prepaid_restored';
+
+    /**
+     * Dueño, 23/12/2026 («Sí, quítala»): un pedido del formulario a domicilio, pagado por adelantado, que pasa a efectivo pierde
+     * «✅ Ya pagó»: la agencia le cobra al entregar. Antes la marca se quedaba y la app del repartidor decía «NO le cobres»
+     * mientras el sistema le anotaba ese efectivo a la agencia.
+     * - Solo si TODO queda en billetes. Con una parte digital (mixto) no cambia.
+     * - Una encomienda no: se paga antes de salir y en la oficina no se cobra (la regla de syncPrepaid).
+     * - Si fue un error y se vuelven a poner los mismos pagos de antes, la marca vuelve: a ese cliente no se le cobra dos veces.
+     *   No vuelve si su comprobante ya tenía un problema, ni si después subieron otra foto (puede ser un cobro en la puerta).
+     * Va antes de quitar las aprobaciones (OrderController::notePaymentsChange), que cambian cómo está el comprobante.
+     *
+     * @return ?string lo que se le dice a quien guardó los pagos (null: no cambió nada)
+     */
+    public static function syncFormPrepaid(Order $order, iterable $before, iterable $after): ?string
+    {
+        if ($order->courier_shipment || $order->is_return || $order->is_exchange
+            || !StorefrontOrder::where('order_id', $order->id)->where('payment', StorefrontOrder::PREPAID)->exists()) {
+            return null;
+        }
+        $lastReceipt = (int) $order->paymentReceipts()->max('id');
+
+        if ($order->prepaid_at !== null) {
+            $methods = collect($after)->map(fn ($p) => data_get($p, 'method'));
+            if ($methods->isEmpty() || !$methods->every(fn ($m) => in_array($m, self::CASH, true))) {
+                return null;
+            }
+            $was = $order->prepaid_at->toDateTimeString();
+            $order->forceFill(['prepaid_at' => null])->save();
+            OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => self::FORM_PREPAID_OFF,
+                'description' => 'El pedido pasó a efectivo: se quitó «✅ Ya pagó». La agencia le cobra al cliente al entregar.',
+                'properties' => ['prepaid_at' => $was, 'before' => ReceiptChecker::paymentLines($before), 'last_receipt_id' => $lastReceipt,
+                    'receipt' => PrepaidMessages::state((int) $order->id)]]);
+
+            return 'Pagos guardados. Se quitó «✅ Ya pagó»: ahora la agencia le cobra al cliente al entregar.';
+        }
+
+        $last = OrderActivityLog::where('order_id', $order->id)->whereIn('action', [self::FORM_PREPAID_OFF, self::FORM_PREPAID_ON])->latest('id')->first();
+        $props = $last?->action === self::FORM_PREPAID_OFF ? (array) $last->properties : [];
+        if (empty($props['prepaid_at']) || ($props['receipt'] ?? 'review') === 'review' || (int) ($props['last_receipt_id'] ?? 0) !== $lastReceipt
+            || ReceiptChecker::paymentLines($after) !== ($props['before'] ?? null)) {
+            return null;
+        }
+        $order->forceFill(['prepaid_at' => $props['prepaid_at']])->save();
+        OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => self::FORM_PREPAID_ON,
+            'description' => 'Volvieron los pagos de antes del cambio a efectivo: el pedido quedó otra vez «✅ Ya pagó» (la agencia no cobra).']);
+
+        return 'Pagos guardados. El pedido quedó otra vez «✅ Ya pagó»: la agencia no cobra.';
     }
 }

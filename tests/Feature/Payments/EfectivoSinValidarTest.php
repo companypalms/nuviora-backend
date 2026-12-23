@@ -767,4 +767,80 @@ describe('el pago por adelantado del formulario (WEB-n) y «Guardar Pagos» (al 
             ->and(Order::find($seller->id)->prepaid_at)->toBeNull()
             ->and($check->fresh()->reviewed_at)->toBeNull();
     });
+
+    // Dueño, 23/12/2026: «Sí, quítala»
+    $log = fn (Order $order) => DB::table('order_activity_logs')->where('order_id', $order->id)->where('action', 'like', 'form_prepaid%')->orderBy('id')->pluck('action')->all();
+
+    it('a domicilio y pasado a efectivo: pierde «Ya pagó», se cobra al entregar y se lo dice a quien guardó', function (array $payments) use ($log) {
+        $order = ($this->web)();
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, $payments)->assertOk()
+            ->assertJsonPath('message', 'Pagos guardados. Se quitó «✅ Ya pagó»: ahora la agencia le cobra al cliente al entregar.');
+
+        $fresh = Order::find($order->id);
+        expect($fresh->prepaid_at)->toBeNull()
+            ->and(App\Services\Storefront\PrepaidState::of($fresh))->toBeNull()
+            ->and(App\Services\Orders\DeliveryCase::forOrder($fresh))->toMatchArray(['case' => 'domicilio_al_recibir', 'paid' => false, 'collect_on_delivery' => true])
+            ->and($log($order))->toBe(['form_prepaid_removed']);
+    })->with([
+        'dólares' => [[['method' => 'DOLARES_EFECTIVO', 'amount' => 20]]],
+        'bolívares' => [[['method' => 'BOLIVARES_EFECTIVO', 'amount' => 20]]],
+        'euros' => [[['method' => 'EUROS_EFECTIVO', 'amount' => 20]]],
+        'dólares y bolívares' => [[['method' => 'DOLARES_EFECTIVO', 'amount' => 15], ['method' => 'BOLIVARES_EFECTIVO', 'amount' => 5]]],
+    ]);
+
+    it('con una parte digital, otro método digital o el mismo pago, sigue «Ya pagó»; una encomienda también', function () use ($log) {
+        Sanctum::actingAs($this->gigi);
+        $order = ($this->web)();
+        foreach ([[['method' => 'PAGOMOVIL', 'amount' => 20]], [['method' => 'ZELLE', 'amount' => 20]],
+            [['method' => 'PAGOMOVIL', 'amount' => 15], ['method' => 'DOLARES_EFECTIVO', 'amount' => 5]]] as $payments) {
+            ($this->pagar)($order, $payments)->assertOk();
+            expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
+        }
+        $courier = ($this->web)(['courier_shipment' => true]);
+        ($this->pagar)($courier, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        expect(Order::find($courier->id)->prepaid_at)->not->toBeNull()->and($log($order))->toBe([])->and($log($courier))->toBe([]);
+    });
+
+    it('un pedido que nunca fue pagado por adelantado no gana la marca al guardar pago móvil', function () use ($log) {
+        $order = ($this->web)(['prepaid_at' => null]);
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+        expect(Order::find($order->id)->prepaid_at)->toBeNull()->and($log($order))->toBe([]);
+    });
+
+    it('si fue un error y vuelven los mismos pagos, vuelve «Ya pagó» con su hora de antes (también si el comprobante estaba aprobado)', function () use ($log) {
+        $order = ($this->web)();
+        $at = (string) Order::find($order->id)->prepaid_at;
+        CB::revision($order, 'fail', [CB::aviso('amount', 'Monto insuficiente…', 'fail')], ['reviewed_by' => 1, 'reviewed_at' => now()->subMinutes(30)]);
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 12]])->assertOk(); // no son los de antes
+        expect(Order::find($order->id)->prepaid_at)->toBeNull();
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk()
+            ->assertJsonPath('message', 'Pagos guardados. El pedido quedó otra vez «✅ Ya pagó»: la agencia no cobra.');
+        expect((string) Order::find($order->id)->prepaid_at)->toBe($at)
+            ->and($log($order))->toBe(['form_prepaid_removed', 'form_prepaid_restored']);
+    });
+
+    it('no vuelve si el comprobante del cliente tenía un problema, ni si después subieron otra foto', function (string $case) {
+        $order = ($this->web)();
+        CB::revision($order, $case === 'problema' ? 'fail' : 'ok', $case === 'problema' ? [CB::aviso('amount', 'Monto insuficiente…', 'fail')] : []);
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertOk();
+        if ($case === 'foto') {
+            DB::table('payment_receipts')->insert(['order_id' => $order->id, 'path' => 'payment_receipts/puerta.jpg', 'created_at' => now(), 'updated_at' => now()]);
+        }
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+        expect(Order::find($order->id)->prepaid_at)->toBeNull();
+    })->with(['problema', 'foto']);
+
+    it('si el guardado falla a la mitad, sigue «Ya pagó»', function () use ($log) {
+        $order = ($this->web)();
+        $this->partialMock(App\Services\Payments\ReceiptChecker::class, fn ($m) => $m->shouldReceive('evaluateOrder')->andThrow(new RuntimeException('la base falló')));
+        Sanctum::actingAs($this->gigi);
+        ($this->pagar)($order, [['method' => 'DOLARES_EFECTIVO', 'amount' => 20]])->assertStatus(500);
+        expect(Order::find($order->id)->prepaid_at)->not->toBeNull()->and($log($order))->toBe([]);
+    });
 });

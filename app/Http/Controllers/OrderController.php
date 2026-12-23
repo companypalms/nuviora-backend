@@ -109,7 +109,8 @@ class OrderController extends Controller
         // Efectivo sin validar (paso 1, revisión; truco 20): todo o nada. Antes borraba los pagos y los creaba uno por uno: si uno
         // fallaba, el pedido quedaba a medias y lo que viene después (volver a comparar los comprobantes) no corría
         $changed = false;
-        $prepaid = DB::transaction(function () use ($request, $order, $usdRate, $eurRate, $binanceUsdRate, $systemRate, &$changed) {
+        $formPrepaid = null;
+        $prepaid = DB::transaction(function () use ($request, $order, $usdRate, $eurRate, $binanceUsdRate, $systemRate, &$changed, &$formPrepaid) {
             // Efectivo sin validar (paso 1): los pagos de antes, para saber si cambió el método o el monto (la nota «antes/ahora»)
             $before = $order->payments()->get(['method', 'amount', 'created_at']);
 
@@ -165,6 +166,8 @@ class OrderController extends Controller
             // .173: una encomienda que la vendedora cobró completa queda "✅ Ya pagó" sola (dueño, 21/11): la agencia no cobra y n8n
             // sabe que ya pagó. Si los pagos dejan de cubrir el total, se le quita
             $prepaid = \App\Services\Orders\DeliveryCase::syncPrepaid($order, $totalPaid);
+            // Dueño, 23/12/2026: el del formulario a domicilio que pasa a efectivo deja de estar «Ya pagó» (la agencia cobra)
+            $formPrepaid = \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $before, $request->payments);
             // .60: con un pago por pago móvil, la orden recibe su cuenta (la que menos Bs lleva hoy). Si falla, los pagos
             // igual quedan guardados: la cuenta se pide otra vez al volver a guardarlos
             try {
@@ -204,7 +207,7 @@ class OrderController extends Controller
         return response()->json(['status' => true, 'order' => $fresh] + match ($prepaid) {
             true => ['message' => 'Pagos guardados. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.'],
             false => ['message' => 'Pagos guardados. Ya no cubren el total: la encomienda dejó de estar «Ya pagó».'],
-            null => [],
+            null => $formPrepaid !== null ? ['message' => $formPrepaid] : [],
         });
     }
 

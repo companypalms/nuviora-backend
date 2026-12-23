@@ -1094,6 +1094,25 @@ describe('.168: lo que le escribe el sistema al que pagó por adelantado', funct
             ->and($this->front->fresh()->confirm_status)->toBe('sent');
     });
 
+    // Dueño, 23/12/2026: pasado a efectivo ya no está «Ya pagó»: no se le escribe del pago ni se le pide la ubicación por ese camino
+    it('pasado a efectivo (sin «Ya pagó»): no le sale «ya confirmamos tu pago»; si la marca vuelve, sí', function () {
+        ($this->abrir)();
+        DB::table('receipt_checks')->update(['status' => 'ok']);
+        $order = DB::table('orders')->where('id', $this->front->order_id);
+        $at = (clone $order)->value('prepaid_at');
+        (clone $order)->update(['prepaid_at' => null]);
+        ($this->correr)();
+        $this->travel(16)->minutes();
+        ($this->correr)();
+        expect($this->sent)->toBe([])->and($this->front->fresh()->confirm_status)->toBeNull();
+
+        (clone $order)->update(['prepaid_at' => $at]);
+        ($this->correr)();
+        $this->travel(16)->minutes();
+        ($this->correr)();
+        expect($this->sent)->toBe(['pago_confirmado_domicilio']);
+    });
+
     it('con un problema en el comprobante, nada; si la plantilla no sale, la vendedora lo confirma (sin reintentar)', function () {
         ($this->abrir)();
         DB::table('receipt_checks')->update(['status' => 'fail']);
