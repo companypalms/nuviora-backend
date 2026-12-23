@@ -56,6 +56,16 @@ class PieceWatchController extends Controller
         ]);
     }
 
+    /** «¿Está funcionando?»: lo de los editores para el dueño, en su panel. */
+    public function results(Request $request)
+    {
+        $data = $request->validate(['preset' => 'nullable|in:' . implode(',', \App\Services\Metrics\Period::PRESETS), 'from' => 'nullable|date', 'to' => 'nullable|date']);
+        abort_if(($data['preset'] ?? null) === 'custom' && (empty($data['from']) || empty($data['to'])), 422, 'Elige las dos fechas.');
+        $period = \App\Services\Metrics\Period::fromPreset($data['preset'] ?? 'month', $data['from'] ?? null, $data['to'] ?? null, \Carbon\CarbonImmutable::now(config('app.timezone')));
+
+        return response()->json(\App\Services\Meta\Queue\PieceResults::owner($period));
+    }
+
     public function set(Request $request, string $code)
     {
         PieceWatch::set($code, $request->validate(['show' => 'sometimes|in:off,leader,all', 'red' => 'sometimes|boolean']));

@@ -51,6 +51,8 @@ class EditorFacts
             // .175: el ritmo de cada uno contra la meta (su horario, sus permisos, sus primeras entregas y sus ratos con encargo)
             'goal' => EditorTeam::goal(),
             'pace' => $this->pace($period, $editorIds),
+            // Las piezas limpias y lo que dijo que cumplía (paso 22 de PLAN-CALIDAD-DE-CREATIVOS)
+            'quality' => PieceResults::quality($period, $editorIds ?? array_column(EditorWork::editors(), 'id')),
         ];
     }
 

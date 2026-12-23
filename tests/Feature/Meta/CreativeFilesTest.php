@@ -30,6 +30,7 @@ use App\Services\Meta\Queue\LateBatches;
 use App\Services\Meta\Queue\PieceDrafts;
 use App\Services\Meta\Queue\PieceExamples;
 use App\Services\Meta\Queue\PieceLessons;
+use App\Services\Meta\Queue\PieceResults;
 use App\Services\Meta\Queue\PieceMeasurer;
 use App\Services\Meta\Queue\PieceReviewer;
 use App\Services\Meta\Queue\PieceWatch;
@@ -954,6 +955,31 @@ describe('Las entregas con archivo', function () {
                     $c = ($this->send)(21, 10, 'video/mp4', 'corregido');
                     ($this->hand)([['id' => 21, 'file_id' => $c->id, 'points' => ($this->all)()], ['id' => 22]]);
                     expect(CreativeBatch::find(1)->status)->toBe('review')->and(PieceFailures::outcomes(10)[21]['state'])->toBe('dirty')->and(PieceFailures::outcomes(10)[22]['state'])->toBe('clean');
+                });
+
+                it('los resultados: lo que se le pasó al líder, las limpias y cómo vamos comparado con antes', function () {
+                    Schema::hasTable('settings') || Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->json('value')->nullable(), $t->timestamps()]);
+                    foreach ([1, 2] as $_) {
+                        (require database_path('migrations/2026_12_23_800000_goal_counts_approved.php'))->up(); // se puede correr dos veces
+                    }
+                    $month = fn () => \App\Services\Metrics\Period::fromPreset('7d', null, null, \Carbon\CarbonImmutable::now());
+                    expect(PieceResults::missed($month()))->toBe([])->and(PieceResults::mine(10))->toMatchArray(['streak' => 0, 'judged' => 0, 'care_mine' => false]);
+                    ($this->give)();
+                    ($this->review)(true, []);
+                    Schema::hasColumn('creative_batches', 'sample_on') || Schema::table('creative_batches', fn ($t) => $t->date('sample_on')->nullable());
+                    DB::table('creative_batches')->update(['sample_on' => now()->toDateString()]);
+                    $this->travel(5)->minutes();
+                    ($this->owner)(false, [['piece_id' => 21, 'verdict' => 'change', 'failures' => [['ask' => 'ritmo', 'marks' => []], ['ask' => 'voz']]], ['piece_id' => 22, 'verdict' => 'ok']]);
+                    $this->travel(1)->minutes();
+                    expect(PieceResults::missed($month()))->toBe([['code' => 'C0457', 'points' => ['El ritmo', 'La voz']]])
+                        ->and(PieceResults::quality($month(), [10, 12]))->toBe([10 => ['clean' => 1, 'judged' => 2, 'said_ok' => 2], 12 => ['clean' => 0, 'judged' => 0, 'said_ok' => 0]]);
+                    $r = PieceResults::owner($month());
+                    expect(array_column($r['windows'], 'label'))->toBe(['Antes', 'Primeras 2 semanas', 'Semanas 3 y 4'])->and(array_column($r['windows'], 'started'))->toBe([true, true, false])
+                        ->and($r['windows'][1]['values'])->toBe(['sample' => ['ok' => 0, 'total' => 1, 'pct' => 0], 'first' => ['ok' => 1, 'total' => 1, 'pct' => 100], 'bank' => ['ok' => 1, 'total' => 1, 'pct' => 100]])
+                        ->and($r['windows'][0]['values']['first'])->toBe(['ok' => 0, 'total' => 0, 'pct' => null])->and($r['windows'][2]['values'])->toBeNull()
+                        ->and($r['missed'])->toHaveCount(1)->and($r['repeats'])->toBe([])->and($r['alerts']['all'])->toBe(['ok' => 0, 'total' => 0, 'pct' => null]);
+                    $this->travel(29)->days();
+                    expect(array_column(PieceResults::owner($month())['windows'], 'label'))->toHaveCount(4);
                 });
 
                 it('si él ya lo había avisado, no le corta las limpias', function () {

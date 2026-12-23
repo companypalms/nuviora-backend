@@ -87,9 +87,20 @@ describe('Editores › resultados en Meta', function () use ($semana, $fila) {
 describe('Editores › lo que ven ellos', function () use ($semana, $fila) {
     it('sin dólares: ni el gasto ni la ganancia, y los textos no traen montos', function () use ($semana, $fila) {
         // .175: primero la meta y el ritmo (sin dinero)
-        expect(array_keys(EditorKpis::withoutMoney(EditorKpis::METRICS)))->toBe(['goal_days', 'pace', 'batch_hours', 'idle_hours', 'delivered', 'on_time', 'returned', 'winners', 'cpa_vs_c', 'purchases']);
+        expect(array_keys(EditorKpis::withoutMoney(EditorKpis::METRICS)))->toBe(['goal_days', 'pace', 'batch_hours', 'idle_hours', 'delivered', 'on_time', 'returned', 'clean', 'said_ok', 'winners', 'cpa_vs_c', 'purchases']);
         $r = (new EditorKpis())->compute(hechosEditores([batchEditor(1, 20, ['delivered_at' => '2026-10-20 10:00:00'])], [], [$fila(1, 33.33, 7)]), $semana);
         expect(json_encode($r['people'][20]['details']))->not->toContain('$')->not->toContain('33');
+    });
+
+    it('las piezas limpias; «Dijo que cumplía…» lo ve solo el dueño', function () use ($semana) {
+        $facts = hechosEditores([]) + ['quality' => [20 => ['clean' => 8, 'judged' => 10, 'said_ok' => 2], 10 => ['clean' => 0, 'judged' => 0, 'said_ok' => 0]]];
+        $r = (new EditorKpis())->compute($facts, $semana);
+        expect($r['people'][20]['values'])->toMatchArray(['clean' => 80.0, 'said_ok' => 2])->and($r['people'][20]['details']['clean'])->toBe('8 de 10 piezas')
+            ->and($r['people'])->not->toHaveKey(10)->and($r['totals']['values']['clean'])->toBe(80.0);
+        foreach ([true, false] as $leader) {
+            expect(EditorKpis::inResults($leader))->toHaveKey('clean')->not->toHaveKeys(['said_ok', 'cpa_vs_c']);
+        }
+        expect((new EditorKpis())->compute(hechosEditores([batchEditor(1, 20, ['delivered_at' => '2026-10-20 10:00:00'])]), $semana)['people'][20]['values'])->toMatchArray(['clean' => null, 'said_ok' => null]);
     });
 
     it('sus batches: en test arriba, después lo testeado más nuevo; con el CPA de toda su vida contra C y si fue a tiempo', function () use ($fila) {

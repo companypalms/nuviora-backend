@@ -279,9 +279,12 @@ class EditorQueueController extends Controller
             'metrics' => array_map(fn ($key, $m) => ['key' => $key, 'label' => $m['label'], 'format' => $m['format'], 'better' => $m['better'], 'help' => $m['help']],
                 array_keys($metrics), $metrics),
             'me' => $strip($computed['people'][$user->id] ?? null),
+            // Sus piezas limpias seguidas y lo que le conviene cuidar; al líder, además, lo que se le pasó
+            'pieces' => \App\Services\Meta\Queue\PieceResults::mine($user->id),
+            'missed' => $leader ? \App\Services\Meta\Queue\PieceResults::missed($period) : [],
             'team' => $leader ? [
                 'totals' => $strip($computed['totals']),
-                'people' => array_values(array_map(fn ($id, $p) => ['id' => $id, 'name' => $p['name'], 'group' => $p['group']] + $strip($p),
+                'people' => array_values(array_map(fn ($id, $p) => ['id' => $id, 'name' => $p['name'], 'group' => $p['group'], 'care' => \App\Services\Meta\Queue\PieceResults::careNames((int) $id)] + $strip($p),
                     array_keys($computed['people']), $computed['people'])),
             ] : null,
             'batches' => array_map(fn ($b) => array_diff_key($b, array_flip(['purchases', 'cpa_vs_c', 'verdicts']))

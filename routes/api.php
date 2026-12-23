@@ -783,6 +783,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
             Route::post('/owner-review/files/{file}/confirm', [\App\Http\Controllers\OwnerReviewController::class, 'confirm'])->whereNumber('file');
             // Los ejemplos de cada punto (paso 13 de PLAN-CALIDAD-DE-CREATIVOS): los pone y los quita el dueño, y aprueba los del líder
             Route::get('/piece-alerts', [\App\Http\Controllers\PieceWatchController::class, 'index']);
+            Route::get('/piece-results', [\App\Http\Controllers\PieceWatchController::class, 'results']);
             Route::put('/piece-alerts/{code}', [\App\Http\Controllers\PieceWatchController::class, 'set'])->where('code', '[a-z_]+');
             Route::post('/piece-alerts/{alert}/judge', [\App\Http\Controllers\PieceWatchController::class, 'judge'])->whereNumber('alert');
             Route::get('/examples', [\App\Http\Controllers\PieceLessonsController::class, 'index']);
