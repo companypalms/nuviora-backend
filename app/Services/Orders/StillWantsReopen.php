@@ -7,6 +7,7 @@ use App\Models\DeliveryCheck;
 use App\Models\Order;
 use App\Models\User;
 use App\Services\Clients\DeliveryQuestion;
+use App\Services\Payments\UndeliveredRefunds;
 use App\Support\SchemaCheck;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -67,7 +68,7 @@ final class StillWantsReopen
     public static function allows(?User $user, Order $order): bool
     {
         return $user !== null && $user->role?->description === 'Vendedor' && (int) $order->agent_id === (int) $user->id
-            && self::check($order) !== null;
+            && self::check($order) !== null && !UndeliveredRefunds::blocksReopen($order); // 23/12/2026: ya se le devolvió el dinero
     }
 
     /**

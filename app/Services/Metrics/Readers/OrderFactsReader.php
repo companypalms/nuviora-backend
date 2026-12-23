@@ -2,6 +2,7 @@
 
 namespace App\Services\Metrics\Readers;
 
+use App\Constants\ReturnReasons;
 use App\Models\StatusChangeLog;
 use App\Services\Finance\TripCostAverage;
 use App\Services\Metrics\Filters;
@@ -141,6 +142,8 @@ class OrderFactsReader
             ->join('order_financials as f', 'f.order_id', '=', 'o.id')
             ->leftJoin('products as p', 'p.id', '=', 'f.product_id')
             ->whereBetween('r.refunded_at', [$period->fromDate(), $period->toDate()])
+            // lo devuelto de un pedido que no se entregó no es una devolución de producto: el cliente no recibió nada
+            ->where(fn ($q) => $q->whereNull('r.reason')->orWhere('r.reason', '<>', ReturnReasons::UNDELIVERED))
             ->when($filters->shopId, fn ($q, $id) => $q->where('o.shop_id', $id))
             ->when($filters->cityId, fn ($q, $id) => $q->where('f.city_id', $id))
             ->when($filters->productId, fn ($q, $id) => $q->where('f.product_id', $id))

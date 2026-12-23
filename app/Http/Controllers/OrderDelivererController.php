@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\Status;
 use App\Services\Agencies\AgencyRiders;
 use App\Services\Orders\CancelledLock;
+use App\Services\Orders\OrderLock;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -15,6 +16,11 @@ class OrderDelivererController extends Controller
 {
     // PUT /orders/{order}/assign-deliverer
     public function assign(Request $request, Order $order)
+    {
+        return OrderLock::hold((int) $order->id, fn () => $this->assignLocked($request, $order->refresh())); // lo que quedó si esperó
+    }
+
+    private function assignLocked(Request $request, Order $order)
     {
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {

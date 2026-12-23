@@ -20,6 +20,7 @@ use App\Services\Finance\OrderEconomics;
 use App\Services\Inventory\AgencyCharges;
 use App\Services\Inventory\AgencyHolds;
 use App\Services\Inventory\CustodyCases;
+use App\Services\Payments\UndeliveredRefunds;
 use App\Support\SchemaCheck;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -256,6 +257,10 @@ class UnreportedSales
                 return ['ok' => false, 'message' => 'Eso ya está decidido.'];
             }
             $note = trim((string) $note) ?: null;
+            // 23/12/2026: ya se le devolvió el dinero al cliente: si se cobra la venta, esa devolución le restaría a una venta que sí hubo
+            if (in_array($decision, ['charge', 'delivered'], true) && UndeliveredRefunds::live((int) $c->order_id)->isNotEmpty()) {
+                return ['ok' => false, 'message' => 'A este cliente ya se le devolvió dinero. Si de verdad recibió el producto, anula primero la devolución en el pedido.'];
+            }
 
             return match ($decision) {
                 'charge' => $this->charge($c, $by, $note, $amount),
