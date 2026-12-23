@@ -133,6 +133,19 @@ final class PieceFailures
         return implode("\n", array_map(fn (string $code, array $lines) => "{$code}:" . (count($lines) === 1 ? " {$lines[0]}" : "\n· " . implode("\n· ", $lines)), array_keys($pieces), $pieces));
     }
 
+    /** Lo que no cumple a partir de un punto que avisó el editor y se pidió corregir (PieceAlerts). */
+    public static function fromPoint(CreativeBatch $b, array $pieces, array $files, ?string $angleName, int $pieceId, string $point, string $label): array
+    {
+        $row = collect($pieces)->firstWhere('piece_id', $pieceId);
+        // «Le falta una parte»: no se sabe cuál, así que se dice entera
+        $ask = $point === 'aida' ? null : collect(self::flat(self::asks($b, [$row], $files, $angleName)[$pieceId] ?? []))->firstWhere('point', $point);
+        $text = $point === 'aida' ? 'Le falta una parte de AIDA' : (string) ($ask['text'] ?? $label);
+
+        return ['piece_id' => $pieceId, 'code' => (string) ($row['code'] ?? 'Pieza'), 'kind' => self::kind($row, $files[$row['file_id'] ?? 0]['mime'] ?? null), 'point' => $point,
+            'ask' => $ask['key'] ?? $point, 'label' => $ask['label'] ?? $text, 'text' => $text, 'short' => $ask['short'] ?? mb_strtolower(mb_substr($text, 0, 1)) . mb_substr($text, 1),
+            'help' => $ask['help'] ?? null, 'note' => null, 'marks' => []];
+    }
+
     /** Se devolvió: queda cada falla, con quién hizo ese archivo y lo que había contestado de ese punto. */
     public static function save(CreativeBatch $b, CreativeBatchDelivery $d, User $reviewer, array $rows): void
     {

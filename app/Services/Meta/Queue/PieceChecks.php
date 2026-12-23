@@ -9,6 +9,7 @@ use App\Models\CreativePieceCheck;
 use App\Models\Setting;
 use App\Services\Meta\Decisions\DecisionSettings;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -131,18 +132,20 @@ final class PieceChecks
      * Lo que avisó el editor en cada archivo entregado del encargo, lo más grave primero. La pieza que no cambió en una corrección
      * sigue con su archivo y con lo que se avisó de él.
      *
-     * @return callable(array): list<array{point: string, label: string, grave: bool, reason: ?string}> de una pieza de una entrega
+     * @param CreativeBatch|Collection<int, CreativeBatch> $b
+     * @return callable(array): list<array{id: int, point: string, label: string, grave: bool, reason: ?string, origin: string, verdict: ?string, decided_by: ?int}> de una pieza de una entrega
      */
-    public static function alertsOf(CreativeBatch $b): callable
+    public static function alertsOf(CreativeBatch|Collection $b): callable
     {
         $key = fn (?int $fileId, mixed $pieceId, ?string $link) => $fileId ? "f{$fileId}" : "p{$pieceId}:{$link}";
         $by = [];
         if (self::ready()) {
-            $checks = CreativePieceCheck::whereIn('creative_batch_piece_id', $b->pieces->pluck('id'))->whereNotNull('delivered_at')->get()->keyBy('id');
+            $checks = CreativePieceCheck::whereIn('creative_batch_piece_id', ($b instanceof CreativeBatch ? $b->pieces : $b->flatMap->pieces)->pluck('id'))->whereNotNull('delivered_at')->get()->keyBy('id');
             foreach (CreativePieceAlert::whereIn('check_id', $checks->keys())->orderBy('id')->get()->sortBy(fn ($a) => $a->level === 'grave' ? 0 : 1) as $a) {
                 $c = $checks[$a->check_id];
-                $by[$key($c->stored_file_id, $c->creative_batch_piece_id, $c->link)][$a->point] = ['point' => $a->point,
-                    'label' => PieceCatalog::NAMES[$a->point] ?? $a->point, 'grave' => $a->level === 'grave', 'reason' => $a->editor_reason];
+                $by[$key($c->stored_file_id, $c->creative_batch_piece_id, $c->link)][$a->point] = ['id' => $a->id, 'point' => $a->point,
+                    'label' => PieceCatalog::NAMES[$a->point] ?? $a->point, 'grave' => $a->level === 'grave', 'reason' => $a->editor_reason,
+                    'origin' => $a->origin, 'verdict' => $a->verdict, 'decided_by' => $a->verdict_by];
             }
         }
 

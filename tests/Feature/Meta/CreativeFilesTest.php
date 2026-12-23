@@ -3,6 +3,7 @@
 use App\Models\AssistantMessage;
 use App\Models\CreativeBatch;
 use App\Models\CreativeBatchPiece;
+use App\Models\CreativePieceAlert;
 use App\Models\CreativePieceCheck;
 use App\Models\CreativeReference;
 use App\Models\StoredFile;
@@ -581,7 +582,7 @@ describe('Las entregas con archivo', function () {
                 DB::table('creative_batch_deliveries')->update(['review' => 'returned']);
                 DB::table('creative_batches')->update(['status' => 'production']);
             };
-            $this->alerts = fn (string $role, int $id) => array_map(fn ($p) => $p['alerts'] ?? null,
+            $this->alerts = fn (string $role, int $id) => array_map(fn ($p) => isset($p['alerts']) ? array_map(fn ($a) => array_intersect_key($a, ['point' => 1, 'label' => 1, 'grave' => 1, 'reason' => 1]), $p['alerts']) : null,
                 EditorWork::fields(CreativeBatch::with(['pieces', 'deliveries'])->find(1), ['id' => $id, 'role' => $role])['deliveries'][0]['pieces']);
         });
 
@@ -1002,6 +1003,99 @@ describe('Las entregas con archivo', function () {
                     ($this->owner)(false, [['piece_id' => 21, 'verdict' => 'change', 'failures' => [['ask' => 'voz']]]]);
                     expect(\App\Models\CreativePieceFailure::first())->editor_id->toBe(12)->leader_missed->toBeFalse()->and(PieceFailures::outcomes(12)[21]['state'] ?? 'dirty')->toBe('dirty');
                 });
+            });
+
+            // Paso 7: lo grave se decide, el orden del dueño y la marca al lanzar
+            describe('Lo grave', function () {
+                beforeEach(function () {
+                    (require database_path('migrations/2026_12_11_100000_create_creative_owner_reviews.php'))->up();
+                    Schema::create('product_profiles', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->timestamps()]);
+                    foreach ([1, 2] as $_) {
+                        (require database_path('migrations/2026_12_23_200000_add_verdict_to_creative_piece_alerts.php'))->up(); // se puede correr dos veces
+                    }
+                    ($this->give)(['producto' => ['state' => 'note', 'reason' => 'La IA le cambió el empaque'], 'voz' => ['state' => 'note', 'reason' => 'Tiene acento colombiano']]);
+                    $this->alert = CreativePieceAlert::pluck('id', 'point');
+                    $this->decide = fn (bool $approve, ?array $verdicts, array $failures = [], int $userId = 12) => (new EditorWork())->review(CreativeBatch::find(1), User::find($userId), $approve, null, $failures,
+                        $verdicts === null ? null : array_map(fn ($p) => ['alert_id' => $this->alert[$p], 'verdict' => $verdicts[$p]], array_keys($verdicts)));
+                });
+
+                it('el líder no aprueba con algo grave sin decidir, ni con un «Que lo corrija»', function () {
+                    expect(($this->errors)(fn () => ($this->decide)(true, [])))->toBe(['verdicts' => 'C0457: antes de aprobar, di qué se hace con «El producto».'])
+                        ->and(($this->errors)(fn () => ($this->decide)(true, null))['verdicts'])->toContain('Recarga la página')
+                        ->and(($this->errors)(fn () => ($this->decide)(true, ['producto' => 'keep', 'voz' => 'fix']))['verdicts'])->toContain('Devuélvelo')
+                        ->and(CreativeBatch::find(1)->status)->toBe('review')->and(CreativePieceAlert::whereNotNull('verdict')->count())->toBe(0); // no quedó nada a medias
+                    ($this->decide)(true, ['producto' => 'keep']);
+                    $a = CreativePieceAlert::find($this->alert['producto']);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank')->and($a)->verdict->toBe('keep')->verdict_by->toBe(12)->and($a->verdict_at)->not->toBeNull();
+                });
+
+                it('al dueño no se le exige', function () {
+                    ($this->decide)(true, [], [], 1);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank');
+                });
+
+                it('«Que lo corrija» devuelve sin tocar nada más, y no le corta las limpias: él lo había avisado', function () {
+                    ($this->decide)(false, ['producto' => 'fix']);
+                    $f = \App\Models\CreativePieceFailure::get();
+                    expect($f)->toHaveCount(1)->and($f[0])->point->toBe('producto')->ask->toBe('producto')->said->toBe('note')->text->toContain('no es el nuestro')
+                        ->and(CreativeBatch::find(1)->deliveries()->first()->comment)->toContain('C0457:')->and(($this->told)()[0])->toContain('Te devolvieron C0457');
+                });
+
+                it('tocar ese punto en la lista vale como «Que lo corrija» y no se repite', function () {
+                    ($this->decide)(false, ['producto' => 'fix'], [['piece_id' => 21, 'ask' => 'producto'], ['piece_id' => 21, 'ask' => 'voz']]);
+                    expect(DB::table('creative_piece_failures')->count())->toBe(2)->and(CreativePieceAlert::pluck('verdict', 'point')->all())->toBe(['producto' => 'fix', 'voz' => 'fix']);
+                });
+
+                it('el aviso de otra pieza, o «La IA se equivocó» en algo que avisó una persona, no pasa', function () {
+                    expect(($this->errors)(fn () => (new EditorWork())->review(CreativeBatch::find(1), User::find(12), true, null, [], [['alert_id' => 999, 'verdict' => 'keep']])))->toHaveKey('verdicts.0')
+                        ->and(($this->errors)(fn () => ($this->decide)(true, ['producto' => 'ai_wrong'])))->toHaveKey('verdicts.0');
+                });
+
+                it('lo que ya se decidió de un archivo no se pregunta otra vez en la corrección', function () {
+                    ($this->decide)(false, ['producto' => 'keep'], [['piece_id' => 22, 'ask' => 'voz']]);
+                    $c = ($this->send)(22, 10, 'video/mp4', 'corregido');
+                    ($this->hand)([['id' => 21], ['id' => 22, 'file_id' => $c->id, 'points' => ($this->all)()]]);
+                    ($this->decide)(true, []);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank');
+                });
+
+                it('al dueño le sale de primero, diciendo qué pasó, y en la misión de lanzar', function () {
+                    ($this->decide)(true, ['producto' => 'keep']);
+                    expect(OwnerReview::waiting([5 => 'Termafit'])[0]['mark'])->toBe('Pasó con algo grave');
+                    $b = (new OwnerReview())->queue(User::find(1))['batches'][0];
+                    expect($b['mark']['key'])->toBe('grave')->and($b['review_delivery']['pieces'][0]['alerts'][0])->toMatchArray(['point' => 'producto', 'happened' => 'El líder dijo que se queda así']);
+                    expect(OwnerReview::graveOf(['B0110', 'B0999', 'nada']))->toBe(['B0110' => ['id' => 1, 'lines' => ['C0457 · El producto: «La IA le cambió el empaque»']]]);
+                    CreativeBatch::whereKey(1)->update(['owner_review' => 'approved']); // el dueño ya lo vio
+                    expect(OwnerReview::graveOf(['B0110']))->toBe([]);
+                });
+
+                it('sin la migración todavía, se aprueba como antes', function () {
+                    Schema::table('creative_piece_alerts', fn ($t) => $t->dropColumn(['verdict', 'verdict_by', 'verdict_at']));
+                    ($this->decide)(true, []);
+                    expect(CreativeBatch::find(1)->status)->toBe('bank')->and(OwnerReview::waiting([5 => 'Termafit'])[0]['mark'])->toBe('Pasó con algo grave');
+                });
+            });
+
+            it('el orden del dueño: lo grave, lo del líder, la muestra del día, lo cargado y lo demás', function () {
+                Schema::table('creative_batches', fn ($t) => [$t->string('owner_review', 12)->nullable(), $t->timestamp('owner_review_at')->nullable()]);
+                (require database_path('migrations/2026_12_23_200000_add_verdict_to_creative_piece_alerts.php'))->up();
+                foreach ([2, 3, 4, 5, 6, 7] as $id) {
+                    ($this->past)($id, 'clean', '2026-12-1' . $id . ' 10:00:00');
+                }
+                DB::table('creative_batches')->whereIn('id', [2, 3, 4, 5, 6, 7])->update(['owner_review' => 'pending', 'owner_review_at' => '2026-12-20 10:00:00']);
+                DB::table('creative_batch_deliveries')->update(['reviewed_by' => 12]);
+                DB::table('creative_batch_deliveries')->where('creative_batch_id', 5)->delete(); // cargado
+                DB::table('creative_batch_deliveries')->where('creative_batch_id', 6)->update(['editor_id' => 12]);
+                CreativePieceAlert::create(['check_id' => CreativePieceCheck::where('creative_batch_piece_id', 700)->value('id'), 'point' => 'ajeno', 'origin' => 'self', 'level' => 'grave', 'editor_reason' => 'Se ve un logo']);
+                $marks = fn () => array_column(OwnerReview::waiting([]), 'mark', 'code');
+                $first = $marks();
+                expect(array_values($first))->toBe(['Pasó con algo grave', 'Lo hizo el líder: nadie más lo vio', 'Muestra del día', 'Cargado sin checklist', null, null])
+                    ->and(array_keys($first)[0])->toBe('B0207')->and(array_keys($first)[1])->toBe('B0206')->and($marks())->toBe($first);
+                $sample = (int) CreativeBatch::whereNotNull('sample_on')->value('id');
+                CreativeBatch::whereKey($sample)->update(['owner_review' => 'approved']);
+                expect($marks())->not->toContain('Muestra del día'); // la de hoy ya se miró
+                $this->travel(1)->days();
+                expect($marks())->toContain('Muestra del día');
             });
 
             it('una entrega sin checklist no cuenta como limpia', function () {

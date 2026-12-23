@@ -10,7 +10,9 @@ use App\Models\StoredFile;
 use App\Models\User;
 use App\Services\Files\Uploads;
 use App\Services\Meta\Decisions\DecisionSettings;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -22,6 +24,8 @@ use Illuminate\Validation\ValidationException;
  *   eso: el batch se lanza igual, y al salir de la banca (a Meta, descartado o devuelto) deja de esperar.
  * - Lo que no cumple se toca con los mismos puntos de la checklist (PieceFailures; paso 6 de PLAN-CALIDAD-DE-CREATIVOS). También puede
  *   devolver solo con una nota, un segundo o su voz: eso es «Otra cosa».
+ * - El orden (paso 7): primero lo que pasó con algo grave, después lo que hizo el líder, la «Muestra del día», lo cargado sin
+ *   checklist y lo demás (marks()).
  * - Aprobado: queda así. Devuelto: vuelve al líder como «Devolver al líder» (EditorWork::sendBack, `.148`), con lo que dijo
  *   el dueño pieza por pieza: los motivos, los segundos marcados, la nota y la nota de voz.
  * - Dueño, 11/12/2026: "debo poder decidir yo quiero que lea o escuche x cosas en particular, o ambos": cada nota (escrita o
@@ -64,7 +68,7 @@ final class OwnerReview
      * Para el calendario: cada batch por revisar en una línea.
      *
      * @param array<int, string> $names los productos (id => nombre)
-     * @return list<array{id: int, code: string, product: ?string, pieces: int, kind: string}>
+     * @return list<array{id: int, code: string, product: ?string, pieces: int, kind: string, mark: ?string}>
      */
     public static function waiting(array $names): array
     {
@@ -72,10 +76,107 @@ final class OwnerReview
             return [];
         }
 
-        return self::waitingQuery()->withCount('pieces')->get(['id', 'number', 'product_id', 'kind', 'testing_round', 'source'])
+        $batches = self::waitingQuery()->with(['pieces', 'deliveries'])->withCount('pieces')->get();
+        $marks = self::marks($batches);
+
+        return self::sorted($batches, $marks)
             ->map(fn (CreativeBatch $b) => ['id' => (int) $b->id, 'code' => (string) $b->code(), 'product' => $names[$b->product_id] ?? null,
-                'pieces' => (int) $b->pieces_count, 'kind' => self::kindLabel($b)])
+                'pieces' => (int) $b->pieces_count, 'kind' => self::kindLabel($b), 'mark' => $marks[$b->id]['label']])
             ->values()->all();
+    }
+
+    /**
+     * Por qué conviene mirar cada uno, de lo más grave a lo de siempre.
+     *
+     * @param Collection<int, CreativeBatch> $batches los que esperan, con pieces y deliveries
+     * @return array<int, array{key: string, label: ?string, rank: int}>
+     */
+    public static function marks(Collection $batches): array
+    {
+        $alerts = PieceChecks::alertsOf($batches);
+        $out = [];
+        foreach ($batches as $b) {
+            $last = $b->deliveries->first();
+            $said = $last ? array_merge(...array_map($alerts, (array) $last->pieces ?: [[]])) : [];
+            $own = $last !== null && $last->editor_id !== null && (int) $last->editor_id === (int) $last->reviewed_by;
+            $out[$b->id] = match (true) {
+                array_filter($said, fn (array $a) => $a['grave']) !== [] => ['key' => 'grave', 'label' => 'Pasó con algo grave', 'rank' => 0],
+                // Primero lo que dejó con algo sin corregir
+                $own => ['key' => 'leader', 'label' => 'Lo hizo el líder: nadie más lo vio', 'rank' => $said !== [] ? 1 : 2],
+                $last === null => ['key' => 'loaded', 'label' => 'Cargado sin checklist', 'rank' => 4],
+                default => ['key' => 'rest', 'label' => null, 'rank' => 5],
+            };
+        }
+        $sample = self::sample($batches->filter(fn (CreativeBatch $b) => $out[$b->id]['key'] === 'rest'));
+        if ($sample !== null) {
+            $out[$sample] = ['key' => 'sample', 'label' => 'Muestra del día', 'rank' => 3];
+        }
+
+        return $out;
+    }
+
+    /**
+     * La «Muestra del día»: uno al azar de los que pasaron sin nada. Se elige una sola vez al día y queda guardado; si la de antes
+     * sigue sin mirar, es esa: no se juntan.
+     */
+    private static function sample(Collection $clean): ?int
+    {
+        if ($clean->isEmpty() || !Schema::hasColumn('creative_batches', 'sample_on')) {
+            return null;
+        }
+        $chosen = $clean->first(fn (CreativeBatch $b) => $b->sample_on !== null);
+        $today = now(config('app.timezone'))->toDateString();
+        if ($chosen === null && !CreativeBatch::whereDate('sample_on', $today)->exists()) {
+            $chosen = $clean->sortBy(fn (CreativeBatch $b) => crc32("{$today}|{$b->id}"))->first();
+            CreativeBatch::whereKey($chosen->id)->update(['sample_on' => $today]);
+        }
+
+        return $chosen?->id;
+    }
+
+    private static function sorted(Collection $batches, array $marks): Collection
+    {
+        // sortBy no cambia el orden de llegada entre los que valen lo mismo
+        return $batches->sortBy(fn (CreativeBatch $b) => $marks[$b->id]['rank'])->values();
+    }
+
+    /**
+     * Lo grave con lo que pasó un batch que todavía no se lanzó, para decirlo en la misión de lanzarlo. Lo que el dueño ya aprobó no sale.
+     *
+     * @param list<string> $codes
+     * @return array<string, array{id: int, lines: list<string>}> por código (B0123)
+     */
+    public static function graveOf(array $codes): array
+    {
+        $numbers = array_filter(array_map(fn ($c) => preg_match('/^B(\d+)$/', (string) $c, $m) ? (int) $m[1] : null, $codes));
+        if ($numbers === [] || !PieceChecks::ready()) {
+            return [];
+        }
+        $batches = CreativeBatch::with(['pieces', 'deliveries'])->whereIn('number', $numbers)->where('status', 'bank')
+            ->where(fn ($q) => $q->whereNull('owner_review')->orWhere('owner_review', '!=', 'approved'))->get();
+        $alerts = PieceChecks::alertsOf($batches);
+        $out = [];
+        foreach ($batches as $b) {
+            foreach ((array) ($b->deliveries->first()?->pieces ?? []) as $p) {
+                foreach (array_filter($alerts($p), fn (array $a) => $a['grave']) as $a) {
+                    $out[(string) $b->code()]['id'] = (int) $b->id;
+                    $out[(string) $b->code()]['lines'][] = ($p['code'] ?? $b->code()) . ' · ' . $a['label'] . ($a['reason'] ? ": «{$a['reason']}»" : '');
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /** Qué pasó con un aviso que no se corrigió, para el dueño. */
+    private static function happened(array $a, bool $own): string
+    {
+        return match (true) {
+            $a['verdict'] === 'keep' => 'El líder dijo que se queda así',
+            $a['verdict'] === 'ai_wrong' => 'El líder dijo que la IA se equivocó',
+            $own => 'Lo hizo el líder',
+            default => 'Nadie lo decidió',
+        };
     }
 
     private static function kindLabel(CreativeBatch $b): string
@@ -99,13 +200,14 @@ final class OwnerReview
         $batches = self::waitingQuery()->with(EditorWork::WITH)->get();
         $rows = EditorWork::present($batches, EditorWork::who($owner));
         $byId = $batches->keyBy('id');
-        $rows = array_map(function (array $row) use ($byId) {
+        $marks = self::marks($batches);
+        $rows = array_map(function (array $row) use ($byId, $marks) {
             $b = $byId[$row['id']];
 
-            return $row + self::reviewing($b, $row);
+            return $row + self::reviewing($b, $row) + ['mark' => ['key' => $marks[$b->id]['key'], 'label' => $marks[$b->id]['label']]];
         }, $rows);
-        // En el orden en que llegaron a la banca (present ordena por fecha de entrega)
-        $order = $batches->pluck('id')->flip();
+        // Primero lo más grave y, entre iguales, en el orden en que llegaron a la banca (present ordena por fecha de entrega)
+        $order = self::sorted($batches, $marks)->pluck('id')->flip();
         usort($rows, fn ($a, $b) => $order[$a['id']] <=> $order[$b['id']]);
 
         return ['batches' => $rows, 'on' => true, 'audiences' => self::AUDIENCES];
@@ -129,7 +231,11 @@ final class OwnerReview
         $delivery = self::delivery($b, $row);
         $files = collect($delivery['pieces'])->filter(fn ($p) => $p['file'] ?? null)->mapWithKeys(fn ($p) => [(int) $p['file_id'] => $p['file']])->all();
         $asks = PieceFailures::asks($b, $delivery['pieces'], $files, EditorWork::angleName($b));
-        $delivery['pieces'] = array_map(fn (array $p) => ['asks' => self::withoutOther($asks[$p['piece_id']] ?? [])] + $p, $delivery['pieces']);
+        $alerts = PieceChecks::alertsOf($b);
+        $last = $b->deliveries->first();
+        $own = $last !== null && $last->editor_id !== null && (int) $last->editor_id === (int) $last->reviewed_by;
+        $delivery['pieces'] = array_map(fn (array $p) => ['asks' => self::withoutOther($asks[$p['piece_id']] ?? []),
+            'alerts' => array_map(fn (array $a) => $a + ['happened' => self::happened($a, $own)], $alerts($p))] + $p, $delivery['pieces']);
 
         return ['review_delivery' => $delivery, 'previous' => self::previous($b), 'owner_review' => $b->owner_review, 'owner_review_at' => $b->owner_review_at?->toIso8601String()];
     }
@@ -248,7 +354,7 @@ final class OwnerReview
      *
      * @return array<int, list<array>> pieza => filas de PieceFailures::parse
      */
-    private function points(CreativeBatch $b, ?\App\Models\CreativeBatchDelivery $delivery, array $given): array
+    private function points(CreativeBatch $b, ?CreativeBatchDelivery $delivery, array $given): array
     {
         $touched = [];
         foreach ($given as $p) {
@@ -276,7 +382,7 @@ final class OwnerReview
     }
 
     /** Lo que queda como falla: cada punto y, si solo dejó una nota, un segundo o su voz, «Otra cosa» (la nota no se copia: es para quien él diga). */
-    private static function failures(array $changed, array $points, \App\Models\CreativeBatchDelivery $delivery): array
+    private static function failures(array $changed, array $points, CreativeBatchDelivery $delivery): array
     {
         $kinds = StoredFile::payloads(array_column((array) $delivery->pieces, 'file_id'));
         $files = array_column((array) $delivery->pieces, 'file_id', 'piece_id');

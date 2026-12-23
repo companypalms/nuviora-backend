@@ -31,7 +31,9 @@ class EditorWork
     /** Lo que manda la ventana de revisar (la del líder y la del dueño). 'failures' vacío: no tocó nada. */
     public const REVIEW_RULES = ['approve' => 'required|boolean', 'comment' => 'nullable|string|max:2000', 'failures' => 'sometimes|nullable|array|max:200',
         'failures.*.piece_id' => 'required|integer', 'failures.*.ask' => 'required|string|max:30', 'failures.*.note' => 'nullable|string|max:' . PieceFailures::NOTE_MAX,
-        'failures.*.marks' => 'nullable|array|max:' . PieceFailures::MARKS_MAX, 'failures.*.marks.*.from' => 'required|numeric|min:0|max:36000', 'failures.*.marks.*.to' => 'nullable|numeric|min:0|max:36000'];
+        'failures.*.marks' => 'nullable|array|max:' . PieceFailures::MARKS_MAX, 'failures.*.marks.*.from' => 'required|numeric|min:0|max:36000', 'failures.*.marks.*.to' => 'nullable|numeric|min:0|max:36000',
+        // Lo que se decidió de cada aviso (PieceAlerts)
+        'verdicts' => 'sometimes|nullable|array|max:200', 'verdicts.*.alert_id' => 'required|integer', 'verdicts.*.verdict' => 'required|in:keep,fix,ai_wrong'];
 
     /** Lo que se carga para mostrar un encargo. */
     public const WITH = ['pieces', 'product:id,title,showable_name', 'persona', 'reference:id,label,tracking_id,creative_code', 'learningCity:id,name', 'editor:id,names,surnames',
@@ -345,18 +347,23 @@ class EditorWork
      * se devuelve con el comentario, como antes. Si se aprueba con algo tocado, queda en el comentario y no cuenta como falla.
      *
      * @param ?list<array{piece_id: int, ask: string, note?: ?string, marks?: list<array>}> $failures
+     * @param ?list<array{alert_id: int, verdict: string}> $verdicts lo que decidió de cada aviso (PieceAlerts)
      */
-    public function review(CreativeBatch $batch, User $actor, bool $approve, ?string $comment, ?array $failures = null): CreativeBatch
+    public function review(CreativeBatch $batch, User $actor, bool $approve, ?string $comment, ?array $failures = null, ?array $verdicts = null): CreativeBatch
     {
         $rows = [];
         $delivery = null;
-        $batch = DB::transaction(function () use ($batch, $actor, $approve, $comment, $failures, &$rows, &$delivery) {
+        $batch = DB::transaction(function () use ($batch, $actor, $approve, $comment, $failures, $verdicts, &$rows, &$delivery) {
             $batch = CreativeBatch::lockForUpdate()->findOrFail($batch->id);
             $pending = $batch->deliveries()->where('review', 'pending')->first();
             $this->authorize('review', $actor, $batch, $pending?->editor_id);
             $comment = trim((string) $comment);
+            [$files, $angleName] = [StoredFile::payloads(array_column((array) $pending->pieces, 'file_id')), self::angleName($batch)];
             if ($failures !== null) {
-                $rows = PieceFailures::parse($batch, (array) $pending->pieces, StoredFile::payloads(array_column((array) $pending->pieces, 'file_id')), self::angleName($batch), $failures);
+                $rows = PieceFailures::parse($batch, (array) $pending->pieces, $files, $angleName, $failures);
+            }
+            $rows = PieceAlerts::decide($batch, (array) $pending->pieces, $actor, $approve, $verdicts, $rows, $files, $angleName);
+            if ($failures !== null) {
                 if (!$approve && $rows === []) {
                     throw ValidationException::withMessages(['failures' => 'Toca lo que no cumple en la pieza que hay que corregir.']);
                 }

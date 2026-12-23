@@ -180,6 +180,14 @@ class MetaAnalysisController extends Controller
         return $out;
     }
 
+    /** Lo grave con lo que pasó cada batch que se va a lanzar: es la última vez que se puede ver antes de Meta. Se mira en vivo. */
+    private static function withGrave(array $urgent): array
+    {
+        $grave = \App\Services\Meta\Queue\OwnerReview::graveOf(array_merge(...array_map(fn ($u) => (array) ($u['batches'] ?? []), $urgent ?: [[]])));
+
+        return array_map(fn ($u) => ($mine = array_values(array_intersect_key($grave, array_flip((array) ($u['batches'] ?? []))))) ? $u + ['grave' => $mine] : $u, $urgent);
+    }
+
     private function present(MetaAnalysis $a): array
     {
         return [
@@ -187,7 +195,7 @@ class MetaAnalysisController extends Controller
             'created_at' => $a->created_at?->toIso8601String(), 'requested_by' => $a->requester?->names,
             'model' => $a->model, 'error' => $a->error, 'warnings' => $a->warnings ?? [],
             // .233 (meta-ads-3): el aviso de hoy del batch urgente de la escalera, con el pedido real (anotado después del análisis)
-            'urgent' => BatchAsks::live($a->urgent ?? [], $a->date->toDateString()), 'marks' => (object) ($a->marks ?? []),
+            'urgent' => self::withGrave(BatchAsks::live($a->urgent ?? [], $a->date->toDateString())), 'marks' => (object) ($a->marks ?? []),
             'facts' => $a->facts ?? [], 'text' => $a->text,
             // .82: la racha: cuántos días seguidos, hasta el día anterior a este análisis, se resolvieron todas las misiones
             'streak' => ['before' => DayStreak::before($a->date->toDateString())],

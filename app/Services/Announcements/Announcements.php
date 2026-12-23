@@ -61,6 +61,7 @@ final class Announcements
         'guia-entregar-origen' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-checklist' => [EditorRules::EDITOR, EditorRules::LEADER],
         'guia-entregar-boton' => [EditorRules::EDITOR, EditorRules::LEADER],
+        'guia-revisar-grave' => [EditorRules::LEADER],
         'guia-revisar-avisos' => [EditorRules::LEADER],
         'guia-revisar-mirar' => [EditorRules::LEADER],
         'guia-revisar-decidir' => [EditorRules::LEADER],
