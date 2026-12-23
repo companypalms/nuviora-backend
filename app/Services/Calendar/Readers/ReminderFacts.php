@@ -263,6 +263,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // 23/12/2026: el dinero de los pedidos pagados que no se entregaron (si falla, el recordatorio no sale)
+        try {
+            $facts['refund_due'] = \App\Services\Payments\UndeliveredRefunds::waiting();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .222 (pedidos-6): los pedidos en "Nuevo" con vendedora, que nadie ve: hasta 50 y cuántos son en total (si falla, el
         // recordatorio no sale)
         try {

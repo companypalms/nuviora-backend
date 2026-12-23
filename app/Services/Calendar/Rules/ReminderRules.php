@@ -99,8 +99,8 @@ final class ReminderRules
         // va solo cuando no queda ninguno). Con la .251, también el efectivo que entregó la caja del centro sin decir a qué cuenta
         'cash_without_account' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
-            'title' => 'Vueltos, pagos y entregas sin cuenta',
-            'help' => 'Vueltos de la empresa y pagos a los repartidores propios que no dicen de qué cuenta salió el dinero, y el efectivo que te entregó la caja del centro que no dice a qué cuenta entró. Mientras no lo digas, la caja (y lo que puedes destinar a comprar inventario) no cuadra con lo que hay de verdad. Se elige en Finanzas › «Caja».',
+            'title' => 'Vueltos, pagos, reembolsos y entregas sin cuenta',
+            'help' => 'Vueltos de la empresa, pagos a los repartidores propios y reembolsos a clientes que no dicen de qué cuenta salió el dinero, y el efectivo que te entregó la caja del centro que no dice a qué cuenta entró. Mientras no lo digas, la caja (y lo que puedes destinar a comprar inventario) no cuadra con lo que hay de verdad. Se elige en Finanzas › «Caja».',
             'link' => '/finanzas?tab=cash',
         ],
         // .234 (dinero-3 = ia-2; dueño, 14/12/2026): si OpenAI falla, las entregas siguen frenadas, pero aquí se dice (solo
@@ -188,7 +188,14 @@ final class ReminderRules
         'sin_stock_paid' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
             'title' => 'Pedidos pagados detenidos',
-            'help' => 'El cliente ya pagó y su pedido no avanza: está en «Sin Stock», o lleva más de 2 días sin pasar a la agencia. El sistema nunca cancela solo un pedido pagado: decide si se espera, o se le devuelve el dinero y se cancela.',
+            'help' => 'El cliente ya pagó y su pedido no avanza: está en «Sin Stock», o lleva más de 2 días sin pasar a la agencia. El sistema nunca cancela solo un pedido pagado: decide si se espera, o se cancela y se le devuelve el dinero.',
+            'link' => '/ordenes',
+        ],
+        // Dueño, 23/12/2026 (devolver lo pagado, versión 2): el dinero de los que pagaron y no lo recibieron (solo sale si hay alguno)
+        'refund_due' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Dinero por devolver',
+            'help' => 'El cliente pagó y su pedido terminó «Cancelado» o «Rechazado»: ese dinero es suyo. Abre el pedido, devuélveselo y anótalo ahí. Si no hay nada que devolver (el comprobante era falso, ya se le había devuelto), ciérralo con «No hay más que devolver». Se va cuando no queda ninguno.',
             'link' => '/ordenes',
         ],
         // .222 (pedidos-6, dueño 14/12/2026): los pedidos en «Nuevo» con vendedora que quedan (los de antes del arreglo y los
@@ -631,7 +638,8 @@ final class ReminderRules
                 $changes = (int) ($f['changes_count'] ?? 0);
                 $payouts = (int) ($f['payouts_count'] ?? 0);
                 $center = (int) ($f['center_count'] ?? 0); // .251: las entregas de la caja del centro
-                if ($changes + $payouts + $center === 0) {
+                $refunds = (int) ($f['refunds_count'] ?? 0); // 23/12/2026: los reembolsos que no salen de ninguna cuenta
+                if ($changes + $payouts + $center + $refunds === 0) {
                     $out['hidden'] = true;
                     break;
                 }
@@ -645,10 +653,14 @@ final class ReminderRules
                 if ($center > 0) {
                     $parts[] = $center === 1 ? '1 entrega del centro sin cuenta' : "{$center} entregas del centro sin cuenta";
                 }
+                if ($refunds > 0) {
+                    $parts[] = $refunds === 1 ? '1 reembolso sin cuenta' : "{$refunds} reembolsos sin cuenta";
+                }
                 $out['title'] = 'Caja: ' . implode(' · ', $parts);
                 $out['details'] = match (true) {
                     $center === 0 => 'No salen de la caja hasta que digas de qué cuenta salió el dinero.',
-                    $changes + $payouts === 0 => 'No entran a la caja hasta que digas a qué cuenta entró el dinero.',
+                    $changes + $payouts + $refunds === 0 => 'No entran a la caja hasta que digas a qué cuenta entró el dinero.',
+                    $refunds > 0 => 'Lo que salió no se resta de la caja hasta que digas de qué cuenta fue, y las entregas del centro no entran hasta que digas a qué cuenta entraron.',
                     default => 'Los vueltos y los pagos no salen de la caja hasta que digas de qué cuenta salió el dinero, y las entregas del centro no entran hasta que digas a qué cuenta entraron.',
                 };
                 $dm = fn (string $ymd) => CarbonImmutable::parse($ymd)->format('j/n');
@@ -672,6 +684,10 @@ final class ReminderRules
                     $by = ($c['received_by'] ?? null) ? "lo recibió {$c['received_by']}" : null;
                     $out['lines'][] = ['label' => $c['center'] ? "Entrega de {$c['center']}" : 'Entrega del centro', 'value' => implode(' y ', $amounts),
                         'note' => implode(' · ', array_filter([$c['method'] ?? null, "el {$dm($c['delivered_on'])}", $by, $missing]))];
+                }
+                foreach ($f['refunds'] ?? [] as $r) {
+                    $out['lines'][] = ['label' => ($r['order'] ?? "Orden {$r['order_id']}") . ' · reembolso', 'value' => self::money((float) $r['amount_usd']),
+                        'note' => ($r['method'] ?: 'sin decir por dónde') . ($r['refunded_at'] ? " · el {$dm($r['refunded_at'])}" : '')];
                 }
                 $out['lines'] = array_slice($out['lines'], 0, 20);
                 $out['actions'] = [['label' => 'Ir a Caja', 'link' => $rule['link']]];
@@ -1096,7 +1112,7 @@ final class ReminderRules
                 }
                 $n = count($waiting);
                 $out['title'] = $n === 1 ? '1 pedido pagado está detenido' : "{$n} pedidos pagados están detenidos";
-                $out['details'] = 'El cliente ya pagó: el sistema no los cancela. Sin stock: espera la mercancía, o devuélvele el dinero y cancela el pedido. Sin pasar a la agencia, o si volvió de ella: pregúntale a su vendedora qué falta. Antes de devolver, comprueba que el pago llegó.';
+                $out['details'] = 'El cliente ya pagó: el sistema no los cancela. Sin stock: espera la mercancía, o cancela el pedido y después anota la devolución en su ventana. Sin pasar a la agencia, o si volvió de ella: pregúntale a su vendedora qué falta. Antes de devolver, comprueba que el pago llegó.';
                 $out['lines'] = array_map(fn (array $o) => [
                     'label' => '#' . ltrim($o['name'], '#'),
                     'value' => match ((int) $o['days']) { 0 => 'hoy', 1 => '1 día', default => $o['days'] . ' días' },
@@ -1104,6 +1120,37 @@ final class ReminderRules
                 ], array_slice($waiting, 0, 20));
                 if ($n > 20) {
                     $out['lines'][] = ['label' => 'Y ' . ($n - 20) . ' más', 'value' => '', 'note' => 'Míralos en Órdenes'];
+                }
+                $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
+                break;
+
+            case 'refund_due':
+                $due = $isToday ? ($facts['refund_due'] ?? []) : [];
+                if ($due === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $owed = array_values(array_filter($due, fn (array $o) => $o['kind'] === 'owed'));
+                $n = count($owed);
+                $check = count($due) - $n;
+                $out['title'] = match (true) {
+                    $n === 1 => '1 cliente espera que le devuelvas su dinero',
+                    $n > 1 => "{$n} clientes esperan que les devuelvas su dinero",
+                    $check === 1 => 'Revisa si pagó el cliente de 1 pedido sin entregar',
+                    default => "Revisa si pagaron los clientes de {$check} pedidos sin entregar",
+                };
+                $out['details'] = trim(($n > 0 ? 'Pagaron y no recibieron su pedido. Por devolver: ' . self::money((float) array_sum(array_column($owed, 'usd'))) . '. Abre cada pedido, devuélvele y anótalo ahí.' : '')
+                    . ($check > 0 ? ($n > 0 ? "\n" : '') . ($check === 1 ? 'De 1 nadie ha comprobado' : "De {$check} nadie ha comprobado") . ' que el dinero llegó: búscalo en el banco antes de devolver.' : ''));
+                $out['lines'] = array_map(fn (array $o) => [
+                    'label' => '#' . ltrim($o['name'], '#'),
+                    'value' => self::money((float) $o['usd']),
+                    'note' => implode(' · ', array_filter([$o['kind'] === 'check' ? 'Revisa si pagó' : null,
+                        match ((int) $o['days']) { 0 => 'desde hoy', 1 => 'hace 1 día', default => "hace {$o['days']} días" },
+                        $o['doubt_usd'] > 0 ? 'y ' . self::money((float) $o['doubt_usd']) . ' por comprobar' : null, $o['product']])),
+                    'order_id' => $o['id'], // la línea abre el pedido
+                ], array_slice($due, 0, 20));
+                if (count($due) > 20) {
+                    $out['lines'][] = ['label' => 'Y ' . (count($due) - 20) . ' más', 'value' => '', 'note' => 'Salen cuando resuelvas los de arriba'];
                 }
                 $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
                 break;

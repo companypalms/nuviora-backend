@@ -231,8 +231,79 @@ class OrderRefundController extends Controller
                 Cache::put($key, 1, now()->addDay());
             }
 
+            $this->tellSeller($order, $refund);
+
             return $this->done($order, $refund, 'Devolución anotada');
         });
+    }
+
+    /** Decisión 5 de la ficha: el que le avisa al cliente es la vendedora del pedido. Si no tiene una activa, les llega a los Admin. */
+    private function tellSeller(Order $order, OrderRefund $refund): void
+    {
+        rescue(function () use ($order, $refund) {
+            $left = UndeliveredRefunds::debt($order->fresh(['status', 'payments']));
+            $money = '$' . number_format($refund->amount_usd, 2, ',', '.') . ($refund->currency === 'VES' ? ' (Bs ' . number_format((float) $refund->amount, 2, ',', '.') . ')' : '');
+            $text = "Al cliente de {$order->name} se le devolvieron {$money} por {$refund->method}. Escríbele por WhatsApp para avisarle."
+                . (($left['kind'] ?? null) === 'owed' ? ' Todavía faltan $' . number_format($left['usd'], 2, ',', '.') . '.' : '');
+            $seller = $order->agent_id ? User::find($order->agent_id) : null;
+            $to = $seller && !$seller->isDeactivated() ? collect([$seller]) : User::whereHas('role', fn ($q) => $q->where('description', 'Admin'))->whereNull('deactivated_at')->get();
+            foreach ($to as $user) {
+                rescue(fn () => $user->notify(new UndeliveredRefundNotification((int) $order->id, $text)));
+            }
+        });
+    }
+
+    /** «No hay más que devolver»: el comprobante era falso, ya se le había devuelto… Admin y Gerente, con el motivo. No toca la caja. */
+    public function closeDebt(Request $request, Order $order): JsonResponse
+    {
+        $data = $request->validate(['reason' => ['required', 'string', 'min:5', 'max:500']], ['reason.*' => 'Escribe por qué no hay más que devolver (mínimo 5 letras).']);
+
+        return $this->locked($order, fn () => DB::transaction(function () use ($order, $data) {
+            // la fila del pedido, como al anotar: «Reabrir jornada» no usa el candado
+            $order = Order::with(['status', 'payments'])->lockForUpdate()->findOrFail($order->id);
+            if (!UndeliveredRefunds::applies($order)) {
+                return $this->no('El pedido ya no está «Cancelado» ni «Rechazado».', 409);
+            }
+            if (UndeliveredRefunds::closed($order)) {
+                return $this->no('Ya estaba como «No hay más que devolver».', 409);
+            }
+            if (!$debt = UndeliveredRefunds::debt($order)) {
+                return $this->no('En este pedido no queda nada por devolver.');
+            }
+            $reason = trim($data['reason']);
+            $order->forceFill(['refund_closed_at' => now(), 'refund_closed_by' => Auth::id(), 'refund_closed_reason' => $reason])->saveQuietly();
+            $this->logClose($order, 'refund_undelivered_closed', '«No hay más que devolver» ($' . number_format($debt['usd'], 2) . " sin devolver). Motivo: {$reason}", $debt + ['reason' => $reason]);
+
+            return $this->closeDone('Listo: ya no sale por devolver.');
+        }));
+    }
+
+    /** El Admin deshace «No hay más que devolver»: vuelve a salir por devolver, y el pedido se puede reabrir si no tiene devoluciones. */
+    public function undoClose(Order $order): JsonResponse
+    {
+        return $this->locked($order, fn () => DB::transaction(function () use ($order) {
+            $order = Order::with('status')->lockForUpdate()->findOrFail($order->id);
+            if (!$closed = UndeliveredRefunds::closed($order)) {
+                return $this->no('Ya estaba deshecho.', 409);
+            }
+            $order->forceFill(['refund_closed_at' => null, 'refund_closed_by' => null, 'refund_closed_reason' => null])->saveQuietly();
+            $this->logClose($order, 'refund_undelivered_close_undone', 'Se deshizo «No hay más que devolver». El motivo era: ' . $closed['reason'], $closed);
+
+            return $this->closeDone('Deshecho: vuelve a salir por devolver.');
+        }));
+    }
+
+    private function logClose(Order $order, string $action, string $text, array $data): void
+    {
+        OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => $action, 'description' => $text, 'properties' => $data]);
+        FinancialAuditLog::record($action, 'order', $order->id, null, $data, null, Auth::id());
+    }
+
+    private function closeDone(string $message): JsonResponse
+    {
+        rescue(fn () => Calendar::forgetToday(), null, false);
+
+        return response()->json(['status' => true, 'message' => $message]);
     }
 
     /** El Admin anula una devolución mal anotada de un pedido que no se entregó: la caja se corrige y el pedido se puede reabrir. */
@@ -248,6 +319,9 @@ class OrderRefundController extends Controller
             }
             if ($refund->voided_at) {
                 return $this->no('Esa devolución ya está anulada.');
+            }
+            if (UndeliveredRefunds::closed($order)) {
+                return $this->no('Este pedido quedó como «No hay más que devolver»: deshazlo primero, para que no se olvide ese dinero.');
             }
             DB::transaction(function () use ($order, $refund, $data) {
                 $refund->update(['voided_at' => now(), 'voided_by' => Auth::id(), 'void_reason' => trim($data['reason'])]);
@@ -276,6 +350,8 @@ class OrderRefundController extends Controller
 
     private function done(Order $order, OrderRefund $refund, string $message): JsonResponse
     {
+        rescue(fn () => Calendar::forgetToday(), null, false); // «Tu día»: el dinero por devolver y los reembolsos sin cuenta
+
         return response()->json(['status' => true, 'message' => $message, 'data' => [
             'refund' => $refund->fresh(['user:id,names', 'voider:id,names', 'order:id,name'])->toPayload(), 'refunded_usd' => (float) $order->fresh()->refunded_usd]]);
     }

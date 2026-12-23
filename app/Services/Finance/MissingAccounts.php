@@ -8,6 +8,7 @@ use App\Models\FinancialAuditLog;
 use App\Models\FinancialTransaction as Tx;
 use App\Models\LogisticsCenter;
 use App\Models\Order;
+use App\Models\OrderRefund;
 use App\Models\RiderPayout;
 use App\Models\Status;
 use App\Models\User;
@@ -352,6 +353,7 @@ class MissingAccounts
         $changes = $this->changes();
         $payouts = $this->riderPayouts();
         $center = $this->centerCash();
+        $refunds = $this->refunds();
 
         return [
             'changes' => $changes->take(self::CALENDAR_LIMIT)->values()->all(),
@@ -360,7 +362,25 @@ class MissingAccounts
             'payouts_count' => $payouts->count(),
             'center' => $center->take(self::CALENDAR_LIMIT)->values()->all(),
             'center_count' => $center->count(),
+            'refunds' => $refunds->take(self::CALENDAR_LIMIT)->values()->all(),
+            'refunds_count' => $refunds->count(),
         ];
+    }
+
+    /**
+     * «Reembolsos sin cuenta» (§77): los que no salen de ninguna cuenta (en efectivo, «Otro» o sin método): el Admin dice de cuál. Ni los
+     * anulados, ni los de antes del saldo inicial de su cuenta (ya están en ese saldo). La misma lista en «Caja» y en «Tu día».
+     *
+     * @return Collection<int, array{id: int, order_id: int, order: ?string, amount_usd: float, method: ?string, refunded_at: ?string, amount_bs: ?float}>
+     */
+    public function refunds(): Collection
+    {
+        return OrderRefund::alive()->with('order:id,name')->where('refunded_at', '>', CashLedger::startDate())
+            ->whereNotIn('id', Tx::whereNull('voided_at')->where('source_type', 'refund')->select('source_id'))
+            ->orderBy('refunded_at')->get()->reject(fn (OrderRefund $r) => $this->ledger->refundInOpening($r))
+            ->map(fn (OrderRefund $r) => ['id' => $r->id, 'order_id' => $r->order_id, 'order' => $r->order?->name, 'amount_usd' => $r->amount_usd,
+                'method' => $r->method, 'refunded_at' => $r->refunded_at?->toDateString(),
+                'amount_bs' => $r->currency === 'VES' ? (float) $r->amount : null])->values();
     }
 
     private function deliveredId(): ?int
