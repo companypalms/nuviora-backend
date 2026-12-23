@@ -184,11 +184,11 @@ final class ReminderRules
             'link' => '/formulario-tienda',
         ],
         // .198 (dueño, 04/12/2026): lo que lleva más de 30 días en "Sin Stock" se cancela solo, salvo lo que ya pagó (solo
-        // sale si hay alguno)
+        // sale si hay alguno). .286 (23/12/2026): también lo «✅ Ya pagó» desde el primer día sin stock o 2 días sin ir a la agencia
         'sin_stock_paid' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
-            'title' => 'Pedidos pagados que esperan stock',
-            'help' => 'Ya pagaron y llevan más de 30 días en «Sin Stock». El sistema cancela solos los demás, estos no: devuélvele el dinero al cliente o espera la mercancía.',
+            'title' => 'Pedidos pagados detenidos',
+            'help' => 'El cliente ya pagó y su pedido no avanza: está en «Sin Stock», o lleva más de 2 días sin pasar a la agencia. El sistema nunca cancela solo un pedido pagado: decide si se espera, o se le devuelve el dinero y se cancela.',
             'link' => '/ordenes',
         ],
         // .222 (pedidos-6, dueño 14/12/2026): los pedidos en «Nuevo» con vendedora que quedan (los de antes del arreglo y los
@@ -1095,13 +1095,16 @@ final class ReminderRules
                     break;
                 }
                 $n = count($waiting);
-                $out['title'] = $n === 1 ? '1 pedido pagado espera stock hace más de 30 días' : "{$n} pedidos pagados esperan stock hace más de 30 días";
-                $out['details'] = 'Ya pagaron: el sistema no los cancela. Devuélvele el dinero al cliente (y cancela el pedido) o espera la mercancía.';
+                $out['title'] = $n === 1 ? '1 pedido pagado está detenido' : "{$n} pedidos pagados están detenidos";
+                $out['details'] = 'El cliente ya pagó: el sistema no los cancela. Sin stock: espera la mercancía, o devuélvele el dinero y cancela el pedido. Sin pasar a la agencia, o si volvió de ella: pregúntale a su vendedora qué falta. Antes de devolver, comprueba que el pago llegó.';
                 $out['lines'] = array_map(fn (array $o) => [
                     'label' => '#' . ltrim($o['name'], '#'),
-                    'value' => $o['days'] . ' días',
-                    'note' => $o['product'] !== '' ? $o['product'] : null,
+                    'value' => match ((int) $o['days']) { 0 => 'hoy', 1 => '1 día', default => $o['days'] . ' días' },
+                    'note' => implode(' · ', array_filter([$o['why'] ?? '', $o['product']])) ?: null,
                 ], array_slice($waiting, 0, 20));
+                if ($n > 20) {
+                    $out['lines'][] = ['label' => 'Y ' . ($n - 20) . ' más', 'value' => '', 'note' => 'Míralos en Órdenes'];
+                }
                 $out['actions'] = [['label' => 'Ir a Órdenes', 'link' => $rule['link']]];
                 break;
 

@@ -182,8 +182,9 @@ class OrderObserver
                     default => "Cambió el motorizado de '{$oldValue}' a '{$newValue}'",
                 };
             } elseif ($key === 'reset_count' && (int) $newValue === 0) {
-                // .222: la borra OrderStateObserver cuando el pedido se confirma (pedidos-1)
-                $descriptions[] = 'Se borró la marca «Día anterior»: el pedido ya se confirmó y el cierre de la jornada no lo cancela.';
+                // .222: la borra OrderStateObserver cuando el pedido se confirma (pedidos-1) o ya pagó por adelantado (.286)
+                $descriptions[] = 'Se borró la marca «Día anterior»: ' . ($order->received_at ? 'el pedido ya se confirmó' : 'el cliente ya pagó por adelantado')
+                    . ' y el cierre de la jornada no lo cancela.';
             } else {
                 $descriptions[] = "Actualizó '{$fieldName}' de '{$oldValue}' a '{$newValue}'";
             }

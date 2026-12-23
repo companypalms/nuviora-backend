@@ -160,6 +160,45 @@ it('la marca «Día anterior» se borra cuando el pedido se confirma, y no antes
         ->toContain('Se borró la marca «Día anterior»: el pedido ya se confirmó y el cierre de la jornada no lo cancela.');
 });
 
+// .286 (dueño, 23/12/2026, «Sí, apruebo la ficha»): el cierre nunca cancela a quien ya pagó por adelantado
+it('.286: un «Ya pagó» sin confirmar vuelve a «Nuevo» en cada cierre y nunca se cancela; uno sin pagar, sí', function () {
+    $pago = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7, 'prepaid_at' => '2026-12-14 10:00:00']);
+    $conMarca = PedidosBase::pedidoEn('Esperando Ubicacion', ['agent_id' => 7, 'reset_count' => 1, 'prepaid_at' => '2026-12-14 10:00:00']);
+    $sinPagar = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7]);
+
+    // el aviso de antes de cerrar cuenta lo mismo que hace el cierre
+    expect(app(BusinessService::class)->closePreview(1))->toMatchArray(['to_new' => 3, 'to_cancel' => 0]);
+    cerrar222();
+    foreach ([$pago, $conMarca] as $o) {
+        expect(marca222($o))->toBe(['status' => 'Nuevo', 'agent_id' => null, 'reset_count' => 0])
+            ->and(historial222($o, 'closing_reset'))->toContain('El cliente ya pagó por adelantado: el cierre no lo cancela.')->not->toContain('se cancela.');
+    }
+
+    Carbon::setTestNow('2026-12-15 20:00:00');
+    DB::table('business_days')->insert(['shop_id' => 1, 'date' => '2026-12-15', 'open_at' => '2026-12-15 08:00:00']);
+    DB::table('orders')->update(['status_id' => PedidosBase::estado('Llamado 1'), 'agent_id' => 7]);
+    expect(app(BusinessService::class)->closePreview(1))->toMatchArray(['to_new' => 2, 'to_cancel' => 1]);
+    cerrar222();
+
+    expect(marca222($pago))->toBe(['status' => 'Nuevo', 'agent_id' => null, 'reset_count' => 0])
+        ->and(marca222($conMarca))->toBe(['status' => 'Nuevo', 'agent_id' => null, 'reset_count' => 0])
+        ->and(marca222($sinPagar)['status'])->toBe('Cancelado')
+        ->and(DB::table('order_cancellations')->pluck('order_id')->all())->toBe([$sinPagar->id]);
+    Http::assertNothingSent();
+});
+
+it('.286: al pagar por adelantado se borra la marca «Día anterior»; si deja de estar pagado, vuelve la regla normal', function () {
+    $order = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7, 'reset_count' => 1]);
+    $order->forceFill(['prepaid_at' => now()])->save();
+    expect($order->fresh()->reset_count)->toBe(0)
+        ->and(DB::table('order_activity_logs')->where('order_id', $order->id)->where('action', 'updated')->pluck('description')->implode(' | '))
+        ->toContain('Se borró la marca «Día anterior»: el cliente ya pagó por adelantado y el cierre de la jornada no lo cancela.');
+
+    $order->forceFill(['prepaid_at' => null])->save();
+    cerrar222();
+    expect(marca222($order))->toBe(['status' => 'Nuevo', 'agent_id' => null, 'reset_count' => 1]);
+});
+
 it('la ruta vieja assign-agency pone la fecha de confirmación solo al pasar a «Asignar a agencia»', function () {
     Sanctum::actingAs(PedidosBase::rol('Admin'));
     PedidosBase::rol('Agencia', 'Rapidito', 10);
@@ -364,6 +403,23 @@ it('pedidos-8: «Reabrir jornada» es solo del Admin y devuelve cada pedido a su
 
     Http::assertNothingSent();
     expect(OrderObserver::$muteWebhooks)->toBeFalse();
+});
+
+it('.286: «Reabrir jornada» le devuelve a un «Ya pagó» su estado y su vendedora', function () {
+    $pago = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7, 'prepaid_at' => '2026-12-14 10:00:00']);
+    cerrarPorErrorP8();
+    expect(marca222($pago)['status'])->toBe('Nuevo');
+    reabrirP8($this)->assertOk();
+    expect(marca222($pago))->toBe(['status' => 'Llamado 2', 'agent_id' => 7, 'reset_count' => 0]);
+});
+
+it('.286: si la versión de antes canceló a uno que ya pagó, al reabrir vuelve sin la marca', function () {
+    $order = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7, 'reset_count' => 1]);
+    cerrarPorErrorP8();
+    expect(marca222($order)['status'])->toBe('Cancelado');
+    DB::table('orders')->where('id', $order->id)->update(['prepaid_at' => '2026-12-14 10:00:00']);
+    reabrirP8($this)->assertOk();
+    expect(marca222($order))->toBe(['status' => 'Llamado 2', 'agent_id' => 7, 'reset_count' => 0]);
 });
 
 it('pedidos-8: un pedido que alguien movió después del cierre no se toca al reabrir', function () {
