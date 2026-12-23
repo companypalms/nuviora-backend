@@ -18,7 +18,9 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 use App\Models\InventoryMovement;
 use App\Models\Warehouse;
 use App\Notifications\OrderAssignedNotification;
@@ -37,9 +39,44 @@ use App\Services\Orders\StillWantsReopen;
 
 class OrderController extends Controller
 {
+    /**
+     * `.266` («Confirmar con el botón», el cruce del minuto 10): quien llama a «Guardar Pagos» o «Cambiar estado» desde el
+     * servidor y ya tiene el candado del pedido (`order-status:{id}`) lo dice con este atributo de la petición, para que no se
+     * pida dos veces. Es un atributo, no un dato: desde el navegador nunca viene.
+     */
+    public const LOCK_HELD = 'order_lock_held';
+
     public function products(Order $order) {}
     public function updatePayment(Request $request, Order $order)
     {
+        // Efectivo sin validar (paso 1; pregunta 2 del dueño, 17/12/2026, la recomendada): los pagos los anotan el Admin, el
+        // Gerente, el Master y la vendedora (también la cuenta «Atención automática», que es Vendedor: el botón de WhatsApp).
+        // La Agencia no (lo que cobró sale de los pagos anotados: si los cambiara, cambiaría lo que debe), y un rol que no
+        // está en la lista tampoco (antes pasaba cualquiera que viera el pedido). Se mira antes del candado: quien no puede
+        // guardar pagos no lo toma (repitiendo la llamada hacía esperar el «Guardar Pagos» o el «Entregado» de los demás)
+        if ($denied = $this->paymentsDenied($order)) {
+            return $denied;
+        }
+        // .266: «Guardar Pagos» toma el mismo candado que «Cambiar estado». Así el sistema («Confirmar con el botón») revisa,
+        // anota el pago móvil y pasa el pedido a la agencia sin que una persona se meta en medio y sin borrar nunca un pago que
+        // ella guardó en el mismo segundo. Si el pedido se está guardando, espera (hasta 20 segundos), como «Cambiar estado»
+        if (!$request->attributes->get(self::LOCK_HELD)) {
+            $lock = Cache::lock("order-status:{$order->id}", 60);
+            try {
+                $lock->block(20);
+            } catch (LockTimeoutException $e) {
+                return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
+            }
+            try {
+                $request->attributes->set(self::LOCK_HELD, true);
+
+                return $this->updatePayment($request, $order->refresh()); // lo que quedó si esperó al candado
+            } finally {
+                $request->attributes->remove(self::LOCK_HELD);
+                $lock->release();
+            }
+        }
+
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         $order->load(['status']); 
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
@@ -48,27 +85,18 @@ class OrderController extends Controller
 
         $request->validate([
             'payments' => 'required|array|min:1',
-            'payments.*.method' => 'required|string',
-            'payments.*.amount' => 'required|numeric|min:0.01',
-            'payments.*.rate' => 'nullable|numeric|min:0',
+            // Efectivo sin validar (paso 1, revisión; trucos 7 y 20): solo los 9 métodos del panel (PaymentMethod.tsx), escritos
+            // igual (un `EFECTIVO_USD` o un `dolares_efectivo` no suma a lo que debe la agencia), y un monto que la base guarde
+            // (decimal(10,2): con uno imposible el guardado quedaba a medias)
+            'payments.*.method' => ['required', 'string', Rule::in(array_keys(\App\Services\Payments\ReceiptChecker::METHOD_KIND))],
+            'payments.*.amount' => 'required|numeric|min:0.01|max:99999',
+            'payments.*.rate' => 'nullable|numeric|min:0', // se acepta, pero no se usa: la tasa la pone el sistema (abajo)
         ]);
 
-        // El formulario en 2 pasos (2A): el teléfono desde donde el cliente hizo el pago móvil no se pierde al volver a guardar los
-        // pagos (no se pide en esta pantalla): pasa al primer pago móvil nuevo. Si ya no queda ningún pago móvil (la vendedora lo
-        // quitó, por ejemplo porque era falso), se descarta: no se pega a un pago en efectivo. Se anota sin el número
-        $payerPhone = \App\Services\Payments\PayerPhone::stored()
-            ? $order->payments()->whereNotNull('payer_phone')->orderByRaw("method = 'PAGOMOVIL' desc")->orderBy('id')->value('payer_phone')
-            : null;
-        $payerTo = $payerPhone === null ? null
-            : collect(array_values($request->payments))->search(fn ($p) => ($p['method'] ?? null) === \App\Services\Payments\PaymentAccounts::METHOD);
-        if ($payerPhone !== null && $payerTo === false) {
-            \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'payer_phone_dropped',
-                'description' => 'Los pagos guardados ya no tienen pago móvil: se descartó el teléfono desde donde pagó el cliente.']);
-            $payerTo = null;
+        // Dueño, 23/12/2026: una encomienda nunca se paga en efectivo (nadie, tampoco el Admin)
+        if ($order->courier_shipment && ($why = \App\Services\Orders\DeliveryCase::courierPaymentBlock($request->payments))) {
+            return response()->json(['status' => false, 'message' => $why], 422);
         }
-
-        // 1. Eliminar pagos anteriores (estrategia simple: borrar y crear nuevos)
-        $order->payments()->delete();
 
         // 2. Obtener las tasas de cambio activas
         $activeCurrencies = \App\Models\Currency::whereHas('status', function($q) {
@@ -78,50 +106,108 @@ class OrderController extends Controller
         $usdRate = $activeCurrencies->get('bcv_usd')?->value;
         $eurRate = $activeCurrencies->get('bcv_eur')?->value;
         $binanceUsdRate = $activeCurrencies->get('binance_usd')?->value;
+        // Efectivo sin validar (paso 1, revisión; truco 19): la tasa de un pago en bolívares es siempre la Binance del sistema, la
+        // misma que ya manda el panel (`rate_binance_usd`; las dos las guarda «Tasa del dólar», ExchangeRates::set). La que llega
+        // se ignora: llamando al servidor directo se podía guardar tasa 1, y un pago móvil de unos céntimos salía «Verificado»
+        $systemRate = (float) \App\Models\Setting::get('rate_binance_usd', 0) ?: (float) $binanceUsdRate;
 
-        // 3. Crear nuevos pagos con las tasas actuales e ir sumando el total
-        $totalPaid = 0;
-        foreach (array_values($request->payments) as $i => $paymentData) {
-            $order->payments()->create(($payerTo === $i ? ['payer_phone' => $payerPhone] : []) + [
-                'method' => $paymentData['method'],
-                'amount' => $paymentData['amount'],
-                // Si es Bs, guardamos la tasa. Si no, null.
-                'rate'   => (in_array($paymentData['method'], ['BOLIVARES_EFECTIVO', 'PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES'])) 
-                            ? ($paymentData['rate'] ?? null) 
-                            : null,
-                // Tasas de cambio del día
-                'usd_rate' => $usdRate,
-                'eur_rate' => $eurRate,
-                'binance_usd_rate' => $binanceUsdRate,
-            ]);
-            $totalPaid += (float) $paymentData['amount'];
-        }
+        // Efectivo sin validar (paso 1, revisión; truco 20): todo o nada. Antes borraba los pagos y los creaba uno por uno: si uno
+        // fallaba, el pedido quedaba a medias y lo que viene después (volver a comparar los comprobantes) no corría
+        $changed = false;
+        $formPrepaid = null;
+        $prepaid = DB::transaction(function () use ($request, $order, $usdRate, $eurRate, $binanceUsdRate, $systemRate, &$changed, &$formPrepaid) {
+            // Efectivo sin validar (paso 1): los pagos de antes, para saber si cambió el método o el monto (la nota «antes/ahora»)
+            $before = $order->payments()->get(['method', 'amount', 'created_at']);
 
-        // 4. Sincronizar automáticamente el resumen de vuelto en la tabla órdenes
-        $order->cash_received = $totalPaid;
-        $order->change_amount = max(0, $totalPaid - $order->current_total_price);
-        // Con los pagos nuevos, quién da el vuelto y cuánto (si ya no hay vuelto, la agencia no pone nada)
-        ChangeRules::normalize($order);
-        $order->save();
-        // .173: una encomienda que la vendedora cobró completa queda "✅ Ya pagó" sola (dueño, 21/11): la agencia no cobra y n8n
-        // sabe que ya pagó. Si los pagos dejan de cubrir el total, se le quita
-        $prepaid = \App\Services\Orders\DeliveryCase::syncPrepaid($order, $totalPaid);
-        // .60: con un pago por pago móvil, la orden recibe su cuenta (la que menos Bs lleva hoy). Si falla, los pagos
-        // igual quedan guardados: la cuenta se pide otra vez al volver a guardarlos
-        try {
-            app(\App\Services\Payments\PaymentAccounts::class)->ensure($order);
-        } catch (\Throwable $e) {
-            report($e);
+            // El formulario en 2 pasos (2A): el teléfono desde donde el cliente hizo el pago móvil no se pierde al volver a guardar los
+            // pagos (no se pide en esta pantalla): pasa al primer pago móvil nuevo. Si ya no queda ningún pago móvil (la vendedora lo
+            // quitó, por ejemplo porque era falso), se descarta: no se pega a un pago en efectivo. Se anota sin el número
+            $payerPhone = \App\Services\Payments\PayerPhone::stored()
+                ? $order->payments()->whereNotNull('payer_phone')->orderByRaw("method = 'PAGOMOVIL' desc")->orderBy('id')->value('payer_phone')
+                : null;
+            $payerTo = $payerPhone === null ? null
+                : collect(array_values($request->payments))->search(fn ($p) => ($p['method'] ?? null) === \App\Services\Payments\PaymentAccounts::METHOD);
+            if ($payerPhone !== null && $payerTo === false) {
+                \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'payer_phone_dropped',
+                    'description' => 'Los pagos guardados ya no tienen pago móvil: se descartó el teléfono desde donde pagó el cliente.']);
+                $payerTo = null;
+            }
+
+            // 1. Eliminar pagos anteriores (estrategia simple: borrar y crear nuevos)
+            $order->payments()->delete();
+
+            // 3. Crear nuevos pagos con las tasas actuales e ir sumando el total
+            $totalPaid = 0;
+            foreach (array_values($request->payments) as $i => $paymentData) {
+                $order->payments()->create(($payerTo === $i ? ['payer_phone' => $payerPhone] : []) + [
+                    'method' => $paymentData['method'],
+                    'amount' => $paymentData['amount'],
+                    // Si es Bs, la tasa del sistema (arriba). Si no, null.
+                    'rate'   => in_array($paymentData['method'], ['BOLIVARES_EFECTIVO', 'PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES'], true) && $systemRate > 0
+                                ? $systemRate
+                                : null,
+                    // Tasas de cambio del día
+                    'usd_rate' => $usdRate,
+                    'eur_rate' => $eurRate,
+                    'binance_usd_rate' => $binanceUsdRate,
+                ]);
+                $totalPaid += (float) $paymentData['amount'];
+            }
+            // Efectivo sin validar (paso 1, revisión): los mismos pagos, guardados antes de esta versión (sin ninguna nota «antes/
+            // ahora»), conservan su hora. Sin nota, «el último cambio de pagos» de la foto nueva es la hora de los pagos: si se
+            // volvía a guardar lo mismo, la foto que la agencia ya había subido quedaba «vieja» y «Entregado» daba 422
+            $checker = \App\Services\Payments\ReceiptChecker::class;
+            if ($checker::paymentLines($before) === $checker::paymentLines($request->payments) && ($oldAt = $before->max('created_at'))
+                && !\App\Models\OrderActivityLog::where('order_id', $order->id)->where('action', $checker::PAYMENTS_CHANGED)->exists()) {
+                $order->payments()->update(['created_at' => $oldAt]);
+            }
+
+            // 4. Sincronizar automáticamente el resumen de vuelto en la tabla órdenes
+            $order->cash_received = $totalPaid;
+            $order->change_amount = max(0, $totalPaid - $order->current_total_price);
+            // Con los pagos nuevos, quién da el vuelto y cuánto (si ya no hay vuelto, la agencia no pone nada)
+            ChangeRules::normalize($order);
+            $order->save();
+            // .173: una encomienda que la vendedora cobró completa queda "✅ Ya pagó" sola (dueño, 21/11): la agencia no cobra y n8n
+            // sabe que ya pagó. Si los pagos dejan de cubrir el total, se le quita
+            $prepaid = \App\Services\Orders\DeliveryCase::syncPrepaid($order, $totalPaid);
+            // Dueño, 23/12/2026: el del formulario a domicilio que pasa a efectivo deja de estar «Ya pagó» (la agencia cobra)
+            $formPrepaid = \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $request->payments);
+            // .60: con un pago por pago móvil, la orden recibe su cuenta (la que menos Bs lleva hoy). Si falla, los pagos
+            // igual quedan guardados: la cuenta se pide otra vez al volver a guardarlos
+            try {
+                app(\App\Services\Payments\PaymentAccounts::class)->ensure($order);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+            // CLIENTE (revisión 2 de la S9): lo que guarda la vendedora (no la agencia ni el repartidor) es la base del aviso «Antes de
+            // recibir» (si paga por pago móvil y cuánto). Si falla, los pagos igual quedan guardados
+            try {
+                \App\Services\Clients\PayNotices::rememberBasis($order, \Illuminate\Support\Facades\Auth::user());
+            } catch (\Throwable $e) {
+                report($e);
+            }
+            // Efectivo sin validar (paso 1, revisión): esas dos se reportan y no frenan, pero si dentro la base deshizo la
+            // transacción por su cuenta (un deadlock en MySQL, también en el candado de la cuenta, que Laravel se traga), lo que
+            // sigue (la nota «antes/ahora», quitar las aprobaciones) se guardaría suelto. Se corta aquí: no se guarda nada
+            if (!DB::connection()->getPdo()->inTransaction()) {
+                throw new \RuntimeException('La base deshizo el guardado de los pagos a mitad de camino: no se guardó nada. Intenta de nuevo.');
+            }
+            // Efectivo sin validar (paso 1, pregunta 3 del dueño, 17/12/2026): si cambió el método o el monto, queda escrito «antes/
+            // ahora» con quién, y las aprobaciones de los comprobantes del pedido se quitan ANTES de volver a compararlos (una
+            // aprobación no sirve para pagos que nadie vio). Guardar los mismos pagos no quita nada
+            $changed = $this->notePaymentsChange($order, $before, collect($request->payments));
+            // Los comprobantes ya leídos se comparan otra vez con los pagos nuevos (sin volver a llamar a la IA)
+            app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
+
+            return $prepaid;
+        });
+        if ($changed) {
+            rescue(fn () => \App\Services\Calendar\Calendar::forgetToday(), null, false); // «Tu día» cuenta la cola de comprobantes
         }
-        // CLIENTE (revisión 2 de la S9): lo que guarda la vendedora (no la agencia ni el repartidor) es la base del aviso «Antes de
-        // recibir» (si paga por pago móvil y cuánto). Si falla, los pagos igual quedan guardados
-        try {
-            \App\Services\Clients\PayNotices::rememberBasis($order, \Illuminate\Support\Facades\Auth::user());
-        } catch (\Throwable $e) {
-            report($e);
+        if ($formPrepaid !== null) {
+            $this->tellPrepaidChanged($order);
         }
-        // Los comprobantes ya leídos se comparan otra vez con los pagos nuevos (sin volver a llamar a la IA)
-        app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
 
         $fresh = $order->fresh('payments');
         \App\Services\Payments\PayerPhone::reveal($fresh, \Illuminate\Support\Facades\Auth::user());
@@ -129,8 +215,80 @@ class OrderController extends Controller
         return response()->json(['status' => true, 'order' => $fresh] + match ($prepaid) {
             true => ['message' => 'Pagos guardados. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.'],
             false => ['message' => 'Pagos guardados. Ya no cubren el total: la encomienda dejó de estar «Ya pagó».'],
-            null => [],
+            null => $formPrepaid !== null ? ['message' => "Pagos guardados. {$formPrepaid}"] : [],
         });
+    }
+
+    /**
+     * Efectivo sin validar (paso 1, revisión): quién no puede guardar los pagos de este pedido: un rol fuera de la lista (la
+     * pregunta 2) o, en un pedido entregado, quien no es el Admin. Se mira antes de tomar el candado del pedido y otra vez dentro.
+     */
+    private function paymentsDenied(Order $order): ?\Illuminate\Http\JsonResponse
+    {
+        $role = Auth::user()?->role?->description;
+        if (!in_array($role, ['Admin', 'Gerente', 'Master', 'Vendedor'], true)) {
+            return response()->json(['status' => false, 'message' => 'Los pagos los anota la vendedora o administración.'], 403);
+        }
+        if ($order->loadMissing('status')->status?->description === 'Entregado' && $role !== 'Admin') {
+            return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
+        }
+
+        return null;
+    }
+
+    /**
+     * Efectivo sin validar (paso 1, dueño 17/12/2026; la pregunta 3: «cualquier cambio de método o monto quita las aprobaciones y lo
+     * deja escrito; guardar lo mismo no quita nada»). Si los pagos cambiaron:
+     * - la nota «Cambió los pagos — antes: … · ahora: …» (quien guardó queda como su autor; antes no quedaba qué se quitó) y su
+     *   línea en el historial (ReceiptChecker::PAYMENTS_CHANGED: su hora es la del último cambio de pagos, la de la foto nueva);
+     * - cada comprobante aprobado del pedido pierde la aprobación, con quién y cuándo lo había aprobado en el historial, y una
+     *   nota que lo dice. Así la aprobación de una foto de cuando el pedido decía «efectivo» no le sirve a un pago móvil (truco 1).
+     * Devuelve si cambiaron.
+     */
+    private function notePaymentsChange(Order $order, \Illuminate\Support\Collection $before, \Illuminate\Support\Collection $after): bool
+    {
+        $checker = \App\Services\Payments\ReceiptChecker::class;
+        if ($checker::paymentLines($before) === $checker::paymentLines($after)) {
+            return false;
+        }
+        $text = 'Cambió los pagos — antes: ' . $checker::paymentsText($before) . ' · ahora: ' . $checker::paymentsText($after) . '.';
+        \App\Models\OrderUpdate::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'message' => $text]);
+        \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => $checker::PAYMENTS_CHANGED, 'description' => $text,
+            // (revisión) el último comprobante que tenía el pedido en este momento: la foto nueva tiene que ser posterior a él
+            // (hasFreshReceipt). Por número y no por hora: una foto subida en el mismo segundo, antes del cambio, no es nueva
+            'properties' => ['before' => $checker::paymentLines($before), 'after' => $checker::paymentLines($after),
+                'last_receipt_id' => (int) $order->paymentReceipts()->max('id')]]);
+
+        $approved = \App\Models\ReceiptCheck::where('order_id', $order->id)->whereNotNull('reviewed_at')->with(['reviewer:id,names,surnames', 'receipt:id,original_name'])
+            ->orderBy('id')->get();
+        if ($approved->isEmpty()) {
+            return true;
+        }
+        $who = [];
+        foreach ($approved as $check) {
+            $by = $check->reviewer ? trim($check->reviewer->names . ' ' . ($check->reviewer->surnames === '-' ? '' : (string) $check->reviewer->surnames)) : 'administración';
+            $when = $check->reviewed_at->copy()->setTimezone(config('app.timezone'))->format('d/m/Y H:i');
+            $name = $check->receipt?->original_name ?: 'sin nombre';
+            $who[] = "«{$name}», aprobado por {$by} el {$when}";
+            \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'receipt_approval_removed',
+                'description' => "Se quitó la aprobación del comprobante «{$name}» (la había dado {$by} el {$when}) porque cambiaron los pagos.",
+                'properties' => ['check_id' => $check->id, 'payment_receipt_id' => $check->payment_receipt_id, 'reviewed_by' => $check->reviewed_by,
+                    'reviewed_at' => $check->reviewed_at->toDateTimeString(), 'review_note' => $check->review_note,
+                    'before' => $checker::paymentLines($before), 'after' => $checker::paymentLines($after)]]);
+            $check->forceFill(['reviewed_by' => null, 'reviewed_at' => null, 'review_note' => null])->save();
+        }
+        $many = $approved->count() > 1;
+        \App\Models\OrderUpdate::create(['order_id' => $order->id, 'user_id' => Auth::id(),
+            'message' => 'Se quitó la aprobación de ' . ($many ? "{$approved->count()} comprobantes" : '1 comprobante') . ' porque cambiaron los pagos ('
+                . implode('; ', $who) . '). Si ' . ($many ? 'siguen bien, hay que aprobarlos' : 'sigue bien, hay que aprobarlo') . ' otra vez.']);
+
+        return true;
+    }
+
+    /** 23/12/2026: cambió «Ya pagó» (si se cobra o no al entregar): el tablero y la ventana abiertos de la agencia lo ven al momento. */
+    private function tellPrepaidChanged(Order $order): void
+    {
+        rescue(fn () => event(new \App\Events\OrderUpdated($order->fresh('payments')))); // con los pagos: la plantilla de la agencia sale de ellos
     }
 
     /** .60: el Admin cambia a mano la cuenta de pago móvil de una orden (por ejemplo, si el banco le bloqueó una). */
@@ -422,9 +580,10 @@ class OrderController extends Controller
     public function updateStatus(Request $request, Order $order, CommissionService $commissionService)
     {
         $statusBefore = (int) $order->status_id;
-        $lock = Cache::lock("order-status:{$order->id}", 60);
+        // .266: si quien llama ya tiene el candado («Confirmar con el botón», LOCK_HELD), no se pide otra vez
+        $lock = $request->attributes->get(self::LOCK_HELD) ? null : Cache::lock("order-status:{$order->id}", 60);
         try {
-            $lock->block(20);
+            $lock?->block(20);
         } catch (LockTimeoutException $e) {
             return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
         }
@@ -444,7 +603,7 @@ class OrderController extends Controller
 
             return $this->applyStatus($request, $order, $commissionService);
         } finally {
-            $lock->release();
+            $lock?->release();
         }
     }
 
@@ -646,11 +805,31 @@ class OrderController extends Controller
                     'message' => 'No se puede marcar como entregado sin un comprobante de pago',
                 ], 422);
             }
+            // Efectivo sin validar, regla 106 (revisión; dueño 17/12/2026: «sí debe pedir comprobante… la agencia debe montar el
+            // comprobante»): en un pedido pagado solo en dólares y/o bolívares en efectivo la revisión ya no frena, así que la foto
+            // tiene que ser nueva: subida después del último cambio de pagos (no vale la de la vendedora ni la del formulario)
+            $cashOnly = \App\Services\Payments\ReceiptChecker::cashOnly($order);
+            if ($cashOnly && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Sube una foto nueva del cobro en efectivo (la misma de antes no sirve): la que hay es de antes del último cambio de pagos.',
+                    'cash_receipt_missing' => true,
+                ], 422);
+            }
 
             // Fran (2026-10-03): el comprobante tiene que cuadrar con el pago (revisión con IA, modo "enforce"). .234: y el
             // pago del formulario con la tasa rara, aprobado por el Admin (en cualquier modo); el repartidor no tiene «Revisar
             // otra vez», así que su mensaje solo le pide la aprobación (y el de la tasa rara le dice a cada rol qué hacer)
             $role = Auth::user()?->role?->description;
+            // Efectivo sin validar (paso 1, revisión; truco 22): antes de decidir se vuelven a comparar los comprobantes con los pagos
+            // de ahora (sin llamar a la IA). La lectura de la IA guarda su resultado sin el candado del pedido y podía dejarlo
+            // calculado con los pagos de un segundo antes (un «Verificado» de $10 cuando el pedido ya dice $40). Con un comprobante
+            // «Revisando» sin aprobar no: ese ya frena por sí solo, y comparar ahora le pondría el resultado de su lectura vieja
+            // (la de antes de «Revisar otra vez») en lugar de esperar la nueva. Con uno «Sin revisar» (la IA falló) tampoco, por lo mismo. (revisión) Ni en un pedido solo en efectivo: ahí la
+            // revisión no decide nada (deliveryBlockMessage no lo frena) y comparar con otros pedidos es un costo en cada entrega
+            if (!$cashOnly && !\App\Models\ReceiptCheck::where('order_id', $order->id)->whereIn('status', [\App\Models\ReceiptCheck::PENDING, \App\Models\ReceiptCheck::ERROR])->whereNull('reviewed_at')->exists()) {
+                app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
+            }
             if ($blocked = app(\App\Services\Payments\ReceiptChecker::class)->deliveryBlockMessage($order, $role !== 'Repartidor', $role)) {
                 return response()->json(['status' => false, 'message' => $blocked, 'receipt_check_block' => true], 422);
             }
@@ -1507,6 +1686,29 @@ class OrderController extends Controller
             'courier_recipient_id_number.regex' => 'La cédula tiene que ser un número (por ejemplo, V-12345678).',
             'courier_recipient_phone.required_if' => 'Falta el teléfono de quien recibe la encomienda.',
         ]);
+        // 23/12/2026: pasar de encomienda a domicilio puede quitar «Ya pagó» (abajo): con el mismo candado que «Guardar Pagos»
+        if (!$request->attributes->get(self::LOCK_HELD)) {
+            $lock = Cache::lock("order-status:{$order->id}", 60);
+            try {
+                $lock->block(20);
+            } catch (LockTimeoutException $e) {
+                return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
+            }
+            try {
+                $request->attributes->set(self::LOCK_HELD, true);
+
+                return $this->updateCourier($request, $order->refresh());
+            } finally {
+                $request->attributes->remove(self::LOCK_HELD);
+                $lock->release();
+            }
+        }
+        // Dueño, 23/12/2026: con pagos en efectivo no puede pasar a encomienda (una que ya lo era sí corrige sus datos)
+        if ($data['courier_shipment'] && !$order->courier_shipment
+            && ($bad = \App\Services\Orders\DeliveryCase::notForCourier($order->payments()->get(['method'])))) {
+            return response()->json(['status' => false, 'message' => 'Este pedido tiene pagos que una encomienda no acepta (' . implode(', ', $bad)
+                . '). Una encomienda se paga antes de salir y solo con dinero digital: primero corrige los pagos y después márcala.'], 422);
+        }
         $before = $order->only(['courier_shipment', 'courier_recipient_name', 'courier_recipient_id_number', 'courier_recipient_phone', 'courier_company', 'courier_office']);
         $order->fill([
             'courier_shipment' => (bool) $data['courier_shipment'],
@@ -1525,10 +1727,22 @@ class OrderController extends Controller
         if ($before['courier_company'] !== $order->courier_company) {
             app(\App\Services\Finance\CourierCosts::class)->companyChanged($order);
         }
+        // 23/12/2026: una encomienda web «Ya pagó» con los pagos en efectivo, que ahora va a domicilio: la agencia cobra
+        $formPrepaid = !$order->courier_shipment && $before['courier_shipment']
+            ? DB::transaction(fn () => \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $order->payments()->get(['method']))) : null;
+        if ($formPrepaid !== null) {
+            $this->tellPrepaidChanged($order);
+        }
+        // Recién marcada y con pagos que cubren el total: no queda «Ya pagó» sola, porque a domicilio esos pagos pueden ser lo que el
+        // cliente iba a pagar al recibir (dinero › regla 22: la marca la pone «Guardar Pagos»). Se le dice qué hacer si ya cobró
+        $total = (float) $order->current_total_price;
+        $askPaid = $order->courier_shipment && !$before['courier_shipment'] && !$order->prepaid_at && $total > 0
+            && (float) $order->payments()->sum('amount') + 0.005 >= $total;
 
         return response()->json([
             'status' => true,
-            'message' => $order->courier_shipment ? 'Datos de la encomienda guardados.' : 'Ya no es envío por encomienda.',
+            'message' => $order->courier_shipment ? 'Datos de la encomienda guardados.'
+                . ($askPaid ? ' Todavía no está «Ya pagó»: si el cliente ya te pagó, toca «Guardar Pagos» para que la agencia no le cobre.' : '') : trim("Ya no es envío por encomienda. {$formPrepaid}"),
             'order' => $this->hideAgentFromAgency($order->fresh(['client', 'agent', 'status'])),
         ]);
     }
@@ -2306,6 +2520,13 @@ class OrderController extends Controller
         if (($order->is_return || $order->is_exchange) && $this->cannotEditReturnProducts()) {
             return response()->json(['status' => false, 'message' => 'Los productos de un cambio o una devolución los corrige la vendedora o el dueño.'], 403);
         }
+        // Efectivo sin validar (paso 1, revisión; la pregunta 15 de la .265, ya decidida: en un pedido normal la agencia no agrega
+        // ni quita productos ni cambia la cantidad o el precio, solo la vendedora y el dueño). La pantalla no le ofrece «+ Upsell»,
+        // pero el servidor la dejaba: un upsell a $0 sacaba mercancía sin cobrarla, y uno barato que el cliente pagó completo
+        // en la puerta le dejaba la diferencia. El repartidor ya no llega aquí (RestrictLimitedRoles): va de defensa
+        if ($this->cannotEditReturnProducts()) {
+            return response()->json(['status' => false, 'message' => 'Los productos de un pedido los agrega la vendedora o el dueño.'], 403);
+        }
 
         // 🔥 CLIENT REQUEST: Si se modificaron productos originales y usuario NO es Admin,
         // NO permitir agregar upsells. Mensaje: contactar al admin
@@ -2437,6 +2658,12 @@ class OrderController extends Controller
             if (($order->is_return || $order->is_exchange) && $this->cannotEditReturnProducts()) {
                 return response()->json(['status' => false, 'message' => 'Los productos de un cambio o una devolución los corrige la vendedora o el dueño.'], 403);
             }
+            // Efectivo sin validar (paso 1, revisión; la pregunta 15 de la .265, ya decidida): en un pedido normal la agencia (y el
+            // repartidor) tampoco quitan el upsell de la vendedora. Quitarlo baja el total y agranda el vuelto que la agencia se
+            // descuenta de lo que debe (el truco 9 por otra puerta: cobra $50, da $10 y el sistema dice que debe $20)
+            if ($this->cannotEditReturnProducts()) {
+                return response()->json(['status' => false, 'message' => 'Los productos de un pedido los quita la vendedora o el dueño.'], 403);
+            }
 
             // For return/exchange orders, allow deleting any product (not just upsells)
             // For regular orders, ONLY ADMIN can delete original products, UNLESS order is Sin Stock and user is Vendedor
@@ -2566,6 +2793,19 @@ class OrderController extends Controller
         
         $newQuantity = $request->filled('quantity') ? $request->input('quantity') : $oldQuantity;
         $newPrice = $request->filled('price') ? $request->input('price') : $oldPrice;
+
+        // Efectivo sin validar (paso 1, revisión; punto 10 y truco 9): lo que la pantalla no le deja a la agencia ni al repartidor,
+        // tampoco el servidor. Bajar el precio o la cantidad baja el total y agranda el vuelto que la agencia se descuenta de lo
+        // que debe. Cambiar solo la talla sí (la pantalla se lo deja)
+        // (revisión) Con una lista de los que sí pueden, como «Guardar Pagos» (un rol raro, como «Shopify», tampoco). A los demás,
+        // mandar el mismo precio y la misma cantidad (por ejemplo con la talla) no les cambia nada: lo que mandan se toma como lo
+        // que ya había (un «20.004» pasaba el freno y marcaba el pedido como «productos modificados», sin upsells para la vendedora)
+        if (!in_array(Auth::user()?->role?->description, ['Admin', 'Gerente', 'Master', 'Vendedor'], true)) {
+            if ((int) $newQuantity !== (int) $oldQuantity || round((float) $newPrice, 2) !== round((float) $oldPrice, 2)) {
+                return response()->json(['status' => false, 'message' => 'El precio y la cantidad los corrige la vendedora.'], 403);
+            }
+            [$newQuantity, $newPrice] = [$oldQuantity, $oldPrice];
+        }
 
         // Fran (2026-09-30 y 2026-10-03): no se puede marcar una talla que no hay, tampoco el Admin.
         if ($newVariant) {
@@ -3115,20 +3355,39 @@ class OrderController extends Controller
             $path = $file->store('payment_receipts', 'public');
             $originalName = $file->getClientOriginalName();
 
-            $receipt = $order->paymentReceipts()->create([
-                'path' => $path,
-                'original_name' => $originalName
-            ]);
-            $receipt->forceFill(['file_sha256' => $sha])->saveQuietly();
+            // Efectivo sin validar (paso 1, revisión): el comprobante y su revisión («Revisando») nacen juntos, en una transacción.
+            // Un comprobante sin revisión no exige «falta el comprobante de…» (ReceiptChecker::deliveryBlockMessage): un
+            // «Entregado» que cayera justo en medio se lo saltaba
+            $receipt = DB::transaction(function () use ($order, $path, $originalName, $sha, $riderWait) {
+                $receipt = $order->paymentReceipts()->create([
+                    'path' => $path,
+                    'original_name' => $originalName
+                ]);
+                $receipt->forceFill(['file_sha256' => $sha])->saveQuietly();
+                // Fran (2026-10-03): la IA lee el comprobante y lo compara con el pago, en segundo plano
+                if ($riderWait === 0) {
+                    \App\Jobs\AnalyzePaymentReceipt::forReceipt($receipt);
+                } else {
+                    // el repartidor: la lectura en el momento va abajo (readNow vuelve a usar esta misma revisión)
+                    \App\Models\ReceiptCheck::updateOrCreate(['payment_receipt_id' => $receipt->id],
+                        ['order_id' => $receipt->order_id, 'status' => \App\Models\ReceiptCheck::PENDING, 'error' => null]);
+                }
+
+                return $receipt;
+            });
             $created[] = $receipt;
-            // Fran (2026-10-03): la IA lee el comprobante y lo compara con el pago, en segundo plano
-            if ($riderWait === 0) {
-                \App\Jobs\AnalyzePaymentReceipt::forReceipt($receipt);
-            }
 
             // Backward compatibility (store the latest one)
             $order->payment_receipt = $path;
             $order->save();
+        }
+        // Efectivo sin validar (paso 1, revisión): en un pedido solo en efectivo, volver a subir la misma foto (desde la galería, o
+        // la app del repartidor que reintenta) no cuenta como la foto nueva si es de antes del último cambio de pagos. Antes
+        // respondía «ya estaba» (200) y «Entregado» seguía en 422 sin que la agencia entendiera por qué
+        if ($created === [] && $repeated > 0 && \App\Services\Payments\ReceiptChecker::cashOnly($order)
+            && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
+            return response()->json(['status' => false, 'cash_receipt_missing' => true,
+                'message' => 'Esa foto ya estaba en este pedido y es de antes del último cambio de pagos: toma una foto nueva del cobro.'], 422);
         }
         // El repartidor: la lectura en el momento, después de guardar la orden (lo que no alcanza sigue en la cola de siempre)
         foreach ($created as $receipt) {
@@ -3160,7 +3419,32 @@ class OrderController extends Controller
     ]);
     }
 
+    /**
+     * Efectivo sin validar (paso 1, dueño 17/12/2026): borrar un comprobante toma el mismo candado que «Cambiar estado» y
+     * «Guardar Pagos» (`order-status:{id}`). Así no se borra la foto en el mismo segundo en que se marca «Entregado» (quedaba
+     * entregado sin foto); si el pedido se está guardando, espera hasta 20 segundos. (revisión) Quien no lo puede borrar (pedido
+     * entregado, o un «No cuadra» que solo borra el Admin) recibe el «no» antes de tomar el candado; dentro se vuelve a mirar.
+     */
     public function deletePaymentReceipt(Order $order, $receiptId)
+    {
+        if ($denied = $this->receiptDeleteDenied($order, $receiptId)) {
+            return $denied;
+        }
+        $lock = Cache::lock("order-status:{$order->id}", 60);
+        try {
+            $lock->block(20);
+        } catch (LockTimeoutException $e) {
+            return response()->json(['status' => false, 'message' => 'La orden se está actualizando. Intenta de nuevo en unos segundos.'], 409);
+        }
+        try {
+            return $this->removePaymentReceipt($order->refresh(), $receiptId); // lo que quedó si esperó al candado
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Efectivo sin validar (paso 1, revisión): por qué no se puede borrar este comprobante (null si se puede). */
+    private function receiptDeleteDenied(Order $order, $receiptId): ?\Illuminate\Http\JsonResponse
     {
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         $order->load(['status']);
@@ -3177,8 +3461,23 @@ class OrderController extends Controller
         // candado en la pantalla). El repetido dentro de la misma orden sí lo borra quien ve la orden
         $check = $receipt->check;
         if ($check && \App\Services\Payments\ReceiptChecker::adminOnlyDelete($check) && Auth::user()?->role?->description !== 'Admin') {
-            return response()->json(['status' => false, 'message' => 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. Si el pago está bien, pide que lo aprueben.'], 403);
+            // Efectivo sin validar (paso 1, revisión): en un pedido solo en efectivo no se aprueba nada (regla 106), así que no
+            // se le dice que pida aprobarlo: lo que le hace falta para entregar es una foto nueva del cobro
+            return response()->json(['status' => false, 'message' => \App\Services\Payments\ReceiptChecker::cashOnly($order)
+                ? 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. En un pedido solo en efectivo no hace falta aprobarlo: para entregar basta una foto nueva del cobro.'
+                : 'Este comprobante no cuadra o es copia de otro pago: solo el Admin lo puede borrar. Si el pago está bien, pide que lo aprueben.'], 403);
         }
+
+        return null;
+    }
+
+    private function removePaymentReceipt(Order $order, $receiptId)
+    {
+        if ($denied = $this->receiptDeleteDenied($order, $receiptId)) {
+            return $denied; // otra vez, dentro del candado: con lo que quedó si esperó
+        }
+        $receipt = $order->paymentReceipts()->where('id', $receiptId)->first();
+        $check = $receipt->check;
         // …y cada borrado deja rastro en el historial del pedido: quién, cuándo y qué había dicho la IA (antes se perdía con él)
         $d = $check?->extracted ?? [];
         \App\Models\OrderActivityLog::create([

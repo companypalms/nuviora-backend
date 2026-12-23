@@ -40,6 +40,9 @@ final class BotonBase
         ClienteBase::esquema();
         // «Guardar Pagos» lee las tasas del día; la ubicación deja su historial; un lead nuevo guarda su número
         Schema::create('currencies', fn ($t) => [$t->id(), $t->string('description'), $t->decimal('value', 20, 2), $t->unsignedBigInteger('status_id')->nullable(), $t->timestamps()]);
+        // Efectivo sin validar (paso 1): un cambio de pagos anota en su nota «antes/ahora» el último comprobante del pedido
+        Schema::create('payment_receipts', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('path'), $t->string('original_name')->nullable(),
+            $t->string('file_sha256')->nullable(), $t->timestamps()]);
         Schema::create('order_location_history', function ($t) {
             $t->id();
             $t->unsignedBigInteger('order_id');

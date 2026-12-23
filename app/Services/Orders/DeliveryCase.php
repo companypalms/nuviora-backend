@@ -5,6 +5,7 @@ namespace App\Services\Orders;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\StorefrontOrder;
+use App\Services\Storefront\PrepaidMessages;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\URL;
 
@@ -75,7 +76,7 @@ final class DeliveryCase
 
     /**
      * Si los pagos que se registraron dejan la encomienda "Ya pagó" (true), se lo quitan (false) o no cambian nada (null).
-     * Solo en encomiendas (dueño, 21/11: "sí, solo"); el pago por adelantado del formulario nunca se quita.
+     * Solo en encomiendas (dueño, 21/11: "sí, solo"); el pago por adelantado del formulario no se quita aquí (a domicilio y pasado a efectivo: syncFormPrepaid).
      */
     public static function prepaidByPayments(bool $courier, bool $prepaid, bool $fromForm, float $paid, float $total): ?bool
     {
@@ -108,5 +109,89 @@ final class DeliveryCase
                 : 'Los pagos ya no cubren el total de la encomienda: se quitó «Ya pagó».']);
 
         return $change;
+    }
+
+    /**
+     * Dueño, 23/12/2026: «Una encomienda no debería poder ser pagada en efectivo. Solamente se puede pagar con dinero digital».
+     * Zelle no está: hoy no lo tenemos activo («no lo tomes en cuenta»). El día que se active, se agrega aquí y en su gemela del
+     * panel (courierMethods.ts).
+     */
+    public const COURIER_METHODS = ['PAGOMOVIL', 'TRANSFERENCIA_BANCARIA_BOLIVARES', 'BINANCE', 'ZINLI', 'PAYPAL'];
+
+    /** Los nombres de los métodos de estos pagos que una encomienda no acepta (vacío: todo bien). @return list<string> */
+    public static function notForCourier(iterable $payments): array
+    {
+        return collect($payments)->map(fn ($p) => (string) data_get($p, 'method'))->reject(fn ($m) => in_array($m, self::COURIER_METHODS, true))
+            ->unique()->map(fn ($m) => \App\Services\Payments\ReceiptChecker::PAYMENT_LABEL[$m] ?? $m)->values()->all();
+    }
+
+    /** Por qué no se guardan estos pagos en una encomienda, o null. */
+    public static function courierPaymentBlock(iterable $payments): ?string
+    {
+        $bad = self::notForCourier($payments);
+
+        return $bad === [] ? null : 'Una encomienda se paga antes de salir y solo con dinero digital: pago móvil, transferencia, Binance, Zinli o PayPal. No acepta: '
+            . implode(', ', $bad) . '.';
+    }
+
+    /** Los pagos en billetes: con todos así, el pedido lo cobra quien entrega. */
+    public const CASH = ['DOLARES_EFECTIVO', 'BOLIVARES_EFECTIVO', 'EUROS_EFECTIVO'];
+
+    /** El historial: el pedido del formulario dejó de estar «Ya pagó» porque pasó a efectivo. */
+    public const FORM_PREPAID_OFF = 'form_prepaid_removed';
+
+    public const FORM_PREPAID_ON = 'form_prepaid_restored';
+
+    /**
+     * Dueño, 23/12/2026 («Sí, quítala»): un pedido del formulario a domicilio, pagado por adelantado, que pasa a efectivo pierde
+     * «✅ Ya pagó»: la agencia le cobra al entregar. Antes la marca se quedaba y la app del repartidor decía «NO le cobres»
+     * mientras el sistema le anotaba ese efectivo a la agencia.
+     * - La marca falta SOLO mientras todos sus pagos sean en billetes: no depende de por dónde pasó antes. Con una parte digital
+     *   (mixto) la conserva, como siempre.
+     * - Si vuelve a tener un pago digital, la recupera con su hora. Con ella vuelven sus frenos: la tasa rara que solo aprueba el
+     *   Admin (PrepaidState) mira prepaid_at, y sin esto «efectivo y otra vez pago móvil» se la saltaba.
+     * - Una encomienda no la pierde: se paga antes de salir y en la oficina no se cobra (la regla de syncPrepaid). Si deja de ser
+     *   encomienda, se mira otra vez (OrderController::updateCourier).
+     *
+     * @return ?string lo que se le dice a quien hizo el cambio (null: no cambió nada)
+     */
+    public static function syncFormPrepaid(Order $order, iterable $payments): ?string
+    {
+        if ($order->is_return || $order->is_exchange) {
+            return null;
+        }
+        $methods = collect($payments)->map(fn ($p) => data_get($p, 'method'));
+        if ($methods->isEmpty()) {
+            return null;
+        }
+        $cash = $methods->every(fn ($m) => in_array($m, self::CASH, true));
+
+        if ($order->prepaid_at !== null) {
+            if (!$cash || $order->courier_shipment
+                || !StorefrontOrder::where('order_id', $order->id)->where('payment', StorefrontOrder::PREPAID)->exists()) {
+                return null;
+            }
+            $was = $order->prepaid_at->toDateTimeString();
+            $order->forceFill(['prepaid_at' => null])->save();
+            OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => self::FORM_PREPAID_OFF,
+                'description' => 'El pedido pasó a efectivo: se quitó «✅ Ya pagó». La agencia le cobra al cliente al entregar.',
+                'properties' => ['prepaid_at' => $was, 'receipt' => PrepaidMessages::state((int) $order->id)]]);
+
+            return 'Se quitó «✅ Ya pagó»: ahora la agencia le cobra al cliente al entregar.';
+        }
+
+        if ($cash) {
+            return null;
+        }
+        $last = OrderActivityLog::where('order_id', $order->id)->whereIn('action', [self::FORM_PREPAID_OFF, self::FORM_PREPAID_ON])->latest('id')->first();
+        if ($last?->action !== self::FORM_PREPAID_OFF || empty($last->properties['prepaid_at'])) {
+            return null;
+        }
+        $order->forceFill(['prepaid_at' => $last->properties['prepaid_at']])->save();
+        OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => self::FORM_PREPAID_ON,
+            'description' => 'El pedido ya no es solo en efectivo: quedó otra vez «✅ Ya pagó» (la agencia no cobra).']);
+
+        return 'El pedido quedó otra vez «✅ Ya pagó»: la agencia no cobra.' . (($last->properties['receipt'] ?? null) === 'review'
+            ? ' Ojo: su comprobante tenía algo por revisar. Si el cliente todavía no pagó, déjalo en efectivo.' : '');
     }
 }
