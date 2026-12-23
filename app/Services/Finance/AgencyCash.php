@@ -23,7 +23,7 @@ use RuntimeException;
  * - §102 (caso 16): el pago del cierre sale de una cuenta de la caja y lo deja "Pagado".
  * - §43 y R16: la agencia entrega el efectivo que cobró, el día que sea. Pasa de su "Efectivo pendiente" a la cuenta donde se
  *   guarda (no es ingreso nuevo). Si el Admin lo marca, una parte se descuenta de lo que se le debe (§103: nunca solo); si con
- *   eso el cierre queda pagado, pasa a "Pagado".
+ *   eso el cierre queda pagado, pasa a "Pagado". Los euros solo se entregan: descontar pide pasarlos a dólares (dueño, 23/12/2026).
  */
 class AgencyCash
 {
@@ -31,6 +31,7 @@ class AgencyCash
     public const COMPENSATION_METHOD = 'Descontado del efectivo';
 
     private const DOLLARS = ['USD', 'USDT'];
+    private const CURRENCY_NAME = ['USD' => 'dólares', 'VES' => 'bolívares', 'EUR' => 'euros'];
 
     public function __construct(private Payables $payables, private CashLedger $ledger)
     {
@@ -155,6 +156,9 @@ class AgencyCash
      */
     public function settle(int $agencyId, string $currency, array $data, ?UploadedFile $receipt, int $userId): CashMovement
     {
+        if ($currency === 'EUR' && (float) ($data['compensation'] ?? 0) > 0) {
+            throw new RuntimeException('Los euros solo se entregan: lo que se le debe a la agencia se descuenta de sus dólares o de sus bolívares.');
+        }
         $from = $this->ledger->agencyCashAccount($agencyId, $currency);
         $date = $data['occurred_on'];
         $delivered = round((float) ($data['delivered'] ?? 0), 2);
@@ -176,7 +180,7 @@ class AgencyCash
                 throw new RuntimeException('Elige la cuenta donde se guarda el efectivo que entregó.');
             }
             if ($this->family($to->currency) !== $this->family($currency)) {
-                throw new RuntimeException("La cuenta {$to->name} es en {$to->currency}: el efectivo en " . ($currency === 'VES' ? 'bolívares' : 'dólares') . ' va a una cuenta de esa moneda.');
+                throw new RuntimeException("La cuenta {$to->name} es en {$to->currency}: el efectivo en " . (self::CURRENCY_NAME[$currency] ?? 'dólares') . ' va a una cuenta de esa moneda.');
             }
             if ($date <= $to->opening_date->toDateString()) {
                 throw new RuntimeException("La fecha tiene que ser después del saldo inicial de {$to->name}.");

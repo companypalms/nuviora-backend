@@ -38,7 +38,7 @@ class CashTool implements Tool
     {
         $accounts = $this->cash->balances()->where('is_active', true);
         $company = $accounts->where('kind', '!=', FinancialAccount::AGENCY_CASH)->values();
-        $agencies = $accounts->where('kind', FinancialAccount::AGENCY_CASH)->filter(fn ($a) => abs((float) $a['balance_usd']) > 0.005)->values();
+        $agencies = $accounts->where('kind', FinancialAccount::AGENCY_CASH)->filter(fn ($a) => abs((float) $a['balance']) > 0.005)->values();
 
         $data = [
             'cuentas' => $company->map(fn ($a) => array_filter([
@@ -49,7 +49,11 @@ class CashTool implements Tool
                 'pendiente_de_confirmar' => abs((float) $a['pending']) > 0.005 ? ExpenseRules::amount((float) $a['pending'], (string) $a['currency']) : null,
             ]))->all(),
             'total_en_cuentas' => Present::value((float) $company->sum('balance_usd'), 'money'),
-            'efectivo_en_agencias' => $agencies->map(fn ($a) => ['agencia' => $a['name'], 'monto' => Present::value((float) $a['balance_usd'], 'money')])->all(),
+            'efectivo_en_agencias' => $agencies->map(fn ($a) => array_filter([
+                'agencia' => $a['name'],
+                'monto' => ExpenseRules::amount((float) $a['balance'], (string) $a['currency']),
+                'en_dolares' => $a['currency'] !== 'USD' && $a['balance_usd'] !== null ? Present::value((float) $a['balance_usd'], 'money') . ' (aprox.)' : null,
+            ]))->all(),
             'total_en_agencias' => Present::value((float) $agencies->sum('balance_usd'), 'money'),
         ];
 

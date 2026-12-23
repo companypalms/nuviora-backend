@@ -225,10 +225,12 @@ class EarningsService
                         'total_price'    => (float) $o->current_total_price,
                         'collected_usd'  => $cash['collected_usd'],
                         'collected_ves'  => $cash['collected_ves'],
+                        'collected_eur'  => $cash['collected_eur'],
                         'change_usd'     => $cash['change_usd'],
                         'change_ves'     => $cash['change_ves'],
                         'net_usd'        => $cash['net_usd'],
                         'net_ves'        => $cash['net_ves'],
+                        'net_eur'        => $cash['net_eur'],
                         'rate_binance'   => $cash['rate_binance'],
                         'rate_euro'      => $cash['rate_euro'],
                         'change_company' => $cash['change_company'],
@@ -264,12 +266,15 @@ class EarningsService
                     'trip_details'        => $trips,
                     'total_collected_usd' => $details->sum('collected_usd'),
                     'total_collected_ves' => $details->sum('collected_ves'),
+                    'total_collected_eur' => $details->sum('collected_eur'),
                     'total_change_usd'    => $details->sum('change_usd'),
                     'total_change_ves'    => $details->sum('change_ves'),
                     'balance_usd'         => $details->sum('net_usd'),
                     'balance_ves'         => $details->sum('net_ves'),
+                    'balance_eur'         => $details->sum('net_eur'),
                     'total_net_usd'       => $details->sum('net_usd'), // Alias for frontend compatibility
                     'total_net_ves'       => $details->sum('net_ves'), // Alias for frontend compatibility
+                    'total_net_eur'       => $details->sum('net_eur'),
                     'order_details'       => $details->values()
                 ];
             })
@@ -283,10 +288,13 @@ class EarningsService
      * - Los Bs cobrados van a la tasa Binance del pago; el vuelto en Bs, a la tasa euro.
      * - La agencia solo da vuelto del efectivo que cobró: si el vuelto ya es 0 o el pago fue digital, no se descuenta
      *   aunque haya quedado un monto viejo guardado (Fran, 2026-10-03).
+     * - Los euros van aparte y en euros, €1 por cada $1 del pago (dueño, 16/12/2026: «si en dólares son 25 dólares, en euros
+     *   son 25 euros»). El vuelto nunca se da en euros: se resta de los dólares o de los bolívares.
      */
     public static function orderCash(Order $o, float $rateBinanceNow, float $rateEuroNow): array
     {
         $cashUSD = (float) $o->payments->where('method', 'DOLARES_EFECTIVO')->sum('amount');
+        $cashEUR = (float) $o->payments->where('method', 'EUROS_EFECTIVO')->sum('amount');
 
         // 1. INGRESOS (Payments in VES) -> Siempre Tasa Binance
         $vesPayments = $o->payments->filter(fn ($p) => $p->method === 'BOLIVARES_EFECTIVO');
@@ -316,11 +324,13 @@ class EarningsService
             'collected_usd'     => $cashUSD,
             'collected_ves'     => $cashVES,
             'collected_ves_usd' => (float) $vesPayments->sum('amount'),
+            'collected_eur'     => $cashEUR,
             'change_usd'        => $changeUSD,
             'change_ves'        => $changeVES,
             'change_ves_usd'    => $changeVES_usd_equivalent,
             'net_usd'           => $cashUSD - $changeUSD,
             'net_ves'           => $cashVES - $changeVES,
+            'net_eur'           => $cashEUR,
             'rate_binance'      => $o->payments->firstWhere('binance_usd_rate', '>', 0)?->binance_usd_rate ?: $rateBinanceNow,
             'rate_euro'         => $rateEuroForChange,
             'change_company'    => $amtCompany,
