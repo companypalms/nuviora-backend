@@ -40,6 +40,7 @@ class CourierPayments
     /** Por qué está detenida una guía (el texto lo arma stop()). */
     private const READING = 'reading';
     private const COMPANY = 'company';
+    private const UNMARKED = 'unmarked';
 
     private const CHANGED = 'Las guías cambiaron mientras mirabas. Revisa la suma y confirma otra vez.';
     /** Lo que se le agrega a la guía de otra empresa (Tealca…) en un pedido sin empresa: esta tarjeta no la paga. */
@@ -98,12 +99,13 @@ class CourierPayments
         ];
     }
 
-    /** Los pagos vivos que ya no coinciden con sus guías. Solo mira los que tienen una guía tocada después de pagarla. */
+    /** Los pagos vivos que ya no coinciden con sus guías. Solo mira los que tienen una guía tocada después de pagarla o un pedido que ya no es encomienda. */
     private function changed(): array
     {
         $touched = CourierPayment::with(['account:id,name', 'lines'])->whereNull('voided_at')->whereExists(fn ($q) => $q->selectRaw('1')
-            ->from('courier_payment_orders as l')->join('order_courier_costs as c', 'c.order_id', '=', 'l.active_order_id')
-            ->whereColumn('l.courier_payment_id', 'courier_payments.id')->whereColumn('c.updated_at', '>=', 'courier_payments.created_at'))
+            ->from('courier_payment_orders as l')->join('orders as o', 'o.id', '=', 'l.active_order_id')->leftJoin('order_courier_costs as c', 'c.order_id', '=', 'o.id')
+            ->whereColumn('l.courier_payment_id', 'courier_payments.id')
+            ->where(fn ($w) => $w->whereColumn('c.updated_at', '>=', 'courier_payments.created_at')->orWhere('o.courier_shipment', false)))
             ->orderByDesc('guide_day')->orderBy('company')->orderBy('id')->get();
 
         return $touched->map(function (CourierPayment $p) {
@@ -363,6 +365,8 @@ class CourierPayments
         $before = CourierCosts::replacedPending($row);
 
         return match (true) {
+            // solo en un pago ya hecho: sin la casilla, ese envío deja de restar en la ganancia
+            !$o->courier_shipment && $value['usd'] > 0 => [self::UNMARKED, 'Ya no está marcado como encomienda y su envío no resta en la ganancia. Márcalo otra vez o, si ese pago no iba, anúlalo.'],
             CourierCosts::isReading($row) => [self::READING, 'Se está leyendo la guía.'],
             $source === CourierCosts::CORRECTED && $row->photo !== $o->courier_guide_photo => ['photo', 'La foto es de después de la corrección: revisa el monto.'],
             $before !== [] => ['replaced', 'Antes tuvo ' . (count($before) > 1 ? 'las guías ' : 'la guía ')

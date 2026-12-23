@@ -414,13 +414,13 @@ describe('las guías', function () {
         expect(pagoGanancia())->toEqual($antes)->and(pagoSaldo($this->caja))->toBe(-6.0);
     });
 
-    it('cancelar, o quitar la marca de encomienda, después de pagar: el pago queda; sin pagar, sin la marca sale de la lista', function () {
+    it('cancelar, o quitar la marca de encomienda, después de pagar: el pago queda (y sin la marca, avisa); sin pagar, sin la marca sale de la lista', function () {
         pagoDia();
         pagar()->assertCreated();
         DB::table('orders')->where('id', 101)->update(['status_id' => PedidosBase::estado('Cancelado')]);
         DB::table('orders')->whereIn('id', [102, 104])->update(['courier_shipment' => false]);
         $r = pagoVer();
-        expect($r['changed'])->toBe([])->and($r['groups'])->toBe([])->and(pagoSaldo())->toBe(6400.0);
+        expect(array_column($r['changed'][0]['review'], 'order_id'))->toBe([102])->and($r['groups'])->toBe([])->and(pagoSaldo())->toBe(6400.0);
     });
 
     it('las de antes del inicio no salen, ni aunque después les cambien la foto', function () {
@@ -520,6 +520,31 @@ describe('después de pagar', function () {
         'por revisar' => [['numero_guia' => '5550103'] + PAGO_SIN_PRECIO, 'La guía no muestra un precio que se pueda leer.'],
         'otra guía del mismo monto' => [pagoUsd(6.5, '7770103'), 'Antes tuvo la guía 5550103 ($6,50). Corrige el pedido con lo que se pagó en total.'],
     ]);
+
+    it('si a un pedido pagado le quitan la casilla de encomienda, avisa y no deja actualizar; al marcarlo otra vez, todo vuelve', function () {
+        pagoTres();
+        pagar()->assertCreated();
+        Carbon::setTestNow('2026-12-24 09:00:00');
+        $casilla = fn (bool $si) => $this->putJson('/api/orders/103/courier', ['courier_shipment' => $si, 'courier_recipient_name' => 'Ana', 'courier_recipient_id_number' => 'V-12345678',
+            'courier_recipient_phone' => '04120000000'])->assertOk();
+        $casilla(false);
+        CostosBase::numeros();
+        expect((float) DB::table('order_financials')->sum('courier_cost'))->toBe(11.5)->and(pagoSaldo())->toBe(6400.0);
+
+        $c = pagoVer()['changed'][0];
+        expect($c['review'])->toBe([['order_id' => 103, 'order' => '#103',
+            'text' => 'Ya no está marcado como encomienda y su envío no resta en la ganancia. Márcalo otra vez o, si ese pago no iba, anúlalo.', 'paid_usd' => 6.5]]);
+        $this->postJson("/api/finance/courier-payments/{$c['id']}/refresh", ['expected_amount' => 3600])->assertStatus(422);
+
+        $casilla(true);
+        CostosBase::numeros();
+        expect(pagoVer()['changed'])->toBe([])->and((float) DB::table('order_financials')->sum('courier_cost'))->toBe(18.0);
+
+        // o se anula: el dinero vuelve, y la que no es encomienda no sale en la lista
+        $casilla(false);
+        $this->postJson("/api/finance/courier-payments/{$c['id']}/void", ['reason' => 'No era encomienda'])->assertOk();
+        expect(pagoVer()['changed'])->toBe([])->and(pagoSaldo())->toBe(10000.0)->and(array_column(pagoGrupo()['guides'], 'order_id'))->toBe([101, 102]);
+    });
 
     it('uno viejo que no coincide se ve aunque haya muchos pagos después', function () {
         $o = pagoPedido(101, pagoUsd(6, '5550101'));

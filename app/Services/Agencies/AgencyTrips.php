@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\Status;
 use App\Models\User;
+use DomainException;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
@@ -52,14 +53,14 @@ class AgencyTrips
             if (!in_array($to, self::BEFORE_ROUTE, true)) {
                 return $this->close($open, self::RESULTS[$to] ?? 'otro', $toId);
             }
-            // Con el cierre de su viaje ya aprobado, el dinero no se mueve: queda como «No salió»
-            if ($open->courier_run !== null && $this->runs->frozen((int) $open->agency_id, $open->trip_date->toDateString())) {
+            try {
+                return $this->void($open, Auth::id(), "La orden volvió a \"{$to}\" sin haber salido");
+            } catch (DomainException) {
+                // Con el cierre de su viaje ya aprobado, el dinero no se mueve: queda como «No salió»
                 $this->activity($open, "La orden volvió a \"{$to}\" sin haber salido. El cierre de esa semana ya está aprobado: la carrera queda como «No salió» y su pago no cambia.");
 
                 return $this->close($open, 'no_salio', $toId);
             }
-
-            return $this->void($open, Auth::id(), "La orden volvió a \"{$to}\" sin haber salido");
         }
         if ($from === OrderStatus::NOVEDAD_SOLUCIONADA && in_array($to, [OrderStatus::ENTREGADO, OrderStatus::NOVEDADES], true)) {
             $trip = $this->open($order);
@@ -70,10 +71,18 @@ class AgencyTrips
         return null;
     }
 
-    /** Anula una carrera (error de estado o carrera que no se hizo): deja de pagarse, pero queda a la vista. */
+    /**
+     * Anula una carrera (error de estado o carrera que no se hizo): deja de pagarse, pero queda a la vista.
+     *
+     * @throws DomainException si va en un viaje de encomiendas y su cierre ya está aprobado
+     */
     public function void(AgencyTrip $trip, ?int $userId, string $reason): AgencyTrip
     {
         DB::transaction(function () use ($trip, $userId, $reason) {
+            // Primero se aparta el cierre: quien lo esté aprobando termina antes, y aquí ya se ve
+            if ($trip->courier_run !== null && !$this->runs->lockWeek((int) $trip->agency_id, $trip->trip_date->toDateString())) {
+                throw new DomainException('El cierre de esa semana ya está aprobado: esta carrera ya no se cambia.');
+            }
             $earningId = $trip->earning_id;
             $trip->update(['voided_at' => now(), 'voided_by' => $userId, 'void_reason' => $reason, 'earning_id' => null]);
             if ($earningId) {

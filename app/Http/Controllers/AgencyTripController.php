@@ -68,11 +68,11 @@ class AgencyTripController extends Controller
         }
 
         $date = $trip->trip_date->toDateString();
-        if ($trip->courier_run !== null && $this->runs->frozen((int) $trip->agency_id, $date)) {
-            return response()->json(['status' => false, 'message' => 'El cierre de esa semana ya está aprobado: esta carrera ya no se cambia.'], 422);
+        try {
+            $trips->void($trip, Auth::id(), $data['reason']);
+        } catch (DomainException $e) {
+            return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
         }
-
-        $trips->void($trip, Auth::id(), $data['reason']);
         if ($trip->courier_run !== null) {
             rescue(fn () => $this->runs->sync((int) $trip->agency_id, $date)); // que la pantalla quede bien al momento
         }

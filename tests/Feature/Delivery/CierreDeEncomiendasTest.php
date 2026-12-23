@@ -5,6 +5,7 @@ use App\Models\AgencyClosureRow;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\DeliveryCheck;
 use App\Models\User;
+use App\Services\Agencies\AgencyTrips;
 use App\Services\Agencies\CourierRuns;
 use App\Services\Clients\UnreportedSales;
 use App\Services\Delivery\Closures\ClosureAi;
@@ -163,6 +164,15 @@ it('aprobado o pagado: no se anula, y el que vuelve queda «No salió» sin move
     [$d] = CarrerasBase::salen(1);
     expect(CarrerasBase::carrera($d)->courier_run)->toBeNull()->and(CarrerasBase::carrera($d)->price_usd)->toBe(3.0)->and(CarrerasBase::partes())->toBe([1.0, 1.0, 1.0, 3.0]);
 })->with(['listo_pago', 'pagado']);
+
+it('la anulación mira el cierre ella misma: el que se aprobó un instante antes no se pierde', function () {
+    $o = CarrerasBase::salen(2);
+    $c = CarrerasBase::cierre([[$o[0], 5.0]]);
+    $trip = CarrerasBase::carrera($o[0]); // leída antes de aprobar
+    app(ClosureReview::class)->approveAll($c, null, null, 1);
+    expect(fn () => app(AgencyTrips::class)->void($trip, 1, 'No salió'))->toThrow(DomainException::class, 'El cierre de esa semana ya está aprobado')
+        ->and(CarrerasBase::carrera($o[0])->voided_at)->toBeNull()->and(CarrerasBase::ganancias())->toBe([1.5, 1.5]);
+});
 
 it('sin archivo, el provisional es una carrera y se cuenta una', function () {
     CarrerasBase::salen(4);

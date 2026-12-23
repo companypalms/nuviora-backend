@@ -411,8 +411,8 @@ class CourierRuns
         return $out;
     }
 
-    /** Bloquea el cierre de esa semana, si existe. False = el viaje ya no se mueve (frozen). */
-    private function lockWeek(int $agencyId, string $date, ?int $tripId = null): bool
+    /** Bloquea el cierre de esa semana, si existe (dentro de una transacción). False = el viaje ya no se mueve (frozen). */
+    public function lockWeek(int $agencyId, string $date, ?int $tripId = null): bool
     {
         $closure = $this->closure($agencyId, $date);
         if ($closure && in_array(DB::table('agency_weekly_closures')->where('id', $closure->id)->lockForUpdate()->value('status'), self::FROZEN, true)) {
