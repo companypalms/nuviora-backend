@@ -641,6 +641,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::post('/orders/{order}/refunds', [\App\Http\Controllers\OrderRefundController::class, 'store'])->middleware('order.access');
     Route::get('/orders/{order}/refunds/{refund}/receipt', [\App\Http\Controllers\OrderRefundController::class, 'receipt'])->middleware('order.access');
     Route::post('/orders/{order}/refunds/{refund}/void', [\App\Http\Controllers\OrderRefundController::class, 'void'])->middleware('role:Admin');
+    Route::post('/orders/{order}/refund-debt/close', [\App\Http\Controllers\OrderRefundController::class, 'closeDebt'])->middleware(['role:Admin,Gerente', 'order.access']);
+    Route::delete('/orders/{order}/refund-debt/close', [\App\Http\Controllers\OrderRefundController::class, 'undoClose'])->middleware('role:Admin');
     // Las carreras solo las ve el Admin; la agencia no (Fran, 2026-10-06)
     Route::get('/orders/{order}/trips', [\App\Http\Controllers\AgencyTripController::class, 'index'])->middleware('role:Admin,Master');
     // Lo que cobró MRW o Zoom (Admin y Gerente) y «Lo que te deja este pedido» (el controlador lo manda solo al Admin)

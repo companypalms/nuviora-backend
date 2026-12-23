@@ -7,6 +7,8 @@ use App\Models\OrderRefund;
 use App\Models\ReceiptCheck;
 use App\Models\ReconciliationDay;
 use App\Models\ReconciliationItem;
+use App\Notifications\UndeliveredRefundNotification;
+use App\Services\Calendar\Rules\ReminderRules;
 use App\Services\EarningsService;
 use App\Services\Finance\CashLedger;
 use App\Services\Payments\UndeliveredRefunds;
@@ -14,6 +16,7 @@ use App\Services\Reconciliation\DayBuilder;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
@@ -49,7 +52,8 @@ beforeEach(function () {
             Schema::table('order_refunds', fn ($t) => $t->{$type}($col)->nullable());
         }
     }
-    foreach (['2026_12_15_230000_add_return_reasons.php', '2026_12_24_100000_add_void_to_order_refunds.php', '2026_12_24_100000_add_void_to_order_refunds.php'] as $m) {
+    foreach (['2026_12_15_230000_add_return_reasons.php', '2026_12_24_100000_add_void_to_order_refunds.php', '2026_12_24_100000_add_void_to_order_refunds.php',
+        '2026_12_24_110000_add_refund_closed_to_orders.php', '2026_12_24_110000_add_refund_closed_to_orders.php'] as $m) {
         (require database_path("migrations/{$m}"))->up();
     }
     Schema::table('storefront_orders', fn ($t) => $t->unsignedBigInteger('total_bs')->nullable());
@@ -520,4 +524,180 @@ describe('la revisión', function () {
             ->and($lista->json('data.refunds') ?? [])->toBe([])->and($lista->json('data.undelivered'))->toBeNull()->and((float) $lista->json('data.refunded_usd'))->toBe(0.0);
         $this->getJson("/api/orders/{$o->id}/refunds/" . OrderRefund::first()->id . '/receipt')->assertStatus(403);
     })->with(['Agencia', 'Repartidor']);
+});
+
+// ── Versión 2: que no se olvide ─────────────────────────────────────────────────────────────────────────────────────
+describe('que no se olvide', function () {
+    beforeEach(function () {
+        Notification::fake();
+        $this->cerrar = fn (Order $o, string $why = 'El comprobante era falso') => $this->postJson("/api/orders/{$o->id}/refund-debt/close", ['reason' => $why]);
+        $this->tarea = fn () => ReminderRules::occurrence('refund_due', '2026-12-14', '2026-12-14', ['refund_due' => UndeliveredRefunds::waiting()]);
+    });
+
+    it('«Tu día»: aparece con su monto, baja con una parte y se va al completar', function () {
+        expect(($this->tarea)()['hidden'])->toBeTrue();
+        $o = ($this->pagado)();
+        $t = ($this->tarea)();
+        expect($t['title'])->toBe('1 cliente espera que le devuelvas su dinero')->and($t['details'])->toContain('$20,00')
+            ->and($t['lines'][0])->toMatchArray(['label' => '#' . ltrim($o->name, '#'), 'value' => '$20,00', 'order_id' => $o->id]);
+        Sanctum::actingAs($this->admin);
+        ($this->anotar)($o, ['amount_usd' => 5, 'amount_bs' => 200])->assertOk();
+        expect(($this->tarea)()['lines'][0]['value'])->toBe('$15,00');
+        ($this->anotar)($o, ['amount_usd' => 15, 'amount_bs' => 600])->assertOk();
+        expect(($this->tarea)()['hidden'])->toBeTrue();
+        // si se anula, vuelve
+        $this->postJson("/api/orders/{$o->id}/refunds/" . OrderRefund::latest('id')->value('id') . '/void', ['reason' => 'Me equivoqué'])->assertOk();
+        expect(($this->tarea)()['lines'][0]['value'])->toBe('$15,00');
+    });
+
+    it('lo que nadie comprobó sale como «Revisa si pagó», después de lo que ya se debe; lo «No se recibió», nada', function () {
+        $duda = ($this->pagado)('Cancelado', 'review', now()->toDateString());
+        $debe = ($this->pagado)('Rechazado');
+        $t = ($this->tarea)();
+        expect(array_column($t['lines'], 'order_id'))->toBe([$debe->id, $duda->id])->and($t['title'])->toBe('1 cliente espera que le devuelvas su dinero')
+            ->and($t['lines'][1]['note'])->toStartWith('Revisa si pagó')->and($t['details'])->toContain('De 1 nadie ha comprobado');
+        ReconciliationItem::where('order_id', $debe->id)->update(['status' => ReconciliationItem::NOT_RECEIVED]);
+        expect(array_column(UndeliveredRefunds::waiting(), 'kind', 'id'))->toBe([$duda->id => 'check'])
+            ->and(($this->tarea)()['title'])->toBe('Revisa si pagó el cliente de 1 pedido sin entregar');
+    });
+
+    it('no salen: el que se entregó, el que pagaba al recibir, un cambio, ni una venta por decidir o cobrada', function () {
+        ($this->pagado)('Entregado');
+        CB::pedido('Cancelado', ['agent_id' => 31]);
+        DB::table('orders')->where('id', ($this->pagado)()->id)->update(['is_exchange' => true]);
+        Schema::hasColumn('orders', 'unreported_sale_at') || Schema::table('orders', fn ($t) => $t->timestamp('unreported_sale_at')->nullable());
+        DB::table('orders')->where('id', ($this->pagado)()->id)->update(['unreported_sale_at' => now()]);
+        expect(UndeliveredRefunds::waiting())->toBe([]);
+    });
+
+    it('una encomienda anotada sin comprobante y cancelada por el cierre: «Revisa si pagó»', function () {
+        $o = CB::pedido('Cancelado', ['agent_id' => 31, 'courier_shipment' => true]);
+        DB::table('order_payments')->where('order_id', $o->id)->update(['amount' => 10]);
+        expect(UndeliveredRefunds::waiting()[0] ?? null)->toMatchArray(['id' => $o->id, 'kind' => 'check', 'usd' => 10.0]);
+    });
+
+    it('ya devuelto todo, no vuelve a salir aunque después el pago no aparezca en el banco; sin devolver, manda a «Conciliación»', function () {
+        $listo = ($this->pagado)();
+        Sanctum::actingAs($this->admin);
+        ($this->anotar)($listo)->assertOk();
+        $falta = ($this->pagado)();
+        ReconciliationItem::whereIn('order_id', [$listo->id, $falta->id])->update(['status' => ReconciliationItem::UNMATCHED[0]]);
+        expect(UndeliveredRefunds::waiting())->toHaveCount(1)->and(UndeliveredRefunds::waiting()[0])->toMatchArray(['id' => $falta->id, 'kind' => 'check', 'usd' => 20.0, 'not_found' => true]);
+        $t = ($this->tarea)();
+        expect($t['details'])->toBe('De 1 el dinero no apareció en el banco: resuélvelo primero en «Conciliación».')->and($t['lines'][0]['note'])->toStartWith('No apareció en el banco');
+    });
+
+    it('una parte llegó y otra se anotó sin comprobante: lo que llegó se debe y lo otro queda por comprobar', function () {
+        $o = ($this->pagado)(pedido: ['courier_shipment' => true]);
+        DB::table('order_payments')->where('order_id', $o->id)->delete();
+        DB::table('order_payments')->insert([['order_id' => $o->id, 'method' => 'PAGOMOVIL', 'amount' => 20, 'rate' => 40], ['order_id' => $o->id, 'method' => 'ZELLE', 'amount' => 10, 'rate' => 40]]);
+        expect(UndeliveredRefunds::waiting()[0])->toMatchArray(['kind' => 'owed', 'usd' => 20.0, 'doubt_usd' => 10.0]);
+        Sanctum::actingAs($this->admin);
+        ($this->anotar)($o, ['amount_usd' => 5, 'amount_bs' => 200, 'accept_not_in_cash' => 1])->assertOk();
+        expect(UndeliveredRefunds::waiting()[0])->toMatchArray(['kind' => 'owed', 'usd' => 15.0, 'doubt_usd' => 10.0]);
+    });
+
+    it('si el cliente dice que sí lo recibió, el recuadro lo sabe', function () {
+        $o = ($this->pagado)();
+        expect(($this->de)($o, $this->admin)['sale'])->toBeNull();
+        Schema::hasColumn('orders', 'unreported_sale_at') || Schema::table('orders', fn ($t) => $t->timestamp('unreported_sale_at')->nullable());
+        DB::table('orders')->where('id', $o->id)->update(['unreported_sale_at' => now()]);
+        expect(($this->de)($o, $this->admin))->toMatchArray(['sale' => 'charged', 'debt' => null]);
+    });
+
+    it('los días cuentan desde que no se iba a entregar, también en uno viejo', function () {
+        $o = ($this->pagado)();
+        DB::table('orders')->where('id', $o->id)->update(['cancelled_at' => now()->subDays(40), 'updated_at' => now()->subDays(40)]);
+        expect(UndeliveredRefunds::waiting()[0]['days'])->toBe(40)->and(($this->tarea)()['lines'][0]['note'])->toStartWith('hace 40 días');
+    });
+
+    it('con más de 20 dice cuántos faltan; otro día no sale', function () {
+        $uno = ['id' => 1, 'name' => '#1', 'kind' => 'owed', 'usd' => 10.0, 'doubt_usd' => 0.0, 'days' => 1, 'product' => ''];
+        $t = ReminderRules::occurrence('refund_due', '2026-12-14', '2026-12-14', ['refund_due' => array_fill(0, 23, $uno)]);
+        expect($t['lines'])->toHaveCount(21)->and($t['lines'][20]['label'])->toBe('Y 3 más')->and($t['title'])->toBe('23 clientes esperan que les devuelvas su dinero')
+            ->and($t['details'])->toContain('$230,00')
+            ->and(ReminderRules::occurrence('refund_due', '2026-12-15', '2026-12-14', ['refund_due' => [$uno]])['hidden'])->toBeTrue();
+    });
+
+    it('«No hay más que devolver»: con motivo, Admin y Gerente; ya no sale ni se reabre, y no toca la caja', function () {
+        $o = ($this->pagado)();
+        foreach ([$this->vendedora, $this->master, $this->agencia] as $quien) {
+            Sanctum::actingAs($quien);
+            ($this->cerrar)($o)->assertForbidden();
+        }
+        Sanctum::actingAs($this->gerente);
+        ($this->cerrar)($o, 'no')->assertStatus(422);
+        ($this->cerrar)($o)->assertOk();
+        ($this->cerrar)($o)->assertStatus(409);
+        $s = ($this->de)($o, $this->gerente);
+        expect(UndeliveredRefunds::waiting())->toBe([])->and($s['closed'])->toBe(['at' => '2026-12-14', 'by' => 'Gerente', 'reason' => 'El comprobante era falso'])
+            ->and($s['can_register'])->toBeFalse()->and($s['can_open'])->toBeFalse()->and($s['can_close'])->toBeFalse()->and($s['can_undo_close'])->toBeFalse()
+            ->and(($this->saldo)($this->banesco))->toBe(800.0)
+            ->and(UndeliveredRefunds::reopenProblem($o->fresh(), 'Llamado 1'))->toBe(UndeliveredRefunds::CLOSED_MESSAGE)
+            ->and(UndeliveredRefunds::blocksReopen($o->fresh(), true))->toBeTrue()
+            ->and(array_key_exists('refund_closed_reason', $o->fresh()->toArray()))->toBeFalse();
+        ($this->anotar)($o)->assertStatus(422);
+        // lo deshace solo el Admin
+        $this->deleteJson("/api/orders/{$o->id}/refund-debt/close")->assertForbidden();
+        Sanctum::actingAs($this->admin);
+        $this->deleteJson("/api/orders/{$o->id}/refund-debt/close")->assertOk();
+        $this->deleteJson("/api/orders/{$o->id}/refund-debt/close")->assertStatus(409);
+        expect(UndeliveredRefunds::waiting())->toHaveCount(1)->and(UndeliveredRefunds::reopenProblem($o->fresh(), 'Llamado 1'))->toBeNull();
+        ($this->anotar)($o)->assertOk();
+        ($this->cerrar)($o)->assertStatus(422)->assertJsonPath('message', 'En este pedido no queda nada por devolver.');
+    });
+
+    it('con una parte devuelta y el resto cerrado, no se anula sin deshacerlo antes', function () {
+        $o = ($this->pagado)();
+        Sanctum::actingAs($this->admin);
+        ($this->anotar)($o, ['amount_usd' => 5, 'amount_bs' => 200])->assertOk();
+        ($this->cerrar)($o, 'El cliente dejó el resto')->assertOk();
+        $url = "/api/orders/{$o->id}/refunds/" . OrderRefund::value('id') . '/void';
+        $this->postJson($url, ['reason' => 'Me equivoqué'])->assertStatus(422);
+        $this->deleteJson("/api/orders/{$o->id}/refund-debt/close")->assertOk();
+        $this->postJson($url, ['reason' => 'Me equivoqué'])->assertOk();
+    });
+
+    it('un pedido que sigue en marcha no se cierra', function () {
+        Sanctum::actingAs($this->admin);
+        ($this->cerrar)(($this->pagado)('Llamado 1'))->assertStatus(409);
+    });
+
+    it('la campanita: a la vendedora con lo que falta; sin una activa, a los Admin', function () {
+        $o = ($this->pagado)();
+        Sanctum::actingAs($this->gerente);
+        ($this->anotar)($o, ['amount_usd' => 5, 'amount_bs' => 200])->assertOk();
+        Notification::assertSentTo($this->vendedora, UndeliveredRefundNotification::class, function ($n) use ($o) {
+            $a = $n->toArray($this->vendedora);
+
+            return $a['order_id'] === $o->id && str_contains($a['message'], '$5,00 (Bs 200,00) por Pago móvil') && str_contains($a['message'], 'Todavía faltan $15,00');
+        });
+        Notification::assertNotSentTo($this->admin, UndeliveredRefundNotification::class);
+        DB::table('users')->where('id', 31)->update(['deactivated_at' => now()]);
+        ($this->anotar)($o, ['amount_usd' => 15, 'amount_bs' => 600])->assertOk();
+        Notification::assertSentTo($this->admin, UndeliveredRefundNotification::class);
+        Notification::assertSentToTimes($this->vendedora, UndeliveredRefundNotification::class, 1);
+    });
+
+    it('antes de cancelar o rechazar, la ventana sabe cuánto pagó; a la agencia no le llega', function () {
+        $o = ($this->pagado)('Llamado 1');
+        Sanctum::actingAs($this->vendedora);
+        $this->getJson("/api/orders/{$o->id}/door-reasons")->assertOk()->assertJsonPath('client_paid.kind', 'owed')->assertJsonPath('client_paid.usd', 20);
+        Sanctum::actingAs($this->agencia);
+        $this->getJson("/api/orders/{$o->id}/door-reasons")->assertOk()->assertJsonPath('client_paid', null);
+        Sanctum::actingAs($this->vendedora);
+        $sin = CB::pedido('Llamado 1', ['agent_id' => 31]);
+        $this->getJson("/api/orders/{$sin->id}/door-reasons")->assertOk()->assertJsonPath('client_paid', null);
+    });
+
+    it('los reembolsos sin cuenta también salen en «Tu día», y la misma lista en «Caja»', function () {
+        $o = ($this->pagado)();
+        Sanctum::actingAs($this->admin);
+        $this->post("/api/orders/{$o->id}/refunds", ['amount_usd' => 20, 'method' => 'Efectivo', 'refunded_at' => '2026-12-14'], ['Accept' => 'application/json'])->assertOk();
+        $lista = app(\App\Services\Finance\MissingAccounts::class)->refunds();
+        expect($lista)->toHaveCount(1);
+        $t = ReminderRules::occurrence('cash_without_account', '2026-12-14', '2026-12-14', ['cash_without_account' => ['refunds' => $lista->all(), 'refunds_count' => 1]]);
+        expect($t['title'])->toBe('Caja: 1 reembolso sin cuenta')->and($t['lines'][0]['note'])->toBe('Efectivo · el 14/12')
+            ->and($t['details'])->toBe('No salen de la caja hasta que digas de qué cuenta salió el dinero.');
+    });
 });

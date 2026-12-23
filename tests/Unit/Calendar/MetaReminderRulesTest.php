@@ -389,6 +389,7 @@ describe('La ficha obligatoria: «Completa la ficha de …»', function () use (
         // .263 (la IA en WhatsApp, etapa E): 1 más, «La IA dejó de atender un tema» (ai_topic_brake, el freno por tema): 43 + 1 = 44
         // nunca «Agotado» (dueño, 22/12/2026): 1 más, «Apagar la campaña del Resto de Venezuela» (courier_campaign): 44 + 1 = 45
         // el permiso de Shopify (dueño, 23/12/2026): 1 más, «Renovar el permiso de Shopify» (store_permit): 45 + 1 = 46
-        expect(ReminderRules::RULES)->toHaveCount(46);
+        // devolver lo pagado, versión 2 (dueño, 23/12/2026): 1 más, «Dinero por devolver» (refund_due): 46 + 1 = 47
+        expect(ReminderRules::RULES)->toHaveCount(47);
     });
 });

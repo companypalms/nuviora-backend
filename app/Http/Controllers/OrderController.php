@@ -571,6 +571,9 @@ class OrderController extends Controller
             'suggested' => Rejections::reason($pending?->reason),
             'suggested_note' => $pending && Rejections::reason($pending->reason) ? Rejections::note($pending->request_note) : null,
             'reasons' => Rejections::forScreen(),
+            // dueño, 23/12/2026: si el cliente ya pagó, la ventana avisa que queda por devolver (a la agencia y al repartidor no les llega)
+            'client_paid' => \App\Services\Payments\UndeliveredRefunds::visibleTo(Auth::user())
+                ? rescue(fn () => \App\Services\Payments\UndeliveredRefunds::debt($order)) : null,
         ]);
     }
 

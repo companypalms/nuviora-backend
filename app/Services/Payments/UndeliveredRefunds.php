@@ -18,13 +18,17 @@ use App\Services\Finance\CashLedger;
 use App\Services\Reconciliation\DayBuilder;
 use App\Services\Storefront\PrepaidState;
 use App\Support\SchemaCheck;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Devolver el dinero de un pedido pagado que no se entregó (dueño, 23/12/2026: «Sí, apruebo la ficha», guias/trabajo/
  * FICHA-DEVOLVER-LO-PAGADO.md, versión 1). La regla en un solo lugar: cuánto pagó de verdad el cliente, si ese dinero llegó,
  * cuánto queda por devolver, quién la puede anotar y qué frena una devolución anotada. La usan OrderRefundController,
  * CancelledLock (no se reabre), OrderController (los pagos no se cambian), BusinessService, PrepaidState y UnreportedSales.
+ *
+ * Versión 2 («que no se olvide»): lo que falta por devolver (debt), la lista de «Tu día» (waiting) y «No hay más que devolver» (closed).
  *
  * Es un order_refunds con el motivo ReturnReasons::UNDELIVERED, que no se elige: el de la cancelación ya está escrito.
  */
@@ -39,6 +43,8 @@ final class UndeliveredRefunds
     public const CASH_MESSAGE = 'Los pagos de este pedido están anotados en efectivo y el comprobante es de otro método. Corrige primero los pagos del pedido y después aprueba el comprobante.';
 
     public const REOPEN_MESSAGE = 'A este cliente ya se le devolvió dinero: el pedido no se puede reabrir, porque saldría sin cobrar. Haz un pedido nuevo.';
+
+    public const CLOSED_MESSAGE = 'Este pedido quedó como «No hay más que devolver»: no se puede reabrir, porque diría que ya pagó. Primero el Admin lo deshace en «Devoluciones», en la ventana del pedido.';
 
     public const PAYMENTS_MESSAGE = 'Este pedido no se entregó y tiene dinero del cliente: solo el Admin y el Gerente cambian sus pagos o borran sus comprobantes.';
 
@@ -73,13 +79,124 @@ final class UndeliveredRefunds
     /** Por qué este pedido no pasa a $target, o null. Vale para todos, también para el Admin: primero se anula la devolución. */
     public static function reopenProblem(Order $order, string $target): ?string
     {
-        return !in_array($target, self::STATUSES, true) && self::blocksReopen($order) ? self::REOPEN_MESSAGE : null;
+        if (in_array($target, self::STATUSES, true) || !self::blocksReopen($order)) {
+            return null;
+        }
+
+        return self::live((int) $order->id)->isNotEmpty() ? self::REOPEN_MESSAGE : self::CLOSED_MESSAGE;
     }
 
     /** $locked: dentro de una transacción larga («Reabrir jornada»), lee lo último guardado y no lo que había cuando empezó. */
     public static function blocksReopen(Order $order, bool $locked = false): bool
     {
-        return self::applies($order) && self::live((int) $order->id, $locked)->isNotEmpty();
+        return self::applies($order) && (self::live((int) $order->id, $locked)->isNotEmpty() || self::closed($order, $locked) !== null);
+    }
+
+    /**
+     * «No hay más que devolver» (el comprobante era falso, ya se le había devuelto…): cuándo, quién y por qué, o null. Mientras esté, el
+     * pedido no se reabre: seguiría diciendo «Ya pagó, no cobrar». Siempre lee lo guardado, no lo que traiga el pedido.
+     *
+     * @return ?array{at: string, by: ?string, reason: string}
+     */
+    public static function closed(Order $order, bool $locked = false): ?array
+    {
+        if (!SchemaCheck::hasColumn('orders', 'refund_closed_at')) {
+            return null;
+        }
+        $row = DB::table('orders')->where('id', $order->id)->when($locked, fn ($q) => $q->lockForUpdate())->first(['refund_closed_at', 'refund_closed_by', 'refund_closed_reason']);
+
+        return $row?->refund_closed_at ? ['at' => Carbon::parse($row->refund_closed_at)->toDateString(),
+            'by' => $row->refund_closed_by ? User::whereKey($row->refund_closed_by)->value('names') : null, 'reason' => (string) $row->refund_closed_reason] : null;
+    }
+
+    /** Si la venta no lleva devolución: se le cobró a la agencia, o el cliente dice que sí lo recibió y falta decidirlo. */
+    private static function saleProblem(Order $order): ?string
+    {
+        if ($order->unreported_sale_at) {
+            return 'Esta venta se le cobró a la agencia porque el cliente sí la recibió: no queda dinero por devolver.';
+        }
+        if (SchemaCheck::hasTable('delivery_checks') && DeliveryCheck::where('order_id', $order->id)->whereNotNull('alarm_at')
+            ->where(fn ($q) => $q->whereNull('decision')->orWhereIn('decision', ['wait', 'delivered', 'charge']))->exists()) {
+            return 'El cliente dice que sí lo recibió. Decide primero la posible venta no reportada.';
+        }
+
+        return null;
+    }
+
+    /**
+     * Lo que falta por devolver, o null si nada. Sirve también antes de cancelar (el aviso de la ventana): no mira el estado del pedido.
+     * - owed: ese dinero llegó y falta devolverlo;
+     * - check: nadie ha comprobado que llegó (sin revisar, no apareció en el banco, o anotado sin comprobante): «Revisa si pagó».
+     * Se separa pago por pago: lo que llegó por un lado y la duda por otro. Lo ya devuelto baja primero lo que llegó y, si sobra, la duda.
+     * doubt_usd: además, cuánto falta por comprobar cuando una parte llegó y la otra no se sabe. Un «No se recibió» no cuenta.
+     * not_found: ya se buscó y no apareció en el banco: se resuelve en «Conciliación».
+     *
+     * @return ?array{kind: string, usd: float, doubt_usd: float, not_found: bool}
+     */
+    public static function debt(Order $order, ?array $paid = null): ?array
+    {
+        if ($order->is_return || $order->is_exchange) {
+            return null;
+        }
+        $paid ??= self::paid($order);
+        if ($paid['lines'] === [] || self::closed($order) !== null || self::saleProblem($order) !== null) {
+            return null;
+        }
+        $lines = collect($paid['lines']);
+        $arrived = (float) $lines->whereIn('state', ['bank', 'validated', 'no_cash'])->sum('usd');
+        // anotado sin comprobante también es duda: lo puede devolver el Admin, pero nadie ha visto que ese dinero llegó
+        $unsure = (float) $lines->whereIn('state', ['no_receipt', 'unchecked', 'not_found'])->sum('usd');
+        $back = self::refunded($order);
+        $left = round(max(0, $arrived - $back), 2);
+        $doubt = round(max(0, $unsure - max(0, $back - $arrived)), 2);
+        if ($left > 0) {
+            return ['kind' => 'owed', 'usd' => $left, 'doubt_usd' => $doubt, 'not_found' => false];
+        }
+
+        return $doubt > 0 ? ['kind' => 'check', 'usd' => $doubt, 'doubt_usd' => 0.0, 'not_found' => $paid['state'] === 'not_found'] : null;
+    }
+
+    /**
+     * Los pedidos «Cancelado» o «Rechazado» con dinero del cliente por devolver o por comprobar, para «Tu día»: todos, también los de
+     * antes (decisión 4), primero los que ya se sabe que se deben y, en cada grupo, el que más lleva esperando.
+     *
+     * @return list<array{id: int, name: string, kind: string, usd: float, doubt_usd: float, not_found: bool, days: int, product: string}>
+     */
+    public static function waiting(): array
+    {
+        $closed = DB::table('statuses')->whereIn('description', self::STATUSES)->pluck('id')->all();
+        $orders = Order::with(['status', 'payments'])->whereIn('status_id', $closed)
+            ->where(fn ($q) => $q->whereNull('is_return')->orWhere('is_return', false))->where(fn ($q) => $q->whereNull('is_exchange')->orWhere('is_exchange', false))
+            ->when(SchemaCheck::hasColumn('orders', 'refund_closed_at'), fn ($q) => $q->whereNull('refund_closed_at'))
+            ->where(fn ($q) => $q->whereNotNull('prepaid_at')
+                ->when(SchemaCheck::hasTable('receipt_checks'), fn ($w) => $w->orWhereIn('id', ReceiptCheck::query()->select('order_id')))
+                ->when(SchemaCheck::hasColumn('orders', 'courier_shipment'), fn ($w) => $w->orWhere(fn ($c) => $c->where('courier_shipment', true)->whereHas('payments'))))
+            ->get();
+        $rows = [];
+        foreach ($orders as $order) {
+            try {
+                if ($debt = self::debt($order)) {
+                    $rows[$order->id] = ['id' => (int) $order->id, 'name' => (string) $order->name] + $debt;
+                }
+            } catch (\Throwable $e) {
+                report($e); // uno que no se pudo leer no esconde a los demás
+            }
+        }
+        if ($rows === []) {
+            return [];
+        }
+        // desde cuándo no se va a entregar: cuándo entró a esos estados (pasar de «Rechazado» a «Cancelado» no reinicia la cuenta)
+        $since = !SchemaCheck::hasTable('order_tracking_comprehensive_logs') ? collect() : DB::table('order_tracking_comprehensive_logs')
+            ->whereIn('order_id', array_keys($rows))->whereIn('to_status_id', $closed)->where(fn ($q) => $q->whereNull('from_status_id')->orWhereNotIn('from_status_id', $closed))
+            ->groupBy('order_id')->selectRaw('order_id, MAX(created_at) AS at')->pluck('at', 'order_id');
+        $products = DB::table('order_products as op')->join('products as p', 'p.id', '=', 'op.product_id')->whereIn('op.order_id', array_keys($rows))->orderBy('op.id')
+            ->get(['op.order_id', DB::raw('COALESCE(p.showable_name, p.title, p.name) AS product')])->unique('order_id')->pluck('product', 'order_id');
+        foreach ($orders->whereIn('id', array_keys($rows)) as $order) {
+            $at = Carbon::parse($since[$order->id] ?? $order->cancelled_at ?? $order->updated_at ?? $order->created_at ?? now());
+            $rows[$order->id] += ['days' => max(0, (int) floor($at->diffInDays(now()))), 'product' => (string) ($products[$order->id] ?? '')];
+        }
+
+        return collect($rows)->sortBy([fn ($a, $b) => ($a['kind'] !== 'owed') <=> ($b['kind'] !== 'owed'), fn ($a, $b) => $b['days'] <=> $a['days']])->values()->all();
     }
 
     /** Si este usuario no puede cambiar los pagos ni borrar los comprobantes: se perdería cuánto pagó el cliente. */
@@ -165,7 +282,9 @@ final class UndeliveredRefunds
         $remaining = round(max(0, $paid['usd'] - $refunded), 2);
         $allowed = in_array($role, self::ROLES, true);
         $adminOnly = in_array($paid['state'], ['no_cash', 'no_receipt'], true);
-        $blocked = $paid['lines'] !== [] ? self::blocked($order, $paid['state']) : null;
+        $closed = self::closed($order);
+        $blocked = $paid['lines'] !== [] ? ($closed ? 'Quedó como «No hay más que devolver». Si hay que devolverle, el Admin lo deshace primero.' : self::blocked($order, $paid['state'])) : null;
+        $debt = $closed ? null : self::debt($order, $paid);
         // «Aprobar» no sirve si los pagos quedaron anotados en efectivo (regla 106): se dice antes de que lo toque
         $cash = ReceiptChecker::cashOnly($order, true);
         $lines = array_map(fn (array $l) => match (true) {
@@ -194,9 +313,17 @@ final class UndeliveredRefunds
             'has_live' => self::live((int) $order->id)->isNotEmpty(),
             'can_register' => $allowed && $paid['lines'] !== [] && $remaining > 0 && $blocked === null && (!$adminOnly || $role === 'Admin'),
             // hay algo que mirar aunque todavía no se pueda anotar (aprobar el comprobante, por ejemplo)
-            'can_open' => $allowed && $paid['lines'] !== [] && ($remaining > 0 || $paid['usd'] <= 0
+            'can_open' => $allowed && !$closed && $paid['lines'] !== [] && ($remaining > 0 || $paid['usd'] <= 0
                 || collect($paid['lines'])->contains('state', 'unchecked')),
             'can_void' => $role === 'Admin',
+            // versión 2: lo que falta (por devolver o por comprobar), la última fecha y «No hay más que devolver»
+            'debt' => $debt,
+            // charged: la venta se le cobró a la agencia; undecided: el cliente dice que sí lo recibió y falta decidirlo
+            'sale' => $order->unreported_sale_at ? 'charged' : (self::saleProblem($order) !== null ? 'undecided' : null),
+            'last_refund_on' => self::live((int) $order->id)->max(fn (OrderRefund $r) => $r->refunded_at?->toDateString()),
+            'closed' => $closed,
+            'can_close' => $allowed && $debt !== null && SchemaCheck::hasColumn('orders', 'refund_closed_at'),
+            'can_undo_close' => $role === 'Admin' && $closed !== null,
             'payer_phone' => $allowed && PayerPhone::stored() ? $order->payments->firstWhere('payer_phone', '!=', null)?->payer_phone : null,
         ];
     }
@@ -241,12 +368,8 @@ final class UndeliveredRefunds
     /** Por qué todavía no se puede anotar, para todos, o null. */
     public static function blocked(Order $order, ?string $state): ?string
     {
-        if ($order->unreported_sale_at) {
-            return 'Esta venta se le cobró a la agencia porque el cliente sí la recibió: no queda dinero por devolver.';
-        }
-        if (SchemaCheck::hasTable('delivery_checks') && DeliveryCheck::where('order_id', $order->id)->whereNotNull('alarm_at')
-            ->where(fn ($q) => $q->whereNull('decision')->orWhereIn('decision', ['wait', 'delivered', 'charge']))->exists()) {
-            return 'El cliente dice que sí lo recibió. Decide primero la posible venta no reportada.';
+        if ($sale = self::saleProblem($order)) {
+            return $sale;
         }
 
         return match ($state) {
