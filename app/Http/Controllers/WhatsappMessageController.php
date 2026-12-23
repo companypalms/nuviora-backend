@@ -53,6 +53,7 @@ class WhatsappMessageController extends Controller
             'is_from_client' => 'boolean',
             'template_name' => 'nullable|string',
             'vars' => 'nullable|array',
+            'header_vars' => 'nullable|array', // los del título, aparte (23/12/2026)
         ]);
 
         $order = Order::with('client')->findOrFail($orderId);
@@ -80,13 +81,18 @@ class WhatsappMessageController extends Controller
         $renderedBody = $request->body;
         $components = [];
         $vars = $request->vars ?? [];
+        $headerVars = $request->header_vars;
         $tpl = null;
         $service = new WhatsAppService();
 
         if ($request->filled('template_name')) {
             $tpl = \App\Models\WhatsappTemplate::where('name', $request->template_name)->first();
+            // El título largo se frena antes de crear el mensaje: Meta lo rechaza y el chat quedaba como contestado
+            if (!$request->boolean('is_from_client') && ($problem = \App\Models\WhatsappTemplate::headerProblem($tpl, $vars, $headerVars))) {
+                return response()->json(['message' => $problem], 422);
+            }
             if ($tpl) {
-                $renderedBody = $tpl->render($vars);
+                $renderedBody = $tpl->render($vars, $headerVars);
             }
         }
 
@@ -105,7 +111,7 @@ class WhatsappMessageController extends Controller
                 // .240 (whatsapp-14): la plantilla se arma igual que en «WhatsApp CRM» (WhatsappTemplate::sendComponents). Antes
                 // aquí se le ponía vars[0] a un encabezado de texto fijo (sin {{n}}) y Meta la rechazaba. Una plantilla con foto en
                 // el encabezado sigue sin salir, como en el CRM (ver sendComponents)
-                $components = \App\Models\WhatsappTemplate::sendComponents($tpl, is_array($vars) ? $vars : []);
+                $components = \App\Models\WhatsappTemplate::sendComponents($tpl, is_array($vars) ? $vars : [], $headerVars);
                 $result = $service->sendTemplate($order->client->phone, $request->template_name, 'es', $components);
             } else {
                 $result = $service->sendMessage($order->client->phone, $message->body);
