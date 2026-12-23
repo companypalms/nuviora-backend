@@ -8,13 +8,11 @@ use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\CustodyCase;
 use App\Models\DeliveryCheck;
-use App\Models\Earning;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\User;
 use App\Models\WhatsappMessage;
 use App\Services\Agencies\AgencyTrips;
-use App\Services\Agencies\CourierRuns;
 use App\Services\Calendar\Calendar;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Inventory\AgencyCharges;
@@ -22,6 +20,7 @@ use App\Services\Inventory\AgencyHolds;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Payments\UndeliveredRefunds;
 use App\Support\SchemaCheck;
+use DomainException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -301,13 +300,27 @@ class UnreportedSales
         }
         $order = Order::find($c->order_id);
 
-        return DB::transaction(function () use ($c, $by, $note, $amount, $order) {
+        try {
+            return $this->chargeNow($c, $by, $note, $amount, $order);
+        } catch (DomainException $e) { // el cierre de esa semana se aprobó en ese instante
+            return ['ok' => false, 'message' => $e->getMessage()];
+        }
+    }
+
+    private function chargeNow(DeliveryCheck $c, User $by, ?string $note, ?float $amount, Order $order): array
+    {
+        $closureIds = $this->trips->closuresOfAll($this->liveTrips($c));
+
+        return DB::transaction(function () use ($c, $by, $note, $amount, $order, $closureIds) {
+            // Primero los cierres (AgencyTrips): lo que se lee después ya trae lo último
+            AgencyWeeklyClosure::whereIn('id', $closureIds)->orderBy('id')->lockForUpdate()->get(['id']);
             // El monto (si el dueño no lo cambió): venta + carreras de una semana ya aprobada − lo ya descontado por la pieza
             $suggested = $this->suggestion($c);
             $tripsPrice = $suggested['trips'];
             $total = round($amount ?? $suggested['total'], 2);
             // Las carreras de esa salida: se anulan; las de una semana ya aprobada se suman al cobro
             [$voided] = $this->tripsOf($c);
+            $c->update(['voided_trips' => $voided->pluck('id')->all()]); // antes: así, su fila del cierre queda en $0 sin volver a preguntar
             foreach ($voided as $trip) {
                 $this->trips->void($trip, $by->id, "Venta no reportada de {$order->name}: el cliente dijo que se lo entregaron");
             }
@@ -351,17 +364,17 @@ class UnreportedSales
      */
     private function tripsOf(DeliveryCheck $c): array
     {
-        if (!SchemaCheck::hasTable('agency_trips')) {
-            return [collect(), collect()];
-        }
-        $trips = AgencyTrip::where('order_id', $c->order_id)->whereNull('voided_at')
-            ->when($c->left_at, fn ($q) => $q->where(fn ($w) => $w->whereNull('started_at')->orWhere('started_at', '>=', Carbon::parse($c->left_at)->subMinute())))->get();
-        // la de encomiendas, también si su viaje se cobró en el cierre de otra semana
-        $approved = $trips->filter(fn (AgencyTrip $t) => ($t->courier_run !== null && app(CourierRuns::class)->frozen((int) $t->agency_id, $t->trip_date->toDateString())) || SchemaCheck::hasTable('agency_weekly_closures') && AgencyWeeklyClosure::where('agency_id', $t->agency_id)
-            ->whereIn('status', [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID])
-            ->whereDate('period_start', '<=', $t->trip_date)->whereDate('period_end', '>=', $t->trip_date)->exists())->values();
+        $trips = $this->liveTrips($c);
+        $blocked = $this->trips->blocked($trips); // también la que se cobró en el cierre de otra semana
 
-        return [$trips->reject(fn (AgencyTrip $t) => $approved->contains('id', $t->id))->values(), $approved];
+        return [$trips->reject(fn (AgencyTrip $t) => isset($blocked[$t->id]))->values(), $trips->filter(fn (AgencyTrip $t) => isset($blocked[$t->id]))->values()];
+    }
+
+    /** Las carreras vivas del pedido desde esa salida. @return Collection<int, AgencyTrip> */
+    private function liveTrips(DeliveryCheck $c): Collection
+    {
+        return !SchemaCheck::hasTable('agency_trips') ? collect() : AgencyTrip::where('order_id', $c->order_id)->whereNull('voided_at')
+            ->when($c->left_at, fn ($q) => $q->where(fn ($w) => $w->whereNull('started_at')->orWhere('started_at', '>=', Carbon::parse($c->left_at)->subMinute())))->get();
     }
 
     /** Deshacer el cobro (se deshizo su descuento antes de pagar el cierre): vuelve a «por decidir» y sus carreras se pagan otra vez. */
@@ -371,21 +384,15 @@ class UnreportedSales
         if (!$c || $c->decision !== 'charge') {
             return;
         }
+        $back = collect();
         foreach (AgencyTrip::whereIn('id', (array) $c->voided_trips)->whereNotNull('voided_at')->get() as $trip) {
-            $runs = app(CourierRuns::class);
-            $date = $trip->trip_date->toDateString();
-            // Iba en una carrera de encomiendas y ese cierre ya se aprobó: su parte ya la llevan las demás
-            if ($trip->courier_run !== null && $runs->frozen((int) $trip->agency_id, $date)) {
-                continue;
-            }
-            $earning = Earning::create(['order_id' => $trip->order_id, 'user_id' => $trip->agency_id, 'role_type' => 'agencia',
-                'amount_usd' => (float) $trip->price_usd, 'currency' => 'USD', 'rate' => 1, 'earning_date' => $trip->trip_date]);
-            $trip->update(['voided_at' => null, 'voided_by' => null, 'void_reason' => null, 'earning_id' => $earning->id]
-                + ($trip->courier_run !== null ? ['courier_run_usd' => $runs->price((int) $trip->agency_id, $date, (float) $trip->courier_run_usd)] : []));
-            if ($trip->courier_run !== null) {
-                $runs->request((int) $trip->agency_id, $date);
+            // Si iba en una carrera de encomiendas y ese cierre ya se aprobó, no vuelve: su parte ya la llevan las demás
+            if ($this->trips->revive($trip)) {
+                $back->push($trip);
             }
         }
+        // Ese cierre ya decidió no pagarla: vuelve al pedido, pero ahí no se le paga
+        $late = $this->trips->blocked($back) !== [];
         $c->update(['decision' => null, 'decided_at' => null, 'decided_by' => null, 'charge_id' => null, 'voided_trips' => null]);
         if (SchemaCheck::hasColumn('orders', 'unreported_sale_at')) {
             DB::table('orders')->where('id', $c->order_id)->update(['unreported_sale_at' => null]);
@@ -393,7 +400,8 @@ class UnreportedSales
         }
         $order = Order::find($c->order_id);
         if ($order) {
-            $this->log($c, $order, 'Se deshizo el cobro de la venta no reportada: vuelve a estar por decidir.', $by);
+            $this->log($c, $order, 'Se deshizo el cobro de la venta no reportada: vuelve a estar por decidir.'
+                . ($late ? ' El cierre de esa semana ya está aprobado: ahí esa carrera no se le paga a la agencia.' : ''), $by);
         }
         Calendar::forgetToday(); // vuelve a «Seguridad del inventario» al momento
     }

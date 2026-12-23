@@ -79,6 +79,10 @@ final class CarrerasBase
         $m->up();
         $m->up(); // tiene que poder correr otra vez sin romperse
         app()->forgetInstance('schema-check:agency_trips.courier_run');
+        $m = require database_path('migrations/2026_12_24_130000_add_profit_cost_to_agency_closure_rows.php');
+        $m->up();
+        $m->up();
+        app()->forgetInstance('schema-check:agency_closure_rows.profit_cost');
     }
 
     /** «Precio de la carrera de encomiendas (USD)». */

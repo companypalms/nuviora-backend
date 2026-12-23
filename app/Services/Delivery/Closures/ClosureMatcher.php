@@ -26,18 +26,20 @@ class ClosureMatcher
     private Collection $trips;
     /** @var array<int, int> carrera → fila que la tomó */
     private array $taken = [];
+    /** Las carreras anuladas de la semana, por número de orden y por teléfono. @var ?array<string, array<string, list<AgencyTrip>>> */
+    private ?array $voided = null;
 
     public function __construct(private ClosureAi $ai)
     {
     }
 
-    /** Las carreras de la agencia en la semana, con su orden y su cliente. */
-    public static function weekTrips(AgencyWeeklyClosure $closure): Collection
+    /** Las carreras de la agencia en la semana, con su orden y su cliente ($voided: las anuladas). */
+    public static function weekTrips(AgencyWeeklyClosure $closure, bool $voided = false): Collection
     {
         return AgencyTrip::with(['order:id,name,order_number,client_id,location,city_id', 'order.client:id,first_name,last_name,phone,address1,address2,city'])
             ->where('agency_id', $closure->agency_id)
             ->whereBetween('trip_date', [$closure->period_start->toDateString(), $closure->period_end->toDateString()])
-            ->whereNull('voided_at')
+            ->whereNull('voided_at', 'and', $voided)
             ->orderBy('started_at')->orderBy('id')
             ->get();
     }
@@ -50,6 +52,7 @@ class ClosureMatcher
     {
         $this->trips = self::weekTrips($closure)->keyBy('id');
         $this->taken = [];
+        $this->voided = null;
         $byOrderKey = [];
         $byPhone = [];
         foreach ($this->trips as $trip) {
@@ -79,7 +82,7 @@ class ClosureMatcher
                 $this->severalRuns($orders->first()) ? $later[$row->id] = [$row, $orders->first(), 'order_id'] : $this->linkToOrder($row, $orders->first(), 'order_id');
             } elseif ($orders->count() > 1) {
                 $this->possible($row, collect($ids), 'Ese número de orden coincide con ' . $orders->count() . ' órdenes de la semana (tiendas distintas).');
-            } elseif (!$this->outsideWeek($row, $closure)) {
+            } elseif (!$this->voidedThisWeek($closure, $row, $row->order_key, 'order_id') && !$this->outsideWeek($row, $closure)) {
                 unset($byOrder[$row->id]); // ese número no es de ninguna carrera: se busca por lo demás
             }
         }
@@ -94,6 +97,8 @@ class ClosureMatcher
                 $this->severalRuns($orders->first()) ? $later[$row->id] = [$row, $orders->first(), 'phone'] : $this->linkToOrder($row, $orders->first(), 'phone');
             } elseif ($orders->count() > 1) {
                 $this->possible($row, collect($byPhone[$row->phone_key]), 'Ese teléfono tiene ' . $orders->count() . ' órdenes en la semana.');
+            } elseif (!isset($byOrder[$row->id])) {
+                $this->voidedThisWeek($closure, $row, $row->phone_key, 'phone');
             }
         }
 
@@ -222,15 +227,22 @@ class ClosureMatcher
             'matched_order_id' => $trip->order_id,
             'delivery_route_id' => $route?->id,
             // §41: el costo que la carrera ya tiene guardado; no se recalcula con el tarifario de hoy
-            // Las encomiendas del día son una sola carrera: el precio del viaje entero (ClosureReview::evaluateRun lo reparte)
-            'expected_cost' => $trip->courier_run !== null ? $trip->courier_run_usd
-                : ($route && $route->calculation_status === OrderDeliveryRoute::CALCULATED ? $route->expected_cost : null),
+            'expected_cost' => self::expectedOf($trip, $route),
             'match_method' => $method,
             'match_status' => $status,
             'match_note' => null,
             'candidate_trip_ids' => null,
         ]);
         $this->taken[$trip->id] ??= $row->id;
+    }
+
+    /** Lo que calcula el sistema para esa carrera. Las encomiendas del día son una sola: el precio del viaje entero (evaluateRun lo reparte). */
+    public static function expectedOf(AgencyTrip $trip, ?OrderDeliveryRoute $route): ?float
+    {
+        $expected = $trip->courier_run !== null ? $trip->courier_run_usd
+            : ($route && $route->calculation_status === OrderDeliveryRoute::CALCULATED ? $route->expected_cost : null);
+
+        return $expected !== null ? (float) $expected : null;
     }
 
     private function possible(AgencyClosureRow $row, Collection $tripIds, string $note): void
@@ -241,6 +253,37 @@ class ClosureMatcher
             'match_note' => $note,
             'candidate_trip_ids' => $tripIds->unique()->take(10)->values()->all(),
         ]);
+    }
+
+    /**
+     * Ninguna carrera viva de la semana es de esa fila, pero sí una que se anuló: se enlaza a ella, para que la agencia no la cobre sin
+     * que nadie la vea (ClosureReview le abre su caso con $0) y, si se decide pagarla, la cargue su pedido. Da igual si se anuló antes o
+     * después de subir el archivo. $by: con qué coincide, el número de orden (order_id) o el teléfono (phone).
+     */
+    private function voidedThisWeek(AgencyWeeklyClosure $closure, AgencyClosureRow $row, string $key, string $by): bool
+    {
+        if ($this->voided === null) {
+            $this->voided = ['order_id' => [], 'phone' => []];
+            foreach (self::weekTrips($closure, true) as $trip) {
+                foreach (ClosureNormalizer::orderKeysFor($trip->order?->name, $trip->order?->order_number) as $k) {
+                    $this->voided['order_id'][$k][] = $trip;
+                }
+                if ($p = ClosureNormalizer::phone($trip->order?->client?->phone)) {
+                    $this->voided['phone'][$p][] = $trip;
+                }
+            }
+        }
+        $list = $this->voided[$by];
+        $found = collect($list[$key] ?? ($by === 'order_id' && ctype_digit($key) ? [...($list["MAN-{$key}"] ?? []), ...($list["WEB-{$key}"] ?? [])] : []));
+        if ($found->pluck('order_id')->unique()->count() !== 1) {
+            return false;
+        }
+        // La de ese día; si no, la primera que no cobre otra fila
+        $free = $found->reject(fn (AgencyTrip $t) => isset($this->taken[$t->id]));
+        $trip = $free->first(fn (AgencyTrip $t) => $row->row_date !== null && $t->trip_date->isSameDay($row->row_date)) ?? $free->first() ?? $found->last();
+        $this->link($row, $trip, $by, AgencyClosureRow::MATCHED);
+
+        return true;
     }
 
     /**

@@ -483,9 +483,12 @@ class FinancialCpa
         $fields = ['created', 'delivered', 'closed', 'revenue', 'cogs', 'variable', 'missing_trips', 'delivery', 'courier', 'courier_real'];
         $more = '';
         if ($extras) {
-            // Salió a la calle: lo entregado, lo que tiene una carrera de agencia que no se anuló (se abre al pasar a «En ruta») y lo que
+            // Salió a la calle: lo entregado, lo que tiene una carrera de agencia que no se anuló (se abre al pasar a «En ruta»; la anulada
+            // que igual se pagó cuenta su costo, no una salida; lo de antes de las carreras, delivery_legacy_cost) y lo que
             // se llevó un repartidor propio, que no abre carrera de agencia (was_shipped, sin agencia)
-            $more = ", SUM(kind = 'normal' AND (outcome = 'delivered' OR delivery_trips > 0 OR EXISTS (SELECT 1 FROM orders o
+            $more = ", SUM(kind = 'normal' AND (outcome = 'delivered' OR (delivery_trips > 0 AND (delivery_legacy_cost > 0
+                    OR EXISTS (SELECT 1 FROM agency_trips t WHERE t.order_id = order_financials.order_id AND t.voided_at IS NULL)
+                    OR NOT EXISTS (SELECT 1 FROM agency_trips t WHERE t.order_id = order_financials.order_id))) OR EXISTS (SELECT 1 FROM orders o
                     WHERE o.id = order_financials.order_id AND o.was_shipped = 1 AND o.agency_id IS NULL))) AS dispatched,
                 SUM(commission_seller + commission_upsell + commission_leader + commission_other) AS commissions";
             array_push($fields, 'dispatched', 'commissions');

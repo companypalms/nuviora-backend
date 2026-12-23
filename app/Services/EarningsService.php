@@ -188,18 +188,19 @@ class EarningsService
             ->when($agencyId, fn ($q) => $q->where('user_id', $agencyId))
             ->get();
         $tripRows = \App\Models\AgencyTrip::whereIn('earning_id', $tripEarnings->pluck('id'))->get()->keyBy('earning_id');
+        $blocked = app(\App\Services\Agencies\AgencyTrips::class)->blocked($tripRows); // las que ya no se anulan: su cierre está aprobado
         $tripsByAgency = $tripEarnings->groupBy('user_id');
 
         $agencyIds = $orders->pluck('agency_id')->merge($tripEarnings->pluck('user_id'))->filter()->unique()->values();
         $agencies = User::whereIn('id', $agencyIds)->get()->keyBy('id');
 
         return $agencyIds
-            ->map(function ($id) use ($orders, $agencies, $tripsByAgency, $tripRows, $statusDeliveredId, $statusTransitId, $rateBinanceNow, $rateEuroNow) {
+            ->map(function ($id) use ($orders, $agencies, $tripsByAgency, $tripRows, $blocked, $statusDeliveredId, $statusTransitId, $rateBinanceNow, $rateEuroNow) {
                 $agency = $agencies->get($id);
                 if (!$agency) return null;
                 $agencyOrders = $orders->where('agency_id', $id)->values();
 
-                $trips = ($tripsByAgency->get($id) ?? collect())->map(function ($e) use ($tripRows) {
+                $trips = ($tripsByAgency->get($id) ?? collect())->map(function ($e) use ($tripRows, $blocked) {
                     $trip = $tripRows->get($e->id);
 
                     return [
@@ -212,6 +213,7 @@ class EarningsService
                         'result'       => $trip ? $trip->result : 'anterior',
                         'amount_usd'   => (float) $e->amount_usd,
                         'courier_run'  => $trip?->courier_run, // su parte de una carrera de encomiendas (null = una normal)
+                        'void_blocked' => $trip ? ($blocked[$trip->id] ?? null) : null,
                     ];
                 })->sortBy('trip_date')->values();
                 $costByOrder = $trips->groupBy('order_id')->map(fn ($t) => $t->sum('amount_usd'));

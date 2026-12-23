@@ -34,7 +34,7 @@ class AgencyClosureRow extends Model
         'closure_id', 'file_id', 'position', 'raw_data', 'external_order_id', 'order_key', 'repeat_mark', 'client_name',
         'client_name_key', 'phone', 'phone_key', 'zone', 'row_date', 'reported_cost', 'matched_order_id', 'matched_trip_id',
         'delivery_route_id', 'match_method', 'match_status', 'match_note', 'candidate_trip_ids', 'expected_cost',
-        'approved_cost', 'is_current',
+        'approved_cost', 'profit_cost', 'is_current',
     ];
 
     protected $casts = [
@@ -44,6 +44,7 @@ class AgencyClosureRow extends Model
         'reported_cost' => 'float',
         'expected_cost' => 'float',
         'approved_cost' => 'float',
+        'profit_cost' => 'float', // con «Otro monto…», su parte de lo que se pagó (Closures\ClosureShares); vacía = lo aprobado
         'candidate_trip_ids' => 'array',
         'is_current' => 'boolean',
     ];

@@ -8,8 +8,11 @@ use App\Models\AgencyClosureSetting;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\DeliveryAuditLog;
+use App\Models\DeliveryCheck;
 use App\Services\Agencies\CourierRuns;
+use App\Support\SchemaCheck;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -22,11 +25,12 @@ use RuntimeException;
  *  - el Admin resuelve cada una (§33, §34). Mientras haya alguna abierta, el cierre está "Pendiente de revisión"; cuando
  *    no queda ninguna, el monto final aprobado es la suma de lo aprobado y el cierre queda "Listo para pago" (§35, caso 14);
  *  - el pago se registra con sus datos (§37). Todo queda en la auditoría (§40);
- *  - las encomiendas de un día son una sola carrera (CourierRuns): sus filas se comparan juntas con el precio del viaje.
+ *  - las encomiendas de un día son una sola carrera (CourierRuns): sus filas se comparan juntas con el precio del viaje;
+ *  - la carrera anulada que la agencia igual cobra es un «Importe diferente» con $0 (voidedRow): decide el Admin.
  */
 class ClosureReview
 {
-    public function __construct(private CourierRuns $runs)
+    public function __construct(private CourierRuns $runs, private ClosureShares $shares)
     {
     }
 
@@ -34,7 +38,8 @@ class ClosureReview
     public function evaluate(AgencyWeeklyClosure $closure): void
     {
         $this->compare($closure, $closure->rows()->get(), []);
-        $this->refreshTotals($closure);
+        // Con una venta no reportada ya cobrada, lo que cobra la agencia no cuadra aunque no quede nada que decidir: lo aprueba el Admin
+        $this->refreshTotals($closure, approve: $closure->discrepancies()->where('status', 'resolved')->doesntExist());
     }
 
     /**
@@ -49,19 +54,25 @@ class ClosureReview
         $tripIds = $rows->pluck('matched_trip_id')->filter()->unique()->all();
         $usedElsewhere = $this->tripsInOtherClosures($closure, $tripIds, $later);
         $members = $this->runs->members($tripIds);
+        $dead = $this->runs->dead($tripIds); // las anuladas que ya no carga nadie
         $byRun = [];
         foreach ($rows as $row) {
             if ($row->isLinked() && $members->has($row->matched_trip_id)) {
                 $byRun[$members[$row->matched_trip_id]->run][] = $row;
             } else {
-                $this->evaluateRow($row, $setting, $seen, $usedElsewhere);
+                $this->evaluateRow($row, $setting, $seen, $usedElsewhere, $dead->get($row->matched_trip_id));
             }
         }
         foreach ($byRun as $run => $group) {
+            $elsewhere = $usedElsewhere[$group[0]->matched_trip_id] ?? null;
+            if ($elsewhere === null && $dead->has($group[0]->matched_trip_id)) {
+                $this->evaluateDeadRun(collect($group), $dead);
+                continue;
+            }
             $trips = $members->where('run', $run);
             $price = round((float) ($trips->firstWhere('voided_at', null) ?? $trips->first())->courier_run_usd, 2);
             $which = $this->runs->several($trips->first()) ? 'ese viaje' : 'ese día';
-            $this->evaluateRun(collect($group), $price, $setting, $usedElsewhere[$group[0]->matched_trip_id] ?? null, $which);
+            $this->evaluateRun(collect($group), $price, $setting, $elsewhere, $which);
         }
     }
 
@@ -105,6 +116,53 @@ class ClosureReview
         }
     }
 
+    /**
+     * Las filas de un viaje de encomiendas al que se le anularon todos los pedidos: la primera que cobra algo se decide como anulada, y las
+     * demás, como repetidas.
+     * @param Collection<int, AgencyClosureRow> $rows
+     * @param Collection<int, object> $dead
+     */
+    private function evaluateDeadRun(Collection $rows, Collection $dead): void
+    {
+        $first = null;
+        foreach ($rows as $row) {
+            if ($first !== null && (float) $row->reported_cost != 0.0) {
+                $this->settle($row, 'duplicate', 0.0, "Ese viaje de encomiendas se anuló, y ya se cobra en la fila {$first->position}.");
+            } elseif ($this->voidedRow($row, $dead[$row->matched_trip_id])) {
+                $first = $row;
+            }
+        }
+    }
+
+    /**
+     * La fila de una carrera anulada: el sistema calcula $0 y decide el Admin; si la paga, la carga su pedido (ClosureCosts::paidVoided).
+     * La de una venta no reportada que ya se le cobró a la agencia nace decidida en $0 (se puede reabrir). True = la agencia cobra algo.
+     */
+    private function voidedRow(AgencyClosureRow $row, object $trip): bool
+    {
+        $charged = (float) $row->reported_cost != 0.0;
+        $sale = $charged ? $this->chargedSale($trip) : null;
+        $row->update(['expected_cost' => 0.0, 'approved_cost' => $charged && $sale === null ? null : 0.0]);
+        if (!$charged) {
+            return false;
+        }
+        $why = trim((string) $trip->void_reason);
+        $case = $this->openCase($row, 'amount', 0.0, $sale !== null ? 'La carrera se anuló porque ya le cobraste a la agencia esa venta no reportada.'
+            : 'Esta carrera se anuló' . ($why !== '' ? " ({$why})" : '') . ': el sistema no la paga. Si de verdad se hizo, puedes pagarla.');
+        if ($sale !== null) {
+            $case->update(['status' => 'resolved', 'resolution' => 'system', 'approved_cost' => 0.0, 'resolved_by' => $sale->decided_by ?? Auth::id(), 'resolved_at' => now()]);
+        }
+
+        return true;
+    }
+
+    /** La venta no reportada por la que se anuló esa carrera, si se le cobró a la agencia (UnreportedSales). */
+    private function chargedSale(object $trip): ?DeliveryCheck
+    {
+        return !SchemaCheck::hasColumn('delivery_checks', 'voided_trips') ? null : DeliveryCheck::where('order_id', $trip->order_id)->whereNotNull('voided_trips')->get()
+            ->first(fn (DeliveryCheck $c) => in_array((int) $trip->id, array_map('intval', (array) $c->voided_trips), true));
+    }
+
     /** Deja la fila de una carrera de encomiendas aprobada con lo que cobra ($kind null) o con su caso. */
     private function settle(AgencyClosureRow $row, ?string $kind, float $expected, ?string $reason = null): void
     {
@@ -118,8 +176,9 @@ class ClosureReview
      * Una fila: si cuadra, queda aprobada con lo que cobra la agencia; si no, su discrepancia.
      * @param array<int, int> $seen carreras ya tomadas por otra fila de este cierre
      * @param array<int, string> $usedElsewhere carreras cobradas en otro cierre → su semana
+     * @param ?object $voided su carrera, si está anulada
      */
-    private function evaluateRow(AgencyClosureRow $row, AgencyClosureSetting $setting, array &$seen, array $usedElsewhere): void
+    private function evaluateRow(AgencyClosureRow $row, AgencyClosureSetting $setting, array &$seen, array $usedElsewhere, ?object $voided = null): void
     {
         $kind = null;
         $reason = null;
@@ -133,6 +192,11 @@ class ClosureReview
         } elseif (isset($usedElsewhere[$row->matched_trip_id])) {
             $kind = 'duplicate';
             $reason = "Esta carrera ya se cobró en el cierre de la semana {$usedElsewhere[$row->matched_trip_id]}.";
+        } elseif ($voided !== null) {
+            $seen[$row->matched_trip_id] = $row->id;
+            $this->voidedRow($row, $voided);
+
+            return;
         } elseif ($row->expected_cost === null) {
             $kind = 'no_expected';
         } elseif ($row->reported_cost === null || !$setting->withinTolerance($row->expected_cost, $row->reported_cost)) {
@@ -150,9 +214,9 @@ class ClosureReview
         $this->openCase($row, $kind, $kind === 'duplicate' ? 0.0 : $row->expected_cost, $reason);
     }
 
-    private function openCase(AgencyClosureRow $row, string $kind, ?float $expected, ?string $reason): void
+    private function openCase(AgencyClosureRow $row, string $kind, ?float $expected, ?string $reason): AgencyClosureDiscrepancy
     {
-        AgencyClosureDiscrepancy::create([
+        return AgencyClosureDiscrepancy::create([
             'closure_id' => $row->closure_id,
             'closure_row_id' => $row->id,
             'kind' => $kind,
@@ -160,7 +224,7 @@ class ClosureReview
             'reported_cost' => $row->reported_cost,
             'difference' => $expected !== null && $row->reported_cost !== null ? round($row->reported_cost - $expected, 2) : null,
             'status' => 'open',
-            'reason' => $reason,
+            'reason' => $reason !== null ? mb_substr($reason, 0, 500) : null,
         ]);
     }
 
@@ -238,6 +302,7 @@ class ClosureReview
             $closure->fill(['approved_at' => null, 'approved_by' => null]);
         }
         $closure->save();
+        $this->shares->apply($closure); // con «Otro monto…», lo que cuenta cada pedido en la ganancia
         if ($before['status'] !== $closure->status && in_array(AgencyWeeklyClosure::READY, [$before['status'], $closure->status], true)) {
             DeliveryAuditLog::record($ready ? 'closure_approved' : 'closure_reopened', 'agency_weekly_closure', $closure->id, $before,
                 $closure->only(['status', 'final_approved_total']), $userId);
@@ -441,9 +506,9 @@ class ClosureReview
     }
 
     /**
-     * Una encomienda cambió de viaje (CourierRuns::move, en su transacción y con el cierre bloqueado): las filas de los dos viajes se
-     * comparan otra vez. Solo con el cierre pendiente de revisión, y así se queda: mover una encomienda no aprueba un pago.
-     * @param int[] $tripIds las carreras de los dos viajes
+     * Una encomienda cambió de viaje (CourierRuns::move), o una carrera se anuló o volvió (AgencyTrips), en su transacción y con el cierre
+     * bloqueado: sus filas se comparan otra vez. Solo con el cierre pendiente de revisión, y así se queda: eso no aprueba un pago.
+     * @param int[] $tripIds las carreras de los dos viajes, o la que se anuló (con las de su viaje)
      * @param int[] $later cierres que se comparan después de este
      */
     public function recompare(AgencyWeeklyClosure $closure, array $tripIds, array $later): void
@@ -453,6 +518,10 @@ class ClosureReview
         }
         $rows = $this->rowsOf($closure, $tripIds);
         $this->pickAgain($rows, $tripIds);
+        foreach ($rows as $row) {
+            // La que estuvo anulada valía $0: si volvió, otra vez lo suyo
+            $row->update(['expected_cost' => ClosureMatcher::expectedOf($row->trip()->first(), $row->route()->first())]);
+        }
         AgencyClosureDiscrepancy::whereIn('closure_row_id', $rows->pluck('id'))->where('is_current', true)->update(['is_current' => false, 'updated_at' => now()]);
         $this->compare($closure, $rows, [], $later);
         $this->refreshTotals($closure->fresh(), approve: false);

@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AgencyClosureRow;
 use App\Models\AgencyTrip;
 use App\Models\Order;
 use App\Services\Agencies\AgencyTrips;
 use App\Services\Agencies\CourierRuns;
+use App\Support\SchemaCheck;
 use DomainException;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
@@ -76,10 +78,13 @@ class AgencyTripController extends Controller
         if ($trip->courier_run !== null) {
             rescue(fn () => $this->runs->sync((int) $trip->agency_id, $date)); // que la pantalla quede bien al momento
         }
+        $toReview = SchemaCheck::hasTable('agency_closure_rows') && $this->runs->dead([(int) $trip->id])->isNotEmpty()
+            && AgencyClosureRow::where('matched_trip_id', $trip->id)->where('is_current', true)->whereHas('discrepancy', fn ($q) => $q->where('status', 'open'))->exists();
 
         return response()->json([
             'status' => true,
-            'message' => 'Carrera anulada',
+            // La agencia ya la había cobrado en un cierre por revisar
+            'message' => $toReview ? 'Carrera anulada. La agencia ya la cobró: su fila quedó por revisar en el cierre de esa semana, y decides si se paga.' : 'Carrera anulada',
             'data' => $this->present(collect([$trip->fresh(['order:id,name,courier_shipment', 'agency:id,names', 'deliverer:id,names', 'voider:id,names'])]))[0],
         ]);
     }
@@ -87,22 +92,25 @@ class AgencyTripController extends Controller
     /**
      * Cada carrera, con el viaje de encomiendas en el que va (null = una carrera normal). Solo al Admin: los otros viajes de ese día, a los
      * que la puede pasar (courier_run.others). Una encomienda que todavía no va en ninguno los trae en courier_others.
+     * void_blocked: por qué ya no se puede anular (null = sí se puede).
      */
     private function present(Collection $trips): Collection
     {
         $runs = $this->runs->present($trips->pluck('id')->all());
         $admin = CourierRuns::ready() && Auth::user()?->role?->description === 'Admin';
 
-        return $trips->map(function (AgencyTrip $t) use ($runs, $admin) {
+        $blocked = app(AgencyTrips::class)->blocked($trips);
+
+        return $trips->map(function (AgencyTrip $t) use ($runs, $admin, $blocked) {
             $date = $t->trip_date->toDateString();
             $run = $runs[$t->id] ?? null;
             $others = $admin && !$t->voided_at ? array_values(array_filter($this->runs->ofDay((int) $t->agency_id, $date), fn ($r) => $r['number'] !== ($run['number'] ?? null))) : null;
             if ($run) {
-                return $t->toPayload() + ['courier_run' => $run + ['frozen' => $this->runs->frozen((int) $t->agency_id, $date)] + ($others !== null ? ['others' => $others] : [])];
+                return $t->toPayload() + ['void_blocked' => $blocked[$t->id] ?? null, 'courier_run' => $run + ['frozen' => $this->runs->frozen((int) $t->agency_id, $date)] + ($others !== null ? ['others' => $others] : [])];
             }
             $movable = $others !== null && $t->order?->courier_shipment && !$this->runs->frozen((int) $t->agency_id, $date, (int) $t->id);
 
-            return $t->toPayload() + ['courier_run' => null] + ($movable ? ['courier_others' => $others] : []);
+            return $t->toPayload() + ['void_blocked' => $blocked[$t->id] ?? null, 'courier_run' => null] + ($movable ? ['courier_others' => $others] : []);
         })->values();
     }
 }

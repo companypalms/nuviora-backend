@@ -237,7 +237,7 @@ it('sin la migración: el despacho, la entrega, la marca, los números y las car
     expect($c->status)->toBe('listo_pago')->and($c->final_approved_total)->toBe(2.5)->and($c->summary['trips_without_row'])->toBe(1);
     Sanctum::actingAs(User::find(1));
     $this->getJson("/api/orders/{$a->id}/trips")->assertOk()->assertJsonPath('data.trips.0.courier_run', null)->assertJsonPath('data.total_usd', 3);
-    $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($b)->id . '/void', ['reason' => 'No se hizo'])->assertOk();
+    $this->postJson('/api/agency-trips/' . CarrerasBase::carrera($b)->id . '/void', ['reason' => 'No se hizo'])->assertStatus(422); // versión C: con el cierre aprobado, tampoco un domicilio
 });
 
 describe('los números', function () {
