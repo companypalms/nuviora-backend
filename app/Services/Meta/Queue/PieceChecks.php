@@ -54,14 +54,20 @@ final class PieceChecks
      */
     public static function lists(CreativeBatch $b, ?string $angleName, bool $own): array
     {
+        return array_map(fn (array $c) => ['video' => PieceCatalog::groups('video', $c), 'image' => PieceCatalog::groups('image', $c)], self::contexts($b, $angleName, $own));
+    }
+
+    /**
+     * Lo que hay que saber de cada pieza para armar sus frases (PieceCatalog).
+     *
+     * @return array<int, array{order: ?string, angle: ?string, style: ?string, varies: bool, alone: bool, own: bool}>
+     */
+    public static function contexts(CreativeBatch $b, ?string $angleName, bool $own = false): array
+    {
         $orders = array_column(EditorWork::withOrders($b->pieces->map(fn (CreativeBatchPiece $p) => ['id' => $p->id])->all(), $b, $angleName), 'order', 'id');
 
-        return $b->pieces->mapWithKeys(function (CreativeBatchPiece $p) use ($b, $orders, $angleName, $own) {
-            $c = ['order' => $orders[$p->id]['key'] ?? null, 'angle' => $angleName ?: $b->angle_code, 'style' => $p->asked_style,
-                'varies' => (bool) $b->iteratesId(), 'alone' => $b->pieces->count() === 1, 'own' => $own];
-
-            return [$p->id => ['video' => PieceCatalog::groups('video', $c), 'image' => PieceCatalog::groups('image', $c)]];
-        })->all();
+        return $b->pieces->mapWithKeys(fn (CreativeBatchPiece $p) => [$p->id => ['order' => $orders[$p->id]['key'] ?? null, 'angle' => $angleName ?: $b->angle_code,
+            'style' => $p->asked_style, 'varies' => (bool) $b->iteratesId(), 'alone' => $b->pieces->count() === 1, 'own' => $own]])->all();
     }
 
     /** Lo contestado, limpio: solo puntos que existen y las dos respuestas que hay. */

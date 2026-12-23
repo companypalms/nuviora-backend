@@ -25,6 +25,7 @@ use App\Services\Meta\Queue\EditorGame;
 use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\LateBatches;
 use App\Services\Meta\Queue\PieceDrafts;
+use App\Services\Meta\Queue\PieceFailures;
 use App\Services\Meta\Queue\QueueRules;
 use App\Services\Meta\Queue\ReferenceLibrary;
 use Carbon\CarbonImmutable;
@@ -717,6 +718,197 @@ describe('Las entregas con archivo', function () {
             ($this->pick)(21, ['orden' => ['state' => 'aprobado']])->assertStatus(422);
             ($this->pick)(21, ['orden' => ['state' => 'ok'], 'inventado' => ['state' => 'ok']])->assertOk();
             expect(CreativePieceCheck::first()->points)->toBe(['orden' => ['state' => 'ok']]);
+        });
+
+        describe('Devolver con los mismos puntos', function () {
+            beforeEach(function () {
+                foreach ([1, 2] as $_) {
+                    (require database_path('migrations/2026_12_22_500000_create_creative_piece_failures_table.php'))->up(); // se puede correr dos veces
+                }
+                Notification::fake();
+                $this->give = function (array $a = [], array $b = [], int $userId = 10): array {
+                    $files = [($this->send)(21, $userId), ($this->send)(22, $userId)];
+                    ($this->hand)([['id' => 21, 'file_id' => $files[0]->id, 'points' => ($this->all)('video', $a)], ['id' => 22, 'file_id' => $files[1]->id, 'points' => ($this->all)('video', $b)]], $userId);
+
+                    return $files;
+                };
+                $this->review = fn (bool $approve, ?array $failures, ?string $comment = null, int $userId = 12) => (new EditorWork())->review(CreativeBatch::find(1), User::find($userId), $approve, $comment, $failures);
+                $this->fields = fn (string $role = 'Editor de video', int $id = 10) => EditorWork::fields(CreativeBatch::with(['pieces', 'deliveries'])->find(1), ['id' => $id, 'role' => $role]);
+                $this->told = fn (int $userId = 10) => Notification::sent(User::find($userId), MetaWorkNotification::class)->map(fn ($n) => $n->toDatabase(User::find($userId))['message'])->all();
+                // Otro encargo de la misma persona, ya decidido, con una pieza
+                $this->past = function (int $id, string $state, string $at) {
+                    DB::table('creative_batches')->insert(['id' => $id, 'product_id' => 5, 'number' => 200 + $id, 'status' => 'bank', 'editor_id' => 10]);
+                    DB::table('creative_batch_pieces')->insert(['id' => $id * 100, 'creative_batch_id' => $id, 'number' => 500 + $id, 'position' => 1]);
+                    $check = CreativePieceCheck::create(['creative_batch_piece_id' => $id * 100, 'link' => 'L', 'version' => 1, 'editor_id' => 10, 'kind' => 'video', 'points' => ['voz' => ['state' => 'ok']], 'delivered_at' => $at]);
+                    $delivery = DB::table('creative_batch_deliveries')->insertGetId(['creative_batch_id' => $id, 'version' => 1, 'editor_id' => 10, 'review' => 'approved', 'reviewed_at' => $at,
+                        'pieces' => json_encode([['piece_id' => $id * 100, 'code' => 'C' . (500 + $id), 'link' => 'L', 'file_id' => null]])]);
+                    if ($state !== 'clean') {
+                        DB::table('creative_piece_failures')->insert(['creative_batch_id' => $id, 'creative_batch_piece_id' => $id * 100, 'delivery_id' => $delivery, 'check_id' => $check->id, 'editor_id' => 10,
+                            'kind' => 'video', 'point' => 'voz', 'ask' => 'voz', 'text' => 'x', 'by' => 'leader', 'said' => $state === 'known' ? 'note' : 'ok', 'created_at' => $at]);
+                    }
+                };
+            });
+
+            it('quien revisa ve las frases de cada pieza; el editor y lo ya revisado, no', function () {
+                ($this->give)();
+                $asks = fn (string $role, int $id) => ($this->fields)($role, $id)['deliveries'][0]['pieces'][0]['asks'] ?? null;
+                expect(array_column($asks('Editor líder', 12)[0]['asks'], 'label'))->toBe(['No habla de Posparto', 'Se parece a otra pieza', 'No sigue la referencia'])
+                    ->and($asks('Admin', 1))->toHaveCount(5)->and($asks('Editor de video', 10))->toBeNull();
+                ($this->review)(true, []);
+                expect($asks('Editor líder', 12))->toBeNull();
+            });
+
+            it('arma el comentario, guarda cada falla con lo que se había dicho y le avisa al editor', function () {
+                [$a] = ($this->give)(['voz' => ['state' => 'note', 'reason' => 'Tiene acento colombiano']]);
+                ($this->review)(false, [
+                    ['piece_id' => 21, 'ask' => 'voz', 'marks' => []],
+                    ['piece_id' => 21, 'ask' => 'ritmo', 'marks' => [['from' => 7.24, 'to' => null], ['from' => 12]], 'note' => ' La demostración. '],
+                ], 'Buen trabajo en general.');
+                $d = CreativeBatch::find(1)->deliveries()->first();
+                expect($d->review)->toBe('returned')->and(CreativeBatch::find(1)->status)->toBe('production')
+                    ->and($d->comment)->toBe("C0457:\n· Hay tomas de más de 3 segundos sin un cambio (0:07, 0:12). La demostración.\n· La voz no es clara, no suena venezolana o neutra, o tiene huecos\nBuen trabajo en general.");
+                $rows = \App\Models\CreativePieceFailure::orderBy('id')->get();
+                expect($rows)->toHaveCount(2)
+                    ->and($rows[0])->point->toBe('ritmo')->said->toBe('ok')->by->toBe('leader')->editor_id->toBe(10)->reviewer_id->toBe(12)->kind->toBe('video')->marks->toBe([['from' => 7.2, 'to' => null], ['from' => 12, 'to' => null]])
+                    ->and($rows[1])->point->toBe('voz')->said->toBe('note')
+                    ->and(($this->told)())->toBe(['Te devolvieron C0457: tomas largas, 0:07; la voz. Toca para corregirla.']);
+
+                $r = ($this->fields)()['returned']['failures'];
+                expect($r['general'])->toBe('Buen trabajo en general.')->and($r['pieces'])->toHaveCount(1)
+                    ->and($r['pieces'][0])->toMatchArray(['piece_id' => 21, 'code' => 'C0457', 'new_file' => true])->and($r['pieces'][0]['file']['id'])->toBe($a->id)
+                    ->and($r['pieces'][0]['items'][0])->toMatchArray(['ask' => 'ritmo', 'said' => 'ok', 'note' => 'La demostración.', 'help' => 'Cuenta: uno, dos, tres. Un cambio es otra toma, un acercamiento o algo nuevo en pantalla.']);
+            });
+
+            it('la campanita: si dijo que cumplía, se lo dice; con varias piezas, cuáles', function () {
+                ($this->give)();
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'aida_deseo', 'marks' => [['from' => 65]]]]);
+                expect(($this->told)())->toBe(['Te devolvieron C0457: le falta el deseo, 1:05. Habías dicho que cumplía. Toca para corregirla.']);
+                DB::table('creative_batch_deliveries')->update(['review' => 'pending']);
+                DB::table('creative_batches')->update(['status' => 'review']);
+                ($this->review)(false, [['piece_id' => 22, 'ask' => 'musica'], ['piece_id' => 21, 'ask' => 'producto']]);
+                expect(($this->told)()[1])->toBe('Te devolvieron 2 piezas de B0110: C0457 y C0458. Toca para ver qué corregir.');
+            });
+
+            it('sin tocar nada no se devuelve; «Otra cosa» pide la nota; lo que no es de esa pieza no pasa', function () {
+                ($this->give)();
+                expect(($this->errors)(fn () => ($this->review)(false, [], 'Está todo mal, hazlo otra vez')))->toHaveKey('failures')
+                    ->and(($this->errors)(fn () => ($this->review)(false, [['piece_id' => 21, 'ask' => 'otra', 'note' => ' ']]))['failures.0.note'])->toContain('C0457')
+                    ->and(($this->errors)(fn () => ($this->review)(false, [['piece_id' => 21, 'ask' => 'aida']])))->toHaveKey('failures.0') // hay que decir cuál
+                    ->and(($this->errors)(fn () => ($this->review)(false, [['piece_id' => 99, 'ask' => 'voz']])))->toHaveKey('failures.0')
+                    ->and(CreativeBatch::find(1)->status)->toBe('review')->and(DB::table('creative_piece_failures')->count())->toBe(0);
+                $v = fn (array $f) => \Illuminate\Support\Facades\Validator::make(['approve' => false, 'failures' => $f], EditorWork::REVIEW_RULES)->fails();
+                expect($v([['piece_id' => 21, 'ask' => 'voz', 'marks' => [['from' => -1]]]]))->toBeTrue()->and($v([['piece_id' => 21, 'ask' => 'voz', 'marks' => [['from' => 3.2, 'to' => null]]]]))->toBeFalse();
+            });
+
+            it('la pieza devuelta pide un archivo nuevo; la otra sigue; con «Otra cosa» o el interruptor apagado, no', function () {
+                [$a] = ($this->give)();
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'ritmo']]);
+                $go = fn (array $p = []) => ($this->hand)([['id' => 21] + $p, ['id' => 22]]);
+                expect(($this->errors)($go))->toBe(['pieces.0.file' => 'C0457: te la devolvieron. Sube el archivo corregido.'])
+                    ->and(($this->errors)(fn () => $go(['file_id' => $a->id])))->toHaveCount(1);
+                $c = ($this->send)(21, 10, 'video/mp4', 'corregido');
+                $go(['file_id' => $c->id, 'points' => ($this->all)()]);
+                expect(CreativeBatch::find(1)->status)->toBe('review')->and(($this->fields)()['returned'])->toBeNull();
+
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'otra', 'note' => 'El formato es testimonio, no UGC']]);
+                expect(($this->fields)()['returned']['failures']['pieces'][0])->new_file->toBeFalse()->items->toHaveCount(1);
+                $go();
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'voz']]);
+                (new DecisionSettings())->save(['piece_checklist' => false]);
+                $go();
+                expect(CreativeBatch::find(1)->deliveries()->count())->toBe(4);
+            });
+
+            it('con Drive pide otro enlace', function () {
+                config(['files.driver' => 'off']);
+                $link = fn (string $id) => "https://drive.google.com/file/d/{$id}aaaaaaaaaaaaaaaaaaaaaaaaa/view";
+                $go = fn (string $a) => ($this->hand)([['id' => 21, 'link' => $link($a), 'points' => ($this->all)()], ['id' => 22, 'link' => $link('B'), 'points' => ($this->all)()]]);
+                $go('A');
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'voz']]);
+                expect(\App\Models\CreativePieceFailure::first())->said->toBe('ok')->editor_id->toBe(10)
+                    ->and(($this->errors)(fn () => $go('A')))->toBe(['pieces.0.link' => 'C0457: te la devolvieron. Pega el enlace del archivo corregido.']);
+                $go('C');
+                expect(CreativeBatch::find(1)->status)->toBe('review');
+            });
+
+            it('una página sin recargar devuelve como antes: con el comentario, sin puntos ni archivo nuevo', function () {
+                ($this->give)();
+                expect(($this->errors)(fn () => ($this->review)(false, null, 'corto')))->toHaveKey('comment');
+                ($this->review)(false, null, 'C0457: el texto tapa la cara');
+                expect(($this->fields)()['returned'])->toMatchArray(['comment' => 'C0457: el texto tapa la cara', 'failures' => null])->and(($this->told)())->toBe([]);
+                ($this->hand)([['id' => 21], ['id' => 22]]);
+                expect(CreativeBatch::find(1)->status)->toBe('review');
+            });
+
+            it('sin la tabla todavía, se devuelve igual con su comentario', function () {
+                ($this->give)();
+                Schema::drop('creative_piece_failures');
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'voz']]);
+                expect(($this->fields)()['returned']['comment'])->toStartWith('C0457: La voz')->and(($this->told)())->toHaveCount(1);
+                ($this->hand)([['id' => 21], ['id' => 22]]);
+                ($this->review)(true, []);
+                expect(CreativeBatch::find(1)->status)->toBe('bank');
+            });
+
+            it('aprobar con algo tocado queda en el comentario y no cuenta como falla', function () {
+                ($this->give)();
+                ($this->review)(true, [['piece_id' => 21, 'ask' => 'musica']]);
+                expect(CreativeBatch::find(1)->deliveries()->first())->review->toBe('approved')->comment->toBe('C0457: Falta la música o tapa la voz')
+                    ->and(DB::table('creative_piece_failures')->count())->toBe(0)->and(($this->told)())->toBe(['C0457 y C0458 salieron limpias. Van 2 seguidas.']);
+            });
+
+            it('las limpias seguidas: una falla corta; lo que él avisó, no; la otra pieza del encargo no se ensucia', function () {
+                ($this->past)(2, 'clean', '2026-12-01 10:00:00');
+                ($this->past)(3, 'failed', '2026-12-02 10:00:00');
+                ($this->past)(4, 'clean', '2026-12-03 10:00:00');
+                ($this->past)(5, 'known', '2026-12-04 10:00:00');
+                ($this->give)();
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'voz']]);
+                $all = PieceFailures::outcomes(10);
+                expect($all[21]['state'])->toBe('dirty')->and($all)->not->toHaveKey(22)->and(PieceFailures::streak($all))->toBe(0);
+                $this->travel(5)->minutes();
+                $c = ($this->send)(21, 10, 'video/mp4', 'corregido');
+                ($this->hand)([['id' => 21, 'file_id' => $c->id, 'points' => ($this->all)()], ['id' => 22]]);
+                ($this->review)(true, []);
+                expect(PieceFailures::outcomes(10)[22]['state'])->toBe('clean')->and(($this->told)()[1])->toBe('C0458 salió limpia.');
+                DB::table('creative_piece_failures')->where('creative_batch_piece_id', 21)->update(['said' => 'note']);
+                expect(PieceFailures::streak(PieceFailures::outcomes(10)))->toBe(2); // la 22 y la 400; la 300 falló
+            });
+
+            it('si el dueño la devuelve después, deja de ser limpia, y no se avisa dos veces', function () {
+                Schema::table('creative_batches', fn ($t) => [$t->timestamp('sent_back_at')->nullable(), $t->json('sent_back_pieces')->nullable()]);
+                ($this->give)();
+                ($this->review)(true, []);
+                expect(PieceFailures::streak(PieceFailures::outcomes(10)))->toBe(2);
+                $this->travel(5)->minutes();
+                DB::table('creative_batches')->update(['status' => 'production', 'sent_back_at' => now(), 'sent_back_pieces' => json_encode(['C0457'])]);
+                expect(PieceFailures::outcomes(10))->{21}->state->toBe('dirty')->{22}->state->toBe('clean');
+                $c = ($this->send)(21, 10, 'video/mp4', 'corregido');
+                ($this->hand)([['id' => 21, 'file_id' => $c->id, 'points' => ($this->all)()], ['id' => 22]]);
+                ($this->review)(true, []);
+                expect(($this->told)())->toHaveCount(1);
+            });
+
+            it('la falla es de quien hizo el archivo, aunque la corrija otra persona; el aviso le llega a quien la tiene', function () {
+                ($this->give)();
+                DB::table('creative_batches')->update(['editor_id' => 11]);
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'voz']]);
+                expect(\App\Models\CreativePieceFailure::first()->editor_id)->toBe(10)->and(($this->told)(11))->toHaveCount(1)->and(($this->told)(10))->toBe([]);
+            });
+
+            it('una entrega sin checklist no cuenta como limpia', function () {
+                (new DecisionSettings())->save(['piece_checklist' => false]);
+                [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                ($this->hand)([['id' => 21, 'file_id' => $a->id], ['id' => 22, 'file_id' => $b->id]]);
+                ($this->review)(true, []);
+                expect(PieceFailures::outcomes(10))->toBe([])->and(($this->told)())->toBe([]);
+            });
+
+            it('la que revisa el dueño desde «Cola y banca» queda a su nombre', function () {
+                ($this->give)();
+                ($this->review)(false, [['piece_id' => 21, 'ask' => 'voz']], null, 1);
+                expect(\App\Models\CreativePieceFailure::first())->by->toBe('owner')->reviewer_id->toBe(1);
+            });
         });
     });
 

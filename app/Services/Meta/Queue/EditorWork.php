@@ -28,6 +28,11 @@ class EditorWork
 {
     public const REVIEWS = ['pending' => 'Por revisar', 'approved' => 'Aprobada', 'returned' => 'Devuelta'];
 
+    /** Lo que manda la ventana de revisar (la del líder y la del dueño). 'failures' vacío: no tocó nada. */
+    public const REVIEW_RULES = ['approve' => 'required|boolean', 'comment' => 'nullable|string|max:2000', 'failures' => 'sometimes|nullable|array|max:200',
+        'failures.*.piece_id' => 'required|integer', 'failures.*.ask' => 'required|string|max:30', 'failures.*.note' => 'nullable|string|max:' . PieceFailures::NOTE_MAX,
+        'failures.*.marks' => 'nullable|array|max:' . PieceFailures::MARKS_MAX, 'failures.*.marks.*.from' => 'required|numeric|min:0|max:36000', 'failures.*.marks.*.to' => 'nullable|numeric|min:0|max:36000'];
+
     /** Lo que se carga para mostrar un encargo. */
     public const WITH = ['pieces', 'product:id,title,showable_name', 'persona', 'reference:id,label,tracking_id,creative_code', 'learningCity:id,name', 'editor:id,names,surnames',
         'deliveries.editor:id,names,surnames', 'deliveries.reviewer:id,names,surnames', 'sentBackUser:id,names,surnames', 'sentBackEditor:id,names,surnames'];
@@ -251,6 +256,8 @@ class EditorWork
             // La checklist (PieceChecks): solo la llevan los archivos nuevos
             $lists = PieceChecks::on() ? PieceChecks::lists($batch->load('pieces'), self::angleName($batch), self::who($actor)['role'] === EditorRules::LEADER) : [];
             $checks = [];
+            // Lo que se devolvió pide su archivo corregido
+            $redo = PieceFailures::needFile($batch->deliveries()->first());
             $errors = [];
             if ($given->keys()->diff($pieces->pluck('id'))->isNotEmpty()) {
                 $errors['pieces'] = 'Hay piezas que no son de este encargo: vuelve a abrirlo.';
@@ -262,6 +269,8 @@ class EditorWork
                     $errors["pieces.{$i}.file"] = "{$name}: sube el video o la imagen de esta pieza.";
                 } elseif (!$files && EditorRules::driveFileId($g['link'] ?? null) === null) {
                     $errors["pieces.{$i}.link"] = "{$name}: " . EditorRules::linkProblem($g['link'] ?? null);
+                } elseif (in_array((int) $p->id, $redo, true) && ($files ? $fileOf($p) === (int) $p->file_id : trim((string) ($g['link'] ?? '')) === trim((string) $p->link))) {
+                    $errors["pieces.{$i}." . ($files ? 'file' : 'link')] = "{$name}: te la devolvieron. " . ($files ? 'Sube el archivo corregido.' : 'Pega el enlace del archivo corregido.');
                 }
                 // .133 (dueño, 2026-11-10: "no quiero que le pida a nadie escribir el hook del video, toma mucho tiempo"; "debe
                 // elegir el concepto o formato… si es un testimonio, venta directa, UGC, animación con IA"): el formato, de la lista
@@ -330,26 +339,47 @@ class EditorWork
         return $delivery;
     }
 
-    /** Revisar la entrega pendiente: aprobada pasa a la banca; devuelta, con un comentario, vuelve a producción. */
-    public function review(CreativeBatch $batch, User $actor, bool $approve, ?string $comment): CreativeBatch
+    /**
+     * Revisar la entrega pendiente: aprobada pasa a la banca; devuelta vuelve a producción, con lo que no cumplió cada pieza
+     * (PieceFailures: el comentario se arma solo y '$comment' es lo de todo el encargo). Sin '$failures' (una página sin recargar),
+     * se devuelve con el comentario, como antes. Si se aprueba con algo tocado, queda en el comentario y no cuenta como falla.
+     *
+     * @param ?list<array{piece_id: int, ask: string, note?: ?string, marks?: list<array>}> $failures
+     */
+    public function review(CreativeBatch $batch, User $actor, bool $approve, ?string $comment, ?array $failures = null): CreativeBatch
     {
-        $batch = DB::transaction(function () use ($batch, $actor, $approve, $comment) {
+        $rows = [];
+        $delivery = null;
+        $batch = DB::transaction(function () use ($batch, $actor, $approve, $comment, $failures, &$rows, &$delivery) {
             $batch = CreativeBatch::lockForUpdate()->findOrFail($batch->id);
             $pending = $batch->deliveries()->where('review', 'pending')->first();
             $this->authorize('review', $actor, $batch, $pending?->editor_id);
             $comment = trim((string) $comment);
-            if (!$approve && mb_strlen($comment) < 10) {
+            if ($failures !== null) {
+                $rows = PieceFailures::parse($batch, $pending, StoredFile::payloads(array_column((array) $pending->pieces, 'file_id')), self::angleName($batch), $failures);
+                if (!$approve && $rows === []) {
+                    throw ValidationException::withMessages(['failures' => 'Toca lo que no cumple en la pieza que hay que corregir.']);
+                }
+                $comment = trim(PieceFailures::text($rows) . "\n" . $comment);
+            } elseif (!$approve && mb_strlen($comment) < 10) {
                 throw ValidationException::withMessages(['comment' => 'Escribe qué hay que cambiar con algo que se vea: el segundo, el texto o la imagen (por ejemplo, "C0457, seg. 0–3: el texto tapa la cara").']);
             }
             $now = now();
             $pending->forceFill(['review' => $approve ? 'approved' : 'returned', 'reviewed_by' => $actor->id, 'reviewed_at' => $now, 'comment' => $comment ?: null])->save();
             $batch->forceFill(['status' => $approve ? 'bank' : 'production', 'status_at' => $now, 'status_by' => $actor->id])->save();
+            if (!$approve) {
+                PieceFailures::save($batch, $pending, $actor, $rows);
+            }
+            $delivery = $pending;
 
             return $batch;
         });
         // .89: si una ciudad lo necesita ya, misión en el análisis de hoy y aviso al dueño
         if ($approve) {
             BankArrival::safely($batch);
+            PieceFailures::tellClean($batch, $delivery);
+        } else {
+            PieceFailures::tellReturned($batch, $delivery, $rows);
         }
 
         return $batch;
@@ -625,6 +655,9 @@ class EditorWork
         ] : null;
         // Lo que avisó el editor de cada pieza, para quien la revisa
         $alerts = self::reviewing($b) && in_array($who['role'], [EditorRules::LEADER, 'Admin'], true) ? PieceChecks::alertsOf($b) : null;
+        // Las frases que puede tocar quien la revisa, y lo que hay que corregir de lo devuelto
+        $can = array_combine(EditorRules::ACTIONS, array_map(fn ($a) => EditorRules::can($a, $who, $state), EditorRules::ACTIONS));
+        $asks = $can['review'] && $pending ? PieceFailures::asks($b, $pending, $files, self::angleName($b)) : [];
         $redone = $sent !== null && $b->deliveries->contains(fn (CreativeBatchDelivery $d) => $d->created_at > $b->sent_back_at);
 
         return [
@@ -635,7 +668,7 @@ class EditorWork
                 && $b->due_date->toDateString() < now(config('app.timezone'))->toDateString(),
             'returned' => match (true) {
                 $b->status === 'production' && $last?->review === 'returned' => ['version' => $last->label(), 'comment' => $last->comment,
-                    'by' => $last->reviewer ? self::name($last->reviewer) : null],
+                    'by' => $last->reviewer ? self::name($last->reviewer) : null, 'failures' => PieceFailures::present($b, $last, $files, self::angleName($b))],
                 $sent !== null && !$redone && in_array($b->status, ['approved', 'production'], true) => ['version' => $last?->label() ?? 'V01',
                     'comment' => $sent['note'] . ($sent['pieces'] ? "\nPiezas a corregir: " . implode(', ', $sent['pieces']) . '.' : ''), 'by' => $sent['by'] ?? 'el dueño'],
                 default => null,
@@ -646,7 +679,8 @@ class EditorWork
                 'concept' => $d->concept, 'angle' => $d->angle, 'notes' => $d->notes,
                 'pieces' => array_map(fn ($p) => $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
                     'source_label' => ReferenceLibrary::SOURCES[$p['source'] ?? ''] ?? null,
-                    'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []), (array) $d->pieces), // .133: el formato que eligió
+                    'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : [])
+                    + ($d->id === $pending?->id && isset($asks[$p['piece_id'] ?? 0]) ? ['asks' => $asks[$p['piece_id']]] : []), (array) $d->pieces), // .133: el formato que eligió
                 'review' => $d->review, 'review_label' => self::REVIEWS[$d->review] ?? $d->review, 'reviewed_by' => $d->reviewer ? self::name($d->reviewer) : null,
                 'reviewed_at' => $d->reviewed_at?->toIso8601String(), 'comment' => $d->comment,
             ])->values()->all(),
@@ -654,7 +688,7 @@ class EditorWork
             'iteration' => self::iteration($b),
             // .94: la referencia que sugirió el líder al asignar (de la que conviene partir)
             'suggested_reference' => $b->suggested_reference_id ? (ReferenceLibrary::brief([$b->suggested_reference_id])[$b->suggested_reference_id] ?? null) : null,
-            'can' => array_combine(EditorRules::ACTIONS, array_map(fn ($a) => EditorRules::can($a, $who, $state), EditorRules::ACTIONS)),
+            'can' => $can,
             // La entrega del líder espera al dueño: se lo dice en vez de esconder el botón sin explicar
             'review_by_owner' => $b->status === 'review' && $pending !== null && $who['role'] === EditorRules::LEADER && (int) $pending->editor_id === $who['id'],
             // .219: lo que dijo el dueño al devolverlo (sus segundos, sus notas y sus notas de voz), lo que le toca a quien mira

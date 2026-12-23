@@ -48,7 +48,7 @@ class StoreWatchCommand extends Command
         foreach ($r['checked'] as $c) {
             $this->line("{$c['product']} · " . match ($c['ok']) {
                 true => 'abre',
-                false => 'no abre: ' . $c['reason'],
+                false => 'no abre: ' . $c['reason'] . ($c['detail'] ? " ({$c['detail']})" : ''),
                 null => 'no se pudo saber (la tienda pidió esperar): se mira en la próxima vuelta',
             } . " · {$c['url']}");
         }

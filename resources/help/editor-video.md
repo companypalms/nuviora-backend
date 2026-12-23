@@ -50,7 +50,7 @@
   banca o en test), no se pide otra. Y la siguiente prueba otra cosa: si la anterior fue de hook, la siguiente es de
   formato (y al revés). Si ves dos encargos con el mismo título, son dos encargos distintos: mira su código (B0…).
 - Orden: primero lo que te devolvieron, después lo atrasado, después por fecha.
-- Si te lo devolvieron, arriba ves lo que pidió quien revisó, con el código de cada pieza.
+- Si te lo devolvieron, arriba ves "Qué corregir", con el código de cada pieza.
 - Si al asignarte eligieron una referencia sugerida, la ves en el encargo con su video ("Parte de esta referencia").
 - Si el encargo es la iteración (variación) de un ganador, "Ver todo el encargo" lo dice: "Iteración (variación) de este
   ganador", con su nombre (el de su anuncio en Meta, por ejemplo "CRE002-FLEX-FAS-BATCH005"). Si el ganador se hizo en
@@ -83,7 +83,8 @@
 8. Pasa a la siguiente con "Siguiente pieza". Arriba dice cuántas están listas ("1 de 3 piezas listas").
 9. Cuando estén todas, el botón de abajo dice "Entregar". Mientras falte algo, dice qué falta (por ejemplo "Faltan 3 puntos de
    C0161") y, si lo tocas, te lleva ahí.
-- En una corrección, sube solo las piezas que cambiaste. La lista se llena solo en esas.
+- En una corrección, sube solo las piezas que cambiaste. La lista se llena solo en esas. La pieza que te devolvieron pide su
+  archivo corregido: hasta que lo subas, el botón dice "Falta corregir C0161".
 - Videos: mp4, mov o webm, hasta 1 GB. También imágenes.
 - En el celular, "Entregar" se abre a pantalla completa.
 - Lo que subes y lo que eliges se guarda solo: el video, su formato, de dónde salió y la nota para tu líder. Puedes cerrar la
@@ -120,11 +121,31 @@
 ## Después de entregar
 - Tu entrega queda en "Esperando revisión". La revisa el editor líder (en algunos casos, el dueño).
 - Si está bien, la aprueba y queda lista en la banca.
-- Si hay que cambiar algo, te la devuelve: el encargo vuelve arriba en "Mis encargos" como "Te lo devolvieron", con lo que
-  hay que cambiar en cada pieza (por ejemplo "C0156: Hook flojo. seg. 0:03: el texto tapa la cara").
-- Los motivos que puede marcar: No es lo que se pidió, No cumple con el propósito, No sigue la referencia, Hook flojo,
-  Texto mal puesto, Audio o música, Muy largo o lento.
-- "seg. 0:03" es el segundo del video donde está lo que hay que cambiar.
+- Si hay que cambiar algo, te la devuelve: el encargo vuelve arriba en "Mis encargos" como "Te lo devolvieron" y te llega un aviso
+  a la campanita, por ejemplo "Te devolvieron C0161: tomas largas, 0:07".
+
+## Si te devuelven una pieza
+1. En "Mis encargos", el encargo dice "Qué corregir en C0161", con cada cosa que no cumplió. Son los mismos puntos de tu lista.
+2. Si tiene un segundo (▶ 0:07), tócalo: tu video se abre ahí.
+3. Toca "¿Cómo se hace bien?" para ver cómo corregirlo. Si te dejaron una nota, sale debajo del punto.
+4. Corrige el video en tu programa. Toca "Entregar de nuevo", sube el archivo corregido y llena la lista de esa pieza.
+- Las otras piezas del encargo quedan como están: no tienes que subirlas otra vez.
+- "Habías dicho que cumplía" quiere decir que en tu lista marcaste "Cumple" en ese punto. La próxima vez, míralo con más calma.
+  "Lo habías avisado" quiere decir que se lo dijiste antes de entregar: eso está bien hecho.
+- Si solo sale "Otra cosa", puede ser algo que no está en el video (por ejemplo, el formato que elegiste): ahí no hace falta otro
+  archivo. Lee la nota.
+- Si no entiendes algo o crees que es un error, háblalo con tu líder.
+
+## Piezas limpias
+- Una pieza limpia es la que se aprueba en su primera entrega, sin que te devuelvan nada. Te llega a la campanita: "C0161 salió
+  limpia. Van 6 seguidas".
+- Lo que corriges antes de entregar no cuenta en contra. Si devuelven el encargo por otra pieza, la tuya que estaba bien sigue
+  limpia.
+- Si te la devuelven solo por algo que tú mismo avisaste, no suma, pero tampoco te corta la cuenta.
+- La cuenta empieza de nuevo cuando te devuelven una pieza por otra cosa.
+- Se cuentan las piezas que entregaste con su lista.
+
+## Si lo devuelve el dueño
 - A veces lo devuelve el dueño, después de que ya estaba en la banca (por ejemplo, si un video es de otro producto). El
   líder te lo asigna y lo ves igual, como "Te lo devolvieron", con la nota del dueño y las piezas a corregir. Corrige
   solo esas piezas y entrégalo de nuevo; las demás siguen con su archivo.

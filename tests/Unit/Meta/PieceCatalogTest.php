@@ -63,3 +63,55 @@ it('qué falta: los puntos sin contestar y las notas sin su porqué', function (
         ->and(PieceChecks::answered($groups, 'own', ['ajeno' => ['state' => 'note', 'reason' => '   corto   ']] + $all)['problem'])->toContain('cuenta por qué')
         ->and(PieceChecks::answered($groups, 'own', $all + ['visto' => ['state' => 'ok']])['points'])->not->toHaveKey('visto'); // no es de una imagen
 });
+
+// Devolver con los mismos puntos (paso 5): los textos los aprobó el dueño el 22/12/2026 (guias/trabajo/FICHA-DEVOLVER.md).
+$asks = fn (string $kind, array $c, ?string $source = null) => collect(PieceCatalog::asks($kind, $c, $source));
+
+it('lo que se pidió, dicho al revés, según la orden de la pieza', function () use ($asks) {
+    $first = fn (?string $order, array $c = [], string $kind = 'video', ?string $source = null) => array_column($asks($kind, ['order' => $order, 'angle' => 'Posparto'] + $c, $source)[0]['asks'], 'label');
+    foreach (['hook', 'fatigue', 'winner_hook'] as $o) {
+        expect($first($o))->toBe(['Lo demás no quedó igual', 'El hook no es el de la referencia', 'El hook no conecta con lo que sigue']);
+    }
+    expect($first('after_hook'))->toBe(['El hook cambió', 'No va más rápido ni más directo', 'Ya no se entiende lo mismo'])
+        ->and($first('middle'))->toBe(['El inicio cambió', 'El medio sigue lento', 'Ya no se entiende lo mismo'])
+        ->and($first('close'))->toBe(['Lo de antes cambió', 'El cierre sigue largo o llama tarde a comprar'])
+        ->and($first('click'))->toBe(['Lo de antes cambió', 'El llamado es casi el mismo', 'No dice qué hacer'])
+        ->and($first('format', ['style' => 'testimonio']))->toBe(['No dice lo mismo', 'No se nota que es un testimonio'])
+        ->and($first('format', ['style' => 'otro']))->toBe(['No dice lo mismo', 'No se nota el formato que se pidió'])
+        ->and($first('new_concept'))->toBe(['No habla de Posparto', 'Se parece a otra pieza', 'No sigue la referencia'])
+        ->and($first('new_concept', ['alone' => true], 'video', 'own'))->toBe(['No habla de Posparto'])
+        ->and($first('new_angle'))->toBe(['Posparto no se entiende al principio', 'No sigue la referencia'])
+        ->and($first('top_funnel'))->toBe(['No empieza por el problema', 'No se entiende en los primeros segundos'])
+        ->and($first('iteration', ['varies' => true]))->toBe(['No se nota qué cambió', 'El mensaje cambió'])
+        ->and($first('iteration'))->toBe(['No hace lo que dice el encargo'])
+        ->and($first(null))->toBe(['No corrigió lo que se le pidió'])
+        ->and($first('hook', [], 'image'))->toBe(['Lo demás no quedó igual', 'Lo primero que se ve no es lo de la referencia', 'Lo primero que se ve no conecta con lo que sigue']);
+});
+
+it('cada frase tiene su clave, un punto que existe y su «¿Cómo se hace bien?»', function () use ($asks, $points) {
+    $orders = ['hook', 'fatigue', 'winner_hook', 'after_hook', 'middle', 'close', 'click', 'format', 'new_concept', 'new_angle', 'top_funnel', 'iteration', null];
+    foreach (['video', 'image'] as $kind) {
+        foreach ($orders as $order) {
+            $c = ['order' => $order, 'angle' => 'Posparto', 'varies' => true];
+            $all = $asks($kind, $c)->flatMap(fn ($g) => $g['asks']);
+            $keys = $all->flatMap(fn ($a) => [$a['key'], ...array_column($a['options'], 'key')]);
+            expect($keys->duplicates()->all())->toBe([])->and($keys->max(fn ($k) => strlen($k)))->toBeLessThanOrEqual(30)
+                ->and($all->last())->key->toBe('otra')->text->toBeNull();
+            foreach ($all->slice(0, -1) as $a) {
+                expect(PieceCatalog::NAMES)->toHaveKey($a['point'])->and($a['help'])->toBeString()->not->toBe('')->and($a['text'])->not->toBe('')->and($a['short'])->not->toContain('  ');
+            }
+            // Todo lo que revisa el editor se puede devolver (menos «Lo vi completo»)
+            expect($points($kind, $c)->keys()->diff($all->pluck('point'))->values()->all())->toBe($kind === 'video' ? ['visto'] : []);
+        }
+    }
+});
+
+it('«Hook flojo» no sale si se pidió dejar el hook igual, y lo de AIDA pide decir cuál', function () use ($asks) {
+    $keys = fn (?string $order) => $asks('video', ['order' => $order])->flatMap(fn ($g) => $g['asks'])->pluck('key')->all();
+    foreach (['after_hook', 'middle', 'close', 'click'] as $o) {
+        expect($keys($o))->not->toContain('hook');
+    }
+    expect($keys('hook'))->toContain('hook')->and($keys('format'))->toContain('hook');
+    $aida = $asks('video', ['order' => 'hook'])->flatMap(fn ($g) => $g['asks'])->firstWhere('key', 'aida');
+    expect($aida['grave'])->toBeTrue()->and(array_column($aida['options'], 'label'))->toBe(['Atención', 'Interés', 'Deseo', 'Llamado']);
+});
