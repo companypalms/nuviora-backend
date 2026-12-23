@@ -51,6 +51,21 @@ class StoreWatch
     /** Si ya se avisó que Shopify frena la revisión: {"told_at": "…", "over": true si después abrieron todas}. */
     public const BLIND_SETTING = 'store_watch_blind';
 
+    /** Hasta 5 saltos, y se anota por dónde pasó. */
+    public const REDIRECTS = ['allow_redirects' => ['max' => 5, 'track_redirects' => true]];
+
+    public function __construct(private ShopifyPermit $permit)
+    {
+    }
+
+    /** La dirección a la que terminó llegando una visita. */
+    public static function arrived(Response $r, string $url): string
+    {
+        $history = $r->header('X-Guzzle-Redirect-History');
+
+        return $history !== '' ? (string) last(array_map('trim', explode(',', $history))) : (string) ($r->effectiveUri() ?? $url);
+    }
+
     public function enabled(): bool
     {
         return (bool) (app(CalendarSettings::class)->rules()[self::RULE]['on'] ?? true);
@@ -144,6 +159,7 @@ class StoreWatch
             return $result;
         }
         if (!$dry) {
+            $this->notePermits($targets, $verdicts, $now);
             $result['notified'] = $this->save($targets, $verdicts, $now);
         }
 
@@ -156,7 +172,7 @@ class StoreWatch
      * «together»: no abre ninguna de las que se revisan (y son más de una). «blind»: el aviso tranquilo de que Shopify frena la
      * revisión, el día que sale y, si nadie lo marcó, el siguiente (así no se pierde el de la noche).
      *
-     * @return array{down: list<array>, recovered: list<array>, together: bool, blind: ?array{text: string, rows: list<array{product: string, url: string}>}}
+     * @return array{down: list<array>, recovered: list<array>, together: bool, blind: ?array{text: string, rows: list<array{product: string, url: string}>, permit: bool}}
      */
     public function forCalendar(CarbonImmutable $now): array
     {
@@ -184,7 +200,7 @@ class StoreWatch
         }
         $out['together'] = StoreWatchRules::together(count($out['down']), $rows->count());
         if ($blocked !== [] && $this->showsBlind($today, $tz)) {
-            $out['blind'] = ['text' => $this->blindText($blocked, $rows->count(), $now), 'rows' => $blocked];
+            $out['blind'] = ['text' => $this->blindText($blocked, $rows->count(), $now), 'rows' => $blocked, 'permit' => $this->permitHint($blocked) !== ''];
         }
         usort($out['down'], fn ($a, $b) => [$a['since'], $a['product']] <=> [$b['since'], $b['product']]);
         usort($out['recovered'], fn ($a, $b) => [$a['to'], $a['product']] <=> [$b['to'], $b['product']]);
@@ -213,14 +229,20 @@ class StoreWatch
             && !CalendarMark::where('item_key', self::ITEM)->whereDate('occurs_on', $day)->exists());
     }
 
-    /** El aviso tranquilo, con la hora en «Tu hora». @param list<array{product: string, since: \DateTimeInterface}> $blocked */
+    /** El aviso tranquilo, con la hora en «Tu hora». @param list<array{product: string, url: string, since: \DateTimeInterface}> $blocked */
     private function blindText(array $blocked, int $watched, CarbonImmutable $now): string
     {
         $zone = app(CalendarSettings::class)->timezone();
         $at = CarbonImmutable::instance(min(array_column($blocked, 'since')))->setTimezone($zone);
 
-        return StoreWatchRules::blindBell(array_column($blocked, 'product'), $watched,
-            StoreWatchRules::sinceText($at, $at->isSameDay($now->setTimezone($zone))), CalendarSettings::ZONES[$zone]);
+        return rtrim(StoreWatchRules::blindBell(array_column($blocked, 'product'), $watched,
+            StoreWatchRules::sinceText($at, $at->isSameDay($now->setTimezone($zone))), CalendarSettings::ZONES[$zone]) . ' ' . $this->permitHint($blocked));
+    }
+
+    /** Si es por el permiso de Shopify (venció, no lo acepta o falta en ese dominio), qué hacer. '' si no se sabe. */
+    private function permitHint(array $blocked): string
+    {
+        return (string) rescue(fn () => $this->permit->hint(array_column($blocked, 'url')), '');
     }
 
     /** Por landing, por qué no abría la última vez que se cayó de verdad (con aviso) y volvió a abrir. */
@@ -235,30 +257,73 @@ class StoreWatch
     }
 
     /**
-     * Abre todas a la vez. Por landing: el veredicto (StoreWatchRules::verdict; «ok» null si Shopify frenó la revisión).
+     * Abre todas a la vez, con el permiso de Shopify de cada dominio (si tiene). Si Shopify no acepta el permiso, la pide otra vez sin
+     * él: un permiso malo nunca deja peor que no tenerlo ni hace pasar por caída a una que abre.
      *
-     * «detail» es lo técnico (el código, a dónde llegó, el error de conexión), para poder averiguar después.
-     *
-     * @return array<int, array{ok: ?bool, kind: string, reason: ?string, detail?: string}>
+     * @return array<int, array{ok: ?bool, kind: string, reason: ?string, detail?: string, host?: ?string, permit?: ?bool}>
      */
     private function open(array $targets): array
+    {
+        $out = $this->visit($targets, true);
+        $again = array_filter($out, fn (array $v) => $v['refused']);
+        foreach ($again !== [] ? $this->visit(array_intersect_key($targets, $again), false) : [] as $id => $plain) {
+            // Un 429 es «demasiadas visitas», no un permiso malo; y si sin él tampoco abre por otra cosa, la culpa no es del permiso
+            $out[$id] = ['permit' => $again[$id]['status'] === 429 || $plain['ok'] === false ? null : false] + $plain;
+        }
+
+        return $out;
+    }
+
+    /** Cómo le fue a cada permiso en esta vuelta (basta con que una landing de ese dominio abra con él) y a qué dominio llegó cada una. */
+    private function notePermits(array $targets, array $verdicts, CarbonImmutable $now): void
+    {
+        $seen = $arrived = [];
+        foreach ($verdicts as $id => $v) {
+            $from = ShopifyPermitRules::host($targets[$id]['url']);
+            if (($v['host'] ?? null) === null || $from === null) {
+                continue;
+            }
+            if ($v['permit'] !== null) {
+                $seen[$v['host']] = ($seen[$v['host']] ?? false) || $v['permit'];
+            }
+            // Una frenada antes de saltar no dice a dónde llega
+            if ($v['ok'] !== null || $v['host'] !== $from) {
+                $arrived[$from] = $v['host'];
+            }
+        }
+        rescue(function () use ($seen, $arrived, $now) {
+            $this->permit->note($seen, $now);
+            $this->permit->moved($arrived);
+        });
+    }
+
+    /**
+     * Una visita a cada una, a la vez. Por landing: el veredicto (StoreWatchRules::verdict; «ok» null si Shopify frenó la revisión).
+     *
+     * «detail» es lo técnico (el código, a dónde llegó, el error de conexión), para poder averiguar después. «permit»: true si
+     * abrió con el permiso de «host» (el dominio al que llegó); «refused»: puede que no lo haya aceptado.
+     *
+     * @return array<int, array{ok: ?bool, kind: string, reason: ?string, detail?: string, host: ?string, permit: ?bool, refused: bool, status: ?int}>
+     */
+    private function visit(array $targets, bool $signed): array
     {
         if ($targets === []) {
             return [];
         }
+        $permits = $this->permit->middleware($signed ? null : []);
         $responses = Http::pool(fn (Pool $pool) => array_map(fn (array $t) => $pool->as((string) $t['landing_id'])
+            ->withMiddleware($permits)
             ->withUserAgent(StoreWatchRules::USER_AGENT)
             ->withHeaders(['Accept' => 'text/html,application/xhtml+xml'])
             ->timeout(StoreWatchRules::TIMEOUT)
             ->connectTimeout(StoreWatchRules::CONNECT_TIMEOUT)
-            ->withOptions(['allow_redirects' => ['max' => 5, 'track_redirects' => true]])
+            ->withOptions(self::REDIRECTS)
             ->get($t['url']), array_values($targets)));
         $out = [];
         foreach ($targets as $id => $t) {
             $r = $responses[(string) $id] ?? null;
             if ($r instanceof Response) {
-                $history = $r->header('X-Guzzle-Redirect-History');
-                $final = $history !== '' ? (string) last(array_map('trim', explode(',', $history))) : (string) ($r->effectiveUri() ?? $t['url']);
+                $final = self::arrived($r, $t['url']);
                 $out[$id] = StoreWatchRules::verdict($r->status(), (string) $r->body(), parse_url($final, PHP_URL_PATH) ?: null, null,
                     $r->header(StoreWatchRules::CHALLENGE_HEADER));
                 $detail = StoreWatchRules::detail($r->status(), (string) $r->body(), $t['url'], $final);
@@ -270,6 +335,10 @@ class StoreWatch
                 $out[$id] = StoreWatchRules::verdict(null, '', null, $timeout ? 'timeout' : 'connect');
                 $detail = $r instanceof Throwable ? trim(preg_replace('/\s*\(see https?:\S+\)/i', '', $r->getMessage())) : 'Sin respuesta';
             }
+            $got = $r instanceof Response;
+            $out[$id] += ['host' => $got ? ShopifyPermitRules::host($final) : null, 'status' => $got ? $r->status() : null,
+                'permit' => $signed && $got && $out[$id]['ok'] === true && $this->permit->signs($final) ? true : null,
+                'refused' => $signed && $got && $this->permit->refused($r->status(), $final)];
             if ($out[$id]['ok'] !== true) {
                 $out[$id]['detail'] = mb_substr($detail, 0, 255);
             }
@@ -406,7 +475,7 @@ class StoreWatch
             || ($told !== null && (!$told['over'] || CarbonImmutable::parse($told['told_at'])->gt($now->subDays(StoreWatchRules::BLIND_QUIET_DAYS))))) {
             return 0;
         }
-        $text = $this->blindText($blocked->map(fn (LandingWatch $w) => ['product' => $targets[$w->landing_id]['product'], 'since' => $w->failing_since ?? $now])
+        $text = $this->blindText($blocked->map(fn (LandingWatch $w) => ['product' => $targets[$w->landing_id]['product'], 'url' => $w->url, 'since' => $w->failing_since ?? $now])
             ->values()->all(), count($targets), $now);
         Setting::set(self::BLIND_SETTING, ['told_at' => $now->setTimezone(config('app.timezone'))->toDateTimeString(), 'over' => false]);
         Calendar::forgetToday();

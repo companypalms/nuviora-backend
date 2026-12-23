@@ -5,6 +5,7 @@ namespace App\Services\Calendar\Rules;
 use App\Services\Calendar\CalendarSettings;
 use App\Services\Editors\CommissionRules;
 use App\Services\Storefront\CourierCampaignRules;
+use App\Services\Storefront\ShopifyPermitRules;
 use App\Services\Storefront\StoreWatchRules;
 use Carbon\CarbonImmutable;
 
@@ -173,6 +174,14 @@ final class ReminderRules
             'title' => 'Renovar el dominio',
             'help' => 'Si el dominio de tu tienda vence, la tienda deja de abrir y los anuncios siguen gastando (pasó el 05/12/2026). Cada mañana el sistema lee en el registro del dominio cuándo vence y te avisa 30, 7 y 1 día antes (si cae domingo, el sábado). Si en 7 días no logra leer la fecha, te avisa una vez para que la mires donde lo compraste. Si lo apagas, deja de avisar.',
             'link' => null,
+        ],
+        // El permiso de Shopify (dueño, 23/12/2026): 7 y 1 día antes de que venza la firma de cada dominio (solo sale el día del
+        // aviso). Se va solo al pegar la nueva. Apagado, solo deja de avisar: el permiso sigue sirviendo hasta su fecha
+        'store_permit' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => false,
+            'title' => 'Renovar el permiso de Shopify',
+            'help' => 'El permiso de Shopify es la firma que deja al sistema abrir tus landings sin que Shopify lo frene por robot: con ella te avisa si una se cae y el chat la puede leer. Dura hasta 90 días y no se alarga: se crea otra. Te avisa 7 y 1 día antes de que venza la de cada dominio (si cae domingo o feriado, el día de trabajo anterior), y el aviso se va al pegar la nueva. Si lo apagas, deja de avisar.',
+            'link' => '/formulario-tienda',
         ],
         // .198 (dueño, 04/12/2026): lo que lleva más de 30 días en "Sin Stock" se cancela solo, salvo lo que ya pagó (solo
         // sale si hay alguno). .286 (23/12/2026): también lo «✅ Ya pagó» desde el primer día sin stock o 2 días sin ir a la agencia
@@ -826,6 +835,10 @@ final class ReminderRules
                     break;
                 }
                 StoreWatchRules::fillDomain($out, $facts['store_domains'] ?? null);
+                break;
+
+            case 'store_permit': // el permiso de Shopify: solo hoy (ShopifyPermit::forCalendar)
+                ShopifyPermitRules::fill($out, $isToday ? ($facts['store_permits'] ?? null) : null);
                 break;
 
             case 'inventory_ledger':

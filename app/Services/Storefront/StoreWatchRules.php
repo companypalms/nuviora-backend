@@ -289,7 +289,8 @@ final class StoreWatchRules
             $out['title'] = 'El sistema no puede revisar tus landings';
             $out['details'] = $blind['text'];
             $out['link'] = null;
-            $out['actions'] = [['label' => 'Entendido', 'mark' => 'done']];
+            $out['actions'] = [...(($blind['permit'] ?? false) ? [['label' => 'Ir a «Permiso de Shopify»', 'link' => ShopifyPermitRules::LINK]] : []),
+                ['label' => 'Entendido', 'mark' => 'done']];
             $out['lines'] = array_map(fn (array $r) => ['label' => $r['product'], 'value' => 'Sin revisar', 'note' => $r['url']], $blind['rows']);
 
             return;
