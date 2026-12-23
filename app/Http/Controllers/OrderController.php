@@ -782,6 +782,7 @@ class OrderController extends Controller
 
             // 🛑 VALIDACIÓN DE STOCK ANTES DE PASAR A "Asignar a agencia", "Entregado" o "En ruta"
             if (($statusAsignarAgencia && (int) $statusAsignarAgencia->id === (int) $request->status_id) ||
+                Status::whereKey($request->status_id)->value('description') === \App\Constants\OrderStatus::ASIGNADO_A_REPARTIDOR ||
                 ($statusEntregado && (int) $statusEntregado->id === (int) $request->status_id) || 
                 ($statusEnRuta && (int) $statusEnRuta->id === (int) $request->status_id)) {
                 
@@ -1344,10 +1345,7 @@ class OrderController extends Controller
             return [];
         }
 
-        return InventoryVariant::whereIn('warehouse_id', $warehouseIds)->whereIn('variant_id', $variantIds)->get()
-            ->groupBy('variant_id')
-            ->map(fn ($rows) => (int) $rows->max('useful_stock'))
-            ->all();
+        return \App\Services\Inventory\CityStock::bestByVariant($warehouseIds, $variantIds);
     }
 
     /** Almacenes donde se mira el stock de una orden: el de su agencia y, si todavía puede cambiar, los de su ciudad. */
