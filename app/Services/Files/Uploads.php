@@ -16,7 +16,7 @@ use Throwable;
 class Uploads
 {
     /**
-     * @param array{kind: string, name: string, display?: ?string, product_id?: ?int, batch?: ?string, piece_id?: ?int, version?: ?int} $what
+     * @param array{kind: string, name: string, display?: ?string, product_id?: ?int, batch?: ?string, piece_id?: ?int, version?: ?int, meta_creative_id?: ?int} $what
      *        name: el nombre del archivo que eligió; display: con qué nombre queda (el de su anuncio: "C0457 POSP")
      * @return array{file: array{id: int, name: string}, upload: array{url: string, method: string, headers: array}}
      */
@@ -34,7 +34,7 @@ class Uploads
             'kind' => $what['kind'], 'product_id' => $what['product_id'] ?? null, 'creative_batch_piece_id' => $what['piece_id'] ?? null,
             'version' => $what['version'] ?? null, 'uploaded_by' => $actor->id,
             'path' => StoredFileRules::path($what['kind'], $what['product_id'] ?? null, $what['batch'] ?? null, $name, $what['version'] ?? null, $ext),
-        ]);
+        ] + (isset($what['meta_creative_id']) ? ['meta_creative_id' => $what['meta_creative_id']] : []));
 
         return ['file' => ['id' => $file->id, 'name' => $file->name], 'upload' => $store->uploadUrl($file)];
     }

@@ -13,7 +13,7 @@ use Illuminate\Database\Eloquent\Model;
  */
 class StoredFile extends Model
 {
-    protected $fillable = ['driver', 'path', 'name', 'mime', 'size', 'status', 'kind', 'product_id', 'creative_batch_piece_id', 'version', 'uploaded_by'];
+    protected $fillable = ['driver', 'path', 'name', 'mime', 'size', 'status', 'kind', 'product_id', 'creative_batch_piece_id', 'version', 'uploaded_by', 'meta_creative_id'];
 
     protected $casts = ['size' => 'integer', 'version' => 'integer'];
 

@@ -170,7 +170,12 @@ class MetaAdsSetupController extends Controller
         }
 
         // Revisión en pantalla (16/12/2026): el aviso en español (.265: los textos pasaron a RULE_MESSAGES, los usan también las señales)
-        return response()->json(['values' => $settings->save($request->validate($rules, self::RULE_MESSAGES))]);
+        $data = $request->validate($rules, self::RULE_MESSAGES);
+        if ($problem = \App\Services\Meta\Queue\PieceWatch::switchProblem(array_diff_assoc($data, $settings->get()))) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['settings' => $problem]);
+        }
+
+        return response()->json(['values' => $settings->save($data)]);
     }
 
     /** §39 y §40: las reglas de las señales, para cambiarlas sin tocar código. */

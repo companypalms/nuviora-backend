@@ -16,6 +16,17 @@ describe('La racha a tiempo del editor', function () {
         expect(EditorGame::streak($days, '2026-11-20'))->toBe(3);
     });
 
+    it('un día con algo que le devolvieron no suma ni corta; tarde, corta igual', function () {
+        $days = EditorGame::onTimeDays([
+            ['due' => '2026-11-17', 'delivered' => '2026-11-17'],
+            ['due' => '2026-11-18', 'delivered' => '2026-11-18', 'returned' => true],
+            ['due' => '2026-11-18', 'delivered' => '2026-11-18'],
+            ['due' => '2026-11-19', 'delivered' => '2026-11-19'],
+        ], '2026-11-20');
+        expect($days['2026-11-18'])->toBeNull()->and(EditorGame::streak($days, '2026-11-20'))->toBe(2)
+            ->and(EditorGame::onTimeDays([['due' => '2026-11-18', 'delivered' => '2026-11-19', 'returned' => true]], '2026-11-20')['2026-11-18'])->toBeFalse();
+    });
+
     it('una entrega tarde la corta; lo de hoy sin entregar todavía no', function () {
         $days = EditorGame::onTimeDays([
             ['due' => '2026-11-17', 'delivered' => '2026-11-17'],

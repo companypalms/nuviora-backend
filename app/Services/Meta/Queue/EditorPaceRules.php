@@ -213,7 +213,7 @@ final class EditorPaceRules
     }
 
     /**
-     * Cómo va el equipo contra la meta en unos días: lo que entregaron por primera vez contra la meta de sus días de trabajo
+     * Cómo va el equipo contra la meta en unos días: lo que les aprobaron contra la meta de sus días de trabajo
      * (sin horario: de lunes a viernes).
      *
      * @param list<array{schedule: ?array, off: list<string>, done: int}> $editors

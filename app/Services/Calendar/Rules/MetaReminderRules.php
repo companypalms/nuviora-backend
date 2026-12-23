@@ -174,7 +174,7 @@ final class MetaReminderRules
         $out['details'] = ($n === 1 ? 'Llegó 1 batch' : "Llegaron {$n} batches") . ' a la banca (' . ($pieces === 1 ? '1 pieza' : "{$pieces} piezas") . '). '
             . 'Míralos antes de publicarlos; si no los revisas, no pasa nada: se lanzan igual.';
         $out['lines'] = array_map(fn ($b) => ['label' => trim($b['code'] . ' · ' . ($b['product'] ?? '')), 'value' => $b['pieces'] === 1 ? '1 pieza' : "{$b['pieces']} piezas",
-            'note' => $b['kind']], $list);
+            'note' => ($b['mark'] ?? null) ?: $b['kind']], $list);
         $out['actions'] = [['label' => $n === 1 ? 'Revisar' : "Revisar los {$n}", 'review' => true]];
     }
 

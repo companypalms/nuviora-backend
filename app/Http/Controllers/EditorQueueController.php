@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\CreativeBatch;
 use App\Models\CreativeBatchPiece;
+use App\Models\MetaCreative;
 use App\Models\StoredFile;
 use App\Services\Editors\Commissions;
 use App\Services\Files\FileStore;
@@ -13,8 +14,10 @@ use App\Services\Meta\Queue\EditorFacts;
 use App\Services\Meta\Queue\EditorRules;
 use App\Services\Meta\Queue\EditorTeam;
 use App\Services\Meta\Queue\EditorWork;
+use App\Services\Meta\Queue\HookSource;
 use App\Services\Meta\Queue\PieceChecks;
 use App\Services\Meta\Queue\PieceDrafts;
+use App\Services\Meta\Queue\PieceLessons;
 use App\Services\Meta\Queue\QueueProposer;
 use App\Services\Metrics\Period;
 use App\Services\Metrics\Readers\TeamReader;
@@ -59,6 +62,10 @@ class EditorQueueController extends Controller
             'pending' => $pending,
             // .175: la meta, cómo va quien mira hoy y, para el líder, su equipo (con el horario) y lo que se puede adelantar
             // El editor de video recibe su horario y si está libre, nunca la meta ni cuántos lleva
+            // Con quién conviene hablar: a alguien se le repitió el mismo punto
+            'talks' => $leader ? PieceLessons::talks() : [],
+            // Lo suyo que ya está en la banca y al que le llegó un aviso después
+            'late_alerts' => $leader ? \App\Services\Meta\Queue\PieceWatch::lateOf($user) : [],
             'goal' => $leader ? EditorTeam::goal() : null,
             'me_today' => EditorTeam::ofMine($mine, $leader),
             'team' => $leader ? self::withSchedules($team, $user) : [],
@@ -120,6 +127,10 @@ class EditorQueueController extends Controller
         return array_map(fn ($e) => $e + ['can_edit' => (bool) ($extra[$e['id']]['can_edit'] ?? false), 'days_off' => $extra[$e['id']]['days_off'] ?? []], $team);
     }
 
+    /** La última mirada de cada video (PieceLook la limpia y dice qué falta). */
+    private const LOOK = ['pieces.*.look' => 'nullable|array', 'pieces.*.look.seen_pct' => 'nullable|integer|min:0|max:100', 'pieces.*.look.seen_by_hand' => 'nullable|boolean',
+        'pieces.*.look.aida' => 'nullable|array'];
+
     public function start(Request $request, CreativeBatch $batch, EditorWork $work)
     {
         $work->start($batch, $request->user());
@@ -139,13 +150,14 @@ class EditorQueueController extends Controller
             'pieces.*.file_id' => 'nullable|integer',
             'pieces.*.source' => 'nullable|string|in:reference,own,iteration', // .92
             'pieces.*.reference_id' => 'nullable|integer',
+            'pieces.*.hook_reference_id' => 'sometimes|nullable|integer',
             'pieces.*.hook' => 'nullable|string|max:300',
             'pieces.*.style' => 'nullable|string|max:30', // .133: el formato de cada pieza (EditorWork lo revisa)
             // Lo que contestó de su checklist (PieceChecks)
             'pieces.*.points' => 'nullable|array',
             'pieces.*.points.*.state' => 'required|in:ok,note',
             'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
-        ], [
+        ] + self::LOOK, [
             'concept.required' => 'Escribe el concepto del batch.',
             'angle.required' => 'Escribe el ángulo que usaste.',
         ]);
@@ -162,10 +174,27 @@ class EditorQueueController extends Controller
         return response()->json($work->uploadPiece($batch, $piece, $request->user(), $data['name'], (string) ($data['mime'] ?? ''), (int) $data['size']));
     }
 
+    /** El video original que se varía, si no está en el sistema: se sube una sola vez (HookSource). */
+    public function original(Request $request, MetaCreative $creative)
+    {
+        $data = $request->validate(['name' => 'required|string|max:255', 'mime' => 'nullable|string|max:120', 'size' => 'required|integer|min:1']);
+
+        return response()->json(HookSource::upload($creative, $request->user(), $data));
+    }
+
+    /** «No lo encuentro»: se entrega igual y el líder lee por qué. */
+    public function originalMissing(Request $request, CreativeBatch $batch, EditorWork $work)
+    {
+        $data = $request->validate(['reason' => 'required|string|min:10|max:300'], ['reason.*' => 'Cuenta en una línea por qué no aparece (10 letras o más).']);
+        $work->originalMissing($batch, $request->user(), trim($data['reason']));
+
+        return $this->one($request, $batch);
+    }
+
     /** `.90`: terminó de subir: se revisa que llegó y queda listo para entregar. */
     public function confirm(Request $request, StoredFile $file, Uploads $uploads)
     {
-        abort_unless(in_array($file->kind, ['piece', 'reference'], true), 404); // .92: también el video de una referencia
+        abort_unless(in_array($file->kind, ['piece', 'reference', 'original'], true), 404); // .92: también el video de una referencia; y el original que se varía
         $file = $uploads->confirm($file, $request->user());
         try {
             PieceDrafts::uploaded($file, $request->user()); // queda guardado aunque cierre la ventana sin entregar
@@ -188,11 +217,12 @@ class EditorQueueController extends Controller
             'pieces.*.link' => 'sometimes|nullable|string|max:1000',
             'pieces.*.source' => 'nullable|string|in:reference,own,iteration',
             'pieces.*.reference_id' => 'nullable|integer',
+            'pieces.*.hook_reference_id' => 'sometimes|nullable|integer',
             'pieces.*.style' => 'nullable|string|max:30',
             'pieces.*.points' => 'sometimes|nullable|array',
             'pieces.*.points.*.state' => 'required|in:ok,note',
             'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
-        ]);
+        ] + self::LOOK);
 
         return response()->json(['saved' => $work->saveDraft($batch, $request->user(), $data)]);
     }
@@ -206,10 +236,19 @@ class EditorQueueController extends Controller
         return $this->one($request, $batch);
     }
 
+    /** El líder terminó de ver una pieza (PieceViews): queda guardado en ese archivo. */
+    public function seen(Request $request, CreativeBatch $batch, CreativeBatchPiece $piece, EditorWork $work)
+    {
+        $data = $request->validate(['pct' => 'required|integer|min:0|max:100', 'by_hand' => 'sometimes|boolean']);
+        $work->seen($batch, $request->user(), (int) $piece->id, (int) $data['pct'], (bool) ($data['by_hand'] ?? false));
+
+        return response()->json(['saved' => true]);
+    }
+
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)
     {
         $data = $request->validate(EditorWork::REVIEW_RULES);
-        $work->review($batch, $request->user(), (bool) $data['approve'], $data['comment'] ?? null, $data['failures'] ?? null);
+        $work->review($batch, $request->user(), (bool) $data['approve'], $data['comment'] ?? null, $data['failures'] ?? null, $data['verdicts'] ?? null);
 
         return $this->one($request, $batch);
     }
@@ -240,9 +279,12 @@ class EditorQueueController extends Controller
             'metrics' => array_map(fn ($key, $m) => ['key' => $key, 'label' => $m['label'], 'format' => $m['format'], 'better' => $m['better'], 'help' => $m['help']],
                 array_keys($metrics), $metrics),
             'me' => $strip($computed['people'][$user->id] ?? null),
+            // Sus piezas limpias seguidas y lo que le conviene cuidar; al líder, además, lo que se le pasó
+            'pieces' => \App\Services\Meta\Queue\PieceResults::mine($user->id),
+            'missed' => $leader ? \App\Services\Meta\Queue\PieceResults::missed($period) : [],
             'team' => $leader ? [
                 'totals' => $strip($computed['totals']),
-                'people' => array_values(array_map(fn ($id, $p) => ['id' => $id, 'name' => $p['name'], 'group' => $p['group']] + $strip($p),
+                'people' => array_values(array_map(fn ($id, $p) => ['id' => $id, 'name' => $p['name'], 'group' => $p['group'], 'care' => \App\Services\Meta\Queue\PieceResults::careNames((int) $id)] + $strip($p),
                     array_keys($computed['people']), $computed['people'])),
             ] : null,
             'batches' => array_map(fn ($b) => array_diff_key($b, array_flip(['purchases', 'cpa_vs_c', 'verdicts']))
