@@ -472,3 +472,233 @@ it('mide al chofer con sus viajes', function () {
     expect($out['people'][20]['values'])->toBe(['trips' => 1, 'complete' => 90.0, 'missing' => 1, 'signed' => 83.3, 'pieces' => 10])
         ->and(TeamCatalog::coverage(['Chofer'])['missing'])->toBe([]);
 });
+
+/**
+ * El simulador (ficha, punto 10): un mes de viajes al azar, con errores a propósito. Al lado del sistema se llevan las piezas «de verdad»
+ * ($real: las que hay en cada bodega). Después de cada toque no puede sobrar ni faltar ninguna, y cuando el dueño decide lo que quedó
+ * pendiente, el sistema tiene que decir lo mismo que hay de verdad en cada bodega.
+ */
+it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de verdad', function (int $seed) {
+    mt_srand($seed);
+    $chance = fn (int $pct) => mt_rand(1, 100) <= $pct;
+    $items = ['50|0' => [50, null], '60|601' => [60, 601], '60|602' => [60, 602]];
+    foreach ([[2, 50, null, 25], [3, 50, null, 20], [2, 60, 601, 15], [4, 50, null, 60], [4, 60, 601, 40], [4, 60, 602, 40]] as [$w, $p, $v, $n]) {
+        $q = DB::table('inventories')->where(['warehouse_id' => $w, 'product_id' => $p]);
+        $q->exists() ? $q->increment('quantity', $n) : DB::table('inventories')->insert(['warehouse_id' => $w, 'product_id' => $p, 'quantity' => $n]);
+        if ($v) {
+            $q = DB::table('inventory_variants')->where(['warehouse_id' => $w, 'product_id' => $p, 'variant_id' => $v]);
+            $q->exists() ? $q->increment('quantity', $n) : DB::table('inventory_variants')->insert(['warehouse_id' => $w, 'product_id' => $p, 'variant_id' => $v, 'quantity' => $n]);
+        }
+        DB::table('inventory_movements')->insert(['product_id' => $p, 'variant_id' => $v, 'to_warehouse_id' => $w, 'quantity' => $n, 'movement_type' => 'in', 'reference_type' => 'Manual', 'created_at' => now()->subDays(50)]);
+    }
+    $sys = fn (int $w, string $i, string $col = 'good') => $items[$i][1]
+        ? (int) DB::table('inventory_variants')->where(['warehouse_id' => $w, 'variant_id' => $items[$i][1]])->sum(DB::raw($col === 'good' ? 'quantity - defective_stock' : 'quantity'))
+        : (int) DB::table('inventories')->where(['warehouse_id' => $w, 'product_id' => $items[$i][0]])->sum(DB::raw($col === 'good' ? 'quantity - defective_stock' : 'quantity'));
+    $real = [];
+    foreach ([2, 3, 4] as $w) {
+        foreach ($items as $i => $_) {
+            $real[$w][$i] = $sys($w, $i);
+        }
+    }
+    $start = collect($items)->map(fn ($x, $i) => collect([2, 3, 4])->sum(fn ($w) => $real[$w][$i]))->all();
+    $gone = array_fill_keys(array_keys($items), 0);
+    $seen = ['viajes' => 0, 'toques' => 0, 'perdidas' => 0, 'desacuerdos' => 0, 'cancelados' => 0, 'sin firma' => 0, 'deshechos' => 0, 'repetidos' => 0, 'sin internet' => 0, 'segundo conteo' => 0];
+    $whole = function (string $when) use (&$start, &$gone, $items, $sys) {
+        foreach ($items as $i => $_) {
+            $all = collect([2, 3, 4, 9])->sum(fn ($w) => $sys($w, $i, 'all'));
+            if ($all !== $start[$i] - $gone[$i] || collect([2, 3, 4, 9])->contains(fn ($w) => $sys($w, $i, 'all') < 0)) {
+                test()->fail("{$when}: de {$i} hay {$all} y tenía que haber " . ($start[$i] - $gone[$i]));
+            }
+        }
+    };
+    $agencies = [2 => 4, 3 => 5, 4 => 6];
+
+    for ($day = 0; $day < 12; $day++) {
+        Carbon::setTestNow(Carbon::parse('2026-12-28 08:00:00')->addDays($day * 2 + 1));
+        // lo que manda el plan: entre dos y cuatro traslados de lo que haya
+        $ids = [];
+        for ($k = mt_rand(2, 4); $k > 0; $k--) {
+            [$from, $to] = [[4, 2], [4, 3], [3, 2], [2, 4], [2, 3], [3, 4]][mt_rand(0, 5)];
+            $lines = [];
+            foreach ($items as $i => [$p, $v]) {
+                $waiting = (int) DB::table('inventory_transfer_lines as l')->join('inventory_transfers as t', 't.id', '=', 'l.transfer_id')->where('t.status', 'pending')
+                    ->where('t.from_warehouse_id', $from)->where('l.product_id', $p)->where(fn ($q) => $v ? $q->where('l.variant_id', $v) : $q->whereNull('l.variant_id'))->sum('l.quantity');
+                $free = $sys($from, $i) - $waiting;
+                if ($free > 0 && $chance(60)) {
+                    $lines[] = [$p, $v, mt_rand(1, min(8, $free))];
+                }
+            }
+            if ($lines) {
+                $ids[] = vcPending($from, $to, $lines)->id;
+            }
+        }
+        $fits = collect(json_decode(json_encode(app(DriverTrips::class)->candidates()), true))->filter(fn ($c) => !$c['why_not'] && in_array(1, $c['routes'], true))->pluck('id')->all();
+        if (!$fits) {
+            continue;
+        }
+        $trip = app(DriverTrips::class)->create(20, now()->toDateString(), 1, $fits, 1);
+        $seen['viajes']++;
+        $car = array_fill_keys(array_keys($items), 0);   // lo que hay de verdad en el carro
+        $asked = [];                                       // lo que la agencia dio de verdad en cada parada
+        for ($guard = 0; $guard < 200; $guard++) {
+            Carbon::setTestNow(now()->addMinutes(mt_rand(2, 40)));
+            $t = json_decode(json_encode(app(DriverTrips::class)->present($trip->fresh())), true); // como le llega al teléfono
+            if (in_array($t['status'], ['done', 'cancelled'], true)) {
+                break;
+            }
+            if ($chance(1)) { // se dañó el carro: el dueño cancela y cada agencia recibe a mano lo que iba en camino
+                vcAs(1);
+                test()->postJson("/api/driver-trips/{$trip->id}/cancel", ['reason' => 'Se dañó el carro'])->assertOk();
+                $seen['cancelados']++;
+                break;
+            }
+            $lines = collect($t['lines'])->where('gone', false);
+            $stop = collect($t['stops'])->first(fn ($s) => !$s['done'] && $lines->contains(fn ($l) => ($l['pickup'] === $s['id'] && !$l['left']) || ($l['drop'] === $s['id'] && $l['left'] && $l['taken'] > 0)));
+            $w = (int) DriverTripStop::find($stop['id'])->warehouse_id;
+            $drops = $lines->filter(fn ($l) => $l['drop'] === $stop['id'] && $l['left'] && $l['taken'] > 0);
+            $picks = $lines->filter(fn ($l) => $l['pickup'] === $stop['id'] && !$l['left']);
+            $send = function (string $action, array $d = []) use ($trip, $stop, $chance, &$seen) {
+                if ($chance(8)) {
+                    $d['ago'] = mt_rand(301, 1200);
+                    $seen['sin internet']++;
+                }
+                $body = $d + ['trip_id' => $trip->id, 'action' => $action, 'stop_id' => $stop['id'], 'key' => 's' . mt_rand() . uniqid()];
+                vcAs(20);
+                $r = test()->postJson('/api/driver/act', $body);
+                $seen['toques']++;
+                if ($r->status() === 200 && $chance(10)) { // el mismo toque, mandado dos veces
+                    test()->postJson('/api/driver/act', $body)->assertOk();
+                    $seen['repetidos']++;
+                }
+
+                return $r;
+            };
+            if (!$stop['arrived']) {
+                $send('arrive')->assertOk();
+            } elseif ($drops->isNotEmpty() && !$stop['acked']) {
+                $left = $drops->firstWhere('handed', false);
+                if ($left) {
+                    $send('hand', ['item' => $left['item']])->assertOk();
+                } elseif ($stop['wait'] === 'signed') {
+                    $send('next')->assertOk();
+                } elseif ($chance(6)) { // nadie firma: el dueño lo deja seguir, y la agencia cuenta después
+                    vcAs(1);
+                    test()->postJson("/api/driver-trips/{$trip->id}/act", ['action' => 'next', 'stop_id' => $stop['id'], 'claimed' => true, 'reason' => 'No hay quien firme'])->assertOk();
+                    $seen['sin firma']++;
+                } else {
+                    $tr = InventoryTransfer::where('driver_trip_id', $trip->id)->where('to_warehouse_id', $w)->where('status', 'in_transit')->with('lines')->first();
+                    $rows = $tr->lines->map(function ($l) use (&$car) {
+                        $i = $l->product_id . '|' . (int) $l->variant_id;
+
+                        return [(int) $l->product_id, $l->variant_id, min((int) $l->quantity, $car[$i]), $i, (int) $l->quantity];
+                    })->all();
+                    $wrong = $rows;
+                    if ($tr->first_count_at === null && $chance(20) && $rows[0][2] > 0) {
+                        $wrong[0][2]--; // la agencia se equivoca contando la primera vez
+                    }
+                    $r = vcCount($agencies[$w], $tr->id, $wrong);
+                    if ($r->status() === 422) {
+                        $r->assertJsonPath('data.recount', true);
+                        $seen['segundo conteo']++;
+                        if ($chance(50)) {
+                            $send('recounted')->assertOk();
+                        }
+                        Carbon::setTestNow(now()->addMinutes(2));
+                        $r = vcCount($agencies[$w], $tr->id, $rows);
+                    }
+                    $r->assertOk();
+                    foreach ($rows as [, , $n, $i]) {
+                        $car[$i] -= $n;
+                        $real[$w][$i] += $n;
+                    }
+                }
+            } else {
+                $next = $picks->first(fn ($l) => $l['taken'] === null && ($stop['expect'][$l['item']] ?? 0) > 0);
+                if ($next) {
+                    $i = $next['item'];
+                    $max = (int) $stop['expect'][$i];
+                    $given = $asked[$stop['id']][$i] ??= $chance(20) ? mt_rand(0, $max) : $max; // a veces le dan menos
+                    if ($chance(5)) {
+                        $send('take', ['item' => $i, 'quantity' => $max + 1])->assertStatus(422); // más de lo pedido: no deja
+                    }
+                    if ($chance(10)) { // se equivoca de número y toca «Me equivoqué»
+                        $send('take', ['item' => $i, 'quantity' => max(0, $given - 1)])->assertOk();
+                        vcTap('undo')->assertOk();
+                        $seen['deshechos']++;
+                    }
+                    $send('take', ['item' => $i, 'quantity' => $given])->assertOk();
+                } else {
+                    $send('leave')->assertOk();
+                    $after = collect(app(DriverTrips::class)->present($trip->fresh())['lines'])->filter(fn ($l) => $l['pickup'] === $stop['id']);
+                    if ($chance(10) && $after->sum('taken') > 0) { // se arrepiente: las devuelve
+                        vcTap('undo')->assertOk();
+                        $whole("día {$day}, deshizo la recogida");
+                        $seen['deshechos']++;
+
+                        continue; // el teléfono le hace contar otra vez
+                    }
+                    $took = $lines->filter(fn ($l) => $l['pickup'] === $stop['id'])->groupBy('item')->map(fn ($g) => (int) $g->sum('taken'))->all();
+                    foreach ($took as $i => $n) {
+                        $real[$w][$i] -= $n;
+                        $car[$i] += $n;
+                    }
+                    // «¿Es así?»: casi siempre sí; a veces la agencia dice que dio una más
+                    vcAs($agencies[$w]);
+                    $q = collect(test()->getJson('/api/custody/pickups')->json('data'))->firstWhere('id', $stop['id']);
+                    if ($q && $chance(80)) {
+                        $more = $chance(15) ? collect($q['items'])->first(fn ($x) => $real[$w][$x['item']] > 0 && $sys($w, $x['item']) > 0) : null;
+                        $r = test()->postJson("/api/custody/pickups/{$q['id']}/answer", $more
+                            ? ['same' => false, 'counts' => collect($q['items'])->map(fn ($x) => ['item' => $x['item'], 'quantity' => $x['quantity'] + ($x['item'] === $more['item'] ? 1 : 0)])->all()]
+                            : ['same' => true]);
+                        $r->assertOk();
+                        $seen['desacuerdos'] += $more ? 1 : 0;
+                    }
+                    // en la carretera se pierde alguna
+                    foreach ($items as $i => $_) {
+                        if ($car[$i] > 0 && $chance(6)) {
+                            $car[$i]--;
+                            $seen['perdidas']++;
+                        }
+                    }
+                }
+            }
+            $whole("día {$day}, paso {$guard}");
+        }
+        expect($guard)->toBeLessThan(200);
+        // lo que quedó sin contar (canceló o no había quien firmara): cada agencia lo cuenta después, y vale a la primera o a la segunda
+        foreach (InventoryTransfer::where('status', 'in_transit')->with('lines')->get() as $tr) {
+            Carbon::setTestNow(now()->addMinutes(5));
+            $rows = $tr->lines->map(fn ($l) => [(int) $l->product_id, $l->variant_id, min((int) $l->quantity, $car[$l->product_id . '|' . (int) $l->variant_id]), $l->product_id . '|' . (int) $l->variant_id])->all();
+            if (vcCount($agencies[$tr->to_warehouse_id], $tr->id, $rows)->status() === 422) {
+                Carbon::setTestNow(now()->addMinutes(2));
+                vcCount($agencies[$tr->to_warehouse_id], $tr->id, $rows)->assertOk();
+            }
+            foreach ($rows as [, , $n, $i]) {
+                $car[$i] -= $n;
+                $real[$tr->to_warehouse_id][$i] += $n;
+            }
+        }
+        expect(array_sum($car))->toBe(0);
+        // el dueño decide: lo que se perdió es del chofer; en un desacuerdo la pieza nunca salió: «Apareció»
+        foreach (CustodyCase::whereNotIn('status', ['found', 'driver'])->get() as $case) {
+            $lost = $case->kind !== 'pickup_short';
+            expect($case->driver_id)->toBe(20)->and(app(CustodyCases::class)->decide($case, $lost ? 'driver' : 'found', 1)['ok'])->toBeTrue();
+            $gone[$case->product_id . '|' . (int) $case->variant_id] += $lost ? (int) $case->quantity : 0;
+        }
+        $whole("día {$day}, decidido");
+        foreach ([2, 3, 4] as $w) {
+            foreach ($items as $i => $_) {
+                if ($sys($w, $i) !== $real[$w][$i]) {
+                    test()->fail("día {$day}: en la bodega {$w} el sistema dice {$sys($w, $i)} de {$i} y hay {$real[$w][$i]}");
+                }
+            }
+        }
+        expect($sys(9, '50|0', 'all') + $sys(9, '60|601', 'all') + $sys(9, '60|602', 'all'))->toBe(0)->and(vcLedger())->toBeTrue()
+            ->and(InventoryTransfer::whereNotNull('driver_trip_id')->whereIn('status', ['pending', 'in_transit'])->count())->toBe(0);
+        InventoryTransfer::where('status', 'pending')->update(['status' => 'cancelled']);
+    }
+    expect(array_sum($gone))->toBe($seen['perdidas'])->and($seen['viajes'])->toBeGreaterThan(5);
+    if (getenv('SIM')) {
+        fwrite(STDERR, "\n" . json_encode(['semilla' => $seed] + $seen, JSON_UNESCAPED_UNICODE) . "\n");
+    }
+})->with(getenv("SIM") ? range(1, 6) : [1, 2]); // SIM=1 corre los seis meses y dice cuánto pasó en cada uno
