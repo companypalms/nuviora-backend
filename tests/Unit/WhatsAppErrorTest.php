@@ -12,6 +12,8 @@ describe('Motivo de rechazo de WhatsApp', function () {
             ->toContain('24 horas');
         expect(WhatsAppService::explainError(['code' => 131053, 'message' => 'Media upload error']))
             ->toContain('no pudo procesar el archivo');
+        expect(WhatsAppService::explainError(['code' => 132005, 'message' => 'Translated text too long']))
+            ->toContain('el título, 60 letras')->toContain('más corto');
     });
 
     it('distingue el tipo y el tamaño en el código 100', function () {
