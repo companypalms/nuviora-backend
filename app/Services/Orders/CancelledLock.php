@@ -5,6 +5,7 @@ namespace App\Services\Orders;
 use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\User;
+use App\Services\Payments\UndeliveredRefunds;
 
 /**
  * .241 (pedidos-4; el dueño, 15/12/2026, por el chat, a la pregunta 4 del cruce: «De la 4 estoy de acuerdo con la A»): un
@@ -37,6 +38,10 @@ final class CancelledLock
      */
     public static function problem(?User $user, Order $order, string $target): ?string
     {
+        // Dueño, 23/12/2026: con el dinero devuelto no se reabre, tampoco un «Rechazado» ni el Admin (se entregaría gratis)
+        if ($refunded = UndeliveredRefunds::reopenProblem($order, $target)) {
+            return $refunded;
+        }
         if ($target === OrderStatus::CANCELADO || !self::locked($user, $order)) {
             return null;
         }

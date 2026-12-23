@@ -7,6 +7,7 @@ use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\OrderPostponement;
 use App\Models\Status;
+use App\Services\Orders\OrderLock;
 use App\Services\Orders\PostponeRules;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -14,6 +15,11 @@ use Illuminate\Support\Facades\Auth;
 class OrderPostponementController extends Controller
 {
     public function store(Request $request, Order $order)
+    {
+        return OrderLock::hold((int) $order->id, fn () => $this->storeLocked($request, $order->refresh())); // lo que quedó si esperó
+    }
+
+    private function storeLocked(Request $request, Order $order)
     {
         // .241 (pedidos-4; dueño, 14/12/2026: «"Postponer Orden" solo desde los estados en que cada rol ya reprograma; a la
         // agencia no le sale; revivir un cancelado solo el Admin»): quién reprograma y desde dónde lo decide PostponeRules (una
