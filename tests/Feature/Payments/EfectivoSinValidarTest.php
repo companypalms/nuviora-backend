@@ -914,10 +914,15 @@ describe('una encomienda se paga solo con dinero digital', function () {
             'Este pedido tiene pagos que una encomienda no acepta (Dólares efectivo). Una encomienda se paga antes de salir y solo con dinero digital: primero corrige los pagos y después márcala.');
         expect((bool) Order::find($order->id)->courier_shipment)->toBeFalse();
         ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
-        $this->putJson("/api/orders/{$order->id}/courier", $datos)->assertOk();
-        expect((bool) Order::find($order->id)->courier_shipment)->toBeTrue();
+        // el pago pudo ser «al recibir»: no queda «Ya pagó» sola, pero se le dice qué hacer; «Guardar Pagos» la pone
+        $this->putJson("/api/orders/{$order->id}/courier", $datos)->assertOk()->assertJsonPath('message',
+            'Datos de la encomienda guardados. Todavía no está «Ya pagó»: si el cliente ya te pagó, toca «Guardar Pagos» para que la agencia no le cobre.');
+        expect((bool) Order::find($order->id)->courier_shipment)->toBeTrue()->and(Order::find($order->id)->prepaid_at)->toBeNull();
+        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+        expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
+        $this->putJson("/api/orders/{$order->id}/courier", $datos)->assertOk()->assertJsonPath('message', 'Datos de la encomienda guardados.');
 
-        $this->putJson('/api/orders/' . efectivoEsv([])->id . '/courier', $datos)->assertOk();
+        $this->putJson('/api/orders/' . efectivoEsv([])->id . '/courier', $datos)->assertOk()->assertJsonPath('message', 'Datos de la encomienda guardados.');
     });
 
     it('una encomienda de antes, en efectivo, todavía corrige los datos de quien recibe', function () use ($datos) {

@@ -1733,10 +1733,16 @@ class OrderController extends Controller
         if ($formPrepaid !== null) {
             $this->tellPrepaidChanged($order);
         }
+        // Recién marcada y con pagos que cubren el total: no queda «Ya pagó» sola, porque a domicilio esos pagos pueden ser lo que el
+        // cliente iba a pagar al recibir (dinero › regla 22: la marca la pone «Guardar Pagos»). Se le dice qué hacer si ya cobró
+        $total = (float) $order->current_total_price;
+        $askPaid = $order->courier_shipment && !$before['courier_shipment'] && !$order->prepaid_at && $total > 0
+            && (float) $order->payments()->sum('amount') + 0.005 >= $total;
 
         return response()->json([
             'status' => true,
-            'message' => $order->courier_shipment ? 'Datos de la encomienda guardados.' : trim("Ya no es envío por encomienda. {$formPrepaid}"),
+            'message' => $order->courier_shipment ? 'Datos de la encomienda guardados.'
+                . ($askPaid ? ' Todavía no está «Ya pagó»: si el cliente ya te pagó, toca «Guardar Pagos» para que la agencia no le cobre.' : '') : trim("Ya no es envío por encomienda. {$formPrepaid}"),
             'order' => $this->hideAgentFromAgency($order->fresh(['client', 'agent', 'status'])),
         ]);
     }
