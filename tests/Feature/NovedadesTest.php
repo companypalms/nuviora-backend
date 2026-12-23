@@ -204,23 +204,24 @@ describe('La guía encima de la pantalla', function () {
 
     it('no es un aviso: no sale al entrar ni en la constancia de «Usuarios»', function () {
         Sanctum::actingAs($this->editor);
-        $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-276-editor', 'novedades-278-editor']);
+        $this->getJson('/api/announcements/pending')->assertOk()->assertJsonPath('data', ['novedades-276-editor', 'novedades-278-editor', 'novedades-279-editor']);
         $this->postJson('/api/announcements/guia-entregar-subir/read')->assertOk();
         Sanctum::actingAs($this->admin);
         $rows = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');
-        expect($rows['Eva']['announcement'])->toMatchArray(['key' => 'novedades-278-editor', 'read_at' => null]);
+        expect($rows['Eva']['announcement'])->toMatchArray(['key' => 'novedades-279-editor', 'read_at' => null]);
     });
 
     it('las bienvenidas de los editores: cada una para su rol, en orden, una sola vez, con su constancia', function () {
         foreach ([[$this->editor, 'editor', 'lider'], [$this->leader, 'lider', 'editor']] as [$user, $mine, $other]) {
             Sanctum::actingAs($user);
-            $this->getJson('/api/announcements/pending')->assertJsonPath('data', ["novedades-276-{$mine}", "novedades-278-{$mine}"]);
-            foreach (['276', '278'] as $n) {
+            $this->getJson('/api/announcements/pending')->assertJsonPath('data', ["novedades-276-{$mine}", "novedades-278-{$mine}", "novedades-279-{$mine}"]);
+            foreach (['276', '278', '279'] as $n) {
                 $this->postJson("/api/announcements/novedades-{$n}-{$other}/read")->assertNotFound();
             }
             $this->postJson("/api/announcements/novedades-276-{$mine}/read")->assertOk();
-            $this->getJson('/api/announcements/pending')->assertJsonPath('data', ["novedades-278-{$mine}"]);
+            $this->getJson('/api/announcements/pending')->assertJsonPath('data', ["novedades-278-{$mine}", "novedades-279-{$mine}"]);
             $this->postJson("/api/announcements/novedades-278-{$mine}/read")->assertOk();
+            $this->postJson("/api/announcements/novedades-279-{$mine}/read")->assertOk();
             $this->getJson('/api/announcements/pending')->assertJsonPath('data', []);
         }
         Sanctum::actingAs($this->admin);
@@ -235,6 +236,7 @@ describe('La guía encima de la pantalla', function () {
         $this->getJson('/api/announcements/pending')->assertJsonPath('data', []);
         $this->postJson('/api/announcements/novedades-276-editor/read')->assertNotFound();
         $this->postJson('/api/announcements/novedades-278-editor/read')->assertNotFound();
+        $this->postJson('/api/announcements/novedades-279-editor/read')->assertNotFound();
         $this->getJson('/api/announcements/guides')->assertJsonPath('data', $this->deliver); // la guía sí
         Sanctum::actingAs($this->admin);
         expect(collect($this->getJson('/api/users')->json('data.data'))->keyBy('names')['Nora']['announcement'])->toBeNull();
