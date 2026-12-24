@@ -201,10 +201,11 @@ class DecisionSettings
         'landing_test_win_pct' => [15, 1, 100],       // gana o pierde si la compra cambia 15 % o más
         // Paso 6c — cuántos encargos de landing proponen las reglas por día (uno por landing, lo más grave primero)
         'landing_proposals_max' => [3, 0, 20],
-        // La prueba de una referencia (PLAN-CALIDAD-DE-CREATIVOS, paso 11): probada con estos días activa y estas copias; a medias con una sola señal
-        'ref_days' => [30, 1, 365],
-        'ref_copies' => [5, 1, 1000],
-        'ref_views' => [500000, 1000, 1000000000],
+        // La prueba de una referencia (PLAN-CALIDAD-DE-CREATIVOS, paso 11; los números, del dueño, 24/12/2026): con estos días ya es un ganador; con estas
+        // copias además, un súper ganador; con estas vistas, vale la pena probarlo
+        'ref_days' => [20, 1, 365],
+        'ref_copies' => [3, 1, 1000],
+        'ref_views' => [100000, 1000, 1000000000],
         // Lo que se repite (paso 14): el mismo punto en estas piezas de sus últimas tantas; y las limpias seguidas que acortan su lista
         'piece_repeat' => [3, 2, 10],
         'piece_repeat_window' => [10, 3, 50],

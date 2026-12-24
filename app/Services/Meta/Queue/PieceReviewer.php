@@ -348,7 +348,8 @@ T;
     /** Los primeros 3 segundos de donde salió el hook. @return array<string, string> */
     private function hook(CreativePieceCheck $check): array
     {
-        $id = (int) ($check->answers['hook_reference_id'] ?? 0) ?: (int) ($check->answers['reference_id'] ?? 0);
+        // Una idea distinta no sigue el hook de su referencia: no se le pide que se parezca
+        $id = (int) ($check->answers['hook_reference_id'] ?? 0) ?: (($check->answers['source'] ?? null) === PieceIdea::SOURCE ? 0 : (int) ($check->answers['reference_id'] ?? 0));
         $file = $id ? CreativeReference::find($id)?->file : null;
 
         return $file !== null && $file->status === 'ready' && str_starts_with((string) $file->mime, 'video/') ? $this->measurer->with($file, fn (string $p) => $this->measurer->frames($p, 1, 3, 0, 3)) : [];

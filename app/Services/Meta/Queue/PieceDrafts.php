@@ -61,7 +61,7 @@ class PieceDrafts
      * Lo que eligió o escribió, sin entregar todavía. Solo llega lo que cambió. Quien llama ya comprobó que el encargo es suyo y
      * lo tiene tomado (EditorWork::saveDraft).
      *
-     * @param array{pieces?: list<array{id: int, style?: ?string, source?: ?string, reference_id?: ?int, hook_reference_id?: ?int, link?: ?string, points?: ?array, look?: ?array}>, notes?: ?string, concept?: ?string, angle?: ?string} $data
+     * @param array{pieces?: list<array{id: int, style?: ?string, source?: ?string, reference_id?: ?int, idea_why?: ?string, idea_reference_ids?: ?array, hook_reference_id?: ?int, funnel?: ?string, link?: ?string, points?: ?array, look?: ?array}>, notes?: ?string, concept?: ?string, angle?: ?string} $data
      */
     public static function save(CreativeBatch $batch, User $actor, array $data): void
     {
@@ -81,10 +81,16 @@ class PieceDrafts
             if (!in_array((int) $p['id'], $ids, true)) {
                 continue;
             }
+            // Para quién es no espera a la entrega: una BOFU le sale al líder ya, para que nadie la trabaje en vano
+            if (isset($p['funnel'])) {
+                PieceFunnel::mark($batch, $batch->pieces()->findOrFail((int) $p['id']), $actor, $p['funnel']);
+            }
             $source = $batch->iteratesId() ? null : ($p['source'] ?? null); // en una iteración la fija el sistema
             $change((int) $p['id'], [
                 'style' => isset(EditorRules::deliveryStyles()[(string) ($p['style'] ?? '')]) ? $p['style'] : null,
-                'source' => $source, 'reference_id' => $source === 'reference' ? ((int) ($p['reference_id'] ?? 0) ?: null) : null,
+                'source' => $source, 'reference_id' => $first = in_array($source, ['reference', PieceIdea::SOURCE], true) ? ((int) ($p['reference_id'] ?? 0) ?: null) : null,
+                'idea_why' => $source === PieceIdea::SOURCE ? PieceIdea::why($p['idea_why'] ?? null) : null,
+                'idea_reference_ids' => $source === PieceIdea::SOURCE ? PieceIdea::more($p['idea_reference_ids'] ?? null, $first) : [],
                 'hook_reference_id' => (int) ($p['hook_reference_id'] ?? 0) ?: null,
             ], (array_key_exists('link', $p) ? ['link' => trim((string) $p['link']) ?: null] : [])
                 + (array_key_exists('points', $p) && PieceChecks::ready() ? ['points' => PieceChecks::clean($p['points'])] : [])
@@ -127,7 +133,8 @@ class PieceDrafts
                 $row->fill($check + ['editor_id' => $actor?->id]);
             }
             $row?->fill(['link' => $r['link'], 'version' => $version, 'delivered_at' => now(),
-                'answers' => array_replace((array) $row->answers, ['style' => $r['style'], 'source' => $r['source'], 'reference_id' => $r['reference_id'], 'hook_reference_id' => $r['hook_reference_id'] ?? null])])->save();
+                'answers' => array_replace((array) $row->answers, ['style' => $r['style'], 'source' => $r['source'], 'reference_id' => $r['reference_id'], 'hook_reference_id' => $r['hook_reference_id'] ?? null,
+                    'idea_why' => $r['idea_why'] ?? null, 'idea_reference_ids' => $r['idea_reference_ids'] ?? []])])->save();
             if ($check !== null) {
                 PieceChecks::alert($row);
             }
@@ -161,6 +168,7 @@ class PieceDrafts
             return [$b->id => [
                 'pieces' => $rows[$b->id]->map(fn (CreativePieceCheck $c) => ['file' => $files[$c->stored_file_id] ?? null, 'link' => $c->link,
                     'style' => $c->answers['style'] ?? null, 'source' => $c->answers['source'] ?? null, 'reference_id' => $c->answers['reference_id'] ?? null,
+                    'idea_why' => $c->answers['idea_why'] ?? null, 'idea_reference_ids' => $c->answers['idea_reference_ids'] ?? [],
                     'hook_reference_id' => $c->answers['hook_reference_id'] ?? null, 'watch' => $watch[$c->id] ?? null]
                     + ($checklist ? ['points' => (int) $c->editor_id === (int) $who['id'] ? PieceChecks::clean($c->points) : [],
                         'look' => PieceLook::on() && (int) $c->editor_id === (int) $who['id'] ? PieceLook::clean($c->only(['aida', 'seen_pct', 'seen_by_hand'])) : null,

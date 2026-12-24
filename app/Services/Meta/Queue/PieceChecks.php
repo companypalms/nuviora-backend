@@ -78,7 +78,7 @@ final class PieceChecks
         $out = [];
         foreach (is_array($points) ? $points : [] as $key => $p) {
             $state = is_array($p) ? ($p['state'] ?? null) : null;
-            if (isset(PieceCatalog::NAMES[$key]) && $key !== PieceCatalog::ORIGIN && in_array($state, ['ok', 'note'], true)) {
+            if (isset(PieceCatalog::NAMES[$key]) && !in_array($key, [PieceCatalog::ORIGIN, PieceCatalog::STAGE], true) && in_array($state, ['ok', 'note'], true)) {
                 $out[$key] = $state === 'ok' ? ['state' => 'ok'] : ['state' => 'note', 'reason' => mb_substr(trim((string) ($p['reason'] ?? '')), 0, self::REASON_MAX)];
             }
         }
@@ -100,7 +100,7 @@ final class PieceChecks
      */
     public static function answered(array $groups, ?string $source, mixed $points): array
     {
-        $asked = array_filter(array_merge(...array_column($groups, 'points')), fn (array $p) => !$p['reference'] || $source !== 'own');
+        $asked = array_filter(array_merge(...array_column($groups, 'points')), fn (array $p) => !$p['reference'] || !in_array($source, ['own', PieceIdea::SOURCE], true));
         $given = array_intersect_key(self::clean($points), array_flip(array_column($asked, 'key')));
         $missing = count($asked) - count($given);
         if ($missing > 0) {
