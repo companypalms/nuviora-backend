@@ -69,6 +69,8 @@ class EditorQueueController extends Controller
             // Las BOFU que esperan su «sí»
             'bofu' => $leader ? PieceFunnel::waiting() : [],
             'late_alerts' => $leader ? \App\Services\Meta\Queue\PieceWatch::lateOf($user) : [],
+            // «Enséñale a la IA»: cuántos creativos van juzgados
+            'teach' => \App\Services\Meta\Queue\PieceWatch::teaching($who),
             'goal' => $leader ? EditorTeam::goal() : null,
             'me_today' => EditorTeam::ofMine($mine, $leader),
             'team' => $leader ? self::withSchedules($team, $user) : [],

@@ -283,3 +283,19 @@ it('el aviso del reseteo sale solo en sus días: a las agencias y, de las vended
     Carbon::setTestNow('2026-12-24 07:00:00');
     expect(Announcements::pending($this->zoom))->not->toContain('reseteo-inventario-agencia');
 });
+
+it('la tarea de enseñarle a la IA sale desde el lunes 28, una sola vez y solo al editor líder', function () {
+    DB::table('roles')->insert([['id' => 5, 'description' => 'Editor líder'], ['id' => 6, 'description' => 'Editor de video']]);
+    [$leader, $other, $editor] = [($this->make)('Lider', 5), ($this->make)('Lider2', 5), ($this->make)('Editor', 6)];
+    Carbon::setTestNow('2026-12-27 23:59:00');
+    expect(Announcements::pending($leader))->not->toContain('ensena-a-la-ia-lider');
+    Carbon::setTestNow('2026-12-28 00:00:00');
+    expect(Announcements::pending($leader)[0])->toBe('ensena-a-la-ia-lider');
+    foreach ([$editor, $this->admin, $this->seller, $this->pyp] as $user) {
+        expect(Announcements::pending($user))->not->toContain('ensena-a-la-ia-lider');
+    }
+    expect(Announcements::markRead($editor, 'ensena-a-la-ia-lider'))->toBeNull()->and(Announcements::markRead($leader, 'ensena-a-la-ia-lider'))->not->toBeNull();
+    expect(Announcements::pending($leader))->not->toContain('ensena-a-la-ia-lider')->and(Announcements::pending($other))->toContain('ensena-a-la-ia-lider');
+    Carbon::setTestNow('2027-01-05 00:00:00');
+    expect(Announcements::pending($other))->not->toContain('ensena-a-la-ia-lider');
+});
