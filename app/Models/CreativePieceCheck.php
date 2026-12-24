@@ -12,8 +12,8 @@ class CreativePieceCheck extends Model
 {
     protected $fillable = ['creative_batch_piece_id', 'stored_file_id', 'link', 'version', 'editor_id', 'kind', 'asked', 'points', 'answers', 'delivered_at',
         'reviewer_seen_pct', 'reviewer_seen_at', 'reviewer_seen_by_hand', 'aida', 'seen_pct', 'seen_by_hand', 'short', 'measure_status', 'measures', 'file_hash', 'measured_at',
-        'ai_status', 'ai_usage', 'ai_at'];
+        'ai_status', 'ai_usage', 'ai_at', 'ai_stage', 'ai_stage_data', 'ai_stage_answer', 'ai_stage_by', 'ai_stage_at'];
 
     protected $casts = ['answers' => 'array', 'asked' => 'array', 'points' => 'array', 'version' => 'integer', 'delivered_at' => 'datetime', 'reviewer_seen_at' => 'datetime', 'reviewer_seen_by_hand' => 'boolean',
-        'aida' => 'array', 'seen_by_hand' => 'boolean', 'short' => 'boolean', 'measures' => 'array', 'measured_at' => 'datetime', 'ai_usage' => 'array', 'ai_at' => 'datetime'];
+        'aida' => 'array', 'seen_by_hand' => 'boolean', 'short' => 'boolean', 'measures' => 'array', 'measured_at' => 'datetime', 'ai_usage' => 'array', 'ai_at' => 'datetime', 'ai_stage_data' => 'array', 'ai_stage_at' => 'datetime'];
 }

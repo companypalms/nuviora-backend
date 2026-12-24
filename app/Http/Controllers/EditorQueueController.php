@@ -252,13 +252,13 @@ class EditorQueueController extends Controller
         return response()->json(['saved' => true]);
     }
 
-    /** El líder dice si acepta una BOFU, o que la cambie, con su porqué. */
+    /** El líder dice si acepta una BOFU, o que la cambie, con su porqué; o que la IA se equivocó al verla. */
     public function bofu(Request $request, CreativeBatchPiece $piece)
     {
-        $data = $request->validate(['accept' => 'required|boolean', 'reason' => 'nullable|string|max:' . PieceFunnel::REASON_MAX]);
-        $p = PieceFunnel::answer($piece, $request->user(), (bool) $data['accept'], $data['reason'] ?? null);
+        $data = $request->validate(['accept' => 'required|boolean', 'wrong' => 'sometimes|boolean', 'reason' => 'nullable|string|max:' . PieceFunnel::REASON_MAX]);
+        $p = PieceFunnel::answer($piece, $request->user(), (bool) $data['accept'] && !($data['wrong'] ?? false), $data['reason'] ?? null, (bool) ($data['wrong'] ?? false));
 
-        return response()->json(['piece' => ['id' => $p->id] + PieceFunnel::show($p, PieceFunnel::names(collect([$p]))), 'bofu' => PieceFunnel::waiting()]);
+        return response()->json(['piece' => ['id' => $p->id] + PieceFunnel::show($p, PieceFunnel::names(collect([$p])), EditorRules::LEADER), 'bofu' => PieceFunnel::waiting()]);
     }
 
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)

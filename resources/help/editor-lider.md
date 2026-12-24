@@ -127,7 +127,8 @@
    link no abre". Se hace una sola vez por referencia. "No es verdad" devuelve la pieza.
 9. El botón de abajo siempre dice qué sigue, y si lo tocas te lleva ahí: "Decide lo grave", "Te falta ver 0:18", "Comprueba de dónde
    salió", "Está bien, siguiente pieza" y, al final, "Aprobar: a la banca" o "Devolver con 2 cambios".
-- En cada pieza lees para quién es: TOFU, MOFU o BOFU. Si es BOFU y no la contestaste, lo haces ahí mismo.
+- En cada pieza lees para quién es: TOFU, MOFU o BOFU. Si es BOFU y no la contestaste, lo haces ahí mismo. Si la IA ve otra cosa,
+  también lo lees ahí, con el segundo.
 - En una corrección, arriba sale "Lo que se pidió cambiar", con lo de antes al lado. Solo ves las piezas que cambiaron y las que no
   llegaste a ver completas.
 - Una pieza que ya viste completa no se te pide otra vez, aunque cierres la ventana.
@@ -153,7 +154,11 @@
 - "Sí, lo acepto": sigue con su trabajo. "No, que lo cambie": cuenta por qué (10 letras o más); el editor lo lee y elige otra.
 - Contesta pronto: así nadie trabaja en vano. Puedes cambiar tu respuesta mientras el creativo no esté aprobado.
 - Sin contestar no puedes aprobarlo. Si ya lo entregó y dices que no, se devuelve con tu porqué. No cuenta en contra del editor.
-- Si el creativo BOFU lo haces tú, lo decides tú.
+- A veces dice "C0161 parece BOFU": el editor dijo TOFU o MOFU, pero la IA vio otra cosa. Lees qué vio; toca el segundo y mira el
+  video ahí. Contesta "Sí, lo acepto", "No, que lo cambie" (el editor tiene que cambiar el video) o "La IA se equivocó" (queda como dijo
+  el editor). Terminar con "paga al recibir" no hace BOFU a un video: casi todos cierran así.
+- Si el creativo lo haces tú y tocas BOFU, te pregunta si estás seguro: lo que usualmente sirve es TOFU o MOFU. Si elegiste otra y la IA
+  lo ve BOFU, te pregunta lo mismo. Lo decides tú.
 
 ## Devolver una pieza
 1. Pausa el video donde está el problema.

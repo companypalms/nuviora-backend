@@ -49,6 +49,7 @@ class PieceDrafts
             // Otro archivo de la misma persona: se queda con lo que ya había contestado, menos haberlo visto completo
             $points = PieceChecks::ready() ? ['points' => (int) $now?->editor_id === (int) $actor->id ? PieceChecks::kept($now->points) : null] : [];
             $row->fill($points + ['stored_file_id' => $file->id, 'link' => null, 'editor_id' => $actor->id, 'kind' => StoredFileRules::type($file->mime)])->save();
+            PieceFunnel::replaced($piece);
 
             return $row;
         });

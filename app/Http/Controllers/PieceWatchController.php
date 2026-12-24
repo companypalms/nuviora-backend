@@ -10,6 +10,7 @@ use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\PieceDrafts;
 use App\Services\Meta\Queue\PieceMeasurer;
 use App\Services\Meta\Queue\PieceReviewer;
+use App\Services\Meta\Queue\PieceStage;
 use App\Services\Meta\Queue\PieceWatch;
 use Illuminate\Http\Request;
 
@@ -51,7 +52,7 @@ class PieceWatchController extends Controller
     {
         return response()->json([
             'alerts' => PieceWatch::stats(), 'judged' => PieceWatch::ready() ? PieceWatch::judged() : ['measured' => 0, 'ai' => 0], 'trial' => PieceWatch::TRIAL, 'cases' => PieceWatch::CASES,
-            'installed' => PieceMeasurer::installed(), 'voice' => PieceMeasurer::hearsVoice(), 'ai_problem' => PieceReviewer::problem(), 'ai_month' => PieceReviewer::month(),
+            'installed' => PieceMeasurer::installed(), 'voice' => PieceMeasurer::hearsVoice(), 'ai_problem' => PieceReviewer::problem(), 'ai_month' => PieceReviewer::month(), 'stage' => PieceStage::stats(),
             'files' => PieceWatch::ready() ? CreativePieceCheck::where('created_at', '>=', now()->subDays(30))->whereNotNull('measure_status')->selectRaw('measure_status, count(*) as n')->groupBy('measure_status')->pluck('n', 'measure_status') : [],
         ]);
     }

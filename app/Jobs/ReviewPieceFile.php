@@ -5,8 +5,10 @@ namespace App\Jobs;
 use App\Models\CreativePieceAlert;
 use App\Models\CreativePieceCheck;
 use App\Models\StoredFile;
+use App\Services\Meta\Queue\PieceFunnel;
 use App\Services\Meta\Queue\PieceMeasurer;
 use App\Services\Meta\Queue\PieceReviewer;
+use App\Services\Meta\Queue\PieceStage;
 use App\Services\Meta\Queue\PieceWatch;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -52,16 +54,20 @@ class ReviewPieceFile implements ShouldQueue
                 $check->forceFill(['file_hash' => $hash])->save();
                 $same = CreativePieceCheck::where('creative_batch_piece_id', $check->creative_batch_piece_id)->where('id', '!=', $check->id)->where('file_hash', $hash)->where('ai_status', 'done')->latest('id')->first();
                 if ($same !== null) {
+                    PieceStage::copy($same, $check);
                     $this->finish($check, 'done', ['same' => $same->id]);
                     foreach (CreativePieceAlert::where('check_id', $same->id)->where('origin', 'ai')->get() as $a) {
                         $a->replicate(['verdict', 'verdict_by', 'verdict_at'])->fill(['check_id' => $check->id])->save();
                     }
+                    PieceFunnel::seen($check);
 
                     return;
                 }
                 $found = $reviewer->review($check, $path);
+                PieceStage::save($check, $reviewer->stage); // antes de decir que terminó: quien pregunta ya lo encuentra
                 $this->finish($check, 'done', $reviewer->usage);
                 PieceWatch::record($check, $found, 'ai');
+                PieceFunnel::seen($check);
             });
         } catch (Throwable $e) {
             Log::warning("La IA no pudo mirar la revisión {$this->checkId}: " . $e->getMessage());
