@@ -62,7 +62,7 @@ class PieceWatchController extends Controller
     public function index()
     {
         return response()->json([
-            'alerts' => PieceWatch::stats(), 'judged' => PieceWatch::ready() ? PieceWatch::judged() : ['measured' => 0, 'ai' => 0, 'purpose' => 0], 'trial' => PieceWatch::TRIAL, 'cases' => PieceWatch::CASES,
+            'alerts' => PieceWatch::stats(), 'judged' => PieceWatch::ready() ? PieceWatch::judged() : ['measured' => 0, 'ai' => 0, 'purpose' => 0, 'compare' => 0], 'trial' => PieceWatch::TRIAL, 'cases' => PieceWatch::CASES,
             'installed' => PieceMeasurer::installed(), 'voice' => PieceMeasurer::hearsVoice(), 'ai_problem' => PieceReviewer::problem(), 'ai_month' => PieceReviewer::month(), 'stage' => PieceStage::stats(), 'purpose' => PiecePurpose::ready() ? PiecePurpose::stats() : null,
             'files' => PieceWatch::ready() ? CreativePieceCheck::where('created_at', '>=', now()->subDays(30))->whereNotNull('measure_status')->selectRaw('measure_status, count(*) as n')->groupBy('measure_status')->pluck('n', 'measure_status') : [],
         ]);

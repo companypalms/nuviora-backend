@@ -6,6 +6,7 @@ use App\Models\CreativeBatchPiece;
 use App\Models\CreativePieceCheck;
 use App\Models\StoredFile;
 use App\Services\Files\StoredFileRules;
+use App\Services\Meta\Queue\PieceAlertCatalog;
 use App\Services\Meta\Queue\PieceMeasurer;
 use App\Services\Meta\Queue\PiecePurpose;
 use App\Services\Meta\Queue\PieceReviewer;
@@ -67,6 +68,9 @@ class TryPiecePurpose extends Command
                 $this->line("{$p->code()} · {$plan['title']} · " . self::SAYS[$r['value']] . ($r['why'] ? ' · ' . implode(' ', $r['why']) : ''));
                 foreach ($r['points'] as $x) {
                     $this->line('        ' . ($x['ok'] === null ? '¿?' : ($x['ok'] ? 'sí' : 'NO')) . " · {$x['text']}" . ($x['from'] !== null ? " ({$x['from']} s)" : '') . ($x['evidence'] !== '' ? ": {$x['evidence']}" : ''));
+                }
+                foreach ($r['details'] as $x) {
+                    $this->line('        además · ' . PieceAlertCatalog::text($x['code'], $x['data']) . (($x['evidence'] ?? '') !== '' ? ": {$x['evidence']}" : ''));
                 }
             } catch (Throwable $e) {
                 $this->line("{$p->code()} · no se pudo: " . mb_substr($e->getMessage(), 0, 160));
