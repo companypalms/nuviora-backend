@@ -263,7 +263,8 @@ final class PieceFunnel
             // Lo que está en revisión se le dice al devolverlo; aquí, solo mientras lo está haciendo
             $editor = $was !== $state && !$wrong && $b->status !== 'review' ? User::whereNull('deactivated_at')->find($b->editor_id) : null;
             if ($editor !== null && (int) $editor->id !== (int) $actor->id) {
-                $message = self::code($p) . ($byAi ? ($accept ? ' se ve como BOFU, y tu líder la acepta así. Sigue.' : " se ve como BOFU, y tu líder prefiere que no. {$p->bofu_reason} Toca para cambiar el video.") : ($accept ? ': tu líder aceptó que sea BOFU. Sigue así.' : ": tu líder prefiere que no sea BOFU. {$p->bofu_reason} Toca para elegir otra."));
+                $why = $p->bofu_reason ? rtrim($p->bofu_reason, ' .') . '.' : '';
+                $message = self::code($p) . ($byAi ? ($accept ? ' se ve como BOFU, y tu líder la acepta así. Sigue.' : " se ve como BOFU, y tu líder prefiere que no. {$why} Toca para cambiar el video.") : ($accept ? ': tu líder aceptó que sea BOFU. Sigue así.' : ": tu líder prefiere que no sea BOFU. {$why} Toca para elegir otra."));
                 DB::afterCommit(fn () => self::tell([$editor], $accept ? 'bofu_yes' : 'bofu_no', $message, '/editor'));
             }
 
