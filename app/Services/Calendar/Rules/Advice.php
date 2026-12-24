@@ -87,7 +87,7 @@ final class Advice
     }
 
     /**
-     * De lo que más pesa a lo que menos: un pago atrasado; lo que tiene dinero o clientes esperando; lo atrasado; lo urgente; y lo
+     * De lo que más pesa a lo que menos: un pago atrasado; lo que tiene dinero o clientes esperando; lo atrasado; lo urgente; lo que eligió en su entrevista; y lo
      * demás en el orden de «Tu día». Lo que tiene hora más tarde y lo que dejó para «Más tarde» no van primero.
      */
     public static function ranked(array $items, int $now): array
@@ -101,12 +101,13 @@ final class Advice
     private static function tier(array $i, int $now): int
     {
         return match (true) {
-            $i['later'], $i['start'] !== null && $i['start'] > $now + DayPlan::SOON => 5,
+            $i['later'], $i['start'] !== null && $i['start'] > $now + DayPlan::SOON => 6,
             $i['late'] && $i['pay'] => 0,
             $i['pay'], $i['waiting'] => 1,
             $i['late'] => 2,
             $i['stage'] === 'urgent' => 3,
-            default => 4,
+            $i['chosen'] ?? false => 4,
+            default => 5,
         };
     }
 
@@ -116,6 +117,7 @@ final class Advice
             $i['late'] && $i['pay'] => 'Era del ' . Schedule::dayName($i['date']) . ' y es dinero que alguien espera.',
             $i['pay'] => 'Es un pago de hoy: alguien espera ese dinero.',
             $i['waiting'] => 'Hay dinero o clientes esperando por ti.',
+            ($i['chosen'] ?? false) && !$i['late'] => 'La elegiste en tu entrevista: si hoy solo terminas una, que sea esta.',
             default => $i['reason'],
         }];
     }
@@ -133,7 +135,7 @@ final class Advice
         $pick = $long[0];
         // Después de lo primero, si lo primero no tiene su hora
         $from = max($on['day_start'], $on['now'] + ($first['start'] === null ? $first['minutes'] : 0));
-        $start = DayHours::gap($items, $pick['minutes'], max($from, $pick['earliest'] ?? 0));
+        $start = DayHours::gap($items, $pick['minutes'], max($from, $pick['earliest'] ?? 0, $pick['after'] ?? 0));
 
         return ['id' => $pick['id'], 'title' => $pick['title'], 'minutes' => $pick['minutes'], 'start' => $start,
             'reason' => ($like($pick) ? 'Va con tu frase y es de lo más largo que tienes hoy. ' : 'Es de lo más largo que tienes hoy. ')

@@ -57,6 +57,8 @@ final class AiHealth
         'segunda_mirada_creativo' => 'revisión de los creativos',
         'que_automatizar' => 'qué automatizar',
         'consejos_del_dia' => 'los consejos de tu día',
+        'entrevista_tareas' => 'tu entrevista de la mañana',
+        'entrevista_metas' => 'tu entrevista de la mañana',
     ];
 
     private const HOST = 'api.openai.com';
