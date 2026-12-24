@@ -63,6 +63,9 @@ class PlanApproval
             $active = Warehouse::where('is_active', true)->where('id', '<>', $transit)->pluck('city_id', 'id');
             $note = "Plan de inventario #{$forecastId}";
             $summary = ['purchases' => [], 'transfers' => []];
+            // 24/12/2026: el día del pedido, un proveedor que tarda 1 día o menos (también el que no tiene plazo puesto) entrega
+            // hoy mismo: se le pregunta a qué hora la lleva. La mercancía tiene que dormir en el almacén antes del viaje
+            $today = SupplierAnswers::ready() && app(TripDays::class)->tripToOrderOn(now()->toDateString()) !== null;
 
             // ---- Compras (§90). .212: una compra por recibir por producto, con todas sus tallas, y un pedido por proveedor ----
             $createdBySku = []; // "producto|variante" => [purchase_id, receiving]
@@ -94,7 +97,7 @@ class PlanApproval
                     // .217: con el proveedor del plan, lo que tarda según el plan (también lo que tardó la última compra); con otro, el configurado
                     $planLead = (int) $supplierId === (int) $rec->supplier_id ? (json_decode((string) $rec->detail, true)['lead_time_days'] ?? null) : null;
                     $lead = (float) ($planLead ?? DB::table('supplier_products')->where('supplier_id', $supplierId)->where('product_id', $rec->product_id)->value('lead_time_days') ?? 1);
-                    $expected = $in['expected_at'] ?? now()->addDays(max(0, (int) ceil($lead)))->toDateString();
+                    $expected = $in['expected_at'] ?? now()->addDays($today && $lead <= 1 ? 0 : max(0, (int) ceil($lead)))->toDateString();
                     $wanted["{$supplierId}|{$rec->product_id}|{$receiving}|{$expected}"][] = ['rec' => $rec, 'qty' => $qty, 'cost' => $cost];
                 }
                 DB::table('forecast_purchase_recommendations')->where('id', $rec->id)->update([
@@ -133,7 +136,8 @@ class PlanApproval
                 $batches[$supplierId]['expected'] = max($batches[$supplierId]['expected'], $expected);
             }
             foreach ($batches as $b) {
-                DB::table('purchase_batches')->where('id', $b['id'])->update(['total_units' => $b['units'], 'total_usd' => round($b['usd'], 2), 'expected_at' => $b['expected']]);
+                DB::table('purchase_batches')->where('id', $b['id'])->update(['total_units' => $b['units'], 'total_usd' => round($b['usd'], 2), 'expected_at' => $b['expected']]
+                    + SupplierAnswers::tripColumn((string) $b['expected']));
             }
             $summary['batches'] = array_values(array_column($batches, 'id'));
 

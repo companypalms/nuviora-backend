@@ -186,11 +186,15 @@ try {
     // (metrics:report). Los viejos quedan en Finanzas › Reportes, y ahí se puede hacer uno a mano.
     // Schedule::command('finance:reports')->everyTenMinutes()->withoutOverlapping(30)->runInBackground();
     // Schedule::command('finance:reports --refresh')->dailyAt('04:15')->withoutOverlapping(90);
-    // Módulo 5 (entrega 4): autoevaluación de los planes que terminaron su horizonte (§98) y, si el Admin lo enciende, el
-    // plan automático la noche antes de un día de ruta (§66, §107; viene apagado)
+    // Módulo 5 (entrega 4): autoevaluación de los planes que terminaron su horizonte (§98)
     Schedule::command('replenishment:medir')->dailyAt('04:00')->withoutOverlapping(60); // .214: el plan se mide solo y los días de stock de todo el sistema
     Schedule::command('replenishment:evaluate')->dailyAt('05:00')->withoutOverlapping(60);
-    Schedule::command('replenishment:auto-plan')->dailyAt('21:00')->withoutOverlapping(30);
+    // Dueño, 24/12/2026: la mercancía de cada viaje se pide el día de trabajo anterior. Ese día, el plan sale solo a las 7:00 a. m.
+    // y el sistema avisa si algo va mal: quién no contestó, qué no tiene nadie y qué no llegó
+    Schedule::command('replenishment:auto-plan')->dailyAt('07:00')->withoutOverlapping(30);
+    foreach (['10:00', '12:00', '17:00'] as $at) {
+        Schedule::command('replenishment:order-day')->dailyAt($at)->withoutOverlapping(15);
+    }
 
 } catch (\Throwable $e) {
     // Fail silently if DB not ready

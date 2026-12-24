@@ -25,6 +25,7 @@ it('todo lo que se junta existe, y ninguna decisión se acumula (una de ayer no 
     expect(array_values(array_diff(array_keys(ReminderRules::RULES), array_keys(DayGroups::PARENTS))))->toEqualCanonicalizing([
         'rate', 'meta_analysis', 'reconciliation', 'sellers_pay', 'agencies_pay', 'editor_leader_pay', 'review_week', 'review_month', 'goals_month',
         'store_down', 'courier_campaign', 'abandoned_messages', 'ai_topic_brake', 'store_domain', 'store_permit',
+        'trip_order', // la mercancía del viaje se pide hoy, antes de que cierre el proveedor (dueño, 24/12/2026)
     ]);
 });
 

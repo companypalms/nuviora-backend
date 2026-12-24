@@ -407,6 +407,34 @@ class InventoryPurchases
             'terms', 'financial_account_id', 'warehouse_id', 'notes', 'landed_amount', 'landed_currency', 'landed_rate', 'landed_account_id', 'landed_note']));
     }
 
+    /**
+     * 24/12/2026: el proveedor avisó, antes de entregar, que tiene menos (Replenishment\SupplierAnswers): la compra por recibir
+     * baja a eso, al mismo costo por unidad. No mueve stock ni dinero. Lo esperado también baja: si entrega lo que dijo,
+     * «Cómo cumple» no se lo cuenta como incompleto.
+     *
+     * @param array<int, int> $variants talla => piezas
+     */
+    public function lowerPending(InventoryPurchase $purchase, int $quantity, array $variants, string $reason): InventoryPurchase
+    {
+        return DB::transaction(function () use ($purchase, $quantity, $variants, $reason) {
+            $purchase = InventoryPurchase::lockForUpdate()->findOrFail($purchase->id);
+            if (!$purchase->isPending() || $quantity < 1 || $quantity >= (int) $purchase->quantity) {
+                throw ValidationException::withMessages(['purchase' => 'Solo se baja una compra que todavía está por recibir.']);
+            }
+            $before = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
+            $part = $quantity / (int) $purchase->quantity;
+            $total = round($purchase->total_amount * $part, 2);
+            $usd = round($purchase->total_usd * $part, 2);
+            $purchase->update(['quantity' => $quantity, 'total_amount' => $total, 'total_usd' => $usd, 'expected_quantity' => $quantity,
+                'expected_total_amount' => $total, 'expected_total_usd' => $usd, 'expected_variants' => $variants ?: null]);
+            $after = $purchase->fresh(['supplier', 'product', 'warehouse'])->snapshot();
+            FinancialAuditLog::record('inventory_purchase_lowered', 'inventory_purchase', $purchase->id, $before, $after, $reason);
+            InventoryAuditLog::record('purchase_lowered', 'inventory_purchase', $purchase->id, $before, $after, $reason);
+
+            return $purchase->fresh(['supplier', 'product', 'warehouse']);
+        });
+    }
+
     /** Cancelar una compra que todavía no llegó (no hay nada que deshacer: no movió stock ni dinero). */
     public function cancel(InventoryPurchase $purchase, string $reason): InventoryPurchase
     {
