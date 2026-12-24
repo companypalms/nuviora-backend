@@ -28,6 +28,7 @@ class OrderCourierCost extends Model
         'reasons' => 'array',
         'read' => 'array',
         'replaced' => 'array', // las guías que tuvo antes ese pedido
+        'pay_skip' => 'array', // su pago no se registra solo, mientras no cambie (CourierAutoPay)
         'read_at' => 'datetime',
         'corrected_at' => 'datetime',
     ];

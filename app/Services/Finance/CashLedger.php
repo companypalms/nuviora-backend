@@ -372,7 +372,7 @@ class CashLedger
         $legs = [];
         if ($p && !$p->voided_at && $p->account && $this->counts($p->account, $p->paid_at->toDateString())) {
             $legs[] = $this->outLeg($p->account, $p->paid_at->toDateString(), $p->amount, $p->currency, (float) $p->rate, $p->amount_usd, Tx::COURIER_PAYMENT,
-                "Pago a {$p->company}: {$p->guides_count} " . ($p->guides_count === 1 ? 'guía' : 'guías') . ' del ' . $p->guide_day->format('j/n'));
+                "Pago a {$p->company}: {$p->guides_count} " . ($p->guides_count === 1 ? 'guía' : 'guías') . ' del ' . $p->guide_day->format('j/n') . ($p->automatic ? ' (lo registró el sistema)' : ''));
         }
         $this->apply('courier_payment', $id, $legs, $reason ?? 'El pago ya no dice de qué cuenta salió.');
     }
