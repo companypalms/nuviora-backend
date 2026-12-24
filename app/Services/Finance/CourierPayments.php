@@ -80,11 +80,11 @@ class CourierPayments
                 ->map(fn (Collection $list) => $this->group($list, $accounts->get($list->first()['company'])))->sort(fn ($a, $b) => $b['day'] <=> $a['day'] ?: $a['company'] <=> $b['company'])->values()->all(),
             'apart' => $guides->filter(fn ($g) => $g['apart'] && self::listed($g))->map(fn ($g) => ['company' => $g['company'], 'day' => $g['day'],
                 'order_id' => $g['order_id'], 'order' => $g['order'], 'guide_number' => $g['guide_number'], 'usd' => $g['usd'] / 100,
-                'ves' => $g['ves'] === null ? null : $g['ves'] / 100])->values()->all(),
+                'ves' => $g['ves'] === null ? null : $g['ves'] / 100, 'doubt' => $g['doubt']])->values()->all(),
             'held' => $guides->filter(fn ($g) => $g['stop'] !== null)->sortByDesc('day')->map(fn ($g) => [
                 'order_id' => $g['order_id'], 'order' => $g['order'], 'company' => $g['company'], 'day' => $g['day'],
                 'reading' => $g['stop'] === self::READING, 'text' => $g['text'] . ($g['not_ours'] ? self::NOT_OURS : ''),
-                'profit_usd' => $g['adds'] ? $g['usd'] / 100 : null,
+                'profit_usd' => $g['adds'] ? $g['usd'] / 100 : null, 'guide_number' => $g['guide_number'], 'apart' => $g['apart'], 'skip' => $g['skip'],
             ])->values()->all(),
             'changed' => $this->changed(),
             'auto' => $auto ? ['accounts' => $accounts->map(fn ($a) => $a ? array_diff_key($a, ['model' => 1]) : null)->all(),
@@ -116,7 +116,7 @@ class CourierPayments
     /** Los pagos vivos que ya no coinciden con sus guías. Solo mira los que tienen una guía tocada después de pagarla o un pedido que ya no es encomienda. */
     private function changed(): array
     {
-        $touched = CourierPayment::with(['account:id,name', 'lines'])->whereNull('voided_at')->whereExists(fn ($q) => $q->selectRaw('1')
+        $touched = CourierPayment::with(['account', 'lines'])->whereNull('voided_at')->whereExists(fn ($q) => $q->selectRaw('1')
             ->from('courier_payment_orders as l')->join('orders as o', 'o.id', '=', 'l.active_order_id')->leftJoin('order_courier_costs as c', 'c.order_id', '=', 'o.id')
             ->whereColumn('l.courier_payment_id', 'courier_payments.id')
             ->where(fn ($w) => $w->whereColumn('c.updated_at', '>=', 'courier_payments.created_at')->orWhere('o.courier_shipment', false)
@@ -134,7 +134,8 @@ class CourierPayments
             return ['id' => $p->id, 'company' => $p->company, 'day' => $p->guide_day->toDateString(), 'account' => $p->account?->name, 'currency' => $p->currency,
                 'amount' => $p->amount, 'amount_usd' => $p->amount_usd, 'now_amount' => $known && $now['amount'] !== null ? $now['amount'] / 100 : null,
                 'now_usd' => $known ? $now['usd'] / 100 : null, 'review' => $now['review'],
-                'alone' => in_array($p->company, $alone, true) && $this->adjustable($p, $now)];
+                'alone' => in_array($p->company, $alone, true) && $this->adjustable($p, $now),
+                'note' => $p->automatic && $known && $now['usd'] > 0 && !self::accountWorks($p) ? 'Su cuenta ya no sirve: actívala en «Cuentas de la empresa» o anula el pago.' : null];
         })->filter()->values()->all();
     }
 
@@ -221,10 +222,10 @@ class CourierPayments
     {
         self::assertReady();
         $p = CourierPayment::findOrFail($id);
-        $orderIds = $p->lines()->pluck('order_id')->all();
-        $this->locked($p->company, $orderIds, function () use ($id, $reason, $by, $orderIds) {
+        $lines = $p->lines()->get()->keyBy('order_id')->toBase();
+        $this->locked($p->company, $lines->keys()->all(), function () use ($id, $reason, $by, $lines) {
             $this->cancel($this->alive($id, 'reason'), $reason, $by);
-            CourierAutoPay::skip($orderIds, CourierAutoPay::VOIDED);
+            CourierAutoPay::skip($lines, CourierAutoPay::VOIDED);
         });
 
         return 'Pago anulado: el dinero vuelve a la caja y las guías quedan por registrar.'
@@ -235,14 +236,15 @@ class CourierPayments
     // Lo que hace solo cada madrugada (lo llama CourierAutoPay)
 
     /**
-     * Las guías por registrar de una empresa, con las que dijo que pagó aparte, y con su candado: si no son las que vio el dueño, no sigue.
+     * Las guías por registrar de una empresa, también las que pagó aparte y las que están por revisar (o sin empresa), con su candado: si no son las que vio el dueño, no sigue.
      *
      * @param ?list<int> $seen null = no hace falta mirarlas
      */
     public function withPending(string $company, ?array $seen, Closure $do): mixed
     {
         return $this->locked($company, $seen ?? [], function (array $orderIds) use ($company, $seen, $do) {
-            $list = $this->unpaid()->filter(fn ($g) => self::listed($g) && $g['company'] === $company);
+            $list = $this->unpaid()->filter(fn ($g) => $g['stop'] !== null ? in_array($g['company'], [$company, null], true)
+                : self::listed($g) && $g['company'] === $company);
             if ($seen !== null && $list->pluck('order_id')->sort()->values()->all() !== $orderIds) {
                 self::fail('order_ids', 'Las guías cambiaron mientras mirabas. Revísalas y guarda otra vez.');
             }
@@ -292,8 +294,22 @@ class CourierPayments
 
     private function adjustable(CourierPayment $p, array $now): bool
     {
-        return $p->automatic && !$now['reading'] && $now['review'] === [] && $now['amount'] !== null && self::moved($p, $now)
-            && $now['guides']->every(fn ($g) => ($g['doubt'] ?? null) === null);
+        if (!$p->automatic || $now['reading'] || $now['review'] !== [] || $now['amount'] === null || !self::moved($p, $now) || ($now['usd'] > 0 && !self::accountWorks($p))) {
+            return false;
+        }
+        // la guía que ya se pagó no se pone en duda; si ahora es otra, sí
+        $paid = $p->lines->pluck('guide_number', 'order_id');
+        $other = $now['guides']->filter(fn ($g) => $g['usd'] > 0 && $g['guide_number'] !== null && $g['guide_number'] !== $paid[$g['order_id']]);
+
+        return $other->isEmpty() || CourierAutoPay::doubts($other) === [];
+    }
+
+    /** Si de la cuenta de ese pago todavía puede salir dinero ese día. */
+    private static function accountWorks(CourierPayment $p): bool
+    {
+        $a = $p->account;
+
+        return $a !== null && $a->is_active && !$a->isAgencyCash() && $a->opening_date->lt($p->paid_at);
     }
 
     /**
@@ -349,6 +365,7 @@ class CourierPayments
             'rate' => $account->currency === 'VES' ? round($amount / $usd, 4) : null, 'amount_usd' => $usd / 100, 'paid_at' => $paidAt,
             'financial_account_id' => $account->id, 'recorded_by' => $by?->id,
         ] + ($automatic ? ['automatic' => true] : []));
+        CourierAutoPay::forget($list->pluck('order_id')->all()); // lo marcado antes ya no vale
         $keeps = CourierAutoPay::ready(); // su columna llega con la versión D
         foreach ($list as $g) {
             $payment->lines()->create(['order_id' => $g['order_id'], 'active_order_id' => $g['order_id'], 'guide_number' => $g['guide_number'], 'usd' => $g['usd'] / 100]
@@ -407,7 +424,10 @@ class CourierPayments
                 ->where('a.action', 'courier_guide')->where('a.created_at', '<', $start))
             ->orderBy('id')->get();
 
-        return $this->guides($orders);
+        $guides = $this->guides($orders);
+        $doubts = CourierAutoPay::ready() ? CourierAutoPay::doubts($guides->filter(fn ($g) => self::listed($g))) : [];
+
+        return $guides->map(fn ($g) => $g + ['doubt' => $doubts[$g['order_id']] ?? null]);
     }
 
     /**
@@ -453,10 +473,8 @@ class CourierPayments
     {
         $this->rates = $this->fees = [];
         $rows = OrderCourierCost::whereIn('order_id', $orders->pluck('id'))->get()->keyBy('order_id');
-        $guides = $orders->map(fn (Order $o) => $this->guide($o, $rows->get($o->id), $rateDay))->values()->toBase();
-        $doubts = CourierAutoPay::ready() ? CourierAutoPay::doubts($guides->whereNull('stop')) : [];
 
-        return $guides->map(fn ($g) => $g + ['doubt' => $doubts[$g['order_id']] ?? null]);
+        return $orders->map(fn (Order $o) => $this->guide($o, $rows->get($o->id), $rateDay))->values()->toBase();
     }
 
     /** Una guía: cuánto cobraron, de qué día es y, si no se puede pagar todavía, por qué. Los montos, en centavos. */

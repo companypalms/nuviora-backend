@@ -173,7 +173,7 @@ describe('pagar', function () {
             ->and(array_column($mrw['guides'], 'order_id'))->toBe([101, 102, 103])
             ->and([$zoom['usd'], $zoom['ves'], count($zoom['guides'])])->toBe([4, 800, 1])
             ->and($r['held'])->toBe([['order_id' => 105, 'order' => '#105', 'company' => 'MRW', 'day' => '2026-12-23', 'reading' => false,
-                'text' => 'La guía no muestra un precio que se pueda leer.', 'profit_usd' => 5]]);
+                'text' => 'La guía no muestra un precio que se pueda leer.', 'profit_usd' => 5, 'guide_number' => '5550105', 'apart' => false, 'skip' => null]]);
     });
 
     it('desde bolívares: un solo movimiento, con su texto desde que nace, y ningún gasto', function () {
@@ -465,7 +465,7 @@ describe('después de pagar', function () {
         CostosBase::numeros();
         expect((float) DB::table('order_financials')->sum('courier_cost'))->toBe(19.0)->and(pagoSaldo($this->caja))->toBe(-18.0)
             ->and(pagoVer()['changed'])->toBe([['id' => $id, 'company' => 'MRW', 'day' => '2026-12-23', 'account' => 'Caja USD', 'currency' => 'USD', 'amount' => 18,
-                'amount_usd' => 18, 'now_amount' => 19, 'now_usd' => 19, 'review' => [], 'alone' => false]]);
+                'amount_usd' => 18, 'now_amount' => 19, 'now_usd' => 19, 'review' => [], 'alone' => false, 'note' => null]]);
 
         $url = "/api/finance/courier-payments/{$id}/refresh";
         $this->postJson($url, ['expected_amount' => 18.5])->assertStatus(422)->assertJsonValidationErrors('expected_amount');
@@ -673,11 +673,16 @@ describe('el sistema', function () {
 // 23/12 y la madrugada, la del 24/12 a las 3:05.
 
 /** «Elegir cuenta»: con las guías que hay por registrar y las que se desmarcan. */
-function soloElegir(?int $cuenta, array $aparte = [], string $company = 'MRW', ?array $vistas = null)
+function soloElegir(?int $cuenta, array $aparte = [], string $company = 'MRW', ?array $vistas = null, array $otraVez = [])
 {
-    $vistas ??= collect(pagoVer()['groups'])->where('company', $company)->flatMap(fn ($g) => array_column($g['guides'], 'order_id'))->values()->all();
+    if ($vistas === null) { // lo que manda la ventana: las listas, las pagadas aparte y las que están por revisar
+        $ve = pagoVer();
+        $vistas = collect($ve['groups'])->where('company', $company)->flatMap(fn ($g) => array_column($g['guides'], 'order_id'))
+            ->merge(collect($ve['apart'])->where('company', $company)->pluck('order_id'))
+            ->merge(collect($ve['held'])->whereIn('company', [$company, null])->pluck('order_id'))->values()->all();
+    }
 
-    return test()->putJson('/api/finance/courier-payments/auto', ['company' => $company, 'financial_account_id' => $cuenta, 'order_ids' => $vistas, 'apart_ids' => $aparte]);
+    return test()->putJson('/api/finance/courier-payments/auto', ['company' => $company, 'financial_account_id' => $cuenta, 'order_ids' => $vistas, 'apart_ids' => $aparte, 'again_ids' => $otraVez]);
 }
 
 function soloMadrugada(string $cuando = '2026-12-24 03:05:00'): string
@@ -836,7 +841,7 @@ describe('se registra solo', function () {
         pagar()->assertCreated();
         $this->postJson('/api/finance/courier-payments/' . CourierPayment::sole()->id . '/void', ['reason' => 'x'])->assertOk()
             ->assertJsonPath('message', 'Pago anulado: el dinero vuelve a la caja y las guías quedan por registrar.');
-        soloElegir($this->banesco, [101, 102])->assertOk(); // la #103 la volvió a marcar
+        soloElegir($this->banesco, [101, 102], 'MRW', null, [103])->assertOk(); // la #103 la volvió a marcar
         soloMadrugada();
         expect(array_column(soloVivos(), 2))->toBe([1300.0])->and(CourierPaymentOrder::whereNotNull('active_order_id')->sole()->order_id)->toBe(103);
     });
@@ -846,7 +851,7 @@ describe('se registra solo', function () {
         soloElegir($this->banesco, [102])->assertOk();
         soloMadrugada();
         expect(array_column(soloVivos(), 2))->toBe([2600.0])->and(pagoVer()['groups'])->toBe([]) // sale de la lista
-            ->and(pagoVer()['apart'])->toBe([['company' => 'MRW', 'day' => '2026-12-23', 'order_id' => 102, 'order' => '#102', 'guide_number' => '5550102', 'usd' => 5, 'ves' => 1000]]);
+            ->and(pagoVer()['apart'])->toBe([['company' => 'MRW', 'day' => '2026-12-23', 'order_id' => 102, 'order' => '#102', 'guide_number' => '5550102', 'usd' => 5, 'ves' => 1000, 'doubt' => null]]);
         pagoCorregir(102, 1100, 'VES'); // la que ya pagó aparte no sale porque le corrijan el monto
         soloMadrugada('2026-12-25 03:05:00');
         expect(CourierPayment::count())->toBe(1);
@@ -972,8 +977,104 @@ describe('se registra solo', function () {
 
     it('solo el Admin elige la cuenta', function (string $rol) {
         Sanctum::actingAs(PedidosBase::rol($rol, null, 77));
-        $this->putJson('/api/finance/courier-payments/auto', ['company' => 'MRW', 'financial_account_id' => $this->banesco, 'order_ids' => [], 'apart_ids' => []])->assertForbidden();
+        $this->putJson('/api/finance/courier-payments/auto', ['company' => 'MRW', 'financial_account_id' => $this->banesco, 'order_ids' => [], 'apart_ids' => [], 'again_ids' => []])->assertForbidden();
     })->with(['Gerente', 'Master', 'Vendedor', 'Agencia']);
+
+    // Lo que encontró la revisión del 24/12/2026
+    it('cambiar de cuenta no vuelve a sacar lo anulado', function () {
+        pagoTres();
+        soloElegir($this->banesco)->assertOk();
+        soloMadrugada();
+        $this->postJson('/api/finance/courier-payments/' . CourierPayment::sole()->id . '/void', ['reason' => 'Lo pagué de otra'])->assertOk();
+        soloElegir($this->caja)->assertOk();
+        soloMadrugada('2026-12-25 03:05:00');
+        expect(soloVivos())->toBe([])->and(soloGuia(101)['skip'])->toBe('Se anuló su pago.');
+        soloElegir($this->caja, [], 'MRW', null, [101])->assertOk();
+        soloMadrugada('2026-12-26 03:05:00');
+        expect(array_column(soloVivos(), 2))->toBe([6.5]);
+    });
+
+    it('la foto nueva de la misma guía, sin número, no quita lo de aparte ni lo anulado', function (bool $anulada) {
+        $o = pagoPedido(101, pagoBs(1300, '5550101'));
+        soloElegir($this->banesco, $anulada ? [] : [101])->assertOk();
+        soloMadrugada();
+        if ($anulada) {
+            $this->postJson('/api/finance/courier-payments/' . CourierPayment::sole()->id . '/void', ['reason' => 'x'])->assertOk();
+        }
+        Carbon::setTestNow('2026-12-24 10:00:00');
+        pagoFoto($o, ['numero_guia' => null] + pagoBs(1300, '5550101'));
+        pagoCorregir(101, 1300, 'VES');
+        soloMadrugada('2026-12-25 03:05:00');
+        expect(soloVivos())->toBe([]);
+    })->with([false, true]);
+
+    it('desmarcada mientras le falta el número: al leerlo sigue aparte', function () {
+        pagoPedido(101, pagoBs(1300, '5550101'));
+        DB::table('order_courier_costs')->update(['guide_number' => null]);
+        soloElegir($this->banesco, [101])->assertOk();
+        DB::table('order_courier_costs')->update(['guide_number' => '5550101']);
+        soloMadrugada();
+        expect(soloVivos())->toBe([])->and(pagoVer()['apart'])->toHaveCount(1);
+    });
+
+    it('la de antes la pagó aparte y ahora tiene otra: no sale sola', function () {
+        $o = pagoPedido(101, pagoBs(1300, '5550101'));
+        soloElegir($this->banesco, [101])->assertOk();
+        Carbon::setTestNow('2026-12-24 10:00:00');
+        pagoFoto($o, pagoBs(1000, '5550199'));
+        pagoCorregir(101, 2300, 'VES');
+        soloMadrugada('2026-12-26 03:05:00');
+        expect(soloVivos())->toBe([])
+            ->and(soloGuia(101)['why'])->toBe('Dijiste que su guía anterior (5550101) la pagaste aparte: revisa que este monto no la traiga también.');
+    });
+
+    it('sin número de guía no sale sola', function () {
+        pagoPedido(101, pagoBs(1300, '5550101'));
+        pagoPedido(107, ['numero_guia' => null] + pagoBs(1300, '5550101'));
+        pagoCorregir(107, 1300, 'VES');
+        soloElegir($this->banesco)->assertOk();
+        soloMadrugada();
+        expect(array_column(soloVivos(), 2))->toBe([1300.0])->and(soloGuia(107)['why'])->toStartWith('No se leyó el número de su guía');
+    });
+
+    it('la que está por revisar también se puede desmarcar al elegir la cuenta', function () {
+        pagoPedido(105, PAGO_SIN_PRECIO);
+        soloElegir($this->banesco, [105])->assertOk();
+        expect(pagoDetenida(105)['apart'])->toBeTrue();
+        pagoCorregir(105, 900, 'VES');
+        soloMadrugada();
+        expect(soloVivos())->toBe([])->and(pagoVer()['groups'])->toBe([]);
+    });
+
+    it('si la cuenta de ese pago ya no sirve, no promete ajustarlo y lo dice', function () {
+        pagoTres();
+        soloElegir($this->banesco)->assertOk();
+        soloMadrugada();
+        soloElegir($this->caja)->assertOk();
+        DB::table('financial_accounts')->where('id', $this->banesco)->update(['is_active' => false]);
+        Carbon::setTestNow('2026-12-24 10:00:00');
+        pagoCorregir(101, 1400, 'VES');
+        expect(pagoVer()['changed'][0])->toMatchArray(['alone' => false, 'note' => 'Su cuenta ya no sirve: actívala en «Cuentas de la empresa» o anula el pago.'])
+            ->and(soloMadrugada('2026-12-25 03:05:00'))->toContain('Nada por registrar');
+    });
+
+    it('la guía era de otro pedido: la pagada queda en $0, y esa misma noche se ajusta y sale la buena', function () {
+        pagoTres();
+        soloElegir($this->banesco)->assertOk();
+        soloMadrugada();
+        Carbon::setTestNow('2026-12-24 10:00:00');
+        pagoPedido(107, pagoBs(1300, '5550101'));
+        pagoCorregir(107, 1300, 'VES');
+        pagoCorregir(101, 0);
+        soloMadrugada('2026-12-25 03:05:00');
+        expect(array_column(soloVivos(), 2))->toBe([2300.0, 1300.0])->and(pagoSaldo())->toBe(6400.0);
+    });
+
+    it('sin cuenta elegida ya manda la duda, para verla al elegir', function () {
+        pagoFoto(pagoPedido(101, pagoBs(1300, '5550102')), pagoBs(1000, '5550101'));
+        pagoPedido(102, pagoBs(1300, '5550102'));
+        expect(soloGuia(102))->toMatchArray(['why' => null, 'alone' => false])->and(soloGuia(102)['doubt'])->toContain('#101');
+    });
 
     it('sin su migración todo sigue a mano', function () {
         foreach (['courier_payments' => 'automatic', 'courier_payment_orders' => 'amount', 'order_courier_costs' => 'pay_skip'] as $tabla => $columna) {
@@ -983,7 +1084,7 @@ describe('se registra solo', function () {
         pagoTres();
         expect(pagoVer()['auto'])->toBeNull();
         pagar()->assertCreated();
-        $this->putJson('/api/finance/courier-payments/auto', ['company' => 'MRW', 'financial_account_id' => $this->banesco, 'order_ids' => [], 'apart_ids' => []])->assertStatus(422);
+        $this->putJson('/api/finance/courier-payments/auto', ['company' => 'MRW', 'financial_account_id' => $this->banesco, 'order_ids' => [], 'apart_ids' => [], 'again_ids' => []])->assertStatus(422);
         expect(soloMadrugada())->toContain('Nada por registrar');
         $this->postJson('/api/finance/courier-payments/' . CourierPayment::sole()->id . '/void', ['reason' => 'x'])->assertOk();
     });

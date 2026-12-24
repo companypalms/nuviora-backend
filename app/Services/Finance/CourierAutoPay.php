@@ -22,8 +22,8 @@ use Illuminate\Validation\ValidationException;
  * vez la cuenta de cada empresa; cada madrugada (finance:courier-pay) sale un pago por empresa y por día de las guías, hasta ayer.
  * - Sin cuenta elegida, todo sigue a mano. Quitarla lo apaga.
  * - Lo dudoso no sale solo (doubts): queda en la tarjeta con su motivo, para registrarlo a mano.
- * - Lo que se anuló tampoco, mientras no cambien la guía ni su monto. Lo que el dueño desmarcó («la pagué aparte») sale de la lista: no
- *   vuelve aunque se corrija su monto, solo si es otra guía (las dos, en pay_skip).
+ * - Lo que se anuló tampoco, mientras no cambien la guía ni su monto, aunque cambie de cuenta: solo si el dueño lo marca. Lo que desmarcó
+ *   («la pagué aparte») sale de la lista: no vuelve aunque se corrija su monto (las dos marcas, en pay_skip).
  * - Si se corrige una guía de un pago hecho por el sistema, la caja se ajusta sola esa noche. Los hechos a mano, no.
  * Las guías, las sumas y el candado son los de CourierPayments: aquí solo se decide qué sale solo.
  */
@@ -86,48 +86,69 @@ class CourierAutoPay
     // ---------------------------------------------------------------------------------------------------------------
     // Qué no sale solo
 
-    /** Lo que identifica lo que se cobró por una guía: si cambia, vuelve a salir sola. */
-    public static function mark(OrderCourierCost $row): array
-    {
-        return ['number' => $row->guide_number, 'currency' => $row->currency, 'amount' => $row->amount === null ? null : (int) round($row->amount * 100)];
-    }
-
     /** Si el dueño dijo que esa guía ya la pagó aparte: no está por registrar, ni sola ni a mano. */
     public static function apart(?OrderCourierCost $row): bool
     {
-        return ($row?->pay_skip['why'] ?? null) === self::APART && ($row->pay_skip['number'] ?? null) === $row->guide_number;
+        return ($row?->pay_skip['why'] ?? null) === self::APART && self::sameNumber($row);
     }
 
-    /** Por qué el dueño no quiere que salga sola (null = nada lo impide, o la guía ya cambió). */
+    /** Por qué no sale sola una guía cuyo pago se anuló (null = nada lo impide, o ya cambió la guía o su monto). */
     public static function skipped(?OrderCourierCost $row): ?string
     {
         $skip = $row?->pay_skip;
-        if (!$skip || $skip['why'] === self::APART) {
+        if (($skip['why'] ?? null) !== self::VOIDED || !self::sameNumber($row)) {
             return null;
         }
-        foreach (self::mark($row) as $key => $value) { // uno por uno: la base puede devolver las claves en otro orden
-            if (($skip[$key] ?? null) !== $value) {
-                return null;
-            }
-        }
+        $same = ($skip['amount'] ?? null) !== null ? $skip['amount'] === self::cents($row->amount) && ($skip['currency'] ?? null) === $row->currency
+            : ($skip['usd'] ?? null) === self::cents($row->amount_usd);
 
-        return 'Se anuló su pago.';
+        return $same ? 'Se anuló su pago.' : null;
     }
 
-    /** @param list<int> $orderIds */
-    public static function skip(array $orderIds, string $why): void
+    /** Si sigue siendo la guía que se marcó. Una foto nueva borra el número mientras se lee, y a veces no se lee: sin él, es la misma. */
+    private static function sameNumber(OrderCourierCost $row): bool
+    {
+        $marked = $row->pay_skip['number'] ?? null;
+
+        return $marked === null || $row->guide_number === null || $marked === $row->guide_number;
+    }
+
+    /** @param Collection<int, ?object> $orders por order_id, la línea del pago que se anula (null = la desmarcó el dueño) */
+    public static function skip(Collection $orders, string $why): void
     {
         if (!self::ready()) {
             return;
         }
-        foreach (OrderCourierCost::whereIn('order_id', $orderIds)->get() as $row) {
+        foreach (OrderCourierCost::whereIn('order_id', $orders->keys())->get() as $row) {
+            $paid = $orders[$row->order_id]; // si justo se está leyendo otra foto, la fila está vacía: vale lo que se pagó
             // sin updated_at: la guía no cambió, y con él los pagos se volverían a comparar
-            DB::table('order_courier_costs')->where('id', $row->id)->update(['pay_skip' => json_encode(self::mark($row) + ['why' => $why, 'at' => now()->toDateTimeString()])]);
+            DB::table('order_courier_costs')->where('id', $row->id)->update(['pay_skip' => json_encode(['why' => $why, 'number' => $row->guide_number ?? $paid?->guide_number,
+                'currency' => $row->currency, 'amount' => self::cents($row->amount), 'usd' => self::cents($row->amount_usd ?? $paid?->usd), 'at' => now()->toDateTimeString()])]);
         }
     }
 
+    /** @param list<int> $orderIds */
+    public static function forget(array $orderIds): void
+    {
+        if ($orderIds !== [] && self::ready()) {
+            DB::table('order_courier_costs')->whereIn('order_id', $orderIds)->whereNotNull('pay_skip')->update(['pay_skip' => null]);
+        }
+    }
+
+    private static function cents(?float $v): ?int
+    {
+        return $v === null ? null : (int) round($v * 100);
+    }
+
+    /** La guía de antes la pagó aparte y ahora tiene otra: lo que dice el pedido puede traer las dos. */
+    private static function halfPaid(?OrderCourierCost $row): ?string
+    {
+        return ($row?->pay_skip['why'] ?? null) === self::APART && !self::sameNumber($row)
+            ? "Dijiste que su guía anterior ({$row->pay_skip['number']}) la pagaste aparte: revisa que este monto no la traiga también." : null;
+    }
+
     /**
-     * Las guías que podrían ser el mismo cobro que otra (por order_id, el motivo). Su número:
+     * Las guías que podrían ser el mismo cobro que otra (por order_id, el motivo). La que no tiene número no se puede comparar. Su número:
      * - ya se pagó en otro pedido;
      * - también estuvo en otro pedido que después cambió de guía (pudo ser una foto equivocada);
      * - está en otro pedido, y este se corrigió a mano (o las dos se leyeron a la vez). El que quedó corregido a $0 ya está aclarado.
@@ -137,9 +158,10 @@ class CourierAutoPay
      */
     public static function doubts(Collection $guides): array
     {
-        $guides = $guides->filter(fn ($g) => ($g['guide_number'] ?? null) !== null);
+        $why = $guides->whereNull('guide_number')->mapWithKeys(fn ($g) => [$g['order_id'] => 'No se leyó el número de su guía: revisa que no esté también en otro pedido.'])->all();
+        $guides = $guides->whereNotNull('guide_number');
         if ($guides->isEmpty()) {
-            return [];
+            return $why;
         }
         $numbers = $guides->pluck('guide_number')->unique()->values()->all();
         $paid = DB::table('courier_payment_orders as l')->join('courier_payments as p', 'p.id', '=', 'l.courier_payment_id')->whereNotNull('l.active_order_id')
@@ -151,6 +173,10 @@ class CourierAutoPay
         $out = [];
         foreach ($guides as $g) {
             $mine = $rows->get($g['guide_number'])?->firstWhere('order_id', $g['order_id']);
+            if ($half = self::halfPaid($mine)) {
+                $why[$g['order_id']] = $half;
+                continue;
+            }
             $same = fn (?Collection $list, string $field = 'company') => ($list ?? collect())->first(fn ($x) => (int) $x->order_id !== $g['order_id']
                 && ($x->{$field} === null || $g['company'] === null || $x->{$field} === $g['company'])); // MRW y Zoom pueden repetir un número
             $twin = $same($rows->get($g['guide_number'])?->filter(fn ($r) => $mine?->corrected_at !== null
@@ -162,7 +188,7 @@ class CourierAutoPay
         }
         $names = DB::table('orders')->whereIn('id', array_column($out, 1))->pluck('name', 'id');
 
-        return array_map(fn ($x) => "Su guía {$x[0]} también está en el pedido " . ($names[$x[1]] ?? "#{$x[1]}") . ': revisa que no sea el mismo cobro.', $out);
+        return $why + array_map(fn ($x) => "Su guía {$x[0]} también está en el pedido " . ($names[$x[1]] ?? "#{$x[1]}") . ': revisa que no sea el mismo cobro.', $out);
     }
 
     /** Por qué esa guía, que está lista, no sale sola de esa cuenta (null = sale sola). */
@@ -179,32 +205,33 @@ class CourierAutoPay
     // Encender y apagar
 
     /**
-     * «Elegir cuenta», «Cambiar» y «Quitar». $seen son las guías que el dueño vio por registrar y $apart las que desmarcó.
+     * «Elegir cuenta», «Cambiar» y «Quitar». $seen son las guías que vio el dueño (también las que están por revisar), $apart las que
+     * desmarcó porque ya las pagó, y $again las de un pago anulado que marcó para que salgan otra vez.
      *
      * @param list<int> $seen
      * @param list<int> $apart
+     * @param list<int> $again
      */
-    public function choose(string $company, ?int $accountId, array $seen, array $apart, User $by): string
+    public function choose(string $company, ?int $accountId, array $seen, array $apart, array $again, User $by): string
     {
         if (!self::ready()) {
             throw ValidationException::withMessages(['company' => 'Todavía no se puede: falta actualizar la base de datos.']);
         }
 
-        return app(CourierPayments::class)->withPending($company, $accountId === null ? null : $seen, function (?Collection $list) use ($company, $accountId, $apart, $by) {
+        return app(CourierPayments::class)->withPending($company, $accountId === null ? null : $seen, function (?Collection $list) use ($company, $accountId, $apart, $again, $by) {
             $before = self::accountId($company);
             $account = $accountId === null ? null : FinancialAccount::find($accountId);
             if ($accountId !== null) {
                 if ($problem = self::problem($account)) {
                     throw ValidationException::withMessages(['financial_account_id' => $problem]);
                 }
-                self::skip(array_values(array_intersect($list->pluck('order_id')->all(), $apart)), self::APART);
-                // las que dejó marcadas salen solas, aunque antes las hubiera apartado o anulado
-                $back = $list->filter(fn ($g) => $g['apart'] || $g['skip'] !== null)->pluck('order_id')->diff($apart)->all();
-                DB::table('order_courier_costs')->whereIn('order_id', $back)->update(['pay_skip' => null]);
+                $ids = $list->pluck('order_id');
+                self::skip($ids->intersect($apart)->mapWithKeys(fn ($id) => [$id => null]), self::APART);
+                self::forget($list->where('apart', true)->pluck('order_id')->merge($ids->intersect($again))->diff($apart)->values()->all()); // las que volvió a marcar
             }
             Setting::set(self::ACCOUNT . $company, (string) ($accountId ?? 0));
             FinancialAuditLog::record('courier_auto_account', 'courier_payment', null, ['company' => $company, 'financial_account_id' => $before],
-                ['company' => $company, 'financial_account_id' => $accountId, 'apart' => $apart], null, $by->id);
+                ['company' => $company, 'financial_account_id' => $accountId, 'apart' => $apart, 'again' => $again], null, $by->id);
 
             return $account ? "Listo: cada madrugada, lo de {$company} sale solo de {$account->name}." : "Listo: lo de {$company} vuelve a registrarse a mano.";
         });

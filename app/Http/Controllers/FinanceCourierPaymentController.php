@@ -64,9 +64,12 @@ class FinanceCourierPaymentController extends Controller
             'order_ids.*' => 'required|integer|distinct',
             'apart_ids' => 'present|array|max:2000',
             'apart_ids.*' => 'required|integer|distinct',
+            'again_ids' => 'present|array|max:2000',
+            'again_ids.*' => 'required|integer|distinct',
         ]);
 
         return response()->json(['message' => $auto->choose($data['company'], $data['financial_account_id'] === null ? null : (int) $data['financial_account_id'],
-            array_map('intval', $data['order_ids']), array_map('intval', $data['apart_ids']), $request->user())]);
+            array_map('intval', $data['order_ids']), array_map('intval', $data['apart_ids']),
+            array_map('intval', $data['again_ids']), $request->user())]);
     }
 }
