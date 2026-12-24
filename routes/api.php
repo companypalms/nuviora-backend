@@ -1279,6 +1279,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // «Pagado a MRW y Zoom»: lo que se pagó por las guías de cada día sale de la caja, y la ganancia no cambia
         Route::get('/courier-payments', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'index']);
         Route::post('/courier-payments', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'store']);
+        Route::put('/courier-payments/auto', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'auto']);
         Route::post('/courier-payments/{payment}/refresh', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'refresh'])->whereNumber('payment');
         Route::post('/courier-payments/{payment}/void', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'void'])->whereNumber('payment');
         Route::post('/recurring-expenses/{recurring}/payments', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPay']);

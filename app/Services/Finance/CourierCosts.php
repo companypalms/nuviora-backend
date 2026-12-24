@@ -251,6 +251,9 @@ class CourierCosts
             if ($read['number'] !== null && $row->replaced) {
                 $row->replaced = self::withoutNumber($row->replaced, $read['number']) ?: null; // era una foto mejor de la misma guía
             }
+            if ($read['number'] !== null && $row->pay_skip && ($row->pay_skip['number'] ?? null) === null) {
+                $row->pay_skip = ['number' => $read['number']] + $row->pay_skip; // la marcó antes de que se leyera (CourierAutoPay)
+            }
             if ($row->corrected_at !== null) {
                 $row->save();
 
