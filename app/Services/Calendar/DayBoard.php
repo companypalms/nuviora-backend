@@ -224,6 +224,24 @@ class DayBoard
         return ['message' => 'Pasó al ' . Schedule::dayName($to) . '.' . $said, 'undo' => $undo];
     }
 
+    /**
+     * Pasa varias notas al mismo día («Puede esperar», de «Tu asistente»): todas o ninguna, y se deshacen juntas.
+     *
+     * @param list<array{item_key: string, due_date: string}> $items
+     */
+    public function moveDays(array $items, string $to, User $by, CarbonImmutable $now): array
+    {
+        $undo = $this->remember(array_column($items, 'item_key'), $by);
+        try {
+            $moved = DB::transaction(fn () => array_map(fn (array $i) => $this->moveDay($i['item_key'], $i['due_date'], $to, $by, $now), $items));
+        } finally {
+            Calendar::forgetToday();
+        }
+        $n = count($moved);
+
+        return ['message' => $n === 1 ? $moved[0]['message'] : "Pasé {$n} notas al " . Schedule::dayName($to) . '.', 'undo' => $undo];
+    }
+
     /** Las de un bloque: una u otra, o las dos a la vez. */
     public function choose(array $itemKeys, bool $either, User $by): string
     {

@@ -1141,6 +1141,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/hours/undo', [\App\Http\Controllers\CalendarController::class, 'undoHours']);
         Route::put('/blocks', [\App\Http\Controllers\CalendarController::class, 'saveBlock']);
         Route::put('/day', [\App\Http\Controllers\CalendarController::class, 'moveDay']);
+        // 24/12/2026 «Tu asistente»: la IA escribe la frase del día, su interruptor, y pasar varias notas de una vez
+        Route::post('/advice', [\App\Http\Controllers\CalendarController::class, 'writeAdvice'])->middleware('throttle:10,1');
+        Route::put('/advice-ai', [\App\Http\Controllers\CalendarController::class, 'saveAdviceAi']);
+        Route::put('/days', [\App\Http\Controllers\CalendarController::class, 'moveDays']);
         Route::put('/day-start', [\App\Http\Controllers\CalendarController::class, 'saveDayStart']);
         // .108: el reloj de cada tarea (empezar, pausar, +5 min, más tarde; "Hecho" es /marks)
         // 24/12/2026 «Qué automatizar»: qué dejaría de hacer el dueño y cómo (la IA, un sistema o una persona)
