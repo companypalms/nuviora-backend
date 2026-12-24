@@ -18,7 +18,7 @@ use App\Services\Calendar\Rules\Schedule;
 class CalendarNoteTool extends ChangeTool
 {
     private const REPEATS = ['no' => 'none', 'diario' => 'daily', 'semanal' => 'weekly', 'cada_n_dias' => 'every_days', 'mensual' => 'monthly',
-        'quincenal' => 'twice_monthly'];
+        'quincenal' => 'twice_monthly', 'mensual_dia_semana' => 'monthly_weekday'];
 
     public function __construct(private Calendar $calendar, private CalendarSettings $settings)
     {
@@ -45,10 +45,10 @@ class CalendarNoteTool extends ChangeTool
                 'hora' => ['type' => ['string', 'null'], 'description' => $this->hourHint()],
                 'tipo' => ['type' => 'string', 'enum' => ['tarea', 'pago'], 'description' => 'Un pago que cae domingo se adelanta al sábado; una tarea pasa al lunes.'],
                 // .129: todos los días, algunos días de la semana o cada cierto número de días
-                'repetir' => ['type' => 'string', 'enum' => array_keys(self::REPEATS), 'description' => 'no; diario (todos los días, de lunes a sábado); semanal (los días de "dias_semana", cada "cada" semanas); cada_n_dias (cada "cada" días); mensual; quincenal (el 15 y el último de cada mes).'],
+                'repetir' => ['type' => 'string', 'enum' => array_keys(self::REPEATS), 'description' => 'no; diario (todos los días, de lunes a sábado); semanal (los días de "dias_semana", cada "cada" semanas); cada_n_dias (cada "cada" días); mensual; quincenal (el 15 y el último de cada mes); mensual_dia_semana ("el primer jueves": el día en "dias_semana" y cuál en "cada", 5 = el último). De lunes a viernes es semanal con esos cinco días.'],
                 'dias_semana' => ['type' => ['array', 'null'], 'items' => ['type' => 'string', 'enum' => array_values(Schedule::WEEKDAYS)],
-                    'description' => 'Solo con semanal: los días ("los martes y jueves" → ["martes", "jueves"]); null = el día de la semana de la fecha.'],
-                'cada' => ['type' => ['integer', 'null'], 'description' => 'Con semanal: cada cuántas semanas (1 a 4; null = cada semana). Con cada_n_dias: cada cuántos días (2 a 60). Si no, null.'],
+                    'description' => 'Con semanal: los días ("los martes y jueves" → ["martes", "jueves"]); null = el día de la semana de la fecha. Con mensual_dia_semana: uno solo.'],
+                'cada' => ['type' => ['integer', 'null'], 'description' => 'Con semanal: cada cuántas semanas (1 a 4; null = cada semana). Con cada_n_dias: cada cuántos días (2 a 60). Con mensual_dia_semana: 1 a 4, o 5 = el último. Si no, null.'],
                 'hasta' => ['type' => ['string', 'null'], 'description' => 'AAAA-MM-DD: hasta cuándo se repite, o null (sin fin).'],
                 'detalles' => ['type' => ['string', 'null'], 'description' => 'Lo demás que haya que saber, o null.'],
                 // .107 "Tu día": el orden del día va por prioridad y la más corta primero
