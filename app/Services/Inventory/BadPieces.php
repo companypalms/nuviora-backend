@@ -36,8 +36,8 @@ use Illuminate\Validation\ValidationException;
  * exclusivamente si el almacén no quiere… me llega una notificación»): si el chofer dice que está buena o que no se la dieron, contesta
  * la agencia. De acuerdo, se resuelve solo; si no, le llega al dueño con lo que dijo cada uno, por qué, y las dos fotos.
  *
- * El dueño escribe la dirección del sitio. Sin ella, los viajes no llevan piezas malas y todo sigue como antes: las decide él en
- * «Piezas en la calle». El sistema nunca bota ni descuenta nada solo.
+ * El dueño escribe la dirección del sitio cuando la sepa (24/12/2026: «por el momento no importa»). Mientras tanto, el chofer también
+ * se las lleva y las guarda con él. Sin chofer ni dirección, todo sigue como antes: las decide el dueño. Nada se bota ni se descuenta solo.
  */
 class BadPieces
 {
@@ -74,8 +74,16 @@ class BadPieces
         return self::ready() ? Warehouse::where('code', self::WAREHOUSE_CODE)->first() : null;
     }
 
-    /** ¿El dueño ya dijo a dónde se llevan? */
+    /** ¿Las malas las mira el chofer? Sí, si hay uno (con dirección o sin ella). */
     public static function on(): bool
+    {
+        $place = self::place();
+
+        return $place !== null && (trim((string) $place->location) !== '' || DriverTrips::drivers()->isNotEmpty());
+    }
+
+    /** ¿Ya se sabe dónde se dejan? Si no, el chofer las guarda con él. */
+    public static function hasAddress(): bool
     {
         return trim((string) self::place()?->location) !== '';
     }
@@ -179,7 +187,7 @@ class BadPieces
             ->orWhere(fn ($w) => $w->where('state', BadPiece::ASKING)->whereNotNull('left_at')));
     }
 
-    /** ¿Este viaje termina en «Piezas malas»? (se armó con la dirección ya escrita) */
+    /** ¿Este viaje termina en «Piezas malas»? (se armó cuando ya había chofer: siempre, desde la .317) */
     public function placeStop(DriverTrip $trip): ?DriverTripStop
     {
         $place = self::place();
@@ -504,7 +512,7 @@ class BadPieces
     {
         $agencyId = CustodyCases::agencyOf($warehouseId);
         if ($agencyId === null || !self::on()) {
-            throw ValidationException::withMessages(['piece' => $agencyId === null ? 'Elige en qué agencia se recoge.' : 'Primero escribe a dónde se llevan.']);
+            throw ValidationException::withMessages(['piece' => $agencyId === null ? 'Elige en qué agencia se recoge.' : 'Primero crea la cuenta del chofer.']);
         }
         $bag = $this->add($warehouseId, $agencyId, 0, null);
         $bag->update(['note' => trim($note)]);
@@ -755,7 +763,7 @@ class BadPieces
                 $inv = $row();
             }
             if ($n < 0 && ((int) $inv->defective_stock < 1 || ($v && (int) $this->variants->locked($w, $p, $v)->defective_stock < 1))) {
-                throw ValidationException::withMessages(['piece' => 'Esa pieza ya no está en revisión ahí. Toca «Llamar».']);
+                throw ValidationException::withMessages(['piece' => 'Esa pieza ya no está en revisión ahí. Llama al dueño.']);
             }
             DB::table('inventories')->where('id', $inv->id)->update(['quantity' => $inv->quantity + $n, 'defective_stock' => $inv->defective_stock + $n, 'updated_at' => now()]);
             if ($v) {

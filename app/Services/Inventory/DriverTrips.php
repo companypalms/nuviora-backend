@@ -49,7 +49,7 @@ class DriverTrips
     /** Con menos piezas, el viaje no se paga (dueño, 23/12/2026): avisa, pero deja seguir. */
     public const MIN_PIECES = 30;
 
-    /** A quién llama el botón «Llamar»: {name, phone}. Lo escribe el dueño. */
+    /** A quién llama el botón «Llamar»: {name, phone}. Opcional: sin él no sale el botón, y el manual dice «Llama al dueño» (su número lo tiene el chofer). */
     public const SETTING_CALL = 'driver.call';
 
     /** La agencia que entrega contesta «¿Es así?» en estas horas; después, vale lo que dijo el chofer. */
@@ -226,9 +226,6 @@ class DriverTrips
         if (!self::drivers()->contains('id', $driverId)) {
             $fail('driver_id', 'Esa cuenta no es de un chofer activo.');
         }
-        if (self::call()['phone'] === '') { // su manual le dice «Toca Llamar» en casi todo: sin número, se queda solo en la calle
-            $fail('call', 'Primero escribe a quién llama el chofer si necesita ayuda.');
-        }
         $route = self::paths()[$routeId] ?? null;
         if (!$route) {
             $fail('route_id', 'Esa ruta no existe o está apagada.');
@@ -268,7 +265,7 @@ class DriverTrips
             foreach ($positions as $i) {
                 $stops[$i] = $trip->stops()->create(['position' => $i, 'warehouse_id' => $route['path'][$i]]);
             }
-            if (BadPieces::on()) { // la última parada: donde el dueño dijo que se dejan
+            if (BadPieces::on()) { // lo último: dejarlas donde dijo el dueño o, si todavía no lo dijo, guardarlas
                 $trip->stops()->create(['position' => self::BAD_POSITION, 'warehouse_id' => BadPieces::place()->id]);
             }
             foreach ($rows as $t) {
@@ -337,7 +334,7 @@ class DriverTrips
                     return $trip; // el mismo toque otra vez
                 }
                 if ($trip->status === DriverTrip::CANCELLED) {
-                    self::stop('Este viaje se canceló. Toca «Llamar».');
+                    self::stop('Este viaje se canceló. Llama al dueño.');
                 }
                 $sign = ['user_id' => $user->id, 'on_behalf' => $reason !== null, 'reason' => $reason, 'client_key' => $key, 'at' => $this->momentOf($trip, (int) ($d['ago'] ?? 0))];
                 if ($action === 'undo') {
@@ -382,7 +379,7 @@ class DriverTrips
             throw $e;
         } catch (\Exception $e) { // «Stock insuficiente…» y los demás avisos del inventario
             report($e);
-            self::stop('El sistema no deja sacar esas piezas. Toca «Llamar».');
+            self::stop('El sistema no deja sacar esas piezas. Llama al dueño.');
         }
         foreach ($after as $notice) {
             $notice();
@@ -712,8 +709,10 @@ class DriverTrips
         $path = $this->bad->storePhoto($photo, (string) $trip->id);
         $this->bad->drop($trip, $sign['at']);
         $stop->update(['done_at' => $sign['at'], 'bad_left' => $qty, 'bad_photo' => $path]);
-        $after[] = fn () => self::tellOwners($qty < $n ? 'Faltan piezas malas' : ($n === 1 ? 'Llegó 1 pieza mala' : "Llegaron {$n} piezas malas"),
-            $qty < $n ? "El chofer recogió {$n} y dejó {$qty}. Mira cuál falta en «Piezas en la calle»." : 'Cuando quieras, mira las fotos y bótalas en «Piezas en la calle». No hay apuro.', '/piezas-en-la-calle');
+        $kept = !BadPieces::hasAddress(); // todavía no hay dónde dejarlas: las guarda él
+        $after[] = fn () => self::tellOwners($qty < $n ? 'Faltan piezas malas' : ($kept ? 'El chofer guardó ' : ($n === 1 ? 'Llegó ' : 'Llegaron ')) . ($n === 1 ? '1 pieza mala' : "{$n} piezas malas"),
+            $qty < $n ? "El chofer recogió {$n} y " . ($kept ? 'tiene' : 'dejó') . " {$qty}. Mira cuál falta en «Piezas en la calle»."
+                : ($kept ? 'Las tiene con él hasta que digas dónde se dejan. No hay apuro.' : 'Cuando quieras, mira las fotos y bótalas en «Piezas en la calle». No hay apuro.'), '/piezas-en-la-calle');
 
         return ['quantity' => $qty, 'data' => ['carried' => $n]];
     }
@@ -723,7 +722,7 @@ class DriverTrips
     {
         $last = $trip->events()->whereNull('undone_at')->whereNotIn('action', self::NOT_STEPS)->reorder('id', 'desc')->first() ?? self::stop('No hay nada que deshacer.');
         $stop = $trip->stops()->find($last->stop_id);
-        $signed = 'La agencia ya contestó. Toca «Llamar».';
+        $signed = 'La agencia ya contestó. Llama al dueño.';
         switch ($last->action) {
             case 'arrive':
                 $this->bad->release((int) $trip->id, (int) $stop->id);
@@ -768,13 +767,13 @@ class DriverTrips
             case 'bad_keep':
                 $piece = BadPiece::lockForUpdate()->find((int) substr((string) $last->item, 4));
                 if (!$piece || !$this->bad->undo($piece, $last->action, (int) $sign['user_id'])) {
-                    self::stop('Esa pieza ya se decidió. Toca «Llamar».');
+                    self::stop('Esa pieza ya se decidió. Llama al dueño.');
                 }
                 $stop->update(['done_at' => null]);
                 break;
             case 'bad_drop':
                 if (!$this->canUndrop($trip)) {
-                    self::stop('Esas piezas ya se decidieron. Toca «Llamar».');
+                    self::stop('Esas piezas ya se decidieron. Llama al dueño.');
                 }
                 BadPiece::where('trip_id', $trip->id)->where('state', BadPiece::DELIVERED)->update(['state' => BadPiece::CARRIED, 'delivered_at' => null]);
                 $stop->update(['done_at' => null, 'bad_left' => null, 'bad_photo' => null]);
