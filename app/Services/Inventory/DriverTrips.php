@@ -932,7 +932,7 @@ class DriverTrips
     {
         $place = (string) DB::table('warehouses')->where('id', $piece->warehouse_id)->value('name');
         $agency = $piece->agency_why ? " La agencia: «{$piece->agency_why}»." : '';
-        self::tellOwners('El chofer y la agencia no están de acuerdo', "{$place}, {$this->badLabel($piece)}. El chofer: " . ($piece->driver_said === 'missing' ? 'no se la dieron.' : "está buena («{$piece->driver_why}»).")
+        self::tellOwners('El chofer y la agencia no están de acuerdo', "{$place}, {$this->badLabel($piece)}. El chofer: " . ($piece->driver_said === 'missing' ? 'no se la dieron.' : 'está buena' . ($piece->driver_why ? " («{$piece->driver_why}»)" : '') . '.')
             . "{$agency} Decídelo en «Piezas en la calle».", '/piezas-en-la-calle');
     }
 
