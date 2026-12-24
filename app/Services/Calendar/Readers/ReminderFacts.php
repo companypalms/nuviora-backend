@@ -257,6 +257,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // 24/12/2026: el día en que se pide la mercancía del viaje, solo lo que va mal (si falla, el recordatorio no sale)
+        try {
+            $facts['trip_order'] = app(\App\Services\Replenishment\SupplierAnswers::class)->problems();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .198 y .286: los pedidos pagados detenidos, sin stock o sin pasar a la agencia (si falla, el recordatorio no sale)
         try {
             $facts['sin_stock_paid'] = app(\App\Services\Orders\StaleSinStock::class)->paidWaiting();

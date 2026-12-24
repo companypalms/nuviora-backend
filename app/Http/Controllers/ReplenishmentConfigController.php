@@ -69,7 +69,8 @@ class ReplenishmentConfigController extends Controller
             'excess_multiplier' => 'sometimes|numeric',
             'dead_stock_days' => 'sometimes|integer',
             'trend_stable_pct' => 'sometimes|numeric',
-            'auto_plan_before_route' => 'sometimes|boolean',
+            'order_day_plan' => 'sometimes|boolean', // 24/12/2026: el plan de las 7:00 a. m. del día del pedido
+            'other_supplier_extra_pct' => 'sometimes|integer',
             'to_get_transfers' => 'sometimes|boolean', // ajuste del dueño 1 (15/12/2026): su «apagar»
             'confirm_proposed' => 'sometimes|boolean',
             'reason' => 'nullable|string|max:500',

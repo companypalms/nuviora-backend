@@ -92,7 +92,7 @@ final class Automation
             'you' => 'Solo los atrasos largos.',
         ],
         'compras' => [
-            'title' => 'Revisar el inventario bajo', 'rules' => ['inventory'], 'best' => 'sistema', 'left' => 3,
+            'title' => 'Revisar el inventario bajo', 'rules' => ['inventory', 'trip_order'], 'best' => 'sistema', 'left' => 3,
             'why' => 'El sistema ya sabe cuánto se vende y cuánto queda. Mirar producto por producto es repetir esa cuenta.',
             'ia' => 'Puede explicarte el plan, pero la cuenta la hace mejor el sistema.',
             'sistema' => 'El plan de compras ya calcula qué comprar y cuánto. Puede prepararse solo cada semana.',

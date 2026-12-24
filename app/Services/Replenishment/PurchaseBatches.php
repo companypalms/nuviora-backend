@@ -22,7 +22,7 @@ class PurchaseBatches
             ->get(['b.*', 's.name as supplier', 's.contact_name', 's.phone']);
         $purchases = DB::table('inventory_purchases as p')->join('products as pr', 'pr.id', '=', 'p.product_id')
             ->leftJoin('warehouses as w', 'w.id', '=', 'p.warehouse_id')->whereIn('p.purchase_batch_id', $batches->pluck('id'))->orderBy('p.id')
-            ->get(['p.id', 'p.purchase_batch_id', 'p.product_id', 'p.quantity', 'p.expected_variants', 'p.status', 'p.total_usd',
+            ->get(['p.*',
                 'pr.title', 'pr.showable_name', 'w.name as warehouse'])->groupBy('purchase_batch_id');
         $sizes = DB::table('product_variants')->whereIn('product_id', $purchases->flatten()->pluck('product_id')->unique())->pluck('title', 'id');
 
@@ -31,15 +31,24 @@ class PurchaseBatches
                 'purchase_id' => (int) $p->id, 'product' => $p->showable_name ?: $p->title, 'quantity' => (int) $p->quantity,
                 'sizes' => $this->sizes((array) json_decode((string) $p->expected_variants, true), $sizes),
                 'warehouse' => $p->warehouse, 'status' => $p->status, 'usd' => (float) $p->total_usd,
+                // 24/12/2026: qué contestó el proveedor (SupplierAnswers) y cuántas de cada talla, para «Tiene menos»
+                'answer' => $p->supplier_answer ?? null, 'hour' => $p->supplier_hour ?? null, 'expected_at' => $p->expected_at ? substr((string) $p->expected_at, 0, 10) : null,
+                'can_answer' => $p->status === InventoryPurchase::PENDING && empty($p->count_status),
+                'by_size' => $this->bySize((array) json_decode((string) $p->expected_variants, true), (int) $p->quantity, $sizes),
             ])->values()->all();
             $state = $this->state(array_column($items, 'status'));
-            $text = $this->text($b, $items);
+            // Primero se pregunta; cuando contestó todo, el mensaje es la confirmación (solo lo que sí tiene)
+            $live = array_values(array_filter($items, fn ($it) => $it['status'] !== InventoryPurchase::CANCELLED));
+            $answered = $live !== [] && !array_filter($live, fn ($it) => $it['answer'] === null);
+            $text = $answered || !SupplierAnswers::ready() ? $this->text($b, $live ?: $items)
+                : SupplierAnswers::askText((string) ($b->contact_name ?: $b->supplier), $live ?: $items, $b->trip_date, $b->expected_at);
 
             return [
                 'id' => (int) $b->id, 'supplier_id' => (int) $b->supplier_id, 'supplier' => $b->supplier, 'forecast_id' => $b->forecast_id ? (int) $b->forecast_id : null,
                 'created_at' => substr((string) $b->created_at, 0, 16), 'expected_at' => $b->expected_at, 'total_units' => (int) $b->total_units,
                 'total_usd' => (float) $b->total_usd, 'sent_at' => $b->sent_at ? substr((string) $b->sent_at, 0, 16) : null,
                 'state' => $state, 'state_text' => self::STATE_TEXT[$state], 'items' => $items, 'text' => $text,
+                'answered' => $answered, 'trip_date' => $b->trip_date ?? null, 'confirmed_at' => ($b->confirmed_at ?? null) ? substr((string) $b->confirmed_at, 0, 16) : null,
                 'whatsapp_url' => ($phone = self::waPhone($b->phone)) ? 'https://wa.me/' . $phone . '?text=' . rawurlencode($text) : null,
             ];
         })->all();
@@ -88,15 +97,30 @@ class PurchaseBatches
 
     /**
      * El texto del pedido para el proveedor: cada producto con sus tallas y el total (sin nombres de almacenes ni nada
-     * interno). "Hola Pedro, te hago este pedido: …"
+     * interno). "Hola Pedro, te confirmo este pedido: …"
      */
     public function text(object $batch, array $items): string
     {
         $lines = array_map(fn ($it) => '• ' . $it['product'] . ': ' . ($it['sizes'] !== '' ? "{$it['sizes']} ({$it['quantity']})" : $it['quantity']), $items);
         $name = trim((string) ($batch->contact_name ?: $batch->supplier));
 
-        return "Hola {$name}, te hago este pedido:\n" . implode("\n", $lines) . "\nTotal: {$batch->total_units} " . ((int) $batch->total_units === 1 ? 'pieza' : 'piezas')
+        return "Hola {$name}, te confirmo este pedido:\n" . implode("\n", $lines) . "\nTotal: {$batch->total_units} " . ((int) $batch->total_units === 1 ? 'pieza' : 'piezas')
             . ' · $' . number_format((float) $batch->total_usd, 2, ',', '.') . "\nPedido #{$batch->id}. ¡Gracias!";
+    }
+
+    /** 24/12/2026: el dueño tocó «Confirmar por WhatsApp», cuando el proveedor ya dijo qué tiene. */
+    public function markConfirmed(int $id): void
+    {
+        DB::table('purchase_batches')->where('id', $id)->whereNull('confirmed_at')->update(['confirmed_at' => now(), 'updated_at' => now()]);
+    }
+
+    /** @return list<array{variant_id:int, title:?string, quantity:int}> lo que no dice su talla, con variant_id 0 */
+    private function bySize(array $variants, int $total, $titles): array
+    {
+        $rest = $total - array_sum($variants);
+        $rows = array_map(fn ($v, $q) => ['variant_id' => (int) $v, 'title' => (string) ($titles[$v] ?? '?'), 'quantity' => (int) $q], array_keys($variants), $variants);
+
+        return $rest > 0 ? [...$rows, ['variant_id' => 0, 'title' => null, 'quantity' => $rest]] : $rows;
     }
 
     /** El número para wa.me: solo dígitos y con el código del país (un 0414… de Venezuela pasa a 58414…). */
