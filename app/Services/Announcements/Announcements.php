@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\Schema;
  * Si es para el repartidor, el operador logístico o el editor de landings: darles también 'api/announcements/*' en
  * App\Http\Middleware\RestrictLimitedRoles (hoy les da 403 y el aviso no saldría). El editor de video y el líder ya pasan.
  *
- * Las guías de los editores (GUIDES; PLAN-CALIDAD-DE-CREATIVOS, paso 3) usan la misma tabla: quién vio cada parada. No son
+ * Las guías de los editores y la del calendario del dueño (GUIDES; PLAN-CALIDAD-DE-CREATIVOS, paso 3) usan la misma tabla: quién vio cada parada. No son
  * avisos: no salen al entrar ni en la constancia de «Usuarios».
  */
 final class Announcements
@@ -89,6 +89,31 @@ final class Announcements
         'guia-revisar-avisos' => [EditorRules::LEADER],
         'guia-revisar-prueba' => [EditorRules::LEADER],
         'guia-revisar-boton' => [EditorRules::LEADER],
+        // El calendario del dueño (24/12/2026: «pop-ups que me vayan guiando con todas las nuevas funciones»)
+        'guia-dia-vistas' => ['Admin'],
+        'guia-dia-frase' => ['Admin'],
+        'guia-dia-anotar' => ['Admin'],
+        'guia-dia-ahora' => ['Admin'],
+        'guia-dia-acomodar' => ['Admin'],
+        'guia-dia-sin-hora' => ['Admin'],
+        'guia-dia-horas' => ['Admin'],
+        'guia-dia-automatizar' => ['Admin'],
+        'guia-dia-opciones' => ['Admin'],
+        'guia-dia-ayuda' => ['Admin'],
+        'guia-semana-dias' => ['Admin'],
+        'guia-semana-sin-hora' => ['Admin'],
+        'guia-semana-arrastrar' => ['Admin'],
+        'guia-semana-tocar' => ['Admin'],
+        'guia-semana-acomodar' => ['Admin'],
+        'guia-semana-flechas' => ['Admin'],
+        'guia-mes-dia' => ['Admin'],
+        'guia-mes-nota' => ['Admin'],
+        'guia-mes-colores' => ['Admin'],
+        'guia-tarea-hora' => ['Admin'],
+        'guia-tarea-dias' => ['Admin'],
+        'guia-tarea-minutos' => ['Admin'],
+        'guia-tarea-alarma' => ['Admin'],
+        'guia-nota-repetir' => ['Admin'],
     ];
 
     /** Las claves de avisos que le tocan a ese rol, en orden. */

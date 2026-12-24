@@ -130,10 +130,11 @@ final class DayHours
      * @param list<array> $items lo del día
      * @param list<string> $ids las que se mueven
      * @param bool $join si se suelta encima de otra, se juntan (false: la otra se corre)
+     * @param bool $room hacer sitio (la semana): también se corre la que ya había empezado y chocaba, y ninguna se junta
      * @return array{start: int, joined: ?string, waited: bool, changes: array<string, ?int>, pushed: list<string>, out: list<string>}
      *         changes: la hora nueva de las demás (null: quedó sin hora); pushed y out: sus títulos
      */
-    public static function place(array $items, array $ids, int $start, bool $join = true): array
+    public static function place(array $items, array $ids, int $start, bool $join = true, bool $room = false): array
     {
         $mine = array_values(array_filter($items, fn ($i) => in_array($i['id'], $ids, true)));
         $others = array_values(array_filter($items, fn ($i) => $i['open'] && !in_array($i['id'], $ids, true)));
@@ -145,7 +146,7 @@ final class DayHours
         $waited = $start < $earliest;
         $start = max($start, $earliest);
         $joined = null;
-        if ($join) {
+        if ($join && !$room) {
             foreach (self::blocks($others) as $b) {
                 if ($b['start'] <= $start && $start < $b['end'] && $b['start'] >= $earliest) {
                     $joined = $b['items'][0]['title'];
@@ -159,7 +160,8 @@ final class DayHours
         [$changes, $pushed, $out] = [[], [], []];
         $end = self::up($start + $length);
         foreach (self::blocks($others) as $b) {
-            if ($b['start'] < min($was, $start) || $b['end'] <= $start || ($join && $b['start'] < $start)) {
+            $before = !$room && ($b['start'] < min($was, $start) || ($join && $b['start'] < $start));
+            if ($before || $b['end'] <= $start) {
                 continue;
             }
             if ($b['start'] >= $end) {
