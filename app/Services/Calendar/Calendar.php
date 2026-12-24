@@ -11,6 +11,7 @@ use App\Models\CalendarTimer;
 use App\Models\RecurringExpense;
 use App\Models\User;
 use App\Services\Calendar\Readers\ReminderFacts;
+use App\Services\Calendar\Automation\TaskLog;
 use App\Services\Calendar\Rules\AgentDay;
 use App\Services\Calendar\Rules\DayGroups;
 use App\Services\Calendar\Rules\DayHours;
@@ -76,7 +77,7 @@ class Calendar
     /** Primero lo propio del día, después Meta Ads y los editores (.67) y al final la rutina de todos los días. */
     private const GROUP_ORDER = ['meta' => 1, 'daily' => 2];
 
-    public function __construct(private CalendarSettings $settings, private ReminderFacts $facts, private HourBook $book)
+    public function __construct(private CalendarSettings $settings, private ReminderFacts $facts, private HourBook $book, private TaskLog $log)
     {
     }
 
@@ -161,6 +162,8 @@ class Calendar
         $staged = fn (array $list, bool $late) => array_map(fn (array $i) => $i + ['stage' => DayPlan::stageOf($i, $late, self::closed($i) ? null : $clock)], $list);
         [$items, $overdue, $resolved] = [$staged($items, false), $staged($overdue, true), $staged($resolved, true)];
         $this->finishGroupTimers($items, $now);
+        // «Qué automatizar»: qué tareas salieron hoy por hacer y cuáles quedaron resueltas
+        rescue(fn () => $this->log->record(array_merge($items, $overdue, $resolved), $this->settings->rules(), $now)); // si falla, «Tu día» sigue
         $open = self::pendingOf($items);
         // .219: lo que no frena nada sale en el plan, pero no cuenta como pendiente (ni en la campanita, ni para la racha)
         $pending = count(array_filter($open, fn ($i) => !($i['optional'] ?? false)));
@@ -791,7 +794,7 @@ class Calendar
     }
 
     /** .108: cuánto sueles tardar en cada cosa (desde la 3.ª vez con el reloj), en minutos. */
-    private function usual(array $itemKeys): array
+    public function usual(array $itemKeys): array
     {
         if ($itemKeys === []) {
             return [];
@@ -918,6 +921,18 @@ class Calendar
         return CalendarItemPlan::whereIn('item_key', array_values(array_unique($itemKeys)))->get(['item_key', 'priority', 'minutes', 'rank', 'keep_late'])
             ->mapWithKeys(fn (CalendarItemPlan $p) => [$p->item_key => ['priority' => $p->priority, 'minutes' => $p->minutes, 'rank' => $p->rank, 'keep_late' => (bool) $p->keep_late]])
             ->all();
+    }
+
+    /** Los minutos de cada cosa: los que puso el dueño, o los de siempre. @return array<string, int> */
+    public function minutesFor(array $itemKeys): array
+    {
+        $plans = $this->plans(array_merge($itemKeys, [DayPlan::ALL_EXPENSES]));
+        $out = [];
+        foreach ($itemKeys as $key) {
+            $out[$key] = DayPlan::resolve($key, $plans[$key] ?? null, $plans[DayPlan::ALL_EXPENSES] ?? null)['minutes'];
+        }
+
+        return $out;
     }
 
     /** .107: a cada cosa, su prioridad, sus minutos y su lugar (lo del dueño, o lo de siempre). */
