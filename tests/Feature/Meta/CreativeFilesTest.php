@@ -1966,6 +1966,15 @@ describe('Las entregas con archivo', function () {
                         ($this->say)(['accept' => true])->assertStatus(422);
                     });
 
+                    it('si dijo que la IA se equivocó, con otro archivo no se le pregunta otra vez', function () {
+                        ($this->mark)('mofu');
+                        ($this->sees)('bofu');
+                        ($this->say)(['wrong' => true])->assertOk();
+                        $this->files[21] = ($this->send)(21, 10, 'video/mp4', 'nuevo');
+                        ($this->sees)('bofu');
+                        expect(($this->piece)()->bofu_state)->toBe('wrong')->and(($this->told)('bofu_ask', 12))->toHaveCount(1)->and(PieceFunnel::waiting())->toBe([])->and(PieceStage::stats())->toBe(['hits' => 0, 'wrong' => 1]);
+                    });
+
                     it('«No, que lo cambie» antes de entregar: pide otro archivo, y con uno nuevo se empieza de cero', function () {
                         ($this->mark)('mofu');
                         ($this->sees)('bofu');

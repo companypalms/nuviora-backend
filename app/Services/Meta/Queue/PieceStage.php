@@ -71,6 +71,15 @@ T;
         }
     }
 
+    /** Otro archivo de la misma pieza: si el líder ya dijo que la IA se equivocaba al verla BOFU, no se le pregunta otra vez. */
+    public static function inherit(CreativePieceCheck $check): void
+    {
+        $last = $check->ai_stage_answer === null ? CreativePieceCheck::where('creative_batch_piece_id', $check->creative_batch_piece_id)->where('id', '<', $check->id)->whereNotNull('ai_stage_answer')->latest('id')->first() : null;
+        if ($last?->ai_stage_answer === 'wrong') {
+            $check->forceFill($last->only(['ai_stage_answer', 'ai_stage_by', 'ai_stage_at']))->save();
+        }
+    }
+
     /** Lo que vio en el archivo que hoy tiene la pieza (o en ese); null si no lo miró o no está segura. */
     public static function of(CreativeBatch $b, CreativeBatchPiece $p, ?int $fileId = null): ?CreativePieceCheck
     {

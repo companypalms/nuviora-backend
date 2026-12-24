@@ -187,6 +187,7 @@ final class PieceFunnel
         if ($said === null || $said === 'bofu' || ((int) $p->bofu_check_id === (int) $ai->id && $p->bofu_state !== null)) {
             return; // todavía no lo dijo, ya lo dijo, o ya salió
         }
+        PieceStage::inherit($ai);
         $state = ['yes' => 'accepted', 'no' => 'rejected', 'wrong' => 'wrong'][$ai->ai_stage_answer] ?? 'pending';
         $p->forceFill(($state === 'accepted' ? ['funnel' => 'bofu'] : []) + ['bofu_state' => $state, 'bofu_by' => $state === 'pending' ? null : $ai->ai_stage_by, 'bofu_at' => $state === 'pending' ? null : $ai->ai_stage_at,
             'bofu_reason' => null] + self::check($ai->id))->save();
