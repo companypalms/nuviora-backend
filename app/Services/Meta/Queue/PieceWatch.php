@@ -112,7 +112,7 @@ final class PieceWatch
      * Guarda lo que se encontró en un archivo, y da por corregido lo que ya no sale.
      *
      * @param list<array{code: string, spans?: list<array{from: float, to: float}>, data?: array, evidence?: ?string}> $found
-     * @param string $origin measured, ai o purpose: lo que ya no sale se da por corregido solo dentro de lo suyo
+     * @param string $origin measured, ai, purpose o compare: lo que ya no sale se da por corregido solo dentro de lo suyo
      */
     public static function record(CreativePieceCheck $check, array $found, string $origin): void
     {
@@ -128,14 +128,19 @@ final class PieceWatch
         $found = array_values(array_filter($found, fn (array $f) => isset(PieceAlertCatalog::ALL[$f['code']])));
         usort($found, fn (array $a, array $b) => [$rank[$level($a['code'])], $order[$a['code']]] <=> [$rank[$level($b['code'])], $order[$b['code']]]);
         $graves = false;
+        $winner = array_intersect(array_column($found, 'code'), PieceWinner::RULES) !== [] ? PieceWinner::of($check) : null;
         foreach ($found as $f) {
             $show = self::show($f['code'], $settings, $switches);
             if ($show === 'off') {
                 continue;
             }
+            // Lo que el ganador también tiene no sale, ni le quita el lugar a otro aviso
+            $f += ['spans' => [], 'data' => []];
+            $left = $winner && in_array($f['code'], PieceWinner::RULES, true) ? PieceWinner::judge($f, $winner) : $f;
+            $f = $left ?? ['data' => $f['data'] + ['was' => $show, 'of' => $winner['of']]] + $f;
             $l = $level($f['code']);
-            $to = $show;
-            if ($show === 'all') {
+            $to = $left === null ? PieceWinner::SHOWN : $show;
+            if ($to === 'all') {
                 $fits = $l === 'grave' || ($count < (int) $switches['piece_alerts_max'] && ($l === 'red' || $amber < self::AMBER_MAX));
                 $to = $fits ? 'all' : 'extra';
                 $count += $fits ? 1 : 0;
@@ -143,9 +148,10 @@ final class PieceWatch
             }
             CreativePieceAlert::create(['check_id' => $check->id, 'code' => $f['code'], 'point' => PieceAlertCatalog::point($f['code'], (string) $check->kind), 'origin' => $origin, 'level' => $l,
                 'spans' => $f['spans'] ?? [], 'data' => $f['data'] ?? [], 'evidence' => isset($f['evidence']) ? mb_substr((string) $f['evidence'], 0, 500) : null, 'shown_to' => $to, 'late' => $late]);
-            $graves = $graves || ($l === 'grave' && $to !== 'leader');
+            $graves = $graves || ($l === 'grave' && in_array($to, ['all', 'extra'], true));
         }
         self::fixed($check, array_column($found, 'code'), $origin);
+        PieceWinner::start($check); // si todavía no se midió el ganador, se mide ahora
         if ($late && $graves) {
             self::backToOwner($check);
         }
@@ -171,11 +177,11 @@ final class PieceWatch
     /**
      * Lo que ve el editor de su archivo mientras lo prepara. Mirarlo deja anotado que vio esos avisos.
      *
-     * @return array{status: string, waiting: bool, shots: list<array>, seconds: ?float, ok: list<string>, alerts: list<array>, stage: ?array}
+     * @return array{status: string, waiting: bool, shots: list<array>, seconds: ?float, ok: list<string>, alerts: list<array>, stage: ?array, groups: list<array>, same: ?array}
      */
     public static function forEditor(?CreativePieceCheck $check): array
     {
-        $off = ['status' => 'off', 'waiting' => false, 'shots' => [], 'seconds' => null, 'ok' => [], 'alerts' => [], 'stage' => null];
+        $off = ['status' => 'off', 'waiting' => false, 'shots' => [], 'seconds' => null, 'ok' => [], 'alerts' => [], 'stage' => null, 'groups' => [], 'same' => null];
         if ($check === null || !self::ready()) {
             return $off;
         }
@@ -191,11 +197,40 @@ final class PieceWatch
         $m = $check->measure_status === 'done' ? (array) $check->measures : [];
         $clean = fn (string $point, array $codes) => $m !== [] && !isset($m['skip']) && array_diff($codes, $visible) === [] && $rows->where('point', $point)->isEmpty();
 
-        return ['stage' => $stage, 'status' => $looking || self::pending($check, $visible) ? 'pending' : ($check->measure_status === 'failed' || $check->measure_status === 'skipped' ? $check->measure_status : 'done'),
+        $quiet = CreativePieceAlert::where('check_id', $check->id)->where('shown_to', PieceWinner::SHOWN)->orderBy('id')->get()->filter(fn (CreativePieceAlert $a) => ($a->data['was'] ?? null) === 'all');
+        // Mientras se mide el ganador, un aviso se puede ir solo
+        $measuring = $rows->whereNull('editor_answer')->whereIn('code', PieceWinner::RULES)->isNotEmpty() && PieceWinner::measuring($check);
+
+        return ['stage' => $stage, 'groups' => self::groups($check, $rows, $visible), 'same' => PieceWinner::same($quiet), 'status' => $looking || $measuring || self::pending($check, $visible) ? 'pending' : ($check->measure_status === 'failed' || $check->measure_status === 'skipped' ? $check->measure_status : 'done'),
             'waiting' => ($looking && self::soon($check)) || self::waiting($check, $visible), 'shots' => in_array('toma_larga', $visible, true) && isset($m['cuts']) ? PieceMeasures::shots($m) : [], 'seconds' => $m['seconds'] ?? null,
             // Lo que se midió y está bien se marca solo
             'ok' => array_values(array_filter([$clean('ritmo', ['toma_larga']) ? 'ritmo' : null, $clean('voz', ['hueco_voz', 'sin_voz']) && ($m['audio']['vad'] ?? false) ? 'voz' : null])),
             'alerts' => $rows->map(fn (CreativePieceAlert $a) => self::line($a))->values()->all()];
+    }
+
+    /**
+     * Los dos grupos, y si están bien: se miraron y no salió nada. Lo que no se pudo mirar no se da por bueno.
+     *
+     * @param Collection<int, CreativePieceAlert> $rows todo lo que salió de ese archivo
+     * @param ?list<string> $visible solo estos avisos; null: todos
+     * @return list<array{key: string, name: string, ok: bool}>
+     */
+    private static function groups(CreativePieceCheck $check, Collection $rows, ?array $visible = null): array
+    {
+        $done = ['measured' => $check->measure_status === 'done', 'ai' => $check->ai_status === 'done', PiecePurpose::ORIGIN => $check->ai_purpose_status === 'done' && $check->ai_purpose !== 'unknown', PiecePurpose::COMPARE => $check->ai_purpose_status === 'done'];
+        // Una imagen no se mide, y lo que nunca se pidió no se espera
+        $asked = ['measured' => $check->measure_status !== null, 'ai' => $check->ai_status !== null, PiecePurpose::ORIGIN => $check->ai_purpose_status !== null, PiecePurpose::COMPARE => $check->ai_purpose_status !== null];
+        $out = [];
+        foreach (PieceAlertCatalog::GROUPS as $key => $name) {
+            $codes = array_filter($visible ?? array_keys(PieceAlertCatalog::ALL), fn (string $c) => PieceAlertCatalog::group($c) === $key);
+            $by = array_filter(array_unique(array_map(fn (string $c) => PieceAlertCatalog::ALL[$c]['by'], $codes)), fn (string $b) => $asked[$b]);
+            // Sin la IA que compara, no se puede decir que la referencia y el objetivo están bien
+            $enough = $visible !== null ? $by !== [] : ($key === 'edicion' ? $by !== [] : in_array(PiecePurpose::ORIGIN, $by, true));
+            $out[] = ['key' => $key, 'name' => $name, 'ok' => $enough && array_filter($by, fn (string $b) => !$done[$b]) === []
+                && $rows->filter(fn (CreativePieceAlert $a) => $a->code !== null && $a->shown_to !== PieceWinner::SHOWN && PieceAlertCatalog::group($a->code) === $key)->isEmpty()];
+        }
+
+        return $out;
     }
 
     /** @return Collection<int, CreativePieceAlert> */
@@ -209,7 +244,7 @@ final class PieceWatch
     {
         [$settings, $switches] = [self::settings(), (new DecisionSettings())->get()];
 
-        $on = ['measured' => $switches['piece_measure'], 'ai' => $switches['piece_ai'], PiecePurpose::ORIGIN => $switches['piece_ai'] && $switches['piece_ai_purpose']];
+        $on = ['measured' => $switches['piece_measure'], 'ai' => $switches['piece_ai'], PiecePurpose::ORIGIN => $purpose = $switches['piece_ai'] && $switches['piece_ai_purpose'], PiecePurpose::COMPARE => $purpose];
 
         return array_values(array_filter(array_keys($settings), fn (string $code) => self::show($code, $settings, $switches) === 'all' && $on[PieceAlertCatalog::ALL[$code]['by']]));
     }
@@ -220,7 +255,7 @@ final class PieceWatch
         $by = array_unique(array_map(fn (string $c) => PieceAlertCatalog::ALL[$c]['by'], $visible));
 
         return ($check->measure_status === 'pending' && in_array('measured', $by, true)) || ($check->ai_status === 'pending' && in_array('ai', $by, true))
-            || ($check->ai_purpose_status === 'pending' && in_array(PiecePurpose::ORIGIN, $by, true));
+            || ($check->ai_purpose_status === 'pending' && array_intersect([PiecePurpose::ORIGIN, PiecePurpose::COMPARE], $by) !== []);
     }
 
     private static function waiting(CreativePieceCheck $check, array $visible): bool
@@ -280,7 +315,7 @@ final class PieceWatch
     /** Lo que trae un aviso que salió solo, para quien revisa. */
     public static function extra(CreativePieceAlert $a): array
     {
-        return $a->code === null ? [] : ['code' => $a->code, 'text' => PieceAlertCatalog::text((string) $a->code, (array) $a->data), 'spans' => $a->spans ?? [], 'level' => $a->level,
+        return $a->code === null ? [] : ['code' => $a->code, 'group' => PieceAlertCatalog::group((string) $a->code), 'text' => PieceAlertCatalog::text((string) $a->code, (array) $a->data), 'spans' => $a->spans ?? [], 'level' => $a->level,
             'evidence' => $a->evidence, 'answer' => $a->editor_answer, 'cause' => self::CAUSES[$a->editor_cause ?? ''] ?? null, 'late' => (bool) $a->late, 'extra' => $a->shown_to === 'extra',
             'unchecked' => (bool) ($a->data['unchecked'] ?? false)];
     }
@@ -292,7 +327,7 @@ final class PieceWatch
             return;
         }
         $before = CreativePieceCheck::where('creative_batch_piece_id', $check->creative_batch_piece_id)->where('version', $check->version)->where('id', '!=', $check->id)->pluck('id');
-        foreach (['measured' => 'measure_status', 'ai' => 'ai_status', PiecePurpose::ORIGIN => 'ai_purpose_status'] as $origin => $status) {
+        foreach (['measured' => 'measure_status', 'ai' => 'ai_status', PiecePurpose::ORIGIN => 'ai_purpose_status', PiecePurpose::COMPARE => 'ai_purpose_status'] as $origin => $status) {
             if ($before->isEmpty() || $check->{$status} === 'done') {
                 continue;
             }
@@ -321,7 +356,7 @@ final class PieceWatch
     /** Un aviso, como lo lee quien hizo el archivo. */
     private static function line(CreativePieceAlert $a): array
     {
-        return ['id' => $a->id, 'code' => $a->code, 'point' => $a->point, 'level' => $a->level, 'text' => PieceAlertCatalog::text((string) $a->code, (array) $a->data),
+        return ['id' => $a->id, 'code' => $a->code, 'group' => PieceAlertCatalog::group((string) $a->code), 'point' => $a->point, 'level' => $a->level, 'text' => PieceAlertCatalog::text((string) $a->code, (array) $a->data),
             'do' => PieceAlertCatalog::ALL[$a->code]['do'], 'spans' => $a->spans ?? [], 'origin' => $a->origin, 'answer' => $a->editor_answer, 'cause' => $a->editor_cause, 'reason' => $a->editor_reason];
     }
 
@@ -389,34 +424,48 @@ final class PieceWatch
         $a->forceFill(['verdict' => $hit ? 'hit' : 'ai_wrong', 'verdict_by' => $actor->id, 'verdict_at' => now()])->save();
     }
 
-    /** Los videos ya juzgados de cada clase. @return array{measured: int, ai: int, purpose: int} */
+    /** Los videos ya juzgados de cada clase. @return array{measured: int, ai: int, purpose: int, compare: int} */
     public static function judged(): array
     {
         $rows = CreativePieceAlert::where('shown_to', 'leader')->whereNotNull('verdict')->get(['check_id', 'origin']);
 
-        return ['measured' => $rows->where('origin', 'measured')->unique('check_id')->count(), 'ai' => $rows->where('origin', 'ai')->unique('check_id')->count(), PiecePurpose::ORIGIN => PiecePurpose::judged()];
+        $of = fn (string $origin) => $rows->where('origin', $origin)->unique('check_id')->count();
+
+        return ['measured' => $of('measured'), 'ai' => $of('ai'), PiecePurpose::ORIGIN => PiecePurpose::judged(), PiecePurpose::COMPARE => $of(PiecePurpose::COMPARE)];
     }
 
     /**
      * Lo que está en prueba de cada archivo entregado, para que quien revisa diga si acertó. Con los primeros 30 videos ya no se pregunta.
      *
-     * @return callable(array): list<array> de una pieza de una entrega
+     * Con sus dos grupos y lo que está igual que en el ganador, para que no se mande a corregir.
+     *
+     * @return callable(array): ?array{alerts: list<array>, groups: list<array>, same: ?array} de una pieza de una entrega; null: no se miró nada
      */
     public static function trialOf(CreativeBatch $b): callable
     {
         if (!self::ready()) {
-            return fn () => [];
+            return fn () => null;
         }
-        $checks = CreativePieceCheck::whereIn('creative_batch_piece_id', $b->pieces->pluck('id'))->whereNotNull('stored_file_id')->get(['id', 'stored_file_id'])->keyBy('id');
-        $rows = $checks->isEmpty() ? collect() : CreativePieceAlert::whereIn('check_id', $checks->keys())->where('shown_to', 'leader')->where('origin', '!=', PiecePurpose::ORIGIN)->orderBy('id')->get(); // «No cumple» se juzga arriba, con lo que se pidió
-        if ($rows->isEmpty()) {
-            return fn () => [];
+        $checks = CreativePieceCheck::whereIn('creative_batch_piece_id', $b->pieces->pluck('id'))->whereNotNull('stored_file_id')->where(fn ($q) => $q->whereNotNull('measure_status')->orWhereNotNull('ai_status')->orWhereNotNull('ai_purpose_status'))
+            ->get(['id', 'stored_file_id', 'kind', 'measure_status', 'ai_status', 'ai_purpose_status', 'ai_purpose'])->keyBy('stored_file_id');
+        if ($checks->isEmpty()) {
+            return fn () => null;
         }
+        $all = CreativePieceAlert::whereIn('check_id', $checks->pluck('id'))->whereNotNull('code')->orderBy('id')->get()->groupBy('check_id');
         $done = self::judged();
-        $by = $rows->filter(fn (CreativePieceAlert $a) => $a->verdict !== null || $done[$a->origin] < self::TRIAL)->groupBy(fn (CreativePieceAlert $a) => (int) $checks[$a->check_id]->stored_file_id);
+        // «No cumple» se juzga arriba, con lo que se pidió
+        $asks = fn (CreativePieceAlert $a) => $a->shown_to === 'leader' && $a->origin !== PiecePurpose::ORIGIN && ($a->verdict !== null || $done[$a->origin] < self::TRIAL);
 
-        return fn (array $p) => ($by[(int) ($p['file_id'] ?? 0)] ?? collect())->map(fn (CreativePieceAlert $a) => ['id' => $a->id, 'text' => PieceAlertCatalog::text((string) $a->code, (array) $a->data),
-            'spans' => $a->spans ?? [], 'origin' => $a->origin, 'evidence' => $a->evidence, 'verdict' => $a->verdict])->values()->all();
+        return function (array $p) use ($checks, $all, $asks) {
+            $check = $checks[(int) ($p['file_id'] ?? 0)] ?? null;
+            if ($check === null) {
+                return null;
+            }
+            $rows = $all[$check->id] ?? collect();
+
+            return ['alerts' => $rows->filter($asks)->map(fn (CreativePieceAlert $a) => ['id' => $a->id, 'group' => PieceAlertCatalog::group((string) $a->code), 'text' => PieceAlertCatalog::text((string) $a->code, (array) $a->data),
+                'spans' => $a->spans ?? [], 'origin' => $a->origin, 'evidence' => $a->evidence, 'verdict' => $a->verdict])->values()->all(), 'groups' => self::groups($check, $rows), 'same' => PieceWinner::same($rows)];
+        };
     }
 
     /**

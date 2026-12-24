@@ -1199,17 +1199,18 @@ describe('Las entregas con archivo', function () {
                     expect(CreativePieceAlert::first())->code->toBe('toma_larga')->point->toBe('ritmo')->shown_to->toBe('leader')->late->toBeFalse()->and(($this->watch)()['alerts'])->toBe([])->and(($this->watch)(22))->toMatchArray(['waiting' => false, 'status' => 'off']);
                     ($this->hand)([($this->file)(21, $a), ($this->file)(22, $b)]); // b todavía se está midiendo: nadie espera
                     $p = ($this->fields)('Editor líder', 12)['deliveries'][0]['pieces'][0];
-                    expect($p['alerts'])->toBe([])->and($p['trial'][0])->toMatchArray(['text' => 'La misma toma dura 5 segundos. Lo máximo son 3', 'spans' => [['from' => 4, 'to' => 9]], 'verdict' => null]);
+                    expect($p['alerts'])->toBe([])->and($p['trial']['groups'])->toBe([['key' => 'edicion', 'name' => 'Edición', 'ok' => false], ['key' => 'objetivo', 'name' => 'Referencia y objetivo', 'ok' => false]])
+                        ->and($p['trial']['alerts'][0])->toMatchArray(['group' => 'edicion', 'text' => 'La misma toma dura 5 segundos. Lo máximo son 3', 'spans' => [['from' => 4, 'to' => 9]], 'verdict' => null]);
                     expect(($this->fields)()['deliveries'][0]['pieces'][0])->not->toHaveKeys(['trial', 'alerts']);
 
                     Sanctum::actingAs(User::find(10));
-                    $this->postJson("/api/editor/alerts/{$p['trial'][0]['id']}/judge", ['hit' => true])->assertStatus(403);
+                    $this->postJson("/api/editor/alerts/{$p['trial']['alerts'][0]['id']}/judge", ['hit' => true])->assertStatus(403);
                     Sanctum::actingAs(User::find(12));
-                    $this->postJson("/api/editor/alerts/{$p['trial'][0]['id']}/judge", ['hit' => true])->assertOk()->assertJson(['verdict' => 'hit']);
+                    $this->postJson("/api/editor/alerts/{$p['trial']['alerts'][0]['id']}/judge", ['hit' => true])->assertOk()->assertJson(['verdict' => 'hit']);
                     expect(collect(PieceWatch::stats())->firstWhere('code', 'toma_larga'))->toMatchArray(['hits' => 1, 'wrong' => 0, 'pct' => 100.0, 'show' => 'leader', 'advice' => null]);
                     (new EditorWork())->review(CreativeBatch::find(1), User::find(12), true, null, []);
                     $b = (new OwnerReview())->queue(User::find(1))['batches'][0];
-                    expect($b['mark']['key'])->toBe('sample')->and($b['review_delivery']['pieces'][0]['trial'])->toHaveCount(1);
+                    expect($b['mark']['key'])->toBe('sample')->and($b['review_delivery']['pieces'][0]['trial']['alerts'])->toHaveCount(1);
                 });
 
                 it('si se apagan los avisos, el que quedó sin contestar no frena la entrega', function () {
@@ -1453,7 +1454,7 @@ describe('Las entregas con archivo', function () {
                                 $say = fn (array $values) => ['points' => array_map(fn ($k) => ['key' => $k, 'value' => array_key_exists($k, $values) ? $values[$k] : 'yes', 'sure' => 0.9, 'from' => 1, 'to' => 2, 'evidence' => "Vio {$k}"],
                                     $r['text']['format']['schema']['properties']['points']['items']['properties']['key']['enum'])];
                                 $data = match ($name) {
-                                    'lectura_creativo' => ['about' => 'Una faja para la playa', 'format' => 'UGC', 'scenes' => [['from' => 0, 'to' => 3, 'seen' => 'Una mujer en la playa', 'text' => '']], 'close' => 'Pide la tuya'],
+                                    'lectura_creativo' => ['about' => 'Una faja para la playa', 'format' => 'UGC', 'scenes' => [['from' => 0, 'to' => 3, 'seen' => 'Una mujer en la playa', 'text' => '']], 'subtitles' => $this->subs ?? true, 'close' => 'Pide la tuya'],
                                     'proposito_creativo' => $say($this->points),
                                     'segundo_proposito_creativo' => $say($this->strong ?? $this->points),
                                     'revision_creativo' => ['alerts' => [], 'stage' => null],
@@ -1532,7 +1533,7 @@ describe('Las entregas con archivo', function () {
                             ($this->two)($a, $b);
                             $p = ($this->shown)();
                             expect($p['purpose'])->toMatchArray(['value' => 'no', 'ask' => true])->and($p['purpose']['points'][1])->toMatchArray(['ok' => false, 'text' => 'No ataca el ángulo de manera directa', 'from' => 1.0, 'evidence' => 'Vio angulo'])
-                                ->and($p['trial'])->toBe([])->and($p['alerts'])->toBe([]);
+                                ->and($p['trial']['alerts'])->toBe([])->and($p['alerts'])->toBe([]);
                             Sanctum::actingAs(User::find(10));
                             $this->postJson("/api/editor/piece-purpose/{$c->id}/judge", ['hit' => false])->assertForbidden();
                             Sanctum::actingAs(User::find(12));
@@ -1540,6 +1541,100 @@ describe('Las entregas con archivo', function () {
                             expect(\App\Services\Meta\Queue\PiecePurpose::stats())->toMatchArray(['hits' => 0, 'wrong' => 1])->and(PieceWatch::judged())->toMatchArray(['ai' => 0, 'purpose' => 1])
                                 ->and(collect(PieceWatch::stats())->firstWhere('code', 'no_cumple'))->toMatchArray(['wrong' => 1, 'by' => 'purpose']);
                             expect(($this->errors)(fn () => (new EditorWork())->review(CreativeBatch::find(1), User::find(12), true, null, [], [])))->toBe([]);
+                        });
+
+                        describe('Manda el ganador, y los dos grupos', function () {
+                            beforeEach(function () {
+                                foreach ([1, 2] as $_) {
+                                    (require database_path('migrations/2026_12_26_110000_add_measures_to_creative_file_readings.php'))->up(); // se puede correr dos veces
+                                }
+                                ($this->on)();
+                                (require database_path('migrations/2026_12_23_500000_add_proof_to_creative_references.php'))->up();
+                                DB::table('creative_references')->where('id', 7)->update(['origin' => 'library', 'started_on' => now()->subDays(40)->toDateString(), 'copies' => 5, 'proof_by' => 10, 'proof_at' => now(), 'verified' => null]);
+                                $this->winner = function (int $fileId, array $m) { // corre lo que mide al ganador
+                                    $this->measurer->m = $m;
+                                    Queue::assertPushed(\App\Jobs\MeasureWinner::class);
+                                    (new \App\Jobs\MeasureWinner(($this->check)($fileId)->id, (int) DB::table('creative_references')->where('id', 7)->value('file_id')))->handle($this->measurer);
+                                };
+                                $this->alert = fn (string $code) => CreativePieceAlert::where('code', $code)->first();
+                            });
+
+                            it('la misma toma larga que la referencia: el aviso se va, quien revisa lee por qué, y si cambia de referencia vuelve', function () {
+                                [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                                ($this->measure)($a->id, $this->long);
+                                Queue::assertNotPushed(\App\Jobs\MeasureWinner::class); // todavía no eligió referencia
+                                ($this->pick)(21, null);
+                                ($this->pick)(21, null);
+                                Queue::assertPushed(\App\Jobs\MeasureWinner::class, 1); // se mide una vez
+                                expect(($this->alert)('toma_larga')->shown_to)->toBe('leader');
+                                ($this->winner)($a->id, $this->long);
+                                expect(($this->alert)('toma_larga')->shown_to)->toBe('winner');
+                                ($this->two)($a, $b);
+                                $p = ($this->shown)();
+                                expect($p['trial'])->toMatchArray(['alerts' => [], 'same' => ['of' => 'reference', 'items' => ['una toma de 5 segundos']]])->and($p['alerts'])->toBe([])
+                                    ->and(json_encode(($this->shown)('Editor de video', 10)))->not->toContain('una toma de 5');
+                                // Dejó de ser un ganador: vuelve como estaba
+                                DB::table('creative_references')->where('id', 7)->update(['verified' => 'no']);
+                                \App\Services\Meta\Queue\PieceWinner::apply(($this->check)($a->id));
+                                expect(($this->alert)('toma_larga'))->shown_to->toBe('leader')->data->toEqual(['n' => 5, 'max' => 3]);
+                            });
+
+                            it('una referencia que no se sabe si vende no manda; ni una idea distinta', function () {
+                                DB::table('creative_references')->where('id', 7)->update(['started_on' => now()->subDays(3)->toDateString(), 'copies' => 1]);
+                                $a = ($this->send)(21);
+                                ($this->measure)($a->id, $this->long);
+                                ($this->pick)(21, null);
+                                Queue::assertNotPushed(\App\Jobs\MeasureWinner::class);
+                                expect(\App\Services\Meta\Queue\PieceWinner::source(($this->check)($a->id)))->toBeNull();
+                            });
+
+                            it('al editor: el aviso se va solo cuando se mide su referencia, y le dice que lo deje así', function () {
+                                ($this->show)('toma_larga');
+                                $a = ($this->send)(21);
+                                ($this->measure)($a->id, $this->long);
+                                expect(($this->watch)()['alerts'])->toHaveCount(1)->and(($this->watch)())->toMatchArray(['status' => 'done', 'same' => null]);
+                                ($this->pick)(21, null);
+                                expect(($this->watch)())->toMatchArray(['status' => 'pending', 'waiting' => false]); // se sigue preguntando, sin hacerlo esperar
+                                ($this->winner)($a->id, $this->long);
+                                expect(($this->watch)())->toMatchArray(['status' => 'done', 'alerts' => [], 'same' => ['of' => 'reference', 'items' => ['una toma de 5 segundos']]])
+                                    ->and(($this->watch)()['groups'][0])->toMatchArray(['key' => 'edicion', 'ok' => true]);
+                                // Ya medida, otro archivo con lo mismo ni siquiera llega a salir
+                                $b = ($this->send)(21, 10, 'video/mp4', 'otro');
+                                ($this->measure)($b->id, $this->long + ['black' => [[1.0, 2.0]]]);
+                                expect(array_column(($this->watch)()['alerts'], 'code'))->toBe([])->and(CreativePieceAlert::where('code', 'pantalla_parada')->value('shown_to'))->toBe('leader');
+                            });
+
+                            it('lo que se mira de paso no cambia si cumple: sale en ámbar, en su grupo y en prueba', function () {
+                                [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                                ($this->pick)(21, null);
+                                $this->points = ['otro_orden' => 'no'];
+                                $c = ($this->purpose)($a->id);
+                                expect($c->ai_purpose)->toBe('yes')->and(($this->calls)())->not->toContain('segundo_proposito_creativo')
+                                    ->and(($this->alert)('otro_orden'))->origin->toBe('compare')->level->toBe('amber')->shown_to->toBe('leader');
+                                ($this->two)($a, $b);
+                                $p = ($this->shown)();
+                                expect($p['purpose']['value'])->toBe('yes')->and($p['trial']['alerts'])->toHaveCount(1)
+                                    ->and($p['trial']['alerts'][0])->toMatchArray(['group' => 'objetivo', 'text' => 'Las escenas no van en el orden de la referencia', 'evidence' => 'Vio otro_orden']);
+                                Sanctum::actingAs(User::find(12));
+                                $this->postJson("/api/editor/alerts/{$p['trial']['alerts'][0]['id']}/judge", ['hit' => true])->assertOk();
+                                expect(PieceWatch::judged())->toMatchArray(['ai' => 0, 'purpose' => 0, 'compare' => 1]);
+                            });
+
+                            it('sin subtítulos, como la referencia: no sale; y los dos grupos dicen «Bien»', function () {
+                                $this->subs = false;
+                                [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                                ($this->measure)($a->id);
+                                $c = ($this->check)($a->id);
+                                $c->forceFill(['ai_status' => 'done'])->save();
+                                PieceWatch::record($c, [['code' => 'sin_subtitulos', 'spans' => [['from' => 3, 'to' => 9]]], ['code' => 'logo_ajeno', 'spans' => [['from' => 3, 'to' => 9]]]], 'ai');
+                                ($this->pick)(21, null);
+                                ($this->purpose)($a->id);
+                                expect(($this->alert)('sin_subtitulos')->shown_to)->toBe('winner')->and(($this->alert)('logo_ajeno')->shown_to)->toBe('leader');
+                                CreativePieceAlert::where('code', 'logo_ajeno')->delete();
+                                ($this->two)($a, $b);
+                                expect(($this->shown)()['trial'])->toMatchArray(['alerts' => [], 'same' => ['of' => 'reference', 'items' => ['sin subtítulos']]])
+                                    ->and(array_column(($this->shown)()['trial']['groups'], 'ok'))->toBe([true, true]);
+                            });
                         });
 
                         it('si el modelo más fuerte no está de acuerdo, no se dice que no cumple', function () {

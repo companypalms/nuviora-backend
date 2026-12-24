@@ -148,7 +148,7 @@ final class PieceChecks
         $by = [];
         if (self::ready()) {
             $checks = CreativePieceCheck::whereIn('creative_batch_piece_id', ($b instanceof CreativeBatch ? $b->pieces : $b->flatMap->pieces)->pluck('id'))->whereNotNull('delivered_at')->get()->keyBy('id');
-            foreach (CreativePieceAlert::whereIn('check_id', $checks->keys())->orderBy('id')->get()->where('shown_to', '!=', 'leader')->sortBy(fn ($a) => ['grave' => 0, 'red' => 1][$a->level] ?? 2) as $a) {
+            foreach (CreativePieceAlert::whereIn('check_id', $checks->keys())->orderBy('id')->get()->whereNotIn('shown_to', ['leader', PieceWinner::SHOWN])->sortBy(fn ($a) => ['grave' => 0, 'red' => 1][$a->level] ?? 2) as $a) {
                 $c = $checks[$a->check_id];
                 $by[$key($c->stored_file_id, $c->creative_batch_piece_id, $c->link)][$a->code ? "a{$a->id}" : $a->point] = ['id' => $a->id, 'point' => $a->point,
                     'label' => PieceCatalog::NAMES[$a->point] ?? $a->point, 'grave' => $a->level === 'grave', 'reason' => $a->editor_reason,

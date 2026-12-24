@@ -198,10 +198,10 @@ T;
     /** Solo se piden los avisos que se pueden comprobar con lo que se manda. @return list<string> */
     public static function codes(bool $video, array $asked, bool $photos, bool $hook, bool $voice): array
     {
-        $only = $video ? ['falta_aida', 'sin_subtitulos', 'subtitulo_mal', 'hook_distinto_ref', 'speech_flojo', 'toma_generica', 'puede_aburrir'] : ['no_se_lee'];
+        $only = $video ? ['falta_aida', 'voz_ajena', 'sin_subtitulos', 'subtitulo_mal', 'hook_distinto_ref', 'speech_flojo', 'toma_generica', 'puede_aburrir'] : ['no_se_lee'];
         $all = array_filter(PieceAlertCatalog::ALL, fn (array $d, string $c) => $d['by'] === 'ai' && !in_array($c, PieceAlertCatalog::HEARD, true)
             && (in_array($c, $only, true) || in_array($c, ['producto_distinto', 'logo_ajeno', 'texto_ajeno', 'monto', 'lo_que_no_es', 'no_es_el_formato', 'otro_angulo', 'fuera_de_ficha', 'deforme'], true)), ARRAY_FILTER_USE_BOTH);
-        $can = ['producto_distinto' => $photos, 'hook_distinto_ref' => $hook, 'sin_subtitulos' => $voice, 'subtitulo_mal' => $voice, 'speech_flojo' => $voice, 'no_es_el_formato' => $asked['format'] !== null,
+        $can = ['producto_distinto' => $photos, 'hook_distinto_ref' => $hook, 'voz_ajena' => $voice, 'sin_subtitulos' => $voice, 'subtitulo_mal' => $voice, 'speech_flojo' => $voice, 'no_es_el_formato' => $asked['format'] !== null,
             'lo_que_no_es' => $asked['not_this'], 'fuera_de_ficha' => $asked['info'], 'otro_angulo' => $asked['angle']];
 
         return array_values(array_filter(array_keys($all), fn (string $c) => $can[$c] ?? true));
@@ -214,6 +214,7 @@ T;
             'producto_distinto' => 'el producto que se muestra como el nuestro es otro modelo, forma o color que el de las fotos. No cuenta un producto de otros que se muestra para compararlo.',
             'logo_ajeno' => 'se ve el logo o la marca de agua de otra marca, tienda, creador o programa de edición.',
             'texto_ajeno' => 'hay un texto o subtítulo que quedó de otro video, en otro idioma o de otra marca.',
+            'voz_ajena' => 'la voz habla en otro idioma, o nombra otra marca, otra tienda u otro país como si fuera el nuestro.',
             'monto' => 'se lee o se dice un monto de dinero (un precio, un descuento en dólares o en bolívares).',
             'falta_aida' => 'el video no tiene interés (el problema o por qué importa), deseo (el producto y lo que logra) o llamado a comprar. Di cuál en "part". Da uno por cada parte que falte.',
             'lo_que_no_es' => 'dice o muestra algo que la ficha pone en «Lo que NO es».',

@@ -40,6 +40,16 @@ final class ReferenceProofs
         return $won('source_reference_id')->merge(HookSource::ready() ? $won('hook_reference_id') : [])->map(fn ($id) => (int) $id)->unique()->values()->all();
     }
 
+    /** ¿Se sabe que es un ganador? Ya ganó en Nuviora, o lo dicen sus días, sus copias o sus vistas, y nadie dijo que no es verdad. */
+    public static function wins(CreativeReference $r): bool
+    {
+        if (!self::ready() || $r->verified === 'no') {
+            return false;
+        }
+
+        return self::won([$r->id]) !== [] || ($r->proof_at !== null && ReferenceProof::assess(self::data($r), self::limits(), $r->proof_at->toDateString())['level'] !== 'red');
+    }
+
     /**
      * Lo que se ve de la prueba de cada una. Antes de comprobarla, el líder no ve ningún color: solo lo que dice el editor.
      * state: missing (nadie la ha probado), ready, blocked («No es verdad»); check: le toca comprobarla a quien mira.

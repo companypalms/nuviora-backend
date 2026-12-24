@@ -150,6 +150,10 @@
 - Tienes dos salidas:
   1. "Subir el video corregido". Corregirlo ahora no cuenta en contra.
   2. "Dejarlo así": elige "El aviso se equivocó" o "Es a propósito" y cuenta por qué en una línea. Tu líder lo lee y decide.
+- Los avisos vienen en dos grupos: "Edición" (cómo está hecho) y "Referencia y objetivo" (si se parece a tu referencia y hace lo que
+  se pidió). Cada uno dice "Bien" o cuántas cosas hay por mirar.
+- "Igual que en la referencia" o "Igual que en el original": por ejemplo, una toma de 5 segundos o sin música. El que ya funcionó lo
+  tiene igual, así que déjalo así. Esto vale cuando tu referencia tiene prueba de que es un ganador.
 - Si un aviso toca un punto de tu lista, ese punto espera a que lo contestes. Lo que se midió y está bien se marca solo.
 - "Sin avisos. La última palabra es tuya y de tu líder" quiere decir que no encontró nada. No es una aprobación: mira tu lista igual.
 - Si tarda, puedes entregar sin esperarlo. Si después sale algo, lo ve tu líder.
