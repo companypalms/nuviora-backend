@@ -10,11 +10,12 @@ use Illuminate\Database\Eloquent\Model;
  */
 class CourierPaymentOrder extends Model
 {
-    protected $fillable = ['courier_payment_id', 'order_id', 'active_order_id', 'guide_number', 'usd'];
+    protected $fillable = ['courier_payment_id', 'order_id', 'active_order_id', 'guide_number', 'usd', 'amount'];
 
     protected $casts = [
         'order_id' => 'integer',
         'active_order_id' => 'integer',
         'usd' => 'float',
+        'amount' => 'float', // en la moneda de la cuenta (vacío en los pagos de antes de la versión D)
     ];
 }
