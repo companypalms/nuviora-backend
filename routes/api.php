@@ -1131,6 +1131,14 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/move', [\App\Http\Controllers\CalendarController::class, 'move']);
         Route::post('/move/undo', [\App\Http\Controllers\CalendarController::class, 'undoMove']);
         Route::put('/phrase', [\App\Http\Controllers\CalendarController::class, 'savePhrase']);
+        // 24/12/2026: el día por horas (poner hora, acomodar, quitar, juntar, pasar de día y «Hoy empiezo a las…»)
+        Route::put('/hours', [\App\Http\Controllers\CalendarController::class, 'saveHours']);
+        Route::post('/hours/arrange', [\App\Http\Controllers\CalendarController::class, 'arrangeHours']);
+        Route::delete('/hours', [\App\Http\Controllers\CalendarController::class, 'arrangeHours']);
+        Route::post('/hours/undo', [\App\Http\Controllers\CalendarController::class, 'undoHours']);
+        Route::put('/blocks', [\App\Http\Controllers\CalendarController::class, 'saveBlock']);
+        Route::put('/day', [\App\Http\Controllers\CalendarController::class, 'moveDay']);
+        Route::put('/day-start', [\App\Http\Controllers\CalendarController::class, 'saveDayStart']);
         // .108: el reloj de cada tarea (empezar, pausar, +5 min, más tarde; "Hecho" es /marks)
         Route::post('/timer/{action}', [\App\Http\Controllers\CalendarController::class, 'timer'])->whereIn('action', ['start', 'pause', 'extend', 'later']);
         // .108 "Tu hora": la zona de las horas del calendario del dueño (lo demás del sistema sigue en la de Venezuela)

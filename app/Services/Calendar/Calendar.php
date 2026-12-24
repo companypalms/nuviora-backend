@@ -11,7 +11,9 @@ use App\Models\CalendarTimer;
 use App\Models\RecurringExpense;
 use App\Models\User;
 use App\Services\Calendar\Readers\ReminderFacts;
+use App\Services\Calendar\Rules\AgentDay;
 use App\Services\Calendar\Rules\DayGroups;
+use App\Services\Calendar\Rules\DayHours;
 use App\Services\Calendar\Rules\DayPlan;
 use App\Services\Calendar\Rules\ExpenseRules;
 use App\Services\Calendar\Rules\NoteRules;
@@ -42,6 +44,7 @@ use Illuminate\Validation\ValidationException;
  *   auto       si se tilda sola; mark: quién la marcó (source "auto": se tildó sola), cuándo y con qué nota
  *   priority   urgente | alta | normal | baja; minutes cuánto toma; rank el lugar que le puso el dueño arrastrando (.107, DayPlan)
  *   day_priority, day_rank   la prioridad y el lugar «solo hoy» (24/12/2026); stage en qué etapa del día quedó
+ *   start, alarm, hour_scope, earliest, freed_by   su hora en «Tu día» (24/12/2026, HourBook); time es la misma, "09:00"
  *   children   lo que va dentro de una línea que junta varias (24/12/2026, DayGroups): «Decisiones de hoy (3)»
  * Lo de hoy trae además (.108) el reloj de cada tarea (timers), cuánto sueles tardar (usual), lo hecho a tiempo y la racha
  * (score), y la hora del servidor (server_now) para que el reloj de la pantalla no se adelante ni se atrase.
@@ -73,7 +76,7 @@ class Calendar
     /** Primero lo propio del día, después Meta Ads y los editores (.67) y al final la rutina de todos los días. */
     private const GROUP_ORDER = ['meta' => 1, 'daily' => 2];
 
-    public function __construct(private CalendarSettings $settings, private ReminderFacts $facts)
+    public function __construct(private CalendarSettings $settings, private ReminderFacts $facts, private HourBook $book)
     {
     }
 
@@ -92,6 +95,9 @@ class Calendar
         foreach ($apart ? $all : $this->folded($all, $today) as $item) {
             $days[$item['date']][] = $item;
         }
+        if (!$apart) {
+            $days = array_map([$this->book, 'free'], $days);
+        }
         // .107: cada día en el orden en que se hace (lo atrasado sale en el de hoy, con today())
         $plans = [];
         foreach ($days as $date => $items) {
@@ -108,6 +114,10 @@ class Calendar
             'zone' => $this->settings->zone(),
             // ajuste del 15/12/2026: los feriados de ese rango (la pantalla dice «Feriado: no se trabaja.»)
             'holidays' => self::holidaysBetween($from->toDateString(), $to->toDateString()),
+            // 24/12/2026, el día por horas: lo programado de la IA cada día, y los bloques en que se hace una u otra
+            'agent' => array_map(fn (string $date) => $this->agentOf($date, $days[$date]), array_combine(array_keys($days), array_keys($days))),
+            'choices' => array_keys($this->book->choices()),
+            'day_start' => $this->settings->dayStart(),
         ];
     }
 
@@ -143,6 +153,9 @@ class Calendar
         $today = $now->startOfDay();
         $items = $this->folded($this->withStatus($this->occurrences($today, $today, $now), $today->toDateString()), $today->toDateString());
         [$overdue, $resolved] = $this->pastOpen($now, $items);
+        // «Una u otra»: lo atrasado que se hace hoy también puede ir en un bloque con lo de hoy
+        $freed = $this->book->free(array_merge($items, $overdue));
+        [$items, $overdue] = [array_slice($freed, 0, count($items)), array_slice($freed, count($items))];
         // 24/12/2026: en qué etapa quedó cada una (la pantalla cuenta con esto lo hecho de cada etapa)
         $clock = $this->clock($now);
         $staged = fn (array $list, bool $late) => array_map(fn (array $i) => $i + ['stage' => DayPlan::stageOf($i, $late, self::closed($i) ? null : $clock)], $list);
@@ -156,6 +169,7 @@ class Calendar
         $timers = $this->timersOf(array_merge($items, $overdue, $resolved));
         $later = fn (array $i) => $i + ['later' => $timers[self::planKeyOf($i)]['later_at'] ?? null];
         $score = $this->score($items, $overdue, $now);
+        $plan = DayPlan::order(array_map($later, $open), array_map($later, $overdue), $clock);
 
         return [
             'date' => $today->toDateString(),
@@ -169,7 +183,12 @@ class Calendar
             'text' => self::summary($pending, count($overdue)),
             // .107 "Tu día": en qué orden se hace (por etapas) y cuántos minutos de trabajo faltan
             // .108: "ya es la hora" en la hora del dueño (sus notas tienen la hora de su zona)
-            'plan' => DayPlan::order(array_map($later, $open), array_map($later, $overdue), $clock),
+            'plan' => $plan,
+            // 24/12/2026: la de ahora (la que tiene el reloj, la de este bloque de horas o la primera del plan)
+            'focus' => $this->focus(array_merge($overdue, $open), $timers, $plan, $now),
+            'agent' => $this->agentOf($today->toDateString(), array_merge($items, $overdue)),
+            'choices' => array_keys($this->book->choices()),
+            'day_start' => $this->settings->dayStart(),
             'minutes_left' => array_sum(array_column($open, 'minutes')) + array_sum(array_column($overdue, 'minutes')),
             // .108: lo atrasado que se resolvió hoy (cuenta en lo hecho de hoy y en su barra)
             'resolved' => $resolved,
@@ -205,7 +224,7 @@ class Calendar
             return [[], []];
         }
         $today = $now->toDateString();
-        $items = $this->withDayPlan($this->folded($this->withStatus($this->occurrences($from, $to, $now), $today), $today, false), $today);
+        $items = $this->withDayPlan($this->folded($this->withStatus($this->occurrences($from, $to, $now), $today), $today, $today), $today);
         $overdue = DayGroups::onlyLatest(array_values(array_filter($items, fn ($i) => $i['status'] === 'overdue')), array_merge($items, $todayItems));
         usort($overdue, fn ($a, $b) => strcmp($a['date'], $b['date']));
         $resolved = array_filter($items, fn ($i) => $i['accumulates'] && in_array($i['status'], ['done', 'dismissed'], true)
@@ -259,10 +278,62 @@ class Calendar
         return $saved;
     }
 
-    /** La hora de ahora ("13:05") en la zona del dueño. */
+    /** «Hoy empiezo a las…»: desde esa hora se acomoda el día. */
+    public function saveDayStart(int $start, User $by, CarbonImmutable $now): void
+    {
+        $this->settings->saveDayStart($start, $by, $now);
+        self::forgetToday();
+    }
+
+    /** Los minutos desde la medianoche, en la hora del dueño. */
+    public function minuteOfDay(CarbonImmutable $now): int
+    {
+        return (int) DayHours::minutesOf($this->clock($now));
+    }
+
+    /**
+     * La hora de ahora ("13:05") en la zona del dueño. El día es el del negocio: pasada la medianoche del dueño y mientras
+     * en Venezuela sigue siendo el mismo día, es el final del día (no su madrugada).
+     */
     private function clock(CarbonImmutable $now): string
     {
-        return $now->setTimezone($this->settings->timezone())->format('H:i');
+        $there = $now->setTimezone($this->settings->timezone());
+
+        return match ($there->toDateString() <=> $now->toDateString()) {
+            1 => '23:59',
+            -1 => '00:00',
+            default => $there->format('H:i'),
+        };
+    }
+
+    /** Lo programado de la IA ese día; la conciliación, a la hora en que el dueño puso la suya. */
+    private function agentOf(string $date, array $items): array
+    {
+        $reconciliation = collect($items)->firstWhere('item_key', 'rule:reconciliation');
+
+        return AgentDay::on($date, $this->settings->timezone(), $reconciliation['start'] ?? null);
+    }
+
+    /** Lo que toca ahora: lo que tiene el reloj andando, lo de este bloque de horas (la más larga) o lo primero del plan. */
+    private function focus(array $open, array $timers, array $plan, CarbonImmutable $now): ?string
+    {
+        foreach ($open as $item) {
+            if (($timers[self::planKeyOf($item)]['started_at'] ?? null) !== null) {
+                return self::planKeyOf($item);
+            }
+        }
+        $minute = $this->minuteOfDay($now);
+        foreach (DayHours::blocks(HourBook::cards($open)) as $block) {
+            if ($block['start'] <= $minute && $minute < $block['end']) {
+                $longest = $block['items'];
+                usort($longest, fn ($a, $b) => $b['minutes'] <=> $a['minutes']);
+
+                return $longest[0]['id'];
+            }
+        }
+        $first = $plan[0]['items'][0] ?? null;
+
+        return $first === null ? null : "{$first['item_key']}|{$first['due_date']}";
     }
 
     /**
@@ -300,6 +371,8 @@ class Calendar
             if (isset($row['priority'])) {
                 CalendarDayPlan::where('item_key', $key)->delete();
             }
+            // Y también sobre las que tenía por horas (todos los lunes, un día)
+            $this->book->forget($key, array_keys(array_filter(['priority' => $row['priority'] ?? null, 'minutes' => $row['minutes'] ?? null], fn ($v) => $v !== null)));
             if ($key === DayPlan::ALL_EXPENSES) {
                 $all = ['priority' => $priority, 'minutes' => $minutes];
             }
@@ -407,6 +480,7 @@ class Calendar
                     'updated_by' => $by->id,
                 ] + ($row === $moved && $fromUrgent ? ['keep_late' => true] : []));
                 if ($row === $moved) {
+                    $this->book->forget($key, ['priority']);
                     $dayPlan?->delete();
                 }
             }
@@ -615,6 +689,9 @@ class Calendar
     {
         $fields = $this->checked($input);
         $plan = $this->checkedPlan($input);
+        if ($fields['time'] !== $note->fields()['time']) {
+            $this->book->forget($note->itemKey(), ['start']);
+        }
         $note->update($fields + ['updated_by' => $by->id]);
         if ($plan !== []) {
             $this->savePlan([['item_key' => $note->itemKey()] + $plan], $by);
@@ -667,10 +744,10 @@ class Calendar
     /** Los minutos que toma una cosa ahora (los del dueño o los de siempre): con eso empieza su reloj. */
     private function minutesOf(string $itemKey, string $due, CarbonImmutable $now): int
     {
-        // 24/12/2026: una línea que junta varias toma la suma de lo que falta adentro
+        // 24/12/2026: los que se ven hoy (una línea que junta varias toma la suma de lo que falta adentro; por horas, los de ese día)
         $today = $this->today($now);
         foreach (array_merge($today['items'], $today['overdue']) as $item) {
-            if (isset($item['children']) && self::planKeyOf($item) === "{$itemKey}|{$due}") {
+            if (self::planKeyOf($item) === "{$itemKey}|{$due}") {
                 return max(1, min(DayPlan::MAX_MINUTES, (int) $item['minutes']));
             }
         }
@@ -856,9 +933,9 @@ class Calendar
 
     /**
      * 24/12/2026: junta lo que va en una sola línea (DayGroups) y le pone lo que el dueño cambió «solo hoy». Lo atrasado se
-     * junta por su día y toma lo de hoy después (pastOpen).
+     * junta por su día y toma lo de hoy después (pastOpen): $late es el día en que se ve.
      */
-    private function folded(array $items, string $today, bool $dayPlan = true): array
+    private function folded(array $items, string $today, ?string $late = null): array
     {
         $items = DayGroups::fold($items, $this->settings->rules(), $today);
         if (in_array(DayGroups::DECISIONS, array_column($items, 'item_key'), true)) {
@@ -866,7 +943,9 @@ class Calendar
             $items = array_map(fn ($i) => $i['item_key'] === DayGroups::DECISIONS ? $i + $plan : $i, $items);
         }
 
-        return $dayPlan ? $this->withDayPlan($items) : $items;
+        $items = $this->book->dress($items, $late);
+
+        return $late === null ? $this->withDayPlan($items) : $items;
     }
 
     /** La prioridad y el lugar que el dueño puso «solo hoy»: $on es ese día (sin él, el día en que se muestra cada cosa). */
@@ -1008,21 +1087,32 @@ class Calendar
         $reach = self::reach($holidays);
         $lo = $from->subDays($reach)->toDateString();
         $hi = $to->addDays($reach)->toDateString();
+        $moved = $this->book->moved();
         $notes = CalendarNote::active()
-            ->where('date', '<=', $hi)
-            ->where(fn ($q) => $q->where('repeat', '!=', 'none')->orWhere('date', '>=', $lo))
-            ->where(fn ($q) => $q->whereNull('repeat_until')->orWhere('repeat_until', '>=', $lo))
+            ->where(fn ($q) => $q->whereIn('id', array_map(fn ($k) => (int) substr($k, 5), array_keys($moved)))->orWhere(fn ($q) => $q
+                ->where('date', '<=', $hi)
+                ->where(fn ($q) => $q->where('repeat', '!=', 'none')->orWhere('date', '>=', $lo))
+                ->where(fn ($q) => $q->whereNull('repeat_until')->orWhere('repeat_until', '>=', $lo))))
             ->get();
 
         $items = [];
         foreach ($notes as $note) {
             $fields = $note->fields();
             $pattern = $note->pattern();
-            foreach (Schedule::dates($pattern, $from, $to, $holidays) as $d) {
+            $away = $moved[$note->itemKey()] ?? [];
+            // 24/12/2026: las que el dueño pasó de día salen en el que eligió, no en el suyo
+            $dates = array_filter(Schedule::dates($pattern, $from, $to, $holidays), fn ($d) => !isset($away[$d['due']]));
+            foreach ($away as $due => $date) {
+                if ($date >= $from->toDateString() && $date <= $to->toDateString() && Schedule::isDue($pattern, $due, $holidays)) {
+                    $dates[] = ['date' => $date, 'due' => $due, 'owner' => true];
+                }
+            }
+            foreach ($dates as $d) {
                 $items[] = [
                     'item_key' => $note->itemKey(),
                     'date' => $d['date'],
                     'due_date' => $d['due'],
+                    'moved_by_owner' => $d['owner'] ?? false,
                     'type' => $fields['kind'],
                     'group' => null,
                     'source' => $note->source,
@@ -1033,7 +1123,8 @@ class Calendar
                     'help' => null,
                     'base_text' => NoteRules::text($fields),
                     // .129 (dueño: "no se acumula"): la de todos los días es como las tareas de todos los días: la de hoy reemplaza a la de ayer
-                    'accumulates' => $fields['repeat'] !== 'daily',
+                    // 24/12/2026: tampoco la de lunes a viernes (cinco días o más por semana)
+                    'accumulates' => !Schedule::isRoutine($pattern),
                     'auto' => false,
                     'auto_done' => false,
                     'auto_note' => null,
@@ -1164,7 +1255,7 @@ class Calendar
             if ($item['status'] === 'missed') {
                 continue;
             }
-            $item['text'] = Schedule::sentence($item['base_text'], $item['date'], $item['due_date'], $item['status']);
+            $item['text'] = HourBook::sentence($item['base_text'], $item);
             $item['mark'] = $mark ? [
                 'status' => $mark->status,
                 'note' => $mark->note,

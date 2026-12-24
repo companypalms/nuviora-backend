@@ -9,7 +9,7 @@ use Carbon\CarbonImmutable;
  *
  * Una nota es una tarea o un pago (cambia la regla del domingo, ver Schedule), de un día o repetida, con hora si quiere.
  * `.129`: se repite todos los días (de lunes a sábado), los días de la semana que marque (cada 1 a 4 semanas), cada 2 a 60
- * días, cada mes o el 15 y el último; desde su fecha y hasta cuando quiera. Más adelante el asistente de IA también anota aquí (source "assistant").
+ * días, cada mes, el primer jueves o el último viernes (24/12/2026), o el 15 y el último; desde su fecha y hasta cuando quiera. Más adelante el asistente de IA también anota aquí (source "assistant").
  */
 final class NoteRules
 {
@@ -42,10 +42,10 @@ final class NoteRules
             'kind' => $text($input['kind'] ?? null) ?? 'task',
             'repeat' => $repeat,
             'repeat_until' => $repeat === 'none' ? null : $text($input['repeat_until'] ?? null),
-            'repeat_days' => $repeat === 'weekly' && is_array($input['repeat_days'] ?? null) ? self::weekdays($input['repeat_days']) : null,
+            'repeat_days' => in_array($repeat, ['weekly', 'monthly_weekday'], true) && is_array($input['repeat_days'] ?? null) ? self::weekdays($input['repeat_days']) : null,
             'repeat_every' => match ($repeat) {
                 'weekly' => is_numeric($input['repeat_every'] ?? null) ? (int) $input['repeat_every'] : 1,
-                'every_days' => is_numeric($input['repeat_every'] ?? null) ? (int) $input['repeat_every'] : null,
+                'every_days', 'monthly_weekday' => is_numeric($input['repeat_every'] ?? null) ? (int) $input['repeat_every'] : null,
                 default => null,
             },
         ];
@@ -96,6 +96,14 @@ final class NoteRules
         }
         if (($note['repeat'] ?? null) === 'every_days' && ($every === null || $every < 2 || $every > 60)) {
             $problems['repeat_every'] = 'Escribe cada cuántos días: de 2 a 60.';
+        }
+        if (($note['repeat'] ?? null) === 'monthly_weekday') {
+            if (count($note['repeat_days'] ?? []) !== 1) {
+                $problems['repeat_days'] = 'Elige un día de la semana.';
+            }
+            if (!isset(Schedule::NTH[(int) $every])) {
+                $problems['repeat_every'] = 'Elige cuál del mes: el primero, el segundo, el tercero, el cuarto o el último.';
+            }
         }
         $until = $note['repeat_until'] ?? null;
         if ($until !== null) {
