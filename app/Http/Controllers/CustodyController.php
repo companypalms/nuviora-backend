@@ -7,6 +7,7 @@ use App\Models\InventoryPurchase;
 use App\Models\InventoryTransfer;
 use App\Models\ShelfCheck;
 use App\Models\User;
+use App\Services\Inventory\BadPieces;
 use App\Services\Inventory\CustodyCases;
 use App\Services\Inventory\Receipts;
 use App\Services\Inventory\RiderDebts;
@@ -23,6 +24,9 @@ use Illuminate\Support\Facades\DB;
  */
 class CustodyController extends Controller
 {
+    /** Un panel abierto desde antes no tiene los dos botones: que recargue */
+    private const ANSWER_FIRST = 'Di si cada pieza está buena o está mala. Si no ves los botones, recarga la página.';
+
     public function __construct(private CustodyCases $custody)
     {
     }
@@ -61,16 +65,17 @@ class CustodyController extends Controller
         return response()->json(['status' => true, 'data' => $data]);
     }
 
-    /** POST /custody/arrive { lines: [{ case_id, qty, damaged }], note }: «Llegó». El dueño, por la agencia, con motivo. */
+    /** POST /custody/arrive { lines: [{ case_id, qty, condition: good|bad }], note }: «Llegó». El dueño, por la agencia, con motivo. */
     public function arrive(Request $request): JsonResponse
     {
         $data = $request->validate([
             'lines' => 'required|array|min:1',
             'lines.*.case_id' => 'required|integer',
             'lines.*.qty' => 'required|integer|min:1',
-            'lines.*.damaged' => 'boolean',
+            // Dueño, 24/12/2026: «no puede no responderse eso. A juro debe responderse». Sin respuesta puesta: ni la pantalla ni el servidor la suponen
+            'lines.*.condition' => 'required|in:good,bad',
             'note' => 'nullable|string|max:300',
-        ]);
+        ], ['lines.*.condition.*' => self::ANSWER_FIRST]);
         $note = trim((string) ($data['note'] ?? ''));
         if ($this->isAdmin() && $note === '') {
             return response()->json(['status' => false, 'message' => 'Escribe por qué lo confirmas tú por la agencia.'], 422);
@@ -82,12 +87,13 @@ class CustodyController extends Controller
         $damagedN = 0;     // .265: de esas, las dañadas (las demás son de un cambio que no vuelve a la venta)
         $sizeBack = 0;     // .265: las de un cambio por talla, que vuelven a la venta
         $arrived = [];
+        $swaps = [];       // 24/12/2026: la mala que estaba apartada: qué pasó con su pedido
         foreach ($data['lines'] as $line) {
             $case = $this->mine((int) $line['case_id']);
             if (!$case) {
                 return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
             }
-            $damaged = (bool) ($line['damaged'] ?? false);
+            $damaged = $line['condition'] === 'bad';
             $result = DB::transaction(fn () => $this->custody->arrive($case, (int) $line['qty'], $damaged, (int) Auth::id(),
                 $this->isAdmin() ? $note : null));
             $done += $result['ok'] ? 1 : 0;
@@ -95,6 +101,7 @@ class CustodyController extends Controller
                 $messages[] = $result['message'];
             } else {
                 $arrived[] = $case;
+                $swaps[] = $result['swap'] ?? null;
                 $onlyHolds = $onlyHolds && $case->kind === CustodyCases::HOLD;
                 // Revisión en pantalla (16/12/2026): la de un cambio por talla está buena y vuelve a la venta (restocksOnArrival):
                 // no queda en revisión, y el mensaje no lo dice
@@ -107,11 +114,15 @@ class CustodyController extends Controller
         // P1S2 (inventario-21): la pieza de un cambio y la dañada no vuelven a la venta: el mensaje lo dice
         $ok = match (true) {
             $onlyHolds => 'Listo: la pieza está en la bodega, apartada para su pedido.',
+            // Con la dirección de «Piezas malas» puesta, las malas las revisa y se las lleva el chofer
+            $toOwner === $done && BadPieces::on() => $done === 1 ? 'Listo. Guárdala aparte: el chofer la revisa.' : 'Listo. Guárdalas aparte: el chofer las revisa.',
             $toOwner === $done && $done === 1 && $arrived[0]->fresh()?->damaged_at === null => 'Llegó: queda en revisión para el dueño.',
             $toOwner === $done => 'Anotado: queda en revisión. Lo decide el dueño.',
             $toOwner > 0 => $this->mixedArrival($done, $toOwner, $damagedN, $sizeBack),
             default => 'Listo: lo que llegó vuelve a la venta.',
         };
+        $ok .= in_array('other', $swaps, true) ? ' El pedido tomó otra pieza.' : '';
+        $ok .= in_array('none', $swaps, true) ? ' No hay otra para su pedido: pasó a «Sin Stock».' : '';
         // P1S2: si una pieza no se pudo confirmar (por ejemplo, le falta la foto), se dice aunque las demás sí
         $ok .= $messages ? ' ' . implode(' ', array_unique($messages)) : '';
 
@@ -213,17 +224,17 @@ class CustodyController extends Controller
         return response()->json(['status' => true, 'message' => $last['message'] ?? 'Deshecho.']);
     }
 
-    /** POST /custody/answer { answers: [{ case_id, arrived, damaged, reason, note }] }: la ventana del día siguiente. */
+    /** POST /custody/answer { answers: [{ case_id, arrived, condition: good|bad, reason, note }] }: la ventana del día siguiente. */
     public function answer(Request $request): JsonResponse
     {
         $data = $request->validate([
             'answers' => 'required|array|min:1',
             'answers.*.case_id' => 'required|integer',
             'answers.*.arrived' => 'required|boolean',
-            'answers.*.damaged' => 'boolean',
+            'answers.*.condition' => 'exclude_unless:answers.*.arrived,true|required|in:good,bad',
             'answers.*.reason' => 'nullable|string',
             'answers.*.note' => 'nullable|string|max:500',
-        ]);
+        ], ['answers.*.condition.*' => self::ANSWER_FIRST]);
         $errors = [];
         $arrived = [];
         foreach ($data['answers'] as $a) {
@@ -231,7 +242,7 @@ class CustodyController extends Controller
             if (!$case || $this->isAdmin()) {
                 return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
             }
-            $result = DB::transaction(fn () => $this->custody->answer($case, (bool) $a['arrived'], (bool) ($a['damaged'] ?? false),
+            $result = DB::transaction(fn () => $this->custody->answer($case, (bool) $a['arrived'], ($a['condition'] ?? null) === 'bad',
                 $a['reason'] ?? null, $a['note'] ?? null, (int) Auth::id()));
             if (!$result['ok']) {
                 $errors[(string) $case->id] = $result['message'];
@@ -491,7 +502,8 @@ class CustodyController extends Controller
             default => "lo dañado y {$exchange} quedan",
         };
 
-        return "Listo: {$back} a la venta; {$review} en revisión para el dueño.";
+        return BadPieces::on() ? "Listo: {$back} a la venta. Lo demás guárdalo aparte: el chofer lo revisa."
+            : "Listo: {$back} a la venta; {$review} en revisión para el dueño.";
     }
 
     private function isAdmin(): bool
@@ -508,7 +520,7 @@ class CustodyController extends Controller
         // Revisión de la P1S2 (trampa 6c): tampoco lo que decide el dueño (sus decisiones, la que tomó, lo que debe el motorizado
         // con lo apartado) ni la foto repetida: la agencia no lo usa y es información de más
         return $this->isAdmin() ? $pieces : array_map(fn (array $p) => array_diff_key($p, array_flip(['value', 'sale_value', 'unit_cost',
-            'decisions', 'decision', 'owed', 'photo_repeated'])), $pieces);
+            'decisions', 'decision', 'owed', 'photo_repeated', 'driver_check'])), $pieces);
     }
 
     /** La pieza, si es de la agencia que pregunta (el dueño, cualquiera). */

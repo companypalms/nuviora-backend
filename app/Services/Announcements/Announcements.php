@@ -39,6 +39,8 @@ final class Announcements
         'novedades-230' => ['Agencia'],
         // .231: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su nombre y «Sin devolver, no sale»)
         'novedades-231' => ['Agencia'],
+        // .315: «Está buena» o «Está mala» en cada pieza que vuelve, y las malas se las lleva el chofer
+        'novedades-315' => ['Agencia'],
         // La checklist antes de entregar (PLAN-CALIDAD-DE-CREATIVOS, paso 4): una para cada rol, porque les cambia distinto
         'novedades-276-editor' => [EditorRules::EDITOR],
         'novedades-276-lider' => [EditorRules::LEADER],
@@ -51,12 +53,13 @@ final class Announcements
     ];
 
     /**
-     * Los que solo sirven unos días (el reseteo del inventario; dueño, 23/12/2026): sus roles, desde cuándo y hasta cuándo salen. Van antes
-     * que los demás, porque son para hoy. leaders: de las vendedoras, solo la que lidera un grupo.
+     * Los que solo sirven unos días (el reseteo del inventario; dueño, 23/12/2026, y enseñarle a la IA, desde el lunes 28): sus roles, desde
+     * cuándo y hasta cuándo salen. Van antes que los demás, porque son para hoy. leaders: de las vendedoras, solo la que lidera un grupo.
      */
     public const TEMPORARY = [
         'reseteo-inventario-agencia' => ['roles' => ['Agencia'], 'from' => '2026-12-23 00:00:00', 'until' => '2026-12-24 07:00:00'],
         'reseteo-inventario-lider' => ['roles' => ['Vendedor'], 'from' => '2026-12-23 00:00:00', 'until' => '2026-12-26 12:00:00', 'leaders' => true],
+        'ensena-a-la-ia-lider' => ['roles' => [EditorRules::LEADER], 'from' => '2026-12-28 00:00:00', 'until' => '2027-01-05 00:00:00'],
     ];
 
     /** Los que cuentan un cambio, no cómo se trabaja: a quien entra a trabajar después de esa fecha no le salen (le basta la guía). */

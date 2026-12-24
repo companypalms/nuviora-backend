@@ -138,6 +138,9 @@
 - Si el navegador no puede mostrar un video, bájalo y míralo en tu programa: el botón te deja decirlo.
 - "El sistema está aprendiendo. ¿Acertó?": son avisos en prueba. Toca "Acertó" o "Se equivocó". No frenan nada y el editor no los
   vio. Con eso el dueño decide cuáles encender.
+- "Enséñale a la IA" (en "Encargos del equipo", desde el lunes 28 de diciembre): tu tarea de contestarle. Dice cuántos videos por revisar
+  tienen algo sin contestar y cuántos van de 30. "Contestar en B0123" abre el primero. "Acertó" es que lo que dijo es verdad en ese
+  video, también cuando dice que cumple; si no es verdad, "Se equivocó". No frena nada. Con 30 contestados, la tarjeta se quita sola.
 - Los avisos vienen en dos grupos: "Edición" (cómo está hecho: tomas, voz, música, subtítulos) y "Referencia y objetivo" (si se parece
   a su referencia y hace lo que se pidió). Cada uno dice "Bien" o cuántas cosas hay por mirar. "Bien" es que el sistema no encontró
   nada: la última palabra es tuya. Si un grupo no sale, es que no se pudo revisar.

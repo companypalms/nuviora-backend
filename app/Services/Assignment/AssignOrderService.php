@@ -75,7 +75,7 @@ class AssignOrderService
             // Regla: 2 productos, 1 sin stock global y otro con stock → la vendedora debe verla.
             $hasStockAnywhere = false;
             foreach ($order->products as $op) {
-                $totalStock = \App\Models\Inventory::where('product_id', $op->product_id)->sum('quantity');
+                $totalStock = \App\Models\Inventory::where('product_id', $op->product_id)->whereNotIn('warehouse_id', \App\Models\Warehouse::badPlace())->sum('quantity');
                 if ($totalStock > 0) {
                     // Al menos un producto tiene algo de stock en cualquier almacén del país
                     $hasStockAnywhere = true;
@@ -291,7 +291,7 @@ class AssignOrderService
                 $ordModel->load('products');
             }
             foreach ($ordModel->products as $op) {
-                $totalStock = \App\Models\Inventory::where('product_id', $op->product_id)->sum('quantity');
+                $totalStock = \App\Models\Inventory::where('product_id', $op->product_id)->whereNotIn('warehouse_id', \App\Models\Warehouse::badPlace())->sum('quantity');
                 if ($totalStock > 0) {
                     $hasStockAnywhere = true;
                     break;

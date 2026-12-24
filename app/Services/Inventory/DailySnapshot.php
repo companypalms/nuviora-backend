@@ -129,7 +129,11 @@ class DailySnapshot
             ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
             ->groupBy('warehouse_id', 'product_id', 'variant_id')
             ->selectRaw('warehouse_id, product_id, variant_id, SUM(owed_held) AS n')->get();
-        foreach ($short as $c) {
+        // La pieza mala que la agencia no le dio al chofer: está en revisión, pero no en el estante
+        $gone = !BadPieces::ready() ? collect() : DB::table('bad_pieces')->where('state', \App\Models\BadPiece::OWNER)->where('driver_said', 'missing')
+            ->when($warehouseId, fn ($q) => $q->where('warehouse_id', $warehouseId))
+            ->groupBy('warehouse_id', 'product_id', 'variant_id')->selectRaw('warehouse_id, product_id, variant_id, COUNT(*) AS n')->get();
+        foreach ($short->concat($gone) as $c) {
             $rows[$row((int) $c->warehouse_id, (int) $c->product_id, (int) $c->variant_id)]['absent'] += (int) $c->n;
         }
 

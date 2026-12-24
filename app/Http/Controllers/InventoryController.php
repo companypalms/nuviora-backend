@@ -44,7 +44,8 @@ class InventoryController extends Controller
         $hide = fn (array $row) => in_array((int) $row['product_id'], $blind, true) ? \App\Services\Inventory\Blind::mask($row) : $row + ['blind' => false];
         // Módulo 5 (§15): "En tránsito" solo aparece cuando de verdad hay algo en camino
         $transitId = \App\Models\Warehouse::transitId();
-        $rawInventory = $rawInventory->reject(fn ($inv) => (int) $inv->warehouse_id === $transitId && (int) $inv->quantity === 0)->values();
+        $badId = (int) (\App\Services\Inventory\BadPieces::place()?->id ?? 0); // «Piezas malas»: igual
+        $rawInventory = $rawInventory->reject(fn ($inv) => in_array((int) $inv->warehouse_id, [$transitId, $badId], true) && (int) $inv->quantity === 0)->values();
 
         if ($request->has('overview') && $request->overview === 'true') {
             $allProducts = \App\Models\Product::with('variants')->get();

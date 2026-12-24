@@ -68,7 +68,8 @@ class InventoryService
     {
         $transit = Warehouse::transitId();
         foreach ([$fromWarehouseId, $toWarehouseId] as $warehouseId) {
-            if ($warehouseId !== $transit) {
+            // «Piezas malas» también está apagado a propósito: de ahí sale la que estaba buena
+            if ($warehouseId !== $transit && !\App\Services\Inventory\BadPieces::isPlace($warehouseId)) {
                 Warehouse::active()->findOrFail($warehouseId);
             }
         }
@@ -103,7 +104,7 @@ class InventoryService
             $this->checkAndHandleStockShortage($productId, $fromWarehouseId);
         }
         // Check for orders that can now be fulfilled at destination
-        if ($toWarehouseId !== $transit) {
+        if ($toWarehouseId !== $transit && !\App\Services\Inventory\BadPieces::isPlace($toWarehouseId)) {
             $this->checkAndHandleStockRecovery($productId, $toWarehouseId);
         }
 
@@ -421,9 +422,7 @@ class InventoryService
         $warehouse = Warehouse::find($warehouseId);
         if (!$warehouse || !$warehouse->user_id) return;
 
-        // Find the "Sin Stock" status ID
-        $sinStockStatus = \App\Models\Status::where('description', '=', 'Sin Stock')->first();
-        if (!$sinStockStatus) return;
+        if (!\App\Models\Status::where('description', '=', 'Sin Stock')->exists()) return;
 
         // Excluded statuses (don't de-assign if already finished or if they hold reserved stock)
         $excludedStatuses = ['Entregado', 'En ruta', 'Cancelado', 'Rechazado', 'Sin Stock', 'Novedades', 'Novedad Solucionada', 'Asignar a agencia'];
@@ -443,44 +442,53 @@ class InventoryService
             // Utilizamos hasStock() que internamente ya sabe si la orden
             // tiene su stock reservado y descontado previamente.
             if (!$order->hasStock()) {
-                // Varias agencias por ciudad (tarea 3c): si otra de la ciudad tiene stock, la orden pasa a esa
-                if (app(\App\Services\Agencies\AgencyRouter::class)->provisional($order)) {
-                    continue;
-                }
-                $oldStatusId = $order->status_id; // 💾 Guardar status anterior
-
-                $order->previous_status_id = $oldStatusId; // 💾 Persistir para restaurar después
-                $order->status_id = $sinStockStatus->id;
-                // ✅ NO se desasigna agent_id: la vendedora permanece asignada
-                // para que cuando el stock se recupere, la orden vuelva a su
-                // estado anterior con la misma vendedora sin necesidad de re-asignar.
-                $order->save();
-
-                \App\Models\OrderActivityLog::create([
-                    'order_id' => $order->id,
-                    'user_id'  => auth()->id() ?? 1,
-                    'action'   => 'status_changed',
-                    'description' => "Orden movida a 'Sin Stock' por falta de existencias en bodega. Vendedora mantiene la asignación.",
-                    'properties' => [
-                        'old_status'   => $oldStatusId,
-                        'new_status'   => $sinStockStatus->id,
-                        'agent_id'     => $order->agent_id,
-                        'reason'       => 'stock_shortage',
-                        'product_id'   => $productId,
-                        'warehouse_id' => $warehouseId
-                    ]
-                ]);
-
-                \App\Models\OrderUpdate::create([
-                    'order_id' => $order->id,
-                    'user_id'  => auth()->id() ?? \App\Models\User::whereHas('role', function($q){ $q->where('description', '=', 'Admin'); })->first()?->id ?? 1,
-                    'message'  => "🚨 AUTOMÁTICO: La orden pasó a 'Sin Stock' por falta de existencias en bodega. La vendedora asignada se mantiene."
-                ]);
-
-                $order->load(['status', 'client', 'agent', 'agency', 'deliverer']);
-                event(new \App\Events\OrderUpdated($order));
+                $this->outOfStock($order, $productId, $warehouseId);
             }
         }
+    }
+
+    /** Un pedido que se quedó sin su pieza pasa a «Sin Stock», con su vendedora y el estado al que vuelve. */
+    public function outOfStock(\App\Models\Order $order, int $productId, int $warehouseId): void
+    {
+        $sinStockStatus = \App\Models\Status::where('description', '=', 'Sin Stock')->first();
+        if (!$sinStockStatus) return;
+
+        // Varias agencias por ciudad (tarea 3c): si otra de la ciudad tiene stock, la orden pasa a esa
+        if (app(\App\Services\Agencies\AgencyRouter::class)->provisional($order)) {
+            return;
+        }
+        $oldStatusId = $order->status_id; // 💾 Guardar status anterior
+
+        $order->previous_status_id = $oldStatusId; // 💾 Persistir para restaurar después
+        $order->status_id = $sinStockStatus->id;
+        // ✅ NO se desasigna agent_id: la vendedora permanece asignada
+        // para que cuando el stock se recupere, la orden vuelva a su
+        // estado anterior con la misma vendedora sin necesidad de re-asignar.
+        $order->save();
+
+        \App\Models\OrderActivityLog::create([
+            'order_id' => $order->id,
+            'user_id'  => auth()->id() ?? 1,
+            'action'   => 'status_changed',
+            'description' => "Orden movida a 'Sin Stock' por falta de existencias en bodega. Vendedora mantiene la asignación.",
+            'properties' => [
+                'old_status'   => $oldStatusId,
+                'new_status'   => $sinStockStatus->id,
+                'agent_id'     => $order->agent_id,
+                'reason'       => 'stock_shortage',
+                'product_id'   => $productId,
+                'warehouse_id' => $warehouseId
+            ]
+        ]);
+
+        \App\Models\OrderUpdate::create([
+            'order_id' => $order->id,
+            'user_id'  => auth()->id() ?? \App\Models\User::whereHas('role', function($q){ $q->where('description', '=', 'Admin'); })->first()?->id ?? 1,
+            'message'  => "🚨 AUTOMÁTICO: La orden pasó a 'Sin Stock' por falta de existencias en bodega. La vendedora asignada se mantiene."
+        ]);
+
+        $order->load(['status', 'client', 'agent', 'agency', 'deliverer']);
+        event(new \App\Events\OrderUpdated($order));
     }
 
     /**

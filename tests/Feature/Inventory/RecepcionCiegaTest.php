@@ -216,7 +216,7 @@ function s10Llego($test, CustodyCase $case)
 {
     Sanctum::actingAs(User::find(4));
 
-    return $test->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1]]])->assertOk();
+    return $test->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'condition' => 'good']]])->assertOk();
 }
 
 /** Una fila de «Inventario» de la agencia (GET /api/inventory?overview=true), por producto. */
@@ -486,7 +486,7 @@ describe('la pregunta de un número', function () {
         Lottery::alwaysWin();
         $caso = s10Rechazado(1240, 70);
         Sanctum::actingAs(User::find(1));
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $caso->id, 'qty' => 1]], 'note' => 'La trajo al local del dueño'])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $caso->id, 'qty' => 1, 'condition' => 'good']], 'note' => 'La trajo al local del dueño'])->assertOk();
 
         expect(ShelfCheck::count())->toBe(0);
     });
@@ -773,7 +773,7 @@ describe('revisión de la S10', function () {
         $b = s10Rechazado(1241, 50);
         Lottery::forceResultWithSequence([false, true]);
         Sanctum::actingAs(User::find(4));
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $a->id, 'qty' => 1], ['case_id' => $b->id, 'qty' => 1]]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $a->id, 'qty' => 1, 'condition' => 'good'], ['case_id' => $b->id, 'qty' => 1, 'condition' => 'good']]])->assertOk();
 
         expect(ShelfCheck::sole()->case_id)->toBe($b->id);
     });
@@ -884,7 +884,7 @@ describe('la pregunta de un número con «Por confirmar» (S1)', function () {
     it('de una tarjeta con dos piezas, la que ya llegó no es dudosa: solo la que falta por confirmar', function () {
         $hold = s10NovedadPorConfirmar(55600, 70, 2);
         Sanctum::actingAs(User::find(4));
-        $res = $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $hold->id, 'qty' => 1]]])->assertOk();
+        $res = $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $hold->id, 'qty' => 1, 'condition' => 'good']]])->assertOk();
         expect($hold->fresh()->remaining())->toBe(1)
             ->and($hold->fresh()->status)->toBe('pending');
         $check = ShelfCheck::sole();
@@ -899,7 +899,7 @@ describe('la pregunta de un número con «Por confirmar» (S1)', function () {
     it('de una tarjeta con dos piezas y una ya llegada, dos menos ya no cabe: conteo corto', function () {
         $hold = s10NovedadPorConfirmar(55600, 70, 2);
         Sanctum::actingAs(User::find(4));
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $hold->id, 'qty' => 1]]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $hold->id, 'qty' => 1, 'condition' => 'good']]])->assertOk();
         $check = ShelfCheck::sole();
 
         $this->postJson("/api/custody/shelf-checks/{$check->id}/answer", ['quantity' => s10Debe(70) - 2])->assertOk();
