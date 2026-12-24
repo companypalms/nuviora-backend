@@ -28,7 +28,7 @@ class CreativeBatchPiece extends Model
         });
     }
 
-    protected $casts = ['result_at' => 'datetime'];
+    protected $casts = ['result_at' => 'datetime', 'idea_reference_ids' => 'array', 'bofu_at' => 'datetime'];
 
     public function batch()
     {

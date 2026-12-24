@@ -241,10 +241,10 @@ class EditorWork
      * Entregar: el archivo (`.90`, con el almacén encendido; si no, un enlace de Drive) y su hook por cada pieza, y la
      * ficha (concepto y ángulo). Pasa a "En revisión" como la versión siguiente (V01, V02…). En una corrección, la pieza
      * que no se volvió a subir sigue con su archivo. `.92`: cada pieza dice de dónde salió (una referencia de la biblioteca,
-     * idea propia o, en una iteración, el ganador); si no lo dice, sigue con lo de su entrega anterior. `.98`: en el encargo de
+     * una idea distinta (PieceIdea) o, en una iteración, el ganador) y para quién es (PieceFunnel); si no lo dice, sigue con lo de su entrega anterior. `.98`: en el encargo de
      * iterar un ganador, todas sus piezas quedan como "iteración" de ese ganador, sin importar lo que mande la pantalla.
      *
-     * @param array{concept: string, angle: string, notes?: ?string, pieces: list<array{id: int, link?: ?string, file_id?: ?int, hook: ?string, source?: ?string, reference_id?: ?int}>} $data
+     * @param array{concept: string, angle: string, notes?: ?string, pieces: list<array{id: int, link?: ?string, file_id?: ?int, hook: ?string, source?: ?string, reference_id?: ?int, idea_why?: ?string, idea_reference_ids?: ?array, funnel?: ?string}>} $data
      */
     public function deliver(CreativeBatch $batch, User $actor, array $data): CreativeBatchDelivery
     {
@@ -262,10 +262,19 @@ class EditorWork
             // ganador; queda fija, no la elige el editor
             // .141: solo en una iteración (en un concepto nuevo, su creativo es la referencia y el editor dice de dónde salió)
             $sourceOf = fn (CreativeBatchPiece $p) => $batch->iteratesId() ? 'iteration' : (($given->get($p->id)['source'] ?? null) ?: $p->source);
-            $refOf = fn (CreativeBatchPiece $p) => $sourceOf($p) === 'reference' ? ((int) ($given->get($p->id)['reference_id'] ?? 0) ?: (int) $p->source_reference_id) : null;
+            $isIdea = fn (CreativeBatchPiece $p) => PieceIdea::ready() && $sourceOf($p) === PieceIdea::SOURCE;
+            $refOf = fn (CreativeBatchPiece $p) => $sourceOf($p) === 'reference' || $isIdea($p)
+                ? ((int) ($given->get($p->id)['reference_id'] ?? 0) ?: (!$isIdea($p) || $p->source === PieceIdea::SOURCE ? (int) $p->source_reference_id : 0)) : null;
+            // Una idea distinta: su porqué y sus otras referencias; en una corrección que no lo dice, siguen los de antes
+            $ideaOf = function (CreativeBatchPiece $p) use ($given, $isIdea, $refOf) {
+                $g = $given->get($p->id) ?? [];
+
+                return $isIdea($p) ? ['idea_why' => PieceIdea::why(array_key_exists('idea_why', $g) ? $g['idea_why'] : $p->idea_why),
+                    'idea_reference_ids' => PieceIdea::more(array_key_exists('idea_reference_ids', $g) ? $g['idea_reference_ids'] : $p->idea_reference_ids, $refOf($p))] : ['idea_why' => null, 'idea_reference_ids' => []];
+            };
             // De dónde salió el hook, si no es del mismo video (HookSource); en una corrección que no lo dice, sigue el de antes
             $hookOf = fn (CreativeBatchPiece $p) => HookSource::ready() ? ((int) (array_key_exists('hook_reference_id', $given->get($p->id) ?? []) ? $given->get($p->id)['hook_reference_id'] : $p->hook_reference_id) ?: null) : null;
-            $refs = \App\Models\CreativeReference::whereIn('id', $pieces->map($refOf)->merge($pieces->map($hookOf))->filter()->values())->get()->keyBy('id');
+            $refs = \App\Models\CreativeReference::whereIn('id', $pieces->map($refOf)->merge($pieces->map($hookOf))->merge($pieces->flatMap(fn ($p) => $ideaOf($p)['idea_reference_ids']))->filter()->values())->get()->keyBy('id');
             $unproven = ReferenceProofs::problems($refs);
             // La checklist (PieceChecks): solo la llevan los archivos nuevos
             $short = PieceLessons::short((int) $actor->id);
@@ -298,24 +307,34 @@ class EditorWork
                     $errors["pieces.{$i}.style"] = "{$name}: elige su formato (testimonio, UGC, venta directa…).";
                 }
                 $source = $sourceOf($p);
-                if (!isset(ReferenceLibrary::SOURCES[(string) $source])) {
-                    $errors["pieces.{$i}.source"] = "{$name}: di de dónde salió (una referencia de la biblioteca o idea propia).";
+                $idea = $ideaOf($p);
+                if (!isset(ReferenceLibrary::SOURCES[(string) $source]) || ($source === PieceIdea::SOURCE && !PieceIdea::ready())) {
+                    $errors["pieces.{$i}.source"] = "{$name}: di de dónde salió (una referencia de la biblioteca o «Una idea distinta»).";
                 } elseif ($source === 'reference' && !$refs->has($refOf($p))) {
-                    $errors["pieces.{$i}.source"] = "{$name}: elige la referencia de la que salió (o «Idea propia»).";
+                    $errors["pieces.{$i}.source"] = "{$name}: elige la referencia de la que salió (o «Una idea distinta»).";
                 } elseif ($source === 'iteration' && !$batch->iteratesId()) {
-                    $errors["pieces.{$i}.source"] = "{$name}: este encargo no es la iteración de un ganador: elige una referencia o «Idea propia».";
+                    $errors["pieces.{$i}.source"] = "{$name}: este encargo no es la iteración de un ganador: elige una referencia o «Una idea distinta».";
+                } elseif ($isIdea($p) && (!$refs->has($refOf($p)) || collect($idea['idea_reference_ids'])->contains(fn (int $id) => !$refs->has($id)))) {
+                    $errors["pieces.{$i}.source"] = "{$name}: elige al menos un video de referencia para tu idea.";
                 }
-                // Lo entregado antes sin decirlo (los batches cargados) tampoco se pregunta: se puede dejar como «Idea propia»
-                if ($source === 'own' && !$image && HookSource::ready() && $p->source !== 'own' && !($delivered && $p->source === null)) {
-                    $errors["pieces.{$i}.source"] = "{$name}: un video siempre sale de una referencia. Elige cuál, o súbela a la biblioteca.";
+                if ($isIdea($p) && $problem = PieceIdea::problem($idea['idea_why'])) {
+                    $errors["pieces.{$i}.idea_why"] = "{$name}: {$problem}";
+                }
+                if (PieceFunnel::ready() && PieceFunnel::choice($batch, $p, $g['funnel'] ?? null) === null && (!$delivered || $p->bofu_state === 'rejected')) {
+                    $errors["pieces.{$i}.funnel"] = "{$name}: di si es TOFU, MOFU o BOFU. Si no ves dónde, recarga la página.";
+                }
+                // Lo entregado antes sin decirlo (los batches cargados) tampoco se pregunta: se puede dejar como «Idea propia». En una imagen
+                // tampoco se puede desde el 24/12/2026 (dueño: no hay ideas propias sin referencia; hay ideas distintas)
+                if ($source === 'own' && (!$image || PieceIdea::ready()) && HookSource::ready() && $p->source !== 'own' && !($delivered && $p->source === null)) {
+                    $errors["pieces.{$i}.source"] = "{$name}: una pieza siempre sale de una referencia. Elige cuál, súbela a la biblioteca o cuenta tu idea en «Una idea distinta».";
                 }
                 if (!$image && !$delivered && HookSource::asks($batch, $p) && !$refs->has($hookOf($p))) {
                     $errors["pieces.{$i}.hook_reference"] = "{$name}: di de dónde sacaste el hook nuevo. Si no ves dónde, recarga la página.";
                 }
-                foreach (array_unique(array_filter([$refOf($p), $hookOf($p)])) as $id) {
+                foreach (array_unique(array_filter([$refOf($p), $hookOf($p), ...$idea['idea_reference_ids']])) as $id) {
                     $problem = $unproven[$id] ?? null;
                     // La que ya se había entregado antes de que esto existiera no se pide; la que no era verdad, siempre
-                    if ($problem !== null && ($refs[$id]->verified === 'no' || !in_array($id, [(int) $p->source_reference_id, (int) $p->hook_reference_id], true))) {
+                    if ($problem !== null && ($refs[$id]->verified === 'no' || !in_array($id, [(int) $p->source_reference_id, (int) $p->hook_reference_id, ...(array) $p->idea_reference_ids], true))) {
                         $errors["pieces.{$i}.reference"] = "{$name}: {$problem}";
                     }
                 }
@@ -354,7 +373,8 @@ class EditorWork
             $rows = $pieces->map(fn (CreativeBatchPiece $p) => ['piece_id' => $p->id, 'code' => $p->code(),
                 'link' => $files ? null : trim($given[$p->id]['link']), 'file_id' => $files ? $fileOf($p) : null,
                 'style' => (string) $given[$p->id]['style'], 'source' => $sourceOf($p), 'reference_id' => $refOf($p)]
-                + (HookSource::ready() ? ['hook_reference_id' => $hookOf($p)] : []))->values()->all();
+                + (HookSource::ready() ? ['hook_reference_id' => $hookOf($p)] : []) + ($isIdea($p) ? $ideaOf($p) : [])
+                + (PieceFunnel::ready() ? ['funnel' => PieceFunnel::choice($batch, $p, $given[$p->id]['funnel'] ?? null)] : []))->values()->all();
             $delivery = CreativeBatchDelivery::create([
                 'creative_batch_id' => $batch->id, 'version' => (int) $batch->deliveries()->max('version') + 1, 'editor_id' => $actor->id,
                 'concept' => trim($data['concept']), 'angle' => trim($data['angle']), 'notes' => trim((string) ($data['notes'] ?? '')) ?: null, 'pieces' => $rows,
@@ -363,7 +383,9 @@ class EditorWork
                 // .133: el formato que eligió el editor (el de verdad: así "Lo que sabemos" aprende qué formato funciona)
                 $p->forceFill(['link' => $rows[$i]['link'], 'file_id' => $rows[$i]['file_id'], 'style' => $rows[$i]['style'],
                     'source' => $rows[$i]['source'], 'source_reference_id' => $rows[$i]['reference_id']]
-                    + (HookSource::ready() ? ['hook_reference_id' => $rows[$i]['hook_reference_id']] : []))->save();
+                    + (HookSource::ready() ? ['hook_reference_id' => $rows[$i]['hook_reference_id']] : [])
+                    + (PieceIdea::ready() ? ['idea_why' => $rows[$i]['idea_why'] ?? null, 'idea_reference_ids' => ($rows[$i]['idea_reference_ids'] ?? []) ?: null] : []))->save();
+                PieceFunnel::mark($batch, $p, $actor, $rows[$i]['funnel'] ?? null);
             }
             $now = now();
             // .89 (dueño, 2026-11-03: "él mismo lo aprueba, pero debe quedar en el sistema que esos creativos los hizo él"):
@@ -409,6 +431,7 @@ class EditorWork
             }
             $rows = PieceAlerts::decide($batch, (array) $pending->pieces, $actor, $approve, $verdicts, $rows, $files, $angleName);
             $rows = ReferenceProofs::judge((array) $pending->pieces, self::who($actor), $approve, $rows);
+            $rows = PieceFunnel::judge($batch, (array) $pending->pieces, $actor, $approve, $rows);
             PieceViews::require($batch, (array) $pending->pieces, $actor, $approve, $rows);
             if ($failures !== null) {
                 if (!$approve && $rows === []) {
@@ -532,13 +555,14 @@ class EditorWork
         $care = PieceLessons::ready() ? PieceLessons::care((int) $who['id'], $mine) : null;
         $waiting = PieceLessons::waiting((int) $who['id']);
         $short = PieceLessons::short((int) $who['id'], $mine);
+        $bofu = PieceFunnel::names($batches->flatMap->pieces);
 
         // .69: el editor no ve precios ni montos en ningún texto (la ficha, la oferta, lo que escribió la IA, la referencia)
         $clean = fn (?string $v) => QueueRules::withoutPrices($v);
         // .139: lo de los productos Regulares va después de lo de los Buenos (a igual fecha); el líder ve por qué, sin números
         $ranks = ProductWorthBoard::ranks();
 
-        return self::sorted($batches, $ranks)->map(function (CreativeBatch $b) use ($angles, $refs, $scripts, $profiles, $who, $clean, $allAngles, $photos, $strategy, $pieceFiles, $uploads, $ranks, $drafts, $checklist, $care, $waiting, $short) {
+        return self::sorted($batches, $ranks)->map(function (CreativeBatch $b) use ($angles, $refs, $scripts, $profiles, $who, $clean, $allAngles, $photos, $strategy, $pieceFiles, $uploads, $ranks, $drafts, $checklist, $care, $waiting, $short, $bofu) {
             $task = self::task($b, $angles["{$b->product_id}:{$b->angle_code}"] ?? null);
             // .128: en una variación de las reglas, el editor y el líder leen la hipótesis fija (BatchTask), no la de la IA
             $plain = $b->source === 'rules' && $b->kind === 'iteration';
@@ -569,7 +593,10 @@ class EditorWork
                     // .92: de dónde salió (para partir de lo mismo en una corrección)
                     'source' => $p->source, 'reference_id' => $p->source_reference_id]
                     // Una variación de hook dice además de dónde sacó el hook nuevo
-                    + (HookSource::ready() ? ['hook_reference_id' => $p->hook_reference_id, 'asks_hook' => HookSource::asks($b, $p)] : []))->values()->all(),
+                    + (HookSource::ready() ? ['hook_reference_id' => $p->hook_reference_id, 'asks_hook' => HookSource::asks($b, $p)] : [])
+                    // Su idea, si salió de una; y para quién es (en un encargo de arriba del embudo ya viene TOFU)
+                    + (PieceIdea::ready() ? ['idea_why' => $p->idea_why, 'idea_reference_ids' => $p->idea_reference_ids ?? []] : [])
+                    + PieceFunnel::show($p, $bofu) + (PieceFunnel::ready() ? ['funnel_fixed' => PieceFunnel::fixed($b, $p)] : []))->values()->all(),
                 // .92: si es la iteración de un ganador, "Iteración de …" ya viene elegida en cada pieza
                 'iteration_of' => $b->iteratesId() ? (self::referenceName($b->reference) ?? 'el ganador') : null,
                 // .95: un batch ya hecho que cargó el líder (de antes del sistema, sin hipótesis)
@@ -747,7 +774,7 @@ class EditorWork
         // .90: el archivo de cada pieza de cada entrega (para verlo ahí mismo)
         $files = StoredFile::payloads($b->deliveries->flatMap(fn (CreativeBatchDelivery $d) => array_column((array) $d->pieces, 'file_id'))->all());
         // .92: de qué referencia salió cada pieza (para verla al revisar)
-        $refs = ReferenceLibrary::brief($b->deliveries->flatMap(fn (CreativeBatchDelivery $d) => [...array_column((array) $d->pieces, 'reference_id'), ...array_column((array) $d->pieces, 'hook_reference_id')])->all(), $who);
+        $refs = ReferenceLibrary::brief($b->deliveries->flatMap(fn (CreativeBatchDelivery $d) => array_merge([], ...array_map(ReferenceProofs::idsOf(...), (array) $d->pieces)))->all(), $who);
         // .148: lo que devolvió el dueño desde la banca, hasta que vuelva a la banca; mientras nadie lo entregue de nuevo, es lo
         // que hay que corregir (si después el líder devuelve la corrección, manda lo que pidió el líder)
         $sent = $b->sent_back_at !== null && in_array($b->status, ['approved', 'production', 'review'], true) ? [
@@ -765,6 +792,9 @@ class EditorWork
         $parts = in_array($who['role'], [EditorRules::LEADER, 'Admin'], true) && self::reviewing($b) ? PieceLook::of($b) : null;
         // Los avisos en prueba, aparte: quien revisa dice si acertaron
         $trial = $alerts !== null || ($who['role'] === EditorRules::ADMIN && $b->status === 'bank') ? PieceWatch::trialOf($b) : null;
+        // Lo que dijo el líder de cada BOFU: es de la pieza, no de la entrega
+        $names = PieceFunnel::names($b->pieces);
+        $bofu = $b->pieces->mapWithKeys(fn (CreativeBatchPiece $p) => [$p->id => PieceFunnel::show($p, $names)['bofu'] ?? null]);
         $redone = $sent !== null && $b->deliveries->contains(fn (CreativeBatchDelivery $d) => $d->created_at > $b->sent_back_at);
 
         return [
@@ -787,6 +817,8 @@ class EditorWork
                 'concept' => $d->concept, 'angle' => $d->angle, 'notes' => $d->notes,
                 'pieces' => array_map(fn ($p) => $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
                     'hook_reference' => $refs[$p['hook_reference_id'] ?? 0] ?? null,
+                    'idea_references' => array_values(array_filter(array_map(fn ($id) => $refs[$id] ?? null, (array) ($p['idea_reference_ids'] ?? [])))),
+                    'bofu' => $bofu[$p['piece_id'] ?? 0] ?? null,
                     'source_label' => ReferenceLibrary::SOURCES[$p['source'] ?? ''] ?? null,
                     'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []) + ($trial ? ['trial' => $trial($p)] : []) + ($parts ? ['parts' => $parts($p)] : [])
                     + ($d->id === $pending?->id && isset($asks[$p['piece_id'] ?? 0]) ? ['asks' => $asks[$p['piece_id']]] : [])

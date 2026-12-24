@@ -7,11 +7,12 @@ use Carbon\CarbonImmutable;
 /**
  * ¿Esa referencia es de verdad un ganador? (dueño, 22/12/2026, paso 11 de PLAN-CALIDAD-DE-CREATIVOS). PHP puro: de lo que vio quien la
  * eligió (desde cuándo está activa, cuántos anuncios la usan, cuántas vistas tiene) salen el color y el texto. No bloquea: en rojo
- * pide el motivo. Los días se cuentan hasta el día en que contestó.
+ * pide el motivo. Los días se cuentan hasta el día en que contestó. Lo que dijo el dueño el 24/12/2026: con los días ya es un ganador;
+ * con las copias además, un súper ganador; con las vistas, vale la pena probarlo.
  */
 final class ReferenceProof
 {
-    public const ORIGINS = ['library' => 'Biblioteca de anuncios', 'tiktok' => 'TikTok', 'instagram' => 'Instagram', 'other' => 'Otro'];
+    public const ORIGINS = ['library' => 'Biblioteca de anuncios', 'tiktok' => 'TikTok', 'instagram' => 'Instagram', 'minea' => 'Minea', 'other' => 'Otro'];
 
     /** Lo que decide quien la comprueba abriendo el original. */
     public const VERDICTS = ['yes' => 'Es verdad', 'no' => 'No es verdad', 'dead' => 'El link no abre'];
@@ -31,22 +32,16 @@ final class ReferenceProof
         [$days, $copies, $views] = [self::days($p['started_on'] ?? null, $on), self::number($p['copies'] ?? null), self::number($p['views'] ?? null)];
         $facts = self::facts($days, $copies, $views);
         [$old, $many, $seen] = [$days !== null && $days >= $limits['days'], $copies !== null && $copies >= $limits['copies'], $views !== null && $views >= $limits['views']];
-        if ($won || ($old && $many)) {
-            return ['level' => 'green', 'title' => 'Probado', 'hint' => null, 'facts' => $facts];
-        }
-        if (!$old && !$many && !$seen) {
-            return ['level' => 'red', 'title' => 'Falta prueba', 'facts' => $facts,
-                'hint' => ($facts !== '' ? "Con {$facts} no se sabe si vende." : 'No se sabe si vende.') . ' Busca otro, o di por qué usas este.'];
-        }
-        $hint = match (true) {
-            $old && $copies === null => "Lleva {$days} días. ¿Cuántas copias tiene?",
-            $old => "Lleva {$days} días y tiene " . self::count($copies, 'copia', 'copias') . ". Con {$limits['copies']} queda probado.",
-            $many && $days === null => "Tiene {$copies} copias. ¿Desde qué fecha está activo?",
-            $many => "Tiene {$copies} copias y lleva " . self::count($days, 'día', 'días') . ". Con {$limits['days']} días queda probado.",
-            default => 'Muchas vistas no siempre es muchas ventas. Si sabes desde cuándo está activo y cuántas copias tiene, agrégalo.',
-        };
+        $is = fn (string $level, string $title, ?string $hint) => ['level' => $level, 'title' => $title, 'hint' => $hint, 'facts' => $facts];
 
-        return ['level' => 'amber', 'title' => 'Probado a medias', 'hint' => $hint, 'facts' => $facts];
+        return match (true) {
+            $won => $is('green', 'Probado', null),
+            $old && $many => $is('green', 'Súper ganador', null),
+            $old => $is('green', 'Ganador', $copies === null ? "¿Cuántas copias tiene? Con {$limits['copies']} es un súper ganador." : null),
+            $seen => $is('amber', 'Vale la pena probarlo', 'Muchas vistas no siempre es muchas ventas. Si sabes desde cuándo está activo, agrégalo.'),
+            $many && $days === null => $is('red', 'Falta prueba', 'Tiene ' . self::count($copies, 'copia', 'copias') . '. ¿Desde qué fecha está activo? Si no lo sabes, di por qué usas este.'),
+            default => $is('red', 'Falta prueba', ($facts !== '' ? "Con {$facts} no se sabe si vende." : 'No se sabe si vende.') . ' Busca otro, o di por qué usas este.'),
+        };
     }
 
     /** Lo que falta o no puede ser, por casilla. */

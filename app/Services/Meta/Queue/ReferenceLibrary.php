@@ -32,7 +32,7 @@ class ReferenceLibrary
         'animated' => 'Animado', 'other' => 'Otro'];
 
     /** De dónde salió una pieza. */
-    public const SOURCES = ['reference' => 'Una referencia', 'own' => 'Idea propia', 'iteration' => 'Iteración de un ganador'];
+    public const SOURCES = ['reference' => 'Una referencia', 'own' => 'Idea propia', 'idea' => 'Una idea distinta', 'iteration' => 'Iteración de un ganador'];
 
     public const WHY_MAX = 500;
 
@@ -322,7 +322,8 @@ class ReferenceLibrary
     public static function uses(CreativeReference $ref, array $who): array
     {
         $pieces = CreativeBatchPiece::with(['batch:id,number,product_id,angle_code,status,editor_id', 'batch.product:id,title,showable_name', 'batch.editor:id,names,surnames'])
-            ->where(fn ($q) => $q->where('source_reference_id', $ref->id)->when(HookSource::ready(), fn ($q) => $q->orWhere('hook_reference_id', $ref->id)))->orderByDesc('id')->get();
+            ->where(fn ($q) => $q->where('source_reference_id', $ref->id)->when(HookSource::ready(), fn ($q) => $q->orWhere('hook_reference_id', $ref->id))
+                ->when(PieceIdea::ready(), fn ($q) => $q->orWhereJsonContains('idea_reference_ids', $ref->id)))->orderByDesc('id')->get();
         $files = StoredFile::payloads($pieces->pluck('file_id')->all());
         $results = self::seesResults($who);
 
@@ -353,12 +354,21 @@ class ReferenceLibrary
             ->sortBy('name')->values()->all();
     }
 
-    /** Cuántas piezas usan solo su hook (las que además salieron de ella ya se cuentan). */
+    /** Cuántas piezas usan solo su hook, o la tienen de segunda en «Una idea distinta» (las que salieron de ella ya se cuentan). */
     private static function hookUses(array $ids): array
     {
-        return $ids === [] || !HookSource::ready() ? [] : DB::table('creative_batch_pieces')->whereIn('hook_reference_id', $ids)
+        $out = $ids === [] || !HookSource::ready() ? [] : DB::table('creative_batch_pieces')->whereIn('hook_reference_id', $ids)
             ->where(fn ($q) => $q->whereNull('source_reference_id')->orWhereColumn('source_reference_id', '!=', 'hook_reference_id'))
             ->groupBy('hook_reference_id')->selectRaw('hook_reference_id as id, count(*) as n')->pluck('n', 'id')->map(fn ($n) => (int) $n)->all();
+        if ($ids !== [] && PieceIdea::ready()) {
+            foreach (DB::table('creative_batch_pieces')->whereNotNull('idea_reference_ids')->pluck('idea_reference_ids') as $more) {
+                foreach (array_intersect((array) json_decode((string) $more, true), $ids) as $id) {
+                    $out[$id] = ($out[$id] ?? 0) + 1;
+                }
+            }
+        }
+
+        return $out;
     }
 
     /**

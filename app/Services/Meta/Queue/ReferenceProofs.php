@@ -169,6 +169,12 @@ final class ReferenceProofs
         }])->all();
     }
 
+    /** Todas las referencias de una pieza entregada: de la que salió, la del hook y las otras de su idea. @return list<int> */
+    public static function idsOf(array $piece): array
+    {
+        return array_values(array_unique(array_filter(array_map('intval', [$piece['reference_id'] ?? 0, $piece['hook_reference_id'] ?? 0, ...(array) ($piece['idea_reference_ids'] ?? [])]))));
+    }
+
     /**
      * Al revisar: el líder comprueba cada referencia una vez antes de aprobar, y lo que no es verdad se devuelve, a nombre de quien
      * puso la prueba (si fue otra persona, a quien la usó no le corta nada).
@@ -182,10 +188,10 @@ final class ReferenceProofs
         if (!self::ready()) {
             return $rows;
         }
-        $refs = CreativeReference::whereIn('id', array_filter(array_merge(array_column($pieces, 'reference_id'), array_column($pieces, 'hook_reference_id'))))->get()->keyBy('id');
+        $refs = CreativeReference::whereIn('id', array_merge([], ...array_map(self::idsOf(...), $pieces)))->get()->keyBy('id');
         $shown = self::present($refs, $who);
         foreach ($pieces as $p) {
-            foreach (array_unique(array_filter([$p['reference_id'] ?? null, $p['hook_reference_id'] ?? null])) as $id) {
+            foreach (self::idsOf($p) as $id) {
                 $r = $refs->get($id);
                 $code = (string) ($p['code'] ?? 'Pieza');
                 if ($r === null) {

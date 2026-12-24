@@ -28,6 +28,9 @@ use App\Services\Meta\Queue\EditorGame;
 use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\LateBatches;
 use App\Services\Meta\Queue\PieceDrafts;
+use App\Services\Meta\Queue\ReferenceProofs;
+use App\Services\Meta\Queue\PieceCatalog;
+use App\Services\Meta\Queue\PieceFunnel;
 use App\Services\Meta\Queue\PieceExamples;
 use App\Services\Meta\Queue\PieceLessons;
 use App\Services\Meta\Queue\PieceResults;
@@ -1583,7 +1586,7 @@ describe('Las entregas con archivo', function () {
 
                 it('sin decir por qué es un ganador no se entrega; con su prueba sí, y vale para siempre', function () {
                     expect(($this->errors)(fn () => ($this->go)())['pieces.0.reference'])->toContain('falta decir por qué REF0007 es un ganador');
-                    ($this->prove)()->assertOk()->assertJsonPath('result.level', 'green')->assertJsonPath('reference.proof.title', 'Probado');
+                    ($this->prove)()->assertOk()->assertJsonPath('result.level', 'green')->assertJsonPath('reference.proof.title', 'Súper ganador');
                     ($this->go)();
                     expect(CreativeBatch::find(1)->status)->toBe('review')
                         ->and(($this->shown)())->toMatchArray(['uses' => 2])
@@ -1646,10 +1649,10 @@ describe('Las entregas con archivo', function () {
                     expect(CreativeBatch::find(1)->status)->toBe('bank');
                 });
 
-                it('«Idea propia» ya no existe en video; en imagen sigue', function () {
+                it('«Idea propia» no existe en video (y, sin la migración del 24/12/2026, en imagen sigue)', function () {
                     ($this->prove)()->assertOk();
                     $own = ['source' => 'own', 'reference_id' => null];
-                    expect(($this->errors)(fn () => ($this->go)($own))['pieces.0.source'])->toContain('un video siempre sale de una referencia');
+                    expect(($this->errors)(fn () => ($this->go)($own))['pieces.0.source'])->toContain('siempre sale de una referencia');
                     $this->files[21] = ($this->send)(21, 10, 'image/png', 'foto');
                     ($this->go)($own + ['points' => ($this->all)('image')]);
                     expect(CreativeBatch::find(1)->status)->toBe('review');
@@ -1700,6 +1703,153 @@ describe('Las entregas con archivo', function () {
                     $new = ($this->send)(21, 10, 'video/mp4', 'corregido');
                     $errors = ($this->errors)(fn () => ($this->hand)([['id' => 21, 'file_id' => $new->id, 'source' => 'own', 'reference_id' => null, 'points' => ($this->all)()], ['id' => 22, 'file_id' => $y->id, 'source' => 'own', 'reference_id' => null]]));
                     expect($errors)->toBe([])->and(CreativeBatch::find(1)->status)->toBe('review');
+                });
+
+                // 24/12/2026 (FICHA-REFERENCIA-Y-OBJETIVO, primera versión)
+                describe('Una idea distinta, y TOFU, MOFU o BOFU', function () {
+                    beforeEach(function () {
+                        foreach ([1, 2] as $_) {
+                            (require database_path('migrations/2026_12_24_210000_add_idea_and_funnel_to_creative_batch_pieces.php'))->up(); // se puede correr dos veces
+                        }
+                        \Illuminate\Support\Facades\Notification::fake();
+                        foreach ([8, 9, 10] as $id) {
+                            DB::table('creative_references')->insert(['id' => $id, 'number' => $id, 'link' => "https://a.test/{$id}"]);
+                        }
+                        ($this->prove)()->assertOk();
+                        ($this->prove)(10, [], 8)->assertOk();
+                        $this->why = 'Este formato tiene 8 copias en otro nicho y lleva 45 días activo';
+                        $this->two = fn (array $a = [], array $b = [], int $userId = 10) => ($this->go)($a + ['funnel' => 'tofu'], $b + ['funnel' => 'mofu'], $userId);
+                        $this->mark = fn (string $stage, int $pieceId = 21, int $userId = 10) => tap(Sanctum::actingAs(User::find($userId)), fn () => $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => $pieceId, 'funnel' => $stage]]])->assertOk());
+                        $this->say = function (bool $accept, ?string $reason = null, int $userId = 12, int $pieceId = 21) {
+                            Sanctum::actingAs(User::find($userId));
+
+                            return $this->postJson("/api/editor/pieces/{$pieceId}/bofu", ['accept' => $accept, 'reason' => $reason]);
+                        };
+                        $this->piece = fn (int $id = 21) => CreativeBatchPiece::find($id);
+                        $this->told = fn (string $type, int $userId) => \Illuminate\Support\Facades\Notification::sent(User::find($userId), \App\Notifications\MetaWorkNotification::class, fn ($n) => $n->toDatabase(new stdClass())['type'] === $type)->map(fn ($n) => $n->toDatabase(new stdClass())['message'])->all();
+                    });
+
+                    it('una idea lleva su porqué y de 1 a 3 referencias probadas, y el líder lo lee', function () {
+                        $idea = ['source' => 'idea', 'reference_id' => 7];
+                        expect(($this->errors)(fn () => ($this->two)($idea))['pieces.0.idea_why'])->toContain('30 letras o más')
+                            ->and(($this->errors)(fn () => ($this->two)($idea + ['idea_why' => 'Me parece que sí']))['pieces.0.idea_why'])->toContain('con qué datos')
+                            ->and(($this->errors)(fn () => ($this->two)(['source' => 'idea', 'reference_id' => null, 'idea_why' => $this->why]))['pieces.0.source'])->toContain('al menos un video de referencia')
+                            ->and(($this->errors)(fn () => ($this->two)($idea + ['idea_why' => $this->why, 'idea_reference_ids' => [9]]))['pieces.0.reference'])->toContain('REF0009');
+                        ($this->two)($idea + ['idea_why' => " {$this->why} ", 'idea_reference_ids' => [8, 7, 8]]);
+                        expect(($this->piece)())->source->toBe('idea')->idea_why->toBe($this->why)->idea_reference_ids->toBe([8])->and((int) ($this->piece)()->source_reference_id)->toBe(7);
+                        $shown = EditorWork::fields(CreativeBatch::with(['pieces', 'deliveries'])->find(1), ['id' => 12, 'role' => 'Editor líder'])['deliveries'][0]['pieces'][0];
+                        expect($shown)->toMatchArray(['source_label' => 'Una idea distinta', 'idea_why' => $this->why])->and(array_column($shown['idea_references'], 'code'))->toBe(['REF0008'])
+                            ->and($shown['idea_references'][0])->toMatchArray(['uses' => 1])
+                            ->and(ReferenceLibrary::uses(CreativeReference::find(8), ['id' => 10, 'role' => 'Editor de video']))->toHaveCount(1);
+                        // comprueba también las otras referencias de la idea
+                        ($this->verify)('yes')->assertOk();
+                        expect(($this->errors)(fn () => ($this->judge)(true))['references'])->toContain('REF0008');
+                    });
+
+                    it('en una idea no se pide seguir la referencia: se tiene que notar la idea', function () {
+                        $keys = fn (string $source) => array_column(PieceCatalog::asks('video', ['order' => 'new_concept', 'angle' => 'POSP', 'look' => true], $source)[0]['asks'], 'key');
+                        expect($keys('idea'))->toContain('orden_idea')->not->toContain('hook_referencia')->and($keys('reference'))->toContain('hook_referencia')->not->toContain('orden_idea');
+                    });
+
+                    it('lo de la idea queda en el borrador, y al corregir sigue', function () {
+                        Sanctum::actingAs(User::find(10));
+                        $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => 21, 'source' => 'idea', 'reference_id' => 7, 'idea_why' => 'a medias', 'idea_reference_ids' => [8]]]])->assertOk();
+                        expect(PieceDrafts::of(CreativeBatch::with(['pieces', 'deliveries'])->get(), ['id' => 10, 'role' => 'Editor de video'])[1]['pieces'][21])
+                            ->toMatchArray(['source' => 'idea', 'reference_id' => 7, 'idea_why' => 'a medias', 'idea_reference_ids' => [8]]);
+                        ($this->two)(['source' => 'idea', 'reference_id' => 7, 'idea_why' => $this->why, 'idea_reference_ids' => [8]]);
+                        ($this->back)();
+                        (new EditorWork())->deliver(CreativeBatch::find(1), User::find(10), ['concept' => 'C', 'angle' => 'A', 'pieces' => [['id' => 21, 'style' => 'ugc'], ['id' => 22, 'style' => 'ugc']]]);
+                        expect(($this->piece)())->source->toBe('idea')->idea_why->toBe($this->why)->idea_reference_ids->toBe([8]);
+                    });
+
+                    it('«Idea propia» ya no se elige tampoco en una imagen; la que ya venía así pasa', function () {
+                        $own = ['source' => 'own', 'reference_id' => null];
+                        $this->files[21] = ($this->send)(21, 10, 'image/png', 'foto');
+                        expect(($this->errors)(fn () => ($this->two)($own + ['points' => ($this->all)('image')]))['pieces.0.source'])->toContain('Una idea distinta');
+                        ($this->two)(['source' => 'idea', 'reference_id' => 7, 'idea_why' => $this->why, 'points' => ($this->all)('image')]);
+                        DB::table('creative_batch_pieces')->where('id', 21)->update(['source' => 'own']);
+                        ($this->back)();
+                        ($this->hand)([['id' => 21] + $own, ['id' => 22]]);
+                        expect(CreativeBatch::find(1)->status)->toBe('review');
+                    });
+
+                    it('cada pieza nueva dice si es TOFU, MOFU o BOFU; lo entregado antes no, y arriba del embudo ya es TOFU', function () {
+                        expect(array_keys(($this->errors)(fn () => ($this->go)())))->toBe(['pieces.0.funnel', 'pieces.1.funnel']);
+                        DB::table('creative_batches')->where('id', 1)->update(['kind' => 'top_funnel']);
+                        ($this->go)(['funnel' => 'bofu']);
+                        expect(($this->piece)())->funnel->toBe('tofu')->bofu_state->toBeNull()->and(($this->piece)(22)->funnel)->toBe('tofu');
+                        DB::table('creative_batches')->where('id', 1)->update(['kind' => 'new_concept']);
+                        DB::table('creative_batch_pieces')->update(['funnel' => null]);
+                        ($this->back)();
+                        ($this->hand)([['id' => 21], ['id' => 22]]);
+                        expect(CreativeBatch::find(1)->status)->toBe('review');
+                    });
+
+                    it('una BOFU le sale al líder al marcarla, sin video, y su «no» no cuenta en contra', function () {
+                        ($this->mark)('bofu');
+                        ($this->mark)('bofu'); // otra vez lo mismo no avisa dos veces
+                        expect(($this->piece)())->funnel->toBe('bofu')->bofu_state->toBe('pending')->and(($this->told)('bofu_ask', 12))->toHaveCount(1)
+                            ->and(($this->told)('bofu_ask', 12)[0])->toContain('C0457 es BOFU: Lara')->and(PieceFunnel::waiting())->toHaveCount(1)
+                            ->and(PieceFunnel::waiting()[0])->toMatchArray(['piece_id' => 21, 'code' => 'C0457', 'batch' => 'B0110', 'editor' => 'Lara']);
+                        ($this->say)(false, 'no')->assertStatus(422);
+                        ($this->say)(true, null, 10)->assertStatus(403);
+                        ($this->say)(false, 'Necesitamos gente nueva en este ángulo')->assertOk()->assertJsonPath('piece.bofu.state', 'rejected')->assertJsonPath('bofu', []);
+                        expect(($this->piece)()->funnel)->toBeNull()->and(($this->told)('bofu_no', 10)[0])->toContain('Necesitamos gente nueva')
+                            ->and(DB::table('creative_piece_failures')->count())->toBe(0)
+                            ->and(($this->errors)(fn () => ($this->go)([], ['funnel' => 'mofu'])))->toHaveKey('pieces.0.funnel');
+                        ($this->mark)('tofu');
+                        expect(($this->piece)())->funnel->toBe('tofu')->bofu_state->toBeNull()->bofu_reason->toBeNull();
+                        ($this->say)(true)->assertStatus(422); // ya no es BOFU
+                        ($this->mark)('bofu');
+                        expect(($this->told)('bofu_ask', 12))->toHaveCount(2);
+                        ($this->say)(true)->assertOk();
+                        expect(($this->piece)())->bofu_state->toBe('accepted')->and((int) ($this->piece)()->bofu_by)->toBe(12)->and(($this->told)('bofu_yes', 10))->toHaveCount(1);
+                    });
+
+                    it('se entrega sin esperar, pero el líder no aprueba sin contestar', function () {
+                        ($this->two)(['funnel' => 'bofu']);
+                        ($this->verify)('yes')->assertOk();
+                        expect(($this->errors)(fn () => ($this->judge)(true))['bofu'])->toContain('C0457 es BOFU')->and(($this->told)('bofu_ask', 12))->toHaveCount(1);
+                        ($this->say)(true)->assertOk();
+                        ($this->judge)(true);
+                        expect(CreativeBatch::find(1)->status)->toBe('bank')->and(($this->told)('bofu_yes', 10))->toBe([]);
+                        ($this->say)(false, 'Ya es tarde para esto')->assertStatus(422);
+                    });
+
+                    it('si dice que no al revisar, se devuelve con su porqué: no pide archivo nuevo, no cuenta en contra y hay que elegir otra', function () {
+                        ($this->two)(['funnel' => 'bofu']);
+                        ($this->verify)('yes')->assertOk();
+                        ($this->say)(false, 'Este ángulo es para gente nueva')->assertOk();
+                        expect(($this->errors)(fn () => ($this->judge)(true))['bofu'])->toContain('no la aceptas');
+                        ($this->judge)(false);
+                        $f = DB::table('creative_piece_failures')->get();
+                        expect($f)->toHaveCount(1)->and($f[0])->point->toBe('etapa')->said->toBe('note')->note->toBe('Este ángulo es para gente nueva')
+                            ->and(CreativeBatch::find(1)->deliveries()->first()->comment)->toContain('Tu líder prefiere que no sea BOFU')
+                            ->and(PieceFailures::needFile(CreativeBatch::find(1), CreativeBatch::find(1)->deliveries()->first()))->toBe([])
+                            ->and(($this->errors)(fn () => ($this->hand)([['id' => 21], ['id' => 22]])))->toHaveKey('pieces.0.funnel');
+                        ($this->hand)([['id' => 21, 'funnel' => 'mofu'], ['id' => 22]]);
+                        ($this->judge)(true);
+                        expect(CreativeBatch::find(1)->status)->toBe('bank')->and(array_column(PieceFailures::outcomes(10), 'state'))->not->toContain('dirty');
+                    });
+
+                    it('la BOFU del líder la decide él mismo; y si aprueba el dueño, queda aceptada', function () {
+                        DB::table('creative_batches')->where('id', 1)->update(['editor_id' => 12]);
+                        ($this->mark)('bofu', 21, 12);
+                        expect(($this->piece)())->bofu_state->toBe('accepted')->and((int) ($this->piece)()->bofu_by)->toBe(12)->and(($this->told)('bofu_ask', 12))->toBe([])->and(PieceFunnel::waiting())->toBe([]);
+                        DB::table('creative_batches')->where('id', 1)->update(['editor_id' => 10]);
+                        ($this->mark)('bofu', 22);
+                        ($this->two)(['funnel' => 'tofu'], ['funnel' => 'bofu']);
+                        (new EditorWork())->review(CreativeBatch::find(1), User::find(1), true, null, [], []);
+                        expect(($this->piece)(22)->bofu_state)->toBe('accepted')->and((int) ($this->piece)(22)->bofu_by)->toBe(1);
+                    });
+                });
+
+                it('«Reglas» guardadas con los números de antes pasan a 20, 3 y 100.000; el que puso el dueño se queda', function () {
+                    $up = fn () => (require database_path('migrations/2026_12_24_200000_lower_reference_winner_limits.php'))->up();
+                    \App\Models\Setting::set('meta.decisions', ['ref_days' => 30, 'ref_copies' => 5, 'ref_views' => 750000, 'piece_repeat' => 4]);
+                    $up();
+                    $up();
+                    expect(ReferenceProofs::limits())->toBe(['days' => 20, 'copies' => 3, 'views' => 750000])->and((new DecisionSettings())->get()['piece_repeat'])->toEqual(4);
                 });
 
                 it('el link que sirve no lo cambia cualquiera; el líder sí', function () {
@@ -2070,7 +2220,7 @@ describe('Las entregas con archivo', function () {
         expect(fn () => (new EditorWork())->deliver(CreativeBatch::find(1), User::find(10), $base + ['pieces' => [
             ['id' => 21, 'file_id' => $a->id, 'style' => 'ugc', 'source' => 'reference', 'reference_id' => $ref->id],
             ['id' => 22, 'file_id' => $b->id, 'style' => 'ugc']]]))
-            ->toThrow(ValidationException::class, 'C0458: di de dónde salió (una referencia de la biblioteca o idea propia).');
+            ->toThrow(ValidationException::class, 'C0458: di de dónde salió (una referencia de la biblioteca o «Una idea distinta»).');
 
         (new EditorWork())->deliver(CreativeBatch::find(1), User::find(10), $base + ['pieces' => [
             ['id' => 21, 'file_id' => $a->id, 'style' => 'ugc', 'source' => 'reference', 'reference_id' => $ref->id],

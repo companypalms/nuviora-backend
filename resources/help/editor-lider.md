@@ -115,8 +115,8 @@
    encargo" muestra la hipótesis, el ángulo y el resto. Si se pidió un formato y el editor entregó otro, se nota: la orden
    dice el que se pidió y, debajo de su video, "Formato" dice el que entregó. En un video que ya estaba hecho y se cargó,
    dice que no tiene un encargo.
-5. En cada pieza: a la izquierda la referencia de la que salió (o el ganador, si es una variación; si fue idea propia, lo
-   dice) y a la derecha lo que entregó. Si el dueño escribió algo para esa pieza, también sale: arriba del video, "Lo que
+5. En cada pieza: a la izquierda la referencia de la que salió (o el ganador, si es una variación)
+   y a la derecha lo que entregó. Si es "Una idea distinta", arriba lees por qué puede funcionar, antes de ver el video. Si el dueño escribió algo para esa pieza, también sale: arriba del video, "Lo que
    pidió el dueño en C0150", con sus motivos, su nota, su nota de voz y sus segundos. Toca un segundo (▶ 0:03) y el video
    va ahí, para comprobar que se corrigió.
 6. "Ver los dos juntos" arranca los dos videos a la vez (la referencia sin sonido). "Ver solo lo que cambia" muestra en los dos solo
@@ -127,6 +127,7 @@
    link no abre". Se hace una sola vez por referencia. "No es verdad" devuelve la pieza.
 9. El botón de abajo siempre dice qué sigue, y si lo tocas te lleva ahí: "Decide lo grave", "Te falta ver 0:18", "Comprueba de dónde
    salió", "Está bien, siguiente pieza" y, al final, "Aprobar: a la banca" o "Devolver con 2 cambios".
+- En cada pieza lees para quién es: TOFU, MOFU o BOFU. Si es BOFU y no la contestaste, lo haces ahí mismo.
 - En una corrección, arriba sale "Lo que se pidió cambiar", con lo de antes al lado. Solo ves las piezas que cambiaron y las que no
   llegaste a ver completas.
 - Una pieza que ya viste completa no se te pide otra vez, aunque cierres la ventana.
@@ -145,6 +146,14 @@
   entregas lo tuyo, "Entregar" tiene la suya. Para verlas de nuevo: "¿Dudas?" y "Ver la guía otra vez".
 - "¿Dudas?" también está arriba en esa ventana: puedes preguntar sin salir de la revisión.
 - En el celular, la ventana ocupa toda la pantalla y cada video tiene "Agrandar".
+
+## Aceptar o no una BOFU
+- BOFU es para quien ya conoce el producto y le falta decidirse. En cuanto un editor marca así un creativo, te llega un aviso y sale
+  arriba de "Encargos del equipo": "C0161 es BOFU. ¿Lo aceptas?". No hace falta que haya subido el video.
+- "Sí, lo acepto": sigue con su trabajo. "No, que lo cambie": cuenta por qué (10 letras o más); el editor lo lee y elige otra.
+- Contesta pronto: así nadie trabaja en vano. Puedes cambiar tu respuesta mientras el creativo no esté aprobado.
+- Sin contestar no puedes aprobarlo. Si ya lo entregó y dices que no, se devuelve con tu porqué. No cuenta en contra del editor.
+- Si el creativo BOFU lo haces tú, lo decides tú.
 
 ## Devolver una pieza
 1. Pausa el video donde está el problema.
@@ -291,7 +300,7 @@ computadora.
 - ¿Qué hago con algo que me avisó el editor? Mira esa parte del video. Si se puede dejar así, "Se queda así"; si no, "Que lo corrija".
 - Un editor entregó algo que no es lo que se pidió: toca la frase de arriba que no se cumplió (por ejemplo "Lo demás no quedó igual") y
   deja una nota corta.
-- ¿Por qué no me deja aprobar? Lee el botón: dice qué falta (decidir algo grave, terminar de ver un video o comprobar una referencia).
+- ¿Por qué no me deja aprobar? Lee el botón: dice qué falta (decidir algo grave, contestar una BOFU, terminar de ver un video o comprobar una referencia).
 - ¿Un aviso me llegó después de entregar lo mío? Sale en "Avisos de lo que ya entregaste". Si tiene razón, toca "Hay que corregirlo": al
   dueño le sale para devolvértelo.
 - El sistema pide un encargo que no tiene sentido: avísale al dueño; él lo puede descartar.

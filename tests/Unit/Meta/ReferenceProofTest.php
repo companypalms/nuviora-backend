@@ -5,21 +5,26 @@ use App\Services\Meta\Queue\ReferenceProof;
 
 // Paso 11 de PLAN-CALIDAD-DE-CREATIVOS (dueño, 22/12/2026): el color de la prueba de una referencia.
 
-$limits = ['days' => 30, 'copies' => 5, 'views' => 500000];
+$limits = ['days' => 20, 'copies' => 3, 'views' => 100000]; // dueño, 24/12/2026
 $see = fn (?string $from, ?int $copies = null, ?int $views = null, bool $won = false) => ReferenceProof::assess(['started_on' => $from, 'copies' => $copies, 'views' => $views], $limits, '2026-12-22', $won);
 
-it('verde con los días y las copias, o si ya ganó en Nuviora', function () use ($see) {
-    expect($see('2026-11-22', 5)['level'])->toBe('green')->and($see('2026-11-22', 5)['facts'])->toBe('30 días activo y 5 copias')
+it('con 20 días ya es un ganador; con 3 copias además, un súper ganador; y lo que ganó en Nuviora está probado', function () use ($see) {
+    expect($see('2026-12-02', 3))->toMatchArray(['level' => 'green', 'title' => 'Súper ganador', 'hint' => null, 'facts' => '20 días activo y 3 copias'])
+        ->and($see('2026-12-02', 2))->toMatchArray(['level' => 'green', 'title' => 'Ganador', 'hint' => null])
+        ->and($see('2026-12-02'))->toMatchArray(['level' => 'green', 'title' => 'Ganador', 'hint' => '¿Cuántas copias tiene? Con 3 es un súper ganador.'])
         ->and($see(null, null, null, true))->toMatchArray(['level' => 'green', 'title' => 'Probado']);
 });
 
-it('ámbar con una sola señal, y dice qué falta', function () use ($see) {
-    expect($see('2026-11-07'))->toMatchArray(['level' => 'amber', 'hint' => 'Lleva 45 días. ¿Cuántas copias tiene?'])
-        ->and($see('2026-11-07', 2)['hint'])->toBe('Lleva 45 días y tiene 2 copias. Con 5 queda probado.')
-        ->and($see(null, 8)['hint'])->toBe('Tiene 8 copias. ¿Desde qué fecha está activo?')
-        ->and($see('2026-12-10', 8)['level'])->toBe('amber')
-        ->and($see(null, null, 620000))->toMatchArray(['level' => 'amber', 'facts' => '620.000 vistas'])
-        ->and($see('2026-11-07', null, 620000)['level'])->toBe('amber'); // días y vistas sin copias
+it('con 100.000 vistas vale la pena probarlo, aunque sea nuevo', function () use ($see) {
+    expect($see(null, null, 100000))->toMatchArray(['level' => 'amber', 'title' => 'Vale la pena probarlo', 'facts' => '100.000 vistas'])
+        ->and($see('2026-12-10', 8, 100000)['level'])->toBe('amber')
+        ->and($see(null, null, 99999)['level'])->toBe('red')
+        ->and($see('2026-12-02', null, 620000)['title'])->toBe('Ganador');
+});
+
+it('con 3 copias o más pero 19 días, o sin la fecha, pide el porqué', function () use ($see) {
+    expect($see('2026-12-03', 3))->toMatchArray(['level' => 'red', 'title' => 'Falta prueba', 'hint' => 'Con 19 días activo y 3 copias no se sabe si vende. Busca otro, o di por qué usas este.'])
+        ->and($see(null, 8))->toMatchArray(['level' => 'red', 'hint' => 'Tiene 8 copias. ¿Desde qué fecha está activo? Si no lo sabes, di por qué usas este.']);
 });
 
 it('rojo si ninguna llega: pide otro o el motivo', function () use ($see, $limits) {

@@ -950,6 +950,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/queue/{batch}/review', [\App\Http\Controllers\EditorQueueController::class, 'review'])->whereNumber('batch');
         // El líder vio completa una pieza (paso 9 de PLAN-CALIDAD-DE-CREATIVOS). Al dueño no se le exige: no tiene gemela
         Route::post('/queue/{batch}/pieces/{piece}/seen', [\App\Http\Controllers\EditorQueueController::class, 'seen'])->whereNumber(['batch', 'piece']);
+        Route::post('/pieces/{piece}/bofu', [\App\Http\Controllers\EditorQueueController::class, 'bofu'])->whereNumber('piece'); // el líder dice si acepta una BOFU
         // Los ejemplos y lo que a cada uno le conviene cuidar (pasos 13 y 14)
         Route::post('/queue/{batch}/example', [\App\Http\Controllers\PieceLessonsController::class, 'fromReview'])->whereNumber('batch');
         Route::post('/lessons/{lesson}/pass', [\App\Http\Controllers\PieceLessonsController::class, 'pass'])->whereNumber('lesson');

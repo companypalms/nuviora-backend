@@ -102,20 +102,32 @@
 - Si un video no sube (por ejemplo, se cortó el internet), vuelve a elegirlo en esa pieza.
 
 ## De dónde salió
-- Un video siempre parte de una referencia que ya funcionó. En una imagen también puedes elegir "Idea propia".
+- Todo creativo parte de una referencia que ya funcionó: elígela en la lista.
+- ¿Tienes una idea que no sigue una sola referencia? Elige "Una idea distinta". Cuenta por qué puede funcionar y con qué datos (30
+  letras o más), por ejemplo "Este formato tiene 8 copias en otro nicho y lleva 45 días activo", y elige de 1 a 3 videos de
+  referencia. Quien revisa lee tu porqué antes de ver tu video.
 - La primera vez que alguien usa una referencia, el sistema pregunta por qué es un ganador. Se contesta una sola vez y sirve para
   todos:
   1. "¿De dónde lo sacaste?": Biblioteca de anuncios, TikTok, Instagram u Otro, y el link del original.
-  2. "¿Qué viste ahí?": desde qué fecha está activo, cuántos anuncios la usan o cuántas vistas tiene. Con una alcanza; con dos es
-     mejor.
-- Enseguida te dice cómo está: "Probado", "Probado a medias" (y qué dato falta) o que con eso no se sabe si vende. En el último
-  caso puedes usarla igual: cuenta en una línea por qué.
-- Las vistas solas no alcanzan para "Probado": muchas vistas no siempre es muchas ventas.
+  2. "¿Qué viste ahí?": desde qué fecha está activo, cuántas copias tiene o cuántas vistas. Lo que más dice es la fecha.
+- Enseguida te dice cómo está. Normalmente es así (tu dueño puede cambiar los números):
+  - "Ganador": lleva 20 días activo o más. "Súper ganador": además tiene 3 copias o más.
+  - "Vale la pena probarlo": tiene 100.000 vistas o más en TikTok o Instagram.
+  - "Falta prueba": con eso todavía no se sabe si vende. Puedes usarla igual: cuenta en una línea por qué.
 - "¿El hook también sale de este video?": viene en "Sí". Si el hook salió de otro, toca "No, de otro" y elígelo.
 - Tu líder abre el original y dice si es verdad. Si no coincide, la referencia lo dice y hay que corregir los datos antes de usarla
   en otra pieza.
 - Si el video original que estás variando no está en el sistema, te pide "Sube el original, una sola vez": así se ve al lado del
   tuyo y nadie lo vuelve a buscar. Si no lo encuentras, toca "No lo encuentro" y cuenta por qué.
+
+## ¿Para quién es? TOFU, MOFU o BOFU
+- En cada creativo tocas una:
+  - TOFU: para quien todavía no conoce el problema ni el producto. "¿Te duele el talón al dar el primer paso en la mañana?"
+  - MOFU: para quien conoce el problema y busca cómo resolverlo. "Mira cómo se usa esta tobillera en el día".
+  - BOFU: para quien ya conoce el producto y le falta decidirse. "Pide la tuya hoy y paga al recibir".
+- Si tocas BOFU, tu líder recibe un aviso enseguida y te dice si la acepta. Márcalo antes de empezar a editar: así no trabajas en vano.
+- Puedes entregar aunque todavía no te haya contestado. Si prefiere que no sea BOFU, lees por qué y eliges otra. No cuenta en contra.
+- Si el encargo es para gente que no conoce el problema, ya viene en TOFU.
 
 ## Mira tu video completo
 - Al subir un video, lo miras completo y con sonido dentro de "Entregar". Mientras corre, toca el botón grande cuando empiece cada
