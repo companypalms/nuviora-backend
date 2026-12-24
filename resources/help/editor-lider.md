@@ -127,6 +127,9 @@
    link no abre". Se hace una sola vez por referencia. "No es verdad" devuelve la pieza.
 9. El botón de abajo siempre dice qué sigue, y si lo tocas te lleva ahí: "Decide lo grave", "Te falta ver 0:18", "Comprueba de dónde
    salió", "Está bien, siguiente pieza" y, al final, "Aprobar: a la banca" o "Devolver con 2 cambios".
+- Si el dueño lo encendió, arriba de cada pieza la IA dice si cumple lo que se pidió en ese batch: cumple, no cumple (qué falta, qué vio y
+  en qué segundo: tócalo y el video va ahí) o no pudo saber (y te dice qué mirar tú). Debajo del título lees cuántas cumplen. Está en
+  prueba: no frena nada y el editor no lo ve. Toca "Acertó" o "Se equivocó": con eso el dueño sabe si le puede creer. Tú decides.
 - En cada pieza lees para quién es: TOFU, MOFU o BOFU. Si es BOFU y no la contestaste, lo haces ahí mismo. Si la IA ve otra cosa,
   también lo lees ahí, con el segundo.
 - En una corrección, arriba sale "Lo que se pidió cambiar", con lo de antes al lado. Solo ves las piezas que cambiaron y las que no

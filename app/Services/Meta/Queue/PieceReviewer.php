@@ -32,7 +32,7 @@ class PieceReviewer
     public const PER_PERSON = 40;
 
     /** Las imágenes que se mandan de un video: una por segundo. */
-    private const FRAMES = 90;
+    protected const FRAMES = 90;
 
     /** Con menos seguridad que esto no se guarda. */
     private const SURE = 0.7;
@@ -46,10 +46,13 @@ class PieceReviewer
     /** Si vio que es TOFU, MOFU o BOFU (PieceStage); null: no se le preguntó o no está segura. */
     public ?array $stage = null;
 
+    /** Guardar la voz ya pasada a texto, para no pagarla otra vez (PieceReading). Al probar no se guarda nada. */
+    public bool $keep = false;
+
     /** Qué hacer con lo gastado después de cada llamada. */
     public ?\Closure $onSpent = null;
 
-    public function __construct(private PieceMeasurer $measurer)
+    public function __construct(protected PieceMeasurer $measurer)
     {
     }
 
@@ -73,7 +76,7 @@ class PieceReviewer
     }
 
     /** @return array{voice: string, eyes: string, second: string} */
-    private static function models(): array
+    protected static function models(): array
     {
         return ['voice' => (string) config('services.openai.video_transcribe_model', 'gpt-transcribe'), 'eyes' => (string) config('services.openai.creative_model'), 'second' => (string) config('services.openai.creative_second_model')];
     }
@@ -88,9 +91,12 @@ class PieceReviewer
     /** @return array{usd: float, max: float, files: int} lo gastado este mes */
     public static function month(): array
     {
-        $rows = PieceWatch::ready() ? CreativePieceCheck::where('ai_at', '>=', now()->startOfMonth())->whereNotNull('ai_usage')->pluck('ai_usage') : collect();
+        $spent = fn (string $at, string $usage) => CreativePieceCheck::where($at, '>=', now()->startOfMonth())->whereNotNull($usage)->pluck($usage, 'id');
+        $rows = PieceWatch::ready() ? $spent('ai_at', 'ai_usage') : collect();
+        $purpose = PiecePurpose::ready() ? $spent('ai_purpose_at', 'ai_purpose_usage') : collect();
+        $usd = fn ($u) => (float) ($u['usd'] ?? 0);
 
-        return ['usd' => round($rows->sum(fn ($u) => (float) ($u['usd'] ?? 0)), 2), 'max' => (float) (new DecisionSettings())->get()['piece_ai_month_usd'], 'files' => $rows->count()];
+        return ['usd' => round($rows->sum($usd) + $purpose->sum($usd), 2), 'max' => (float) (new DecisionSettings())->get()['piece_ai_month_usd'], 'files' => $rows->union($purpose)->count()];
     }
 
     /** Por qué no se mira este archivo (null: se mira). */
@@ -126,7 +132,7 @@ class PieceReviewer
         $asked = self::brief($b, $check);
         $photos = $this->photos((int) $b->product_id);
         $hook = $video ? $this->hook($check) : [];
-        $voice = $about['sound'] ? $this->voice($path, $about['seconds']) : null;
+        $voice = $about['sound'] ? $this->voice($path, $about['seconds'], $check->stored_file_id) : null;
         $codes = self::codes($video, $asked, $photos !== [], $hook !== [], $voice !== null);
         $content = [['type' => 'input_text', 'text' => "LO QUE SE PIDIÓ\n" . $asked['text']]];
         foreach ($photos as $img) {
@@ -234,7 +240,7 @@ T;
             + ($stage ? ['stage' => self::object(['value' => ['type' => ['string', 'null'], 'enum' => [...array_keys(PieceFunnel::STAGES), null]], 'sure' => $num, 'from' => $num, 'to' => $num, 'evidence' => ['type' => 'string']])] : []));
     }
 
-    private static function object(array $properties): array
+    protected static function object(array $properties): array
     {
         return ['type' => 'object', 'properties' => $properties, 'required' => array_keys($properties), 'additionalProperties' => false];
     }
@@ -304,12 +310,12 @@ T;
         return $out;
     }
 
-    private static function image(string $bytes, string $mime = 'image/jpeg'): array
+    protected static function image(string $bytes, string $mime = 'image/jpeg'): array
     {
         return ['type' => 'input_image', 'image_url' => "data:{$mime};base64," . base64_encode($bytes), 'detail' => 'high'];
     }
 
-    private function ask(array $content, string $instructions, string $name, array $schema, string $model): array
+    protected function ask(array $content, string $instructions, string $name, array $schema, string $model): array
     {
         // Se cobra aunque la respuesta venga mal
         $paid = fn (?int $in, ?int $cached, ?int $out) => $this->spent($name, $model, (float) StoreChatCost::usd($model, $in, $cached, $out), ['in' => $in, 'out' => $out]);
@@ -327,7 +333,7 @@ T;
     }
 
     /** Lo que dice la voz. */
-    private function voice(string $path, float $seconds): ?string
+    protected function voice(string $path, float $seconds, ?int $fileId = null): ?string
     {
         $model = self::models()['voice'];
         $response = $this->measurer->voice($path, fn (string $audio) => Http::withToken((string) config('services.openai.key'))->acceptJson()->timeout(90)
@@ -337,9 +343,12 @@ T;
         }
         $rate = self::rate($model);
         $this->spent('voz', $model, isset($rate['minute']) ? $seconds / 60 * $rate['minute'] : (float) StoreChatCost::usd($model, $response->json('usage.input_tokens'), 0, $response->json('usage.output_tokens')));
-        $text = trim((string) $response->json('text'));
+        $text = mb_substr(trim((string) $response->json('text')), 0, 6000);
+        if ($this->keep) {
+            PieceReading::keep($fileId, ['voice' => $text]);
+        }
 
-        return $text !== '' ? mb_substr($text, 0, 6000) : null;
+        return $text !== '' ? $text : null;
     }
 
     /** Hasta 3 fotos de nuestro producto. @return list<string> */

@@ -228,7 +228,9 @@ class DecisionSettings
         // Medir los videos, que los mire la IA, y que lo que dice la IA le llegue al editor (pasos 17, 19 y 20). Empiezan apagados: PieceWatch
         'piece_measure' => false, 'piece_ai' => false, 'piece_ai_editor' => false,
         // Que la IA diga además si cada archivo es TOFU, MOFU o BOFU, y le avise al líder de una BOFU (PieceStage). Apagado hasta probarlo
-        'piece_ai_stage' => false];
+        'piece_ai_stage' => false,
+        // Que la IA compruebe si cada creativo cumple lo que pedía su batch (PiecePurpose). Apagado hasta probarlo
+        'piece_ai_purpose' => false];
 
     public function get(): array
     {

@@ -10,6 +10,7 @@ use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\PieceDrafts;
 use App\Services\Meta\Queue\PieceMeasurer;
 use App\Services\Meta\Queue\PieceReviewer;
+use App\Services\Meta\Queue\PiecePurpose;
 use App\Services\Meta\Queue\PieceStage;
 use App\Services\Meta\Queue\PieceWatch;
 use Illuminate\Http\Request;
@@ -47,12 +48,22 @@ class PieceWatchController extends Controller
         return response()->json(['verdict' => $alert->fresh()->verdict]);
     }
 
+    /** ¿Acertó al decir que cumple, o que no cumple, lo que pedía el batch? */
+    public function judgePurpose(Request $request, CreativePieceCheck $check)
+    {
+        abort_unless(PiecePurpose::ready(), 404);
+        abort_if(EditorWork::who($request->user())['role'] === EditorRules::EDITOR, 403, 'Esto lo dice quien revisa.');
+        PiecePurpose::judge($check, $request->user(), (bool) $request->validate(['hit' => 'required|boolean'])['hit']);
+
+        return response()->json(['answer' => $check->fresh()->ai_purpose_answer]);
+    }
+
     /** Para el dueño: cada aviso con cuánto acierta, y qué falta para encenderlos. */
     public function index()
     {
         return response()->json([
-            'alerts' => PieceWatch::stats(), 'judged' => PieceWatch::ready() ? PieceWatch::judged() : ['measured' => 0, 'ai' => 0], 'trial' => PieceWatch::TRIAL, 'cases' => PieceWatch::CASES,
-            'installed' => PieceMeasurer::installed(), 'voice' => PieceMeasurer::hearsVoice(), 'ai_problem' => PieceReviewer::problem(), 'ai_month' => PieceReviewer::month(), 'stage' => PieceStage::stats(),
+            'alerts' => PieceWatch::stats(), 'judged' => PieceWatch::ready() ? PieceWatch::judged() : ['measured' => 0, 'ai' => 0, 'purpose' => 0], 'trial' => PieceWatch::TRIAL, 'cases' => PieceWatch::CASES,
+            'installed' => PieceMeasurer::installed(), 'voice' => PieceMeasurer::hearsVoice(), 'ai_problem' => PieceReviewer::problem(), 'ai_month' => PieceReviewer::month(), 'stage' => PieceStage::stats(), 'purpose' => PiecePurpose::ready() ? PiecePurpose::stats() : null,
             'files' => PieceWatch::ready() ? CreativePieceCheck::where('created_at', '>=', now()->subDays(30))->whereNotNull('measure_status')->selectRaw('measure_status, count(*) as n')->groupBy('measure_status')->pluck('n', 'measure_status') : [],
         ]);
     }
