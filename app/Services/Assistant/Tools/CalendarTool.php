@@ -4,6 +4,7 @@ namespace App\Services\Assistant\Tools;
 
 use App\Services\Assistant\Present;
 use App\Services\Calendar\Calendar;
+use App\Services\Calendar\Rules\DayGroups;
 use App\Services\Calendar\Rules\DayPlan;
 use App\Services\Calendar\Rules\Schedule;
 use Carbon\CarbonImmutable;
@@ -94,7 +95,11 @@ class CalendarTool implements Tool
 
         $plan = isset($i['priority']) ? ' · prioridad ' . $i['priority'] . ' · ' . DayPlan::minutesLabel((int) $i['minutes']) : '';
 
-        return $text . ' [' . (self::STATUS[$i['status']] ?? $i['status']) . $plan . " · clave {$i['item_key']} · {$i['due_date']}]";
+        // 24/12/2026: lo que va adentro («Decisiones de hoy») se dice una por una, con su clave: se marca cada una, no la línea
+        $inside = array_map([self::class, 'item'], $i['children'] ?? []);
+        $key = $i['item_key'] === DayGroups::DECISIONS ? '' : " · clave {$i['item_key']} · {$i['due_date']}";
+
+        return $text . ' [' . (self::STATUS[$i['status']] ?? $i['status']) . $plan . $key . ']' . ($inside ? ' Adentro: ' . implode(' / ', $inside) : '');
     }
 
     private static function date(?string $value): CarbonImmutable

@@ -13,10 +13,17 @@ namespace App\Services\Calendar\Rules;
  * El día va por etapas: urgente (lo atrasado y lo que ya es su hora) → alta → normal → baja, y al final lo que tiene hora
  * más tarde ("a su hora"). Dentro de cada prioridad, primero el orden que puso el dueño arrastrando (rank) y después la más
  * corta primero.
+ *
+ * La prioridad libre (dueño, 24/12/2026: «una tarea urgente yo la debería poder pasar a alta o normal»): «urgente» también se
+ * elige, y lo atrasado o lo que ya es su hora se puede pasar a otra. «Solo hoy» (day_priority y day_rank, de calendar_day_plans)
+ * gana sobre todo lo demás; «siempre» (keep_late) deja la cosa en su prioridad aunque se atrase. Sin tocar nada, todo sigue igual.
  */
 final class DayPlan
 {
-    public const PRIORITIES = ['alta' => 'Alta', 'normal' => 'Normal', 'baja' => 'Baja'];
+    public const PRIORITIES = ['urgente' => 'Urgente', 'alta' => 'Alta', 'normal' => 'Normal', 'baja' => 'Baja'];
+
+    /** La etapa del día de cada prioridad (las demás se llaman igual). */
+    private const STAGE_OF = ['urgente' => 'urgent'];
 
     /** Los minutos que se eligen con un toque (se acepta cualquiera entre 1 y MAX_MINUTES). */
     public const MINUTES = [5, 10, 15, 20, 30, 45, 60, 90];
@@ -65,8 +72,8 @@ final class DayPlan
         'stock_counts' => ['priority' => 'alta', 'minutes' => 15],
         'inventory_watch' => ['priority' => 'alta', 'minutes' => 10],
         'inventory_security' => ['priority' => 'alta', 'minutes' => 10], // S8 + CLIENTE (S5): las alarmas de robo y las posibles ventas no reportadas
-        'surprise_count' => ['priority' => 'media', 'minutes' => 2],
-        'inventory_radiography' => ['priority' => 'media', 'minutes' => 5],
+        'surprise_count' => ['priority' => 'normal', 'minutes' => 2],
+        'inventory_radiography' => ['priority' => 'normal', 'minutes' => 5],
         'inventory' => ['priority' => 'normal', 'minutes' => 10],
         'meta_analysis' => ['priority' => 'alta', 'minutes' => 15],
         'meta_recheck' => ['priority' => 'alta', 'minutes' => 5], // .233: solo sale si la relectura de Meta no corrió
@@ -86,11 +93,17 @@ final class DayPlan
         'goals_month' => ['priority' => 'alta', 'minutes' => 20],
     ];
 
+    /** «Decisiones de hoy»: su prioridad; sus minutos son la suma de lo que tiene adentro (DayGroups). */
+    public const DECISIONS_DEFAULT = ['priority' => 'alta', 'minutes' => 15];
+
     /** La prioridad y los minutos de una cosa cuando el dueño todavía no los cambió. */
     public static function defaults(string $itemKey, ?array $allExpenses = null): array
     {
         if (str_starts_with($itemKey, 'rule:')) {
             return self::RULE_DEFAULTS[substr($itemKey, 5)] ?? self::NOTE_DEFAULT;
+        }
+        if ($itemKey === DayGroups::DECISIONS) {
+            return self::DECISIONS_DEFAULT;
         }
         if (str_starts_with($itemKey, 'expense:')) {
             return $allExpenses !== null ? ['priority' => $allExpenses['priority'], 'minutes' => (int) $allExpenses['minutes']] : self::EXPENSE_DEFAULT;
@@ -120,7 +133,7 @@ final class DayPlan
     {
         $problems = [];
         if ($priority !== null && !isset(self::PRIORITIES[$priority])) {
-            $problems["{$prefix}priority"] = 'Elige la prioridad: alta, normal o baja.';
+            $problems["{$prefix}priority"] = 'Elige la prioridad: urgente, alta, normal o baja.';
         }
         if ($minutes !== null && (!is_numeric($minutes) || (int) $minutes != $minutes || (int) $minutes < 1 || (int) $minutes > self::MAX_MINUTES)) {
             $problems["{$prefix}minutes"] = 'Los minutos van de 1 a ' . self::MAX_MINUTES . '.';
@@ -129,44 +142,87 @@ final class DayPlan
         return $problems;
     }
 
+    /** La etapa de una prioridad («urgente» → «urgent»). */
+    public static function stage(string $priority): string
+    {
+        return self::STAGE_OF[$priority] ?? $priority;
+    }
+
+    /**
+     * En qué etapa va una cosa. Primero lo que el dueño eligió para hoy; después, lo atrasado y lo que ya es su hora van a
+     * Urgente (salvo que la haya dejado «siempre» en su prioridad), lo que tiene hora más tarde va a su hora, y lo demás, a
+     * su prioridad.
+     */
+    public static function stageOf(array $item, bool $overdue, ?string $nowHm): string
+    {
+        return isset($item['day_priority']) ? self::stage($item['day_priority']) : self::ownStage($item, $overdue, $nowHm);
+    }
+
+    /** La etapa que le toca sin contar lo que se cambió solo por hoy. */
+    private static function ownStage(array $item, bool $overdue, ?string $nowHm): string
+    {
+        $time = $item['time'] ?? null;
+        $isTime = $time !== null && $nowHm !== null && $time <= self::addMinutes($nowHm, self::SOON);
+        if ($overdue || $isTime) {
+            return ($item['keep_late'] ?? false) ? self::stage($item['priority']) : 'urgent';
+        }
+
+        return $time !== null ? 'later' : self::stage($item['priority']);
+    }
+
     /**
      * El día en etapas, de lo primero a lo último. Entra lo pendiente de hoy (en el orden de siempre) y lo atrasado; cada
-     * cosa necesita item_key, due_date, date, time, priority, minutes y rank (y later, .108: cuándo la dejó "Más tarde").
+     * cosa necesita item_key, due_date, date, time, priority, minutes y rank (y later, .108: cuándo la dejó "Más tarde"; y
+     * day_priority, day_rank y keep_late: la prioridad libre).
      * $nowHm es la hora de Venezuela ("09:40"), o null para un día que no es hoy (lo que tiene hora va "a su hora").
      *
      * @return list<array{key: string, label: string, minutes: int, items: list<array{item_key: string, due_date: string, reason: string}>}>
      */
     public static function order(array $pending, array $overdue, ?string $nowHm): array
     {
-        $soon = $nowHm !== null ? self::addMinutes($nowHm, self::SOON) : null;
         $stages = array_fill_keys(array_keys(self::STAGES), []);
-
-        usort($overdue, fn ($a, $b) => [$a['date'], $a['title'] ?? ''] <=> [$b['date'], $b['title'] ?? '']);
-        foreach ($overdue as $item) {
-            $stages['urgent'][] = $item + ['reason' => 'Atrasada: era del ' . self::dayMonth($item['date']) . '.'];
-        }
-
-        $now = [];
-        foreach (array_values($pending) as $i => $item) {
-            $item['index'] = $i;
-            $time = $item['time'] ?? null;
-            if ($time !== null && $soon !== null && $time <= $soon) {
-                $now[] = $item + ['reason' => ($time <= $nowHm ? "Era a las {$time}." : "Es a las {$time}.")];
-            } elseif ($time !== null) {
-                $stages['later'][] = $item + ['reason' => "A las {$time}."];
-            } else {
-                $stages[$item['priority']][] = $item;
+        $index = 0;
+        foreach ([[$overdue, true], [$pending, false]] as [$list, $late]) {
+            foreach (array_values($list) as $item) {
+                $own = self::ownStage($item, $late, $nowHm);
+                $stage = self::stageOf($item, $late, $nowHm);
+                $time = $item['time'] ?? null;
+                $moved = $stage !== $own;
+                // Su lugar: el de hoy, o el de siempre si está ahí por su prioridad (no por atrasada ni por su hora)
+                $rank = isset($item['day_priority']) ? ($item['day_rank'] ?? null) : ($stage === self::stage($item['priority']) ? $item['rank'] : null);
+                // Por qué está en su etapa: atrasada (0), ya es su hora (1) o por su prioridad (2)
+                $isTime = !$late && $time !== null && $nowHm !== null && $time <= self::addMinutes($nowHm, self::SOON);
+                $why = $late ? 0 : ($isTime ? 1 : 2);
+                $fact = match (true) {
+                    $late => 'Atrasada: era del ' . self::dayMonth($item['date']) . '.',
+                    $isTime => $time <= $nowHm ? "Era a las {$time}." : "Es a las {$time}.",
+                    $time !== null => "A las {$time}.",
+                    default => null,
+                };
+                $label = $stage === 'later' ? null : self::STAGES[$stage];
+                $choice = match (true) {
+                    $moved => "La pasaste a {$label} solo por hoy.",
+                    $stage === 'urgent' && $why === 2 => 'La pusiste en Urgente.',
+                    $why !== 2 && $stage !== 'urgent' => "La dejaste en {$label}.",
+                    default => null,
+                };
+                $stages[$stage][] = $item + [
+                    'index' => $index++,
+                    'sort_rank' => $rank,
+                    'why' => $why,
+                    'reason' => ($fact !== null || $choice !== null) ? implode(' ', array_filter([$fact, $choice])) : null,
+                ];
             }
         }
-        usort($now, fn ($a, $b) => $a['time'] <=> $b['time']);
-        $stages['urgent'] = array_merge($stages['urgent'], $now);
-        usort($stages['later'], fn ($a, $b) => [$a['time'], $a['index']] <=> [$b['time'], $b['index']]);
 
-        foreach (array_keys(self::PRIORITIES) as $p) {
-            usort($stages[$p], fn ($a, $b) => [$a['rank'] === null ? 1 : 0, $a['rank'] ?? 0, $a['minutes'], $a['index']]
-                <=> [$b['rank'] === null ? 1 : 0, $b['rank'] ?? 0, $b['minutes'], $b['index']]);
+        $ranked = fn (array $i) => [$i['sort_rank'] === null ? 1 : 0, $i['sort_rank'] ?? 0];
+        usort($stages['urgent'], fn ($a, $b) => [...$ranked($a), $a['why'], $a['why'] === 0 ? $a['date'] : ($a['time'] ?? ''), $a['why'] === 0 ? ($a['title'] ?? '') : '', $a['minutes'], $a['index']]
+            <=> [...$ranked($b), $b['why'], $b['why'] === 0 ? $b['date'] : ($b['time'] ?? ''), $b['why'] === 0 ? ($b['title'] ?? '') : '', $b['minutes'], $b['index']]);
+        usort($stages['later'], fn ($a, $b) => [$a['time'], $a['index']] <=> [$b['time'], $b['index']]);
+        foreach (['alta', 'normal', 'baja'] as $p) {
+            usort($stages[$p], fn ($a, $b) => [...$ranked($a), $a['minutes'], $a['index']] <=> [...$ranked($b), $b['minutes'], $b['index']]);
             foreach ($stages[$p] as $i => $item) {
-                $stages[$p][$i]['reason'] = 'Prioridad ' . mb_strtolower(self::PRIORITIES[$p]) . ($item['rank'] !== null
+                $stages[$p][$i]['reason'] ??= 'Prioridad ' . mb_strtolower(self::PRIORITIES[$p]) . ($item['sort_rank'] !== null
                     ? ': en el orden que pusiste.'
                     : ($i === 0 && isset($stages[$p][1]) && $stages[$p][1]['minutes'] > $item['minutes'] ? ': es la más corta.' : '.'));
             }

@@ -34,7 +34,8 @@ describe('Prioridad y minutos de cada cosa', function () {
     it('avisa en palabras simples si la prioridad o los minutos están mal', function () {
         expect(DayPlan::problems('alta', 30))->toBe([]);
         expect(DayPlan::problems(null, null))->toBe([]);
-        expect(DayPlan::problems('urgente', null))->toBe(['priority' => 'Elige la prioridad: alta, normal o baja.']);
+        expect(DayPlan::problems('urgente', null))->toBe([]);
+        expect(DayPlan::problems('media', null))->toBe(['priority' => 'Elige la prioridad: urgente, alta, normal o baja.']);
         expect(DayPlan::problems(null, 0))->toBe(['minutes' => 'Los minutos van de 1 a 240.']);
         expect(DayPlan::problems(null, 241))->toHaveKey('minutes');
         expect(DayPlan::problems(null, 'diez'))->toHaveKey('minutes');
@@ -121,5 +122,44 @@ describe('El orden del día', function () use ($item, $keys) {
 
         expect(array_column($plan, 'key'))->toBe(['normal', 'later']);
         expect($keys($plan[1]))->toBe(['note:1']);
+    });
+});
+
+// 24/12/2026 (dueño: «una tarea urgente yo la debería poder pasar a alta o normal»)
+describe('La prioridad libre', function () use ($item, $keys) {
+    it('ningún recordatorio trae una prioridad que no existe (el conteo sorpresa y la radiografía rompían el día)', function () use ($item) {
+        foreach (DayPlan::RULE_DEFAULTS as $key => $plan) {
+            expect(DayPlan::PRIORITIES)->toHaveKey($plan['priority']);
+            expect(DayPlan::order([$item("rule:{$key}", $plan)], [], '09:00'))->toHaveCount(1);
+        }
+    });
+
+    it('una atrasada se pasa a otra etapa solo por hoy, o se queda siempre en su prioridad', function () use ($item, $keys) {
+        $late = ['date' => '2026-11-04', 'due_date' => '2026-11-04'];
+        $hoy = DayPlan::order([$item('a')], [$item('b', $late + ['day_priority' => 'normal', 'day_rank' => null, 'minutes' => 5])], '09:00');
+        expect(array_column($hoy, 'key'))->toBe(['normal'])->and($keys($hoy[0]))->toBe(['b', 'a']);
+        expect($hoy[0]['items'][0]['reason'])->toBe('Atrasada: era del 4/11. La pasaste a Normal solo por hoy.');
+
+        $siempre = DayPlan::order([], [$item('b', $late + ['priority' => 'baja', 'keep_late' => true])], '09:00');
+        expect($siempre[0]['key'])->toBe('baja')->and($siempre[0]['items'][0]['reason'])->toBe('Atrasada: era del 4/11. La dejaste en Baja.');
+        // sin tocar nada, como siempre
+        expect(DayPlan::order([], [$item('b', $late + ['priority' => 'baja', 'rank' => 1])], '09:00')[0]['key'])->toBe('urgent');
+    });
+
+    it('lo que ya es su hora también se pasa; lo que falta para su hora, si se elige', function () use ($item) {
+        $plan = DayPlan::order([$item('a', ['time' => '09:05', 'day_priority' => 'baja']), $item('b', ['time' => '17:00', 'day_priority' => 'urgente'])], [], '09:00');
+        expect(array_column($plan, 'key'))->toBe(['urgent', 'baja']);
+        expect($plan[0]['items'][0]['reason'])->toBe('A las 17:00. La pasaste a Urgente solo por hoy.');
+        expect($plan[1]['items'][0]['reason'])->toBe('Es a las 09:05. La pasaste a Baja solo por hoy.');
+    });
+
+    it('algo se puede poner en urgente: va después de lo atrasado y de lo que ya es su hora, o donde lo arrastró', function () use ($item, $keys) {
+        $late = $item('late', ['date' => '2026-11-04']);
+        $plan = DayPlan::order([$item('puesta', ['priority' => 'urgente']), $item('hora', ['time' => '09:00'])], [$late], '09:00');
+        expect($keys($plan[0]))->toBe(['late', 'hora', 'puesta'])->and($plan[0]['items'][2]['reason'])->toBe('La pusiste en Urgente.');
+
+        $plan = DayPlan::order([$item('puesta', ['day_priority' => 'urgente', 'day_rank' => 1])], [['day_priority' => 'urgente', 'day_rank' => 2] + $late], '09:00');
+        expect($keys($plan[0]))->toBe(['puesta', 'late']);
+        expect($plan[0]['items'][1]['reason'])->toBe('Atrasada: era del 4/11.'); // ya estaba en urgente: no dice que la pasó
     });
 });

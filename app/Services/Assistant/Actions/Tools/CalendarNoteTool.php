@@ -52,7 +52,7 @@ class CalendarNoteTool extends ChangeTool
                 'hasta' => ['type' => ['string', 'null'], 'description' => 'AAAA-MM-DD: hasta cuándo se repite, o null (sin fin).'],
                 'detalles' => ['type' => ['string', 'null'], 'description' => 'Lo demás que haya que saber, o null.'],
                 // .107 "Tu día": el orden del día va por prioridad y la más corta primero
-                'prioridad' => ['type' => ['string', 'null'], 'enum' => ['alta', 'normal', 'baja', null], 'description' => 'alta si el dueño dice que es urgente o importante, baja si puede esperar; null = normal.'],
+                'prioridad' => ['type' => ['string', 'null'], 'enum' => ['urgente', 'alta', 'normal', 'baja', null], 'description' => 'urgente si el dueño dice que es urgente, alta si dice que es importante, baja si puede esperar; null = normal.'],
                 'minutos' => ['type' => ['integer', 'null'], 'description' => 'Cuánto le toma, si lo dice ("30 min"), de 1 a 240; null = 15.'],
             ],
             'required' => ['titulo', 'fecha', 'hora', 'tipo', 'repetir', 'dias_semana', 'cada', 'hasta', 'detalles', 'prioridad', 'minutos'],

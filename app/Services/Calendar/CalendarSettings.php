@@ -16,10 +16,17 @@ use Illuminate\Validation\ValidationException;
  * - timezone (.108, dueño 2026-11-06: "yo estoy en Portugal… mi horario del calendario debe ser en horario portugués…
  *   pero todo el sistema debe seguir en horario de Venezuela"): la hora en que el dueño ve y anota las horas de su
  *   calendario. Los días siguen siendo los del negocio (cambian a medianoche de Venezuela, lo eligió el dueño).
+ * - phrase (24/12/2026, dueño: «Quiero poder colocar una frase arriba de mi día que yo decida»): la frase en grande de «Tu
+ *   día». Sin guardar, la que pidió ese día; guardada vacía, sin frase.
  */
 class CalendarSettings
 {
     public const SETTING = 'calendar';
+
+    /** La frase que pidió el dueño el 24/12/2026, mientras no ponga otra. */
+    public const PHRASE = 'Piensa en hacer mejores sistemas y en mejorar los que ya tienes';
+
+    public const PHRASE_MAX = 140;
 
     /** Las zonas que se eligen ("Tu hora"). */
     public const ZONES = [
@@ -81,7 +88,31 @@ class CalendarSettings
         Setting::set(self::SETTING, $config);
     }
 
-    /** @return array<string, array{on: bool, weekday?: int}> */
+    public function phrase(): string
+    {
+        $phrase = $this->get()['phrase'] ?? null;
+
+        return is_string($phrase) ? $phrase : self::PHRASE;
+    }
+
+    /** Guarda la frase en una sola línea y devuelve cómo quedó. */
+    public function savePhrase(string $phrase, User $by, CarbonImmutable $now): string
+    {
+        $phrase = trim((string) preg_replace('/\s+/u', ' ', $phrase));
+        if (mb_strlen($phrase) > self::PHRASE_MAX) {
+            throw ValidationException::withMessages(['phrase' => 'La frase puede tener hasta ' . self::PHRASE_MAX . ' letras.']);
+        }
+        $config = $this->get();
+        $config['started_on'] ??= $now->toDateString();
+        $config['phrase'] = $phrase;
+        $config['updated_by'] = trim($by->names . ' ' . $by->surnames);
+        $config['updated_at'] = $now->format('Y-m-d H:i');
+        Setting::set(self::SETTING, $config);
+
+        return $phrase;
+    }
+
+    /** @return array<string, array{on: bool, weekday?: int, apart?: bool}> */
     public function rules(): array
     {
         return ReminderRules::normalizeSettings($this->get()['rules'] ?? null);

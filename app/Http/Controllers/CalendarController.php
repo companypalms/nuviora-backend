@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\CalendarNote;
 use App\Services\Calendar\Calendar;
+use App\Services\Calendar\Rules\DayPlan;
 use App\Services\Calendar\Rules\NoteRules;
 use App\Services\Calendar\Rules\Schedule;
 use Carbon\CarbonImmutable;
@@ -49,10 +50,10 @@ class CalendarController extends Controller
         return response()->json($calendar->settings());
     }
 
-    /** Enciende o apaga recordatorios y cambia el día de la revisión semanal ("rules": clave => {on, weekday}). */
+    /** Enciende o apaga recordatorios y cambia el día de la revisión semanal ("rules": clave => {on, weekday, apart}). */
     public function saveSettings(Request $request, Calendar $calendar): JsonResponse
     {
-        $data = $request->validate(['rules' => 'required|array', 'rules.*.on' => 'sometimes|boolean', 'rules.*.weekday' => 'sometimes|nullable']);
+        $data = $request->validate(['rules' => 'required|array', 'rules.*.on' => 'sometimes|boolean', 'rules.*.weekday' => 'sometimes|nullable', 'rules.*.apart' => 'sometimes|boolean']);
         $result = $calendar->saveSettings($data['rules'], $request->user(), CarbonImmutable::now());
 
         return response()->json(['message' => 'Recordatorios guardados.'] + $result);
@@ -111,9 +112,52 @@ class CalendarController extends Controller
     public function reorder(Request $request, Calendar $calendar): JsonResponse
     {
         $data = $request->validate(['priority' => 'required|string', 'item_keys' => 'required|array|min:1|max:100', 'item_keys.*' => 'required|string|max:60']);
-        $calendar->reorder($data['priority'], $data['item_keys'], $request->user());
+        $always = $calendar->reorder($data['priority'], $data['item_keys'], $request->user());
 
-        return response()->json(['message' => 'Orden guardado para todos los días.']);
+        return response()->json(['message' => $always ? 'Orden guardado para todos los días.' : 'Orden guardado solo por hoy.']);
+    }
+
+    /**
+     * La prioridad libre (24/12/2026): pasa una cosa a otra etapa, también desde Urgente. "scope": today (solo ese día; "date",
+     * hoy si no viene) o always (siempre). "order": el grupo donde se soltó, de arriba hacia abajo ("item_key|due_date").
+     */
+    public function move(Request $request, Calendar $calendar): JsonResponse
+    {
+        $data = $request->validate([
+            'item_key' => 'required|string|max:60',
+            'due_date' => 'required|date_format:Y-m-d',
+            'priority' => 'required|string',
+            'scope' => ['required', Rule::in(['today', 'always'])],
+            'date' => 'nullable|date_format:Y-m-d',
+            'order' => 'sometimes|array|max:100',
+            'order.*' => 'required|string|max:75',
+        ]);
+        $now = CarbonImmutable::now();
+        $day = isset($data['date']) ? CarbonImmutable::parse($data['date']) : $now->startOfDay();
+        $undo = $calendar->move($data['item_key'], $data['due_date'], $data['priority'], $data['scope'], $data['order'] ?? [], $day, $request->user(), $now);
+        $label = DayPlan::PRIORITIES[$data['priority']];
+
+        return response()->json([
+            'message' => $data['scope'] === 'always' ? "{$label}, siempre." : ($day->isSameDay($now) ? "{$label}, solo hoy." : "{$label}, solo ese día."),
+            'undo' => $undo,
+        ]);
+    }
+
+    /** «Deshacer» un cambio de etapa (la clave que devolvió move). */
+    public function undoMove(Request $request, Calendar $calendar): JsonResponse
+    {
+        $calendar->undoMove($request->validate(['undo' => 'required|string|max:40'])['undo'], $request->user());
+
+        return response()->json(['message' => 'Volvió como estaba.']);
+    }
+
+    /** 24/12/2026: la frase en grande de arriba de «Tu día» (vacía: se quita). */
+    public function savePhrase(Request $request, Calendar $calendar): JsonResponse
+    {
+        $data = $request->validate(['phrase' => 'present|nullable|string|max:1000']);
+        $phrase = $calendar->savePhrase($data['phrase'] ?? '', $request->user(), CarbonImmutable::now());
+
+        return response()->json(['message' => $phrase === '' ? 'Quitaste la frase.' : 'Frase guardada.', 'phrase' => $phrase]);
     }
 
     /** .107: "Volver al orden automático". */

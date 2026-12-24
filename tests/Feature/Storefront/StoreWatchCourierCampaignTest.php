@@ -38,7 +38,7 @@ beforeEach(function () {
         $t->text('landing_url')->nullable();
     });
     foreach (['2026_10_29_300000_create_calendar_tables', '2026_11_10_100000_add_repeat_days_to_calendar_notes', '2026_11_06_100000_create_calendar_item_plans_table',
-        '2026_11_06_200000_create_calendar_timers_and_days_tables', '2026_10_30_900000_create_landings_tables', '2026_10_30_910000_create_landing_tasks_tables',
+        '2026_12_24_150000_create_calendar_day_plans_table', '2026_11_06_200000_create_calendar_timers_and_days_tables', '2026_10_30_900000_create_landings_tables', '2026_10_30_910000_create_landing_tasks_tables',
         '2026_12_15_180000_create_landing_watch_and_store_domains'] as $m) {
         (require database_path("migrations/{$m}.php"))->up();
     }
