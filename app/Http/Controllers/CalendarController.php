@@ -3,7 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\CalendarNote;
+use App\Services\Calendar\AdviceWriter;
+use App\Services\Calendar\Advisor;
 use App\Services\Calendar\Calendar;
+use App\Services\Calendar\CalendarSettings;
 use App\Services\Calendar\DayBoard;
 use App\Services\Calendar\Rules\DayHours;
 use App\Services\Calendar\Rules\DayPlan;
@@ -38,9 +41,31 @@ class CalendarController extends Controller
     }
 
     /** Lo de hoy, las atrasadas y cuántas quedan ("fresh=1": recién calculado, sin lo guardado del último minuto). */
-    public function today(Request $request, Calendar $calendar): JsonResponse
+    public function today(Request $request, Calendar $calendar, Advisor $advisor): JsonResponse
     {
-        return response()->json($calendar->today(CarbonImmutable::now(), $request->boolean('fresh')));
+        $now = CarbonImmutable::now();
+        $today = $calendar->today($now, $request->boolean('fresh'));
+
+        // 24/12/2026 «Tu asistente»: se calcula cada vez (depende de la hora). Si falla, «Tu día» sale igual
+        return response()->json($today + ['advice' => rescue(fn () => $advisor->show($today, $now))]);
+    }
+
+    /** La IA escribe la frase de hoy y el porqué de lo primero (una vez al día; la pantalla lo pide si advice.ask). */
+    public function writeAdvice(Advisor $advisor): JsonResponse
+    {
+        return response()->json(['written' => $advisor->write(CarbonImmutable::now())]);
+    }
+
+    /** Encender o apagar la IA de «Tu asistente». */
+    public function saveAdviceAi(Request $request, CalendarSettings $settings): JsonResponse
+    {
+        $on = (bool) $request->validate(['on' => 'required|boolean'])['on'];
+        if ($on && !AdviceWriter::ready()) {
+            throw ValidationException::withMessages(['on' => 'La IA no está conectada en este servidor. Los consejos salen igual, sin ella.']);
+        }
+        $settings->saveAdviceAi($on, $request->user(), CarbonImmutable::now());
+
+        return response()->json(['message' => $on ? 'Encendida: tu asistente te escribe una vez al día.' : 'Apagada: los consejos siguen saliendo, sin la IA.']);
     }
 
     /** Las listas de la ventana "Anotar": tipos y cómo se repite. */
@@ -237,6 +262,14 @@ class CalendarController extends Controller
 
         return response()->json($board->moveDay($data['item_key'], $data['due_date'], $data['to'], $request->user(), CarbonImmutable::now(),
             array_intersect_key($data, array_flip(self::HOUR_FIELDS)), $data['room'] ?? false));
+    }
+
+    /** «Puede esperar»: pasa varias notas al mismo día, con un solo «Deshacer». */
+    public function moveDays(Request $request, DayBoard $board): JsonResponse
+    {
+        $data = $request->validate(['items' => 'required|array|min:1|max:10', 'items.*.item_key' => 'required|string|max:60', 'items.*.due_date' => 'required|date_format:Y-m-d', 'to' => 'required|date_format:Y-m-d']);
+
+        return response()->json($board->moveDays($data['items'], $data['to'], $request->user(), CarbonImmutable::now()));
     }
 
     /** «Hoy empiezo a las…». */

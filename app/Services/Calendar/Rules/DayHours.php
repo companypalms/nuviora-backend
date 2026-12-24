@@ -204,13 +204,7 @@ final class DayHours
         [$changes, $out] = [[], []];
         foreach ($groups as $group) {
             $length = max(array_column($group, 'minutes'));
-            $spot = null;
-            for ($t = max($from, ...array_map(fn ($i) => $i['earliest'] ?? 0, $group)); $t + $length <= self::END; $t += self::STEP) {
-                if (!array_filter($busy, fn ($b) => $t < $b[1] && $t + $length > $b[0])) {
-                    $spot = $t;
-                    break;
-                }
-            }
+            $spot = self::spot($busy, $length, max($from, ...array_map(fn ($i) => $i['earliest'] ?? 0, $group)));
             if ($spot !== null) {
                 $busy[] = [$spot, $spot + $length];
             }
@@ -223,6 +217,26 @@ final class DayHours
         }
 
         return ['changes' => $changes, 'out' => $out];
+    }
+
+    /** La primera hora libre desde $from donde cabe completo algo de esos minutos, con lo que ya tiene hora (null: no cabe). */
+    public static function gap(array $items, int $minutes, int $from): ?int
+    {
+        $open = array_filter($items, fn ($i) => $i['open'] ?? true);
+
+        return self::spot(array_map(fn ($b) => [$b['start'], $b['end']], self::blocks(array_values($open))), $minutes, max(self::START, self::up($from)));
+    }
+
+    /** @param list<array{0: int, 1: int}> $busy */
+    private static function spot(array $busy, int $length, int $from): ?int
+    {
+        for ($t = $from; $t + $length <= self::END; $t += self::STEP) {
+            if (!array_filter($busy, fn ($b) => $t < $b[1] && $t + $length > $b[0])) {
+                return $t;
+            }
+        }
+
+        return null;
     }
 
     /**

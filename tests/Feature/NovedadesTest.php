@@ -193,10 +193,10 @@ describe('La guía encima de la pantalla', function () {
     it('la del calendario es solo del dueño: ni él tiene las de los editores, ni los editores la suya', function () {
         Sanctum::actingAs($this->admin);
         $keys = $this->getJson('/api/announcements/guides')->assertOk()->json('data');
-        expect($keys)->toHaveCount(24)->toContain('guia-dia-vistas', 'guia-semana-arrastrar', 'guia-mes-dia', 'guia-tarea-hora', 'guia-nota-repetir')
+        expect($keys)->toHaveCount(25)->toContain('guia-dia-vistas', 'guia-dia-asistente', 'guia-semana-arrastrar', 'guia-mes-dia', 'guia-tarea-hora', 'guia-nota-repetir')
             ->not->toContain('guia-entregar-subir', 'guia-revisar-boton');
         $this->postJson('/api/announcements/guia-dia-vistas/read')->assertOk();
-        expect($this->getJson('/api/announcements/guides')->json('data'))->toHaveCount(23)->not->toContain('guia-dia-vistas');
+        expect($this->getJson('/api/announcements/guides')->json('data'))->toHaveCount(24)->not->toContain('guia-dia-vistas');
         $this->postJson('/api/announcements/guia-entregar-subir/read')->assertNotFound();
         Sanctum::actingAs($this->editor);
         $this->postJson('/api/announcements/guia-dia-vistas/read')->assertNotFound();
