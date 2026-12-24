@@ -41,7 +41,10 @@ class ReplenishmentConfig
         'score_weights' => ['stockout' => 35, 'velocity' => 25, 'lead_time' => 15, 'economics' => 15, 'confidence' => 10], // §81
         'score_ranges' => ['critical' => 90, 'high' => 70, 'monitor' => 40],     // §82
         'reliability_weights' => ['accuracy' => 60, 'stockout' => 25, 'excess' => 15], // §102
-        'auto_plan_before_route' => 0,  // §66, §107: generar el plan solo la noche antes de un día de ruta; apagado
+        // Dueño, 24/12/2026: el plan sale solo a las 7:00 a. m. del día en que se pide la mercancía del viaje (TripDays), no la
+        // noche antes del viaje (§66, §107: «auto_plan_before_route», que ya no se usa). La migración 2026_12_28_100000 lo enciende
+        'order_day_plan' => 0,
+        'other_supplier_extra_pct' => 10, // cuánto más caro que lo aprobado se le puede comprar a otro proveedor sin avisar
         // Ajuste del dueño 1 (15/12/2026): los traslados de «Por conseguir» se crean solos al registrar la compra
         // (ToGetTransfers). Apagado de partida; la migración 2026_12_15_190000 lo enciende al publicar
         'to_get_transfers' => 0,
@@ -280,7 +283,8 @@ class ReplenishmentConfig
             'excess_multiplier' => [1.1, 10, 'Exceso'],
             'dead_stock_days' => [1, 365, 'Stock muerto'],
             'trend_stable_pct' => [1, 100, 'Tendencia estable'],
-            'auto_plan_before_route' => [0, 1, 'Plan automático'],
+            'order_day_plan' => [0, 1, 'El plan del día del pedido'],
+            'other_supplier_extra_pct' => [0, 100, 'Cuánto más se le puede pagar a otro proveedor'],
             'to_get_transfers' => [0, 1, 'Traslados de «Por conseguir»'],
         ];
         foreach ($ranges as $key => [$min, $max, $label]) {

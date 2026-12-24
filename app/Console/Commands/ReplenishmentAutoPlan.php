@@ -2,45 +2,48 @@
 
 namespace App\Console\Commands;
 
-use App\Models\ReplenishmentRoute;
+use App\Services\Replenishment\OwnerBell;
 use App\Services\Replenishment\PlanService;
 use App\Services\Replenishment\ReplenishmentConfig;
+use App\Services\Replenishment\TripDays;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Plan automático antes de cada día de ruta (Módulo 5 de Fran, §66, §107): "la arquitectura debe quedar preparada", pero
- * no es requisito inicial. Viene apagado; si el Admin lo enciende, la noche antes de un día habitual de alguna ruta activa
- * genera el plan solo (no lo aprueba: aprobar sigue siendo del Admin, §89, §130). Hoy las rutas no tienen días fijos (R6).
+ * El plan del día del pedido (dueño, 24/12/2026): la mercancía de cada viaje se pide el día de trabajo anterior. Ese día, a las
+ * 7:00 a. m., el plan sale solo y al dueño le llega el aviso. No se aprueba solo: aprobar sigue siendo del Admin (§89, §130).
+ * Antes (Módulo 5, §66, §107) salía a las 9:00 p. m. de la noche anterior al viaje: ya era tarde para comprar.
  */
 class ReplenishmentAutoPlan extends Command
 {
     protected $signature = 'replenishment:auto-plan';
 
-    protected $description = 'Genera el plan de inventario la noche antes de un día de ruta, si está activado (Módulo 5)';
+    protected $description = 'Genera el plan de inventario el día en que se pide la mercancía de un viaje, si está activado';
 
-    public function handle(ReplenishmentConfig $config, PlanService $plans): int
+    public function handle(ReplenishmentConfig $config, PlanService $plans, TripDays $trips): int
     {
-        if (!(int) $config->settings()['auto_plan_before_route']) {
-            $this->info('El plan automático está apagado.');
+        if (!(int) $config->settings()['order_day_plan']) {
+            $this->info('El plan del día del pedido está apagado.');
 
             return self::SUCCESS;
         }
-        $tomorrow = (int) now()->addDay()->isoWeekday();
-        $routes = ReplenishmentRoute::where('is_active', true)->get()
-            ->filter(fn ($r) => in_array($tomorrow, array_map('intval', (array) ($r->usual_days ?? [])), true));
-        if ($routes->isEmpty()) {
-            $this->info('Mañana no hay ruta.');
+        $trip = $trips->tripToOrderOn(now()->toDateString());
+        if (!$trip) {
+            $this->info('Hoy no toca pedir mercancía.');
 
             return self::SUCCESS;
         }
-        if (DB::table('inventory_forecasts')->whereNull('user_id')->whereDate('created_at', today())->exists()) {
-            $this->info('El plan automático de hoy ya se generó.');
+        // Nunca reemplaza el que el dueño está corrigiendo, ni pide otra vez lo que ya se aprobó hoy
+        $last = DB::table('inventory_forecasts')->orderByDesc('id')->first();
+        if ($last && (PlanService::state($last) === 'live' || ($last->approved_at && substr((string) $last->approved_at, 0, 10) === now()->toDateString()))) {
+            $this->info("El plan #{$last->id} sigue vigente o se aprobó hoy: no se genera otro.");
 
             return self::SUCCESS;
         }
         $plan = $plans->generate();
-        $this->info("Plan #{$plan['id']} generado para la ruta de mañana (" . $routes->pluck('name')->implode(', ') . ').');
+        $label = TripDays::label($trip);
+        OwnerBell::ring('El plan del viaje está listo', "Hoy se pide la mercancía del viaje del {$label}. Míralo y apruébalo para escribirles a los proveedores.", '/reabastecimiento');
+        $this->info("Plan #{$plan['id']} generado para el viaje del {$label}.");
 
         return self::SUCCESS;
     }

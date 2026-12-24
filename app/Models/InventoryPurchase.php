@@ -35,6 +35,8 @@ class InventoryPurchase extends Model
         'received_on_behalf_reason',
         // Del proveedor, lo que importa: los costos de traerla, lo esperado en USD y el día en que se tocó «Recibir»
         'landed_amount', 'landed_currency', 'landed_rate', 'landed_usd', 'landed_unit_usd', 'landed_note', 'landed_account_id', 'expected_total_usd', 'arrived_at',
+        // 24/12/2026: qué contestó el proveedor el día del pedido (Replenishment\SupplierAnswers)
+        'supplier_answer', 'supplier_answered_at', 'supplier_hour',
     ];
 
     protected $casts = [
@@ -46,6 +48,7 @@ class InventoryPurchase extends Model
         'purchased_at' => 'datetime',
         'due_date' => 'date:Y-m-d',
         'expected_at' => 'date:Y-m-d',
+        'supplier_answered_at' => 'datetime',
         'received_at' => 'datetime',
         'expected_quantity' => 'integer',
         'expected_total_amount' => 'float',

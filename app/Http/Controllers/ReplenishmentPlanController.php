@@ -9,6 +9,7 @@ use App\Services\Replenishment\PlanReviewer;
 use App\Services\Replenishment\PlanRoutePdf;
 use App\Services\Replenishment\PlanService;
 use App\Services\Replenishment\PurchaseBatches;
+use App\Services\Replenishment\SupplierAnswers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -20,6 +21,11 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class ReplenishmentPlanController extends Controller
 {
+    private const SAID = ['quantity' => 'nullable|integer|min:0|max:100000', 'sizes' => 'nullable|array', 'sizes.*' => 'integer|min:0|max:100000',
+        'expected_at' => 'nullable|date_format:Y-m-d|after_or_equal:today', 'hour' => 'nullable|date_format:H:i'];
+
+    private const SAID_MESSAGES = ['expected_at.after_or_equal' => 'El día que llega no puede ser anterior a hoy.', 'hour.date_format' => 'Escribe la hora así: 15:30.'];
+
     public function __construct(private PlanService $plans)
     {
     }
@@ -169,9 +175,40 @@ class ReplenishmentPlanController extends Controller
     }
 
     /** .212: los pedidos a proveedores (uno por proveedor en cada plan aprobado), con el texto para WhatsApp */
-    public function batches(PurchaseBatches $batches): JsonResponse
+    public function batches(PurchaseBatches $batches, SupplierAnswers $answers): JsonResponse
     {
-        return response()->json(['batches' => $batches->list(), 'to_get' => $batches->toGet()]); // .217: «Por conseguir»
+        return response()->json(['batches' => $batches->list(), 'to_get' => $batches->toGet(), // .217: «Por conseguir»
+            // 24/12/2026: el viaje que viene, lo que falta buscar con otro y los proveedores para elegir
+            'trip' => $answers->trip(), 'shortages' => $answers->shortages(), 'suppliers' => $answers->suppliers(), 'today' => now()->toDateString()]);
+    }
+
+    /** 24/12/2026: «¿Qué te contestó?» de cada producto de un pedido */
+    public function answer(Request $request, int $purchase, SupplierAnswers $answers): JsonResponse
+    {
+        $data = $request->validate(['answer' => 'required|in:all,less,none,silent'] + self::SAID, self::SAID_MESSAGES);
+
+        return response()->json(['message' => $answers->answer($purchase, $data)]);
+    }
+
+    /** 24/12/2026: lo que faltó, con otro proveedor */
+    public function cover(Request $request, int $shortage, SupplierAnswers $answers): JsonResponse
+    {
+        $data = $request->validate(['supplier_id' => 'required|integer|exists:suppliers,id', 'unit_cost_usd' => 'required|numeric|min:0.01|max:1000000', 'over_max' => 'sometimes|boolean'] + self::SAID,
+            self::SAID_MESSAGES + ['supplier_id.required' => 'Elige el proveedor.', 'unit_cost_usd.required' => 'Escribe cuánto cuesta cada pieza.', 'unit_cost_usd.min' => 'Escribe cuánto cuesta cada pieza.']);
+
+        return response()->json(['message' => $answers->cover($shortage, $data)]);
+    }
+
+    public function drop(int $shortage, SupplierAnswers $answers): JsonResponse
+    {
+        return response()->json(['message' => $answers->drop($shortage)]);
+    }
+
+    public function batchConfirmed(int $batch, PurchaseBatches $batches): JsonResponse
+    {
+        $batches->markConfirmed($batch);
+
+        return response()->json(['message' => 'Anotado: pedido confirmado.']);
     }
 
     /** .212: el dueño tocó «Mandar por WhatsApp» */

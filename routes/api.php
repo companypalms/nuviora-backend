@@ -1270,6 +1270,11 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/replenishment/evaluations', [\App\Http\Controllers\ReplenishmentPlanController::class, 'evaluations']);
         Route::get('/replenishment/batches', [\App\Http\Controllers\ReplenishmentPlanController::class, 'batches']); // .212
         Route::post('/replenishment/batches/{batch}/sent', [\App\Http\Controllers\ReplenishmentPlanController::class, 'batchSent'])->whereNumber('batch');
+        // 24/12/2026: el día del pedido: qué contestó cada proveedor y lo que falta, con otro (SupplierAnswers)
+        Route::post('/replenishment/batches/{batch}/confirmed', [\App\Http\Controllers\ReplenishmentPlanController::class, 'batchConfirmed'])->whereNumber('batch');
+        Route::post('/replenishment/purchases/{purchase}/answer', [\App\Http\Controllers\ReplenishmentPlanController::class, 'answer'])->whereNumber('purchase');
+        Route::post('/replenishment/shortages/{shortage}/cover', [\App\Http\Controllers\ReplenishmentPlanController::class, 'cover'])->whereNumber('shortage');
+        Route::post('/replenishment/shortages/{shortage}/drop', [\App\Http\Controllers\ReplenishmentPlanController::class, 'drop'])->whereNumber('shortage');
         // Compras por recibir (Módulo 5, entrega 1; §16, §90, §91, R3)
         Route::get('/purchases', [\App\Http\Controllers\FinancePurchaseController::class, 'index']);
         Route::post('/purchases', [\App\Http\Controllers\FinancePurchaseController::class, 'store']);

@@ -20,7 +20,7 @@ final class Advice
 
     /** Los recordatorios con dinero o clientes esperando, en su línea o adentro de «Decisiones de hoy». */
     public const WAITING = ['approvals', 'refund_due', 'sin_stock_paid', 'cash_without_account', 'payment_accounts_off', 'store_chat_callbacks',
-        'nuevo_con_vendedora', 'inventory_street', 'store_down', 'abandoned_messages'];
+        'nuevo_con_vendedora', 'inventory_street', 'store_down', 'abandoned_messages', 'trip_order'];
 
     /** Una nota que habla de dinero o de clientes nunca se propone para otro día. */
     private const MONEY = '/\b(pag|cobr|deud|deb[eo]|abon|reembols|devol|devuel|transfer|dep[oó]sit|banc|factur|n[oó]min|sueld|comisi|client|impuest|venc|alquil|pr[eé]stam)/iu';

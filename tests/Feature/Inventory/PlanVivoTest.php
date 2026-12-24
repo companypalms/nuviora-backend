@@ -227,7 +227,7 @@ it('al aprobar nace un pedido por proveedor: una compra por producto con sus tal
         ->toBe(array_map('floatval', DB::table('inventory_purchases')->orderBy('product_id')->pluck('total_usd')->all()));
 
     $list = $this->getJson('/api/finance/replenishment/batches')->assertOk()->json('batches');
-    expect($list[0]['text'])->toBe("Hola Importadora Lara, te hago este pedido:
+    expect($list[0]['text'])->toBe("Hola Importadora Lara, te confirmo este pedido:
 • Comprimax: S 10, M 6 (16)
 • Solo Brillo: 12
 Total: 28 piezas · \$140,00
