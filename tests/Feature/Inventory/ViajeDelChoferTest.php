@@ -104,7 +104,7 @@ beforeEach(function () {
     DB::table('warehouses')->insert([$w(1, 'Almacén Principal', null, 3, 'MAIN'), $w(2, 'Bodega Agencia: Caracas', 4, 1, 'C'), $w(3, 'Bodega Agencia: Maracay', 5, 2, 'M'),
         $w(4, 'Bodega Agencia: Valencia', 6, 3, 'V'), $w(9, 'En tránsito', null, null, Warehouse::TRANSIT_CODE)]);
     (new ReflectionProperty(Warehouse::class, 'transitId'))->setValue(null, null);
-    // Las piezas malas: la tabla y el sitio están, pero sin dirección todo sigue como antes
+    // Las piezas malas: la tabla y el sitio están, todavía sin dirección
     (require database_path('migrations/2026_12_26_130000_create_bad_pieces_table.php'))->up();
     Storage::fake('local');
     DB::table('products')->insert([['id' => 50, 'title' => 'Cervimax'], ['id' => 60, 'title' => 'Comprimax']]);
@@ -201,7 +201,7 @@ function vcLedger(): bool
 
 it('hace el viaje completo, ida y vuelta, y al final no falta nada', function () {
     $trip = vcTrip();
-    expect($trip->stops->pluck('warehouse_id')->all())->toBe([4, 3, 2, 4]);
+    expect($trip->stops->pluck('warehouse_id')->all())->toBe([4, 3, 2, 4, (int) BadPieces::place()->id]); // la última solo sale si lleva malas
     vcPickup();
     // una sola pregunta de 8 Cervimax, aunque van a dos ciudades
     expect($trip->lines()->where('product_id', 50)->where('pickup_stop_id', $trip->stops[0]->id)->pluck('taken')->sort()->values()->all())->toBe([3, 5])
@@ -362,7 +362,7 @@ it('a la agencia que entrega se le pregunta, sin decirle a dónde va; si dice qu
     expect($case->only(['kind', 'agency_id', 'driver_id', 'quantity', 'warehouse_id']))->toBe(['kind' => 'pickup_short', 'agency_id' => null, 'driver_id' => 20, 'quantity' => 2, 'warehouse_id' => 4])
         ->and(vcStock(4, 50))->toBe([34, 2])
         ->and(test()->getJson('/api/custody/pickups')->json('data'))->toBe([]);
-    vcTap('undo')->assertStatus(422)->assertJsonPath('message', 'La agencia ya contestó. Toca «Llamar».');
+    vcTap('undo')->assertStatus(422)->assertJsonPath('message', 'La agencia ya contestó. Llama al dueño.');
     expect(app(CustodyCases::class)->decide($case, 'found', 1)['ok'])->toBeTrue()->and(vcStock(4, 50))->toBe([34, 0])->and(vcLedger())->toBeTrue();
 });
 
@@ -430,9 +430,8 @@ it('solo arma viajes con lo que puede ir', function () {
     $out = vcPending(1, 2, [[50, null, 1]]); // el almacén principal no está en la ruta
     vcAs(1);
     test()->putJson('/api/driver-trips/call', ['name' => 'Fran', 'phone' => 'no sé'])->assertStatus(422);
-    App\Models\Setting::set(DriverTrips::SETTING_CALL, null);
-    test()->postJson('/api/driver-trips', ['driver_id' => 20, 'trip_date' => '2026-12-28', 'route_id' => 1, 'transfers' => [$t->id]])->assertStatus(422);
     test()->putJson('/api/driver-trips/call', ['name' => 'Fran', 'phone' => '+58 414 0000000'])->assertOk();
+    App\Models\Setting::set(DriverTrips::SETTING_CALL, null); // .317: sin teléfono escrito también se arma (su número lo tiene el chofer)
     $new = fn (array $d = []) => test()->postJson('/api/driver-trips', $d + ['driver_id' => 20, 'trip_date' => '2026-12-28', 'route_id' => 1, 'transfers' => [$t->id]]);
     $new(['driver_id' => 4])->assertStatus(422);
     $new(['trip_date' => '2026-12-27'])->assertStatus(422);
@@ -568,17 +567,41 @@ function vcMaracay(): void
 }
 
 describe('la mercancía mala', function () {
-    it('sin la dirección del dueño, el viaje no lleva malas y las decide él, como antes', function () {
+    it('sin chofer ni dirección, las malas las decide el dueño, como antes', function () {
+        DB::table('users')->whereIn('id', [20, 21])->update(['deactivated_at' => now()]);
         $case = vcBad(2, 4);
-        $trip = vcTrip();
-        expect($trip->stops->pluck('warehouse_id')->all())->toBe([4, 3, 2, 4])
-            ->and(app(DriverTrips::class)->present($trip)['bad'])->toBe([])
-            ->and(app(CustodyCases::class)->needsOwner()->pluck('id')->all())->toBe([$case->id]);
+        expect(BadPieces::on())->toBeFalse()->and(app(CustodyCases::class)->needsOwner()->pluck('id')->all())->toBe([$case->id]);
         vcAs(1);
+        $this->postJson('/api/bad-pieces/bags', ['warehouse_id' => 2, 'note' => '1 muñequera'])->assertStatus(422)->assertJsonPath('message', 'Primero crea la cuenta del chofer.');
         $this->putJson('/api/bad-pieces/place', ['address' => ''])->assertStatus(422);
         vcAs(4);
         $this->putJson('/api/bad-pieces/place', ['address' => 'Mi casa, en Caracas'])->assertStatus(403);
         $this->getJson('/api/bad-pieces')->assertStatus(403);
+    });
+
+    it('sin la dirección del dueño, el chofer se las lleva y las guarda con él', function () {
+        App\Models\Setting::set(DriverTrips::SETTING_CALL, null);            // y sin teléfono escrito
+        $case = vcBad(2, 4);
+        expect(app(CustodyCases::class)->needsOwner())->toHaveCount(0);       // no le sale al dueño: espera al chofer
+        vcAs(1);
+        $this->postJson('/api/bad-pieces/bags', ['warehouse_id' => 2, 'note' => '1 muñequera'])->assertOk();
+        $bag = (int) BadPiece::where('product_id', 0)->value('id');
+        $place = (int) BadPieces::place()->id;
+        $trip = vcAtCaracas();
+        expect($trip->stops()->orderBy('position')->pluck('warehouse_id')->last())->toBe($place)
+            ->and(collect(app(DriverTrips::class)->present($trip->fresh())['stops'])->last())->toMatchArray(['bad_place' => true, 'address' => null, 'maps' => null]);
+        $id = vcPiece($case)->id;
+        vcTap('bad_say', ['piece' => $id, 'said' => 'bad'])->assertOk();
+        vcTap('bad_done', ['piece' => $id])->assertOk();
+        vcTap('bad_done', ['piece' => $bag])->assertOk();
+        vcTap('arrive')->assertOk();
+        vcTap('bad_drop', ['quantity' => 2])->assertStatus(422);              // con su foto
+        vcTap('bad_drop', ['quantity' => 2, 'photo' => VC_PHOTO])->assertOk()->assertJsonPath('data.trip.status', 'done');
+        expect(vcStock($place, 50))->toBe([1, 1])->and(BadPiece::find($id)->state)->toBe('delivered')->and(vcLedger())->toBeTrue();
+        vcAs(1);
+        $this->getJson('/api/bad-pieces')->assertOk()->assertJsonPath('data.on', true)->assertJsonPath('data.place.address', '')->assertJsonCount(2, 'data.arrived.0.pieces');
+        $this->postJson('/api/bad-pieces/discard', ['pieces' => [$id, $bag]])->assertOk()->assertJsonPath('data.arrived', []);
+        expect(vcStock($place, 50))->toBe([0, 0]);
     });
 
     it('el viaje completo: las pide, las revisa una por una y las deja donde dijo el dueño', function () {
@@ -785,7 +808,6 @@ describe('la mercancía mala', function () {
 
     it('cosas viejas que no están en el inventario: las recoge en su bolsa y las deja con las malas, sin mover el stock', function () {
         vcAs(1);
-        $this->postJson('/api/bad-pieces/bags', ['warehouse_id' => 2, 'note' => '1 muñequera y 12 Mavala'])->assertStatus(422); // falta la dirección
         vcPlace();
         $this->postJson('/api/bad-pieces/bags', ['warehouse_id' => 2, 'note' => '1 muñequera y 12 Mavala'])->assertOk()->assertJsonPath('data.waiting.0.pieces.0.bag', true);
         $this->postJson('/api/bad-pieces/bags', ['warehouse_id' => 3, 'note' => 'Guayas'])->assertOk();
