@@ -138,6 +138,11 @@
 - Si el navegador no puede mostrar un video, bájalo y míralo en tu programa: el botón te deja decirlo.
 - "El sistema está aprendiendo. ¿Acertó?": son avisos en prueba. Toca "Acertó" o "Se equivocó". No frenan nada y el editor no los
   vio. Con eso el dueño decide cuáles encender.
+- Los avisos vienen en dos grupos: "Edición" (cómo está hecho: tomas, voz, música, subtítulos) y "Referencia y objetivo" (si se parece
+  a su referencia y hace lo que se pidió). Cada uno dice "Bien" o cuántas cosas hay por mirar. "Bien" es que el sistema no encontró
+  nada: la última palabra es tuya. Si un grupo no sale, es que no se pudo revisar.
+- "Igual que en la referencia" o "Igual que en el original": por ejemplo, una toma de 5 segundos o sin música. El que ya funcionó lo
+  tiene igual, así que no hace falta mandarlo a corregir.
 - "Usar como ejemplo": si un pedazo enseña bien un punto (o enseña lo que no conviene), márcalo. Se ve cuando el dueño diga que sí,
   sin decir de quién es.
 - Cada pieza llega con su lista hecha: la llena quien la hizo, punto por punto, antes de entregar. Lo que marcó "Cumple" lo dice
