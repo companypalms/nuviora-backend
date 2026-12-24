@@ -105,7 +105,7 @@
 - Todo creativo parte de una referencia que ya funcionó: elígela en la lista.
 - ¿Tienes una idea que no sigue una sola referencia? Elige "Una idea distinta". Cuenta por qué puede funcionar y con qué datos (30
   letras o más), por ejemplo "Este formato tiene 8 copias en otro nicho y lleva 45 días activo", y elige de 1 a 3 videos de
-  referencia. Quien revisa lee tu porqué antes de ver tu video.
+  referencia: pueden ser de otro producto. Quien revisa lee tu porqué antes de ver tu video.
 - La primera vez que alguien usa una referencia, el sistema pregunta por qué es un ganador. Se contesta una sola vez y sirve para
   todos:
   1. "¿De dónde lo sacaste?": Biblioteca de anuncios, TikTok, Instagram u Otro, y el link del original.

@@ -1844,6 +1844,18 @@ describe('Las entregas con archivo', function () {
                     });
                 });
 
+                it('a una comprobada que se quedó sin fecha la completa cualquiera, y se comprueba otra vez', function () {
+                    DB::table('creative_references')->where('id', 7)->update(['origin' => 'library', 'copies' => 8, 'started_on' => null, 'views' => null, 'proof_by' => 11, 'proof_at' => now(), 'verified' => 'yes', 'verified_by' => 12, 'verified_at' => now()]);
+                    $seen = fn () => ReferenceProofs::present(CreativeReference::whereKey(7)->get(), ['id' => 10, 'role' => 'Editor de video'])[7];
+                    expect($seen())->toMatchArray(['title' => 'Falta prueba', 'editable' => true])->and($seen()['hint'])->toContain('Desde qué fecha');
+                    ($this->prove)(10, ['copies' => 8, 'started_on' => now()->subDays(45)->toDateString()])->assertOk();
+                    expect(CreativeReference::find(7)->verified)->toBeNull();
+                    // Con la fecha y comprobada, ya no la toca quien no la puso; y no se le pregunta lo que no puede contestar
+                    DB::table('creative_references')->where('id', 7)->update(['proof_by' => 11, 'copies' => null, 'verified' => 'yes']);
+                    expect($seen())->toMatchArray(['title' => 'Ganador', 'editable' => false, 'hint' => null]);
+                    ($this->prove)(10)->assertStatus(422);
+                });
+
                 it('«Reglas» guardadas con los números de antes pasan a 20, 3 y 100.000; el que puso el dueño se queda', function () {
                     $up = fn () => (require database_path('migrations/2026_12_24_200000_lower_reference_winner_limits.php'))->up();
                     \App\Models\Setting::set('meta.decisions', ['ref_days' => 30, 'ref_copies' => 5, 'ref_views' => 750000, 'piece_repeat' => 4]);
