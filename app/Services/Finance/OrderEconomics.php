@@ -3,13 +3,12 @@
 namespace App\Services\Finance;
 
 use App\Constants\OrderStatus;
-use App\Models\AgencyClosureRow;
-use App\Models\AgencyWeeklyClosure;
 use App\Models\InventoryLot;
 use App\Models\OrderDeliveryRoute;
 use App\Models\OrderFinancial;
 use App\Models\Setting;
 use App\Services\Agencies\CourierRuns;
+use App\Services\Delivery\Closures\ClosureCosts;
 use App\Services\Orders\CourierZone;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -249,13 +248,14 @@ class OrderEconomics
         $trips->flatten(1)->each(fn ($t) => $t->run = $runs[$t->id] ?? null);
         $tripEarningIds = array_flip($trips->flatten(1)->pluck('earning_id')->filter()->all());
         // §19: el costo aprobado de cada carrera en un cierre listo para pago o pagado
-        $approved = $tripIds === [] ? collect() : DB::table('agency_closure_rows as cr')
-            ->join('agency_weekly_closures as c', 'c.id', '=', 'cr.closure_id')
-            ->where('cr.is_current', true)->whereIn('cr.match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])
-            ->whereIn('c.status', [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID])
-            ->whereIn('cr.matched_trip_id', $tripIds)
-            ->groupBy('cr.matched_trip_id')->select('cr.matched_trip_id', DB::raw('SUM(COALESCE(cr.approved_cost, 0)) AS cost'))
+        $approved = $tripIds === [] ? collect() : ClosureCosts::rows()->whereIn('cr.matched_trip_id', $tripIds)
+            ->groupBy('cr.matched_trip_id')->selectRaw('cr.matched_trip_id, SUM(' . ClosureCosts::sql() . ') AS cost')
             ->pluck('cost', 'matched_trip_id');
+        // La carrera anulada que igual se le pagó a la agencia: la carga su pedido, como una más con su costo definitivo
+        foreach (ClosureCosts::paidVoided($ids) as $t) {
+            $approved[$t->id] = $t->cost;
+            $trips->put($t->order_id, $trips->get($t->order_id, collect())->push((object) ['id' => $t->id, 'trip_date' => $t->trip_date, 'run' => null]));
+        }
 
         $earnings = DB::table('earnings')->whereIn('order_id', $ids)->get(['id', 'order_id', 'role_type', 'amount_usd', 'earning_date'])->groupBy('order_id');
         $leader = DB::table('leader_commissions')->whereIn('order_id', $ids)->groupBy('order_id')

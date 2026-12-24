@@ -73,13 +73,17 @@ class AgencyClosureController extends Controller
         $closure->load(['agency:id,names', 'approver:id,names', 'payer:id,names']);
         $setting = AgencyClosureSetting::for($closure->agency_id);
         $rows = $closure->rows()->with([
-            'trip:id,order_id,trip_date,result,type,started_at',
+            'trip:id,order_id,trip_date,result,type,started_at,voided_at',
             'order:id,name,location,client_id', 'order.client:id,first_name,last_name,phone',
             'route:id,distance_km,agency_tariff_id,agency_tariff_range_id,calculation_status,error,tariff_date',
             'route.tariff:id,version,valid_from', 'route.range',
             'discrepancy.resolver:id,names',
         ])->get();
         $runs = $this->courierRuns($rows->pluck('matched_trip_id'));
+        $dead = app(CourierRuns::class)->dead($rows->filter(fn (AgencyClosureRow $r) => $r->isLinked())->pluck('matched_trip_id')->all());
+        $voided = $rows->filter(fn (AgencyClosureRow $r) => $r->discrepancy?->status === 'open' && $dead->has($r->matched_trip_id));
+        $unlinked = $rows->filter(fn (AgencyClosureRow $r) => !$r->isLinked() && (float) $r->reported_cost != 0.0);
+        $sum = fn ($list) => ['count' => $list->count(), 'amount' => round($list->sum(fn (AgencyClosureRow $r) => (float) $r->reported_cost), 2)];
 
         return response()->json([
             'closure' => $list->present($closure, $setting) + [
@@ -108,13 +112,15 @@ class AgencyClosureController extends Controller
                     'reported' => round($open->sum(fn (AgencyClosureRow $r) => (float) $r->reported_cost), 2),
                     'total' => round($rows->sum(fn (AgencyClosureRow $r) => (float) ($r->discrepancy?->status === 'open' ? $r->reported_cost : $r->approved_cost)), 2),
                 ],
+                // Antes de aprobar: las carreras anuladas que igual cobran, y las filas sin pedido (con otro monto, lo cargan los demás)
+                'approve_warnings' => ['voided' => $sum($voided), 'unlinked' => $sum($unlinked)],
                 // .136: de dónde sale la diferencia entre lo que cobra la agencia y lo que calcula el sistema
                 'gap' => ClosureGap::parts(
                     $rows->map(fn (AgencyClosureRow $r) => ['kind' => $r->discrepancy?->kind, 'reported' => $r->reported_cost, 'expected' => $r->expected_cost])->all(),
                     (int) ($closure->summary['trips_without_row'] ?? 0),
                 ),
             ],
-            'rows' => $rows->map(fn (AgencyClosureRow $r) => $this->presentRow($r) + ['courier_run' => $runs[$r->matched_trip_id] ?? null]),
+            'rows' => $rows->map(fn (AgencyClosureRow $r) => $this->presentRow($r) + ['voided' => $dead->has($r->matched_trip_id), 'courier_run' => $runs[$r->matched_trip_id] ?? null]),
             'files' => $closure->files()->with('uploader:id,names')->get()->map(fn (AgencyClosureFile $f) => [
                 'id' => $f->id, 'version' => $f->version, 'name' => $f->original_name, 'is_current' => $f->is_current,
                 'uploaded_by' => $f->uploader?->names, 'uploaded_at' => $f->uploaded_at?->toDateTimeString(),
@@ -396,6 +402,7 @@ class AgencyClosureController extends Controller
             'reported_cost' => $r->reported_cost,
             'expected_cost' => $r->expected_cost,
             'approved_cost' => $r->approved_cost,
+            'profit_cost' => $r->profit_cost, // con otro monto, lo que carga su pedido
             'match_status' => $r->match_status,
             'match_status_label' => AgencyClosureRow::STATUS_LABEL[$r->match_status] ?? $r->match_status,
             'match_method' => $r->match_method,

@@ -47,6 +47,8 @@ beforeEach(function () {
         $t->string('cogs_source')->nullable();
         $t->timestamp('computed_at')->nullable();
     });
+    Schema::table('order_financials', fn ($t) => $t->decimal('delivery_legacy_cost', 10, 2)->default(0));
+    Schema::create('agency_trips', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->timestamp('voided_at')->nullable()]); // la anulada no cuenta como salida
     Schema::create('order_tracking_comprehensive_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('from_status_id')->nullable(),
         $t->unsignedBigInteger('to_status_id')->nullable(), $t->timestamps()]);
     Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);

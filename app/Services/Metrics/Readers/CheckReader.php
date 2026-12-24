@@ -3,10 +3,9 @@
 namespace App\Services\Metrics\Readers;
 
 use App\Constants\OrderStatus;
-use App\Models\AgencyClosureRow;
-use App\Models\AgencyWeeklyClosure;
 use App\Models\OrderDeliveryRoute;
 use App\Services\Agencies\CourierRuns;
+use App\Services\Delivery\Closures\ClosureCosts;
 use App\Services\Finance\CourierCosts;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Finance\PurchaseCost;
@@ -118,15 +117,13 @@ class CheckReader
      * lo que se le pagaba a la agencia por la orden (si salió). Y la comisión del repartidor propio, si se entregó. Desde
      * la `.49`, cada carrera sin costo cuenta el promedio de su ciudad (el mismo que usa el panel). Y lo que cobró MRW o Zoom
      * por cada encomienda entregada (22/12/2026) y, si no se entregó, solo lo que cobraron de verdad (23/12/2026). Las encomiendas del día van en una sola carrera: cada pedido, su parte.
+     * En un cierre aprobado con «Otro monto…», la parte de lo que se pagó (ClosureCosts).
      */
     public function shipping(Period $period): float
     {
         $delivered = $this->statusIds()['delivered'];
         $orders = $this->orders($period)->select('o.id');
-        $approved = DB::table('agency_closure_rows as cr')->join('agency_weekly_closures as c', 'c.id', '=', 'cr.closure_id')
-            ->where('cr.is_current', true)->whereIn('cr.match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])
-            ->whereIn('c.status', [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID])->whereNotNull('cr.matched_trip_id')
-            ->groupBy('cr.matched_trip_id')->selectRaw('cr.matched_trip_id, SUM(COALESCE(cr.approved_cost, 0)) AS cost');
+        $approved = ClosureCosts::rows()->groupBy('cr.matched_trip_id')->selectRaw('cr.matched_trip_id, SUM(' . ClosureCosts::sql() . ') AS cost');
         $trips = DB::table('agency_trips as t')->leftJoin('order_delivery_routes as r', 'r.id', '=', 't.delivery_route_id')
             ->leftJoinSub($approved, 'ap', 'ap.matched_trip_id', '=', 't.id')
             ->whereNull('t.voided_at')->whereIn('t.order_id', $orders)
@@ -163,6 +160,9 @@ class CheckReader
         foreach ($rider as $amount) {
             $total += round((float) $amount, 2);
         }
+
+        // La carrera anulada que igual se le pagó a la agencia
+        $total += ClosureCosts::paidVoided(clone $orders)->sum('cost');
 
         return round($total + $this->couriers($period, $zone !== null), 2);
     }

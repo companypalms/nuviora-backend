@@ -64,6 +64,26 @@ function vnrCierre(string $start, string $status, float $total = 100): AgencyWee
 }
 
 describe('«Cobrar la venta a la agencia»', function () {
+    it('deshacer es todo o nada: si el cierre cambia en ese instante, se puede tocar otra vez', function () {
+        $check = vnrAlarma(701, ['leader_finding' => 'capture', 'leader_done_at' => now()]);
+        DB::table('agency_trips')->insert(['id' => 90, 'order_id' => 701, 'agency_id' => 4, 'price_usd' => 3, 'trip_date' => '2026-12-15', 'started_at' => '2026-12-15 07:00:00']);
+        vnrDecide($this, $check, 'charge')->assertOk();
+        $charge = AgencyCharge::where('kind', 'charge')->sole();
+        expect($check->fresh()->voided_trips)->toBe([90]);
+        $choca = true;
+        App\Models\AgencyTrip::updating(function () use (&$choca) {
+            if ($choca) {
+                throw new DomainException('El cierre de esa semana cambió mientras tanto: intenta otra vez.');
+            }
+        });
+        $this->postJson("/api/custody/charges/{$charge->id}/cancel")->assertStatus(422)->assertJsonPath('message', 'El cierre de esa semana cambió mientras tanto: intenta otra vez.');
+        expect($charge->fresh()->status)->toBe('pending')->and($check->fresh()->decision)->toBe('charge')->and(DB::table('agency_trips')->where('id', 90)->value('voided_at'))->not->toBeNull();
+        $choca = false;
+        $this->postJson("/api/custody/charges/{$charge->id}/cancel")->assertOk();
+        expect($charge->fresh()->status)->toBe('cancelled')->and($check->fresh()->decision)->toBeNull()->and(DB::table('agency_trips')->where('id', 90)->value('voided_at'))->toBeNull();
+        $this->postJson("/api/custody/charges/{$charge->id}/cancel")->assertStatus(422);
+    });
+
     it('necesita dos señales: solo el botón no alcanza; con lo que encontró la líder, sí', function () {
         $check = vnrAlarma();
 

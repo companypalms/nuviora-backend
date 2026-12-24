@@ -10,6 +10,7 @@ use App\Models\DeliveryAuditLog;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\User;
+use App\Services\Delivery\Closures\ClosureCosts;
 use App\Services\Delivery\Closures\ClosureReview;
 use App\Services\Finance\OrderEconomics;
 use App\Services\Storefront\StorefrontCatalog;
@@ -301,8 +302,7 @@ class CourierRuns
         // Del más viejo al más nuevo: lo que cobran dos cierres se paga en el primero
         foreach ($closures as $i => $closure) {
             if ((int) $closure->id === (int) $week) {
-                $closure->update(['trips_count' => self::countTrips(AgencyTrip::where('agency_id', $agencyId)->whereNull('voided_at')
-                    ->whereBetween('trip_date', [$closure->period_start->toDateString(), $closure->period_end->toDateString() . ' 23:59:59'])->get())]);
+                self::recount($closure);
             }
             $review->recompare($closure, $tripIds, $closures->slice($i + 1)->pluck('id')->all());
         }
@@ -314,7 +314,7 @@ class CourierRuns
     }
 
     /** Los cierres que tocan las carreras de ese día: el de su semana y los que tienen filas de ellas. @return int[] */
-    private function closuresOf(int $agencyId, string $date): array
+    public function closuresOf(int $agencyId, string $date): array
     {
         if (!SchemaCheck::hasTable('agency_closure_rows')) {
             return [];
@@ -460,6 +460,21 @@ class CourierRuns
             ->each(fn ($m) => $m->run = self::key($m))->keyBy('id');
     }
 
+    /**
+     * De estas carreras, las anuladas que ya no carga nadie: un domicilio, o una encomienda de un viaje sin ningún pedido vivo.
+     *
+     * @return Collection<int, object> por id
+     */
+    public function dead(array $tripIds): Collection
+    {
+        $voided = $tripIds === [] ? collect() : DB::table('agency_trips')->whereIn('id', $tripIds)->whereNotNull('voided_at')
+            ->get(['id', 'order_id', 'void_reason'])->keyBy('id');
+        $members = $this->members($voided->keys()->all());
+        $alive = $members->whereNull('voided_at')->pluck('id', 'run');
+
+        return $voided->reject(fn ($t) => $members->has($t->id) && $alive->has($members[$t->id]->run));
+    }
+
     /** Los pedidos de los viajes de estas carreras (ids de carreras). */
     public function mates(Builder $tripIds): Builder
     {
@@ -474,9 +489,9 @@ class CourierRuns
 
     /**
      * Lo que cuesta cada carrera con viaje: con el viaje cobrado en un cierre aprobado o pagado, su parte de todo lo aprobado en sus
-     * filas (final); si no, su parte del precio. Dos consultas. Las carreras sin viaje (o anuladas) no vienen.
+     * filas (final), o de lo que se pagó si fue con «Otro monto…» (manual); si no, su parte del precio. Dos consultas. Las carreras sin viaje (o anuladas) no vienen.
      *
-     * @return array<int, array{cost: float, final: bool, total: float, orders: int, run: string, week: ?array{0: string, 1: string}}>
+     * @return array<int, array{cost: float, final: bool, total: float, orders: int, run: string, week: ?array{0: string, 1: string}, manual: bool}>
      */
     public function costs(array $tripIds): array
     {
@@ -484,22 +499,20 @@ class CourierRuns
         if ($members->isEmpty()) {
             return [];
         }
-        $rows = DB::table('agency_closure_rows as cr')->join('agency_weekly_closures as c', 'c.id', '=', 'cr.closure_id')
-            ->where('cr.is_current', true)->whereIn('cr.match_status', [AgencyClosureRow::MATCHED, AgencyClosureRow::MANUAL])
-            ->whereIn('c.status', self::FROZEN)->whereIn('cr.matched_trip_id', $members->keys())
-            ->get(['cr.matched_trip_id', 'cr.approved_cost', 'c.period_start', 'c.period_end'])
+        $rows = ClosureCosts::rows()->whereIn('cr.matched_trip_id', $members->keys())
+            ->selectRaw('cr.matched_trip_id, ' . ClosureCosts::sql() . ' AS cost, c.manual_total, c.period_start, c.period_end')->get()
             ->groupBy(fn ($r) => $members[$r->matched_trip_id]->run); // también la fila de una que se anuló: ese dinero se paga
         $asked = array_flip($tripIds);
         $out = [];
         foreach ($members->whereNull('voided_at')->groupBy('run') as $run => $trips) {
             $paid = $rows->get($run);
-            $total = round($paid ? (float) $paid->sum(fn ($r) => (float) $r->approved_cost) : (float) $trips->first()->courier_run_usd, 2);
+            $total = round($paid ? (float) $paid->sum(fn ($r) => (float) $r->cost) : (float) $trips->first()->courier_run_usd, 2);
             $parts = $paid ? $this->parts($trips, $total) : [];
             $orders = $trips->unique('order_id')->count();
             foreach ($trips as $t) {
                 if (isset($asked[$t->id])) {
                     $out[$t->id] = ['cost' => $parts[$t->id] ?? round((float) $t->price_usd, 2), 'final' => $paid !== null, 'total' => $total, 'orders' => $orders,
-                        'run' => $run, 'week' => $paid ? [(string) $paid->first()->period_start, (string) $paid->first()->period_end] : null];
+                        'run' => $run, 'week' => $paid ? [(string) $paid->first()->period_start, (string) $paid->first()->period_end] : null, 'manual' => $paid !== null && $paid->contains(fn ($r) => $r->manual_total !== null)];
                 }
             }
         }
@@ -540,6 +553,13 @@ class CourierRuns
     public function several(object $trip): bool
     {
         return $this->live((int) $trip->agency_id, Carbon::parse($trip->trip_date)->toDateString())->distinct()->count('courier_run') > 1;
+    }
+
+    /** Las carreras del cierre, contadas otra vez: una se anuló, volvió o cambió de viaje. */
+    public static function recount(AgencyWeeklyClosure $closure): void
+    {
+        $closure->update(['trips_count' => self::countTrips(AgencyTrip::where('agency_id', $closure->agency_id)->whereNull('voided_at')
+            ->whereBetween('trip_date', [$closure->period_start->toDateString(), $closure->period_end->toDateString() . ' 23:59:59'])->get())]);
     }
 
     /** Cuántas carreras son para la agencia: un viaje cuenta 1. */
