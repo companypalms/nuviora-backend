@@ -21,6 +21,9 @@ use Illuminate\Validation\ValidationException;
  */
 class CalendarController extends Controller
 {
+    /** Lo que se le cambia a una cosa con su hora. */
+    private const HOUR_FIELDS = ['start', 'minutes', 'priority', 'alarm'];
+
     /** Los días entre "from" y "to" (máximo 62), con lo que hay en cada uno. */
     public function index(Request $request, Calendar $calendar): JsonResponse
     {
@@ -165,7 +168,8 @@ class CalendarController extends Controller
     /**
      * 24/12/2026, el día por horas: la hora ("start": minutos desde la medianoche en la hora del dueño, o null sin hora), los
      * minutos, la prioridad o la alarma de una cosa. "date": el día en que se ve; "scope": day (solo ese día), weekday (todos
-     * los lunes) o always; "whole": el bloque entero; "join": si cae encima de otra, se juntan (si no, la otra se corre).
+     * los lunes) o always; "whole": el bloque entero; "join": si cae encima de otra, se juntan (si no, la otra se corre);
+     * "room": hace sitio, las que chocan se corren (la semana).
      */
     public function saveHours(Request $request, DayBoard $board): JsonResponse
     {
@@ -180,23 +184,31 @@ class CalendarController extends Controller
             'alarm' => 'sometimes|string',
             'whole' => 'sometimes|boolean',
             'join' => 'sometimes|boolean',
+            'room' => 'sometimes|boolean',
         ]);
-        $patch = array_intersect_key($data, array_flip(['start', 'minutes', 'priority', 'alarm']));
+        $patch = array_intersect_key($data, array_flip(self::HOUR_FIELDS));
         if ($patch === []) {
             throw ValidationException::withMessages(['start' => 'No llegó nada para cambiar.']);
         }
 
         return response()->json($board->save($data['item_key'], $data['due_date'], $data['date'], $data['scope'], $patch,
-            $data['whole'] ?? false, $data['join'] ?? true, $request->user(), CarbonImmutable::now()));
+            $data['whole'] ?? false, $data['join'] ?? true, $request->user(), CarbonImmutable::now(), $data['room'] ?? false));
     }
 
-    /** «Acomodar mi día» y «Quitar las horas» (DELETE). */
+    /** «Acomodar mi día», «Acomodar mi semana» (con "to", hasta 7 días) y «Quitar las horas» (DELETE). */
     public function arrangeHours(Request $request, DayBoard $board): JsonResponse
     {
-        $date = $request->validate(['date' => 'required|date_format:Y-m-d'])['date'];
+        $data = $request->validate(['date' => 'required|date_format:Y-m-d', 'to' => 'sometimes|date_format:Y-m-d|after_or_equal:date']);
+        [$date, $to, $by, $now] = [$data['date'], $data['to'] ?? null, $request->user(), CarbonImmutable::now()];
+        if ($to !== null && $to > CarbonImmutable::parse($date)->addDays(6)->toDateString()) {
+            throw ValidationException::withMessages(['to' => 'Se acomoda como mucho una semana.']);
+        }
 
-        return response()->json($request->isMethod('delete') ? $board->clear($date, $request->user(), CarbonImmutable::now())
-            : $board->arrange($date, $request->user(), CarbonImmutable::now()));
+        return response()->json(match (true) {
+            $request->isMethod('delete') => $board->clear($date, $by, $now),
+            $to !== null => $board->arrangeWeek($date, $to, $by, $now),
+            default => $board->arrange($date, $by, $now),
+        });
     }
 
     /** «Deshacer» un cambio de horas (la clave que devolvió). */
@@ -215,12 +227,16 @@ class CalendarController extends Controller
         return response()->json(['message' => $board->choose($data['item_keys'], (bool) $data['either'], $request->user())]);
     }
 
-    /** Pasa una nota a otro día. */
+    /** Pasa una nota a otro día; con "start" (y minutos, prioridad o alarma), ya con su hora. "room": las que chocan se corren. */
     public function moveDay(Request $request, DayBoard $board): JsonResponse
     {
-        $data = $request->validate(['item_key' => 'required|string|max:60', 'due_date' => 'required|date_format:Y-m-d', 'to' => 'required|date_format:Y-m-d']);
+        $data = $request->validate([
+            'item_key' => 'required|string|max:60', 'due_date' => 'required|date_format:Y-m-d', 'to' => 'required|date_format:Y-m-d',
+            'start' => 'sometimes|nullable|integer', 'minutes' => 'sometimes|integer', 'priority' => 'sometimes|string', 'alarm' => 'sometimes|string', 'room' => 'sometimes|boolean',
+        ]);
 
-        return response()->json($board->moveDay($data['item_key'], $data['due_date'], $data['to'], $request->user(), CarbonImmutable::now()));
+        return response()->json($board->moveDay($data['item_key'], $data['due_date'], $data['to'], $request->user(), CarbonImmutable::now(),
+            array_intersect_key($data, array_flip(self::HOUR_FIELDS)), $data['room'] ?? false));
     }
 
     /** «Hoy empiezo a las…». */

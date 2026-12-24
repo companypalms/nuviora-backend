@@ -282,6 +282,93 @@ describe('Acomodar, quitar y pasar de día', function () {
     });
 });
 
+// 24/12/2026, la semana y el mes por horas: pasar una nota de día con su hora y acomodar la semana entera, con un solo «Deshacer»
+describe('La semana', function () {
+    $pasa = fn ($test, string $key, string $to, array $over = []) => $test->putJson('/api/calendar/day', $over + ['item_key' => $key, 'due_date' => '2026-11-09', 'to' => $to]);
+
+    it('una nota pasa a otro día y hora, corre lo que choca y se deshace de una vez', function () use ($pasa) {
+        $a = horasNota($this, 'Mía', ['repeat' => 'none', 'time' => '09:30', 'minutes' => 60]);
+        horasNota($this, 'Empezó antes', ['repeat' => 'none', 'date' => '2026-11-11', 'time' => '10:30']);
+        horasNota($this, 'Después', ['repeat' => 'none', 'date' => '2026-11-11', 'time' => '11:00']);
+        horasNota($this, 'Lejos', ['repeat' => 'none', 'date' => '2026-11-11', 'time' => '15:00']);
+
+        $r = $pasa($this, $a, '2026-11-11', ['start' => 645, 'room' => true])->assertOk()->assertJsonPath('message', 'Pasó al miércoles 11/11. A las 10:45. Corrí 2 que chocaban.');
+        expect(horasDe($this))->toBe([])
+            ->and(horasDe($this, '2026-11-11'))->toBe(['Después' => '12:15', 'Empezó antes' => '11:45', 'Lejos' => '15:00', 'Mía' => '10:45']);
+
+        $this->postJson('/api/calendar/hours/undo', ['undo' => $r->json('undo')])->assertOk();
+        expect(horasDe($this))->toBe(['Mía' => '9:30'])->and(horasDe($this, '2026-11-11'))->toBe(['Después' => '11:00', 'Empezó antes' => '10:30', 'Lejos' => '15:00']);
+    });
+
+    it('una que se repite pasa solo esa vez; de vuelta en su día, ya no está pasada', function () use ($pasa) {
+        $a = horasNota($this, 'Los lunes', ['repeat' => 'weekly', 'repeat_days' => [1], 'time' => '11:00']);
+        $pasa($this, $a, '2026-11-11', ['start' => 600, 'priority' => 'alta', 'minutes' => 45, 'room' => true])->assertOk()->assertJsonPath('message', 'Pasó al miércoles 11/11. A las 10:00, solo ese día. Va en Alta.');
+        $item = $this->getJson('/api/calendar?from=2026-11-11&to=2026-11-11')->json('days.2026-11-11.0');
+        expect($item['minutes'])->toBe(45)->and($item['stage'] ?? $item['day_priority'])->toBe('alta')->and(horasDe($this, '2026-11-16'))->toBe(['Los lunes' => '11:00']);
+
+        $pasa($this, $a, '2026-11-09', ['start' => 660, 'room' => true])->assertOk();
+        $item = $this->getJson('/api/calendar/today?fresh=1')->json('items.0');
+        expect($item['moved_by_owner'])->toBeFalse()->and($item['text'])->not->toContain('La pasaste')->and($item['start'])->toBe(660)->and(horasDe($this, '2026-11-11'))->toBe([]);
+    });
+
+    it('ni a un día que pasó, ni a un domingo, ni a un feriado, ni a una hora que no existe: nada cambia', function () use ($pasa) {
+        Setting::set(\App\Services\Business\Holidays::SETTING, ['2026-11-12']);
+        \App\Services\Business\Holidays::forget();
+        $a = horasNota($this, 'Mía', ['repeat' => 'none', 'time' => '10:00']);
+        $pasa($this, $a, '2026-11-07')->assertStatus(422)->assertJsonValidationErrors(['to' => 'Ese día ya pasó.']);
+        $pasa($this, $a, '2026-11-15')->assertStatus(422)->assertJsonValidationErrors(['to' => 'El domingo no se trabaja.']);
+        $pasa($this, $a, '2026-11-12')->assertStatus(422)->assertJsonValidationErrors(['to' => 'Ese día es feriado']);
+        $pasa($this, $a, '2026-11-11', ['start' => 1200])->assertStatus(422);
+        expect(horasDe($this))->toBe(['Mía' => '10:00'])->and(horasDe($this, '2026-11-11'))->toBe([]);
+        \App\Services\Business\Holidays::forget();
+    });
+
+    it('hacer sitio en el mismo día no la junta con otra', function () {
+        $a = horasNota($this, 'AA', ['repeat' => 'none']);
+        horasNota($this, 'BB', ['repeat' => 'none', 'time' => '10:00']);
+        horasPon($this, $a, ['start' => 600, 'room' => true])->assertOk()->assertJsonPath('message', 'A las 10:00. Corrí «BB».');
+        expect(horasDe($this))->toBe(['AA' => '10:00', 'BB' => '10:30']);
+    });
+
+    it('acomodar la semana: de hoy al sábado, sin feriados, respeta lo puesto y se deshace todo junto', function () {
+        Setting::set(\App\Services\Business\Holidays::SETTING, ['2026-11-12']);
+        \App\Services\Business\Holidays::forget();
+        horasNota($this, 'Diaria');
+        horasNota($this, 'Puesta', ['repeat' => 'none', 'date' => '2026-11-10', 'time' => '09:00', 'minutes' => 60]);
+        horasNota($this, 'Del feriado', ['repeat' => 'none', 'date' => '2026-11-12']);
+        $this->putJson('/api/calendar/day-start', ['start' => 540])->assertOk();
+
+        $r = $this->postJson('/api/calendar/hours/arrange', ['date' => '2026-11-09', 'to' => '2026-11-14'])->assertOk()
+            ->assertJsonPath('message', 'Listo: le puse hora a 5. Las que ya tenían quedaron igual.');
+        expect(horasDe($this))->toBe(['Diaria' => '9:00'])->and(horasDe($this, '2026-11-10'))->toBe(['Diaria' => '10:00', 'Puesta' => '9:00'])
+            ->and(horasDe($this, '2026-11-12'))->toBe(['Del feriado' => null])->and(horasDe($this, '2026-11-14'))->toBe(['Diaria' => '9:00'])->and(horasDe($this, '2026-11-16'))->toBe(['Diaria' => null]);
+        $this->postJson('/api/calendar/hours/arrange', ['date' => '2026-11-09', 'to' => '2026-11-14'])->assertJsonPath('message', 'Todo tiene su hora.');
+
+        $this->postJson('/api/calendar/hours/undo', ['undo' => $r->json('undo')])->assertOk();
+        expect(horasDe($this))->toBe(['Diaria' => null])->and(horasDe($this, '2026-11-14'))->toBe(['Diaria' => null])->and(horasDe($this, '2026-11-10'))->toBe(['Diaria' => null, 'Puesta' => '9:00']);
+        \App\Services\Business\Holidays::forget();
+    });
+
+    it('un día lleno: lo que no cabe queda sin hora y no salta a otro; hoy corre lo que ya se pasó', function () {
+        foreach (['A', 'B', 'C', 'D'] as $n) {
+            horasNota($this, "Larga {$n}", ['repeat' => 'none', 'date' => '2026-11-10', 'minutes' => 240]);
+        }
+        $this->postJson('/api/calendar/hours/arrange', ['date' => '2026-11-09', 'to' => '2026-11-14'])->assertOk()
+            ->assertJsonPath('message', 'Le puse hora a 3. 1 no cabe en su día: quedó sin hora.');
+        expect(collect(horasDe($this, '2026-11-10'))->filter(fn ($h) => $h === null))->toHaveCount(1)->and(horasDe($this, '2026-11-11'))->toBe([]);
+
+        horasNota($this, 'Se pasó', ['repeat' => 'none', 'time' => '07:30']);
+        $this->postJson('/api/calendar/hours/arrange', ['date' => '2026-11-09', 'to' => '2026-11-09'])->assertJsonPath('message', 'Listo: le puse hora a 1. Hoy corrí lo que ya se había pasado de hora.');
+        expect(horasDe($this))->toBe(['Se pasó' => '9:00']);
+    });
+
+    it('como mucho siete días, y no una semana que ya pasó', function () {
+        $this->postJson('/api/calendar/hours/arrange', ['date' => '2026-11-09', 'to' => '2026-11-16'])->assertStatus(422);
+        $this->postJson('/api/calendar/hours/arrange', ['date' => '2026-11-09', 'to' => '2026-11-08'])->assertStatus(422);
+        $this->postJson('/api/calendar/hours/arrange', ['date' => '2026-11-02', 'to' => '2026-11-07'])->assertStatus(422)->assertJsonValidationErrors(['to' => 'Esa semana ya pasó.']);
+    });
+});
+
 it('lo de ahora: el bloque de esta hora antes que lo primero del plan; el asistente dice lo mismo', function () {
     horasNota($this, 'Alta sin hora', ['priority' => 'alta']);
     $b = horasNota($this, 'La de las nueve', ['time' => '09:00', 'priority' => 'baja']);

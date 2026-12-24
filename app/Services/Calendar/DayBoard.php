@@ -9,6 +9,7 @@ use App\Models\CalendarItemPlan;
 use App\Models\CalendarNote;
 use App\Models\CalendarTimer;
 use App\Models\User;
+use App\Services\Business\Holidays;
 use App\Services\Calendar\Rules\DayHours;
 use App\Services\Calendar\Rules\DayPlan;
 use App\Services\Calendar\Rules\Schedule;
@@ -21,7 +22,7 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Lo que el dueño hace con las horas de «Tu día» (24/12/2026): ponerle hora a una cosa (sola o con otra), acomodar el día,
- * quitar las horas, pasar una nota a otro día y deshacer. Solo cambia cuándo se hace cada cosa: nunca la marca ni la borra.
+ * o la semana, quitar las horas, pasar una nota a otro día (con su hora) y deshacer. Solo cambia cuándo se hace cada cosa: nunca la marca ni la borra.
  *
  * Lo que se corre por un choque se corre solo ese día. Cada cambio devuelve un mensaje en palabras simples y la clave para
  * deshacerlo, que dura unos minutos.
@@ -38,11 +39,12 @@ class DayBoard
      * Cambia la hora, los minutos, la prioridad o la alarma de una cosa ese día, todos los lunes o siempre ($scope).
      *
      * $patch: start (minutos o null: sin hora), minutes, priority, alarm; solo lo que cambia. $whole: el bloque entero (la
-     * alarma: «En 15 minutos» corre también las que van con ella). $join: si cae encima de otra, se juntan.
+     * alarma: «En 15 minutos» corre también las que van con ella). $join: si cae encima de otra, se juntan. $room (la semana):
+     * no se junta con ninguna, las que chocan se corren.
      *
      * @return array{message: string, undo: string}
      */
-    public function save(string $itemKey, string $due, string $date, string $scope, array $patch, bool $whole, bool $join, User $by, CarbonImmutable $now): array
+    public function save(string $itemKey, string $due, string $date, string $scope, array $patch, bool $whole, bool $join, User $by, CarbonImmutable $now, bool $room = false): array
     {
         $this->stop(DayHours::problems($patch) + ($date < $now->toDateString() ? ['date' => 'Ese día ya pasó.'] : []));
         $items = $this->items($date, $now);
@@ -65,7 +67,7 @@ class DayBoard
         $timed = array_key_exists('start', $patch);
         $start = $timed ? $patch['start'] : $mine['start'];
         // Con la hora o los minutos nuevos, lo que choca se corre (solo ese día)
-        $placed = $start !== null && ($timed || $minutes !== null) ? DayHours::place($cards, $timed ? $ids : $this->together($cards, $mine), $start, $timed && $join) : null;
+        $placed = $start !== null && ($timed || $minutes !== null) ? DayHours::place($cards, $timed ? $ids : $this->together($cards, $mine), $start, $timed && $join && !$room, $timed && $room) : null;
         if ($timed && $placed !== null) {
             $placed['start'] = $this->besideDone($cards, $ids, $placed['start']);
         }
@@ -102,13 +104,8 @@ class DayBoard
     public function arrange(string $date, User $by, CarbonImmutable $now): array
     {
         $this->stop($date < $now->toDateString() ? ['date' => 'Ese día ya pasó.'] : []);
-        $today = $date === $now->toDateString();
-        $order = array_flip($this->order($date, $now));
-        $cards = HourBook::cards($this->items($date, $now));
-        usort($cards, fn ($a, $b) => ($order[$a['id']] ?? 999) <=> ($order[$b['id']] ?? 999));
-        $from = max($this->settings->dayStart(), $today ? $this->calendar->minuteOfDay($now) : 0);
+        [$cards, $plan] = $this->plan($date, $now);
         $undo = $this->remember(array_column($cards, 'key'), $by);
-        $plan = DayHours::arrange($cards, $from);
         $this->writeDay($plan['changes'], $date, $by);
         $placed = count(array_filter($plan['changes'], fn ($s) => $s !== null));
         $left = count($plan['out']);
@@ -119,6 +116,55 @@ class DayBoard
             $left > 0 => "Acomodado. {$left} no " . ($left === 1 ? 'cabe' : 'caben') . ' antes de las 19:00: ' . ($left === 1 ? 'quedó' : 'quedaron') . ' sin hora.',
             default => 'Listo: llené los huecos y respeté las horas que ya pusiste.',
         }, 'undo' => $undo];
+    }
+
+    /**
+     * «Acomodar mi semana»: lo mismo, día por día, desde hoy hasta $to (los domingos y los feriados no). No pasa nada de un día
+     * a otro, y se deshace todo junto.
+     */
+    public function arrangeWeek(string $date, string $to, User $by, CarbonImmutable $now): array
+    {
+        $this->stop($to < $now->toDateString() ? ['to' => 'Esa semana ya pasó.'] : []);
+        $holidays = Holidays::dates();
+        [$keys, $days, $placed, $late, $left] = [[], [], 0, 0, 0];
+        for ($d = CarbonImmutable::parse(max($date, $now->toDateString())); $d->toDateString() <= $to; $d = $d->addDay()) {
+            if (!Schedule::isWorkday($d, $holidays)) {
+                continue;
+            }
+            [$cards, $plan] = $this->plan($d->toDateString(), $now);
+            $had = array_column(array_filter($cards, fn ($c) => $c['start'] !== null), 'id', 'id');
+            $keys = array_merge($keys, array_column($cards, 'key'));
+            $days[$d->toDateString()] = $plan['changes'];
+            $put = array_filter($plan['changes'], fn ($s) => $s !== null);
+            $placed += count($put);
+            $late += count(array_intersect_key($put, $had));
+            $left += count($plan['out']);
+        }
+        $undo = $this->remember($keys, $by);
+        DB::transaction(function () use ($days, $by) {
+            foreach ($days as $day => $changes) {
+                $this->writeDay($changes, $day, $by);
+            }
+        });
+
+        return ['message' => match (true) {
+            $placed === 0 && $left === 0 => 'Todo tiene su hora.',
+            $placed === 0 => $left === 1 ? 'No cabe nada más: 1 queda sin hora.' : "No cabe nada más: {$left} quedan sin hora.",
+            $left > 0 => "Le puse hora a {$placed}. {$left} no " . ($left === 1 ? 'cabe en su día: quedó' : 'caben en su día: quedaron') . ' sin hora.',
+            $late > 0 => "Listo: le puse hora a {$placed}. Hoy corrí lo que ya se había pasado de hora.",
+            default => "Listo: le puse hora a {$placed}. Las que ya tenían quedaron igual.",
+        }, 'undo' => $undo];
+    }
+
+    /** Cómo quedaría un día acomodado, sin guardarlo. @return array{0: list<array>, 1: array{changes: array<string, ?int>, out: list<string>}} */
+    private function plan(string $date, CarbonImmutable $now): array
+    {
+        $order = array_flip($this->order($date, $now));
+        $cards = HourBook::cards($this->items($date, $now));
+        usort($cards, fn ($a, $b) => ($order[$a['id']] ?? 999) <=> ($order[$b['id']] ?? 999));
+        $from = max($this->settings->dayStart(), $date === $now->toDateString() ? $this->calendar->minuteOfDay($now) : 0);
+
+        return [$cards, DayHours::arrange($cards, $from)];
     }
 
     /** «Quitar las horas»: todo lo que falta ese día queda sin hora (las de siempre no cambian). */
@@ -132,14 +178,20 @@ class DayBoard
         return ['message' => $cards === [] ? 'No había ninguna hora puesta.' : 'Quité las horas, solo por ese día.', 'undo' => $undo];
     }
 
-    /** Pasa una nota a otro día, sin hora. Los recordatorios fijos no: su día se cambia donde se cambia hoy. */
-    public function moveDay(string $itemKey, string $due, string $to, User $by, CarbonImmutable $now): array
+    /**
+     * Pasa una nota a otro día. Los recordatorios fijos no: su día se cambia donde se cambia hoy. Llega sin hora, salvo que
+     * venga en $patch (la semana; también minutos, prioridad y alarma, como en save): las que chocan se corren ($room) o se
+     * juntan. Todo en un solo paso, con un solo «Deshacer».
+     */
+    public function moveDay(string $itemKey, string $due, string $to, User $by, CarbonImmutable $now, array $patch = [], bool $room = false): array
     {
         $note = preg_match('/^note:(\d+)$/', $itemKey, $m) ? CalendarNote::active()->find((int) $m[1]) : null;
-        $holidays = \App\Services\Business\Holidays::dates();
+        $holidays = Holidays::dates();
         $this->stop(match (true) {
             $note === null => ['item_key' => 'Esta no se pasa de día: si hoy no la haces, mañana sale como atrasada.'],
             $to < $now->toDateString() => ['to' => 'Ese día ya pasó.'],
+            CarbonImmutable::parse($to)->isSunday() => ['to' => 'El domingo no se trabaja. Elige otro día.'],
+            in_array($to, $holidays, true) => ['to' => 'Ese día es feriado: no se trabaja. Elige otro.'],
             !Schedule::isDue($note->pattern(), $due, $holidays) => ['item_key' => 'Eso ya no está en el calendario en esa fecha. Actualiza la página.'],
             default => [],
         });
@@ -147,20 +199,29 @@ class DayBoard
         $there = collect($this->calendar->range($day, $day, $now, true)['days'][$to] ?? [])->first(fn ($i) => $i['item_key'] === $itemKey && $i['due_date'] !== $due);
         $this->stop($there === null ? [] : ['to' => 'Ese día ya sale esta misma tarea. Si no la vas a hacer, toca «Descartar».']);
 
-        $undo = $this->remember([$itemKey], $by);
-        DB::transaction(function () use ($note, $itemKey, $due, $to, $by) {
-            if ($note->repeat === 'none') {
-                CalendarDayHour::where('item_key', $itemKey)->delete();
-                $note->update(['date' => $to, 'time' => null, 'updated_by' => $by->id]);
+        // Sin hora ya queda al pasar: solo cuenta lo que se le pone
+        $patch = array_filter($patch, fn ($v) => $v !== null);
+        $undo = $this->remember([$itemKey, ...($patch === [] ? [] : array_column($this->items($to, $now), 'item_key'))], $by);
+        try {
+            $said = DB::transaction(function () use ($note, $itemKey, $due, $to, $by, $now, $patch, $room, $holidays) {
+                $once = $note->repeat === 'none';
+                if ($once) {
+                    CalendarDayHour::where('item_key', $itemKey)->delete();
+                    $note->update(['date' => $to, 'time' => null, 'updated_by' => $by->id]);
+                } else {
+                    // De vuelta en el día que le tocaba, ya no está pasada
+                    $own = array_column(Schedule::dates($note->pattern(), CarbonImmutable::parse($to), CarbonImmutable::parse($to), $holidays), 'due');
+                    $row = CalendarDayHour::where('item_key', $itemKey)->whereDate('occurs_on', $due)->first() ?? new CalendarDayHour(['item_key' => $itemKey, 'occurs_on' => $due]);
+                    $row->fill(['date' => $to, 'moved' => !in_array($due, $own, true), 'start' => DayHours::NONE, 'updated_by' => $by->id])->save();
+                }
 
-                return;
-            }
-            $row = CalendarDayHour::where('item_key', $itemKey)->whereDate('occurs_on', $due)->first() ?? new CalendarDayHour(['item_key' => $itemKey, 'occurs_on' => $due]);
-            $row->fill(['date' => $to, 'moved' => true, 'start' => DayHours::NONE, 'updated_by' => $by->id])->save();
-        });
-        Calendar::forgetToday();
+                return $patch === [] ? '' : ' ' . $this->save($itemKey, $once ? $to : $due, $to, 'day', $patch, false, true, $by, $now, $room)['message'];
+            });
+        } finally {
+            Calendar::forgetToday();
+        }
 
-        return ['message' => 'Pasó al ' . Schedule::dayName($to) . '.', 'undo' => $undo];
+        return ['message' => 'Pasó al ' . Schedule::dayName($to) . '.' . $said, 'undo' => $undo];
     }
 
     /** Las de un bloque: una u otra, o las dos a la vez. */
