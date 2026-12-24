@@ -32,6 +32,27 @@ class BadPieceController extends Controller
         return $this->done('Listo: el chofer las deja ahí desde el próximo viaje que armes.');
     }
 
+    /** «Que recoja algo más»: una bolsa con cosas que no están en el inventario. */
+    public function addBag(Request $request): JsonResponse
+    {
+        $data = $request->validate(['warehouse_id' => 'required|integer', 'note' => 'required|string|min:3|max:300'], ['warehouse_id.*' => 'Elige en qué agencia se recoge.', 'note.*' => 'Escribe qué tiene que recoger.']);
+
+        return $this->run(function () use ($data) {
+            $this->bad->addBag((int) $data['warehouse_id'], $data['note'], (int) Auth::id());
+
+            return 'Listo: el chofer la recoge en su próximo viaje.';
+        });
+    }
+
+    public function removeBag(BadPiece $piece): JsonResponse
+    {
+        return $this->run(function () use ($piece) {
+            $this->bad->removeBag($piece, (int) Auth::id());
+
+            return 'Listo: ya no la recoge.';
+        });
+    }
+
     /** «La decido yo»: no espera al chofer. */
     public function takeOver(BadPiece $piece): JsonResponse
     {

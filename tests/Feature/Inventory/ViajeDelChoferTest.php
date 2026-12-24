@@ -154,7 +154,7 @@ function vcStop(array $trip): ?array
 {
     return collect($trip['stops'])->first(fn ($s) => !$s['done'] && (collect($trip['lines'])->contains(fn ($l) => !$l['gone']
         && (($l['pickup'] === $s['id'] && !$l['left']) || ($l['drop'] === $s['id'] && $l['left'] && $l['taken'] > 0)))
-        || collect($trip['bad'])->contains(fn ($b) => $b['stop'] === $s['id'] && $b['state'] === 'waiting' && !$b['handled'])
+        || collect($trip['bad'])->contains(fn ($b) => $b['stop'] === $s['id'] && (($b['state'] === 'waiting' && !$b['handled']) || $b['open']))
         || ($s['bad_place'] && collect($trip['bad'])->contains('state', 'carried'))));
 }
 
@@ -525,6 +525,31 @@ function vcPiece(CustodyCase $case): BadPiece
     return BadPiece::where('custody_case_id', $case->id)->firstOrFail();
 }
 
+/** La agencia contesta lo que dijo el chofer de esa pieza. */
+function vcAnswer(int $agency, int $piece, bool $ok, ?string $why = null): TestResponse
+{
+    vcAs($agency);
+
+    return test()->postJson("/api/custody/bad-pieces/{$piece}/answer", array_filter(['ok' => $ok, 'why' => $why], fn ($x) => $x !== null));
+}
+
+/** Un viaje de Valencia a Caracas con una pieza, ya entregada: lo que sigue son las malas de Caracas. */
+function vcAtCaracas(): DriverTrip
+{
+    $t = vcPending(4, 2, [[50, null, 1]]);
+    $trip = app(DriverTrips::class)->create(20, now()->toDateString(), 1, [$t->id], 1);
+    vcTap('arrive')->assertOk();
+    vcTap('take', ['item' => '50|0', 'quantity' => 1])->assertOk();
+    vcTap('leave')->assertOk();
+    vcTap('arrive')->assertOk();
+    vcTap('hand', ['item' => '50|0'])->assertOk();
+    vcCount(4, $t->id, [[50, null, 1]])->assertOk();
+    vcTap('next')->assertOk();
+    vcTap('bad_ask')->assertOk();
+
+    return $trip;
+}
+
 /** Lo que ve el dueño en «Te toca decidir». */
 function vcDecide(CustodyCase $case, string $decision, ?string $note = null): TestResponse
 {
@@ -587,15 +612,28 @@ describe('la mercancía mala', function () {
         expect(vcStock(2, 50))->toBe([12, 2]);                               // sigue en la agencia hasta que la mete en la bolsa
         vcTap('bad_done', ['piece' => $m])->assertOk();
         expect(vcStock(2, 50))->toBe([11, 1])->and(vcStock($place, 50))->toBe([1, 1])->and($mala->fresh()->status)->toBe('returned');
-        vcTap('bad_say', ['piece' => $b, 'said' => 'good'])->assertOk();
+        vcTap('bad_say', ['piece' => $b, 'said' => 'good'])->assertStatus(422)->assertJsonPath('message', 'Di por qué está buena.');
+        vcTap('bad_say', ['piece' => $b, 'said' => 'good', 'why' => 'No tiene nada roto'])->assertOk();
         vcTap('bad_done', ['piece' => $b])->assertStatus(422)->assertJsonPath('message', 'Tómale una foto antes de devolverla.');
         vcTap('bad_done', ['piece' => $b, 'photo' => 'data:image/png;base64,bm8='])->assertStatus(422);
         vcTap('bad_done', ['piece' => $b, 'photo' => VC_PHOTO])->assertOk();
         vcTap('bad_say', ['piece' => $f, 'said' => 'missing'])->assertOk();
+        // habla con la agencia: hasta que toca «Seguir» no recoge lo demás
+        vcTap('take', ['item' => '50|0', 'quantity' => 2])->assertStatus(422);
+        vcAs(4);
+        expect(collect($this->getJson('/api/custody/bad-pieces')->assertOk()->json('data'))->pluck('said', 'id')->all())->toBe([$b => 'good', $f => 'missing']);
+        // de acuerdo: vuelve sola a la venta, sin el dueño
+        vcAnswer(4, $b, true)->assertOk()->assertJsonPath('message', 'Listo: vuelve a la venta. Ponla con las buenas.');
+        expect(vcStock(2, 60))->toBe([3, 0])->and($buena->fresh()->status)->toBe('returned')->and(BadPiece::find($b)->outcome)->toBe('agreed');
+        vcAnswer(4, $f, false)->assertStatus(422);                           // tiene que decir por qué
+        vcAnswer(4, $f, false, 'Se la llevó otro motorizado')->assertOk();
+        vcAnswer(4, $f, true)->assertStatus(422);                            // ya contestó
+        vcTap('bad_leave')->assertOk();
         vcTap('take', ['item' => '50|0', 'quantity' => 2])->assertOk();
         vcTap('leave')->assertOk();
-        // las dos que decide el dueño: la buena y la que no aparece
-        expect(app(CustodyCases::class)->needsOwner()->pluck('id')->sort()->values()->all())->toBe([$buena->id, $falta->id]);
+        // al dueño solo le llega la que nadie tiene, con lo que dijo cada uno
+        expect(app(CustodyCases::class)->needsOwner()->pluck('id')->all())->toBe([$falta->id])
+            ->and(app(CustodyCases::class)->present($falta->fresh())['driver_check'])->toMatchArray(['said' => 'missing', 'answer' => 'no', 'agency_why' => 'Se la llevó otro motorizado']);
         // Valencia: entrega y busca la mala de ahí
         vcTap('arrive')->assertOk();
         vcTap('hand', ['item' => '50|0'])->assertOk();
@@ -611,9 +649,7 @@ describe('la mercancía mala', function () {
         vcTap('bad_drop', ['quantity' => 2, 'photo' => VC_PHOTO])->assertOk()->assertJsonPath('data.trip.status', 'done');
         expect(vcLedger())->toBeTrue()->and(BadPiece::where('state', 'delivered')->count())->toBe(2);
 
-        // El dueño: la buena vuelve a la venta en su agencia, y la perdida se le descuenta a la agencia o se da por perdida
-        vcDecide($buena->fresh(), 'found')->assertOk();
-        expect(vcStock(2, 60))->toBe([3, 0]);
+        // El dueño: la perdida se le descuenta a la agencia o se da por perdida
         vcDecide($falta->fresh(), 'lost')->assertOk();
         expect(vcStock(2, 50))->toBe([8, 0]); // 5 + 5 - 2; la perdida salió del inventario
         // «Botar todas»
@@ -679,15 +715,98 @@ describe('la mercancía mala', function () {
         vcTap('undo')->assertOk();
         expect(vcStock($place, 50))->toBe([0, 0])->and(vcStock(2, 50))->toBe([7, 1])->and($case->fresh()->status)->toBe('missing')->and($case->fresh()->remaining())->toBe(1);
         vcTap('undo')->assertOk();
-        vcTap('bad_say', ['piece' => $id, 'said' => 'missing'])->assertOk()->assertJsonPath('data.trip.status', 'done');
-        expect(app(CustodyCases::class)->needsOwner()->pluck('id')->all())->toBe([$case->id]);
+        vcTap('bad_say', ['piece' => $id, 'said' => 'missing'])->assertOk()->assertJsonPath('data.trip.status', 'active')->assertJsonPath('data.trip.can_undo', true);
+        expect(BadPiece::find($id)->state)->toBe('asking');
         vcTap('undo')->assertOk();                                            // apareció: la busca otra vez
         expect(app(CustodyCases::class)->needsOwner())->toHaveCount(0);
-        vcTap('bad_say', ['piece' => $id, 'said' => 'good'])->assertOk();
+        vcTap('bad_say', ['piece' => $id, 'said' => 'good', 'why' => 'Funciona'])->assertOk();
         vcTap('bad_done', ['piece' => $id, 'photo' => VC_PHOTO])->assertOk();
-        vcDecide($case->fresh(), 'send')->assertOk();                          // el dueño: está mala, que se la lleve en el próximo
+        vcTap('undo')->assertOk();                                            // la agencia no ha contestado
+        expect(BadPiece::find($id))->state->toBe('waiting')->driver_said->toBe('good')->asked_at->toBeNull();
+        vcTap('bad_done', ['piece' => $id, 'photo' => VC_PHOTO])->assertOk();
+        // no están de acuerdo: «Tienen razón», se arrepiente, «Sigue estando buena»
+        vcAnswer(4, $id, false, 'Está abierta')->assertOk()->assertJsonPath('message', 'Listo: el chofer lo ve en su teléfono.');
+        expect(app(CustodyCases::class)->needsOwner())->toHaveCount(0);
         vcTap('undo')->assertStatus(422);
+        vcTap('bad_agree', ['piece' => $id])->assertOk()->assertJsonPath('data.trip.bad.0.said', 'bad');
+        vcTap('undo')->assertOk()->assertJsonPath('data.trip.bad.0.answer', 'no')->assertJsonPath('data.trip.bad.0.state', 'asking');
+        vcTap('bad_keep', ['piece' => $id])->assertOk()->assertJsonPath('data.trip.can_undo', false);
+        expect(app(CustodyCases::class)->needsOwner()->pluck('id')->all())->toBe([$case->id])
+            ->and(app(CustodyCases::class)->present($case->fresh())['driver_check'])->toMatchArray(['why' => 'Funciona', 'agency_why' => 'Está abierta', 'photo' => true]);
+        vcTap('bad_leave')->assertOk()->assertJsonPath('data.trip.status', 'done');
+        vcDecide($case->fresh(), 'send')->assertOk();                          // el dueño: está mala, que se la lleve en el próximo
         expect(BadPiece::find($id))->state->toBe('waiting')->driver_said->toBeNull()->trip_id->toBeNull()->and(vcLedger())->toBeTrue();
+    });
+
+    it('si la agencia ya había dicho que está buena y el chofer también, vuelve a la venta sin preguntar a nadie', function () {
+        vcPlace();
+        $case = vcBad(2, 4);
+        vcPiece($case)->update(['agency_said' => 'good']);
+        $id = vcPiece($case)->id;
+        vcAtCaracas();
+        vcTap('bad_say', ['piece' => $id, 'said' => 'good', 'why' => 'No tiene nada roto'])->assertOk();
+        vcTap('bad_done', ['piece' => $id, 'photo' => VC_PHOTO])->assertOk()->assertJsonPath('data.trip.bad.0.answer', 'yes');
+        expect(vcStock(2, 50))->toBe([7, 0])->and(app(CustodyCases::class)->needsOwner())->toHaveCount(0);
+        vcTap('bad_leave')->assertOk()->assertJsonPath('data.trip.status', 'done');
+    });
+
+    it('la agencia contesta después de que el chofer se fue, o no contesta: al dueño solo le llega el desacuerdo', function () {
+        vcPlace();
+        $cases = [vcBad(2, 4), vcBad(2, 4), vcBad(2, 4), vcBad(2, 4)];
+        [$si, $no, $callada, $esta] = array_map(fn ($c) => vcPiece($c)->id, $cases);
+        vcAtCaracas();
+        foreach ([$si, $no, $callada] as $id) {
+            vcTap('bad_say', ['piece' => $id, 'said' => 'good', 'why' => 'Funciona'])->assertOk();
+            vcTap('bad_done', ['piece' => $id, 'photo' => VC_PHOTO])->assertOk();
+        }
+        vcTap('bad_say', ['piece' => $esta, 'said' => 'missing'])->assertOk();
+        // «Sí, aquí está» con el chofer delante: se la da y la revisa
+        vcAnswer(4, $esta, true)->assertOk()->assertJsonPath('message', 'Listo: dásela al chofer.');
+        vcTap('bad_leave')->assertStatus(422);
+        vcTap('bad_say', ['piece' => $esta, 'said' => 'missing'])->assertOk();  // y otra vez no se la dieron: ahora sí, el dueño
+        expect(app(CustodyCases::class)->needsOwner()->pluck('id')->all())->toBe([$cases[3]->id]);
+        vcTap('bad_leave')->assertOk()->assertJsonPath('data.trip.status', 'done');
+        vcAs(5);
+        $this->getJson('/api/custody/bad-pieces')->assertOk()->assertJsonPath('data', []);
+        vcAnswer(5, $si, true)->assertStatus(403);
+        $this->get("/api/custody/bad-pieces/{$si}/photo/driver")->assertStatus(403);
+        vcAs(4);
+        $this->get("/api/custody/bad-pieces/{$si}/photo/driver")->assertOk();
+        vcAnswer(4, $si, true)->assertOk();
+        vcAnswer(4, $no, false, 'Le falta el cable')->assertOk()->assertJsonPath('message', 'Gracias. Quedó anotado: lo van a revisar.');
+        expect(app(CustodyCases::class)->needsOwner()->pluck('id')->sort()->values()->all())->toBe([$cases[1]->id, $cases[3]->id]);
+        // la que no contestó la mira el próximo viaje, desde el principio
+        Carbon::setTestNow(now()->addDay());
+        vcAtCaracas();
+        expect(BadPiece::find($callada))->state->toBe('waiting')->driver_said->toBeNull()->asked_at->toBeNull()
+            ->and(app(BadPieces::class)->questionsFor(4))->toHaveCount(0)->and(vcLedger())->toBeTrue();
+    });
+
+    it('cosas viejas que no están en el inventario: las recoge en su bolsa y las deja con las malas, sin mover el stock', function () {
+        vcAs(1);
+        $this->postJson('/api/bad-pieces/bags', ['warehouse_id' => 2, 'note' => '1 muñequera y 12 Mavala'])->assertStatus(422); // falta la dirección
+        vcPlace();
+        $this->postJson('/api/bad-pieces/bags', ['warehouse_id' => 2, 'note' => '1 muñequera y 12 Mavala'])->assertOk()->assertJsonPath('data.waiting.0.pieces.0.bag', true);
+        $this->postJson('/api/bad-pieces/bags', ['warehouse_id' => 3, 'note' => 'Guayas'])->assertOk();
+        $this->postJson('/api/bad-pieces/' . BadPiece::where('warehouse_id', 3)->value('id') . '/remove-bag')->assertOk();
+        $id = BadPiece::where('warehouse_id', 2)->value('id');
+        $this->postJson("/api/bad-pieces/{$id}/take-over")->assertStatus(422);
+        $moves = DB::table('inventory_movements')->count();
+        vcAtCaracas();
+        $before = [vcStock(2, 50), DB::table('inventory_movements')->count()];
+        vcTap('bad_say', ['piece' => $id, 'said' => 'missing'])->assertOk();
+        expect(app(BadPieces::class)->questionsFor(4))->toHaveCount(0);
+        vcTap('undo')->assertOk();
+        vcTap('bad_done', ['piece' => $id])->assertOk();
+        vcTap('undo')->assertOk();
+        expect(BadPiece::find($id))->state->toBe('waiting')->driver_said->toBeNull();
+        vcTap('bad_done', ['piece' => $id])->assertOk();
+        vcTap('arrive')->assertOk();
+        vcTap('bad_drop', ['quantity' => 1, 'photo' => VC_PHOTO])->assertOk()->assertJsonPath('data.trip.status', 'done');
+        expect([vcStock(2, 50), DB::table('inventory_movements')->count()])->toBe($before);
+        vcAs(1);
+        $this->postJson('/api/bad-pieces/discard', ['pieces' => [$id]])->assertOk()->assertJsonPath('data.arrived', []);
+        expect(DB::table('inventory_movements')->count())->toBe($before[1])->and(vcLedger())->toBeTrue();
     });
 
     it('si le falta una al dejarlas, el dueño dice cuál; la que estaba buena se manda a una agencia', function () {
@@ -852,7 +971,7 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
     $bin = (int) BadPieces::place()->id;
     $truth = [];
     $out = 0;
-    $seen += ['malas' => 0, 'estaban buenas' => 0, 'no se la dieron' => 0, 'mala perdida' => 0, 'botadas' => 0];
+    $seen += ['malas' => 0, 'estaban buenas' => 0, 'no se la dieron' => 0, 'mala perdida' => 0, 'botadas' => 0, 'de acuerdo' => 0];
 
     for ($day = 0; $day < 12; $day++) {
         Carbon::setTestNow(Carbon::parse('2026-12-28 08:00:00')->addDays($day * 2 + 1));
@@ -906,6 +1025,7 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
             $lines = collect($t['lines'])->where('gone', false);
             $stop = vcStop($t);
             $bad = collect($t['bad'])->filter(fn ($b) => $b['stop'] === $stop['id'] && $b['state'] === 'waiting' && !$b['handled']);
+            $talk = collect($t['bad'])->filter(fn ($b) => $b['stop'] === $stop['id'] && $b['open']);
             $w = (int) DriverTripStop::find($stop['id'])->warehouse_id;
             $drops = $lines->filter(fn ($l) => $l['drop'] === $stop['id'] && $l['left'] && $l['taken'] > 0);
             $picks = $lines->filter(fn ($l) => $l['pickup'] === $stop['id'] && !$l['left']);
@@ -985,14 +1105,40 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
                 $b = $bad->first();
                 if ($b['said'] === null) {
                     if ($chance(10)) { // tocó el otro botón
-                        $send('bad_say', ['piece' => $b['id'], 'said' => $chance(50) ? 'missing' : 'good'])->assertOk();
+                        $send('bad_say', ['piece' => $b['id'], 'said' => $chance(50) ? 'missing' : 'good', 'why' => 'Funciona'])->assertOk();
                         vcTap('undo')->assertOk();
                         $seen['deshechos']++;
                     }
-                    $send('bad_say', ['piece' => $b['id'], 'said' => $truth[$b['id']]])->assertOk();
+                    $send('bad_say', ['piece' => $b['id'], 'said' => $truth[$b['id']], 'why' => 'Funciona'])->assertOk();
                 } else {
                     $send('bad_done', ['piece' => $b['id']] + ($b['said'] === 'good' ? ['photo' => VC_PHOTO] : []))->assertOk();
                     if ($chance(15)) {
+                        vcTap('undo')->assertOk();
+                        $seen['deshechos']++;
+                    }
+                }
+            } elseif ($talk->isNotEmpty()) { // habla con la agencia: casi siempre contesta, y casi siempre de acuerdo
+                foreach ($talk->where('state', 'asking')->whereNull('answer') as $b) {
+                    if ($chance(80)) {
+                        $ok = $b['said'] === 'good' && $chance(75);
+                        vcAnswer($agencies[$w], $b['id'], $ok, $ok ? null : 'No es así')->assertOk();
+                        if ($ok) {
+                            $real[$w][BadPiece::find($b['id'])->item()]++;
+                            $seen['de acuerdo']++;
+                        }
+                    }
+                }
+                foreach (BadPiece::whereIn('id', $talk->pluck('id'))->where('state', 'asking')->where('agency_answer', 'no')->pluck('id') as $id) {
+                    if ($chance(50)) { // «Tienen razón»: se la lleva
+                        $truth[$id] = 'bad';
+                        $send('bad_agree', ['piece' => $id])->assertOk();
+                    } else {
+                        $send('bad_keep', ['piece' => $id])->assertOk();
+                    }
+                }
+                if (BadPiece::where('stop_id', $stop['id'])->where('state', 'waiting')->whereNull('handled_at')->doesntExist()) {
+                    $send('bad_leave')->assertOk();
+                    if ($chance(10)) {
                         vcTap('undo')->assertOk();
                         $seen['deshechos']++;
                     }
@@ -1098,7 +1244,7 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
         // en revisión queda, en cada bodega, justo lo que espera al chofer
         foreach ([2, 3, 4] as $w) {
             foreach ($items as $i => [$p, $v]) {
-                expect($sys($w, $i, 'all') - $sys($w, $i))->toBe(BadPiece::where('state', 'waiting')->where('warehouse_id', $w)->where('product_id', $p)
+                expect($sys($w, $i, 'all') - $sys($w, $i))->toBe(BadPiece::whereIn('state', ['waiting', 'asking'])->where('warehouse_id', $w)->where('product_id', $p)
                     ->when($v, fn ($q) => $q->where('variant_id', $v))->count());
             }
         }

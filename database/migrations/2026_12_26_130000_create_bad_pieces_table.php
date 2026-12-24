@@ -18,10 +18,11 @@ return new class extends Migration
             $table->id();
             $table->unsignedBigInteger('warehouse_id')->index();          // la bodega de la agencia donde apareció
             $table->unsignedBigInteger('agency_id')->nullable()->index();
-            $table->unsignedBigInteger('product_id');
+            $table->unsignedBigInteger('product_id');                      // 0: una bolsa con cosas que no están en el inventario
+            $table->string('note', 300)->nullable();                      // qué hay en esa bolsa
             $table->unsignedBigInteger('variant_id')->nullable();
             $table->unsignedBigInteger('custody_case_id')->nullable()->index();
-            $table->string('state', 12)->default('waiting')->index();     // waiting, carried, delivered, owner, closed
+            $table->string('state', 12)->default('waiting')->index();     // waiting, asking, carried, delivered, owner, closed
             $table->string('agency_said', 4)->nullable();                 // good, bad (vacío: ya estaba en revisión por otra razón)
             $table->string('driver_said', 8)->nullable();                 // bad, good, missing
             $table->timestamp('handled_at')->nullable();                  // «Ya está» / «Ya la devolví» / «No me la dieron»
@@ -30,12 +31,21 @@ return new class extends Migration
             $table->unsignedBigInteger('stop_id')->nullable()->index();
             $table->string('driver_photo')->nullable();
             $table->timestamp('delivered_at')->nullable()->index();
-            $table->string('outcome', 12)->nullable();                    // discarded, sold, lost, charged, driver, resolved
+            $table->string('outcome', 12)->nullable();                    // agreed, discarded, sold, lost, charged, driver, resolved
             $table->unsignedBigInteger('transfer_id')->nullable()->index(); // la que estaba buena y va para una agencia
             $table->unsignedBigInteger('decided_by')->nullable();
             $table->timestamp('decided_at')->nullable();
             $table->string('decision_note', 300)->nullable();
             $table->timestamp('waiting_since')->nullable();
+            // El acuerdo (dueño, 24/12/2026: «los dos tienen que marcar que está buena»): lo que contesta la agencia y por qué
+            $table->string('driver_why', 300)->nullable();
+            $table->timestamp('asked_at')->nullable();
+            $table->string('agency_answer', 3)->nullable();               // yes, no
+            $table->string('agency_why', 300)->nullable();
+            $table->timestamp('answered_at')->nullable();
+            $table->unsignedBigInteger('answered_by')->nullable();
+            $table->timestamp('left_at')->nullable();                     // el chofer siguió su camino
+            $table->unsignedTinyInteger('missed')->default(0);            // cuántas veces no se la dieron
             $table->timestamps();
         });
         Schema::table('driver_trip_stops', function (Blueprint $table) {

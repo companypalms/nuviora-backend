@@ -323,6 +323,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/', [\App\Http\Controllers\BadPieceController::class, 'index']);
         Route::put('/place', [\App\Http\Controllers\BadPieceController::class, 'setPlace']);
         Route::post('/discard', [\App\Http\Controllers\BadPieceController::class, 'discard']);
+        Route::post('/bags', [\App\Http\Controllers\BadPieceController::class, 'addBag']);
+        Route::post('/{piece}/remove-bag', [\App\Http\Controllers\BadPieceController::class, 'removeBag'])->whereNumber('piece');
         Route::post('/{piece}/take-over', [\App\Http\Controllers\BadPieceController::class, 'takeOver'])->whereNumber('piece');
         Route::post('/{piece}/decide', [\App\Http\Controllers\BadPieceController::class, 'decide'])->whereNumber('piece');
         Route::post('/trips/{trip}/received', [\App\Http\Controllers\BadPieceController::class, 'received'])->whereNumber('trip');
@@ -340,6 +342,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::middleware('role:Agencia')->group(function () {
         Route::get('/custody/pickups', [\App\Http\Controllers\DriverTripController::class, 'questions']);
         Route::post('/custody/pickups/{stop}/answer', [\App\Http\Controllers\DriverTripController::class, 'answer'])->whereNumber('stop');
+        // Una pieza mala: el chofer dice que está buena, o que no se la dieron
+        Route::get('/custody/bad-pieces', [\App\Http\Controllers\DriverTripController::class, 'badQuestions']);
+        Route::post('/custody/bad-pieces/{piece}/answer', [\App\Http\Controllers\DriverTripController::class, 'badAnswer'])->whereNumber('piece');
+        Route::get('/custody/bad-pieces/{piece}/photo/{who}', [\App\Http\Controllers\DriverTripController::class, 'badQuestionPhoto'])->whereNumber('piece')->whereIn('who', ['agency', 'driver']);
     });
 
     // ── Reparto de órdenes por grupos (fase 4) ────────────────────────────────

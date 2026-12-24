@@ -58,7 +58,7 @@ class DriverTrips
     /** Un toque que llega con más de estos minutos venía guardado sin internet: el chofer ya se fue de esa parada. */
     public const LATE_MINUTES = 5;
 
-    public const ACTIONS = ['arrive', 'take', 'leave', 'hand', 'recounted', 'next', 'bad_ask', 'bad_say', 'bad_done', 'bad_drop', 'undo'];
+    public const ACTIONS = ['arrive', 'take', 'leave', 'hand', 'recounted', 'next', 'bad_ask', 'bad_say', 'bad_done', 'bad_agree', 'bad_keep', 'bad_leave', 'bad_drop', 'undo'];
 
     /** La parada de «Piezas malas» va después de todas las de la ruta. */
     public const BAD_POSITION = 1000;
@@ -363,8 +363,10 @@ class DriverTrips
                     'recounted' => $this->recounted($stop),
                     'next' => $this->next($trip, $stop, (bool) ($d['claimed'] ?? false), $sign, $after),
                     'bad_ask' => $this->badAsk($trip, $stop, $sign),
-                    'bad_say' => $this->badSay($trip, $stop, (int) ($d['piece'] ?? 0), (string) ($d['said'] ?? ''), $sign, $after),
+                    'bad_say' => $this->badSay($trip, $stop, (int) ($d['piece'] ?? 0), (string) ($d['said'] ?? ''), $d['why'] ?? null, $sign, $after),
                     'bad_done' => $this->badDone($trip, $stop, (int) ($d['piece'] ?? 0), $d['photo'] ?? null, $sign, $after),
+                    'bad_agree', 'bad_keep' => $this->badReply($trip, $stop, (int) ($d['piece'] ?? 0), $action === 'bad_keep', $sign, $after),
+                    'bad_leave' => $this->badLeave($trip, $stop, $sign, $after),
                     'bad_drop' => $this->badDrop($trip, $stop, (int) ($d['quantity'] ?? 0), $d['photo'] ?? null, $sign, $after),
                 };
                 if ($event !== null) {
@@ -592,7 +594,7 @@ class DriverTrips
         return $piece->state === BadPiece::WAITING && (int) $piece->stop_id === (int) $stop->id && $piece->handled_at === null ? $piece : null;
     }
 
-    private function badSay(DriverTrip $trip, DriverTripStop $stop, int $id, string $said, array $sign, array &$after): ?array
+    private function badSay(DriverTrip $trip, DriverTripStop $stop, int $id, string $said, ?string $why, array $sign, array &$after): ?array
     {
         if (!in_array($said, ['bad', 'good', 'missing'], true)) {
             self::stop('Di si está mala o está buena.');
@@ -600,12 +602,16 @@ class DriverTrips
         if (!($piece = $this->badPiece($trip, $stop, $id))) {
             return null;
         }
-        $this->bad->say($piece, $said, $sign['at'], (int) $sign['user_id']);
-        if ($said === 'missing') {
-            $label = $this->custody->pieceLabel((int) $piece->product_id, $piece->variant_id ? (int) $piece->variant_id : null);
-            $place = (string) $stop->warehouse?->name;
-            $after[] = fn () => self::tellOwners('No le dieron una pieza mala al chofer', "{$place}: {$label}. Decídelo en «Piezas en la calle».", '/piezas-en-la-calle');
+        $why = trim((string) $why) ?: null;
+        if ($said === 'good' && !$why && !$sign['on_behalf']) {
+            self::stop('Di por qué está buena.');
+        }
+        if ($this->bad->say($piece, $said, $why, $sign['at'], (int) $sign['user_id'])) {
+            $after[] = fn () => $this->tellDisagreement($piece);
+        } elseif ($said === 'missing' && $piece->isBag()) {
             $this->badFinish($trip, $stop, $sign);
+        } elseif ($said === 'missing') {
+            $after[] = fn () => $this->tellAgency($piece);
         }
 
         return ['item' => "bad:{$id}", 'quantity' => 1, 'data' => ['said' => $said]];
@@ -621,6 +627,9 @@ class DriverTrips
 
             return null;
         }
+        if ($piece->isBag()) { // «Ya la tengo»: no hay nada que revisar
+            $piece->update(['driver_said' => 'bad']);
+        }
         if (!in_array($piece->driver_said, ['bad', 'good'], true)) {
             self::stop('Primero di si está mala o está buena.');
         }
@@ -631,12 +640,50 @@ class DriverTrips
                 self::stop('Tómale una foto antes de devolverla.');
             }
             $this->bad->giveBack($piece, $this->bad->storePhoto($photo, (string) $trip->id), $sign['at'], (int) $sign['user_id']);
-            $label = $this->custody->pieceLabel((int) $piece->product_id, $piece->variant_id ? (int) $piece->variant_id : null);
-            $after[] = fn () => self::tellOwners('El chofer dice que una pieza está buena', "{$label}. Mira las dos fotos y decide en «Piezas en la calle».", '/piezas-en-la-calle');
+            if ($piece->state === BadPiece::ASKING) {
+                $after[] = fn () => $this->tellAgency($piece);
+            }
         }
         $this->badFinish($trip, $stop, $sign);
 
         return ['item' => "bad:{$id}", 'quantity' => 1, 'data' => ['said' => $piece->driver_said]];
+    }
+
+    /** La agencia dijo que está mala: «Tienen razón» (se la lleva) o «Sigue estando buena» (lo decide el dueño). */
+    private function badReply(DriverTrip $trip, DriverTripStop $stop, int $id, bool $keep, array $sign, array &$after): ?array
+    {
+        $piece = BadPiece::lockForUpdate()->find($id);
+        if (!$piece || (int) $piece->stop_id !== (int) $stop->id) {
+            self::stop('Esa pieza no es de aquí.');
+        }
+        if (!$this->bad->reply($piece, $keep, (int) $sign['user_id'])) {
+            return null;
+        }
+        if ($keep) {
+            $after[] = fn () => $this->tellDisagreement($piece);
+        }
+
+        return ['item' => "bad:{$id}", 'quantity' => 1];
+    }
+
+    /** «Seguir», después de hablar con la agencia. */
+    private function badLeave(DriverTrip $trip, DriverTripStop $stop, array $sign, array &$after): ?array
+    {
+        $pending = $this->bad->pending($trip, $stop);
+        if ($pending->contains(fn (BadPiece $b) => $b->state === BadPiece::WAITING)) {
+            self::stop('Primero revisa las piezas malas.');
+        }
+        if ($pending->isEmpty()) {
+            return null;
+        }
+        $no = $pending->filter(fn (BadPiece $b) => $b->state === BadPiece::ASKING && $b->agency_answer === 'no');
+        $this->bad->leave($pending, $sign['at'], (int) $sign['user_id']);
+        foreach ($no as $piece) {
+            $after[] = fn () => $this->tellDisagreement($piece);
+        }
+        $this->badFinish($trip, $stop, $sign);
+
+        return ['quantity' => $pending->count(), 'data' => ['pieces' => $pending->pluck('id')->all()]];
     }
 
     /** Si era lo último que hacía aquí, la parada queda terminada. */
@@ -664,7 +711,7 @@ class DriverTrips
         $this->bad->drop($trip, $sign['at']);
         $stop->update(['done_at' => $sign['at'], 'bad_left' => $qty, 'bad_photo' => $path]);
         $after[] = fn () => self::tellOwners($qty < $n ? 'Faltan piezas malas' : ($n === 1 ? 'Llegó 1 pieza mala' : "Llegaron {$n} piezas malas"),
-            $qty < $n ? "El chofer recogió {$n} y dejó {$qty}. Mira cuál falta en «Piezas en la calle»." : 'Mira las fotos y di si las botas, en «Piezas en la calle».', '/piezas-en-la-calle');
+            $qty < $n ? "El chofer recogió {$n} y dejó {$qty}. Mira cuál falta en «Piezas en la calle»." : 'Cuando quieras, mira las fotos y bótalas en «Piezas en la calle». No hay apuro.', '/piezas-en-la-calle');
 
         return ['quantity' => $qty, 'data' => ['carried' => $n]];
     }
@@ -709,8 +756,14 @@ class DriverTrips
             case 'bad_ask':
                 $stop->update(['bad_asked_at' => null]);
                 break;
+            case 'bad_leave':
+                BadPiece::whereIn('id', $last->data['pieces'] ?? [])->where('stop_id', $stop->id)->update(['left_at' => null]);
+                $stop->update(['done_at' => null]);
+                break;
             case 'bad_say':
             case 'bad_done':
+            case 'bad_agree':
+            case 'bad_keep':
                 $piece = BadPiece::lockForUpdate()->find((int) substr((string) $last->item, 4));
                 if (!$piece || !$this->bad->undo($piece, $last->action, (int) $sign['user_id'])) {
                     self::stop('Esa pieza ya se decidió. Toca «Llamar».');
@@ -825,6 +878,60 @@ class DriverTrips
         }, array_keys($diff), $diff)) . '. Decídelo en «Piezas en la calle».', '/piezas-en-la-calle');
 
         return 'Gracias. El dueño lo va a revisar.';
+    }
+
+    /** «El chofer dice que está buena…» y «El chofer dice que no le diste…»: lo que esa agencia no ha contestado, cada pieza sola. */
+    public function badQuestionsFor(int $agencyId): array
+    {
+        return $this->bad->questionsFor($agencyId)->map(function (BadPiece $b) {
+            $p = $this->bad->present($b);
+
+            return ['id' => $p['id'], 'product' => $p['product'], 'size' => $p['size'], 'image' => $p['image'], 'said' => $p['said'], 'why' => $p['why'],
+                'agency_photo' => $p['agency_photo'], 'driver_photo' => $p['driver_photo'], 'when' => $this->custody->near($b->asked_at)];
+        })->values()->all();
+    }
+
+    /** La agencia contesta por una pieza mala. */
+    public function answerBad(BadPiece $piece, bool $ok, ?string $why, int $by): string
+    {
+        [$piece, $result] = DB::transaction(function () use ($piece, $ok, $why, $by) {
+            if ($piece->trip_id) {
+                DriverTrip::lockForUpdate()->find($piece->trip_id); // el mismo orden que un toque del chofer
+            }
+            $piece = BadPiece::lockForUpdate()->findOrFail($piece->id);
+
+            return [$piece, $this->bad->answer($piece, $ok, $why, $by)];
+        });
+        if ($result === 'owner') {
+            $this->tellDisagreement($piece);
+        }
+
+        return match ($result) {
+            'sold' => 'Listo: vuelve a la venta. Ponla con las buenas.',
+            'back' => $piece->trip_id ? 'Listo: dásela al chofer.' : 'Listo: se la das al chofer en el próximo viaje.',
+            'no' => 'Listo: el chofer lo ve en su teléfono.',
+            default => 'Gracias. Quedó anotado: lo van a revisar.',
+        };
+    }
+
+    private function badLabel(BadPiece $piece): string
+    {
+        return $this->custody->pieceLabel((int) $piece->product_id, $piece->variant_id ? (int) $piece->variant_id : null);
+    }
+
+    private function tellAgency(BadPiece $piece): void
+    {
+        $user = (int) DB::table('warehouses')->where('id', $piece->warehouse_id)->value('user_id');
+        self::tell($user ? [$user] : [], $piece->driver_said === 'missing' ? 'El chofer busca una pieza' : 'El chofer dice que una pieza está buena', $this->badLabel($piece) . '. Contesta en tu pantalla.', '/orders');
+    }
+
+    /** Lo único que le llega al dueño: no se pusieron de acuerdo. Con lo que dijo cada uno. */
+    private function tellDisagreement(BadPiece $piece): void
+    {
+        $place = (string) DB::table('warehouses')->where('id', $piece->warehouse_id)->value('name');
+        $agency = $piece->agency_why ? " La agencia: «{$piece->agency_why}»." : '';
+        self::tellOwners('El chofer y la agencia no están de acuerdo', "{$place}, {$this->badLabel($piece)}. El chofer: " . ($piece->driver_said === 'missing' ? 'no se la dieron.' : "está buena («{$piece->driver_why}»).")
+            . "{$agency} Decídelo en «Piezas en la calle».", '/piezas-en-la-calle');
     }
 
     // ── Lo que se manda a la pantalla ─────────────────────────────────────────────────────────────────────────────
@@ -1066,9 +1173,14 @@ class DriverTrips
         $stop = $trip->stops->firstWhere('id', $last->stop_id);
         $piece = str_starts_with((string) $last->item, 'bad:') ? BadPiece::find((int) substr($last->item, 4)) : null;
 
+        // la agencia no ha contestado, ni el dueño ha decidido
+        $asked = $piece && in_array($piece->state, [BadPiece::ASKING, BadPiece::OWNER], true) && $piece->agency_answer === null;
+
         return match ($last->action) {
-            'bad_say' => $piece !== null && ($piece->state === BadPiece::OWNER || ($piece->state === BadPiece::WAITING && $piece->handled_at === null)),
-            'bad_done' => $piece !== null && in_array($piece->state, [BadPiece::CARRIED, BadPiece::OWNER], true),
+            'bad_say' => $piece !== null && (($piece->state === BadPiece::WAITING && $piece->handled_at === null && $piece->driver_said !== null) || $asked),
+            'bad_done' => $piece !== null && ($piece->state === BadPiece::CARRIED || $asked),
+            'bad_agree' => $piece?->state === BadPiece::WAITING,
+            'bad_keep' => false, // ya le llegó al dueño
             'bad_drop' => $this->canUndrop($trip),
             'leave' => !$stop?->answer,
             'hand' => $stop && !$this->drops($trip, $stop)->contains(fn ($l) => $l->item() === $last->item

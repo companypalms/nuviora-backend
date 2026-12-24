@@ -32,6 +32,10 @@ use Illuminate\Validation\ValidationException;
  * vende desde ahí y ya no cuenta como inventario de la agencia. Ese sitio guarda también lo que va en el carro: de quién es cada
  * pieza lo dice su estado (carried: del chofer; delivered: ya la dejó).
  *
+ * El dueño casi no interviene (24/12/2026: «si el chofer ve que una pieza está buena… los dos tienen que marcar que está buena… solo
+ * exclusivamente si el almacén no quiere… me llega una notificación»): si el chofer dice que está buena o que no se la dieron, contesta
+ * la agencia. De acuerdo, se resuelve solo; si no, le llega al dueño con lo que dijo cada uno, por qué, y las dos fotos.
+ *
  * El dueño escribe la dirección del sitio. Sin ella, los viajes no llevan piezas malas y todo sigue como antes: las decide él en
  * «Piezas en la calle». El sistema nunca bota ni descuenta nada solo.
  */
@@ -47,6 +51,10 @@ class BadPieces
 
     /** Si ningún chofer pasa en estos días, le vuelve a salir al dueño. */
     public const WAIT_DAYS = 7;
+
+    /** Lo que se borra cuando la pieza vuelve a esperar: la mira otro chofer, o el mismo desde el principio. */
+    private const BLANK = ['state' => BadPiece::WAITING, 'driver_said' => null, 'driver_why' => null, 'handled_at' => null, 'driver_photo' => null, 'asked_at' => null, 'agency_answer' => null,
+        'agency_why' => null, 'answered_at' => null, 'answered_by' => null, 'left_at' => null];
 
     /** La foto viaja con el toque del chofer (también guardada sin internet): hasta 1,5 MB. */
     public const PHOTO_BYTES = 1_500_000;
@@ -132,8 +140,8 @@ class BadPieces
         }
         DB::transaction(function () use ($warehouseId, $agencyId) {
             Warehouse::whereKey($warehouseId)->lockForUpdate()->first();
-            $rows = BadPiece::where('warehouse_id', $warehouseId)
-                ->where(fn ($q) => $q->where('state', BadPiece::WAITING)->orWhere(fn ($w) => $w->where('state', BadPiece::OWNER)->where(fn ($x) => $x->whereNull('driver_said')->orWhere('driver_said', '!=', 'missing'))))
+            $rows = BadPiece::where('warehouse_id', $warehouseId)->where('product_id', '>', 0)
+                ->where(fn ($q) => $q->whereIn('state', [BadPiece::WAITING, BadPiece::ASKING])->orWhere(fn ($w) => $w->where('state', BadPiece::OWNER)->where(fn ($x) => $x->whereNull('driver_said')->orWhere('driver_said', '!=', 'missing'))))
                 ->orderBy('id')->get()->groupBy(fn (BadPiece $b) => $b->item());
             $real = [];
             foreach (app(DailySnapshot::class)->current($warehouseId) as $r) {
@@ -161,7 +169,14 @@ class BadPieces
     /** Las que esperan en esa bodega y nadie ha tomado. */
     public function waitingAt(int $warehouseId): Collection
     {
-        return !self::ready() ? collect() : BadPiece::where('warehouse_id', $warehouseId)->where('state', BadPiece::WAITING)->whereNull('trip_id')->orderBy('id')->get();
+        return !self::ready() ? collect() : $this->free($warehouseId)->orderBy('id')->get();
+    }
+
+    /** Las que esperan y las que quedaron sin respuesta de la agencia cuando el chofer se fue: el próximo las mira otra vez. */
+    private function free(int $warehouseId)
+    {
+        return BadPiece::where('warehouse_id', $warehouseId)->where(fn ($q) => $q->where(fn ($w) => $w->where('state', BadPiece::WAITING)->whereNull('trip_id'))
+            ->orWhere(fn ($w) => $w->where('state', BadPiece::ASKING)->whereNotNull('left_at')));
     }
 
     /** ¿Este viaje termina en «Piezas malas»? (se armó con la dirección ya escrita) */
@@ -197,10 +212,10 @@ class BadPieces
         return $trip->stops()->where('position', '>', $stop->position)->whereNotNull('arrived_at')->exists() ? collect() : $this->waitingAt((int) $stop->warehouse_id);
     }
 
-    /** Las que le faltan por revisar en esta parada. */
+    /** Las que le faltan en esta parada: por revisar, o por hablar con la agencia (hasta que toca «Seguir»). */
     public function pending(DriverTrip $trip, DriverTripStop $stop): Collection
     {
-        return $this->atStop($trip, $stop)->filter(fn (BadPiece $b) => $b->state === BadPiece::WAITING && $b->handled_at === null)->values();
+        return $this->atStop($trip, $stop)->filter(fn (BadPiece $b) => ($b->state === BadPiece::WAITING && $b->handled_at === null) || ($b->asked_at !== null && $b->left_at === null))->values();
     }
 
     /** Las que lleva en el carro. */
@@ -216,29 +231,150 @@ class BadPieces
             return;
         }
         $this->refresh((int) $stop->warehouse_id);
-        BadPiece::where('warehouse_id', $stop->warehouse_id)->where('state', BadPiece::WAITING)->whereNull('trip_id')
-            ->update(['trip_id' => $trip->id, 'stop_id' => $stop->id, 'driver_id' => $trip->driver_id]);
+        $this->free((int) $stop->warehouse_id)->update(['trip_id' => $trip->id, 'stop_id' => $stop->id, 'driver_id' => $trip->driver_id] + self::BLANK);
     }
 
     /** Las que no revisó se quedan esperando al próximo viaje. */
     public function release(int $tripId, ?int $stopId = null): void
     {
         if (self::ready()) {
-            BadPiece::where('trip_id', $tripId)->when($stopId, fn ($q) => $q->where('stop_id', $stopId))->where('state', BadPiece::WAITING)
-                ->update(['trip_id' => null, 'stop_id' => null, 'driver_id' => null, 'driver_said' => null, 'handled_at' => null]);
+            $mine = fn () => BadPiece::where('trip_id', $tripId)->when($stopId, fn ($q) => $q->where('stop_id', $stopId));
+            $mine()->where('state', BadPiece::WAITING)->update(['trip_id' => null, 'stop_id' => null, 'driver_id' => null] + self::BLANK);
+            $this->leave($mine()->whereNotNull('asked_at')->whereNull('left_at')->lockForUpdate()->get(), now(), (int) Auth::id());
         }
     }
 
-    /** «Sí, está mala», «No, está buena» o «No me la dieron». */
-    public function say(BadPiece $piece, string $said, Carbon $at, int $by): void
+    /** «Sí, está mala», «No, está buena» (y por qué) o «No me la dieron». true: le toca al dueño. */
+    public function say(BadPiece $piece, string $said, ?string $why, Carbon $at, int $by): bool
     {
-        if ($said === 'missing') {
-            $piece->update(['driver_said' => $said, 'handled_at' => $at]);
-            $this->toOwner($piece, 'El chofer dice que la agencia no le dio esta pieza', $by);
+        if ($said !== 'missing') {
+            $piece->update(['driver_said' => $said, 'driver_why' => $said === 'good' ? $why : null]);
 
-            return;
+            return false;
         }
-        $piece->update(['driver_said' => $said]);
+        $piece->update(['driver_said' => $said, 'handled_at' => $at, 'missed' => $piece->missed + 1]);
+        if ($piece->isBag()) { // no es del inventario: la pide otra vez el próximo chofer
+            $piece->update(['state' => BadPiece::ASKING, 'left_at' => $at]);
+
+            return false;
+        }
+        if ($piece->missed < 2) {
+            $this->ask($piece);
+
+            return false;
+        }
+        // La agencia ya había dicho que la tenía, y otra vez no se la dieron
+        $piece->update(['asked_at' => now()]);
+        $this->toOwner($piece, 'La agencia dijo que la tenía, y el chofer dice que otra vez no se la dieron', $by);
+
+        return true;
+    }
+
+    /** Ahora contesta la agencia, en su pantalla. */
+    private function ask(BadPiece $piece): void
+    {
+        $piece->update(['state' => BadPiece::ASKING, 'asked_at' => now(), 'agency_answer' => null, 'agency_why' => null, 'answered_at' => null, 'answered_by' => null, 'left_at' => null]);
+    }
+
+    /** Lo que falta que contesten las agencias de ese usuario. */
+    public function questionsFor(int $agencyId): Collection
+    {
+        return !self::ready() ? collect() : BadPiece::where('state', BadPiece::ASKING)->where('product_id', '>', 0)->whereNull('agency_answer')
+            ->whereIn('warehouse_id', DB::table('warehouses')->where('user_id', $agencyId)->select('id'))->orderBy('asked_at')->orderBy('id')->get();
+    }
+
+    /**
+     * La agencia contesta. $ok: «Sí, está buena» o «Sí, aquí está»; si no, por qué. Devuelve cómo quedó: sold (a la venta), back (la
+     * tiene: se la da), no (el chofer sigue ahí: lo ve y dice si se la lleva) u owner (le toca al dueño).
+     */
+    public function answer(BadPiece $piece, bool $ok, ?string $why, int $by): string
+    {
+        if ($piece->state !== BadPiece::ASKING || $piece->agency_answer !== null) {
+            throw ValidationException::withMessages(['piece' => 'Esa pieza ya está contestada.']);
+        }
+        $signed = ['agency_answer' => $ok ? 'yes' : 'no', 'agency_why' => $ok ? null : $why, 'answered_at' => now(), 'answered_by' => $by];
+        if ($piece->driver_said === 'good') {
+            if ($ok) {
+                $this->agree($piece, $by);
+
+                return 'sold';
+            }
+            $piece->update($signed);
+            if ($piece->left_at === null) {
+                return 'no';
+            }
+            $this->disagree($piece, $by);
+
+            return 'owner';
+        }
+        if ($ok) { // la tiene: se la da ahora o, si el chofer ya se fue, en el próximo viaje
+            $piece->update(['state' => BadPiece::WAITING] + ($piece->left_at ? ['trip_id' => null, 'stop_id' => null, 'driver_id' => null] : []) + self::BLANK);
+
+            return 'back';
+        }
+        $piece->update($signed);
+        $this->toOwner($piece, 'El chofer dice que no se la dieron y la agencia dice que no la tiene', $by);
+
+        return 'owner';
+    }
+
+    /** Los dos dicen que está buena: vuelve a la venta en esa agencia, sin que el dueño haga nada. */
+    private function agree(BadPiece $piece, int $by): void
+    {
+        [$w, $p, $v] = [(int) $piece->warehouse_id, (int) $piece->product_id, $piece->variant_id ? (int) $piece->variant_id : null];
+        $result = $this->review->resolve($w, $p, $v ? ProductVariant::find($v) : null, 1, 'restock', 'El chofer y la agencia la revisaron.',
+            'Pieza revisada: {qty} de {what} está buena y vuelve a la venta.');
+        if (!$result['ok']) {
+            throw ValidationException::withMessages(['piece' => $result['message']]);
+        }
+        if (($case = $this->openCase($piece)) !== null) {
+            $case->quantity_back = (int) $case->quantity_back + 1;
+            if ($case->remaining() === 0) {
+                $case->status = 'returned';
+            }
+            app(CustodyCases::class)->addEvent($case, 'bad_agreed', 'El chofer y la agencia dicen que está buena: vuelve a la venta.', $by, ['qty' => 1]);
+            $case->save();
+        }
+        $piece->update(['state' => BadPiece::CLOSED, 'outcome' => 'agreed', 'asked_at' => $piece->asked_at ?? now(), 'agency_answer' => 'yes', 'answered_at' => now(), 'answered_by' => $by, 'decided_at' => now()]);
+        app(InventoryService::class)->recheckStock($p, $w, false);
+    }
+
+    private function disagree(BadPiece $piece, int $by): void
+    {
+        $this->toOwner($piece, 'El chofer dice que está buena y la agencia dice que está mala', $by);
+    }
+
+    /** «Tienen razón, está mala»: se la lleva. «Sigue estando buena» ($keep): lo decide el dueño. false: ya no espera al chofer. */
+    public function reply(BadPiece $piece, bool $keep, int $by): bool
+    {
+        if ($piece->state !== BadPiece::ASKING || $piece->agency_answer !== 'no') {
+            return false;
+        }
+        if ($keep) {
+            $this->disagree($piece, $by);
+        } else { // lo que dijo la agencia se queda, por si toca «Me equivoqué»
+            $piece->update(['state' => BadPiece::WAITING, 'driver_said' => 'bad', 'handled_at' => null, 'asked_at' => null]);
+        }
+
+        return true;
+    }
+
+    /**
+     * «Seguir»: el chofer no espera más. La que la agencia no ha contestado se queda ahí, en revisión, con la pregunta abierta: si no
+     * contesta, la mira el próximo chofer. Devuelve cuántas le tocan al dueño (la agencia dijo que no mientras él se iba).
+     */
+    public function leave(Collection $pieces, Carbon $at, int $by): int
+    {
+        $owner = 0;
+        foreach ($pieces as $piece) {
+            if ($piece->state === BadPiece::ASKING && $piece->agency_answer === 'no') {
+                $this->disagree($piece, $by);
+                $owner++;
+            }
+            $piece->update(['left_at' => $at]);
+        }
+
+        return $owner;
     }
 
     /** «Ya está»: la metió en su bolsa. Sale de la agencia, sin dejar de estar en revisión, y queda a nombre del chofer. */
@@ -256,11 +392,15 @@ class BadPieces
         }
     }
 
-    /** «Ya la devolví»: dice que está buena. Se queda en la agencia, en revisión, y decide el dueño con las dos fotos. */
+    /** «Ya la devolví»: dice que está buena. Si la agencia ya había dicho lo mismo, vuelve a la venta; si no, se le pregunta. */
     public function giveBack(BadPiece $piece, ?string $photo, Carbon $at, int $by): void
     {
         $piece->update(['handled_at' => $at, 'driver_photo' => $photo]);
-        $this->toOwner($piece, 'El chofer dice que esta pieza está buena', $by);
+        if ($piece->agency_said === 'good') {
+            $this->agree($piece, $by);
+        } else {
+            $this->ask($piece);
+        }
     }
 
     /** «Ya las dejé». Vale lo que dice el chofer: cuántas dejó y su foto. */
@@ -269,11 +409,16 @@ class BadPieces
         return BadPiece::where('trip_id', $trip->id)->where('state', BadPiece::CARRIED)->update(['state' => BadPiece::DELIVERED, 'delivered_at' => $at]);
     }
 
-    /** «Me equivoqué» en una pieza. false: el dueño ya la decidió. */
+    /** «Me equivoqué» en una pieza. false: la agencia ya contestó, o el dueño ya la decidió. */
     public function undo(BadPiece $piece, string $action, int $by): bool
     {
         if ($action === 'bad_say' && $piece->state === BadPiece::WAITING && $piece->handled_at === null) {
-            $piece->update(['driver_said' => null]);
+            $piece->update(['driver_said' => null, 'driver_why' => null]);
+
+            return true;
+        }
+        if ($action === 'bad_agree' && $piece->state === BadPiece::WAITING && $piece->handled_at === null) { // otra vez delante de lo que dijo la agencia
+            $piece->update(['state' => BadPiece::ASKING, 'driver_said' => 'good', 'handled_at' => now(), 'asked_at' => $piece->answered_at ?? now()]);
 
             return true;
         }
@@ -287,13 +432,14 @@ class BadPieces
                     $case->save();
                 }
             }
-        } elseif ($piece->state !== BadPiece::OWNER) {
+        } elseif (!in_array($piece->state, [BadPiece::ASKING, BadPiece::OWNER], true) || $piece->agency_answer !== null) {
             return false;
         } elseif ($piece->driver_photo) {
             Storage::disk(CustodyCases::PHOTO_DISK)->delete($piece->driver_photo);
         }
         // de vuelta a la pregunta anterior: si ya la había metido en la bolsa o devuelto, sigue dicho lo que dijo
-        $piece->update(['state' => BadPiece::WAITING, 'handled_at' => null, 'driver_photo' => null, 'driver_said' => $action === 'bad_say' ? null : $piece->driver_said]);
+        $piece->update(['state' => BadPiece::WAITING, 'handled_at' => null, 'driver_photo' => $piece->state === BadPiece::CARRIED ? $piece->driver_photo : null, 'asked_at' => null,
+            'missed' => max(0, $piece->missed - ($action === 'bad_say' && $piece->driver_said === 'missing' ? 1 : 0)), 'driver_said' => $action === 'bad_say' || $piece->isBag() ? null : $piece->driver_said, 'left_at' => null]);
 
         return true;
     }
@@ -350,15 +496,41 @@ class BadPieces
         $piece->update(['state' => BadPiece::OWNER, 'custody_case_id' => $case->id]);
     }
 
+    /**
+     * «Que recoja algo más»: cosas viejas que no están en el inventario (dueño, 24/12/2026: «todo lo que no está en el inventario… se lo
+     * den al chofer en el próximo viaje»). Van en su bolsa, al mismo sitio, y no mueven el stock.
+     */
+    public function addBag(int $warehouseId, string $note, int $by): void
+    {
+        $agencyId = CustodyCases::agencyOf($warehouseId);
+        if ($agencyId === null || !self::on()) {
+            throw ValidationException::withMessages(['piece' => $agencyId === null ? 'Elige en qué agencia se recoge.' : 'Primero escribe a dónde se llevan.']);
+        }
+        $bag = $this->add($warehouseId, $agencyId, 0, null);
+        $bag->update(['note' => trim($note)]);
+        InventoryAuditLog::record('bad_pieces_bag', 'warehouse', $warehouseId, null, ['note' => $bag->note, 'by' => $by]);
+    }
+
+    /** «Ya no»: la bolsa que nadie ha recogido. */
+    public function removeBag(BadPiece $piece, int $by): void
+    {
+        if (!$piece->isBag() || !in_array($piece->state, [BadPiece::WAITING, BadPiece::ASKING], true)) {
+            throw ValidationException::withMessages(['piece' => 'Esa bolsa ya la recogió el chofer.']);
+        }
+        $piece->update(['trip_id' => null, 'stop_id' => null]);
+        $this->close($piece, 'resolved', $by);
+    }
+
     /** «La decido yo»: el dueño no espera al chofer. */
     public function takeOver(BadPiece $piece, int $by): void
     {
         DB::transaction(function () use ($piece, $by) {
             $piece = BadPiece::lockForUpdate()->findOrFail($piece->id);
-            if ($piece->state !== BadPiece::WAITING) {
+            if ($piece->isBag() || !in_array($piece->state, [BadPiece::WAITING, BadPiece::ASKING], true)) {
                 throw ValidationException::withMessages(['piece' => 'Esa pieza ya no está esperando al chofer.']);
             }
-            $piece->update(['trip_id' => null, 'stop_id' => null, 'driver_id' => null, 'driver_said' => null, 'handled_at' => null]);
+            // si ya la miró el chofer, se queda lo que dijo, con su foto
+            $piece->update(['trip_id' => null, 'stop_id' => null] + ($piece->state === BadPiece::WAITING ? ['driver_id' => null] + self::BLANK : []));
             $this->toOwner($piece, 'El dueño la decide sin esperar al chofer', $by);
         });
     }
@@ -372,7 +544,7 @@ class BadPieces
     /** Los casos que ahora esperan al chofer: no le salen al dueño (salvo que pasen WAIT_DAYS días sin que nadie pase). */
     public static function waitingCaseIds(): array
     {
-        return !self::on() ? [] : BadPiece::where('state', BadPiece::WAITING)->whereNotNull('custody_case_id')->where('waiting_since', '>', now()->subDays(self::WAIT_DAYS))
+        return !self::on() ? [] : BadPiece::whereIn('state', [BadPiece::WAITING, BadPiece::ASKING])->whereNotNull('custody_case_id')->where('waiting_since', '>', now()->subDays(self::WAIT_DAYS))
             ->distinct()->pluck('custody_case_id')->map(fn ($id) => (int) $id)->all();
     }
 
@@ -394,7 +566,7 @@ class BadPieces
 
             return ['ok' => true, 'message' => 'Está buena, a la venta: listo.'];
         }
-        $piece->update(['state' => BadPiece::WAITING, 'driver_said' => null, 'handled_at' => null, 'trip_id' => null, 'stop_id' => null, 'driver_id' => null, 'waiting_since' => now()]);
+        $piece->update(['state' => BadPiece::WAITING, 'trip_id' => null, 'stop_id' => null, 'driver_id' => null, 'waiting_since' => now(), 'missed' => 0] + self::BLANK);
         $case->wait_until = null;
         $custody->addEvent($case, 'bad_waiting', ($decision === 'found' ? 'El dueño: ya apareció.' : 'El dueño: está mala.') . ' Se la lleva el chofer en el próximo viaje.' . ($note ? " {$note}" : ''), $by);
         $case->save();
@@ -409,7 +581,7 @@ class BadPieces
             return;
         }
         $outcome = ['lost' => 'lost', 'charge' => 'charged', 'found' => 'sold'][$decision] ?? 'resolved';
-        foreach (BadPiece::where('custody_case_id', $case->id)->whereIn('state', [BadPiece::WAITING, BadPiece::OWNER])->get() as $piece) {
+        foreach (BadPiece::where('custody_case_id', $case->id)->whereIn('state', [BadPiece::WAITING, BadPiece::ASKING, BadPiece::OWNER])->get() as $piece) {
             if ($decision === 'found' && !CustodyCases::restocksOnArrival($case)) {
                 continue; // «Queda en revisión»: sigue esperando al chofer
             }
@@ -444,7 +616,7 @@ class BadPieces
     {
         return DB::transaction(function () use ($piece, $decision, $toWarehouse, $by, $note) {
             $piece = BadPiece::lockForUpdate()->findOrFail($piece->id);
-            if ($piece->state !== BadPiece::DELIVERED) {
+            if ($piece->isBag() || $piece->state !== BadPiece::DELIVERED) {
                 throw ValidationException::withMessages(['piece' => 'Esa pieza ya se decidió.']);
             }
             $place = (int) self::place()->id;
@@ -503,7 +675,7 @@ class BadPieces
             $this->refresh((int) $id);
         }
         $place = self::place();
-        $rows = BadPiece::whereIn('state', [BadPiece::WAITING, BadPiece::CARRIED, BadPiece::DELIVERED])->orderBy('id')->get();
+        $rows = BadPiece::whereIn('state', [BadPiece::WAITING, BadPiece::ASKING, BadPiece::CARRIED, BadPiece::DELIVERED])->orderBy('id')->get();
         $agencies = DB::table('users')->whereIn('id', $rows->pluck('agency_id')->filter()->unique()->all() ?: [0])->pluck('names', 'id');
         $drivers = DB::table('users')->whereIn('id', $rows->pluck('driver_id')->filter()->unique()->all() ?: [0])->pluck('names', 'id');
         $trips = DriverTrip::with('stops')->whereIn('id', $rows->pluck('trip_id')->filter()->unique()->all() ?: [0])->get()->keyBy('id');
@@ -515,7 +687,7 @@ class BadPieces
             'ready' => true,
             'on' => self::on(),
             'place' => ['address' => (string) $place?->location, 'maps_url' => (string) $place?->maps_url],
-            'waiting' => $shown(BadPiece::WAITING)->groupBy('agency_id')->map(fn (Collection $g, $id) => ['agency' => (string) ($agencies[$id] ?? ''), 'pieces' => $g->map($show)->values()->all()])->values()->all(),
+            'waiting' => $rows->whereIn('state', [BadPiece::WAITING, BadPiece::ASKING])->groupBy('agency_id')->map(fn (Collection $g, $id) => ['agency' => (string) ($agencies[$id] ?? ''), 'pieces' => $g->map($show)->values()->all()])->values()->all(),
             'carried' => $shown(BadPiece::CARRIED)->groupBy('trip_id')->map(fn (Collection $g, $id) => ['trip_id' => (int) $id, 'driver' => (string) ($drivers[$g->first()->driver_id] ?? ''),
                 'cancelled' => ($trips[$id]->status ?? null) === DriverTrip::CANCELLED, 'pieces' => $g->map($show)->values()->all()])->values()->all(),
             'arrived' => $shown(BadPiece::DELIVERED)->sortByDesc('delivered_at')->groupBy('trip_id')->map(function (Collection $g, $id) use ($trips, $drivers, $place, $custody, $show) {
@@ -543,10 +715,11 @@ class BadPieces
     public function present(BadPiece $b): array
     {
         $product = DB::table('products')->where('id', $b->product_id)->first();
-        $name = ($product->showable_name ?? null) ?: ($product->title ?? null) ?: "Producto {$b->product_id}";
+        $name = $b->isBag() ? $b->note : (($product->showable_name ?? null) ?: ($product->title ?? null) ?: "Producto {$b->product_id}");
 
         return [
             'id' => (int) $b->id,
+            'bag' => $b->isBag(),
             'stop' => $b->stop_id ? (int) $b->stop_id : null,
             'product' => trim((string) preg_replace('/\p{Cf}/u', '', (string) $name)),
             'size' => $b->variant_id ? (string) DB::table('product_variants')->where('id', $b->variant_id)->value('title') : null,
@@ -555,6 +728,12 @@ class BadPieces
             'agency_said' => $b->agency_said,
             'said' => $b->driver_said,
             'handled' => $b->handled_at !== null,
+            'why' => $b->driver_why,
+            // lo que contestó la agencia; open: todavía sale en la pantalla «Habla con la agencia»
+            'answer' => $b->agency_answer,
+            'agency_why' => $b->agency_why,
+            'open' => $b->asked_at !== null && $b->left_at === null,
+            'again' => $b->state === BadPiece::WAITING && $b->missed > 0,
             'agency_photo' => $b->custody_case_id !== null && CustodyCase::whereKey($b->custody_case_id)->whereNotNull('photo_path')->exists(),
             'driver_photo' => $b->driver_photo !== null,
         ];
@@ -565,6 +744,9 @@ class BadPieces
     /** De un almacén a otro sin dejar de estar en revisión: baja y sube el total y lo en revisión, en los dos. */
     private function move(BadPiece $piece, int $from, int $to, string $why): void
     {
+        if ($piece->isBag()) {
+            return;
+        }
         [$p, $v] = [(int) $piece->product_id, $piece->variant_id ? (int) $piece->variant_id : null];
         foreach ([[$from, -1], [$to, 1]] as [$w, $n]) {
             $row = fn () => Inventory::where('warehouse_id', $w)->where('product_id', $p)->lockForUpdate()->first();
@@ -587,6 +769,9 @@ class BadPieces
 
     private function out(BadPiece $piece, string $note): void
     {
+        if ($piece->isBag()) {
+            return;
+        }
         $result = $this->review->resolve((int) self::place()->id, (int) $piece->product_id, $piece->variant_id ? ProductVariant::find($piece->variant_id) : null, 1, 'discard', $note);
         if (!$result['ok']) {
             throw ValidationException::withMessages(['piece' => $result['message']]);

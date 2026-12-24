@@ -2746,7 +2746,8 @@ class CustodyCases
             // La mala que se lleva el chofer (la agencia la guarda aparte), y lo que dijo él si ya la vio (solo el dueño)
             'for_driver' => BadPieces::on(),
             'waiting_driver' => ($bad = BadPieces::ownerPiece($c)) === null && $c->damaged_at !== null && BadPieces::on(),
-            'driver_check' => $bad ? ['said' => $bad->driver_said, 'photo' => $bad->driver_photo !== null, 'piece' => (int) $bad->id] : null,
+            'driver_check' => $bad ? ['said' => $bad->driver_said, 'photo' => $bad->driver_photo !== null, 'piece' => (int) $bad->id,
+                'why' => $bad->driver_why, 'answer' => $bad->agency_answer, 'agency_why' => $bad->agency_why] : null,
             'photo' => $c->photo_path !== null,
             'photo_fresh' => $this->hasFreshPhoto($c),
             // Revisión de la P1S2 (trampa 5): la misma foto ya se usó en una pieza de otro pedido (solo el dueño: noMoney la quita)

@@ -105,7 +105,7 @@ it('sin sesión no responde', function () {
 
 it('el dueño ve en «Usuarios» cuándo leyó cada agencia, y quién todavía no', function () {
     Sanctum::actingAs($this->pyp);
-    $this->postJson('/api/announcements/novedades-231/read')->assertOk(); // la constancia es la del aviso más nuevo (.231: el de la S6 y la S7)
+    $this->postJson('/api/announcements/novedades-314/read')->assertOk(); // la constancia es la del aviso más nuevo (el de las piezas buenas y malas)
 
     Sanctum::actingAs($this->admin);
     $rows = collect($this->getJson('/api/users')->assertOk()->json('data.data'))->keyBy('names');

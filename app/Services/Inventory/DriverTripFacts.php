@@ -47,7 +47,7 @@ class DriverTripFacts
                 'his' => $c->status === 'driver' ? (int) $c->quantity : 0])->values()->all();
 
         // Las piezas malas que miró (lo que dijo de cada una; «No me la dieron» no es revisarla)
-        $bad = !BadPieces::ready() ? [] : DB::table('bad_pieces')->whereNotNull('driver_id')->whereIn('driver_said', ['bad', 'good'])->whereBetween('handled_at', $between)
+        $bad = !BadPieces::ready() ? [] : DB::table('bad_pieces')->where('product_id', '>', 0)->whereNotNull('driver_id')->whereIn('driver_said', ['bad', 'good'])->whereBetween('handled_at', $between)
             ->get(['driver_id', 'driver_said'])->map(fn ($b) => ['driver_id' => (int) $b->driver_id, 'checked' => 1, 'bad' => $b->driver_said === 'bad' ? 1 : 0])->all();
 
         return ['trips' => $out, 'cases' => $cases, 'bad' => $bad];

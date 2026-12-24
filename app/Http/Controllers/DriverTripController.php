@@ -144,6 +144,38 @@ class DriverTripController extends Controller
         }
     }
 
+    /** Lo que el chofer dice de una pieza mala y la agencia no ha contestado. */
+    public function badQuestions(): JsonResponse
+    {
+        return response()->json(['status' => true, 'data' => $this->trips->badQuestionsFor((int) Auth::id())]);
+    }
+
+    public function badAnswer(Request $request, \App\Models\BadPiece $piece): JsonResponse
+    {
+        $data = $request->validate(['ok' => 'required|boolean', 'why' => 'nullable|required_if:ok,false|string|min:3|max:300'], ['why.*' => 'Escribe por qué.']);
+        if (!$this->isMine($piece)) {
+            return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu bodega.'], 403);
+        }
+        try {
+            return response()->json(['status' => true, 'message' => $this->trips->answerBad($piece, (bool) $data['ok'], trim((string) ($data['why'] ?? '')) ?: null, (int) Auth::id())]);
+        } catch (ValidationException $e) {
+            return response()->json(['status' => false, 'message' => collect($e->errors())->flatten()->first()], 422);
+        }
+    }
+
+    /** Las dos fotos, para la agencia que tiene la pieza. */
+    public function badQuestionPhoto(\App\Models\BadPiece $piece, string $who, \App\Services\Inventory\BadPieces $bad)
+    {
+        abort_unless($this->isMine($piece) && $piece->state === \App\Models\BadPiece::ASKING, 403, 'Esa pieza no es de tu bodega.');
+
+        return $bad->photo($who === 'driver' ? $piece->driver_photo : $piece->custodyCase?->photo_path);
+    }
+
+    private function isMine(\App\Models\BadPiece $piece): bool
+    {
+        return (int) \App\Models\Warehouse::whereKey($piece->warehouse_id)->value('user_id') === (int) Auth::id();
+    }
+
     // ── Piezas sueltas ────────────────────────────────────────────────────────────────────────────────────────────
 
     private function step(Request $request): array
@@ -159,6 +191,7 @@ class DriverTripController extends Controller
             'claimed' => 'nullable|boolean',
             'piece' => 'nullable|integer',
             'said' => ['nullable', Rule::in(['bad', 'good', 'missing'])],
+            'why' => 'nullable|string|max:300',
             'photo' => 'nullable|string|max:2100000', // data:image/…;base64 (1,5 MB)
         ]);
     }
