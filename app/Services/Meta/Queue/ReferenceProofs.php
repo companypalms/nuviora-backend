@@ -68,7 +68,7 @@ final class ReferenceProofs
             return [$r->id => [
                 'origin' => $r->origin, 'started_on' => $r->started_on?->toDateString(), 'copies' => $r->copies, 'views' => $r->views, 'reason' => $r->proof_reason,
                 'by' => $by, 'at' => $r->proof_at?->toIso8601String(), 'verified' => $r->verified, 'verified_by' => $names[$r->verified_by] ?? null,
-                'state' => $r->verified === 'no' ? 'blocked' : ($a === null ? 'missing' : 'ready'), 'check' => $check, 'editable' => self::editable($r, $who),
+                'state' => $r->verified === 'no' ? 'blocked' : ($a === null ? 'missing' : 'ready'), 'check' => $check, 'editable' => $editable = self::editable($r, $who, $limits),
                 'level' => $check || $r->verified === 'no' ? null : ($a['level'] ?? null),
                 'title' => match (true) {
                     $r->verified === 'no' => 'No coincide con el original',
@@ -76,7 +76,8 @@ final class ReferenceProofs
                     $wins && $judges => 'Probado: ya ganó en Nuviora',
                     default => $a['title'] ?? null,
                 },
-                'hint' => $check || $r->verified === 'no' ? null : ($a['hint'] ?? null), 'facts' => $a['facts'] ?? '',
+                // Lo que pregunta, solo a quien lo puede contestar
+                'hint' => $check || $r->verified === 'no' || !$editable ? null : ($a['hint'] ?? null), 'facts' => $a['facts'] ?? '',
             ]];
         })->all();
     }
@@ -86,10 +87,13 @@ final class ReferenceProofs
         return ['started_on' => $r->started_on?->toDateString(), 'copies' => $r->copies, 'views' => $r->views];
     }
 
-    /** Se contesta una vez. Después la cambia quien la puso (mientras no esté comprobada), el líder o el dueño; o cualquiera, si no era verdad o el link no abre. */
-    private static function editable(CreativeReference $r, array $who): bool
+    /**
+     * Se contesta una vez. Después la cambia quien la puso (mientras no esté comprobada), el líder o el dueño; o cualquiera, si no era verdad o el link no abre. A una ya comprobada
+     * que con los números del 24/12/2026 quedó en «Falta prueba» por no tener la fecha, también se la completa cualquiera (y se comprueba otra vez).
+     */
+    private static function editable(CreativeReference $r, array $who, array $limits): bool
     {
-        return $r->proof_at === null || in_array($r->verified, ['no', 'dead'], true) || ReferenceLibrary::seesResults($who) || ($r->verified === null && (int) $r->proof_by === $who['id']);
+        return $r->proof_at === null || ($r->verified === 'yes' && $r->started_on === null && (int) $r->views < $limits['views']) || in_array($r->verified, ['no', 'dead'], true) || ReferenceLibrary::seesResults($who) || ($r->verified === null && (int) $r->proof_by === $who['id']);
     }
 
     /**
@@ -110,7 +114,7 @@ final class ReferenceProofs
 
         return DB::transaction(function () use ($r, $actor, $data, $given, $today, $limits) {
             $r = CreativeReference::lockForUpdate()->findOrFail($r->id);
-            if (!self::editable($r, EditorWork::who($actor))) {
+            if (!self::editable($r, EditorWork::who($actor), $limits)) {
                 throw ValidationException::withMessages(['proof' => "{$r->code()} ya tiene su prueba. Si algo no está bien, dile a tu líder."]);
             }
             $link = trim((string) ($data['link'] ?? '')) ?: (string) $r->link;
@@ -169,6 +173,12 @@ final class ReferenceProofs
         }])->all();
     }
 
+    /** Todas las referencias de una pieza entregada: de la que salió, la del hook y las otras de su idea. @return list<int> */
+    public static function idsOf(array $piece): array
+    {
+        return array_values(array_unique(array_filter(array_map('intval', [$piece['reference_id'] ?? 0, $piece['hook_reference_id'] ?? 0, ...(array) ($piece['idea_reference_ids'] ?? [])]))));
+    }
+
     /**
      * Al revisar: el líder comprueba cada referencia una vez antes de aprobar, y lo que no es verdad se devuelve, a nombre de quien
      * puso la prueba (si fue otra persona, a quien la usó no le corta nada).
@@ -182,10 +192,10 @@ final class ReferenceProofs
         if (!self::ready()) {
             return $rows;
         }
-        $refs = CreativeReference::whereIn('id', array_filter(array_merge(array_column($pieces, 'reference_id'), array_column($pieces, 'hook_reference_id'))))->get()->keyBy('id');
+        $refs = CreativeReference::whereIn('id', array_merge([], ...array_map(self::idsOf(...), $pieces)))->get()->keyBy('id');
         $shown = self::present($refs, $who);
         foreach ($pieces as $p) {
-            foreach (array_unique(array_filter([$p['reference_id'] ?? null, $p['hook_reference_id'] ?? null])) as $id) {
+            foreach (self::idsOf($p) as $id) {
                 $r = $refs->get($id);
                 $code = (string) ($p['code'] ?? 'Pieza');
                 if ($r === null) {

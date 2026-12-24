@@ -17,6 +17,7 @@ use App\Services\Meta\Queue\EditorWork;
 use App\Services\Meta\Queue\HookSource;
 use App\Services\Meta\Queue\PieceChecks;
 use App\Services\Meta\Queue\PieceDrafts;
+use App\Services\Meta\Queue\PieceFunnel;
 use App\Services\Meta\Queue\PieceLessons;
 use App\Services\Meta\Queue\QueueProposer;
 use App\Services\Metrics\Period;
@@ -65,6 +66,8 @@ class EditorQueueController extends Controller
             // Con quién conviene hablar: a alguien se le repitió el mismo punto
             'talks' => $leader ? PieceLessons::talks() : [],
             // Lo suyo que ya está en la banca y al que le llegó un aviso después
+            // Las BOFU que esperan su «sí»
+            'bofu' => $leader ? PieceFunnel::waiting() : [],
             'late_alerts' => $leader ? \App\Services\Meta\Queue\PieceWatch::lateOf($user) : [],
             'goal' => $leader ? EditorTeam::goal() : null,
             'me_today' => EditorTeam::ofMine($mine, $leader),
@@ -131,6 +134,10 @@ class EditorQueueController extends Controller
     private const LOOK = ['pieces.*.look' => 'nullable|array', 'pieces.*.look.seen_pct' => 'nullable|integer|min:0|max:100', 'pieces.*.look.seen_by_hand' => 'nullable|boolean',
         'pieces.*.look.aida' => 'nullable|array'];
 
+    /** «Una idea distinta» (PieceIdea) y para quién es cada pieza (PieceFunnel). */
+    private const IDEA = ['pieces.*.idea_why' => 'sometimes|nullable|string|max:500', 'pieces.*.idea_reference_ids' => 'sometimes|nullable|array|max:2',
+        'pieces.*.idea_reference_ids.*' => 'integer', 'pieces.*.funnel' => 'sometimes|nullable|string|in:tofu,mofu,bofu'];
+
     public function start(Request $request, CreativeBatch $batch, EditorWork $work)
     {
         $work->start($batch, $request->user());
@@ -148,7 +155,7 @@ class EditorQueueController extends Controller
             'pieces.*.id' => 'required|integer',
             'pieces.*.link' => 'nullable|string|max:1000',
             'pieces.*.file_id' => 'nullable|integer',
-            'pieces.*.source' => 'nullable|string|in:reference,own,iteration', // .92
+            'pieces.*.source' => 'nullable|string|in:reference,own,idea,iteration', // .92
             'pieces.*.reference_id' => 'nullable|integer',
             'pieces.*.hook_reference_id' => 'sometimes|nullable|integer',
             'pieces.*.hook' => 'nullable|string|max:300',
@@ -157,7 +164,7 @@ class EditorQueueController extends Controller
             'pieces.*.points' => 'nullable|array',
             'pieces.*.points.*.state' => 'required|in:ok,note',
             'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
-        ] + self::LOOK, [
+        ] + self::LOOK + self::IDEA, [
             'concept.required' => 'Escribe el concepto del batch.',
             'angle.required' => 'Escribe el ángulo que usaste.',
         ]);
@@ -215,14 +222,14 @@ class EditorQueueController extends Controller
             'pieces' => 'sometimes|array|max:10',
             'pieces.*.id' => 'required|integer',
             'pieces.*.link' => 'sometimes|nullable|string|max:1000',
-            'pieces.*.source' => 'nullable|string|in:reference,own,iteration',
+            'pieces.*.source' => 'nullable|string|in:reference,own,idea,iteration',
             'pieces.*.reference_id' => 'nullable|integer',
             'pieces.*.hook_reference_id' => 'sometimes|nullable|integer',
             'pieces.*.style' => 'nullable|string|max:30',
             'pieces.*.points' => 'sometimes|nullable|array',
             'pieces.*.points.*.state' => 'required|in:ok,note',
             'pieces.*.points.*.reason' => 'nullable|string|max:' . PieceChecks::REASON_MAX,
-        ] + self::LOOK);
+        ] + self::LOOK + self::IDEA);
 
         return response()->json(['saved' => $work->saveDraft($batch, $request->user(), $data)]);
     }
@@ -243,6 +250,15 @@ class EditorQueueController extends Controller
         $work->seen($batch, $request->user(), (int) $piece->id, (int) $data['pct'], (bool) ($data['by_hand'] ?? false));
 
         return response()->json(['saved' => true]);
+    }
+
+    /** El líder dice si acepta una BOFU, o que la cambie, con su porqué. */
+    public function bofu(Request $request, CreativeBatchPiece $piece)
+    {
+        $data = $request->validate(['accept' => 'required|boolean', 'reason' => 'nullable|string|max:' . PieceFunnel::REASON_MAX]);
+        $p = PieceFunnel::answer($piece, $request->user(), (bool) $data['accept'], $data['reason'] ?? null);
+
+        return response()->json(['piece' => ['id' => $p->id] + PieceFunnel::show($p, PieceFunnel::names(collect([$p]))), 'bofu' => PieceFunnel::waiting()]);
     }
 
     public function review(Request $request, CreativeBatch $batch, EditorWork $work)

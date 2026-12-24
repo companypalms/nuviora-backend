@@ -19,11 +19,16 @@ final class PieceCatalog
         'orden' => 'Lo que se pidió', 'hook' => 'El hook', 'angulo' => 'El ángulo', 'producto' => 'El producto', 'informacion' => 'La información',
         'convence' => 'Que convenza', 'aida' => 'Las partes de AIDA', 'ajeno' => 'Logos, textos o precios', 'tomas' => 'Las tomas', 'ritmo' => 'El ritmo',
         'subtitulos' => 'Los subtítulos', 'voz' => 'La voz', 'musica' => 'La música', 'visto' => 'Verlo completo', 'legible' => 'Que se lea',
-        'limpia' => 'Que se vea limpia', 'origen' => 'De dónde salió', 'archivo' => 'El archivo',
+        'limpia' => 'Que se vea limpia', 'origen' => 'De dónde salió', 'etapa' => 'TOFU, MOFU o BOFU', 'archivo' => 'El archivo',
     ];
 
     /** La prueba de la referencia no era verdad (ReferenceProofs): no está en la checklist, sale al comprobarla. */
     public const ORIGIN = 'origen';
+
+    /** La etapa que el líder no aceptó (PieceFunnel): tampoco sale de la checklist ni pide archivo nuevo. */
+    public const STAGE = 'etapa';
+
+    public const STAGE_HELP = 'Habla con quien todavía no se decide: elige TOFU o MOFU, y cambia lo que haga falta en el video.';
 
     public const ORIGIN_HELP = 'Abre el original y corrige desde cuándo está activo y cuántas copias tiene. O elige otra referencia.';
 
@@ -98,7 +103,7 @@ final class PieceCatalog
 
         return array_map(fn (array $g) => ['title' => $g[0], 'points' => array_map(fn (string $key, array $p) => [
             'key' => $key, 'label' => $p[0], 'help' => $p[1], 'grave' => in_array($key, self::GRAVE, true),
-            // Solo si salió de una referencia: con «Idea propia» no hay con qué compararlo
+            // Solo si salió de una referencia: en «Una idea distinta» (y en «Idea propia», la de antes) no se sigue una al pie de la letra
             'reference' => $key === 'hook',
         ], array_keys($g[1]), $g[1])], $groups);
     }
@@ -115,7 +120,7 @@ final class PieceCatalog
      * guias/trabajo/FICHA-DEVOLVER.md). Primero, lo que se pidió en esa pieza; después, lo de siempre.
      *
      * @param array $c lo mismo que groups()
-     * @param ?string $source de dónde salió la pieza: con «Idea propia» no hay referencia que seguir
+     * @param ?string $source de dónde salió la pieza: en «Una idea distinta» no se sigue la referencia: se tiene que notar la idea
      * @return list<array{title: ?string, asks: list<array{key: string, point: string, label: string, text: ?string, short: string, help: ?string, grave: bool, options: list<array{key: string, label: string, text: string, short: string}>}>}>
      *     label: lo que toca quien revisa; text: lo que lee el editor; short: lo que dice la campanita; options: si hay que decir cuál
      */
@@ -175,7 +180,11 @@ final class PieceCatalog
         $order = fn (string $k, string $label, ?string $short = null) => $ask("orden_{$k}", 'orden', $label, null, $short);
         // En una imagen no hay punto del hook: lo primero que se ve es parte de lo que se pidió
         $first = fn (string $k, string $label) => $ask("hook_{$k}", $image ? 'orden' : 'hook', $label);
-        $follow = fn () => $source === 'own' ? null : $first('referencia', 'No sigue la referencia');
+        $follow = fn () => match ($source) {
+            'own' => null,
+            PieceIdea::SOURCE => $order('idea', 'No se nota la idea que quería traer'),
+            default => $first('referencia', 'No sigue la referencia'),
+        };
         $rest = fn () => $order('resto', 'Lo demás no quedó igual');
         $before = fn () => $order('antes', 'Lo de antes cambió');
         $same = fn () => $order('mensaje', 'Ya no se entiende lo mismo');
