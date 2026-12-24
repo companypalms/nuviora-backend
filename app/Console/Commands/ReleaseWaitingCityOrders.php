@@ -27,6 +27,12 @@ class ReleaseWaitingCityOrders extends Command
         if ($released > 0) {
             Log::info("agencies:release-waiting: {$released} órdenes repartidas al volver a trabajar su ciudad.");
         }
+        // .307 (dueño, 24/12/2026): en un feriado, a los que siguen esperando la firma se les dice cuándo les escribimos.
+        // Al final: si WhatsApp tarda, el reparto ya salió
+        $noticed = rescue(fn () => app(\App\Services\Inventory\HolidayNotice::class)->run(app(\App\Services\Inventory\InventoryPause::class)->heldIds()), 0);
+        if ($noticed > 0) {
+            Log::info("agencies:release-waiting: {$noticed} avisos de feriado a clientes cuya agencia no ha firmado.");
+        }
 
         return self::SUCCESS;
     }

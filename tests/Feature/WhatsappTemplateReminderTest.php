@@ -290,3 +290,20 @@ describe('Plantillas ya enviadas a la orden', function () {
         expect(enviadas($this, $order, $client))->toBe([]);
     });
 });
+
+it('.307: el aviso de fuera de horario no se repite en el mismo pedido, y a n8n se le contesta que sí', function () {
+    [$shopify, $order] = pedido('+584120000791', 9200000091);
+    enviarPlantilla($this, '584120000791', $shopify, 'pedido_recibido_fuera_de_horario')->assertCreated();
+    enviarPlantilla($this, '584120000791', $shopify, 'pedido_recibido_fuera_de_horario')->assertOk()->assertJsonPath('success', true)->assertJsonPath('repetido', true);
+    expect(DB::table('whatsapp_messages')->where('order_id', $order)->count())->toBe(1);
+    // las demás plantillas, como siempre
+    enviarPlantilla($this, '584120000791', $shopify, 'en_ruta_basico')->assertCreated();
+    enviarPlantilla($this, '584120000791', $shopify, 'en_ruta_basico')->assertCreated();
+    // pasó el día prometido y seguía esperando: hay una fecha nueva que decirle
+    $this->travel(4)->days();
+    enviarPlantilla($this, '584120000791', $shopify, 'pedido_recibido_fuera_de_horario')->assertCreated();
+    $this->travelBack();
+    // si no salió, n8n sí lo puede mandar
+    DB::table('whatsapp_messages')->where('template_name', 'pedido_recibido_fuera_de_horario')->update(['status' => 'failed']);
+    enviarPlantilla($this, '584120000791', $shopify, 'pedido_recibido_fuera_de_horario')->assertCreated();
+});

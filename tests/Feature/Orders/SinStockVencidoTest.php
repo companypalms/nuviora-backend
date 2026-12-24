@@ -180,3 +180,20 @@ it('no le cuenta a la vendedora en sus cancelaciones y en Pérdidas tiene su nom
     expect($raw['cancelled'])->toBe(1)->and($raw['attended'])->toBe(2)
         ->and(LossRules::reasonLabel(Cancellations::STALE_STOCK_CATEGORY))->toBe('Más de 30 días en «Sin Stock» (lo canceló el sistema)');
 });
+
+it('.307: ni en un feriado ni en la madrugada que le sigue se cancela nada; la noche siguiente, sí', function () {
+    Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
+    \App\Models\Setting::set(\App\Services\Business\Holidays::SETTING, ['2026-12-24', '2026-12-25']);
+    $night = function (string $at) {
+        \Illuminate\Support\Carbon::setTestNow($at);
+        \App\Services\Business\Holidays::forget();
+        $this->artisan('orders:cancel-old-sin-stock')->assertSuccessful();
+
+        return DB::table('orders')->where('id', 1)->value('status_id');
+    };
+    \Illuminate\Support\Carbon::setTestNow('2026-12-24 03:10:00');
+    enSinStockHace(1, 45);
+    expect($night('2026-12-24 03:10:00'))->toBe(1)->and($night('2026-12-25 03:10:00'))->toBe(1)->and($night('2026-12-26 03:10:00'))->toBe(1)
+        ->and($night('2026-12-27 03:10:00'))->toBe(2);
+    \Illuminate\Support\Carbon::setTestNow();
+});

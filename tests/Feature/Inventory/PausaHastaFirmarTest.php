@@ -196,3 +196,113 @@ it('mientras espera, n8n ve cerrado el día de hoy: los recordatorios que ya ven
     pfSign();
     expect($pause->schedule(pfOrder(), $pyp))->toBeNull();
 });
+
+describe('.307: en un feriado, al que pidió se le dice cuándo le escribimos aunque su agencia no haya firmado', function () {
+    beforeEach(function () {
+        Carbon::setTestNow('2026-12-24 10:00:00');
+        Setting::set(\App\Services\Business\Holidays::SETTING, ['2026-12-24', '2026-12-25']);
+        \App\Services\Business\Holidays::forget();
+        Schema::table('orders', fn ($t) => [$t->boolean('courier_shipment')->default(false), $t->timestamp('prepaid_at')->nullable(), $t->boolean('is_return')->default(false), $t->boolean('is_exchange')->default(false)]);
+        Schema::table('clients', fn ($t) => [$t->string('first_name')->nullable(), $t->string('last_name')->nullable(), $t->string('phone')->nullable()]);
+        Schema::table('whatsapp_messages', fn ($t) => [$t->text('body')->nullable(), $t->string('message_type')->nullable(), $t->string('template_name')->nullable(), $t->string('message_id')->nullable(),
+            $t->integer('error_code')->nullable(), $t->text('error_reason')->nullable(), $t->timestamp('sent_at')->nullable()]);
+        Schema::create('order_products', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('product_id')->nullable(), $t->string('showable_name')->nullable(), $t->string('name')->nullable(), $t->string('title')->nullable(), $t->integer('quantity')->default(1), $t->timestamps()]);
+        DB::table('clients')->insert(['id' => 1, 'first_name' => 'Ana María', 'last_name' => 'Pérez', 'phone' => '+584120000001']);
+        $this->sent = [];
+        $this->falla = false;
+        $this->mock(App\Services\WhatsAppService::class)->shouldReceive('sendTemplate')->andReturnUsing(function ($to, $name, $lang, $components) {
+            $this->sent[] = [$name, array_column($components[0]['parameters'], 'text')];
+
+            return $this->falla ? ['error' => ['code' => 1, 'message' => 'no']] : ['messages' => [['id' => 'wamid.' . count($this->sent)]]];
+        });
+        $this->held = function (array $attrs = []) { // un pedido nuevo de Caracas: su aviso a n8n queda esperando la firma
+            $o = pfOrder($attrs + ['client_id' => 1]);
+            DB::table('order_products')->insert(['order_id' => $o->id, 'showable_name' => 'Solo Brillo']);
+            app(WebhookService::class)->triggerOrderStatus($o);
+
+            return $o;
+        };
+        $this->tick = fn () => $this->artisan('agencies:release-waiting')->assertSuccessful();
+    });
+
+    it('le llega una vez, con la fecha del día de trabajo; n8n sigue esperando la firma', function () {
+        $o = ($this->held)();
+        ($this->tick)();
+        ($this->tick)();
+        expect($this->sent)->toBe([['pedido_recibido_fuera_de_horario', ['Ana', 'Solo Brillo', 'de lunes a sábado, de 8:00 a. m. a 7:00 p. m', 'el sábado 26/12 a partir de las 8:00 a. m.']]])
+            ->and(app(InventoryPause::class)->heldIds())->toBe([$o->id])
+            ->and(DB::table('whatsapp_messages')->first(['order_id', 'status', 'message_type']))->toEqual((object) ['order_id' => $o->id, 'status' => 'sent', 'message_type' => 'outgoing_automated_message'])
+            ->and((int) DB::table('orders')->where('id', $o->id)->value('status_id'))->toBe(1);
+        Http::assertNothingSent();
+        pfSign(); // firma: n8n recibe el pedido y sigue él
+        ($this->tick)();
+        Http::assertSentCount(1);
+        expect($this->sent)->toHaveCount(1);
+    });
+
+    it('con el horario de su agencia, y el 25 dice «mañana»', function () {
+        $week = array_fill_keys(range(1, 5), ['09:00', '19:00']) + [6 => ['09:00', '17:00'], 7 => null];
+        DB::table('users')->where('id', 4)->update(['agency_schedule' => json_encode($week)]);
+        Carbon::setTestNow('2026-12-25 12:00:00');
+        \App\Services\Business\Holidays::forget();
+        ($this->held)();
+        ($this->tick)();
+        expect($this->sent[0][1][2])->toBe('de lunes a viernes, de 9:00 a. m. a 7:00 p. m. y los sábados, de 9:00 a. m. a 5:00 p. m')
+            ->and($this->sent[0][1][3])->toBe('mañana a partir de las 9:00 a. m.');
+    });
+
+    it('no le llega a quien no le toca', function (array $attrs) {
+        ($this->held)($attrs);
+        ($this->tick)();
+        expect($this->sent)->toBe([]);
+    })->with([
+        'ya pagó' => [['prepaid_at' => '2026-12-24 09:00:00']],
+        'encomienda' => [['courier_shipment' => true]],
+        'un cambio' => [['is_exchange' => true]],
+        'sin stock' => [['status_id' => 9]],
+        'viejo que volvió a «Nuevo»' => [['created_at' => '2026-12-20 09:00:00']],
+        'sin cliente' => [['client_id' => null]],
+    ]);
+
+    it('ni al que ya tuvo su confirmación, ni un día normal, ni de madrugada al que quedó esperando', function () {
+        $o = ($this->held)();
+        Carbon::setTestNow('2026-12-26 09:00:00');
+        \App\Services\Business\Holidays::forget();
+        ($this->tick)();
+        Carbon::setTestNow('2026-12-25 03:00:00');
+        \App\Services\Business\Holidays::forget();
+        ($this->tick)();
+        expect($this->sent)->toBe([]);
+        DB::table('whatsapp_messages')->insert(['order_id' => $o->id, 'template_name' => 'confirmacion_pedido_nuevo_competencia', 'is_from_client' => false]);
+        Carbon::setTestNow('2026-12-25 09:00:00');
+        ($this->tick)();
+        expect($this->sent)->toBe([]);
+        ($this->held)(['created_at' => '2026-12-25 09:00:00']);
+        ($this->tick)();
+        expect($this->sent)->toHaveCount(1);
+    });
+
+    it('ni al que ya nos escribió, ni al que ya le escribió una vendedora, desde que pidió', function (array $message, int $sent) {
+        ($this->held)();
+        DB::table('whatsapp_messages')->insert($message + ['client_id' => 1, 'created_at' => now()]);
+        ($this->tick)();
+        expect($this->sent)->toHaveCount($sent);
+    })->with([
+        'nos escribió' => [['is_from_client' => true], 0],
+        'le escribió una vendedora' => [['is_from_client' => false, 'message_type' => 'outgoing_agent_message'], 0],
+        'conversó por otro pedido, antes' => [['is_from_client' => true, 'created_at' => '2026-12-20 10:00:00'], 1],
+        'es otro cliente' => [['is_from_client' => true, 'client_id' => 2], 1],
+    ]);
+
+    it('si Meta lo rechaza no se reintenta, y el siguiente pedido sí sale', function () {
+        $this->falla = true;
+        ($this->held)();
+        ($this->tick)();
+        ($this->tick)();
+        expect($this->sent)->toHaveCount(1)->and(DB::table('whatsapp_messages')->value('status'))->toBe('failed');
+        $this->falla = false;
+        ($this->held)();
+        ($this->tick)();
+        expect($this->sent)->toHaveCount(2);
+    });
+});

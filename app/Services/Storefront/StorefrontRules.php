@@ -754,11 +754,12 @@ final class StorefrontRules
     }
 
     /**
-     * Cuándo se vuelve a atender: la próxima apertura después de ahora (hasta 2 semanas), o null.
+     * Cuándo se vuelve a atender: la próxima apertura después de ahora (hasta 2 semanas), o null. `.307`: un feriado no se abre.
      *
      * @param list<int>|null $days
+     * @param list<string> $holidays «AAAA-MM-DD» (Business\Holidays::dates)
      */
-    public static function nextOpening(\DateTimeImmutable $now, ?string $open, ?array $days): ?\DateTimeImmutable
+    public static function nextOpening(\DateTimeImmutable $now, ?string $open, ?array $days, array $holidays = []): ?\DateTimeImmutable
     {
         if (!$open) {
             return null;
@@ -767,7 +768,7 @@ final class StorefrontRules
         for ($i = 0; $i <= 14; $i++) {
             $at = $now->modify("+{$i} days")->setTime($h, $m);
             $dow = (int) $at->format('N');
-            if (($days === null || in_array($dow, array_map('intval', $days), true)) && $at > $now) {
+            if (($days === null || in_array($dow, array_map('intval', $days), true)) && $at > $now && !in_array($at->format('Y-m-d'), $holidays, true)) {
                 return $at;
             }
         }
@@ -775,14 +776,25 @@ final class StorefrontRules
         return null;
     }
 
-    /** "Mañana a partir de las 8:00 a. m.", "Hoy a partir de…", "El lunes a partir de…"; sin apertura, "Apenas abramos". */
-    public static function whenText(\DateTimeImmutable $now, ?\DateTimeImmutable $at): string
+    /**
+     * "Mañana a partir de las 8:00 a. m.", "Hoy a partir de…", "El lunes a partir de…"; sin apertura, "Apenas abramos". `.307`: con un
+     * feriado de por medio, con la fecha ("El sábado 26/12 a partir de…"), como n8n (libreria.js, cuandoEscribimos).
+     *
+     * @param list<string> $holidays «AAAA-MM-DD»
+     */
+    public static function whenText(\DateTimeImmutable $now, ?\DateTimeImmutable $at, array $holidays = []): string
     {
         if ($at === null) {
             return 'Apenas abramos';
         }
         $days = (int) $now->setTime(12, 0)->diff($at->setTime(12, 0))->days;
         $day = $days === 0 ? 'Hoy' : ($days === 1 ? 'Mañana' : 'El ' . self::DAYS[(int) $at->format('N')]);
+        for ($i = 0; $days > 1 && $i < $days; $i++) {
+            if (in_array($now->modify("+{$i} days")->format('Y-m-d'), $holidays, true)) {
+                $day .= $at->format(' j/n');
+                break;
+            }
+        }
 
         return "{$day} a partir de las " . self::niceHour($at->format('H:i'));
     }
