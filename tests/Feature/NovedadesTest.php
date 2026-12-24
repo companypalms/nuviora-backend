@@ -183,11 +183,30 @@ describe('La guía encima de la pantalla', function () {
         Sanctum::actingAs($this->leader);
         $this->getJson('/api/announcements/guides')->assertOk()
             ->assertJsonPath('data', [...$this->deliver, 'guia-revisar-corregir', 'guia-revisar-grave', 'guia-revisar-orden', 'guia-revisar-comparar', 'guia-revisar-puntos', 'guia-revisar-etapa', 'guia-revisar-origen', 'guia-revisar-avisos', 'guia-revisar-prueba', 'guia-revisar-boton']);
-        foreach ([$this->admin, $this->seller, $this->pyp] as $user) {
+        foreach ([$this->seller, $this->pyp] as $user) {
             Sanctum::actingAs($user);
             $this->getJson('/api/announcements/guides')->assertForbidden();
             $this->postJson('/api/announcements/guia-entregar-subir/read')->assertNotFound();
         }
+    });
+
+    it('la del calendario es solo del dueño: ni él tiene las de los editores, ni los editores la suya', function () {
+        Sanctum::actingAs($this->admin);
+        $keys = $this->getJson('/api/announcements/guides')->assertOk()->json('data');
+        expect($keys)->toHaveCount(24)->toContain('guia-dia-vistas', 'guia-semana-arrastrar', 'guia-mes-dia', 'guia-tarea-hora', 'guia-nota-repetir')
+            ->not->toContain('guia-entregar-subir', 'guia-revisar-boton');
+        $this->postJson('/api/announcements/guia-dia-vistas/read')->assertOk();
+        expect($this->getJson('/api/announcements/guides')->json('data'))->toHaveCount(23)->not->toContain('guia-dia-vistas');
+        $this->postJson('/api/announcements/guia-entregar-subir/read')->assertNotFound();
+        Sanctum::actingAs($this->editor);
+        $this->postJson('/api/announcements/guia-dia-vistas/read')->assertNotFound();
+    });
+
+    it('las paradas del calendario son las mismas en la pantalla y en el servidor', function () {
+        $file = base_path('../nuviora-frontend/src/components/guide/stops.ts');
+        if (!is_file($file)) $this->markTestSkipped('Sin el panel al lado.');
+        preg_match_all('/^\s+stop\("((?:dia|semana|mes|tarea|nota)-[a-z-]+)"/m', file_get_contents($file), $m);
+        expect(array_map(fn ($k) => "guia-{$k}", $m[1]))->toBe(array_keys(array_filter(\App\Services\Announcements\Announcements::GUIDES, fn ($roles) => $roles === ['Admin'])));
     });
 
     it('cada parada vista no vuelve a salir, solo a esa persona', function () {
