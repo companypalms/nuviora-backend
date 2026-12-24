@@ -1543,6 +1543,41 @@ describe('Las entregas con archivo', function () {
                             expect(($this->errors)(fn () => (new EditorWork())->review(CreativeBatch::find(1), User::find(12), true, null, [], [])))->toBe([]);
                         });
 
+                        it('«Enséñale a la IA» le sale solo al líder, desde el lunes 28, y se quita con los 30', function () {
+                            $a = ($this->send)(21);
+                            ($this->pick)(21, null);
+                            $c = ($this->purpose)($a->id);
+                            $teach = fn (int $user) => PieceWatch::teaching(EditorWork::who(User::find($user)));
+                            $this->travelTo('2026-12-27 23:59:00');
+                            expect($teach(12))->toBeNull();
+                            $this->travelTo('2026-12-28 07:00:00');
+                            expect($teach(12))->toBe(['done' => 0, 'of' => 30])->and($teach(10))->toBeNull()->and($teach(1))->toBeNull(); // ni el editor de video ni el dueño
+                            Sanctum::actingAs(User::find(12));
+                            $this->postJson("/api/editor/piece-purpose/{$c->id}/judge", ['hit' => true])->assertOk();
+                            expect($teach(12))->toBe(['done' => 1, 'of' => 30]);
+                            (new DecisionSettings())->save(['piece_ai_purpose' => false]); // la IA apagada: no hay nada que enseñarle
+                            expect($teach(12))->toBeNull();
+                            (new DecisionSettings())->save(['piece_ai_purpose' => true]);
+                            $answered = function (int $n, ?string $purpose) use ($c) {
+                                $x = $c->replicate()->forceFill(['stored_file_id' => ($this->store)("pieza-{$n}.mp4"), 'ai_purpose_answer' => $purpose]);
+                                $x->save();
+
+                                return $x;
+                            };
+                            $alert = fn (CreativePieceCheck $x, ?string $verdict) => CreativePieceAlert::forceCreate(['check_id' => $x->id, 'point' => 'ritmo', 'code' => 'toma_larga', 'origin' => 'measured', 'shown_to' => 'leader', 'level' => 'amber', 'verdict' => $verdict]);
+                            $alert($c, 'hit'); // el mismo video no suma dos veces
+                            $alert($answered(0, null), null); // sin contestar no suma
+                            expect($teach(12))->toBe(['done' => 1, 'of' => 30]);
+                            $alert($answered(1, null), 'ai_wrong'); // solo contestó un aviso: también suma
+                            expect($teach(12))->toBe(['done' => 2, 'of' => 30]);
+                            foreach (range(2, 28) as $n) {
+                                $answered($n, 'hit');
+                            }
+                            expect($teach(12))->toBe(['done' => 29, 'of' => 30]);
+                            $answered(29, 'wrong');
+                            expect($teach(12))->toBeNull();
+                        });
+
                         describe('Manda el ganador, y los dos grupos', function () {
                             beforeEach(function () {
                                 foreach ([1, 2] as $_) {

@@ -34,6 +34,9 @@ final class PieceWatch
     /** Los videos que se juzgan antes de mostrarle un aviso al editor. */
     public const TRIAL = 30;
 
+    /** Desde cuándo le sale al líder la tarjeta «Enséñale a la IA» (dueño, 24/12/2026: «que él también pueda entrenar a la IA, ¿ok? para el lunes»). */
+    public const TEACH_FROM = '2026-12-28 00:00:00';
+
     /** Con estos casos se puede decir cuánto acierta. */
     public const CASES = 20;
 
@@ -432,6 +435,22 @@ final class PieceWatch
         $of = fn (string $origin) => $rows->where('origin', $origin)->unique('check_id')->count();
 
         return ['measured' => $of('measured'), 'ai' => $of('ai'), PiecePurpose::ORIGIN => PiecePurpose::judged(), PiecePurpose::COMPARE => $of(PiecePurpose::COMPARE)];
+    }
+
+    /**
+     * La tarjeta «Enséñale a la IA» del líder: cuántos creativos tienen al menos una respuesta de quien revisa. Lo que falta por contestar ya va en cada entrega por revisar.
+     *
+     * @param array{id: int, role: ?string} $who (EditorWork::who)
+     * @return array{done: int, of: int}|null null: no es el líder, todavía no empieza, la IA no está mirando si cumplen o ya se contestaron los 30
+     */
+    public static function teaching(array $who): ?array
+    {
+        if ($who['role'] !== EditorRules::LEADER || now()->lt(self::TEACH_FROM) || !PiecePurpose::ready() || !PiecePurpose::on()) {
+            return null;
+        }
+        $done = CreativePieceCheck::whereNotNull('ai_purpose_answer')->orWhereIn('id', CreativePieceAlert::where('shown_to', 'leader')->whereNotNull('verdict')->select('check_id'))->count();
+
+        return $done < self::TRIAL ? ['done' => $done, 'of' => self::TRIAL] : null;
     }
 
     /**
