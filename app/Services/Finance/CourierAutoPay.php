@@ -99,18 +99,20 @@ class CourierAutoPay
         if (($skip['why'] ?? null) !== self::VOIDED || !self::sameNumber($row)) {
             return null;
         }
-        $same = ($skip['amount'] ?? null) !== null ? $skip['amount'] === self::cents($row->amount) && ($skip['currency'] ?? null) === $row->currency
-            : ($skip['usd'] ?? null) === self::cents($row->amount_usd);
+        // sin monto todavía (se está leyendo o quedó por revisar), sigue anulada
+        $same = $row->amount_usd === null || (($skip['amount'] ?? null) !== null ? $skip['amount'] === self::cents($row->amount) && ($skip['currency'] ?? null) === $row->currency
+            : ($skip['usd'] ?? null) === self::cents($row->amount_usd));
 
         return $same ? 'Se anuló su pago.' : null;
     }
 
-    /** Si sigue siendo la guía que se marcó. Una foto nueva borra el número mientras se lee, y a veces no se lee: sin él, es la misma. */
+    /** Si sigue siendo la guía que se marcó. Sin número, sí: se está leyendo, o no se leyó y no se sabe que sea otra (replaced). */
     private static function sameNumber(OrderCourierCost $row): bool
     {
         $marked = $row->pay_skip['number'] ?? null;
 
-        return $marked === null || $row->guide_number === null || $marked === $row->guide_number;
+        return $marked === null || $marked === $row->guide_number
+            || ($row->guide_number === null && ($row->amount_usd === null || !in_array($marked, array_column($row->replaced ?? [], 'number'), true)));
     }
 
     /** @param Collection<int, ?object> $orders por order_id, la línea del pago que se anula (null = la desmarcó el dueño) */
@@ -119,11 +121,17 @@ class CourierAutoPay
         if (!self::ready()) {
             return;
         }
+        $photos = DB::table('orders')->whereIn('id', $orders->keys())->pluck('courier_guide_photo', 'id');
         foreach (OrderCourierCost::whereIn('order_id', $orders->keys())->get() as $row) {
-            $paid = $orders[$row->order_id]; // si justo se está leyendo otra foto, la fila está vacía: vale lo que se pagó
+            $paid = $orders[$row->order_id];
+            // si al anular hay otra foto leyéndose o por revisar, lo que dice la fila no es firme: vale lo que se pagó
+            $firm = $paid === null || (CourierCosts::replacedPending($row) === []
+                && ($row->corrected_at !== null ? $row->photo === $photos[$row->order_id] : $row->status === OrderCourierCost::READ));
+            $before = ($row->pay_skip['why'] ?? null) === $why ? ($row->pay_skip['number'] ?? null) : null;
+            $mark = $firm ? ['number' => $row->guide_number ?? $paid?->guide_number ?? $before, 'currency' => $row->currency, 'amount' => self::cents($row->amount),
+                'usd' => self::cents($row->amount_usd)] : ['number' => $paid->guide_number, 'currency' => null, 'amount' => null, 'usd' => self::cents($paid->usd)];
             // sin updated_at: la guía no cambió, y con él los pagos se volverían a comparar
-            DB::table('order_courier_costs')->where('id', $row->id)->update(['pay_skip' => json_encode(['why' => $why, 'number' => $row->guide_number ?? $paid?->guide_number,
-                'currency' => $row->currency, 'amount' => self::cents($row->amount), 'usd' => self::cents($row->amount_usd ?? $paid?->usd), 'at' => now()->toDateTimeString()])]);
+            DB::table('order_courier_costs')->where('id', $row->id)->update(['pay_skip' => json_encode(['why' => $why, 'at' => now()->toDateTimeString()] + $mark)]);
         }
     }
 
@@ -158,8 +166,9 @@ class CourierAutoPay
      */
     public static function doubts(Collection $guides): array
     {
-        $why = $guides->whereNull('guide_number')->mapWithKeys(fn ($g) => [$g['order_id'] => 'No se leyó el número de su guía: revisa que no esté también en otro pedido.'])->all();
-        $guides = $guides->whereNotNull('guide_number');
+        $half = OrderCourierCost::whereIn('order_id', $guides->pluck('order_id'))->whereNotNull('pay_skip')->get()->mapWithKeys(fn ($r) => [$r->order_id => self::halfPaid($r)])->filter();
+        $why = $half->all() + $guides->whereNull('guide_number')->mapWithKeys(fn ($g) => [$g['order_id'] => 'No se leyó el número de su guía: revisa que no esté también en otro pedido.'])->all();
+        $guides = $guides->whereNotNull('guide_number')->whereNotIn('order_id', $half->keys()->all());
         if ($guides->isEmpty()) {
             return $why;
         }
@@ -173,10 +182,6 @@ class CourierAutoPay
         $out = [];
         foreach ($guides as $g) {
             $mine = $rows->get($g['guide_number'])?->firstWhere('order_id', $g['order_id']);
-            if ($half = self::halfPaid($mine)) {
-                $why[$g['order_id']] = $half;
-                continue;
-            }
             $same = fn (?Collection $list, string $field = 'company') => ($list ?? collect())->first(fn ($x) => (int) $x->order_id !== $g['order_id']
                 && ($x->{$field} === null || $g['company'] === null || $x->{$field} === $g['company'])); // MRW y Zoom pueden repetir un número
             $twin = $same($rows->get($g['guide_number'])?->filter(fn ($r) => $mine?->corrected_at !== null

@@ -84,7 +84,7 @@ class CourierPayments
             'held' => $guides->filter(fn ($g) => $g['stop'] !== null)->sortByDesc('day')->map(fn ($g) => [
                 'order_id' => $g['order_id'], 'order' => $g['order'], 'company' => $g['company'], 'day' => $g['day'],
                 'reading' => $g['stop'] === self::READING, 'text' => $g['text'] . ($g['not_ours'] ? self::NOT_OURS : ''),
-                'profit_usd' => $g['adds'] ? $g['usd'] / 100 : null, 'guide_number' => $g['guide_number'], 'apart' => $g['apart'], 'skip' => $g['skip'],
+                'profit_usd' => $g['adds'] ? $g['usd'] / 100 : null, 'guide_number' => $g['guide_number'], 'apart' => $g['apart'], 'skip' => $g['skip'], 'not_ours' => $g['not_ours'],
             ])->values()->all(),
             'changed' => $this->changed(),
             'auto' => $auto ? ['accounts' => $accounts->map(fn ($a) => $a ? array_diff_key($a, ['model' => 1]) : null)->all(),
@@ -135,7 +135,7 @@ class CourierPayments
                 'amount' => $p->amount, 'amount_usd' => $p->amount_usd, 'now_amount' => $known && $now['amount'] !== null ? $now['amount'] / 100 : null,
                 'now_usd' => $known ? $now['usd'] / 100 : null, 'review' => $now['review'],
                 'alone' => in_array($p->company, $alone, true) && $this->adjustable($p, $now),
-                'note' => $p->automatic && $known && $now['usd'] > 0 && !self::accountWorks($p) ? 'Su cuenta ya no sirve: actívala en «Cuentas de la empresa» o anula el pago.' : null];
+                'note' => $known && $now['usd'] > 0 ? self::accountProblem($p) : null];
         })->filter()->values()->all();
     }
 
@@ -243,7 +243,7 @@ class CourierPayments
     public function withPending(string $company, ?array $seen, Closure $do): mixed
     {
         return $this->locked($company, $seen ?? [], function (array $orderIds) use ($company, $seen, $do) {
-            $list = $this->unpaid()->filter(fn ($g) => $g['stop'] !== null ? in_array($g['company'], [$company, null], true)
+            $list = $this->unpaid()->filter(fn ($g) => $g['stop'] !== null ? !$g['not_ours'] && in_array($g['company'], [$company, null], true)
                 : self::listed($g) && $g['company'] === $company);
             if ($seen !== null && $list->pluck('order_id')->sort()->values()->all() !== $orderIds) {
                 self::fail('order_ids', 'Las guías cambiaron mientras mirabas. Revísalas y guarda otra vez.');
@@ -294,7 +294,7 @@ class CourierPayments
 
     private function adjustable(CourierPayment $p, array $now): bool
     {
-        if (!$p->automatic || $now['reading'] || $now['review'] !== [] || $now['amount'] === null || !self::moved($p, $now) || ($now['usd'] > 0 && !self::accountWorks($p))) {
+        if (!$p->automatic || $now['reading'] || $now['review'] !== [] || $now['amount'] === null || !self::moved($p, $now) || ($now['usd'] > 0 && self::accountProblem($p) !== null)) {
             return false;
         }
         // la guía que ya se pagó no se pone en duda; si ahora es otra, sí
@@ -304,12 +304,17 @@ class CourierPayments
         return $other->isEmpty() || CourierAutoPay::doubts($other) === [];
     }
 
-    /** Si de la cuenta de ese pago todavía puede salir dinero ese día. */
-    private static function accountWorks(CourierPayment $p): bool
+    /** Por qué de la cuenta de ese pago ya no puede salir otro ese día, y entonces no se puede actualizar (null = sí puede). */
+    private static function accountProblem(CourierPayment $p): ?string
     {
         $a = $p->account;
 
-        return $a !== null && $a->is_active && !$a->isAgencyCash() && $a->opening_date->lt($p->paid_at);
+        return match (true) {
+            $a === null || $a->isAgencyCash() => 'Su cuenta ya no existe: anula el pago.',
+            !$a->is_active => "La cuenta {$a->name} está inactiva: actívala o anula el pago.",
+            !$a->opening_date->lt($p->paid_at) => "Es de antes del saldo inicial de {$a->name}: ya está en ese saldo. Anula el pago.",
+            default => null,
+        };
     }
 
     /**

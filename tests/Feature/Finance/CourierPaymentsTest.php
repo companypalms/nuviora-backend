@@ -173,7 +173,7 @@ describe('pagar', function () {
             ->and(array_column($mrw['guides'], 'order_id'))->toBe([101, 102, 103])
             ->and([$zoom['usd'], $zoom['ves'], count($zoom['guides'])])->toBe([4, 800, 1])
             ->and($r['held'])->toBe([['order_id' => 105, 'order' => '#105', 'company' => 'MRW', 'day' => '2026-12-23', 'reading' => false,
-                'text' => 'La guía no muestra un precio que se pueda leer.', 'profit_usd' => 5, 'guide_number' => '5550105', 'apart' => false, 'skip' => null]]);
+                'text' => 'La guía no muestra un precio que se pueda leer.', 'profit_usd' => 5, 'guide_number' => '5550105', 'apart' => false, 'skip' => null, 'not_ours' => false]]);
     });
 
     it('desde bolívares: un solo movimiento, con su texto desde que nace, y ningún gasto', function () {
@@ -679,7 +679,7 @@ function soloElegir(?int $cuenta, array $aparte = [], string $company = 'MRW', ?
         $ve = pagoVer();
         $vistas = collect($ve['groups'])->where('company', $company)->flatMap(fn ($g) => array_column($g['guides'], 'order_id'))
             ->merge(collect($ve['apart'])->where('company', $company)->pluck('order_id'))
-            ->merge(collect($ve['held'])->whereIn('company', [$company, null])->pluck('order_id'))->values()->all();
+            ->merge(collect($ve['held'])->where('not_ours', false)->whereIn('company', [$company, null])->pluck('order_id'))->values()->all();
     }
 
     return test()->putJson('/api/finance/courier-payments/auto', ['company' => $company, 'financial_account_id' => $cuenta, 'order_ids' => $vistas, 'apart_ids' => $aparte, 'again_ids' => $otraVez]);
@@ -986,6 +986,8 @@ describe('se registra solo', function () {
         soloElegir($this->banesco)->assertOk();
         soloMadrugada();
         $this->postJson('/api/finance/courier-payments/' . CourierPayment::sole()->id . '/void', ['reason' => 'Lo pagué de otra'])->assertOk();
+        pagoFoto(\App\Models\Order::find(102)); // su foto nueva se está leyendo: sigue anulada
+        expect(pagoDetenida(102)['skip'])->toBe('Se anuló su pago.');
         soloElegir($this->caja)->assertOk();
         soloMadrugada('2026-12-25 03:05:00');
         expect(soloVivos())->toBe([])->and(soloGuia(101)['skip'])->toBe('Se anuló su pago.');
@@ -1028,6 +1030,37 @@ describe('se registra solo', function () {
             ->and(soloGuia(101)['why'])->toBe('Dijiste que su guía anterior (5550101) la pagaste aparte: revisa que este monto no la traiga también.');
     });
 
+    it('la desmarcó antes de que se leyera y después llega otra guía: no se esconde', function () {
+        $o = pagoPedido(101, null); // se está leyendo
+        soloElegir($this->banesco, [101])->assertOk();
+        pagoLee($o, pagoBs(1300, '5550101'));
+        expect(pagoVer()['apart'])->toHaveCount(1);
+        Carbon::setTestNow('2026-12-24 10:00:00');
+        pagoFoto($o, pagoBs(1000, '5550199'));
+        pagoCorregir(101, 2300, 'VES');
+        expect(pagoVer()['apart'])->toBe([])->and(soloGuia(101)['why'])->toContain('(5550101) la pagaste aparte');
+        Carbon::setTestNow('2026-12-24 11:00:00');
+        pagoFoto($o, ['numero_guia' => null] + pagoBs(1000, '5550199')); // una foto peor de la segunda: el aviso sigue
+        pagoCorregir(101, 2300, 'VES');
+        expect(pagoVer()['apart'])->toBe([])->and(soloGuia(101)['why'])->toContain('(5550101) la pagaste aparte');
+        soloMadrugada('2026-12-26 03:05:00');
+        expect(soloVivos())->toBe([]);
+    });
+
+    it('anulada mientras otra foto estaba por revisar: corregida a lo mismo que se pagó, no vuelve', function (array $foto) {
+        $o = pagoPedido(101, pagoBs(1300, '5550101'));
+        soloElegir($this->banesco)->assertOk();
+        soloMadrugada();
+        Carbon::setTestNow('2026-12-24 10:00:00');
+        pagoFoto($o, $foto);
+        $this->postJson('/api/finance/courier-payments/' . CourierPayment::sole()->id . '/void', ['reason' => 'x'])->assertOk();
+        Carbon::setTestNow('2026-12-24 11:00:00');
+        pagoFoto($o, pagoBs(1300, '5550101'));
+        pagoCorregir(101, 1300, 'VES');
+        soloMadrugada('2026-12-25 03:05:00');
+        expect(soloVivos())->toBe([])->and(pagoSaldo())->toBe(10000.0);
+    })->with(['monto dudoso' => [['confianza_campos' => ['monto' => 'baja']] + pagoBs(1800, '5550101')], 'otra guía' => [pagoBs(900, '5550199')]]);
+
     it('sin número de guía no sale sola', function () {
         pagoPedido(101, pagoBs(1300, '5550101'));
         pagoPedido(107, ['numero_guia' => null] + pagoBs(1300, '5550101'));
@@ -1054,7 +1087,7 @@ describe('se registra solo', function () {
         DB::table('financial_accounts')->where('id', $this->banesco)->update(['is_active' => false]);
         Carbon::setTestNow('2026-12-24 10:00:00');
         pagoCorregir(101, 1400, 'VES');
-        expect(pagoVer()['changed'][0])->toMatchArray(['alone' => false, 'note' => 'Su cuenta ya no sirve: actívala en «Cuentas de la empresa» o anula el pago.'])
+        expect(pagoVer()['changed'][0])->toMatchArray(['alone' => false, 'note' => 'La cuenta Banesco está inactiva: actívala o anula el pago.'])
             ->and(soloMadrugada('2026-12-25 03:05:00'))->toContain('Nada por registrar');
     });
 
