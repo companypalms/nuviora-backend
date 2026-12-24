@@ -145,7 +145,7 @@ class DayBoard
         });
         $day = CarbonImmutable::parse($to);
         $there = collect($this->calendar->range($day, $day, $now, true)['days'][$to] ?? [])->first(fn ($i) => $i['item_key'] === $itemKey && $i['due_date'] !== $due);
-        $this->stop($there === null ? [] : ['to' => 'Ese día ya sale esta misma tarea. Si hoy no la vas a hacer, toca «Descartar hoy».']);
+        $this->stop($there === null ? [] : ['to' => 'Ese día ya sale esta misma tarea. Si no la vas a hacer, toca «Descartar».']);
 
         $undo = $this->remember([$itemKey], $by);
         DB::transaction(function () use ($note, $itemKey, $due, $to, $by) {
@@ -343,6 +343,9 @@ class DayBoard
             $said[] = DayPlan::PRIORITIES[$patch['priority']] . "{$when}.";
         } else {
             $said[] = 'Alarma guardada' . $when . '.';
+        }
+        if (array_key_exists('start', $patch) && isset($patch['priority'])) {
+            $said[] = 'Va en ' . DayPlan::PRIORITIES[$patch['priority']] . '.';
         }
         if ($n = count($placed['pushed'] ?? [])) {
             $said[] = $n === 1 ? "Corrí «{$placed['pushed'][0]}»." : "Corrí {$n} que chocaban.";
