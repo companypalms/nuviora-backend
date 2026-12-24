@@ -113,7 +113,7 @@ class CalendarMarkTool extends ChangeTool
         $date = $day->toDateString();
         $hits = [];
         $reach = Schedule::reach(Holidays::dates());
-        foreach ($this->calendar->range($day->subDays($reach), $day->addDays($reach), $now)['days'] as $items) {
+        foreach ($this->calendar->range($day->subDays($reach), $day->addDays($reach), $now, true)['days'] as $items) {
             foreach ($items as $item) {
                 if ($item['due_date'] === $date || $item['date'] === $date) {
                     $hits[$item['item_key'] . '|' . $item['due_date']] = $item;

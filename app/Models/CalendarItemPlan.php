@@ -10,10 +10,11 @@ use Illuminate\Database\Eloquent\Model;
  */
 class CalendarItemPlan extends Model
 {
-    protected $fillable = ['item_key', 'priority', 'minutes', 'rank', 'updated_by'];
+    protected $fillable = ['item_key', 'priority', 'minutes', 'rank', 'keep_late', 'updated_by'];
 
     protected $casts = [
         'minutes' => 'integer',
         'rank' => 'integer',
+        'keep_late' => 'boolean', // 24/12/2026: atrasada (o a su hora) se queda en su prioridad
     ];
 }

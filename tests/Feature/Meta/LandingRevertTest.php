@@ -44,7 +44,10 @@ function revertHoy(?string $at = null): ?array
         test()->travelTo(CarbonImmutable::parse($at));
     }
 
-    return collect(app(Calendar::class)->today(CarbonImmutable::now(), true)['items'])->firstWhere('item_key', 'rule:landing_revert');
+    // 24/12/2026: va adentro de «Decisiones de hoy»
+    $items = collect(app(Calendar::class)->today(CarbonImmutable::now(), true)['items']);
+
+    return $items->concat($items->flatMap(fn (array $i) => $i['children'] ?? []))->firstWhere('item_key', 'rule:landing_revert');
 }
 
 function revertMarca(string $status, string $at): void

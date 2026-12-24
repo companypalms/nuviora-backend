@@ -1127,6 +1127,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/item-plan', [\App\Http\Controllers\CalendarController::class, 'savePlan']);
         Route::put('/order', [\App\Http\Controllers\CalendarController::class, 'reorder']);
         Route::delete('/order', [\App\Http\Controllers\CalendarController::class, 'resetOrder']);
+        // 24/12/2026: la prioridad libre (pasar algo de Urgente a Normal, solo hoy o siempre) y la frase en grande
+        Route::put('/move', [\App\Http\Controllers\CalendarController::class, 'move']);
+        Route::post('/move/undo', [\App\Http\Controllers\CalendarController::class, 'undoMove']);
+        Route::put('/phrase', [\App\Http\Controllers\CalendarController::class, 'savePhrase']);
         // .108: el reloj de cada tarea (empezar, pausar, +5 min, más tarde; "Hecho" es /marks)
         Route::post('/timer/{action}', [\App\Http\Controllers\CalendarController::class, 'timer'])->whereIn('action', ['start', 'pause', 'extend', 'later']);
         // .108 "Tu hora": la zona de las horas del calendario del dueño (lo demás del sistema sigue en la de Venezuela)
