@@ -39,6 +39,8 @@ final class Announcements
         'novedades-230' => ['Agencia'],
         // .231: lo de la S6 y la S7 explicado a las agencias («Mis motorizados» con su nombre y «Sin devolver, no sale»)
         'novedades-231' => ['Agencia'],
+        // .314: «Está buena» o «Está mala» en cada pieza que vuelve, y las malas se las lleva el chofer
+        'novedades-314' => ['Agencia'],
         // La checklist antes de entregar (PLAN-CALIDAD-DE-CREATIVOS, paso 4): una para cada rol, porque les cambia distinto
         'novedades-276-editor' => [EditorRules::EDITOR],
         'novedades-276-lider' => [EditorRules::LEADER],

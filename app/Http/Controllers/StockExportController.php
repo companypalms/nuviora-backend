@@ -33,6 +33,7 @@ class StockExportController extends Controller
         $this->authorizeAdmin();
 
         $inventories = Inventory::with(['product', 'warehouse'])
+            ->whereNotIn('warehouse_id', \App\Models\Warehouse::badPlace()) // lo que se va a botar no se repone
             ->get();
 
         // Load all lead times indexed by "product_id-warehouse_id"

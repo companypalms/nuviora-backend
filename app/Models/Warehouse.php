@@ -103,9 +103,9 @@ class Warehouse extends Model
     }
 
     /** El sitio «Piezas malas» (Inventory\BadPieces): lo que está ahí no se vende ni cuenta como stock. Para usar en un whereNotIn. */
-    public static function badPlace(): \Closure
+    public static function badPlace(): \Closure|array
     {
-        return fn ($q) => $q->select('id')->from('warehouses')->where('code', \App\Services\Inventory\BadPieces::WAREHOUSE_CODE);
+        return !\App\Services\Inventory\BadPieces::ready() ? [] : fn ($q) => $q->select('id')->from('warehouses')->where('code', \App\Services\Inventory\BadPieces::WAREHOUSE_CODE);
     }
 
     public function isTransit(): bool

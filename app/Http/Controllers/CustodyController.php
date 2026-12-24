@@ -520,7 +520,7 @@ class CustodyController extends Controller
         // Revisión de la P1S2 (trampa 6c): tampoco lo que decide el dueño (sus decisiones, la que tomó, lo que debe el motorizado
         // con lo apartado) ni la foto repetida: la agencia no lo usa y es información de más
         return $this->isAdmin() ? $pieces : array_map(fn (array $p) => array_diff_key($p, array_flip(['value', 'sale_value', 'unit_cost',
-            'decisions', 'decision', 'owed', 'photo_repeated'])), $pieces);
+            'decisions', 'decision', 'owed', 'photo_repeated', 'driver_check'])), $pieces);
     }
 
     /** La pieza, si es de la agencia que pregunta (el dueño, cualquiera). */
