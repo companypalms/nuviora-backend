@@ -1422,6 +1422,21 @@ describe('Las entregas con archivo', function () {
                             ->and(CreativeBatchPiece::find(21)->bofu_state)->toBe('wrong')->and(Http::recorded()->count())->toBe($calls);
                     });
 
+                    it('creativos:probar-etapa dice qué ve y cuánto cuesta, sin guardar ni avisar nada', function () {
+                        foreach (['2026_12_24_210000_add_idea_and_funnel_to_creative_batch_pieces', '2026_12_24_220000_add_ai_stage_to_creative_pieces'] as $m) {
+                            (require database_path("migrations/{$m}.php"))->up();
+                        }
+                        $this->stage = ['value' => 'bofu', 'sure' => 0.9, 'from' => 1, 'to' => 3, 'evidence' => 'Solo habla del envío gratis'];
+                        DB::table('creative_batch_pieces')->where('id', 21)->update(['file_id' => ($this->send)(21)->id, 'funnel' => 'mofu']);
+                        app()->instance(PieceMeasurer::class, $this->measurer);
+                        $all = fn () => json_encode([DB::table('creative_batch_pieces')->get(), DB::table('creative_piece_checks')->get(), DB::table('creative_piece_alerts')->get()]);
+                        $before = $all();
+                        $this->artisan('creativos:probar-etapa', ['codigos' => ['C0457']])->expectsOutputToContain('dijeron MOFU · la IA ve BOFU (1 s): Solo habla del envío gratis')->expectsOutputToContain('No se guardó nada')->assertSuccessful();
+                        expect($all())->toBe($before);
+                        config(['services.openai.key' => null]);
+                        $this->artisan('creativos:probar-etapa')->assertFailed();
+                    });
+
                     it('una foto del producto que no se puede leer no deja al video sin mirar', function () {
                         $product = CreativeBatch::whereHas('pieces', fn ($q) => $q->whereKey(21))->value('product_id');
                         StoredFile::forceCreate(['kind' => 'photo', 'product_id' => $product, 'driver' => 'local', 'path' => 'productos/f.jpg', 'name' => 'f.jpg', 'mime' => 'image/jpeg', 'size' => 10, 'status' => 'ready']);
