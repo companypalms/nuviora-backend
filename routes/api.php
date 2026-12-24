@@ -1171,6 +1171,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
             Route::post('/skip', 'skip');
             Route::put('/goals', 'goals');
             Route::put('/said', 'said')->middleware('throttle:20,1');
+            Route::post('/voice', 'voice')->middleware('throttle:20,1');
             Route::put('/top', 'top')->middleware('throttle:20,1');
             Route::put('/answers', 'answers')->middleware('throttle:20,1');
             Route::put('/task', 'task');

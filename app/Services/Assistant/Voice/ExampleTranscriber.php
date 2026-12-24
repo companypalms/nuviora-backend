@@ -10,8 +10,12 @@ class ExampleTranscriber implements Transcriber
 {
     public const TEXT = '¿Cuánto vendimos esta semana?';
 
+    public function __construct(private string $text = self::TEXT)
+    {
+    }
+
     public function transcribe(string $path, string $format): string
     {
-        return self::TEXT;
+        return $this->text;
     }
 }

@@ -102,6 +102,21 @@ class Interviewer
         return $this->change($now, fn (CalendarInterview $row) => $row->step = $row->step === 'metas' ? 'todo' : $row->step);
     }
 
+    /** Los segundos de voz que lleva hoy (con la entrevista abierta). */
+    public function spoken(CarbonImmutable $now): int
+    {
+        return (int) ($this->opened($now)->usage[InterviewVoice::USAGE] ?? 0);
+    }
+
+    public function addSpoken(int $seconds, CarbonImmutable $now): void
+    {
+        $this->alone(function () use ($seconds, $now) {
+            $row = $this->opened($now);
+            $row->usage = [InterviewVoice::USAGE => (int) ($row->usage[InterviewVoice::USAGE] ?? 0) + $seconds] + ($row->usage ?? []);
+            $row->save();
+        });
+    }
+
     /** Paso 1: lo que tiene en la cabeza, separado en tareas. Vacío: hoy solo lo que ya está en su día. */
     public function said(string $said, CarbonImmutable $now): array
     {
@@ -270,6 +285,8 @@ class Interviewer
             'status' => $row->status ?? 'new',
             'step' => $row->step ?? 'todo',
             'ai' => $this->settings->interviewAi() && InterviewWriter::ready(),
+            // Si aquí se puede contestar hablando
+            'voice' => InterviewVoice::ready(),
             // Si la IA dijo qué suma, o lo marca él
             'judged' => ($data['judged'] ?? []) !== [],
             'notice' => $data['notice'] ?? null,
@@ -286,14 +303,22 @@ class Interviewer
         ];
     }
 
+    /** La de hoy, si se está contestando. */
+    private function opened(CarbonImmutable $now): CalendarInterview
+    {
+        $row = CalendarInterview::ofDay($now->toDateString());
+        if ($row === null || $row->status !== 'open') {
+            throw ValidationException::withMessages(['status' => $row?->status === 'done' ? 'Ya lo pusiste en tu día. Actualiza la página.' : 'Toca «Empezar» para hacer tu entrevista de hoy.']);
+        }
+
+        return $row;
+    }
+
     /** Cambia la entrevista de hoy y devuelve cómo quedó. */
     private function change(CarbonImmutable $now, callable $edit): array
     {
         return $this->alone(function () use ($now, $edit) {
-            $row = CalendarInterview::ofDay($now->toDateString());
-            if ($row === null || $row->status !== 'open') {
-                throw ValidationException::withMessages(['status' => $row?->status === 'done' ? 'Ya lo pusiste en tu día. Actualiza la página.' : 'Toca «Empezar» para hacer tu entrevista de hoy.']);
-            }
+            $row = $this->opened($now);
             $data = $row->data ?? [];
             $edit($row, $data);
             $row->data = $data;
@@ -315,6 +340,10 @@ class Interviewer
         $tasks = $answer['tasks'] ?? InterviewRules::split($said);
         if ($tasks === [] && $said !== '') {
             throw ValidationException::withMessages(['said' => 'Ahí no encontré ninguna tarea. Escribe qué quieres hacer, por ejemplo: «llamar al proveedor».']);
+        }
+        if (count($tasks) > InterviewRules::MAX_TASKS) {
+            $data['notice'] = 'Son muchas cosas para un día: tomé las primeras ' . InterviewRules::MAX_TASKS . '. Las demás anótalas aparte, con «Anotar».';
+            $tasks = array_slice($tasks, 0, InterviewRules::MAX_TASKS);
         }
         $before = collect($data['new'] ?? [])->keyBy(fn ($n) => InterviewRules::same($n['title']));
         $same = collect($open)->keyBy(fn ($i) => InterviewRules::same($i['title']));

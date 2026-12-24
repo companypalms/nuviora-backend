@@ -25,7 +25,8 @@ final class InterviewRules
 
     public const MAX_GOALS = 3;
 
-    public const MAX_SAID = 2000;
+    /** Cinco minutos hablando son unas 4.500 letras. */
+    public const MAX_SAID = 5000;
 
     /** Cuando nadie dijo cuánto toma. */
     public const MINUTES = 30;
@@ -52,7 +53,7 @@ final class InterviewRules
             }
         }
 
-        return array_slice(array_values($out), 0, self::MAX_TASKS);
+        return array_values($out);
     }
 
     /** Un título que se pueda guardar: en una línea, con mayúscula y sin punto al final (null: no sirve). */
