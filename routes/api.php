@@ -1128,6 +1128,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/item-plan', [\App\Http\Controllers\CalendarController::class, 'savePlan']);
         Route::put('/order', [\App\Http\Controllers\CalendarController::class, 'reorder']);
         Route::delete('/order', [\App\Http\Controllers\CalendarController::class, 'resetOrder']);
+        // 24/12/2026: la prioridad libre (pasar algo de Urgente a Normal, solo hoy o siempre) y la frase en grande
+        Route::put('/move', [\App\Http\Controllers\CalendarController::class, 'move']);
+        Route::post('/move/undo', [\App\Http\Controllers\CalendarController::class, 'undoMove']);
+        Route::put('/phrase', [\App\Http\Controllers\CalendarController::class, 'savePhrase']);
         // .108: el reloj de cada tarea (empezar, pausar, +5 min, más tarde; "Hecho" es /marks)
         Route::post('/timer/{action}', [\App\Http\Controllers\CalendarController::class, 'timer'])->whereIn('action', ['start', 'pause', 'extend', 'later']);
         // .108 "Tu hora": la zona de las horas del calendario del dueño (lo demás del sistema sigue en la de Venezuela)
@@ -1276,6 +1280,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         // «Pagado a MRW y Zoom»: lo que se pagó por las guías de cada día sale de la caja, y la ganancia no cambia
         Route::get('/courier-payments', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'index']);
         Route::post('/courier-payments', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'store']);
+        Route::put('/courier-payments/auto', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'auto']);
         Route::post('/courier-payments/{payment}/refresh', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'refresh'])->whereNumber('payment');
         Route::post('/courier-payments/{payment}/void', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'void'])->whereNumber('payment');
         Route::post('/recurring-expenses/{recurring}/payments', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPay']);

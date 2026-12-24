@@ -44,6 +44,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_10_29_300000_create_calendar_tables.php'))->up();
     (require database_path('migrations/2026_11_10_100000_add_repeat_days_to_calendar_notes.php'))->up();
     (require database_path('migrations/2026_11_06_100000_create_calendar_item_plans_table.php'))->up();
+    (require database_path('migrations/2026_12_24_150000_create_calendar_day_plans_table.php'))->up();
     (require database_path('migrations/2026_11_06_200000_create_calendar_timers_and_days_tables.php'))->up();
 
     // Los recordatorios del sistema apagados: aquí solo cuentan las notas y lo que se guarda
@@ -177,9 +178,9 @@ describe('Tu día: prioridad, minutos y orden', function () {
         Sanctum::actingAs(tuDiaRol('Admin'));
         $nota = tuDiaNota($this);
 
-        $this->putJson('/api/calendar/item-plan', ['items' => [['item_key' => "note:{$nota}", 'priority' => 'urgente', 'minutes' => 0]]])
+        $this->putJson('/api/calendar/item-plan', ['items' => [['item_key' => "note:{$nota}", 'priority' => 'media', 'minutes' => 0]]])
             ->assertStatus(422)->assertJsonPath('errors', [
-                'items.0.priority' => ['Elige la prioridad: alta, normal o baja.'],
+                'items.0.priority' => ['Elige la prioridad: urgente, alta, normal o baja.'],
                 'items.0.minutes' => ['Los minutos van de 1 a 240.'],
             ]);
         $this->putJson('/api/calendar/item-plan', ['items' => [['item_key' => 'rule:no_existe', 'minutes' => 5]]])

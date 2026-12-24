@@ -419,7 +419,7 @@ final class ReminderRules
     /**
      * Los ajustes guardados, completos: cada recordatorio encendido o apagado, y el día de la revisión semanal.
      *
-     * @return array<string, array{on: bool, weekday?: int}>
+     * @return array<string, array{on: bool, weekday?: int, apart?: bool}>
      */
     public static function normalizeSettings(mixed $saved): array
     {
@@ -428,6 +428,10 @@ final class ReminderRules
         foreach (array_keys(self::RULES) as $key) {
             $row = is_array($saved[$key] ?? null) ? $saved[$key] : [];
             $out[$key] = ['on' => array_key_exists('on', $row) ? (bool) $row['on'] : true];
+            // 24/12/2026: los que van dentro de otra línea («Decisiones de hoy»…) se pueden sacar a la suya (DayGroups)
+            if (isset(DayGroups::PARENTS[$key]) && ($row['apart'] ?? false)) {
+                $out[$key]['apart'] = true;
+            }
             if (isset(self::WEEKDAY_RULES[$key])) {
                 $weekday = (int) ($row['weekday'] ?? self::WEEKDAY_RULES[$key]);
                 $out[$key]['weekday'] = $weekday >= 1 && $weekday <= 6 ? $weekday : self::WEEKDAY_RULES[$key];
@@ -467,12 +471,14 @@ final class ReminderRules
     public static function pattern(string $key, array $settings): array
     {
         $rule = self::RULES[$key];
+        // 24/12/2026: lo que va dentro de «Revisar la semana pasada» sale su mismo día
+        $day = DayGroups::parentOf($key, $settings) === 'review_week' ? 'review_week' : $key;
 
         return [
             'repeat' => $rule['repeat'],
             'start' => '2020-01-01',
             'type' => $rule['type'],
-            'weekday' => isset(self::WEEKDAY_RULES[$key]) ? ($settings[$key]['weekday'] ?? self::WEEKDAY_RULES[$key]) : null,
+            'weekday' => isset(self::WEEKDAY_RULES[$key]) ? ($settings[$day]['weekday'] ?? self::WEEKDAY_RULES[$day]) : null,
             'day' => $rule['day'] ?? null,
         ];
     }
@@ -1198,8 +1204,10 @@ final class ReminderRules
             case 'inventory':
                 if ($isToday && isset($facts['inventory'])) {
                     $text = self::inventoryText($facts['inventory']);
-                    $out['auto_done'] = $text === null;
-                    $out['auto_note'] = $text === null ? 'Ningún producto en rojo ni en naranja.' : null;
+                    // 24/12/2026: solo pide algo si hay productos en rojo; lo que está en naranja se dice, pero no urge
+                    $red = (int) ($facts['inventory']['red'] ?? 0);
+                    $out['auto_done'] = $red === 0;
+                    $out['auto_note'] = $red === 0 ? ($text === null ? 'Ningún producto en rojo ni en naranja.' : 'Ningún producto en rojo. ' . $text) : null;
                     $out['details'] = $text ?? 'Ningún producto en rojo ni en naranja.';
                 } else {
                     $out['details'] = 'Mira los productos en rojo o en naranja y si hay que reabastecer.';

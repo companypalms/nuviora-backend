@@ -32,10 +32,16 @@ describe('Cuándo tocan', function () use ($on, $dates) {
     });
 
     it('el trabajo de los editores, los lunes; lo que aprendimos, los sábados (los dos se pueden mover)', function () use ($on, $dates) {
-        expect($dates('editors_week', $on, '2026-11-01', '2026-11-14'))->toBe(['2026-11-02', '2026-11-09'])
-            ->and($dates('learnings_week', $on, '2026-11-01', '2026-11-14'))->toBe(['2026-11-07', '2026-11-14']);
-        $moved = ReminderRules::normalizeSettings(['editors_week' => ['weekday' => 2]]);
-        expect($moved['editors_week'])->toBe(['on' => true, 'weekday' => 2])
+        // 24/12/2026: van dentro de «Revisar la semana pasada» y salen su día (el jueves)…
+        expect($dates('editors_week', $on, '2026-11-01', '2026-11-14'))->toBe(['2026-11-05', '2026-11-12'])
+            ->and($dates('learnings_week', $on, '2026-11-01', '2026-11-14'))->toBe(['2026-11-05', '2026-11-12']);
+        // …y sacados aparte, o con esa revisión apagada, el suyo
+        $apart = ReminderRules::normalizeSettings(['editors_week' => ['apart' => true], 'learnings_week' => ['apart' => true]]);
+        expect($dates('editors_week', $apart, '2026-11-01', '2026-11-14'))->toBe(['2026-11-02', '2026-11-09'])
+            ->and($dates('learnings_week', $apart, '2026-11-01', '2026-11-14'))->toBe(['2026-11-07', '2026-11-14'])
+            ->and($dates('editors_week', ReminderRules::normalizeSettings(['review_week' => ['on' => false]]), '2026-11-01', '2026-11-07'))->toBe(['2026-11-02']);
+        $moved = ReminderRules::normalizeSettings(['editors_week' => ['weekday' => 2, 'apart' => true]]);
+        expect($moved['editors_week'])->toBe(['on' => true, 'apart' => true, 'weekday' => 2])
             ->and($dates('editors_week', $moved, '2026-11-01', '2026-11-07'))->toBe(['2026-11-03']);
     });
 });

@@ -29,6 +29,7 @@ beforeEach(function () {
     Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
     (require database_path('migrations/2026_10_29_300000_create_calendar_tables.php'))->up();
     (require database_path('migrations/2026_11_06_100000_create_calendar_item_plans_table.php'))->up();
+    (require database_path('migrations/2026_12_24_150000_create_calendar_day_plans_table.php'))->up();
     (require database_path('migrations/2026_11_06_200000_create_calendar_timers_and_days_tables.php'))->up();
 
     Setting::set('calendar', ['started_on' => '2026-11-01', 'rules' => array_map(fn () => ['on' => true], ReminderRules::RULES)]);

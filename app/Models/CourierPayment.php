@@ -12,7 +12,7 @@ class CourierPayment extends Model
 {
     protected $fillable = [
         'company', 'guide_day', 'guides_count', 'amount', 'currency', 'rate', 'amount_usd', 'paid_at', 'financial_account_id', 'recorded_by',
-        'voided_at', 'void_reason', 'voided_by',
+        'voided_at', 'void_reason', 'voided_by', 'automatic',
     ];
 
     protected $casts = [
@@ -23,6 +23,7 @@ class CourierPayment extends Model
         'rate' => 'float',
         'amount_usd' => 'float',
         'voided_at' => 'datetime',
+        'automatic' => 'boolean', // lo registró el sistema (Services\Finance\CourierAutoPay)
     ];
 
     public function account()
