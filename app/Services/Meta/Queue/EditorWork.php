@@ -803,7 +803,7 @@ class EditorWork
         $stages = PieceStage::ready() && in_array($who['role'], [EditorRules::LEADER, EditorRules::ADMIN], true)
             ? CreativePieceCheck::whereIn('creative_batch_piece_id', $b->pieces->pluck('id'))->whereNotNull('ai_stage')->get()->keyBy('stored_file_id') : collect();
         // La alarma de la IA es de un archivo: en una entrega de antes, con otro, no sale
-        $alarm = $b->pieces->pluck('bofu_check_id', 'id');
+        [$alarm, $funnels] = [$b->pieces->pluck('bofu_check_id', 'id'), $b->pieces->pluck('funnel', 'id')];
         $bofuOf = fn (array $p) => ($bofu[$p['piece_id'] ?? 0] ?? null) !== null && ($alarm[$p['piece_id']] ?? null) !== null && $who['role'] !== EditorRules::EDITOR
             && (int) ($stages[(int) ($p['file_id'] ?? 0)] ?? null)?->id !== (int) $alarm[$p['piece_id']] ? null : ($bofu[$p['piece_id'] ?? 0] ?? null);
         $redone = $sent !== null && $b->deliveries->contains(fn (CreativeBatchDelivery $d) => $d->created_at > $b->sent_back_at);
@@ -826,7 +826,8 @@ class EditorWork
             'deliveries' => $b->deliveries->map(fn (CreativeBatchDelivery $d) => [
                 'id' => $d->id, 'version' => $d->label(), 'editor' => $d->editor ? self::name($d->editor) : null, 'delivered_at' => $d->created_at?->toIso8601String(),
                 'concept' => $d->concept, 'angle' => $d->angle, 'notes' => $d->notes,
-                'pieces' => array_map(fn ($p) => $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
+                // Si la IA vio una BOFU, vale lo que quedó después de que el líder contestó
+                'pieces' => array_map(fn ($p) => (($bofuOf($p)['ai'] ?? false) ? ['funnel' => $funnels[$p['piece_id']] ?? null] : []) + $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
                     'hook_reference' => $refs[$p['hook_reference_id'] ?? 0] ?? null,
                     'idea_references' => array_values(array_filter(array_map(fn ($id) => $refs[$id] ?? null, (array) ($p['idea_reference_ids'] ?? [])))),
                     'bofu' => $bofuOf($p), 'ai_stage' => PieceStage::show($stages[(int) ($p['file_id'] ?? 0)] ?? null),

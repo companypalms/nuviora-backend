@@ -73,7 +73,9 @@ final class PieceFunnel
         }
         $hidden = $p->bofu_state === null || ($role === EditorRules::EDITOR && self::fromAi($p) && in_array($p->bofu_state, ['pending', 'wrong'], true));
 
-        return ['funnel' => $p->funnel, 'bofu' => $hidden ? null : ['state' => $p->bofu_state, 'by' => $names[$p->bofu_by] ?? null, 'reason' => $p->bofu_reason, 'ai' => self::fromAi($p)]];
+        return ['funnel' => $p->funnel, 'bofu' => $hidden ? null : ['state' => $p->bofu_state, 'by' => $names[$p->bofu_by] ?? null, 'reason' => $p->bofu_reason, 'ai' => self::fromAi($p),
+            // El archivo del que se habla: con otro, ya no vale
+            'file_id' => self::fromAi($p) ? (int) CreativePieceCheck::whereKey($p->bofu_check_id)->value('stored_file_id') : null]];
     }
 
     /** ¿La hace un líder? Lo suyo lo decide él mismo. */
@@ -105,8 +107,8 @@ final class PieceFunnel
         $leader = EditorWork::who($actor)['role'] === EditorRules::LEADER;
         $ai = PieceStage::of($b, $p, $fileId);
         if ($ai?->ai_stage === 'bofu' && $ai->ai_stage_answer === 'yes' && $stage !== 'bofu') {
-            if (!$leader) {
-                $stage = 'bofu'; // su líder ya aceptó este archivo como BOFU: eso es
+            if (!$leader || self::fixed($b, $p)) {
+                $stage = 'bofu'; // el líder ya aceptó este archivo como BOFU: eso es
             } elseif ($p->funnel !== $stage) {
                 $ai->forceFill(['ai_stage_answer' => null, 'ai_stage_by' => null, 'ai_stage_at' => null])->save(); // cambió de idea: se le pregunta otra vez
             }
@@ -152,8 +154,8 @@ final class PieceFunnel
     /** Subió otro archivo: lo que la IA vio en el de antes, y lo que se contestó, ya no vale. Una BOFU aceptada sigue aceptada. */
     public static function replaced(CreativeBatchPiece $piece): void
     {
-        if (PieceStage::ready() && self::fromAi($piece) && $piece->bofu_state !== 'accepted') {
-            $piece->forceFill(self::NOTHING + self::check(null))->save();
+        if (PieceStage::ready() && self::fromAi($piece)) {
+            $piece->forceFill(($piece->bofu_state === 'accepted' ? [] : self::NOTHING) + self::check(null))->save();
         }
     }
 

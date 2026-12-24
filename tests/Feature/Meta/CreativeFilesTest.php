@@ -1993,6 +1993,29 @@ describe('Las entregas con archivo', function () {
                             ->and(array_column(PieceFailures::outcomes(10), 'state'))->not->toContain('dirty');
                     });
 
+                    it('aceptada, sigue aceptada con otro archivo; y el líder ve lo que quedó después de contestar', function () {
+                        ($this->two)();
+                        ($this->sees)('bofu');
+                        ($this->say)(['accept' => true])->assertOk();
+                        expect(($this->shown)())->funnel->toBe('bofu')->and(($this->shown)()['bofu'])->toMatchArray(['state' => 'accepted', 'ai' => true, 'file_id' => $this->files[21]->id]);
+                        ($this->back)();
+                        $this->files[21] = ($this->send)(21, 10, 'video/mp4', 'nuevo');
+                        expect(($this->piece)())->funnel->toBe('bofu')->bofu_state->toBe('accepted')->bofu_check_id->toBeNull();
+                        ($this->sees)('bofu');
+                        expect(PieceFunnel::waiting())->toBe([])->and(($this->told)('bofu_ask', 12))->toHaveCount(1);
+                    });
+
+                    it('en lo suyo, arriba del embudo, su «Sí, es BOFU» no se pierde al guardar', function () {
+                        DB::table('creative_batches')->where('id', 1)->update(['kind' => 'top_funnel', 'editor_id' => 12]);
+                        foreach ([21, 22] as $id) {
+                            $this->files[$id] = ($this->send)($id, 12);
+                        }
+                        ($this->sees)('bofu');
+                        ($this->say)(['accept' => true])->assertOk();
+                        ($this->two)([], 12);
+                        expect(CreativeBatch::find(1)->status)->toBe('bank')->and(($this->piece)())->funnel->toBe('bofu')->bofu_state->toBe('accepted');
+                    });
+
                     it('una vieja que terminó de mirarse tarde no dice nada del archivo nuevo', function () {
                         ($this->mark)('mofu');
                         $old = $this->files[21]->id;
