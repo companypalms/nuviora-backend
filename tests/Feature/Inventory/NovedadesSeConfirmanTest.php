@@ -201,9 +201,9 @@ describe('S1: las novedades y los reprogramados abren «Por confirmar» sin move
 
         // 16:00: el motorizado vuelve y la agencia toca «Llegó»
         s1Hora('2026-12-07 16:00:00');
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $c->id, 'qty' => 1]]])->assertOk()
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $c->id, 'qty' => 1, 'condition' => 'good']]])->assertOk()
             ->assertJsonPath('message', 'Listo: la pieza está en la bodega, apartada para su pedido.');
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $c->id, 'qty' => 1, 'damaged' => true]]])->assertStatus(422);
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $c->id, 'qty' => 1, 'condition' => 'bad']]])->assertStatus(422);
         $c->refresh();
         expect($c->status)->toBe('returned')->and((int) $c->confirmed_by)->toBe(4)->and($c->confirmed_at->format('H:i'))->toBe('16:00')
             ->and(s1Stock())->toBe([19, 0])->and(s1Apartadas(1))->toBe(1)
@@ -417,7 +417,7 @@ describe('S1: la barra de la agencia y «Piezas en la calle»', function () {
         Sanctum::actingAs(User::find(4));
         $pieces = $this->getJson('/api/custody/morning')->assertOk()->json('data.pieces');
         expect($pieces)->toHaveCount(1)->and($pieces[0]['kind'])->toBe('street_hold');
-        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $pieces[0]['id'], 'arrived' => true]]])->assertOk();
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $pieces[0]['id'], 'arrived' => true, 'condition' => 'good']]])->assertOk();
         expect(s1Caso(1)->status)->toBe('returned')->and(s1Stock())->toBe([19, 0])->and(s1Apartadas(1))->toBe(1);
     });
 

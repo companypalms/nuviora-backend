@@ -125,7 +125,7 @@ class Product extends Model
      */
     public function getStockAttribute(): int
     {
-        return \App\Models\Inventory::where('product_id', $this->id)->sum('quantity');
+        return \App\Models\Inventory::where('product_id', $this->id)->whereNotIn('warehouse_id', Warehouse::badPlace())->sum('quantity');
     }
 
     /**

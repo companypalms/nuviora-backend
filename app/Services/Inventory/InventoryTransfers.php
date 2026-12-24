@@ -85,7 +85,10 @@ class InventoryTransfers
         if (in_array($transit, [$fromWarehouseId, $toWarehouseId], true)) {
             throw ValidationException::withMessages(['to_warehouse_id' => '"En tránsito" no es un origen ni un destino: es donde queda lo que va en camino.']);
         }
-        foreach ([$fromWarehouseId, $toWarehouseId] as $id) {
+        if (BadPieces::isPlace($toWarehouseId)) {
+            throw ValidationException::withMessages(['to_warehouse_id' => 'A «Piezas malas» solo llega lo que revisa el chofer.']);
+        }
+        foreach (BadPieces::isPlace($fromWarehouseId) ? [$toWarehouseId] : [$fromWarehouseId, $toWarehouseId] as $id) {
             Warehouse::active()->findOrFail($id);
         }
         $merged = $this->mergeLines($lines);
@@ -252,6 +255,9 @@ class InventoryTransfers
             $before = $transfer->snapshot();
             if ($transfer->status === InventoryTransfer::IN_TRANSIT) {
                 $this->fromTransit($transfer, (int) $transfer->from_warehouse_id, 'Cancelado, vuelve a', 'receive_movement_id');
+                if (BadPieces::isPlace((int) $transfer->from_warehouse_id)) {
+                    app(BadPieces::class)->transferCancelled($transfer);
+                }
             }
             $transfer->update(['status' => InventoryTransfer::CANCELLED, 'cancelled_at' => now(), 'cancelled_by' => auth()->id(),
                 'cancel_reason' => mb_substr($reason, 0, 500)]);
@@ -298,7 +304,7 @@ class InventoryTransfers
         foreach ($rows as $t) {
             $from = (string) ($t->fromWarehouse?->name ?? "almacén {$t->from_warehouse_id}");
             $to = (string) ($t->toWarehouse?->name ?? "almacén {$t->to_warehouse_id}");
-            $fromOn = (bool) ($t->fromWarehouse?->is_active ?? false);
+            $fromOn = (bool) ($t->fromWarehouse?->is_active ?? false) || BadPieces::isPlace((int) $t->from_warehouse_id);
             $toOn = (bool) ($t->toWarehouse?->is_active ?? false);
             $transit = $t->status === InventoryTransfer::IN_TRANSIT;
             $purchase = $t->purchase_id ? ($purchases[$t->purchase_id] ?? null) : null;

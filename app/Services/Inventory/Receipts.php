@@ -75,6 +75,7 @@ class Receipts
         'purchase_diff' => ['counted', 'invoice'],
         'count_short' => ['found', 'lost', 'charge', 'wait'], // .205: lo que faltó en un conteo
         'pickup_short' => ['found', 'lost', 'charge', 'wait'], // .298: la agencia dice que le dio más piezas al chofer
+        BadPieces::KIND => ['found', 'lost', 'charge', 'wait'], // la pieza mala que el chofer no recibió, o que dice que está buena
     ];
 
     public const LABELS = [

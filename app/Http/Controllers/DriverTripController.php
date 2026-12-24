@@ -48,6 +48,15 @@ class DriverTripController extends Controller
         return ['trip' => $trip ? $this->trips->present($trip) : null, 'next_date' => $this->trips->nextDate((int) Auth::id()), 'call' => DriverTrips::call()];
     }
 
+    /** La foto que tomó la agencia de una pieza mala: solo las de su viaje. */
+    public function badPhoto(\App\Models\BadPiece $piece, \App\Services\Inventory\BadPieces $bad)
+    {
+        $trip = $this->trips->currentFor((int) Auth::id());
+        abort_unless($trip && collect($this->trips->present($trip)['bad'])->contains('id', (int) $piece->id), 403, 'Esa pieza no es de tu viaje.');
+
+        return $bad->photo($piece->custodyCase?->photo_path);
+    }
+
     // ── El dueño ──────────────────────────────────────────────────────────────────────────────────────────────────
 
     public function index(): JsonResponse
@@ -95,7 +104,7 @@ class DriverTripController extends Controller
         $onBoard = $this->trips->cancel($trip, $reason, (int) Auth::id());
 
         return response()->json(['status' => true, 'message' => $onBoard
-            ? "Viaje cancelado. El chofer todavía lleva {$onBoard} piezas: termínalas en «En camino»."
+            ? "Viaje cancelado. El chofer todavía lleva {$onBoard} piezas: termínalas en «En camino» (las malas, en «Piezas en la calle»)."
             : 'Viaje cancelado. Los traslados quedaron libres para otro viaje.']);
     }
 
@@ -148,6 +157,9 @@ class DriverTripController extends Controller
             'key' => 'nullable|string|max:60',
             'ago' => 'nullable|integer|min:0|max:2592000', // hace cuántos segundos lo tocó (sin internet, se manda después)
             'claimed' => 'nullable|boolean',
+            'piece' => 'nullable|integer',
+            'said' => ['nullable', Rule::in(['bad', 'good', 'missing'])],
+            'photo' => 'nullable|string|max:2100000', // data:image/…;base64 (1,5 MB)
         ]);
     }
 

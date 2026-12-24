@@ -427,7 +427,7 @@ it('(p) la pieza de un cambio por talla se lee «buena» en «Por recibir», y �
     expect(app(CustodyCases::class)->present($case->fresh())['restocks'])->toBeTrue();
 
     Sanctum::actingAs($this->agencia);
-    $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1]]])->assertOk()
+    $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'condition' => 'good']]])->assertOk()
         ->assertJsonPath('message', 'Listo: lo que llegó vuelve a la venta.');
     expect(cbStock(603))->toBe([7, 6]);
 
@@ -446,7 +446,7 @@ it('(p2) la de un cambio por defecto sigue «en revisión para el dueño» al ll
     expect(app(CustodyCases::class)->present($case->fresh())['restocks'])->toBeFalse();
 
     Sanctum::actingAs($this->agencia);
-    $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1]]])->assertOk()
+    $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'condition' => 'good']]])->assertOk()
         ->assertJsonPath('message', 'Llegó: queda en revisión para el dueño.');
 });
 
@@ -510,7 +510,7 @@ it('(q) un «Llegó» con la pieza de un cambio por talla y otra que queda en re
     DB::table('custody_cases')->whereIn('id', [$porTalla->id, $porDefecto->id])->update(['photo_path' => 'custody/foto.jpg', 'photo_at' => now()]);
 
     Sanctum::actingAs($this->agencia);
-    $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $porTalla->id, 'qty' => 1], ['case_id' => $porDefecto->id, 'qty' => 1, 'damaged' => $danada]]])
+    $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $porTalla->id, 'qty' => 1, 'condition' => 'good'], ['case_id' => $porDefecto->id, 'qty' => 1, 'condition' => $danada ? 'bad' : 'good']]])
         ->assertOk()->assertJsonPath('message', $mensaje);
     expect(cbStock(603))->toBe([7, 6]) // la 2XL del cambio por talla volvió a la venta
         ->and(cbStock(601))->toBe([3, 1]); // la M del cambio por defecto sigue en revisión
@@ -537,7 +537,7 @@ it('(q2) en una misma tarjeta (un cambio por talla al que la vendedora le sumó 
     DB::table('custody_cases')->whereIn('id', $cases->pluck('id'))->update(['photo_path' => 'custody/foto.jpg', 'photo_at' => now()]);
 
     Sanctum::actingAs($this->agencia);
-    $this->postJson('/api/custody/arrive', ['lines' => $cases->map(fn ($c) => ['case_id' => $c->id, 'qty' => 1])->values()->all()])->assertOk()
+    $this->postJson('/api/custody/arrive', ['lines' => $cases->map(fn ($c) => ['case_id' => $c->id, 'qty' => 1, 'condition' => 'good'])->values()->all()])->assertOk()
         ->assertJsonPath('message', 'Listo: lo del cambio por talla vuelve a la venta; lo demás del cambio queda en revisión para el dueño.');
     expect(cbStock(603))->toBe([7, 6]) // la 2XL volvió a la venta
         ->and(cbStock(null, 70)[1])->toBe(1); // el Releev sigue en revisión
@@ -567,13 +567,13 @@ it('(q3) un «Llegó» con una devolución buena y una dañada dice cada cosa (t
         cbEntregar(55529);
         $porTalla = CustodyCase::where('kind', 'exchange')->where('variant_id', 603)->firstOrFail();
         DB::table('custody_cases')->where('id', $porTalla->id)->update(['photo_path' => 'custody/foto.jpg', 'photo_at' => now()]);
-        $lines[] = ['case_id' => $porTalla->id, 'qty' => 1];
+        $lines[] = ['case_id' => $porTalla->id, 'qty' => 1, 'condition' => 'good'];
     }
     $devueltas = cbRechazado(55540, [601, 602]);
     expect($devueltas)->toHaveCount(2)->and(cbStock(601))->toBe([3, 1])->and(cbStock(602)[1])->toBe(1);
     $tallaL = cbStock(602); // con el cambio, la L que se llevó el cliente ya salió
     DB::table('custody_cases')->where('id', $devueltas[602]->id)->update(['photo_path' => 'custody/foto.jpg', 'photo_at' => now()]);
-    $lines = [['case_id' => $devueltas[601]->id, 'qty' => 1], ...$lines, ['case_id' => $devueltas[602]->id, 'qty' => 1, 'damaged' => true]];
+    $lines = [['case_id' => $devueltas[601]->id, 'qty' => 1, 'condition' => 'good'], ...$lines, ['case_id' => $devueltas[602]->id, 'qty' => 1, 'condition' => 'bad']];
 
     Sanctum::actingAs($this->agencia);
     $this->postJson('/api/custody/arrive', ['lines' => $lines])->assertOk()->assertJsonPath('message', $mensaje);
@@ -662,4 +662,106 @@ it('en un pedido normal la agencia no quita el upsell de la vendedora ni agrega 
     $this->deleteJson("/api/orders/{$pedido->id}/upsell/{$upsell}")->assertOk();
     expect(DB::table('order_products')->where('id', $upsell)->exists())->toBeFalse()
         ->and((float) DB::table('orders')->where('id', $pedido->id)->value('current_total_price'))->toBe(20.0);
+});
+
+// ── «¿La mercancía llegó buena o llegó mala?» (dueño, 24/12/2026; inventario › regla 122) ─────────────────────────────────────────
+
+/** Un pedido con la talla M que sale con Pedro y pasa a ese estado, con la foto ya subida. */
+function cbVuelve(int $id, string $estado, int $talla = 601): CustodyCase
+{
+    PedidosBase::pedidoEn('Asignar a agencia', ['id' => $id, 'name' => "#{$id}", 'agent_id' => 31, 'agency_id' => 4, 'warehouse_id' => 2]);
+    DB::table('order_products')->insert(['order_id' => $id, 'product_id' => 60, 'variant_id' => $talla, 'quantity' => 1, 'title' => 'Comprimax', 'size' => 'M']);
+    Order::find($id)->update(['status_id' => PedidosBase::estado('En ruta'), 'rider_name' => 'Pedro']);
+    Order::find($id)->update(['status_id' => PedidosBase::estado($estado)]);
+    $case = CustodyCase::where('order_id', $id)->firstOrFail();
+    $case->update(['photo_path' => 'custody/foto.jpg', 'photo_at' => now()]);
+
+    return $case;
+}
+
+/** Con la tabla de las piezas malas y, si se pide, la dirección del dueño. */
+function cbMalas(bool $direccion): void
+{
+    Schema::table('warehouses', function ($t) { // las columnas de verdad, que este esquema de prueba no tiene
+        foreach (['code', 'location', 'maps_url', 'latitude', 'longitude', 'warehouse_type_id', 'created_at', 'updated_at'] as $col) {
+            Schema::hasColumn('warehouses', $col) || $t->string($col)->nullable();
+        }
+    });
+    Schema::hasTable('warehouse_types') || Schema::create('warehouse_types', fn ($t) => $t->id());
+    Schema::hasTable('inventory_transfers') || Schema::create('inventory_transfers', fn ($t) => $t->id());
+    Schema::hasTable('inventory_audit_logs') || Schema::create('inventory_audit_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('user_id')->nullable(), $t->string('action'),
+        $t->string('entity_type'), $t->unsignedBigInteger('entity_id')->nullable(), $t->json('before')->nullable(), $t->json('after')->nullable(), $t->string('reason')->nullable(), $t->timestamp('created_at')->nullable()]);
+    DB::table('warehouses')->insertOrIgnore(['id' => 9, 'name' => 'En tránsito', 'code' => 'TRANSIT', 'is_active' => false]);
+    (require database_path('migrations/2026_12_24_120000_create_driver_trips_tables.php'))->up();
+    (require database_path('migrations/2026_12_26_130000_create_bad_pieces_table.php'))->up();
+    if ($direccion) {
+        app(\App\Services\Inventory\BadPieces::class)->setPlace('Valencia, la casa azul', null);
+    }
+}
+
+it('(r) sin decir si está buena o mala no se confirma nada, ni en «Por recibir» ni en la ventana de la mañana', function () {
+    Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(3)->format('Y-m-d H:i:s'));
+    $case = cbVuelve(55540, 'Rechazado');
+    $before = cbStock(601);
+    foreach ([$this->agencia, $this->admin] as $quien) {
+        Sanctum::actingAs($quien);
+        foreach ([[], ['damaged' => false], ['condition' => null], ['condition' => 'regular']] as $mal) {
+            $r = $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1] + $mal], 'note' => 'x'])->assertStatus(422);
+            expect($r->json('message'))->toStartWith('Di si cada pieza está buena o está mala.');
+        }
+    }
+    Sanctum::actingAs($this->agencia);
+    $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $case->id, 'arrived' => true]]])->assertStatus(422);
+    expect($case->fresh()->status)->toBe('pending')->and(cbStock(601))->toBe($before);
+    // «No llegó» no tiene nada que decir de cómo está
+    $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $case->id, 'arrived' => false, 'reason' => 'rider_has']]])->assertOk();
+});
+
+it('(s) la que estaba apartada para su pedido y llegó mala: pasa a revisión y el pedido toma otra, o queda en «Sin Stock»', function (bool $hayOtra) {
+    cbMalas(true);
+    Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(3)->format('Y-m-d H:i:s'));
+    $case = cbVuelve(55540, 'Novedades');
+    expect($case->kind)->toBe('street_hold');
+    if (!$hayOtra) { // las demás M se vendieron por otro lado
+        $n = cbStock(601)[0] - cbStock(601)[1];
+        DB::table('inventory_variants')->where('variant_id', 601)->where('warehouse_id', 2)->decrement('quantity', $n);
+        DB::table('inventories')->where('product_id', 60)->where('warehouse_id', 2)->decrement('quantity', $n);
+    }
+    [$total, $revision] = cbStock(601);
+    Sanctum::actingAs($this->agencia);
+    $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'condition' => 'bad']]])->assertOk()
+        ->assertJsonPath('message', 'Listo. Guárdala aparte: el chofer la revisa.' . ($hayOtra ? ' El pedido tomó otra pieza.' : ' No hay otra para su pedido: pasó a «Sin Stock».'));
+    $case->refresh();
+    $order = Order::with('status')->find(55540);
+    expect($case->kind)->toBe('return')->and($case->status)->toBe('missing')->and($case->damaged_at)->not->toBeNull()
+        ->and(cbStock(601))->toBe([$total + ($hayOtra ? 0 : 1), $revision + 1])
+        ->and($order->status->description)->toBe($hayOtra ? 'Novedades' : 'Sin Stock')
+        ->and((int) app(\App\Services\Inventory\OrderStock::class)->held($order)->sum('quantity'))->toBe($hayOtra ? 1 : 0)
+        ->and(\App\Models\BadPiece::where('state', 'waiting')->count())->toBe(1);
+    // el pedido ya tomó otra: no se deshace solo
+    $this->postJson('/api/custody/undo', ['case_ids' => [$case->id]])->assertStatus(422);
+})->with(['hay otra en el estante' => [true], 'no hay otra' => [false]]);
+
+it('(t) un cambio por defecto que la agencia dice que está bueno no vuelve a la venta: lo revisa el chofer; se deshace dentro del minuto', function () {
+    cbMalas(true);
+    Setting::set(CustodyCases::SETTING_SWITCH, now()->subDays(3)->format('Y-m-d H:i:s'));
+    Sanctum::actingAs($this->vendedora);
+    cbCambio($this, 55530, ['reason' => 'defecto'])->assertOk();
+    cbEntregar(55530);
+    $case = CustodyCase::where('kind', 'exchange')->firstOrFail();
+    $case->update(['photo_path' => 'custody/foto.jpg', 'photo_at' => now()]);
+    $before = cbStock(601);
+    Sanctum::actingAs($this->agencia);
+    $ok = fn (string $c) => $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'condition' => $c]]])->assertOk()
+        ->assertJsonPath('message', 'Listo. Guárdala aparte: el chofer la revisa.');
+    $ok('good');
+    expect(cbStock(601))->toBe($before)->and(\App\Models\BadPiece::sole()->agency_said)->toBe('good');
+    $this->postJson('/api/custody/undo', ['case_ids' => [$case->id]])->assertOk();
+    expect(\App\Models\BadPiece::count())->toBe(0);
+    $ok('bad');
+    expect(cbStock(601))->toBe($before)->and(\App\Models\BadPiece::sole()->agency_said)->toBe('bad')
+        ->and(app(CustodyCases::class)->needsOwner())->toHaveCount(0);
+    // el chofer ya la vio: la agencia no la deshace
+    \App\Models\BadPiece::sole()->update(['driver_said' => 'bad']);
+    $this->postJson('/api/custody/undo', ['case_ids' => [$case->id]])->assertStatus(422)->assertJsonPath('message', 'El chofer ya revisó esa pieza. Si fue un error, avísale al dueño.');
 });

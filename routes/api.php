@@ -316,6 +316,18 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::middleware('role:Chofer')->prefix('driver')->group(function () {
         Route::get('/trip', [\App\Http\Controllers\DriverTripController::class, 'mine']);
         Route::post('/act', [\App\Http\Controllers\DriverTripController::class, 'act']);
+        Route::get('/bad-pieces/{piece}/photo', [\App\Http\Controllers\DriverTripController::class, 'badPhoto'])->whereNumber('piece');
+    });
+    // La mercancía mala, para el dueño (inventario › regla 122)
+    Route::middleware('role:Admin')->prefix('bad-pieces')->group(function () {
+        Route::get('/', [\App\Http\Controllers\BadPieceController::class, 'index']);
+        Route::put('/place', [\App\Http\Controllers\BadPieceController::class, 'setPlace']);
+        Route::post('/discard', [\App\Http\Controllers\BadPieceController::class, 'discard']);
+        Route::post('/{piece}/take-over', [\App\Http\Controllers\BadPieceController::class, 'takeOver'])->whereNumber('piece');
+        Route::post('/{piece}/decide', [\App\Http\Controllers\BadPieceController::class, 'decide'])->whereNumber('piece');
+        Route::post('/trips/{trip}/received', [\App\Http\Controllers\BadPieceController::class, 'received'])->whereNumber('trip');
+        Route::get('/{piece}/photo/{who}', [\App\Http\Controllers\BadPieceController::class, 'photo'])->whereNumber('piece')->whereIn('who', ['agency', 'driver']);
+        Route::get('/stops/{stop}/photo', [\App\Http\Controllers\BadPieceController::class, 'dropPhoto'])->whereNumber('stop');
     });
     Route::middleware('role:Admin')->prefix('driver-trips')->group(function () {
         Route::get('/', [\App\Http\Controllers\DriverTripController::class, 'index']);

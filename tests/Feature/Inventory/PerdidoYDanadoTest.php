@@ -220,14 +220,14 @@ describe('S2: «Llegó dañada» pide una foto y lo decide el dueño', function 
         pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
         $case = pdCasoS2(1);
         Sanctum::actingAs(User::find(4));
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'damaged' => true]]])->assertStatus(422)
-            ->assertJson(['message' => 'Toma una foto de la pieza dañada antes de confirmarla.']);
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'condition' => 'bad']]])->assertStatus(422)
+            ->assertJson(['message' => 'Toma una foto de la pieza mala antes de confirmarla.']);
         expect(pdCasoS2(1)->status)->toBe('pending');
 
         pdFotoS2($this, $case->id)->assertOk();
         $case->refresh();
         expect($case->photo_path)->not->toBeNull()->and(Storage::disk('local')->exists($case->photo_path))->toBeTrue();
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'damaged' => true]]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $case->id, 'qty' => 1, 'condition' => 'bad']]])->assertOk();
 
         $case->refresh();
         expect($case->status)->toBe('missing')->and($case->damaged_at)->not->toBeNull()->and((int) $case->quantity_damaged)->toBe(1)
@@ -257,7 +257,7 @@ describe('S2: «Llegó dañada» pide una foto y lo decide el dueño', function 
         foreach ([1, 2, 3] as $id) {
             pdPedidoS2($id, ['Asignar a agencia', 'En ruta', 'Rechazado']);
             pdFotoS2($this, pdCasoS2($id)->id)->assertOk();
-            $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => pdCasoS2($id)->id, 'qty' => 1, 'damaged' => true]]])->assertOk();
+            $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => pdCasoS2($id)->id, 'qty' => 1, 'condition' => 'bad']]])->assertOk();
         }
         expect(pdStockS2())->toBe([20, 3]);
         Sanctum::actingAs(User::find(1));
@@ -276,7 +276,7 @@ describe('S2: «Llegó dañada» pide una foto y lo decide el dueño', function 
         pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
         expect(app(StockCounts::class)->expected(2)['50|0'])->toBe(19); // por devolver: no está en el estante
         pdFotoS2($this, pdCasoS2(1)->id)->assertOk();
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => pdCasoS2(1)->id, 'qty' => 1, 'damaged' => true]]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => pdCasoS2(1)->id, 'qty' => 1, 'condition' => 'bad']]])->assertOk();
         expect(app(StockCounts::class)->expected(2)['50|0'])->toBe(20); // ya llegó (dañada): sí está
     });
 
@@ -284,7 +284,7 @@ describe('S2: «Llegó dañada» pide una foto y lo decide el dueño', function 
         pdPedidoS2(1, ['Asignar a agencia', 'En ruta', 'Rechazado']);
         $id = pdCasoS2(1)->id;
         pdFotoS2($this, $id)->assertOk();
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $id, 'qty' => 1, 'damaged' => true]]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $id, 'qty' => 1, 'condition' => 'bad']]])->assertOk();
         $this->postJson('/api/custody/undo', ['case_ids' => [$id]])->assertOk();
         $case = pdCasoS2(1);
         expect($case->status)->toBe('pending')->and($case->damaged_at)->toBeNull()->and((int) $case->quantity_damaged)->toBe(0)
@@ -296,10 +296,10 @@ describe('S2: «Llegó dañada» pide una foto y lo decide el dueño', function 
         Carbon::setTestNow('2026-12-08 09:10:00');
         $id = pdCasoS2(1)->id;
         Sanctum::actingAs(User::find(4));
-        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $id, 'arrived' => true, 'damaged' => true]]])->assertStatus(422)
-            ->assertJsonPath("errors.{$id}", 'Toma una foto de la pieza dañada antes de confirmarla.');
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $id, 'arrived' => true, 'condition' => 'bad']]])->assertStatus(422)
+            ->assertJsonPath("errors.{$id}", 'Toma una foto de la pieza mala antes de confirmarla.');
         pdFotoS2($this, $id)->assertOk();
-        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $id, 'arrived' => true, 'damaged' => true]]])->assertOk();
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $id, 'arrived' => true, 'condition' => 'bad']]])->assertOk();
         expect(pdCasoS2(1)->status)->toBe('missing')->and(pdCasoS2(1)->damaged_at)->not->toBeNull();
     });
 
@@ -324,10 +324,10 @@ describe('S2: la pieza que se retira en un cambio', function () {
 
     it('su «Llegó» pide foto (se puede vender por fuera) y dice que queda en revisión para el dueño', function () {
         Sanctum::actingAs(User::find(4));
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $this->cambio->id, 'qty' => 1]]])->assertStatus(422)
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $this->cambio->id, 'qty' => 1, 'condition' => 'good']]])->assertStatus(422)
             ->assertJson(['message' => 'Toma una foto de la pieza que se retiró en el cambio antes de confirmarla.']);
         pdFotoS2($this, $this->cambio->id)->assertOk();
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $this->cambio->id, 'qty' => 1]]])->assertOk()
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $this->cambio->id, 'qty' => 1, 'condition' => 'good']]])->assertOk()
             ->assertJson(['message' => 'Llegó: queda en revisión para el dueño.']);
         expect($this->cambio->fresh()->status)->toBe('returned');
 
@@ -337,7 +337,7 @@ describe('S2: la pieza que se retira en un cambio', function () {
         app(OrderStock::class)->intakeDefective(Order::find(2));
         Sanctum::actingAs(User::find(1));
         $otro = CustodyCase::where('order_id', 2)->where('kind', 'exchange')->sole();
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $otro->id, 'qty' => 1]], 'note' => 'me la mostró por video'])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $otro->id, 'qty' => 1, 'condition' => 'good']], 'note' => 'me la mostró por video'])->assertOk();
     });
 
     it('«Revisar» no la puede poner a la venta antes de que llegue (inventario-21)', function () {
@@ -392,7 +392,7 @@ describe('S2: apagar «Por devolver» solo deja de abrir casos nuevos (inventari
 function pdDanadaS2($test, int $order): CustodyCase
 {
     pdFotoS2($test, pdCasoS2($order)->id)->assertOk();
-    $test->postJson('/api/custody/arrive', ['lines' => [['case_id' => pdCasoS2($order)->id, 'qty' => 1, 'damaged' => true]]])->assertOk();
+    $test->postJson('/api/custody/arrive', ['lines' => [['case_id' => pdCasoS2($order)->id, 'qty' => 1, 'condition' => 'bad']]])->assertOk();
 
     return pdCasoS2($order);
 }
@@ -424,12 +424,12 @@ describe('revisión de la P1S2: lo dañado y lo perdido', function () {
         $id = pdCasoS2(1)->id;
         Sanctum::actingAs(User::find(4));
         $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $id, 'arrived' => false, 'reason' => 'lost_street']]])->assertOk();
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $id, 'qty' => 1]]])->assertStatus(422)
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $id, 'qty' => 1, 'condition' => 'good']]])->assertStatus(422)
             ->assertJson(['message' => 'Esa pieza la decide el dueño.']);
         expect(pdCasoS2(1)->status)->toBe('missing')->and(pdStockS2())->toBe([20, 1]);
 
         Sanctum::actingAs(User::find(1));
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $id, 'qty' => 1]], 'note' => 'la trajo el motorizado'])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $id, 'qty' => 1, 'condition' => 'good']], 'note' => 'la trajo el motorizado'])->assertOk();
         expect(pdCasoS2(1)->status)->toBe('returned')->and(pdStockS2())->toBe([20, 0]);
     });
 
@@ -469,7 +469,7 @@ describe('revisión de la P1S2: lo dañado y lo perdido', function () {
         $this->post("/api/custody/cases/{$a}/photo", ['photo' => $foto()], ['Accept' => 'application/json'])->assertOk();
         $this->post("/api/custody/cases/{$b}/photo", ['photo' => $foto()], ['Accept' => 'application/json'])->assertOk();
         expect(collect(pdCasoS2(2)->events)->last()['kind'])->toBe('photo_repeated');
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $b, 'qty' => 1, 'damaged' => true]]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => $b, 'qty' => 1, 'condition' => 'bad']]])->assertOk();
         Sanctum::actingAs(User::find(1));
         $row = collect($this->getJson('/api/custody/overview')->json('data.to_decide'))->firstWhere('id', $b);
         expect($row['photo_repeated'])->toBeTrue();
@@ -508,10 +508,10 @@ describe('revisión de la P1S2: la pieza de un cambio en la ventana del día sig
         Carbon::setTestNow('2026-12-08 09:10:00');
         Sanctum::actingAs(User::find(4));
         expect(collect($this->getJson('/api/custody/morning')->assertOk()->json('data.pieces'))->pluck('id')->all())->toContain($cambio->id);
-        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $cambio->id, 'arrived' => true, 'damaged' => false]]])->assertStatus(422)
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $cambio->id, 'arrived' => true, 'condition' => 'good']]])->assertStatus(422)
             ->assertJsonPath("errors.{$cambio->id}", 'Toma una foto de la pieza que se retiró en el cambio antes de confirmarla.');
         pdFotoS2($this, $cambio->id)->assertOk();
-        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $cambio->id, 'arrived' => true, 'damaged' => false]]])->assertOk();
+        $this->postJson('/api/custody/answer', ['answers' => [['case_id' => $cambio->id, 'arrived' => true, 'condition' => 'good']]])->assertOk();
         expect($cambio->fresh()->status)->toBe('returned')->and($this->getJson('/api/custody/morning')->json('data.pieces'))->toBe([]);
     });
 });

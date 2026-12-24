@@ -434,6 +434,47 @@ class OrderStock
         });
     }
 
+    /**
+     * La pieza apartada de un pedido llegó mala (dueño, 24/12/2026): pasa a revisión y el pedido toma otra. Si no hay, queda en «Sin
+     * Stock». Uno programado para otro día no aparta: toma la suya cuando vuelva a salir.
+     *
+     * @return 'other'|'none'|null null: no le hacía falta otra
+     */
+    public function dropBad(Order $order, int $warehouseId, int $productId, ?int $variantId, int $qty): ?string
+    {
+        $status = Status::whereKey($order->status_id)->value('description');
+        $n = min($qty, max(0, (int) ($this->held($order)[$this->key($warehouseId, $productId, $variantId)]['quantity'] ?? 0)));
+        $op = ['warehouse_id' => $warehouseId, 'product_id' => $productId, 'variant_id' => $variantId, 'quantity' => $n];
+        if ($n > 0) {
+            $this->move($order, ['type' => 'in'] + $op, $status);
+        }
+        $this->intoReview($warehouseId, $productId, $variantId, $qty, "Llegó mala la pieza del pedido {$order->number_label}.");
+        if ($n === 0) {
+            app(\App\Services\InventoryService::class)->recheckStock($productId, $warehouseId, true);
+
+            return null;
+        }
+        if ($order->is_return || in_array($status, [...OrderStatus::RETURN_STATUSES, ...HoldRelease::NO_HOLD, OrderStatus::ENTREGADO, OrderStatus::SIN_STOCK], true)) {
+            return null;
+        }
+        $inv = $this->lockedInventory($warehouseId, $productId);
+        $free = (int) $inv->quantity - (int) $inv->defective_stock;
+        if ($variantId) {
+            $row = $this->variants->locked($warehouseId, $productId, $variantId);
+            $free = min($free, (int) $row->quantity - (int) $row->defective_stock);
+        }
+        if ($free >= $n) {
+            $this->move($order, ['type' => 'out'] + $op, $status);
+            $this->activity($order, 'Stock: la pieza llegó mala y quedó en revisión; el pedido tomó otra.');
+
+            return 'other';
+        }
+        $this->activity($order, 'Stock: la pieza llegó mala y quedó en revisión; no hay otra para este pedido.');
+        app(\App\Services\InventoryService::class)->outOfStock($order, $productId, $warehouseId);
+
+        return 'none';
+    }
+
     /** .202: qué pasó con el pedido, en palabras, para la tarjeta «Por devolver». */
     private function custodyWhy(Order $order, ?string $status): string
     {
