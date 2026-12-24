@@ -25,8 +25,12 @@ final class PieceCatalog
     /** La prueba de la referencia no era verdad (ReferenceProofs): no está en la checklist, sale al comprobarla. */
     public const ORIGIN = 'origen';
 
-    /** La etapa que el líder no aceptó (PieceFunnel): tampoco sale de la checklist ni pide archivo nuevo. */
+    /** La etapa que el líder no aceptó (PieceFunnel): tampoco sale de la checklist. Si la marcó el editor no pide archivo nuevo; si la vio la IA, sí. */
     public const STAGE = 'etapa';
+
+    public const STAGE_FILE = 'etapa_video';
+
+    public const STAGE_FILE_HELP = 'Así como está le habla a quien ya conoce el producto. Cámbialo para que atrape a quien todavía no se decide, y súbelo otra vez.';
 
     public const STAGE_HELP = 'Habla con quien todavía no se decide: elige TOFU o MOFU, y cambia lo que haga falta en el video.';
 

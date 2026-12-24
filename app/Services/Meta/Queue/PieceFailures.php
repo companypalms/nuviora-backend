@@ -216,7 +216,7 @@ final class PieceFailures
 
     /**
      * Las piezas que tienen que cambiar de archivo antes de volver a entregar: las devueltas en la última entrega. Si solo se tocó
-     * «Otra cosa», puede ser algo que no está en el archivo (el formato que eligió) y no se exige; la prueba de una referencia y la BOFU tampoco. Vale igual para lo que devolvió el
+     * «Otra cosa», puede ser algo que no está en el archivo (el formato que eligió) y no se exige; la prueba de una referencia y la BOFU que marcó el editor tampoco (la que vio la IA, sí). Vale igual para lo que devolvió el
      * dueño desde la banca, mientras nadie lo haya entregado otra vez.
      *
      * @return list<int>
@@ -224,7 +224,7 @@ final class PieceFailures
     public static function needFile(CreativeBatch $b, ?CreativeBatchDelivery $last): array
     {
         return $last !== null && ($last->review === 'returned' || self::sentBack($b, $last)) && self::ready() && PieceChecks::on()
-            ? CreativePieceFailure::where('delivery_id', $last->id)->whereNotIn('point', [PieceCatalog::OTHER, PieceCatalog::ORIGIN, PieceCatalog::STAGE])->distinct()->pluck('creative_batch_piece_id')->map(fn ($id) => (int) $id)->all() : [];
+            ? CreativePieceFailure::where('delivery_id', $last->id)->whereNotIn('point', [PieceCatalog::OTHER, PieceCatalog::ORIGIN])->where('ask', '!=', PieceCatalog::STAGE)->distinct()->pluck('creative_batch_piece_id')->map(fn ($id) => (int) $id)->all() : [];
     }
 
     /** ¿Esa entrega es la que el dueño devolvió desde la banca, y todavía no hay otra? */
@@ -260,7 +260,7 @@ final class PieceFailures
                 'new_file' => in_array($id, $need, true),
                 'items' => $g->map(fn (CreativePieceFailure $f) => ['ask' => $f->ask, 'text' => $f->ask === PieceCatalog::OTHER ? null : $f->text, 'note' => $f->note,
                     'marks' => (array) $f->marks, 'said' => $f->said, 'grave' => in_array($f->point, PieceCatalog::GRAVE, true), 'help' => match ($f->point) {
-                        PieceCatalog::ORIGIN => PieceCatalog::ORIGIN_HELP, PieceCatalog::STAGE => PieceCatalog::STAGE_HELP, default => $asks[$id][$f->ask]['help'] ?? null,
+                        PieceCatalog::ORIGIN => PieceCatalog::ORIGIN_HELP, PieceCatalog::STAGE => $f->ask === PieceCatalog::STAGE_FILE ? PieceCatalog::STAGE_FILE_HELP : PieceCatalog::STAGE_HELP, default => $asks[$id][$f->ask]['help'] ?? null,
                     }])->values()->all(),
             ])->values()->all(),
         ];

@@ -226,7 +226,9 @@ class DecisionSettings
         // La checklist antes de entregar (PLAN-CALIDAD-DE-CREATIVOS, paso 4). Apagada: se entrega sin ella
         'piece_checklist' => true,
         // Medir los videos, que los mire la IA, y que lo que dice la IA le llegue al editor (pasos 17, 19 y 20). Empiezan apagados: PieceWatch
-        'piece_measure' => false, 'piece_ai' => false, 'piece_ai_editor' => false];
+        'piece_measure' => false, 'piece_ai' => false, 'piece_ai_editor' => false,
+        // Que la IA diga además si cada archivo es TOFU, MOFU o BOFU, y le avise al líder de una BOFU (PieceStage). Apagado hasta probarlo
+        'piece_ai_stage' => false];
 
     public function get(): array
     {

@@ -43,6 +43,9 @@ class PieceReviewer
     /** Lo gastado en esta revisión. */
     public array $usage = ['usd' => 0.0, 'calls' => []];
 
+    /** Si vio que es TOFU, MOFU o BOFU (PieceStage); null: no se le preguntó o no está segura. */
+    public ?array $stage = null;
+
     /** Qué hacer con lo gastado después de cada llamada. */
     public ?\Closure $onSpent = null;
 
@@ -108,10 +111,12 @@ class PieceReviewer
      * Mira un archivo y devuelve sus avisos, listos para PieceWatch::record.
      *
      * @param string $path el archivo en este servidor
+     * @param ?bool $stage que diga además si es TOFU, MOFU o BOFU (sin decirlo, según su interruptor): queda en $this->stage
      * @return list<array{code: string, spans: list<array>, data: array, evidence: ?string}>
      */
-    public function review(CreativePieceCheck $check, string $path): array
+    public function review(CreativePieceCheck $check, string $path, ?bool $stage = null): array
     {
+        $stage ??= PieceStage::on();
         $b = CreativeBatch::with(['pieces', 'reference', 'persona', 'product'])->whereHas('pieces', fn ($q) => $q->whereKey($check->creative_batch_piece_id))->firstOrFail();
         $video = $check->kind === 'video';
         $about = $video ? $this->measurer->about($path) : ['seconds' => 0.0, 'sound' => false];
@@ -138,7 +143,12 @@ class PieceReviewer
             array_push($content, ['type' => 'input_text', 'text' => $video ? "Segundo {$s}:" : 'LA IMAGEN QUE HAY QUE REVISAR:'], self::image($img, $video ? 'image/jpeg' : (mime_content_type($path) ?: 'image/jpeg')));
         }
         $content[] = ['type' => 'input_text', 'text' => "LOS AVISOS QUE PUEDES DAR\n" . implode("\n", array_map(fn (string $c) => "{$c}: " . self::meaning($c, $asked), $codes))];
-        $answer = $this->ask($content, self::INSTRUCTIONS, 'revision_creativo', self::schema($codes), self::models()['eyes']);
+        if ($stage) {
+            // Nunca se le dice qué marcó quien la hizo: tiene que decidirlo sola
+            $content[] = ['type' => 'input_text', 'text' => PieceStage::QUESTION];
+        }
+        $answer = $this->ask($content, self::INSTRUCTIONS, 'revision_creativo', self::schema($codes, $stage), self::models()['eyes']);
+        $this->stage = $stage ? PieceStage::clean($answer['stage'] ?? null, $about['seconds']) : null;
         $found = $this->clean((array) ($answer['alerts'] ?? []), $codes, $about['seconds'], $asked);
 
         return $this->confirmed($found, $path, $about['seconds'], $asked, $photos, $voice);
@@ -215,12 +225,13 @@ T;
         ][$code];
     }
 
-    private static function schema(array $codes): array
+    private static function schema(array $codes, bool $stage): array
     {
         $num = ['type' => 'number'];
 
         return self::object(['alerts' => ['type' => 'array', 'items' => self::object(['code' => ['type' => 'string', 'enum' => $codes], 'from' => $num, 'to' => $num, 'sure' => $num, 'evidence' => ['type' => 'string'],
-            'part' => ['type' => ['string', 'null'], 'enum' => [...array_keys(PieceAlertCatalog::PARTS), null]]])]]);
+            'part' => ['type' => ['string', 'null'], 'enum' => [...array_keys(PieceAlertCatalog::PARTS), null]]])]]
+            + ($stage ? ['stage' => self::object(['value' => ['type' => ['string', 'null'], 'enum' => [...array_keys(PieceFunnel::STAGES), null]], 'sure' => $num, 'from' => $num, 'to' => $num, 'evidence' => ['type' => 'string']])] : []));
     }
 
     private static function object(array $properties): array
