@@ -20,6 +20,11 @@ use Carbon\CarbonInterface;
  * un rango de fechas"): todos los días (de lunes a sábado, y no se acumula, como las tareas de todos los días), los días de
  * la semana que marque cada 1 a 4 semanas (el domingo que marca él se queda el domingo), y cada 2 a 60 días.
  *
+ * 24/12/2026 (dueño: «de lunes a viernes, o los lunes, miércoles y viernes… mucha flexibilidad»): «el primer jueves» o «el
+ * último viernes» de cada mes ('monthly_weekday': repeat_days = el día, repeat_every = cuál, 5 = el último). Y lo que se hace
+ * cinco días o más por semana, todas las semanas, es rutina (isRoutine): como lo de todos los días, el feriado no sale (no se
+ * junta con la del día siguiente) y no se acumula.
+ *
  * Cada aparición tiene dos fechas: "due" es el día que le toca de verdad (con esa se tilda, así no cambia si cambia la
  * regla del domingo) y "date" es el día en que se muestra.
  *
@@ -45,8 +50,12 @@ final class Schedule
         'weekly' => 'Algunos días de la semana',
         'every_days' => 'Cada cierto número de días',
         'monthly' => 'Cada mes',
+        'monthly_weekday' => 'Cada mes, el primer lunes, el último viernes…',
         'twice_monthly' => 'El 15 y el último de cada mes',
     ];
+
+    /** Cuál del mes en 'monthly_weekday'. */
+    public const NTH = [1 => 'primer', 2 => 'segundo', 3 => 'tercer', 4 => 'cuarto', 5 => 'último'];
 
     /** Pago, tarea o revisión de números: cambia el color y la regla del domingo. */
     public const TYPES = ['payment' => 'Pago', 'task' => 'Tarea', 'review' => 'Revisión'];
@@ -86,9 +95,13 @@ final class Schedule
 
         $out = [];
         // .129: el domingo que marcó el dueño entre los días de la semana se queda el domingo: lo eligió él
-        $keepSunday = $repeat === 'weekly' && !empty($pattern['days']);
+        $keepSunday = in_array($repeat, ['weekly', 'monthly_weekday'], true) && !empty($pattern['days']);
+        $routine = self::isRoutine($pattern);
         foreach (self::dueDates($repeat, $pattern, $start, $lo, $hi, $holidays) as $due) {
-            $date = self::shift($due, $repeat, $pattern['type'], $holidays, $keepSunday);
+            if ($routine && in_array($due->toDateString(), $holidays, true)) {
+                continue;
+            }
+            $date = $routine ? $due : self::shift($due, $repeat, $pattern['type'], $holidays, $keepSunday);
             if ($date->gte($from) && $date->lte($to)) {
                 $out[] = ['date' => $date->toDateString(), 'due' => $due->toDateString(), 'moved' => !$date->eq($due)];
             }
@@ -138,6 +151,13 @@ final class Schedule
         return !$day->isSunday() && !in_array($day->toDateString(), $holidays, true);
     }
 
+    /** 24/12/2026: lo que se hace casi todos los días (cinco o más por semana, todas las semanas): la de hoy reemplaza a la de ayer. */
+    public static function isRoutine(array $pattern): bool
+    {
+        return $pattern['repeat'] === 'daily'
+            || ($pattern['repeat'] === 'weekly' && count($pattern['days'] ?? []) >= 5 && (int) ($pattern['every'] ?? 1) <= 1);
+    }
+
     /**
      * El estado de una aparición: hecha o descartada (si se marcó); si no, pendiente, o atrasada si su día ya pasó. Las
      * que no se acumulan (las de todos los días) quedan "missed": pasaron sin hacerse, pero ya no se piden.
@@ -182,6 +202,7 @@ final class Schedule
             'weekly' => self::weeklyLabel(($pattern['days'] ?? null) ?: [(int) ($pattern['weekday'] ?? $start->dayOfWeekIso)], (int) ($pattern['every'] ?? 1)),
             'every_days' => 'Cada ' . max(2, (int) ($pattern['every'] ?? 2)) . ' días, desde el ' . $start->format('d/m/Y'),
             'monthly' => self::monthlyLabel((int) ($pattern['day'] ?? $start->day)),
+            'monthly_weekday' => 'Cada mes, el ' . (self::NTH[(int) ($pattern['every'] ?? 1)] ?? 'primer') . ' ' . self::WEEKDAYS[(int) (($pattern['days'] ?? [])[0] ?? $start->dayOfWeekIso)],
             'twice_monthly' => 'El 15 y el último de cada mes',
             'daily' => 'De lunes a sábado',
             'all_days' => 'Todos los días, también el domingo',
@@ -271,6 +292,7 @@ final class Schedule
                 }
                 break;
             case 'monthly':
+            case 'monthly_weekday':
             case 'twice_monthly':
             case 'last_workday':
                 for ($m = $lo->startOfMonth(); $m->lte($hi); $m = $m->addMonthNoOverflow()) {
@@ -298,16 +320,30 @@ final class Schedule
 
         return match ($repeat) {
             'monthly' => [$month->addDays(min((int) ($pattern['day'] ?? $start->day), $month->daysInMonth) - 1)],
+            'monthly_weekday' => [self::nthWeekday($month, (int) ($pattern['every'] ?? 1), (int) (($pattern['days'] ?? [])[0] ?? $start->dayOfWeekIso))],
             'twice_monthly' => [$month->addDays(14), $last],
             'last_workday' => [$workday],
             default => [],
         };
     }
 
-    /** "Cada semana, los jueves", "Cada semana, los martes y jueves", "Cada 2 semanas, los lunes". */
+    /** El primer jueves de ese mes (5: el último). */
+    private static function nthWeekday(CarbonImmutable $month, int $nth, int $weekday): CarbonImmutable
+    {
+        $first = $month->addDays(($weekday - $month->dayOfWeekIso + 7) % 7);
+        $day = $first->addWeeks($nth - 1);
+
+        return $day->isSameMonth($month) ? $day : $first->addWeeks(3);
+    }
+
+    /** "Cada semana, los jueves", "Cada semana, los martes y jueves", "Cada 2 semanas, los lunes", "De lunes a viernes". */
     private static function weeklyLabel(array $weekdays, int $every): string
     {
         sort($weekdays);
+        $range = [5 => 'De lunes a viernes', 6 => 'De lunes a sábado', 7 => 'Todos los días, también el domingo'][count($weekdays)] ?? null;
+        if ($range !== null && $weekdays === range(1, count($weekdays))) {
+            return $range . ($every > 1 ? ", cada {$every} semanas" : '');
+        }
         $names = array_map(fn ($d) => self::plural(self::WEEKDAYS[(int) $d]), $weekdays);
         $list = count($names) > 1 ? implode(', ', array_slice($names, 0, -1)) . ' y ' . end($names) : $names[0];
 
