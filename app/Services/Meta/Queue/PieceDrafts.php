@@ -55,6 +55,7 @@ class PieceDrafts
         });
         if ($row !== null) {
             PieceWatch::start($row); // se mide y se mira aparte: nadie espera por esto
+            PiecePurpose::start($row);
         }
     }
 
@@ -97,6 +98,10 @@ class PieceDrafts
                 + (array_key_exists('points', $p) && PieceChecks::ready() ? ['points' => PieceChecks::clean($p['points'])] : [])
                 + (array_key_exists('look', $p) && PieceLook::on() ? PieceLook::clean($p['look']) : []));
         }
+        // Ya eligió de dónde sale: con eso se puede comprobar si cumple lo que se pidió
+        foreach ($rows->whereIn('creative_batch_piece_id', array_map(fn (array $p) => (int) $p['id'], $data['pieces'] ?? [])) as $row) {
+            PiecePurpose::start($row);
+        }
         if ($ids !== [] && $general = array_intersect_key($data, array_flip(self::BATCH_FIELDS))) {
             $change($ids[0], $general);
         }
@@ -138,6 +143,9 @@ class PieceDrafts
                     'idea_why' => $r['idea_why'] ?? null, 'idea_reference_ids' => $r['idea_reference_ids'] ?? []])])->save();
             if ($check !== null) {
                 PieceChecks::alert($row);
+            }
+            if ($row !== null) {
+                PiecePurpose::start($row);
             }
         }
     }

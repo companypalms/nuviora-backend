@@ -4,12 +4,14 @@ namespace App\Services\Meta\Queue;
 
 /**
  * Los avisos que salen solos de cada archivo (D13 de PLAN-CALIDAD-DE-CREATIVOS): lo que lee el editor y qué hacer. PHP puro. El texto es
- * fijo: la IA solo elige uno de esta lista, y nunca dice qué poner. "by": quién lo encuentra (measured: se mide; ai: lo mira la IA).
+ * fijo: la IA solo elige uno de esta lista, y nunca dice qué poner. "by": quién lo encuentra (measured: se mide; ai: lo mira la IA;
+ * purpose: la IA que comprueba lo que se pidió, PiecePurpose).
  */
 final class PieceAlertCatalog
 {
     /** @var array<string, array{point: string, by: string, level: string, text: string, do: string}> en el orden en que se muestran */
     public const ALL = [
+        'no_cumple' => ['point' => 'orden', 'by' => 'purpose', 'level' => 'grave', 'text' => 'No cumple lo que se pidió: {miss}', 'do' => 'Mira otra vez lo que se pidió y corrígelo.'],
         'producto_distinto' => ['point' => 'producto', 'by' => 'ai', 'level' => 'grave', 'text' => 'El producto se ve distinto al de las fotos', 'do' => 'Cambia esa toma por una con nuestro producto.'],
         'logo_ajeno' => ['point' => 'ajeno', 'by' => 'ai', 'level' => 'grave', 'text' => 'Se ve el logo o la marca de agua de otro', 'do' => 'Tápalo, recórtalo o cambia la toma.'],
         'texto_ajeno' => ['point' => 'ajeno', 'by' => 'ai', 'level' => 'grave', 'text' => 'Hay un texto o un subtítulo que no es nuestro', 'do' => 'Tápalo, recórtalo o cambia la toma.'],
@@ -48,6 +50,7 @@ final class PieceAlertCatalog
 
     /** El nombre corto de cada aviso, para la pantalla del dueño. */
     public const SHORT = [
+        'no_cumple' => 'No cumple lo que se pidió',
         'producto_distinto' => 'El producto es otro', 'logo_ajeno' => 'Logo de otro', 'texto_ajeno' => 'Texto que no es nuestro', 'monto' => 'Un monto de dinero', 'falta_aida' => 'Falta una parte de AIDA',
         'archivo_mal' => 'El archivo está mal', 'toma_larga' => 'Toma larga', 'hueco_voz' => 'Espacio sin voz', 'sin_voz' => 'Sin voz', 'pantalla_parada' => 'Pantalla negra o quieta', 'sin_musica' => 'Sin música',
         'voz_tapada' => 'La música tapa la voz', 'lo_que_no_es' => 'Dice lo que NO es', 'sin_subtitulos' => 'Faltan subtítulos', 'subtitulo_mal' => 'Subtítulo con error', 'hook_sin_cambio' => 'El hook no cambió',
@@ -65,6 +68,7 @@ final class PieceAlertCatalog
             '{n}' => $n($data['n'] ?? 0),
             '{max}' => $code === 'hueco_voz' && (float) ($data['max'] ?? 0.5) === 0.5 ? 'medio segundo' : $n($data['max'] ?? 3) . ($code === 'hueco_voz' ? ' segundos' : ''),
             '{what}' => implode('. ', array_intersect_key(self::FILE, array_flip((array) ($data['what'] ?? [])))) ?: 'El archivo puede no abrir bien',
+            '{miss}' => mb_strtolower(mb_substr($miss = implode('. ', (array) ($data['miss'] ?? [])) ?: 'algo no es lo del encargo', 0, 1)) . mb_substr($miss, 1),
             '{part}' => self::PARTS[$data['part'] ?? ''] ?? 'una parte',
             '{format}' => PieceOrder::styleName($data['format'] ?? null) ?? 'el formato que se pidió',
         ]);

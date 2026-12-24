@@ -1437,6 +1437,232 @@ describe('Las entregas con archivo', function () {
                         $this->artisan('creativos:probar-etapa')->assertFailed();
                     });
 
+                    describe('Si cumple lo que pedía su batch', function () {
+                        beforeEach(function () {
+                            foreach ([1, 2] as $_) {
+                                (require database_path('migrations/2026_12_26_100000_add_ai_purpose_to_creative_pieces.php'))->up(); // se puede correr dos veces
+                            }
+                            $this->points = []; // lo que contesta la primera mirada en cada punto; lo que no diga, cumple
+                            $this->strong = null; // y la segunda; null: lo mismo
+                            Http::swap(new \Illuminate\Http\Client\Factory());
+                            Http::fake(function ($r) {
+                                if (str_contains($r->url(), 'audio')) {
+                                    return Http::response(['text' => 'Hola mamá']);
+                                }
+                                $name = $r['text']['format']['name'];
+                                $say = fn (array $values) => ['points' => array_map(fn ($k) => ['key' => $k, 'value' => array_key_exists($k, $values) ? $values[$k] : 'yes', 'sure' => 0.9, 'from' => 1, 'to' => 2, 'evidence' => "Vio {$k}"],
+                                    $r['text']['format']['schema']['properties']['points']['items']['properties']['key']['enum'])];
+                                $data = match ($name) {
+                                    'lectura_creativo' => ['about' => 'Una faja para la playa', 'format' => 'UGC', 'scenes' => [['from' => 0, 'to' => 3, 'seen' => 'Una mujer en la playa', 'text' => '']], 'close' => 'Pide la tuya'],
+                                    'proposito_creativo' => $say($this->points),
+                                    'segundo_proposito_creativo' => $say($this->strong ?? $this->points),
+                                    'revision_creativo' => ['alerts' => [], 'stage' => null],
+                                };
+
+                                return Http::response(['model' => $r['model'], 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode($data)]]]], 'usage' => ['input_tokens' => 1000, 'output_tokens' => 0]]);
+                            });
+                            (new DecisionSettings())->save(['piece_ai_purpose' => true]);
+                            $this->store = function (string $path, string $mime = 'video/mp4') {
+                                $f = StoredFile::forceCreate(['kind' => 'reference', 'driver' => 'local', 'path' => $path, 'name' => 'r', 'mime' => $mime, 'size' => 10, 'status' => 'ready']);
+                                Storage::disk(\App\Services\Files\LocalStore::DISK)->put(\App\Services\Files\LocalStore::where($f), 'archivo');
+
+                                return $f->id;
+                            };
+                            DB::table('creative_references')->where('id', 7)->update(['file_id' => ($this->store)('referencias/7.mp4')]);
+                            $this->calls = fn () => Http::recorded()->map(fn ($x) => str_contains($x[0]->url(), 'audio') ? 'voz' : $x[0]['text']['format']['name'])->values()->all();
+                            $this->bodies = fn () => Http::recorded()->map(fn ($x) => json_encode($x[0]->data(), JSON_UNESCAPED_UNICODE))->implode("\n");
+                            $this->check = fn (int $fileId) => CreativePieceCheck::where('stored_file_id', $fileId)->first();
+                            $this->purpose = function (int $fileId) { // corre el trabajo que quedó en la fila
+                                $c = ($this->check)($fileId);
+                                (new \App\Jobs\JudgePiecePurpose($c->id, (string) ($c->ai_purpose_data['with'] ?? '')))->handle($this->measurer);
+
+                                return ($this->check)($fileId);
+                            };
+                            $this->two = fn (StoredFile $a, StoredFile $b) => ($this->hand)([($this->file)(21, $a), ($this->file)(22, $b)]);
+                            $this->shown = fn (string $role = 'Editor líder', int $id = 12) => ($this->fields)($role, $id)['deliveries'][0]['pieces'][0];
+                            $this->varies = function (string $test, ?int $file) { // una variación de C0458
+                                Schema::create('meta_creatives', fn ($t) => [$t->id(), $t->string('label')->nullable(), $t->string('creative_code')->nullable(), $t->string('tracking_id')->nullable(), $t->string('angle_code')->nullable(), $t->timestamps()]);
+                                DB::table('meta_creatives')->insert(['id' => 50, 'label' => 'Faja playa', 'creative_code' => 'C0458']);
+                                DB::table('creative_batches')->where('id', 1)->update(['kind' => 'iteration', 'reference_creative_id' => 50]);
+                                DB::table('creative_batch_pieces')->where('id', 21)->update(['test' => $test]);
+                                DB::table('creative_batch_pieces')->where('id', 22)->update(['file_id' => $file]);
+                            };
+                        });
+
+                        it('apagado no mira nada; encendido espera a que elija su referencia', function () {
+                            (new DecisionSettings())->save(['piece_ai_purpose' => false]);
+                            $a = ($this->send)(21);
+                            ($this->pick)(21, null);
+                            Queue::assertNotPushed(\App\Jobs\JudgePiecePurpose::class);
+                            (new DecisionSettings())->save(['piece_ai_purpose' => true]);
+                            $b = ($this->send)(22);
+                            Queue::assertNotPushed(\App\Jobs\JudgePiecePurpose::class);
+                            ($this->pick)(22, null);
+                            ($this->pick)(22, null); // guardar otra vez lo mismo no lo repite
+                            Queue::assertPushed(\App\Jobs\JudgePiecePurpose::class, 1);
+                            Queue::assertPushedOn('creatives-ai', \App\Jobs\JudgePiecePurpose::class);
+                            expect(($this->check)($b->id)->ai_purpose_status)->toBe('pending')->and(($this->check)($a->id)->ai_purpose_status)->toBeNull();
+                        });
+
+                        it('cumple: compara con la referencia completa, que se lee una sola vez, y lo ven el líder y el dueño, no el editor', function () {
+                            [$a, $b] = [($this->send)(21), ($this->send)(22, 10, 'video/mp4', 'otro')];
+                            ($this->pick)(21, null);
+                            ($this->pick)(22, null);
+                            $c = ($this->purpose)($a->id);
+                            expect($c)->ai_purpose_status->toBe('done')->ai_purpose->toBe('yes')->and(($this->calls)())->toBe(['voz', 'lectura_creativo', 'voz', 'proposito_creativo'])
+                                ->and(($this->bodies)())->toContain('Una mujer en la playa')->toContain('LA REFERENCIA, segundo 0')->toContain('llevarla a nuestro ángulo')->not->toContain('Lara')
+                                ->and(CreativePieceAlert::count())->toBe(0);
+                            ($this->purpose)($b->id);
+                            expect(array_slice(($this->calls)(), 4))->toBe(['voz', 'proposito_creativo']) // la referencia ya estaba leída
+                                ->and(PieceReviewer::month()['usd'])->toBeGreaterThan(0.4);
+                            expect(json_encode(($this->watch)()))->not->toContain('parecido')->not->toContain('Vio');
+                            ($this->two)($a, $b);
+                            expect(($this->shown)()['purpose'])->toMatchArray(['value' => 'yes', 'ask' => true, 'answer' => null, 'why' => []])
+                                ->and(array_column(($this->shown)()['purpose']['points'], 'text'))->toBe(['Sigue a su referencia', 'Ataca el ángulo de manera directa', 'Se entiende'])
+                                ->and(($this->shown)('Admin', 1)['purpose']['value'])->toBe('yes')->and(($this->shown)('Editor de video', 10)['purpose'])->toBeNull();
+                        });
+
+                        it('no cumple: lo confirma el modelo más fuerte, en prueba no frena nada, y quien revisa dice si acertó', function () {
+                            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                            ($this->pick)(21, null);
+                            $this->points = ['angulo' => 'no'];
+                            $c = ($this->purpose)($a->id);
+                            expect($c->ai_purpose)->toBe('no')->and(($this->calls)())->toContain('segundo_proposito_creativo')
+                                ->and(CreativePieceAlert::first())->code->toBe('no_cumple')->origin->toBe('purpose')->shown_to->toBe('leader')->level->toBe('grave');
+                            ($this->two)($a, $b);
+                            $p = ($this->shown)();
+                            expect($p['purpose'])->toMatchArray(['value' => 'no', 'ask' => true])->and($p['purpose']['points'][1])->toMatchArray(['ok' => false, 'text' => 'No ataca el ángulo de manera directa', 'from' => 1.0, 'evidence' => 'Vio angulo'])
+                                ->and($p['trial'])->toBe([])->and($p['alerts'])->toBe([]);
+                            Sanctum::actingAs(User::find(10));
+                            $this->postJson("/api/editor/piece-purpose/{$c->id}/judge", ['hit' => false])->assertForbidden();
+                            Sanctum::actingAs(User::find(12));
+                            $this->postJson("/api/editor/piece-purpose/{$c->id}/judge", ['hit' => false])->assertOk()->assertJson(['answer' => 'wrong']);
+                            expect(\App\Services\Meta\Queue\PiecePurpose::stats())->toMatchArray(['hits' => 0, 'wrong' => 1])->and(PieceWatch::judged())->toMatchArray(['ai' => 0, 'purpose' => 1])
+                                ->and(collect(PieceWatch::stats())->firstWhere('code', 'no_cumple'))->toMatchArray(['wrong' => 1, 'by' => 'purpose']);
+                            expect(($this->errors)(fn () => (new EditorWork())->review(CreativeBatch::find(1), User::find(12), true, null, [], [])))->toBe([]);
+                        });
+
+                        it('si el modelo más fuerte no está de acuerdo, no se dice que no cumple', function () {
+                            $a = ($this->send)(21);
+                            ($this->pick)(21, null);
+                            $this->points = ['angulo' => 'no'];
+                            $this->strong = [];
+                            expect(($this->purpose)($a->id)->ai_purpose)->toBe('yes');
+                            $b = ($this->send)(21, 10, 'video/mp4', 'otro');
+                            ($this->pick)(21, null);
+                            $this->strong = ['angulo' => null];
+                            expect(($this->purpose)($b->id)->ai_purpose)->toBe('unknown')->and(CreativePieceAlert::count())->toBe(0);
+                        });
+
+                        it('cuando el dueño lo enciende para todos: le sale al editor sin lo que escribió la IA, y el líder lo decide antes de aprobar', function () {
+                            expect(($this->errors)(fn () => PieceWatch::set('no_cumple', ['show' => 'all'])))->toHaveKey('show'); // faltan juzgados
+                            (new DecisionSettings())->save(['piece_ai_editor' => true]);
+                            ($this->show)('no_cumple');
+                            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                            ($this->pick)(21, null);
+                            expect(($this->watch)()['status'])->toBe('pending');
+                            $this->points = ['parecido' => 'no'];
+                            ($this->purpose)($a->id);
+                            $w = ($this->watch)();
+                            expect($w['alerts'][0]['text'])->toBe('No cumple lo que se pidió: no se parece a su referencia')->and(json_encode($w))->not->toContain('Vio parecido');
+                            CreativePieceAlert::query()->update(['editor_answer' => 'kept', 'editor_cause' => 'ai_wrong', 'editor_reason' => 'Sí se parece mucho']);
+                            ($this->two)($a, $b);
+                            $p = ($this->shown)();
+                            expect($p['purpose'])->toMatchArray(['value' => 'no', 'ask' => false])->and($p['alerts'][0])->toMatchArray(['grave' => true, 'code' => 'no_cumple']);
+                            $approve = fn (array $v) => ($this->errors)(fn () => (new EditorWork())->review(CreativeBatch::find(1), User::find(12), true, null, [], $v));
+                            expect($approve([]))->toHaveKey('verdicts')->and($approve([['alert_id' => $p['alerts'][0]['id'], 'verdict' => 'keep']]))->toBe([]);
+                        });
+
+                        it('la revisión de siempre no da por corregido lo del propósito, ni al revés', function () {
+                            (new DecisionSettings())->save(['piece_ai_editor' => true]);
+                            ($this->show)('no_cumple');
+                            $a = ($this->send)(21);
+                            ($this->pick)(21, null);
+                            $this->points = ['angulo' => 'no'];
+                            ($this->purpose)($a->id);
+                            ($this->watch)();
+                            $b = ($this->send)(21, 10, 'video/mp4', 'otro');
+                            ($this->look)($b->id);
+                            expect(CreativePieceAlert::first()->editor_answer)->toBeNull();
+                            ($this->pick)(21, null);
+                            $this->points = [];
+                            ($this->purpose)($b->id);
+                            expect(CreativePieceAlert::first()->editor_answer)->toBe('fixed');
+                        });
+
+                        it('cambió la referencia mientras se miraba: vale lo nuevo; y el mismo archivo no se paga dos veces', function () {
+                            $a = ($this->send)(21);
+                            ($this->pick)(21, null);
+                            $old = ($this->check)($a->id)->ai_purpose_data['with'];
+                            DB::table('creative_references')->insert(['id' => 8, 'number' => 8, 'file_id' => ($this->store)('referencias/8.mp4')]);
+                            $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => 21, 'style' => 'ugc', 'source' => 'reference', 'reference_id' => 8]]])->assertOk();
+                            (new \App\Jobs\JudgePiecePurpose(($this->check)($a->id)->id, $old))->handle($this->measurer);
+                            expect(($this->calls)())->toBe([])->and(($this->check)($a->id)->ai_purpose_status)->toBe('pending');
+                            expect(($this->purpose)($a->id)->ai_purpose)->toBe('yes');
+                            $n = count(($this->calls)());
+                            $again = ($this->send)(21);
+                            $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => 21, 'style' => 'ugc', 'source' => 'reference', 'reference_id' => 8]]])->assertOk();
+                            expect(($this->purpose)($again->id)->ai_purpose)->toBe('yes')->and(($this->calls)())->toHaveCount($n);
+                        });
+
+                        it('una variación se compara con el original; sin él, no se sabe y no se gasta', function () {
+                            $o = ($this->send)(22, 10, 'video/mp4', 'el original');
+                            ($this->varies)('hook', $o->id);
+                            $a = ($this->send)(21);
+                            Queue::assertNotPushed(\App\Jobs\JudgePiecePurpose::class); // falta de qué video sale el hook
+                            $pick = fn () => $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => 21, 'style' => 'ugc', 'hook_reference_id' => 7]]])->assertOk();
+                            $pick();
+                            $this->points = ['hook_otro' => 'no'];
+                            $c = ($this->purpose)($a->id);
+                            expect($c->ai_purpose)->toBe('no')->and(array_column($c->ai_purpose_data['points'], 'key'))->toBe(['hook_otro', 'hook_validado', 'resto_igual'])
+                                ->and(($this->bodies)())->toContain('EL ORIGINAL, escrito por alguien')->toContain('EL VIDEO VALIDADO');
+                            DB::table('creative_batch_pieces')->where('id', 22)->update(['file_id' => null]);
+                            DB::table('creative_batch_pieces')->where('id', 21)->update(['test' => 'middle']);
+                            $n = count(($this->calls)());
+                            $b = ($this->send)(21, 10, 'video/mp4', 'otro');
+                            $c = ($this->purpose)($b->id);
+                            expect($c->ai_purpose)->toBe('unknown')->and($c->ai_purpose_data['whys'])->toBe(['El original no está en el sistema.'])->and(($this->calls)())->toHaveCount($n);
+                        });
+
+                        it('una referencia que no abre, el tope del mes o la IA caída no frenan la entrega: no se pudo saber', function () {
+                            DB::table('creative_references')->where('id', 7)->update(['file_id' => null]);
+                            [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                            ($this->pick)(21, null);
+                            ($this->pick)(22, null);
+                            expect(($this->purpose)($a->id))->ai_purpose->toBe('unknown')->and(($this->check)($a->id)->ai_purpose_data['whys'])->toBe(['El video de la referencia no está en el sistema.']);
+                            Http::swap(new \Illuminate\Http\Client\Factory());
+                            Http::fake(fn ($r) => Http::response(['error' => ['message' => 'x']], 500));
+                            expect(($this->purpose)($b->id)->ai_purpose_status)->toBe('failed');
+                            ($this->two)($a, $b);
+                            expect(($this->check)($b->id)->ai_purpose_status)->toBe('pending'); // al entregar se intenta otra vez
+                            ($this->purpose)($b->id);
+                            $shown = array_column(($this->fields)('Editor líder', 12)['deliveries'][0]['pieces'], 'purpose');
+                            expect($shown[0]['value'])->toBe('unknown')->and($shown[1])->toMatchArray(['value' => 'unknown', 'why' => ['La IA no pudo mirarlo.'], 'ask' => false]);
+                            (new DecisionSettings())->save(['piece_ai_month_usd' => 0]);
+                            CreativePieceCheck::where('stored_file_id', $b->id)->update(['ai_purpose_status' => 'pending']);
+                            expect(($this->purpose)($b->id))->ai_purpose_status->toBe('skipped')->and(($this->check)($b->id)->ai_purpose_data['why'])->toBe('month');
+                        });
+
+                        it('una imagen se compara con la imagen ganadora, sin pagar voz ni lectura', function () {
+                            DB::table('creative_references')->where('id', 7)->update(['file_id' => ($this->store)('referencias/7.png', 'image/png')]);
+                            $a = ($this->send)(21, 10, 'image/png', 'png');
+                            ($this->pick)(21, null);
+                            expect(($this->purpose)($a->id)->ai_purpose)->toBe('yes')->and(($this->calls)())->toBe(['proposito_creativo'])->and(($this->bodies)())->toContain('LA REFERENCIA es esta imagen');
+                        });
+
+                        it('creativos:probar-proposito dice qué ve y cuánto cuesta, sin guardar ni avisar nada', function () {
+                            $a = ($this->send)(21);
+                            ($this->pick)(21, null);
+                            DB::table('creative_batch_pieces')->where('id', 21)->update(['file_id' => $a->id]);
+                            app()->instance(PieceMeasurer::class, $this->measurer);
+                            $this->points = ['angulo' => 'no'];
+                            $all = fn () => json_encode([DB::table('creative_batch_pieces')->get(), DB::table('creative_piece_checks')->get(), DB::table('creative_piece_alerts')->get(), DB::table('creative_file_readings')->get()]);
+                            $before = $all();
+                            $this->artisan('creativos:probar-proposito', ['codigos' => ['C0457']])->expectsOutputToContain('NO CUMPLE')->expectsOutputToContain('NO · No ataca el ángulo de manera directa (1 s): Vio angulo')->expectsOutputToContain('No se guardó nada')->assertSuccessful();
+                            expect($all())->toBe($before);
+                        });
+                    });
+
                     it('una foto del producto que no se puede leer no deja al video sin mirar', function () {
                         $product = CreativeBatch::whereHas('pieces', fn ($q) => $q->whereKey(21))->value('product_id');
                         StoredFile::forceCreate(['kind' => 'photo', 'product_id' => $product, 'driver' => 'local', 'path' => 'productos/f.jpg', 'name' => 'f.jpg', 'mime' => 'image/jpeg', 'size' => 10, 'status' => 'ready']);

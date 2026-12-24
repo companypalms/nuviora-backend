@@ -46,6 +46,7 @@ class ReviewPieceFile implements ShouldQueue
         }
         PieceMeasurer::sweep();
         $reviewer = new PieceReviewer($measurer);
+        $reviewer->keep = true;
         // Lo gastado se anota en cada llamada: si se corta a la mitad, igual cuenta para el tope del mes
         $reviewer->onSpent = fn (array $usage) => $check->forceFill(['ai_usage' => $usage, 'ai_at' => now()])->save();
         try {

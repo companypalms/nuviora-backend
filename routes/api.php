@@ -813,6 +813,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
             Route::get('/piece-results', [\App\Http\Controllers\PieceWatchController::class, 'results']);
             Route::put('/piece-alerts/{code}', [\App\Http\Controllers\PieceWatchController::class, 'set'])->where('code', '[a-z_]+');
             Route::post('/piece-alerts/{alert}/judge', [\App\Http\Controllers\PieceWatchController::class, 'judge'])->whereNumber('alert');
+            Route::post('/piece-purpose/{check}/judge', [\App\Http\Controllers\PieceWatchController::class, 'judgePurpose'])->whereNumber('check');
             Route::get('/examples', [\App\Http\Controllers\PieceLessonsController::class, 'index']);
             Route::post('/examples', [\App\Http\Controllers\PieceLessonsController::class, 'store']);
             Route::post('/examples/upload', [\App\Http\Controllers\PieceLessonsController::class, 'upload'])->middleware('throttle:30,1');
@@ -958,6 +959,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/queue/{batch}/watch', [\App\Http\Controllers\PieceWatchController::class, 'watch'])->whereNumber('batch');
         Route::post('/alerts/{alert}/answer', [\App\Http\Controllers\PieceWatchController::class, 'answer'])->whereNumber('alert');
         Route::post('/alerts/{alert}/judge', [\App\Http\Controllers\PieceWatchController::class, 'judge'])->whereNumber('alert');
+        Route::post('/piece-purpose/{check}/judge', [\App\Http\Controllers\PieceWatchController::class, 'judgePurpose'])->whereNumber('check');
         Route::post('/lessons/{lesson}/talked', [\App\Http\Controllers\PieceLessonsController::class, 'talked'])->whereNumber('lesson');
         // .95: el líder carga a la banca los batches ya hechos (de antes del sistema)
         Route::get('/imports/options', [\App\Http\Controllers\EditorImportController::class, 'options']);

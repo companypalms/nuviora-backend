@@ -802,6 +802,8 @@ class EditorWork
         // Y lo que vio la IA en cada archivo entregado, para quien revisa
         $stages = PieceStage::ready() && in_array($who['role'], [EditorRules::LEADER, EditorRules::ADMIN], true)
             ? CreativePieceCheck::whereIn('creative_batch_piece_id', $b->pieces->pluck('id'))->whereNotNull('ai_stage')->get()->keyBy('stored_file_id') : collect();
+        // Y si cumple lo que pedía el batch: lo primero que lee quien revisa
+        $purposes = in_array($who['role'], [EditorRules::LEADER, EditorRules::ADMIN], true) ? PiecePurpose::of($b) : [];
         // La alarma de la IA es de un archivo: en una entrega de antes, con otro, no sale
         [$alarm, $funnels] = [$b->pieces->pluck('bofu_check_id', 'id'), $b->pieces->pluck('funnel', 'id')];
         $bofuOf = fn (array $p) => ($bofu[$p['piece_id'] ?? 0] ?? null) !== null && ($alarm[$p['piece_id']] ?? null) !== null && $who['role'] !== EditorRules::EDITOR
@@ -831,6 +833,7 @@ class EditorWork
                     'hook_reference' => $refs[$p['hook_reference_id'] ?? 0] ?? null,
                     'idea_references' => array_values(array_filter(array_map(fn ($id) => $refs[$id] ?? null, (array) ($p['idea_reference_ids'] ?? [])))),
                     'bofu' => $bofuOf($p), 'ai_stage' => PieceStage::show($stages[(int) ($p['file_id'] ?? 0)] ?? null),
+                    'purpose' => $purposes[(int) ($p['file_id'] ?? 0)] ?? null,
                     'source_label' => ReferenceLibrary::SOURCES[$p['source'] ?? ''] ?? null,
                     'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []) + ($trial ? ['trial' => $trial($p)] : []) + ($parts ? ['parts' => $parts($p)] : [])
                     + ($d->id === $pending?->id && isset($asks[$p['piece_id'] ?? 0]) ? ['asks' => $asks[$p['piece_id']]] : [])
@@ -883,8 +886,7 @@ class EditorWork
         if (!$creative) {
             return null;
         }
-        $fileId = preg_match('/^C(\d+)$/i', (string) $creative->creative_code, $m) ? CreativeBatchPiece::where('number', (int) $m[1])->value('file_id') : null;
-        $fileId = $fileId ?: HookSource::original($creative->id); // o el que subió quien lo está editando
+        $fileId = self::originalFile($creative);
         $file = $fileId ? (StoredFile::payloads([$fileId])[$fileId] ?? null) : null;
         $name = self::referenceName($creative);
         $angle = $creative->angle_code ?: $b->angle_code;
@@ -906,6 +908,14 @@ class EditorWork
             'texts' => QueueRules::withoutPricesIn($ref['texts'] ?? []),
             'script' => QueueRules::withoutPricesIn($script),
         ];
+    }
+
+    /** El archivo de un creativo ganador, si está en el sistema: el de su pieza (C0457 es la 457) o el que subió quien lo está editando. */
+    public static function originalFile(MetaCreative $creative): ?int
+    {
+        $fileId = preg_match('/^C(\d+)$/i', (string) $creative->creative_code, $m) ? CreativeBatchPiece::where('number', (int) $m[1])->value('file_id') : null;
+
+        return $fileId ?: HookSource::original($creative->id);
     }
 
     /**
