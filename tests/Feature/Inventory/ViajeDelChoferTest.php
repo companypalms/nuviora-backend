@@ -763,6 +763,7 @@ describe('la mercancía mala', function () {
         // «Sí, aquí está» con el chofer delante: se la da y la revisa
         vcAnswer(4, $esta, true)->assertOk()->assertJsonPath('message', 'Listo: dásela al chofer.');
         vcTap('bad_leave')->assertStatus(422);
+        app(BadPieces::class)->addBag(2, 'Guayas', 1);
         vcTap('bad_say', ['piece' => $esta, 'said' => 'missing'])->assertOk();  // y otra vez no se la dieron: ahora sí, el dueño
         expect(app(CustodyCases::class)->needsOwner()->pluck('id')->all())->toBe([$cases[3]->id]);
         vcTap('bad_leave')->assertOk()->assertJsonPath('data.trip.status', 'done');
@@ -971,7 +972,7 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
     $bin = (int) BadPieces::place()->id;
     $truth = [];
     $out = 0;
-    $seen += ['malas' => 0, 'estaban buenas' => 0, 'no se la dieron' => 0, 'mala perdida' => 0, 'botadas' => 0, 'de acuerdo' => 0];
+    $seen += ['malas' => 0, 'estaban buenas' => 0, 'no se la dieron' => 0, 'mala perdida' => 0, 'botadas' => 0, 'de acuerdo' => 0, 'bolsas' => 0];
 
     for ($day = 0; $day < 12; $day++) {
         Carbon::setTestNow(Carbon::parse('2026-12-28 08:00:00')->addDays($day * 2 + 1));
@@ -984,6 +985,11 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
                 $truth[$piece->id] = $chance(15) ? 'missing' : ($chance(20) ? 'good' : 'bad');
                 $seen['malas']++;
             }
+        }
+        // cosas viejas que no están en el inventario, en su bolsa
+        if ($chance(35)) {
+            app(BadPieces::class)->addBag([2, 3, 4][mt_rand(0, 2)], 'Cosas que ya no se venden', 1);
+            $seen['bolsas']++;
         }
         // lo que manda el plan: entre dos y cuatro traslados de lo que haya
         $ids = [];
@@ -1024,7 +1030,8 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
             }
             $lines = collect($t['lines'])->where('gone', false);
             $stop = vcStop($t);
-            $bad = collect($t['bad'])->filter(fn ($b) => $b['stop'] === $stop['id'] && $b['state'] === 'waiting' && !$b['handled']);
+            $bad = collect($t['bad'])->filter(fn ($b) => $b['stop'] === $stop['id'] && $b['state'] === 'waiting' && !$b['handled'] && !$b['bag']);
+            $bag = collect($t['bad'])->first(fn ($b) => $b['stop'] === $stop['id'] && $b['state'] === 'waiting' && !$b['handled'] && $b['bag']);
             $talk = collect($t['bad'])->filter(fn ($b) => $b['stop'] === $stop['id'] && $b['open']);
             $w = (int) DriverTripStop::find($stop['id'])->warehouse_id;
             $drops = $lines->filter(fn ($l) => $l['drop'] === $stop['id'] && $l['left'] && $l['taken'] > 0);
@@ -1136,12 +1143,19 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
                         $send('bad_keep', ['piece' => $id])->assertOk();
                     }
                 }
-                if (BadPiece::where('stop_id', $stop['id'])->where('state', 'waiting')->whereNull('handled_at')->doesntExist()) {
+                if (BadPiece::where('stop_id', $stop['id'])->where('product_id', '>', 0)->where('state', 'waiting')->whereNull('handled_at')->doesntExist()) {
                     $send('bad_leave')->assertOk();
                     if ($chance(10)) {
                         vcTap('undo')->assertOk();
                         $seen['deshechos']++;
                     }
+                }
+            } elseif ($bag) { // la bolsa, lo último antes de recoger lo bueno
+                $truth[$bag['id']] = 'bag';
+                $chance(15) ? $send('bad_say', ['piece' => $bag['id'], 'said' => 'missing'])->assertOk() : $send('bad_done', ['piece' => $bag['id']])->assertOk();
+                if ($chance(15)) {
+                    vcTap('undo')->assertOk();
+                    $seen['deshechos']++;
                 }
             } else {
                 $next = $picks->first(fn ($l) => $l['taken'] === null && ($stop['expect'][$l['item']] ?? 0) > 0);
@@ -1228,6 +1242,11 @@ it('simulador: un mes de viajes con errores, y el sistema dice lo que hay de ver
             }
         }
         foreach (BadPiece::where('state', 'delivered')->get() as $b) {
+            if ($b->isBag()) { // no mueve el inventario
+                test()->postJson('/api/bad-pieces/discard', ['pieces' => [$b->id]])->assertOk();
+
+                continue;
+            }
             $lost = $truth[$b->id] === 'lost';
             ($lost ? test()->postJson("/api/bad-pieces/{$b->id}/decide", ['decision' => 'driver']) : test()->postJson('/api/bad-pieces/discard', ['pieces' => [$b->id]]))->assertOk();
             $gone[$b->item()]++;

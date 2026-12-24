@@ -670,9 +670,11 @@ class DriverTrips
     private function badLeave(DriverTrip $trip, DriverTripStop $stop, array $sign, array &$after): ?array
     {
         $pending = $this->bad->pending($trip, $stop);
-        if ($pending->contains(fn (BadPiece $b) => $b->state === BadPiece::WAITING)) {
+        // la bolsa aparte se pide después de hablar
+        if ($pending->contains(fn (BadPiece $b) => $b->state === BadPiece::WAITING && !$b->isBag())) {
             self::stop('Primero revisa las piezas malas.');
         }
+        $pending = $pending->whereNotNull('asked_at')->values();
         if ($pending->isEmpty()) {
             return null;
         }
