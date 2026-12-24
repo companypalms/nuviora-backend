@@ -212,6 +212,20 @@ describe('.168: pago anticipado, encomiendas y Purchase al entregar', function (
             ->and(StorefrontRules::whenText($at('2026-11-20 06:00'), null))->toBe('Apenas abramos');
     });
 
+    it('.307: un feriado no se abre, y con uno de por medio se dice la fecha', function () {
+        $days = [1, 2, 3, 4, 5, 6];
+        $holidays = ['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01'];
+        $at = fn (string $s) => new DateTimeImmutable($s);
+        $when = fn (string $now) => StorefrontRules::whenText($at($now), StorefrontRules::nextOpening($at($now), '08:00', $days, $holidays), $holidays);
+
+        expect($when('2026-12-23 07:00'))->toBe('Hoy a partir de las 8:00 a. m.')
+            ->and($when('2026-12-23 20:00'))->toBe('El sábado 26/12 a partir de las 8:00 a. m.')
+            ->and($when('2026-12-24 06:00'))->toBe('El sábado 26/12 a partir de las 8:00 a. m.')
+            ->and($when('2026-12-25 12:00'))->toBe('Mañana a partir de las 8:00 a. m.')
+            ->and($when('2026-12-26 20:00'))->toBe('El lunes a partir de las 8:00 a. m.')   // un fin de semana normal, sin fecha
+            ->and($when('2026-12-31 12:00'))->toBe('El sábado 2/1 a partir de las 8:00 a. m.');
+    });
+
     it('nada de lo que ve o recibe el cliente nombra a una IA (dueño: "la persona debe creer que es un ser humano")', function () {
         $customer = [...array_values(StorefrontRules::TEXTS), StorefrontRules::WHATSAPP_PREPAID, StorefrontRules::WHATSAPP_ADVISOR, StorefrontRules::WHATSAPP_COURIER,
             ...array_column(StorefrontRules::TEMPLATES, 'text')];

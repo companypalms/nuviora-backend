@@ -828,9 +828,10 @@ class StorefrontCatalog
         $close = $auto ? (string) $shop->auto_close_at : '19:00';
         $days = $auto ? (is_array($shop->auto_open_days) ? $shop->auto_open_days : null) : [1, 2, 3, 4, 5, 6];
         $now = now()->toDateTimeImmutable();
+        $holidays = \App\Services\Business\Holidays::dates(); // .307: el 24/12 decía «mañana», y el 25 tampoco se trabaja
 
         return ['text' => StorefrontRules::hoursText($open, $close, $days) ?? 'en horario de oficina',
-            'when' => StorefrontRules::whenText($now, StorefrontRules::nextOpening($now, $open, $days))];
+            'when' => StorefrontRules::whenText($now, StorefrontRules::nextOpening($now, $open, $days, $holidays), $holidays)];
     }
 
     /** El estilo del formulario de un producto: «pro» (Profesional) o «classic» (el de siempre). */

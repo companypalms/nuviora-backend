@@ -91,6 +91,13 @@ class ExternalWhatsAppController extends Controller
             }
         }
 
+        // .307: el aviso de fuera de horario no se repite mientras valga la fecha que dijo: en un feriado pudo mandarlo ya el sistema (Inventory\HolidayNotice).
+        // Se le contesta que sí y n8n sigue con la confirmación a su hora
+        if ($localOrderId && $template === \App\Services\Inventory\HolidayNotice::TEMPLATE
+            && \App\Services\Inventory\HolidayNotice::alreadyTold($localOrderId)) {
+            return response()->json(['success' => true, 'repetido' => true, 'message' => 'A este pedido ya se le mandó este aviso: no se repite.']);
+        }
+
         if (!$client) {
             $client = Client::where('phone', 'like', "%{$last10}")->first();
         }
