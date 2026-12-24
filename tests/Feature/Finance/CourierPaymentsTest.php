@@ -845,7 +845,14 @@ describe('se registra solo', function () {
         pagoTres();
         soloElegir($this->banesco, [102])->assertOk();
         soloMadrugada();
-        expect(array_column(soloVivos(), 2))->toBe([2600.0])->and(soloGuia(102)['why'])->toBe('Dijiste que ya la pagaste aparte.');
+        expect(array_column(soloVivos(), 2))->toBe([2600.0])->and(pagoVer()['groups'])->toBe([]) // sale de la lista
+            ->and(pagoVer()['apart'])->toBe([['company' => 'MRW', 'day' => '2026-12-23', 'order_id' => 102, 'order' => '#102', 'guide_number' => '5550102', 'usd' => 5, 'ves' => 1000]]);
+        pagoCorregir(102, 1100, 'VES'); // la que ya pagó aparte no sale porque le corrijan el monto
+        soloMadrugada('2026-12-25 03:05:00');
+        expect(CourierPayment::count())->toBe(1);
+        soloElegir($this->banesco, [], 'MRW', [102])->assertOk(); // la vuelve a marcar
+        soloMadrugada('2026-12-26 03:05:00');
+        expect(array_column(soloVivos(), 2))->toBe([2600.0, 1100.0]);
     });
 
     it('si las guías cambiaron mientras elegías, no guarda nada', function () {

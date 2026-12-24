@@ -22,7 +22,8 @@ use Illuminate\Validation\ValidationException;
  * vez la cuenta de cada empresa; cada madrugada (finance:courier-pay) sale un pago por empresa y por día de las guías, hasta ayer.
  * - Sin cuenta elegida, todo sigue a mano. Quitarla lo apaga.
  * - Lo dudoso no sale solo (doubts): queda en la tarjeta con su motivo, para registrarlo a mano.
- * - Lo que se anuló, o lo que el dueño desmarcó, tampoco (pay_skip), mientras no cambien la guía ni su monto.
+ * - Lo que se anuló tampoco, mientras no cambien la guía ni su monto. Lo que el dueño desmarcó («la pagué aparte») sale de la lista: no
+ *   vuelve aunque se corrija su monto, solo si es otra guía (las dos, en pay_skip).
  * - Si se corrige una guía de un pago hecho por el sistema, la caja se ajusta sola esa noche. Los hechos a mano, no.
  * Las guías, las sumas y el candado son los de CourierPayments: aquí solo se decide qué sale solo.
  */
@@ -91,11 +92,17 @@ class CourierAutoPay
         return ['number' => $row->guide_number, 'currency' => $row->currency, 'amount' => $row->amount === null ? null : (int) round($row->amount * 100)];
     }
 
+    /** Si el dueño dijo que esa guía ya la pagó aparte: no está por registrar, ni sola ni a mano. */
+    public static function apart(?OrderCourierCost $row): bool
+    {
+        return ($row?->pay_skip['why'] ?? null) === self::APART && ($row->pay_skip['number'] ?? null) === $row->guide_number;
+    }
+
     /** Por qué el dueño no quiere que salga sola (null = nada lo impide, o la guía ya cambió). */
     public static function skipped(?OrderCourierCost $row): ?string
     {
         $skip = $row?->pay_skip;
-        if (!$skip) {
+        if (!$skip || $skip['why'] === self::APART) {
             return null;
         }
         foreach (self::mark($row) as $key => $value) { // uno por uno: la base puede devolver las claves en otro orden
@@ -104,7 +111,7 @@ class CourierAutoPay
             }
         }
 
-        return $skip['why'] === self::VOIDED ? 'Se anuló su pago.' : 'Dijiste que ya la pagaste aparte.';
+        return 'Se anuló su pago.';
     }
 
     /** @param list<int> $orderIds */
@@ -191,7 +198,8 @@ class CourierAutoPay
                     throw ValidationException::withMessages(['financial_account_id' => $problem]);
                 }
                 self::skip(array_values(array_intersect($list->pluck('order_id')->all(), $apart)), self::APART);
-                $back = $list->whereNotNull('skip')->pluck('order_id')->diff($apart)->all(); // las que volvió a marcar
+                // las que dejó marcadas salen solas, aunque antes las hubiera apartado o anulado
+                $back = $list->filter(fn ($g) => $g['apart'] || $g['skip'] !== null)->pluck('order_id')->diff($apart)->all();
                 DB::table('order_courier_costs')->whereIn('order_id', $back)->update(['pay_skip' => null]);
             }
             Setting::set(self::ACCOUNT . $company, (string) ($accountId ?? 0));

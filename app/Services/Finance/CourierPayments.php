@@ -78,6 +78,9 @@ class CourierPayments
             'today' => now()->toDateString(),
             'groups' => $guides->filter(fn ($g) => self::payable($g))->groupBy(fn ($g) => "{$g['day']}|{$g['company']}")
                 ->map(fn (Collection $list) => $this->group($list, $accounts->get($list->first()['company'])))->sort(fn ($a, $b) => $b['day'] <=> $a['day'] ?: $a['company'] <=> $b['company'])->values()->all(),
+            'apart' => $guides->filter(fn ($g) => $g['apart'] && self::listed($g))->map(fn ($g) => ['company' => $g['company'], 'day' => $g['day'],
+                'order_id' => $g['order_id'], 'order' => $g['order'], 'guide_number' => $g['guide_number'], 'usd' => $g['usd'] / 100,
+                'ves' => $g['ves'] === null ? null : $g['ves'] / 100])->values()->all(),
             'held' => $guides->filter(fn ($g) => $g['stop'] !== null)->sortByDesc('day')->map(fn ($g) => [
                 'order_id' => $g['order_id'], 'order' => $g['order'], 'company' => $g['company'], 'day' => $g['day'],
                 'reading' => $g['stop'] === self::READING, 'text' => $g['text'] . ($g['not_ours'] ? self::NOT_OURS : ''),
@@ -232,14 +235,14 @@ class CourierPayments
     // Lo que hace solo cada madrugada (lo llama CourierAutoPay)
 
     /**
-     * Las guías por registrar de una empresa, apartadas: si no son las que vio el dueño, no sigue.
+     * Las guías por registrar de una empresa, con las que dijo que pagó aparte, y con su candado: si no son las que vio el dueño, no sigue.
      *
      * @param ?list<int> $seen null = no hace falta mirarlas
      */
     public function withPending(string $company, ?array $seen, Closure $do): mixed
     {
         return $this->locked($company, $seen ?? [], function (array $orderIds) use ($company, $seen, $do) {
-            $list = $this->unpaid()->filter(fn ($g) => self::payable($g) && $g['company'] === $company);
+            $list = $this->unpaid()->filter(fn ($g) => self::listed($g) && $g['company'] === $company);
             if ($seen !== null && $list->pluck('order_id')->sort()->values()->all() !== $orderIds) {
                 self::fail('order_ids', 'Las guías cambiaron mientras mirabas. Revísalas y guarda otra vez.');
             }
@@ -479,7 +482,7 @@ class CourierPayments
             'adds' => CourierCosts::adds(CourierCosts::outcome($o), $value['source']),
             // las dos corregidas a mano suman las dos, como en la ganancia; solo se avisa
             'same_guide_as' => $stop === null && $value['source'] === CourierCosts::CORRECTED ? CourierCosts::repeatedIn($row) : null,
-            'stop' => $stop, 'text' => $text, 'not_ours' => $notOurs, 'in_ves' => $inVes, 'skip' => CourierAutoPay::skipped($row),
+            'stop' => $stop, 'text' => $text, 'not_ours' => $notOurs, 'in_ves' => $inVes, 'skip' => CourierAutoPay::skipped($row), 'apart' => CourierAutoPay::apart($row),
         ];
     }
 
@@ -513,6 +516,12 @@ class CourierPayments
 
     /** Lista para pagar: de MRW o Zoom, sin nada que la detenga y con algo que pagar (la que de verdad costó $0 no sale). */
     private static function payable(array $g): bool
+    {
+        return !$g['apart'] && self::listed($g);
+    }
+
+    /** Las que se saben: su empresa y su monto. Con las que el dueño dijo que pagó aparte (payable no). */
+    private static function listed(array $g): bool
     {
         return $g['stop'] === null && $g['company'] !== null && $g['usd'] > 0;
     }
