@@ -224,7 +224,7 @@ describe('la barra: lo que debe cada motorizado', function () {
         $custody = app(CustodyCases::class);
 
         Sanctum::actingAs(User::find(4));
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => mdCaso(1)->id, 'qty' => 1]]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => mdCaso(1)->id, 'qty' => 1, 'condition' => 'good']]])->assertOk();
         $custody->decide(mdCaso(2), 'found', 1);
         $custody->decide(mdCaso(3), 'lost', 1, 'no apareció');
         $custody->decide(mdCaso(4), 'charge', 1);
@@ -243,7 +243,7 @@ describe('la barra: lo que debe cada motorizado', function () {
             ->and($items[5]['note'])->toBe('El dueño decidió esperar: sigue por devolver.');
 
         // Lo que la agencia confirma, sale de la barra
-        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => mdCaso(6)->id, 'qty' => 1]]])->assertOk();
+        $this->postJson('/api/custody/arrive', ['lines' => [['case_id' => mdCaso(6)->id, 'qty' => 1, 'condition' => 'good']]])->assertOk();
         expect(collect(mdBarra($this)['owed']['riders'][0]['items'])->pluck('order_id')->sort()->values()->all())->toBe([5, 7, 8]);
     });
 

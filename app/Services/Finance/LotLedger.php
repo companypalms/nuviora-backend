@@ -394,6 +394,8 @@ class LotLedger
                 }
                 // Módulo 5 (§126): al recibir un traslado, salen de "En tránsito" exactamente las capas que creó su salida, así
                 // dos traslados del mismo producto en camino no se cruzan los lotes. Lo que falte, FIFO como siempre.
+                // La pieza mala que se lleva el chofer sigue en revisión, con su lote y su costo
+                $state = $m->reference_type === \App\Services\Inventory\BadPieces::REFERENCE ? InventoryLotLayer::REVIEW : InventoryLotLayer::AVAILABLE;
                 $taken = [];
                 $dispatch = (int) ($m->details['dispatch_movement_id'] ?? 0);
                 if ($dispatch) {
@@ -401,10 +403,10 @@ class LotLedger
                 }
                 $rest = $qty - array_sum(array_column($taken, 1));
                 if ($rest > 0) {
-                    $taken = array_merge($taken, $this->take($m, (int) $m->from_warehouse_id, $variantId, $rest, InventoryLotLayer::AVAILABLE));
+                    $taken = array_merge($taken, $this->take($m, (int) $m->from_warehouse_id, $variantId, $rest, $state));
                 }
                 foreach ($taken as [$layer, $n]) {
-                    $this->putInNewLayer($m, $layer, (int) $m->to_warehouse_id, InventoryLotLayer::AVAILABLE, $n);
+                    $this->putInNewLayer($m, $layer, (int) $m->to_warehouse_id, $state, $n);
                 }
                 return;
 

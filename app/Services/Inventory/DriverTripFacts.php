@@ -13,12 +13,12 @@ class DriverTripFacts
 {
     /**
      * @return array{trips: list<array{driver_id: int, pieces: int, delivered: int, counted: int, steps: int, own: int}>,
-     *   cases: list<array{driver_id: int, open: int, his: int}>}
+     *   cases: list<array{driver_id: int, open: int, his: int}>, bad: list<array{driver_id: int, checked: int, bad: int}>}
      */
     public function read(Period $period): array
     {
         if (!DriverTrips::ready()) {
-            return ['trips' => [], 'cases' => []];
+            return ['trips' => [], 'cases' => [], 'bad' => []];
         }
         $between = [$period->start->format('Y-m-d H:i:s'), $period->end->format('Y-m-d H:i:s')];
         $trips = DriverTrip::where('status', DriverTrip::DONE)->whereBetween('finished_at', $between)->get(['id', 'driver_id']);
@@ -46,6 +46,10 @@ class DriverTripFacts
             ->map(fn (CustodyCase $c) => ['driver_id' => (int) $c->driver_id, 'open' => in_array($c->status, CustodyCases::OPEN, true) ? $c->remaining() : 0,
                 'his' => $c->status === 'driver' ? (int) $c->quantity : 0])->values()->all();
 
-        return ['trips' => $out, 'cases' => $cases];
+        // Las piezas malas que miró (lo que dijo de cada una; «No me la dieron» no es revisarla)
+        $bad = !BadPieces::ready() ? [] : DB::table('bad_pieces')->where('product_id', '>', 0)->whereNotNull('driver_id')->whereIn('driver_said', ['bad', 'good'])->whereBetween('handled_at', $between)
+            ->get(['driver_id', 'driver_said'])->map(fn ($b) => ['driver_id' => (int) $b->driver_id, 'checked' => 1, 'bad' => $b->driver_said === 'bad' ? 1 : 0])->all();
+
+        return ['trips' => $out, 'cases' => $cases, 'bad' => $bad];
     }
 }

@@ -102,6 +102,12 @@ class Warehouse extends Model
             ?: throw new \RuntimeException('Falta el almacén "En tránsito": corre las migraciones.');
     }
 
+    /** El sitio «Piezas malas» (Inventory\BadPieces): lo que está ahí no se vende ni cuenta como stock. Para usar en un whereNotIn. */
+    public static function badPlace(): \Closure|array
+    {
+        return !\App\Services\Inventory\BadPieces::ready() ? [] : fn ($q) => $q->select('id')->from('warehouses')->where('code', \App\Services\Inventory\BadPieces::WAREHOUSE_CODE);
+    }
+
     public function isTransit(): bool
     {
         return $this->code === self::TRANSIT_CODE;

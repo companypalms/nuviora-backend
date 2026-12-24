@@ -97,6 +97,7 @@ class TransferTrips
             ->where('movement_type', 'transfer')->where('status', 'completed')->where('quantity', '>', 0)
             ->where('id', '>', $cutoff)
             ->where('from_warehouse_id', '<>', $transit)
+            ->where(fn ($q) => $q->whereNull('reference_type')->orWhere('reference_type', '<>', \App\Services\Inventory\BadPieces::REFERENCE)) // las piezas malas no pagan viaje
             ->where('created_at', '>=', now()->subDays(self::CANDIDATE_DAYS))
             ->where(fn ($q) => $q->whereNull('trip_id')->when($trip, fn ($w) => $w->orWhere('trip_id', $trip->id)))
             ->orderByDesc('id')->get();

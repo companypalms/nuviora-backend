@@ -16,6 +16,7 @@ use App\Services\Metrics\Readers\TeamReader;
  * - Entregado completo: de las piezas que firmó y alguien ya recibió, cuántas llegaron.
  * - Piezas a su nombre: las que faltan y el dueño no ha decidido, y las que decidió que son de él. Nunca se descuentan solas.
  * - Firmado en el momento: los pasos que tocó él, de todos los del viaje (los demás los hizo el dueño por él).
+ * - Piezas malas revisadas (24/12/2026): las que miró en las agencias y dijo si estaban malas o buenas. Solo informa.
  * - Piezas por viaje: solo informa (el mínimo es 30, y cuántas van lo decide el dueño).
  */
 final class DriverKpis extends TeamRole
@@ -36,6 +37,10 @@ final class DriverKpis extends TeamRole
         'signed' => [
             'label' => 'Firmado en el momento', 'format' => 'percent', 'better' => 'higher', 'card' => true,
             'help' => 'De los pasos de sus viajes, cuántos tocó él en su teléfono. Los demás los hiciste tú por él.',
+        ],
+        'checked' => [
+            'label' => 'Piezas malas revisadas', 'format' => 'count', 'better' => 'none',
+            'help' => 'Cuántas piezas malas miró en las agencias y dijo si de verdad estaban malas. Solo informa: depende de cuántas haya.',
         ],
         'pieces' => [
             'label' => 'Piezas por viaje', 'format' => 'count', 'better' => 'none',
@@ -90,10 +95,10 @@ final class DriverKpis extends TeamRole
 
     public function compute(mixed $facts, Period $period): array
     {
-        $empty = ['trips' => 0, 'pieces' => 0, 'delivered' => 0, 'counted' => 0, 'steps' => 0, 'own' => 0, 'open' => 0, 'his' => 0];
+        $empty = ['trips' => 0, 'pieces' => 0, 'delivered' => 0, 'counted' => 0, 'steps' => 0, 'own' => 0, 'open' => 0, 'his' => 0, 'checked' => 0, 'bad' => 0];
         $raw = [];
         $total = $empty;
-        foreach ([...array_map(fn ($t) => $t + ['trips' => 1], $facts['trips']), ...$facts['cases']] as $row) {
+        foreach ([...array_map(fn ($t) => $t + ['trips' => 1], $facts['trips']), ...$facts['cases'], ...($facts['bad'] ?? [])] as $row) {
             $id = $row['driver_id'];
             if (!isset($facts['people'][$id])) {
                 continue;
@@ -120,12 +125,14 @@ final class DriverKpis extends TeamRole
                 'complete' => self::pct($r['counted'], $r['delivered']),
                 'missing' => $r['open'] + $r['his'],
                 'signed' => self::pct($r['own'], $r['steps']),
+                'checked' => $r['checked'],
                 'pieces' => $r['trips'] > 0 ? (int) round($r['pieces'] / $r['trips']) : null,
             ],
             'details' => [
                 'complete' => "{$r['counted']} de " . self::plural($r['delivered'], 'pieza', 'piezas'),
                 'missing' => "{$r['open']} por decidir · {$r['his']} de él",
                 'signed' => "{$r['own']} de " . self::plural($r['steps'], 'paso', 'pasos'),
+                'checked' => "{$r['bad']} malas · " . ($r['checked'] - $r['bad']) . ' buenas',
                 'pieces' => self::plural($r['pieces'], 'pieza', 'piezas') . ' en ' . self::plural($r['trips'], 'viaje', 'viajes'),
             ],
         ];
