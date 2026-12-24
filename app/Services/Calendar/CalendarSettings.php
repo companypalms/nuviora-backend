@@ -22,6 +22,8 @@ use Illuminate\Validation\ValidationException;
  * - day_start (24/12/2026, dueño: «yo me despierto todos los días a horas distintas»): «Hoy empiezo a las…», en minutos desde la
  *   medianoche de su hora. Queda la última que eligió.
  * - advice_ai (24/12/2026): si la IA escribe la frase y el porqué de «Tu asistente». Sin guardar, apagada: la enciende el dueño.
+ * - interview_ai (24/12/2026): lo mismo, para «Tu entrevista de la mañana».
+ * - goals (24/12/2026): sus metas en sus palabras, hasta tres, y el mes en que se le preguntaron (se le vuelven a preguntar cada mes).
  */
 class CalendarSettings
 {
@@ -148,6 +150,40 @@ class CalendarSettings
         $config = $this->get();
         $config['started_on'] ??= $now->toDateString();
         $config['advice_ai'] = $on;
+        $config['updated_by'] = trim($by->names . ' ' . $by->surnames);
+        $config['updated_at'] = $now->format('Y-m-d H:i');
+        Setting::set(self::SETTING, $config);
+    }
+
+    /** Si la IA ayuda en «Tu entrevista de la mañana» (apagada mientras el dueño no la encienda). */
+    public function interviewAi(): bool
+    {
+        return ($this->get()['interview_ai'] ?? false) === true;
+    }
+
+    public function saveInterviewAi(bool $on, User $by, CarbonImmutable $now): void
+    {
+        $this->put(['interview_ai' => $on], $by, $now);
+    }
+
+    /** @return array{list: list<string>, month: ?string} */
+    public function goals(): array
+    {
+        $goals = $this->get()['goals'] ?? [];
+
+        return ['list' => array_values(array_filter((array) ($goals['list'] ?? []), 'is_string')), 'month' => $goals['month'] ?? null];
+    }
+
+    /** @param list<string> $goals */
+    public function saveGoals(array $goals, User $by, CarbonImmutable $now): void
+    {
+        $this->put(['goals' => ['list' => $goals, 'month' => $now->format('Y-m')]], $by, $now);
+    }
+
+    private function put(array $values, User $by, CarbonImmutable $now): void
+    {
+        $config = $values + $this->get();
+        $config['started_on'] ??= $now->toDateString();
         $config['updated_by'] = trim($by->names . ' ' . $by->surnames);
         $config['updated_at'] = $now->format('Y-m-d H:i');
         Setting::set(self::SETTING, $config);

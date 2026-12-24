@@ -16,7 +16,8 @@ use Carbon\CarbonImmutable;
  * - «Acomodar mi día» llena los huecos en orden y respeta lo que ya tiene hora, salvo lo que quedó antes de la hora en que se
  *   empieza, que ya no se puede hacer a esa hora (arrange).
  *
- * Cada cosa entra como {id, key, title, start: ?int, minutes, open: bool, earliest: ?int}; lo hecho no se corre ni estorba.
+ * Cada cosa entra como {id, key, title, start: ?int, minutes, open: bool, earliest: ?int, after?: ?int}; lo hecho no se corre ni estorba.
+ * after: antes de esa hora no se acomoda sola (espera a que abran en Venezuela), pero el dueño sí la puede poner antes.
  */
 final class DayHours
 {
@@ -204,7 +205,7 @@ final class DayHours
         [$changes, $out] = [[], []];
         foreach ($groups as $group) {
             $length = max(array_column($group, 'minutes'));
-            $spot = self::spot($busy, $length, max($from, ...array_map(fn ($i) => $i['earliest'] ?? 0, $group)));
+            $spot = self::spot($busy, $length, max($from, ...array_map(fn ($i) => max($i['earliest'] ?? 0, $i['after'] ?? 0), $group)));
             if ($spot !== null) {
                 $busy[] = [$spot, $spot + $length];
             }
