@@ -8,6 +8,7 @@ use App\Models\StoredFile;
 use App\Services\Meta\Queue\PieceMeasurer;
 use App\Services\Meta\Queue\PiecePurpose;
 use App\Services\Meta\Queue\PieceWatch;
+use App\Services\Meta\Queue\PieceWinner;
 use App\Services\Meta\Queue\PurposeReviewer;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -57,7 +58,7 @@ class JudgePiecePurpose implements ShouldQueue
                 if ($same = PiecePurpose::same($check, $this->token)) {
                     $check->forceFill($same->only(['ai_purpose', 'ai_purpose_answer', 'ai_purpose_answer_by', 'ai_purpose_answer_at']))->save();
                     $this->finish($check, 'done', array_diff_key((array) $same->ai_purpose_data, ['with' => 1]));
-                    foreach (CreativePieceAlert::where('check_id', $same->id)->where('origin', PiecePurpose::ORIGIN)->get() as $a) {
+                    foreach (CreativePieceAlert::where('check_id', $same->id)->whereIn('origin', [PiecePurpose::ORIGIN, PiecePurpose::COMPARE])->get() as $a) {
                         $a->replicate(['verdict', 'verdict_by', 'verdict_at'])->fill(['check_id' => $check->id])->save();
                     }
 
@@ -77,8 +78,10 @@ class JudgePiecePurpose implements ShouldQueue
                 }
                 $check->forceFill(['ai_purpose' => $seen['value']]);
                 $this->finish($check, 'done', ['points' => $seen['points'], 'whys' => $seen['why']]);
-                CreativePieceAlert::where('check_id', $check->id)->where('origin', PiecePurpose::ORIGIN)->whereNull('verdict')->whereNull('editor_answer')->delete(); // lo de la vuelta anterior de este mismo archivo
+                CreativePieceAlert::where('check_id', $check->id)->whereIn('origin', [PiecePurpose::ORIGIN, PiecePurpose::COMPARE])->whereNull('verdict')->whereNull('editor_answer')->delete(); // lo de la vuelta anterior de este mismo archivo
                 PieceWatch::record($check, PiecePurpose::alert($seen), PiecePurpose::ORIGIN);
+                PieceWatch::record($check, $seen['details'], PiecePurpose::COMPARE);
+                PieceWinner::start($check); // ya se sabe si la referencia lleva subtítulos
             });
         } catch (Throwable $e) {
             Log::warning("La IA no pudo comprobar el propósito de la revisión {$this->checkId}: " . $e->getMessage());

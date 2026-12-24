@@ -4,10 +4,10 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
-/** Lo que la IA ya leyó de un video: lo que dice la voz y lo que se ve. Se paga una sola vez (PieceReading). */
+/** Lo que ya se sabe de un video: lo que dice la voz y lo que se ve (PieceReading, se paga una sola vez), y lo que se midió de un ganador (PieceWinner). */
 class CreativeFileReading extends Model
 {
-    protected $fillable = ['stored_file_id', 'voice', 'reading', 'model'];
+    protected $fillable = ['stored_file_id', 'voice', 'reading', 'model', 'measures'];
 
-    protected $casts = ['reading' => 'array'];
+    protected $casts = ['reading' => 'array', 'measures' => 'array'];
 }

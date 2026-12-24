@@ -23,6 +23,9 @@ class PurposeReviewer extends PieceReviewer
     /** Lo ya leído en esta corrida. @var array<int, list<array>> */
     private array $read = [];
 
+    /** Cuánto dura cada video con que se compara. @var array<string, float> */
+    private array $length = [];
+
     private const QUESTION = <<<'T'
 Compruebas si un anuncio de una tienda de Venezuela cumple lo que se le pidió a quien lo editó. Contesta cada punto de la lista, y solo esos.
 En "value": yes si lo cumple, no si no lo cumple, null si con lo que se te manda no se puede saber. Di "no" solo si lo ves o lo lees con claridad.
@@ -33,14 +36,14 @@ T;
 
     /**
      * @param array $plan PiecePurpose::plan
-     * @return array{value: string, points: list<array>, why: list<string>} PiecePurpose::decide
+     * @return array{value: string, points: list<array>, why: list<string>, details: list<array>} PiecePurpose::decide, y los avisos de lo demás que se miró
      */
     public function judge(CreativeBatch $b, CreativePieceCheck $check, string $path, array $plan): array
     {
         $gone = array_keys(array_filter($plan['sources'], fn (?int $id) => $id === null));
         $points = array_filter($plan['points'], fn (array $p) => !in_array($p['needs'], $gone, true));
         if ($points === []) {
-            return PiecePurpose::decide($plan['points'], [], $gone);
+            return PiecePurpose::decide($plan['points'], [], $gone) + ['details' => []];
         }
         $video = $check->kind === 'video';
         $about = $video ? $this->measurer->about($path) : ['seconds' => 0.0, 'sound' => false];
@@ -56,7 +59,14 @@ T;
         if ($facts = $this->facts($check)) {
             $context[] = ['type' => 'input_text', 'text' => "LO QUE MIDIÓ LA COMPUTADORA al comparar las imágenes del nuevo con las del original (puede equivocarse)\n{$facts}"];
         }
-        $answers = $this->answers($context, $this->pictures($path, $video, 1, self::FRAMES), $points, $about['seconds'], 'eyes');
+        $more = array_filter($plan['details'], fn (array $p) => !in_array($p['needs'], $gone, true));
+        $answers = $this->answers($context, $this->pictures($path, $video, 1, self::FRAMES), $points + $more, $about['seconds'], 'eyes');
+        $details = array_map(fn (string $code, array $a) => ['code' => $code, 'spans' => $a['from'] !== null ? [['from' => $a['from'], 'to' => $a['to']]] : [], 'data' => [], 'evidence' => $a['evidence']],
+            array_keys($no = array_filter(array_intersect_key($answers, $more), fn (array $a) => $a['ok'] === false)), $no);
+        if (($plan['sources']['reference'] ?? null) && $long = PiecePurpose::length($about['seconds'], $this->length['reference'] ?? 0)) {
+            $details[] = ['code' => 'dura_distinto', 'data' => $long];
+        }
+        $answers = array_intersect_key($answers, $points);
         // Un «no» no se avisa hasta que otro modelo más fuerte diga lo mismo. No se le dice qué contestó el primero
         $doubt = array_intersect_key($points, array_filter($answers, fn (array $a) => $a['ok'] === false));
         if ($doubt !== []) {
@@ -64,7 +74,7 @@ T;
                 $this->answers($context, $this->pictures($path, $video, $about['seconds'] > 0 ? min(1, self::SECOND_FRAMES / $about['seconds']) : 1, self::SECOND_FRAMES), $doubt, $about['seconds'], 'second'));
         }
 
-        return PiecePurpose::decide($plan['points'], array_filter($answers), $gone);
+        return PiecePurpose::decide($plan['points'], array_filter($answers), $gone) + ['details' => $details];
     }
 
     private function answers(array $context, array $pictures, array $points, float $seconds, string $model): array
@@ -106,6 +116,7 @@ T;
             if ($about['seconds'] > PieceMeasurer::MAX_SECONDS) {
                 throw new RuntimeException('El video con que se compara es muy largo.');
             }
+            $this->length[$name] = $about['seconds'];
             $said = PieceReading::voice($file->id) ?? ($about['sound'] ? $this->voice($path, $about['seconds'], $file->id) : null);
             $reading = PieceReading::of($file->id) ?? $this->reading($file, $path, $about['seconds'], $said);
             $out = [['type' => 'input_text', 'text' => "{$title}, escrito por alguien que lo vio completo:\n" . PieceReading::text($reading, $said)]];

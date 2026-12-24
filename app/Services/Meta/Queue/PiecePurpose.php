@@ -26,6 +26,12 @@ final class PiecePurpose
 
     public const ORIGIN = 'purpose';
 
+    /** Lo que se mira de paso en la misma llamada (details): no decide si cumple. */
+    public const COMPARE = 'compare';
+
+    /** Cuánto puede cambiar lo que dura frente a su referencia: menos que esto no se avisa. */
+    private const LENGTH = ['part' => 0.3, 'seconds' => 5.0];
+
     /** Con menos seguridad que esto, no se sabe. */
     public const SURE = 0.7;
 
@@ -110,9 +116,44 @@ final class PiecePurpose
     }
 
     /**
+     * Lo que además se mira al comparar, según lo que se pidió. Un «no» es un aviso en ámbar (la clave es su código en PieceAlertCatalog): no
+     * cambia si cumple o no. PHP puro.
+     *
+     * @param array $f points()
+     * @return array<string, array{ask: string, needs: ?string}>
+     */
+    public static function details(string $key, array $f): array
+    {
+        if ($f['image']) {
+            return [];
+        }
+        $p = fn (string $ask, ?string $needs = null) => ['ask' => $ask, 'needs' => $needs];
+
+        return match (true) {
+            $f['iterates'] && in_array($key, self::HOOKS, true) => ['hook_no_conecta' => $p('El hook conecta con lo que viene después: quien lo ve no siente que empezó otro video.')],
+            $f['iterates'] && in_array($key, ['after_hook', 'middle'], true) => [
+                'sin_emocion' => $p('Hace sentir el dolor o el alivio: se ve o se dice cómo le afecta el día, o cómo cambia después.'),
+                'sin_logica' => $p('Dice por qué funciona: qué hace el producto y cómo eso resuelve ese dolor, con lo que está en la ficha.')],
+            $f['iterates'] && $key === 'format' => ['sin_elementos' => $p('Se reconoce algo del ORIGINAL: un objeto, una escena, una frase o una situación parecida.', 'original')],
+            !$f['iterates'] && ($f['reference'] ?? false) && !($f['idea'] ?? null) && $key !== 'top_funnel' => [
+                'otro_orden' => $p('Las escenas van en el mismo orden que en la REFERENCIA. Una escena de más o de menos no importa.', 'reference'),
+                'dice_otra_cosa' => $p('Lo que se dice sigue lo que se dice en la REFERENCIA, idea por idea. Se vale que cambien las palabras, el producto y lo que haga falta para hablar de nuestro ángulo. Si en la referencia nadie habla, contesta null.', 'reference')],
+            default => [],
+        };
+    }
+
+    /** ¿Dura muy distinto que su referencia? @return ?array{n: float, ref: float} */
+    public static function length(float $new, float $reference): ?array
+    {
+        $diff = abs($new - $reference);
+
+        return $new > 0 && $reference > 0 && $diff >= self::LENGTH['seconds'] && $diff > $reference * self::LENGTH['part'] ? ['n' => round($new), 'ref' => round($reference)] : null;
+    }
+
+    /**
      * Lo que se va a comprobar de un archivo, y con qué. "ready": ya eligió todo lo que hace falta. "token": si cambia, hay que mirarlo otra vez.
      *
-     * @return array{key: string, title: string, points: array<string, array>, sources: array<string, ?int>, ready: bool, token: string}|null null: no se le pidió nada (un batch cargado)
+     * @return array{key: string, title: string, points: array<string, array>, details: array<string, array>, sources: array<string, ?int>, ready: bool, token: string}|null null: no se le pidió nada (un batch cargado)
      */
     public static function plan(CreativeBatch $b, CreativePieceCheck $check): ?array
     {
@@ -125,8 +166,9 @@ final class PiecePurpose
         $idea = !$iterates && ($a['source'] ?? null) === PieceIdea::SOURCE;
         $reference = $iterates || $idea ? 0 : (int) ($a['reference_id'] ?? 0);
         $hook = $iterates && in_array($order['key'], self::HOOKS, true) ? (int) ($a['hook_reference_id'] ?? 0) : 0;
-        $points = self::points($order['key'], ['iterates' => $iterates, 'image' => $check->kind === 'image', 'idea' => $idea ? QueueRules::withoutPrices($a['idea_why'] ?? null) : null, 'angle' => $angle ?: $b->angle_code,
-            'format' => PieceOrder::styleName($b->pieces->firstWhere('id', $check->creative_batch_piece_id)?->asked_style), 'note' => $order['note'], 'reference' => $reference > 0, 'hook' => $hook > 0]);
+        $facts = ['iterates' => $iterates, 'image' => $check->kind === 'image', 'idea' => $idea ? QueueRules::withoutPrices($a['idea_why'] ?? null) : null, 'angle' => $angle ?: $b->angle_code,
+            'format' => PieceOrder::styleName($b->pieces->firstWhere('id', $check->creative_batch_piece_id)?->asked_style), 'note' => $order['note'], 'reference' => $reference > 0, 'hook' => $hook > 0];
+        [$points, $details] = [self::points($order['key'], $facts), self::details($order['key'], $facts)];
         $sources = [];
         foreach (array_unique(array_filter(array_column($points, 'needs'))) as $name) {
             $sources[$name] = self::file($name === 'original' ? self::original($b) : CreativeReference::find($name === 'hook' ? $hook : $reference)?->file_id);
@@ -137,8 +179,8 @@ final class PiecePurpose
             default => $reference > 0 || ($a['source'] ?? null) === 'own',
         };
 
-        return ['key' => $order['key'], 'title' => $order['title'], 'points' => $points, 'sources' => $sources, 'ready' => $ready,
-            'token' => substr(sha1((string) json_encode([array_column($points, 'ask'), $sources])), 0, 16)];
+        return ['key' => $order['key'], 'title' => $order['title'], 'points' => $points, 'details' => $details, 'sources' => $sources, 'ready' => $ready,
+            'token' => substr(sha1((string) json_encode([array_column($points, 'ask'), array_column($details, 'ask'), $sources])), 0, 16)];
     }
 
     private static function original(CreativeBatch $b): ?int
