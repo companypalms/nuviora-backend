@@ -7,6 +7,7 @@ use App\Services\Calendar\DayBoard;
 use App\Services\Calendar\Interview\Interviewer;
 use App\Services\Calendar\Interview\InterviewKeeper;
 use App\Services\Calendar\Interview\InterviewRules;
+use App\Services\Calendar\Interview\InterviewVoice;
 use App\Services\Calendar\Interview\InterviewWriter;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -51,6 +52,18 @@ class CalendarInterviewController extends Controller
         $said = $request->validate(['said' => 'present|nullable|string|max:' . InterviewRules::MAX_SAID], ['said.max' => 'Es muy largo: hasta ' . InterviewRules::MAX_SAID . ' letras.'])['said'];
 
         return response()->json($this->interview->said((string) $said, CarbonImmutable::now()));
+    }
+
+    /** El micrófono: lo que dijo, en texto, para la casilla (el audio no se guarda). */
+    public function voice(Request $request, InterviewVoice $voice): JsonResponse
+    {
+        $data = $request->validate(['audio' => 'required|file|max:25600', 'seconds' => 'required|integer|min:0', 'for' => ['required', Rule::in(['todo', 'meta'])]], [
+            'audio.required' => 'No llegó el audio. Prueba de nuevo.',
+            'audio.max' => 'La grabación es muy larga. Habla por partes.',
+            'audio.uploaded' => 'No se pudo subir el audio. Prueba de nuevo.',
+        ]);
+
+        return response()->json($voice->write($request->file('audio'), (int) $data['seconds'], $data['for'], CarbonImmutable::now()));
     }
 
     public function top(Request $request): JsonResponse

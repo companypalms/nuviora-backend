@@ -21,6 +21,11 @@ class OpenAiTranscriber implements Transcriber
 
     public const KEYWORDS = ['Nuviora', 'Binance', 'BCV', 'Cashea', 'Zelle', 'Pago Móvil', 'Shopify', 'vendedoras', 'agencias', 'repartidores', 'upsell', 'efectividad'];
 
+    /** @param list<string> $keywords de qué suele hablar quien dicta y las palabras que hay que escribir bien (24/12/2026: también la entrevista) */
+    public function __construct(private string $prompt = self::PROMPT, private array $keywords = self::KEYWORDS)
+    {
+    }
+
     public function transcribe(string $path, string $format): string
     {
         $response = $this->send($path, $format, true);
@@ -35,13 +40,13 @@ class OpenAiTranscriber implements Transcriber
     }
 
     /** Las partes del formulario que se manda (sin el audio). Público para probarlo. */
-    public static function fields(bool $hints): array
+    public static function fields(bool $hints, string $prompt = self::PROMPT, array $keywords = self::KEYWORDS): array
     {
         $fields = [['name' => 'model', 'contents' => (string) config('services.openai.transcribe_model', 'gpt-transcribe')]];
         if ($hints) {
-            $fields[] = ['name' => 'prompt', 'contents' => self::PROMPT];
+            $fields[] = ['name' => 'prompt', 'contents' => $prompt];
             $fields[] = ['name' => 'languages[]', 'contents' => 'es'];
-            foreach (self::KEYWORDS as $word) {
+            foreach ($keywords as $word) {
                 $fields[] = ['name' => 'keywords[]', 'contents' => $word];
             }
         }
@@ -61,7 +66,7 @@ class OpenAiTranscriber implements Transcriber
                 ->acceptJson()
                 ->timeout(self::TIMEOUT_SECONDS)
                 ->attach('file', $audio, "voz.{$format}")
-                ->post(self::URL, self::fields($hints));
+                ->post(self::URL, self::fields($hints, $this->prompt, $this->keywords));
         } finally {
             if (is_resource($audio)) {
                 fclose($audio);

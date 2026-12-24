@@ -10,10 +10,12 @@ use App\Services\Ai\AiHealth;
 use App\Services\Calendar\CalendarSettings;
 use App\Services\Calendar\Interview\Interviewer;
 use App\Services\Calendar\Interview\InterviewGoals;
+use App\Services\Calendar\Interview\InterviewVoice;
 use App\Services\Calendar\Readers\ReminderFacts;
 use App\Services\Calendar\Rules\ReminderRules;
 use App\Services\Metrics\OwnerPanel;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
@@ -491,5 +493,76 @@ describe('Con la IA', function () {
 
     it('si la IA falla, el aviso de la IA la nombra', function () {
         expect(AiHealth::AREAS['entrevista_tareas'] ?? null)->toBe('tu entrevista de la mañana');
+    });
+});
+
+/** Lo que manda el micrófono. */
+function entrevistaVoz(int $segundos = 60, string $para = 'todo', string $tipo = 'audio/webm'): array
+{
+    return ['audio' => UploadedFile::fake()->create('nota.webm', 40, $tipo), 'seconds' => $segundos, 'for' => $para];
+}
+
+describe('Contestar hablando', function () {
+    beforeEach(fn () => $this->withHeader('Accept', 'application/json'));
+
+    it('lo que dice vuelve escrito, con las palabras de su día, y cuenta los segundos; también con la IA apagada', function () {
+        Http::fake(['*' => Http::response(['text' => ' Llamar al editor, montar la página. '])]);
+        entrevistaEmpezar($this);
+        expect($this->post('/api/calendar/interview/voice', entrevistaVoz(70))->assertOk()->json())->toBe(['text' => 'Llamar al editor, montar la página.', 'example' => false]);
+        $this->post('/api/calendar/interview/voice', entrevistaVoz(20))->assertOk();
+        Http::assertSent(fn ($r) => str_contains($r->url(), '/audio/transcriptions') && str_contains(collect($r->data())->firstWhere('name', 'prompt')['contents'], 'qué quiere hacer hoy') && in_array('Bancamiga', array_column($r->data(), 'contents'), true));
+        // Solo escribe: no separa ni cambia de pregunta hasta que él toque «Seguir»
+        $row = CalendarInterview::first();
+        expect($row->usage)->toBe([InterviewVoice::USAGE => 90])->and($row->step)->toBe('todo')->and($row->data['said'] ?? null)->toBeNull()->and($row->asks)->toBe(0);
+    });
+
+    it('una meta hablada queda corta y sin punto', function () {
+        Http::fake(['*' => Http::response(['text' => 'Vender más este mes.'])]);
+        entrevistaEmpezar($this);
+        expect($this->post('/api/calendar/interview/voice', entrevistaVoz(5, 'meta'))->assertOk()->json('text'))->toBe('Vender más este mes');
+    });
+
+    it('a los 10 minutos del día ya no convierte más, y se puede seguir escribiendo', function () {
+        Http::fake(['*' => Http::response(['text' => 'Hola'])]);
+        entrevistaEmpezar($this);
+        $this->post('/api/calendar/interview/voice', entrevistaVoz(9999))->assertOk();
+        expect(CalendarInterview::first()->usage[InterviewVoice::USAGE])->toBe(300);
+        $this->post('/api/calendar/interview/voice', entrevistaVoz(300))->assertOk();
+        $this->post('/api/calendar/interview/voice', entrevistaVoz(5))->assertStatus(422)->assertJsonFragment(['message' => 'Hoy ya hablaste 10 minutos, que es el tope del día. Puedes seguir escribiendo.']);
+        Http::assertSentCount(2);
+        $this->putJson('/api/calendar/interview/said', ['said' => 'cambiar el logo'])->assertOk();
+        // Los tokens de la IA y la voz se guardan juntos, y volver a empezar no borra lo gastado
+        $this->postJson('/api/calendar/interview/skip')->assertOk();
+        $this->postJson('/api/calendar/interview')->assertOk();
+        expect(CalendarInterview::first()->usage[InterviewVoice::USAGE])->toBe(600);
+    });
+
+    it('si la IA falla o no se oye nada, lo dice; lo que falló no gasta su tope', function () {
+        Http::fake(['*' => Http::sequence()->push('caído', 500)->push(['text' => '  '])]);
+        entrevistaEmpezar($this);
+        $this->post('/api/calendar/interview/voice', entrevistaVoz(30))->assertStatus(502);
+        expect(CalendarInterview::first()->usage)->toBeNull();
+        $this->post('/api/calendar/interview/voice', entrevistaVoz(30))->assertStatus(422);
+    });
+
+    it('sin empezar, sin audio, con otro archivo o sin clave no entra; otro rol tampoco', function () {
+        Http::fake();
+        $this->post('/api/calendar/interview/voice', entrevistaVoz())->assertStatus(422);
+        entrevistaEmpezar($this);
+        $this->post('/api/calendar/interview/voice', ['seconds' => 3, 'for' => 'todo'])->assertStatus(422);
+        $this->post('/api/calendar/interview/voice', ['for' => 'otra'] + entrevistaVoz())->assertStatus(422);
+        $this->post('/api/calendar/interview/voice', entrevistaVoz(5, 'todo', 'text/plain'))->assertStatus(422);
+        config(['services.openai.key' => null]);
+        expect($this->getJson('/api/calendar/interview')->json('voice'))->toBeFalse();
+        $this->post('/api/calendar/interview/voice', entrevistaVoz())->assertStatus(503);
+        Http::assertNothingSent();
+        Sanctum::actingAs(entrevistaRol('Gerente'));
+        $this->post('/api/calendar/interview/voice', entrevistaVoz())->assertStatus(403);
+    });
+
+    it('si dice muchas cosas, toma 15 y avisa', function () {
+        entrevistaEmpezar($this);
+        $state = $this->putJson('/api/calendar/interview/said', ['said' => implode("\n", array_map(fn ($n) => "Revisar el producto {$n}", range(1, 17)))])->assertOk()->json();
+        expect($state['tasks'])->toHaveCount(15)->and($state['notice'])->toContain('tomé las primeras 15');
     });
 });

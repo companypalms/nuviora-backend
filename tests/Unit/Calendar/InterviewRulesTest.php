@@ -15,7 +15,7 @@ it('separa lo escrito sin partir nombres ni números', function () {
     expect($titles("- montar el producto\n2) hablar con Juan y María\n\n• revisar 3,5 kilos"))->toBe(['Montar el producto', 'Hablar con Juan y María', 'Revisar 3,5 kilos'])
         ->and($titles('cambiar el logo, Cambiar el LOGO., ok'))->toBe(['Cambiar el logo'])
         ->and($titles('   '))->toBe([])
-        ->and(InterviewRules::split(implode("\n", array_map(fn ($n) => "Tarea número {$n}", range(1, 40)))))->toHaveCount(InterviewRules::MAX_TASKS);
+        ->and(InterviewRules::split(implode("\n", array_map(fn ($n) => "Tarea número {$n}", range(1, 40)))))->toHaveCount(40); // el tope de 15 lo pone la entrevista, y avisa
 });
 
 it('sabe qué suele esperar a alguien de Venezuela', function (string $title, bool $waits) {
