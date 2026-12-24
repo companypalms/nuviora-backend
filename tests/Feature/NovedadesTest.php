@@ -199,7 +199,7 @@ describe('La guía encima de la pantalla', function () {
         expect(DB::table('announcement_reads')->count())->toBe(1);
 
         Sanctum::actingAs($this->leader);
-        $this->getJson('/api/announcements/guides')->assertJsonCount(19, 'data');
+        $this->getJson('/api/announcements/guides')->assertJsonCount(20, 'data');
     });
 
     it('no es un aviso: no sale al entrar ni en la constancia de «Usuarios»', function () {
