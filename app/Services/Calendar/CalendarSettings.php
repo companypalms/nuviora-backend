@@ -21,6 +21,7 @@ use Illuminate\Validation\ValidationException;
  *   día». Sin guardar, la que pidió ese día; guardada vacía, sin frase.
  * - day_start (24/12/2026, dueño: «yo me despierto todos los días a horas distintas»): «Hoy empiezo a las…», en minutos desde la
  *   medianoche de su hora. Queda la última que eligió.
+ * - advice_ai (24/12/2026): si la IA escribe la frase y el porqué de «Tu asistente». Sin guardar, apagada: la enciende el dueño.
  */
 class CalendarSettings
 {
@@ -131,6 +132,22 @@ class CalendarSettings
         $config = $this->get();
         $config['started_on'] ??= $now->toDateString();
         $config['day_start'] = $start;
+        $config['updated_by'] = trim($by->names . ' ' . $by->surnames);
+        $config['updated_at'] = $now->format('Y-m-d H:i');
+        Setting::set(self::SETTING, $config);
+    }
+
+    /** Si la IA escribe en «Tu asistente» (apagada mientras el dueño no la encienda). */
+    public function adviceAi(): bool
+    {
+        return ($this->get()['advice_ai'] ?? false) === true;
+    }
+
+    public function saveAdviceAi(bool $on, User $by, CarbonImmutable $now): void
+    {
+        $config = $this->get();
+        $config['started_on'] ??= $now->toDateString();
+        $config['advice_ai'] = $on;
         $config['updated_by'] = trim($by->names . ' ' . $by->surnames);
         $config['updated_at'] = $now->format('Y-m-d H:i');
         Setting::set(self::SETTING, $config);

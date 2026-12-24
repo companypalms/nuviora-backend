@@ -193,10 +193,10 @@ describe('La guía encima de la pantalla', function () {
     it('la del calendario es solo del dueño: ni él tiene las de los editores, ni los editores la suya', function () {
         Sanctum::actingAs($this->admin);
         $keys = $this->getJson('/api/announcements/guides')->assertOk()->json('data');
-        expect($keys)->toHaveCount(24)->toContain('guia-dia-vistas', 'guia-semana-arrastrar', 'guia-mes-dia', 'guia-tarea-hora', 'guia-nota-repetir')
+        expect($keys)->toHaveCount(25)->toContain('guia-dia-vistas', 'guia-dia-asistente', 'guia-semana-arrastrar', 'guia-mes-dia', 'guia-tarea-hora', 'guia-nota-repetir')
             ->not->toContain('guia-entregar-subir', 'guia-revisar-boton');
         $this->postJson('/api/announcements/guia-dia-vistas/read')->assertOk();
-        expect($this->getJson('/api/announcements/guides')->json('data'))->toHaveCount(23)->not->toContain('guia-dia-vistas');
+        expect($this->getJson('/api/announcements/guides')->json('data'))->toHaveCount(24)->not->toContain('guia-dia-vistas');
         $this->postJson('/api/announcements/guia-entregar-subir/read')->assertNotFound();
         Sanctum::actingAs($this->editor);
         $this->postJson('/api/announcements/guia-dia-vistas/read')->assertNotFound();
@@ -282,4 +282,20 @@ it('el aviso del reseteo sale solo en sus días: a las agencias y, de las vended
     expect(Announcements::pending($this->pyp))->not->toContain('reseteo-inventario-agencia');
     Carbon::setTestNow('2026-12-24 07:00:00');
     expect(Announcements::pending($this->zoom))->not->toContain('reseteo-inventario-agencia');
+});
+
+it('la tarea de enseñarle a la IA sale desde el lunes 28, una sola vez y solo al editor líder', function () {
+    DB::table('roles')->insert([['id' => 5, 'description' => 'Editor líder'], ['id' => 6, 'description' => 'Editor de video']]);
+    [$leader, $other, $editor] = [($this->make)('Lider', 5), ($this->make)('Lider2', 5), ($this->make)('Editor', 6)];
+    Carbon::setTestNow('2026-12-27 23:59:00');
+    expect(Announcements::pending($leader))->not->toContain('ensena-a-la-ia-lider');
+    Carbon::setTestNow('2026-12-28 00:00:00');
+    expect(Announcements::pending($leader)[0])->toBe('ensena-a-la-ia-lider');
+    foreach ([$editor, $this->admin, $this->seller, $this->pyp] as $user) {
+        expect(Announcements::pending($user))->not->toContain('ensena-a-la-ia-lider');
+    }
+    expect(Announcements::markRead($editor, 'ensena-a-la-ia-lider'))->toBeNull()->and(Announcements::markRead($leader, 'ensena-a-la-ia-lider'))->not->toBeNull();
+    expect(Announcements::pending($leader))->not->toContain('ensena-a-la-ia-lider')->and(Announcements::pending($other))->toContain('ensena-a-la-ia-lider');
+    Carbon::setTestNow('2027-01-05 00:00:00');
+    expect(Announcements::pending($other))->not->toContain('ensena-a-la-ia-lider');
 });
