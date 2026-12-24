@@ -55,6 +55,7 @@ final class AiHealth
         'respuesta_siempre' => 'la IA que atiende a todos',
         'revision_creativo' => 'revisión de los creativos',
         'segunda_mirada_creativo' => 'revisión de los creativos',
+        'que_automatizar' => 'qué automatizar',
     ];
 
     private const HOST = 'api.openai.com';

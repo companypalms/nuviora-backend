@@ -89,6 +89,8 @@ return [
         'insights_model' => env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna'),
         // Etapa 5, paso 3a: el análisis de campañas de la mañana (por defecto, el mismo del análisis de cancelaciones)
         'meta_analysis_model' => env('OPENAI_META_ANALYSIS_MODEL', env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna')),
+        // «Qué automatizar» en «Tu día» (24/12/2026): cómo dejar de hacer una tarea
+        'automation_model' => env('OPENAI_AUTOMATION_MODEL', env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna')),
         // El asistente del dueño (Etapa 4): usa herramientas, por eso un modelo de los fuertes en razonamiento
         'assistant_model' => env('OPENAI_ASSISTANT_MODEL', 'gpt-6.1-sol'),
         'assistant_effort' => env('OPENAI_ASSISTANT_EFFORT', 'low'),

@@ -170,6 +170,8 @@ try {
     // .48b: los reportes del negocio del asistente (los días de las revisiones del calendario), con el CPA y Meta al día.
     // .85: a las 00:45, después del análisis
     Schedule::command('metrics:report')->dailyAt('00:45')->withoutOverlapping(30);
+    // «Qué automatizar» (dueño, 24/12/2026): los lunes, la IA les busca la manera a sus notas que se repiten y a lo que pidió
+    Schedule::command('calendar:automatizar')->weeklyOn(1, '01:10')->withoutOverlapping(30);
     // .153: el día de pago (el 15 y el último), la comisión del líder de editores queda congelada
     Schedule::command('editors:comision')->dailyAt('00:50')->withoutOverlapping(30);
     // .55: los videos de los creativos ganadores (con sus estados de las 00:20 al día), hasta 40 por día.

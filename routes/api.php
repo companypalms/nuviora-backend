@@ -1141,6 +1141,12 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/day', [\App\Http\Controllers\CalendarController::class, 'moveDay']);
         Route::put('/day-start', [\App\Http\Controllers\CalendarController::class, 'saveDayStart']);
         // .108: el reloj de cada tarea (empezar, pausar, +5 min, más tarde; "Hecho" es /marks)
+        // 24/12/2026 «Qué automatizar»: qué dejaría de hacer el dueño y cómo (la IA, un sistema o una persona)
+        Route::get('/automation', [\App\Http\Controllers\CalendarAutomationController::class, 'index']);
+        Route::post('/automation/answer', [\App\Http\Controllers\CalendarAutomationController::class, 'answer']);
+        Route::post('/automation/ideas', [\App\Http\Controllers\CalendarAutomationController::class, 'storeIdea']);
+        Route::post('/automation/ideas/advise', [\App\Http\Controllers\CalendarAutomationController::class, 'adviseIdea'])->middleware('throttle:10,1');
+        Route::delete('/automation/ideas', [\App\Http\Controllers\CalendarAutomationController::class, 'destroyIdea']);
         Route::post('/timer/{action}', [\App\Http\Controllers\CalendarController::class, 'timer'])->whereIn('action', ['start', 'pause', 'extend', 'later']);
         // .108 "Tu hora": la zona de las horas del calendario del dueño (lo demás del sistema sigue en la de Venezuela)
         Route::put('/timezone', [\App\Http\Controllers\CalendarController::class, 'saveTimezone']);
