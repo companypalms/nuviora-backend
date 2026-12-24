@@ -6,6 +6,7 @@ use App\Models\AdAngle;
 use App\Models\CreativeBatch;
 use App\Models\CreativeBatchDelivery;
 use App\Models\CreativeBatchPiece;
+use App\Models\CreativePieceCheck;
 use App\Models\MetaCreative;
 use App\Models\StoredFile;
 use App\Models\User;
@@ -323,6 +324,9 @@ class EditorWork
                 if (PieceFunnel::ready() && PieceFunnel::choice($batch, $p, $g['funnel'] ?? null) === null && (!$delivered || $p->bofu_state === 'rejected')) {
                     $errors["pieces.{$i}.funnel"] = "{$name}: di si es TOFU, MOFU o BOFU. Si no ves dónde, recarga la página.";
                 }
+                if ($files && $problem = PieceFunnel::problem($batch, $p, $actor, $g['funnel'] ?? null, $fileOf($p))) {
+                    $errors["pieces.{$i}.funnel"] = "{$name}: {$problem}";
+                }
                 // Lo entregado antes sin decirlo (los batches cargados) tampoco se pregunta: se puede dejar como «Idea propia». En una imagen
                 // tampoco se puede desde el 24/12/2026 (dueño: no hay ideas propias sin referencia; hay ideas distintas)
                 if ($source === 'own' && (!$image || PieceIdea::ready()) && HookSource::ready() && $p->source !== 'own' && !($delivered && $p->source === null)) {
@@ -385,7 +389,7 @@ class EditorWork
                     'source' => $rows[$i]['source'], 'source_reference_id' => $rows[$i]['reference_id']]
                     + (HookSource::ready() ? ['hook_reference_id' => $rows[$i]['hook_reference_id']] : [])
                     + (PieceIdea::ready() ? ['idea_why' => $rows[$i]['idea_why'] ?? null, 'idea_reference_ids' => ($rows[$i]['idea_reference_ids'] ?? []) ?: null] : []))->save();
-                PieceFunnel::mark($batch, $p, $actor, $rows[$i]['funnel'] ?? null);
+                PieceFunnel::mark($batch, $p, $actor, $rows[$i]['funnel'] ?? null, $rows[$i]['file_id']);
             }
             $now = now();
             // .89 (dueño, 2026-11-03: "él mismo lo aprueba, pero debe quedar en el sistema que esos creativos los hizo él"):
@@ -596,7 +600,7 @@ class EditorWork
                     + (HookSource::ready() ? ['hook_reference_id' => $p->hook_reference_id, 'asks_hook' => HookSource::asks($b, $p)] : [])
                     // Su idea, si salió de una; y para quién es (en un encargo de arriba del embudo ya viene TOFU)
                     + (PieceIdea::ready() ? ['idea_why' => $p->idea_why, 'idea_reference_ids' => $p->idea_reference_ids ?? []] : [])
-                    + PieceFunnel::show($p, $bofu) + (PieceFunnel::ready() ? ['funnel_fixed' => PieceFunnel::fixed($b, $p)] : []))->values()->all(),
+                    + PieceFunnel::show($p, $bofu, $who['role']) + (PieceFunnel::ready() ? ['funnel_fixed' => PieceFunnel::fixed($b, $p)] : []))->values()->all(),
                 // .92: si es la iteración de un ganador, "Iteración de …" ya viene elegida en cada pieza
                 'iteration_of' => $b->iteratesId() ? (self::referenceName($b->reference) ?? 'el ganador') : null,
                 // .95: un batch ya hecho que cargó el líder (de antes del sistema, sin hipótesis)
@@ -794,7 +798,14 @@ class EditorWork
         $trial = $alerts !== null || ($who['role'] === EditorRules::ADMIN && $b->status === 'bank') ? PieceWatch::trialOf($b) : null;
         // Lo que dijo el líder de cada BOFU: es de la pieza, no de la entrega
         $names = PieceFunnel::names($b->pieces);
-        $bofu = $b->pieces->mapWithKeys(fn (CreativeBatchPiece $p) => [$p->id => PieceFunnel::show($p, $names)['bofu'] ?? null]);
+        $bofu = $b->pieces->mapWithKeys(fn (CreativeBatchPiece $p) => [$p->id => PieceFunnel::show($p, $names, $who['role'])['bofu'] ?? null]);
+        // Y lo que vio la IA en cada archivo entregado, para quien revisa
+        $stages = PieceStage::ready() && in_array($who['role'], [EditorRules::LEADER, EditorRules::ADMIN], true)
+            ? CreativePieceCheck::whereIn('creative_batch_piece_id', $b->pieces->pluck('id'))->whereNotNull('ai_stage')->get()->keyBy('stored_file_id') : collect();
+        // La alarma de la IA es de un archivo: en una entrega de antes, con otro, no sale
+        [$alarm, $funnels] = [$b->pieces->pluck('bofu_check_id', 'id'), $b->pieces->pluck('funnel', 'id')];
+        $bofuOf = fn (array $p) => ($bofu[$p['piece_id'] ?? 0] ?? null) !== null && ($alarm[$p['piece_id']] ?? null) !== null && $who['role'] !== EditorRules::EDITOR
+            && (int) ($stages[(int) ($p['file_id'] ?? 0)] ?? null)?->id !== (int) $alarm[$p['piece_id']] ? null : ($bofu[$p['piece_id'] ?? 0] ?? null);
         $redone = $sent !== null && $b->deliveries->contains(fn (CreativeBatchDelivery $d) => $d->created_at > $b->sent_back_at);
 
         return [
@@ -815,10 +826,11 @@ class EditorWork
             'deliveries' => $b->deliveries->map(fn (CreativeBatchDelivery $d) => [
                 'id' => $d->id, 'version' => $d->label(), 'editor' => $d->editor ? self::name($d->editor) : null, 'delivered_at' => $d->created_at?->toIso8601String(),
                 'concept' => $d->concept, 'angle' => $d->angle, 'notes' => $d->notes,
-                'pieces' => array_map(fn ($p) => $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
+                // Si la IA vio una BOFU, vale lo que quedó después de que el líder contestó
+                'pieces' => array_map(fn ($p) => (($bofuOf($p)['ai'] ?? false) ? ['funnel' => $funnels[$p['piece_id']] ?? null] : []) + $p + ['file' => $files[$p['file_id'] ?? 0] ?? null, 'reference' => $refs[$p['reference_id'] ?? 0] ?? null,
                     'hook_reference' => $refs[$p['hook_reference_id'] ?? 0] ?? null,
                     'idea_references' => array_values(array_filter(array_map(fn ($id) => $refs[$id] ?? null, (array) ($p['idea_reference_ids'] ?? [])))),
-                    'bofu' => $bofu[$p['piece_id'] ?? 0] ?? null,
+                    'bofu' => $bofuOf($p), 'ai_stage' => PieceStage::show($stages[(int) ($p['file_id'] ?? 0)] ?? null),
                     'source_label' => ReferenceLibrary::SOURCES[$p['source'] ?? ''] ?? null,
                     'style_label' => PieceRules::formatLabel($p['style'] ?? null)] + ($alerts ? ['alerts' => $alerts($p)] : []) + ($trial ? ['trial' => $trial($p)] : []) + ($parts ? ['parts' => $parts($p)] : [])
                     + ($d->id === $pending?->id && isset($asks[$p['piece_id'] ?? 0]) ? ['asks' => $asks[$p['piece_id']]] : [])

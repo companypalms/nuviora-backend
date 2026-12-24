@@ -4,6 +4,7 @@ namespace App\Services\Calendar;
 
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Calendar\Rules\DayHours;
 use App\Services\Calendar\Rules\ReminderRules;
 use Carbon\CarbonImmutable;
 use Illuminate\Validation\ValidationException;
@@ -18,6 +19,8 @@ use Illuminate\Validation\ValidationException;
  *   calendario. Los días siguen siendo los del negocio (cambian a medianoche de Venezuela, lo eligió el dueño).
  * - phrase (24/12/2026, dueño: «Quiero poder colocar una frase arriba de mi día que yo decida»): la frase en grande de «Tu
  *   día». Sin guardar, la que pidió ese día; guardada vacía, sin frase.
+ * - day_start (24/12/2026, dueño: «yo me despierto todos los días a horas distintas»): «Hoy empiezo a las…», en minutos desde la
+ *   medianoche de su hora. Queda la última que eligió.
  */
 class CalendarSettings
 {
@@ -110,6 +113,27 @@ class CalendarSettings
         Setting::set(self::SETTING, $config);
 
         return $phrase;
+    }
+
+    /** Desde qué hora se acomoda el día (sin elegir, las 7:00). */
+    public function dayStart(): int
+    {
+        $start = $this->get()['day_start'] ?? null;
+
+        return is_int($start) && $start >= DayHours::START && $start <= DayHours::LAST_DAY_START ? $start : DayHours::START;
+    }
+
+    public function saveDayStart(int $start, User $by, CarbonImmutable $now): void
+    {
+        if ($start < DayHours::START || $start > DayHours::LAST_DAY_START || $start % 30 !== 0) {
+            throw ValidationException::withMessages(['start' => 'Elige una hora entre las 7:00 y las 16:00, cada media hora.']);
+        }
+        $config = $this->get();
+        $config['started_on'] ??= $now->toDateString();
+        $config['day_start'] = $start;
+        $config['updated_by'] = trim($by->names . ' ' . $by->surnames);
+        $config['updated_at'] = $now->format('Y-m-d H:i');
+        Setting::set(self::SETTING, $config);
     }
 
     /** @return array<string, array{on: bool, weekday?: int, apart?: bool}> */

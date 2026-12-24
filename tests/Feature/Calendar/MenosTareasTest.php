@@ -25,7 +25,7 @@ beforeEach(function () {
     Schema::create('settings', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->text('value')->nullable(), $t->timestamps()]);
     Schema::create('recurring_expenses', fn ($t) => [$t->id(), $t->boolean('is_active')->default(true), $t->timestamps()]);
     foreach (['2026_10_29_300000_create_calendar_tables', '2026_11_10_100000_add_repeat_days_to_calendar_notes', '2026_11_06_100000_create_calendar_item_plans_table',
-        '2026_12_24_150000_create_calendar_day_plans_table', '2026_11_06_200000_create_calendar_timers_and_days_tables'] as $m) {
+        '2026_12_24_150000_create_calendar_day_plans_table', '2026_12_25_100000_create_calendar_hours_tables', '2026_11_06_200000_create_calendar_timers_and_days_tables'] as $m) {
         (require database_path("migrations/{$m}.php"))->up();
     }
     encender(['approvals', 'inventory']);

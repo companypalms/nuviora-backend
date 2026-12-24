@@ -61,7 +61,7 @@ final class PieceWatch
         if (($input['piece_measure'] ?? false) && !PieceMeasurer::installed()) {
             return 'Todavía no se puede encender: faltan los programas que miden los videos en el servidor.';
         }
-        if ((($input['piece_ai'] ?? false) || ($input['piece_ai_editor'] ?? false)) && $problem = PieceReviewer::problem()) {
+        if ((($input['piece_ai'] ?? false) || ($input['piece_ai_editor'] ?? false) || ($input['piece_ai_stage'] ?? false)) && $problem = PieceReviewer::problem()) {
             return $problem;
         }
 
@@ -171,25 +171,28 @@ final class PieceWatch
     /**
      * Lo que ve el editor de su archivo mientras lo prepara. Mirarlo deja anotado que vio esos avisos.
      *
-     * @return array{status: string, waiting: bool, shots: list<array>, seconds: ?float, ok: list<string>, alerts: list<array>}
+     * @return array{status: string, waiting: bool, shots: list<array>, seconds: ?float, ok: list<string>, alerts: list<array>, stage: ?array}
      */
     public static function forEditor(?CreativePieceCheck $check): array
     {
-        $off = ['status' => 'off', 'waiting' => false, 'shots' => [], 'seconds' => null, 'ok' => [], 'alerts' => []];
+        $off = ['status' => 'off', 'waiting' => false, 'shots' => [], 'seconds' => null, 'ok' => [], 'alerts' => [], 'stage' => null];
         if ($check === null || !self::ready()) {
             return $off;
         }
+        // Al líder, en lo suyo, se le dice si la IA lo ve BOFU: con eso se le pregunta si está seguro (PieceFunnel)
+        $looking = self::forStage($check);
+        $stage = PieceStage::ready() && $check->ai_stage !== null && PieceFunnel::byLeader($check->editor_id) ? PieceStage::show($check) : null;
         $visible = self::visible();
         if ($visible === []) {
-            return $off;
+            return ['status' => $looking ? 'pending' : 'off', 'waiting' => $looking && self::soon($check), 'stage' => $stage] + $off;
         }
         $rows = self::toEditor($check);
         CreativePieceAlert::whereIn('id', $rows->pluck('id'))->whereNull('seen_at')->update(['seen_at' => now()]);
         $m = $check->measure_status === 'done' ? (array) $check->measures : [];
         $clean = fn (string $point, array $codes) => $m !== [] && !isset($m['skip']) && array_diff($codes, $visible) === [] && $rows->where('point', $point)->isEmpty();
 
-        return ['status' => self::pending($check, $visible) ? 'pending' : ($check->measure_status === 'failed' || $check->measure_status === 'skipped' ? $check->measure_status : 'done'),
-            'waiting' => self::waiting($check, $visible), 'shots' => in_array('toma_larga', $visible, true) && isset($m['cuts']) ? PieceMeasures::shots($m) : [], 'seconds' => $m['seconds'] ?? null,
+        return ['stage' => $stage, 'status' => $looking || self::pending($check, $visible) ? 'pending' : ($check->measure_status === 'failed' || $check->measure_status === 'skipped' ? $check->measure_status : 'done'),
+            'waiting' => ($looking && self::soon($check)) || self::waiting($check, $visible), 'shots' => in_array('toma_larga', $visible, true) && isset($m['cuts']) ? PieceMeasures::shots($m) : [], 'seconds' => $m['seconds'] ?? null,
             // Lo que se midió y está bien se marca solo
             'ok' => array_values(array_filter([$clean('ritmo', ['toma_larga']) ? 'ritmo' : null, $clean('voz', ['hueco_voz', 'sin_voz']) && ($m['audio']['vad'] ?? false) ? 'voz' : null])),
             'alerts' => $rows->map(fn (CreativePieceAlert $a) => self::line($a))->values()->all()];
@@ -219,9 +222,18 @@ final class PieceWatch
 
     private static function waiting(CreativePieceCheck $check, array $visible): bool
     {
-        if (!self::pending($check, $visible)) {
-            return false;
-        }
+        return self::pending($check, $visible) && self::soon($check);
+    }
+
+    /** ¿Es de un líder y todavía se mira si es BOFU? Lo suyo va directo a la banca: se le pregunta antes de entregar. */
+    private static function forStage(CreativePieceCheck $check): bool
+    {
+        return $check->ai_status === 'pending' && PieceStage::on() && PieceFunnel::byLeader($check->editor_id);
+    }
+
+    /** Se espera solo un rato: después se entrega igual. */
+    private static function soon(CreativePieceCheck $check): bool
+    {
         $at = StoredFile::whereKey($check->stored_file_id)->value('updated_at') ?? $check->created_at;
 
         return now()->diffInMinutes($at, true) < (float) (new DecisionSettings())->get()['piece_wait_min'];
@@ -232,6 +244,9 @@ final class PieceWatch
     {
         if ($check === null || !self::ready() || $check->measure_status === null && $check->ai_status === null) {
             return null;
+        }
+        if (self::forStage($check) && self::soon($check)) {
+            return 'todavía se está revisando. Dale un momento: lo que llevas sigue ahí.';
         }
         $visible = self::visible();
         // Con todo apagado el editor no ve ningún aviso: tampoco se le pide contestar los de antes

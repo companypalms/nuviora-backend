@@ -127,6 +127,8 @@
   - BOFU: para quien ya conoce el producto y le falta decidirse. "Pide la tuya hoy y paga al recibir".
 - Si tocas BOFU, tu líder recibe un aviso enseguida y te dice si la acepta. Márcalo antes de empezar a editar: así no trabajas en vano.
 - Puedes entregar aunque todavía no te haya contestado. Si prefiere que no sea BOFU, lees por qué y eliges otra. No cuenta en contra.
+- Si tu video le habla sobre todo a quien ya conoce el producto (la oferta, el envío, la garantía), tu líder puede pedirte que lo cambies
+  aunque hayas tocado otra. Lees por qué, cambias el video y lo subes otra vez. No cuenta en contra.
 - Si el encargo es para gente que no conoce el problema, ya viene en TOFU.
 
 ## Mira tu video completo

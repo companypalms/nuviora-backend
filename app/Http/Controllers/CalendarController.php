@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\CalendarNote;
 use App\Services\Calendar\Calendar;
+use App\Services\Calendar\DayBoard;
+use App\Services\Calendar\Rules\DayHours;
 use App\Services\Calendar\Rules\DayPlan;
 use App\Services\Calendar\Rules\NoteRules;
 use App\Services\Calendar\Rules\Schedule;
@@ -158,6 +160,76 @@ class CalendarController extends Controller
         $phrase = $calendar->savePhrase($data['phrase'] ?? '', $request->user(), CarbonImmutable::now());
 
         return response()->json(['message' => $phrase === '' ? 'Quitaste la frase.' : 'Frase guardada.', 'phrase' => $phrase]);
+    }
+
+    /**
+     * 24/12/2026, el día por horas: la hora ("start": minutos desde la medianoche en la hora del dueño, o null sin hora), los
+     * minutos, la prioridad o la alarma de una cosa. "date": el día en que se ve; "scope": day (solo ese día), weekday (todos
+     * los lunes) o always; "whole": el bloque entero; "join": si cae encima de otra, se juntan (si no, la otra se corre).
+     */
+    public function saveHours(Request $request, DayBoard $board): JsonResponse
+    {
+        $data = $request->validate([
+            'item_key' => 'required|string|max:60',
+            'due_date' => 'required|date_format:Y-m-d',
+            'date' => 'required|date_format:Y-m-d',
+            'scope' => ['required', Rule::in(DayHours::SCOPES)],
+            'start' => 'sometimes|nullable|integer',
+            'minutes' => 'sometimes|integer',
+            'priority' => 'sometimes|string',
+            'alarm' => 'sometimes|string',
+            'whole' => 'sometimes|boolean',
+            'join' => 'sometimes|boolean',
+        ]);
+        $patch = array_intersect_key($data, array_flip(['start', 'minutes', 'priority', 'alarm']));
+        if ($patch === []) {
+            throw ValidationException::withMessages(['start' => 'No llegó nada para cambiar.']);
+        }
+
+        return response()->json($board->save($data['item_key'], $data['due_date'], $data['date'], $data['scope'], $patch,
+            $data['whole'] ?? false, $data['join'] ?? true, $request->user(), CarbonImmutable::now()));
+    }
+
+    /** «Acomodar mi día» y «Quitar las horas» (DELETE). */
+    public function arrangeHours(Request $request, DayBoard $board): JsonResponse
+    {
+        $date = $request->validate(['date' => 'required|date_format:Y-m-d'])['date'];
+
+        return response()->json($request->isMethod('delete') ? $board->clear($date, $request->user(), CarbonImmutable::now())
+            : $board->arrange($date, $request->user(), CarbonImmutable::now()));
+    }
+
+    /** «Deshacer» un cambio de horas (la clave que devolvió). */
+    public function undoHours(Request $request, DayBoard $board): JsonResponse
+    {
+        $board->undo($request->validate(['undo' => 'required|string|max:40'])['undo'], $request->user());
+
+        return response()->json(['message' => 'Volvió como estaba.']);
+    }
+
+    /** Las de un mismo bloque: una u otra ("either") o las dos a la vez. */
+    public function saveBlock(Request $request, DayBoard $board): JsonResponse
+    {
+        $data = $request->validate(['item_keys' => 'required|array|min:2|max:12', 'item_keys.*' => 'required|string|max:60', 'either' => 'required|boolean']);
+
+        return response()->json(['message' => $board->choose($data['item_keys'], (bool) $data['either'], $request->user())]);
+    }
+
+    /** Pasa una nota a otro día. */
+    public function moveDay(Request $request, DayBoard $board): JsonResponse
+    {
+        $data = $request->validate(['item_key' => 'required|string|max:60', 'due_date' => 'required|date_format:Y-m-d', 'to' => 'required|date_format:Y-m-d']);
+
+        return response()->json($board->moveDay($data['item_key'], $data['due_date'], $data['to'], $request->user(), CarbonImmutable::now()));
+    }
+
+    /** «Hoy empiezo a las…». */
+    public function saveDayStart(Request $request, Calendar $calendar): JsonResponse
+    {
+        $start = (int) $request->validate(['start' => 'required|integer'])['start'];
+        $calendar->saveDayStart($start, $request->user(), CarbonImmutable::now());
+
+        return response()->json(['message' => 'Tu día empieza a las ' . DayHours::label($start) . '.']);
     }
 
     /** .107: "Volver al orden automático". */

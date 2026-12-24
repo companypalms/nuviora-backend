@@ -36,6 +36,7 @@ use App\Services\Meta\Queue\PieceLessons;
 use App\Services\Meta\Queue\PieceResults;
 use App\Services\Meta\Queue\PieceMeasurer;
 use App\Services\Meta\Queue\PieceReviewer;
+use App\Services\Meta\Queue\PieceStage;
 use App\Services\Meta\Queue\PieceWatch;
 use App\Services\Meta\Queue\OwnerReview;
 use App\Services\Meta\Queue\PieceFailures;
@@ -1362,7 +1363,7 @@ describe('Las entregas con archivo', function () {
                             if (str_contains($r->url(), 'audio')) {
                                 return Http::response(['text' => 'Hola mamá, esto es para ti']);
                             }
-                            $data = $r['text']['format']['name'] === 'revision_creativo' ? ['alerts' => $this->says] : ['true' => $this->agrees];
+                            $data = $r['text']['format']['name'] === 'revision_creativo' ? ['alerts' => $this->says, 'stage' => $this->stage ?? null] : ['true' => $this->agrees];
 
                             return Http::response(['model' => $r['model'], 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode($data)]]]], 'usage' => ['input_tokens' => 1000, 'output_tokens' => 0]]);
                         });
@@ -1392,6 +1393,48 @@ describe('Las entregas con archivo', function () {
                         ($this->look)(($this->send)(21)->id);
                         $sent = Http::recorded()->map(fn ($x) => $x[0]->body())->implode("\n");
                         expect($sent)->toContain('Posparto')->toContain('Que salga la oferta')->toContain('"store":false')->not->toContain('$35')->not->toContain('Wilfredo');
+                    });
+
+                    it('la etapa va en la misma mirada, sin decirle qué marcó el editor; apagada, no se le pregunta', function () {
+                        foreach (['2026_12_24_210000_add_idea_and_funnel_to_creative_batch_pieces', '2026_12_24_220000_add_ai_stage_to_creative_pieces'] as $m) {
+                            (require database_path("migrations/{$m}.php"))->up();
+                        }
+                        $this->stage = ['value' => 'bofu', 'sure' => 0.9, 'from' => 1, 'to' => 3, 'evidence' => 'Solo habla del envío gratis'];
+                        ($this->look)(($this->send)(21)->id);
+                        $bodies = fn () => Http::recorded()->map(fn ($x) => $x[0]->body())->implode("\n");
+                        expect(CreativePieceCheck::first()->ai_stage)->toBeNull()->and($bodies())->not->toContain('PARA QUI');
+                        (new DecisionSettings())->save(['piece_ai_stage' => true]);
+                        DB::table('creative_batch_pieces')->where('id', 21)->update(['funnel' => 'mofu']);
+                        $calls = Http::recorded()->count();
+                        $f = ($this->send)(21, 10, 'video/mp4', 'otro');
+                        ($this->look)($f->id);
+                        $check = CreativePieceCheck::where('stored_file_id', $f->id)->first();
+                        expect($check)->ai_status->toBe('done')->ai_stage->toBe('bofu')->ai_stage_data->toMatchArray(['from' => 1.0, 'to' => 3.0, 'evidence' => 'Solo habla del envío gratis', 'said' => 'mofu'])
+                            ->and($bodies())->toContain('PARA QUI')->not->toContain('mofu\"}')->and(Http::recorded()->count() - $calls)->toBe($calls) // las mismas llamadas que sin la etapa
+                            ->and(CreativeBatchPiece::find(21)->bofu_state)->toBe('pending');
+                        // El mismo archivo otra vez: no se paga, y vale lo que contestó el líder
+                        PieceStage::answer($check, 'wrong', User::find(12));
+                        DB::table('creative_batch_pieces')->where('id', 21)->update(['bofu_state' => null, 'bofu_check_id' => null]);
+                        $calls = Http::recorded()->count();
+                        $again = ($this->send)(21, 10, 'video/mp4', 'otro');
+                        ($this->look)($again->id);
+                        expect(CreativePieceCheck::where('stored_file_id', $again->id)->first())->ai_stage->toBe('bofu')->ai_stage_answer->toBe('wrong')
+                            ->and(CreativeBatchPiece::find(21)->bofu_state)->toBe('wrong')->and(Http::recorded()->count())->toBe($calls);
+                    });
+
+                    it('creativos:probar-etapa dice qué ve y cuánto cuesta, sin guardar ni avisar nada', function () {
+                        foreach (['2026_12_24_210000_add_idea_and_funnel_to_creative_batch_pieces', '2026_12_24_220000_add_ai_stage_to_creative_pieces'] as $m) {
+                            (require database_path("migrations/{$m}.php"))->up();
+                        }
+                        $this->stage = ['value' => 'bofu', 'sure' => 0.9, 'from' => 1, 'to' => 3, 'evidence' => 'Solo habla del envío gratis'];
+                        DB::table('creative_batch_pieces')->where('id', 21)->update(['file_id' => ($this->send)(21)->id, 'funnel' => 'mofu']);
+                        app()->instance(PieceMeasurer::class, $this->measurer);
+                        $all = fn () => json_encode([DB::table('creative_batch_pieces')->get(), DB::table('creative_piece_checks')->get(), DB::table('creative_piece_alerts')->get()]);
+                        $before = $all();
+                        $this->artisan('creativos:probar-etapa', ['codigos' => ['C0457']])->expectsOutputToContain('dijeron MOFU · la IA ve BOFU (1 s): Solo habla del envío gratis')->expectsOutputToContain('No se guardó nada')->assertSuccessful();
+                        expect($all())->toBe($before);
+                        config(['services.openai.key' => null]);
+                        $this->artisan('creativos:probar-etapa')->assertFailed();
                     });
 
                     it('una foto del producto que no se puede leer no deja al video sin mirar', function () {
@@ -1841,6 +1884,204 @@ describe('Las entregas con archivo', function () {
                         ($this->two)(['funnel' => 'tofu'], ['funnel' => 'bofu']);
                         (new EditorWork())->review(CreativeBatch::find(1), User::find(1), true, null, [], []);
                         expect(($this->piece)(22)->bofu_state)->toBe('accepted')->and((int) ($this->piece)(22)->bofu_by)->toBe(1);
+                    });
+                });
+
+                describe('La IA dice si es TOFU, MOFU o BOFU', function () {
+                    beforeEach(function () {
+                        foreach ([1, 2] as $_) {
+                            (require database_path('migrations/2026_12_24_210000_add_idea_and_funnel_to_creative_batch_pieces.php'))->up();
+                            (require database_path('migrations/2026_12_23_200000_add_verdict_to_creative_piece_alerts.php'))->up();
+                            (require database_path('migrations/2026_12_23_900000_add_measures_to_creative_piece_checks.php'))->up();
+                            (require database_path('migrations/2026_12_24_220000_add_ai_stage_to_creative_pieces.php'))->up(); // se puede correr dos veces
+                        }
+                        \Illuminate\Support\Facades\Notification::fake();
+                        ($this->prove)()->assertOk();
+                        ($this->verify)('yes')->assertOk();
+                        $this->mark = fn (string $stage, int $userId = 10) => tap(Sanctum::actingAs(User::find($userId)), fn () => $this->putJson('/api/editor/queue/1/draft', ['pieces' => [['id' => 21, 'funnel' => $stage]]])->assertOk());
+                        $this->say = function (array $a, int $userId = 12) {
+                            Sanctum::actingAs(User::find($userId));
+
+                            return $this->postJson('/api/editor/pieces/21/bofu', $a + ['accept' => false]);
+                        };
+                        $this->piece = fn () => CreativeBatchPiece::find(21);
+                        $this->told = fn (string $type, int $userId) => \Illuminate\Support\Facades\Notification::sent(User::find($userId), \App\Notifications\MetaWorkNotification::class, fn ($n) => $n->toDatabase(new stdClass())['type'] === $type)->map(fn ($n) => $n->toDatabase(new stdClass())['message'])->all();
+                        // La IA terminó de mirar el archivo que tiene hoy la pieza
+                        $this->sees = function (?string $stage, ?int $fileId = null) {
+                            $c = CreativePieceCheck::where('stored_file_id', $fileId ?? $this->files[21]->id)->first();
+                            $c->forceFill(['ai_status' => 'done'])->save();
+                            PieceStage::save($c, PieceStage::clean(['value' => $stage, 'sure' => 0.9, 'from' => 2, 'to' => 4, 'evidence' => 'Dice «aprovecha hoy». Cuesta $25.'], 20));
+                            PieceFunnel::seen($c->fresh());
+                        };
+                        $this->two = fn (array $a = [], int $userId = 10) => ($this->go)($a + ['funnel' => 'mofu'], ['funnel' => 'tofu'], $userId);
+                        $this->shown = fn (string $role = 'Editor líder', int $id = 12) => EditorWork::fields(CreativeBatch::with(['pieces', 'deliveries'])->find(1), ['id' => $id, 'role' => $role])['deliveries'][0]['pieces'][0];
+                    });
+
+                    it('dijo MOFU y la IA ve BOFU: le sale al líder con lo que vio, y al editor no', function () {
+                        ($this->sees)('bofu');
+                        expect(($this->piece)()->bofu_state)->toBeNull()->and(($this->told)('bofu_ask', 12))->toBe([]); // todavía no dijo nada
+                        ($this->mark)('mofu');
+                        ($this->mark)('mofu');
+                        ($this->mark)('tofu');
+                        ($this->mark)('mofu');
+                        ($this->sees)('bofu');
+                        expect(($this->piece)())->funnel->toBe('mofu')->bofu_state->toBe('pending');
+                        $told = ($this->told)('bofu_ask', 12);
+                        expect($told[0])->toBe('C0457 parece BOFU: Lara dijo MOFU, pero la IA vio otra cosa. Toca para contestar.');
+                        $w = PieceFunnel::waiting();
+                        expect($w)->toHaveCount(1)->and($w[0])->toMatchArray(['piece_id' => 21, 'said' => 'mofu'])->and($w[0]['ai'])->toMatchArray(['stage' => 'bofu', 'from' => 2.0, 'to' => 4.0])
+                            ->and($w[0]['ai']['evidence'])->toContain('aprovecha hoy')->not->toContain('$25')->and($w[0]['file']['id'])->toBe($this->files[21]->id);
+                        $mine = PieceFunnel::show(($this->piece)(), [], 'Editor de video');
+                        expect($mine)->toBe(['funnel' => 'mofu', 'bofu' => null])->and(PieceFunnel::show(($this->piece)(), [], 'Editor líder')['bofu'])->toMatchArray(['state' => 'pending', 'ai' => true]);
+                    });
+
+                    it('no avisa dos veces por el mismo archivo aunque vaya y venga con lo que marca', function () {
+                        ($this->sees)('bofu');
+                        foreach (['mofu', 'mofu', 'tofu', 'mofu', 'bofu'] as $s) {
+                            ($this->mark)($s);
+                        }
+                        expect(($this->told)('bofu_ask', 12))->toHaveCount(1)->and(($this->piece)())->bofu_state->toBe('pending')->bofu_check_id->toBeNull();
+                    });
+
+                    it('sin estar segura, o si ve otra que no es BOFU, vale lo que dijo el editor', function () {
+                        expect(PieceStage::clean(['value' => 'bofu', 'sure' => 0.5], 20))->toBeNull()->and(PieceStage::clean(['value' => 'otra', 'sure' => 1], 20))->toBeNull()->and(PieceStage::clean(null, 20))->toBeNull()
+                            ->and(PieceStage::clean(['value' => 'bofu', 'sure' => 1, 'evidence' => 'Todo por $25'], 20)['evidence'])->toBe('Ahí se habla del precio')
+                            ->and(PieceStage::clean(['value' => 'tofu', 'sure' => 1, 'from' => 99, 'to' => 100, 'evidence' => ''], 20))->toMatchArray(['stage' => 'tofu', 'from' => null]);
+                        ($this->mark)('mofu');
+                        ($this->sees)('tofu');
+                        expect(($this->piece)()->bofu_state)->toBeNull();
+                        ($this->two)();
+                        expect(($this->shown)())->funnel->toBe('mofu')->ai_stage->toMatchArray(['stage' => 'tofu'])->and(($this->shown)('Editor de video', 10)['ai_stage'])->toBeNull();
+                        ($this->judge)(true);
+                        expect(CreativeBatch::find(1)->status)->toBe('bank');
+                    });
+
+                    it('«Sí, lo acepto»: queda como BOFU, aunque el editor entregue con lo que había marcado', function () {
+                        ($this->mark)('mofu');
+                        ($this->sees)('bofu');
+                        ($this->say)(['accept' => true])->assertOk()->assertJsonPath('piece.bofu.state', 'accepted')->assertJsonPath('bofu', []);
+                        expect(($this->told)('bofu_yes', 10)[0])->toContain('la acepta así');
+                        ($this->two)(); // su página todavía decía MOFU
+                        expect(($this->piece)())->funnel->toBe('bofu')->bofu_state->toBe('accepted')->and(PieceStage::stats())->toBe(['hits' => 1, 'wrong' => 0]);
+                        ($this->judge)(true);
+                        expect(CreativeBatch::find(1)->status)->toBe('bank');
+                    });
+
+                    it('«La IA se equivocó»: vuelve a lo que dijo el editor, no se pregunta otra vez, y se puede cambiar la respuesta', function () {
+                        ($this->two)();
+                        ($this->sees)('bofu'); // terminó de mirarlo después de entregar
+                        expect(($this->errors)(fn () => ($this->judge)(true))['bofu'])->toContain('C0457 parece BOFU');
+                        ($this->say)(['accept' => true])->assertOk();
+                        ($this->say)(['wrong' => true])->assertOk()->assertJsonPath('piece.bofu.state', 'wrong')->assertJsonPath('piece.funnel', 'mofu');
+                        ($this->sees)('bofu');
+                        expect(($this->piece)())->funnel->toBe('mofu')->bofu_state->toBe('wrong')->and(PieceFunnel::waiting())->toBe([])->and(PieceStage::stats())->toBe(['hits' => 0, 'wrong' => 1])
+                            ->and(($this->shown)()['bofu']['state'])->toBe('wrong')->and(($this->shown)('Editor de video', 10)['bofu'])->toBeNull();
+                        ($this->judge)(true);
+                        expect(CreativeBatch::find(1)->status)->toBe('bank');
+                        ($this->say)(['accept' => true])->assertStatus(422);
+                    });
+
+                    it('si dijo que la IA se equivocó, con otro archivo no se le pregunta otra vez', function () {
+                        ($this->mark)('mofu');
+                        ($this->sees)('bofu');
+                        ($this->say)(['wrong' => true])->assertOk();
+                        $this->files[21] = ($this->send)(21, 10, 'video/mp4', 'nuevo');
+                        ($this->sees)('bofu');
+                        expect(($this->piece)()->bofu_state)->toBe('wrong')->and(($this->told)('bofu_ask', 12))->toHaveCount(1)->and(PieceFunnel::waiting())->toBe([])->and(PieceStage::stats())->toBe(['hits' => 0, 'wrong' => 1]);
+                    });
+
+                    it('«No, que lo cambie» antes de entregar: pide otro archivo, y con uno nuevo se empieza de cero', function () {
+                        ($this->mark)('mofu');
+                        ($this->sees)('bofu');
+                        ($this->say)([])->assertStatus(422);
+                        ($this->say)(['reason' => 'Este ángulo es para gente nueva'])->assertOk();
+                        expect(($this->piece)())->funnel->toBe('mofu')->bofu_state->toBe('rejected')->and(($this->told)('bofu_no', 10)[0])->toContain('gente nueva')->toContain('cambiar el video')
+                            ->and(PieceFunnel::show(($this->piece)(), [], 'Editor de video')['bofu'])->toMatchArray(['state' => 'rejected', 'ai' => true])
+                            ->and(($this->errors)(fn () => ($this->two)())['pieces.0.funnel'])->toContain('súbelo otra vez');
+                        $this->files[21] = ($this->send)(21, 10, 'video/mp4', 'nuevo');
+                        expect(($this->piece)())->bofu_state->toBeNull()->bofu_check_id->toBeNull();
+                        ($this->sees)('mofu');
+                        ($this->two)();
+                        expect(($this->piece)())->bofu_state->toBeNull()->and(CreativeBatch::find(1)->status)->toBe('review');
+                    });
+
+                    it('«No» al revisar: se devuelve pidiendo archivo nuevo, y no cuenta en contra', function () {
+                        ($this->two)();
+                        ($this->sees)('bofu');
+                        ($this->say)(['reason' => 'Este ángulo es para gente nueva'])->assertOk();
+                        expect(($this->errors)(fn () => ($this->judge)(true))['bofu'])->toContain('no la aceptas');
+                        ($this->judge)(false);
+                        $f = DB::table('creative_piece_failures')->first();
+                        expect($f)->point->toBe('etapa')->ask->toBe('etapa_video')->said->toBe('note')
+                            ->and(PieceFailures::needFile(CreativeBatch::find(1), CreativeBatch::find(1)->deliveries()->first()))->toBe([21])
+                            ->and(array_column(PieceFailures::outcomes(10), 'state'))->not->toContain('dirty');
+                    });
+
+                    it('aceptada, sigue aceptada con otro archivo; y el líder ve lo que quedó después de contestar', function () {
+                        ($this->two)();
+                        ($this->sees)('bofu');
+                        ($this->say)(['accept' => true])->assertOk();
+                        expect(($this->shown)())->funnel->toBe('bofu')->and(($this->shown)()['bofu'])->toMatchArray(['state' => 'accepted', 'ai' => true, 'file_id' => $this->files[21]->id]);
+                        ($this->back)();
+                        $this->files[21] = ($this->send)(21, 10, 'video/mp4', 'nuevo');
+                        expect(($this->piece)())->funnel->toBe('bofu')->bofu_state->toBe('accepted')->bofu_check_id->toBeNull();
+                        ($this->sees)('bofu');
+                        expect(PieceFunnel::waiting())->toBe([])->and(($this->told)('bofu_ask', 12))->toHaveCount(1);
+                    });
+
+                    it('en lo suyo, arriba del embudo, su «Sí, es BOFU» no se pierde al guardar', function () {
+                        DB::table('creative_batches')->where('id', 1)->update(['kind' => 'top_funnel', 'editor_id' => 12]);
+                        foreach ([21, 22] as $id) {
+                            $this->files[$id] = ($this->send)($id, 12);
+                        }
+                        ($this->sees)('bofu');
+                        ($this->say)(['accept' => true])->assertOk();
+                        ($this->two)([], 12);
+                        expect(CreativeBatch::find(1)->status)->toBe('bank')->and(($this->piece)())->funnel->toBe('bofu')->bofu_state->toBe('accepted');
+                    });
+
+                    it('una vieja que terminó de mirarse tarde no dice nada del archivo nuevo', function () {
+                        ($this->mark)('mofu');
+                        $old = $this->files[21]->id;
+                        $this->files[21] = ($this->send)(21, 10, 'video/mp4', 'nuevo');
+                        ($this->sees)('bofu', $old);
+                        expect(($this->piece)()->bofu_state)->toBeNull();
+                    });
+
+                    it('en un encargo de arriba del embudo también sale; y si aprueba el dueño, vale lo que decía', function () {
+                        DB::table('creative_batches')->where('id', 1)->update(['kind' => 'top_funnel']);
+                        ($this->two)();
+                        ($this->sees)('bofu');
+                        expect(($this->piece)())->funnel->toBe('tofu')->bofu_state->toBe('pending')->and(PieceFunnel::waiting()[0]['said'])->toBe('tofu');
+                        (new EditorWork())->review(CreativeBatch::find(1), User::find(1), true, null, [], []);
+                        expect(($this->piece)())->funnel->toBe('tofu')->bofu_state->toBeNull()->bofu_check_id->toBeNull();
+                    });
+
+                    it('si lo hace el líder, se le pregunta a él: no le avisa a nadie, y contesta antes de entregar', function () {
+                        DB::table('creative_batches')->where('id', 1)->update(['editor_id' => 12]);
+                        foreach ([21, 22] as $id) {
+                            $this->files[$id] = ($this->send)($id, 12);
+                        }
+                        ($this->mark)('mofu', 12);
+                        $watch = fn () => $this->getJson('/api/editor/queue/1/watch')->assertOk()->json('pieces.21');
+                        // Mientras la IA mira, espera un momento: lo suyo no lo revisa nadie más
+                        (new DecisionSettings())->save(['piece_ai' => true, 'piece_ai_stage' => true]);
+                        CreativePieceCheck::where('stored_file_id', $this->files[21]->id)->update(['ai_status' => 'pending']);
+                        expect($watch())->toMatchArray(['status' => 'pending', 'waiting' => true])->and(($this->errors)(fn () => ($this->two)([], 12))['pieces.0.alerts'] ?? '')->toContain('todavía se está revisando');
+                        DB::table('stored_files')->update(['updated_at' => now()->subMinutes(30)]);
+                        expect($watch())->toMatchArray(['status' => 'pending', 'waiting' => false]);
+                        ($this->sees)('bofu');
+                        expect(($this->told)('bofu_ask', 12))->toBe([])->and(PieceFunnel::waiting())->toBe([])->and($watch()['stage'])->toMatchArray(['stage' => 'bofu', 'answer' => null])
+                            ->and(($this->errors)(fn () => ($this->two)([], 12))['pieces.0.funnel'])->toContain('Di si estás seguro');
+                        ($this->say)([])->assertOk(); // «Lo voy a cambiar»: sin tener que contar por qué
+                        expect(($this->errors)(fn () => ($this->two)([], 12))['pieces.0.funnel'])->toContain('la ibas a cambiar');
+                        ($this->say)(['accept' => true])->assertOk();
+                        expect(($this->piece)()->funnel)->toBe('bofu');
+                        ($this->mark)('mofu', 12); // cambió de idea: se le pregunta otra vez
+                        expect($watch()['stage']['answer'])->toBeNull();
+                        ($this->say)(['wrong' => true])->assertOk();
+                        ($this->two)([], 12);
+                        expect(CreativeBatch::find(1)->status)->toBe('bank')->and(($this->piece)()->funnel)->toBe('mofu');
                     });
                 });
 
