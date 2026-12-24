@@ -93,6 +93,7 @@ final class Announcements
         'guia-dia-vistas' => ['Admin'],
         'guia-dia-frase' => ['Admin'],
         'guia-dia-anotar' => ['Admin'],
+        'guia-dia-entrevista' => ['Admin'],
         'guia-dia-asistente' => ['Admin'],
         'guia-dia-ahora' => ['Admin'],
         'guia-dia-acomodar' => ['Admin'],

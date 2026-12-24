@@ -7,6 +7,7 @@ use App\Services\Calendar\AdviceWriter;
 use App\Services\Calendar\Advisor;
 use App\Services\Calendar\Calendar;
 use App\Services\Calendar\CalendarSettings;
+use App\Services\Calendar\Interview\Interviewer;
 use App\Services\Calendar\DayBoard;
 use App\Services\Calendar\Rules\DayHours;
 use App\Services\Calendar\Rules\DayPlan;
@@ -41,13 +42,16 @@ class CalendarController extends Controller
     }
 
     /** Lo de hoy, las atrasadas y cuántas quedan ("fresh=1": recién calculado, sin lo guardado del último minuto). */
-    public function today(Request $request, Calendar $calendar, Advisor $advisor): JsonResponse
+    public function today(Request $request, Calendar $calendar, Advisor $advisor, Interviewer $interview): JsonResponse
     {
         $now = CarbonImmutable::now();
         $today = $calendar->today($now, $request->boolean('fresh'));
 
         // 24/12/2026 «Tu asistente»: se calcula cada vez (depende de la hora). Si falla, «Tu día» sale igual
-        return response()->json($today + ['advice' => rescue(fn () => $advisor->show($today, $now))]);
+        return response()->json($today + [
+            'advice' => rescue(fn () => $advisor->show($today, $now)),
+            'interview' => rescue(fn () => $interview->brief($today, $now)),
+        ]);
     }
 
     /** La IA escribe la frase de hoy y el porqué de lo primero (una vez al día; la pantalla lo pide si advice.ask). */

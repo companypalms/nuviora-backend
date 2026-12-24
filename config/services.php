@@ -93,6 +93,9 @@ return [
         'automation_model' => env('OPENAI_AUTOMATION_MODEL', env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna')),
         // Los consejos de «Tu asistente», en «Tu día»: una frase y un porqué, una vez al día
         'advice_model' => env('OPENAI_ADVICE_MODEL', env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna')),
+        // «Tu entrevista de la mañana»: uno barato para separar las tareas y uno con más criterio para decir qué suma a sus metas
+        'interview_model' => env('OPENAI_INTERVIEW_MODEL', env('OPENAI_INSIGHTS_MODEL', 'gpt-6-luna')),
+        'interview_judge_model' => env('OPENAI_INTERVIEW_JUDGE_MODEL', env('OPENAI_ASSISTANT_MODEL', 'gpt-6.1-sol')),
         // El asistente del dueño (Etapa 4): usa herramientas, por eso un modelo de los fuertes en razonamiento
         'assistant_model' => env('OPENAI_ASSISTANT_MODEL', 'gpt-6.1-sol'),
         'assistant_effort' => env('OPENAI_ASSISTANT_EFFORT', 'low'),

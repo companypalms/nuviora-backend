@@ -29,7 +29,7 @@ use Illuminate\Validation\ValidationException;
  */
 class DayBoard
 {
-    private const UNDO_MINUTES = 15;
+    public const UNDO_MINUTES = 15;
 
     public function __construct(private Calendar $calendar, private HourBook $book, private CalendarSettings $settings)
     {
@@ -252,6 +252,15 @@ class DayBoard
         return $either ? 'Una u otra: al terminar una, la otra queda libre.' : (count($itemKeys) === 2 ? 'Las dos a la vez, en el mismo bloque.' : 'Todas a la vez, en el mismo bloque.');
     }
 
+    /** Si espera la respuesta de alguien en Venezuela: «Acomodar mi día» no la pone antes de que allá abran. No mueve la hora que ya tiene. */
+    public function waits(string $itemKey, bool $on, User $by): string
+    {
+        $this->book->waits($itemKey, $on, $by->id);
+        Calendar::forgetToday();
+
+        return $on ? 'Listo: al acomodar tu día va después de las 8:00 de Venezuela.' : 'Listo: puede ir a cualquier hora.';
+    }
+
     /** «Deshacer» el último cambio de horas. */
     public function undo(string $undo, User $by): void
     {
@@ -367,7 +376,7 @@ class DayBoard
     }
 
     /** @param array<string, ?int> $changes */
-    private function writeDay(array $changes, string $date, User $by): void
+    public function writeDay(array $changes, string $date, User $by): void
     {
         DB::transaction(function () use ($changes, $date, $by) {
             foreach ($changes as $id => $start) {
@@ -379,7 +388,7 @@ class DayBoard
     }
 
     /** Guarda cómo estaba todo lo de esas cosas para poder deshacer. */
-    private function remember(array $keys, User $by): string
+    public function remember(array $keys, User $by): string
     {
         $undo = (string) Str::uuid();
         $keys = array_values(array_unique($keys));
@@ -388,7 +397,8 @@ class DayBoard
         Cache::put("calendar.hours.undo.{$undo}", [
             'by' => $by->id,
             'keys' => $keys,
-            'hours' => $rows(CalendarHour::class, ['item_key', 'weekday', 'start', 'minutes', 'priority', 'alarm', 'updated_by']),
+            'hours' => CalendarHour::whereIn('item_key', $keys)->get()->map(fn (CalendarHour $h) => array_filter(
+                $h->only(['item_key', 'weekday', 'start', 'minutes', 'priority', 'alarm', 'venezuela', 'updated_by']), fn ($v) => $v !== null))->all(),
             'days' => $rows(CalendarDayHour::class, ['item_key', 'occurs_on', 'date', 'moved', 'start', 'minutes', 'alarm', 'updated_by']),
             'plans' => $rows(CalendarItemPlan::class, ['item_key', 'priority', 'minutes', 'rank', 'keep_late', 'updated_by']),
             'day_plans' => $rows(CalendarDayPlan::class, ['date', 'item_key', 'occurs_on', 'priority', 'rank', 'updated_by']),
@@ -415,6 +425,9 @@ class DayBoard
             };
             if ($placed['waited'] ?? false) {
                 $said[] = 'Está lista desde esa hora.';
+            }
+            if ($placed !== null && ($item['after'] ?? null) !== null && $placed['start'] < $item['after']) {
+                $said[] = 'En Venezuela abren a las ' . DayHours::label($item['after']) . ' de tu hora: puede que todavía no te contesten.';
             }
         } elseif (isset($patch['minutes'])) {
             $said[] = ltrim(DayPlan::minutesLabel((int) $patch['minutes']), '~') . "{$when}.";

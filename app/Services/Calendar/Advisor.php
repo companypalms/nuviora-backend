@@ -3,9 +3,9 @@
 namespace App\Services\Calendar;
 
 use App\Models\CalendarAdvice;
+use App\Models\CalendarInterview;
 use App\Services\Business\Holidays;
 use App\Services\Calendar\Rules\Advice;
-use App\Services\Calendar\Rules\DayGroups;
 use App\Services\Calendar\Rules\DayPlan;
 use App\Services\Calendar\Rules\Schedule;
 use Carbon\CarbonImmutable;
@@ -42,7 +42,7 @@ class Advisor
                 $advice['first']['reason'] = $row->why;
             }
         }
-        $items = collect(array_merge($today['overdue'], $today['items']))->keyBy(fn ($i) => self::idOf($i));
+        $items = collect(array_merge($today['overdue'], $today['items']))->keyBy(fn ($i) => DayItems::idOf($i));
         $next = self::nextWorkday($now);
 
         return array_merge($advice, [
@@ -106,40 +106,10 @@ class Advisor
         ]);
     }
 
-    /** Lo que falta hoy, en el orden de «Tu día», como lo leen las reglas. @return list<array> */
+    /** Lo que falta hoy, con lo que eligió en su entrevista. @return list<array> */
     private function items(array $today): array
     {
-        $late = array_flip(array_map([self::class, 'idOf'], $today['overdue']));
-        $all = collect(array_merge($today['overdue'], $today['items']))->keyBy(fn ($i) => self::idOf($i));
-        $out = [];
-        foreach ($today['plan'] as $stage) {
-            foreach ($stage['items'] as $entry) {
-                $id = self::idOf($entry);
-                $i = $all[$id] ?? null;
-                if ($i === null) {
-                    continue;
-                }
-                $open = array_filter($i['children'] ?? [], [DayGroups::class, 'isOpen']);
-                $out[] = [
-                    'id' => $id,
-                    'title' => $i['title'],
-                    'start' => $i['start'] ?? null,
-                    'minutes' => max(1, (int) $i['minutes']),
-                    'earliest' => $i['earliest'] ?? null,
-                    'stage' => $stage['key'],
-                    'late' => isset($late[$id]),
-                    'pay' => $i['type'] === 'payment',
-                    'waiting' => array_filter([$i['item_key'], ...array_column($open, 'item_key')], fn ($k) => in_array(substr($k, 5), Advice::WAITING, true)) !== [],
-                    'group' => $i['item_key'] === DayGroups::DECISIONS,
-                    'once' => ($i['note_fields']['repeat'] ?? null) === 'none',
-                    'later' => ($today['timers'][$id]['later_at'] ?? null) !== null,
-                    'date' => $i['date'],
-                    'reason' => $entry['reason'],
-                ];
-            }
-        }
-
-        return $out;
+        return DayItems::open($today, rescue(fn () => CalendarInterview::chosenOn($today['date']), null, false));
     }
 
     /** Lo que lee la IA: título, prioridad, minutos y si está atrasada. */
@@ -161,16 +131,12 @@ class Advisor
         return $row === null || ($row->mind === null && $row->tries < self::MAX_TRIES && ($row->asked_at === null || $row->asked_at->lte($now->subMinutes(self::RETRY_MINUTES))));
     }
 
-    private static function nextWorkday(CarbonImmutable $now): CarbonImmutable
+    /** El próximo día en que se trabaja. */
+    public static function nextWorkday(CarbonImmutable $now): CarbonImmutable
     {
         $holidays = Holidays::dates();
         for ($d = $now->startOfDay()->addDay(); !Schedule::isWorkday($d, $holidays); $d = $d->addDay());
 
         return $d;
-    }
-
-    private static function idOf(array $i): string
-    {
-        return $i['item_key'] . '|' . $i['due_date'];
     }
 }

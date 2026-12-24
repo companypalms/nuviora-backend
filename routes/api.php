@@ -1146,6 +1146,22 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/advice-ai', [\App\Http\Controllers\CalendarController::class, 'saveAdviceAi']);
         Route::put('/days', [\App\Http\Controllers\CalendarController::class, 'moveDays']);
         Route::put('/day-start', [\App\Http\Controllers\CalendarController::class, 'saveDayStart']);
+        // 24/12/2026 «Tu entrevista de la mañana»: cinco preguntas que arman el día según sus metas
+        Route::prefix('interview')->controller(\App\Http\Controllers\CalendarInterviewController::class)->group(function () {
+            Route::get('/', 'show');
+            Route::post('/', 'begin');
+            Route::post('/skip', 'skip');
+            Route::put('/goals', 'goals');
+            Route::put('/said', 'said')->middleware('throttle:20,1');
+            Route::put('/top', 'top')->middleware('throttle:20,1');
+            Route::put('/answers', 'answers')->middleware('throttle:20,1');
+            Route::put('/task', 'task');
+            Route::put('/step', 'step');
+            Route::post('/save', 'save');
+            Route::post('/undo', 'undo');
+            Route::put('/ai', 'saveAi');
+        });
+        Route::put('/venezuela', [\App\Http\Controllers\CalendarInterviewController::class, 'waits']);
         // .108: el reloj de cada tarea (empezar, pausar, +5 min, más tarde; "Hecho" es /marks)
         // 24/12/2026 «Qué automatizar»: qué dejaría de hacer el dueño y cómo (la IA, un sistema o una persona)
         Route::get('/automation', [\App\Http\Controllers\CalendarAutomationController::class, 'index']);

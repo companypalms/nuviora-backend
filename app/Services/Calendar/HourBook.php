@@ -5,6 +5,7 @@ namespace App\Services\Calendar;
 use App\Models\CalendarBlock;
 use App\Models\CalendarDayHour;
 use App\Models\CalendarHour;
+use App\Services\Calendar\Interview\InterviewRules;
 use App\Services\Calendar\Rules\DayGroups;
 use App\Services\Calendar\Rules\DayHours;
 use App\Services\Calendar\Rules\NoteRules;
@@ -18,7 +19,7 @@ use Carbon\CarbonImmutable;
  *
  * A cada cosa le suma: start (minutos desde la medianoche en la hora del dueño, null sin hora), time (la misma, "09:00"), alarm,
  * hour_scope (de dónde salió la hora: day, weekday o always), earliest (desde qué hora se puede) y sus minutos y su prioridad
- * si ese día o ese día de la semana tiene otros.
+ * si ese día o ese día de la semana tiene otros. Y venezuela: si espera la respuesta de alguien de allá; after, desde qué hora contestan.
  */
 class HourBook
 {
@@ -73,6 +74,8 @@ class HourBook
                 'alarm' => $hours['alarm'],
                 'hour_scope' => $hours['scope'],
                 'earliest' => $earliest,
+                'venezuela' => $waits = (bool) ($always[$key]['venezuela'] ?? false),
+                'after' => $waits ? DayHours::inZone($date, InterviewRules::OPENS, $zone) : null,
             ] + $item;
         }, $items);
     }
@@ -89,6 +92,7 @@ class HourBook
             'open' => DayGroups::isOpen($i),
             'done' => $i['status'] === 'done',
             'earliest' => $i['earliest'] ?? null,
+            'after' => $i['after'] ?? null,
         ], $items);
     }
 
@@ -99,6 +103,12 @@ class HourBook
 
         return Schedule::sentence($text, $item['date'], $moved ? $item['date'] : $item['due_date'], $item['status'])
             . ($moved ? ' La pasaste del ' . Schedule::dayName($item['due_date']) . '.' : '');
+    }
+
+    /** Si una cosa espera la respuesta de alguien en Venezuela: vale para siempre. */
+    public function waits(string $itemKey, bool $on, ?int $by): void
+    {
+        CalendarHour::updateOrCreate(['item_key' => $itemKey, 'weekday' => 0], ['venezuela' => $on, 'updated_by' => $by]);
     }
 
     /** Lo que cambió para el día (o para siempre) de una cosa. Solo los campos que vienen; start null es «sin hora». */
