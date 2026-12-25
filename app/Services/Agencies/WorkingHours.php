@@ -27,7 +27,7 @@ use Illuminate\Support\Facades\Log;
  *    (Setting SETTING_WAITING). Cuando la ciudad vuelve a trabajar (al encenderla o al llegar su hora) se reparte como
  *    siempre (release, cada minuto). Una en "Sin Stock" que recupera stock tampoco sale mientras tanto.
  *  - Las que ya tenían vendedora no se tocan.
- *  - Una agencia que no ha firmado su inventario completo tampoco trabaja, y su ciudad espera (dueño, 23/12/2026: InventoryPause).
+ *  - Una agencia que no tiene su inventario completo en orden tampoco trabaja, y su ciudad espera (dueño, 23 y 25/12/2026: InventoryPause).
  *  - El horario puede ser por día de la semana (dueño, 2026-11-01: "Caracas de 9 a 7 de lunes a viernes, los sábados
  *    hasta las 5"; ninguna trabaja los domingos): users.agency_schedule. Sin él, el "desde/hasta" vale todos los días.
  */
@@ -65,8 +65,8 @@ class WorkingHours
         if ($agency->agency_is_working === false) {
             return 'está apagada';
         }
-        if (app(InventoryPause::class)->agencyWaits((int) $agency->id)) {
-            return 'todavía no ha firmado su inventario';
+        if ($why = app(InventoryPause::class)->agencyStop((int) $agency->id)) {
+            return $why;
         }
         $at ??= now();
         if (is_array($agency->agency_schedule)) {

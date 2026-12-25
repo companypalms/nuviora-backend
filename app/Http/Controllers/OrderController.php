@@ -409,7 +409,8 @@ class OrderController extends Controller
 
         // 📦 CHECK STOCK AVAILABILITY (por producto y por variante, tarea 4)
         $stockCheck = $order->getStockDetails();
-        $hasStockWarning = $stockCheck['has_warning'];
+        // 25/12/2026: con la pieza ya descontada (va con el motorizado) el pedido no necesita otra: el aviso era falso y decía que no se podía entregar
+        $hasStockWarning = $stockCheck['has_warning'] && !$order->isStockDeducted();
         $variantOptions = $this->variantOptions($order);
 
         // Si quieres devolver items “planchados” (recomendado para front):
@@ -2067,7 +2068,7 @@ class OrderController extends Controller
                 $orderArray['agent_id'] = null;
             }
 
-            $orderArray['has_stock_warning'] = $check['has_warning'];
+            $orderArray['has_stock_warning'] = $check['has_warning'] && !$order->isStockDeducted();
             $orderArray['binance_rate'] = $binanceRate;
             $orderArray['bcv_rate'] = $bcvRate;
 
@@ -2279,7 +2280,7 @@ class OrderController extends Controller
                         $orderArray['agent_id'] = null;
                     }
                     
-                    $orderArray['has_stock_warning'] = $check['has_warning'];
+                    $orderArray['has_stock_warning'] = $check['has_warning'] && !$order->isStockDeducted();
                     $orderArray['binance_rate'] = $binanceRate;
                     $orderArray['bcv_rate'] = $bcvRate;
 
