@@ -49,6 +49,9 @@ class StockCounts
     /** Un conteo que pide el dueño se cuenta en este tiempo. */
     public const SPOT_HOURS = 24;
 
+    /** Lo que la agencia corrigió en la pregunta final del inventario completo (fix). */
+    public const FIX = 'fix';
+
     public function __construct(private DailySnapshot $snapshot, private OrderStock $stock, private CustodyCases $custody)
     {
     }
@@ -314,6 +317,68 @@ class StockCounts
         }
     }
 
+    /**
+     * Lo anotado en la bodega, producto por producto y talla por talla, para la pregunta final (ReadyToStart). Es lo mismo que se compara en un
+     * conteo: lo que hay en el estante, también lo dañado y lo apartado. $hidden: los que la agencia no ve ahora (Blind), sin su número.
+     */
+    public function amounts(int $warehouseId, array $hidden = []): array
+    {
+        $expected = $this->expected($warehouseId);
+        $groups = $this->group(array_map(fn ($l) => (object) ['product_id' => $l[0], 'variant_id' => $l[1]], $this->linesFor($warehouseId, null, true)));
+        foreach ($groups as &$g) {
+            foreach ($g['sizes'] as &$s) {
+                $s['have'] = in_array($g['product_id'], $hidden, true) ? null : (int) ($expected["{$g['product_id']}|" . (int) $s['variant_id']] ?? 0);
+            }
+            unset($s);
+        }
+
+        return $groups;
+    }
+
+    /**
+     * Lo que la agencia corrige en la pregunta final (dueño, 26/12/2026). Queda como un conteo aparte, firmado, solo con lo que cambió; el
+     * stock se corrige sin faltante, como en el inventario completo, y sin porcentaje: no es un conteo de toda la bodega.
+     *
+     * @param array<int, array{product_id:int, variant_id:?int, quantity:int}> $counts
+     * @return list<array{piece: string, before: int, now: int}>
+     */
+    public function fix(StockCount $reset, array $counts, int $by, ?string $ip): array
+    {
+        return DB::transaction(function () use ($reset, $counts, $by, $ip) {
+            $w = (int) $reset->warehouse_id;
+            $expected = $this->expected($w);
+            $known = [];
+            foreach ($this->linesFor($w, null, true) as [$p, $v]) {
+                $known["{$p}|" . (int) $v] = [$p, $v];
+            }
+            $given = [];
+            foreach ($counts as $c) {
+                $key = (int) $c['product_id'] . '|' . (int) ($c['variant_id'] ?? 0);
+                if (!isset($known[$key])) {
+                    throw ValidationException::withMessages(['counts' => 'Ese producto no es de tu bodega.']);
+                }
+                $given[$key] = (int) $c['quantity'];
+            }
+            $changed = array_filter($given, fn ($qty, $key) => $qty !== (int) ($expected[$key] ?? 0), ARRAY_FILTER_USE_BOTH);
+            if (!$changed) {
+                return [];
+            }
+            $count = StockCount::create(['warehouse_id' => $w, 'agency_id' => $reset->agency_id, 'kind' => self::FIX, 'status' => 'review', 'opens_at' => now(), 'due_at' => now(),
+                'submitted_at' => now(), 'signed_by' => $by, 'sign_ip' => $ip, 'note' => 'Lo corrigió la agencia al terminar su inventario completo']);
+            $out = [];
+            foreach ($changed as $key => $qty) {
+                [$p, $v] = $known[$key];
+                $before = (int) ($expected[$key] ?? 0);
+                $count->lines()->create(['product_id' => $p, 'variant_id' => $v, 'expected' => $before, 'counted' => $qty, 'final' => $qty, 'diff' => $qty - $before, 'was_verified' => false]);
+                $out[] = ['piece' => $this->label((int) $p, $v ? (int) $v : null), 'before' => $before, 'now' => $qty];
+            }
+            $this->accept($count, $by);
+            $count->fresh()->update(['accuracy' => null]);
+
+            return $out;
+        });
+    }
+
     // ── El dueño ───────────────────────────────────────────────────────────────────────────────────────────────────
 
     /**
@@ -344,7 +409,7 @@ class StockCounts
                     $line->outcome = 'short';
                     $line->case_id = $case->id;
                 } else {
-                    $this->correct($w, (int) $line->product_id, $v, (int) $line->diff, "{$label}" . ($line->was_verified ? ': sobraban' : ': corrección de arranque (el stock era provisional)'), (int) $count->id);
+                    $this->correct($w, (int) $line->product_id, $v, (int) $line->diff, "{$label}" . ($line->was_verified ? ': sobraban' : ($count->kind === self::FIX ? ': lo corrigió la agencia al terminar su inventario' : ': corrección de arranque (el stock era provisional)')), (int) $count->id);
                     $line->outcome = $line->was_verified ? 'over' : 'corrected';
                 }
                 $line->save();
@@ -554,7 +619,7 @@ class StockCounts
             $verifiedTotal += $verified;
             $productsTotal += $inv->count();
             $open = StockCount::where('warehouse_id', $w)->whereIn('status', ['open', 'recount'])->orderByDesc('id')->first();
-            $last = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->first();
+            $last = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->where('kind', '<>', self::FIX)->orderByDesc('accepted_at')->first();
             // .249 (inventario-8): sin el punto cero el conteo del sábado no sale (tick): no hay «próximo conteo» que
             // prometer (y no se lee la fecha vacía del punto cero, que daba «hoy»)
             $opens = null;
@@ -575,7 +640,7 @@ class StockCounts
                 ->where(fn ($q) => $q->whereIn('kind', ['count_short', 'transfer_short', 'purchase_short'])->orWhereIn('status', ['lost', 'charged'])
                     ->orWhereIn('owed_closed_how', ['lost', 'charged']))->get()
                 ->filter(fn (CustodyCase $c) => CustodyCases::shortPieces($c) > 0)->values();
-            $accepted = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
+            $accepted = StockCount::where('warehouse_id', $w)->where('status', 'accepted')->where('kind', '<>', self::FIX)->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
             $pending = $pendingCharges[$agencyId] ?? ['total' => 0, 'count' => 0];
             $rows[] = [
                 'risk' => Watch\Learner::agencyLevel((int) $agencyId), // .208
@@ -673,7 +738,7 @@ class StockCounts
             'agency' => (string) ($names[$c->agency_id] ?? ''),
             'kind' => $c->kind,
             'kind_label' => match ($c->kind) { 'weekly' => 'Conteo de la semana', 'spot' => 'Conteo pedido', 'check' => 'Conteo corto (pregunta de un número)', InventoryReset::KIND => 'Inventario completo',
-                default => 'Anotado por ti' },
+                self::FIX => 'Corrección de la agencia al terminar su inventario', default => 'Anotado por ti' },
             'status' => $c->status,
             'signed' => $c->submitted_at ? self::when($c->submitted_at) . ' · ' . ($names[$c->signed_by] ?? '') : null,
             'note' => $c->note,

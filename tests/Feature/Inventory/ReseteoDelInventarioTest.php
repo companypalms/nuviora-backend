@@ -260,3 +260,36 @@ it('ningún otro conteo borra el inventario sin firmar: ni el del sábado, ni el
     $counts->ownerEntry(2, [['product_id' => 50, 'variant_id' => null, 'quantity' => 20], ['product_id' => 60, 'variant_id' => 601, 'quantity' => 5], ['product_id' => 60, 'variant_id' => 602, 'quantity' => 5]], 'x', 1);
     expect($reset->fresh()->status)->toBe('cancelled')->and(app(\App\Services\Inventory\InventoryPause::class)->agencies())->toBe([]);
 });
+
+it('en la pregunta final la agencia ve lo que tiene y corrige solo lo que cambió: el stock queda así, sin faltantes, y el dueño se entera', function () {
+    DB::table('settings')->where('key', PuntoCero::SETTING)->delete();
+    $reset = StockCount::create(['warehouse_id' => 2, 'agency_id' => 4, 'kind' => 'reset', 'status' => 'accepted', 'opens_at' => now()->subHours(5), 'due_at' => now(), 'accepted_at' => now()->subHour(), 'accuracy' => 80]);
+    DB::table('inventories')->where('warehouse_id', 2)->update(['verified_at' => now()->subHour()]); // ya ciertos: lo que falte no se le cobra
+    Sanctum::actingAs(User::find(4));
+    $list = collect($this->getJson('/api/stock-counts/ready/amounts')->assertOk()->json('data'))->keyBy('product_id');
+    expect($list[50]['sizes'][0]['have'])->toBe(20)->and(collect($list[60]['sizes'])->pluck('have', 'size')->all())->toBe(['S' => 5, 'M' => 5])->and($list[70]['sizes'][0]['have'])->toBe(0);
+
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => true, 'counts' => []])->assertStatus(422);
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => true, 'counts' => [['product_id' => 999, 'variant_id' => null, 'quantity' => 1]]])->assertStatus(422);
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => true, 'counts' => [['product_id' => 50, 'variant_id' => null, 'quantity' => -1]]])->assertStatus(422);
+    expect(StockCount::count())->toBe(1);
+
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => true, 'counts' => [
+        ['product_id' => 50, 'variant_id' => null, 'quantity' => 18], ['product_id' => 60, 'variant_id' => 602, 'quantity' => 6],
+        ['product_id' => 60, 'variant_id' => 601, 'quantity' => 5], ['product_id' => 70, 'variant_id' => null, 'quantity' => 2],
+    ]])->assertOk()->assertJsonPath('message', 'Listo: 3 cantidades corregidas.');
+
+    expect(riStock(50)[0])->toBe(18)->and(DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 60)->value('quantity'))->toBe(11)
+        ->and(DB::table('inventory_variants')->where('warehouse_id', 2)->where('variant_id', 602)->value('quantity'))->toBe(6)
+        ->and(DB::table('inventory_variants')->where('warehouse_id', 2)->where('variant_id', 601)->value('quantity'))->toBe(5)
+        ->and(DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 70)->value('quantity'))->toBe(2)
+        ->and(DB::table('inventories')->where('warehouse_id', 1)->where('product_id', 50)->value('quantity'))->toBe(30)
+        ->and(DB::table('custody_cases')->count())->toBe(0);
+    $fix = StockCount::where('kind', 'fix')->sole();
+    expect($fix->status)->toBe('accepted')->and($fix->accuracy)->toBeNull()->and($fix->lines()->count())->toBe(3);
+    $told = json_decode(DB::table('notifications')->where('notifiable_id', 1)->value('data'), true);
+    expect($told['title'])->toBe('PYP corrigió 3 cantidades')->and($told['message'])->toContain('Solo Brillo: de 20 a 18')->toContain('Comprimax (talla M): de 5 a 6');
+
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => true, 'counts' => [['product_id' => 50, 'variant_id' => null, 'quantity' => 1]]])->assertStatus(422); // una sola vez
+    expect(DB::table('inventories')->where('warehouse_id', 2)->where('product_id', 50)->value('quantity'))->toBe(18);
+});

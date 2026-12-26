@@ -25,17 +25,19 @@ use Illuminate\Support\Facades\DB;
  *  2. Las piezas que salieron antes del inventario volvieron a la bodega. «El motorizado todavía la tiene» no cuenta como listo; lo que se
  *     perdió en la calle espera la decisión del dueño. La que volvió mala sí volvió.
  *  3. El inventario está firmado, también la segunda vuelta.
+ *  4. Con todo eso hecho, contestó «¿cambió la cantidad de algún producto?» (dueño, 26/12/2026: «no vaya a ser que ellos hayan contado mal»):
+ *     «No, todo sigue igual», o corrige las que cambiaron (StockCounts::fix) y el dueño recibe el aviso con cada cambio.
  * Lo que sale después del inventario no frena. Cuando una agencia queda en orden se anota (settle) y no se vuelve a frenar hasta el próximo
  * inventario completo. El dueño puede dejarla recibir con un motivo (allow), y queda en la Auditoría.
  */
 class ReadyToStart
 {
-    /** Por agencia: { count, how: done|owner, at, by, why } y, mientras falta solo lo del dueño, { count, asked }. */
+    /** Por agencia: { count, how: done|owner, at, by, why, checked: cuándo contestó la pregunta, fixed: cuántas cantidades corrigió, asked: cuándo se le avisó al dueño, told: cuándo se le avisó a la agencia de la pregunta }. */
     public const SETTING = 'inventory.ready';
 
     public const REMIND_MINUTES = 58;
 
-    public function __construct(private CustodyCases $custody, private OrderStock $stock)
+    public function __construct(private CustodyCases $custody, private OrderStock $stock, private StockCounts $stockCounts)
     {
     }
 
@@ -61,7 +63,10 @@ class ReadyToStart
         DB::transaction(function () use ($count, $mark) {
             $row = Setting::where('key', self::SETTING)->lockForUpdate()->first();
             $all = json_decode((string) $row->value, true);
-            Setting::set(self::SETTING, [(int) $count->agency_id => ['count' => (int) $count->id] + $mark] + (is_array($all) ? $all : []));
+            $all = is_array($all) ? $all : [];
+            $before = $all[(int) $count->agency_id] ?? [];
+            $before = (int) ($before['count'] ?? 0) === (int) $count->id ? $before : []; // lo del inventario anterior no vale
+            Setting::set(self::SETTING, [(int) $count->agency_id => ['count' => (int) $count->id] + $mark + $before] + $all);
         });
     }
 
@@ -70,18 +75,21 @@ class ReadyToStart
         return !in_array($count->status, ['open', 'recount'], true);
     }
 
-    /** @return array<int, 'sign'|'street'> las agencias que esperan: por firmar, o por lo que quedó con los motorizados. */
+    /** @return array<int, 'sign'|'street'|'ask'> las agencias que esperan: por firmar, por lo que quedó con los motorizados o por la pregunta final. */
     public function waiting(): array
     {
         $out = [];
         foreach ($this->counts() as $agencyId => $count) {
-            if (isset($this->mark($count)['how'])) {
+            $mark = $this->mark($count);
+            if (isset($mark['how'])) {
                 continue; // ya quedó en orden, o el dueño la dejó recibir
             }
             if (!self::signed($count)) {
                 $out[$agencyId] = 'sign';
             } elseif ($this->streetIds($count) !== [] || $this->cases($count)->isNotEmpty()) {
                 $out[$agencyId] = 'street';
+            } elseif (empty($mark['checked'])) {
+                $out[$agencyId] = 'ask';
             }
         }
 
@@ -92,18 +100,21 @@ class ReadyToStart
     public function steps(int $agencyId): ?array
     {
         $count = $this->counts($agencyId)->first();
-        if (!$count || isset($this->mark($count)['how'])) {
+        $mark = $count ? $this->mark($count) : null;
+        if (!$count || isset($mark['how'])) {
             return null;
         }
         $street = $this->street($count);
         $pieces = $this->pieces($count);
-        if (self::signed($count) && $street === [] && $pieces === []) {
+        $checked = !empty($mark['checked']);
+        if (self::signed($count) && $street === [] && $pieces === [] && $checked) {
             return null;
         }
 
         return [
             'signed' => self::signed($count),
             'recount' => $count->status === 'recount',
+            'checked' => $checked,
             'orders' => $street,
             'pieces' => array_values(array_filter($pieces, fn ($p) => !$p['owner'])),
             'owner' => array_values(array_filter($pieces, fn ($p) => $p['owner'])),
@@ -119,7 +130,8 @@ class ReadyToStart
         }
         $mark = $this->mark($count);
         if (isset($mark['how'])) {
-            return ['waits' => false, 'how' => $mark['how'], 'at' => $this->custody->near(Carbon::parse($mark['at'])), 'why' => $mark['why'] ?? null];
+            return ['waits' => false, 'how' => $mark['how'], 'at' => $this->custody->near(Carbon::parse($mark['at'])), 'why' => $mark['why'] ?? null,
+                'fixed' => isset($mark['checked']) ? (int) ($mark['fixed'] ?? 0) : null];
         }
         $steps = $this->steps($agencyId);
 
@@ -141,6 +153,52 @@ class ReadyToStart
         return true;
     }
 
+    /** El inventario de la agencia si ya le toca la pregunta final (terminó lo suyo; lo que decide el dueño no la traba), o null. */
+    private function asking(int $agencyId): ?StockCount
+    {
+        $steps = $this->steps($agencyId);
+
+        return $steps && $steps['signed'] && !$steps['orders'] && !$steps['pieces'] && !$steps['checked'] ? $this->counts($agencyId)->first() : null;
+    }
+
+    /** Lo que la agencia tiene anotado, para contestar «¿cambió la cantidad de algún producto?». null si todavía no le toca. */
+    public function amounts(int $agencyId): ?array
+    {
+        $count = $this->asking($agencyId);
+
+        return $count ? $this->stockCounts->amounts((int) $count->warehouse_id, Blind::products($agencyId)) : null;
+    }
+
+    /**
+     * La respuesta de la agencia: sin cantidades, «No, todo sigue igual»; con ellas, se corrigen como en el inventario completo (lo que dice la
+     * agencia que tiene es lo que tiene; sin faltante) y al dueño le llega cada cambio. null si no le toca contestar.
+     *
+     * @param array<int, array{product_id:int, variant_id:?int, quantity:int}> $counts
+     */
+    public function answer(int $agencyId, array $counts, int $by, ?string $ip): ?int
+    {
+        return DB::transaction(function () use ($agencyId, $counts, $by, $ip) {
+            Setting::firstOrCreate(['key' => self::SETTING], ['value' => '[]']);
+            Setting::where('key', self::SETTING)->lockForUpdate()->first(); // dos toques seguidos no corrigen dos veces
+            $count = $this->asking($agencyId);
+            if (!$count) {
+                return null;
+            }
+            $changes = $counts ? $this->stockCounts->fix($count, $counts, $by, $ip) : [];
+            $this->save($count, ['checked' => now()->format('Y-m-d H:i:s'), 'fixed' => count($changes)]);
+            InventoryAuditLog::record('agency_confirmed_inventory', 'agency', $agencyId, ['count_id' => (int) $count->id], ['changes' => $changes],
+                $changes ? 'Corrigió ' . self::plural(count($changes), 'cantidad', 'cantidades') . ' antes de recibir órdenes' : 'Dijo que todo sigue igual');
+            if ($changes) {
+                $name = (string) User::whereKey($agencyId)->value('names');
+                DB::afterCommit(fn () => $this->notify($this->owners(), "{$name} corrigió " . self::plural(count($changes), 'cantidad', 'cantidades'),
+                    implode(', ', array_map(fn ($c) => "{$c['piece']}: de {$c['before']} a {$c['now']}", array_slice($changes, 0, 10)))
+                    . (count($changes) > 10 ? ' y ' . (count($changes) - 10) . ' más' : '') . '.', '/conteos-agencias'));
+            }
+
+            return count($changes);
+        });
+    }
+
     /**
      * Cada minuto (agencies:release-waiting), antes de repartir: la que ya cumplió las tres se anota y se le avisa; si lo único que falta lo
      * decide el dueño, se le avisa a él una vez.
@@ -155,12 +213,17 @@ class ReadyToStart
             }
             $steps = $this->steps($agencyId);
             $name = (string) User::whereKey($agencyId)->value('names');
+            if ($steps && !$steps['checked'] && !$steps['orders'] && !$steps['pieces'] && empty($mark['told'])) {
+                // Un panel abierto desde antes no tiene la pregunta: hay que decirle cómo verla
+                $this->save($count, ['told' => now()->format('Y-m-d H:i:s')]);
+                $this->notify([$agencyId], 'Solo te falta una pregunta', 'Dinos si cambió la cantidad de algún producto y empiezas a recibir órdenes. Si no ves la pregunta, recarga la página.');
+            }
             if ($steps === null) {
                 $this->save($count, ['how' => 'done', 'at' => now()->format('Y-m-d H:i:s')]);
                 $this->notify([$agencyId], 'Todo en orden', '¡Gracias! Tu inventario quedó en orden y ya te llegan órdenes.');
                 $this->notify($this->owners(), "{$name} ya está en orden", 'Firmó su inventario y no queda nada con los motorizados. Ya recibe órdenes.', '/conteos-agencias');
                 $n++;
-            } elseif (!$steps['orders'] && !$steps['pieces'] && empty($mark['asked'])) {
+            } elseif ($steps['owner'] && !$steps['orders'] && !$steps['pieces'] && empty($mark['asked'])) {
                 $this->save($count, ['asked' => now()->format('Y-m-d H:i:s')]);
                 $this->notify($this->owners(), "A {$name} solo le falta tu decisión", self::plural(count($steps['owner']), 'pieza que se perdió', 'piezas que se perdieron')
                     . ' en la calle. Hasta que decidas, no recibe órdenes.', '/piezas-en-la-calle');
@@ -182,11 +245,12 @@ class ReadyToStart
                 continue;
             }
             $steps = $this->steps($agencyId);
-            if (!$steps || (!$steps['orders'] && !$steps['pieces'])) {
-                continue;
+            if (!$steps || (!$steps['orders'] && !$steps['pieces'] && $steps['checked'])) {
+                continue; // solo falta lo del dueño
             }
             $what = array_filter([$steps['orders'] ? 'cerrar ' . self::plural(count($steps['orders']), 'pedido', 'pedidos') : null,
-                $steps['pieces'] ? 'recibir ' . self::plural(array_sum(array_column($steps['pieces'], 'quantity')), 'pieza', 'piezas') . ' de los motorizados' : null]);
+                $steps['pieces'] ? 'recibir ' . self::plural(array_sum(array_column($steps['pieces'], 'quantity')), 'pieza', 'piezas') . ' de los motorizados' : null])
+                ?: ['decirnos si cambió la cantidad de algún producto'];
             $this->notify([$agencyId], 'Te falta poco para recibir órdenes', 'Te falta ' . implode(' y ', $what) . '. Entra al sistema: te lleva paso a paso.');
             $count->update(['last_reminder_at' => now(), 'reminders' => $count->reminders + 1]);
             $n++;

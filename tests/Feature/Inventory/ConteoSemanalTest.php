@@ -359,3 +359,18 @@ it('«Tu día»: los conteos por revisar, los vencidos y los faltantes por decid
     expect($o['title'])->toBe('Conteos: 1 por revisar · 1 vencido')
         ->and(array_column($o['lines'], 'label'))->toBe(['PYP', 'Dalgo']);
 });
+
+it('la corrección de la pregunta final no cuenta como «cuadra en sus conteos» ni como último conteo (dueño, 26/12/2026)', function () {
+    Schema::create('agency_weekly_closures', fn ($t) => [$t->id(), $t->unsignedBigInteger('agency_id'), $t->timestamps()]);
+    foreach (['2026_12_05_235500_create_agency_charges', '2026_12_15_070820_create_shelf_checks_table', '2026_12_05_235900_create_custody_learning'] as $m) {
+        (require database_path("migrations/{$m}.php"))->up();
+    }
+    $of = fn (string $kind, ?float $accuracy, int $ago) => StockCount::create(['warehouse_id' => 2, 'agency_id' => 4, 'kind' => $kind, 'status' => 'accepted', 'opens_at' => now(), 'due_at' => now(),
+        'submitted_at' => now()->subHours($ago), 'accepted_at' => now()->subHours($ago), 'accuracy' => $accuracy]);
+    $of('reset', 80, 3);
+    $fix = $of('fix', null, 1);
+    $overview = app(StockCounts::class)->overview();
+    $row = collect($overview['agencies'])->firstWhere('agency_id', 4);
+    expect($row['last']['accuracy'])->toEqual(80)->and($row['board']['accuracy'])->toBe(80)
+        ->and(collect($overview['history'])->firstWhere('id', $fix->id)['kind_label'])->toBe('Corrección de la agencia al terminar su inventario');
+});

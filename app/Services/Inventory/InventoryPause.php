@@ -35,7 +35,8 @@ class InventoryPause
     /** Los estados que mandan el pedido a la agencia o a la calle: no se puede pasar mientras cuenta. */
     public const BLOCKED = [OrderStatus::ASIGNAR_A_AGENCIA, OrderStatus::ASIGNADO_A_REPARTIDOR, OrderStatus::EN_RUTA];
 
-    private const WHY = ['sign' => 'todavía no ha firmado su inventario', 'street' => 'todavía tiene pedidos o piezas con los motorizados'];
+    private const WHY = ['sign' => 'todavía no ha firmado su inventario', 'street' => 'todavía tiene pedidos o piezas con los motorizados',
+        'ask' => 'todavía no ha dicho si cambió la cantidad de algún producto'];
 
     /** @return list<int> las agencias que todavía no reciben órdenes. */
     public function agencies(): array
@@ -43,7 +44,7 @@ class InventoryPause
         return array_keys($this->reasons());
     }
 
-    /** @return array<int, 'sign'|'street'> cada agencia que espera, y por qué. */
+    /** @return array<int, 'sign'|'street'|'ask'> cada agencia que espera, y por qué. */
     private function reasons(): array
     {
         if (!once(fn () => Schema::hasTable('stock_counts') && Schema::hasTable('settings'))) {
