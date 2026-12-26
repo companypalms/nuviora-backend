@@ -60,6 +60,25 @@ class StockCountController extends Controller
         return response()->json(['status' => true, 'data' => $this->isAdmin() ? null : $ready->steps((int) Auth::id())]);
     }
 
+    /** GET /stock-counts/ready/amounts: lo que tiene anotado, para la pregunta final. Solo cuando ya le toca. */
+    public function readyAmounts(ReadyToStart $ready): JsonResponse
+    {
+        return response()->json(['status' => true, 'data' => $this->isAdmin() ? null : $ready->amounts((int) Auth::id())]);
+    }
+
+    /** POST /stock-counts/ready/answer { changed, counts }: «¿cambió la cantidad de algún producto?» (dueño, 26/12/2026). */
+    public function readyAnswer(Request $request, ReadyToStart $ready): JsonResponse
+    {
+        $data = $request->validate(['changed' => 'required|boolean', 'counts' => 'nullable|required_if_accepted:changed|array|max:2000'] + array_slice(self::COUNT_RULES, 1),
+            ['counts.required_if_accepted' => 'Escribe al menos una cantidad.']);
+        $n = $this->isAdmin() ? null : $ready->answer((int) Auth::id(), $request->boolean('changed') ? $data['counts'] : [], (int) Auth::id(), $request->ip());
+        if ($n === null) {
+            return response()->json(['status' => false, 'message' => 'Esta pregunta ya está contestada, o todavía te falta un paso.'], 422);
+        }
+
+        return response()->json(['status' => true, 'message' => $n === 0 ? 'Listo: todo sigue igual.' : ($n === 1 ? 'Listo: 1 cantidad corregida.' : "Listo: {$n} cantidades corregidas.")]);
+    }
+
     /** POST /stock-counts/ready/{agency}/allow { why }: «Dejar que reciba órdenes» aunque le falte algo (el dueño). */
     public function allow(Request $request, int $agency, ReadyToStart $ready): JsonResponse
     {

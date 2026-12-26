@@ -126,7 +126,7 @@ class Learner
         $onTime = $rate['total'] ? 100 * $rate['on_time'] / $rate['total'] : 100;
         $receipts = CustodyCase::where('agency_id', $agencyId)->whereIn('kind', Receipts::KINDS)->where('created_at', '>=', $from)->count();
         $real = DB::table('custody_alerts')->where('agency_id', $agencyId)->where('status', 'real')->where('created_at', '>=', $from)->count();
-        $accuracy = StockCount::where('warehouse_id', $warehouseId)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
+        $accuracy = StockCount::where('warehouse_id', $warehouseId)->where('status', 'accepted')->where('kind', '<>', \App\Services\Inventory\StockCounts::FIX)->orderByDesc('accepted_at')->limit(4)->pluck('accuracy');
         $acc = $accuracy->isNotEmpty() ? (float) $accuracy->avg() : 100.0;
 
         $points = [
@@ -316,7 +316,7 @@ class Learner
                     'nota' => $a->note])->all(),
             'faltantes' => $this->shortages($agencyId, now()->subWeeks(8))->map(fn ($c) => ['pieza' => $this->productName((int) $c->product_id), 'piezas' => CustodyCases::shortPieces($c),
                 'por_que' => (string) $c->why, 'decision' => $c->decision])->take(15)->values()->all(),
-            'conteos' => StockCount::where('warehouse_id', $warehouseId)->where('status', 'accepted')->orderByDesc('accepted_at')->limit(4)->get(['kind', 'accuracy', 'accepted_at'])
+            'conteos' => StockCount::where('warehouse_id', $warehouseId)->where('status', 'accepted')->where('kind', '<>', \App\Services\Inventory\StockCounts::FIX)->orderByDesc('accepted_at')->limit(4)->get(['kind', 'accuracy', 'accepted_at'])
                 ->map(fn ($c) => ['tipo' => $c->kind, 'cuadro' => $c->accuracy . ' %', 'fecha' => $c->accepted_at?->format('d/m')])->all(),
         ];
     }

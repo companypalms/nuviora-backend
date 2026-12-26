@@ -88,18 +88,26 @@ function teCase(array $attrs = []): CustodyCase
         'why' => 'Cancelado', 'no_reason' => 'rider_has', 'left_at' => '2026-12-22 10:00:00', 'created_at' => '2026-12-22 18:00:00']);
 }
 
+/** Contestó «No, todo sigue igual». */
+function teSame(int $agency = 4): ?int
+{
+    return app(ReadyToStart::class)->answer($agency, [], $agency, null);
+}
+
 function teTitles(int $user): array
 {
     return DB::table('notifications')->where('notifiable_id', $user)->pluck('data')->map(fn ($d) => json_decode($d, true)['title'])->all();
 }
 
-it('firmada y sin nada en la calle, recibe órdenes: se anota una vez y se le avisa', function () {
+it('firmada, sin nada en la calle y con la pregunta contestada, recibe órdenes: se anota una vez y se le avisa', function () {
+    teSame();
     expect(app(InventoryPause::class)->agencies())->toBe([])->and(app(ReadyToStart::class)->steps(4))->toBeNull()
         ->and(app(ReadyToStart::class)->settle())->toBe(1)->and(app(ReadyToStart::class)->settle())->toBe(0)
         ->and(teTitles(4))->toBe(['Todo en orden'])->and(teTitles(1))->toBe(['PYP ya está en orden']);
 });
 
 it('un pedido que salió antes del inventario y sigue en la calle la frena; al cerrarlo, sigue', function (int $status) {
+    teSame();
     $order = teStreet('2026-12-22 10:00:00', $status);
     $pause = app(InventoryPause::class);
     $new = Order::find(DB::table('orders')->insertGetId(['name' => '#1', 'status_id' => 1, 'city_id' => 1]));
@@ -114,6 +122,7 @@ it('un pedido que salió antes del inventario y sigue en la calle la frena; al c
 })->with([3, 4]);
 
 it('una pieza que no ha vuelto la frena aunque diga «el motorizado todavía la tiene»; al volver, sigue', function () {
+    teSame();
     $case = teCase();
     expect(app(InventoryPause::class)->agencies())->toBe([4])->and(app(ReadyToStart::class)->steps(4)['pieces'])->toHaveCount(1);
     $case->forceFill(['status' => 'returned', 'quantity_back' => 1])->save();
@@ -121,6 +130,7 @@ it('una pieza que no ha vuelto la frena aunque diga «el motorizado todavía la 
 });
 
 it('también la pieza que el pedido volvió a usar sin que confirmara que llegó', function (string $state) {
+    teSame();
     $case = teCase(['status' => 'reclaimed', 'owed_state' => $state, 'owed_qty' => 1]);
     $steps = app(ReadyToStart::class)->steps(4);
     expect(app(InventoryPause::class)->agencies())->toBe([4])->and($steps['pieces'][0])->toMatchArray(['case_id' => $case->id, 'owed' => true, 'owner' => false]);
@@ -129,6 +139,7 @@ it('también la pieza que el pedido volvió a usar sin que confirmara que llegó
 })->with(['open', 'missing']);
 
 it('la que volvió mala sí volvió; la que se perdió en la calle espera al dueño, y se le avisa una vez', function () {
+    teSame();
     teCase(['status' => 'missing', 'damaged_at' => '2026-12-24 10:00:00']);
     expect(app(InventoryPause::class)->agencies())->toBe([]);
     teCase(['status' => 'missing', 'no_reason' => 'lost_street']);
@@ -140,6 +151,7 @@ it('la que volvió mala sí volvió; la que se perdió en la calle espera al due
 });
 
 it('lo que salió después del inventario no frena', function () {
+    teSame();
     $order = teStreet(null);
     DB::table('order_tracking_comprehensive_logs')->insert(['order_id' => $order->id, 'from_status_id' => 2, 'to_status_id' => 3, 'created_at' => '2026-12-24 15:00:00']);
     teCase(['left_at' => '2026-12-24 15:00:00']);
@@ -147,6 +159,7 @@ it('lo que salió después del inventario no frena', function () {
 });
 
 it('una vez en orden no se vuelve a frenar hasta el próximo inventario completo', function () {
+    teSame();
     app(ReadyToStart::class)->settle();
     teStreet('2026-12-22 10:00:00');
     teCase();
@@ -201,4 +214,56 @@ it('si mirar los motorizados falla, la entrada de pedidos no se cae y queda la r
     teCount(5, 3, 'open');
     Schema::drop('custody_cases');
     expect(app(InventoryPause::class)->agencies())->toBe([5]);
+});
+
+// ── La pregunta final (dueño, 26/12/2026: «¿ha cambiado el inventario o la cantidad de algún producto?») ──
+
+
+it('terminó lo suyo y no ha contestado: sigue esperando, se le recuerda y no se anota en orden', function () {
+    $ready = app(ReadyToStart::class);
+    expect(app(InventoryPause::class)->agencyStop(4))->toContain('si cambió la cantidad')->and($ready->settle())->toBe(0)
+        ->and($ready->steps(4))->toMatchArray(['signed' => true, 'checked' => false, 'orders' => [], 'pieces' => [], 'owner' => []])
+        ->and($ready->settle())->toBe(0)->and(teTitles(4))->toBe(['Solo te falta una pregunta']) // una sola vez
+        ->and(teTitles(1))->toBe([])->and($ready->remind())->toBe(1)
+        ->and(json_decode(DB::table('notifications')->latest('id')->get()->firstWhere(fn ($n) => str_contains($n->data, 'Te falta poco'))->data, true)['message'])->toContain('si cambió la cantidad de algún producto');
+    Sanctum::actingAs(User::find(4));
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => false])->assertOk()->assertJsonPath('message', 'Listo: todo sigue igual.');
+    expect(app(InventoryPause::class)->agencies())->toBe([])->and($ready->settle())->toBe(1)
+        ->and($ready->forOwner(4))->toMatchArray(['waits' => false, 'how' => 'done', 'fixed' => 0])
+        ->and(DB::table('inventory_audit_logs')->where('action', 'agency_confirmed_inventory')->count())->toBe(1);
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => false])->assertStatus(422);
+});
+
+it('no se puede contestar antes de cerrar los pedidos, recibir las piezas y firmar; ni la contesta el dueño', function () {
+    $order = teStreet('2026-12-22 10:00:00');
+    Sanctum::actingAs(User::find(4));
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => false])->assertStatus(422);
+    $this->getJson('/api/stock-counts/ready/amounts')->assertOk()->assertJsonPath('data', null);
+    $order->update(['status_id' => 5]);
+    $case = teCase();
+    expect(teSame())->toBeNull();
+    $case->update(['status' => 'confirmed', 'quantity_back' => 1]);
+    StockCount::query()->update(['status' => 'recount']);
+    expect(teSame())->toBeNull();
+    StockCount::query()->update(['status' => 'accepted']);
+    Sanctum::actingAs(User::find(1));
+    $this->postJson('/api/stock-counts/ready/answer', ['changed' => false])->assertStatus(422);
+    expect(teSame())->toBe(0);
+});
+
+it('contesta aunque falte lo que decide el dueño, y la respuesta no se pierde al avisarle', function () {
+    $case = teCase(['status' => 'missing']);
+    expect(app(ReadyToStart::class)->settle())->toBe(0)->and(teTitles(1))->toBe(['A PYP solo le falta tu decisión']);
+    expect(teSame())->toBe(0)->and(app(ReadyToStart::class)->settle())->toBe(0)->and(teTitles(1))->toHaveCount(1)
+        ->and(app(ReadyToStart::class)->remind())->toBe(0);
+    $case->update(['status' => 'lost']);
+    expect(app(ReadyToStart::class)->settle())->toBe(1);
+});
+
+it('el próximo inventario completo vuelve a preguntar', function () {
+    teSame();
+    app(ReadyToStart::class)->settle();
+    Carbon::setTestNow('2026-12-30 12:00:00');
+    teCount(4, 2, 'accepted', '2026-12-30 07:00:00');
+    expect(app(InventoryPause::class)->agencyStop(4))->toContain('si cambió la cantidad');
 });
