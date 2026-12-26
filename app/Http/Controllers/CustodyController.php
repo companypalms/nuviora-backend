@@ -9,6 +9,7 @@ use App\Models\ShelfCheck;
 use App\Models\User;
 use App\Services\Inventory\BadPieces;
 use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\DeliveredQuestions;
 use App\Services\Inventory\Receipts;
 use App\Services\Inventory\RiderDebts;
 use App\Services\Inventory\ShelfChecks;
@@ -92,6 +93,9 @@ class CustodyController extends Controller
             $case = $this->mine((int) $line['case_id']);
             if (!$case) {
                 return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
+            }
+            if ($stop = $this->askFirst($case)) {
+                return $stop;
             }
             $damaged = $line['condition'] === 'bad';
             $result = DB::transaction(fn () => $this->custody->arrive($case, (int) $line['qty'], $damaged, (int) Auth::id(),
@@ -183,6 +187,9 @@ class CustodyController extends Controller
             if (!$case) {
                 return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
             }
+            if ($stop = $this->askFirst($case)) {
+                return $stop;
+            }
             $cases[] = $case;
         }
         $done = 0;
@@ -241,6 +248,9 @@ class CustodyController extends Controller
             $case = $this->mine((int) $a['case_id']);
             if (!$case || $this->isAdmin()) {
                 return response()->json(['status' => false, 'message' => 'Esa pieza no es de tu agencia.'], 403);
+            }
+            if ($stop = $this->askFirst($case)) {
+                return $stop;
             }
             $result = DB::transaction(fn () => $this->custody->answer($case, (bool) $a['arrived'], ($a['condition'] ?? null) === 'bad',
                 $a['reason'] ?? null, $a['note'] ?? null, (int) Auth::id()));
@@ -529,6 +539,13 @@ class CustodyController extends Controller
         $case = CustodyCase::find($id);
 
         return $case && ($this->isAdmin() || (int) $case->agency_id === (int) Auth::id()) ? $case : null;
+    }
+
+    /** 26/12/2026 (dueño): en el inventario completo, la pieza de una novedad que salió se contesta en «¿Se lo entregaron al cliente?». */
+    private function askFirst(CustodyCase $case): ?JsonResponse
+    {
+        return !$this->isAdmin() && $case->kind === CustodyCases::HOLD && app(DeliveredQuestions::class)->waitingMany([(int) $case->order_id]) !== []
+            ? response()->json(['status' => false, 'message' => 'Primero dinos si se lo entregaron al cliente. Contéstalo en «Para recibir órdenes, deja todo en orden».'], 422) : null;
     }
 
     /**

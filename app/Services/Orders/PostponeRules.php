@@ -67,6 +67,10 @@ final class PostponeRules
         if ($message = CancelledLock::problem($user, $order, $target)) {
             return [$message, 403];
         }
+        // 26/12/2026 (dueño): en el inventario completo, la novedad que salió espera a que la agencia diga si se entregó
+        if ($waits = app(\App\Services\Inventory\DeliveredQuestions::class)->blocks($order, $target, $user)) {
+            return [$waits, 422];
+        }
         if (in_array($role, self::SUPER_ROLES, true) || self::flowAllows($user, $current, $target)) {
             return null;
         }

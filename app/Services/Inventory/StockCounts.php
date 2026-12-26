@@ -301,7 +301,13 @@ class StockCounts
      */
     private function beforeReset(StockCount $count, array $given): void
     {
-        $waiting = DB::table('custody_cases')->where('warehouse_id', $count->warehouse_id)->whereIn('kind', CustodyCases::RIDER_KINDS)
+        $ask = app(DeliveredQuestions::class)->cases(null, null, (int) $count->warehouse_id);
+        $n = $ask->whereNull('no_reason')->pluck('order_id')->unique()->count();
+        if ($n > 0) {
+            throw ValidationException::withMessages(['counts' => 'Primero dinos si ' . ($n === 1 ? 'se entregó 1 pedido que tenía' : "se entregaron {$n} pedidos que tenían")
+                . ' los motorizados. Sale en los pasos de «Para recibir órdenes»; si no lo ves, recarga la página. Lo que escribiste no se pierde.']);
+        }
+        $waiting = DB::table('custody_cases')->where('warehouse_id', $count->warehouse_id)->whereIn('kind', CustodyCases::RIDER_KINDS)->whereNotIn('id', $ask->pluck('id')->all())
             ->where(fn ($q) => $q->where('status', 'pending')->orWhere(fn ($w) => $w->where('status', 'late')->whereNull('no_reason')))->count();
         if ($waiting > 0) {
             throw ValidationException::withMessages(['counts' => 'Primero contesta en «Por recibir» si ' . ($waiting === 1 ? 'volvió la pieza que tenía' : "volvieron las {$waiting} piezas que tenían")
@@ -841,6 +847,10 @@ class StockCounts
         $out = [];
         foreach ($this->snapshot->current($warehouseId) as $r) {
             $out["{$r['product_id']}|{$r['variant_id']}"] = $r['stock'] + $r['held_shelf'] - $r['absent'];
+        }
+        // En el inventario completo, la pieza de una novedad que espera «¿se lo entregaron?» no se busca en el estante
+        foreach (app(DeliveredQuestions::class)->offShelf($warehouseId) as $key => $n) {
+            $out[$key] = ($out[$key] ?? 0) - $n;
         }
 
         return $out;

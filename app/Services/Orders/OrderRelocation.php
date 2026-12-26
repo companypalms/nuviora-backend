@@ -98,9 +98,13 @@ final class OrderRelocation
         return null;
     }
 
-    /** Logística propia: si el centro ya lo está moviendo, se cambia desde la Torre de control. */
+    /** Logística propia: si el centro ya lo está moviendo, se cambia desde la Torre de control. O su agencia todavía no dice si se entregó. */
     public function centerStop(Order $order): ?string
     {
+        if (app(\App\Services\Inventory\DeliveredQuestions::class)->agencyFor($order) !== null) {
+            return 'Falta que la agencia diga si se entregó. Hasta que conteste, no se le cambia la ciudad ni la agencia.';
+        }
+
         return app(LogisticsOrders::class)->active($order)
             ? 'Lo está manejando el centro logístico: cámbialo desde la Torre de control.' : null;
     }

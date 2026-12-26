@@ -33,6 +33,7 @@ use Illuminate\Support\Facades\Log;
  * 2. A la hora del cierre, una sola vez (release): lo que aparta una pieza la suelta. Nada se cancela y al cliente no se le escribe.
  *    - «Asignar a agencia», «Novedades», «Novedad Solucionada» y «Pendiente de asignación a agencia» pasan a «Llamado 1» con su
  *      vendedora (sin una que trabaje, a «Nuevo», para que se reparta al abrir);
+ *    - pero la novedad que salió con el motorizado se queda donde está hasta que su agencia diga si se entregó (26/12/2026, DeliveredQuestions);
  *    - «Programado para otro dia» y los demás sueltan la pieza y siguen en su estado, con su fecha;
  *    - lo que lleva más de FRESH_DAYS días parado también la suelta, sin moverse de estado: no les llega a las vendedoras;
  *    - lo que salió con el motorizado y no se confirmó queda «Por devolver», como siempre. Si salió hace más de FRESH_DAYS días, y en
@@ -321,7 +322,7 @@ class InventoryReset
     /**
      * Qué se haría con cada pedido, sin cambiar nada.
      *
-     * @return array{move: Collection<int, Order>, release: Collection<int, Order>, drop: Collection<int, Order>, street: int}
+     * @return array{move: Collection<int, Order>, release: Collection<int, Order>, drop: Collection<int, Order>, ask: Collection<int, Order>, street: int}
      */
     public function preview(): array
     {
@@ -338,7 +339,12 @@ class InventoryReset
         $left = $this->custody->leftWithRiderMany($orders->pluck('id')->all());
         $old = now()->subDays(self::FRESH_DAYS);
 
-        $out = ['move' => collect(), 'release' => collect(), 'drop' => collect(), 'street' => 0];
+        // La que solo tiene piezas dadas por perdidas no se pregunta: ya la decide el dueño
+        $cards = CustodyCase::where('kind', CustodyCases::HOLD)->whereIn('status', CustodyCases::OPEN)->whereIn('order_id', $orders->pluck('id')->all())->get(['order_id', 'status']);
+        $lost = $cards->pluck('order_id')->diff($cards->where('status', '<>', 'missing')->pluck('order_id'))->flip();
+        $asks = CustodyCases::enabled();
+
+        $out = ['move' => collect(), 'release' => collect(), 'drop' => collect(), 'ask' => collect(), 'street' => 0];
         foreach ($orders as $o) {
             $status = $st($o);
             if ($status === OrderStatus::ENTREGADO || isset($own[$o->id])) {
@@ -350,6 +356,10 @@ class InventoryReset
             }
             $holds = $held->contains((int) $o->id);
             $closed = $o->is_return || in_array($status, OrderStatus::RETURN_STATUSES, true);
+            if ($asks && $holds && !$closed && $left[$o->id] !== null && !isset($lost[$o->id]) && in_array($status, DeliveredQuestions::STATUSES, true)) {
+                $out['ask']->push($o);
+                continue;
+            }
             if ($holds && ($closed || ($left[$o->id] !== null && $left[$o->id]->lt($old)))) {
                 $out['drop']->push($o);
             }
@@ -366,15 +376,12 @@ class InventoryReset
         return $out;
     }
 
-    /** Suelta todo. Se puede correr otra vez: solo hace lo que quede. @return array{moved:int, released:int, dropped:int, street:int, failed:int, backup:string} */
+    /** Suelta todo. Se puede correr otra vez: solo hace lo que quede. @return array{moved:int, released:int, dropped:int, asked:int, street:int, failed:int, backup:string} */
     public function release(): array
     {
         $plan = $this->preview();
-        $done = ['moved' => 0, 'released' => 0, 'dropped' => 0, 'street' => $plan['street'], 'failed' => 0, 'backup' => $this->backup($plan)];
-        $llamado = (int) Status::where('description', OrderStatus::LLAMADO_1)->value('id');
-        $nuevo = (int) Status::where('description', OrderStatus::NUEVO)->value('id');
+        $done = ['moved' => 0, 'released' => 0, 'dropped' => 0, 'asked' => 0, 'street' => $plan['street'], 'failed' => 0, 'backup' => $this->backup($plan)];
         $names = DB::table('statuses')->pluck('description', 'id');
-        $working = User::active()->pluck('id')->flip();
         $before = OrderObserver::$muteWebhooks;
         OrderObserver::$muteWebhooks = true; // como el cierre de la jornada: n8n no se entera y al cliente no se le escribe
         $each = function (Collection $orders, callable $do) use (&$done) {
@@ -392,23 +399,32 @@ class InventoryReset
         };
         try {
             $done['dropped'] = $each($plan['drop'], fn (Order $o) => (bool) $this->stock->closeWithoutAdding($o, 'reseteo del inventario: lo que hay lo dice el conteo'));
-            $done['moved'] = $each($plan['move'], function (Order $o) use ($llamado, $nuevo, $names, $working) {
+            $move = function (Order $o) use ($names) {
                 $o = Order::find($o->id);
                 if (!$o || !in_array($names[$o->status_id] ?? '', self::TO_SELLER, true)) {
                     return false; // alguien lo movió mientras tanto
                 }
-                $from = $o->status_id;
-                $agent = $o->agent_id;
-                $keeps = $agent && isset($working[$agent]) && $llamado;
-                $o->status_id = $keeps ? $llamado : $nuevo;
-                $o->agent_id = $keeps ? $agent : null;
-                $o->save();
-                $this->stock->sync($o); // el observer ya lo hace; aquí no cambia nada si ya está
-                $this->log($o, 'Cierre para el conteo de inventario: pasó de «' . ($names[$from] ?? '') . '» a «' . ($names[$o->status_id] ?? '')
-                    . '» y soltó su pieza. No se canceló: vuélvelo a pasar a la agencia cuando abra la jornada. Al cliente no se le escribió.', ['old_status' => $from, 'new_status' => $o->status_id, 'agent_id' => $agent]);
+                $this->toSeller($o, 'Cierre para el conteo de inventario');
+
+                return true;
+            };
+            $done['asked'] = $each($plan['ask'], function (Order $o) use ($names, $move, &$done) {
+                $o = Order::find($o->id);
+                $status = $o ? (string) ($names[$o->status_id] ?? '') : '';
+                if (!in_array($status, DeliveredQuestions::STATUSES, true)) {
+                    return false;
+                }
+                $this->custody->settleHolds($o, $status); // la que salió antes de «Por confirmar» no tiene su tarjeta: se abre
+                if (CustodyCase::where('order_id', $o->id)->where('kind', CustodyCases::HOLD)->whereIn('status', CustodyCases::IN_COLUMN)->doesntExist()) {
+                    $done['moved'] += $move($o) ? 1 : 0; // sin una agencia que conteste, como siempre
+
+                    return false;
+                }
+                $this->log($o, 'Cierre para el conteo de inventario: se quedó en «' . $status . '» porque salió con el motorizado. Falta que la agencia diga si se entregó.', ['old_status' => $o->status_id]);
 
                 return true;
             });
+            $done['moved'] += $each($plan['move'], $move);
             $done['released'] = $each($plan['release'], fn (Order $o) => (bool) $this->stock->release($o->fresh(), 'se cierra todo para contar el inventario'));
         } finally {
             OrderObserver::$muteWebhooks = $before;
@@ -416,6 +432,21 @@ class InventoryReset
         Log::info('inventory:reseteo: cierre', $done);
 
         return $done;
+    }
+
+    /** El pedido vuelve a su vendedora en «Llamado 1» (sin una que trabaje, a «Nuevo») y suelta su pieza. Quien llama calla a n8n. */
+    public function toSeller(Order $o, string $why): void
+    {
+        $names = DB::table('statuses')->whereIn('description', [OrderStatus::LLAMADO_1, OrderStatus::NUEVO])->pluck('id', 'description');
+        $from = $o->status_id;
+        $agent = $o->agent_id;
+        $keeps = $agent && isset($names[OrderStatus::LLAMADO_1]) && User::active()->whereKey($agent)->exists();
+        $o->status_id = $names[$keeps ? OrderStatus::LLAMADO_1 : OrderStatus::NUEVO];
+        $o->agent_id = $keeps ? $agent : null;
+        $o->save();
+        $this->stock->sync($o); // el observer ya lo hace; aquí no cambia nada si ya está
+        $this->log($o, "{$why}: pasó de «" . Status::whereKey($from)->value('description') . '» a «' . ($keeps ? OrderStatus::LLAMADO_1 : OrderStatus::NUEVO)
+            . '» y soltó su pieza. No se canceló: vuélvelo a pasar a la agencia cuando abra la jornada. Al cliente no se le escribió.', ['old_status' => $from, 'new_status' => $o->status_id, 'agent_id' => $agent]);
     }
 
     // ── El conteo ──────────────────────────────────────────────────────────────
@@ -517,7 +548,7 @@ class InventoryReset
     /** Cómo estaba cada pedido que se toca y lo que apartaba, por si hay que devolverlo. */
     private function backup(array $plan): string
     {
-        $rows = collect(['move', 'release', 'drop'])->flatMap(fn ($k) => $plan[$k]->map(fn (Order $o) => ['id' => $o->id, 'name' => $o->name, 'what' => $k,
+        $rows = collect(['move', 'release', 'drop', 'ask'])->flatMap(fn ($k) => $plan[$k]->map(fn (Order $o) => ['id' => $o->id, 'name' => $o->name, 'what' => $k,
             'status_id' => $o->status_id, 'agent_id' => $o->agent_id, 'agency_id' => $o->agency_id, 'held' => $this->stock->held($o)->values()->all()]))->values()->all();
         $dir = storage_path('app/respaldos');
         if (!is_dir($dir)) {

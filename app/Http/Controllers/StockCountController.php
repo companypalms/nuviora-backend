@@ -2,10 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Order;
 use App\Models\StockCount;
 use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\DeliveredQuestions;
 use App\Services\Inventory\ReadyToStart;
 use App\Services\Inventory\StockCounts;
+use App\Services\Orders\OrderLock;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -77,6 +80,33 @@ class StockCountController extends Controller
         }
 
         return response()->json(['status' => true, 'message' => $n === 0 ? 'Listo: todo sigue igual.' : ($n === 1 ? 'Listo: 1 cantidad corregida.' : "Listo: {$n} cantidades corregidas.")]);
+    }
+
+    /**
+     * POST /stock-counts/ready/orders/{order} { answer: no|rider, lines: [{ case_id, condition: good|bad }] }: «¿Se lo entregaron al cliente?». El
+     * «Sí» va por PUT /orders/{order}/status con «Entregado», como cualquier entrega (Inventory\DeliveredQuestions).
+     */
+    public function readyOrder(Request $request, Order $order, DeliveredQuestions $questions): JsonResponse
+    {
+        $data = $request->validate(['answer' => 'required|in:no,rider', 'lines' => 'required_if:answer,no|array|max:100', 'lines.*.case_id' => 'required|integer', 'lines.*.condition' => 'required|in:good,bad'],
+            ['lines.*' => 'Di si cada pieza está buena o está mala.', 'lines.*.condition.*' => 'Di si cada pieza está buena o está mala.']);
+
+        return OrderLock::hold((int) $order->id, function () use ($data, $order, $questions) {
+            $order->refresh();
+            $me = (int) Auth::id();
+            try {
+                if ($data['answer'] === 'rider') {
+                    $questions->withRider($order, $me, $me);
+
+                    return response()->json(['status' => true, 'message' => 'Anotado. Cuando vuelva, contesta otra vez.']);
+                }
+                $questions->returned($order, $me, collect($data['lines'])->mapWithKeys(fn ($l) => [(int) $l['case_id'] => $l['condition'] === 'bad'])->all(), $me);
+            } catch (\DomainException $e) {
+                return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
+            }
+
+            return response()->json(['status' => true, 'message' => 'Listo: la mercancía está en tu bodega y el pedido volvió a la vendedora.']);
+        });
     }
 
     /** POST /stock-counts/ready/{agency}/allow { why }: «Dejar que reciba órdenes» aunque le falte algo (el dueño). */

@@ -19,7 +19,7 @@ class InventoryResetTick extends Command
     {
         if ($this->option('mirar')) {
             $p = $reset->preview();
-            $this->info("A «Llamado 1» o «Nuevo»: {$p['move']->count()}. Sueltan la pieza y siguen igual: {$p['release']->count()}. "
+            $this->info("A «Llamado 1» o «Nuevo»: {$p['move']->count()}. Esperan que la agencia diga si se entregaron: {$p['ask']->count()}. Sueltan la pieza y siguen igual: {$p['release']->count()}. "
                 . "Se cierran sin tocar el stock: {$p['drop']->count()}. En la calle (no se tocan): {$p['street']}.");
 
             $name = fn (string $table, string $col) => DB::table($table)->pluck($col, 'id');

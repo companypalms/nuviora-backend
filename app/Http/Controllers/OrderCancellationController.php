@@ -77,6 +77,12 @@ class OrderCancellationController extends Controller
             'status' => 'required|in:approved,rejected'
         ]);
 
+        // 26/12/2026 (dueño): en el inventario completo, primero la agencia dice si se entregó
+        if ($request->status === 'approved' && $cancellation->order
+            && ($waits = app(\App\Services\Inventory\DeliveredQuestions::class)->blocks($cancellation->order, OrderStatus::CANCELADO, Auth::user()))) {
+            return response()->json(['status' => false, 'message' => $waits], 422);
+        }
+
         $cancellation->update([
             'status' => $request->status,
             'reviewed_by' => Auth::id(),
