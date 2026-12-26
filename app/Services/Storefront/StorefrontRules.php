@@ -254,7 +254,13 @@ final class StorefrontRules
         'pay_cod' => 'Pagar al recibir',
         'pay_cod_note' => 'Pagas cuando te llegue el pedido.',
         'pay_now' => 'Pagar ahora con pago móvil',
-        'pay_now_note' => 'Al recibir no pagas nada más. Si no vas a estar, lo dejamos en vigilancia o con quien nos digas.',
+        'pay_now_note' => 'Pagas desde la app de tu banco y subes aquí el comprobante.',
+        // Las ventajas de pagar ahora, a domicilio (dueño, 26/12/2026): pegadas a «Pagar ahora». La primera frase va en negrita y la
+        // línea vacía no sale. No dicen «sale primero»: eso es el Delivery Express
+        'pay_why_title' => 'Ventajas de pagar ahora',
+        'pay_why_1' => 'No tienes que estar en casa. Lo dejamos en vigilancia o con un familiar.',
+        'pay_why_2' => 'Lo preparamos antes. Empezamos apenas validamos tu pago.',
+        'pay_why_3' => 'Al recibir no pagas nada. Ni efectivo ni vuelto.',
         'courier_notice' => '📦 A {estado} te lo enviamos gratis por MRW o Zoom y lo retiras en la oficina que elijas. Pagas tu pedido antes del envío.',
         'courier_company_label' => 'Elige la empresa que prefieras',
         'courier_free' => 'Envío gratis',
@@ -421,7 +427,7 @@ final class StorefrontRules
         'pro_pay_cod' => 'Al recibir',
         'pro_pay_cod_note' => 'Pagas cuando te lo entreguen',
         'pro_pay_now' => 'Pago móvil ahora',
-        'pro_pay_now_note' => 'Al recibir no pagas nada más',
+        'pro_pay_now_note' => 'Pagas desde la app de tu banco',
         'pro_express' => 'Delivery Express',
         'pro_express_note' => 'Tu pedido sale primero',
         'pro_step_pay' => 'Tu pago',
@@ -444,7 +450,7 @@ final class StorefrontRules
     public const STYLES_SETTING = 'storefront_styles';
 
     /** Los textos que se pueden dejar vacíos a propósito: esa línea no sale (los demás, vacíos, vuelven al de siempre). */
-    public const OPTIONAL_TEXTS = ['pro_sub', 'pro_guarantee', 'pro_support'];
+    public const OPTIONAL_TEXTS = ['pro_sub', 'pro_guarantee', 'pro_support', 'pay_why_title', 'pay_why_1', 'pay_why_2', 'pay_why_3'];
 
     /**
      * «Profesional»: el texto de siempre que dice lo mismo. Si el dueño lo cambió en ese producto y no tocó el de «Profesional», se

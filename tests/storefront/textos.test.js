@@ -559,3 +559,57 @@ test('antes de elegir el lugar el resumen dice «Envío»; la cédula vacía dic
     assert.ok(p.mount.textContent.includes(TEXTS.courier_shipping), style);
   }
 });
+
+/* ---------- «Ventajas de pagar ahora» (dueño, 26/12/2026) ---------- */
+const WHY = ['pay_why_1', 'pay_why_2', 'pay_why_3'];
+for (const style of ['classic', 'pro']) {
+  test(`Ventajas (${style}): a domicilio salen antes de elegir, con la primera frase en negrita, y siguen con cualquiera de las dos`, async () => {
+    const p = await page(config({ style }));
+    p.home();
+    const box = p.q('.nvf-why');
+    assert.ok(visible(box));
+    assert.equal(p.q('.nvf-why-title').textContent, TEXTS.pay_why_title);
+    assert.equal(box.getAttribute('aria-label'), TEXTS.pay_why_title);
+    assert.deepEqual(p.q('.nvf-why').querySelectorAll('li').map((n) => n.textContent), WHY.map((k) => TEXTS[k]));
+    assert.deepEqual(p.q('.nvf-why').querySelectorAll('b').map((n) => n.textContent), ['No tienes que estar en casa.', 'Lo preparamos antes.', 'Al recibir no pagas nada.']);
+    p.pay('pago_movil');
+    assert.ok(visible(box));
+    p.pay('cod');
+    assert.ok(visible(box));
+    await p.submit();
+    assert.equal(p.sent()[0].payment, 'cod'); // leerlas no cambia cómo paga
+  });
+
+  test(`Ventajas (${style}): no salen en la encomienda, sin pago por adelantado ni cuando ahí solo se paga al recibir`, async () => {
+    const p = await page(config({ style }));
+    await p.lara();
+    assert.equal(visible(p.q('.nvf-why')), false);
+    const off = await page(config({ style, pay: { prepaid: false, advisor: false } }));
+    off.home();
+    assert.equal(visible(off.q('.nvf-why')), false);
+    const dry = await page(config({ style, home: stock(0), other: null, ship: null }));
+    dry.home();
+    assert.equal(visible(dry.by('nvf-pay', 'pago_movil')), false);
+    assert.equal(visible(dry.q('.nvf-why')), false);
+  });
+
+  test(`Ventajas (${style}): si el pago móvil deja de aceptarse, se van con él`, async () => {
+    const p = await page(config({ style }), { check: refuse });
+    await p.toPay();
+    assert.equal(visible(p.by('nvf-pay', 'pago_movil')), false);
+    assert.equal(visible(p.q('.nvf-why')), false);
+  });
+}
+
+test('Ventajas: el texto propio sale tal cual, la línea vacía no sale y sin ninguna (o con ajustes viejos) no hay cuadro', async () => {
+  const p = await page(config({ texts: { pay_why_1: 'Una sola frase <b>sin</b> negrita', pay_why_2: '', pay_why_title: '' } }));
+  p.home();
+  assert.deepEqual(p.q('.nvf-why').querySelectorAll('li').map((n) => n.textContent), ['Una sola frase <b>sin</b> negrita', TEXTS.pay_why_3]);
+  assert.equal(p.q('.nvf-why-title'), null);
+  for (const v of ['', undefined]) {
+    const q = await page(config({ texts: Object.fromEntries(['pay_why_title', ...WHY].map((k) => [k, v])) }));
+    q.home();
+    assert.equal(q.q('.nvf-why'), null);
+    assert.ok(visible(q.by('nvf-pay', 'pago_movil')));
+  }
+});

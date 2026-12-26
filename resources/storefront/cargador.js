@@ -937,6 +937,13 @@
     'border-radius:var(--nvf-radius);background:var(--nvf-bg);color:var(--nvf-link);font-size:15px;font-weight:700;cursor:pointer}' +
     '#nuviora-pedido .nvf-copy-all svg{display:block;width:18px;height:18px;flex:none}' +
     '#nuviora-pedido .nvf-copy-all:focus-visible{outline:3px solid var(--nvf-text);outline-offset:2px}' +
+    '#nuviora-pedido .nvf-why{margin:-6px 0 18px;padding:12px 14px;border:1px solid var(--nvf-border);border-radius:var(--nvf-radius);background:var(--nvf-sum);color:var(--nvf-text);font-size:14px;line-height:1.45}' +
+    '#nuviora-pedido .nvf-why-title{font-weight:700;margin:0 0 8px}' +
+    '#nuviora-pedido .nvf-why ul{list-style:none;margin:0;padding:0}' +
+    '#nuviora-pedido .nvf-why li{display:flex;gap:8px;margin:0;padding:3px 0}' +
+    '#nuviora-pedido .nvf-why li>span:first-child{flex:none;color:var(--nvf-link)}' +
+    '#nuviora-pedido .nvf-why svg{display:block;width:18px;height:18px;margin-top:1px}' +
+    '#nuviora-pedido .nvf-why b{font-weight:700}' +
     '#nuviora-pedido .nvf-next{margin:16px 0}' +
     '#nuviora-pedido .nvf-next-title{font-weight:800;font-size:16px;color:var(--nvf-title);margin:0 0 12px}' +
     '#nuviora-pedido .nvf-next-list{list-style:none;margin:0;padding:0;text-align:left;font-size:14px;line-height:1.45}' +
@@ -1095,6 +1102,8 @@
       '& .nvf-same,& .nvf-pm .nvf-row .nvf-same{gap:12px;min-height:44px;margin:4px 0 0;font-size:15px;font-weight:400;color:var(--nvf-text)}' +
       '& .nvf-next{margin:20px -18px;padding:20px 18px;background:var(--nvf-sum);border:solid var(--nvf-border);border-width:1px 0}' +
       '& .nvf-next-title{color:var(--nvf-text);font-weight:600}' +
+      '& .nvf-why{margin:10px 0 0}' +
+      '& .nvf-why-title,& .nvf-why b{font-weight:600}' +
       '& .nvf-next-list b{font-weight:600}' +
       '&.is-pay .nvf-btn{margin-top:0}' +
       // el WhatsApp (el de quien no pudo enviar y el de «gracias»)
@@ -1561,6 +1570,16 @@
     var codXSlot = codBox.appendChild(el('div')); // la venta extra
     if (extraBox) codXSlot.appendChild(extraBox);
     var codPay = pay.prepaid ? choices(codBox, [choice('pay', 'cod', t.pay_cod, t.pay_cod_note), choice('pay', 'pago_movil', t.pay_now, t.pay_now_note)]) : [];
+    // Las ventajas de pagar ahora (dueño, 26/12/2026), pegadas a esa opción y a la vista antes de elegir. Solo a domicilio: la
+    // encomienda siempre se paga antes. La primera frase de cada línea va en negrita; una línea vacía no sale
+    var whyLines = [t.pay_why_1, t.pay_why_2, t.pay_why_3].filter(function (x) { return typeof x === 'string' && x.trim(); });
+    var whyBox = codPay.box && whyLines.length ? codPay.box.appendChild(el('div', { class: 'nvf-why', role: 'group', 'aria-label': t.pay_why_title || null }, [
+      t.pay_why_title ? el('div', { class: 'nvf-why-title', text: t.pay_why_title }) : null,
+      el('ul', null, whyLines.map(function (x) {
+        var cut = x.trim().match(/^(.+?[.!?])\s+(.+)$/);
+        return el('li', null, [icon('check'), el('span', null, cut ? [el('b', { text: cut[1] }), ' ' + cut[2]] : [x.trim()])]);
+      }))
+    ])) : null;
     // Nunca «Agotado»: había elegido pagar ahora y así solo se paga al recibir: se le dice (el pago nunca cambia callado)
     var payNote = never() && pay.prepaid ? codBox.appendChild(el('div', { class: 'nvf-notice', role: 'status', hidden: true, text: t.pay_cod_note })) : null;
     var codPmSlot = codBox.appendChild(el('div'));
@@ -2690,6 +2709,7 @@
       // la que el servidor dijo que ya no se puede (payRefused) no sale
       if (codPay.box) codPay.box.hidden = !pay.refused && (!canPayNow() || !pay.prepaid);
       codPay.forEach(function (n) { n.node.hidden = n.value === 'pago_movil' && !!pay.refused; }); // queda a la vista cómo paga ahora
+      if (whyBox) whyBox.hidden = !!pay.refused || !canPayNow(); // sin «Pagar ahora» no hay ventajas que contar
       payTitle(codPay);
       courierPay.forEach(function (n) { n.node.hidden = n.value === 'asesora' ? !pay.advisor : !!pay.no_courier; });
       payTitle(courierPay);
