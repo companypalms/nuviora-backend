@@ -18,6 +18,8 @@ class ReleaseWaitingCityOrders extends Command
 
     public function handle(WorkingHours $hours): int
     {
+        // 25/12/2026 (dueño): la agencia que ya dejó todo en orden se anota (y no se vuelve a frenar hasta el próximo inventario completo)
+        rescue(fn () => app(\App\Services\Inventory\ReadyToStart::class)->settle());
         // 23/12/2026 (dueño): primero se avisa a n8n de los que esperaban la firma del inventario («Nuevo»), y después se reparten
         $told = app(\App\Services\Inventory\InventoryPause::class)->release();
         if ($told > 0) {

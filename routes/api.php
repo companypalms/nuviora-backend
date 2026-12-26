@@ -423,6 +423,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/custody/charges', [\App\Http\Controllers\CustodyController::class, 'charges']);
         // .205: el conteo firmado de la agencia
         Route::get('/stock-counts/agency', [\App\Http\Controllers\StockCountController::class, 'agency']);
+        Route::get('/stock-counts/ready', [\App\Http\Controllers\StockCountController::class, 'ready']); // 25/12/2026: lo que falta para recibir órdenes
         Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
         Route::post('/stock-counts/{count}/start', [\App\Http\Controllers\StockCountController::class, 'start']); // .207
     });
@@ -474,6 +475,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/custody/charges/{charge}/cancel', [\App\Http\Controllers\CustodyController::class, 'cancelCharge']);
         // .205: «Conteos de las agencias»
         Route::get('/stock-counts/overview', [\App\Http\Controllers\StockCountController::class, 'overview']);
+        Route::post('/stock-counts/ready/{agency}/allow', [\App\Http\Controllers\StockCountController::class, 'allow'])->whereNumber('agency');
         Route::get('/stock-counts/products', [\App\Http\Controllers\StockCountController::class, 'products']);
         Route::post('/stock-counts/spot', [\App\Http\Controllers\StockCountController::class, 'spot']);
         Route::post('/stock-counts/owner-entry', [\App\Http\Controllers\StockCountController::class, 'ownerEntry']);

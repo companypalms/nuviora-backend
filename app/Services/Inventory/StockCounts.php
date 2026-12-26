@@ -611,6 +611,7 @@ class StockCounts
                 'open' => $open ? ['id' => (int) $open->id, 'status' => $open->status, 'due' => self::near($open->due_at),
                     'overdue' => $open->due_at !== null && $open->due_at->lt(now()), 'kind' => $open->kind] : null,
                 'last' => $last ? ['when' => self::when($last->accepted_at), 'accuracy' => $last->accuracy] : null,
+                'ready' => rescue(fn () => app(ReadyToStart::class)->forOwner((int) $agencyId)), // 25/12/2026: lo que le falta para recibir órdenes
             ];
         }
         $monthShort = CustodyCase::where('kind', 'count_short')->where('created_at', '>=', now()->startOfMonth())->get();

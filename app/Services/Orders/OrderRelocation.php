@@ -243,9 +243,9 @@ final class OrderRelocation
             throw ValidationException::withMessages(['order' => 'Ya está en ' . $city->name . ($agency ? " con {$agency->names}" : '') . ': no cambió nada.']);
         }
         $toAgency = in_array($status, self::AT_AGENCY, true);
-        // 23/12/2026 (dueño): nada le llega a una agencia que no ha firmado su inventario
-        if ($toAgency && $agency && app(\App\Services\Inventory\InventoryPause::class)->agencyWaits((int) $agency->id)) {
-            throw ValidationException::withMessages(['order' => "{$agency->names} todavía no ha firmado su inventario. Elige otra o espera a que lo firme."]);
+        // 23 y 25/12/2026 (dueño): nada le llega a una agencia que no tiene su inventario en orden
+        if ($toAgency && $agency && ($waits = app(\App\Services\Inventory\InventoryPause::class)->agencyStop((int) $agency->id))) {
+            throw ValidationException::withMessages(['order' => "{$agency->names} {$waits}. Elige otra o espera a que esté en orden."]);
         }
         if ($changedAgency && $status !== OrderStatus::ENTREGADO) {
             $order->deliverer_id = null; // el motorizado era de la agencia vieja

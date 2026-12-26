@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\StockCount;
 use App\Services\Inventory\CustodyCases;
+use App\Services\Inventory\ReadyToStart;
 use App\Services\Inventory\StockCounts;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -51,6 +52,23 @@ class StockCountController extends Controller
         }
 
         return response()->json(['status' => true]);
+    }
+
+    /** GET /stock-counts/ready: lo que le falta a la agencia para recibir órdenes, paso a paso (null: nada). Dueño, 25/12/2026. */
+    public function ready(ReadyToStart $ready): JsonResponse
+    {
+        return response()->json(['status' => true, 'data' => $this->isAdmin() ? null : $ready->steps((int) Auth::id())]);
+    }
+
+    /** POST /stock-counts/ready/{agency}/allow { why }: «Dejar que reciba órdenes» aunque le falte algo (el dueño). */
+    public function allow(Request $request, int $agency, ReadyToStart $ready): JsonResponse
+    {
+        $data = $request->validate(['why' => 'required|string|min:3|max:500'], ['why.*' => 'Escribe por qué la dejas recibir órdenes.']);
+        if (!$ready->allow($agency, trim($data['why']), (int) Auth::id())) {
+            return response()->json(['status' => false, 'message' => 'Esa agencia ya recibe órdenes.'], 422);
+        }
+
+        return response()->json(['status' => true, 'message' => 'Listo: empieza a recibir órdenes en menos de un minuto.']);
     }
 
     /** GET /stock-counts/overview: la pantalla del dueño. */

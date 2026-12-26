@@ -466,12 +466,12 @@ class InventoryReset
                 continue;
             }
             $this->notify([$c->agency_id], 'Falta tu inventario', $c->status === 'recount' ? 'Hay productos que no cuadraron: míralos y cuéntalos otra vez.'
-                : 'Todavía no has firmado tu inventario completo. Hasta que lo firmes, no te llegan pedidos nuevos.');
+                : 'Todavía no has firmado tu inventario completo. Hasta que esté todo en orden, no te llegan órdenes nuevas.');
             $c->update(['last_reminder_at' => $now, 'reminders' => $c->reminders + 1]);
             $n++;
         }
 
-        return $n;
+        return $n + rescue(fn () => app(ReadyToStart::class)->remind(), 0); // la que ya firmó y tiene algo con los motorizados (25/12/2026)
     }
 
     // ── El aviso del día del cierre ────────────────────────────────────────────

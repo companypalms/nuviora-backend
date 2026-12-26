@@ -644,6 +644,7 @@ it('la lista de direcciones GET que la agencia puede llamar: una nueva hace fall
         'api/reports/delivered-hours', 'api/reports/inventory-valuation', 'api/reports/orders-export', 'api/reports/profitability', 'api/reports/stock-export', // (403)
         'api/roles', 'api/roster/today', 'api/scm/dashboard', 'api/settings/business-hours', 'api/shops', // roster, scm y shops: (403)
         'api/statuses', 'api/statuses/{status}', 'api/stock-counts/agency', 'api/stock/movements', // stock/movements: (paso 3)
+        'api/stock-counts/ready', // 25/12/2026: lo que le falta para recibir órdenes: sus pedidos y sus piezas, sin montos (ReadyToStart::steps, por su propio id)
         'api/suppliers', 'api/suppliers/{supplier}', 'api/user/data', 'api/users/agents', 'api/users/deliverers', 'api/users/role/{role}', // (403); deliverers: solo los suyos
         'api/warehouse-types', 'api/warehouses', 'api/warehouses/{warehouse}', 'api/warehouses/{warehouse}/inventory', // solo las suyas
         'api/whatsapp-conversations', 'api/whatsapp-conversations/{client}/messages', 'api/whatsapp-crm/conversations',

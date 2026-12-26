@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Schema;
  *  - Mientras tanto, los pedidos de su ciudad no reciben vendedora (WorkingHours::orderStop) ni salen a la agencia (blocks), y a n8n no se le
  *    avisa de los estados que le escriben al cliente (HELD): se anotan y se avisan al firmar, si el pedido sigue en ese estado.
  *  - Lo que ya está en la calle se sigue cerrando («Entregado», «Novedades», «Cancelado»): es lo que pasó de verdad.
+ *  - Desde el 25/12/2026 firmar no basta: tampoco puede quedar nada de antes del inventario con los motorizados (ReadyToStart, regla 124).
  */
 class InventoryPause
 {
@@ -34,13 +35,28 @@ class InventoryPause
     /** Los estados que mandan el pedido a la agencia o a la calle: no se puede pasar mientras cuenta. */
     public const BLOCKED = [OrderStatus::ASIGNAR_A_AGENCIA, OrderStatus::ASIGNADO_A_REPARTIDOR, OrderStatus::EN_RUTA];
 
-    /** @return list<int> las agencias que todavía no firman su inventario completo. */
+    private const WHY = ['sign' => 'todavía no ha firmado su inventario', 'street' => 'todavía tiene pedidos o piezas con los motorizados'];
+
+    /** @return list<int> las agencias que todavía no reciben órdenes. */
     public function agencies(): array
+    {
+        return array_keys($this->reasons());
+    }
+
+    /** @return array<int, 'sign'|'street'> cada agencia que espera, y por qué. */
+    private function reasons(): array
     {
         if (!once(fn () => Schema::hasTable('stock_counts') && Schema::hasTable('settings'))) {
             return [];
         }
-        $ids = StockCount::where('kind', InventoryReset::KIND)->whereIn('status', ['open', 'recount'])->whereNotNull('agency_id')->pluck('agency_id')->all();
+        try {
+            $out = app(ReadyToStart::class)->waiting();
+        } catch (\Throwable $e) {
+            // Un error al mirar los motorizados no puede tumbar la entrada de pedidos: queda la regla de la firma
+            report($e);
+            $out = array_fill_keys(StockCount::where('kind', InventoryReset::KIND)->whereIn('status', ['open', 'recount'])->whereNotNull('agency_id')->pluck('agency_id')
+                ->map(fn ($id) => (int) $id)->all(), 'sign');
+        }
         // Entre el cierre de la noche y las 7:00 a. m. el conteo todavía no existe, y la ciudad ya espera
         $plan = InventoryReset::plan();
         if ($plan && now()->gte($plan['close']) && now()->lt($plan['due'])) {
@@ -49,38 +65,46 @@ class InventoryPause
                 $reset = app(InventoryReset::class);
                 foreach (StockCounts::agencyWarehouses() as $w => $agencyId) {
                     if (User::active()->whereKey($agencyId)->exists() && $reset->products((int) $w) !== []) {
-                        $ids[] = $agencyId;
+                        $out[(int) $agencyId] = 'sign';
                     }
                 }
             }
         }
 
-        return array_values(array_unique(array_map('intval', $ids)));
+        return $out;
+    }
+
+    /** Por qué espera la agencia («todavía no ha firmado su inventario»), o null. */
+    public function agencyStop(int $agencyId): ?string
+    {
+        $why = $this->reasons()[$agencyId] ?? null;
+
+        return $why ? self::WHY[$why] : null;
     }
 
     public function agencyWaits(int $agencyId): bool
     {
-        return in_array($agencyId, $this->agencies(), true);
+        return $this->agencyStop($agencyId) !== null;
     }
 
-    /** Por qué espera la ciudad, o null. Con varias agencias, espera por cualquiera que no haya firmado. */
+    /** Por qué espera la ciudad, o null. Con varias agencias, espera por cualquiera que no esté en orden. */
     public function cityStop(City $city): ?string
     {
-        $waiting = $this->agencies();
+        $waiting = $this->reasons();
+        $agency = $waiting === [] ? null : $city->agencies()->wherePivot('is_active', true)->whereIn('users.id', array_keys($waiting))->first();
 
-        return $waiting !== [] && $city->agencies()->wherePivot('is_active', true)->whereIn('users.id', $waiting)->exists()
-            ? "la agencia de {$city->name} todavía no ha firmado su inventario" : null;
+        return $agency ? "la agencia de {$city->name} " . self::WHY[$waiting[(int) $agency->id]] : null;
     }
 
-    /** Por qué espera el pedido: su agencia, o la de su ciudad, no ha firmado. null si puede seguir. */
+    /** Por qué espera el pedido: su agencia, o la de su ciudad, no está en orden. null si puede seguir. */
     public function orderStop(Order $order): ?string
     {
-        $waiting = $this->agencies();
+        $waiting = $this->reasons();
         if ($waiting === []) {
             return null;
         }
-        if ($order->agency_id && in_array((int) $order->agency_id, $waiting, true)) {
-            return 'su agencia todavía no ha firmado su inventario';
+        if ($order->agency_id && isset($waiting[(int) $order->agency_id])) {
+            return 'su agencia ' . self::WHY[$waiting[(int) $order->agency_id]];
         }
         $city = app(AgencyRouter::class)->cityFor($order);
 
@@ -94,13 +118,14 @@ class InventoryPause
         if (!in_array($to, self::BLOCKED, true) || $from === $to) {
             return null;
         }
-        // Ya lo tenía el motorizado antes del conteo: que salga es lo que pasó, no un envío nuevo
-        if ($to === OrderStatus::EN_RUTA && in_array($from, [OrderStatus::ASIGNADO_A_REPARTIDOR, OrderStatus::NOVEDAD_SOLUCIONADA], true)) {
+        // Ya lo tenía el motorizado antes del conteo: que salga es lo que pasó, no un envío nuevo, y sin eso no se puede marcar «Entregado».
+        // Una «Novedad Solucionada» sí espera (25/12/2026): su pieza tiene que volver, y si se entregó pasa directo a «Entregado»
+        if ($to === OrderStatus::EN_RUTA && $from === OrderStatus::ASIGNADO_A_REPARTIDOR) {
             return null;
         }
         $why = $this->orderStop($order);
 
-        return $why ? 'Todavía no se puede enviar: ' . $why . '. Cuando lo firme, sigue como siempre.' : null;
+        return $why ? 'Todavía no se puede enviar: ' . $why . '. Cuando esté todo en orden, sigue como siempre.' : null;
     }
 
     /**
