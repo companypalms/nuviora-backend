@@ -111,7 +111,7 @@ class StorefrontOrders
      *     rate: mixed, visitor: ?string, landing: ?string, referrer: ?string, page: ?string, fbp: ?string, fbc: ?string,
      *     payment?: string, account?: ?int, receipt?: ?array{bytes: string, ext: string},
      *     courier?: ?array{company: string, office_id: ?int, office_text: ?string, state: string, recipient_name: string, recipient_id: string, recipient_phone: string},
-     *     from_city?: ?int, extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float, recover?: ?string, payer_phone?: ?string, seen_total?: ?float} $in
+     *     help?: bool, from_city?: ?int, extra?: bool, extra_id?: ?int, extra_units?: ?int, extra_usd?: ?float, recover?: ?string, payer_phone?: ?string, seen_total?: ?float} $in
      * @param array{ip: ?string, ua: ?string} $meta
      * @return array{order: Order, storefront: StorefrontOrder, duplicate: bool, changed?: bool, payment?: string}
      */
@@ -610,7 +610,8 @@ class StorefrontOrders
             'ip' => self::cut($meta['ip'] ?? null, 45), 'user_agent' => self::cut($meta['ua'] ?? null, 255),
             'payment' => $payment, 'purchase_mode' => $mode, 'after_hours' => $closed,
             'extra_product_id' => $extraProduct?->id, 'extra_units' => $extraRow?->units, 'extra_usd' => $extraUsd,
-        ] + (!empty($in['draft']) ? ['draft_id' => $in['draft']->id] : []) // el formulario sin terminar: el borrador con el que volvió
+        ] + (SchemaCheck::hasColumn('storefront_orders', 'purchase_receipt') ? ['purchase_receipt' => PurchaseRelease::initial($payment, !empty($in['help']), $s)] : [])
+            + (!empty($in['draft']) ? ['draft_id' => $in['draft']->id] : []) // el formulario sin terminar: el borrador con el que volvió
             + self::chat($product, $in));
         $n = (int) $front->id;
         $front->forceFill(['event_id' => StorefrontRules::eventId($n)])->save();
@@ -712,9 +713,11 @@ class StorefrontOrders
                 'description' => "El cliente marcó también la venta extra ({$in['extra_changed']}), pero cambió mientras pagaba y no se agregó: revisa su comprobante y devuélvele esa parte si la pagó."]);
         }
         if ($payment === StorefrontOrder::ADVISOR) {
-            OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_advisor', 'description' => $courier
+            OrderActivityLog::create(['order_id' => $order->id, 'action' => 'storefront_advisor', 'description' => !empty($in['help'])
+                ? 'El cliente no pudo subir su comprobante (mandó fotos que no lo eran) y pidió ayuda de una asesora. Pregúntale primero si ya pagó: si pagó, pídele la captura; si no, ayúdalo a hacer el pago móvil.'
+                : ($courier
                 ? 'Encomienda: el cliente quiere hacer el pago móvil con una asesora. Escríbele para cobrarle y confirmar el envío.'
-                : 'El cliente quiere hablar con una asesora antes de confirmar su pedido.']);
+                : 'El cliente quiere hablar con una asesora antes de confirmar su pedido.')]);
         }
         $front->forceFill(['order_id' => $order->id])->save();
 
@@ -804,7 +807,7 @@ class StorefrontOrders
         }
         rescue(function () use ($front, $key) {
             SendStorefrontEvent::dispatch($front->id, MetaCapi::PLACED);
-            if (StorefrontRules::purchaseNow($front->purchase_mode, $front->payment)) {
+            if (StorefrontRules::purchaseNow($front->purchase_mode, $front->payment, $front->purchase_receipt)) {
                 SendStorefrontEvent::dispatch($front->id);
             }
             Cache::put($key, true, now()->addDay());

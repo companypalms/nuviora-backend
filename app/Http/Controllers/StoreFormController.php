@@ -503,6 +503,7 @@ class StoreFormController extends Controller
         $why = match (true) {
             $s['capi_test_code'] === '' => 'Primero pon el «Código de prueba de eventos» de Meta y guarda.',
             StorefrontCatalog::capiToken($s) === null || $s['pixel_id'] === '' => 'Falta el número del píxel o la clave de la API de conversiones.',
+            $front->purchase_receipt !== null => 'La compra de este pedido sale cuando se valida su pago.',
             $front->purchase_mode !== 'delivery' || $front->payment === StorefrontOrder::PREPAID
                 => 'Este pedido no espera la entrega: su Purchase salió al pedir.',
             $front->capi_status === 'sent' => 'Meta ya recibió el Purchase de este pedido.',
@@ -691,7 +692,7 @@ class StoreFormController extends Controller
                 // El formulario sin terminar: «↩ Recuperado» en los que volvieron por un mensaje
                 'recovered' => $f->draft?->status === \App\Models\StorefrontDraft::RECUPERADO,
                 // .168
-                'payment' => $f->payment, 'purchase_mode' => $f->purchase_mode, 'placed' => $f->placed_capi_status, 'purchase_sent_at' => $f->purchase_sent_at?->toDateTimeString(),
+                'payment' => $f->payment, 'purchase_mode' => $f->purchase_mode, 'purchase_receipt' => $f->purchase_receipt, 'placed' => $f->placed_capi_status, 'purchase_sent_at' => $f->purchase_sent_at?->toDateTimeString(),
                 // .223 (tienda-3): por qué no llegó el "pedido hecho", y si es de los últimos 10 minutos (todavía se está
                 // mandando por la cola); lo dice el servidor, no la hora del navegador (el dueño puede estar en Portugal)
                 'placed_error' => $f->placed_capi_error, 'recent' => (bool) $f->created_at?->gt(now()->subMinutes(10)),

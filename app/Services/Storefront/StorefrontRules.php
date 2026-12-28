@@ -367,6 +367,12 @@ final class StorefrontRules
         'payer_phone_placeholder' => 'Ej.: 0414 1234567',
         'payer_phone_same' => 'Es mi mismo WhatsApp',
         'error_payer_phone' => 'Escribe el teléfono desde donde hiciste el pago móvil (por ejemplo 0414 1234567)',
+        // La foto que no es un comprobante (dueño, 28/12/2026). A la segunda, su pedido con una asesora: «si es una persona mayor y no
+        // sabe cómo subir el comprobante… pues igual se puede atender»
+        'receipt_checking' => 'Revisando tu comprobante…',
+        'error_not_receipt' => 'Esa foto no parece un comprobante de pago. Sube la captura que te dio tu banco al hacer el pago móvil.',
+        'pay_help' => '¿Necesitas ayuda con tu pago o con la foto? Haz tu pedido y una asesora te atiende por WhatsApp. Si ya pagaste, no pagues otra vez.',
+        'pay_help_button' => 'Hacer mi pedido con una asesora',
         'error_receipt_file' => 'No pudimos usar ese archivo. Sube una foto o una captura de pantalla del comprobante.',
         // El B3 (PLAN-PAGO-ANTICIPADO-LISTO): el total cambió después de subir la foto: no se envía hasta volver a lo que pagó o
         // subir la foto del monto nuevo; y el botón dice «Enviando…» mientras envía
@@ -692,10 +698,13 @@ final class StorefrontRules
         return false;
     }
 
-    /** Si el Purchase sale al pedir: la campaña lo quiere al pedir, o el cliente ya pagó (pago móvil o encomienda). */
-    public static function purchaseNow(string $mode, string $payment): bool
+    /**
+     * Si el Purchase sale al pedir: la campaña lo quiere al pedir, o el cliente ya pagó (pago móvil o encomienda). Nunca si espera
+     * (o esperó) a que se valide el pago ($receipt = purchase_receipt; dueño, 28/12/2026): ese sale solo por la API.
+     */
+    public static function purchaseNow(string $mode, string $payment, ?string $receipt = null): bool
     {
-        return $mode !== 'delivery' || $payment === 'pago_movil';
+        return $receipt === null && ($mode !== 'delivery' || $payment === 'pago_movil');
     }
 
     /** El "pedido hecho" (AddPaymentInfo) de cada pedido, para que el sistema siga contando pedidos. */

@@ -23,6 +23,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  *
  * El chat en las landings (paso 2, dueño 15/12/2026): de qué lado de «¿Vende más con el chat?» venía la visita (chat_group: on,
  * off o vacío) y si ese visitante tuvo al menos una respuesta del chat en ese producto (chat_used).
+ *
+ * El Purchase al validar el pago (dueño, 28/12/2026): purchase_receipt (waiting, released o vacío; Storefront\PurchaseRelease).
  */
 class StorefrontOrder extends Model
 {
@@ -30,7 +32,7 @@ class StorefrontOrder extends Model
         'rate', 'express_fee', 'event_id', 'visitor_id', 'landing_url', 'referrer', 'page_url', 'fbp', 'fbc', 'ip', 'user_agent',
         'capi_status', 'capi_error', 'whatsapp_opened_at', 'payment', 'purchase_mode', 'placed_capi_status', 'purchase_sent_at', 'after_hours',
         'ack_sent_at', 'confirm_due_at', 'confirm_sent_at', 'confirm_status', 'system_rate', 'placed_capi_error',
-        'extra_product_id', 'extra_units', 'extra_usd', 'draft_id', 'chat_group', 'chat_used'];
+        'extra_product_id', 'extra_units', 'extra_usd', 'draft_id', 'chat_group', 'chat_used', 'purchase_receipt'];
 
     protected $casts = ['total_usd' => 'float', 'total_bs' => 'integer', 'rate' => 'float', 'express_fee' => 'float', 'units' => 'integer',
         'whatsapp_opened_at' => 'datetime', 'purchase_sent_at' => 'datetime', 'after_hours' => 'boolean', 'ack_sent_at' => 'datetime',

@@ -66,6 +66,16 @@ class AppServiceProvider extends ServiceProvider
                 \Illuminate\Cache\RateLimiting\Limit::perHour(60)->by('rh' . $r->ip())->response($busy),
             ];
         });
+        // La foto del comprobante al subirla (tienda/comprobante): cada una le cuesta a la IA. Pasado el tope, la página sigue igual y
+        // la foto se mira al enviar el pedido
+        \Illuminate\Support\Facades\RateLimiter::for('tienda-comprobante', function (\Illuminate\Http\Request $r) {
+            $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::checkBusy($request, $headers);
+
+            return [
+                \Illuminate\Cache\RateLimiting\Limit::perMinute(10)->by('fm' . $r->ip())->response($busy),
+                \Illuminate\Cache\RateLimiting\Limit::perHour(60)->by('fh' . $r->ip())->response($busy),
+            ];
+        });
         \Illuminate\Support\Facades\RateLimiter::for('tienda-pedidos', function (\Illuminate\Http\Request $r) {
             $busy = fn (\Illuminate\Http\Request $request, array $headers) => \App\Http\Controllers\StorefrontController::busy($request, $headers);
             // Píxel B (D2): el reenvío del mismo pedido (los reintentos de la página con mala señal) tiene su propio tope, holgado:

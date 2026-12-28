@@ -14,6 +14,8 @@ Route::post('pedidos', [StorefrontController::class, 'order'])->middleware('thro
 Route::post('eventos', [StorefrontController::class, 'events'])->middleware('throttle:tienda-ver');
 // El formulario en 2 pasos (2A): antes de mostrarle la cuenta, ¿su pedido entraría? (topes, apagado y stock, sin crear nada)
 Route::post('revisar', [StorefrontController::class, 'check'])->middleware('throttle:tienda-revisar');
+// La foto del comprobante, al subirla: ¿parece un comprobante de pago?
+Route::post('comprobante', [StorefrontController::class, 'photo'])->middleware('throttle:tienda-comprobante');
 // .168: la cuenta de pago móvil para pagar por adelantado y las oficinas de MRW y Zoom
 Route::get('pago', [StorefrontController::class, 'account'])->middleware('throttle:tienda-ver');
 Route::get('oficinas', [StorefrontController::class, 'offices'])->middleware('throttle:tienda-ver');

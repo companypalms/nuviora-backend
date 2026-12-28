@@ -394,7 +394,9 @@ class StorefrontCatalog
             'pixel' => ['id' => $s['pixel_id'], 'initiate' => $s['send_initiate'], 'pageview' => $s['send_pageview'],
                 'content_id' => StorefrontRules::contentId($s['content_id_format'], $s['content_region'], (string) $product->product_id, $product->variant_id ? (string) $product->variant_id : null)],
             'releasit' => $s['releasit_selector'],
-            'pay' => ['prepaid' => $s['prepaid_enabled'], 'advisor' => $s['advisor_enabled']],
+            'pay' => ['prepaid' => $s['prepaid_enabled'], 'advisor' => $s['advisor_enabled'],
+                // la foto del comprobante se mira al subirla (ReceiptGate); un servidor de antes no lo manda: la página no pregunta
+                'check_receipt' => ReceiptGate::on()],
             'courier' => $courier,
             // La venta extra: la casilla antes del resumen (null = no tiene o está apagada)
             'extra' => $extra !== null ? ['id' => $extra['id'], 'name' => $extra['name'], 'image' => $extra['image']]

@@ -158,6 +158,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
     // 2C: el borrador marca «llegó al pago» (storefront_drafts.payment)
     (require database_path('migrations/2026_12_21_120000_add_payment_to_storefront_drafts.php'))->up();
+    (require database_path('migrations/2026_12_28_110000_add_purchase_receipt_to_storefront_orders.php'))->up();
 
     Event::fake(); // también los observers del pedido (agencia, almacén, logística): aquí solo importa lo que guarda el formulario
     DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Vendedor'], ['id' => 3, 'description' => 'Agencia']]);
