@@ -1130,6 +1130,8 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/products/{product}/extra', [\App\Http\Controllers\StoreFormController::class, 'saveExtra'])->whereNumber('product');
         // .168/.171: "Purchase según cómo paga" (por producto) y las oficinas de encomienda
         Route::put('/products/{product}/purchase-mode', [\App\Http\Controllers\StoreFormController::class, 'savePurchaseMode'])->whereNumber('product');
+        // «¿Funciona?»: desde qué día se cuenta el formulario de este producto (sin fecha, la automática)
+        Route::put('/products/{product}/count-from', [\App\Http\Controllers\StoreFormController::class, 'saveCountFrom'])->whereNumber('product');
         Route::get('/courier-offices', [\App\Http\Controllers\StoreFormController::class, 'offices']);
         Route::post('/courier-offices', [\App\Http\Controllers\StoreFormController::class, 'addOffice']);
         Route::put('/courier-offices/{office}', [\App\Http\Controllers\StoreFormController::class, 'updateOffice'])->whereNumber('office');

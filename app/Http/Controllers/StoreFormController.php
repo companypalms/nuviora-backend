@@ -21,6 +21,7 @@ use App\Services\Storefront\ShopifyPermitRules;
 use App\Services\Storefront\StorefrontCatalog;
 use App\Services\Storefront\StorefrontDrafts;
 use App\Services\Storefront\PurchaseModes;
+use App\Services\Storefront\StorefrontCount;
 use App\Services\Storefront\StorefrontKpis;
 use App\Services\Storefront\StorefrontStock;
 use App\Services\Storefront\StorefrontRules;
@@ -260,7 +261,7 @@ class StoreFormController extends Controller
         $this->checkDefault($data, $before);
         $this->checkStores($data['stores'] ?? $before['stores'], !empty($data['shop_id']) ? (int) $data['shop_id'] : null, isset($data['stores']));
         $saved = StorefrontCatalog::saveSettings($data + ['releasit_selector' => '', 'pixel_id' => '', 'capi_test_code' => '']);
-        Cache::forget('storefront:kpis:' . implode(',', $saved['product_ids']));
+        StorefrontKpis::forget($saved['product_ids']);
         // .242: el interruptor del testeo sin stock y el tope por conexión quedan en la auditoría, como los demás
         // interruptores que se encienden al publicar; desde las ofertas por ciudad, también el suyo
         foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max',
@@ -480,12 +481,38 @@ class StoreFormController extends Controller
     {
         $on = (bool) $request->validate(['on' => 'required|boolean'])['on'];
         PurchaseModes::setProduct($product->id, $on);
-        Cache::forget('storefront:kpis:' . implode(',', StorefrontCatalog::settings()['product_ids']));
+        StorefrontKpis::forget(StorefrontCatalog::settings()['product_ids']);
         $name = $product->showable_name ?: $product->title;
 
         return response()->json(['message' => $on
             ? "Prendido: desde hoy el Purchase de {$name} sale según cómo paga el cliente."
             : "Apagado: el Purchase de {$name} vuelve a salir al pedir, como siempre.", 'product' => $this->selected($product->fresh())]);
+    }
+
+    /**
+     * «¿Funciona?» › «Corregir la fecha» (dueño, 28/12/2026): desde qué día se cuenta el formulario de un producto. Sin fecha,
+     * vuelve a la que sale sola. No vale un día en que el formulario no estaba en la página.
+     */
+    public function saveCountFrom(Request $request, Product $product, StorefrontKpis $kpis)
+    {
+        $date = $request->validate(['date' => 'present|nullable|date_format:Y-m-d|before_or_equal:today|after_or_equal:2026-11-19'],
+            ['date.*' => 'Elige un día que ya haya empezado, desde el 19/11/2026.'])['date'];
+        $ids = StorefrontCatalog::settings()['product_ids'];
+        abort_if(!in_array((int) $product->id, $ids, true), 422, 'Ese producto ya no usa el formulario. Recarga la página.');
+        $before = StorefrontCount::saved()[$product->id] ?? null;
+        if ($date !== null) {
+            $ep = (new StorefrontCount())->for((int) $product->id, $date);
+            abort_if($ep === null || !$ep['manual'] || $ep['from'] !== $date, 422, 'Ese día el formulario no estaba en la página: elige uno después.');
+        }
+        StorefrontCount::save((int) $product->id, $date);
+        StorefrontKpis::forget($ids);
+        if ($before !== $date) {
+            InventoryAuditLog::record('storefront_count_from', 'product', (int) $product->id, ['count_from' => $before], ['count_from' => $date],
+                'Cambiado en «Formulario de la tienda» › «¿Funciona?».');
+        }
+
+        return response()->json(['message' => $date ? 'Listo: se cuenta desde el ' . \Illuminate\Support\Carbon::parse($date)->format('d/m/Y') . '.' : 'Listo: vuelve la fecha automática.',
+            'kpis' => $kpis->current($ids)]);
     }
 
     /**

@@ -117,7 +117,7 @@ beforeEach(function () {
     // los KPIs: las visitas de Meta, de dónde vino cada pedido y sus cancelaciones
     Schema::create('meta_campaigns', fn ($t) => [$t->id(), $t->string('meta_id'), $t->string('name')->nullable(), $t->string('effective_status')->nullable(),
         $t->unsignedBigInteger('product_id')->nullable(), $t->timestamps()]);
-    Schema::create('meta_insights_daily', fn ($t) => [$t->id(), $t->date('date'), $t->string('level'), $t->string('meta_id'), $t->decimal('landing_page_views', 12, 2)->nullable(),
+    Schema::create('meta_insights_daily', fn ($t) => [$t->id(), $t->date('date'), $t->timestamp('synced_at')->nullable(), $t->unsignedBigInteger('meta_ad_account_id')->nullable(), $t->string('level'), $t->string('meta_id'), $t->decimal('landing_page_views', 12, 2)->nullable(),
         $t->decimal('purchases', 12, 2)->nullable(), $t->decimal('spend', 12, 2)->nullable()]);
     Schema::create('order_sources', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('ad_meta_id')->nullable(), $t->timestamps()]);
     Schema::create('order_cancellations', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('category')->nullable(), $t->timestamps()]);
@@ -383,19 +383,17 @@ describe('.164: la página del dueño', function () {
 });
 
 describe('.164: los KPIs del formulario', function () {
-    it('cuenta los pedidos, las visitas de Meta y el embudo desde el primer pedido', function () {
+    it('sin anuncios, sus pedidos desde el primero y sin conversión (la cuenta por producto, en StorefrontCountTest)', function () {
         $this->sources->shouldReceive('record');
         $this->intake->shouldReceive('finish');
         enviar164($this)->assertOk();
         enviar164($this, ['phone' => '04241234567', 'express' => false])->assertOk();
-        DB::table('meta_campaigns')->insert(['meta_id' => '555', 'product_id' => 7]);
-        DB::table('meta_insights_daily')->insert(['date' => today()->toDateString(), 'level' => 'campaign', 'meta_id' => '555', 'landing_page_views' => 40, 'purchases' => 2]);
         DB::table('order_sources')->insert(['order_id' => Order::first()->id, 'ad_meta_id' => '120210000000001']);
         Order::first()->update(['status_id' => 2]);
 
-        $w = (new StorefrontKpis())->web([7]);
-        expect([$w['orders'], $w['visits'], $w['meta_purchases'], $w['attributed'], $w['express'], $w['delivered'], $w['closed'], $w['days']])
-            ->toBe([2, 40.0, 2.0, 1, 1, 1, 1, 1]);
+        $w = (new StorefrontKpis())->web(7);
+        expect([$w['orders'], $w['visits'], $w['attributed'], $w['express'], $w['delivered'], $w['closed'], $w['days'], $w['count']['status']])
+            ->toBe([2, 0.0, 1, 1, 1, 1, 1, 'no_ads']);
     });
 });
 
@@ -1997,7 +1995,7 @@ describe('.223: los avisos a Meta del formulario van por la cola y se reintentan
         $technical = collect($r->json('kpis.kpis'))->firstWhere('key', 'technical');
         expect($r->json('orders.0.placed'))->toBe('failed')
             ->and($r->json('orders.0.placed_error'))->toBe('Invalid OAuth access token.')
-            ->and((new StorefrontKpis())->web([7])['placed_failed'])->toBe(1)
+            ->and((new StorefrontKpis())->web(7)['placed_failed'])->toBe(1)
             ->and($technical['value'])->toEqual(1.0)
             ->and($technical['state'])->toBe('bad')
             ->and($technical['note'])->toContain('«Pedido hecho» que no llegó a la API de Meta: 1');
@@ -2208,7 +2206,7 @@ describe('.242: el formulario no pierde pedidos', function () {
         $this->call('POST', '/tienda/eventos', [], [], [], ['CONTENT_TYPE' => 'text/plain'], json_encode(['p' => '7558816', 'kinds' => ['send_failed', 'contact', 'ip_limit']]));
 
         expect(DB::table('storefront_events')->pluck('count', 'kind')->all())->toBe(['send_failed' => 1, 'contact' => 1])
-            ->and((new StorefrontKpis())->web([7]))->toMatchArray(['send_failed' => 1, 'contact' => 1, 'ip_limit' => 0]);
+            ->and((new StorefrontKpis())->web(7))->toMatchArray(['send_failed' => 1, 'contact' => 1, 'ip_limit' => 0]);
     });
 
     it('negocio-1: un producto en testeo sin stock sale en todas sus ciudades con delivery, con todas sus ofertas', function () {
@@ -3362,7 +3360,7 @@ describe('M1a: los contadores de la medición (G1 a G5 y ?nvf_equipo=1)', functi
             }
         }
         foreach ($measure as $kind) {
-            $prefix = preg_replace('/(domicilio|encomienda|carga|dibujo|envio)$/', '', $kind);
+            $prefix = preg_replace('/(domicilio|encomienda|carga|dibujo|envio|(?<=^carga_falla:|^carga:)[a-z0-9_]+)$/', '', $kind);
             $built = $prefix !== $kind && in_array($prefix, $literals, true);
             expect(in_array($kind, $literals, true) || $built)->toBeTrue("la página no manda {$kind}");
         }
@@ -3378,6 +3376,14 @@ describe('M1a: los contadores de la medición (G1 a G5 y ?nvf_equipo=1)', functi
         foreach ([$pl[1], $pl[2]] as $where) {
             expect(["lugar:{$where}", "pago:vio_datos:{$where}", "envio:ahora:{$where}"])->each->toBeIn($measure);
         }
+        // por qué no cargó (loadReason) y cuánto tardó: cada pedazo está en la lista, y ninguno de más
+        $piece = fn (string $prefix) => collect($measure)->filter(fn ($k) => str_starts_with($k, $prefix))->map(fn ($k) => substr($k, strlen($prefix)))->values()->all();
+        expect(preg_match('/function loadReason\(e, left\) \{(.*?)\n  \}/s', $js, $reason))->toBe(1);
+        preg_match_all("/(?:return|\?|:) '([a-z]+)'/", $reason[1], $why);
+        expect(array_values(array_unique($why[1])))->toEqualCanonicalizing($piece('carga_falla:'))
+            ->and(preg_match("/once\('carga:' \+ \(([^)]*)\)\)/", $js, $took))->toBe(1);
+        preg_match_all("/'([a-z0-9_]+)'/", $took[1], $spans);
+        expect([...$spans[1], 'agotado', 'sin_lugar'])->toEqualCanonicalizing($piece('carga:'));
         // los campos que la página marca con error (bad) están todos en la lista
         preg_match_all("/errors\.push\(\['([a-z_]+)'/", $js, $bad);
         expect(array_diff(array_unique($bad[1]), [...$fields, 'office_text']))->toBe([])

@@ -40,7 +40,14 @@ class AppServiceProvider extends ServiceProvider
         // .164: los topes del formulario de la tienda (público), por IP. Generosos: en Venezuela muchos teléfonos comparten la IP.
         // .242 (tienda-5): el de la hora sale de «Ajustes» (ip_hour_max, 20 de entrada) y la respuesta la puede leer la
         // tienda (StorefrontController::busy: quien ya pagó no cae a Releasit y cada frenado se cuenta)
-        \Illuminate\Support\Facades\RateLimiter::for('tienda-ver', fn (\Illuminate\Http\Request $r) => \Illuminate\Cache\RateLimiting\Limit::perMinute(120)->by($r->ip()));
+        \Illuminate\Support\Facades\RateLimiter::for('tienda-ver', function (\Illuminate\Http\Request $r) {
+            $limit = \Illuminate\Cache\RateLimiting\Limit::perMinute(120)->by($r->ip());
+
+            // Contar a cuántas cargas del formulario frena este tope: el cargador o, si ya lo tenía, su configuración (las demás rutas
+            // contestan como siempre)
+            return $r->is('tienda/productos/*', 'tienda/cargador.js') ? $limit->response(fn (\Illuminate\Http\Request $request, array $headers)
+                => \App\Http\Controllers\StorefrontController::loadBusy($request, $headers)) : $limit;
+        });
         // El formulario sin terminar (5A): el borrador sale cada 8 segundos mientras escribe y al salir de la página
         \Illuminate\Support\Facades\RateLimiter::for('tienda-borrador', fn (\Illuminate\Http\Request $r) => [
             \Illuminate\Cache\RateLimiting\Limit::perMinute(30)->by('bm' . $r->ip()),

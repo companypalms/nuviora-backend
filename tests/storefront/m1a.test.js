@@ -272,5 +272,5 @@ test('unión: si la configuración no carga y en el teléfono quedó que ya vio 
   assert.deepEqual(s.pend, {});
   assert.equal(s.mounted[0].kids.length, 1); // sin WhatsApp guardado: solo el aviso
   const start = cut('  function start() {', '  if (document.readyState');
-  assert.match(start, /var pend = PREVIEW \? null : paidPending\(\);\n\s+if \(pend\) \{ pendingNotice\(mount, pend\); return; \}[^\n]*\n\s+fallback\('load'\);/);
+  assert.match(start, /var pend = PREVIEW \? null : paidPending\(\);\n\s+if \(pend\) \{ pendingNotice\(mount, pend\); return; \}[^\n]*\n\s+once\('carga_falla:' \+ loadReason\(e, left\)\);[^\n]*\n\s+fallback\('load'\);/);
 });
