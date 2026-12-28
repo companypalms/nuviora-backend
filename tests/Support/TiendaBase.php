@@ -318,7 +318,5 @@ final class TiendaBase
         (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
         // 2C: el borrador marca «llegó al pago» (storefront_drafts.payment)
         (require database_path('migrations/2026_12_21_120000_add_payment_to_storefront_drafts.php'))->up();
-        // 28/12/2026: el Purchase espera a que se valide el pago (storefront_orders.purchase_receipt)
-        (require database_path('migrations/2026_12_28_110000_add_purchase_receipt_to_storefront_orders.php'))->up();
     }
 }

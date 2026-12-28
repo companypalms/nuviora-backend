@@ -623,11 +623,10 @@ class StorefrontOrders
             'fbp' => self::cut($in['fbp'] ?? null, 120), 'fbc' => self::cut($in['fbc'] ?? null, 255),
             'ip' => self::cut($meta['ip'] ?? null, 45), 'user_agent' => self::cut($meta['ua'] ?? null, 255),
             'payment' => $payment, 'after_hours' => $closed,
-            // pidió ayuda y todavía no ha pagado: antes de la migración (sin purchase_receipt) su compra también espera, a la entrega
-            'purchase_mode' => !empty($in['help']) && !SchemaCheck::hasColumn('storefront_orders', 'purchase_receipt') ? 'delivery' : $mode,
+            // pidió ayuda porque su foto no era un comprobante: todavía no ha pagado, su compra le llega a Meta al entregar
+            'purchase_mode' => !empty($in['help']) ? 'delivery' : $mode,
             'extra_product_id' => $extraProduct?->id, 'extra_units' => $extraRow?->units, 'extra_usd' => $extraUsd,
-        ] + (SchemaCheck::hasColumn('storefront_orders', 'purchase_receipt') ? ['purchase_receipt' => PurchaseRelease::initial($payment, !empty($in['help']), $s)] : [])
-            + (!empty($in['draft']) ? ['draft_id' => $in['draft']->id] : []) // el formulario sin terminar: el borrador con el que volvió
+        ] + (!empty($in['draft']) ? ['draft_id' => $in['draft']->id] : []) // el formulario sin terminar: el borrador con el que volvió
             + self::chat($product, $in));
         $n = (int) $front->id;
         $front->forceFill(['event_id' => StorefrontRules::eventId($n)])->save();
@@ -823,7 +822,7 @@ class StorefrontOrders
         }
         rescue(function () use ($front, $key) {
             SendStorefrontEvent::dispatch($front->id, MetaCapi::PLACED);
-            if (StorefrontRules::purchaseNow($front->purchase_mode, $front->payment, $front->purchase_receipt)) {
+            if (StorefrontRules::purchaseNow($front->purchase_mode, $front->payment)) {
                 SendStorefrontEvent::dispatch($front->id);
             }
             Cache::put($key, true, now()->addDay());

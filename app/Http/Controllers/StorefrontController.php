@@ -285,7 +285,7 @@ class StorefrontController extends Controller
         $advisor = $s['advisor_enabled'] ? [StorefrontOrder::ADVISOR] : [];
         // La foto no era un comprobante y pidió ayuda: con una asesora, aunque esa opción esté apagada (dueño, 28/12/2026). Solo si a
         // esta página de verdad se le rechazó una foto
-        // (help_ts y help_sig: la página estuvo abierta más de un día y renovó su firma). La compra de quien pide ayuda espera siempre
+        // (help_ts y help_sig: la página estuvo abierta más de un día y renovó su firma). La compra de quien pide ayuda sale al entregar
         $help = $payment === StorefrontOrder::ADVISOR && !empty($in['help']);
         $advisor = $help && (ReceiptGate::refusedBefore($in) || ReceiptGate::refusedBefore(['ts' => $in['help_ts'] ?? '', 'sig' => $in['help_sig'] ?? ''] + $in)) ? [StorefrontOrder::ADVISOR] : $advisor;
         $allowed = $c ? [StorefrontOrder::PREPAID, ...$advisor]
@@ -392,7 +392,7 @@ class StorefrontController extends Controller
         $wa = StorefrontOrders::whatsapp($r['order'], $s, $payment);
         // La venta extra: todas las unidades (el valor ya es el total con ella)
         $value = ['value' => round((float) $front->total_usd, 2), 'currency' => 'USD', 'num_items' => (int) $front->units + (int) $front->extra_units];
-        $purchase = StorefrontRules::purchaseNow((string) $front->purchase_mode, (string) $front->payment, $front->purchase_receipt);
+        $purchase = StorefrontRules::purchaseNow((string) $front->purchase_mode, (string) $front->payment);
         $hours = $front->after_hours ? StorefrontCatalog::hours(StorefrontCatalog::settingsForOrder($front, $s)['shop_id']) : null; // el de la tienda del pedido
 
         return $this->json($request, [
