@@ -202,7 +202,7 @@ for (const [name, answer] of [['muchos pedidos desde su conexión', [429, { ok: 
   ['se agotó', [422, { ok: false, stock: true, max: 0 }]], ['no se acepta', [422, { ok: false, fields: ['pay'] }]]]) {
   test(`la ayuda falla (${name}): el formulario se queda y ve el WhatsApp`, async () => {
     const p = await page(config(), { hook: photos(NO), orders: () => answer });
-    p.env.setTimeout = (fn, ms) => setTimeout(fn, ms === 25000 ? 1e6 : 0).unref(); // los reintentos de 4 y 8 segundos, enseguida
+    p.env.setTimeout = (fn, ms) => setTimeout(fn, ms > 8000 ? 1e6 : 0).unref(); // los reintentos de 4 y 8 segundos, enseguida
     await twoBad(p);
     for (let i = 0; i < 6; i++) await p.settle();
     assert.ok(p.q('form'), 'nunca Releasit');
