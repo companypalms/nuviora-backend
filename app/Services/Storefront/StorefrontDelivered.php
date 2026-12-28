@@ -25,17 +25,11 @@ final class StorefrontDelivered
             return;
         }
         $front = StorefrontOrder::where('order_id', $order->id)->first();
-        if (!$front || ($front->purchase_mode !== 'delivery' && $front->purchase_receipt === null) || $front->capi_status === 'sent') {
+        if (!$front || $front->purchase_mode !== 'delivery' || $front->capi_status === 'sent') {
             return;
         }
         // El formulario por tienda: la clave de la tienda con la que entró el pedido (sin ella, nada: nunca la de otra)
         if (StorefrontCatalog::capiToken(StorefrontCatalog::settingsForOrder($front, $s)) === null) {
-            return;
-        }
-        // Esperaba a que se validara el pago y ya se entregó: sale ahora
-        if ($front->purchase_receipt === PurchaseRelease::WAITING) {
-            PurchaseRelease::release($front);
-
             return;
         }
         $created = $front->created_at?->timestamp ?? time();

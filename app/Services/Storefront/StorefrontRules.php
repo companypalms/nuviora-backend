@@ -698,13 +698,10 @@ final class StorefrontRules
         return false;
     }
 
-    /**
-     * Si el Purchase sale al pedir: la campaña lo quiere al pedir, o el cliente ya pagó (pago móvil o encomienda). Nunca si espera
-     * (o esperó) a que se valide el pago ($receipt = purchase_receipt; dueño, 28/12/2026): ese sale solo por la API.
-     */
-    public static function purchaseNow(string $mode, string $payment, ?string $receipt = null): bool
+    /** Si el Purchase sale al pedir: la campaña lo quiere al pedir, o el cliente ya pagó (pago móvil o encomienda). */
+    public static function purchaseNow(string $mode, string $payment): bool
     {
-        return $receipt === null && ($mode !== 'delivery' || $payment === 'pago_movil');
+        return $mode !== 'delivery' || $payment === 'pago_movil';
     }
 
     /** El "pedido hecho" (AddPaymentInfo) de cada pedido, para que el sistema siga contando pedidos. */
