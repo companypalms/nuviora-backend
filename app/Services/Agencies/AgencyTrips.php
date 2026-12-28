@@ -33,6 +33,9 @@ use Illuminate\Support\Facades\DB;
  */
 class AgencyTrips
 {
+    /** La agencia está contestando «Sí, se entregó» en el inventario completo (Inventory\DeliveredQuestions::quietly). */
+    public static bool $answering = false;
+
     public function __construct(private CourierRuns $runs)
     {
     }
@@ -70,6 +73,13 @@ class AgencyTrips
 
                 return $this->close($open, 'no_salio', $toId);
             }
+        }
+        // «Sí, se entregó» cuenta lo que ya pasó: la carrera de esa salida ya está anotada. Solo si no hay ninguna, se anota una
+        if (self::$answering && $to === OrderStatus::ENTREGADO) {
+            $has = AgencyTrip::where('order_id', $order->id)->whereNull('voided_at')->where(fn ($q) => $q->whereNull('result')->orWhere('result', '<>', 'no_salio'))->exists();
+            $trip = $has ? null : $this->open($order);
+
+            return $trip ? $this->close($trip, self::RESULTS[$to], $toId) : null;
         }
         if ($from === OrderStatus::NOVEDAD_SOLUCIONADA && in_array($to, [OrderStatus::ENTREGADO, OrderStatus::NOVEDADES], true)) {
             $trip = $this->open($order);

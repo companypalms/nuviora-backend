@@ -989,7 +989,9 @@ class CustodyCases
             if ($case->kind !== self::HOLD || !in_array($case->status, self::OPEN, true)) {
                 continue;
             }
-            if ($answer === 'here') {
+            if ($answer === 'delivered') { // la pregunta del inventario completo (DeliveredQuestions): aunque esté vencida, sí se entregó
+                $this->closeHold($case, 'delivered', $by, 'Se contestó «Sí, se entregó»: la pieza la tiene el cliente.');
+            } elseif ($answer === 'here') {
                 $this->closeHold($case, 'returned', $by, 'Antes de volver a salir, la agencia respondió «Sí, está aquí»: la pieza volvió a la bodega.');
             } else {
                 $n = $case->remaining();
@@ -1945,7 +1947,7 @@ class CustodyCases
     }
 
     /** P1S2 (S2): la agencia subió la foto de esta pieza hace poco (PHOTO_HOURS). */
-    private function hasFreshPhoto(CustodyCase $case): bool
+    public function hasFreshPhoto(CustodyCase $case): bool
     {
         return $case->photo_path !== null && $case->photo_at !== null && $case->photo_at->gte(now()->subHours(self::PHOTO_HOURS));
     }
@@ -2366,7 +2368,12 @@ class CustodyCases
         return CustodyCase::where('agency_id', $agencyId)
             ->where(fn ($q) => $q->whereIn('status', self::IN_COLUMN)->orWhere(fn ($w) => $w->where('status', 'missing')->whereIn('kind', self::RIDER_KINDS)))
             ->orderBy('due_at')->get()
-            ->map(fn (CustodyCase $c) => $this->present($c))->values()->all();
+            ->pipe(function (Collection $cases) {
+                $asked = app(DeliveredQuestions::class)->waitingMany($cases->where('kind', self::HOLD)->pluck('order_id')->all());
+
+                // ask_delivered: se contesta en la pregunta del inventario, no con «Llegó»
+                return $cases->map(fn (CustodyCase $c) => $this->present($c) + ['ask_delivered' => $c->kind === self::HOLD && isset($asked[(int) $c->order_id])]);
+            })->values()->all();
     }
 
     /**
@@ -2382,6 +2389,9 @@ class CustodyCases
             fn ($q) => $q->where('due_at', '<', now()->startOfDay())->where('created_at', '<', now()->startOfDay()))
             ->where(fn ($q) => $q->where('status', 'pending')->orWhere(fn ($w) => $w->where('status', 'late')->whereNull('no_reason')))
             ->orderBy('due_at')->get();
+        // Las de una novedad que espera «¿se lo entregaron?» se contestan en su pregunta
+        $asked = app(DeliveredQuestions::class)->waitingMany($cases->where('kind', self::HOLD)->pluck('order_id')->all());
+        $cases = $cases->reject(fn (CustodyCase $c) => $c->kind === self::HOLD && isset($asked[(int) $c->order_id]))->values();
         $street = collect(app(HoldRelease::class)->streetOverdue())
             ->filter(fn ($o) => (int) Order::whereKey($o['id'])->value('agency_id') === $agencyId && $o['since_at'] < now()->startOfDay()->timestamp)
             ->values();

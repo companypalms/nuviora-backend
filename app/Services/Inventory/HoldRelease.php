@@ -66,7 +66,11 @@ class HoldRelease
         $due = [];
         foreach ($lastOut->keys()->chunk(500) as $chunk) {
             $orders = Order::whereIn('id', $chunk->all())->whereNotIn('status_id', $skip)->where('is_return', false)->get();
+            $waiting = app(DeliveredQuestions::class)->waitingMany($orders->pluck('id')->all()); // falta que la agencia diga si se entregó
             foreach ($orders as $order) {
+                if (isset($waiting[(int) $order->id])) {
+                    continue;
+                }
                 if (in_array((int) $order->status_id, $noHold, true)) {
                     $due[] = ['order' => $order, 'why' => 'un pedido programado para otro día no guarda la pieza'];
                 } elseif ($lastOut[$order->id] && Carbon::parse($lastOut[$order->id])->lte($limit)) {

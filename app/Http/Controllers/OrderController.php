@@ -503,6 +503,8 @@ class OrderController extends Controller
                 'novedad_type'         => $order->novedad_type,
                 'novedad_description'  => $order->novedad_description,
                 'novedad_resolution'   => $order->novedad_resolution,
+                // 26/12/2026: «Falta que la agencia diga si se entregó»
+                'waits_delivery_answer' => app(\App\Services\Inventory\DeliveredQuestions::class)->agencyFor($order) !== null,
                 'location'             => $order->location,
                 // Envío por encomienda (Fran, 2026-10-12): la agencia ve a quién se manda y la vendedora ve lo que guardó
                 // (sin esto, al abrir la orden el check salía vacío y la agencia no veía los datos: 21/10, #9079)
@@ -658,9 +660,19 @@ class OrderController extends Controller
             if ($waits = app(\App\Services\Inventory\InventoryPause::class)->blocks($order, $newStatusRaw)) {
                 return response()->json(['status' => false, 'message' => $waits], 422);
             }
+            // 26/12/2026 (dueño): en el inventario completo, la novedad que salió espera a que la agencia diga si se entregó. Marcarla «Entregado»
+            // es esa respuesta, la dé quien la dé (Inventory\DeliveredQuestions)
+            $questions = app(\App\Services\Inventory\DeliveredQuestions::class);
+            if ($waits = $questions->blocks($order, $newStatusRaw, Auth::user())) {
+                return response()->json(['status' => false, 'message' => $waits, 'waits_delivery_answer' => true], 422);
+            }
+            $answersFor = $newStatusRaw === OrderStatus::ENTREGADO ? $questions->agencyFor($order) : null;
 
             // 🛡️ RESTRICCIÓN DE FLUJO POR ROL (Rule Enforcement)
             $userRole = Auth::user()->role?->description;
+            if ($answersFor !== null && !in_array($userRole, ['Admin', 'Gerente', 'Master'], true) && ($payment = $questions->paymentFirst($order))) {
+                return response()->json(['status' => false, 'message' => $payment, 'payment_first' => true], 422);
+            }
             // Roles exentos de validación de flujo
             $superRoles = ['Admin', 'Gerente', 'Master'];
 
@@ -677,6 +689,9 @@ class OrderController extends Controller
                         // las 72 horas de la pregunta «¿Te lo entregaron?», la vendedora del pedido lo reabre en «Llamado 1»
                         if ($currentStatusRaw === OrderStatus::CANCELADO && StillWantsReopen::allows(Auth::user(), $order)) {
                             $allowedNext = [StillWantsReopen::TARGET];
+                        }
+                        if ($userRole === 'Agencia' && $answersFor === (int) Auth::id()) {
+                            $allowedNext[] = OrderStatus::ENTREGADO; // «Sí, se entregó»
                         }
 
                         if (!in_array($newStatusRaw, $allowedNext)) {
@@ -1181,7 +1196,10 @@ class OrderController extends Controller
         $holdRider = $departure['set'] ? $departure['name'] : $order->getAttribute('rider_name');
         // Arreglo de la .232 (.237): «el mismo motorizado» es la misma fila de «Mis motorizados», no el mismo nombre
         $holdRiderId = $departure['set'] ? ($departure['rider_id'] ?? null) : $order->getAttribute('agency_rider_id');
-        $holdAsk = $custody->holdQuestion($order, Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $holdRider, $holdRiderId);
+        $holdAsk = $answersFor !== null ? null : $custody->holdQuestion($order, Status::whereKey($oldStatusId)->value('description'), $newStatusRaw, $holdRider, $holdRiderId);
+        if ($answersFor !== null) {
+            \App\Services\Inventory\CustodyCases::queueAnswer($order, $questions->cases([(int) $order->id]), 'delivered', Auth::id(), $holdRider);
+        }
         if ($holdAsk) {
             $answer = $request->input('street_hold_answer');
             if ($answer === 'not_back' && ($problem = $custody->notBackProblem($holdAsk))) {
@@ -1201,13 +1219,16 @@ class OrderController extends Controller
         }
 
         try {
-            $order->save();
+            $answersFor !== null ? $questions->quietly(fn () => $order->save()) : $order->save();
         } catch (\Throwable $e) {
             \App\Services\Inventory\CustodyCases::dropAnswer($order); // B3: el pedido no salió: la respuesta no se anota
             throw $e;
         }
         // B3: si el stock no llegó a aplicarla (por ejemplo, falló y quedó en el historial del pedido), se anota ahora
         $custody->applyQueuedAnswer($order);
+        if ($answersFor !== null) {
+            $questions->noteDelivered($order);
+        }
 
         if ($isCancelling) {
             // La orden ya quedó cancelada: si guardar el motivo falla, no se devuelve error (queda en el log)
@@ -2051,7 +2072,8 @@ class OrderController extends Controller
         // sale en su pestaña: la vista Lite no la manda a buscarla ahí («No sale en ninguna pestaña»)
         $boardWindow = $request->filled('search') ? $this->kanbanWindow($user) : null;
         $fieldUser = \App\Services\Agencies\AgencyPrivacy::isField($user); // .266: sin «dónde más hay stock»
-        $mappedData = collect($items)->map(function ($order) use ($binanceRate, $bcvRate, $riderOwners, $histories, $boardWindow, $fieldUser, $user) {
+        $waiting = app(\App\Services\Inventory\DeliveredQuestions::class)->waitingMany(collect($items)->pluck('id')->all()); // «Falta que la agencia diga si se entregó»
+        $mappedData = collect($items)->map(function ($order) use ($waiting, $binanceRate, $bcvRate, $riderOwners, $histories, $boardWindow, $fieldUser, $user) {
             $outsideBoard = $boardWindow !== null && $boardWindow[0]->contains($order->status_id)
                 && $order->updated_at !== null && $order->updated_at->lt($boardWindow[1]);
             // Check and sync status ONLY if it's not already in terminal status
@@ -2061,6 +2083,7 @@ class OrderController extends Controller
             \App\Services\Payments\PayerPhone::reveal($order, \Illuminate\Support\Facades\Auth::user()); // 2A: el teléfono del pago, solo a quien lo ve
             $orderArray = $order->toArray();
             $orderArray = $riderOwners->addLabel($order, $orderArray);
+            $orderArray['waits_delivery_answer'] = isset($waiting[(int) $order->id]);
 
             // 🔒 HIDE AGENT FOR AGENCIES
             if (\Illuminate\Support\Facades\Auth::user()->role?->description === 'Agencia') {
@@ -2262,6 +2285,8 @@ class OrderController extends Controller
                     ->get();
                 $listData->load($orders);
                 $this->riderOwnersFor($orders, $riderOwners);
+                $waiting = in_array($statusName, \App\Services\Inventory\DeliveredQuestions::STATUSES, true)
+                    ? app(\App\Services\Inventory\DeliveredQuestions::class)->waitingMany($orders->pluck('id')->all()) : [];
 
                 // .222 (diseno-1): desde dónde sigue la columna al bajar (GET /orders con after), tomado ANTES de
                 // syncStockStatus, que puede guardar la orden y cambiarle updated_at
@@ -2274,6 +2299,7 @@ class OrderController extends Controller
                     \App\Services\Payments\PayerPhone::reveal($order, $user); // 2A: el teléfono del pago, solo a quien lo ve
                     $orderArray = $order->toArray();
                     $orderArray = $riderOwners->addLabel($order, $orderArray);
+                    $orderArray['waits_delivery_answer'] = isset($waiting[(int) $order->id]);
                     
                     if ($user->role?->description === 'Agencia') {
                         $orderArray['agent'] = null;
@@ -3324,6 +3350,11 @@ class OrderController extends Controller
         $postponeTargets = PostponeRules::allowedTargets($user, $order);
         $availableStatuses = $availableStatuses->reject(fn ($status) => $status->description !== $currentStatus
             && in_array($status->description, PostponeRules::TARGETS, true) && !in_array($status->description, $postponeTargets, true));
+        // Mientras la agencia no diga si se entregó, el menú solo trae lo que se puede (Inventory\DeliveredQuestions)
+        $questions = app(\App\Services\Inventory\DeliveredQuestions::class);
+        if ($questions->blocks($order, OrderStatus::CANCELADO, $user)) {
+            $availableStatuses = $availableStatuses->reject(fn ($status) => $questions->blocks($order, $status->description, $user) !== null);
+        }
 
         return response()->json([
             'statuses' => $availableStatuses->values(),

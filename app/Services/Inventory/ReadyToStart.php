@@ -25,6 +25,7 @@ use Illuminate\Support\Facades\DB;
  *  2. Las piezas que salieron antes del inventario volvieron a la bodega. «El motorizado todavía la tiene» no cuenta como listo; lo que se
  *     perdió en la calle espera la decisión del dueño. La que volvió mala sí volvió.
  *  3. El inventario está firmado, también la segunda vuelta.
+ *     Desde el 26/12/2026, por cada novedad que salió antes del inventario contesta «¿se lo entregaron al cliente?» (DeliveredQuestions).
  *  4. Con todo eso hecho, contestó «¿cambió la cantidad de algún producto?» (dueño, 26/12/2026: «no vaya a ser que ellos hayan contado mal»):
  *     «No, todo sigue igual», o corrige las que cambiaron (StockCounts::fix) y el dueño recibe el aviso con cada cambio.
  * Lo que sale después del inventario no frena. Cuando una agencia queda en orden se anota (settle) y no se vuelve a frenar hasta el próximo
@@ -46,6 +47,17 @@ class ReadyToStart
     {
         return StockCount::where('kind', InventoryReset::KIND)->where('status', '<>', 'cancelled')->whereNotNull('agency_id')
             ->when($agencyId, fn ($q) => $q->where('agency_id', $agencyId))->orderBy('id')->get()->keyBy(fn ($c) => (int) $c->agency_id);
+    }
+
+    /** @return array<int, Carbon> cuándo se abrió el inventario que cada una de esas agencias todavía no termina. */
+    public function openedAt(array $agencyIds): array
+    {
+        // De noche, entre el cierre y el conteo, el último inventario es el anterior: no vale
+        $plan = InventoryReset::plan();
+        $closed = $plan && now()->gte($plan['close']) ? $plan['close'] : null;
+
+        return $this->counts()->only($agencyIds)->reject(fn (StockCount $c) => isset($this->mark($c)['how']) || ($closed && $c->opens_at->lt($closed)))
+            ->map(fn (StockCount $c) => $c->opens_at)->all();
     }
 
     /** Lo anotado de una agencia para ese inventario, o null. */
@@ -105,9 +117,10 @@ class ReadyToStart
             return null;
         }
         $street = $this->street($count);
-        $pieces = $this->pieces($count);
+        $questions = $this->questions($count);
+        $pieces = $this->pieces($count, array_column(array_merge(...array_column($questions, 'pieces')), 'case_id'));
         $checked = !empty($mark['checked']);
-        if (self::signed($count) && $street === [] && $pieces === [] && $checked) {
+        if (self::signed($count) && $street === [] && $questions === [] && $pieces === [] && $checked) {
             return null;
         }
 
@@ -116,6 +129,7 @@ class ReadyToStart
             'recount' => $count->status === 'recount',
             'checked' => $checked,
             'orders' => $street,
+            'questions' => $questions,
             'pieces' => array_values(array_filter($pieces, fn ($p) => !$p['owner'])),
             'owner' => array_values(array_filter($pieces, fn ($p) => $p['owner'])),
         ];
@@ -147,7 +161,7 @@ class ReadyToStart
             return false;
         }
         $this->save($count, ['how' => 'owner', 'at' => now()->format('Y-m-d H:i:s'), 'by' => $by, 'why' => $why]);
-        InventoryAuditLog::record('agency_allowed_to_start', 'agency', $agencyId, ['signed' => $steps['signed'], 'orders' => array_column($steps['orders'], 'order'),
+        InventoryAuditLog::record('agency_allowed_to_start', 'agency', $agencyId, ['signed' => $steps['signed'], 'orders' => array_column($steps['orders'], 'order'), 'questions' => array_column($steps['questions'], 'order'),
             'pieces' => count($steps['pieces']) + count($steps['owner'])], ['receives_orders' => true], $why);
 
         return true;
@@ -158,7 +172,7 @@ class ReadyToStart
     {
         $steps = $this->steps($agencyId);
 
-        return $steps && $steps['signed'] && !$steps['orders'] && !$steps['pieces'] && !$steps['checked'] ? $this->counts($agencyId)->first() : null;
+        return $steps && $steps['signed'] && !self::left($steps) && !$steps['checked'] ? $this->counts($agencyId)->first() : null;
     }
 
     /** Lo que la agencia tiene anotado, para contestar «¿cambió la cantidad de algún producto?». null si todavía no le toca. */
@@ -213,7 +227,7 @@ class ReadyToStart
             }
             $steps = $this->steps($agencyId);
             $name = (string) User::whereKey($agencyId)->value('names');
-            if ($steps && !$steps['checked'] && !$steps['orders'] && !$steps['pieces'] && empty($mark['told'])) {
+            if ($steps && !$steps['checked'] && !self::left($steps) && empty($mark['told'])) {
                 // Un panel abierto desde antes no tiene la pregunta: hay que decirle cómo verla
                 $this->save($count, ['told' => now()->format('Y-m-d H:i:s')]);
                 $this->notify([$agencyId], 'Solo te falta una pregunta', 'Dinos si cambió la cantidad de algún producto y empiezas a recibir órdenes. Si no ves la pregunta, recarga la página.');
@@ -223,7 +237,7 @@ class ReadyToStart
                 $this->notify([$agencyId], 'Todo en orden', '¡Gracias! Tu inventario quedó en orden y ya te llegan órdenes.');
                 $this->notify($this->owners(), "{$name} ya está en orden", 'Firmó su inventario y no queda nada con los motorizados. Ya recibe órdenes.', '/conteos-agencias');
                 $n++;
-            } elseif ($steps['owner'] && !$steps['orders'] && !$steps['pieces'] && empty($mark['asked'])) {
+            } elseif ($steps['owner'] && !self::left($steps) && empty($mark['asked'])) {
                 $this->save($count, ['asked' => now()->format('Y-m-d H:i:s')]);
                 $this->notify($this->owners(), "A {$name} solo le falta tu decisión", self::plural(count($steps['owner']), 'pieza que se perdió', 'piezas que se perdieron')
                     . ' en la calle. Hasta que decidas, no recibe órdenes.', '/piezas-en-la-calle');
@@ -245,13 +259,14 @@ class ReadyToStart
                 continue;
             }
             $steps = $this->steps($agencyId);
-            if (!$steps || (!$steps['orders'] && !$steps['pieces'] && $steps['checked'])) {
+            if (!$steps || (!self::left($steps) && $steps['checked'])) {
                 continue; // solo falta lo del dueño
             }
             $what = array_filter([$steps['orders'] ? 'cerrar ' . self::plural(count($steps['orders']), 'pedido', 'pedidos') : null,
+                $steps['questions'] ? 'decirnos si ' . (count($steps['questions']) === 1 ? 'se entregó 1 pedido' : 'se entregaron ' . count($steps['questions']) . ' pedidos') : null,
                 $steps['pieces'] ? 'recibir ' . self::plural(array_sum(array_column($steps['pieces'], 'quantity')), 'pieza', 'piezas') . ' de los motorizados' : null])
                 ?: ['decirnos si cambió la cantidad de algún producto'];
-            $this->notify([$agencyId], 'Te falta poco para recibir órdenes', 'Te falta ' . implode(' y ', $what) . '. Entra al sistema: te lleva paso a paso.');
+            $this->notify([$agencyId], 'Te falta poco para recibir órdenes', 'Te falta ' . collect($what)->join(', ', ' y ') . '. Entra al sistema: te lleva paso a paso.');
             $count->update(['last_reminder_at' => now(), 'reminders' => $count->reminders + 1]);
             $n++;
         }
@@ -260,6 +275,21 @@ class ReadyToStart
     }
 
     // ── Lo que falta ───────────────────────────────────────────────────────────
+
+    /** Le queda algo suyo por hacer con los motorizados (lo que decide el dueño, no). */
+    private static function left(array $steps): bool
+    {
+        return $steps['orders'] || $steps['questions'] || $steps['pieces'];
+    }
+
+    /** «¿Se lo entregaron al cliente?», un pedido por pregunta. */
+    private function questions(StockCount $count): array
+    {
+        $riders = (new RiderOwners())->load([(int) $count->agency_id]);
+
+        return app(DeliveredQuestions::class)->present((int) $count->agency_id, fn (CustodyCase $c) => $riders->label((int) $count->agency_id,
+            $c->getAttribute('agency_rider_id'), $c->rider_name, $c->left_at ?? $c->created_at) ?? AgencyRiders::NONE);
+    }
 
     /**
      * Los pedidos que siguen con el motorizado y salieron antes del inventario. Pasar de «Asignado a repartidor» a «En ruta» no es una
@@ -326,9 +356,10 @@ class ReadyToStart
         ])->sortBy(fn ($o) => [$left[$o['order_id']]?->timestamp ?? 0, $o['order_id']])->values()->all();
     }
 
-    private function pieces(StockCount $count): array
+    /** @param list<int> $asked las piezas que ya salen en su pregunta */
+    private function pieces(StockCount $count, array $asked): array
     {
-        $cases = $this->cases($count);
+        $cases = $this->cases($count)->whereNotIn('id', $asked)->values();
         $orders = Order::whereIn('id', $cases->pluck('order_id')->filter()->all())->get()->keyBy('id');
         $riders = (new RiderOwners())->load([(int) $count->agency_id]);
 

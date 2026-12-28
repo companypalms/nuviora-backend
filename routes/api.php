@@ -426,6 +426,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::get('/stock-counts/ready', [\App\Http\Controllers\StockCountController::class, 'ready']); // 25/12/2026: lo que falta para recibir órdenes
         Route::get('/stock-counts/ready/amounts', [\App\Http\Controllers\StockCountController::class, 'readyAmounts']);
         Route::post('/stock-counts/ready/answer', [\App\Http\Controllers\StockCountController::class, 'readyAnswer']); // 26/12/2026: ¿cambió algo?
+        Route::post('/stock-counts/ready/orders/{order}', [\App\Http\Controllers\StockCountController::class, 'readyOrder']); // ¿se lo entregaron al cliente?
         Route::post('/stock-counts/{count}/submit', [\App\Http\Controllers\StockCountController::class, 'submit']);
         Route::post('/stock-counts/{count}/start', [\App\Http\Controllers\StockCountController::class, 'start']); // .207
     });
