@@ -1942,6 +1942,8 @@
     function notReceipt() {
       once('pago:foto_no');
       pm.refused = (pm.refused || 0) + 1;
+      pm.refusedTs = cfg.ts; // la firma con que el servidor lo recuerda (después de un día abierta, la página la renueva)
+      pm.refusedSig = cfg.sig;
       pm.uploadText.textContent = state.receipt ? t.receipt_change : t.receipt_button;
       bad('receipt', t.error_not_receipt || t.error_receipt);
       try { pm.file.value = ''; } catch (e) { /* nada */ }
@@ -2375,7 +2377,7 @@
     }
     // Ya subió la foto de su pago móvil: la casilla ya no cambia el monto que pagó (revisión de la 2B: antes podía marcarla
     // después de pagar y el monto subía sin avisarle). Si vuelve a «al recibir», se suelta
-    function extraLocked() { return paying() === 'pago_movil' && !!state.receipt; }
+    function extraLocked() { return paying() === 'pago_movil' && !!state.receipt && !amountChanged(); } // si la tocó mientras se revisaba la foto, puede volver a lo que pagó
     // La casilla sigue a su lugar, a la oferta y a la talla, en la rama de su lugar. Si se esconde, se desmarca: nunca se suma
     // sola. Con la foto del pago subida, sin marcar no sale y marcada se queda (no se puede quitar). Si algo de esto falla, la
     // casilla se va y el formulario sigue como antes (sin ella)
@@ -3043,7 +3045,7 @@
         recover: recoverCode
       };
       if (courier && to.from) payload.from_city = to.from; // nunca «Agotado»: vive en una ciudad con delivery y su pedido va por encomienda
-      if (help) payload.help = 1;
+      if (help) { payload.help = 1; payload.help_ts = pm.refusedTs; payload.help_sig = pm.refusedSig; }
       if (TEAM) payload.equipo = 1; // M1a: el servidor no cuenta las fallas de esta visita
       // el chat en las landings: de qué lado de la comparación venía y su visitante del chat (solo si el chat está en el producto)
       if (cfg.chat) {
@@ -3462,7 +3464,6 @@
     function renew(payload) {
       once('envio:firma_nueva'); // M1a (G2)
       var prepaid = payload.payment === 'pago_movil';
-      if (payload.help && !payload.help_ts) { payload.help_ts = payload.ts; payload.help_sig = payload.sig; } // con esa firma se le rechazó la foto
       var safe = prepaid || state.reached || !!payload.help; // (unión) quien ya vio la cuenta nunca va a Releasit
       busy(true);
       draftHold(true);

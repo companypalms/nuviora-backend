@@ -240,3 +240,35 @@ test('sube otra foto buena mientras el servidor rechaza la de antes: la nueva se
   assert.equal(p.sent().length, 2);
   assert.notEqual(p.sent()[1].receipt, p.sent()[0].receipt);
 });
+
+for (const [name, before] of [['la marca', false], ['la quita', true]]) {
+  test(`la venta extra, ${name} mientras se revisa la foto: puede volver a lo que pagó y enviar`, async () => {
+    let answer;
+    const extra = { id: 8, name: 'Toalla', title: 'Toalla', units: 1, price_usd: 2, price_bs: 200, image: null };
+    const cfg = config({ extra });
+    cfg.cities[0].stock_x = stock(5);
+    const p = await page(cfg, { hook: photos(new Promise((ok) => { answer = ok; })) });
+    const tick = (on) => { const x = p.by('extra'); assert.ok(visible(x) && !x.disabled, 'se puede tocar'); x.checked = on; x.fire('change'); };
+    p.home().pay('pago_movil');
+    if (before) tick(true);
+    await p.submit(); await p.photo();
+    tick(!before);
+    answer([200, { ok: true }]); await p.settle();
+    p.set('payer_phone', '04141234567');
+    await p.submit();
+    assert.equal(p.sent().length, 0);
+    tick(before);
+    await p.submit();
+    assert.equal(p.sent().length, 1);
+    assert.equal(p.sent()[0].extra, before);
+  });
+}
+
+test('la ayuda manda siempre la firma con que se le rechazó la foto', async () => {
+  let n = 0;
+  const p = await page(config(), { hook: photos(NO), orders: () => (n++ ? [200, OK] : [422, { ok: false, expired: true }]) });
+  await twoBad(p);
+  for (let i = 0; i < 4; i++) await p.settle();
+  assert.ok(p.sent().length >= 2);
+  for (const o of p.sent()) assert.deepEqual([o.help, o.help_ts, o.help_sig], [1, 1, 'x']);
+});
