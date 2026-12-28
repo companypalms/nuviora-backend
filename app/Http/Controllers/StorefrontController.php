@@ -285,8 +285,9 @@ class StorefrontController extends Controller
         $advisor = $s['advisor_enabled'] ? [StorefrontOrder::ADVISOR] : [];
         // La foto no era un comprobante y pidió ayuda: con una asesora, aunque esa opción esté apagada (dueño, 28/12/2026). Solo si a
         // esta página de verdad se le rechazó una foto
-        $help = $payment === StorefrontOrder::ADVISOR && !empty($in['help']) && ReceiptGate::refusedBefore($in);
-        $advisor = $help ? [StorefrontOrder::ADVISOR] : $advisor;
+        // (help_ts y help_sig: la página estuvo abierta más de un día y renovó su firma). La compra de quien pide ayuda espera siempre
+        $help = $payment === StorefrontOrder::ADVISOR && !empty($in['help']);
+        $advisor = $help && (ReceiptGate::refusedBefore($in) || ReceiptGate::refusedBefore(['ts' => $in['help_ts'] ?? '', 'sig' => $in['help_sig'] ?? ''] + $in)) ? [StorefrontOrder::ADVISOR] : $advisor;
         $allowed = $c ? [StorefrontOrder::PREPAID, ...$advisor]
             : [StorefrontOrder::COD, ...($s['prepaid_enabled'] ? [StorefrontOrder::PREPAID] : []), ...$advisor];
         $fields = [];
@@ -327,8 +328,9 @@ class StorefrontController extends Controller
             return $this->json($request, ['ok' => false, 'fields' => ['size']], 422);
         }
         // Lo último antes de guardar: la foto claramente no es un comprobante. Casi siempre ya se miró al subirla (photo) y aquí solo se
-        // recuerda; una página de antes, o quien se salta la página, se mira ahora
-        if ($receipt !== null && ReceiptGate::refuses($receipt)) {
+        // recuerda; una página de antes, o quien se salta la página, se mira ahora. Si ese pedido ya entró con esa misma foto (se envía
+        // otra vez porque no le llegó la respuesta), es el mismo pedido: nunca un «no»
+        if ($receipt !== null && ReceiptGate::refuses($receipt, $request->ip()) && !$orders->alreadyIn($product, (string) $in['phone'], $receipt['bytes'])) {
             ReceiptGate::remember($in);
 
             return $this->json($request, ['ok' => false, 'fields' => ['receipt'], 'not_receipt' => true], 422);
@@ -575,7 +577,7 @@ class StorefrontController extends Controller
             return $robot;
         }
         $receipt = self::receipt($in['receipt'] ?? null);
-        if ($receipt === null || !ReceiptGate::refuses($receipt)) {
+        if ($receipt === null || !ReceiptGate::refuses($receipt, $request->ip())) {
             return $this->json($request, ['ok' => true]);
         }
         ReceiptGate::remember($in);

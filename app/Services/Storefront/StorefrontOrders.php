@@ -107,6 +107,20 @@ class StorefrontOrders
     }
 
     /**
+     * ¿Ya entró el pedido de este teléfono y producto (el mismo pedido, 30 minutos) con esta misma foto? Lo pregunta la puerta del
+     * comprobante (ReceiptGate) antes de decir que no.
+     */
+    public function alreadyIn(Product $product, string $phone, string $photo): bool
+    {
+        $orders = StorefrontOrder::with('order')->where('phone_last10', StorefrontRules::last10((string) StorefrontRules::phone($phone)))->where('product_id', $product->id)
+            ->where('created_at', '>=', now()->subMinutes(StorefrontRules::SAME_ORDER_MINUTES))->get()->pluck('order')->filter();
+        $fingerprints = app(ReceiptFingerprint::class);
+        $sha = hash('sha256', $photo);
+
+        return $orders->contains(fn ($o) => $o->paymentReceipts()->get()->contains(fn ($r) => $fingerprints->ensure($r)->file_sha256 === $sha));
+    }
+
+    /**
      * @param array{offer: ?int, variant: ?int, name: string, phone: string, city: ?int, address: ?string, reference: ?string, express: bool,
      *     rate: mixed, visitor: ?string, landing: ?string, referrer: ?string, page: ?string, fbp: ?string, fbc: ?string,
      *     payment?: string, account?: ?int, receipt?: ?array{bytes: string, ext: string},
@@ -608,7 +622,9 @@ class StorefrontOrders
             'referrer' => self::cut($in['referrer'] ?? null, 500), 'page_url' => self::cut($in['page'] ?? null, 500),
             'fbp' => self::cut($in['fbp'] ?? null, 120), 'fbc' => self::cut($in['fbc'] ?? null, 255),
             'ip' => self::cut($meta['ip'] ?? null, 45), 'user_agent' => self::cut($meta['ua'] ?? null, 255),
-            'payment' => $payment, 'purchase_mode' => $mode, 'after_hours' => $closed,
+            'payment' => $payment, 'after_hours' => $closed,
+            // pidió ayuda y todavía no ha pagado: antes de la migración (sin purchase_receipt) su compra también espera, a la entrega
+            'purchase_mode' => !empty($in['help']) && !SchemaCheck::hasColumn('storefront_orders', 'purchase_receipt') ? 'delivery' : $mode,
             'extra_product_id' => $extraProduct?->id, 'extra_units' => $extraRow?->units, 'extra_usd' => $extraUsd,
         ] + (SchemaCheck::hasColumn('storefront_orders', 'purchase_receipt') ? ['purchase_receipt' => PurchaseRelease::initial($payment, !empty($in['help']), $s)] : [])
             + (!empty($in['draft']) ? ['draft_id' => $in['draft']->id] : []) // el formulario sin terminar: el borrador con el que volvió

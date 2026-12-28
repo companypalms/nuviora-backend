@@ -94,3 +94,9 @@ it('sin la tabla ai_failures, el error no le llega a quien llamó', function () 
     $response = Http::withToken('sk')->post('https://api.openai.com/v1/responses', ($this->formato)('comprobante_de_pago'));
     expect($response->status())->toBe(429);
 });
+
+it('una foto dañada en la puerta del comprobante (400) no es una falla de la IA; lo demás de esa lectura, sí', function (int $status, string $format, int $n) {
+    Http::fake(['api.openai.com/*' => Http::response(['error' => ['message' => 'x']], $status)]);
+    ($this->openai)(($this->formato)($format));
+    expect(DB::table('ai_failures')->count())->toBe($n);
+})->with([[400, 'foto_comprobante', 0], [429, 'foto_comprobante', 1], [500, 'foto_comprobante', 1], [400, 'comprobante_de_pago', 1]]);

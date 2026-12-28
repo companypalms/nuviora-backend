@@ -6,6 +6,8 @@ use App\Services\Ai\AiHealth;
 use App\Services\Ai\ImageReader;
 use App\Services\Payments\ReceiptChecker;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\RateLimiter;
 
 /**
  * La puerta del comprobante (dueño, 28/12/2026: «suben cualquier otra foto, como una foto de bicicleta o una foto de su cara… y
@@ -24,8 +26,14 @@ final class ReceiptGate
     /** Lecturas por día: la ruta es pública (cada una cuesta); pasado el tope, la foto pasa sin mirarse. */
     public const DAY_MAX = 1500;
 
+    /** Lecturas por hora de una misma conexión, al subirla y al enviar: que una sola no gaste las de todos. */
+    private const IP_MAX = 60;
+
     /** Lo que ya se dijo de una foto (por su huella) se recuerda un día: al enviar el pedido no se vuelve a leer. */
     private const KEEP_SECONDS = 86400;
+
+    /** Que a una página se le rechazó una foto: más que lo que vive una página abierta con su firma. */
+    private const PAGE_SECONDS = 2 * 86400;
 
     /** Una lectura que no se pudo hacer se recuerda poco: ni se repite en el envío que viene enseguida ni se queda pegada. */
     private const FAILED_SECONDS = 300;
@@ -48,11 +56,11 @@ TXT;
     }
 
     /**
-     * ¿La foto claramente NO es un comprobante? $ask = false: solo lo que ya se sabe de ella, sin llamar a la IA.
+     * ¿La foto claramente NO es un comprobante?
      *
      * @param array{bytes: string, ext: string} $receipt
      */
-    public static function refuses(array $receipt, bool $ask = true): bool
+    public static function refuses(array $receipt, ?string $ip): bool
     {
         if (!self::on()) {
             return false;
@@ -62,7 +70,7 @@ TXT;
         if (is_string($known)) {
             return $known === 'no';
         }
-        if (!$ask || !self::underDayMax()) {
+        if (!RateLimiter::attempt('nvf-foto-ip:' . sha1((string) $ip), self::IP_MAX, fn () => true, 3600) || !self::underDayMax()) {
             return false;
         }
         try {
@@ -71,7 +79,8 @@ TXT;
             Cache::put($key, $no ? 'no' : 'pasa', self::KEEP_SECONDS);
 
             return $no;
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::info('La foto del comprobante pasó sin mirarse: ' . mb_substr($e->getMessage(), 0, 160));
             // la IA tardó o falló: pasa, y se revisa después como cualquier comprobante (AiHealth anota las fallas de OpenAI)
             Cache::put($key, 'pasa', self::FAILED_SECONDS);
 
@@ -82,7 +91,7 @@ TXT;
     /** Esta página ya tuvo una foto rechazada: puede hacer su pedido con una asesora aunque esa opción esté apagada. */
     public static function remember(array $in): void
     {
-        Cache::put(self::pageKey($in), true, self::KEEP_SECONDS);
+        Cache::put(self::pageKey($in), true, self::PAGE_SECONDS);
     }
 
     public static function refusedBefore(array $in): bool
@@ -102,7 +111,12 @@ TXT;
         $key = 'nvf-foto-dia:' . now()->toDateString();
         Cache::add($key, 0, 2 * 86400);
 
-        return (int) Cache::increment($key) <= self::DAY_MAX;
+        $n = (int) Cache::increment($key);
+        if ($n === self::DAY_MAX + 1) {
+            Log::warning('ReceiptGate: se llegó al tope de ' . self::DAY_MAX . ' lecturas del día; las fotos pasan sin mirarse hasta mañana.');
+        }
+
+        return $n <= self::DAY_MAX;
     }
 
     /** @return array{tipo: string, confianza: string} */

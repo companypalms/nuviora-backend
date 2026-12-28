@@ -220,7 +220,8 @@ class AdFacts
 
     /**
      * Compras de Meta contra pedidos reales de cada producto en los 3 días (los anuncios son el único canal: si Meta ve
-     * muchos menos, se pierden compras en el píxel o la API de conversiones).
+     * muchos menos, se pierden compras en el píxel o la API de conversiones). El pedido del formulario cuya compra todavía espera a
+     * que se valide el pago (Storefront\PurchaseRelease) no cuenta: a Meta no se le ha mandado a propósito.
      */
     private function tracking(array $productIds, array $range): array
     {
@@ -228,7 +229,11 @@ class AdFacts
             ->where('d.level', 'campaign')->whereBetween('d.date', $range)->whereIn('c.product_id', $productIds)
             ->groupBy('c.product_id')->selectRaw('c.product_id pid, SUM(d.purchases) purchases')->pluck('purchases', 'pid');
         $orders = DB::table('order_financials')->where('kind', 'normal')->whereBetween('created_date', $range)
-            ->whereIn('product_id', $productIds)->groupBy('product_id')->selectRaw('product_id pid, COUNT(*) n')->pluck('n', 'pid');
+            ->whereIn('product_id', $productIds)
+            ->when(\App\Support\SchemaCheck::hasColumn('storefront_orders', 'purchase_receipt'), fn ($q) => $q->whereNotExists(fn ($w) => $w->selectRaw('1')
+                ->from('storefront_orders')->whereColumn('storefront_orders.order_id', 'order_financials.order_id')
+                ->where('storefront_orders.purchase_receipt', 'waiting')->where('storefront_orders.purchase_mode', '!=', 'delivery')))
+            ->groupBy('product_id')->selectRaw('product_id pid, COUNT(*) n')->pluck('n', 'pid');
         $out = [];
         foreach ($productIds as $pid) {
             $m = (float) ($meta[$pid] ?? 0);

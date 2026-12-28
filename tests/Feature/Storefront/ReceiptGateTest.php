@@ -243,3 +243,112 @@ describe('la compra para Meta, al validar el pago', function () {
         expect(StorefrontOrder::count())->toBe(1);
     });
 });
+
+describe('lo que encontró la revisión', function () {
+    it('el pedido que ya entró con esa foto nunca recibe un «no» al reenviarlo', function () {
+        $answers = [null, 'no_comprobante'];
+        Http::fake(['api.openai.com/*' => function () use (&$answers) {
+            $tipo = array_shift($answers) ?? throw new Illuminate\Http\Client\ConnectionException('tardó');
+
+            return Http::response(['status' => 'completed', 'output' => [['type' => 'message', 'content' => [['type' => 'output_text',
+                'text' => json_encode(['tipo' => $tipo, 'confianza' => 'alta'])]]]], 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]]);
+        }]);
+        $x = ['phone' => '04149990011'];
+        enviarRG($this, $x)->assertOk();
+        $this->travel(6)->minutes();
+        expect(enviarRG($this, $x)->assertOk()->json('duplicate'))->toBeTrue()->and($answers)->toBe([]);
+        enviarRG($this, ['phone' => '04149990022'])->assertStatus(422); // otra persona con esa foto, no
+    });
+
+    it('la ayuda espera siempre, aunque el servidor no recuerde la foto; con la firma renovada, también abre la opción apagada', function () {
+        iaRG('no_comprobante');
+        $ask = ['payment' => 'asesora', 'receipt' => null, 'help' => 1];
+        expect(array_column(enviarRG($this, $ask)->assertOk()->json('events'), 'name'))->toBe(['AddPaymentInfo'])
+            ->and(StorefrontOrder::sole()->purchase_receipt)->toBe('waiting');
+
+        StorefrontCatalog::saveSettings(['advisor_enabled' => false]);
+        $old = now()->subSeconds(40)->timestamp;
+        enviarRG($this, ['ts' => $old], '/tienda/comprobante')->assertJsonPath('receipt', false);
+        enviarRG($this, $ask)->assertStatus(422);
+        enviarRG($this, $ask + ['help_ts' => $old, 'help_sig' => StorefrontRules::sign($old, (string) config('app.key'))])->assertOk();
+    });
+
+    it('la ayuda sin la columna nueva: su compra tampoco sale al pedir', function () {
+        Schema::table('storefront_orders', fn ($t) => $t->dropIndex(['purchase_receipt']));
+        Schema::dropColumns('storefront_orders', 'purchase_receipt');
+        expect(array_column(enviarRG($this, ['payment' => 'asesora', 'receipt' => null, 'help' => 1])->assertOk()->json('events'), 'name'))->toBe(['AddPaymentInfo'])
+            ->and(comprasRG())->toBe(0);
+    });
+
+    it('la ayuda a domicilio que pagó después: sale al validar su pago completo, no con efectivo ni a medias', function (string $method, float $part, int $n) {
+        enviarRG($this, ['payment' => 'asesora', 'receipt' => null, 'help' => 1])->assertOk();
+        $order = Order::first();
+        DB::table('order_payments')->insert(['order_id' => $order->id, 'method' => $method, 'amount' => round($order->current_total_price * $part, 2)]);
+        expect(PurchaseRelease::run())->toBe(0); // sin comprobante
+        DB::table('receipt_checks')->insert(['order_id' => $order->id, 'status' => 'ok']);
+        expect(PurchaseRelease::run())->toBe($n);
+    })->with([['PAGOMOVIL', 1.0, 1], ['PAGOMOVIL', 0.5, 0], ['DOLARES_EFECTIVO', 1.0, 0]]);
+
+    it('si Meta falló, se manda otra vez a los 10 minutos, hasta 6 días; sin píxel, espera', function () {
+        iaRG('comprobante');
+        enviarRG($this)->assertOk();
+        DB::table('receipt_checks')->update(['status' => 'ok']);
+        StorefrontCatalog::saveSettings(['pixel_id' => '']);
+        expect(PurchaseRelease::run())->toBe(0);
+        StorefrontCatalog::saveSettings(['pixel_id' => '1802353243804']);
+        expect(PurchaseRelease::run())->toBe(1);
+        StorefrontOrder::query()->update(['capi_status' => 'failed']);
+        PurchaseRelease::run();
+        expect(comprasRG())->toBe(1);
+        $this->travel(11)->minutes();
+        PurchaseRelease::run();
+        PurchaseRelease::run();
+        expect(comprasRG())->toBe(2);
+        $this->travel(7)->days();
+        PurchaseRelease::run();
+        expect(comprasRG())->toBe(2);
+    });
+
+    it('una conexión no gasta las lecturas de todos', function () {
+        iaRG('comprobante');
+        for ($i = 0; $i < 60; $i++) {
+            Illuminate\Support\Facades\RateLimiter::hit('nvf-foto-ip:' . sha1('1.2.3.4'), 3600);
+        }
+        $r = ['bytes' => 'x', 'ext' => 'jpg'];
+        expect(ReceiptGate::refuses($r, '1.2.3.4'))->toBeFalse()->and(lecturasRG())->toBe(0);
+        ReceiptGate::refuses($r, '1.2.3.5');
+        expect(lecturasRG())->toBe(1);
+    });
+
+    it('«Meta ve los pedidos» no cuenta los que esperan su pago', function () {
+        iaRG('comprobante');
+        enviarRG($this)->assertOk();
+        expect(StorefrontOrder::where('purchase_receipt', 'waiting')->count())->toBe(1);
+        $w = ['orders' => 10, 'visits' => 100.0, 'meta_purchases' => 8.0, 'purchase_waiting' => 2, 'attributed' => 1, 'delivered' => 0, 'closed' => 0, 'duplicates' => 0, 'express' => 0,
+            'capi_sent' => 8, 'capi_failed' => 0, 'fallback' => 0, 'days' => 1, 'funnel' => [], 'fields' => []];
+        $kpi = collect(App\Services\Storefront\StorefrontKpis::evaluate($w, ['orders' => 0, 'visits' => 0.0, 'attributed' => 0, 'delivered' => 0, 'closed' => 0, 'duplicates' => 0, 'express' => 0, 'products' => 0])['kpis'])->firstWhere('key', 'meta');
+        expect($kpi['value'])->toBe(100.0)->and($kpi['note'])->toContain('No cuenta 2 que esperan');
+    });
+});
+
+it('la alarma del píxel no cuenta los pedidos que esperan su pago', function () {
+    foreach (['meta_insights_daily', 'meta_campaigns', 'order_financials'] as $t) {
+        Schema::dropIfExists($t);
+    }
+    Schema::create('meta_campaigns', fn ($t) => [$t->id(), $t->string('meta_id'), $t->unsignedBigInteger('product_id')]);
+    Schema::create('meta_insights_daily', fn ($t) => [$t->id(), $t->string('level'), $t->string('campaign_meta_id'), $t->date('date'), $t->integer('purchases')]);
+    Schema::create('order_financials', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('kind'), $t->date('created_date'), $t->unsignedBigInteger('product_id')]);
+    DB::table('meta_campaigns')->insert(['meta_id' => 'c1', 'product_id' => 7]);
+    DB::table('meta_insights_daily')->insert(['level' => 'campaign', 'campaign_meta_id' => 'c1', 'date' => today()->toDateString(), 'purchases' => 2]);
+    iaRG('comprobante');
+    enviarRG($this)->assertOk();
+    foreach ([Order::first()->id, 9001, 9002] as $id) {
+        DB::table('order_financials')->insert(['order_id' => $id, 'kind' => 'normal', 'created_date' => today()->toDateString(), 'product_id' => 7]);
+    }
+    $reader = (new ReflectionClass(App\Services\Meta\Decisions\Readers\AdFacts::class))->newInstanceWithoutConstructor();
+    $tracking = fn () => (new ReflectionMethod($reader, 'tracking'))->invoke($reader, [7], [today()->toDateString(), today()->toDateString()])[7]['orders'];
+
+    expect($tracking())->toBe(2);
+    StorefrontOrder::query()->update(['purchase_receipt' => 'released']);
+    expect($tracking())->toBe(3);
+});

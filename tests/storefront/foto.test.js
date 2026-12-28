@@ -182,3 +182,60 @@ test('el servidor la rechaza al enviar: se quita la foto y sale la ayuda de una 
   assert.equal(p.sent().length, 2);
   assert.equal(p.sent()[1].payment, 'asesora');
 });
+
+/* ---------- lo que encontró la revisión ---------- */
+const twoBad = async (p) => { await p.toPay(); await p.photo(); await p.photo(); help(p).querySelector('button').fire('click'); return p.settle(); };
+
+test('cambia el pedido mientras se revisa la foto: lo que pagó sigue siendo lo de antes y no se envía sin avisar', async () => {
+  let answer;
+  const p = await page(config(), { hook: photos(new Promise((ok) => { answer = ok; })) });
+  await p.toPay(); await p.photo();
+  p.offer(2);
+  answer([200, { ok: true }]); await p.settle();
+  p.set('payer_phone', '04141234567');
+  await p.submit();
+  if (p.stage() === 2) await p.submit();
+  assert.equal(p.sent().length, 0);
+});
+
+for (const [name, answer] of [['muchos pedidos desde su conexión', [429, { ok: false, busy: true }]], ['error del servidor', [500, {}]], ['sin red', null], ['el tope de su teléfono', [429, { ok: false, message: 'tope' }]],
+  ['se agotó', [422, { ok: false, stock: true, max: 0 }]], ['no se acepta', [422, { ok: false, fields: ['pay'] }]]]) {
+  test(`la ayuda falla (${name}): el formulario se queda y ve el WhatsApp`, async () => {
+    const p = await page(config(), { hook: photos(NO), orders: () => answer });
+    p.env.setTimeout = (fn, ms) => setTimeout(fn, ms === 25000 ? 1e6 : 0).unref(); // los reintentos de 4 y 8 segundos, enseguida
+    await twoBad(p);
+    for (let i = 0; i < 6; i++) await p.settle();
+    assert.ok(p.q('form'), 'nunca Releasit');
+    assert.ok(visible(p.q('.nvf-contact-box')), 'el WhatsApp');
+  });
+}
+
+test('la ayuda no salió por la red: «Confirmar» la envía otra vez', async () => {
+  let down = true;
+  const p = await page(config(), { hook: photos(NO), orders: () => (down ? null : [200, OK]) });
+  await twoBad(p);
+  for (let i = 0; i < 6; i++) await p.settle();
+  down = false;
+  await p.submit();
+  const last = p.sent().at(-1);
+  assert.deepEqual([last.payment, last.help], ['asesora', 1]);
+});
+
+test('sube otra foto buena mientras el servidor rechaza la de antes: la nueva se queda', async () => {
+  let answer, n = 0;
+  const p = await page(config(), { hook: photos(null, [200, { ok: true }]), orders: () => (n++ ? [200, OK] : new Promise((ok) => { answer = ok; })) });
+  let k = 0;
+  p.html.ownerless = 0;
+  const canvas = p.env.document.createElement('canvas').constructor.prototype, old = canvas.toDataURL;
+  canvas.toDataURL = () => 'data:image/jpeg;base64,' + String.fromCharCode(65 + k++).repeat(200);
+  try {
+    await p.toPay(); await p.photo();
+    p.set('payer_phone', '04141234567');
+    await p.submit(); await p.photo();
+    answer([422, { ok: false, fields: ['receipt'], not_receipt: true }]); await p.settle();
+    assert.deepEqual(p.errors(), []);
+    await p.submit();
+  } finally { canvas.toDataURL = old; }
+  assert.equal(p.sent().length, 2);
+  assert.notEqual(p.sent()[1].receipt, p.sent()[0].receipt);
+});

@@ -75,6 +75,12 @@ final class AiHealth
                 if (!self::isOpenAi($e->request) || !$e->response->failed()) {
                     return;
                 }
+                // Una foto dañada que subió un cliente (400) no es que la IA falle: la ruta es pública y llenaría el aviso del dueño
+                if ($e->response->status() === 400 && ($e->request->data()['text']['format']['name'] ?? null) === 'foto_comprobante') {
+                    \Illuminate\Support\Facades\Log::info('OpenAI no pudo leer la foto de un comprobante (400).');
+
+                    return;
+                }
                 $message = $e->response->json('error.message');
                 $text = is_string($message) && trim($message) !== '' ? $message : 'OpenAI respondió ' . $e->response->status();
                 self::record($e->request, $e->response->status(), $text);
