@@ -48,7 +48,8 @@ class StorefrontKpis
         $enough = $w['orders'] >= self::MIN_ORDERS;
         $conv = $pct($w['orders'], $w['visits']);
         $convBase = $pct($b['orders'], $b['visits']);
-        $meta = $pct($w['meta_purchases'], $w['orders']);
+        $waiting = $w['purchase_waiting'] ?? 0; // su compra espera a que se valide el pago: Meta todavía no la tiene que ver
+        $meta = $pct($w['meta_purchases'], $w['orders'] - $waiting);
         $attr = $pct($w['attributed'], $w['orders']);
         $attrBase = $pct($b['attributed'], $b['orders']);
         $eff = $pct($w['delivered'], $w['closed']);
@@ -65,7 +66,7 @@ class StorefrontKpis
                 'note' => 'Pedidos del formulario ÷ visitas a la landing que cuenta Meta, × 100.'],
             ['key' => 'meta', 'label' => 'Meta ve los pedidos', 'value' => $meta, 'base' => null, 'unit' => '%', 'goal' => '95 % o más',
                 'state' => $state($meta, $meta !== null && $meta >= 95, $enough),
-                'note' => 'Compras que Meta le atribuye a tus campañas de este producto ÷ pedidos del formulario (en las campañas "al entregar", el "pedido hecho"). La API de conversiones mandó ' . $w['capi_sent'] . ' compras y ' . ($w['placed_sent'] ?? 0) . ' "pedido hecho".'],
+                'note' => ($waiting > 0 ? "No cuenta {$waiting} que " . ($waiting === 1 ? 'espera' : 'esperan') . ' a que se valide su pago. ' : '') . 'Compras que Meta le atribuye a tus campañas de este producto ÷ pedidos del formulario (en las campañas "al entregar", el "pedido hecho"). La API de conversiones mandó ' . $w['capi_sent'] . ' compras y ' . ($w['placed_sent'] ?? 0) . ' "pedido hecho".'],
             ['key' => 'attribution', 'label' => 'Pedidos con su anuncio identificado', 'value' => $attr, 'base' => $attrBase, 'unit' => '%', 'goal' => 'Igual o más que con Releasit',
                 'state' => $state($attr, $attr !== null && $attrBase !== null && $attr >= $attrBase, $enough), 'note' => 'Pedidos que dicen de qué anuncio vinieron (parámetros de URL).'],
             ['key' => 'effectiveness', 'label' => 'Efectividad', 'value' => $eff, 'base' => $effBase, 'unit' => '%', 'goal' => 'Igual o mejor que la tienda',
@@ -152,6 +153,8 @@ class StorefrontKpis
 
         return ['orders' => count($ids), 'visits' => (float) ($insights->v ?? 0), 'meta_purchases' => (float) ($insights->p ?? 0),
             'capi_sent' => (clone $front)->where('capi_status', 'sent')->count(), 'capi_failed' => (clone $front)->where('capi_status', 'failed')->count(),
+            'purchase_waiting' => \App\Support\SchemaCheck::hasColumn('storefront_orders', 'purchase_receipt')
+                ? (clone $front)->where('purchase_receipt', PurchaseRelease::WAITING)->where('purchase_mode', '!=', 'delivery')->count() : 0,
             'placed_sent' => (clone $front)->where('placed_capi_status', 'sent')->count(),
             'placed_failed' => (clone $front)->where('placed_capi_status', 'failed')->count(), // .223
             'express' => (clone $front)->whereNotNull('express_fee')->count(),

@@ -29,6 +29,7 @@ final class AiHealth
     public const AREAS = [
         'comprobante_de_pago' => 'comprobantes',
         'relectura' => 'comprobantes',
+        'foto_comprobante' => 'comprobantes',
         'guia_encomienda' => 'guías de encomiendas',
         'columnas_cierre' => 'cierres de agencias',
         'carreras_pdf' => 'cierres de agencias',
@@ -72,6 +73,12 @@ final class AiHealth
         Event::listen(ResponseReceived::class, function (ResponseReceived $e) {
             try {
                 if (!self::isOpenAi($e->request) || !$e->response->failed()) {
+                    return;
+                }
+                // Una foto dañada que subió un cliente (400) no es que la IA falle: la ruta es pública y llenaría el aviso del dueño
+                if ($e->response->status() === 400 && ($e->request->data()['text']['format']['name'] ?? null) === 'foto_comprobante') {
+                    \Illuminate\Support\Facades\Log::info('OpenAI no pudo leer la foto de un comprobante (400).');
+
                     return;
                 }
                 $message = $e->response->json('error.message');

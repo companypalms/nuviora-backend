@@ -656,7 +656,7 @@
   // (unión, revisión de los contadores) Los G4 de la cuenta y la foto ya contados en esta página se guardan con lo del paso 1
   // (2B, nvf_p1_) y, si vuelve del banco con la página recargada, no se cuentan otra vez: un formulario de un paso no tiene
   // recargas, y así pago:vio_datos, pago:foto_ok y pago:sin_cuenta miden lo mismo en los dos (como lugar:* y pago:ahora)
-  var G4_KEPT = /^pago:(vio_datos:(domicilio|encomienda)|foto_ok|foto_mala|sin_cuenta)$/;
+  var G4_KEPT = /^pago:(vio_datos:(domicilio|encomienda)|foto_ok|foto_mala|foto_no|sin_cuenta)$/;
   function g4Seen() { return Object.keys(counted).filter(function (k) { return G4_KEPT.test(k); }); }
   function g4Restore(list) {
     try {
@@ -1110,6 +1110,7 @@
       '& .nvf-contact-box{text-align:left}' +
       '& .nvf-contact,&.nvf-done a{box-sizing:border-box;display:flex;align-items:center;justify-content:center;min-height:54px;margin:0;padding:12px 18px;border-radius:var(--nvf-radius);background:#1B7F4B;color:#fff;font-weight:600;font-size:16.5px;line-height:1.35;text-align:center}' +
       '& .nvf-contact{min-height:48px;margin-top:12px;font-size:15px}' +
+      '& button.nvf-contact{width:100%;border:0;font-family:inherit;cursor:pointer}& .nvf-help{margin:12px 0 16px;text-align:left}' +
       // «gracias»
       '&.nvf-done{padding:20px 18px}' +
       '&.nvf-done h3{color:var(--nvf-text);font-family:inherit;font-weight:600;font-size:20px;line-height:1.3;letter-spacing:normal;text-transform:none;margin:0}' +
@@ -1271,6 +1272,8 @@
       /* .242: el número de contacto para quien ya pagó y no puede enviar */
       '#nuviora-pedido .nvf-contact-box{margin:12px 0 0;text-align:center}' +
       '#nuviora-pedido .nvf-contact{display:inline-block;margin-top:10px;background:#25D366;color:#fff;font-weight:800;padding:12px 20px;border-radius:999px;text-decoration:none}' +
+      '#nuviora-pedido button.nvf-contact{border:0;font-family:inherit;font-size:16px;cursor:pointer}' +
+      '#nuviora-pedido .nvf-help{margin:12px 0 0;text-align:center}' +
       '#nuviora-pedido .nvf-contact:focus-visible{outline:3px solid var(--nvf-text);outline-offset:2px}' +
       /* los "Paso 1, 2, 3" que ponía el CSS de cada landing ya los pone el formulario */
       '#nuviora-pedido form.nvf .nvf-offers::before,#nuviora-pedido form.nvf .nvf-label::before,#nuviora-pedido form.nvf .nvf-sum::before{content:none!important;display:none!important}' +
@@ -1846,6 +1849,8 @@
         pro ? el('span', null, [pm.uploadText, el('small', { text: t.pro_photo_note })]) : pm.uploadText]));
       pm.preview = pm.box.appendChild(el('div', { class: 'nvf-preview', hidden: true }));
       pm.err = pm.box.appendChild(el('div', { class: 'nvf-err', id: 'nvf-receipt-err', role: 'alert' }));
+      // La foto no era un comprobante (dueño, 28/12/2026): desde la segunda, su pedido con una asesora
+      pm.help = pm.box.appendChild(el('div', { class: 'nvf-notice nvf-help', role: 'status', hidden: true }));
       pm.note = pm.box.appendChild(el('div', { class: 'nvf-pm-note', text: t.receipt_note }));
       if (pro) pm.note.hidden = true; // va debajo de «Confirmar mi pedido» (payNoteBelow)
       pm.file.addEventListener('change', function () {
@@ -1854,10 +1859,13 @@
         if (!file) return;
         pm.uploadText.textContent = t.receipt_loading || t.pm_loading;
         pm.heard.textContent = '';
+        var paidNow = totals().total; // el B3: lo que pagó es lo de este momento (no lo de cuando termine la revisión)
+        var turn = pm.turn = (pm.turn || 0) + 1; // eligió otra foto mientras se miraba esta: manda la última
+        pm.wait = t.receipt_loading || t.pm_loading;
         pm.busy = true; // 2B (revisión): mientras se achica, «Confirmar» espera (no dice que falta la foto)
         compress(file, function (data) {
-          pm.busy = false;
-          once(data ? 'pago:foto_ok' : 'pago:foto_mala'); // M1a (G4)
+          if (turn !== pm.turn) return;
+          if (!data) { pm.busy = false; once('pago:foto_mala'); } // M1a (G4)
           // 2B: si no es una foto que el teléfono pueda abrir (un PDF) o sigue pesando mucho, se dice; la foto que ya tenía se queda
           if (!data) {
             pm.uploadText.textContent = state.receipt ? t.receipt_change : t.receipt_button;
@@ -1865,8 +1873,16 @@
             try { pm.file.value = ''; } catch (e) { /* nada */ }
             return;
           }
+          pm.wait = pm.uploadText.textContent = t.receipt_checking || pm.wait;
+          checkPhoto(data, function (good) {
+          if (turn !== pm.turn) return;
+          pm.busy = false;
+          if (!good) { notReceipt(); return; }
+          once('pago:foto_ok'); // M1a (G4)
+          pm.help.hidden = true;
           state.receipt = data;
-          state.paid = totals().total; // el B3: lo que pagó es lo de este momento
+          state.paid = paidNow;
+          state.helped = false;
           if (state.stage === 2) paso2('foto'); // 2C
           pm.uploadText.textContent = t.receipt_change;
           pm.preview.innerHTML = '';
@@ -1881,6 +1897,7 @@
           msg.textContent = '';
           syncExtra(); // la venta extra ya no cambia el monto que pagó
           update();
+          });
         });
       });
       // El teléfono desde donde hizo el pago móvil (2B): obligatorio en 2 pasos, con el atajo «Es mi mismo WhatsApp»
@@ -1904,6 +1921,40 @@
         pm.note.appendChild(el('span', { 'aria-hidden': 'true', html: ICONS.lock }));
         pm.note.appendChild(el('span', { text: t.receipt_note }));
       }
+    }
+    // La foto del comprobante, al subirla: el servidor dice si claramente no es un comprobante. Con cualquier otra cosa (la duda, sin
+    // red, tarda más de 12 segundos, un servidor de antes) sigue como siempre: al enviar, el servidor la mira otra vez
+    function checkPhoto(data, cb) {
+      if (PREVIEW || !cfg.pay || !cfg.pay.check_receipt) { cb(true); return; }
+      var over = false;
+      var end = function (good) { if (over) return; over = true; clearTimeout(timer); cb(good); };
+      var ctrl = window.AbortController ? new AbortController() : null;
+      var timer = setTimeout(function () { end(true); if (ctrl) ctrl.abort(); }, 12000);
+      try {
+        fetch(BASE + '/tienda/comprobante', { method: 'POST', body: JSON.stringify({ p: P, receipt: data, hp: hp.value, ts: cfg.ts, sig: cfg.sig }),
+          headers: { 'Content-Type': 'text/plain' }, signal: ctrl ? ctrl.signal : undefined })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (j) { return !(j && j.receipt === false); }, function () { return true; })
+          .then(end);
+      } catch (e) { end(true); }
+    }
+    // No es un comprobante: se le dice y no se usa (la buena que ya tenía se queda). Desde la segunda, «Hacer mi pedido con una asesora»
+    function notReceipt() {
+      once('pago:foto_no');
+      pm.refused = (pm.refused || 0) + 1;
+      pm.refusedTs = cfg.ts; // la firma con que el servidor lo recuerda (después de un día abierta, la página la renueva)
+      pm.refusedSig = cfg.sig;
+      pm.uploadText.textContent = state.receipt ? t.receipt_change : t.receipt_button;
+      bad('receipt', t.error_not_receipt || t.error_receipt);
+      try { pm.file.value = ''; } catch (e) { /* nada */ }
+      msg.textContent = '';
+      if (pm.refused < 2 || state.receipt || !t.pay_help_button) return;
+      pm.help.textContent = '';
+      pm.help.appendChild(el('div', { text: t.pay_help }));
+      var ask = pm.help.appendChild(el('button', { type: 'button', class: 'nvf-contact', text: t.pay_help_button }));
+      ask.addEventListener('click', askHelp);
+      pm.help.hidden = false;
+      chatLater(); // el botón «¿Dudas?» no lo tapa
     }
     function loadAccount() {
       if (state.account || pm.loading) return;
@@ -2326,7 +2377,7 @@
     }
     // Ya subió la foto de su pago móvil: la casilla ya no cambia el monto que pagó (revisión de la 2B: antes podía marcarla
     // después de pagar y el monto subía sin avisarle). Si vuelve a «al recibir», se suelta
-    function extraLocked() { return paying() === 'pago_movil' && !!state.receipt; }
+    function extraLocked() { return paying() === 'pago_movil' && !!state.receipt && !amountChanged(); } // si la tocó mientras se revisaba la foto, puede volver a lo que pagó
     // La casilla sigue a su lugar, a la oferta y a la talla, en la rama de su lugar. Si se esconde, se desmarca: nunca se suma
     // sola. Con la foto del pago subida, sin marcar no sale y marcada se queda (no se puede quitar). Si algo de esto falla, la
     // casilla se va y el formulario sigue como antes (sin ella)
@@ -2902,7 +2953,8 @@
       once('envio:intento');
       noAccount();
       // (revisión) la foto todavía se está achicando: no falta, espera
-      if (k && paying() === 'pago_movil' && pm && pm.busy) { msg.textContent = t.receipt_loading || t.pm_loading; return; }
+      if (k && paying() === 'pago_movil' && pm && pm.busy) { msg.textContent = pm.wait; return; }
+      if (state.helped && paying() === 'pago_movil' && !state.receipt) { askHelp(); return; }
       // la cuenta no cargó: no pudo pagar, así que no se le pide la foto (si la tiene, sí se envía: pagó antes de recargar)
       if (k && paying() === 'pago_movil' && !state.receipt && !state.account && !errors.length) {
         msg.textContent = pm.failed ? t.pm_error : t.pm_loading;
@@ -2940,10 +2992,25 @@
         track('error');
         return;
       }
+      order(k, two, paying());
+    });
+    // No pudo con el comprobante y pide ayuda: el mismo pedido, con una asesora (sin foto y sin pago)
+    function askHelp() {
+      if (state.checking || state.sending || (pm && pm.busy)) return;
+      msg.textContent = '';
+      var errors = dataErrors(false);
+      if (errors.length) { leavePay(); showErrors(errors); return; }
+      if (maybeSent()) { showMaybeSent(); setButton(); return; }
+      once('pago:ayuda');
+      state.helped = true; // si no se pudo enviar, «Confirmar» lo intenta otra vez
+      order(kind(), twoStep(), 'asesora', true);
+    }
+    // Arma el pedido y lo envía. how: con qué paga; help: pidió ayuda porque su foto no era un comprobante
+    function order(k, two, how, help) {
       typed('submit');
       track('submit');
-      paidWith(paying(), k); // M1a (G4), también en 2 pasos
-      if (two && state.stage === 2) paso2('confirmo:' + paso2Place()); // 2C (extra)
+      paidWith(how, k); // M1a (G4), también en 2 pasos
+      if (two && state.stage === 2 && !help) paso2('confirmo:' + paso2Place()); // 2C (extra)
       // 2C (extra): llegó al paso 2, volvió y lo manda sin pagar ahora. (unión, revisión de los contadores) No si esta página ya
       // confirmó en el paso 2 (falló y lo manda al recibir): así «se fueron sin confirmar» no descuenta dos veces la misma página
       else if (state.reached && !paso2Seen['confirmo:domicilio'] && !paso2Seen['confirmo:encomienda']) paso2('confirmo_sin_pago');
@@ -2959,14 +3026,14 @@
       var payload = {
         p: P, offer: x.offer.id, variant: size ? Number(size.value) : null, name: f.name.value.trim(), phone: f.phone.value.trim(),
         city: courier ? null : state.where.id, address: courier ? null : f.address.value.trim(), reference: courier ? null : f.reference.value.trim(),
-        express: !courier && state.express, payment: paying(), account: state.account ? state.account.id : null,
+        express: !courier && state.express, payment: how, account: state.account ? state.account.id : null,
         // la venta extra, si la marcó, y lo que vio: cuál, cuántas y a qué precio (si el dueño la cambia mientras llena, el servidor
         // lo sabe y no le cobra otra cosa)
         extra: !!(state.extra && cfg.extra), extra_id: state.extra && cfg.extra ? cfg.extra.id : null,
         extra_units: state.extra && cfg.extra ? cfg.extra.units : null, extra_usd: state.extra && cfg.extra ? cfg.extra.price_usd : null,
-        receipt: paying() === 'pago_movil' ? state.receipt : null,
+        receipt: how === 'pago_movil' ? state.receipt : null,
         // 2B: el teléfono desde donde hizo el pago móvil (el servidor lo guarda en el pago; nunca va a Meta, a n8n ni al borrador)
-        payer_phone: two ? f.payer.value.trim() : null,
+        payer_phone: two && !help ? f.payer.value.trim() : null,
         // (revisión) volvió del banco y el monto ya no era el que vio antes de pagar: lo que vio (el pedido lo anota para el equipo)
         seen_total: two && typeof state.seen === 'number' ? state.seen : null,
         courier: courier ? { company: state.company, office_id: c.missing ? null : Number(c.office.value) || null, office_text: c.missing ? c.officeText.value.trim() : null,
@@ -2978,6 +3045,7 @@
         recover: recoverCode
       };
       if (courier && to.from) payload.from_city = to.from; // nunca «Agotado»: vive en una ciudad con delivery y su pedido va por encomienda
+      if (help) { payload.help = 1; payload.help_ts = pm.refusedTs; payload.help_sig = pm.refusedSig; }
       if (TEAM) payload.equipo = 1; // M1a: el servidor no cuenta las fallas de esta visita
       // el chat en las landings: de qué lado de la comparación venía y su visitante del chat (solo si el chat está en el producto)
       if (cfg.chat) {
@@ -2988,7 +3056,7 @@
       newRound(); // Píxel B: una tanda nueva de envíos
       if (Date.now() - cfgAt > 23 * 3600 * 1000) { renew(payload); return; }
       send(payload, 0, false);
-    });
+    }
     // M1a (G4): el camino del pago, solo con toques de verdad (a domicilio «al recibir» viene marcado; en la encomienda, el pago
     // móvil se marca solo). tappedNow: tocó «Pagar ahora» a domicilio en esta página, o le quedó marcado al pasar de la encomienda
     // a domicilio (pago:ahora_heredado: así pago:ahora + pago:ahora_heredado son todos los que tuvieron el pago móvil a domicilio)
@@ -3046,7 +3114,8 @@
       var prepaid = payload.payment === 'pago_movil';
       // (unión, revisión del envío) quien ya vio la cuenta (reached) pudo haber pagado aunque ahora lo mande al recibir o con la
       // asesora: tampoco va a Releasit (el mensaje y el WhatsApp de la regla 83)
-      var safe = prepaid || state.reached;
+      // El que pide ayuda por su comprobante, igual: quizá ya pagó
+      var safe = prepaid || state.reached || !!payload.help;
       // (unión, revisión del envío) la marca del envío (2B) pasa los 28 minutos durante los reintentos del Píxel B: no se reenvía
       if (prepaid && tooLate(payload.phone)) return lateStop();
       // M1a (G1): el servidor cuenta el motivo solo del primer envío de cada tanda (un reintento automático no suma otra vez)
@@ -3087,6 +3156,7 @@
           // su oferta se quedan. Es un error de datos, no de conexión: también con pago móvil (el servidor no lo manda si ya pagó)
           if (r.status === 422 && r.j.extra_stock) {
             leavePay(); // 2B: la venta extra es del paso 1
+            if (payload.help) showContact(); // quizá ya pagó
             if (never()) return extraGone(r.j);
             var at = !state.where ? null : state.where.kind === 'courier' ? courierCfg : cfg.cities.filter(function (x) { return x.id === state.where.id; })[0];
             var noExtra = function (p) { if (p && p.stock_x) p.stock_x = { all: 0, sizes: {} }; };
@@ -3107,6 +3177,7 @@
             if (sold() || never()) { try { wantSeen(wantKey(size && size.value ? Number(size.value) : 0, cityNow()), true); } catch (e) { /* nada */ } }
             if (!never()) draftBlock('stock'); // nunca «Agotado»: solo si no le queda otra opción (stockMoved)
             noStock(r.j);
+            if (payload.help) showContact(); // quizá ya pagó
             return;
           }
           if (r.status === 422 && r.j.fields) {
@@ -3114,11 +3185,31 @@
             // en rojo, sin perder la foto ni el teléfono del pago
             var wrong = r.j.fields;
             if (wrong.indexOf('pay') >= 0) {
+              if (payload.help) return stuck(paidStop(), true);
               if (payRefused()) return;
               wrong = wrong.filter(function (k) { return k !== 'pay'; });
               if (!wrong.length) return;
             }
             if (wrong.some(function (k) { return PAY_FIELDS.indexOf(k) < 0 && k !== 'offer'; })) leavePay();
+            // la foto no era un comprobante (no se alcanzó a mirar al subirla): se quita y sube otra. Si mientras tanto ya eligió
+            // otra, la nueva se queda y confirma otra vez
+            if (r.j.not_receipt) {
+              if (pm.busy || (state.receipt && state.receipt !== payload.receipt)) {
+                if (state.receipt === payload.receipt) { state.receipt = null; state.paid = null; pm.preview.hidden = true; }
+                update();
+                msg.textContent = pm.busy ? pm.wait : t.send_failed;
+                return;
+              }
+              state.receipt = null;
+              state.paid = null;
+              pm.preview.hidden = true;
+              pm.refused = Math.max(pm.refused || 0, 1); // ya lo intentó de verdad: con esta, la ayuda sale de una vez
+              update();
+              notReceipt();
+              track('error');
+              pm.box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              return;
+            }
             var marked = false;
             wrong.forEach(function (k) { if (bad(k, fieldText(k))) marked = true; });
             track('error');
@@ -3135,7 +3226,7 @@
           // comprobante; al recibir, solo el mensaje, como antes. Con la foto de su pago, que no pague otra vez (no «más tarde»)
           if (r.status === 429 && r.j.message) {
             draftBlock('limite');
-            if (prepaid || state.receipt) return stuck(state.receipt ? paidStop() : r.j.message, true);
+            if (prepaid || state.receipt || payload.help) return stuck(state.receipt ? paidStop() : r.j.message, true);
             msg.textContent = r.j.message;
             return;
           }
@@ -3212,6 +3303,7 @@
       busy(false);
       draftHold(false);
       msg.textContent = failText();
+      if (state.helped) showContact();
     }
     // Ya subió la foto de su pago: además, que no pague otra vez
     function failText() { return state.receipt && t.send_failed_paid ? t.send_failed_paid : t.send_failed; }
@@ -3372,7 +3464,7 @@
     function renew(payload) {
       once('envio:firma_nueva'); // M1a (G2)
       var prepaid = payload.payment === 'pago_movil';
-      var safe = prepaid || state.reached; // (unión) quien ya vio la cuenta nunca va a Releasit
+      var safe = prepaid || state.reached || !!payload.help; // (unión) quien ya vio la cuenta nunca va a Releasit
       busy(true);
       draftHold(true);
       var url = BASE + '/tienda/productos/' + encodeURIComponent(P) + '?tasa=' + encodeURIComponent(RATE) + '&precio=' + encodeURIComponent(PAGE_PRICE);

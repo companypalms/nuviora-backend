@@ -212,7 +212,7 @@ test('2 pasos: el envío cuenta el intento en el paso 2 (no en «CONTINUAR AL PA
   const intento = submit.indexOf("once('envio:intento');");
   assert.ok(stage1 > 0 && intento > stage1, 'envio:intento va después del paso 1');
   assert.ok(submit.indexOf('noAccount();') > stage1);
-  assert.match(submit, /paidWith\(paying\(\), k\);[^\n]*\n\s+if \(two && state\.stage === 2\) paso2\('confirmo:'/);
+  assert.match(submit, /paidWith\(how, k\);[^\n]*\n\s+if \(two && state\.stage === 2 && !help\) paso2\('confirmo:'/);
   assert.match(cut('    function showErrors(errors) {', '    // Lo del paso 2'), /once\('error:' \+ x\[0\]\)/);
   const restore = cut('    function restoreStep() {', '    // El envío con pago móvil que quedó sin respuesta');
   assert.match(restore, /pickWhere\(true\)/);

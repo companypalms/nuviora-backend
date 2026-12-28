@@ -158,6 +158,7 @@ beforeEach(function () {
     (require database_path('migrations/2026_12_15_235700_create_storefront_drafts.php'))->up();
     // 2C: el borrador marca «llegó al pago» (storefront_drafts.payment)
     (require database_path('migrations/2026_12_21_120000_add_payment_to_storefront_drafts.php'))->up();
+    (require database_path('migrations/2026_12_28_110000_add_purchase_receipt_to_storefront_orders.php'))->up();
 
     Event::fake(); // también los observers del pedido (agencia, almacén, logística): aquí solo importa lo que guarda el formulario
     DB::table('roles')->insert([['id' => 1, 'description' => 'Admin'], ['id' => 2, 'description' => 'Vendedor'], ['id' => 3, 'description' => 'Agencia']]);
@@ -3966,7 +3967,7 @@ describe('2C: el embudo del paso 2 y el borrador que llegó al pago', function (
         }
         // en una página de 2 pasos salen en el mismo momento: envio:ahora:<lugar> y paso2:confirmo:<lugar>; pago:sin_cuenta y
         // paso2:sin_cuenta; pago:foto_ok y paso2:foto (la foto solo se sube en el paso 2)
-        expect($this->js)->toMatch("/paidWith\\(paying\\(\\), k\\);[^\\n]*\\n\\s+if \\(two && state\\.stage === 2\\) paso2\\('confirmo:'/")
+        expect($this->js)->toMatch("/paidWith\\(how, k\\);[^\\n]*\\n\\s+if \\(two && state\\.stage === 2 && !help\\) paso2\\('confirmo:'/")
             ->and(funcion2b($this->js, 'noAccount'))->toMatch("/once\\('pago:sin_cuenta'\\);\\s+if \\(state\\.stage === 2\\) paso2\\('sin_cuenta'\\);/");
         // y los comentarios lo dicen: paso2:continuar NO es pago:ahora, ni paso2:confirmo_sin_pago es envio:al_recibir_tras_ahora
         $src = file_get_contents(app_path('Http/Controllers/StorefrontController.php'));

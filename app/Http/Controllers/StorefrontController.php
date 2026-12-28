@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\CourierOffice;
 use App\Models\StorefrontOrder;
+use App\Services\Storefront\ReceiptGate;
 use App\Services\Storefront\StorefrontCatalog;
 use App\Services\Storefront\StorefrontDrafts;
 use App\Services\Storefront\StorefrontLimit;
@@ -105,7 +106,8 @@ class StorefrontController extends Controller
      *    marcado el pago móvil: pago:ahora + pago:ahora_heredado = todos los que tuvieron el pago móvil a domicilio), pago:asesora,
      *    pago:cambio_a_recibir (volvió a «al recibir» después de tener «Pagar ahora»); pago:vio_datos:<lugar> (vio el monto y la
      *    cuenta), pago:sin_cuenta (la cuenta no cargó y seguía sin cargar al tocar «Confirmar pedido» o al irse de la página),
-     *    pago:foto_ok, pago:foto_mala; al enviar (pasó la revisión de la página): envio:al_recibir (todos los que pagan al
+     *    pago:foto_ok, pago:foto_mala, pago:foto_no (la foto no era un comprobante: ReceiptGate), pago:ayuda (después de eso, tocó
+     *    «Hacer mi pedido con una asesora»); al enviar (pasó la revisión de la página): envio:al_recibir (todos los que pagan al
      *    recibir), envio:al_recibir_tras_ahora (de esos, los que habían tenido «Pagar ahora»), envio:ahora:<lugar>,
      *    envio:asesora. Son «páginas que tuvieron X», no pedidos: si un envío falla y cambia la forma de pago o el lugar, la misma
      *    página suma los dos envio:* (lo que intentó mandar, no lo que entró: lo que entró son los pedidos).
@@ -128,7 +130,7 @@ class StorefrontController extends Controller
     private const MEASURE = ['envio:intento', 'envio:reintento', 'envio:firma_nueva', 'envio:sin_respuesta', 'envio:tiempo', 'envio:error_servidor',
         'releasit:carga', 'releasit:dibujo', 'releasit:envio', 'carga:agotado', 'carga:sin_lugar', 'contacto:clic',
         'lugar:domicilio', 'lugar:encomienda', 'pago:ahora', 'pago:ahora_heredado', 'pago:asesora', 'pago:cambio_a_recibir', 'pago:vio_datos:domicilio',
-        'pago:vio_datos:encomienda', 'pago:sin_cuenta', 'pago:foto_ok', 'pago:foto_mala', 'envio:al_recibir', 'envio:al_recibir_tras_ahora',
+        'pago:vio_datos:encomienda', 'pago:sin_cuenta', 'pago:foto_ok', 'pago:foto_mala', 'pago:foto_no', 'pago:ayuda', 'envio:al_recibir', 'envio:al_recibir_tras_ahora',
         'envio:ahora:domicilio', 'envio:ahora:encomienda', 'envio:asesora', 'pixel:propio', 'pixel:de_la_pagina', 'pixel:ninguno'];
 
     /** M1a (G1): cuánto se recuerda que ya se contó un motivo de esa página (o de esa conexión): un día, lo que vale la firma. */
@@ -281,6 +283,11 @@ class StorefrontController extends Controller
         $c = is_array($in['courier'] ?? null) && ($s['never_sold_out'] || StorefrontCatalog::courierOn($s)) ? $in['courier'] : null;
         $payment = (string) ($in['payment'] ?? ($c ? StorefrontOrder::PREPAID : StorefrontOrder::COD));
         $advisor = $s['advisor_enabled'] ? [StorefrontOrder::ADVISOR] : [];
+        // La foto no era un comprobante y pidió ayuda: con una asesora, aunque esa opción esté apagada (dueño, 28/12/2026). Solo si a
+        // esta página de verdad se le rechazó una foto
+        // (help_ts y help_sig: la página estuvo abierta más de un día y renovó su firma). La compra de quien pide ayuda espera siempre
+        $help = $payment === StorefrontOrder::ADVISOR && !empty($in['help']);
+        $advisor = $help && (ReceiptGate::refusedBefore($in) || ReceiptGate::refusedBefore(['ts' => $in['help_ts'] ?? '', 'sig' => $in['help_sig'] ?? ''] + $in)) ? [StorefrontOrder::ADVISOR] : $advisor;
         $allowed = $c ? [StorefrontOrder::PREPAID, ...$advisor]
             : [StorefrontOrder::COD, ...($s['prepaid_enabled'] ? [StorefrontOrder::PREPAID] : []), ...$advisor];
         $fields = [];
@@ -320,6 +327,14 @@ class StorefrontController extends Controller
         if ($hasVariants && empty($in['variant'])) {
             return $this->json($request, ['ok' => false, 'fields' => ['size']], 422);
         }
+        // Lo último antes de guardar: la foto claramente no es un comprobante. Casi siempre ya se miró al subirla (photo) y aquí solo se
+        // recuerda; una página de antes, o quien se salta la página, se mira ahora. Si ese pedido ya entró con esa misma foto (se envía
+        // otra vez porque no le llegó la respuesta), es el mismo pedido: nunca un «no»
+        if ($receipt !== null && ReceiptGate::refuses($receipt, $request->ip()) && !$orders->alreadyIn($product, (string) $in['phone'], $receipt['bytes'])) {
+            ReceiptGate::remember($in);
+
+            return $this->json($request, ['ok' => false, 'fields' => ['receipt'], 'not_receipt' => true], 422);
+        }
         try {
             $r = $orders->place($product, [
                 'offer' => !empty($in['offer']) ? (int) $in['offer'] : null, 'variant' => !empty($in['variant']) ? (int) $in['variant'] : null,
@@ -329,7 +344,7 @@ class StorefrontController extends Controller
                 'visitor' => $in['visitor'] ?? null, 'landing' => $in['landing'] ?? null, 'referrer' => $in['referrer'] ?? null, 'page' => $in['page'] ?? null,
                 'fbp' => $in['fbp'] ?? null, 'fbc' => $in['fbc'] ?? null,
                 'payment' => $payment, 'account' => StorefrontCatalog::accountId($in['account'] ?? null), 'receipt' => $receipt, 'courier' => $courier,
-                'payer_phone' => $payerPhone,
+                'payer_phone' => $payerPhone, 'help' => $help,
                 // Nunca «Agotado»: la ciudad con delivery que eligió, si su pedido va por encomienda (otra cosa no se usa)
                 'from_city' => $fromCity,
                 // 2B (revisión): volvió del banco y el total ya no era el que vio antes de pagar (lo que vio, en Bs; el pedido lo anota)
@@ -377,7 +392,7 @@ class StorefrontController extends Controller
         $wa = StorefrontOrders::whatsapp($r['order'], $s, $payment);
         // La venta extra: todas las unidades (el valor ya es el total con ella)
         $value = ['value' => round((float) $front->total_usd, 2), 'currency' => 'USD', 'num_items' => (int) $front->units + (int) $front->extra_units];
-        $purchase = StorefrontRules::purchaseNow((string) $front->purchase_mode, (string) $front->payment);
+        $purchase = StorefrontRules::purchaseNow((string) $front->purchase_mode, (string) $front->payment, $front->purchase_receipt);
         $hours = $front->after_hours ? StorefrontCatalog::hours(StorefrontCatalog::settingsForOrder($front, $s)['shop_id']) : null; // el de la tienda del pedido
 
         return $this->json($request, [
@@ -544,6 +559,30 @@ class StorefrontController extends Controller
         abort_if($url === null, 404);
 
         return redirect()->away($url, 302, ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer']);
+    }
+
+    /**
+     * La foto del comprobante, al subirla (dueño, 28/12/2026): ¿parece un comprobante? {ok, receipt: false} solo si claramente no lo
+     * es; en todo lo demás (con la duda, si la IA tarda o falla, la firma vieja, muchas revisiones) la página sigue como siempre y el
+     * pedido lo vuelve a mirar. No guarda la foto.
+     */
+    public function photo(Request $request): Response
+    {
+        $in = self::body($request);
+        $product = $this->catalog->product((string) ($in['p'] ?? ''));
+        if (!$this->catalog->enabledFor($product)) {
+            return $this->json($request, ['ok' => false], 404);
+        }
+        if (($robot = $this->unsigned($request, $in)) !== null) {
+            return $robot;
+        }
+        $receipt = self::receipt($in['receipt'] ?? null);
+        if ($receipt === null || !ReceiptGate::refuses($receipt, $request->ip())) {
+            return $this->json($request, ['ok' => true]);
+        }
+        ReceiptGate::remember($in);
+
+        return $this->json($request, ['ok' => true, 'receipt' => false]);
     }
 
     /** `.168`: la cuenta de pago móvil a la que paga el cliente que elige pagar por adelantado. */
