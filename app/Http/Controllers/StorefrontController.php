@@ -99,6 +99,11 @@ class StorefrontController extends Controller
      *    (contestó con un error 5xx: el servidor caído o roto); por qué salió
      *    Releasit: releasit:carga, releasit:dibujo, releasit:envio; las visitas que no vieron el formulario: carga:agotado (sin
      *    stock en ninguna parte: ni formulario ni Releasit) y carga:sin_lugar (sin ciudades ni encomienda: queda Releasit).
+     *    Desde el 28/12/2026, releasit:carga además dice en qué se fue: carga_falla:tiempo (pasaron los 4 segundos), carga_falla:red (sin
+     *    conexión, o una dirección sin permiso: el navegador no los distingue), carga_falla:servidor (contestó con un error),
+     *    carga_falla:salio (el cliente se fue mientras cargaba; solo si la página alcanzó a avisarlo) y carga_falla:editor (el editor de
+     *    Shopify). Y cuánto tardó cuando sí cargó: carga:menos_1s, carga:1_a_2s, carga:2_a_4s. Los frenados por el tope de cargas los
+     *    cuenta solo el servidor (carga:tope, loadBusy): no están aquí.
      *  - G3: contacto:clic (tocó «Enviar mis datos por WhatsApp»).
      *  - G4, el camino del pago (solo los toques de verdad: a domicilio «al recibir» viene marcado y en la encomienda el pago
      *    móvil se marca solo): lugar:domicilio, lugar:encomienda (el lugar que la página recupera con «Terminar mi pedido» no
@@ -128,7 +133,9 @@ class StorefrontController extends Controller
      *    formulario), pixel:de_la_pagina (ya había uno), pixel:ninguno.
      */
     private const MEASURE = ['envio:intento', 'envio:reintento', 'envio:firma_nueva', 'envio:sin_respuesta', 'envio:tiempo', 'envio:error_servidor',
-        'releasit:carga', 'releasit:dibujo', 'releasit:envio', 'carga:agotado', 'carga:sin_lugar', 'contacto:clic',
+        'releasit:carga', 'releasit:dibujo', 'releasit:envio', 'carga:agotado', 'carga:sin_lugar',
+        'carga_falla:tiempo', 'carga_falla:red', 'carga_falla:servidor', 'carga_falla:salio', 'carga_falla:editor', 'carga:menos_1s', 'carga:1_a_2s', 'carga:2_a_4s',
+        'contacto:clic',
         'lugar:domicilio', 'lugar:encomienda', 'pago:ahora', 'pago:ahora_heredado', 'pago:asesora', 'pago:cambio_a_recibir', 'pago:vio_datos:domicilio',
         'pago:vio_datos:encomienda', 'pago:sin_cuenta', 'pago:foto_ok', 'pago:foto_mala', 'pago:foto_no', 'pago:ayuda', 'envio:al_recibir', 'envio:al_recibir_tras_ahora',
         'envio:ahora:domicilio', 'envio:ahora:encomienda', 'envio:asesora', 'pixel:propio', 'pixel:de_la_pagina', 'pixel:ninguno'];
@@ -744,6 +751,26 @@ class StorefrontController extends Controller
     public static function checkBusy(Request $request, array $headers): Response
     {
         return response()->json(['ok' => false, 'busy' => true], 429, self::cors($request, $headers));
+    }
+
+    /**
+     * Las cargas del formulario que frena el tope por conexión (120 por minuto): la página cae a Releasit como antes, pero su aviso
+     * también lo frena el tope, así que se cuentan aquí (carga:tope). La vista previa del panel y las visitas del equipo no cuentan (el
+     * cargador se pide antes de saber si es del equipo: ese sí).
+     *
+     * @param array<string, mixed> $headers los del tope (Retry-After…)
+     */
+    public static function loadBusy(Request $request, array $headers): Response
+    {
+        rescue(function () use ($request) {
+            $id = (string) ($request->route('shopifyId') ?? $request->query('p'));
+            $productId = ctype_digit($id) && $request->query('prueba') !== '1' && $request->query('equipo') !== '1' ? \App\Models\Product::where('product_id', $id)->value('id') : null;
+            if ($productId) {
+                self::count((int) $productId, ['carga:tope']);
+            }
+        }, null, true);
+
+        return self::checkBusy($request, $headers);
     }
 
     /** El formulario manda texto (así el navegador no pregunta antes por CORS): es un JSON. */

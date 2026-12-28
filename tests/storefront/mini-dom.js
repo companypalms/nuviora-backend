@@ -88,8 +88,10 @@ export const tick = (ms = 0) => new Promise((ok) => setTimeout(ok, ms));
 
 // Abre una página con el formulario. answer(ruta, cuerpo) contesta como el servidor: [código, objeto], null (sin red) o una promesa
 // de eso (una respuesta lenta).
+// load(env) contesta la carga del formulario en vez de config (igual que answer; el env, para avisar que se va de la página); con
+// waitLoad, los 4 segundos de esa carga sí pasan.
 // Las esperas cortas (los 3,5 segundos de la firma) corren enseguida; las de 4 segundos o más, nunca
-export async function open(config, { answer = () => null, storage = new Map(), preview = false, step = '', search = '', hash = '' } = {}) {
+export async function open(config, { answer = () => null, storage = new Map(), preview = false, step = '', search = '', hash = '', load = null, shopify = null, waitLoad = false } = {}) {
   const body = new Node('body'), head = new Node('head'), html = new Node('html');
   html.appendChild(head); html.appendChild(body);
   const mount = body.appendChild(new Node('div'));
@@ -98,7 +100,7 @@ export async function open(config, { answer = () => null, storage = new Map(), p
   script.src = 'https://api.test/tienda/cargador.js?p=77';
   if (preview) script.setAttribute('data-prueba', '1');
   if (step) script.setAttribute('data-paso', step);
-  const beacons = [], calls = [], docOn = {};
+  const beacons = [], calls = [], docOn = {}, winOn = {};
   let clock = 0;
   class Clock extends Date { constructor(...a) { if (a.length) super(...a); else super(Date.now() + clock); } static now() { return Date.now() + clock; } }
   const env = {
@@ -115,18 +117,19 @@ export async function open(config, { answer = () => null, storage = new Map(), p
       const path = String(url).replace('https://api.test', '');
       const sent = o && o.body ? JSON.parse(o.body) : null;
       calls.push([path, sent]);
-      const a = path.startsWith('/tienda/productos/') ? [200, structuredClone(config)] : answer(path, sent);
+      const a = path.startsWith('/tienda/productos/') ? (load ? load(env) : [200, structuredClone(config)]) : answer(path, sent);
       const reply = (x) => (x ? Promise.resolve({ ok: x[0] < 400, status: x[0], json: () => Promise.resolve(structuredClone(x[1])) }) : Promise.reject(new TypeError('red')));
       return a && a.then ? a.then(reply) : reply(a);
     },
-    setTimeout: (fn, ms) => { if (ms >= 4000) return 0; return setTimeout(() => { if (ms > 0) clock += ms; fn(); }, 0); },
+    setTimeout: (fn, ms) => { if (ms >= 4000 && !(waitLoad && ms === 4000)) return 0; return setTimeout(() => { if (ms > 0) clock += ms; fn(); }, 0); },
     clearTimeout, setInterval: () => 0, clearInterval() {}, getComputedStyle: () => ({ boxShadow: 'x', borderTopWidth: '1px' }), Date: Clock, console,
     URL: Object.assign(class extends URL {}, { createObjectURL: () => 'blob:1', revokeObjectURL() {} }),
     Image: class { constructor() { this.naturalWidth = 800; this.naturalHeight = 1200; } set src(v) { setTimeout(() => this.onload && this.onload(), 0); } },
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: (n, fn) => (winOn[n] ||= []).push(fn), removeEventListener: (n, fn) => { winOn[n] = (winOn[n] || []).filter((x) => x !== fn); },
+    fireWindow: (n) => (winOn[n] || []).slice().forEach((fn) => fn({ type: n })), ...(shopify ? { Shopify: shopify } : {}),
   };
   env.window = env; env.top = env; env.__NUVIORA_BASE__ = 'https://api.test';
   vm.runInNewContext(readFileSync(FILE, 'utf8'), env, { filename: 'cargador.js' });
   for (let i = 0; i < 4; i++) await tick();
-  return { mount, html, calls, beacons, storage, env, docOn, tick };
+  return { mount, html, calls, beacons, storage, env, docOn, winOn, tick };
 }

@@ -118,7 +118,7 @@ beforeEach(function () {
     // los KPIs: las visitas de Meta, de dónde vino cada pedido y sus cancelaciones
     Schema::create('meta_campaigns', fn ($t) => [$t->id(), $t->string('meta_id'), $t->string('name')->nullable(), $t->string('effective_status')->nullable(),
         $t->unsignedBigInteger('product_id')->nullable(), $t->timestamps()]);
-    Schema::create('meta_insights_daily', fn ($t) => [$t->id(), $t->date('date'), $t->string('level'), $t->string('meta_id'), $t->decimal('landing_page_views', 12, 2)->nullable(),
+    Schema::create('meta_insights_daily', fn ($t) => [$t->id(), $t->date('date'), $t->timestamp('synced_at')->nullable(), $t->unsignedBigInteger('meta_ad_account_id')->nullable(), $t->string('level'), $t->string('meta_id'), $t->decimal('landing_page_views', 12, 2)->nullable(),
         $t->decimal('purchases', 12, 2)->nullable(), $t->decimal('spend', 12, 2)->nullable()]);
     Schema::create('order_sources', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('ad_meta_id')->nullable(), $t->timestamps()]);
     Schema::create('order_cancellations', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('category')->nullable(), $t->timestamps()]);

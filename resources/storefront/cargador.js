@@ -4095,6 +4095,18 @@
       mount.appendChild(box);
     } catch (e) { /* nada */ }
   }
+  // Por qué salió Releasit (dueño, 28/12/2026, «Sí, apruebo la ficha»): solo contar, sin cambiar lo que hace la página. En qué se fue
+  // la carga: en el editor de Shopify, porque el cliente se fue mientras cargaba, pasaron los 4 segundos, el servidor contestó mal o
+  // no hubo conexión (o la dirección no tiene permiso: el navegador no los distingue)
+  function loadReason(e, left) {
+    try {
+      if (window.Shopify && window.Shopify.designMode) return 'editor';
+      if (left) return 'salio';
+      var m = String((e && e.message) || '');
+      if (m === 'timeout') return 'tiempo';
+      return /^status \d/.test(m) || (e && e.name === 'SyntaxError') ? 'servidor' : 'red';
+    } catch (x) { return 'red'; }
+  }
   function start() {
     var mount = document.getElementById('nuviora-pedido');
     if (!mount) {
@@ -4102,12 +4114,21 @@
       script.parentNode.insertBefore(mount, script);
     }
     if (!P || !BASE) return;
+    var from = Date.now(), left = false;
+    function leaving() { left = true; }
+    // Solo mientras carga: un «beforeunload» puesto para siempre le quita al navegador el «atrás» instantáneo
+    function watchLeave(on) {
+      try { ['beforeunload', 'pagehide'].forEach(function (n) { window[on ? 'addEventListener' : 'removeEventListener'](n, leaving); }); } catch (e) { /* nada */ }
+    }
+    watchLeave(true);
     var timer;
     var timeout = new Promise(function (resolve, reject) { timer = setTimeout(function () { reject(new Error('timeout')); }, 4000); });
-    var url = BASE + '/tienda/productos/' + encodeURIComponent(P) + '?tasa=' + encodeURIComponent(RATE) + '&precio=' + encodeURIComponent(PAGE_PRICE) + (PREVIEW ? '&prueba=1' : '');
+    var url = BASE + '/tienda/productos/' + encodeURIComponent(P) + '?tasa=' + encodeURIComponent(RATE) + '&precio=' + encodeURIComponent(PAGE_PRICE) + (PREVIEW ? '&prueba=1' : '') + (TEAM ? '&equipo=1' : '');
     Promise.race([fetch(url).then(function (r) { if (!r.ok) throw new Error('status ' + r.status); return r.json(); }), timeout])
       .then(function (c) {
         clearTimeout(timer);
+        watchLeave(false);
+        var took = Date.now() - from;
         if (!c || !c.enabled || !c.offers || !c.offers.length || !c.cities) { // apagado: queda Releasit
           var pend = PREVIEW ? null : paidPending();
           if (pend) pendingNotice(mount, pend); // (unión) salvo a quien pudo haber pagado
@@ -4128,12 +4149,15 @@
           fallback('render');
           return;
         }
+        once('carga:' + (took < 1000 ? 'menos_1s' : took < 2000 ? '1_a_2s' : '2_a_4s'));
         chatStart(); // el chat en las landings: solo con el formulario ya dibujado
       })
-      .catch(function () {
+      .catch(function (e) {
         clearTimeout(timer);
+        watchLeave(false);
         var pend = PREVIEW ? null : paidPending();
         if (pend) { pendingNotice(mount, pend); return; } // (unión) quien pudo haber pagado: nunca Releasit
+        once('carga_falla:' + loadReason(e, left)); // antes de fallback(), que manda lo contado
         fallback('load');
       });
   }
