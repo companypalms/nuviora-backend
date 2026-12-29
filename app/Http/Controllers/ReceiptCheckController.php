@@ -63,7 +63,7 @@ class ReceiptCheckController extends Controller
     {
         // La misma cola que cuenta el calendario del dueño (ApprovalQueues)
         $checks = app(ApprovalQueues::class)->receipts()
-            ->with(['order:id,name,status_id,agent_id,agency_id,current_total_price,is_return,is_exchange,prepaid_at', 'order.status:id,description',
+            ->with(['order:id,name,status_id,agent_id,agency_id,current_total_price,is_return,is_exchange,courier_shipment,prepaid_at', 'order.status:id,description',
                 'order.payments:id,order_id,method', 'order.agent:id,names', 'order.agency:id,names', 'receipt', 'reviewer:id,names,surnames'])
             ->get();
         $enforce = ReceiptChecker::mode() === 'enforce';
