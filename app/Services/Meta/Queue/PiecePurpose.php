@@ -38,6 +38,9 @@ final class PiecePurpose
     /** Lo que se espera antes de mirar un borrador: mientras elige, cambia de idea. */
     private const DELAY = 30;
 
+    /** En un regalo no siempre hay un problema (dueño, 29/12/2026: "varia mucho"). */
+    private const GIFT = 'Si el anuncio es para regalar, vale igual lo que quiere sentir quien lo da o quien lo recibe.';
+
     private const HOOKS = ['hook', 'fatigue', 'winner_hook'];
 
     /** Lo que falta para poder comparar, como lo lee quien revisa. */
@@ -99,7 +102,8 @@ final class PiecePurpose
                 $out['parecido'] = $p('Sigue a su REFERENCIA ganadora: la misma idea, contada de la misma forma y en el mismo orden. Se vale que cambien el producto, la persona, las palabras y lo que haga falta para hablar de nuestro ángulo: si la referencia habla de otro problema, llevarla a nuestro ángulo es lo correcto.', 'Sigue a su referencia', 'No se parece a su referencia', 'reference');
             }
             if ($key === 'top_funnel') {
-                $out['empieza_problema'] = $p('Empieza por el problema, no por el producto.', 'Empieza por el problema', 'No empieza por el problema');
+                // Tardar en mostrarlo no es no cumplir (dueño, 29/12/2026: "me parecio bastante bueno, aunque si tarda un poco"): eso va en details()
+                $out['muestra_problema'] = $p('Muestra el problema' . ($image ? '. ' : ', aunque no sea al principio: si sale tarde, también cumple. ') . self::GIFT, 'Muestra el problema', 'No muestra el problema');
                 $out['sin_conocer'] = $p('Lo entiende alguien que nunca oyó hablar del producto ni sabía que tenía ese problema.', 'Se entiende sin conocer el producto', 'No se entiende si no conoces el producto');
             } elseif ($angle) {
                 $out['angulo'] = $p("Ataca nuestro ángulo ({$angle}) de manera directa: es la idea principal, y se ve o se dice desde el principio. Si solo lo menciona de pasada, o la mayor parte habla de otro problema, no cumple.", 'Ataca el ángulo de manera directa', 'No ataca el ángulo de manera directa');
@@ -135,7 +139,8 @@ final class PiecePurpose
                 'sin_emocion' => $p('Hace sentir el dolor o el alivio: se ve o se dice cómo le afecta el día, o cómo cambia después.'),
                 'sin_logica' => $p('Dice por qué funciona: qué hace el producto y cómo eso resuelve ese dolor, con lo que está en la ficha.')],
             $f['iterates'] && $key === 'format' => ['sin_elementos' => $p('Se reconoce algo del ORIGINAL: un objeto, una escena, una frase o una situación parecida.', 'original')],
-            !$f['iterates'] && ($f['reference'] ?? false) && !($f['idea'] ?? null) && $key !== 'top_funnel' => [
+            !$f['iterates'] && $key === 'top_funnel' => ['tarda_problema' => $p('Empieza por el problema, no por el producto: sale en los primeros segundos. ' . self::GIFT . ' En "from" y "to", dónde sale por primera vez. Si no sale nunca, contesta null.')],
+            !$f['iterates'] && ($f['reference'] ?? false) && !($f['idea'] ?? null) => [
                 'otro_orden' => $p('Las escenas van en el mismo orden que en la REFERENCIA. Una escena de más o de menos no importa.', 'reference'),
                 'dice_otra_cosa' => $p('Lo que se dice sigue lo que se dice en la REFERENCIA, idea por idea. Se vale que cambien las palabras, el producto y lo que haga falta para hablar de nuestro ángulo. Si en la referencia nadie habla, contesta null.', 'reference')],
             default => [],

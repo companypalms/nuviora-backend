@@ -21,7 +21,7 @@ it('comprueba lo que se pidió, y no otra cosa', function (string $key, array $f
     'cambiar el llamado' => ['click', $it(), ['cierre_otro', 'cierre_claro', 'resto_igual']],
     'otro formato' => ['format', $it(['format' => 'testimonio']), ['formato', 'esencia']],
     'videos nuevos de un ángulo' => ['new_concept', $new(['reference' => true]), ['parecido', 'angulo', 'se_entiende']],
-    'para quien no conoce el problema' => ['top_funnel', $new(['reference' => true]), ['empieza_problema', 'sin_conocer']],
+    'para quien no conoce el problema' => ['top_funnel', $new(['reference' => true]), ['muestra_problema', 'sin_conocer']],
     'una idea distinta' => ['new_concept', $new(['idea' => 'Que lo cuente la abuela']), ['idea', 'angulo']],
     'sin referencia' => ['new_concept', $new(), ['angulo', 'se_entiende']],
     'con algo escrito en el encargo' => ['format', $it(['note' => 'Que salga la caja']), ['esencia', 'nota']],
@@ -45,6 +45,17 @@ it('una referencia de otro ángulo hay que llevarla al nuestro: parecido, pero d
     expect($points['parecido']['ask'])->toContain('llevarla a nuestro ángulo es lo correcto')->and($points['angulo']['ask'])->toContain('de pasada')
         ->and(PiecePurpose::decide($points, $say($points, ['angulo' => 'no']))['value'])->toBe('no')
         ->and(PiecePurpose::decide($points, $say($points, []))['value'])->toBe('yes');
+});
+
+it('para quien no conoce el problema: mostrarlo tarde cumple; no mostrarlo nunca, no (dueño, 29/12/2026)', function () use ($new, $say) {
+    $points = PiecePurpose::points('top_funnel', $new());
+    expect($points['muestra_problema']['ask'])->toContain('si sale tarde, también cumple')->toContain('para regalar')
+        ->and(PiecePurpose::points('top_funnel', $new(['image' => true]))['muestra_problema']['ask'])->not->toContain('tarde')
+        ->and(PiecePurpose::details('top_funnel', $new())['tarda_problema']['ask'])->toContain('Si no sale nunca, contesta null')
+        ->and(PiecePurpose::decide($points, $say($points, []))['value'])->toBe('yes')
+        ->and(PiecePurpose::decide($points, $say($points, ['sin_conocer' => 'no']))['value'])->toBe('no');
+    $r = PiecePurpose::decide($points, $say($points, ['muestra_problema' => 'no']));
+    expect($r['value'])->toBe('no')->and(PieceAlertCatalog::text('no_cumple', PiecePurpose::alert($r)[0]['data']))->toBe('No cumple lo que se pidió: no muestra el problema');
 });
 
 it('sin el original no se sabe; pero si algo de lo que sí se ve está mal, no cumple', function () use ($it, $say) {

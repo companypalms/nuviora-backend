@@ -85,7 +85,10 @@ it('qué más se mira al comparar, según lo que se pidió', function (string $k
     'otro formato' => ['format', ['iterates' => true], ['sin_elementos']],
     'un video nuevo de un ganador' => ['new_concept', ['iterates' => false, 'reference' => true], ['otro_orden', 'dice_otra_cosa']],
     'una idea distinta' => ['new_concept', ['iterates' => false, 'idea' => 'x', 'reference' => true], []],
-    'para quien no conoce el problema' => ['top_funnel', ['iterates' => false, 'reference' => true], []],
+    'para quien no conoce el problema' => ['top_funnel', ['iterates' => false, 'reference' => true], ['tarda_problema']],
+    'para quien no conoce el problema, sin referencia' => ['top_funnel', ['iterates' => false], ['tarda_problema']],
+    'para quien no conoce el problema, una idea distinta' => ['top_funnel', ['iterates' => false, 'idea' => 'x'], ['tarda_problema']],
+    'para quien no conoce el problema, una imagen' => ['top_funnel', ['iterates' => false, 'image' => true], []],
     'una imagen' => ['new_concept', ['iterates' => false, 'reference' => true, 'image' => true], []],
 ]);
 
