@@ -33,6 +33,7 @@ beforeEach(function () {
     foreach (['2026_12_05_210000_create_custody_cases_table', '2026_12_14_171035_add_owed_to_custody_cases', '2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases'] as $m) {
         (require database_path("migrations/{$m}.php"))->up();
     }
+    Schema::table('order_products', fn ($t) => $t->string('size')->nullable());
     Schema::create('assignment_pools', fn ($t) => [$t->id(), $t->string('key')->unique(), $t->json('state')->nullable(), $t->timestamps()]);
     PedidosBase::fingir(true);
 
@@ -227,6 +228,37 @@ describe('contar bien lo que hay', function () {
     });
 });
 
+/** 3 piezas de ese pedido «Por devolver» (en revisión) en Rapi2, que no tiene ninguna libre. */
+function porDevolver335(Order $order): void
+{
+    Setting::updateOrCreate(['key' => CustodyCases::SETTING_SWITCH], ['value' => now()->subDay()->format('Y-m-d H:i:s')]);
+    DB::table('inventories')->where('warehouse_id', test()->rapi)->update(['quantity' => 3, 'defective_stock' => 3]);
+    DB::table('custody_cases')->insert(['order_id' => $order->id, 'agency_id' => 21, 'warehouse_id' => test()->rapi, 'product_id' => WAKE, 'quantity' => 3,
+        'quantity_back' => 0, 'kind' => 'return', 'status' => 'pending', 'why' => 'x', 'created_at' => now(), 'updated_at' => now()]);
+}
+
+describe('con su pieza «Por devolver» en la agencia nueva', function () {
+    it('la ventana la marca con stock y «que la elija el sistema» la encuentra aunque otra tenga más %', function () {
+        DB::table('city_agency')->insert(['city_id' => 3, 'agency_id' => 21, 'weight' => 10]);
+        DB::table('inventories')->where('warehouse_id', $this->dalgo)->update(['quantity' => 0]);
+        $order = pedido335('Novedades');
+        porDevolver335($order);
+        Sanctum::actingAs($this->lider);
+        $city = collect($this->getJson("/api/orders/{$order->id}/logistics")->json('cities'))->firstWhere('id', 3);
+        expect(collect($city['agencies'])->pluck('stock', 'id')->all())->toBe([22 => false, 21 => true]);
+        pasar335($order, $this->lider, ['city_id' => 3])->assertOk();
+        expect((int) $order->fresh()->agency_id)->toBe(21);
+    });
+
+    it('desde el tablero no queda a medias: el paso a «Asignar a agencia» también la acepta', function () {
+        $order = pedido335('Llamado 1', aparta: false, extra: ['location' => 'https://maps.app.goo.gl/abc']);
+        porDevolver335($order);
+        pasar335($order, $this->lider, A_RAPI + ['send' => true])->assertOk();
+        $r = $this->putJson("/api/orders/{$order->id}/status", ['status_id' => PedidosBase::estado('Asignar a agencia')]);
+        expect($r->json('message'))->not->toBe('No hay suficiente stock en el almacén para procesar esta orden.');
+    });
+});
+
 describe('subir la cantidad', function () {
     beforeEach(function () {
         $this->cambiar = function (Order $order, $quien, array $data) {
@@ -258,6 +290,50 @@ describe('subir la cantidad', function () {
         DB::table('inventories')->where('warehouse_id', $this->rapi)->update(['quantity' => 0]);
         ($this->cambiar)($order, $this->budi, ['quantity' => 2, 'price' => 10])->assertOk();
         ($this->cambiar)($order, $this->budi, ['quantity' => 1])->assertOk();
+    });
+});
+
+describe('tallas y entregados', function () {
+    beforeEach(function () {
+        DB::table('products')->insert(['id' => FIT, 'name' => 'Fit', 'title' => 'Fit Legs']);
+        DB::table('product_variants')->insert([['id' => 601, 'product_id' => FIT, 'title' => 'L', 'key' => 'l'], ['id' => 602, 'product_id' => FIT, 'title' => 'M', 'key' => 'm']]);
+        DB::table('inventories')->insert(['warehouse_id' => $this->rapi, 'product_id' => FIT, 'quantity' => 2]);
+        DB::table('inventory_variants')->insert(['warehouse_id' => $this->rapi, 'product_id' => FIT, 'variant_id' => 601, 'quantity' => 2]);
+        $this->order = pedido335('Llamado 1', 1, false, ['agency_id' => 21, 'warehouse_id' => $this->rapi, 'city_id' => 2]);
+        $this->linea = fn (int $talla, int $n) => DB::table('order_products')->insertGetId(['order_id' => $this->order->id, 'product_id' => FIT, 'variant_id' => $talla,
+            'quantity' => $n, 'title' => 'Fit Legs', 'price' => 10]);
+        Sanctum::actingAs($this->budi);
+    });
+
+    it('el buscador mira talla por talla: lleva 2 M (no hay) y de la L quedan 2', function () {
+        ($this->linea)(602, 2);
+        $fit = fn () => $this->getJson("/api/products?search=Fit&order_id={$this->order->id}")->json('data.0.available_here');
+        expect($fit())->toBe(2);
+        ($this->linea)(601, 2);
+        expect($fit())->toBe(0);
+        // cargadas sin decir la talla: no se puede elegir ninguna
+        DB::table('order_products')->where('variant_id', 601)->delete();
+        DB::table('inventory_variants')->update(['quantity' => 0]);
+        expect($fit())->toBe(0);
+    });
+
+    it('cambiar la talla cuenta lo que otra línea ya lleva de esa', function () {
+        ($this->linea)(601, 1);
+        $m = ($this->linea)(602, 1);
+        $this->putJson("/api/orders/{$this->order->id}/upsell/{$m}", ['variant_id' => 601, 'quantity' => 2])->assertStatus(422);
+        $this->putJson("/api/orders/{$this->order->id}/upsell/{$m}", ['variant_id' => 601])->assertOk();
+    });
+
+    it('de un entregado que cambió de agencia se mira de donde salieron sus piezas', function () {
+        $order = pedido335('Entregado');
+        DB::table('orders')->where('id', $order->id)->update(['agency_id' => 21, 'warehouse_id' => $this->rapi]);
+        expect(app(OrderAvailability::class)->forProducts(Order::find($order->id), [WAKE]))->toBe([WAKE => 22]);
+    });
+
+    it('a la agencia no le da la cifra del pedido (podría ser lo de otra)', function () {
+        Sanctum::actingAs(App\Models\User::find(21));
+        $fila = $this->withoutMiddleware(App\Http\Middleware\EnforceAgencyChatGate::class)->getJson("/api/products?search=WakeEasy&order_id={$this->order->id}")->assertOk()->json('data.0');
+        expect($fila['available_here'])->toBeNull()->and($fila['available_now'])->toBe(2);
     });
 });
 

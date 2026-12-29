@@ -3,10 +3,12 @@
 namespace App\Services\Inventory;
 
 use App\Constants\OrderStatus;
+use App\Models\CustodyCase;
 use App\Models\Inventory;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\Warehouse;
 use App\Services\Agencies\AgencyRouter;
 
 /**
@@ -24,6 +26,10 @@ class OrderAvailability
     /** Almacenes donde se mira el stock de una orden: el de su agencia y, si todavía puede cambiar, los de su ciudad. */
     public function warehouses(Order $order): array
     {
+        // Entregado: sus piezas se quedan en el almacén de donde salieron aunque le cambien la agencia (OrderStock::target)
+        if ($order->loadMissing('status')->status?->description === OrderStatus::ENTREGADO && ($held = $this->stock->held($order))->isNotEmpty()) {
+            return $held->pluck('warehouse_id')->unique()->values()->all();
+        }
         $warehouseIds = array_filter([$order->resolveStockWarehouseId()]);
         if (!$order->agency_locked && !$order->isStockDeducted()) {
             $city = app(AgencyRouter::class)->cityFor($order);
@@ -45,8 +51,8 @@ class OrderAvailability
 
     /**
      * Cuántas más se le pueden agregar de cada producto (lo de la agencia que más tiene: una sola entrega la orden). De un
-     * producto con tallas es el total: el detalle de cada talla sale al elegirlo. null = no se sabe o no se mira (un cambio, una
-     * devolución o un pedido sin dónde mirar).
+     * producto con tallas, lo de la talla que más tiene: la pantalla dice «según la talla», no el número, porque el total de
+     * todas no dice si hay la que se busca. null = no se sabe o no se mira (un cambio, una devolución o sin dónde mirar).
      *
      * @return array<int, int>|null  product_id => piezas
      */
@@ -56,12 +62,27 @@ class OrderAvailability
         if ($warehouseIds === []) {
             return null;
         }
+        $lines = $order->isStockDeducted() ? collect() : $this->check->lines($order);
         $best = Inventory::whereIn('warehouse_id', $warehouseIds)->whereIn('product_id', $productIds)->get()
             ->groupBy('product_id')->map(fn ($rows) => (int) $rows->max('useful_stock'));
-        $already = $order->isStockDeducted() ? collect() : $order->products()->whereIn('product_id', $productIds)
-            ->get(['product_id', 'quantity'])->groupBy('product_id')->map(fn ($rows) => (int) $rows->sum('quantity'));
+        $variants = ProductVariant::whereIn('product_id', $productIds)->where('is_active', true)->get(['id', 'product_id'])->groupBy('product_id');
+        $bySize = $variants->isEmpty() ? [] : CityStock::bestByVariant($warehouseIds, $variants->flatten()->pluck('id')->all());
 
-        return collect($productIds)->mapWithKeys(fn ($id) => [(int) $id => max(0, ($best[$id] ?? 0) - ($already[$id] ?? 0))])->all();
+        return collect($productIds)->mapWithKeys(fn ($id) => [(int) $id => max(0, $variants->has($id)
+            ? (int) $variants[$id]->max(fn ($v) => ($bySize[$v->id] ?? 0) - (int) $lines->where('variant_id', $v->id)->sum('quantity'))
+            : ($best[$id] ?? 0) - (int) $lines->where('product_id', $id)->sum('quantity'))])->all();
+    }
+
+    /** Esa agencia puede con el pedido usando la pieza que él mismo dejó «Por devolver» ahí (el reparto automático no la cuenta). */
+    public function servesReturning(Order $order, int $agencyId): bool
+    {
+        if (!CustodyCases::enabled()
+            || !CustodyCase::where('order_id', $order->id)->where('kind', 'return')->whereIn('status', CustodyCases::OPEN)->exists()) {
+            return false;
+        }
+        $warehouseId = Warehouse::where('user_id', $agencyId)->where('is_active', true)->value('id');
+
+        return $warehouseId && $this->missingAt($order, (int) $warehouseId, true) === [];
     }
 
     /**

@@ -148,7 +148,7 @@ final class OrderRelocation
             $rows = $agencies->map(fn (User $a) => [
                 'id' => $a->id,
                 'name' => $a->names,
-                'stock' => $this->router->hasStockAt($order, $a->id),
+                'stock' => $this->canServe($order, (int) $a->id),
                 'active' => $counts[$a->id] ?? 0,
                 'max' => $a->max_active_orders !== null ? (int) $a->max_active_orders : null,
                 'full' => !$this->router->hasRoom($a, $order),
@@ -166,6 +166,12 @@ final class OrderRelocation
         })->filter()->values()->all();
 
         return $base;
+    }
+
+    /** Tiene todo lo del pedido, contando lo que él ya tiene apartado ahí o dejó «Por devolver» (lo mismo que mira el freno de move). */
+    private function canServe(Order $order, int $agencyId): bool
+    {
+        return $this->router->hasStockAt($order, $agencyId) || app(OrderAvailability::class)->servesReturning($order, $agencyId);
     }
 
     /** Las agencias que reparten en la ciudad (activas ahí y con la cuenta activa), estén o no en horario. */
@@ -233,11 +239,11 @@ final class OrderRelocation
             if (!$agency) {
                 // Sin stock en ninguna o todas fuera de horario: la de más % (con stock primero); queda en Sin Stock si nadie tiene
                 $agency = $this->agenciesOf($city)
-                    ->sortByDesc(fn (User $a) => ($this->router->hasStockAt($order, $a->id) ? 1000 : 0) + (float) ($a->pivot->weight ?? 0))->first();
+                    ->sortByDesc(fn (User $a) => ($this->canServe($order, (int) $a->id) ? 1000 : 0) + (float) ($a->pivot->weight ?? 0))->first();
                 if (!$agency) {
                     throw ValidationException::withMessages(['order' => "{$city->name} no tiene agencias activas: configúralas en Reparto de agencias."]);
                 }
-                if (!$this->router->hasStockAt($order, $agency->id)) {
+                if (!$this->canServe($order, (int) $agency->id)) {
                     $notes[] = "Ninguna agencia de {$city->name} tiene stock de este pedido.";
                 }
             }

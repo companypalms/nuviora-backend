@@ -78,7 +78,7 @@ class ProductController extends Controller
     /**
      * 29/12/2026 (dueño, #58996: «aparece que hay 30 y pico libres, pero no deja asignarlo»): buscando dentro de un pedido (?order_id=),
      * lo que hay para ESE pedido (available_here), con la misma cuenta que decide al agregarlo. null = no se sabe, no se mira (un
-     * cambio) o no lo puede ver: el pedido no es suyo, o la agencia lo tiene por contar (Blind). Sin decir de qué agencia es.
+     * cambio) o no lo puede ver: el pedido no es suyo, o es una agencia (ella no agrega productos, y podría ser lo de otra: .266).
      */
     private function forOrder(\Illuminate\Support\Collection $products, Request $request): \Illuminate\Support\Collection
     {
@@ -86,11 +86,10 @@ class ProductController extends Controller
             return $products;
         }
         $order = \App\Models\Order::with('status:id,description')->find((int) $request->query('order_id'));
-        $here = $order && \App\Services\Orders\OrderAccess::can($request->user(), $order)
+        $here = $order && !\App\Services\Agencies\AgencyPrivacy::isAgency($request->user()) && \App\Services\Orders\OrderAccess::can($request->user(), $order)
             ? app(\App\Services\Inventory\OrderAvailability::class)->forProducts($order, $products->pluck('id')->all()) : null;
-        $blind = \App\Services\Inventory\Blind::forViewer($request->user());
 
-        return $products->each(fn (Product $p) => $p->setAttribute('available_here', in_array((int) $p->id, $blind, true) ? null : ($here[$p->id] ?? null)));
+        return $products->each(fn (Product $p) => $p->setAttribute('available_here', $here[$p->id] ?? null));
     }
 
     /** `.153`: los líderes de editores activos (cada uno es un grupo), para elegir el grupo de un producto. */

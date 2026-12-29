@@ -839,7 +839,9 @@ class OrderController extends Controller
                 $isAdmin = Auth::user()->role?->description === 'Admin';
                 
                 // hasStock() ahora devuelve true si el stock ya fue descontado previamente (isStockDeducted)
-                if (!$isAdmin && !$order->hasStock()) {
+                // (29/12/2026: ni si le alcanza con su propia pieza «Por devolver» en esa agencia, que es la que usa al apartar)
+                if (!$isAdmin && !$order->hasStock()
+                    && !($order->agency_id && app(OrderAvailability::class)->servesReturning($order, (int) $order->agency_id))) {
                     return response()->json([
                         'status' => false,
                         'message' => 'No hay suficiente stock en el almacén para procesar esta orden.',
@@ -2898,7 +2900,9 @@ class OrderController extends Controller
 
         // Fran (2026-09-30 y 2026-10-03): no se puede marcar una talla que no hay, tampoco el Admin.
         if ($newVariant) {
-            $have = $this->variantAvailability($order, [$newVariant->id])[$newVariant->id] ?? 0;
+            // Menos lo que otras líneas del pedido ya llevan de esa talla
+            $have = max(0, ($this->variantAvailability($order, [$newVariant->id])[$newVariant->id] ?? 0)
+                - app(OrderAvailability::class)->already($order, (int) $item->product_id, (int) $newVariant->id));
             if ($have < (int) $newQuantity) {
                 return response()->json([
                     'status' => false,

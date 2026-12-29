@@ -88,6 +88,7 @@ beforeEach(function () {
     Schema::create('order_products', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('product_id')->nullable(),
         $t->unsignedBigInteger('variant_id')->nullable(), $t->integer('quantity')->default(1), $t->timestamps()]); // OrderUpdated los carga
     // .335: antes de pasarlo se mira si la agencia nueva lo tiene (AgenciaSinStockTest); aquí el pedido no tiene productos
+    Schema::create('settings', fn ($t) => [$t->id(), $t->string('key'), $t->text('value')->nullable(), $t->timestamps()]);
     Schema::create('inventories', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->unsignedBigInteger('product_id'), $t->integer('quantity')->default(0)]);
     Schema::create('inventory_movements', fn ($t) => [$t->id(), $t->unsignedBigInteger('product_id'), $t->unsignedBigInteger('variant_id')->nullable(),
         $t->unsignedBigInteger('from_warehouse_id')->nullable(), $t->unsignedBigInteger('to_warehouse_id')->nullable(), $t->integer('quantity'),
