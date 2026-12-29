@@ -187,6 +187,19 @@ it('.286: un «Ya pagó» sin confirmar vuelve a «Nuevo» en cada cierre y nunc
     Http::assertNothingSent();
 });
 
+it('28/12/2026: el cierre no cancela una encomienda con los pagos anotados completos aunque le falte el comprobante', function () {
+    $orders = [];
+    foreach (['completa' => 20, 'a medias' => 5] as $name => $paid) {
+        $orders[$name] = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7, 'reset_count' => 1, 'courier_shipment' => true, 'current_total_price' => 20]);
+        DB::table('order_payments')->insert(['order_id' => $orders[$name]->id, 'method' => 'PAGOMOVIL', 'amount' => $paid, 'created_at' => now(), 'updated_at' => now()]);
+    }
+    expect(app(BusinessService::class)->closePreview(1))->toMatchArray(['to_new' => 1, 'to_cancel' => 1]);
+    cerrar222();
+    expect(marca222($orders['completa']))->toBe(['status' => 'Nuevo', 'agent_id' => null, 'reset_count' => 0])
+        ->and(historial222($orders['completa'], 'closing_reset'))->toContain('pagos anotados')->not->toContain('se cancela.')
+        ->and(marca222($orders['a medias'])['status'])->toBe('Cancelado');
+});
+
 it('.286: al pagar por adelantado se borra la marca «Día anterior»; si deja de estar pagado, vuelve la regla normal', function () {
     $order = PedidosBase::pedidoEn('Llamado 2', ['agent_id' => 7, 'reset_count' => 1]);
     $order->forceFill(['prepaid_at' => now()])->save();

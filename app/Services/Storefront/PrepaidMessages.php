@@ -254,7 +254,7 @@ class PrepaidMessages
     /** `.286`: la encomienda que cobró la vendedora («✅ Ya pagó» sin el pago móvil del formulario) y se quedó sin stock: también se le avisa. */
     private function sellerPaid(array &$out, bool $dryRun): void
     {
-        $orders = Order::with('status')->whereNotNull('prepaid_at')->where('created_at', '>=', now()->subDays(self::STOCK_DAYS))
+        $orders = \App\Services\Orders\DeliveryCase::wherePaidOrNoted(Order::with('status'))->where('created_at', '>=', now()->subDays(self::STOCK_DAYS))
             ->whereHas('status', fn ($q) => $q->where('description', OrderStatus::SIN_STOCK))
             ->whereNotExists(fn ($q) => $q->from('storefront_orders')->whereColumn('storefront_orders.order_id', 'orders.id')->where('payment', StorefrontOrder::PREPAID))
             ->whereNotIn('id', OrderActivityLog::where('action', self::NO_STOCK)->select('order_id'))->orderBy('id')->get();
@@ -353,7 +353,7 @@ class PrepaidMessages
                 $dryRun ?: $f->forceFill(['confirm_status' => 'skip'])->save();
                 continue;
             }
-            if ($order->prepaid_at) {
+            if ($order->prepaid_at || \App\Services\Orders\DeliveryCase::courierPaymentsCover($order)) { // también si solo falta su comprobante
                 $dryRun ?: $f->forceFill(['confirm_status' => 'seller'])->save(); // la vendedora ya le cobró
                 continue;
             }

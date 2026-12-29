@@ -310,7 +310,7 @@ describe('.173: la encomienda cobrada completa queda «Ya pagó» sola', functio
 
     it('con el total: «Ya pagó» (la agencia no cobra); si los pagos bajan, se le quita', function () {
         Sanctum::actingAs(rol173('Admin'));
-        [$order] = pedido173(ENCOMIENDA173);
+        [$order] = pedido173(ENCOMIENDA173 + ['payment_receipt' => 'payment_receipts/a.jpg']); // 28/12/2026: con su comprobante
 
         expect(pagar173($this, $order, 30)->assertOk()->json('message'))->toBeNull()
             ->and(Order::find($order)->prepaid_at)->toBeNull();

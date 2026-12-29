@@ -290,7 +290,7 @@ class RiderAppController extends Controller
                         // .168: si ya pagó por adelantado (formulario de la tienda), no se le muestran datos para cobrarle
                         // .244 (dinero-17): una cuenta desactivada ya no se da (la app no muestra el recuadro, ni su monto en Bs)
                     'prepaid' => $order?->prepaid_at !== null,
-                    'payment_account' => !$returning && !$order?->prepaid_at && $order?->paymentAccount?->is_active && $order->payments->contains('method', PaymentAccounts::METHOD)
+                    'payment_account' => !$returning && !$order?->prepaid_at && !$order?->payment_receipt_missing && $order?->paymentAccount?->is_active && $order->payments->contains('method', PaymentAccounts::METHOD)
                             ? PaymentAccounts::present($order->paymentAccount) + ['amount_bs' => PaymentAccountRules::orderBs($order->payments)]
                             : null,
                     ],
@@ -428,6 +428,12 @@ class RiderAppController extends Controller
     /** `.168`: al que pagó por adelantado (formulario de la tienda) no se le cobra al entregar. */
     private static function withPrepaid(?\App\Models\Order $order, bool $returning, ?string $next): ?string
     {
+        // Dueño, 28/12/2026: dice que está pagado y no hay comprobante: el repartidor pregunta antes
+        if (!$returning && $order?->payment_receipt_missing) {
+            return trim(($order->courier_shipment ? '⚠️ Todavía no la mandes: falta el comprobante del pago. Avísale a la vendedora. '
+                : '⚠️ Falta el comprobante del pago: pregúntale a la vendedora antes de cobrar. ') . ($next ?? ''));
+        }
+
         return !$returning && $order?->prepaid_at ? trim('✅ Ya pagó por adelantado: NO le cobres. ' . ($next ?? '')) : $next;
     }
 

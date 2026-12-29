@@ -43,8 +43,21 @@ final class PrepaidState
         return $box + ['refunded_usd' => UndeliveredRefunds::visibleTo($user) ? round((float) UndeliveredRefunds::live((int) $order->id)->sum('amount_usd'), 2) : 0.0];
     }
 
-    /** @return ?array{at: string, state: string, confirm_sent_at: ?string, source: string, location_missing?: bool} */
+    /** @return ?array{at: string, state: string, confirm_sent_at: ?string, source: string, location_missing?: bool, receipt_missing?: bool} */
     public static function of(Order $order): ?array
+    {
+        // Dueño, 28/12/2026: sin comprobante no dice «NO COBRAR», dice «Falta el comprobante» (también la encomienda que todavía no
+        // tiene la marca, con los pagos anotados completos)
+        $missing = $order->payment_receipt_missing;
+        $box = self::box($order);
+        if ($missing) {
+            $box ??= ['at' => null, 'state' => 'registered', 'confirm_sent_at' => null, 'source' => 'seller'];
+        }
+
+        return $box === null ? null : $box + ['receipt_missing' => $missing];
+    }
+
+    private static function box(Order $order): ?array
     {
         if (!$order->prepaid_at) {
             return null;

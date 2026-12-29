@@ -269,7 +269,7 @@ class Order extends Model
     }
     
     // Virtual attributes
-    protected $appends = ['ves_price', 'bcv_equivalence', 'change_payment_details', 'change_receipt', 'whatsapp_unread_count', 'is_store_open', 'payment_receipt_url', 'change_receipt_url'];
+    protected $appends = ['ves_price', 'bcv_equivalence', 'change_payment_details', 'change_receipt', 'whatsapp_unread_count', 'is_store_open', 'payment_receipt_url', 'change_receipt_url', 'payment_receipt_missing'];
 
     // 🔒 Enlaces firmados a los comprobantes (las rutas no piden sesión, pero sí esta firma; vencen en 12 h)
     public function getPaymentReceiptUrlAttribute()
@@ -277,6 +277,12 @@ class Order extends Model
         return $this->payment_receipt
             ? \Illuminate\Support\Facades\URL::temporarySignedRoute('receipts.order', now()->addHours(12), ['order' => $this->id])
             : null;
+    }
+
+    // Dueño, 28/12/2026: «Falta el comprobante» (dice que está pagado y no hay ninguna foto del pago)
+    public function getPaymentReceiptMissingAttribute(): bool
+    {
+        return \App\Services\Orders\DeliveryCase::receiptMissing($this);
     }
 
     public function getChangeReceiptUrlAttribute()

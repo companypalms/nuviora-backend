@@ -2,6 +2,7 @@
 
 namespace App\Services\Orders;
 
+use App\Constants\OrderStatus;
 use App\Models\Order;
 use App\Models\OrderActivityLog;
 use App\Models\StorefrontOrder;
@@ -76,14 +77,16 @@ final class DeliveryCase
 
     /**
      * Si los pagos que se registraron dejan la encomienda "Ya pagó" (true), se lo quitan (false) o no cambian nada (null).
+     * Dueño, 28/12/2026 («si ya pago debe aparecer en comprobante de pago de una vez en la orden, sino no ha pagado nada»): además de
+     * cubrir el total, tiene que haber un comprobante subido (no espera a que se apruebe).
      * Solo en encomiendas (dueño, 21/11: "sí, solo"); el pago por adelantado del formulario no se quita aquí (a domicilio y pasado a efectivo: syncFormPrepaid).
      */
-    public static function prepaidByPayments(bool $courier, bool $prepaid, bool $fromForm, float $paid, float $total): ?bool
+    public static function prepaidByPayments(bool $courier, bool $prepaid, bool $fromForm, float $paid, float $total, bool $hasReceipt = true): ?bool
     {
         if (!$courier || $fromForm) {
             return null;
         }
-        $covers = $total > 0 && $paid + 0.005 >= $total;
+        $covers = $hasReceipt && self::covers($paid, $total);
 
         return match (true) {
             $covers && !$prepaid => true,
@@ -92,21 +95,79 @@ final class DeliveryCase
         };
     }
 
-    /** Después de guardar los pagos de una orden: la encomienda cobrada completa queda "Ya pagó" (o deja de estarlo). */
+    private const FINISHED = [OrderStatus::ENTREGADO, OrderStatus::CANCELADO, OrderStatus::RECHAZADO];
+
+    private static function covers(float $paid, float $total): bool
+    {
+        return $total > 0 && $paid + 0.005 >= $total;
+    }
+
+    /** La encomienda con los pagos anotados que cubren el total, tenga o no el comprobante: el cierre no la cancela. */
+    public static function courierPaymentsCover(Order $order): bool
+    {
+        return $order->courier_shipment && !$order->is_return && !$order->is_exchange
+            && self::covers((float) ($order->relationLoaded('payments') ? $order->payments->sum('amount') : $order->payments()->sum('amount')),
+                (float) $order->current_total_price);
+    }
+
+    /**
+     * Lo mismo, en una consulta de pedidos: los «Ya pagó» y las encomiendas con los pagos anotados completos a las que les falta el
+     * comprobante. Para lo que no depende de que el pago esté comprobado: «Tu día», el aviso de «Sin Stock» y su cuenta de pago móvil.
+     */
+    public static function wherePaidOrNoted($query)
+    {
+        // sin nulos en la cuenta, para poder usarla también negada (PaymentAccounts)
+        return $query->where(fn ($q) => $q->whereNotNull('orders.prepaid_at')->orWhereRaw('(coalesce(orders.courier_shipment, 0) = 1'
+            . ' and coalesce(orders.is_return, 0) = 0 and coalesce(orders.is_exchange, 0) = 0 and coalesce(orders.current_total_price, 0) > 0'
+            . ' and (select coalesce(sum(op.amount), 0) from order_payments op where op.order_id = orders.id) + 0.005 >= coalesce(orders.current_total_price, 0))'));
+    }
+
+    /**
+     * Si tiene un comprobante del pago. En una encomienda vale también la foto que el cliente mandó al reenviar el formulario
+     * (solo está en la galería): la vendedora no la puede volver a subir, porque la misma foto no se guarda dos veces.
+     */
+    public static function hasReceipt(Order $order): bool
+    {
+        return (bool) $order->payment_receipt || ($order->courier_shipment
+            && ($order->relationLoaded('paymentReceipts') ? $order->paymentReceipts->isNotEmpty() : $order->paymentReceipts()->exists()));
+    }
+
+    /**
+     * «Falta el comprobante» (dueño, 28/12/2026): el pedido dice que está pagado (la marca «Ya pagó», o una encomienda con los pagos
+     * anotados completos) y no tiene ningún comprobante. Solo avisa, no frena. Va en cada pedido (Order::payment_receipt_missing): es la
+     * misma respuesta para el tablero, la ventana, el resumen de la agencia y la app. Terminado el pedido, ya no aplica.
+     */
+    public static function receiptMissing(Order $order): bool
+    {
+        // un pedido leído con pocas columnas (sin la del comprobante) no puede decir que falta
+        if (!array_key_exists('payment_receipt', $order->getAttributes()) || $order->payment_receipt || $order->is_return || $order->is_exchange
+            || (!$order->prepaid_at && !$order->courier_shipment)) {
+            return false;
+        }
+
+        return ($order->prepaid_at || self::courierPaymentsCover($order)) && !self::hasReceipt($order)
+            && !in_array($order->status?->description, self::FINISHED, true);
+    }
+
+    /** Después de guardar los pagos, o de subir o borrar un comprobante: la encomienda pagada completa queda "Ya pagó" (o deja de estarlo). */
     public static function syncPrepaid(Order $order, float $paid): ?bool
     {
         $fromForm = $order->prepaid_at !== null
             && StorefrontOrder::where('order_id', $order->id)->where('payment', StorefrontOrder::PREPAID)->exists();
         $change = self::prepaidByPayments((bool) $order->courier_shipment, $order->prepaid_at !== null, $fromForm, $paid,
-            (float) $order->current_total_price);
+            (float) $order->current_total_price, $order->courier_shipment && (self::hasReceipt($order)
+                // a uno ya terminado no se le quita la marca por falta de foto: cambiaría lo que cuentan las métricas
+                || ($order->prepaid_at && in_array($order->status?->description, self::FINISHED, true))));
         if ($change === null) {
             return null;
         }
         $order->forceFill(['prepaid_at' => $change ? now() : null])->save();
         OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'courier_prepaid',
-            'description' => $change
-                ? 'La encomienda quedó pagada completa: «✅ Ya pagó» (la agencia no cobra).'
-                : 'Los pagos ya no cubren el total de la encomienda: se quitó «Ya pagó».']);
+            'description' => match (true) {
+                $change => 'La encomienda quedó pagada completa y con su comprobante: «✅ Ya pagó» (la agencia no cobra).',
+                self::covers($paid, (float) $order->current_total_price) => 'La encomienda no tiene comprobante del pago: se quitó «Ya pagó».',
+                default => 'Los pagos ya no cubren el total de la encomienda: se quitó «Ya pagó».',
+            }]);
 
         return $change;
     }

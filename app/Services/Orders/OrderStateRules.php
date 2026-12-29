@@ -28,11 +28,13 @@ final class OrderStateRules
 {
     /**
      * El cierre de la jornada nunca lo cancela: ya se confirmó una vez, o ya pagó por adelantado (.286). Sirve con un Order o
-     * una fila, que tiene que traer received_at y prepaid_at.
+     * una fila, que tiene que traer received_at y prepaid_at. 28/12/2026: tampoco una encomienda con los pagos anotados completos a la
+     * que solo le falta el comprobante (con el Order, que trae courier_shipment y current_total_price).
      */
     public static function closingKeeps(object $order): bool
     {
-        return !empty($order->received_at) || !empty($order->prepaid_at);
+        return !empty($order->received_at) || !empty($order->prepaid_at)
+            || ($order instanceof Order && DeliveryCase::courierPaymentsCover($order));
     }
 
     /** El cierre de la jornada lo cancela: ya llegó así a otro cierre, nunca se confirmó y no ha pagado (closingKeeps). */

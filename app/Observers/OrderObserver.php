@@ -183,7 +183,7 @@ class OrderObserver
                 };
             } elseif ($key === 'reset_count' && (int) $newValue === 0) {
                 // .222: la borra OrderStateObserver cuando el pedido se confirma (pedidos-1) o ya pagó por adelantado (.286)
-                $descriptions[] = 'Se borró la marca «Día anterior»: ' . ($order->received_at ? 'el pedido ya se confirmó' : 'el cliente ya pagó por adelantado')
+                $descriptions[] = 'Se borró la marca «Día anterior»: ' . ($order->received_at ? 'el pedido ya se confirmó' : ($order->prepaid_at ? 'el cliente ya pagó por adelantado' : 'la encomienda tiene los pagos anotados completos'))
                     . ' y el cierre de la jornada no lo cancela.';
             } else {
                 $descriptions[] = "Actualizó '{$fieldName}' de '{$oldValue}' a '{$newValue}'";

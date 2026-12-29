@@ -139,6 +139,7 @@ class StaleSinStock
      *   primer día, o pagados hace más de STUCK_DAYS y todavía sin pasar a la agencia. El cierre ya no los cancela: sin esto
      *   darían vueltas sin que nadie lo sepa. Los que el cliente programó para otro día no salen, y los días cuentan desde la
      *   última fecha que pidió (order_postponements); «Reprogramado para hoy», solo si el último cierre lo pasó a mañana.
+     *   28/12/2026: también la encomienda con los pagos anotados completos a la que le falta el comprobante (el cierre tampoco la cancela).
      * - Si nadie comprobó su pago (PrepaidMessages::unchecked), lo dice: devolver un dinero que no entró sería peor.
      *
      * @return list<array{id: int, name: string, days: int, product: string, why: string}>
@@ -151,8 +152,8 @@ class StaleSinStock
         $ids = Status::whereIn('description', [OrderStatus::SIN_STOCK, OrderStatus::NUEVO, OrderStatus::REPROGRAMADO_HOY,
             OrderStatus::PENDIENTE_AGENCIA, 'Confirmado', ...BusinessService::RESET_AT_CLOSE])
             ->pluck('description', 'id');
-        $prepaid = Order::whereNotNull('prepaid_at')->whereIn('status_id', $ids->keys())->whereNotIn('id', $paid->pluck('id'))
-            ->get(['id', 'name', 'status_id', 'prepaid_at', 'received_at', 'scheduled_for']);
+        $prepaid = DeliveryCase::wherePaidOrNoted(Order::query())->whereIn('status_id', $ids->keys())->whereNotIn('id', $paid->pluck('id'))
+            ->withMax('payments', 'created_at')->get(['id', 'name', 'status_id', 'prepaid_at', 'received_at', 'scheduled_for', 'courier_shipment', 'current_total_price', 'payment_receipt', 'is_return', 'is_exchange']);
         // El cierre lo pasó a mañana y nadie lo cambió después: la fecha es la que puso ese cierre
         $moved = OrderActivityLog::whereIn('order_id', $prepaid->filter(fn (Order $o) => $ids[$o->status_id] === OrderStatus::REPROGRAMADO_HOY)->pluck('id'))
             ->where('action', 'closing_rescheduled')->orderBy('id')->get(['order_id', 'properties'])->keyBy('order_id')
@@ -161,7 +162,8 @@ class StaleSinStock
         foreach ($prepaid as $o) {
             $status = $ids[$o->status_id];
             if ($status !== OrderStatus::SIN_STOCK) {
-                $since = Carbon::instance($o->prepaid_at)->max(Carbon::parse($asked[$o->id] ?? $o->prepaid_at));
+                $paidAt = Carbon::parse($o->prepaid_at ?? $o->payments_max_created_at ?? now());
+                $since = $paidAt->copy()->max(Carbon::parse($asked[$o->id] ?? $paidAt));
                 if ($since->gt(now()->subDays(self::STUCK_DAYS)) || ($status === OrderStatus::REPROGRAMADO_HOY
                     && (empty($moved[$o->id]) || $o->scheduled_for?->format('Y-m-d H:i:s') !== $moved[$o->id]))) {
                     continue;
@@ -188,7 +190,7 @@ class StaleSinStock
             'name' => (string) $o->name,
             'days' => $days[$o->id],
             'product' => (string) ($products[$o->id] ?? ''),
-            'why' => $why[$o->id] . ($o->prepaid_at && PrepaidMessages::unchecked((int) $o->id) ? ' · Revisa su pago' : ''),
+            'why' => $why[$o->id] . ($o->payment_receipt_missing ? ' · Falta el comprobante' : '') . ($o->prepaid_at && PrepaidMessages::unchecked((int) $o->id) ? ' · Revisa su pago' : ''),
         ])->values()->all();
     }
 

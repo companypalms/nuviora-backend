@@ -19,7 +19,7 @@ beforeEach(function () {
     Schema::create('users', fn ($t) => [$t->id(), $t->unsignedBigInteger('role_id')->nullable(), $t->string('names')->nullable(), $t->timestamps()]);
     Schema::create('orders', fn ($t) => [$t->id(), $t->string('name')->nullable(), $t->unsignedBigInteger('status_id'), $t->unsignedBigInteger('agent_id')->nullable(),
         $t->timestamp('prepaid_at')->nullable(), $t->timestamp('received_at')->nullable(), $t->timestamp('scheduled_for')->nullable(), $t->boolean('is_return')->default(false), $t->boolean('is_exchange')->default(false),
-        $t->timestamp('cancelled_at')->nullable(), $t->timestamps()]);
+        $t->timestamp('cancelled_at')->nullable(), $t->boolean('courier_shipment')->nullable(), $t->decimal('current_total_price', 10, 2)->default(0), $t->string('payment_receipt')->nullable()->default('foto.jpg'), $t->timestamps()]);
     Schema::create('order_tracking_comprehensive_logs', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->unsignedBigInteger('from_status_id')->nullable(),
         $t->unsignedBigInteger('to_status_id'), $t->unsignedBigInteger('seller_id')->nullable(), $t->unsignedBigInteger('user_id')->nullable(),
         $t->boolean('was_unassigned')->default(false), $t->boolean('was_reassigned')->default(false), $t->unsignedBigInteger('previous_seller_id')->nullable(),

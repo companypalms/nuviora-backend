@@ -483,7 +483,8 @@ class StorefrontOrders
     /**
      * .242 (tienda-4; dueño, 14/12/2026): lo nuevo de un reenvío se guarda sin cambiar el pedido. La foto va solo a los
      * comprobantes del pedido (y se revisa como cualquiera): no llena orders.payment_receipt, el candado de «Entregado» (la agencia
-     * sigue subiendo su foto del cobro), ni registra el pago, ni pone «Ya pagó». La nota dice qué cambió y la vendedora la ve
+     * sigue subiendo su foto del cobro), ni registra el pago, ni pone «Ya pagó» (salvo en una encomienda con los pagos ya anotados
+     * completos por la vendedora: era lo único que le faltaba, 28/12/2026). La nota dice qué cambió y la vendedora la ve
      * arriba del pedido (changesOf). Nada a Meta ni a n8n, y no se revisa el stock. En un pedido a domicilio que en el reenvío
      * pagó por pago móvil, la nota le pide a la vendedora avisarle a la agencia que no cobre: a domicilio no hay «Ya pagó»
      * (dinero › regla 22) y, si registra el pago móvil, la agencia y el repartidor ven los datos para cobrarle.
@@ -504,6 +505,14 @@ class StorefrontOrders
             $row->forceFill(['file_sha256' => $receipt['sha']])->saveQuietly();
             AnalyzePaymentReceipt::forReceipt($row);
             $changes[] = self::RECEIPT_CHANGE;
+            if ($order->courier_shipment) {
+                rescue(function () use ($order) {
+                    $fresh = $order->fresh();
+                    if (\App\Services\Orders\DeliveryCase::syncPrepaid($fresh, (float) $fresh->payments()->sum('amount')) !== null) {
+                        event(new \App\Events\OrderUpdated($fresh->fresh('payments')));
+                    }
+                });
+            }
         }
         $minutes = (int) floor(abs($before->created_at->diffInMinutes(now())));
         $when = match (true) { $minutes < 1 => 'enseguida', $minutes === 1 => 'al minuto', default => "a los {$minutes} minutos" };

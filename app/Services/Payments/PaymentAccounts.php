@@ -262,7 +262,8 @@ class PaymentAccounts
     /** Las órdenes de esas cuentas que siguen abiertas y pagan por pago móvil (con o sin comprobante). */
     private function withPagoMovil(array $accountIds): Builder
     {
-        return Order::query()->whereIn('orders.payment_account_id', $accountIds)->whereNull('orders.prepaid_at')
+        // 28/12/2026: ni la encomienda con los pagos anotados completos a la que solo le falta el comprobante
+        return Order::query()->whereIn('orders.payment_account_id', $accountIds)->whereNot(fn ($q) => \App\Services\Orders\DeliveryCase::wherePaidOrNoted($q))
             ->whereHas('payments', fn ($q) => $q->where('method', self::METHOD))
             ->whereDoesntHave('status', fn ($q) => $q->whereIn('description', self::CLOSED));
     }
