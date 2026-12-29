@@ -35,9 +35,11 @@ class ReceiptCheckController extends Controller
     /** Las revisiones de los comprobantes de una orden (la pantalla las pide mientras están pendientes). */
     public function forOrder(Order $order)
     {
+        // Dueño, 28/12/2026: en un pedido solo en efectivo, la foto de otra moneda se ve en rojo y se puede aprobar
+        $wrong = ReceiptChecker::wrongCurrency($order)->pluck('id')->all();
         $checks = ReceiptCheck::where('order_id', $order->id)->with('reviewer:id,names,surnames')->get()
             ->each(fn (ReceiptCheck $c) => $c->setRelation('order', $order))
-            ->map(fn (ReceiptCheck $c) => $this->present($c));
+            ->map(fn (ReceiptCheck $c) => $this->present($c) + ['wrong_currency' => in_array($c->id, $wrong, true)]);
 
         return response()->json([
             'status' => true,
@@ -61,7 +63,7 @@ class ReceiptCheckController extends Controller
     {
         // La misma cola que cuenta el calendario del dueño (ApprovalQueues)
         $checks = app(ApprovalQueues::class)->receipts()
-            ->with(['order:id,name,status_id,agent_id,agency_id,current_total_price,is_return,is_exchange,prepaid_at', 'order.status:id,description',
+            ->with(['order:id,name,status_id,agent_id,agency_id,current_total_price,is_return,is_exchange,courier_shipment,prepaid_at', 'order.status:id,description',
                 'order.payments:id,order_id,method', 'order.agent:id,names', 'order.agency:id,names', 'receipt', 'reviewer:id,names,surnames'])
             ->get();
         $enforce = ReceiptChecker::mode() === 'enforce';
@@ -126,8 +128,9 @@ class ReceiptCheckController extends Controller
     private function approveLocked(Order $order, ReceiptCheck $check, array $data)
     {
         // Regla 106 (efectivo sin validar, dueño 17/12/2026): en un pedido pagado solo en efectivo (cashOnly) no se
-        // aprueba nada (no hace falta). Así nunca queda escrita una aprobación que después le sirva a un pago digital
-        if (ReceiptChecker::cashOnly($order)) {
+        // aprueba nada (no hace falta). Así nunca queda escrita una aprobación que después le sirva a un pago digital. Menos la
+        // foto que se ve de otra moneda (dueño, 28/12/2026), que frena: si la IA se equivocó, se aprueba (y se quita si cambian los pagos)
+        if (ReceiptChecker::cashOnly($order) && !ReceiptChecker::wrongCurrency($order)->contains('id', $check->id)) {
             return response()->json(['status' => false, 'message' => 'Es un pedido solo en efectivo: su comprobante no necesita aprobación.'], 422);
         }
         $check->setRelation('order', $order);

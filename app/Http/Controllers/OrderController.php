@@ -265,9 +265,10 @@ class OrderController extends Controller
         \App\Models\OrderUpdate::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'message' => $text]);
         \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => $checker::PAYMENTS_CHANGED, 'description' => $text,
             // (revisión) el último comprobante que tenía el pedido en este momento: la foto nueva tiene que ser posterior a él
-            // (hasFreshReceipt). Por número y no por hora: una foto subida en el mismo segundo, antes del cambio, no es nueva
+            // (hasFreshReceipt). Por número y no por hora: una foto subida en el mismo segundo, antes del cambio, no es nueva.
+            // Dueño, 28/12/2026: si solo se corrigió la moneda y la foto ya es de esa, vale la misma foto (lastReceiptAtChange)
             'properties' => ['before' => $checker::paymentLines($before), 'after' => $checker::paymentLines($after),
-                'last_receipt_id' => (int) $order->paymentReceipts()->max('id')]]);
+                'last_receipt_id' => $checker::lastReceiptAtChange($order, $before, $after)]]);
 
         $approved = \App\Models\ReceiptCheck::where('order_id', $order->id)->whereNotNull('reviewed_at')->with(['reviewer:id,names,surnames', 'receipt:id,original_name'])
             ->orderBy('id')->get();
@@ -869,7 +870,7 @@ class OrderController extends Controller
                 ], 422);
             }
             // Efectivo sin validar, regla 106 (revisión; dueño 17/12/2026: «sí debe pedir comprobante… la agencia debe montar el
-            // comprobante»): en un pedido pagado solo en efectivo (cashOnly) la revisión ya no frena, así que la foto
+            // comprobante»): en un pedido pagado solo en efectivo (cashOnly) la revisión solo frena la foto de otra moneda, así que la foto
             // tiene que ser nueva: subida después del último cambio de pagos (no vale la de la vendedora ni la del formulario)
             $cashOnly = \App\Services\Payments\ReceiptChecker::cashOnly($order);
             if ($cashOnly && !\App\Services\Payments\ReceiptChecker::hasFreshReceipt($order)) {
@@ -889,7 +890,7 @@ class OrderController extends Controller
             // calculado con los pagos de un segundo antes (un «Verificado» de $10 cuando el pedido ya dice $40). Con un comprobante
             // «Revisando» sin aprobar no: ese ya frena por sí solo, y comparar ahora le pondría el resultado de su lectura vieja
             // (la de antes de «Revisar otra vez») en lugar de esperar la nueva. Con uno «Sin revisar» (la IA falló) tampoco, por lo mismo. (revisión) Ni en un pedido solo en efectivo: ahí la
-            // revisión no decide nada (deliveryBlockMessage no lo frena) y comparar con otros pedidos es un costo en cada entrega
+            // revisión no usa ese resultado (la moneda se compara en deliveryBlockMessage, con los pagos de ahora) y comparar con otros pedidos es un costo en cada entrega
             if (!$cashOnly && !\App\Models\ReceiptCheck::where('order_id', $order->id)->whereIn('status', [\App\Models\ReceiptCheck::PENDING, \App\Models\ReceiptCheck::ERROR])->whereNull('reviewed_at')->exists()) {
                 app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($order);
             }
