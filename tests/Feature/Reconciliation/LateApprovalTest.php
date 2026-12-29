@@ -126,7 +126,7 @@ describe('aprobar a mano un comprobante de un día pasado (dinero-8)', function 
 
     it('un pedido que solo paga en efectivo no cambia la conciliación', function () use ($aprobar) {
         $day = diaCompleto244($this, '2026-12-10');
-        $check = tarde244('2026-12-10', 'fail', [['DOLARES_EFECTIVO', 10]], ['kind' => 'efectivo']);
+        $check = tarde244('2026-12-10', 'fail', [['DOLARES_EFECTIVO', 10]], ['kind' => 'efectivo', 'currency' => 'USD']);
         // efectivo sin validar (regla 106): en un pedido solo en efectivo ya no se aprueba (no hace falta)
         $aprobar($check)->assertStatus(422)->assertJsonPath('message', 'Es un pedido solo en efectivo: su comprobante no necesita aprobación.');
         expect($check->fresh()->reviewed_at)->toBeNull()

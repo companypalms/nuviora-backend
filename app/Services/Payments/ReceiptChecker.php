@@ -124,6 +124,7 @@ class ReceiptChecker
 
     /** Un comprobante recién subido que todavía se lee: «Intenta de nuevo en unos segundos». */
     private const FRESH_MINUTES = 3;
+    private const STILL_READING = 'Todavía se está revisando el comprobante. Intenta de nuevo en unos segundos.';
 
     /** Con dos lecturas de un dato de destino vale la mejor (que una coincida exacto con la empresa no es casualidad). */
     private const GRADE_RANK = ['different' => 0, 'unknown' => 1, 'near' => 2, 'exact' => 3];
@@ -156,6 +157,10 @@ class ReceiptChecker
      */
     public const CASH_NO_APPROVAL = ['DOLARES_EFECTIVO', 'BOLIVARES_EFECTIVO'];
     private const EUROS = 'EUROS_EFECTIVO';
+
+    /** Dueño, 28/12/2026 (la foto del efectivo, de la moneda anotada): el método de cada moneda que ve la IA, y su nombre. */
+    private const CASH_CURRENCY = ['USD' => 'DOLARES_EFECTIVO', 'VES' => 'BOLIVARES_EFECTIVO', 'EUR' => self::EUROS];
+    private const CURRENCY_NAME = ['DOLARES_EFECTIVO' => 'dólares', 'BOLIVARES_EFECTIVO' => 'bolívares', self::EUROS => 'euros'];
 
     /**
      * Regla 106: el pedido está pagado solo en efectivo (al menos un pago y ninguno de otro método, escrito exacto): dólares,
@@ -214,17 +219,145 @@ class ReceiptChecker
      */
     public static function hasFreshReceipt(Order $order): bool
     {
+        return self::freshReceipts($order)->exists();
+    }
+
+    /** Las fotos nuevas del pedido (ver hasFreshReceipt): solo esas cuentan para entregar un pedido solo en efectivo. */
+    private static function freshReceipts(Order $order): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
         $receipts = $order->paymentReceipts()->whereNotIn('id', StorefrontOrders::resentReceiptIds($order));
         // (revisión) la nota del último cambio guarda el último comprobante que tenía el pedido: la foto nueva es una posterior
         // (por número, no por hora: una subida en el mismo segundo, pero antes del cambio, no cuenta)
         $last = OrderActivityLog::where('order_id', $order->id)->where('action', self::PAYMENTS_CHANGED)->orderByDesc('id')->first();
         if ($last && array_key_exists('last_receipt_id', (array) $last->properties)) {
-            return $receipts->where('id', '>', (int) $last->properties['last_receipt_id'])->exists();
+            return $receipts->where('id', '>', (int) $last->properties['last_receipt_id']);
         }
         // sin esa nota (pagos guardados antes de esta versión), por hora: estrictamente después (la del mismo segundo no cuenta)
         $since = self::lastPaymentChange($order);
 
-        return $receipts->when($since, fn ($q) => $q->where('created_at', '>', $since))->exists();
+        return $receipts->when($since, fn ($q) => $q->where('created_at', '>', $since));
+    }
+
+    /**
+     * Dueño, 28/12/2026: el último comprobante que ya no cuenta como foto nueva, para la nota de un cambio de pagos (`last_receipt_id`).
+     * Lo normal: el último que tiene el pedido (hace falta otra foto). La excepción: si solo se corrigió la moneda del efectivo, por
+     * el mismo monto, queda una sola moneda y una foto que ya era nueva la muestra con seguridad, esa foto sigue valiendo y no se le
+     * pide otra a la agencia. $before: los pagos de antes, con su hora (los de la base ya son los nuevos).
+     */
+    public static function lastReceiptAtChange(Order $order, Collection $before, Collection $after): int
+    {
+        $max = (int) $order->paymentReceipts()->max('id');
+        $amounts = fn (Collection $list) => $list->map(fn ($p) => number_format((float) data_get($p, 'amount'), 2, '.', ''))->sort()->values()->all();
+        $methods = $after->map(fn ($p) => data_get($p, 'method'));
+        if (!self::allCash($before->map(fn ($p) => data_get($p, 'method'))) || !self::allCash($methods) || $methods->unique()->count() > 1 || $amounts($before) !== $amounts($after)) {
+            return $max;
+        }
+        $last = OrderActivityLog::where('order_id', $order->id)->where('action', self::PAYMENTS_CHANGED)->orderByDesc('id')->first();
+        $since = $last?->created_at ?? $before->max('created_at');
+        $limit = $last && array_key_exists('last_receipt_id', (array) $last->properties) ? (int) $last->properties['last_receipt_id']
+            : ($since ? (int) $order->paymentReceipts()->where('created_at', '<=', $since)->max('id') : $max);
+        $good = $order->paymentReceipts()->whereNotIn('id', StorefrontOrders::resentReceiptIds($order))->where('id', '>', $limit)->with('check')->get()
+            ->contains(fn ($r) => $r->check && self::sureOfCurrency($r->check) && $methods->contains(self::CASH_CURRENCY[$r->check->currency]));
+
+        return $good ? $limit : $max;
+    }
+
+    // --- La foto del efectivo, de la moneda anotada (dueño, 28/12/2026) ---
+
+    /** Todos los pagos son en efectivo (al menos uno), en la moneda que sea. */
+    private static function allCash(Collection $methods): bool
+    {
+        return $methods->isNotEmpty() && $methods->every(fn ($m) => in_array($m, self::CASH_CURRENCY, true));
+    }
+
+    /** La IA vio billetes y está segura de lo que ve. */
+    private static function sureOfCurrency(ReceiptCheck $check): bool
+    {
+        return $check->kind === 'efectivo' && isset(self::CASH_CURRENCY[$check->currency]) && ($check->extracted['confianza'] ?? null) === 'alta';
+    }
+
+    /**
+     * Las fotos que frenan un pedido solo en efectivo por ser de otra moneda (dueño, 28/12/2026). Con los pagos de ahora y las fotos
+     * nuevas; de lo guardado solo se usa lo que leyó la IA, no el estado. Solo lo claro: ninguna si hay una foto nueva de la moneda
+     * anotada (aunque no se vea perfecta) o una aprobada a mano, ni si alguna no se pudo leer (IA apagada, caída o atrasada).
+     */
+    public static function wrongCurrency(Order $order): Collection
+    {
+        if ($order->is_return || $order->is_exchange || $order->courier_shipment) {
+            return collect();
+        }
+        $methods = $order->payments()->pluck('method');
+
+        return self::allCash($methods) ? self::wrongAmong(self::cashPhotos($order), $methods) : collect();
+    }
+
+    /**
+     * Las fotos que se comparan: las nuevas; en los euros de un repartidor propio (no es cashOnly: «Entregado» no le exige una foto
+     * nueva), todas. Una encomienda no se compara: ya no se paga en efectivo, y las viejas salen como antes (no se les puede corregir).
+     */
+    private static function cashPhotos(Order $order): Collection
+    {
+        return (self::cashOnly($order) ? self::freshReceipts($order) : $order->paymentReceipts())->with('check')->get();
+    }
+
+    private static function wrongAmong(Collection $receipts, Collection $methods): Collection
+    {
+        $checks = $receipts->pluck('check');
+        if (self::goodPhoto($checks->filter(), $methods) || $checks->contains(fn ($c) => !$c || $c->kind === null)) {
+            return collect();
+        }
+
+        return $checks->filter(fn ($c) => self::sureOfCurrency($c))->values();
+    }
+
+    /** Alguna es de una moneda anotada, o la aprobó administración. */
+    private static function goodPhoto(Collection $checks, Collection $methods): bool
+    {
+        return $checks->contains(fn ($c) => $c->isApproved()
+            || ($c->kind === 'efectivo' && $methods->contains(self::CASH_CURRENCY[$c->currency] ?? '-')));
+    }
+
+    /** Por qué no se entrega un pedido solo en efectivo: la foto es de otra moneda, o todavía se está leyendo (como mucho 3 minutos). */
+    private static function cashBlockMessage(Order $order, ?string $role): ?string
+    {
+        if (self::mode() !== 'enforce' || $order->courier_shipment || $order->status?->description === 'Entregado') {
+            return null;
+        }
+        $methods = $order->payments()->pluck('method');
+        if (!self::allCash($methods)) {
+            return null;
+        }
+        $receipts = self::cashPhotos($order);
+        $checks = $receipts->pluck('check')->filter();
+        if (self::goodPhoto($checks, $methods)) {
+            return null;
+        }
+        if ($checks->contains(fn ($c) => self::justUploaded($c))) {
+            return self::STILL_READING;
+        }
+        $wrong = self::wrongAmong($receipts, $methods)->first();
+        if (!$wrong) {
+            return null;
+        }
+        $seen = self::CURRENCY_NAME[self::CASH_CURRENCY[$wrong->currency]];
+
+        // ya subieron otra después, pero la IA no ve de qué moneda es
+        if ($checks->contains(fn ($c) => $c->id > $wrong->id && !self::sureOfCurrency($c))) {
+            return "Hay una foto de {$seen} y en la otra no se ve bien de qué moneda es. " . ($role === 'Repartidor'
+                ? 'Sube una más clara o pide a administración que apruebe la primera.'
+                : "Borra la de {$seen}, sube una más clara o pide a administración que la apruebe.");
+        }
+
+        return "La foto es de {$seen} y el pago dice " . $methods->unique()->map(fn ($m) => self::CURRENCY_NAME[$m])->implode(' y ') . '. ' . match (true) {
+            $role === 'Vendedor' => "Si el cliente pagó en {$seen}, corrige el pago: con el mismo monto, vale la misma foto. Si no, pide la foto correcta.",
+            $role === null, in_array($role, ['Admin', 'Gerente', 'Master'], true) => 'Corrige el pago, pide la foto correcta o, si la foto está bien, apruébala.',
+            default => 'Sube la foto correcta o pídele a la vendedora que corrija el pago. Si la foto está bien, pide a administración que la apruebe.',
+        };
+    }
+
+    private static function justUploaded(ReceiptCheck $check): bool
+    {
+        return $check->status === ReceiptCheck::PENDING && !$check->isApproved() && $check->created_at > now()->subMinutes(self::FRESH_MINUTES);
     }
 
     /**
@@ -752,10 +885,11 @@ class ReceiptChecker
             return $hold;
         }
         // Regla 106 (efectivo sin validar, dueño 17/12/2026): en un pedido pagado solo en efectivo (cashOnly) lo que
-        // diga la revisión no frena, en ningún modo (lo que debe la agencia sale de los pagos anotados, no de la foto). La foto
-        // sigue siendo obligatoria y tiene que ser nueva: eso lo pide «Entregado» (OrderController, hasFreshReceipt)
+        // diga la revisión no frena (lo que debe la agencia sale de los pagos anotados, no de la foto). La foto sigue siendo
+        // obligatoria y tiene que ser nueva: eso lo pide «Entregado» (OrderController, hasFreshReceipt). Lo único que frena desde
+        // el 28/12/2026 (dueño), en «enforce»: que la foto sea claramente de otra moneda
         if (self::cashOnly($order)) {
-            return null;
+            return self::cashBlockMessage($order, $role);
         }
         if (self::mode() !== 'enforce') {
             return null;
@@ -763,9 +897,8 @@ class ReceiptChecker
         $receipts = $order->paymentReceipts()->with('check')->get();
         $checks = $receipts->pluck('check')->filter();
 
-        $fresh = $checks->first(fn ($c) => $c->status === ReceiptCheck::PENDING && !$c->isApproved() && $c->created_at > now()->subMinutes(self::FRESH_MINUTES));
-        if ($fresh) {
-            return 'Todavía se está revisando el comprobante. Intenta de nuevo en unos segundos.';
+        if ($checks->contains(fn ($c) => self::justUploaded($c))) {
+            return self::STILL_READING;
         }
 
         // Revisión de la .234 (15/12/2026): el repartidor no puede borrar un comprobante (RestrictLimitedRoles), y una foto
@@ -830,6 +963,11 @@ class ReceiptChecker
             }
 
             return 'No se puede entregar: el comprobante todavía se está revisando. Espera unos minutos o pide a administración que lo apruebe.';
+        }
+
+        // Dueño, 28/12/2026: la foto de otra moneda, también en los euros en efectivo de un repartidor propio (no son cashOnly)
+        if ($wrong = self::cashBlockMessage($order, $role)) {
+            return $wrong;
         }
 
         // Cada método digital tiene que tener al menos un comprobante de ese tipo (o uno aprobado a mano, ver
@@ -929,6 +1067,14 @@ class ReceiptChecker
         }
         if ($check->status === ReceiptCheck::WARNING && self::blockingDoubt($check)) {
             return true;
+        }
+
+        // Dueño, 28/12/2026: la foto de otra moneda en los euros de un repartidor propio (como deliveryBlockMessage)
+        if (self::sureOfCurrency($check)) {
+            // con todas sus fotos: si otra es de la moneda anotada, no frena
+            if ($order && self::allCash($order->payments->pluck('method')) && self::wrongCurrency($order)->contains('id', $check->id)) {
+                return true;
+            }
         }
 
         return self::unclear($check) || collect($check->issues ?? [])
