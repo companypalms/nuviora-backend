@@ -29,6 +29,7 @@ use App\Notifications\OrderNoveltyResolvedNotification;
 use App\Notifications\OrderScheduledNotification;
 use App\Constants\OrderStatus;
 use App\Services\Orders\ChangeRules;
+use App\Services\Inventory\OrderAvailability;
 use App\Services\Orders\OrderRelocation;
 use App\Services\Orders\Cancellations;
 use App\Services\Orders\CancelledLock;
@@ -1395,7 +1396,7 @@ class OrderController extends Controller
      */
     private function variantAvailability(Order $order, array $variantIds): array
     {
-        $warehouseIds = $this->availabilityWarehouses($order);
+        $warehouseIds = app(OrderAvailability::class)->warehouses($order);
         if ($warehouseIds === [] || $variantIds === []) {
             return [];
         }
@@ -1403,35 +1404,18 @@ class OrderController extends Controller
         return \App\Services\Inventory\CityStock::bestByVariant($warehouseIds, $variantIds);
     }
 
-    /** Almacenes donde se mira el stock de una orden: el de su agencia y, si todavía puede cambiar, los de su ciudad. */
-    private function availabilityWarehouses(Order $order): array
-    {
-        $warehouseIds = array_filter([$order->resolveStockWarehouseId()]);
-        if (!$order->agency_locked && !$order->isStockDeducted()) {
-            $city = app(\App\Services\Agencies\AgencyRouter::class)->cityFor($order);
-            if ($city) {
-                $cityWarehouses = app(\App\Services\Inventory\CityStock::class)->warehousesByCity($city->id)[$city->id] ?? [];
-                $warehouseIds = array_values(array_unique(array_merge($warehouseIds, $cityWarehouses)));
-            }
-        }
-
-        return $warehouseIds;
-    }
-
     /**
      * Upsell (Fran, 2026-10-02): no se puede agregar un producto, ni una talla, que no hay para esta orden.
-     * Lo que la orden ya lleva de eso y todavía no salió del almacén también tiene que alcanzar.
+     * Lo que la orden ya lleva de eso y todavía no salió del almacén también tiene que alcanzar. $raising: se le sube la
+     * cantidad a uno que ya está (29/12/2026: eso no se revisaba y dejaba el almacén en negativo).
      */
-    private function upsellStockProblem(Order $order, Product $product, ?ProductVariant $variant, int $quantity): ?string
+    private function upsellStockProblem(Order $order, Product $product, ?ProductVariant $variant, int $quantity, bool $raising = false): ?string
     {
-        $warehouseIds = $this->availabilityWarehouses($order);
+        $warehouseIds = app(OrderAvailability::class)->warehouses($order);
         if ($warehouseIds === []) {
             return null; // orden sin agencia ni ciudad con agencias: no hay dónde mirar (queda en "Sin Stock" si falta)
         }
-        $already = $order->isStockDeducted() ? 0 : (int) $order->products()
-            ->where('product_id', $product->id)
-            ->when($variant, fn ($q) => $q->where('variant_id', $variant->id))
-            ->sum('quantity');
+        $already = app(OrderAvailability::class)->already($order, (int) $product->id, $variant ? (int) $variant->id : null);
         $name = $product->showable_name ?: $product->title;
 
         if ($variant) {
@@ -1445,6 +1429,11 @@ class OrderController extends Controller
             return null;
         }
         $free = max(0, $have - $already);
+        if ($raising) {
+            return $free > 0
+                ? "De {$what} solo queda" . ($free === 1 ? '' : 'n') . " {$free} más para este pedido: no alcanza para subirle {$quantity}."
+                : "No hay más de {$what} para este pedido: no se le puede subir la cantidad.";
+        }
 
         return $free > 0
             ? "De {$what} solo queda" . ($free === 1 ? '' : 'n') . " {$free} para este pedido: no alcanza para {$quantity}."
@@ -2439,6 +2428,7 @@ class OrderController extends Controller
     {
         $request->validate([
             'agency_id' => 'required|integer',
+            'force_stock' => 'nullable|boolean',
         ]);
 
         // .149: la misma regla que "Cambiar ciudad o agencia" (antes cualquier vendedora con acceso al pedido)
@@ -2498,6 +2488,20 @@ class OrderController extends Controller
         $order->agency_id    = $agencyUser?->id;
         $order->warehouse_id = $warehouse?->id;
         $order->agency_locked = true; // elegida a mano: el reparto automático no la cambia
+        // 29/12/2026: el mismo freno de "Cambiar ciudad o agencia" (OrderRelocation::move): no queda apartando donde no hay
+        $inSinStock = $order->status?->description === OrderStatus::SIN_STOCK;
+        $missing = $order->isDirty(['agency_id', 'warehouse_id']) || !$inSinStock
+            ? app(OrderAvailability::class)->missingAfterMove($order, $inSinStock ? OrderStatus::SIN_STOCK : OrderStatus::ASIGNAR_A_AGENCIA) : [];
+        if ($missing !== []) {
+            $short = OrderRelocation::shortMessage($agencyUser?->names ?? $warehouse->name, $missing);
+            $isOwner = Auth::user()->role?->description === 'Admin';
+            if (!$isOwner || !$request->boolean('force_stock')) {
+                return response()->json(['status' => false, 'no_stock' => $isOwner,
+                    'message' => $short . ($isOwner ? ' Si lo pasas igual, su inventario queda en negativo.' : ' Elige otra agencia.')], 422);
+            }
+            \App\Models\OrderActivityLog::create(['order_id' => $order->id, 'user_id' => Auth::id(), 'action' => 'agency_routing',
+                'description' => "{$short} El dueño lo pasó igual: su inventario queda en negativo."]);
+        }
         if ($forced) {
             \App\Models\OrderActivityLog::create([
                 'order_id' => $order->id,
@@ -2568,13 +2572,10 @@ class OrderController extends Controller
         $request->validate(['product_id' => 'required|exists:products,id']);
         $product = Product::findOrFail($request->product_id);
         $variants = $product->variants()->where('is_active', true)->orderBy('id')->get();
-        $warehouseIds = $this->availabilityWarehouses($order);
+        $warehouseIds = app(OrderAvailability::class)->warehouses($order);
         $checked = $warehouseIds !== [] && !($order->is_return || $order->is_exchange);
 
-        $already = fn (?int $variantId) => $order->isStockDeducted() ? 0 : (int) $order->products()
-            ->where('product_id', $product->id)
-            ->when($variantId, fn ($q) => $q->where('variant_id', $variantId))
-            ->sum('quantity');
+        $already = fn (?int $variantId) => app(OrderAvailability::class)->already($order, (int) $product->id, $variantId);
         $byVariant = $checked ? $this->variantAvailability($order, $variants->pluck('id')->all()) : [];
         $productStock = $checked && $variants->isEmpty()
             ? (int) \App\Models\Inventory::whereIn('warehouse_id', $warehouseIds)->where('product_id', $product->id)->get()->max('useful_stock')
@@ -2908,6 +2909,14 @@ class OrderController extends Controller
             }
         }
         
+        // 29/12/2026 (dueño): subir la cantidad se revisa igual que agregar un producto, también al Admin (con talla nueva, arriba).
+        // En un cambio o una devolución no, como al agregar
+        if (!$newVariant && (int) $newQuantity > (int) $oldQuantity && !($order->is_return || $order->is_exchange) && ($product = Product::find($item->product_id))
+            && ($problem = $this->upsellStockProblem($order, $product, $item->variant_id ? ProductVariant::find($item->variant_id) : null,
+                (int) $newQuantity - (int) $oldQuantity, true))) {
+            return response()->json(['status' => false, 'message' => $problem], 422);
+        }
+
         if ($oldQuantity == $newQuantity && $oldPrice == $newPrice && !$newVariant) {
              return response()->json([
                 'status' => true,
@@ -4001,6 +4010,8 @@ class OrderController extends Controller
             'city_id' => 'required|integer',
             'agency_id' => 'nullable|integer',
             'force' => 'nullable|boolean',
+            'force_stock' => 'nullable|boolean', // el Admin lo pasa aunque la agencia no lo tenga
+            'send' => 'nullable|boolean', // enseguida pasa a "Asignar a agencia" (el tablero)
         ]);
         $order->loadMissing('status', 'client');
         $status = $order->status?->description;
@@ -4019,11 +4030,13 @@ class OrderController extends Controller
 
         try {
             [$order, $message] = app(OrderRelocation::class)->move($order, Auth::user(), (int) $data['city_id'],
-                isset($data['agency_id']) ? (int) $data['agency_id'] : null, (bool) ($data['force'] ?? false));
+                isset($data['agency_id']) ? (int) $data['agency_id'] : null, (bool) ($data['force'] ?? false),
+                (bool) ($data['force_stock'] ?? false), (bool) ($data['send'] ?? false));
         } catch (\Illuminate\Validation\ValidationException $e) {
             $errors = $e->errors();
 
-            return response()->json(['status' => false, 'message' => collect($errors)->flatten()->first(), 'full' => isset($errors['full'])], 422);
+            return response()->json(['status' => false, 'message' => collect($errors)->flatten()->first(), 'full' => isset($errors['full']),
+                'no_stock' => isset($errors['stock'])], 422);
         }
 
         $fresh = $this->hideAgentFromAgency($order->fresh(['status', 'agency', 'warehouse', 'deliverer', 'city', 'agent', 'client']));

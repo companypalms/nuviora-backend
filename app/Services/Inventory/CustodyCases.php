@@ -1091,6 +1091,23 @@ class CustodyCases
         ];
     }
 
+    /** Las piezas «Por devolver» de ese pedido en ese almacén que puede volver a usar. */
+    private function reclaimCases(Order $order, int $warehouseId, int $productId)
+    {
+        return CustodyCase::where('order_id', $order->id)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
+            ->where('kind', 'return')->whereIn('status', self::OPEN)
+            // Revisión de la P1S2 (trampa 1, GRAVE): la que llegó dañada y espera al dueño está en revisión, pero no se usa: el
+            // pedido toma otra del estante, como siempre. Si no, la dañada salía a la venta y el dueño ya no la podía decidir
+            ->when(self::p1s2Ready(), fn ($q) => $q->whereNull('damaged_at'));
+    }
+
+    /** Cuántas de ellas (de una talla, o de todas): OrderAvailability::missingAt. */
+    public function reclaimable(Order $order, int $warehouseId, int $productId, ?int $variantId = null): int
+    {
+        return (int) $this->reclaimCases($order, $warehouseId, $productId)
+            ->when($variantId, fn ($q) => $q->where('variant_id', $variantId))->get()->sum(fn (CustodyCase $c) => max(0, $c->remaining()));
+    }
+
     /**
      * El pedido vuelve a salir: usa su misma pieza por devolver (vuelve a la venta y enseguida sale). Devuelve cuántas.
      *
@@ -1101,11 +1118,7 @@ class CustodyCases
      */
     public function reclaim(Order $order, int $warehouseId, int $productId, ?int $variantId, int $qty): int
     {
-        $cases = CustodyCase::where('order_id', $order->id)->where('warehouse_id', $warehouseId)->where('product_id', $productId)
-            ->where('kind', 'return')->whereIn('status', self::OPEN)
-            // Revisión de la P1S2 (trampa 1, GRAVE): la que llegó dañada y espera al dueño está en revisión, pero no se usa: el
-            // pedido toma otra del estante, como siempre. Si no, la dañada salía a la venta y el dueño ya no la podía decidir
-            ->when(self::p1s2Ready(), fn ($q) => $q->whereNull('damaged_at'))
+        $cases = $this->reclaimCases($order, $warehouseId, $productId)
             ->when($variantId, fn ($q) => $q->where('variant_id', $variantId), fn ($q) => $q->whereNull('variant_id'))
             ->orderBy('id')->get();
         $done = 0;

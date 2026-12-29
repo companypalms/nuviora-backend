@@ -52,9 +52,7 @@ class OrderStock
         $status = Status::whereKey($order->status_id)->value('description');
         $held = $this->held($order);
 
-        // .201: desde el punto cero, "Programado para otro día" tampoco guarda la pieza (HoldRelease::NO_HOLD)
-        if ($order->is_return || in_array($status, OrderStatus::RETURN_STATUSES, true)
-            || (in_array($status, HoldRelease::NO_HOLD, true) && PuntoCero::done())) {
+        if ($this->releases($order, $status)) {
             $target = collect();
         } elseif (in_array($status, OrderStatus::DEDUCTION_STATUSES, true) || $held->isNotEmpty()) {
             $target = $this->target($order, $status, $held);
@@ -512,6 +510,16 @@ class OrderStock
             ->where(fn ($q) => $q->where(fn ($w) => $w->whereNotNull('departed_at')->whereNotNull('rider_id')->whereIn('status', LogisticsStatus::WITH_RIDER))
                 // §14: mientras se busca reemplazo, el paquete sigue con el rider que tuvo la incidencia
                 ->orWhere(fn ($w) => $w->whereNotNull('pickup_rider_id')->whereNotIn('status', LogisticsStatus::FINISHED)));
+    }
+
+    /**
+     * En ese estado la orden no guarda ninguna pieza (la suelta si la tenía). .201: desde el punto cero, "Programado para otro
+     * día" tampoco (HoldRelease::NO_HOLD).
+     */
+    public function releases(Order $order, ?string $status): bool
+    {
+        return $order->is_return || in_array($status, OrderStatus::RETURN_STATUSES, true)
+            || (in_array($status, HoldRelease::NO_HOLD, true) && PuntoCero::done());
     }
 
     /**

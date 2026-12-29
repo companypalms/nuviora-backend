@@ -41,12 +41,12 @@ class ProductController extends Controller
         if ($request->query('paginate') === 'false') {
             return response()->json([
                 'status' => true,
-                'data'   => $this->withAvailable($query->get())
+                'data'   => $this->forOrder($this->withAvailable($query->get()), $request)
             ]);
         }
 
         $paginated = $query->paginate($request->get('per_page', 20));
-        $this->withAvailable($paginated->getCollection());
+        $this->forOrder($this->withAvailable($paginated->getCollection()), $request);
 
         return response()->json([
             'status' => true,
@@ -73,6 +73,24 @@ class ProductController extends Controller
             ->get()->groupBy('product_id');
 
         return $products->each(fn (Product $p) => $p->setAttribute('available_now', (int) ($rows->get($p->id)?->sum('useful_stock') ?? 0)));
+    }
+
+    /**
+     * 29/12/2026 (dueño, #58996: «aparece que hay 30 y pico libres, pero no deja asignarlo»): buscando dentro de un pedido (?order_id=),
+     * lo que hay para ESE pedido (available_here), con la misma cuenta que decide al agregarlo. null = no se sabe, no se mira (un
+     * cambio) o no lo puede ver: el pedido no es suyo, o la agencia lo tiene por contar (Blind). Sin decir de qué agencia es.
+     */
+    private function forOrder(\Illuminate\Support\Collection $products, Request $request): \Illuminate\Support\Collection
+    {
+        if (!$request->filled('order_id')) {
+            return $products;
+        }
+        $order = \App\Models\Order::with('status:id,description')->find((int) $request->query('order_id'));
+        $here = $order && \App\Services\Orders\OrderAccess::can($request->user(), $order)
+            ? app(\App\Services\Inventory\OrderAvailability::class)->forProducts($order, $products->pluck('id')->all()) : null;
+        $blind = \App\Services\Inventory\Blind::forViewer($request->user());
+
+        return $products->each(fn (Product $p) => $p->setAttribute('available_here', in_array((int) $p->id, $blind, true) ? null : ($here[$p->id] ?? null)));
     }
 
     /** `.153`: los líderes de editores activos (cada uno es un grupo), para elegir el grupo de un producto. */
