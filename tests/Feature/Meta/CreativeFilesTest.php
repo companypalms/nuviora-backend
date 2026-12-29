@@ -1655,6 +1655,20 @@ describe('Las entregas con archivo', function () {
                                 expect(PieceWatch::judged())->toMatchArray(['ai' => 0, 'purpose' => 0, 'compare' => 1]);
                             });
 
+                            it('para quien no conoce el problema: mostrarlo tarde cumple y avisa; no mostrarlo nunca no cumple, y sale una sola vez', function () {
+                                DB::table('creative_batches')->where('id', 1)->update(['kind' => 'top_funnel']);
+                                [$a, $b] = [($this->send)(21), ($this->send)(22)];
+                                ($this->pick)(21, null);
+                                $this->points = ['tarda_problema' => 'no'];
+                                expect(($this->purpose)($a->id)->ai_purpose)->toBe('yes')
+                                    ->and(($this->alert)('tarda_problema'))->origin->toBe('compare')->level->toBe('amber')->shown_to->toBe('leader')
+                                    ->and(json_encode(($this->watch)(), JSON_UNESCAPED_UNICODE))->not->toContain('Tarda en mostrar'); // el editor no lo ve
+                                ($this->pick)(22, null);
+                                $this->points = ['tarda_problema' => 'no', 'muestra_problema' => 'no'];
+                                $c = ($this->purpose)($b->id);
+                                expect($c->ai_purpose)->toBe('no')->and(CreativePieceAlert::where('check_id', $c->id)->pluck('code')->all())->toContain('no_cumple')->not->toContain('tarda_problema');
+                            });
+
                             it('sin subtítulos, como la referencia: no sale; y los dos grupos dicen «Bien»', function () {
                                 $this->subs = false;
                                 [$a, $b] = [($this->send)(21), ($this->send)(22)];

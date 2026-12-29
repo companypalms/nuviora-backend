@@ -34,6 +34,7 @@ final class PieceAlertCatalog
         'cambio_de_mas' => ['point' => 'orden', 'by' => 'measured', 'level' => 'amber', 'text' => 'Cambió algo que tenía que quedar igual', 'do' => 'Compáralo con el original.'],
         'hook_distinto_ref' => ['point' => 'hook', 'by' => 'ai', 'level' => 'amber', 'text' => 'El hook no se parece al de la referencia', 'do' => 'Míralos juntos.'],
         'hook_no_conecta' => ['point' => 'hook', 'by' => 'compare', 'level' => 'amber', 'text' => 'El hook puede no conectar con lo que sigue', 'do' => 'Mira seguidos los primeros 6 segundos.'],
+        'tarda_problema' => ['point' => 'orden', 'by' => 'compare', 'level' => 'amber', 'text' => 'Tarda en mostrar el problema', 'do' => 'Mira el principio: si no engancha, muestra antes el problema.'],
         'otro_orden' => ['point' => 'orden', 'by' => 'compare', 'level' => 'amber', 'text' => 'Las escenas no van en el orden de la referencia', 'do' => 'Míralos juntos: lo que ya funcionó se copia igual.'],
         'dice_otra_cosa' => ['point' => 'orden', 'by' => 'compare', 'level' => 'amber', 'text' => 'Lo que se dice se aparta de la referencia', 'do' => 'Óyelos juntos: lo que ya funcionó se copia igual.'],
         'dura_distinto' => ['point' => 'orden', 'by' => 'compare', 'level' => 'amber', 'text' => 'Dura {n} segundos, y la referencia, {ref}', 'do' => 'Acércalo a lo que dura la referencia.'],
@@ -69,7 +70,7 @@ final class PieceAlertCatalog
         'producto_distinto' => 'El producto es otro', 'logo_ajeno' => 'Logo de otro', 'texto_ajeno' => 'Texto que no es nuestro', 'voz_ajena' => 'La voz no es nuestra', 'monto' => 'Un monto de dinero', 'falta_aida' => 'Falta una parte de AIDA',
         'archivo_mal' => 'El archivo está mal', 'toma_larga' => 'Toma larga', 'hueco_voz' => 'Espacio sin voz', 'sin_voz' => 'Sin voz', 'pantalla_parada' => 'Pantalla negra o quieta', 'sin_musica' => 'Sin música',
         'voz_tapada' => 'La música tapa la voz', 'lo_que_no_es' => 'Dice lo que NO es', 'sin_subtitulos' => 'Faltan subtítulos', 'subtitulo_mal' => 'Subtítulo con error', 'hook_sin_cambio' => 'El hook no cambió',
-        'cambio_de_mas' => 'Cambió de más', 'hook_distinto_ref' => 'El hook no es el de la referencia', 'hook_no_conecta' => 'El hook no conecta', 'otro_orden' => 'Otro orden de escenas', 'dice_otra_cosa' => 'Dice otra cosa que la referencia', 'dura_distinto' => 'No dura lo mismo',
+        'cambio_de_mas' => 'Cambió de más', 'hook_distinto_ref' => 'El hook no es el de la referencia', 'hook_no_conecta' => 'El hook no conecta', 'tarda_problema' => 'Tarda en mostrar el problema', 'otro_orden' => 'Otro orden de escenas', 'dice_otra_cosa' => 'Dice otra cosa que la referencia', 'dura_distinto' => 'No dura lo mismo',
         'sin_emocion' => 'Falta lo que se siente', 'sin_logica' => 'Falta la razón', 'sin_elementos' => 'No se reconoce el original', 'no_es_el_formato' => 'No es el formato', 'otro_angulo' => 'Otro ángulo', 'speech_flojo' => 'No convence',
         'toma_generica' => 'Toma de relleno', 'puede_aburrir' => 'Puede aburrir', 'fuera_de_ficha' => 'No está en la ficha', 'deforme' => 'Algo deforme', 'no_se_lee' => 'No se lee', 'acento' => 'El acento',
     ];

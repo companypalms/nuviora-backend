@@ -74,6 +74,11 @@ T;
                 $this->answers($context, $this->pictures($path, $video, $about['seconds'] > 0 ? min(1, self::SECOND_FRAMES / $about['seconds']) : 1, self::SECOND_FRAMES), $doubt, $about['seconds'], 'second'));
         }
 
+        // Si no lo muestra nunca, ya lo dice «No cumple»: no sale además que tarda
+        if (($answers['muestra_problema']['ok'] ?? null) === false) {
+            $details = array_values(array_filter($details, fn (array $d) => $d['code'] !== 'tarda_problema'));
+        }
+
         return PiecePurpose::decide($plan['points'], array_filter($answers), $gone) + ['details' => $details];
     }
 
