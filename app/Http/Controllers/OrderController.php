@@ -79,6 +79,7 @@ class OrderController extends Controller
 
         // 🔒 LOCK: No editar si está Entregado (excepto Admin)
         $order->load(['status']); 
+        $wasMissing = $order->payment_receipt_missing;
         if ($order->status && $order->status->description === 'Entregado' && \Illuminate\Support\Facades\Auth::user()->role?->description !== 'Admin') {
             return response()->json(['status' => false, 'message' => 'No se puede modificar una orden entregada.'], 403);
         }
@@ -210,17 +211,17 @@ class OrderController extends Controller
         if ($changed) {
             rescue(fn () => \App\Services\Calendar\Calendar::forgetToday(), null, false); // «Tu día» cuenta la cola de comprobantes
         }
-        if ($formPrepaid !== null) {
+        $fresh = $order->fresh('payments');
+        $missing = $fresh->payment_receipt_missing;
+        if ($formPrepaid !== null || $prepaid !== null || $missing !== $wasMissing) {
             $this->tellPrepaidChanged($order);
         }
-
-        $fresh = $order->fresh('payments');
         \App\Services\Payments\PayerPhone::reveal($fresh, \Illuminate\Support\Facades\Auth::user());
 
         return response()->json(['status' => true, 'order' => $fresh] + match ($prepaid) {
             true => ['message' => 'Pagos guardados. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.'],
-            false => ['message' => 'Pagos guardados. Ya no cubren el total: la encomienda dejó de estar «Ya pagó».'],
-            null => $formPrepaid !== null ? ['message' => "Pagos guardados. {$formPrepaid}"] : [],
+            false => ['message' => $missing ? 'Pagos guardados. ' . self::RECEIPT_ASK : 'Pagos guardados. Ya no cubren el total: la encomienda dejó de estar «Ya pagó».'],
+            null => $missing && $fresh->courier_shipment ? ['message' => 'Pagos guardados. ' . self::RECEIPT_ASK] : ($formPrepaid !== null ? ['message' => "Pagos guardados. {$formPrepaid}"] : []),
         });
     }
 
@@ -295,6 +296,32 @@ class OrderController extends Controller
     }
 
     /** 23/12/2026: cambió «Ya pagó» (si se cobra o no al entregar): el tablero y la ventana abiertos de la agencia lo ven al momento. */
+    /** Dueño, 28/12/2026: sin el comprobante, la encomienda no queda «Ya pagó». */
+    private const RECEIPT_ASK = 'Falta el comprobante: súbelo para que la encomienda quede «✅ Ya pagó».';
+
+    /**
+     * Dueño, 28/12/2026: al subir o borrar un comprobante, la encomienda queda «Ya pagó» o deja de estarlo, y se les avisa en vivo a las
+     * pantallas abiertas. $wasMissing: si antes le faltaba el comprobante. Devuelve la frase para el mensaje (vacía si no cambió nada).
+     */
+    private function syncPrepaidWithReceipts(Order $order, bool $wasMissing): string
+    {
+        $order = $order->fresh();
+        $change = $order->courier_shipment
+            ? DB::transaction(fn () => \App\Services\Orders\DeliveryCase::syncPrepaid($order, (float) $order->payments()->sum('amount'))) : null;
+        $now = $order->fresh();
+        $missing = $now->payment_receipt_missing;
+        if ($change !== null || $missing !== $wasMissing) {
+            $this->tellPrepaidChanged($order);
+        }
+
+        return match (true) {
+            // también la que ya tenía la marca de antes y solo le faltaba la foto
+            $change === true || ($wasMissing && !$missing && $now->prepaid_at && $now->courier_shipment) => ' La encomienda quedó «✅ Ya pagó»: la agencia no cobra.',
+            $missing && !$wasMissing => $order->courier_shipment ? ' ' . self::RECEIPT_ASK : ' Falta el comprobante de un pedido que dice «Ya pagó»: revísalo antes de cobrar.',
+            default => '',
+        };
+    }
+
     private function tellPrepaidChanged(Order $order): void
     {
         rescue(fn () => event(new \App\Events\OrderUpdated($order->fresh('payments')))); // con los pagos: la plantilla de la agencia sale de ellos
@@ -1754,6 +1781,7 @@ class OrderController extends Controller
             return response()->json(['status' => false, 'message' => 'Este pedido tiene pagos que una encomienda no acepta (' . implode(', ', $bad)
                 . '). Una encomienda se paga antes de salir y solo con dinero digital: primero corrige los pagos y después márcala.'], 422);
         }
+        $wasMissing = $order->payment_receipt_missing;
         $before = $order->only(['courier_shipment', 'courier_recipient_name', 'courier_recipient_id_number', 'courier_recipient_phone', 'courier_company', 'courier_office']);
         $order->fill([
             'courier_shipment' => (bool) $data['courier_shipment'],
@@ -1775,7 +1803,7 @@ class OrderController extends Controller
         // 23/12/2026: una encomienda web «Ya pagó» con los pagos en efectivo, que ahora va a domicilio: la agencia cobra
         $formPrepaid = !$order->courier_shipment && $before['courier_shipment']
             ? DB::transaction(fn () => \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $order->payments()->get(['method']))) : null;
-        if ($formPrepaid !== null) {
+        if ($formPrepaid !== null || $order->fresh()->payment_receipt_missing !== $wasMissing) {
             $this->tellPrepaidChanged($order);
         }
         // Recién marcada y con pagos que cubren el total: no queda «Ya pagó» sola, porque a domicilio esos pagos pueden ser lo que el
@@ -1787,7 +1815,8 @@ class OrderController extends Controller
         return response()->json([
             'status' => true,
             'message' => $order->courier_shipment ? 'Datos de la encomienda guardados.'
-                . ($askPaid ? ' Todavía no está «Ya pagó»: si el cliente ya te pagó, toca «Guardar Pagos» para que la agencia no le cobre.' : '') : trim("Ya no es envío por encomienda. {$formPrepaid}"),
+                . ($askPaid ? ' Todavía no está «Ya pagó»: si el cliente ya te pagó, ' . (\App\Services\Orders\DeliveryCase::hasReceipt($order)
+                    ? 'toca «Guardar Pagos» para que la agencia no le cobre.' : 'sube el comprobante del pago para que la agencia no le cobre.') : '') : trim("Ya no es envío por encomienda. {$formPrepaid}"),
             'order' => $this->hideAgentFromAgency($order->fresh(['client', 'agent', 'status'])),
         ]);
     }
@@ -3412,6 +3441,7 @@ class OrderController extends Controller
         $seen = $order->paymentReceipts()->get()->map(fn ($r) => $fingerprints->ensure($r)->file_sha256)->filter()->flip()->all();
         $created = [];
         $repeated = 0;
+        $wasMissing = $order->payment_receipt_missing;
         foreach ($files as $file) {
             $sha = hash_file('sha256', $file->getRealPath());
             if (isset($seen[$sha])) {
@@ -3456,6 +3486,24 @@ class OrderController extends Controller
             return response()->json(['status' => false, 'cash_receipt_missing' => true,
                 'message' => 'Esa foto ya estaba en este pedido y es de antes del último cambio de pagos: toma una foto nueva del cobro.'], 422);
         }
+        // Dueño, 28/12/2026: con el comprobante, la encomienda pagada completa queda «Ya pagó». Con el candado de «Guardar Pagos», para no
+        // cruzarse con unos pagos que se guardan en el mismo segundo; si no se libera, se revisa igual
+        $paidText = '';
+        if ($created !== [] || $order->courier_shipment) { // también si la foto ya estaba y la marca no
+            $lock = $order->courier_shipment ? Cache::lock("order-status:{$order->id}", 60) : null;
+            try {
+                $lock?->block(20);
+            } catch (LockTimeoutException $e) {
+                $lock = null;
+            }
+            try {
+                $paidText = $this->syncPrepaidWithReceipts($order, $wasMissing);
+            } catch (\Throwable $e) {
+                report($e); // la foto ya está guardada
+            } finally {
+                $lock?->release();
+            }
+        }
         // El repartidor: la lectura en el momento, después de guardar la orden (lo que no alcanza sigue en la cola de siempre)
         foreach ($created as $receipt) {
             $left = $riderWait - (int) ceil(microtime(true) - $started);
@@ -3479,7 +3527,7 @@ class OrderController extends Controller
 
     return response()->json([
         'status' => true,
-        'message' => $message,
+        'message' => $paidText === '' ? $message : rtrim($message, '.') . '.' . $paidText,
         'repeated' => $repeated,
         'payment_receipt_url' => $url,
         'order' => $orderArray
@@ -3581,7 +3629,9 @@ class OrderController extends Controller
         }
 
         // Eliminar de BD
+        $wasMissing = $order->payment_receipt_missing;
         $receipt->delete();
+        $order->unsetRelation('paymentReceipts');
 
         // Actualizar el campo payment_receipt si era el que se borró y quedan más. .242 (tienda-4): nunca con una foto que
         // el cliente mandó al reenviar el formulario (no abre el candado de «Entregado»: la agencia sube la suya del cobro)
@@ -3598,6 +3648,8 @@ class OrderController extends Controller
             app(\App\Services\Payments\ReceiptChecker::class)->evaluateOrder($other);
         }
 
+        $paidText = $this->syncPrepaidWithReceipts($order, $wasMissing);
+
         $freshOrder = $this->hideAgentFromAgency($order->fresh(['paymentReceipts.check', 'status', 'client', 'agent', 'agency', 'payments', 'shop']));
         \App\Services\Payments\PayerPhone::reveal($freshOrder, Auth::user());
         $orderArray = $freshOrder->toArray();
@@ -3605,7 +3657,7 @@ class OrderController extends Controller
 
         return response()->json([
             'status' => true,
-            'message' => 'Comprobante eliminado exitosamente',
+            'message' => 'Comprobante eliminado exitosamente' . ($paidText === '' ? '' : '.' . $paidText),
             'order' => $orderArray
         ]);
     }

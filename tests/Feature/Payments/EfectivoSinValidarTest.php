@@ -928,7 +928,7 @@ describe('una encomienda se paga solo con dinero digital', function () {
     ]);
 
     it('sí acepta los digitales activos', function (string $method) {
-        $order = efectivoEsv(['PAGOMOVIL' => 20], ['courier_shipment' => true]);
+        $order = efectivoEsv(['PAGOMOVIL' => 20], ['courier_shipment' => true, 'payment_receipt' => 'payment_receipts/a.jpg']);
         Sanctum::actingAs($this->gigi);
         ($this->pagar)($order, [['method' => $method, 'amount' => 20]])->assertOk();
         expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
@@ -943,9 +943,9 @@ describe('una encomienda se paga solo con dinero digital', function () {
         ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
         // el pago pudo ser «al recibir»: no queda «Ya pagó» sola, pero se le dice qué hacer; «Guardar Pagos» la pone
         $this->putJson("/api/orders/{$order->id}/courier", $datos)->assertOk()->assertJsonPath('message',
-            'Datos de la encomienda guardados. Todavía no está «Ya pagó»: si el cliente ya te pagó, toca «Guardar Pagos» para que la agencia no le cobre.');
+            'Datos de la encomienda guardados. Todavía no está «Ya pagó»: si el cliente ya te pagó, sube el comprobante del pago para que la agencia no le cobre.');
         expect((bool) Order::find($order->id)->courier_shipment)->toBeTrue()->and(Order::find($order->id)->prepaid_at)->toBeNull();
-        ($this->pagar)($order, [['method' => 'PAGOMOVIL', 'amount' => 20]])->assertOk();
+        $this->postJson("/api/orders/{$order->id}/payment-receipt", ['payment_receipt' => CB::foto('pago')])->assertOk();
         expect(Order::find($order->id)->prepaid_at)->not->toBeNull();
         $this->putJson("/api/orders/{$order->id}/courier", $datos)->assertOk()->assertJsonPath('message', 'Datos de la encomienda guardados.');
 
@@ -957,5 +957,124 @@ describe('una encomienda se paga solo con dinero digital', function () {
         Sanctum::actingAs($this->gigi);
         $this->putJson("/api/orders/{$order->id}/courier", ['courier_recipient_name' => 'Ana Prueba'] + $datos)->assertOk();
         expect(Order::find($order->id)->courier_recipient_name)->toBe('Ana Prueba');
+    });
+});
+
+// Dueño, 28/12/2026: «la etiqueta de las ordenes que dicen Ya pago, esta confundiendo a las vendedoras… si ya pago debe aparecer en
+// comprobante de pago de una vez en la orden, sino no ha pagado nada»
+describe('«Ya pagó» solo con el comprobante', function () {
+    beforeEach(function () {
+        Illuminate\Support\Facades\Event::fake([App\Events\OrderUpdated::class]);
+        Sanctum::actingAs($this->gigi);
+        $this->foto = fn (Order $o, string $name = 'pago') => $this->postJson("/api/orders/{$o->id}/payment-receipt", ['payment_receipt' => CB::foto($name)])->assertOk();
+        $this->borrar = fn (Order $o, int $id) => $this->deleteJson("/api/orders/{$o->id}/payment-receipt/{$id}")->assertOk();
+        // la marca, si dice «Falta el comprobante», y el recuadro de la ventana
+        $this->ver = function (Order $o) {
+            $o = Order::find($o->id);
+            $box = App\Services\Storefront\PrepaidState::of($o);
+
+            return [$o->prepaid_at !== null, $o->payment_receipt_missing, $box === null ? null : $box['receipt_missing']];
+        };
+        $this->avisos = fn () => Illuminate\Support\Facades\Event::dispatched(App\Events\OrderUpdated::class)->count();
+    });
+    $pm = [['method' => 'PAGOMOVIL', 'amount' => 20]];
+
+    it('encomienda: pagos sin foto → «Falta el comprobante»; al subirla, «Ya pagó»; al borrar la única, vuelve a faltar', function () use ($pm) {
+        $o = efectivoEsv([], ['courier_shipment' => true]);
+        ($this->pagar)($o, $pm)->assertOk()->assertJsonPath('message', 'Pagos guardados. Falta el comprobante: súbelo para que la encomienda quede «✅ Ya pagó».')
+            ->assertJsonPath('order.payment_receipt_missing', true);
+        expect(($this->ver)($o))->toBe([false, true, true])->and(($this->avisos)())->toBe(1);
+        // guardar lo mismo no vuelve a avisar en vivo
+        ($this->pagar)($o, $pm)->assertOk();
+        expect(($this->avisos)())->toBe(1);
+
+        ($this->foto)($o)->assertJsonPath('message', 'Comprobante(s) subido(s) exitosamente. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.')
+            ->assertJsonPath('order.payment_receipt_missing', false);
+        expect(($this->ver)($o))->toBe([true, false, false])->and(($this->avisos)())->toBe(2);
+        ($this->foto)($o, 'otra');
+        [$uno, $dos] = $o->paymentReceipts()->orderBy('id')->pluck('id')->all();
+        ($this->borrar)($o, $uno)->assertJsonPath('message', 'Comprobante eliminado exitosamente');
+        expect(($this->ver)($o))->toBe([true, false, false]);
+        ($this->borrar)($o, $dos)->assertJsonPath('message', 'Comprobante eliminado exitosamente. Falta el comprobante: súbelo para que la encomienda quede «✅ Ya pagó».');
+        expect(($this->ver)($o))->toBe([false, true, true])
+            ->and(DB::table('order_activity_logs')->where('order_id', $o->id)->where('action', 'courier_prepaid')->pluck('description')->all())->toBe([
+                'La encomienda quedó pagada completa y con su comprobante: «✅ Ya pagó» (la agencia no cobra).',
+                'La encomienda no tiene comprobante del pago: se quitó «Ya pagó».']);
+    });
+
+    it('encomienda: la foto primero y los pagos después también; con pagos que no cubren, ni «Ya pagó» ni «Falta»', function () use ($pm) {
+        $o = efectivoEsv([], ['courier_shipment' => true]);
+        ($this->foto)($o);
+        expect(($this->ver)($o))->toBe([false, false, null]);
+        ($this->pagar)($o, [['method' => 'PAGOMOVIL', 'amount' => 12]])->assertOk();
+        expect(($this->ver)($o))->toBe([false, false, null]);
+        ($this->pagar)($o, $pm)->assertOk()->assertJsonPath('message', 'Pagos guardados. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.');
+        expect(($this->ver)($o))->toBe([true, false, false]);
+
+        $sinFoto = efectivoEsv([], ['courier_shipment' => true]);
+        ($this->pagar)($sinFoto, [['method' => 'PAGOMOVIL', 'amount' => 12]])->assertOk();
+        expect(($this->ver)($sinFoto))->toBe([false, false, null]);
+    });
+
+    it('la que ya tenía la marca sin foto (#WEB-67) dice «Falta el comprobante» sin tocar sus datos, y queda bien al subirla', function () use ($pm) {
+        $o = efectivoEsv(['PAGOMOVIL' => 20], ['courier_shipment' => true, 'prepaid_at' => now()->subHours(3)]);
+        expect(($this->ver)($o))->toBe([true, true, true]);
+        ($this->foto)($o)->assertJsonPath('message', 'Comprobante(s) subido(s) exitosamente. La encomienda quedó «✅ Ya pagó»: la agencia no cobra.');
+        expect(($this->ver)($o))->toBe([true, false, false]);
+    });
+
+    it('la foto que el cliente mandó al reenviar el formulario cuenta para la encomienda', function () use ($pm) {
+        $o = efectivoEsv([], ['courier_shipment' => true]);
+        $o->paymentReceipts()->create(['path' => 'payment_receipts/reenvio.jpg', 'original_name' => 'reenvio.jpg']);
+        ($this->pagar)($o, $pm)->assertOk();
+        expect(($this->ver)($o))->toBe([true, false, false]);
+    });
+
+    it('a domicilio no cambia nada; terminado el pedido, ya no dice que falta', function () use ($pm) {
+        $casa = efectivoEsv([]);
+        ($this->pagar)($casa, $pm)->assertOk()->assertJsonMissingPath('message');
+        ($this->foto)($casa)->assertJsonPath('message', 'Comprobante(s) subido(s) exitosamente');
+        expect(($this->ver)($casa))->toBe([false, false, null])->and(($this->avisos)())->toBe(0);
+        foreach (['Entregado', 'Cancelado', 'Rechazado'] as $status) {
+            $o = efectivoEsv(['PAGOMOVIL' => 20], ['courier_shipment' => true, 'status_id' => PedidosBase::estado($status)]);
+            expect(Order::find($o->id)->payment_receipt_missing)->toBeFalse();
+        }
+    });
+
+    it('un pedido leído sin la columna del comprobante no dice que falta', function () {
+        $o = efectivoEsv(['PAGOMOVIL' => 20], ['courier_shipment' => true, 'prepaid_at' => now()]);
+        expect(Order::select(['id', 'name', 'prepaid_at'])->find($o->id)->payment_receipt_missing)->toBeFalse();
+    });
+
+    it('el del formulario al que le borran la foto conserva la marca y dice «Falta el comprobante»; la app del repartidor también', function () {
+        $o = efectivoEsv(['PAGOMOVIL' => 20], ['prepaid_at' => now()->subHour()]);
+        DB::table('storefront_orders')->insert(['order_id' => $o->id, 'total_usd' => 20, 'payment' => 'pago_movil', 'rate' => 400, 'system_rate' => 400, 'created_at' => now(), 'updated_at' => now()]);
+        ($this->foto)($o);
+        expect(($this->ver)($o))->toBe([true, false, false]);
+        ($this->borrar)($o, $o->paymentReceipts()->value('id'))
+            ->assertJsonPath('message', 'Comprobante eliminado exitosamente. Falta el comprobante de un pedido que dice «Ya pagó»: revísalo antes de cobrar.');
+        expect(($this->ver)($o))->toBe([true, true, true]);
+
+        $texto = new ReflectionMethod(App\Http\Controllers\RiderAppController::class, 'withPrepaid');
+        expect($texto->invoke(null, Order::find($o->id), false, 'Sigue.'))->toBe('⚠️ Falta el comprobante del pago: pregúntale a la vendedora antes de cobrar. Sigue.');
+        ($this->foto)($o, 'nueva');
+        expect($texto->invoke(null, Order::find($o->id), false, 'Sigue.'))->toBe('✅ Ya pagó por adelantado: NO le cobres. Sigue.');
+    });
+
+    it('sin comprobante sigue en «Tu día» y no se pasa a otra cuenta; terminada, no pierde la marca por no tener foto', function () use ($pm) {
+        $falta = efectivoEsv([], ['courier_shipment' => true, 'payment_account_id' => 5]);
+        $medias = efectivoEsv(['PAGOMOVIL' => 5], ['courier_shipment' => true, 'payment_account_id' => 5]);
+        $casa = efectivoEsv(['PAGOMOVIL' => 20], ['payment_account_id' => 5]);
+        ($this->pagar)($falta, $pm)->assertOk();
+        DB::table('orders')->whereIn('id', [$falta->id, $medias->id, $casa->id])->update(['status_id' => PedidosBase::estado('Sin Stock'), 'payment_account_id' => 5]);
+        $lista = collect(app(App\Services\Orders\StaleSinStock::class)->paidWaiting());
+        expect($lista->pluck('id')->all())->toBe([$falta->id])->and($lista[0]['why'])->toBe('Sin stock · Falta el comprobante');
+        $abiertas = new ReflectionMethod(App\Services\Payments\PaymentAccounts::class, 'withPagoMovil');
+        expect($abiertas->invoke(app(App\Services\Payments\PaymentAccounts::class), [5])->pluck('orders.id')->sort()->values()->all())->toBe([$medias->id, $casa->id]);
+
+        $vieja = efectivoEsv(['PAGOMOVIL' => 20], ['courier_shipment' => true, 'prepaid_at' => now()->subDay(), 'status_id' => PedidosBase::estado('Entregado')]);
+        Sanctum::actingAs($this->admin);
+        ($this->pagar)($vieja, $pm)->assertOk();
+        expect(Order::find($vieja->id)->prepaid_at)->not->toBeNull();
     });
 });
