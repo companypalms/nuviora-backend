@@ -13,6 +13,7 @@ use App\Notifications\OrderAssignedNotification;
 use App\Services\Agencies\AgencyRouter;
 use App\Services\Agencies\WorkingHours;
 use App\Services\Assignment\AssignOrderService;
+use App\Services\Inventory\OrderAvailability;
 use App\Services\Inventory\StockCheck;
 use App\Services\Logistics\Centers;
 use App\Services\Logistics\LogisticsOrders;
@@ -147,7 +148,7 @@ final class OrderRelocation
             $rows = $agencies->map(fn (User $a) => [
                 'id' => $a->id,
                 'name' => $a->names,
-                'stock' => $this->router->hasStockAt($order, $a->id),
+                'stock' => $this->canServe($order, (int) $a->id),
                 'active' => $counts[$a->id] ?? 0,
                 'max' => $a->max_active_orders !== null ? (int) $a->max_active_orders : null,
                 'full' => !$this->router->hasRoom($a, $order),
@@ -167,6 +168,12 @@ final class OrderRelocation
         return $base;
     }
 
+    /** Tiene todo lo del pedido, contando lo que él ya tiene apartado ahí o dejó «Por devolver» (lo mismo que mira el freno de move). */
+    private function canServe(Order $order, int $agencyId): bool
+    {
+        return $this->router->hasStockAt($order, $agencyId) || app(OrderAvailability::class)->servesReturning($order, $agencyId);
+    }
+
     /** Las agencias que reparten en la ciudad (activas ahí y con la cuenta activa), estén o no en horario. */
     private function agenciesOf(City $city): Collection
     {
@@ -176,11 +183,13 @@ final class OrderRelocation
 
     /**
      * Pasa el pedido a la ciudad y a la agencia (null = la elige el sistema). Lo que no cuadra se rechaza con un
-     * ValidationException: 'order' (el motivo) o 'full' (la agencia está en su máximo y no se forzó).
+     * ValidationException: 'order' (el motivo), 'full' (la agencia está en su máximo y no se forzó) o 'stock' (no tiene todo lo
+     * del pedido, que va a apartar ahí: solo el Admin lo puede pasar igual, con $forceStock).
+     * $send: enseguida pasa a "Asignar a agencia" (el tablero), así que ya se revisa como si estuviera ahí.
      *
      * @return array{0: Order, 1: string}  el pedido guardado y lo que pasó, en palabras.
      */
-    public function move(Order $order, User $actor, int $cityId, ?int $agencyId, bool $force = false): array
+    public function move(Order $order, User $actor, int $cityId, ?int $agencyId, bool $force = false, bool $forceStock = false, bool $send = false): array
     {
         $who = self::who($actor, $order);
         $status = $order->status?->description;
@@ -230,11 +239,11 @@ final class OrderRelocation
             if (!$agency) {
                 // Sin stock en ninguna o todas fuera de horario: la de más % (con stock primero); queda en Sin Stock si nadie tiene
                 $agency = $this->agenciesOf($city)
-                    ->sortByDesc(fn (User $a) => ($this->router->hasStockAt($order, $a->id) ? 1000 : 0) + (float) ($a->pivot->weight ?? 0))->first();
+                    ->sortByDesc(fn (User $a) => ($this->canServe($order, (int) $a->id) ? 1000 : 0) + (float) ($a->pivot->weight ?? 0))->first();
                 if (!$agency) {
                     throw ValidationException::withMessages(['order' => "{$city->name} no tiene agencias activas: configúralas en Reparto de agencias."]);
                 }
-                if (!$this->router->hasStockAt($order, $agency->id)) {
+                if (!$this->canServe($order, (int) $agency->id)) {
                     $notes[] = "Ninguna agencia de {$city->name} tiene stock de este pedido.";
                 }
             }
@@ -250,6 +259,19 @@ final class OrderRelocation
         // 23 y 25/12/2026 (dueño): nada le llega a una agencia que no tiene su inventario en orden
         if ($toAgency && $agency && ($waits = app(\App\Services\Inventory\InventoryPause::class)->agencyStop((int) $agency->id))) {
             throw ValidationException::withMessages(['order' => "{$agency->names} {$waits}. Elige otra o espera a que esté en orden."]);
+        }
+        // 29/12/2026 (dueño, #58996): con sus piezas apartadas (o en la agencia), no pasa a un lugar que no las tiene: quedaba en negativo
+        $missing = $changedAgency ? app(OrderAvailability::class)->missingAfterMove($order, $toAgency || $send ? OrderStatus::ASIGNAR_A_AGENCIA : $status) : [];
+        $short = null;
+        if ($missing !== []) {
+            $short = self::shortMessage($agency?->names ?? 'El centro logístico', $missing, $agencyId || !$agency ? null : $city->name);
+            if ($who !== 'owner') {
+                throw ValidationException::withMessages(['order' => $short . ($agencyId ? ' Elige otra agencia.' : ' Elige otra ciudad.')]);
+            }
+            if (!$forceStock) {
+                throw ValidationException::withMessages(['stock' => "{$short} Si lo pasas igual, su inventario queda en negativo."]);
+            }
+            $notes[] = "{$short} El dueño lo pasó igual: su inventario queda en negativo.";
         }
         if ($changedAgency && $status !== OrderStatus::ENTREGADO) {
             $order->deliverer_id = null; // el motorizado era de la agencia vieja
@@ -282,7 +304,8 @@ final class OrderRelocation
             'user_id' => $actor->id,
             'action' => 'relocated',
             'description' => trim("Ciudad o agencia cambiada por {$label}: {$where}. " . implode(' ', $notes)),
-            'properties' => ['city_id' => $city->id, 'agency_id' => $agency?->id, 'chosen' => (bool) $agencyId, 'forced' => $forced],
+            'properties' => ['city_id' => $city->id, 'agency_id' => $agency?->id, 'chosen' => (bool) $agencyId, 'forced' => $forced]
+                + ($short ? ['forced_stock' => true] : []),
         ]);
         if ($notes !== []) {
             $message .= ' ' . implode(' ', $notes);
@@ -290,6 +313,13 @@ final class OrderRelocation
         event(new \App\Events\OrderUpdated($order));
 
         return [$order, $message];
+    }
+
+    /** «Rapi2 no tiene todo lo de este pedido: falta WakeEasy.» Sin cantidades ni quién sí lo tiene. $city: la eligió el sistema. */
+    public static function shortMessage(string $name, array $missing, ?string $city = null): string
+    {
+        return ($city ? "Ninguna agencia de {$city}" : "{$name} no") . ' tiene todo lo de este pedido: ' . (count($missing) === 1 ? 'falta ' : 'faltan ')
+            . implode(', ', $missing) . '.';
     }
 
     /**

@@ -216,7 +216,7 @@ class AgencyRouter
             ->all();
     }
 
-    /** El almacén de la agencia tiene stock útil para toda la orden. */
+    /** El almacén de la agencia tiene stock útil para toda la orden, contando las piezas que la orden ya tiene apartadas ahí. */
     public function hasStockAt(Order $order, int $agencyId): bool
     {
         $warehouseId = Warehouse::where('user_id', $agencyId)->where('is_active', true)->value('id');
@@ -224,7 +224,9 @@ class AgencyRouter
             return false;
         }
         // Por producto y por variante: una talla que la agencia no tiene no pasa (tarea 4)
-        return app(StockCheck::class)->at($order, $warehouseId)['ok'];
+        return app(StockCheck::class)->at($order, $warehouseId)['ok']
+            // 29/12/2026: con su última pieza ya apartada por este mismo pedido, la agencia salía «sin stock» y se la podía quitar
+            || ($order->id && $order->isStockDeducted() && app(\App\Services\Inventory\OrderAvailability::class)->missingAt($order, (int) $warehouseId) === []);
     }
 
     /**
