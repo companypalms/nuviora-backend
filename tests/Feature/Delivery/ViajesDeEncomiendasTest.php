@@ -318,7 +318,8 @@ describe('sueltas no, salvo el viaje extra', function () {
         expect(DB::table('courier_trips')->where('extra', 1)->count())->toBe(1);
 
         Sanctum::actingAs($this->agencia);
-        expect(tarjeta($this, 'MRW', 1)['state'])->toBe('open')->and(app(CourierTrips::class)->forOrder($tarde[0]->fresh())['text'])->toBe('Sale hoy, en el viaje extra a MRW.');
+        expect(tarjeta($this)['later'])->toBe([]) // ya no dice que salen otro día
+            ->and(tarjeta($this, 'MRW', 1)['state'])->toBe('open')->and(app(CourierTrips::class)->forOrder($tarde[0]->fresh())['text'])->toBe('Sale hoy, en el viaje extra a MRW.');
         sale($this, 'MRW', ['extra' => true, 'rider_name' => 'Luis'])->assertOk()->assertJson(['left' => nombres($tarde)]);
         expect(CarrerasBase::partes())->toBe([1.0, 1.0, 1.0, 1.5, 1.5])->and(tarjeta($this, 'MRW', 1)['left']['rider'])->toBe('Luis')
             ->and(array_column(tarjeta($this, 'MRW', 1)['left']['orders'], 'name'))->toBe(nombres($tarde))->and(CourierRuns::$extra)->toBe(0);

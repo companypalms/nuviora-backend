@@ -112,6 +112,7 @@ class CourierTrips
         $ok = $list->whereNull('problem');
         $plan = $this->plan($ok, $trips, $calendar);
         $day = $trips->firstWhere('extra', 0);
+        $waitsExtra = $trips->contains(fn ($t) => $t->extra > 0 && $t->left_at === null); // las que esperaban otro día van hoy en él
         $cards = [];
         if ($day?->left_at || $ok->isNotEmpty()) {
             $cards[] = [
@@ -124,10 +125,10 @@ class CourierTrips
                     default => 'building',
                 },
                 'packages' => $plan['now']->map(fn ($p) => self::line($p))->values()->all(),
-                'later' => $plan['later']->map(fn ($p) => self::line($p) + ['day' => CourierCalendar::label($p['day'])])->values()->all(),
+                'later' => $waitsExtra ? [] : $plan['later']->map(fn ($p) => self::line($p) + ['day' => CourierCalendar::label($p['day'])])->values()->all(),
                 'left' => $this->left($day, $gone),
                 // el Admin puede permitir un viaje extra con lo que espera otro día
-                'can_allow' => $plan['now']->isEmpty() && $plan['later']->isNotEmpty() && !$trips->contains(fn ($t) => $t->extra > 0 && $t->left_at === null),
+                'can_allow' => $plan['now']->isEmpty() && $plan['later']->isNotEmpty() && !$waitsExtra,
             ];
         }
         foreach ($trips->where('extra', '>', 0)->sortBy('extra') as $t) {
