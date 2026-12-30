@@ -85,6 +85,28 @@ final class CarrerasBase
         app()->forgetInstance('schema-check:agency_closure_rows.profit_cost');
     }
 
+    /** Los dos viajes al día, uno a MRW y otro a Zoom (30/12/2026). */
+    public static function viajes(): void
+    {
+        $m = require database_path('migrations/2026_12_30_100000_create_courier_trips.php');
+        $m->up();
+        $m->up();
+        // salir y entregar por el camino de siempre: los comprobantes y las piezas «Por devolver»
+        if (!Schema::hasTable('payment_receipts')) {
+            Schema::create('payment_receipts', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id'), $t->string('path'), $t->string('original_name')->nullable(),
+                $t->string('file_sha256')->nullable(), $t->string('image_dhash')->nullable(), $t->timestamps()]);
+        }
+        foreach (['2026_10_04_100000_create_receipt_checks_table', '2026_12_05_210000_create_custody_cases_table', '2026_12_14_154704_add_rider_name_to_orders_trips_and_custody',
+            '2026_12_14_171035_add_owed_to_custody_cases',
+            '2026_12_15_090501_add_owed_held_and_damaged_to_custody_cases'] as $file) {
+            (require database_path("migrations/{$file}.php"))->up();
+        }
+        Schema::create('storefront_orders', fn ($t) => [$t->id(), $t->unsignedBigInteger('order_id')->nullable(), $t->string('payment')->nullable(), $t->timestamps()]);
+        foreach (['courier_trips', 'agency_trips.courier_extra'] as $key) {
+            app()->forgetInstance("schema-check:{$key}");
+        }
+    }
+
     /** «Precio de la carrera de encomiendas (USD)». */
     public static function ajuste(?float $usd): void
     {

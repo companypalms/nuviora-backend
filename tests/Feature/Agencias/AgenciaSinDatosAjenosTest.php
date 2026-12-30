@@ -619,11 +619,14 @@ it('la lista de direcciones GET que la agencia puede llamar: una nueva hace fall
     // antes de sumarla aquí: que no le dé nada de otra agencia ni de un proveedor (guias/secciones/roles-y-permisos).
     // Las que dicen (403) le responden «No autorizado» por dentro; las de (paso 2) o (paso 3), van en esos pasos de la ficha.
     $revisadas = [
+        'api/announcements/guides', // 30/12/2026: qué ventanitas de los viajes no ha visto esa cuenta; solo claves
         'api/announcements/pending', 'api/banks', 'api/banks/{bank}', 'api/broadcasting/auth', 'api/business/close-preview', // (403)
         'api/business/status', 'api/business/today', 'api/cities', 'api/cities/{city}', 'api/company-accounts', 'api/company-accounts/{company_account}',
         'api/config/flow', 'api/currency', 'api/custody/agency', 'api/custody/cases/{case}/statement', 'api/custody/charges', 'api/custody/morning',
         'api/custody/bad-pieces', 'api/custody/bad-pieces/{piece}/photo/{who}', // .315: lo que el chofer dice de una pieza mala de su bodega; de otra bodega, 403
         'api/custody/pickups', // .298: lo que el chofer dice que se llevó de su bodega, sin decir a dónde va
+        'api/shipping-fund', 'api/shipping-fund/excel', 'api/shipping-fund/topups/{topup}/receipt', // 30/12/2026: solo su fondo de envíos (de otra agencia, 404): números de pedido y lo que cobró MRW o Zoom, sin clientes, precios de venta ni promedios
+        'api/courier-trips', // sus viajes de encomiendas: solo números de pedido y qué falta, sin precios, clientes ni vendedoras; la lista de otra agencia no le llega
         'api/custody/receipts', 'api/custody/rider-bar', 'api/custody/riders', 'api/dashboard',
         'api/deliverer/stock', 'api/deliverer/stock/movements', 'api/deliverer/stock/own', 'api/deliverer/stock/today', 'api/deliverers/{id}/stock', // (403)
         'api/earnings/me', 'api/earnings/summary',

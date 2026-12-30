@@ -32,6 +32,12 @@ class CheckDelayedOrders extends Command
             ->whereNull('delayed_notification_sent_at') // Evitar spam
             ->get();
 
+        // Una encomienda espera su viaje a MRW o a Zoom: en «Asignar a agencia» no va retrasada, y en «En ruta» se cuenta desde que salió
+        if (\App\Services\Agencies\CourierTrips::on()) {
+            $orders = $orders->reject(fn ($o) => $o->courier_shipment
+                && ((int) $o->status_id === (int) $statusAsignar?->id || ($o->shipped_at && \Illuminate\Support\Carbon::parse($o->shipped_at)->gt($limitTime))));
+        }
+
         foreach ($orders as $order) {
             // Notificar a la agencia asignada
             if ($order->agency) {

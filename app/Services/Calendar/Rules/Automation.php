@@ -128,7 +128,7 @@ final class Automation
         'campanas' => ['title' => 'Analizar las campañas', 'rules' => ['meta_analysis', 'review_3days', 'meta_bank', 'meta_angles', 'meta_queue', 'meta_owner_review', 'landing_revert']],
         'numeros' => ['title' => 'Revisar la semana y el mes', 'rules' => ['review_week', 'editors_week', 'learnings_week', 'review_month']],
         'metas' => ['title' => 'Poner las metas', 'rules' => ['goals_month']],
-        'pagos' => ['title' => 'Pagar y mover dinero', 'rules' => ['sellers_pay', 'agencies_pay', 'editor_leader_pay', 'refund_due', 'cash_without_account', 'sin_stock_paid']],
+        'pagos' => ['title' => 'Pagar y mover dinero', 'rules' => ['sellers_pay', 'agencies_pay', 'editor_leader_pay', 'refund_due', 'cash_without_account', 'sin_stock_paid', 'shipping_fund']],
     ];
 
     public const OTHERS = 'Avisos y notas sueltas';

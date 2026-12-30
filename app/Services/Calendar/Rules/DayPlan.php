@@ -64,6 +64,7 @@ final class DayPlan
         'refund_due' => ['priority' => 'alta', 'minutes' => 10], // el dinero de lo pagado que no se entregó
         'nuevo_con_vendedora' => ['priority' => 'alta', 'minutes' => 5], // .222
         'payment_accounts_off' => ['priority' => 'alta', 'minutes' => 5], // .244: órdenes con una cuenta desactivada
+        'shipping_fund' => ['priority' => 'alta', 'minutes' => 5], // 30/12/2026: sin fondo, la agencia no puede enviar
         'inventory_ledger' => ['priority' => 'alta', 'minutes' => 10],
         'inventory_street' => ['priority' => 'alta', 'minutes' => 10],
         'trip_order' => ['priority' => 'alta', 'minutes' => 15], // 24/12/2026: pedir la mercancía el día antes del viaje

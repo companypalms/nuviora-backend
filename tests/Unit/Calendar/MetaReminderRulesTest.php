@@ -397,6 +397,7 @@ describe('La ficha obligatoria: «Completa la ficha de …»', function () use (
         // el permiso de Shopify (dueño, 23/12/2026): 1 más, «Renovar el permiso de Shopify» (store_permit): 45 + 1 = 46
         // devolver lo pagado, versión 2 (dueño, 23/12/2026): 1 más, «Dinero por devolver» (refund_due): 46 + 1 = 47
         // pedir la mercancía el día antes del viaje (dueño, 24/12/2026): 1 más, «Pedir la mercancía del viaje» (trip_order): 47 + 1 = 48
-        expect(ReminderRules::RULES)->toHaveCount(48);
+        // el fondo de envíos (dueño, 30/12/2026): 1 más, «Carga el fondo de envíos de…» (shipping_fund): 48 + 1 = 49
+        expect(ReminderRules::RULES)->toHaveCount(49);
     });
 });

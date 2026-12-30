@@ -37,7 +37,8 @@ class CashTool implements Tool
     public function run(array $args): ToolResult
     {
         $accounts = $this->cash->balances()->where('is_active', true);
-        $company = $accounts->where('kind', '!=', FinancialAccount::AGENCY_CASH)->values();
+        $company = $accounts->whereNotIn('kind', FinancialAccount::MANAGED)->values();
+        $funds = $accounts->where('kind', FinancialAccount::SHIPPING_FUND)->values();
         $agencies = $accounts->where('kind', FinancialAccount::AGENCY_CASH)->filter(fn ($a) => abs((float) $a['balance']) > 0.005)->values();
 
         $data = [
@@ -54,6 +55,7 @@ class CashTool implements Tool
                 'monto' => ExpenseRules::amount((float) $a['balance'], (string) $a['currency']),
                 'en_dolares' => $a['currency'] !== 'USD' && $a['balance_usd'] !== null ? Present::value((float) $a['balance_usd'], 'money') . ' (aprox.)' : null,
             ]))->all(),
+            'fondos_de_envios' => $funds->map(fn ($a) => ['fondo' => $a['name'], 'queda' => ExpenseRules::amount((float) $a['balance'], (string) $a['currency'])])->all(),
             'total_en_agencias' => $agencies->groupBy('currency')
                 ->map(fn ($rows, $currency) => ExpenseRules::amount((float) $rows->sum('balance'), (string) $currency))->values()->all(),
             'total_en_agencias_en_dolares' => Present::value((float) $agencies->sum('balance_usd'), 'money') . ' (aprox., con las tasas de hoy)',

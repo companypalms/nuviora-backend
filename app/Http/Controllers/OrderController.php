@@ -547,6 +547,8 @@ class OrderController extends Controller
                 // .173: la foto de la guía de MRW o Zoom (la sube la agencia o la operadora; sin ella no se entrega)
                 'courier_guide_photo_url'     => \App\Services\Orders\DeliveryCase::guidePhotoUrl($order),
                 'courier_guide_at'            => $order->courier_guide_at?->toDateTimeString(),
+                // 30/12/2026: cuándo sale, en su viaje a MRW o a Zoom (Agencies\CourierTrips)
+                'courier_trip'                => rescue(fn () => app(\App\Services\Agencies\CourierTrips::class)->forOrder($order)),
                 'prepaid'                     => \App\Services\Storefront\PrepaidState::forViewer($order, $user),
                 // .242 (tienda-4): «El cliente volvió a enviar el formulario» con lo que cambió (la agencia no lo ve)
                 'storefront_changes'          => $user?->role?->description === 'Agencia' ? [] : \App\Services\Storefront\StorefrontOrders::changesOf($order, $user),
@@ -697,6 +699,13 @@ class OrderController extends Controller
             }
             $answersFor = $newStatusRaw === OrderStatus::ENTREGADO ? $questions->agencyFor($order) : null;
 
+            // 30/12/2026 (dueño): las encomiendas salen juntas en su viaje a MRW o a Zoom; la agencia no saca una suelta. $trip: es ese viaje
+            // (o la foto de la guía, que lo pasa a «Entregado») quien hace este cambio (Agencies\CourierTrips)
+            $trip = (bool) $request->attributes->get(\App\Services\Agencies\CourierTrips::FLOW);
+            if (!$trip && ($together = \App\Services\Agencies\CourierTrips::blocks(Auth::user(), $order, $newStatusRaw))) {
+                return response()->json(['status' => false, 'message' => $together, 'courier_trip' => true], 422);
+            }
+
             // 🛡️ RESTRICCIÓN DE FLUJO POR ROL (Rule Enforcement)
             $userRole = Auth::user()->role?->description;
             if ($answersFor !== null && !in_array($userRole, ['Admin', 'Gerente', 'Master'], true) && ($payment = $questions->paymentFirst($order))) {
@@ -705,7 +714,7 @@ class OrderController extends Controller
             // Roles exentos de validación de flujo
             $superRoles = ['Admin', 'Gerente', 'Master'];
 
-            if (!in_array($userRole, $superRoles)) {
+            if (!$trip && !in_array($userRole, $superRoles)) {
                 $transitions = config("order_flow.{$userRole}.transitions");
 
                 if ($transitions) {
@@ -1175,7 +1184,8 @@ class OrderController extends Controller
             
             // 🛑 VALIDACIÓN AGENCIA: Solo pasar a En Ruta desde Solucionada si hubo cambio de ubicación
             $statusNovedadSolucionada = Status::where('description', '=', 'Novedad Solucionada')->first();
-            if ($statusNovedadSolucionada && (int)$oldStatusId === (int)$statusNovedadSolucionada->id) {
+            // (una encomienda vuelve a salir en su viaje, sea cual sea la novedad: Agencies\CourierTrips)
+            if (!$trip && $statusNovedadSolucionada && (int)$oldStatusId === (int)$statusNovedadSolucionada->id) {
                 // Verificar tipo de novedad
                 // Normalizamos el string por si acaso vienen con mayúsculas/tildes distintas
                 if (stripos($order->novedad_type, 'bicaci') === false) { // Busca 'ubicaci' de Ubicación
@@ -1792,6 +1802,9 @@ class OrderController extends Controller
         if ($before['courier_company'] !== $order->courier_company) {
             app(\App\Services\Finance\CourierCosts::class)->companyChanged($order);
         }
+        if ((bool) $before['courier_shipment'] !== (bool) $order->courier_shipment) {
+            \App\Services\Finance\ShippingFunds::touched($order->id);
+        }
         // 23/12/2026: una encomienda web «Ya pagó» con los pagos en efectivo, que ahora va a domicilio: la agencia cobra
         $formPrepaid = !$order->courier_shipment && $before['courier_shipment']
             ? DB::transaction(fn () => \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $order->payments()->get(['method']))) : null;
@@ -1844,11 +1857,15 @@ class OrderController extends Controller
         $webhooks->trigger('order.courier_guide', $order->fresh(['status']));
         // La IA lee cuánto cobró MRW o Zoom, en segundo plano: nunca frena la subida ni la entrega
         app(\App\Services\Finance\CourierCosts::class)->photoUploaded($order);
+        // 30/12/2026 (dueño): con la foto, el pedido pasa solo a «Entregado» si su pago está en orden; si no, se dice qué falta
+        $delivered = app(\App\Services\Agencies\CourierTrips::class)->delivered($order);
+        $order->refresh();
 
         return response()->json([
             'status' => true,
-            'message' => 'Foto de la guía guardada.',
-            'order' => [
+            'message' => trim('Foto de la guía guardada. ' . ($delivered['message'] ?? '')),
+            'delivered' => $delivered['ok'] ?? null,
+            'order' => ($delivered['ok'] ?? false ? ['status' => $order->status, 'status_id' => $order->status_id] : []) + [
                 'id' => $order->id,
                 'courier_guide_at' => $order->courier_guide_at->toDateTimeString(),
                 'courier_guide_photo_url' => \App\Services\Orders\DeliveryCase::guidePhotoUrl($order),
@@ -3320,6 +3337,9 @@ class OrderController extends Controller
             'Cancelado', 'Novedad Solucionada', 'Esperando Ubicacion', 'Confirmado'
         ]));
         
+        // Las encomiendas salen juntas en su viaje: a la agencia el menú no le ofrece sacar una suelta
+        $allowedByFlow = array_values(array_filter($allowedByFlow, fn ($s) => \App\Services\Agencies\CourierTrips::blocks($user, $order, $s) === null));
+
         // Filter statuses based on all validations
         $availableStatuses = $allStatuses->filter(function($status) use (
             $order, $userRole, $currentStatus, $allowedByFlow, $hasPayments, $hasChangeInfo, $hasLocation, $sellerPublicStatuses, $missingSize, $changePending

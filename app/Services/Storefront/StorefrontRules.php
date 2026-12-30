@@ -101,6 +101,9 @@ final class StorefrontRules
         'whatsapp_message_advisor' => self::WHATSAPP_ADVISOR, 'whatsapp_message_courier' => self::WHATSAPP_COURIER, 'courier_fee_usd' => null, 'courier_fee_by_company' => [],
         // «Precio de la carrera de encomiendas (USD)» (dueño, 22/12/2026): vacío = la tarifa normal de la agencia (Agencies\CourierRuns)
         'courier_trip_usd' => null,
+        // Las encomiendas salen en dos viajes al día, uno a MRW y otro a Zoom (dueño, 30/12/2026; Agencies\CourierTrips): el interruptor,
+        // la hora en que se cierra la lista, la de salida y los días (1 = lunes), en la hora de Venezuela
+        'courier_trips_on' => true, 'courier_cutoff' => '10:00', 'courier_trip_time' => '11:00', 'courier_trip_days' => [1, 2, 3, 4, 5],
         // .242 (negocio-1): un producto «En testeo» sin stock se pide igual (al recibir), prendido de entrada; y el tope por
         // hora de una misma conexión (tienda-5), para subirlo sin versión nueva si «Técnico» muestra frenados
         'testing_no_stock' => true, 'ip_hour_max' => 20,
@@ -478,6 +481,20 @@ final class StorefrontRules
         'badge' => '#2EA44F', 'badge_text' => '#FFFFFF', 'summary_bg' => '#F3F3F3', 'express_bg' => '#A8E6C1', 'express_border' => '#2EA44F',
         'error' => '#D93025'];
 
+    public static function isTime(mixed $v): bool
+    {
+        return is_string($v) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $v) === 1;
+    }
+
+    /** Los días de la semana que valen (1 = lunes … 7 = domingo), sin repetir y en orden. @return list<int> */
+    private static function weekDays(mixed $v): array
+    {
+        $days = array_values(array_unique(array_filter(array_map('intval', is_array($v) ? $v : []), fn ($d) => $d >= 1 && $d <= 7)));
+        sort($days);
+
+        return $days;
+    }
+
     /** Lo que se guarda: lo que no llega queda como estaba; la clave de Meta nunca se borra sin querer. */
     public static function settings(?array $raw): array
     {
@@ -517,6 +534,9 @@ final class StorefrontRules
             }, self::COURIERS)),
             'courier_trip_usd' => is_numeric($raw['courier_trip_usd'] ?? null) && (float) $raw['courier_trip_usd'] > 0
                 ? round(min(100, (float) $raw['courier_trip_usd']), 2) : null,
+            'courier_trips_on' => (bool) ($raw['courier_trips_on'] ?? $d['courier_trips_on']),
+            ...array_combine(['courier_cutoff', 'courier_trip_time'], array_map(fn ($k) => self::isTime($raw[$k] ?? null) ? $raw[$k] : $d[$k], ['courier_cutoff', 'courier_trip_time'])),
+            'courier_trip_days' => self::weekDays($raw['courier_trip_days'] ?? null) ?: $d['courier_trip_days'],
             ...array_combine(['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'],
                 array_map(fn ($k) => mb_substr(trim((string) ($raw[$k] ?? '')) ?: $d[$k], 0, 1000),
                     ['whatsapp_message_prepaid', 'whatsapp_message_advisor', 'whatsapp_message_courier'])),

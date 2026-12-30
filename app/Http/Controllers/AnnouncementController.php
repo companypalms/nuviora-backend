@@ -19,7 +19,7 @@ class AnnouncementController extends Controller
         return response()->json(['status' => true, 'data' => Announcements::pending($request->user()->loadMissing('role'))]);
     }
 
-    /** GET /announcements/guides — las paradas de la guía que esta persona todavía no vio (solo los editores tienen). */
+    /** GET /announcements/guides — las paradas de la guía que esta persona todavía no vio (la tienen los editores, el dueño y la agencia). */
     public function guides(Request $request): JsonResponse
     {
         return response()->json(['status' => true, 'data' => Announcements::pendingGuides($request->user()->loadMissing('role'))]);

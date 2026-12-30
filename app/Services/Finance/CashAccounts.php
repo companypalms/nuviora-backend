@@ -22,7 +22,7 @@ class CashAccounts
 
         return [
             'name' => 'required|string|max:100|unique:financial_accounts,name',
-            'kind' => ['required', Rule::in(array_keys(array_diff_key(FinancialAccount::KINDS, [FinancialAccount::AGENCY_CASH => 1])))],
+            'kind' => ['required', Rule::in(array_keys(array_diff_key(FinancialAccount::KINDS, array_flip(FinancialAccount::MANAGED))))],
             'currency' => ['required', Rule::in(FinancialAccount::CURRENCIES)],
             'opening_balance' => 'nullable|numeric|min:-9999999999|max:9999999999',
             'opening_date' => "nullable|date|after_or_equal:{$start}|before_or_equal:today",

@@ -18,6 +18,7 @@ use App\Models\ReceivableCollection;
 use App\Models\RecurringExpensePayment;
 use App\Models\ReconciliationItem;
 use App\Models\RiderPayout;
+use App\Models\ShippingFundGuide;
 use App\Models\Setting;
 use App\Models\Status;
 use App\Models\TeamPayment;
@@ -377,6 +378,19 @@ class CashLedger
         $this->apply('courier_payment', $id, $legs, $reason ?? 'El pago ya no dice de qué cuenta salió.');
     }
 
+    /** Una guía que la agencia pagó con su fondo de envíos: sale de ese fondo, el día de la guía. La ganancia no cambia: el pedido ya resta su envío. */
+    public function syncShippingFundGuide(ShippingFundGuide|int $guide): void
+    {
+        $id = $guide instanceof ShippingFundGuide ? $guide->id : $guide;
+        $g = ShippingFundGuide::with('fund.account')->find($id);
+        $legs = [];
+        if ($g && !$g->voided_at && $g->amount > 0 && $g->fund?->account && $this->counts($g->fund->account, $g->guide_day->toDateString())) {
+            $legs[] = $this->outLeg($g->fund->account, $g->guide_day->toDateString(), $g->amount, 'VES', (float) $g->rate, (float) $g->amount_usd, Tx::COURIER_PAYMENT,
+                trim('Guía de ' . ($g->company ?? 'encomienda') . " {$g->guide_number}") . " del pedido {$g->order_name} (fondo de envíos)", $g->order_id);
+        }
+        $this->apply('shipping_fund_guide', $id, $legs, $g?->void_reason ?? 'La guía ya no se descuenta del fondo.');
+    }
+
     /**
      * Lo que la operadora le pagó a un repartidor propio (regla 50) sale de la cuenta que dijo el Admin, el día que se pagó.
      * En bolívares, con los Bs que quedaron fijos al elegir la cuenta. Sin cuenta, no sale (está en «Pagos a repartidores sin
@@ -701,7 +715,7 @@ class CashLedger
         }
         $account = FinancialAccount::find($accountId);
         $family = fn (string $c) => in_array($c, ['USD', 'USDT'], true) ? 'USD' : $c;
-        if (!$account || !$account->is_active || $account->isAgencyCash()) {
+        if (!$account || !$account->is_active || $account->isManaged()) {
             throw \Illuminate\Validation\ValidationException::withMessages([$field => 'Esa cuenta no existe, está inactiva o es el efectivo de una agencia.']);
         }
         if ($family($account->currency) !== $family($currency)) {
@@ -746,6 +760,8 @@ class CashLedger
             'rider_payout' => [RiderPayout::class, 'pay_date', 'syncRiderPayout'],
             // lo pagado a MRW y a Zoom (si ya corrió su migración)
             ...(CourierPayments::ready() ? ['courier_payment' => [CourierPayment::class, 'paid_at', 'syncCourierPayment']] : []),
+            // las guías que salen del fondo de envíos de una agencia
+            ...(ShippingFunds::ready() ? ['shipping_fund_guide' => [ShippingFundGuide::class, 'guide_day', 'syncShippingFundGuide']] : []),
         ] as $type => [$class, $dateColumn, $method]) {
             $ids = $class::where($dateColumn, '>', $since)->pluck('id')
                 ->merge(Tx::whereNull('voided_at')->where('source_type', $type)->pluck('source_id'))->unique();
@@ -785,7 +801,7 @@ class CashLedger
             ->get()->keyBy('financial_account_id');
 
         return FinancialAccount::with(['agency:id,names', 'companyAccounts:id,name,method,currency,is_active,financial_account_id'])
-            ->orderByRaw("kind = 'agency_cash'")->orderBy('name')->get()
+            ->orderByRaw("kind IN ('agency_cash', 'shipping_fund')")->orderBy('name')->get()
             ->map(function (FinancialAccount $a) use ($sums) {
                 $s = $sums->get($a->id);
                 $balance = round((float) ($a->opening_balance ?? 0) + (float) ($s->amount ?? 0), 2);

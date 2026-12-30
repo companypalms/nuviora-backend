@@ -71,13 +71,13 @@ final class CostosBase
     public static function migrar(): void
     {
         foreach (['2026_12_22_210000_create_order_courier_costs', '2026_12_23_200000_create_courier_payments',
-            '2026_12_24_140000_add_automatic_to_courier_payments'] as $file) {
+            '2026_12_24_140000_add_automatic_to_courier_payments', '2026_12_30_200000_create_shipping_funds'] as $file) {
             $m = require database_path("migrations/{$file}.php");
             $m->up();
             $m->up(); // tiene que poder correr otra vez sin romperse
         }
         foreach (['order_courier_costs', 'order_financials.courier_cost', 'order_courier_costs.replaced', 'courier_payments', 'courier_payment_orders',
-            'courier_payments.automatic', 'courier_payment_orders.amount', 'order_courier_costs.pay_skip'] as $k) {
+            'courier_payments.automatic', 'courier_payment_orders.amount', 'order_courier_costs.pay_skip', 'shipping_funds', 'shipping_fund_topups', 'shipping_fund_guides'] as $k) {
             app()->forgetInstance("schema-check:{$k}");
         }
     }
@@ -101,7 +101,8 @@ final class CostosBase
     public static function lectura(array $x = []): array
     {
         return array_replace_recursive(['es_guia' => true, 'empresa' => 'MRW', 'numero_guia' => 'MRW-0012345', 'monto_tal_cual' => '$ 6,50', 'monto' => 6.5,
-            'moneda' => 'USD', 'motivo_ilegible' => null, 'confianza_campos' => ['monto' => 'alta', 'empresa' => 'alta', 'numero_guia' => 'alta']], $x);
+            'moneda' => 'USD', 'pago_envio' => 'pagado', 'motivo_ilegible' => null,
+            'confianza_campos' => ['monto' => 'alta', 'empresa' => 'alta', 'numero_guia' => 'alta', 'pago_envio' => 'alta']], $x);
     }
 
     /** OpenAI contesta estas lecturas, en orden (un número = ese error). */

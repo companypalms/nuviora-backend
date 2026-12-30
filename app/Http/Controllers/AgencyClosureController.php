@@ -101,7 +101,7 @@ class AgencyClosureController extends Controller
                     'amount' => $debt->amount, 'paid' => $debt->paid_amount, 'balance' => $debt->balance(),
                     'compensated' => round((float) $debt->payments()->whereNull('voided_at')->whereNotNull('cash_movement_id')->sum('applied_amount'), 2),
                 ] : null,
-                'pay_accounts' => \App\Models\FinancialAccount::where('is_active', true)->where('kind', '!=', \App\Models\FinancialAccount::AGENCY_CASH)
+                'pay_accounts' => \App\Models\FinancialAccount::where('is_active', true)->whereNotIn('kind', \App\Models\FinancialAccount::MANAGED)
                     ->whereIn('currency', ['USD', 'USDT', 'VES'])->orderBy('name')->get(['id', 'name', 'currency']),
                 'cash_start_date' => \App\Services\Finance\CashLedger::startDate(),
                 'binance_rate' => \App\Services\Finance\CashLedger::binanceRate(),

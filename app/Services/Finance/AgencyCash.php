@@ -122,7 +122,7 @@ class AgencyCash
 
             return $balance;
         }
-        if ($account->isAgencyCash()) {
+        if ($account->isManaged()) {
             throw new RuntimeException('Para descontarlo del efectivo de la agencia se usa "Liquidar efectivo" (Finanzas › Agencias).');
         }
         if ($account->currency === 'VES') {
@@ -176,7 +176,7 @@ class AgencyCash
         $to = null;
         if ($delivered > 0) {
             $to = !empty($data['to_account_id']) ? FinancialAccount::find($data['to_account_id']) : null;
-            if (!$to || !$to->is_active || $to->isAgencyCash()) {
+            if (!$to || !$to->is_active || $to->isManaged()) {
                 throw new RuntimeException('Elige la cuenta donde se guarda el efectivo que entregó.');
             }
             if ($this->family($to->currency) !== $this->family($currency)) {

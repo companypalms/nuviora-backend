@@ -196,6 +196,12 @@ class StoreFormController extends Controller
             'courier_fee_by_company' => 'sometimes|array:' . implode(',', StorefrontRules::COURIERS),
             'courier_fee_by_company.*' => 'nullable|numeric|min:0|max:100',
             'courier_trip_usd' => 'sometimes|nullable|numeric|min:0.01|max:100', // la carrera de las encomiendas del día
+            // Los dos viajes de encomiendas (un panel viejo no los manda: quedan los que estaban)
+            'courier_trips_on' => 'sometimes|boolean',
+            'courier_cutoff' => 'sometimes|required|date_format:H:i',
+            'courier_trip_time' => 'sometimes|required|date_format:H:i',
+            'courier_trip_days' => 'sometimes|required|array|min:1',
+            'courier_trip_days.*' => 'integer|between:1,7',
             'whatsapp_message_prepaid' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_advisor' => 'sometimes|nullable|string|max:1000',
             'whatsapp_message_courier' => 'sometimes|nullable|string|max:1000',
@@ -235,6 +241,10 @@ class StoreFormController extends Controller
             'courier_city_ids.*' => 'Una de las ciudades de «Puede mandar encomiendas» ya no está en el sistema. Recarga la página y vuelve a marcarlas.',
             'stores_loaded.*' => self::STORES_CHANGED,
             'courier_trip_usd.*' => 'El precio de la carrera de encomiendas va de $0,01 a $100. Déjalo vacío para usar la tarifa normal de la agencia.',
+            'courier_cutoff.*' => 'Escribe a qué hora se cierra la lista de las encomiendas.',
+            'courier_trip_time.*' => 'Escribe a qué hora salen los viajes de las encomiendas.',
+            'courier_trip_days.*' => 'Elige al menos un día para los viajes de las encomiendas.',
+            'courier_trip_days.*.*' => 'Elige al menos un día para los viajes de las encomiendas.',
             'stores.max' => 'Puedes tener hasta ' . StorefrontRules::STORES_MAX . ' tiendas más.',
             'stores.*.shop_id.*' => 'Elige cuál es la otra tienda.',
             'stores.*.product_ids.*.*' => 'Uno de los productos de la otra tienda ya no está en el sistema: quítalo.',
@@ -256,6 +266,8 @@ class StoreFormController extends Controller
         $noShopify = Product::whereIn('id', $data['product_ids'])->whereNull('product_id')->exists();
         abort_if($noShopify, 422, 'Ese producto no está unido a Shopify todavía: pásale su link a tu asistente.');
         $before = StorefrontCatalog::settings();
+        abort_if(($data['courier_cutoff'] ?? $before['courier_cutoff']) > ($data['courier_trip_time'] ?? $before['courier_trip_time']), 422,
+            'La lista de las encomiendas se cierra antes de que salga el viaje: revisa las dos horas.');
         $this->checkCourierCities($data, $before);
         abort_if(isset($data['stores'], $data['stores_loaded']) && !StorefrontCatalog::sameStores($data['stores_loaded'], $before), 422, self::STORES_CHANGED);
         $this->checkDefault($data, $before);
@@ -267,7 +279,8 @@ class StoreFormController extends Controller
         foreach (['testing_no_stock' => 'storefront_testing_no_stock', 'ip_hour_max' => 'storefront_ip_hour_max',
             'offers_by_city' => 'storefront_offers_by_city', 'abandoned_on' => 'storefront_abandoned', 'show_sold_out' => 'storefront_show_sold_out',
             'never_sold_out' => 'storefront_never_sold_out', 'courier_city_ids' => 'storefront_courier_cities',
-            'courier_trip_usd' => 'storefront_courier_trip_usd'] as $key => $action) {
+            'courier_trip_usd' => 'storefront_courier_trip_usd', 'courier_trips_on' => 'storefront_courier_trips', 'courier_cutoff' => 'storefront_courier_cutoff',
+            'courier_trip_time' => 'storefront_courier_trip_time', 'courier_trip_days' => 'storefront_courier_trip_days'] as $key => $action) {
             if ($before[$key] !== $saved[$key]) {
                 \App\Models\InventoryAuditLog::record($action, 'setting', null, [$key => $before[$key]], [$key => $saved[$key]], 'Cambiado en «Formulario de la tienda» › «Ajustes».');
             }

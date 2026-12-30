@@ -353,7 +353,7 @@ final class UndeliveredRefunds
         $ledger = app(CashLedger::class);
 
         return [
-            'options' => FinancialAccount::where('is_active', true)->where('kind', '!=', FinancialAccount::AGENCY_CASH)
+            'options' => FinancialAccount::where('is_active', true)->whereNotIn('kind', FinancialAccount::MANAGED)
                 ->whereIn('currency', CashLedger::OUT_CURRENCIES)->orderBy('name')->get(['id', 'name', 'currency'])->toArray(),
             'by_method' => collect(OrderRefund::METHODS)->mapWithKeys(fn (string $m) => [$m => $ledger->accountForRefundMethod($m)?->id])->all(),
         ];

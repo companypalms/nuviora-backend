@@ -14,12 +14,16 @@ class FinancialAccount extends Model
     public const WALLET = 'wallet';
     public const CASH = 'cash';
     public const AGENCY_CASH = 'agency_cash';
+    public const SHIPPING_FUND = 'shipping_fund'; // «Fondo de envíos — Agencia X» (Finance\ShippingFunds)
     public const OTHER = 'other';
 
     public const KINDS = [
         self::BANK => 'Banco', self::WALLET => 'Billetera digital', self::CASH => 'Efectivo',
-        self::AGENCY_CASH => 'Efectivo pendiente de agencia', self::OTHER => 'Otra',
+        self::AGENCY_CASH => 'Efectivo pendiente de agencia', self::SHIPPING_FUND => 'Fondo de envíos de agencia', self::OTHER => 'Otra',
     ];
+
+    /** Las que lleva el sistema con el dinero que tiene una agencia: no se eligen a mano, no se mueven a mano y no son dinero disponible. */
+    public const MANAGED = [self::AGENCY_CASH, self::SHIPPING_FUND];
 
     public const CURRENCIES = ['VES', 'USD', 'USDT', 'EUR'];
 
@@ -49,6 +53,11 @@ class FinancialAccount extends Model
     public function isAgencyCash(): bool
     {
         return $this->kind === self::AGENCY_CASH;
+    }
+
+    public function isManaged(): bool
+    {
+        return in_array($this->kind, self::MANAGED, true);
     }
 
     /** Lo que se audita. */

@@ -40,7 +40,7 @@ class CourierPayments
     private const START = 'finance.courier_pay_start';
 
     /** Por qué está detenida una guía (el texto lo arma stop()). */
-    private const READING = 'reading';
+    public const READING = 'reading';
     private const COMPANY = 'company';
     private const UNMARKED = 'unmarked';
 
@@ -144,7 +144,7 @@ class CourierPayments
     {
         $a = CourierPayment::with('account')->where('company', $company)->whereNull('voided_at')->orderByDesc('id')->first()?->account;
 
-        return $a && $a->is_active && !$a->isAgencyCash() && in_array($a->currency, CashLedger::OUT_CURRENCIES, true) ? $a->id : null;
+        return $a && $a->is_active && !$a->isManaged() && in_array($a->currency, CashLedger::OUT_CURRENCIES, true) ? $a->id : null;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -310,7 +310,7 @@ class CourierPayments
         $a = $p->account;
 
         return match (true) {
-            $a === null || $a->isAgencyCash() => 'Su cuenta ya no existe: anula el pago.',
+            $a === null || $a->isManaged() => 'Su cuenta ya no existe: anula el pago.',
             !$a->is_active => "La cuenta {$a->name} está inactiva: actívala o anula el pago.",
             !$a->opening_date->lt($p->paid_at) => "Es de antes del saldo inicial de {$a->name}: ya está en ese saldo. Anula el pago.",
             default => null,
@@ -427,6 +427,8 @@ class CourierPayments
             // una encomienda vieja a la que le cambian la foto no es nueva: su guía ya se pagó por fuera
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('order_activity_logs as a')->whereColumn('a.order_id', 'orders.id')
                 ->where('a.action', 'courier_guide')->where('a.created_at', '<', $start))
+            // 30/12/2026: la que sale del fondo de envíos de la agencia no se paga también desde el banco
+            ->when(ShippingFunds::ready(), fn ($w) => $w->whereNotExists(fn ($q) => $q->selectRaw('1')->from('shipping_fund_guides as f')->whereColumn('f.active_order_id', 'orders.id')))
             ->orderBy('id')->get();
 
         $guides = $this->guides($orders);
@@ -482,6 +484,24 @@ class CourierPayments
         return $orders->map(fn (Order $o) => $this->guide($o, $rows->get($o->id), $rateDay))->values()->toBase();
     }
 
+    /**
+     * La misma guía, para el fondo de envíos (ShippingFunds). Ahí no hace falta saber si es de MRW o de Zoom: el dinero ya salió del fondo.
+     *
+     * @return array de guide(), más: collect (cobro a destino), unclear (una foto mejor lo arregla) y corrected
+     */
+    public function ofFund(Order $order): array
+    {
+        $row = OrderCourierCost::where('order_id', $order->id)->first();
+        $this->rates = $this->fees = [];
+        $g = $this->guide($order, $row, null);
+        if ($g['stop'] === self::COMPANY) {
+            $g['stop'] = $g['text'] = null;
+        }
+
+        return $g + ['collect' => CourierCosts::awaitsCollect($row), 'corrected' => $row?->corrected_at !== null,
+            'unclear' => $g['stop'] === 'review' && array_intersect(array_column($row->reasons ?? [], 'key'), ['unsure', 'no_price', 'not_guide']) !== []];
+    }
+
     /** Una guía: cuánto cobraron, de qué día es y, si no se puede pagar todavía, por qué. Los montos, en centavos. */
     private function guide(Order $o, ?OrderCourierCost $row, ?string $rateDay): array
     {
@@ -501,7 +521,7 @@ class CourierPayments
         return [
             'order_id' => $o->id, 'order' => (string) ($o->name ?: "#{$o->id}"), 'company' => $company, 'day' => $day, 'guide_number' => $row?->guide_number,
             'usd' => self::cents($value['usd']), 'ves' => $inVes ? self::cents($row->amount) : ($rate !== null ? self::cents($value['usd'] * $rate) : null),
-            'approx' => !$inVes, 'source_label' => CourierCosts::label($value['source'], $row?->corrected_role), 'counts' => CourierCosts::counts($o),
+            'rate' => $inVes ? $row->rate : $rate, 'approx' => !$inVes, 'source_label' => CourierCosts::label($value['source'], $row?->corrected_role), 'counts' => CourierCosts::counts($o),
             'adds' => CourierCosts::adds(CourierCosts::outcome($o), $value['source']),
             // las dos corregidas a mano suman las dos, como en la ganancia; solo se avisa
             'same_guide_as' => $stop === null && $value['source'] === CourierCosts::CORRECTED ? CourierCosts::repeatedIn($row) : null,

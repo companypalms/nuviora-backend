@@ -166,7 +166,8 @@ class CourierCosts
                 if ($row->corrected_at === null) {
                     $clean += ['photo' => $order->courier_guide_photo, 'status' => $read ? OrderCourierCost::PENDING : OrderCourierCost::OFF,
                         'amount' => null, 'currency' => null, 'rate' => null, 'amount_usd' => null, 'reasons' => null, 'read' => null, 'read_at' => null];
-                    if ($row->guide_number !== null && self::keepsReplaced()) {
+                    // la de cobro a destino no la pagamos nosotros: si la cambian por una pagada, no queda nada por sumar
+                    if ($row->guide_number !== null && !self::isCollect($row->read) && self::keepsReplaced()) {
                         $clean['replaced'] = json_encode(self::withReplaced($row));
                     }
                 }
@@ -180,6 +181,7 @@ class CourierCosts
             if ($read) {
                 ReadCourierGuide::dispatch($order->id, $order->courier_guide_photo)->afterCommit();
             }
+            ShippingFunds::touched($order->id);
         } catch (\Throwable $e) {
             report($e);
         }
@@ -208,6 +210,18 @@ class CourierCosts
     public static function replacedPending(?OrderCourierCost $row): array
     {
         return array_values(array_filter($row?->replaced ?? [], fn ($r) => $row->corrected_at === null || Carbon::parse($r['at'])->gt($row->corrected_at)));
+    }
+
+    /** Si lo que leyó la IA es una guía de cobro a destino: la pagaría el cliente (dueño, 30/12/2026). */
+    public static function isCollect(?array $read): bool
+    {
+        return ($read['is_guide'] ?? false) && ($read['pays'] ?? null) === CourierGuideReader::COLLECT;
+    }
+
+    /** Si su guía, tal como está hoy, es de cobro a destino y nadie la ha corregido. */
+    public static function awaitsCollect(?OrderCourierCost $row): bool
+    {
+        return $row !== null && $row->corrected_at === null && self::isCollect($row->read);
     }
 
     /** Si la IA todavía está leyendo su guía. */
@@ -259,6 +273,12 @@ class CourierCosts
 
                 return;
             }
+            // la primera lectura dijo sin dudas «cobro a destino» y la de respaldo dice que no: lo mira una persona
+            if (self::isCollect($row->read) && !in_array(CourierGuideReader::UNSURE_PAID, $row->read['unsure'] ?? [], true)
+                && !self::isCollect($read) && !in_array(CourierGuideReader::UNSURE_PAID, $read['unsure'], true)) {
+                $read['unsure'][] = CourierGuideReader::UNSURE_PAID;
+                $read['secure'] = false;
+            }
             $currency = in_array($read['currency'], ['USD', 'VES'], true) ? $read['currency'] : null;
             $rate = $currency === 'VES' ? $dated['rate'] : null;
             $row->fill(['amount' => $read['amount'], 'currency' => $currency, 'rate' => $rate,
@@ -266,6 +286,7 @@ class CourierCosts
             $this->decide($row, $order);
         });
         OrderEconomics::markStale($orderId);
+        ShippingFunds::touched($orderId);
     }
 
     /** La IA no pudo con esa foto (después de sus intentos): cuenta el promedio. */
@@ -274,6 +295,7 @@ class CourierCosts
         if (self::ready()) {
             OrderCourierCost::where('order_id', $orderId)->where('photo', $photo)->whereNull('corrected_at')->where('status', OrderCourierCost::PENDING)
                 ->update(['status' => OrderCourierCost::ERROR, 'updated_at' => now()]);
+            ShippingFunds::touched($orderId);
         }
     }
 
@@ -290,6 +312,7 @@ class CourierCosts
                 $this->decide($row, $order);
                 OrderEconomics::markStale($order->id); // después: si el recálculo pasó en medio, vuelve a pasar
             }
+            ShippingFunds::touched($order->id);
         } catch (\Throwable $e) {
             report($e);
         }
@@ -366,6 +389,11 @@ class CourierCosts
             return $out;
         }
         $unsure = $read['unsure'] ?? [];
+        // Dueño, 30/12/2026: «la guía no puede ser de cobro a destino». Aunque se lea con dudas, no se paga ni se descuenta sola
+        if (self::isCollect($read)) {
+            $add('collect', 'La guía es de cobro a destino: el envío lo pagaría el cliente al retirar. No se paga ni se descuenta.');
+            $unsure = array_values(array_diff($unsure, [CourierGuideReader::UNSURE_PAID]));
+        }
         if (($read['amount'] ?? null) === null) {
             $add('no_price', 'La guía no muestra un precio que se pueda leer.');
             $unsure = array_values(array_diff($unsure, ['el monto']));
@@ -440,6 +468,7 @@ class CourierCosts
             return $row;
         });
         OrderEconomics::markStale($order->id); // con la corrección ya guardada, para que el recálculo la vea
+        ShippingFunds::touched($order->id);
 
         return $row;
     }

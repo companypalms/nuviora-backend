@@ -55,7 +55,7 @@ class FinanceExpenseController extends Controller
             'currencies' => Expense::CURRENCIES,
             // Compras y pagos a proveedores (entrega 2b): de qué cuenta salió el pago (opcional hasta la caja, entrega 3)
             // Las cuentas de la caja de donde sale un pago (entrega 3). El efectivo de las agencias no: se mueve con su liquidación
-            'financial_accounts' => FinancialAccount::where('is_active', true)->where('kind', '!=', FinancialAccount::AGENCY_CASH)
+            'financial_accounts' => FinancialAccount::where('is_active', true)->whereNotIn('kind', FinancialAccount::MANAGED)
                 ->orderBy('name')->get(['id', 'name', 'currency', 'kind']),
             'cash_start_date' => \App\Services\Finance\CashLedger::startDate(),
             'payee_types' => OtherPayments::PAYEE_TYPES,

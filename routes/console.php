@@ -154,6 +154,8 @@ try {
     Schedule::command('inventory:aprender')->dailyAt('05:30')->withoutOverlapping(60);
     // Versión D (dueño, 23/12/2026): lo pagado a MRW y Zoom se registra solo, de la cuenta que eligió. Antes del repaso de la caja (03:45)
     Schedule::command('finance:courier-pay')->dailyAt('03:05')->withoutOverlapping(30);
+    // El fondo de envíos (dueño, 30/12/2026): lo que no se descontó en el momento, en el repaso de cada hora
+    Schedule::command('finance:shipping-fund')->hourlyAt(50)->withoutOverlapping(30);
     // Caja (entrega 3): los movimientos automáticos se cuadran solos con su origen; cada noche se revisan todos
     Schedule::command('finance:cash --resync')->dailyAt('03:45')->withoutOverlapping(60);
     // .85 (dueño, 2026-11-03, desde Portugal: "necesito que el reporte se haga todos los días a la 12:30 AM para que cuando

@@ -183,11 +183,13 @@ describe('La guía encima de la pantalla', function () {
         Sanctum::actingAs($this->leader);
         $this->getJson('/api/announcements/guides')->assertOk()
             ->assertJsonPath('data', [...$this->deliver, 'guia-revisar-proposito', 'guia-revisar-corregir', 'guia-revisar-grave', 'guia-revisar-orden', 'guia-revisar-comparar', 'guia-revisar-puntos', 'guia-revisar-etapa', 'guia-revisar-origen', 'guia-revisar-avisos', 'guia-revisar-prueba', 'guia-revisar-boton']);
-        foreach ([$this->seller, $this->pyp] as $user) {
-            Sanctum::actingAs($user);
-            $this->getJson('/api/announcements/guides')->assertForbidden();
-            $this->postJson('/api/announcements/guia-entregar-subir/read')->assertNotFound();
-        }
+        Sanctum::actingAs($this->seller);
+        $this->getJson('/api/announcements/guides')->assertForbidden();
+        $this->postJson('/api/announcements/guia-entregar-subir/read')->assertNotFound();
+        // 30/12/2026: la agencia tiene la suya, la de los viajes de encomiendas, y no puede marcar las de los editores
+        Sanctum::actingAs($this->pyp);
+        $this->getJson('/api/announcements/guides')->assertOk()->assertJsonPath('data', ['guia-viajes-tarjeta', 'guia-viajes-sale', 'guia-viajes-guias']);
+        $this->postJson('/api/announcements/guia-entregar-subir/read')->assertNotFound();
     });
 
     it('la del calendario es solo del dueño: ni él tiene las de los editores, ni los editores la suya', function () {

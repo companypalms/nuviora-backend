@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Services\Finance\CourierAutoPay;
+use App\Services\Finance\ShippingFunds;
 use Illuminate\Console\Command;
 
 /**
@@ -15,8 +16,9 @@ class FinanceCourierPay extends Command
 
     protected $description = 'Registra solo lo que se pagó a MRW y a Zoom por las guías de cada día';
 
-    public function handle(CourierAutoPay $auto): int
+    public function handle(CourierAutoPay $auto, ShippingFunds $funds): int
     {
+        $funds->sweep(); // primero, lo que sale del fondo de una agencia: eso no se paga desde el banco
         $done = $auto->run();
         foreach (['adjusted' => 'Ajustado', 'paid' => 'Registrado', 'failed' => 'No se pudo'] as $key => $label) {
             foreach ($done[$key] as $text) {

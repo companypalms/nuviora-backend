@@ -2,7 +2,10 @@
 
 namespace App\Services\Announcements;
 
+use App\Models\Order;
 use App\Models\User;
+use App\Services\Agencies\CourierTrips;
+use App\Services\Finance\ShippingFunds;
 use App\Services\Meta\Queue\EditorRules;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -19,7 +22,7 @@ use Illuminate\Support\Facades\Schema;
  * Si es para el repartidor, el operador logístico o el editor de landings: darles también 'api/announcements/*' en
  * App\Http\Middleware\RestrictLimitedRoles (hoy les da 403 y el aviso no saldría). El editor de video y el líder ya pasan.
  *
- * Las guías de los editores y la del calendario del dueño (GUIDES; PLAN-CALIDAD-DE-CREATIVOS, paso 3) usan la misma tabla: quién vio cada parada. No son
+ * Las guías de los editores, la del calendario del dueño y la de los viajes de la agencia (GUIDES; PLAN-CALIDAD-DE-CREATIVOS, paso 3) usan la misma tabla: quién vio cada parada. No son
  * avisos: no salen al entrar ni en la constancia de «Usuarios».
  */
 final class Announcements
@@ -61,6 +64,18 @@ final class Announcements
         'reseteo-inventario-lider' => ['roles' => ['Vendedor'], 'from' => '2026-12-23 00:00:00', 'until' => '2026-12-26 12:00:00', 'leaders' => true],
         'ensena-a-la-ia-lider' => ['roles' => [EditorRules::LEADER], 'from' => '2026-12-28 00:00:00', 'until' => '2027-01-05 00:00:00'],
     ];
+
+    /**
+     * Los dos viajes de encomiendas (dueño, 30/12/2026: «que ellos entiendan perfecto este nuevo funcionamiento del sistema»): solo con los
+     * viajes encendidos y a la agencia que lleva encomiendas. El más nuevo de la agencia: es el de su constancia.
+     */
+    public const TRIPS = 'encomiendas-dos-viajes';
+
+    /** El fondo de envíos (dueño, 30/12/2026): sale cuando el dueño le carga el primero, solo a la agencia que tiene uno. */
+    public const FUND = 'fondo-de-envios';
+
+    /** La que no lleva una encomienda desde hace tantos días no lo ve (le sale si vuelve a llevar). */
+    private const TRIPS_DAYS = 60;
 
     /** Los que cuentan un cambio, no cómo se trabaja: a quien entra a trabajar después de esa fecha no le salen (le basta la guía). */
     public const ONLY_BEFORE = ['novedades-276-editor' => '2026-12-24', 'novedades-276-lider' => '2026-12-24',
@@ -119,6 +134,10 @@ final class Announcements
         'guia-tarea-minutos' => ['Admin'],
         'guia-tarea-alarma' => ['Admin'],
         'guia-nota-repetir' => ['Admin'],
+        // Los dos viajes de encomiendas (30/12/2026), en la barra de arriba del tablero
+        'guia-viajes-tarjeta' => ['Agencia'],
+        'guia-viajes-sale' => ['Agencia'],
+        'guia-viajes-guias' => ['Agencia'],
     ];
 
     /** Las claves de avisos que le tocan a ese rol, en orden. */
@@ -135,7 +154,14 @@ final class Announcements
             && (empty($t['leaders']) || $user->ledGroup() !== null));
 
         return [...array_keys($today), ...array_values(array_filter(self::forRole($role), fn (string $key) => !isset(self::ONLY_BEFORE[$key])
-            || $user->created_at === null || $user->created_at->lt(self::ONLY_BEFORE[$key])))];
+            || $user->created_at === null || $user->created_at->lt(self::ONLY_BEFORE[$key]))), ...(self::takesTrips($user, $role) ? [self::TRIPS] : []),
+            ...($role === 'Agencia' && ShippingFunds::has($user->id) ? [self::FUND] : [])];
+    }
+
+    private static function takesTrips(User $user, ?string $role): bool
+    {
+        return $role === 'Agencia' && CourierTrips::on()
+            && Order::where('agency_id', $user->id)->where('courier_shipment', true)->where('created_at', '>=', now()->subDays(self::TRIPS_DAYS))->exists();
     }
 
     private static function keysFor(array $list, ?string $role): array

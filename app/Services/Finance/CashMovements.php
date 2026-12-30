@@ -7,6 +7,7 @@ use App\Models\Expense;
 use App\Models\ExpenseCategory;
 use App\Models\FinancialAccount;
 use App\Models\FinancialAuditLog;
+use App\Models\ShippingFundTopup;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -34,8 +35,9 @@ class CashMovements
     /**
      * @param array{kind: string, occurred_on: string, from_account_id?: ?int, from_amount?: float|string|null, to_account_id?: ?int,
      *              to_amount?: float|string|null, rate?: float|string|null, fee?: float|string|null, reference?: ?string, notes?: ?string} $data
+     * @param bool $ofFund solo ShippingFunds: es una carga del fondo de envíos
      */
-    public function create(array $data, ?UploadedFile $receipt, int $userId): CashMovement
+    public function create(array $data, ?UploadedFile $receipt, int $userId, bool $ofFund = false): CashMovement
     {
         $kind = $data['kind'];
         $from = !empty($data['from_account_id']) ? FinancialAccount::find($data['from_account_id']) : null;
@@ -62,6 +64,9 @@ class CashMovements
             }
             if ($account->isAgencyCash()) {
                 throw new RuntimeException('El efectivo de una agencia se mueve con "Liquidar efectivo", no aquí.');
+            }
+            if ($account->isManaged() && !$ofFund) {
+                throw new RuntimeException('El fondo de envíos se carga en «Fondo de envíos», no aquí.');
             }
             if (!$account->is_active) {
                 throw new RuntimeException("La cuenta {$account->name} está inactiva.");
@@ -107,8 +112,11 @@ class CashMovements
     }
 
     /** §83: se anula con el motivo. Sus movimientos de cuenta y el gasto de su comisión también. */
-    public function void(CashMovement $movement, string $reason, int $userId): void
+    public function void(CashMovement $movement, string $reason, int $userId, bool $ofFund = false): void
     {
+        if (!$ofFund && ShippingFunds::ready() && ShippingFundTopup::where('cash_movement_id', $movement->id)->exists()) {
+            throw new RuntimeException('Es una carga del fondo de envíos: anúlala en «Fondo de envíos».');
+        }
         if ($movement->voided_at) {
             throw new RuntimeException('Ese movimiento ya estaba anulado.');
         }

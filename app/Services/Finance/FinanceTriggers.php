@@ -23,6 +23,7 @@ use App\Models\OrderRefund;
 use App\Models\PayablePayment;
 use App\Models\ReconciliationItem;
 use App\Models\RiderPayout;
+use App\Models\ShippingFundGuide;
 use App\Models\Status;
 use App\Models\TeamPayment;
 use App\Services\Agencies\CourierRuns;
@@ -119,6 +120,8 @@ class FinanceTriggers
         RiderPayout::saved(fn (RiderPayout $p) => self::safely(fn () => app(CashLedger::class)->syncRiderPayout($p)));
         // Lo pagado a MRW y a Zoom por las guías de un día
         CourierPayment::saved(fn (CourierPayment $p) => self::safely(fn () => app(CashLedger::class)->syncCourierPayment($p)));
+        // Lo que una agencia pagó con su fondo de envíos
+        ShippingFundGuide::saved(fn (ShippingFundGuide $g) => self::safely(fn () => app(CashLedger::class)->syncShippingFundGuide($g)));
         AgencyWeeklyClosure::saved(function (AgencyWeeklyClosure $closure) {
             if ($closure->wasChanged(['status', 'final_approved_total']) || $closure->wasRecentlyCreated) {
                 self::safely(fn () => app(AgencyCash::class)->syncClosure($closure));

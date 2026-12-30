@@ -30,7 +30,7 @@ class CashDashboard
     {
         $accounts = $this->ledger->balances()->where('is_active', true);
         $usd = fn ($rows) => round($rows->sum(fn ($a) => CashLedger::toUsdNow((float) $a['balance'], $a['currency']) ?? 0), 2);
-        $available = $usd($accounts->where('kind', '!=', FinancialAccount::AGENCY_CASH));
+        $available = $usd($accounts->whereNotIn('kind', FinancialAccount::MANAGED));
         $agencies = $usd($accounts->where('kind', FinancialAccount::AGENCY_CASH));
 
         $receivables = AccountReceivable::whereNull('voided_at')->get()->filter(fn (AccountReceivable $r) => $r->balance() > 0.005);
@@ -61,6 +61,8 @@ class CashDashboard
             'binance_rate' => CashLedger::binanceRate(),
             'available_usd' => $available,
             'agencies_usd' => $agencies,
+            // el fondo de envíos: ya salió del banco y todavía no se gastó
+            'shipping_funds_usd' => $usd($accounts->where('kind', FinancialAccount::SHIPPING_FUND)),
             // §45: lo que se cobra es el efectivo que tienen las agencias más las otras cuentas por cobrar
             'receivable_usd' => round($agencies + $otherReceivables, 2),
             'other_receivable_usd' => $otherReceivables,
