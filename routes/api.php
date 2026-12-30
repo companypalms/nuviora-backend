@@ -1354,6 +1354,12 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/courier-payments/auto', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'auto']);
         Route::post('/courier-payments/{payment}/refresh', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'refresh'])->whereNumber('payment');
         Route::post('/courier-payments/{payment}/void', [\App\Http\Controllers\FinanceCourierPaymentController::class, 'void'])->whereNumber('payment');
+        // El fondo de envíos (30/12/2026): lo que se le adelanta a una agencia para pagar en MRW y Zoom
+        Route::get('/shipping-funds', [\App\Http\Controllers\ShippingFundController::class, 'index']);
+        Route::post('/shipping-funds/topups', [\App\Http\Controllers\ShippingFundController::class, 'topUp']);
+        Route::post('/shipping-funds/topups/{topup}/void', [\App\Http\Controllers\ShippingFundController::class, 'void'])->whereNumber('topup');
+        Route::put('/shipping-funds/{fund}', [\App\Http\Controllers\ShippingFundController::class, 'update'])->whereNumber('fund');
+        Route::get('/shipping-funds/{fund}/excel', [\App\Http\Controllers\ShippingFundController::class, 'excel'])->whereNumber('fund');
         Route::post('/recurring-expenses/{recurring}/payments', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPay']);
         Route::post('/recurring-payments/{payment}/void', [\App\Http\Controllers\FinanceExpenseController::class, 'recurringPaymentVoid']);
     });
@@ -1362,6 +1368,11 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     Route::middleware('role:Agencia')->group(function () {
         Route::get('/my-closures', [\App\Http\Controllers\MyClosureController::class, 'index']);
         Route::post('/my-closures/{closure}/upload', [\App\Http\Controllers\MyClosureController::class, 'upload']);
+        // Su fondo de envíos (30/12/2026): cuánto tiene, cada guía que descontó y si le llegó cada carga
+        Route::get('/shipping-fund', [\App\Http\Controllers\ShippingFundController::class, 'mine']);
+        Route::get('/shipping-fund/excel', [\App\Http\Controllers\ShippingFundController::class, 'myExcel']);
+        Route::post('/shipping-fund/topups/{topup}/answer', [\App\Http\Controllers\ShippingFundController::class, 'answer'])->whereNumber('topup');
+        Route::get('/shipping-fund/topups/{topup}/receipt', [\App\Http\Controllers\ShippingFundController::class, 'receipt'])->whereNumber('topup');
     });
 
     // TEST NOTIFICATIONS (solo notifica al propio usuario)

@@ -290,6 +290,12 @@ class ReminderFacts
         } catch (\Throwable $e) {
             report($e);
         }
+        // 30/12/2026: el fondo de envíos de una agencia: queda poco, una carga que no llegó o guías que esperan
+        try {
+            $facts['shipping_fund'] = app(\App\Services\Finance\ShippingFunds::class)->forCalendar();
+        } catch (\Throwable $e) {
+            report($e);
+        }
         // .250 (dinero-9 y dinero-13): los vueltos de la empresa y los pagos a los repartidores propios que no dicen de qué
         // cuenta salió el dinero, y (.251) el efectivo de la caja del centro que no dice a qué cuenta entró (si
         // falla, el recordatorio no sale)

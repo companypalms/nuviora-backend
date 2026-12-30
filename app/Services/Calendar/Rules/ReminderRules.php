@@ -214,6 +214,13 @@ final class ReminderRules
             'help' => 'Una cuenta de pago móvil desactivada todavía la tienen órdenes abiertas: la agencia les dice «pide la cuenta a la vendedora». Pásalas a otra cuenta con «Pasar sus órdenes abiertas a otra cuenta».',
             'link' => '/admin/tasa-y-pagos?seccion=cuentas',
         ],
+        // Dueño, 30/12/2026: «necesito que me dé una alerta cuando el monto esté bajo» (solo sale si hay algo)
+        'shipping_fund' => [
+            'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
+            'title' => 'Fondo de envíos',
+            'help' => 'El dinero que le adelantas a una agencia para pagar en MRW y Zoom. Sale cuando no alcanza para dos días de envíos (o baja del mínimo que pusiste), cuando la agencia dice que no le llegó una carga, y cuando hay guías que no se pudieron descontar.',
+            'link' => '/finanzas?tab=cash',
+        ],
         // .200 (dueño, 05/12/2026): la revisión de la noche encontró algo nuevo que no cuadra (solo sale si hay algo)
         'inventory_ledger' => [
             'type' => 'task', 'group' => 'daily', 'repeat' => 'daily', 'accumulates' => false, 'auto' => true,
@@ -1200,6 +1207,42 @@ final class ReminderRules
                     'note' => null,
                 ], array_slice($off, 0, 20));
                 $out['actions'] = [['label' => 'Ir a Cuentas de la empresa', 'link' => $rule['link']]];
+                break;
+
+            case 'shipping_fund':
+                $funds = $isToday ? ($facts['shipping_fund'] ?? []) : [];
+                if ($funds === []) {
+                    $out['hidden'] = true;
+                    break;
+                }
+                $low = array_values(array_filter($funds, fn (array $f) => $f['low']));
+                $missing = array_sum(array_map(fn (array $f) => count($f['missing']), $funds));
+                $guides = array_sum(array_map(fn (array $f) => $f['review'] + $f['collect'], $funds));
+                $out['title'] = match (true) {
+                    count($low) === 1 => "Carga el fondo de envíos de {$low[0]['agency']}",
+                    $low !== [] => 'Carga el fondo de envíos de ' . count($low) . ' agencias',
+                    $missing > 0 => $missing === 1 ? 'Una carga del fondo de envíos no llegó' : "{$missing} cargas del fondo de envíos no llegaron",
+                    default => $guides === 1 ? 'Fondo de envíos: 1 guía por mirar' : "Fondo de envíos: {$guides} guías por mirar",
+                };
+                $out['details'] = $low !== [] ? 'Haz el pago móvil y sube la captura en «Cargar fondo».' : 'Ábrelo y mira qué falta.';
+                $out['lines'] = [];
+                foreach ($funds as $f) {
+                    if ($f['low']) {
+                        $out['lines'][] = ['label' => $f['agency'], 'value' => 'Queda poco', 'note' => $f['text']];
+                    }
+                    foreach ($f['missing'] as $m) {
+                        $out['lines'][] = ['label' => $f['agency'], 'value' => $m['amount'], 'note' => "Dice que no le llegó el pago móvil del {$m['day']} (referencia {$m['reference']})."];
+                    }
+                    if ($f['collect'] > 0) {
+                        $out['lines'][] = ['label' => $f['agency'], 'value' => $f['collect'] === 1 ? '1 guía' : "{$f['collect']} guías",
+                            'note' => 'Con cobro a destino: no se descuenta. Ya le avisamos para que la cambie.'];
+                    }
+                    if ($f['review'] > 0) {
+                        $out['lines'][] = ['label' => $f['agency'], 'value' => $f['review'] === 1 ? '1 guía' : "{$f['review']} guías",
+                            'note' => 'No se sabe cuánto cobró: corrige el monto en el pedido.'];
+                    }
+                }
+                $out['actions'] = [['label' => 'Ir al fondo de envíos', 'link' => $rule['link']]];
                 break;
 
             case 'nuevo_con_vendedora':

@@ -1802,6 +1802,9 @@ class OrderController extends Controller
         if ($before['courier_company'] !== $order->courier_company) {
             app(\App\Services\Finance\CourierCosts::class)->companyChanged($order);
         }
+        if ((bool) $before['courier_shipment'] !== (bool) $order->courier_shipment) {
+            \App\Services\Finance\ShippingFunds::touched($order->id);
+        }
         // 23/12/2026: una encomienda web «Ya pagó» con los pagos en efectivo, que ahora va a domicilio: la agencia cobra
         $formPrepaid = !$order->courier_shipment && $before['courier_shipment']
             ? DB::transaction(fn () => \App\Services\Orders\DeliveryCase::syncFormPrepaid($order, $order->payments()->get(['method']))) : null;

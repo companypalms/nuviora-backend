@@ -45,7 +45,7 @@ class FinanceCashController extends Controller
         $start = CashLedger::startDate();
         $accounts = $ledger->balances();
         $active = $accounts->where('is_active', true);
-        $own = $active->where('kind', '!=', FinancialAccount::AGENCY_CASH);
+        $own = $active->whereNotIn('kind', FinancialAccount::MANAGED);
         $usd = fn ($rows, string $field) => round($rows->sum(fn ($a) => CashLedger::toUsdNow((float) $a[$field], $a['currency']) ?? 0), 2);
 
         $unlinked = CompanyAccount::where('is_active', true)->whereNotNull('method')->whereNull('financial_account_id')->get(['id', 'name']);
@@ -59,6 +59,7 @@ class FinanceCashController extends Controller
             'totals' => [
                 'available_usd' => $usd($own, 'balance'),
                 'agencies_usd' => $usd($active->where('kind', FinancialAccount::AGENCY_CASH), 'balance'),
+                'shipping_funds_usd' => $usd($active->where('kind', FinancialAccount::SHIPPING_FUND), 'balance'),
                 'pending_usd' => $usd($own, 'pending'),
                 'not_found_usd' => $usd($accounts, 'not_found'),
                 'not_found_count' => $accounts->sum('not_found_count'),
@@ -80,7 +81,7 @@ class FinanceCashController extends Controller
                 // .251: el efectivo que entregó la caja del centro («Me lo entregaron») y no dice a qué cuenta entró
                 'center_cash_without_account' => $missing->centerCash(),
             ],
-            'kinds' => array_diff_key(FinancialAccount::KINDS, [FinancialAccount::AGENCY_CASH => 1]),
+            'kinds' => array_diff_key(FinancialAccount::KINDS, array_flip(FinancialAccount::MANAGED)),
             'currencies' => FinancialAccount::CURRENCIES,
             'transaction_kinds' => Tx::KIND_LABEL,
             'statuses' => Tx::STATUS_LABEL,
@@ -176,6 +177,9 @@ class FinanceCashController extends Controller
             'reason' => 'nullable|string|max:500',
         ], ['name.unique' => 'Ya hay una cuenta con ese nombre.']);
         $newOpening = $data['opening_balance'] ?? null;
+        if ($account->kind === FinancialAccount::SHIPPING_FUND) {
+            return response()->json(['status' => false, 'message' => 'La cuenta de un fondo de envíos la lleva el sistema: se carga en «Fondo de envíos».'], 422);
+        }
         if ($account->opening_balance !== null && !$this->sameAmount($account->opening_balance, $newOpening) && trim((string) ($data['reason'] ?? '')) === '') {
             return response()->json(['status' => false, 'message' => 'Escribe el motivo: el saldo inicial ya estaba puesto.'], 422);
         }
@@ -196,7 +200,7 @@ class FinanceCashController extends Controller
             'reason' => 'nullable|string|max:500',
         ]);
         $accounts = FinancialAccount::whereIn('id', array_column($data['balances'], 'id'))->get()->keyBy('id');
-        $changes = collect($data['balances'])->filter(fn ($b) => !$this->sameAmount($accounts[$b['id']]->opening_balance, $b['opening_balance'] ?? null));
+        $changes = collect($data['balances'])->filter(fn ($b) => $accounts[$b['id']]->kind !== FinancialAccount::SHIPPING_FUND && !$this->sameAmount($accounts[$b['id']]->opening_balance, $b['opening_balance'] ?? null));
         if ($changes->contains(fn ($b) => $accounts[$b['id']]->opening_balance !== null) && trim((string) ($data['reason'] ?? '')) === '') {
             return response()->json(['status' => false, 'message' => 'Escribe el motivo: hay saldos iniciales que ya estaban puestos.'], 422);
         }
@@ -217,8 +221,8 @@ class FinanceCashController extends Controller
     {
         $data = $request->validate(['financial_account_id' => 'nullable|integer|exists:financial_accounts,id']);
         $target = isset($data['financial_account_id']) ? FinancialAccount::find($data['financial_account_id']) : null;
-        if ($target && $target->isAgencyCash()) {
-            return response()->json(['status' => false, 'message' => 'Los pagos digitales no van al efectivo de una agencia.'], 422);
+        if ($target && $target->isManaged()) {
+            return response()->json(['status' => false, 'message' => 'Los pagos digitales no van al efectivo ni al fondo de envíos de una agencia.'], 422);
         }
         $accounts->link($companyAccount, $target, Auth::id());
 

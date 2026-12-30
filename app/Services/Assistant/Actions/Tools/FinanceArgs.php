@@ -32,7 +32,7 @@ final class FinanceArgs
     /** Una cuenta de la caja de donde sale el dinero (no el efectivo de una agencia). */
     public static function account(?string $name): FinancialAccount
     {
-        $all = FinancialAccount::where('is_active', true)->where('kind', '!=', FinancialAccount::AGENCY_CASH)->orderBy('name')
+        $all = FinancialAccount::where('is_active', true)->whereNotIn('kind', FinancialAccount::MANAGED)->orderBy('name')
             ->get()->mapWithKeys(fn ($a) => [$a->id => $a->name])->all();
         if (trim((string) $name) === '') {
             throw new ToolProblem('¿De qué cuenta salió el dinero? Cuentas: ' . implode(', ', $all) . '.');

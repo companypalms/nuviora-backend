@@ -191,7 +191,7 @@ class OrderRefundController extends Controller
             $account = null;
             if ($user->role?->description === 'Admin' && !empty($data['financial_account_id'])) {
                 $account = FinancialAccount::find($data['financial_account_id']);
-                if (!$account || !$account->is_active || $account->isAgencyCash() || !in_array($account->currency, CashLedger::OUT_CURRENCIES, true)) {
+                if (!$account || !$account->is_active || $account->isManaged() || !in_array($account->currency, CashLedger::OUT_CURRENCIES, true)) {
                     return $this->no('Esa cuenta no existe, está inactiva o no sirve para una devolución.');
                 }
             }

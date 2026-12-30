@@ -95,7 +95,7 @@ class Payables
     private function checkAccount(?int $accountId, string $currency, string $paidAt): void
     {
         $account = $accountId ? FinancialAccount::find($accountId) : null;
-        if ($account?->isAgencyCash()) {
+        if ($account?->isManaged()) {
             return; // R16: lo que se descuenta del efectivo de una agencia (AgencyCash::settle)
         }
         if (!$accountId) {

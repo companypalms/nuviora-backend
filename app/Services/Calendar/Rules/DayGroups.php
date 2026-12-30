@@ -30,7 +30,7 @@ final class DayGroups
         'meta_deliveries' => 'decisions', 'landing_revert' => 'decisions', 'meta_profile' => 'decisions', 'meta_owner_review' => 'decisions',
         // Lo que más adelante hará el sistema solo o verá otra persona: mientras tanto, su aviso sale aquí
         'nuevo_con_vendedora' => 'decisions', 'meta_recheck' => 'decisions', 'ai_failures' => 'decisions', 'receipts_reader' => 'decisions',
-        'payment_accounts_off' => 'decisions', 'meta_flow' => 'decisions', 'store_chat_callbacks' => 'decisions', 'inventory_street' => 'decisions',
+        'shipping_fund' => 'decisions', 'payment_accounts_off' => 'decisions', 'meta_flow' => 'decisions', 'store_chat_callbacks' => 'decisions', 'inventory_street' => 'decisions',
         'review_3days' => 'meta_analysis', 'meta_bank' => 'meta_analysis',
         'editors_week' => 'review_week', 'learnings_week' => 'review_week',
     ];

@@ -66,7 +66,7 @@ class CourierAutoPay
     {
         return match (true) {
             $a === null => 'La cuenta elegida ya no existe: elige otra.',
-            !$a->is_active || $a->isAgencyCash() => "La cuenta {$a->name} está inactiva: elige otra.",
+            !$a->is_active || $a->isManaged() => "La cuenta {$a->name} está inactiva: elige otra.",
             !in_array($a->currency, CashLedger::OUT_CURRENCIES, true) => 'Elige una cuenta en bolívares, en dólares o en USDT.',
             default => null,
         };
@@ -78,7 +78,7 @@ class CourierAutoPay
         $adjusted = Tx::where('kind', Tx::ADJUSTMENT)->whereNull('voided_at')->where('occurred_on', '>=', $start)
             ->groupBy('financial_account_id')->selectRaw('financial_account_id, MAX(occurred_on) AS last')->pluck('last', 'financial_account_id');
 
-        return FinancialAccount::where('is_active', true)->whereIn('currency', CashLedger::OUT_CURRENCIES)->where('kind', '!=', FinancialAccount::AGENCY_CASH)
+        return FinancialAccount::where('is_active', true)->whereIn('currency', CashLedger::OUT_CURRENCIES)->whereNotIn('kind', FinancialAccount::MANAGED)
             ->get()->map(fn ($a) => ['id' => $a->id, 'opening' => $a->opening_date->toDateString(),
                 'adjusted' => isset($adjusted[$a->id]) ? substr((string) $adjusted[$a->id], 0, 10) : null])->values()->all();
     }

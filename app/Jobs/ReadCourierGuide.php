@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Services\Finance\CourierCosts;
 use App\Services\Finance\CourierGuideReader;
+use App\Services\Finance\ShippingFunds;
 use App\Services\Payments\ReceiptReader;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -42,7 +43,10 @@ class ReadCourierGuide implements ShouldQueue
         $costs->record($this->orderId, $this->photo, $read);
         if (!$this->escalate && !$read['secure'] && ReceiptReader::fallbackModel() !== null) {
             self::dispatch($this->orderId, $this->photo, true)->onQueue($this->queue);
+
+            return;
         }
+        ShippingFunds::tellCollect($this->orderId); // ya es la última lectura de esa foto
     }
 
     public function failed(Throwable $e): void
@@ -50,5 +54,8 @@ class ReadCourierGuide implements ShouldQueue
         Log::warning('Lectura de la guía' . ($this->escalate ? ' (modelo de respaldo)' : '') . " del pedido {$this->orderId} falló: " . $e->getMessage());
         // Con el de respaldo, vale lo de la primera lectura (ya quedó «Por revisar»)
         app(CourierCosts::class)->failed($this->orderId, $this->photo);
+        if ($this->escalate) {
+            ShippingFunds::tellCollect($this->orderId);
+        }
     }
 }
