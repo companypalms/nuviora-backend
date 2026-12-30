@@ -115,7 +115,7 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
     // quién es); qué aviso es para qué rol, en App\Services\Announcements\Announcements
     Route::get('announcements/pending', [\App\Http\Controllers\AnnouncementController::class, 'pending']);
     Route::get('announcements/guides', [\App\Http\Controllers\AnnouncementController::class, 'guides'])
-        ->middleware('role:Admin,Editor líder,Editor de video'); // la guía de los editores y la del calendario, del dueño
+        ->middleware('role:Admin,Agencia,Editor líder,Editor de video'); // la de los editores, la del calendario (del dueño) y la de los viajes (de la agencia)
     Route::post('announcements/{key}/read', [\App\Http\Controllers\AnnouncementController::class, 'read'])->where('key', '[a-z0-9-]{1,64}');
     // Editar datos del usuario
     Route::put('user/{user}', [AuthController::class, 'edit_user_data']);

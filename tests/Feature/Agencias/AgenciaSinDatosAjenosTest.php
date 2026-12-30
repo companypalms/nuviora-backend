@@ -619,6 +619,7 @@ it('la lista de direcciones GET que la agencia puede llamar: una nueva hace fall
     // antes de sumarla aquí: que no le dé nada de otra agencia ni de un proveedor (guias/secciones/roles-y-permisos).
     // Las que dicen (403) le responden «No autorizado» por dentro; las de (paso 2) o (paso 3), van en esos pasos de la ficha.
     $revisadas = [
+        'api/announcements/guides', // 30/12/2026: qué ventanitas de los viajes no ha visto esa cuenta; solo claves
         'api/announcements/pending', 'api/banks', 'api/banks/{bank}', 'api/broadcasting/auth', 'api/business/close-preview', // (403)
         'api/business/status', 'api/business/today', 'api/cities', 'api/cities/{city}', 'api/company-accounts', 'api/company-accounts/{company_account}',
         'api/config/flow', 'api/currency', 'api/custody/agency', 'api/custody/cases/{case}/statement', 'api/custody/charges', 'api/custody/morning',

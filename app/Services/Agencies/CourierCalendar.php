@@ -74,6 +74,20 @@ final class CourierCalendar
         };
     }
 
+    /** «de lunes a viernes»; si no son seguidos, «los lunes, miércoles y viernes». */
+    public function daysLabel(): string
+    {
+        $days = array_values($this->days);
+        $names = array_map(fn ($d) => self::DAYS[$d], $days);
+        if (count($days) > 2 && end($days) - $days[0] === count($days) - 1) {
+            return 'de ' . $names[0] . ' a ' . end($names);
+        }
+        $last = array_pop($names);
+        $plural = fn (string $n) => str_ends_with($n, 's') ? $n : $n . 's';
+
+        return 'los ' . ($names === [] ? '' : implode(', ', array_map($plural, $names)) . ' y ') . $plural($last);
+    }
+
     /** «11:00 AM» */
     public static function clock(string|Carbon $time): string
     {

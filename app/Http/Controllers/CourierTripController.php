@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Services\Agencies\CourierCalendar;
 use App\Services\Agencies\CourierTrips;
 use App\Services\Storefront\StorefrontRules;
 use DomainException;
@@ -21,7 +22,11 @@ class CourierTripController extends Controller
     {
         $own = $request->user()->role?->description === 'Agencia' ? (int) $request->user()->id : null;
 
-        return response()->json(['on' => CourierTrips::on(), 'agencies' => CourierTrips::on() ? $this->trips->board($own) : []]);
+        $calendar = CourierCalendar::fromSettings();
+
+        return response()->json(['on' => CourierTrips::on(),
+            'schedule' => ['time' => CourierCalendar::clock($calendar->time), 'cutoff' => CourierCalendar::clock($calendar->cutoff), 'days' => $calendar->daysLabel()],
+            'agencies' => CourierTrips::on() ? $this->trips->board($own) : []]);
     }
 
     /** POST /courier-trips/leave { company, extra?, rider_name?, rider_id?, answers? } — solo la agencia. */

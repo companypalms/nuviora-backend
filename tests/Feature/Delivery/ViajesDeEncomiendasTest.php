@@ -5,6 +5,7 @@ use App\Models\User;
 use App\Services\Agencies\CourierCalendar;
 use App\Services\Agencies\CourierRuns;
 use App\Services\Agencies\CourierTrips;
+use App\Services\Announcements\Announcements;
 use App\Services\Business\Holidays;
 use App\Services\Storefront\StorefrontCatalog;
 use Illuminate\Support\Carbon;
@@ -438,7 +439,7 @@ describe('quién y cuándo', function () {
     it('apagado, todo sigue como antes', function () {
         StorefrontCatalog::saveSettings(['courier_trips_on' => false]);
         $o = paquete('MRW', '2026-12-29 09:00:00', ['payment_receipt' => 'pago.jpg']);
-        $this->getJson('/api/courier-trips')->assertOk()->assertExactJson(['on' => false, 'agencies' => []]);
+        $this->getJson('/api/courier-trips')->assertOk()->assertJson(['on' => false, 'agencies' => []]);
         $this->putJson("/api/orders/{$o->id}/status", ['status' => 'Asignado a repartidor', 'rider_name' => 'Pedro'])->assertOk();
         $this->putJson("/api/orders/{$o->id}/status", ['status' => 'En ruta', 'rider_name' => 'Pedro'])->assertOk();
         CostosBase::subir($this, $o)->assertOk()->assertJson(['message' => 'Foto de la guía guardada.', 'delivered' => null]);
@@ -457,4 +458,43 @@ describe('quién y cuándo', function () {
         $this->artisan('orders:check-delayed');
         expect($espera->fresh()->delayed_notification_sent_at)->not->toBeNull();
     });
+});
+
+describe('el aviso a la agencia', function () {
+    beforeEach(fn () => (require database_path('migrations/2026_12_15_061928_create_announcement_reads_table.php'))->up());
+
+    $avisos = fn ($test) => $test->getJson('/api/announcements/pending')->assertOk()->json('data');
+
+    it('le sale de último a la que lleva encomiendas, una sola vez', function () use ($avisos) {
+        paquete();
+        $claves = $avisos($this);
+        expect(end($claves))->toBe(Announcements::TRIPS);
+        $this->postJson('/api/announcements/' . Announcements::TRIPS . '/read')->assertOk();
+        expect($avisos($this))->not->toContain(Announcements::TRIPS);
+        expect(Announcements::receipts([$this->agencia->load('role')])[5])->toMatchArray(['key' => Announcements::TRIPS, 'read_at_text' => '29/12 11:00']);
+    });
+
+    it('no le sale a la que no lleva, a la que dejó de llevar, con los viajes apagados ni a otro rol', function () use ($avisos) {
+        expect($avisos($this))->not->toContain(Announcements::TRIPS);
+        $o = paquete();
+        DB::table('orders')->where('id', $o->id)->update(['created_at' => '2026-10-01 09:00:00']);
+        expect($avisos($this))->not->toContain(Announcements::TRIPS);
+        DB::table('orders')->where('id', $o->id)->update(['created_at' => now(), 'courier_shipment' => false]);
+        expect($avisos($this))->not->toContain(Announcements::TRIPS);
+        DB::table('orders')->where('id', $o->id)->update(['courier_shipment' => true]);
+        expect($avisos($this))->toContain(Announcements::TRIPS);
+        StorefrontCatalog::saveSettings(['courier_trips_on' => false]);
+        expect($avisos($this))->not->toContain(Announcements::TRIPS);
+    });
+
+    it('la guía de los viajes es solo de la agencia, y cada parada se marca una vez', function () {
+        expect($this->getJson('/api/announcements/guides')->assertOk()->json('data'))->toBe(['guia-viajes-tarjeta', 'guia-viajes-sale', 'guia-viajes-guias']);
+        $this->postJson('/api/announcements/guia-viajes-sale/read')->assertOk();
+        expect($this->getJson('/api/announcements/guides')->json('data'))->toBe(['guia-viajes-tarjeta', 'guia-viajes-guias']);
+    });
+
+    it('dice las horas y los días que puso el dueño', function (array $dias, string $texto) {
+        expect((new CourierCalendar('09:30', '12:00', $dias))->daysLabel())->toBe($texto);
+        expect($this->getJson('/api/courier-trips')->json('schedule'))->toBe(['time' => '11:00 AM', 'cutoff' => '10:00 AM', 'days' => 'de lunes a viernes']);
+    })->with([[[1, 2, 3, 4, 5], 'de lunes a viernes'], [[1, 3, 5], 'los lunes, miércoles y viernes'], [[6], 'los sábados'], [[6, 7], 'los sábados y domingos'], [[2, 4], 'los martes y jueves']]);
 });
