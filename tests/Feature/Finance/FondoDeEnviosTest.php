@@ -9,6 +9,7 @@ use App\Models\ShippingFundGuide as Guide;
 use App\Models\ShippingFundTopup as Topup;
 use App\Models\User;
 use App\Notifications\ShippingFundNotification;
+use App\Services\Announcements\Announcements;
 use App\Services\Calendar\Rules\ReminderRules;
 use App\Services\Finance\CashLedger;
 use App\Services\Finance\CourierAutoPay;
@@ -120,6 +121,11 @@ describe('cargar', function () {
             ->and(Tx::whereNull('voided_at')->pluck('kind')->all())->toEqualCanonicalizing(['transfer_out', 'transfer_in'])
             ->and(fondoAvisos($this->agencia))->toBe(['Te cargaron el fondo de envíos'])
             ->and($r->json('last_account'))->toBe($this->banesco)->and($r->json('last_agency'))->toBe(5);
+        // y le sale el aviso, solo a ella
+        expect(Announcements::forUser($this->agencia->load('role')))->toContain(Announcements::FUND)
+            ->and(Announcements::forUser(PedidosBase::rol('Agencia', 'Otra', 6)->load('role')))->not->toContain(Announcements::FUND);
+        // en «Movimientos», la carga dice que es del fondo: se anula en su tarjeta
+        expect($this->getJson('/api/finance/cash/transactions?from=2026-12-30&to=2026-12-30')->json('transactions.0.movement.fund'))->toBeTrue();
         // en la caja va aparte: ni disponible ni efectivo de agencias
         $t = $this->getJson('/api/finance/cash')->assertOk()->json('totals');
         expect($t['shipping_funds_usd'])->toEqual(100)->and($t['available_usd'])->toEqual(400)->and($t['agencies_usd'])->toEqual(0);
@@ -147,6 +153,13 @@ describe('cargar', function () {
         DB::table('currencies')->delete();
         fondoCargar()->assertStatus(422)->assertJsonValidationErrors('amount');
         expect(ShippingFund::count())->toBe(0)->and(FinancialAccount::where('kind', 'shipping_fund')->count())->toBe(0);
+    });
+
+    it('la primera vez ya viene elegida la agencia que lleva las encomiendas', function () {
+        expect($this->getJson('/api/finance/shipping-funds')->json('last_agency'))->toBeNull();
+        PedidosBase::rol('Agencia', 'Abre primero en la lista', 6);
+        fondoPedido(101, null);
+        expect($this->getJson('/api/finance/shipping-funds')->json('last_agency'))->toBe(5);
     });
 
     it('anular una carga devuelve el dinero al banco; sin nada más, el fondo se apaga y las guías vuelven a salir del banco', function () {
@@ -293,6 +306,7 @@ describe('cobro a destino', function () {
         Sanctum::actingAs($this->agencia);
         expect($this->getJson('/api/shipping-fund')->json('fund.waiting.collect'))->toBe(1)
             ->and($this->getJson('/api/shipping-fund')->json('fund.entries.0.note'))->toContain('Pide en la oficina una guía con el envío pagado');
+        expect($this->getJson('/api/shipping-fund')->json('fund.entries.0.new_photo'))->toBeTrue();
         // la cambian por una con el envío pagado, con otro número: solo se descuenta esa
         fondoSube($o, fondoBs(1400, '5550999'));
         expect(fondoSaldo())->toBe(18600.0)->and(Guide::whereNull('voided_at')->sole()->guide_number)->toBe('5550999');
@@ -342,13 +356,14 @@ describe('lo que ve cada quien', function () {
         $r = $this->getJson('/api/shipping-fund')->assertOk();
         $f = $r->json('fund');
         expect($f['balance'])->toEqual(18700)->and($f['guides_left'])->toBe(14)->and($f)->not->toHaveKeys(['suggested', 'min_ves', 'days_left'])
-            ->and($f['entries'][0])->toMatchArray(['order' => '#102', 'state' => 'review', 'note' => 'El dueño la está revisando.'])->not->toHaveKey('order_id')
+            ->and($f['entries'][0])->toMatchArray(['order' => '#102', 'state' => 'review', 'note' => 'El dueño la está revisando.', 'new_photo' => false])
             ->and($f['entries'][1])->toMatchArray(['order' => '#101', 'amount' => 1300, 'after' => 18700, 'rider' => 'Pedro', 'company' => 'MRW', 'guide_number' => '5550101'])
             ->and($r->getContent())->not->toContain('promedio')->not->toContain('usd')->not->toContain('María');
-        $this->postJson("/api/shipping-fund/topups/{$t->id}/answer", ['received' => false])->assertOk()->assertJsonPath('fund.entries.2.answer', 'missing');
+        expect($f['to_confirm'])->toEqual([['id' => $t->id, 'amount' => 20000, 'reference' => '123456', 'paid_on' => '2026-12-30', 'answer' => null]]);
+        $this->postJson("/api/shipping-fund/topups/{$t->id}/answer", ['received' => false])->assertOk()->assertJsonPath('fund.entries.2.answer', 'missing')->assertJsonPath('fund.to_confirm.0.answer', 'missing');
         $this->postJson("/api/shipping-fund/topups/{$t->id}/answer", ['received' => false])->assertOk();
         expect(fondoAvisos($this->admin))->toHaveCount(1);
-        $this->postJson("/api/shipping-fund/topups/{$t->id}/answer", ['received' => true])->assertOk()->assertJsonPath('fund.entries.2.answer', 'received');
+        $this->postJson("/api/shipping-fund/topups/{$t->id}/answer", ['received' => true])->assertOk()->assertJsonPath('fund.entries.2.answer', 'received')->assertJsonPath('fund.to_confirm', []);
         $this->get("/api/shipping-fund/topups/{$t->id}/receipt")->assertOk();
     });
 

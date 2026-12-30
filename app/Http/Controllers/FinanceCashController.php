@@ -19,11 +19,13 @@ use App\Constants\ReturnReasons;
 use App\Models\OrderRefund;
 use App\Models\ReconciliationItem;
 use App\Models\RiderPayout;
+use App\Models\ShippingFundTopup;
 use App\Services\Finance\CashAccounts;
 use App\Services\Finance\CashDashboard;
 use App\Services\Finance\CashLedger;
 use App\Services\Finance\CashMovements;
 use App\Services\Finance\MissingAccounts;
+use App\Services\Finance\ShippingFunds;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -120,6 +122,7 @@ class FinanceCashController extends Controller
             ->first();
         $page = $query->with(['account:id,name,currency', 'order:id,name'])->orderByDesc('occurred_on')->orderByDesc('id')->paginate(100);
         $movements = CashMovement::whereIn('id', collect($page->items())->where('source_type', 'cash_movement')->pluck('source_id'))->get()->keyBy('id');
+        $funds = ShippingFunds::ready() ? ShippingFundTopup::whereIn('cash_movement_id', $movements->keys())->pluck('cash_movement_id')->all() : []; // se anulan en «Fondo de envíos»
 
         return response()->json([
             'inflow_usd' => round((float) ($sum->inflow ?? 0), 2),
@@ -150,7 +153,7 @@ class FinanceCashController extends Controller
                 'created_at' => $t->created_at?->format('Y-m-d H:i'),
                 'movement' => ($m = $t->source_type === 'cash_movement' ? $movements->get($t->source_id) : null) ? [
                     'id' => $m->id, 'kind' => $m->kind, 'kind_label' => CashMovement::KIND_LABEL[$m->kind] ?? $m->kind, 'reference' => $m->reference,
-                    'has_receipt' => (bool) $m->receipt_path, 'voided' => $m->voided_at !== null,
+                    'has_receipt' => (bool) $m->receipt_path, 'voided' => $m->voided_at !== null, 'fund' => in_array($m->id, $funds, true),
                 ] : null,
             ])->values(),
         ]);

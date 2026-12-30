@@ -117,7 +117,7 @@ class ShippingFunds
             $this->sweep($fund->id);
         }
         $this->checkLow($fund->id);
-        self::tell([$agency], 'Te cargaron el fondo de envíos', 'Son ' . self::bs($data['amount']) . ". Mira si te llegó el pago móvil (referencia {$reference}) y toca «Me llegó».", self::AGENCY_URL);
+        self::tell([$agency], 'Te cargaron el fondo de envíos', 'Son ' . self::bs($data['amount']) . ". Mira si te llegó el pago móvil (referencia {$reference}) y toca «Sí, me llegó».", self::AGENCY_URL);
 
         return $fund->refresh();
     }
@@ -406,8 +406,21 @@ class ShippingFunds
                 ->map(fn (User $a) => ['id' => $a->id, 'name' => $a->names])->all(),
             'accounts' => FinancialAccount::where('is_active', true)->where('currency', 'VES')->whereNotIn('kind', FinancialAccount::MANAGED)->orderBy('name')->get(['id', 'name'])
                 ->map(fn ($a) => ['id' => $a->id, 'name' => $a->name])->all(),
-            'last_account' => $last?->movement?->from_account_id, 'last_agency' => $last?->fund?->agency_id,
+            'last_account' => $last?->movement?->from_account_id, 'last_agency' => $last?->fund?->agency_id ?? self::mostCouriers(),
         ];
+    }
+
+    /** La primera vez: la agencia que más encomiendas lleva, ya elegida (si no hay, la elige él). */
+    private static function mostCouriers(): ?int
+    {
+        return Order::where('courier_shipment', true)->whereNotNull('agency_id')->where('created_at', '>=', now()->subDays(60))
+            ->groupBy('agency_id')->orderByRaw('COUNT(*) DESC')->value('agency_id');
+    }
+
+    /** ¿Esa agencia tiene un fondo encendido? */
+    public static function has(int $agencyId): bool
+    {
+        return self::ready() && ShippingFund::where('agency_id', $agencyId)->whereNotNull('started_on')->exists();
     }
 
     /** Lo de una agencia: solo su fondo. Null = no tiene. */
@@ -429,7 +442,10 @@ class ShippingFunds
             'loaded' => round((float) $fund->topups()->whereNull('voided_at')->sum('amount'), 2), 'spent' => round((float) $fund->guides()->whereNull('voided_at')->sum('amount'), 2),
             'waiting' => ['reading' => (int) ($waiting[Guide::READING] ?? 0), 'review' => (int) ($waiting[Guide::REVIEW] ?? 0), 'collect' => (int) ($waiting[Guide::COLLECT] ?? 0)],
             'entries' => array_map(fn ($e) => $this->shown($e, $owner), array_slice($entries, 0, $limit)), 'more' => count($entries) > $limit,
-        ] + ($owner ? ['days_left' => $s['days_left'], 'suggested' => $s['suggested'], 'min_ves' => $fund->min_ves] : []);
+        ] + ($owner ? ['days_left' => $s['days_left'], 'suggested' => $s['suggested'], 'min_ves' => $fund->min_ves]
+            // lo que la agencia todavía no confirma: se le pregunta arriba, no perdido en la lista
+            : ['to_confirm' => $fund->topups()->whereNull('voided_at')->where(fn ($q) => $q->whereNull('answer')->orWhere('answer', Topup::MISSING))->orderBy('id')->get()
+                ->map(fn (Topup $t) => ['id' => $t->id, 'amount' => $t->amount, 'reference' => $t->reference, 'paid_on' => $t->paid_on->toDateString(), 'answer' => $t->answer])->all()]);
     }
 
     /**
@@ -471,7 +487,8 @@ class ShippingFunds
 
         return $common + ['order' => $row->order_name, 'company' => $row->company, 'guide_number' => $row->guide_number, 'rider' => $row->rider,
             'day' => $row->guide_day->toDateString(), 'state' => self::stateOf($row), 'note' => self::noteOf($row, $owner), 'previous' => $row->previous_amount,
-            'corrected' => $row->corrected, 'photo_url' => $row->order ? DeliveryCase::guidePhotoUrl($row->order) : null] + ($owner ? ['order_id' => $row->order_id] : []);
+            'corrected' => $row->corrected, 'photo_url' => $row->order ? DeliveryCase::guidePhotoUrl($row->order) : null, 'order_id' => $row->order_id,
+            'new_photo' => !$owner && $row->voided_at === null && $row->hint === 'photo' && in_array($row->state, [Guide::REVIEW, Guide::COLLECT], true)]; // la agencia la arregla ahí mismo
     }
 
     /** «Leyendo» se cree unos minutos: si la IA no contestó, hay que mirarla. */
@@ -488,10 +505,10 @@ class ShippingFunds
         return match (true) {
             $g->voided_at !== null, $state === Guide::CHARGED => null,
             $state === Guide::READING => 'Se está leyendo la guía: en un momento se descuenta.',
-            $state === Guide::COLLECT => $owner ? 'Salió con cobro a destino: el envío lo pagaría el cliente. No se descuenta.'
-                : 'Salió con cobro a destino y la pagaría el cliente. No se descuenta. Pide en la oficina una guía con el envío pagado y sube la foto nueva.',
+            $state === Guide::COLLECT => $owner ? 'El envío lo pagaría el cliente: no se descuenta.'
+                : 'El envío lo pagaría el cliente: no se descuenta. Pide en la oficina una guía con el envío pagado y sube la foto nueva.',
             $owner => $g->state === Guide::READING ? 'La IA no pudo leer la guía. Corrige el monto en el pedido.' : $g->note,
-            $g->hint === 'photo' => 'No se lee bien la guía. Sube una foto más clara: completa, sin reflejo y con el monto a la vista.',
+            $g->hint === 'photo' => 'No se lee bien la guía. Sube una foto más clara: completa, sin reflejo y donde se vean el monto y que ya está pagada.',
             default => 'El dueño la está revisando.',
         };
     }

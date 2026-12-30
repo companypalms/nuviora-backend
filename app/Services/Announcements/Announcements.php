@@ -5,6 +5,7 @@ namespace App\Services\Announcements;
 use App\Models\Order;
 use App\Models\User;
 use App\Services\Agencies\CourierTrips;
+use App\Services\Finance\ShippingFunds;
 use App\Services\Meta\Queue\EditorRules;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -69,6 +70,9 @@ final class Announcements
      * viajes encendidos y a la agencia que lleva encomiendas. El más nuevo de la agencia: es el de su constancia.
      */
     public const TRIPS = 'encomiendas-dos-viajes';
+
+    /** El fondo de envíos (dueño, 30/12/2026): sale cuando el dueño le carga el primero, solo a la agencia que tiene uno. */
+    public const FUND = 'fondo-de-envios';
 
     /** La que no lleva una encomienda desde hace tantos días no lo ve (le sale si vuelve a llevar). */
     private const TRIPS_DAYS = 60;
@@ -150,7 +154,8 @@ final class Announcements
             && (empty($t['leaders']) || $user->ledGroup() !== null));
 
         return [...array_keys($today), ...array_values(array_filter(self::forRole($role), fn (string $key) => !isset(self::ONLY_BEFORE[$key])
-            || $user->created_at === null || $user->created_at->lt(self::ONLY_BEFORE[$key]))), ...(self::takesTrips($user, $role) ? [self::TRIPS] : [])];
+            || $user->created_at === null || $user->created_at->lt(self::ONLY_BEFORE[$key]))), ...(self::takesTrips($user, $role) ? [self::TRIPS] : []),
+            ...($role === 'Agencia' && ShippingFunds::has($user->id) ? [self::FUND] : [])];
     }
 
     private static function takesTrips(User $user, ?string $role): bool
