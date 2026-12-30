@@ -79,6 +79,10 @@ Route::get('external/espia/calculadora', \App\Http\Controllers\External\External
 // Endpoints (limited.roles: el rider y el operador logístico solo llegan a lo suyo; ver RestrictLimitedRoles)
 Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(function () {
     Route::get('/kanban-data', [OrderController::class, 'kanban']);
+    // Los viajes de encomiendas a MRW y a Zoom (30/12/2026)
+    Route::get('/courier-trips', [\App\Http\Controllers\CourierTripController::class, 'index'])->middleware('role:Agencia,Admin,Gerente,Master');
+    Route::post('/courier-trips/leave', [\App\Http\Controllers\CourierTripController::class, 'leave'])->middleware('role:Agencia');
+    Route::post('/courier-trips/extra', [\App\Http\Controllers\CourierTripController::class, 'extra'])->middleware('role:Admin');
 
     /**---------------------
      * CHAT INTERNO POR ORDEN (vendedora <-> agencia)

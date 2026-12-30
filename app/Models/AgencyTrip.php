@@ -17,12 +17,14 @@ class AgencyTrip extends Model
         'rider_name', // .224: el motorizado de la agencia en esa carrera (Agencies\AgencyRiders)
         'agency_rider_id', // S6: el motorizado de la lista «Mis motorizados»
         'courier_run', 'courier_run_usd', // la carrera conjunta de las encomiendas (Agencies\CourierRuns)
+        'courier_company', 'courier_extra', // a cuál empresa va ese viaje, y si es uno extra (Agencies\CourierTrips)
     ];
 
     protected $casts = [
         'price_usd' => 'float',
         'courier_run' => 'integer',
         'courier_run_usd' => 'float',
+        'courier_extra' => 'integer',
         'trip_date' => 'date:Y-m-d',
         'started_at' => 'datetime',
         'closed_at' => 'datetime',

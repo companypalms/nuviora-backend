@@ -32,11 +32,17 @@ use Illuminate\Support\Facades\DB;
  * - Con el cierre de esa semana aprobado o pagado (o el de otra semana, si allí se cobró el viaje) no entra, no sale y no se reparte
  *   nada.
  * - Lo de antes no tiene viaje (courier_run null) y sigue como siempre.
+ * - Desde los dos viajes (dueño, 30/12/2026: «uno que va a MRW y uno que va a Zoom»; Agencies\CourierTrips), cada empresa es su propia
+ *   carrera (courier_company), y el viaje extra que permite el Admin, otra (courier_extra). Sin empresa (lo de antes, o un pedido que el
+ *   Admin sacó sin elegirla), una sola para todas las que no la tienen.
  * Orden de los candados, en todo el sistema: el cierre, las carreras por id, las ganancias.
  */
 class CourierRuns
 {
     private const FROZEN = [AgencyWeeklyClosure::READY, AgencyWeeklyClosure::PAID];
+
+    /** El viaje extra que está saliendo ahora (CourierTrips::leave); 0 = el del día. */
+    public static int $extra = 0;
 
     /** Si las columnas ya existen (el código puede llegar antes que su migración). */
     public static function ready(): bool
@@ -70,26 +76,54 @@ class CourierRuns
         return StorefrontCatalog::settings()['courier_trip_usd'];
     }
 
-    /**
-     * Lo que costaría hoy el viaje: el que ya está abierto conserva su precio; si no hay, el ajuste o la tarifa normal.
-     */
-    public function price(int $agencyId, string $date, float $normal): float
+    /** Si cada empresa es su propia carrera: los dos viajes prendidos y las columnas puestas. */
+    private static function byCompany(): bool
     {
-        $open = $this->live($agencyId, $date)->where('courier_run', 1)->orderBy('id')->value('courier_run_usd');
+        return CourierTrips::on();
+    }
 
+    /**
+     * El viaje de esa empresa ese día: el que ya está abierto (el de número más bajo) o uno nuevo. Con los dos viajes apagados, el 1.
+     *
+     * @return array{run: int, price: ?float, columns: array<string, mixed>} price null = nadie ha salido en él
+     */
+    private function runOf(int $agencyId, string $date, ?string $company): array
+    {
+        if (!self::byCompany()) {
+            return ['run' => 1, 'price' => $this->live($agencyId, $date)->where('courier_run', 1)->orderBy('id')->value('courier_run_usd'), 'columns' => []];
+        }
+        $columns = ['courier_company' => $company ?: null, 'courier_extra' => self::$extra];
+        $open = $this->live($agencyId, $date)->where($columns)->orderBy('courier_run')->orderBy('id')->first(['courier_run', 'courier_run_usd']);
+        // también las anuladas: su número no se repite
+        $run = $open->courier_run ?? (int) DB::table('agency_trips')->where('agency_id', $agencyId)->whereBetween('trip_date', self::day($date))->max('courier_run') + 1;
+
+        return ['run' => (int) $run, 'price' => $open->courier_run_usd ?? null, 'columns' => $columns];
+    }
+
+    /** Lo que costaría un viaje: el que ya está abierto conserva su precio; si no, el ajuste o la tarifa normal. */
+    private function cost(mixed $open, float $normal): float
+    {
         return round((float) ($open ?? $this->priceNow() ?? $normal), 2);
+    }
+
+    /** Lo que vale hoy el viaje de una carrera que vuelve: el de los que siguen en él o, si no queda nadie, el ajuste o lo que valía. */
+    public function price(int $agencyId, string $date, float $was, int $run): float
+    {
+        return $this->cost($this->live($agencyId, $date)->where('courier_run', $run)->orderBy('id')->value('courier_run_usd'), $was);
     }
 
     /** Las columnas con las que nace la carrera de una encomienda; [] = una carrera normal. */
     public function entering(Order $order, int $agencyId, string $date, float $normal): array
     {
         // de la base: el pedido en memoria puede estar viejo
-        if (!self::ready() || !DB::table('orders')->where('id', $order->id)->value('courier_shipment') || $this->frozen($agencyId, $date)) {
+        $row = self::ready() ? DB::table('orders')->where('id', $order->id)->first(['courier_shipment', 'courier_company']) : null;
+        if (!$row?->courier_shipment || $this->frozen($agencyId, $date)) {
             return [];
         }
-        $price = $this->price($agencyId, $date, $normal);
+        $to = $this->runOf($agencyId, $date, $row->courier_company);
+        $price = $this->cost($to['price'], $normal);
 
-        return $price > 0 ? ['courier_run' => 1, 'courier_run_usd' => $price] : [];
+        return $price > 0 ? ['courier_run' => $to['run'], 'courier_run_usd' => $price] + $to['columns'] : [];
     }
 
     /** Si el viaje de ese día ya no se mueve: el cierre que cubre ese día, o el de otra semana donde se cobró, está aprobado o pagado.
@@ -183,12 +217,13 @@ class CourierRuns
                     return false;
                 }
                 $normal = round(app(AgencyTrips::class)->price($order, $agency), 2);
-                $price = $courier ? $this->price((int) $agencyId, $date, $normal) : 0.0;
+                $to = $courier ? $this->runOf((int) $agencyId, $date, $order->courier_company) : null;
+                $price = $to ? $this->cost($to['price'], $normal) : 0.0;
                 $ids = AgencyTrip::where('order_id', $order->id)->where('agency_id', $agencyId)->whereNull('voided_at')->whereBetween('trip_date', self::day($date))
                     ->when($courier, fn ($q) => $q->whereNull('courier_run'), fn ($q) => $q->whereNotNull('courier_run'))->orderBy('id')->pluck('id');
                 $trips = $courier && $price <= 0 ? collect() : DB::table('agency_trips')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get(['id', 'earning_id', 'voided_at']);
                 foreach ($trips->whereNull('voided_at') as $t) {
-                    $courier ? DB::table('agency_trips')->where('id', $t->id)->update(['courier_run' => 1, 'courier_run_usd' => $price]) : $this->takeOut($t, $normal);
+                    $courier ? DB::table('agency_trips')->where('id', $t->id)->update(['courier_run' => $to['run'], 'courier_run_usd' => $price] + $to['columns']) : $this->takeOut($t, $normal);
                 }
 
                 return $trips->isNotEmpty();
@@ -233,7 +268,7 @@ class CourierRuns
             throw new DomainException('El cierre de esa semana cambió mientras tanto: intenta otra vez.');
         }
         $trips = DB::table('agency_trips')->whereIn('id', [...$this->live($agencyId, $date)->pluck('id'), $tripId])->orderBy('id')->lockForUpdate()
-            ->get(['id', 'order_id', 'courier_run', 'courier_run_usd', 'voided_at'])->whereNull('voided_at');
+            ->get()->whereNull('voided_at');
         $me = $trips->firstWhere('id', $tripId) ?? throw new DomainException('Esa carrera está anulada.');
         if (!$free) {
             throw new DomainException('El cierre de esa semana ya está aprobado: esta carrera ya no se cambia.');
@@ -251,6 +286,8 @@ class CourierRuns
                 throw new DomainException('Ya va sola.');
             }
             $to = max(1, (int) (clone $all)->max('courier_run')) + 1;
+            $company = $me->courier_run === null ? $order->courier_company : ($me->courier_company ?? null);
+            $extra = (int) ($me->courier_extra ?? 0);
             $price = $from !== null ? (float) $origin->first()->courier_run_usd : (float) ($this->priceNow() ?? app(AgencyTrips::class)->price($order, User::findOrFail($agencyId)));
         } else {
             $target = $trips->where('courier_run', $run);
@@ -262,6 +299,9 @@ class CourierRuns
             }
             $to = $run;
             $price = (float) $target->first()->courier_run_usd;
+            // va con ese motorizado: ahora es de ese viaje, aunque su paquete sea de la otra empresa
+            $company = $target->first()->courier_company ?? null;
+            $extra = (int) ($target->first()->courier_extra ?? 0);
         }
         if (round($price, 2) <= 0) {
             throw new DomainException('Esa agencia no tiene precio por carrera: ponlo primero en su ficha o en «Formulario de la tienda».');
@@ -277,10 +317,11 @@ class CourierRuns
             }
         }
 
-        DB::table('agency_trips')->where('id', $tripId)->update(['courier_run' => $to, 'courier_run_usd' => round($price, 2)]);
+        DB::table('agency_trips')->where('id', $tripId)->update(['courier_run' => $to, 'courier_run_usd' => round($price, 2)]
+            + (CourierTrips::ready() ? ['courier_company' => $company, 'courier_extra' => $extra] : []));
         $mateIds = $trips->where('courier_run', $to)->pluck('order_id');
         if ($from === 1 && $trips->where('courier_run', 1)->count() === 1) {
-            // El viaje 1 quedó vacío: el que sigue pasa a ser el 1. Si no, la próxima que salga hoy abriría otra carrera, ella sola
+            // El viaje 1 quedó vacío: el que sigue pasa a ser el 1. Si no, con los dos viajes apagados, la próxima abriría otra carrera, sola
             DB::table('agency_trips')->whereIn('id', $both->where('courier_run', $to)->pluck('id')->push($tripId))->update(['courier_run' => 1]);
             $to = 1;
         }
@@ -334,8 +375,8 @@ class CourierRuns
         // Se leen sin candado y se bloquean por id: un bloqueo por rango frenaría la salida de otra encomienda
         $ids = $this->live($agencyId, $date)->pluck('id');
         $trips = DB::table('agency_trips')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()
-            ->get(['id', 'order_id', 'earning_id', 'price_usd', 'voided_at', 'courier_run', 'courier_run_usd'])
-            ->filter(fn ($t) => $t->voided_at === null && $t->courier_run !== null);
+            ->get()->filter(fn ($t) => $t->voided_at === null && $t->courier_run !== null);
+        $this->untangle($trips, $agencyId, $date);
         $changed = [];
         foreach ($trips->groupBy('courier_run') as $run) {
             $total = round((float) $run->first()->courier_run_usd, 2); // el de la carrera viva más antigua
@@ -358,10 +399,24 @@ class CourierRuns
         return array_map(fn ($c) => (int) $c[0]->order_id, array_values($changed));
     }
 
+    /** Dos viajes que se abrieron en el mismo instante pueden nacer con el mismo número: el de la otra empresa pasa al que sigue. */
+    private function untangle(Collection $trips, int $agencyId, string $date): void
+    {
+        $company = fn ($t) => ($t->courier_company ?? '') . '|' . ($t->courier_extra ?? 0);
+        foreach ($trips->groupBy('courier_run') as $run) {
+            foreach ($run->groupBy($company)->slice(1) as $other) {
+                $next = (int) DB::table('agency_trips')->where('agency_id', $agencyId)->whereBetween('trip_date', self::day($date))->max('courier_run') + 1;
+                DB::table('agency_trips')->whereIn('id', $other->pluck('id'))->update(['courier_run' => $next]);
+                $other->each(fn ($t) => $t->courier_run = $next);
+            }
+        }
+    }
+
     /** La carrera deja el viaje: vuelve a ser una normal, con su tarifa. */
     private function takeOut(object $trip, float $normal): void
     {
-        DB::table('agency_trips')->where('id', $trip->id)->update(['courier_run' => null, 'courier_run_usd' => null, 'price_usd' => $normal]);
+        DB::table('agency_trips')->where('id', $trip->id)->update(['courier_run' => null, 'courier_run_usd' => null, 'price_usd' => $normal]
+            + (CourierTrips::ready() ? ['courier_company' => null, 'courier_extra' => 0] : []));
         if ($trip->earning_id) {
             DB::table('earnings')->where('id', $trip->earning_id)->update(['amount_usd' => $normal]);
         }
@@ -456,7 +511,7 @@ class CourierRuns
         }
 
         return $this->sameRun(DB::table('agency_trips')->whereIn('id', $tripIds)->select('id'))->leftJoin('orders as o', 'o.id', '=', 'm.order_id')->distinct()
-            ->orderBy('m.id')->get(['m.id', 'm.order_id', 'o.name as order_name', 'm.agency_id', 'm.trip_date', 'm.courier_run', 'm.courier_run_usd', 'm.price_usd', 'm.voided_at'])
+            ->orderBy('m.id')->get([...(CourierTrips::ready() ? ['m.courier_company', 'm.courier_extra'] : []), 'm.id', 'm.order_id', 'o.name as order_name', 'm.agency_id', 'm.trip_date', 'm.courier_run', 'm.courier_run_usd', 'm.price_usd', 'm.voided_at'])
             ->each(fn ($m) => $m->run = self::key($m))->keyBy('id');
     }
 
@@ -523,7 +578,7 @@ class CourierRuns
     /**
      * El viaje de cada carrera, para las pantallas: su número, su precio y sus pedidos vivos.
      *
-     * @return array<int, array{number: int, total_usd: float, orders: list<array{id: int, name: ?string}>}>
+     * @return array<int, array{number: int, company?: string, total_usd: float, orders: list<array{id: int, name: ?string}>}>
      */
     public function present(array $tripIds): array
     {
@@ -534,19 +589,25 @@ class CourierRuns
             'number' => (int) $t->courier_run,
             'total_usd' => round((float) ($live->get($t->run)?->first() ?? $t)->courier_run_usd, 2),
             'orders' => ($live->get($t->run) ?? collect())->unique('order_id')->map(fn ($m) => ['id' => (int) $m->order_id, 'name' => $m->order_name])->values()->all(),
-        ])->all();
+        ] + self::companyOf($t))->all();
     }
 
     /**
      * Los viajes de esa agencia ese día con pedidos vivos: número y nombres de sus pedidos.
      *
-     * @return list<array{number: int, orders: list<?string>}>
+     * @return list<array{number: int, company?: string, orders: list<?string>}>
      */
     public function ofDay(int $agencyId, string $date): array
     {
         return !self::ready() ? [] : DB::table('agency_trips as t')->whereIn('t.id', $this->live($agencyId, $date)->select('id'))
-            ->leftJoin('orders as o', 'o.id', '=', 't.order_id')->orderBy('t.id')->get(['t.courier_run', 't.order_id', 'o.name'])->groupBy('courier_run')->sortKeys()
-            ->map(fn ($trips, $n) => ['number' => (int) $n, 'orders' => $trips->unique('order_id')->pluck('name')->values()->all()])->values()->all();
+            ->leftJoin('orders as o', 'o.id', '=', 't.order_id')->orderBy('t.id')->get([...(CourierTrips::ready() ? ['t.courier_company'] : []), 't.courier_run', 't.order_id', 'o.name'])->groupBy('courier_run')->sortKeys()
+            ->map(fn ($trips, $n) => ['number' => (int) $n, 'orders' => $trips->unique('order_id')->pluck('name')->values()->all()] + self::companyOf($trips->first()))->values()->all();
+    }
+
+    /** A cuál empresa fue ese viaje; [] = uno de antes, sin empresa. */
+    private static function companyOf(object $trip): array
+    {
+        return !empty($trip->courier_company) ? ['company' => $trip->courier_company] : [];
     }
 
     /** Si el día de esa carrera hubo más de un viaje con pedidos. */

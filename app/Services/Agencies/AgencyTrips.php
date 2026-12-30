@@ -29,7 +29,7 @@ use Illuminate\Support\Facades\DB;
  *    "En ruta": eso también es una carrera (re-entrega), que se abre y se cierra a la vez.
  *  - Un cambio (entregar la pieza buena y retirar la defectuosa) es una sola carrera, de tipo cambio.
  * Cada carrera tiene su ganancia (earnings, role_type agencia) con la fecha de la carrera.
- *  - Las encomiendas que una agencia saca el mismo día son una sola carrera, repartida entre ellas (CourierRuns).
+ *  - Las encomiendas que una agencia saca el mismo día a una misma empresa son una sola carrera, repartida entre ellas (CourierRuns).
  */
 class AgencyTrips
 {
@@ -162,7 +162,7 @@ class AgencyTrips
             $earning = Earning::create(['order_id' => $trip->order_id, 'user_id' => $trip->agency_id, 'role_type' => 'agencia',
                 'amount_usd' => (float) $trip->price_usd, 'currency' => 'USD', 'rate' => 1, 'earning_date' => $trip->trip_date]);
             $trip->update(['voided_at' => null, 'voided_by' => null, 'void_reason' => null, 'earning_id' => $earning->id]
-                + ($trip->courier_run !== null ? ['courier_run_usd' => $this->runs->price((int) $trip->agency_id, $date, (float) $trip->courier_run_usd)] : []));
+                + ($trip->courier_run !== null ? ['courier_run_usd' => $this->runs->price((int) $trip->agency_id, $date, (float) $trip->courier_run_usd, (int) $trip->courier_run)] : []));
             $this->compareAgain($closures, $trip, $wasDead);
 
             return true;
@@ -309,7 +309,8 @@ class AgencyTrips
               + ($order->agency_rider_id !== null ? ['agency_rider_id' => $order->agency_rider_id] : [])); // S6: el de la lista «Mis motorizados»
         });
         if ($run) {
-            $this->activity($trip, "Va en la carrera de encomiendas de {$agency->names} de hoy: " . CourierRuns::money($price) . ' en total, en partes iguales.');
+            $this->activity($trip, (!empty($run['courier_company']) ? 'Va en el viaje ' . (!empty($run['courier_extra']) ? 'extra ' : '') . "a {$run['courier_company']}" : 'Va en la carrera de encomiendas')
+                . " de {$agency->names} de hoy: " . CourierRuns::money($price) . ' en total, en partes iguales.');
             $this->runs->request((int) $agency->id, $date);
         } else {
             $this->activity($trip, 'Carrera de ' . strtolower(AgencyTrip::TYPES[$type]) . " para {$agency->names}: $" . number_format($price, 2) . '.');
