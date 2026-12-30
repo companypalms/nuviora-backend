@@ -102,7 +102,16 @@ final class CostosBase
     {
         return array_replace_recursive(['es_guia' => true, 'empresa' => 'MRW', 'numero_guia' => 'MRW-0012345', 'monto_tal_cual' => '$ 6,50', 'monto' => 6.5,
             'moneda' => 'USD', 'pago_envio' => 'pagado', 'motivo_ilegible' => null,
+            'es_etiqueta_mrw' => false, 'mrw_precio_cup' => null, 'mrw_emb' => null, 'mrw_tp' => null, 'mrw_md' => null, 'mrw_r' => null, 'mrw_cobro_en_destino' => null,
             'confianza_campos' => ['monto' => 'alta', 'empresa' => 'alta', 'numero_guia' => 'alta', 'pago_envio' => 'alta']], $x);
+    }
+
+    /** La etiqueta de MRW como las reales del 29 y 30/12/2026: cobro en destino, Bs. 3512.68, sin decir «MRW» (la IA creía que era de Zoom). */
+    public static function etiqueta(array $x = []): array
+    {
+        return self::lectura($x + ['empresa' => 'Zoom', 'numero_guia' => '010200000001234', 'monto_tal_cual' => 'BS. 3512.68', 'monto' => 3512.68, 'moneda' => 'VES',
+            'es_etiqueta_mrw' => true, 'mrw_precio_cup' => 1907.04, 'mrw_emb' => 822, 'mrw_tp' => 98.64, 'mrw_md' => 685, 'mrw_r' => 0,
+            'mrw_cobro_en_destino' => 3512.68, 'pago_envio' => 'destino']);
     }
 
     /** OpenAI contesta estas lecturas, en orden (un número = ese error). */

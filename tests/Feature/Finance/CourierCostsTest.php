@@ -101,6 +101,58 @@ describe('la lectura de la guía', function () {
         'no es una guía' => [['es_guia' => false], 'not_guide'],
     ]);
 
+    // Dueño, 30/12/2026: 11 guías de MRW quedaron «Por revisar» porque su etiqueta no dice «MRW»
+    describe('la etiqueta de MRW', function () {
+        beforeEach(fn () => DB::table('currencies')->insert(['description' => 'binance_usd', 'value' => 1000, 'created_at' => now(), 'updated_at' => now()]));
+
+        it('se reconoce aunque la IA diga Zoom, y el único motivo es que es de cobro a destino', function () {
+            CostosBase::openAi(CostosBase::etiqueta());
+            $o = CostosBase::encomienda();
+            CostosBase::subir($this, $o)->assertOk();
+
+            expect(costoMotivos($o))->toBe(['collect'])->and(costoFila($o)->guide_company)->toBe('MRW')->and(costoFila($o)->amount)->toBe(3512.68);
+        });
+
+        it('si el pedido dice Zoom, lo avisa', function () {
+            CostosBase::openAi(CostosBase::etiqueta());
+            $o = CostosBase::encomienda('Zoom');
+            CostosBase::subir($this, $o)->assertOk();
+
+            expect(costoMotivos($o))->toBe(['collect', 'company']);
+        });
+
+        it('con el envío pagado vale sola, por el total y no por «PRECIO CUP»', function (array $x) {
+            CostosBase::openAi(CostosBase::etiqueta($x + ['pago_envio' => 'pagado', 'monto' => 1907.04, 'monto_tal_cual' => 'BS. 1.907,04']));
+            $o = CostosBase::encomienda();
+            CostosBase::subir($this, $o)->assertOk();
+
+            expect(costoFila($o)->status)->toBe('read')->and(costoFila($o)->amount)->toBe(3512.68)->and(costoCuenta($o)[1])->toBe('guide');
+        })->with(['el recuadro en cero' => [['mrw_cobro_en_destino' => 0]], 'sin el recuadro' => [['mrw_cobro_en_destino' => null]]]);
+
+        it('con dudas nunca vale sola', function (array $x, string $duda) {
+            $r = CourierGuideReader::parse(CostosBase::etiqueta($x));
+
+            expect($r['secure'])->toBeFalse()->and($r['unsure'])->toContain($duda)->and($r['company'])->toBe('MRW');
+        })->with([
+            'el recuadro y la suma no dan lo mismo' => [['mrw_cobro_en_destino' => 8512.68], 'el monto'],
+            'sin recuadro y sin uno de los montos' => [['mrw_cobro_en_destino' => null, 'mrw_md' => null, 'pago_envio' => 'pagado'], 'el monto'],
+            'dice pagado, pero el recuadro tiene monto' => [['pago_envio' => 'pagado'], CourierGuideReader::UNSURE_PAID],
+            'la foto corta el recuadro' => [['mrw_cobro_en_destino' => null, 'pago_envio' => null], CourierGuideReader::UNSURE_PAID],
+        ]);
+
+        it('el recuadro con monto manda: es de cobro a destino aunque la IA diga pagado', function () {
+            expect(CourierGuideReader::parse(CostosBase::etiqueta(['pago_envio' => 'pagado']))['pays'])->toBe(CourierGuideReader::COLLECT);
+        });
+
+        it('la captura de un pago móvil sigue sin valer como guía', function () {
+            CostosBase::openAi(CostosBase::lectura(['es_guia' => false, 'es_etiqueta_mrw' => false, 'empresa' => null]));
+            $o = CostosBase::encomienda();
+            CostosBase::subir($this, $o)->assertOk();
+
+            expect(costoMotivos($o))->toBe(['not_guide']);
+        });
+    });
+
     it('justo el doble del promedio todavía vale', function () {
         CostosBase::openAi(CostosBase::lectura(['monto' => 10, 'monto_tal_cual' => '$ 10,00']));
         $o = CostosBase::encomienda();
