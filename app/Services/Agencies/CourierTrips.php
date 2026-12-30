@@ -85,7 +85,7 @@ class CourierTrips
         $packages = $this->waiting($agencyId);
         $today = now()->toDateString();
         $trips = CourierTrip::whereBetween('trip_date', [$today, "{$today} 23:59:59"])->when($agencyId, fn ($q) => $q->where('agency_id', $agencyId))->get();
-        $gone = $this->gone($today, $agencyId);
+        $gone = $this->gone($trips);
         $names = User::whereIn('id', $packages->pluck('agency_id')->merge($trips->pluck('agency_id'))->unique())->pluck('names', 'id');
         $settings = StorefrontCatalog::settings();
         $calendar = CourierCalendar::fromSettings($settings);
@@ -96,7 +96,7 @@ class CourierTrips
             foreach (StorefrontRules::COURIERS as $company) {
                 $list = $mine->where('company', $company)->values();
                 $done = $trips->where('agency_id', $id)->where('company', $company);
-                foreach ($this->cards($list, $done, $gone->get("{$id}|{$company}", collect()), $calendar) as $card) {
+                foreach ($this->cards($list, $done, $gone, $calendar) as $card) {
                     $cards[] = $card + ['company' => $company, 'dropoff' => $settings['courier_dropoff'][$company] ?: null];
                 }
             }
@@ -170,7 +170,7 @@ class CourierTrips
     private function left(?CourierTrip $t, Collection $gone): ?array
     {
         return $t?->left_at === null ? null : ['at' => CourierCalendar::clock($t->left_at), 'rider' => $t->rider_name, 'joins' => self::joins($t),
-            'orders' => $gone->where('extra', $t->extra)->map(fn ($g) => ['id' => $g['id'], 'name' => $g['name'], 'guide' => $g['guide'], 'status' => $g['status']])->values()->all()];
+            'orders' => collect($t->order_ids ?? [])->map(fn ($id) => $gone->get($id))->filter()->values()->all()];
     }
 
     private static function line(array $p): array
@@ -198,9 +198,18 @@ class CourierTrips
             return ['ok' => true, 'text' => "Sale hoy, en el viaje extra a {$p['company']}."];
         }
         $plan = $this->plan(collect([$p]), $trips, $calendar);
-        $day = $plan['now']->first()['day'] ?? $plan['later']->first()['day'];
+        $time = CourierCalendar::clock($calendar->time);
+        if ($plan['now']->isEmpty()) {
+            return ['ok' => true, 'text' => 'Sale ' . CourierCalendar::label($plan['later']->first()['day']) . " a las {$time}, en el viaje a {$p['company']}."];
+        }
+        $left = $trips->firstWhere('extra', 0)?->left_at;
 
-        return ['ok' => true, 'text' => 'Sale ' . CourierCalendar::label($day) . ' a las ' . CourierCalendar::clock($calendar->time) . ", en el viaje a {$p['company']}."];
+        return ['ok' => true, 'text' => match (true) {
+            // un freno la dejó afuera, y todavía hay minutos para sumarla
+            $left !== null => "El viaje a {$p['company']} salió a las " . CourierCalendar::clock($left) . ' sin esta encomienda. Si no la suman, sale ' . CourierCalendar::label($calendar->dayAfter(now())) . '.',
+            now()->gt(now()->setTimeFromTimeString($calendar->time)) => "Sale hoy, en el viaje a {$p['company']}. Era a las {$time} y todavía no ha salido.",
+            default => "Sale hoy a las {$time}, en el viaje a {$p['company']}.",
+        }];
     }
 
     /**
@@ -241,15 +250,13 @@ class CourierTrips
         })->reject(fn ($p) => $p['old'])->values();
     }
 
-    /** Lo que ya salió hoy en un viaje, por «agencia|empresa». @return Collection<string, Collection> */
-    private function gone(string $today, ?int $agencyId): Collection
+    /** Los pedidos que salieron en estos viajes, por su id. No sale de las carreras: una agencia sin precio o un cierre aprobado no las juntan. */
+    private function gone(Collection $trips): Collection
     {
-        return DB::table('agency_trips as t')->join('orders as o', 'o.id', '=', 't.order_id')->leftJoin('statuses as s', 's.id', '=', 'o.status_id')
-            ->whereBetween('t.trip_date', [$today, "{$today} 23:59:59"])->whereNotNull('t.courier_company')->whereNull('t.voided_at')
-            ->when($agencyId, fn ($q) => $q->where('t.agency_id', $agencyId))->orderBy('t.id')
-            ->get(['t.agency_id', 't.courier_company', 't.courier_extra', 'o.id', 'o.name', 'o.courier_guide_photo', 's.description'])
-            ->unique(fn ($r) => "{$r->id}|{$r->courier_extra}")->map(fn ($r) => ['key' => "{$r->agency_id}|{$r->courier_company}", 'extra' => (int) $r->courier_extra, 'id' => (int) $r->id,
-                'name' => '#' . ltrim((string) $r->name, '#'), 'guide' => $r->courier_guide_photo !== null, 'status' => $r->description])->groupBy('key');
+        $ids = $trips->flatMap(fn (CourierTrip $t) => $t->order_ids ?? [])->unique();
+
+        return $ids->isEmpty() ? collect() : Order::whereIn('id', $ids)->with('status:id,description')->get(['id', 'name', 'status_id', 'courier_guide_photo'])
+            ->mapWithKeys(fn (Order $o) => [$o->id => ['id' => (int) $o->id, 'name' => $o->number_label, 'guide' => $o->courier_guide_photo !== null, 'status' => $o->status?->description]]);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -308,9 +315,10 @@ class CourierTrips
                 if (!empty($data['status'])) {
                     $left[] = $order->refresh();
                     if ($trip->left_at === null) {
-                        // al salir el primero, por si se corta a mitad de camino
-                        $trip->fill(['left_at' => now(), 'left_by' => Auth::id(), 'rider_name' => $order->rider_name, 'agency_rider_id' => $order->agency_rider_id])->save();
+                        $trip->fill(['left_at' => now(), 'left_by' => Auth::id(), 'rider_name' => $order->rider_name, 'agency_rider_id' => $order->agency_rider_id]);
                     }
+                    // con cada uno, por si se corta a mitad de camino
+                    $trip->fill(['order_ids' => array_values(array_unique([...($trip->order_ids ?? []), (int) $order->id]))])->save();
                     continue;
                 }
                 if (!empty($data['rider_name_required']) && $left === []) {

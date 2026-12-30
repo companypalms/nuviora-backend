@@ -26,6 +26,7 @@ return new class extends Migration
                 $t->unsignedBigInteger('agency_rider_id')->nullable();
                 $t->timestamp('left_at')->nullable();
                 $t->unsignedBigInteger('left_by')->nullable();
+                $t->json('order_ids')->nullable(); // los pedidos que salieron en él
                 $t->timestamps();
                 $t->unique(['agency_id', 'trip_date', 'company', 'extra'], 'courier_trips_one');
             });

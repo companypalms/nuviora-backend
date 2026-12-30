@@ -109,6 +109,15 @@ describe('«Sale el viaje»', function () {
             ->and(array_column($card['left']['orders'], 'name'))->toBe(nombres($mrw))->and($card['packages'])->toBe([]);
     })->with([1, 5, 11]);
 
+    it('la lista del viaje no depende del dinero: con la agencia en $0 o su carrera anulada, sigue completa', function () {
+        DB::table('users')->where('id', 5)->update(['delivery_cost' => 0]);
+        $o = paquetes(3);
+        sale($this)->assertOk();
+        DB::table('agency_trips')->where('order_id', $o[0]->id)->update(['voided_at' => now()]);
+        expect(array_column(tarjeta($this)['left']['orders'], 'name'))->toBe(nombres($o))->and(tarjeta($this)['left']['orders'][0])
+            ->toBe(['id' => $o[0]->id, 'name' => $o[0]->number_label, 'guide' => false, 'status' => 'En ruta']);
+    });
+
     it('$3 entre 5 a MRW y $3 entre 4 a Zoom: dos carreras, no una ni nueve', function () {
         paquetes(5);
         paquetes(4, 'Zoom');
@@ -245,6 +254,19 @@ describe('lo que falta', function () {
         sale($this)->assertOk()->assertJsonPath('left', nombres([$buena]));
         $check->forceFill(['reviewed_by' => 1, 'reviewed_at' => now()])->save();
         sale($this)->assertOk()->assertJsonPath('left', nombres([$dudosa]));
+    });
+
+    it('el pedido no promete una hora que ya pasó: dice que se atrasó, o que el viaje salió sin él', function () {
+        $sinStock = paquete();
+        DB::table('order_products')->where('order_id', $sinStock->id)->update(['product_id' => 51]); // de este no hay
+        $otro = paquete();
+        Carbon::setTestNow('2026-12-29 11:40:00');
+        $texto = fn (Order $o) => app(CourierTrips::class)->forOrder($o->fresh())['text'];
+        expect($texto($otro))->toBe('Sale hoy, en el viaje a MRW. Era a las 11:00 AM y todavía no ha salido.');
+        expect(sale($this)->assertOk()->json('stayed'))->toHaveCount(1)
+            ->and($texto($sinStock))->toBe('El viaje a MRW salió a las 11:40 AM sin esta encomienda. Si no la suman, sale mañana.');
+        Carbon::setTestNow('2026-12-29 12:15:00');
+        expect($texto($sinStock))->toBe('Sale mañana a las 11:00 AM, en el viaje a MRW.');
     });
 
     it('la vendedora ve cuándo sale su encomienda', function () {
