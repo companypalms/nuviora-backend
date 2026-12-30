@@ -507,7 +507,8 @@ class ShippingFunds
             $state === Guide::READING => 'Se está leyendo la guía: en un momento se descuenta.',
             $state === Guide::COLLECT => $owner ? 'El envío lo pagaría el cliente: no se descuenta.'
                 : 'El envío lo pagaría el cliente: no se descuenta. Pide en la oficina una guía con el envío pagado y sube la foto nueva.',
-            $owner => $g->state === Guide::READING ? 'La IA no pudo leer la guía. Corrige el monto en el pedido.' : $g->note,
+            $owner => $g->state === Guide::READING ? 'La IA no pudo leer la guía. Corrige el monto en el pedido, en «Finanzas».'
+                : ($g->note === null || str_contains($g->note, 'orrígelo') ? $g->note : $g->note . ' Mira la guía y confirma el monto en el pedido, en «Finanzas».'),
             $g->hint === 'photo' => 'No se lee bien la guía. Sube una foto más clara: completa, sin reflejo y donde se vean el monto y que ya está pagada.',
             default => 'El dueño la está revisando.',
         };
