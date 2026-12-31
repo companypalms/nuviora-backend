@@ -160,11 +160,12 @@ describe('el archivo', function () {
         app(ClosureProcessor::class)->process($c->fresh()); // el Admin lo vuelve a procesar y falla igual
         Notification::assertSentToTimes(User::find(1), ClosureUnreadNotification::class, 1);
         Notification::assertNotSentTo(User::find(5), ClosureUnreadNotification::class);
-        expect((new ClosureUnreadNotification($c->fresh()))->toArray(User::find(1)))->toMatchArray(['action_url' => "/admin/cierres-agencias/{$c->id}"]);
+        expect((new ClosureUnreadNotification($c->fresh()))->toArray(User::find(1)))->toMatchArray(['url' => "/admin/cierres-agencias/{$c->id}", 'action_url' => "/admin/cierres-agencias/{$c->id}"]);
     });
 
     it('si la cola corta la lectura, no se queda «Procesando» para siempre', function () {
         $c = cdmSemana('2026-12-28', ['status' => AgencyWeeklyClosure::PROCESSING]);
+        $c->files()->create(['version' => 1, 'original_name' => 'x.pdf', 'path' => 'x.pdf', 'mime' => 'application/pdf', 'size' => 1, 'uploaded_by' => 5, 'uploaded_at' => now(), 'is_current' => true]);
         (new ProcessClosureFile($c->id))->failed(new RuntimeException('timeout'));
         expect($c->fresh()->status)->toBe(AgencyWeeklyClosure::FILE_RECEIVED)->and(cdmPide($this))->toBe([]);
         Notification::assertSentToTimes(User::find(1), ClosureUnreadNotification::class, 1);
@@ -197,6 +198,7 @@ it('si la culpa es del archivo, vuelve a pedirlo y dice cómo arreglarlo, sin na
     'PDF dañado' => ['x.pdf', 'esto no es un PDF', ClosureFileError::BROKEN],
     'Excel dañado' => ['x.xlsx', "PK\x03\x04roto", ClosureFileError::BROKEN],
     'otra cosa con nombre de Excel' => ['x.xlsx', 'esto no es un Excel', ClosureFileError::COLUMNS],
+    'PDF escaneado con el sello de la aplicación' => ['x.pdf', cdmPdf(['Escaneado con CamScanner 1', 'Escaneado con CamScanner 2', 'Escaneado con CamScanner 3']), ClosureFileError::SCAN],
     'PDF escaneado' => ['x.pdf', cdmPdf(['uno']), ClosureFileError::SCAN],
     'sin columnas' => ['x.csv', "a;b\nx;y", ClosureFileError::COLUMNS],
     'solo los títulos' => ['x.csv', 'orden;costo', ClosureFileError::EMPTY],
@@ -207,6 +209,62 @@ it('con la IA apagada, un PDF bueno o un Excel con otros títulos cuentan como e
     cdmSube($this, $c, $nombre, $texto)->assertOk();
     expect(cdmPide($this))->toBe([])->and($c->fresh()->summary['failure']['kind'])->toBe(ClosureFileError::OURS);
 })->with([['x.pdf', cdmPdf(['4617 Nelson 3,00', '4618 Juan 4,30'])], ['x.csv', "a;b\nx;y"]]);
+
+describe('revisión del 31/12/2026', function () {
+    it('si el mapeo del Admin no saca nada, la culpa no es de la agencia', function () {
+        DB::table('agency_closure_settings')->updateOrInsert(['agency_id' => 5], ['closing_day' => 3, 'closing_time' => '11:00:00', 'reminder_active' => true,
+            'file_mapping' => json_encode(['manual' => true, 'source' => 'manual', 'signature' => null, 'header_row' => 1, 'columns' => ['orden' => 'H', 'monto' => 'I']])]);
+        $c = cdmSemana();
+        cdmSube($this, $c, 'semana.csv', "orden;costo\n#1;3\n#2;3")->assertOk();
+        expect($c->fresh()->summary['failure']['kind'])->toBe(ClosureFileError::OURS)->and(cdmPide($this))->toBe([]);
+        Notification::assertSentToTimes(User::find(1), ClosureUnreadNotification::class, 1);
+    });
+
+    it('la IA que cita líneas que no existen es falla nuestra; la que no encuentra carreras, del archivo', function (array $carreras, string $kind) {
+        config(['services.openai.key' => 'de-mentira']);
+        Http::fake(['api.openai.com/*' => Http::response(['output' => [['type' => 'message', 'content' => [['type' => 'output_text',
+            'text' => json_encode(['carreras' => $carreras, 'total_documento_texto' => null])]]]]])]);
+        $c = cdmSemana();
+        cdmSube($this, $c, 'semana.pdf', cdmPdf(['Orden Cliente Costo', '4617 Nelson 3,00', '4618 Juan 4,30']))->assertOk();
+        expect($c->fresh()->summary['failure']['kind'])->toBe($kind);
+    })->with([
+        [[['lineas' => [99], 'monto_texto' => '3', 'fecha_texto' => null, 'cliente' => null, 'telefono' => null, 'orden' => '1', 'zona' => null]], ClosureFileError::OURS],
+        [[], ClosureFileError::EMPTY],
+    ]);
+
+    it('si la agencia ya cumplió y el Admin cambia el archivo, sigue a tiempo y no se le pide otra vez', function (string $nombre, string $texto) {
+        $c = cdmSemana();
+        cdmSube($this, $c, 'x.csv', "a;b\nx;y")->assertOk(); // falla nuestra: cumplió
+        Carbon::setTestNow('2027-01-07 15:00:00');
+        app(ClosureProcessor::class)->upload($c->fresh(), UploadedFile::fake()->createWithContent($nombre, $texto), 1, false);
+        app(ClosureProcessor::class)->process($c->fresh());
+        expect(cdmPide($this))->toBe([])->and($c->fresh()->uploaded_at->toDateTimeString())->toBe('2027-01-06 11:00:00');
+        Carbon::setTestNow('2027-01-08 09:00:00');
+        expect(array_column(app(TeamReader::class)->agencyClosures(Period::fromPreset('custom', '2027-01-06', '2027-01-07', CarbonImmutable::now())), 'on_time'))->toBe([true]);
+    })->with([['bueno.csv', "orden;costo\n#1;3"], ['escaneo.pdf', cdmPdf(['uno'])]]);
+
+    it('si la agencia nunca mandó nada y el Admin sube uno dañado, se le sigue pidiendo; y su propia falla no le suena al Admin', function () {
+        $c = cdmSemana();
+        app(ClosureProcessor::class)->upload($c, UploadedFile::fake()->createWithContent('x.pdf', cdmPdf(['uno'])), 1, false);
+        app(ClosureProcessor::class)->process($c->fresh());
+        expect(cdmPide($this))->toBe(['2026-12-28']);
+        app(ClosureProcessor::class)->upload($c->fresh(), UploadedFile::fake()->createWithContent('x.csv', "a;b\nx;y"), 1, false);
+        app(ClosureProcessor::class)->process($c->fresh());
+        expect($c->fresh()->summary['failure']['kind'])->toBe(ClosureFileError::OURS);
+        Notification::assertNothingSent();
+    });
+
+    it('al Admin no le dice que se está pidiendo una semana vieja, y en la misión del miércoles ve lo que se quedó sin leer', function () {
+        $ajuste = App\Models\AgencyClosureSetting::for(5);
+        $lista = app(App\Services\Delivery\Closures\ClosureList::class);
+        expect($lista->present(cdmSemana('2026-12-21')->load('agency'), $ajuste))->toMatchArray(['required' => false, 'reminder_due' => false]);
+        $c = cdmSemana();
+        expect($lista->present($c->load('agency'), $ajuste))->toMatchArray(['required' => true, 'reminder_due' => true]);
+        cdmSube($this, $c, 'x.csv', "a;b\nx;y")->assertOk();
+        $hechos = app(App\Services\Calendar\Readers\ReminderFacts::class)->weeks([], ['2026-12-28']);
+        expect($hechos['closures']['2026-12-28'][0]['unread'])->toBeTrue();
+    });
+});
 
 describe('«a tiempo»', function () {
     $lee = function (string $ahora) {

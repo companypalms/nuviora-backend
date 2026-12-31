@@ -563,7 +563,8 @@ final class ReminderRules
                     'label' => $r['agency'],
                     'value' => $r['amount'] !== null ? self::money($r['amount']) : '—',
                     // .135: sin archivo, el monto es lo que calcula el sistema por sus carreras
-                    'note' => $r['status_label'] . (!empty($r['estimated']) && !$r['paid'] ? ' · calculado por el sistema' : ''),
+                    'note' => $r['status_label'] . (!empty($r['estimated']) && !$r['paid'] ? ' · calculado por el sistema' : '')
+                        . (!empty($r['unread']) ? ' · no se pudo leer: ábrelo y toca «Volver a procesar»' : ''),
                 ], $rows);
                 // Un miércoles que todavía no llega no se da por hecho aunque no haya cierres abiertos
                 if ($due <= $today && ($rows === [] || $paid === count($rows))) {

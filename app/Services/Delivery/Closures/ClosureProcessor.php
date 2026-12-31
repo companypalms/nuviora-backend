@@ -85,6 +85,8 @@ class ClosureProcessor
         return DB::transaction(function () use ($closure, $file, $userId, $byAgency, $extension) {
             $closure = AgencyWeeklyClosure::whereKey($closure->id)->lockForUpdate()->first();
             $previous = $closure->currentFile;
+            // Si ya había cumplido, que administración cambie el archivo no la vuelve atrasada ni se lo pide otra vez
+            $done = !$closure->missingFile();
             $version = (int) $closure->files()->max('version') + 1;
             $name = Str::slug(pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME)) ?: 'cierre';
             $path = $file->storeAs("agency-closures/{$closure->agency_id}/{$closure->period_start->toDateString()}", "v{$version}-{$name}.{$extension}", 'local');
@@ -105,7 +107,7 @@ class ClosureProcessor
             ]);
             $closure->update([
                 'status' => AgencyWeeklyClosure::FILE_RECEIVED,
-                'uploaded_at' => now(),
+                'uploaded_at' => $done && $closure->uploaded_at ? $closure->uploaded_at : now(),
                 'processing_error' => null,
                 'expected_total' => null,
                 'reported_total' => null,
@@ -114,7 +116,7 @@ class ClosureProcessor
                 'manual_reason' => null,
                 'approved_at' => null,
                 'approved_by' => null,
-                'summary' => null,
+                'summary' => $done ? ['delivered' => true] : null,
             ]);
             DeliveryAuditLog::record($previous ? 'closure_file_replaced' : 'closure_file_uploaded', 'agency_weekly_closure', $closure->id,
                 $previous ? ['file_id' => $previous->id, 'version' => $previous->version, 'name' => $previous->original_name] : null,
@@ -216,10 +218,10 @@ class ClosureProcessor
         $closure->update([
             'status' => AgencyWeeklyClosure::FILE_RECEIVED,
             'processing_error' => mb_substr($message, 0, 500),
-            'summary' => ['failure' => ['kind' => $kind, 'file_id' => $file?->id]],
+            'summary' => array_filter(['delivered' => $closure->summary['delivered'] ?? null]) + ['failure' => ['kind' => $kind, 'file_id' => $file?->id]],
         ]);
-        if ($kind !== ClosureFileError::OURS || $told) {
-            return;
+        if ($kind !== ClosureFileError::OURS || $told || (int) $file?->uploaded_by !== (int) $closure->agency_id) {
+            return; // si lo subió administración, el error ya lo ve en esa pantalla
         }
         foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->where('description', 'Admin'))->get() as $admin) {
             try {

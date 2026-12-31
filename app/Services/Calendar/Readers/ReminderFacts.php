@@ -101,6 +101,8 @@ class ReminderFacts
                         'amount' => $c->final_approved_total ?? $c->reported_total ?? $c->provisionalTotal(),
                         'estimated' => $c->final_approved_total === null && $c->reported_total === null && $c->expected_total === null,
                         'paid' => $c->status === AgencyWeeklyClosure::PAID,
+                        // Lo subió y no se leyó por una falla nuestra: la campanita se puede perder, esta línea no (31/12/2026)
+                        'unread' => $c->status === AgencyWeeklyClosure::FILE_RECEIVED && $c->processing_error !== null && !$c->needsNewFile(),
                     ])
                     ->values()
                     ->all();

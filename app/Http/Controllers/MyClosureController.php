@@ -46,7 +46,7 @@ class MyClosureController extends Controller
             'uploaded_at' => $c->uploaded_at?->toDateTimeString(),
             'paid_at' => $c->paid_at?->toDateString(),
             // Ya es la hora y falta: su ventana sale sola (dueño, 31/12/2026). Las semanas viejas no se piden
-            'reminder' => $c->period_start->toDateString() >= AgencyWeeklyClosure::REQUIRED_FROM && $c->reminderDue($setting),
+            'reminder' => $c->isRequired() && $c->reminderDue($setting),
         ]);
         $due = $list->where('reminder', true)->values();
 

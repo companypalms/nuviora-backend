@@ -132,6 +132,11 @@ class ClosureFileReader
             ];
         }
 
+        if (!$rows && !empty($mapping['manual']) && array_filter(array_keys($cells), fn ($line) => $line > (int) $mapping['header_row'])) {
+            // El archivo trae filas: lo que no sirve es el mapeo que puso el Admin, no lo que mandó la agencia
+            throw new RuntimeException('Con el mapeo guardado de esta agencia no salió ninguna carrera. Corrígelo y vuelve a procesar.');
+        }
+
         return [
             'rows' => $rows,
             'mapping' => $mapping,
@@ -230,7 +235,9 @@ class ClosureFileReader
     private function pdf(string $path): array
     {
         $lines = $this->pdfLines($path);
-        if (count($lines) < 2) {
+        // Un escaneo de varias páginas puede traer solo el sello de la aplicación en cada una («Escaneado con… 1», «… 2»)
+        $kinds = array_unique(array_map(fn ($l) => trim(preg_replace('/\d+/', '', $l)), $lines));
+        if (count($lines) < 2 || (count($kinds) === 1 && preg_match('/\pL{3}/u', (string) reset($kinds)))) {
             throw new ClosureFileError(ClosureFileError::SCAN, 'El PDF no trae texto (parece una imagen escaneada). Pide a la agencia el Excel o un PDF generado desde su sistema.');
         }
         if (count($lines) > 3000) {
@@ -276,6 +283,9 @@ class ClosureFileReader
                 'zona' => $keep($r['zona']),
                 'nota' => $note,
             ];
+        }
+        if (!$rows && $answer['rows']) {
+            throw new RuntimeException('La IA citó líneas que no existen en el PDF. Vuelve a procesarlo.');
         }
         usort($rows, fn ($a, $b) => $a['position'] <=> $b['position']);
 

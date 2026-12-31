@@ -140,11 +140,16 @@ class AgencyWeeklyClosure extends Model
         return $at;
     }
 
-    /** El archivo que subió no sirve y tiene que mandar otro. Si la falla fue nuestra, ya cumplió. */
+    public function isRequired(): bool
+    {
+        return $this->period_start->toDateString() >= self::REQUIRED_FROM;
+    }
+
+    /** El archivo que subió no sirve y tiene que mandar otro. Si la falla fue nuestra, o ya había cumplido y administración lo cambió, no. */
     public function needsNewFile(): bool
     {
         return $this->status === self::FILE_RECEIVED && $this->processing_error !== null
-            && ($this->summary['failure']['kind'] ?? null) !== ClosureFileError::OURS;
+            && ($this->summary['failure']['kind'] ?? null) !== ClosureFileError::OURS && empty($this->summary['delivered']);
     }
 
     public function missingFile(): bool

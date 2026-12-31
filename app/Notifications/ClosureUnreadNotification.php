@@ -26,6 +26,7 @@ class ClosureUnreadNotification extends Notification
             'title' => 'Un cierre se quedó sin leer',
             'message' => "{$this->closure->agency?->names} subió su cierre (semana {$this->closure->weekLabel()}), pero el sistema no lo pudo leer. La agencia ya cumplió. Ábrelo y toca «Volver a procesar».",
             'type' => 'warning',
+            'url' => "/admin/cierres-agencias/{$this->closure->id}", // a dónde lleva al tocarlo (BroadcastMonitor)
             'action_url' => "/admin/cierres-agencias/{$this->closure->id}",
         ];
     }

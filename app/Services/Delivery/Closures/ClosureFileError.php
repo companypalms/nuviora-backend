@@ -22,7 +22,7 @@ class ClosureFileError extends RuntimeException
         self::BROKEN => 'El archivo no abre. Ábrelo en tu computadora, guárdalo otra vez y sube esa copia. No debe tener contraseña.',
         self::SCAN => 'Ese PDF es una foto o un escaneo, y así no se pueden leer las carreras. Sube el Excel, o el PDF que sale directo de tu sistema.',
         self::COLUMNS => 'No encontramos los datos de las carreras. Cada una debe traer el número del pedido o el nombre del cliente, y cuánto cobras.',
-        self::EMPTY => 'El archivo abre, pero no trae ninguna carrera. Revisa que sea el de esa semana.',
+        self::EMPTY => 'El archivo abre, pero no encontramos ninguna carrera. Revisa que sea el de esa semana. Si es una foto o un escaneo, sube el Excel o el PDF que sale directo de tu sistema.',
         self::LONG => 'El PDF trae demasiadas páginas. Sube solo las carreras de esa semana, o el Excel.',
     ];
 
