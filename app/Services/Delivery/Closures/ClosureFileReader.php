@@ -56,9 +56,13 @@ class ClosureFileReader
 
     private function spreadsheet(string $path, string $extension, AgencyClosureSetting $setting): array
     {
-        $cells = $this->sheet->cells($path, $extension);
+        try {
+            $cells = $this->sheet->cells($path, $extension);
+        } catch (Throwable $e) {
+            throw new ClosureFileError(ClosureFileError::BROKEN, 'No se pudo abrir el archivo como hoja de cálculo.');
+        }
         if (!$cells) {
-            throw new RuntimeException('La hoja está vacía.');
+            throw new ClosureFileError(ClosureFileError::EMPTY, 'La hoja está vacía.');
         }
         $saved = $setting->file_mapping;
         $mapping = null;
@@ -79,7 +83,9 @@ class ClosureFileReader
             }
         }
         if (!$mapping) {
-            throw new RuntimeException('No se reconocieron las columnas del archivo (hace falta al menos el monto, y el número de orden o el cliente). Configura el mapeo de esta agencia y vuelve a procesar.');
+            $message = 'No se reconocieron las columnas del archivo (hace falta al menos el monto, y el número de orden o el cliente). Configura el mapeo de esta agencia y vuelve a procesar.';
+            // Sin la IA no se sabe si el archivo está mal o si es otra forma de escribirlo: no se le echa la culpa a la agencia
+            throw $this->ai->available() ? new ClosureFileError(ClosureFileError::COLUMNS, $message) : new RuntimeException($message);
         }
         $mapping['signature'] = $this->signatureAt($cells, (int) $mapping['header_row']);
         $mapping['source'] = $source;
@@ -207,7 +213,7 @@ class ClosureFileReader
         try {
             $text = (new PdfParser())->parseFile($path)->getText();
         } catch (Throwable $e) {
-            throw new RuntimeException('No se pudo abrir el PDF.');
+            throw new ClosureFileError(ClosureFileError::BROKEN, 'No se pudo abrir el PDF.');
         }
         $lines = [];
         foreach (preg_split('/\r\n|\r|\n/', $text) as $line) {
@@ -225,10 +231,10 @@ class ClosureFileReader
     {
         $lines = $this->pdfLines($path);
         if (count($lines) < 2) {
-            throw new RuntimeException('El PDF no trae texto (parece una imagen escaneada). Pide a la agencia el Excel o un PDF generado desde su sistema.');
+            throw new ClosureFileError(ClosureFileError::SCAN, 'El PDF no trae texto (parece una imagen escaneada). Pide a la agencia el Excel o un PDF generado desde su sistema.');
         }
         if (count($lines) > 3000) {
-            throw new RuntimeException('El PDF es demasiado largo para leerlo de una vez (' . count($lines) . ' líneas).');
+            throw new ClosureFileError(ClosureFileError::LONG, 'El PDF es demasiado largo para leerlo de una vez (' . count($lines) . ' líneas).');
         }
         if (!$this->ai->available()) {
             throw new RuntimeException('Para leer un PDF hace falta la IA (OPENAI_API_KEY en el .env). Mientras tanto, sube el Excel.');

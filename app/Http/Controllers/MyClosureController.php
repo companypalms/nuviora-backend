@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\AgencyClosureSetting;
 use App\Models\AgencyWeeklyClosure;
+use App\Services\Delivery\Closures\ClosureFileError;
 use App\Services\Delivery\Closures\ClosureProcessor;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -37,12 +38,15 @@ class MyClosureController extends Controller
             'status' => $c->status === AgencyWeeklyClosure::PROCESSING ? AgencyWeeklyClosure::FILE_RECEIVED : $c->status,
             'status_label' => AgencyWeeklyClosure::AGENCY_LABEL[$c->status] ?? $c->status,
             'can_upload' => $this->canUpload($c),
-            // Si el archivo no se pudo leer, la agencia lo sabe para subir otro (sin el detalle interno)
-            'needs_new_file' => $c->status === AgencyWeeklyClosure::FILE_RECEIVED && $c->processing_error !== null,
+            // Si el archivo no se pudo leer, la agencia lo sabe para subir otro (sin el detalle interno). Si la falla fue nuestra, no
+            'needs_new_file' => $c->needsNewFile(),
+            'problem' => $c->needsNewFile() ? (ClosureFileError::ADVICE[$c->summary['failure']['kind'] ?? ''] ?? ClosureFileError::ADVICE_DEFAULT) : null,
+            'reading' => $c->status === AgencyWeeklyClosure::PROCESSING || ($c->status === AgencyWeeklyClosure::FILE_RECEIVED && $c->processing_error === null),
             'file_name' => $c->currentFile?->original_name,
             'uploaded_at' => $c->uploaded_at?->toDateTimeString(),
             'paid_at' => $c->paid_at?->toDateString(),
-            'reminder' => $c->reminderDue($setting),
+            // Ya es la hora y falta: su ventana sale sola (dueño, 31/12/2026). Las semanas viejas no se piden
+            'reminder' => $c->period_start->toDateString() >= AgencyWeeklyClosure::REQUIRED_FROM && $c->reminderDue($setting),
         ]);
         $due = $list->where('reminder', true)->values();
 
@@ -72,7 +76,6 @@ class MyClosureController extends Controller
     /** Mientras falte el archivo, o si el que subió no se pudo leer. Después, lo cambia administración (§39). */
     private function canUpload(AgencyWeeklyClosure $c): bool
     {
-        return $c->status === AgencyWeeklyClosure::PENDING_FILE
-            || ($c->status === AgencyWeeklyClosure::FILE_RECEIVED && $c->processing_error !== null);
+        return $c->missingFile();
     }
 }

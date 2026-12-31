@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Services\Business\Holidays;
+use App\Services\Delivery\Closures\ClosureFileError;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 
@@ -11,6 +13,12 @@ use Illuminate\Support\Carbon;
  */
 class AgencyWeeklyClosure extends Model
 {
+    /**
+     * La primera semana que la agencia tiene que subir sí o sí (dueño, 31/12/2026: «vamos a colocar obligatorio que la agencia monte en el
+     * sistema el PDF… todos los miércoles»): su ventana sale el miércoles 06/01/2027. Las de antes se pagaron por fuera y no se piden.
+     */
+    public const REQUIRED_FROM = '2026-12-28';
+
     // §36
     public const PENDING_FILE = 'pendiente_archivo';
     public const FILE_RECEIVED = 'archivo_recibido';
@@ -119,18 +127,35 @@ class AgencyWeeklyClosure extends Model
             ->whereBetween('earning_date', [$this->period_start->toDateString(), $this->period_end->toDateString()])->sum('amount_usd')), 2);
     }
 
-    /** §21 y §22: el momento del aviso, en la semana siguiente (por defecto, el miércoles a las 8:00). */
+    /** §21 y §22: el momento del aviso, en la semana siguiente (por defecto, el miércoles a las 11:00). Si es feriado, el siguiente día de trabajo. */
     public function reminderAt(AgencyClosureSetting $setting): Carbon
     {
         $day = max(1, min(7, (int) $setting->closing_day));
 
-        return Carbon::parse($this->period_end->toDateString() . ' ' . $setting->timeLabel(), config('app.timezone'))->addDays($day);
+        $at = Carbon::parse($this->period_end->toDateString() . ' ' . $setting->timeLabel(), config('app.timezone'))->addDays($day);
+        for ($moved = Holidays::isHoliday($at); $moved && (Holidays::isHoliday($at) || $at->isSunday());) {
+            $at->addDay();
+        }
+
+        return $at;
     }
 
-    /** §22: se ve desde el día del aviso hasta que la agencia sube el archivo. */
+    /** El archivo que subió no sirve y tiene que mandar otro. Si la falla fue nuestra, ya cumplió. */
+    public function needsNewFile(): bool
+    {
+        return $this->status === self::FILE_RECEIVED && $this->processing_error !== null
+            && ($this->summary['failure']['kind'] ?? null) !== ClosureFileError::OURS;
+    }
+
+    public function missingFile(): bool
+    {
+        return $this->status === self::PENDING_FILE || $this->needsNewFile();
+    }
+
+    /** §22: se ve desde el día del aviso hasta que la agencia sube un archivo que se pueda leer. */
     public function reminderDue(AgencyClosureSetting $setting, ?Carbon $now = null): bool
     {
-        return $setting->reminder_active && $this->status === self::PENDING_FILE
+        return $setting->reminder_active && $this->missingFile()
             && ($now ?? now(config('app.timezone')))->greaterThanOrEqualTo($this->reminderAt($setting));
     }
 }

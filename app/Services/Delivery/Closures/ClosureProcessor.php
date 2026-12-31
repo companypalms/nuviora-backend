@@ -10,6 +10,8 @@ use App\Models\AgencyClosureSetting;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
 use App\Models\DeliveryAuditLog;
+use App\Models\User;
+use App\Notifications\ClosureUnreadNotification;
 use App\Services\Agencies\CourierRuns;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -141,7 +143,7 @@ class ClosureProcessor
             }
             $read = $this->reader->read($disk->path($file->path), $file->extension(), $setting);
             if (!$read['rows']) {
-                throw new RuntimeException('No se encontraron carreras en el archivo.');
+                throw new ClosureFileError(ClosureFileError::EMPTY, 'No se encontraron carreras en el archivo.');
             }
             if ($read['mapping'] && ($setting->file_mapping ?? null) !== $read['mapping']) {
                 // §24: el mapeo queda guardado en la agencia, y el Admin lo puede corregir
@@ -198,10 +200,33 @@ class ClosureProcessor
             if (!$e instanceof RuntimeException) {
                 report($e); // un archivo que no se entiende no es un error del sistema: se ve en el cierre
             }
-            $closure->update([
-                'status' => AgencyWeeklyClosure::FILE_RECEIVED,
-                'processing_error' => mb_substr($e instanceof RuntimeException ? $e->getMessage() : 'Error al procesar el archivo.', 0, 500),
-            ]);
+            $this->markFailed($closure, $e instanceof RuntimeException ? $e->getMessage() : 'Error al procesar el archivo.',
+                $e instanceof ClosureFileError ? $e->kind : ClosureFileError::OURS);
+        }
+    }
+
+    /**
+     * El archivo no se leyó. De quién es la falla queda en el resumen: si es del archivo, la agencia sube otro; si es nuestra, cumplió
+     * y se le avisa al Admin (dueño, 31/12/2026), una sola vez por archivo aunque se vuelva a procesar.
+     */
+    public function markFailed(AgencyWeeklyClosure $closure, string $message, string $kind = ClosureFileError::OURS): void
+    {
+        $file = $closure->currentFile()->first();
+        $told = ($closure->summary['failure']['kind'] ?? null) === ClosureFileError::OURS && ($closure->summary['failure']['file_id'] ?? null) === $file?->id;
+        $closure->update([
+            'status' => AgencyWeeklyClosure::FILE_RECEIVED,
+            'processing_error' => mb_substr($message, 0, 500),
+            'summary' => ['failure' => ['kind' => $kind, 'file_id' => $file?->id]],
+        ]);
+        if ($kind !== ClosureFileError::OURS || $told) {
+            return;
+        }
+        foreach (User::whereNull('deactivated_at')->whereHas('role', fn ($q) => $q->where('description', 'Admin'))->get() as $admin) {
+            try {
+                $admin->notify(new ClosureUnreadNotification($closure));
+            } catch (Throwable $e) {
+                report($e); // un aviso que no sale no frena el cierre
+            }
         }
     }
 }

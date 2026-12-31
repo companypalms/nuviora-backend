@@ -299,8 +299,9 @@ class TeamReader
 
     /**
      * Los cierres semanales que vencían en el período (el aviso: el día y la hora de la configuración de la agencia,
-     * en la semana siguiente), si se subieron antes de vencer y si tuvieron diferencias: carreras que no cuadraron, o
-     * un total cobrado fuera de la tolerancia de la agencia.
+     * en la semana siguiente), si se subieron a tiempo y si tuvieron diferencias: carreras que no cuadraron, o un total
+     * cobrado fuera de la tolerancia de la agencia. «A tiempo» es cualquier hora de ese día (31/12/2026): hasta que
+     * termina, el que falta no cuenta. Un archivo que no se pudo leer por culpa del archivo no es un cierre subido.
      *
      * @return array<int, array{agency_id: int, on_time: bool, differences: int}>
      */
@@ -317,10 +318,14 @@ class TeamReader
             if ($deadline->lt($period->start) || $deadline->gt($period->end) || $deadline->gt($now)) {
                 continue;
             }
+            $missing = $c->uploaded_at === null || $c->missingFile();
+            if ($missing && $now->lte($deadline->copy()->endOfDay())) {
+                continue; // todavía le queda el resto del día
+            }
             $offTotal = $c->expected_total !== null && $c->reported_total !== null && !$setting->withinTolerance($c->expected_total, $c->reported_total);
             $out[] = [
                 'agency_id' => (int) $c->agency_id,
-                'on_time' => $c->uploaded_at !== null && $c->uploaded_at->lte($deadline),
+                'on_time' => !$missing && $c->uploaded_at->lte($deadline->copy()->endOfDay()),
                 'differences' => (int) $c->discrepancies_count + ($offTotal ? 1 : 0),
             ];
         }

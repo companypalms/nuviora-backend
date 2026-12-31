@@ -90,7 +90,7 @@ final class AgencyKpis extends TeamRole
             'label' => 'Cierres a tiempo',
             'format' => 'percent',
             'better' => 'higher',
-            'help' => 'De sus cierres semanales que vencían en este período, cuántos subió antes del día y la hora del aviso (Cierres de agencias). No depende de los filtros.',
+            'help' => 'De sus cierres semanales que vencían en este período, cuántos subió a más tardar ese mismo día, a cualquier hora, en un archivo que se pudo leer (Cierres de agencias). No depende de los filtros.',
         ],
         'closures_with_diff' => [
             'label' => 'Cierres con diferencias',
