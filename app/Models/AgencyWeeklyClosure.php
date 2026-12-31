@@ -149,6 +149,7 @@ class AgencyWeeklyClosure extends Model
     public function needsNewFile(): bool
     {
         return $this->status === self::FILE_RECEIVED && $this->processing_error !== null
+            && $this->processed_at === null // si ya se leyó una vez, cumplió
             && ($this->summary['failure']['kind'] ?? null) !== ClosureFileError::OURS && empty($this->summary['delivered']);
     }
 

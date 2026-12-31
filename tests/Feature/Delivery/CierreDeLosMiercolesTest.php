@@ -254,6 +254,29 @@ describe('revisión del 31/12/2026', function () {
         Notification::assertNothingSent();
     });
 
+    it('con el mapeo del Admin, una plantilla sin llenar o solo con el total sigue siendo del archivo', function () {
+        DB::table('agency_closure_settings')->updateOrInsert(['agency_id' => 5], ['closing_day' => 3, 'closing_time' => '11:00:00', 'reminder_active' => true,
+            'file_mapping' => json_encode(['manual' => true, 'source' => 'manual', 'signature' => null, 'header_row' => 1, 'columns' => ['orden' => 'A', 'monto' => 'B']])]);
+        $c = cdmSemana();
+        cdmSube($this, $c, 'x.csv', "orden;costo\n;\n;45,00")->assertOk();
+        expect($c->fresh()->summary['failure']['kind'])->toBe(ClosureFileError::EMPTY)->and(cdmPide($this))->toBe(['2026-12-28']);
+    });
+
+    it('un archivo que nadie ha leído todavía no cuenta como cumplido', function () {
+        $c = cdmSemana();
+        app(ClosureProcessor::class)->upload($c, UploadedFile::fake()->createWithContent('a.pdf', cdmPdf(['uno'])), 5, true);
+        app(ClosureProcessor::class)->upload($c->fresh(), UploadedFile::fake()->createWithContent('b.pdf', cdmPdf(['uno'])), 1, false);
+        app(ClosureProcessor::class)->process($c->fresh());
+        expect(cdmPide($this))->toBe(['2026-12-28']);
+    });
+
+    it('si ya se leyó bien una vez, un fallo al volver a procesarlo no se lo pide otra vez', function () {
+        $c = cdmSemana();
+        cdmSube($this, $c, 'x.csv', "orden;costo\n#1;3")->assertOk();
+        app(ClosureProcessor::class)->markFailed($c->fresh(), 'x', ClosureFileError::EMPTY);
+        expect(cdmPide($this))->toBe([])->and(cdmLaSemana($this)['can_upload'])->toBeFalse();
+    });
+
     it('al Admin no le dice que se está pidiendo una semana vieja, y en la misión del miércoles ve lo que se quedó sin leer', function () {
         $ajuste = App\Models\AgencyClosureSetting::for(5);
         $lista = app(App\Services\Delivery\Closures\ClosureList::class);

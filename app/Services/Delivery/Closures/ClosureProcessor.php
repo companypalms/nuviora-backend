@@ -86,7 +86,8 @@ class ClosureProcessor
             $closure = AgencyWeeklyClosure::whereKey($closure->id)->lockForUpdate()->first();
             $previous = $closure->currentFile;
             // Si ya había cumplido, que administración cambie el archivo no la vuelve atrasada ni se lo pide otra vez
-            $done = !$closure->missingFile();
+            $done = !empty($closure->summary['delivered']) || $closure->processed_at !== null
+                || ($closure->summary['failure']['kind'] ?? null) === ClosureFileError::OURS;
             $version = (int) $closure->files()->max('version') + 1;
             $name = Str::slug(pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME)) ?: 'cierre';
             $path = $file->storeAs("agency-closures/{$closure->agency_id}/{$closure->period_start->toDateString()}", "v{$version}-{$name}.{$extension}", 'local');
