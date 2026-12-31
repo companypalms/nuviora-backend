@@ -263,6 +263,9 @@ describe('revisión del 31/12/2026', function () {
         cdmSube($this, $c, 'x.csv', "a;b\nx;y")->assertOk();
         $hechos = app(App\Services\Calendar\Readers\ReminderFacts::class)->weeks([], ['2026-12-28']);
         expect($hechos['closures']['2026-12-28'][0]['unread'])->toBeTrue();
+        // al abrirlo viene su archivo: sin él no salía el botón «Volver a procesar»
+        Sanctum::actingAs(User::find(1));
+        expect(json_encode($this->getJson("/api/delivery/closures/{$c->id}")->assertOk()->json()))->toContain('"file":{"name":"x.csv","version":1}');
     });
 });
 

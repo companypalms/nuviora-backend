@@ -70,7 +70,7 @@ class AgencyClosureController extends Controller
     /** §31 a §33: el resumen, las discrepancias, todas las filas y las versiones del archivo. */
     public function show(AgencyWeeklyClosure $closure, ClosureList $list)
     {
-        $closure->load(['agency:id,names', 'approver:id,names', 'payer:id,names']);
+        $closure->load(['agency:id,names', 'approver:id,names', 'payer:id,names', 'currentFile']); // sin el archivo, la pantalla no muestra «Volver a procesar»
         $setting = AgencyClosureSetting::for($closure->agency_id);
         $rows = $closure->rows()->with([
             'trip:id,order_id,trip_date,result,type,started_at,voided_at',
