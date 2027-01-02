@@ -139,13 +139,14 @@ final class InterviewRules
      * no va antes de que allá abran, salvo que él la ponga ahí.
      *
      * @param list<array> $tasks las de hoy
+     * @param list<array{0: int, 1: int}> $taken las horas en que ya está ocupado
      * @return array<string, ?int> id => minutos desde la medianoche (null: no cabe)
      */
-    public static function hours(array $tasks, int $from, int $opens): array
+    public static function hours(array $tasks, int $from, int $opens, array $taken = []): array
     {
         $cards = array_map(fn (array $t) => ['id' => $t['id'], 'title' => $t['title'], 'start' => $t['start'], 'minutes' => $t['minutes'], 'open' => true,
             'earliest' => $t['earliest'], 'after' => $t['venezuela'] ? $opens : null], self::ordered($tasks));
-        $changes = DayHours::arrange($cards, $from)['changes'];
+        $changes = DayHours::arrange($cards, $from, $taken)['changes'];
 
         return array_combine(array_column($cards, 'id'), array_map(fn (array $c) => array_key_exists($c['id'], $changes) ? $changes[$c['id']] : $c['start'], $cards));
     }

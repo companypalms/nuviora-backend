@@ -103,6 +103,7 @@ class Advisor
             'phrase' => (string) $today['phrase'],
             'off' => !Schedule::isWorkday($day, Holidays::dates()),
             'day' => $day->dayOfYear,
+            'taken' => $today['taken'] ?? [],
         ]);
     }
 

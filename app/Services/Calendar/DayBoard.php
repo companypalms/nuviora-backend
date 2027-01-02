@@ -31,7 +31,7 @@ class DayBoard
 {
     public const UNDO_MINUTES = 15;
 
-    public function __construct(private Calendar $calendar, private HourBook $book, private CalendarSettings $settings)
+    public function __construct(private Calendar $calendar, private HourBook $book, private CalendarSettings $settings, private BusyHours $busy)
     {
     }
 
@@ -67,7 +67,7 @@ class DayBoard
         $timed = array_key_exists('start', $patch);
         $start = $timed ? $patch['start'] : $mine['start'];
         // Con la hora o los minutos nuevos, lo que choca se corre (solo ese día)
-        $placed = $start !== null && ($timed || $minutes !== null) ? DayHours::place($cards, $timed ? $ids : $this->together($cards, $mine), $start, $timed && $join && !$room, $timed && $room) : null;
+        $placed = $start !== null && ($timed || $minutes !== null) ? DayHours::place($cards, $timed ? $ids : $this->together($cards, $mine), $start, $timed && $join && !$room, $timed && $room, $this->busy->on($date)) : null;
         if ($timed && $placed !== null) {
             $placed['start'] = $this->besideDone($cards, $ids, $placed['start']);
         }
@@ -113,7 +113,7 @@ class DayBoard
         return ['message' => match (true) {
             $placed === 0 && $left === 0 => 'Todo tiene su hora. Quita una para volver a acomodar.',
             $placed === 0 => $left === 1 ? 'No cabe nada más hoy: 1 queda sin hora.' : "No cabe nada más: {$left} quedan sin hora.",
-            $left > 0 => "Acomodado. {$left} no " . ($left === 1 ? 'cabe' : 'caben') . ' antes de las 19:00: ' . ($left === 1 ? 'quedó' : 'quedaron') . ' sin hora.',
+            $left > 0 => "Acomodado. {$left} no " . ($left === 1 ? 'cabe' : 'caben') . ($this->busy->on($date) === [] ? ' antes de las 19:00: ' : ' en tus horas libres: ') . ($left === 1 ? 'quedó' : 'quedaron') . ' sin hora.',
             default => 'Listo: llené los huecos y respeté las horas que ya pusiste.',
         }, 'undo' => $undo];
     }
@@ -164,7 +164,7 @@ class DayBoard
         usort($cards, fn ($a, $b) => ($order[$a['id']] ?? 999) <=> ($order[$b['id']] ?? 999));
         $from = max($this->settings->dayStart(), $date === $now->toDateString() ? $this->calendar->minuteOfDay($now) : 0);
 
-        return [$cards, DayHours::arrange($cards, $from)];
+        return [$cards, DayHours::arrange($cards, $from, $this->busy->on($date))];
     }
 
     /** «Quitar las horas»: todo lo que falta ese día queda sin hora (las de siempre no cambian). */

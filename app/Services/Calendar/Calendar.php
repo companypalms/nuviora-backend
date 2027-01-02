@@ -77,7 +77,7 @@ class Calendar
     /** Primero lo propio del día, después Meta Ads y los editores (.67) y al final la rutina de todos los días. */
     private const GROUP_ORDER = ['meta' => 1, 'daily' => 2];
 
-    public function __construct(private CalendarSettings $settings, private ReminderFacts $facts, private HourBook $book, private TaskLog $log)
+    public function __construct(private CalendarSettings $settings, private ReminderFacts $facts, private HourBook $book, private TaskLog $log, private BusyHours $busy)
     {
     }
 
@@ -119,6 +119,8 @@ class Calendar
             'agent' => array_map(fn (string $date) => $this->agentOf($date, $days[$date]), array_combine(array_keys($days), array_keys($days))),
             'choices' => array_keys($this->book->choices()),
             'day_start' => $this->settings->dayStart(),
+            // 02/01/2027: a qué horas ya está ocupado el dueño cada día (solo los días con algo)
+            'taken' => (object) $this->busy->days(array_keys($days)),
         ];
     }
 
@@ -201,6 +203,8 @@ class Calendar
             'zone' => $this->settings->zone(),
             // 24/12/2026: la frase que el dueño puso arriba de su día
             'phrase' => $this->settings->phrase(),
+            // 02/01/2027: a qué horas ya está ocupado hoy, según su app
+            'taken' => $this->busy->on($today->toDateString()),
         ];
     }
 

@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\Business\Holidays;
 use App\Services\Calendar\Advisor;
 use App\Services\Calendar\Calendar;
+use App\Services\Calendar\BusyHours;
 use App\Services\Calendar\CalendarSettings;
 use App\Services\Calendar\DayItems;
 use App\Services\Calendar\Rules\DayHours;
@@ -34,7 +35,7 @@ class Interviewer
     /** Desde cuántos minutos antes del final del día ya no se ofrece. */
     private const TOO_LATE = 60;
 
-    public function __construct(private Calendar $calendar, private CalendarSettings $settings, private InterviewGoals $goals, private InterviewWriter $writer)
+    public function __construct(private Calendar $calendar, private CalendarSettings $settings, private InterviewGoals $goals, private InterviewWriter $writer, private BusyHours $busy)
     {
     }
 
@@ -251,7 +252,7 @@ class Interviewer
     /** Las horas de lo que va hoy: id => minutos desde la medianoche (null: no cabe). */
     public function hours(array $tasks, CarbonImmutable $now): array
     {
-        return InterviewRules::hours(array_values(array_filter($tasks, fn ($t) => $t['when'] === 'today')), $this->from($now), $this->opens($now));
+        return InterviewRules::hours(array_values(array_filter($tasks, fn ($t) => $t['when'] === 'today')), $this->from($now), $this->opens($now), $this->busy->on($now->toDateString()));
     }
 
     /** Uno solo a la vez: dos equipos, o dos toques seguidos, no se pisan. */

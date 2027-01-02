@@ -58,7 +58,7 @@ final class Advice
      * Los consejos de ahora.
      *
      * @param list<array> $items
-     * @param array{now: int, day_start: int, minutes_left: int, phrase: string, off: bool, day: int} $on
+     * @param array{now: int, day_start: int, minutes_left: int, phrase: string, off: bool, day: int, taken?: list<array{0: int, 1: int}>} $on
      * @return array{off: bool, mind: string, first: ?array, calm: ?array, wait: list<string>, full: ?array, cross: ?array}
      */
     public static function build(array $items, array $on): array
@@ -71,7 +71,7 @@ final class Advice
             return ['off' => true, 'mind' => self::mind('off', $on['day']), 'first' => $late ? self::first($late) : null, 'calm' => null, 'wait' => [], 'full' => null, 'cross' => null];
         }
         $first = $ranked[0] ?? null;
-        $left = max(0, DayHours::END - max(DayHours::START, $on['day_start'], $on['now']));
+        $left = DayHours::free(max($on['day_start'], $on['now']), $on['taken'] ?? []);
         $full = $ranked !== [] && $on['minutes_left'] > $left;
         $calm = $first === null || $on['now'] >= DayHours::END ? null : self::calm($items, $ranked, $on);
 
@@ -135,7 +135,7 @@ final class Advice
         $pick = $long[0];
         // Después de lo primero, si lo primero no tiene su hora
         $from = max($on['day_start'], $on['now'] + ($first['start'] === null ? $first['minutes'] : 0));
-        $start = DayHours::gap($items, $pick['minutes'], max($from, $pick['earliest'] ?? 0, $pick['after'] ?? 0));
+        $start = DayHours::gap($items, $pick['minutes'], max($from, $pick['earliest'] ?? 0, $pick['after'] ?? 0), $on['taken'] ?? []);
 
         return ['id' => $pick['id'], 'title' => $pick['title'], 'minutes' => $pick['minutes'], 'start' => $start,
             'reason' => ($like($pick) ? 'Va con tu frase y es de lo más largo que tienes hoy. ' : 'Es de lo más largo que tienes hoy. ')

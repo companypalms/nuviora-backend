@@ -76,6 +76,10 @@ Route::middleware('api_key')->prefix('external/whatsapp')->group(function () {
 Route::get('external/espia/calculadora', \App\Http\Controllers\External\ExternalPriceCalculatorController::class)
     ->middleware(['throttle:10,1,espia', 'espia_key']);
 
+// --- 02/01/2027: la app personal del dueño dice a qué horas ya está ocupado (sin decir con qué), con el código que él crea en «Tu día» ---
+Route::put('external/horario', \App\Http\Controllers\External\ExternalBusyHoursController::class)
+    ->middleware(['throttle:30,1,horario', 'horario_key']);
+
 // Endpoints (limited.roles: el rider y el operador logístico solo llegan a lo suyo; ver RestrictLimitedRoles)
 Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(function () {
     Route::get('/kanban-data', [OrderController::class, 'kanban']);
@@ -1177,6 +1181,10 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::put('/advice-ai', [\App\Http\Controllers\CalendarController::class, 'saveAdviceAi']);
         Route::put('/days', [\App\Http\Controllers\CalendarController::class, 'moveDays']);
         Route::put('/day-start', [\App\Http\Controllers\CalendarController::class, 'saveDayStart']);
+        // 02/01/2027: la conexión con su app personal (sus horas ocupadas): cómo está, crear el código y desconectar
+        Route::get('/busy', [\App\Http\Controllers\CalendarController::class, 'busy']);
+        Route::post('/busy', [\App\Http\Controllers\CalendarController::class, 'linkBusy']);
+        Route::delete('/busy', [\App\Http\Controllers\CalendarController::class, 'unlinkBusy']);
         // 24/12/2026 «Tu entrevista de la mañana»: cinco preguntas que arman el día según sus metas
         Route::prefix('interview')->controller(\App\Http\Controllers\CalendarInterviewController::class)->group(function () {
             Route::get('/', 'show');

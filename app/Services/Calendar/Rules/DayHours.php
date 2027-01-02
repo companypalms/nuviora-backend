@@ -18,6 +18,9 @@ use Carbon\CarbonImmutable;
  *
  * Cada cosa entra como {id, key, title, start: ?int, minutes, open: bool, earliest: ?int, after?: ?int}; lo hecho no se corre ni estorba.
  * after: antes de esa hora no se acomoda sola (espera a que abran en Venezuela), pero el dueño sí la puede poner antes.
+ *
+ * $taken (02/01/2027): las horas en que el dueño ya está ocupado fuera del trabajo ([desde, hasta]; BusyHours). Nada se acomoda ni se
+ * corre ahí; él sí puede poner algo a mano. Vacío: todo sigue como siempre.
  */
 final class DayHours
 {
@@ -132,10 +135,11 @@ final class DayHours
      * @param list<string> $ids las que se mueven
      * @param bool $join si se suelta encima de otra, se juntan (false: la otra se corre)
      * @param bool $room hacer sitio (la semana): también se corre la que ya había empezado y chocaba, y ninguna se junta
+     * @param list<array{0: int, 1: int}> $taken
      * @return array{start: int, joined: ?string, waited: bool, changes: array<string, ?int>, pushed: list<string>, out: list<string>}
      *         changes: la hora nueva de las demás (null: quedó sin hora); pushed y out: sus títulos
      */
-    public static function place(array $items, array $ids, int $start, bool $join = true, bool $room = false): array
+    public static function place(array $items, array $ids, int $start, bool $join = true, bool $room = false, array $taken = []): array
     {
         $mine = array_values(array_filter($items, fn ($i) => in_array($i['id'], $ids, true)));
         $others = array_values(array_filter($items, fn ($i) => $i['open'] && !in_array($i['id'], $ids, true)));
@@ -159,22 +163,26 @@ final class DayHours
             }
         }
         [$changes, $pushed, $out] = [[], [], []];
-        $end = self::up($start + $length);
+        // Lo que ya quedó puesto: lo que se corre va detrás, y salta lo ocupado sin arrastrar lo que no estorba
+        $put = [[$start, self::up($start + $length)]];
         foreach (self::blocks($others) as $b) {
             $before = !$room && ($b['start'] < min($was, $start) || ($join && $b['start'] < $start));
             if ($before || $b['end'] <= $start) {
                 continue;
             }
-            if ($b['start'] >= $end) {
-                break;
+            $hit = array_filter($put, fn ($p) => $b['start'] < $p[1] && $b['end'] > $p[0]);
+            if ($hit === []) {
+                continue;
             }
             $size = $b['end'] - $b['start'];
-            $to = $end + $size > self::END ? null : $end;
+            $to = self::spot([...$taken, ...$put], $size, min(array_column($hit, 1)));
             foreach ($b['items'] as $i) {
                 $changes[$i['id']] = $to;
                 $to === null ? $out[] = $i['title'] : $pushed[] = $i['title'];
             }
-            $end = $to === null ? $end : self::up($to + $size);
+            if ($to !== null) {
+                $put[] = [$to, self::up($to + $size)];
+            }
         }
 
         return ['start' => $start, 'joined' => $joined, 'waited' => $waited, 'changes' => $changes, 'pushed' => $pushed, 'out' => $out];
@@ -185,9 +193,10 @@ final class DayHours
      * hacerse. Entra en el orden en que se hace; lo demás no se toca.
      *
      * @param list<array> $items
+     * @param list<array{0: int, 1: int}> $taken
      * @return array{changes: array<string, ?int>, out: list<string>}
      */
-    public static function arrange(array $items, int $from): array
+    public static function arrange(array $items, int $from, array $taken = []): array
     {
         $from = max(self::START, self::up($from));
         $open = array_values(array_filter($items, fn ($i) => $i['open']));
@@ -201,7 +210,7 @@ final class DayHours
                 $groups[$i['start'] === null ? "n{$n}" : "s{$i['start']}"][] = $i;
             }
         }
-        $busy = array_map(fn ($b) => [$b['start'], $b['end']], self::blocks($kept));
+        $busy = [...$taken, ...array_map(fn ($b) => [$b['start'], $b['end']], self::blocks($kept))];
         [$changes, $out] = [[], []];
         foreach ($groups as $group) {
             $length = max(array_column($group, 'minutes'));
@@ -221,11 +230,20 @@ final class DayHours
     }
 
     /** La primera hora libre desde $from donde cabe completo algo de esos minutos, con lo que ya tiene hora (null: no cabe). */
-    public static function gap(array $items, int $minutes, int $from): ?int
+    public static function gap(array $items, int $minutes, int $from, array $taken = []): ?int
     {
         $open = array_filter($items, fn ($i) => $i['open'] ?? true);
 
-        return self::spot(array_map(fn ($b) => [$b['start'], $b['end']], self::blocks(array_values($open))), $minutes, max(self::START, self::up($from)));
+        return self::spot([...$taken, ...array_map(fn ($b) => [$b['start'], $b['end']], self::blocks(array_values($open)))], $minutes, max(self::START, self::up($from)));
+    }
+
+    /** Cuántos minutos libres quedan desde $from hasta las 19:00, sin las horas ocupadas (que no se pisan entre sí). */
+    public static function free(int $from, array $taken = []): int
+    {
+        $from = max(self::START, $from);
+        $busy = array_sum(array_map(fn ($b) => max(0, min(self::END, $b[1]) - max($from, $b[0])), $taken));
+
+        return max(0, self::END - $from - $busy);
     }
 
     /** @param list<array{0: int, 1: int}> $busy */

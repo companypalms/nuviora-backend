@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\CalendarNote;
 use App\Services\Calendar\AdviceWriter;
 use App\Services\Calendar\Advisor;
+use App\Services\Calendar\BusyHours;
 use App\Services\Calendar\Calendar;
 use App\Services\Calendar\CalendarSettings;
 use App\Services\Calendar\Interview\Interviewer;
@@ -283,6 +284,28 @@ class CalendarController extends Controller
         $calendar->saveDayStart($start, $request->user(), CarbonImmutable::now());
 
         return response()->json(['message' => 'Tu día empieza a las ' . DayHours::label($start) . '.']);
+    }
+
+    /** 02/01/2027: cómo está la conexión con la app personal del dueño (sus horas ocupadas). */
+    public function busy(BusyHours $busy): JsonResponse
+    {
+        return response()->json($busy->state());
+    }
+
+    /** Crea el código para conectarla. Se ve esta sola vez; si ya había uno, deja de valer. */
+    public function linkBusy(Request $request, BusyHours $busy): JsonResponse
+    {
+        $key = $busy->link($request->user(), CarbonImmutable::now());
+
+        return response()->json(['key' => $key] + $busy->state())->header('Cache-Control', 'no-store, private');
+    }
+
+    /** La desconecta: «Tu día» vuelve a repartir de 7:00 a 19:00, como antes. */
+    public function unlinkBusy(BusyHours $busy): JsonResponse
+    {
+        $busy->unlink();
+
+        return response()->json(['message' => 'Desconectada. Tu día vuelve a contar todas las horas.'] + $busy->state());
     }
 
     /** .107: "Volver al orden automático". */
