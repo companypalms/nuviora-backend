@@ -15,6 +15,7 @@ use App\Services\Inventory\PuntoCero;
 use App\Services\Inventory\CustodyCases;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\ClienteBase;
 use Tests\Support\PedidosBase;
@@ -27,6 +28,9 @@ use Tests\Support\PedidosBase;
 beforeEach(function () {
     Carbon::setTestNow('2026-12-15 10:00:00'); // martes
     ClienteBase::esquema();
+    if (!Schema::hasTable('order_delivery_routes')) { // el estimado de las semanas sin aprobar mira la distancia
+        Schema::create('order_delivery_routes', fn ($t) => [$t->id(), $t->string('calculation_status')->nullable(), $t->decimal('expected_cost', 10, 2)->nullable()]);
+    }
     PedidosBase::fingir(true);
     ClienteBase::meta();
     $this->admin = PedidosBase::rol('Admin', 'Dueño', 1);

@@ -192,7 +192,8 @@
         <td><div class="kpi"><div class="label">Dinero en agencias</div><div class="value">≈ {{ $money($cash['agencies_usd'] ?? null) }}</div></div></td>
         <td><div class="kpi"><div class="label">Por cobrar</div><div class="value">≈ {{ $money($cash['receivable_usd'] ?? null) }}</div></div></td>
         <td><div class="kpi"><div class="label">Por pagar</div><div class="value {{ ($cash['payable_overdue_usd'] ?? 0) > 0 ? 'bad' : '' }}">≈ {{ $money($cash['payable_usd'] ?? null) }}</div>
-            <div class="muted">{{ ($cash['payable_overdue_usd'] ?? 0) > 0 ? $money($cash['payable_overdue_usd']) . ' vencido' : 'nada vencido' }}</div></div></td>
+            <div class="muted">{{ ($cash['payable_overdue_usd'] ?? 0) > 0 ? $money($cash['payable_overdue_usd']) . ' vencido' : (($cash['payable_estimated_usd'] ?? 0) > 0 ? '' : 'nada vencido') }}</div>
+            @if (($cash['payable_estimated_usd'] ?? 0) > 0)<div class="muted">{{ $money($cash['payable_estimated_usd']) }} estimado, de {{ ($cash['payable_estimated_weeks'] ?? 0) === 1 ? 'una semana' : ($cash['payable_estimated_weeks'] ?? 0) . ' semanas' }} de agencias sin aprobar</div>@endif</div></td>
     </tr>
     <tr>
         <td><div class="kpi"><div class="label">Entradas del período</div><div class="value good">≈ {{ $money($cash['inflow_usd'] ?? null) }}</div></div></td>

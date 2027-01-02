@@ -161,8 +161,13 @@ class AgencyWeeklyClosure extends Model
     /** El archivo que subió no sirve y tiene que mandar otro. Si la falla fue nuestra, o ya había cumplido y administración lo cambió, no. */
     public function needsNewFile(): bool
     {
-        return $this->status === self::FILE_RECEIVED && $this->processing_error !== null
-            && $this->processed_at === null // si ya se leyó una vez, cumplió
+        return $this->status === self::FILE_RECEIVED && $this->badFile();
+    }
+
+    /** El último archivo que mandó no se pudo leer por culpa del archivo, aunque la semana ya se haya pagado por fuera. */
+    public function badFile(): bool
+    {
+        return $this->processing_error !== null && $this->processed_at === null // si ya se leyó una vez, cumplió
             && ($this->summary['failure']['kind'] ?? null) !== ClosureFileError::OURS && empty($this->summary['delivered']);
     }
 

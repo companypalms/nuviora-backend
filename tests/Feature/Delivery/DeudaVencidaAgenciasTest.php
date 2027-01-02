@@ -6,10 +6,14 @@ use App\Models\FinancialTransaction as Tx;
 use App\Models\PayablePayment;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Assistant\Tools\ClosuresTool;
 use App\Services\Business\Holidays;
 use App\Services\Finance\AgencyCash;
 use App\Services\Finance\CashDashboard;
 use App\Services\Finance\EstimatedAgencyDebts;
+use App\Services\Metrics\Period;
+use App\Services\Metrics\Readers\TeamReader;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -268,6 +272,28 @@ describe('«Ya lo pagué por fuera»', function () {
         $this->post("/api/my-closures/{$c->id}/upload", ['file' => UploadedFile::fake()->createWithContent('a.csv', 'x')], ['Accept' => 'application/json'])->assertStatus(422);
     });
 
+    it('la agencia ve el día que se le pagó, y el cierre dice de qué cuenta salió', function () {
+        $a = ($this->semana)('2026-12-14');
+        $b = ($this->semana)('2026-12-21');
+        ($this->porFuera)([['closure_id' => $a->id, 'amount' => 3, 'date' => '2026-12-23']])->assertOk();
+        ($this->porFuera)([['closure_id' => $b->id, 'amount' => 3, 'date' => '2026-12-30']], ['already_out' => true])->assertOk();
+        $this->getJson("/api/delivery/closures/{$a->id}")->assertJsonPath('closure.payment.account', 'Zelle')->assertJsonPath('closure.paid_outside', true);
+        $this->getJson("/api/delivery/closures/{$b->id}")->assertJsonPath('closure.payment.account', null);
+        Sanctum::actingAs(User::find(5));
+        expect(collect($this->getJson('/api/my-closures')->json('closures'))->firstWhere('id', $a->id)['paid_at'])->toBe('2026-12-23');
+    });
+
+    it('no le cambia a la agencia su «a tiempo»', function () {
+        $puntual = fn () => collect(app(TeamReader::class)->agencyClosures(Period::fromPreset('custom', '2027-01-04', '2027-01-10', CarbonImmutable::now())))->pluck('on_time')->all();
+        $mala = ($this->semana)('2026-12-28', [null], ['status' => AgencyWeeklyClosure::FILE_RECEIVED, 'processing_error' => 'dañado', 'uploaded_at' => '2027-01-06 12:00:00']);
+        expect($puntual())->toBe([false]);
+        ($this->porFuera)([['closure_id' => $mala->id, 'amount' => 3, 'date' => '2027-01-06']])->assertOk();
+        expect($puntual())->toBe([false]);
+        // marcada antes de que venciera: no pudo subirlo, no cuenta
+        AgencyWeeklyClosure::whereKey($mala->id)->update(['paid_at' => '2027-01-05 10:00:00']);
+        expect($puntual())->toBe([]);
+    });
+
     it('solo el Admin', function () {
         $c = ($this->semana)('2026-12-14');
         Sanctum::actingAs(User::find(5));
@@ -284,4 +310,13 @@ it('la pantalla de Agencias trae lo aprobado y lo estimado por separado', functi
     $lista = collect($this->getJson('/api/delivery/closures')->assertOk()->json('closures'));
     expect($lista->firstWhere('id', $c->id)['provisional'])->toEqual(4);
     $this->getJson("/api/delivery/closures/{$c->id}")->assertOk()->assertJsonPath('closure.can_pay_outside', true);
+});
+
+it('el asistente dice lo que se debe por todas las semanas, aunque la lista traiga solo las últimas 20', function () {
+    foreach (range(0, 20) as $i) { // 21 semanas: 11 de una agencia y 10 de la otra
+        ($this->semana)(Carbon::parse('2026-10-19')->addWeeks(intdiv($i, 2))->toDateString(), [null], [], 5 + $i % 2);
+    }
+    $r = app(ClosuresTool::class)->run(['agencia' => null, 'estado' => null, 'semana' => null])->data;
+    expect($r['cierres'])->toHaveCount(20)->and(json_encode($r['deuda_estimada_total']))->toContain('63')
+        ->and(array_column($r['deuda_estimada_por_agencia'], 'semanas'))->toBe([11, 10]);
 });

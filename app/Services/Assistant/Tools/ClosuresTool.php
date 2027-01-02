@@ -31,7 +31,7 @@ class ClosuresTool implements Tool
 
     public function description(): string
     {
-        return 'Los cierres semanales de las agencias (de lunes a domingo): su estado (sin archivo, archivo recibido, procesando, en revisión, listo para pagar, pagado), cuántas carreras, cuánto esperaba el sistema, cuánto cobra la agencia, la diferencia, lo aprobado y, si ya pasó la fecha y no se aprobó, la deuda estimada. Se puede filtrar por agencia, por estado o por la semana (el lunes con que empieza). Sin filtros, los más recientes.';
+        return 'Los cierres semanales de las agencias (de lunes a domingo): su estado (sin archivo, archivo recibido, procesando, en revisión, listo para pagar, pagado), cuántas carreras, cuánto esperaba el sistema, cuánto cobra la agencia, la diferencia, lo aprobado y, si ya pasó la fecha y no se aprobó, la deuda estimada (para «cuánto debo» usa deuda_estimada_total, que trae todas las semanas: la lista trae solo las últimas). Se puede filtrar por agencia, por estado o por la semana (el lunes con que empieza). Sin filtros, los más recientes.';
     }
 
     public function parameters(): array
@@ -70,7 +70,8 @@ class ClosuresTool implements Tool
         if ($rows === []) {
             return ToolResult::problem('No hay cierres con esos filtros.');
         }
-        $estimated = app(EstimatedAgencyDebts::class)->due($agencyId)->pluck('amount_usd', 'closure_id');
+        $due = app(EstimatedAgencyDebts::class)->due($agencyId);
+        $estimated = $due->pluck('amount_usd', 'closure_id');
         $money = fn ($v) => $v !== null ? Present::value((float) $v, 'money') : null;
 
         return new ToolResult(['cierres' => array_map(fn ($c) => array_filter([
@@ -84,9 +85,13 @@ class ClosuresTool implements Tool
             'aprobado' => $money($c['final_approved_total']),
             // vencido y sin aprobar: cuenta como deuda con lo que calcula el sistema
             'deuda_estimada' => $money($estimated[$c['id']] ?? null),
-            'pagado_el' => $c['paid_at'] ? substr($c['paid_at'], 0, 10) : null,
+            'pagado_el' => $c['paid_on'],
             'error' => $c['processing_error'],
-        ], fn ($v) => $v !== null), $rows)], [
+        ], fn ($v) => $v !== null), $rows)] + ($due->isEmpty() ? [] : [
+            // todas las semanas vencidas, aunque no estén en la lista de arriba, que trae solo las últimas
+            'deuda_estimada_total' => $money($due->sum('amount_usd')),
+            'deuda_estimada_por_agencia' => EstimatedAgencyDebts::byAgency($due)->map(fn ($a) => ['agencia' => $a['agency'], 'semanas' => $a['weeks'], 'monto' => $money($a['amount_usd'])])->all(),
+        ]), [
             [
                 'type' => 'table',
                 'title' => 'Cierres de agencias',

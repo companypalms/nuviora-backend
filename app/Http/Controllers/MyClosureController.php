@@ -44,7 +44,7 @@ class MyClosureController extends Controller
             'reading' => $c->status === AgencyWeeklyClosure::PROCESSING || ($c->status === AgencyWeeklyClosure::FILE_RECEIVED && $c->processing_error === null),
             'file_name' => $c->currentFile?->original_name,
             'uploaded_at' => $c->uploaded_at?->toDateTimeString(),
-            'paid_at' => $c->paid_at?->toDateString(),
+            'paid_at' => ($c->payment_date ?? $c->paid_at)?->toDateString(), // el día que se le pagó, no el día que se marcó
             // Ya es la hora y falta: su ventana sale sola (dueño, 31/12/2026). Las semanas viejas no se piden
             'reminder' => $c->isRequired() && $c->reminderDue($setting),
         ]);

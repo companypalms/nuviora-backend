@@ -69,6 +69,7 @@ class ClosureList
             'uploaded_at' => $c->uploaded_at?->toDateTimeString(),
             'processed_at' => $c->processed_at?->toDateTimeString(),
             'paid_at' => $c->paid_at?->toDateTimeString(),
+            'paid_on' => ($c->payment_date ?? $c->paid_at)?->toDateString(),
             'file' => $c->relationLoaded('currentFile') && $c->currentFile ? ['name' => $c->currentFile->original_name, 'version' => $c->currentFile->version] : null,
             'reminder_at' => $c->reminderAt($setting)->toDateTimeString(),
             'required' => $c->isRequired(), // las semanas viejas no se le piden

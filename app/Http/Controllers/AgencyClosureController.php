@@ -8,6 +8,7 @@ use App\Models\AgencyClosureRow;
 use App\Models\AgencyClosureSetting;
 use App\Models\AgencyTrip;
 use App\Models\AgencyWeeklyClosure;
+use App\Models\FinancialAccount;
 use App\Models\DeliveryAuditLog;
 use App\Models\User;
 use App\Services\Agencies\CourierRuns;
@@ -93,6 +94,8 @@ class AgencyClosureController extends Controller
                 'payment' => $closure->paid_at ? [
                     'amount' => $closure->payment_amount, 'date' => $closure->payment_date?->toDateString(), 'method' => $closure->payment_method,
                     'reference' => $closure->payment_reference, 'has_receipt' => (bool) $closure->payment_receipt_path,
+                    // de qué cuenta salió; null si no salió de ninguna (ya estaba descontado, o es de antes de la caja)
+                    'account' => FinancialAccount::find(app(AgencyCash::class)->closurePayable($closure)?->payments()->whereNull('voided_at')->whereNotNull('financial_account_id')->latest('id')->value('financial_account_id'))?->name,
                 ] : null,
                 'tolerance' => ['amount' => $setting->tolerance_amount, 'percent' => $setting->tolerance_percent],
                 // Módulo 4 (§101, §102, R16): la deuda del cierre (lo que ya se descontó del efectivo no se paga dos veces) y

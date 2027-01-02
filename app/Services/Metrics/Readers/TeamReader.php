@@ -318,7 +318,10 @@ class TeamReader
             if ($deadline->lt($period->start) || $deadline->gt($period->end) || $deadline->gt($now)) {
                 continue;
             }
-            $missing = $c->uploaded_at === null || $c->missingFile();
+            if ($c->paidOutside() && $c->paid_at?->lte($deadline->copy()->endOfDay())) {
+                continue; // se marcó pagado por fuera antes de que venciera: ya no lo podía subir
+            }
+            $missing = $c->uploaded_at === null || $c->missingFile() || ($c->paidOutside() && $c->badFile());
             if ($missing && $now->lte($deadline->copy()->endOfDay())) {
                 continue; // todavía le queda el resto del día
             }
