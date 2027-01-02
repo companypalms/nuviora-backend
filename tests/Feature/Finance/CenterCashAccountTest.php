@@ -86,7 +86,8 @@ describe('«Efectivo del centro sin cuenta» (dinero-13, la caja del centro)', f
 
     it('con las dos cuentas: sale de «Efectivo pendiente — repartidores propios» y entra a las elegidas, y no es entrada ni salida del negocio', function () {
         // Lo que mira el tablero de la caja (las deudas y los cobros), vacío
-        Schema::create('accounts_payable', fn ($t) => [$t->id(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
+        Schema::create('accounts_payable', fn ($t) => [$t->id(), $t->string('source_type')->nullable(), $t->unsignedBigInteger('source_id')->nullable(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
+        (require database_path('migrations/2026_10_10_090000_create_agency_closures_tables.php'))->up(); // y las semanas de las agencias sin aprobar
         Schema::create('accounts_receivable', fn ($t) => [$t->id(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
         $id = ($this->entrega)();
 
@@ -224,7 +225,8 @@ describe('Lo que no se puede', function () {
         // Los movimientos a mano de verdad, y lo que mira el tablero de la caja (las deudas y los cobros), vacío
         Schema::drop('cash_movements');
         (require database_path('migrations/2026_10_14_180000_create_cash_movements.php'))->up();
-        Schema::create('accounts_payable', fn ($t) => [$t->id(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
+        Schema::create('accounts_payable', fn ($t) => [$t->id(), $t->string('source_type')->nullable(), $t->unsignedBigInteger('source_id')->nullable(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
+        (require database_path('migrations/2026_10_10_090000_create_agency_closures_tables.php'))->up(); // y las semanas de las agencias sin aprobar
         Schema::create('accounts_receivable', fn ($t) => [$t->id(), $t->timestamp('voided_at')->nullable(), $t->timestamps()]);
         $id = ($this->entrega)(50, 0);
         ($this->poner)($id, $this->cajaUsd, null)->assertOk(); // de verdad entró a Binance

@@ -22,6 +22,7 @@ use App\Models\RiderPayout;
 use App\Models\ShippingFundTopup;
 use App\Services\Finance\CashAccounts;
 use App\Services\Finance\CashDashboard;
+use App\Services\Finance\EstimatedAgencyDebts;
 use App\Services\Finance\CashLedger;
 use App\Services\Finance\CashMovements;
 use App\Services\Finance\MissingAccounts;
@@ -280,17 +281,20 @@ class FinanceCashController extends Controller
      * §104: las agencias dentro de Finanzas. Por agencia: sus cierres (pendiente con el monto provisional; aprobado por
      * pagar), el efectivo que tiene y lo que se le debe, aparte (§103: no se compensa solo).
      */
-    public function agencies(CashLedger $ledger, AgencyCash $agencyCash): JsonResponse
+    public function agencies(CashLedger $ledger, AgencyCash $agencyCash, EstimatedAgencyDebts $estimatedDebts): JsonResponse
     {
+        $due = $estimatedDebts->due()->groupBy('agency_id');
         $balances = $ledger->balances()->where('kind', FinancialAccount::AGENCY_CASH)->groupBy('agency_id');
         $agencies = User::whereHas('role', fn ($q) => $q->where('description', 'Agencia'))->orderBy('names')->get(['id', 'names', 'color']);
 
         return response()->json([
-            'agencies' => $agencies->map(function (User $agency) use ($balances, $agencyCash) {
+            'agencies' => $agencies->map(function (User $agency) use ($balances, $agencyCash, $due, $estimatedDebts) {
+                $estimated = $due->get($agency->id) ?? collect();
                 $cash = collect($balances->get($agency->id) ?? [])->values();
                 $payables = AccountPayable::where('payee_type', 'agency')->where('agency_id', $agency->id)->whereNull('voided_at')
                     ->orderByDesc('issued_at')->limit(20)->get();
                 $closures = AgencyWeeklyClosure::where('agency_id', $agency->id)->orderByDesc('period_start')->limit(6)->get();
+                $calculated = $estimatedDebts->amounts($closures->filter(fn (AgencyWeeklyClosure $c) => $c->final_approved_total === null));
 
                 return [
                     'id' => $agency->id,
@@ -300,6 +304,9 @@ class FinanceCashController extends Controller
                         'balance_usd' => $a['balance_usd'], 'opening_balance' => $a['opening_balance']])->values(),
                     'cash_usd' => round($cash->sum(fn ($a) => $a['balance_usd'] ?? 0), 2),
                     'owed_usd' => round($agencyCash->openPayables($agency->id)->sum(fn (AccountPayable $p) => $p->balance()), 2),
+                    // lo vencido que todavía no se aprobó: aparte, porque no se puede descontar contra un estimado
+                    'estimated_usd' => round($estimated->sum('amount_usd'), 2),
+                    'estimated' => $estimated->values(),
                     'payables' => $payables->map(fn (AccountPayable $p) => [
                         'id' => $p->id, 'description' => $p->description, 'amount' => $p->amount, 'paid' => $p->paid_amount, 'balance' => $p->balance(),
                         'issued_at' => $p->issued_at->toDateString(), 'status' => $p->status(), 'closure_id' => $p->source_type === AgencyCash::SOURCE_CLOSURE ? $p->source_id : null,
@@ -311,9 +318,10 @@ class FinanceCashController extends Controller
                         'status' => $c->status,
                         'status_label' => AgencyWeeklyClosure::STATUS_LABEL[$c->status] ?? $c->status,
                         // §104: mientras no se apruebe, el monto provisional es lo que el sistema calcula de sus carreras
-                        'provisional' => $c->provisionalTotal(),
+                        'provisional' => $calculated[$c->id]['amount'] ?? $c->provisionalTotal(),
+                        'overdue' => $estimated->contains('closure_id', $c->id),
                         'approved' => $c->final_approved_total,
-                        'paid_at' => $c->paid_at?->toDateString(),
+                        'paid_at' => ($c->payment_date ?? $c->paid_at)?->toDateString(),
                         'payment_amount' => $c->payment_amount,
                         'payment_method' => $c->payment_method,
                     ])->values(),
@@ -352,7 +360,7 @@ class FinanceCashController extends Controller
      * §44: lo que se debe, a quien sea: proveedores, agencias, empleados, herramientas y otras obligaciones, con lo pagado, lo
      * pendiente y lo vencido.
      */
-    public function payables(): JsonResponse
+    public function payables(EstimatedAgencyDebts $estimatedDebts): JsonResponse
     {
         $rows = AccountPayable::with(['supplier:id,name', 'agency:id,names'])->whereNull('voided_at')
             ->orderByRaw('due_date IS NULL')->orderBy('due_date')->orderBy('issued_at')->get()
@@ -360,6 +368,7 @@ class FinanceCashController extends Controller
 
         return response()->json([
             'payables' => $rows->map(fn (AccountPayable $p) => $p->toPayload() + ['closure_id' => $p->source_type === AgencyCash::SOURCE_CLOSURE ? $p->source_id : null])->values(),
+            'estimated' => EstimatedAgencyDebts::byAgency($estimatedDebts->due()),
             'payee_types' => ['supplier' => 'Proveedor', 'agency' => 'Agencia'] + OtherPayments::PAYEE_TYPES,
         ]);
     }

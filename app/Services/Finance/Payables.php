@@ -22,7 +22,7 @@ class Payables
 {
     /**
      * @param array{amount: float|string, currency: string, rate?: float|string|null, paid_at?: string|null,
-     *              financial_account_id?: int|null, cash_movement_id?: int|null, receipt_path?: string|null, notes?: string|null} $data
+     *              financial_account_id?: int|null, already_out?: bool, cash_movement_id?: int|null, receipt_path?: string|null, notes?: string|null} $data
      */
     public function pay(AccountPayable $payable, array $data, ?UploadedFile $receipt = null): PayablePayment
     {
@@ -35,7 +35,9 @@ class Payables
             $currency = $data['currency'];
             $usd = Expense::toUsd($amount, $currency, isset($data['rate']) ? (float) $data['rate'] : null);
             $paidAt = Carbon::parse($data['paid_at'] ?? today())->toDateString();
-            $this->checkAccount($data['financial_account_id'] ?? null, $currency, $paidAt);
+            if (empty($data['already_out'])) { // lo que ya se había restado de la caja por otro lado no dice su cuenta
+                $this->checkAccount($data['financial_account_id'] ?? null, $currency, $paidAt);
+            }
 
             if ($payable->currency === 'VES' && $currency !== 'VES') {
                 throw ValidationException::withMessages(['currency' => 'Esta deuda está en bolívares: el pago también va en bolívares.']);

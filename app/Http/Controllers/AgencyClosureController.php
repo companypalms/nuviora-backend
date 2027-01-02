@@ -103,6 +103,8 @@ class AgencyClosureController extends Controller
                 ] : null,
                 'pay_accounts' => \App\Models\FinancialAccount::where('is_active', true)->whereNotIn('kind', \App\Models\FinancialAccount::MANAGED)
                     ->whereIn('currency', ['USD', 'USDT', 'VES'])->orderBy('name')->get(['id', 'name', 'currency']),
+                // «Ya lo pagué por fuera»: solo una semana que terminó y no tiene un archivo leído
+                'can_pay_outside' => $closure->withoutReadFile() && $rows->isEmpty() && $closure->period_end->toDateString() < today(config('app.timezone'))->toDateString(),
                 'cash_start_date' => \App\Services\Finance\CashLedger::startDate(),
                 'binance_rate' => \App\Services\Finance\CashLedger::binanceRate(),
                 // Aprobar el cierre completo (Fran, 15/10/2026): cuántos casos siguen abiertos y en cuánto quedaría el cierre
@@ -307,6 +309,56 @@ class AgencyClosureController extends Controller
         }
 
         return response()->json(['status' => true, 'message' => 'Pago registrado.']);
+    }
+
+    /** Dueño, 31/12/2026: «yo le pago por fuera». Marca pagadas varias semanas sin archivo de una vez. */
+    public function payOutside(Request $request, AgencyCash $agencyCash)
+    {
+        $today = today(config('app.timezone'))->toDateString();
+        $data = $request->validate([
+            'weeks' => 'required|array|min:1|max:60',
+            'weeks.*.closure_id' => 'required|integer|distinct|exists:agency_weekly_closures,id',
+            'weeks.*.amount' => 'required|numeric|min:0.01|max:1000000',
+            'weeks.*.date' => "required|date_format:Y-m-d|before_or_equal:{$today}",
+            'weeks.*.amount_ves' => 'nullable|numeric|min:0.01|max:99999999999',
+            'already_out' => 'nullable|boolean',
+            'financial_account_id' => 'nullable|integer|exists:financial_accounts,id',
+            'reference' => 'nullable|string|max:120',
+            'receipt' => 'nullable|file|max:10240|mimes:jpg,jpeg,png,webp,pdf',
+        ], ['weeks.required' => 'Elige al menos una semana.', 'weeks.*.amount.*' => 'Escribe cuánto pagaste en cada semana.',
+            'weeks.*.date.*' => 'Revisa las fechas: ninguna puede ser futura.', 'weeks.*.amount_ves.*' => 'Revisa los bolívares de cada semana.']);
+        $data['already_out'] = (bool) ($data['already_out'] ?? false);
+        if ($data['already_out']) {
+            $data['financial_account_id'] = null;
+        }
+        $path = $request->hasFile('receipt') ? $request->file('receipt')->store('agency-closures/pagos-por-fuera', 'local') : null;
+        try {
+            $total = $agencyCash->payOutside($data['weeks'], ['receipt_path' => $path] + $data, Auth::id());
+        } catch (\Throwable $e) {
+            if ($path) {
+                Storage::disk('local')->delete($path);
+            }
+            if (!$e instanceof RuntimeException) {
+                throw $e;
+            }
+
+            return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
+        }
+        $n = count($data['weeks']);
+
+        return response()->json(['status' => true, 'message' => ($n === 1 ? 'Una semana marcada' : "{$n} semanas marcadas") . ' como pagada' . ($n === 1 ? '' : 's')
+            . ' por $' . number_format($total, 2, ',', '.') . '.']);
+    }
+
+    public function undoOutside(AgencyWeeklyClosure $closure, AgencyCash $agencyCash)
+    {
+        try {
+            $agencyCash->undoOutside($closure, Auth::id());
+        } catch (RuntimeException $e) {
+            return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['status' => true, 'message' => 'Listo: esa semana vuelve a estar por pagar.']);
     }
 
     public function download(AgencyClosureFile $file)

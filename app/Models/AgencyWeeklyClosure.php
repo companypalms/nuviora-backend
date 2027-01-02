@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Services\Business\Holidays;
 use App\Services\Delivery\Closures\ClosureFileError;
+use App\Services\Finance\EstimatedAgencyDebts;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 
@@ -119,12 +120,24 @@ class AgencyWeeklyClosure extends Model
 
     /**
      * §104: el monto provisional mientras no se apruebe: lo que el sistema calculó del archivo o, si la agencia todavía no
-     * lo sube, lo que ganó por sus carreras esa semana. Finanzas › Agencias y la misión "Pagar a las agencias" (.135).
+     * lo sube, lo que cuestan sus carreras de esa semana (lo mismo que resta la ganancia: EstimatedAgencyDebts, 02/01/2027). Finanzas ›
+     * Agencias y la misión "Pagar a las agencias" (.135).
      */
     public function provisionalTotal(): float
     {
-        return round((float) ($this->expected_total ?? Earning::where('user_id', $this->agency_id)->where('role_type', 'agencia')
-            ->whereBetween('earning_date', [$this->period_start->toDateString(), $this->period_end->toDateString()])->sum('amount_usd')), 2);
+        return round((float) ($this->expected_total ?? app(EstimatedAgencyDebts::class)->amounts(collect([$this]))[$this->id]['amount']), 2);
+    }
+
+    /** Se pagó por fuera del sistema, sin su archivo («Ya lo pagué por fuera», AgencyCash::payOutside): se puede deshacer. */
+    public function paidOutside(): bool
+    {
+        return $this->status === self::PAID && !empty($this->summary['outside']);
+    }
+
+    /** No tiene un archivo leído ni leyéndose: el sistema no sabe lo que cobra la agencia. */
+    public function withoutReadFile(): bool
+    {
+        return $this->status === self::PENDING_FILE || ($this->status === self::FILE_RECEIVED && $this->processing_error !== null);
     }
 
     /** §21 y §22: el momento del aviso, en la semana siguiente (por defecto, el miércoles a las 11:00). Si es feriado, el siguiente día de trabajo. */

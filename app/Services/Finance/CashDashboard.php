@@ -7,12 +7,14 @@ use App\Models\AccountReceivable;
 use App\Models\FinancialAccount;
 use App\Models\FinancialTransaction as Tx;
 use App\Models\RecurringExpense;
+use Illuminate\Support\Collection;
 
 /**
  * El tablero de la caja (Módulo 4 de Fran, §46) y la tarjeta de Liquidez del Resumen (§48): caja disponible, dinero
  * pendiente en agencias, cuentas por cobrar, cuentas por pagar, entradas y salidas del período y próximos pagos.
  * - Todo en USD aproximado: los saldos en Bs con la tasa de Binance (Fran, 12/10); las deudas en Bs, a su tasa.
  * - §110: cuánto se puede destinar a comprar inventario (caja − por pagar − recurrentes de los próximos días).
+ * - Lo que se le debe a una agencia por una semana vencida cuenta aunque no esté aprobada (dueño, 31/12/2026): como estimado.
  * - Entradas y salidas: lo que entró al negocio y lo que salió. Los movimientos entre cuentas de la empresa (transferencias,
  *   cambios de moneda, liquidaciones de efectivo) no son ni una cosa ni la otra (§39, §41, §43), y lo de antes del saldo
  *   inicial de cada cuenta ya está en ese saldo.
@@ -22,7 +24,7 @@ class CashDashboard
     /** Cuántos días hacia adelante son "próximos pagos". */
     public const UPCOMING_DAYS = 30;
 
-    public function __construct(private CashLedger $ledger, private OtherPayments $other)
+    public function __construct(private CashLedger $ledger, private OtherPayments $other, private EstimatedAgencyDebts $estimated)
     {
     }
 
@@ -51,8 +53,11 @@ class CashDashboard
         $breakdown = fn (string $field) => $flows->filter(fn ($f) => (float) $f->{$field} > 0.005)->sortByDesc(fn ($f) => (float) $f->{$field})
             ->map(fn ($f) => ['kind' => $f->kind, 'label' => Tx::KIND_LABEL[$f->kind] ?? $f->kind, 'usd' => round((float) $f->{$field}, 2)])->values();
 
-        $upcoming = $this->upcoming($payables);
-        $payable = round($payables->sum(fn (AccountPayable $p) => $p->balanceUsd()), 2);
+        $estimated = $this->estimated->due();
+        $byAgency = EstimatedAgencyDebts::byAgency($estimated);
+        $estimatedUsd = round($estimated->sum('amount_usd'), 2);
+        $upcoming = $this->upcoming($payables, $byAgency);
+        $payable = round($payables->sum(fn (AccountPayable $p) => $p->balanceUsd()) + $estimatedUsd, 2);
         $recurringSoon = round(collect($upcoming)->where('type', 'recurring')->sum('amount_usd'), 2);
 
         return [
@@ -67,6 +72,9 @@ class CashDashboard
             'receivable_usd' => round($agencies + $otherReceivables, 2),
             'other_receivable_usd' => $otherReceivables,
             'payable_usd' => $payable,
+            // de eso, lo de las semanas vencidas de las agencias que todavía no se aprobaron, calculado por el sistema
+            'payable_estimated_usd' => $estimatedUsd,
+            'payable_estimated_weeks' => $estimated->count(),
             'payable_overdue_usd' => round($payables->filter(fn (AccountPayable $p) => $p->status() === 'overdue')->sum(fn (AccountPayable $p) => $p->balanceUsd()), 2),
             'inflow_usd' => round($flows->sum(fn ($f) => (float) $f->inflow), 2),
             'outflow_usd' => round($flows->sum(fn ($f) => (float) $f->outflow), 2),
@@ -85,9 +93,9 @@ class CashDashboard
     /**
      * §46 "Próximos pagos": las deudas con saldo (las vencidas primero, después por fecha; las que no tienen fecha al final) y
      * los vencimientos sin pagar de los gastos recurrentes, hasta dentro de UPCOMING_DAYS días.
-     * @return array<int, array{type: string, date: ?string, payee: string, description: string, amount: float, currency: string, amount_usd: float, overdue: bool, payable_id: ?int, closure_id: ?int, recurring_id: ?int}>
+     * @return array<int, array{type: string, date: ?string, payee: string, description: string, amount: float, currency: string, amount_usd: float, overdue: bool, payable_id: ?int, closure_id: ?int, recurring_id: ?int, agency_id?: int}>
      */
-    private function upcoming($payables): array
+    private function upcoming($payables, Collection $estimated): array
     {
         $until = today()->addDays(self::UPCOMING_DAYS)->toDateString();
         $rows = [];
@@ -100,6 +108,14 @@ class CashDashboard
                 'type' => 'payable', 'date' => $due, 'payee' => $p->payeeName(), 'description' => $p->description, 'amount' => $p->balance(),
                 'currency' => $p->currency, 'amount_usd' => $p->balanceUsd(), 'overdue' => $p->status() === 'overdue', 'payable_id' => $p->id,
                 'closure_id' => $p->source_type === AgencyCash::SOURCE_CLOSURE ? $p->source_id : null, 'recurring_id' => null,
+            ];
+        }
+        foreach ($estimated as $e) {
+            $rows[] = [
+                'type' => 'estimated', 'date' => $e['oldest'], 'payee' => $e['agency'],
+                'description' => $e['weeks'] === 1 ? 'Una semana sin aprobar (estimado)' : "{$e['weeks']} semanas sin aprobar (estimado)", 'amount' => $e['amount_usd'],
+                'currency' => 'USD', 'amount_usd' => $e['amount_usd'], 'overdue' => false, 'payable_id' => null, 'closure_id' => null, 'recurring_id' => null,
+                'agency_id' => $e['agency_id'],
             ];
         }
         foreach (RecurringExpense::where('is_active', true)->get() as $r) {

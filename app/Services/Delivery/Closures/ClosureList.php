@@ -4,6 +4,7 @@ namespace App\Services\Delivery\Closures;
 
 use App\Models\AgencyClosureSetting;
 use App\Models\AgencyWeeklyClosure;
+use App\Services\Finance\EstimatedAgencyDebts;
 
 /**
  * La lista de los cierres semanales de las agencias (Módulo 3, §31): cada cierre con su estado, lo que esperaba el
@@ -28,12 +29,15 @@ class ClosureList
         }
         $settings = AgencyClosureSetting::all()->keyBy('agency_id');
 
-        return $query->limit($limit)->get()
-            ->map(fn (AgencyWeeklyClosure $c) => $this->present($c, $settings->get($c->agency_id) ?? AgencyClosureSetting::for($c->agency_id)))
+        $closures = $query->limit($limit)->get();
+        // Lo que calcula el sistema de las que no tienen archivo, todas de una vez
+        $provisional = app(EstimatedAgencyDebts::class)->amounts($closures->filter(fn (AgencyWeeklyClosure $c) => $c->expected_total === null && $c->reported_total === null));
+
+        return $closures->map(fn (AgencyWeeklyClosure $c) => $this->present($c, $settings->get($c->agency_id) ?? AgencyClosureSetting::for($c->agency_id), $provisional[$c->id]['amount'] ?? null))
             ->all();
     }
 
-    public function present(AgencyWeeklyClosure $c, AgencyClosureSetting $setting): array
+    public function present(AgencyWeeklyClosure $c, AgencyClosureSetting $setting, ?float $provisional = null): array
     {
         return [
             'id' => $c->id,
@@ -51,7 +55,8 @@ class ClosureList
             // .136: si cobra de más, de menos o cuadra (con la tolerancia de la agencia) y, sin archivo, lo que calcula el
             // sistema por sus carreras (el provisional de Finanzas › Agencias)
             'gap_verdict' => ClosureGap::verdict($c->expected_total, $c->reported_total, $setting),
-            'provisional' => $c->expected_total === null && $c->reported_total === null ? $c->provisionalTotal() : null,
+            'provisional' => $c->expected_total === null && $c->reported_total === null ? ($provisional ?? $c->provisionalTotal()) : null,
+            'paid_outside' => $c->paidOutside(),
             'final_approved_total' => $c->final_approved_total,
             // .206: lo que se le descuenta a la agencia por faltantes y lo que queda por pagar
             'charges' => $charges = app(\App\Services\Inventory\AgencyCharges::class)->forClosure($c),

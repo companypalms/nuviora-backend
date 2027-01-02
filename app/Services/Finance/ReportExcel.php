@@ -211,6 +211,9 @@ class ReportExcel
                     $p->paid_amount, $p->balance(), $p->balanceUsd(), $p->status() === 'overdue' ? 'Vencida' : 'Pendiente'];
             }
         }
+        foreach (app(EstimatedAgencyDebts::class)->due() as $e) {
+            $rows[] = ['Por pagar', $e['agency'], "Semana {$e['week']}, sin aprobar", $e['period_end'], $e['due_on'], 'USD', $e['amount_usd'], 0, $e['amount_usd'], $e['amount_usd'], 'Estimado'];
+        }
         foreach (AccountReceivable::whereNull('voided_at')->orderBy('due_date')->get() as $r) {
             if ($r->balance() > 0.005) {
                 $rows[] = ['Por cobrar', $r->debtor_name, $r->description, $r->issued_at?->toDateString(), $r->due_date?->toDateString(), $r->currency, $r->amount,

@@ -6,6 +6,7 @@ use App\Models\AgencyWeeklyClosure;
 use App\Services\Assistant\Lookup;
 use App\Services\Assistant\Present;
 use App\Services\Delivery\Closures\ClosureList;
+use App\Services\Finance\EstimatedAgencyDebts;
 use App\Services\Metrics\Period;
 use Carbon\CarbonImmutable;
 
@@ -30,7 +31,7 @@ class ClosuresTool implements Tool
 
     public function description(): string
     {
-        return 'Los cierres semanales de las agencias (de lunes a domingo): su estado (sin archivo, archivo recibido, procesando, en revisión, listo para pagar, pagado), cuántas carreras, cuánto esperaba el sistema, cuánto cobra la agencia, la diferencia y lo aprobado. Se puede filtrar por agencia, por estado o por la semana (el lunes con que empieza). Sin filtros, los más recientes.';
+        return 'Los cierres semanales de las agencias (de lunes a domingo): su estado (sin archivo, archivo recibido, procesando, en revisión, listo para pagar, pagado), cuántas carreras, cuánto esperaba el sistema, cuánto cobra la agencia, la diferencia, lo aprobado y, si ya pasó la fecha y no se aprobó, la deuda estimada. Se puede filtrar por agencia, por estado o por la semana (el lunes con que empieza). Sin filtros, los más recientes.';
     }
 
     public function parameters(): array
@@ -69,6 +70,7 @@ class ClosuresTool implements Tool
         if ($rows === []) {
             return ToolResult::problem('No hay cierres con esos filtros.');
         }
+        $estimated = app(EstimatedAgencyDebts::class)->due($agencyId)->pluck('amount_usd', 'closure_id');
         $money = fn ($v) => $v !== null ? Present::value((float) $v, 'money') : null;
 
         return new ToolResult(['cierres' => array_map(fn ($c) => array_filter([
@@ -80,6 +82,8 @@ class ClosuresTool implements Tool
             'cobra_la_agencia' => $money($c['reported_total']),
             'diferencia' => $money($c['difference']),
             'aprobado' => $money($c['final_approved_total']),
+            // vencido y sin aprobar: cuenta como deuda con lo que calcula el sistema
+            'deuda_estimada' => $money($estimated[$c['id']] ?? null),
             'pagado_el' => $c['paid_at'] ? substr($c['paid_at'], 0, 10) : null,
             'error' => $c['processing_error'],
         ], fn ($v) => $v !== null), $rows)], [

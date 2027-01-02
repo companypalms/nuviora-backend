@@ -1030,12 +1030,14 @@ Route::middleware(['auth:sanctum', 'agency.gate', 'limited.roles'])->group(funct
         Route::post('/closures', [\App\Http\Controllers\AgencyClosureController::class, 'store']);
         Route::get('/closures/settings', [\App\Http\Controllers\AgencyClosureController::class, 'settings']);
         Route::put('/closures/settings/{agency}', [\App\Http\Controllers\AgencyClosureController::class, 'updateSettings']);
+        Route::post('/closures/pay-outside', [\App\Http\Controllers\AgencyClosureController::class, 'payOutside']);
         Route::get('/closures/{closure}', [\App\Http\Controllers\AgencyClosureController::class, 'show']);
         Route::post('/closures/{closure}/upload', [\App\Http\Controllers\AgencyClosureController::class, 'upload']);
         Route::post('/closures/{closure}/reprocess', [\App\Http\Controllers\AgencyClosureController::class, 'reprocess']);
         Route::get('/closures/{closure}/trips', [\App\Http\Controllers\AgencyClosureController::class, 'trips']);
         Route::post('/closures/{closure}/approve', [\App\Http\Controllers\AgencyClosureController::class, 'approve']);
         Route::post('/closures/{closure}/pay', [\App\Http\Controllers\AgencyClosureController::class, 'pay']);
+        Route::post('/closures/{closure}/undo-outside', [\App\Http\Controllers\AgencyClosureController::class, 'undoOutside']);
         Route::get('/closures/{closure}/receipt', [\App\Http\Controllers\AgencyClosureController::class, 'receipt']);
         Route::get('/closure-files/{file}', [\App\Http\Controllers\AgencyClosureController::class, 'download']);
         Route::post('/closure-rows/{row}/link', [\App\Http\Controllers\AgencyClosureController::class, 'link']);

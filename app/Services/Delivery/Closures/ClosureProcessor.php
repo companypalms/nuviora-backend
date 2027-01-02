@@ -84,6 +84,9 @@ class ClosureProcessor
 
         return DB::transaction(function () use ($closure, $file, $userId, $byAgency, $extension) {
             $closure = AgencyWeeklyClosure::whereKey($closure->id)->lockForUpdate()->first();
+            if ($closure->status === AgencyWeeklyClosure::PAID) { // justo se marcó pagado
+                throw new RuntimeException('Ese cierre ya está pagado.');
+            }
             $previous = $closure->currentFile;
             // Si ya había cumplido, que administración cambie el archivo no la vuelve atrasada ni se lo pide otra vez
             $done = !empty($closure->summary['delivered']) || $closure->processed_at !== null

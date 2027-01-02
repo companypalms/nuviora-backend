@@ -14,6 +14,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 /**
@@ -24,11 +25,14 @@ use RuntimeException;
  * - §43 y R16: la agencia entrega el efectivo que cobró, el día que sea. Pasa de su "Efectivo pendiente" a la cuenta donde se
  *   guarda (no es ingreso nuevo). Si el Admin lo marca, una parte se descuenta de lo que se le debe (§103: nunca solo); si con
  *   eso el cierre queda pagado, pasa a "Pagado". Los euros solo se entregan: descontar pide pasarlos a dólares (dueño, 23/12/2026).
+ * - Dueño, 31/12/2026 («muchas veces… yo le pago por fuera»): las semanas sin archivo que pagó por fuera se marcan pagadas (payOutside),
+ *   salen de su cuenta y se pueden deshacer. Lo vencido que todavía no se aprobó ni se pagó: EstimatedAgencyDebts.
  */
 class AgencyCash
 {
     public const SOURCE_CLOSURE = 'agency_closure';
     public const COMPENSATION_METHOD = 'Descontado del efectivo';
+    public const OUTSIDE_METHOD = 'Pagado por fuera';
 
     private const DOLLARS = ['USD', 'USDT'];
     private const CURRENCY_NAME = ['USD' => 'dólares', 'VES' => 'bolívares', 'EUR' => 'euros'];
@@ -100,7 +104,7 @@ class AgencyCash
     /**
      * Paga lo que queda del cierre desde una cuenta de la caja. En una cuenta en Bs se escribe el monto en Bs (la tasa sale
      * sola); en una en dólares, el pago es lo que queda. Lo que ya se descontó del efectivo (R16) no se paga dos veces.
-     * @param array{date: string, financial_account_id: int, amount_ves?: float|string|null, method?: ?string, reference?: ?string} $data
+     * @param array{date: string, financial_account_id: int, amount_ves?: float|string|null, method?: ?string, reference?: ?string, already_out?: bool} $data
      * @return float lo que se pagó, en USD
      */
     public function payClosure(AgencyWeeklyClosure $closure, array $data, ?string $receiptPath, int $userId): float
@@ -113,12 +117,13 @@ class AgencyCash
         }
         $account = !empty($data['financial_account_id']) ? FinancialAccount::find($data['financial_account_id']) : null;
         if (!$account) {
-            if ($data['date'] > CashLedger::startDate()) {
+            $out = !empty($data['already_out']);
+            if ($data['date'] > CashLedger::startDate() && !$out) {
                 throw new RuntimeException('Elige la cuenta de donde sale el pago.');
             }
-            // Pagado antes de que arrancara la caja: ya está en los saldos iniciales
-            $this->payables->pay($payable, ['amount' => $balance, 'currency' => 'USD', 'rate' => 1, 'paid_at' => $data['date'],
-                'receipt_path' => $receiptPath, 'notes' => 'Pago del cierre']);
+            // Pagado antes de que arrancara la caja: ya está en los saldos iniciales. O el Admin dice que ya lo había restado por otro lado
+            $this->payables->pay($payable, ['amount' => $balance, 'currency' => 'USD', 'rate' => 1, 'paid_at' => $data['date'], 'already_out' => $out,
+                'receipt_path' => $receiptPath, 'notes' => 'Pago del cierre' . ($out ? ' (ya estaba descontado de la caja)' : '')]);
 
             return $balance;
         }
@@ -145,6 +150,105 @@ class AgencyCash
         ]);
 
         return $balance;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Lo pagado por fuera (dueño, 31/12/2026)
+
+    /**
+     * Marca pagadas, todas o ninguna, las semanas sin archivo que el Admin pagó por fuera, cada una con su monto y su fecha. El dinero sale
+     * de la cuenta; con already_out no sale nada, porque ya se había restado. Va directo a «Pagado»: si pasara por «Listo para pago» se
+     * comería los descuentos por faltantes que esperan un cierre de verdad. La ganancia no cambia: sigue con lo que cuesta cada carrera.
+     *
+     * @param list<array{closure_id: int, amount: float|string, date: string, amount_ves?: float|string|null}> $weeks
+     * @param array{financial_account_id?: ?int, already_out?: bool, reference?: ?string, receipt_path?: ?string} $data
+     * @return float lo que se marcó pagado, en USD
+     */
+    public function payOutside(array $weeks, array $data, int $userId): float
+    {
+        $weeks = collect($weeks)->keyBy(fn (array $w) => (int) $w['closure_id']);
+
+        return DB::transaction(function () use ($weeks, $data, $userId) {
+            $total = 0.0;
+            foreach (AgencyWeeklyClosure::whereIn('id', $weeks->keys())->orderBy('id')->lockForUpdate()->get() as $closure) {
+                try {
+                    $total += $this->payWeekOutside($closure, $weeks[$closure->id], $data, $userId);
+                } catch (ValidationException $e) {
+                    throw new RuntimeException("Semana {$closure->weekLabel()}: " . collect($e->errors())->flatten()->first());
+                } catch (RuntimeException $e) {
+                    throw new RuntimeException("Semana {$closure->weekLabel()}: {$e->getMessage()}", 0, $e);
+                }
+            }
+
+            return round($total, 2);
+        });
+    }
+
+    private function payWeekOutside(AgencyWeeklyClosure $closure, array $week, array $data, int $userId): float
+    {
+        if ($closure->status === AgencyWeeklyClosure::PAID) {
+            throw new RuntimeException('ya está pagada.');
+        }
+        if ($closure->status === AgencyWeeklyClosure::READY) {
+            throw new RuntimeException('ya está aprobada. Ábrela y usa «Registrar pago».');
+        }
+        if (!$closure->withoutReadFile() || $closure->rows()->exists()) {
+            throw new RuntimeException('la agencia ya subió su archivo. Ábrela, apruébala y usa «Registrar pago».');
+        }
+        if ($closure->period_end->toDateString() >= today(config('app.timezone'))->toDateString()) {
+            throw new RuntimeException('todavía no termina.');
+        }
+        if ($this->closurePayable($closure)?->paid_amount > 0) {
+            throw new RuntimeException('ya tiene una parte descontada del efectivo de la agencia. Primero anula esa liquidación.');
+        }
+        $amount = round((float) $week['amount'], 2);
+        $before = $closure->only(['status', 'processing_error']);
+        $closure->update([
+            'status' => AgencyWeeklyClosure::PAID,
+            'final_approved_total' => $amount,
+            'manual_total' => $amount,
+            'manual_reason' => 'Pagado por fuera, sin archivo.',
+            'approved_at' => now(),
+            'approved_by' => $userId,
+            'paid_at' => now(),
+            'paid_by' => $userId,
+            'payment_amount' => $amount,
+            'payment_date' => $week['date'],
+            'payment_method' => self::OUTSIDE_METHOD,
+            'payment_reference' => $data['reference'] ?? null,
+            'payment_receipt_path' => $data['receipt_path'] ?? null,
+            'summary' => ['outside' => true] + ($closure->summary ?? []),
+        ]);
+        $this->payClosure($closure, ['date' => $week['date'], 'financial_account_id' => $data['financial_account_id'] ?? null, 'amount_ves' => $week['amount_ves'] ?? null,
+            'already_out' => $data['already_out'] ?? false, 'method' => self::OUTSIDE_METHOD, 'reference' => $data['reference'] ?? null], $data['receipt_path'] ?? null, $userId);
+        DeliveryAuditLog::record('closure_paid_outside', 'agency_weekly_closure', $closure->id, $before,
+            $closure->only(['status', 'payment_amount', 'payment_date', 'payment_reference']) + ['already_out' => !empty($data['already_out'])], $userId);
+
+        return $amount;
+    }
+
+    /** «Deshacer» lo marcado como pagado por fuera: el dinero vuelve a su cuenta y la semana queda como estaba. */
+    public function undoOutside(AgencyWeeklyClosure $closure, int $userId): void
+    {
+        DB::transaction(function () use ($closure, $userId) {
+            $closure = AgencyWeeklyClosure::whereKey($closure->id)->lockForUpdate()->firstOrFail();
+            if (!$closure->paidOutside()) {
+                throw new RuntimeException('Esa semana no está marcada como pagada por fuera: recarga la página.');
+            }
+            $before = $closure->only(['status', 'payment_amount', 'payment_date', 'payment_reference']);
+            foreach (PayablePayment::whereIn('account_payable_id', AccountPayable::where('source_type', self::SOURCE_CLOSURE)->where('source_id', $closure->id)->select('id'))
+                ->whereNull('voided_at')->get() as $payment) {
+                $this->payables->void($payment, 'Se deshizo el pago por fuera de esa semana.');
+            }
+            $closure->update([
+                'status' => $closure->files()->exists() ? AgencyWeeklyClosure::FILE_RECEIVED : AgencyWeeklyClosure::PENDING_FILE,
+                'final_approved_total' => null, 'manual_total' => null, 'manual_reason' => null, 'approved_at' => null, 'approved_by' => null,
+                'paid_at' => null, 'paid_by' => null, 'payment_amount' => null, 'payment_date' => null, 'payment_method' => null, 'payment_reference' => null,
+                'payment_receipt_path' => null, 'summary' => array_diff_key($closure->summary ?? [], ['outside' => 1]) ?: null,
+            ]);
+            $this->syncClosure($closure); // sin aprobar, su deuda se anula: vuelve a contar como estimada
+            DeliveryAuditLog::record('closure_outside_undone', 'agency_weekly_closure', $closure->id, $before, $closure->only(['status']), $userId);
+        });
     }
 
     // ---------------------------------------------------------------------------------------------------------------
